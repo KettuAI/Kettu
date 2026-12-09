@@ -9,12 +9,16 @@ import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { AgentStatus, SessionSummary } from '@shared/agent-host'
+import { ALREADY_ANSWERED, type AgentStatus, type SessionSummary } from '@shared/agent-host'
 import {
   DEFAULT_BOT_LIMITS,
   defaultBotAuthorizedHosts,
+  findBotWorkRequest,
+  isBotRequestAwaitingApproval,
   isBotWorkSession,
+  resolveBotWorkPermissionDisplay,
   type Bot,
+  type BotRequest,
   type BotView,
   type BotWorkPermissionAnswer,
 } from '@shared/bots'
@@ -222,6 +226,7 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
     let acpSeq = 1
     const targets = new Map<string, SessionTarget>()
     const attentionEvents: Array<{ sessionId: string; kind: string }> = []
+    const badgeCounts: number[] = []
     const requestedWorkPerms: BotWorkPermissionSnapshot[] = []
     const settledWorkPerms: Array<{
       workSessionId: string
@@ -275,6 +280,9 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
       {
         attention: (sessionId: string, kind: string) => {
           attentionEvents.push({ sessionId, kind })
+        },
+        badge: (count: number) => {
+          badgeCounts.push(count)
         },
       } as unknown as SessionEvents,
       {
@@ -343,6 +351,7 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
       sessions,
       targets,
       attentionEvents,
+      badgeCounts,
       requestedWorkPerms,
       settledWorkPerms,
       answeredEscalated,
@@ -517,6 +526,96 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
     expect(restored.origin).toBe('bot_work')
     expect(restored.bot?.botId).toBe(bot.id)
   })
+
+  it('records device on settleBotWorkRequestEntry so late main-chat responses fail with ALREADY_ANSWERED and clears badge (#4603)', async () => {
+    const h = createSessionHarness()
+    await h.sessions.load()
+    const bot = makeBot()
+    const { sessionId: mainId } = await h.sessions.createBotMainSession({
+      bot,
+      workspaceDir,
+      workspaceScoped: true,
+      title: bot.name,
+    })
+    const { sessionId: workId } = await h.sessions.createBotWorkSession({
+      projectPath: projectDir,
+      agentId: 'claude-code',
+      model: null,
+      prompt: 'Run deploy script',
+      title: 'Deploy script',
+      level: 'commands',
+      bot: {
+        botId: bot.id,
+        role: 'work',
+        botName: bot.name,
+        botHandle: bot.handle,
+        sourceKind: 'routine',
+      },
+    })
+
+    const requestId = 'req-inline-sync-1'
+    await h.sessions.addBotWorkRequestEntry(mainId, {
+      kind: 'bot_work_request',
+      workSessionId: workId,
+      workSessionTitle: 'Deploy script',
+      workAgentId: 'claude-code',
+      workHostId: null,
+      workHostName: null,
+      toolTitle: 'Run deploy.sh',
+      toolKind: 'execute',
+      locations: [],
+      rawInput: './deploy.sh',
+      permission: { requestId, options: ALLOW_AND_DENY, risky: true },
+      permissionResult: null,
+    })
+    expect(h.sessions.summary(mainId).permissionCount).toBe(1)
+    expect(h.badgeCounts.at(-1)).toBe(1)
+
+    // 模拟在 bot_work 或其他设备就地审批后，反向结算主对话卡片并同步清空未审批角标。
+    const phone = { id: 'dev-phone', name: 'iPhone' }
+    expect(
+      h.sessions.settleBotWorkRequestEntry(mainId, requestId, {
+        optionId: 'allow-once',
+        kind: 'allow_once',
+        device: phone,
+      }),
+    ).toBe(true)
+    expect(h.sessions.summary(mainId).permissionCount).toBe(0)
+    expect(h.badgeCounts.at(-1)).toBe(0)
+
+    // 主对话/总览 Inbox 随后收到晚到的重复响应时，必须精准返回 ALREADY_ANSWERED 及抢先设备信息。
+    expect(() => h.sessions.respond(mainId, requestId, { optionId: 'allow-once' })).toThrowError(
+      expect.objectContaining({
+        code: 'not_found',
+        data: { reason: ALREADY_ANSWERED, device: phone },
+      }),
+    )
+
+    // 非用户审批结果（cancelled/withdrawn）不写入 answered，避免误报「已在其他设备处理」。
+    const withdrawnReq = 'req-withdrawn-1'
+    await h.sessions.addBotWorkRequestEntry(mainId, {
+      kind: 'bot_work_request',
+      workSessionId: workId,
+      workSessionTitle: 'Deploy script',
+      workAgentId: 'claude-code',
+      workHostId: null,
+      workHostName: null,
+      toolTitle: 'Run cleanup',
+      toolKind: 'execute',
+      locations: [],
+      permission: { requestId: withdrawnReq, options: ALLOW_AND_DENY, risky: true },
+      permissionResult: null,
+    })
+    expect(h.sessions.settleBotWorkRequestEntry(mainId, withdrawnReq, 'withdrawn')).toBe(true)
+    try {
+      await h.sessions.respond(mainId, withdrawnReq, { optionId: 'allow-once' })
+      expect.unreachable('withdrawn request should throw not_found')
+    } catch (error) {
+      expect(error).toBeInstanceOf(HostError)
+      expect((error as HostError).code).toBe('not_found')
+      expect((error as HostError).data).toBeUndefined()
+    }
+  })
 })
 
 describe('BotManager work-request routing, escalation, and copyAsMySession (#3901)', () => {
@@ -648,6 +747,7 @@ describe('BotManager work-request routing, escalation, and copyAsMySession (#390
     managers.push(manager)
     return {
       manager,
+      bridge,
       sent,
       addedCards,
       settledCards,
@@ -858,6 +958,148 @@ describe('BotManager work-request routing, escalation, and copyAsMySession (#390
       'waiting_user',
     )
   })
+
+  it('answers escalated work requests inline from bot_work, syncs bot_main and badges, and guards concurrent races (#4603)', async () => {
+    const h = createManagerHarness()
+    await h.manager.load()
+    const bot = await h.manager.create({
+      name: 'Dev',
+      handle: 'dev',
+      agentId: 'claude-code',
+      grants: [{ kind: 'project', hostId: null, path: '/Users/dev/app', level: 'commands' }],
+    })
+    const { sessionId: mainId } = await h.manager.sendMain({ botId: bot.id, text: 'Start' })
+    const work = await h.manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Scheduled migration',
+      prompt: 'Run migration',
+    })
+    const workSessionId = work.sessionId!
+
+    // 1. 已上报给用户的请求：从 bot_work 会话内直接就地审批，双向结算 bot_main 并清零 needsYouCount。
+    await h.manager.onWorkPermissionRequested(
+      makePermissionSnapshot({
+        workSessionId,
+        botId: bot.id,
+        requestId: 'req-inline-1',
+        toolTitle: 'Run db:migrate',
+        reason: 'risky',
+        requiresUser: true,
+      }),
+    )
+    await h.manager.escalateWorkRequestFromBot({
+      botId: bot.id,
+      workSessionId,
+      requestId: 'req-inline-1',
+    })
+    expect((await h.manager.get(bot.id)).needsYouCount).toBe(1)
+
+    const inlineRes = await h.manager.answerWorkPermissionFromUser(workSessionId, 'req-inline-1', {
+      optionId: 'allow-once',
+    })
+    expect(inlineRes).toMatchObject({ optionId: 'allow-once', kind: 'allow_once' })
+    expect(h.forwardedAnswers).toEqual([
+      { sessionId: workSessionId, requestId: 'req-inline-1', answer: { optionId: 'allow-once' } },
+    ])
+    expect(h.settledCards).toEqual([
+      {
+        mainSessionId: mainId,
+        requestId: 'req-inline-1',
+        result: { optionId: 'allow-once', kind: 'allow_once' },
+      },
+    ])
+    const resumed = (await h.manager.workOf(bot.id)).find((r) => r.id === work.id)!
+    expect(resumed.status).toBe('running')
+    expect(resumed.escalatedEntryId).toBeNull()
+    expect(resumed.escalatedSessionId).toBeNull()
+    expect((await h.manager.get(bot.id)).needsYouCount).toBe(0)
+
+    // 2. 并发竞态幂等保护：bot_work 与 bot_main 同时提交时只执行一次转发，后到者立即收到 ALREADY_ANSWERED。
+    await h.manager.onWorkPermissionRequested(
+      makePermissionSnapshot({
+        workSessionId,
+        botId: bot.id,
+        requestId: 'req-race-1',
+        toolTitle: 'Run publish',
+        reason: 'risky',
+        requiresUser: true,
+      }),
+    )
+    await h.manager.escalateWorkRequestFromBot({
+      botId: bot.id,
+      workSessionId,
+      requestId: 'req-race-1',
+    })
+
+    let releaseForward: (() => void) | null = null
+    const origRespond = h.bridge.respondWorkPermission!
+    h.bridge.respondWorkPermission = vi.fn(async (sid, rid, ans, dev) => {
+      await new Promise<void>((resolve) => {
+        releaseForward = resolve
+      })
+      return origRespond(sid, rid, ans, dev)
+    })
+
+    const desktopDevice = { id: 'dev-mac', name: 'MacBook Pro' }
+    const phoneDevice = { id: 'dev-ios', name: 'iPhone' }
+    const first = h.manager.answerWorkPermissionFromUser(
+      workSessionId,
+      'req-race-1',
+      { optionId: 'allow-once' },
+      desktopDevice,
+    )
+    await expect(
+      h.manager.answerEscalatedWorkRequest(
+        mainId,
+        'req-race-1',
+        { optionId: 'reject-once' },
+        phoneDevice,
+      ),
+    ).rejects.toMatchObject({
+      code: 'not_found',
+      data: { reason: ALREADY_ANSWERED, device: desktopDevice },
+    })
+    await vi.waitFor(() => expect(releaseForward).not.toBeNull())
+    releaseForward!()
+    await expect(first).resolves.toMatchObject({ optionId: 'allow-once', kind: 'allow_once' })
+    expect(h.bridge.respondWorkPermission).toHaveBeenCalledTimes(1)
+    h.bridge.respondWorkPermission = origRespond
+
+    // 3. 尚未上报（Bot 正在自主处理中）时用户直接从 bot_work 响应，同样安全放行并移除追踪，防止 Bot 重复答复。
+    await h.manager.onWorkPermissionRequested(
+      makePermissionSnapshot({
+        workSessionId,
+        botId: bot.id,
+        requestId: 'req-handling-1',
+        toolTitle: 'Clarify option',
+        reason: 'question',
+        requiresUser: false,
+      }),
+    )
+    const directRes = await h.manager.answerWorkPermissionFromUser(
+      workSessionId,
+      'req-handling-1',
+      { optionId: 'allow-once' },
+    )
+    expect(directRes).toMatchObject({ optionId: 'allow-once', kind: 'allow_once' })
+    await expect(
+      h.manager.answerWorkRequestFromBot({
+        botId: bot.id,
+        workSessionId,
+        requestId: 'req-handling-1',
+        answer: { optionId: 'reject-once' },
+      }),
+    ).rejects.toMatchObject({ code: 'not_found' })
+
+    // 4. 本机未追踪的请求返回 null，交由会话层兜底处理。
+    await expect(
+      h.manager.answerWorkPermissionFromUser(workSessionId, 'req-unknown', {
+        optionId: 'allow-once',
+      }),
+    ).resolves.toBeNull()
+  })
 })
 
 describe('BotTools work-request MCP tools and shared schema (#3901)', () => {
@@ -977,5 +1219,152 @@ describe('BotTools work-request MCP tools and shared schema (#3901)', () => {
     }
     expect(isThreadEntry(entry)).toBe(true)
     expect(isThreadEntry({ ...entry, workAgentId: 'not-real' })).toBe(false)
+  })
+
+  it('resolves bot_work inline approval display and cross-host response routing (#4603)', () => {
+    const makeReq = (overrides: Partial<BotRequest>): BotRequest =>
+      ({
+        id: 'req-1',
+        botId: 'bot-1',
+        title: 'Run task',
+        prompt: 'Do work',
+        targetHostId: null,
+        targetHostName: 'Mac',
+        targetPlatform: 'darwin',
+        projectPath: '/repo',
+        projectName: 'repo',
+        agentId: 'claude-code',
+        model: null,
+        scope: { level: 'commands' },
+        level: 'commands',
+        worktree: false,
+        sessionId: 'work-1',
+        branch: null,
+        status: 'running',
+        summary: null,
+        error: null,
+        dedupKey: null,
+        createdAt: 1,
+        updatedAt: 1,
+        startedAt: 1,
+        endedAt: null,
+        archivedAt: null,
+        source: { kind: 'routine' },
+        ...overrides,
+      }) as BotRequest
+
+    // 1. 等待审批口径：waiting_user 与带打开卡片的 approval_timeout 为 true，running/queued/已归档为 false。
+    const waitingReq = makeReq({
+      status: 'waiting_user',
+      escalatedEntryId: 'card-1',
+      escalatedSessionId: 'main-1',
+    })
+    const timeoutWithCard = makeReq({
+      status: 'approval_timeout',
+      escalatedEntryId: 'card-1',
+      escalatedSessionId: 'main-1',
+      releasedAt: 100,
+    })
+    const timeoutWithoutCard = makeReq({ status: 'approval_timeout', releasedAt: 100 })
+    const heldQueued = makeReq({
+      status: 'queued',
+      escalatedEntryId: 'card-1',
+      escalatedSessionId: 'main-1',
+      releasedAt: 100,
+    })
+    expect(isBotRequestAwaitingApproval(waitingReq)).toBe(true)
+    expect(isBotRequestAwaitingApproval(timeoutWithCard)).toBe(true)
+    expect(isBotRequestAwaitingApproval(timeoutWithoutCard)).toBe(false)
+    expect(isBotRequestAwaitingApproval(heldQueued)).toBe(false)
+    expect(isBotRequestAwaitingApproval({ ...waitingReq, archivedAt: 200 })).toBe(false)
+
+    // 2. findBotWorkRequest 在历史记录与返工待审批记录共存时优先命中最新待审批记录。
+    const oldDelivered = makeReq({ id: 'req-old', status: 'delivered', updatedAt: 500 })
+    const superseded = makeReq({
+      id: 'req-sup',
+      status: 'waiting_user',
+      supersededBy: 'req-new',
+      updatedAt: 900,
+    })
+    const activeWaiting = makeReq({
+      id: 'req-new',
+      status: 'waiting_user',
+      escalatedEntryId: 'card-2',
+      escalatedSessionId: 'main-1',
+      updatedAt: 300,
+    })
+    expect(
+      findBotWorkRequest({ old: oldDelivered, sup: superseded, active: activeWaiting }, 'work-1')
+        ?.id,
+    ).toBe('req-new')
+
+    // 3. resolveBotWorkPermissionDisplay：同机发往 workSessionId，跨机发往 escalatedSessionId，处理中与排队态只读占位。
+    expect(
+      resolveBotWorkPermissionDisplay({
+        workSessionId: 'work-1',
+        workRequest: waitingReq,
+        botsLoaded: true,
+        workHostId: null,
+        escalatedHostId: null,
+      }),
+    ).toEqual({ mode: 'inline', respondSessionId: 'work-1' })
+
+    expect(
+      resolveBotWorkPermissionDisplay({
+        workSessionId: 'work-1',
+        workRequest: waitingReq,
+        botsLoaded: true,
+        workHostId: 'host-b',
+        escalatedHostId: 'host-a',
+      }),
+    ).toEqual({ mode: 'inline', respondSessionId: 'main-1' })
+
+    expect(
+      resolveBotWorkPermissionDisplay({
+        workSessionId: 'work-1',
+        workRequest: timeoutWithCard,
+        botsLoaded: true,
+        workHostId: null,
+        escalatedHostId: null,
+      }),
+    ).toEqual({ mode: 'inline', respondSessionId: 'work-1' })
+
+    expect(
+      resolveBotWorkPermissionDisplay({
+        workSessionId: 'work-1',
+        workRequest: makeReq({ status: 'running' }),
+        botsLoaded: true,
+        workHostId: null,
+        escalatedHostId: null,
+      }),
+    ).toEqual({ mode: 'bot_handling' })
+
+    expect(
+      resolveBotWorkPermissionDisplay({
+        workSessionId: 'work-1',
+        workRequest: heldQueued,
+        botsLoaded: true,
+        workHostId: null,
+        escalatedHostId: null,
+      }),
+    ).toEqual({ mode: 'bot_handling' })
+
+    expect(
+      resolveBotWorkPermissionDisplay({
+        workSessionId: 'work-1',
+        workRequest: undefined,
+        botsLoaded: false,
+        workHostId: null,
+      }),
+    ).toEqual({ mode: 'bot_handling' })
+
+    expect(
+      resolveBotWorkPermissionDisplay({
+        workSessionId: 'work-1',
+        workRequest: undefined,
+        botsLoaded: true,
+        workHostId: 'host-b',
+      }),
+    ).toEqual({ mode: 'inline', respondSessionId: 'work-1' })
   })
 })

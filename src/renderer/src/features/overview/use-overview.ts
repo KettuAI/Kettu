@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useSyncExternalStore } from 'react'
 import { create } from 'zustand'
+import { isBotRequestAwaitingApproval } from '@shared/bots'
 import { createConcurrencyQueue, type QueueTask } from '@renderer/lib/async-queue'
 import { readJson, writeJson } from '@renderer/lib/storage'
 import { useBotsStore } from '@renderer/stores/bots'
@@ -14,7 +15,7 @@ function escalatedWorkSet(
 ): ReadonlySet<string> {
   const set = new Set<string>()
   for (const req of Object.values(requestsById)) {
-    if (req.status === 'waiting_user' && req.archivedAt === null && req.sessionId) {
+    if (isBotRequestAwaitingApproval(req) && req.sessionId) {
       set.add(req.sessionId)
     }
   }

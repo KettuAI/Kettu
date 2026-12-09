@@ -7,12 +7,13 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import { readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import type {
-  AgentOptions,
-  AgentStatus,
-  HostEvent,
-  Project,
-  SessionSummary,
+import {
+  ALREADY_ANSWERED,
+  type AgentOptions,
+  type AgentStatus,
+  type HostEvent,
+  type Project,
+  type SessionSummary,
 } from '@shared/agent-host'
 import { harnessOf, isAgentId, type AgentId } from '@shared/agents'
 import type { HostSyncBotPersonaItem, HostSyncBotPersonaSnapshot } from '@shared/config-sync-bridge'
@@ -1397,6 +1398,10 @@ export class BotManager {
   private readonly workPermissions = new Map<string, TrackedWorkPermission>()
   /** Index of escalated work-session requests by permission requestId for fast answer routing. */
   private readonly escalatedByRequestId = new Map<string, TrackedWorkPermission>()
+  /** 正在处理中的工作会话审批请求（按 requestId 索引），防止跨端/主对话与工作会话并发重复提交。 */
+  private readonly answeringWorkPermissions = new Map<string, FromDevice | null>()
+  /** 正在收口落盘中的工作会话权限结算任务（按 workPermissionKey 索引），确保重复调用共享同一次等待。 */
+  private readonly settlingWorkPermissions = new Map<string, Promise<void>>()
   /** Prevents overlapping remote `sessions.requests` polls for the same work session. */
   private readonly remoteRequestSyncs = new Set<string>()
   /** 启动自动恢复阶段已拉起且仍在运行的本机 bot_work 请求 ID，用于限制冷启动并发度。 */
@@ -1792,6 +1797,8 @@ export class BotManager {
     if (this.deliverySweepTimer) clearInterval(this.deliverySweepTimer)
     this.deliverySweepTimer = null
     this.heldAnswers.clear()
+    this.answeringWorkPermissions.clear()
+    this.settlingWorkPermissions.clear()
     for (const timer of this.reportTimers.values()) clearTimeout(timer)
     this.reportTimers.clear()
     this.flushingReports.clear()
@@ -4520,40 +4527,48 @@ export class BotManager {
     requestId: string
     answer: BotWorkPermissionAnswer
   }): Promise<{ message: string; data?: Record<string, unknown> }> {
-    await this.load()
-    const key = workPermissionKey(params.workSessionId, params.requestId)
-    const tracked = this.workPermissions.get(key)
-    if (!tracked || tracked.botId !== params.botId) {
+    if (this.answeringWorkPermissions.has(params.requestId)) {
       throw notFound(`Pending work request ${params.requestId} was not found for this Bot.`)
     }
-    const { permission } = tracked.snapshot
-    const { answer } = params
-    if ('optionId' in answer) {
-      const option = permission.options.find((o) => o.id === answer.optionId)
-      if (!option) {
-        throw invalidParams(
-          `${answer.optionId} is not a valid option for request ${params.requestId}.`,
-        )
+    this.answeringWorkPermissions.set(params.requestId, null)
+    try {
+      await this.load()
+      const key = workPermissionKey(params.workSessionId, params.requestId)
+      const tracked = this.workPermissions.get(key)
+      if (!tracked || tracked.botId !== params.botId) {
+        throw notFound(`Pending work request ${params.requestId} was not found for this Bot.`)
       }
-      const isRejection = option.kind === 'reject_once' || option.kind === 'reject_always'
-      if (!isRejection && tracked.snapshot.requiresUser) {
-        throw new HostError('restricted', t('session.botWork.cannotSelfApprove'))
+      const { permission } = tracked.snapshot
+      const { answer } = params
+      if ('optionId' in answer) {
+        const option = permission.options.find((o) => o.id === answer.optionId)
+        if (!option) {
+          throw invalidParams(
+            `${answer.optionId} is not a valid option for request ${params.requestId}.`,
+          )
+        }
+        const isRejection = option.kind === 'reject_once' || option.kind === 'reject_always'
+        if (!isRejection && tracked.snapshot.requiresUser) {
+          throw new HostError('restricted', t('session.botWork.cannotSelfApprove'))
+        }
+      } else if ('values' in answer) {
+        if (tracked.snapshot.requiresUser) {
+          throw new HostError('restricted', t('session.botWork.cannotSelfApprove'))
+        }
+      } else if ('answers' in answer) {
+        if (!permission.questions || permission.questions.length === 0) {
+          throw invalidParams(`Request ${params.requestId} asks no questions.`)
+        }
       }
-    } else if ('values' in answer) {
-      if (tracked.snapshot.requiresUser) {
-        throw new HostError('restricted', t('session.botWork.cannotSelfApprove'))
-      }
-    } else if ('answers' in answer) {
-      if (!permission.questions || permission.questions.length === 0) {
-        throw invalidParams(`Request ${params.requestId} asks no questions.`)
-      }
-    }
 
-    const result = await this.forwardWorkPermissionAnswer(tracked, params.answer)
-    await this.onWorkPermissionSettled(params.workSessionId, params.requestId, result)
-    return {
-      message: `Answered request ${params.requestId} in work session ${params.workSessionId}.`,
-      data: { sessionId: params.workSessionId, requestId: params.requestId },
+      const result = await this.forwardWorkPermissionAnswer(tracked, params.answer)
+      await this.onWorkPermissionSettled(params.workSessionId, params.requestId, result)
+      return {
+        message: `Answered request ${params.requestId} in work session ${params.workSessionId}.`,
+        data: { sessionId: params.workSessionId, requestId: params.requestId },
+      }
+    } finally {
+      this.answeringWorkPermissions.delete(params.requestId)
     }
   }
 
@@ -4582,34 +4597,58 @@ export class BotManager {
     }
   }
 
-  /** Forwards a user's answer from an escalated `bot_work_request` card in main chat back to its work session. */
-  async answerEscalatedWorkRequest(
-    chatSessionId: string,
+  /** 按权限 requestId 查询是否已有因槽位暂满而暂存的用户审批答案。 */
+  private findHeldAnswerByRequestId(
     requestId: string,
+  ): { requestId: string; answer: BotWorkPermissionAnswer; device?: FromDevice } | null {
+    for (const held of this.heldAnswers.values()) {
+      if (held.requestId === requestId) return held
+    }
+    return null
+  }
+
+  /** 构造携带抢先处理设备信息的重复审批幂等错误。 */
+  private alreadyAnsweredError(device: FromDevice | null): HostError {
+    return new HostError('not_found', t('session.waiting.permission.answered'), {
+      reason: ALREADY_ANSWERED,
+      device,
+    })
+  }
+
+  /** 统一执行被追踪工作权限的用户审批：维护并发槽位、heldAnswers、转发执行与全端双向消卡。 */
+  private async answerTrackedPermission(
+    tracked: TrackedWorkPermission,
     answer: BotWorkPermissionAnswer,
     device?: FromDevice,
   ): Promise<NonNullable<ToolEntry['permissionResult']>> {
-    await this.load()
-    const tracked = this.escalatedByRequestId.get(requestId)
-    const bot = tracked ? this.bots.get(tracked.botId) : undefined
-    if (!tracked || !bot || tracked.escalatedSessionId !== chatSessionId) {
-      throw notFound(t('session.waiting.permission.gone'))
-    }
+    const requestId = tracked.snapshot.requestId
+    const bot = this.bots.get(tracked.botId)
     const req = this.requests.get(tracked.botRequestId)
     if (req && isReleased(req)) {
-      if (this.heldAnswers.has(req.id)) throw notFound(t('session.waiting.permission.gone'))
-      // An approval waits for a slot like any queued work; a question's answer carries on at
-      // once, since only the session can say what it answered.
-      if ('optionId' in answer && (bot.paused || !this.hasConcurrencySlot(bot))) {
+      const existingHeld = this.heldAnswers.get(req.id)
+      if (existingHeld) {
+        throw this.alreadyAnsweredError(existingHeld.device ?? null)
+      }
+      // 审批响应在槽位占满或 Bot 暂停时排队等待槽位；问答回复立即放行，由底层会话生成回答结果。
+      if ('optionId' in answer && bot && (bot.paused || !this.hasConcurrencySlot(bot))) {
         const opt = tracked.snapshot.permission.options.find((o) => o.id === answer.optionId)
+        if (!opt) {
+          throw invalidParams(`${answer.optionId} is not an option of request ${requestId}`)
+        }
         const result: NonNullable<ToolEntry['permissionResult']> = {
           optionId: answer.optionId,
-          kind: opt?.kind ?? 'allow_once',
+          kind: opt.kind,
           ...(answer.note ? { note: answer.note } : {}),
           ...(device ? { device } : {}),
         }
         this.heldAnswers.set(req.id, { requestId, answer, ...(device ? { device } : {}) })
-        this.deps.sessions.settleBotWorkRequestEntry?.(chatSessionId, requestId, result)
+        if (tracked.state === 'escalated' && tracked.escalatedSessionId) {
+          this.deps.sessions.settleBotWorkRequestEntry?.(
+            tracked.escalatedSessionId,
+            requestId,
+            result,
+          )
+        }
         if (req.status !== 'queued') await this.queueAgain(bot, req)
         return result
       }
@@ -4625,6 +4664,60 @@ export class BotManager {
     return result
   }
 
+  /** Forwards a user's answer from an escalated `bot_work_request` card in main chat back to its work session. */
+  async answerEscalatedWorkRequest(
+    chatSessionId: string,
+    requestId: string,
+    answer: BotWorkPermissionAnswer,
+    device?: FromDevice,
+  ): Promise<NonNullable<ToolEntry['permissionResult']>> {
+    if (this.answeringWorkPermissions.has(requestId)) {
+      throw this.alreadyAnsweredError(this.answeringWorkPermissions.get(requestId) ?? null)
+    }
+    this.answeringWorkPermissions.set(requestId, device ?? null)
+    try {
+      await this.load()
+      const tracked = this.escalatedByRequestId.get(requestId)
+      const bot = tracked ? this.bots.get(tracked.botId) : undefined
+      if (!tracked || !bot || tracked.escalatedSessionId !== chatSessionId) {
+        const held = this.findHeldAnswerByRequestId(requestId)
+        if (held) throw this.alreadyAnsweredError(held.device ?? null)
+        throw notFound(t('session.waiting.permission.gone'))
+      }
+      return await this.answerTrackedPermission(tracked, answer, device)
+    } finally {
+      this.answeringWorkPermissions.delete(requestId)
+    }
+  }
+
+  /**
+   * 受理用户直接从 `bot_work` 工作会话内发出的权限审批响应，与主对话上报卡共享同一份幂等锁、
+   * 并发槽位保护与双向消卡链路。若本机未追踪该请求，返回 `null` 交由会话层兜底处理。
+   */
+  async answerWorkPermissionFromUser(
+    workSessionId: string,
+    requestId: string,
+    answer: BotWorkPermissionAnswer,
+    device?: FromDevice,
+  ): Promise<NonNullable<ToolEntry['permissionResult']> | null> {
+    if (this.answeringWorkPermissions.has(requestId)) {
+      throw this.alreadyAnsweredError(this.answeringWorkPermissions.get(requestId) ?? null)
+    }
+    this.answeringWorkPermissions.set(requestId, device ?? null)
+    try {
+      await this.load()
+      const tracked = this.workPermissions.get(workPermissionKey(workSessionId, requestId))
+      if (!tracked) {
+        const held = this.findHeldAnswerByRequestId(requestId)
+        if (held) throw this.alreadyAnsweredError(held.device ?? null)
+        return null
+      }
+      return await this.answerTrackedPermission(tracked, answer, device)
+    } finally {
+      this.answeringWorkPermissions.delete(requestId)
+    }
+  }
+
   /** Called when a pending permission request in a Bot work session settles. */
   async onWorkPermissionSettled(
     workSessionId: string,
@@ -4632,58 +4725,76 @@ export class BotManager {
     result: NonNullable<ToolEntry['permissionResult']>,
   ): Promise<void> {
     const key = workPermissionKey(workSessionId, requestId)
+    const inFlight = this.settlingWorkPermissions.get(key)
+    if (inFlight) return inFlight
     const tracked = this.workPermissions.get(key)
     if (!tracked) return
-    this.workPermissions.delete(key)
-    if (this.escalatedByRequestId.get(requestId) === tracked) {
-      this.escalatedByRequestId.delete(requestId)
-    }
-    const bot = this.bots.get(tracked.botId)
-    if (tracked.state === 'escalated' && tracked.escalatedSessionId) {
-      this.deps.sessions.settleBotWorkRequestEntry?.(tracked.escalatedSessionId, requestId, result)
-    }
-    const req = this.requests.get(tracked.botRequestId)
-    if (!req) return
-    const nextEscalated = [...this.workPermissions.values()].find(
-      (item) => item.workSessionId === workSessionId && item.state === 'escalated',
-    )
-    let changed = false
-    if (nextEscalated) {
-      if (req.waitingTitle !== nextEscalated.waitingTitle) {
-        req.waitingTitle = nextEscalated.waitingTitle
-        changed = true
+    const run = (async () => {
+      this.workPermissions.delete(key)
+      if (this.escalatedByRequestId.get(requestId) === tracked) {
+        this.escalatedByRequestId.delete(requestId)
       }
-      if (req.escalatedEntryId !== nextEscalated.escalatedEntryId) {
-        req.escalatedEntryId = nextEscalated.escalatedEntryId
-        req.escalatedSessionId = nextEscalated.escalatedSessionId
-        changed = true
+      const bot = this.bots.get(tracked.botId)
+      if (tracked.state === 'escalated' && tracked.escalatedSessionId) {
+        this.deps.sessions.settleBotWorkRequestEntry?.(
+          tracked.escalatedSessionId,
+          requestId,
+          result,
+        )
       }
-    } else {
-      if (req.waitingTitle) {
-        req.waitingTitle = null
-        changed = true
-      }
-      if (req.escalatedEntryId) {
-        req.escalatedEntryId = null
-        req.escalatedSessionId = null
-        changed = true
-      }
-      if (req.status === 'waiting_user' && !BOT_TERMINAL_STATUSES.has(req.status)) {
-        req.status = 'running'
-        changed = true
-      }
-    }
-    if (changed) {
-      req.updatedAt = this.now()
-      await this.persistRequests()
-      if (bot) {
-        this.syncMainDispatchCard(bot, req)
-        this.emitRequest(req)
-        await this.emitBotChanged(bot)
+      const req = this.requests.get(tracked.botRequestId)
+      if (!req) return
+      const nextEscalated = [...this.workPermissions.values()].find(
+        (item) => item.workSessionId === workSessionId && item.state === 'escalated',
+      )
+      let changed = false
+      if (nextEscalated) {
+        if (req.waitingTitle !== nextEscalated.waitingTitle) {
+          req.waitingTitle = nextEscalated.waitingTitle
+          changed = true
+        }
+        if (req.escalatedEntryId !== nextEscalated.escalatedEntryId) {
+          req.escalatedEntryId = nextEscalated.escalatedEntryId
+          req.escalatedSessionId = nextEscalated.escalatedSessionId
+          changed = true
+        }
       } else {
-        this.emitRequest(req)
+        if (req.waitingTitle) {
+          req.waitingTitle = null
+          changed = true
+        }
+        if (req.escalatedEntryId) {
+          req.escalatedEntryId = null
+          req.escalatedSessionId = null
+          changed = true
+        }
+        if (
+          (req.status === 'waiting_user' || req.status === 'approval_timeout') &&
+          !BOT_TERMINAL_STATUSES.has(req.status)
+        ) {
+          delete req.releasedAt
+          req.status = 'running'
+          changed = true
+        }
       }
-    }
+      if (changed) {
+        req.updatedAt = this.now()
+        await this.persistRequests()
+        if (bot) {
+          this.syncMainDispatchCard(bot, req)
+          this.emitRequest(req)
+          await this.emitBotChanged(bot)
+        } else {
+          this.emitRequest(req)
+        }
+      }
+    })().finally(() => {
+      if (this.settlingWorkPermissions.get(key) === run) {
+        this.settlingWorkPermissions.delete(key)
+      }
+    })
+    this.settlingWorkPermissions.set(key, run)
+    return run
   }
 
   private clearTrackedWorkPermissionsSync(

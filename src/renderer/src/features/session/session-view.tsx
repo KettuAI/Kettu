@@ -251,7 +251,7 @@ function SessionBody({
   const sessionRootRef = useRef<HTMLDivElement>(null)
   const composerGutterRef = useRef<HTMLDivElement>(null)
   useToastFloor('composer', composerGutterRef, focused)
-  usePermissionKeys(sessionId, focused && !isBotWork, sessionRootRef)
+  usePermissionKeys(sessionId, focused, sessionRootRef)
   useEscapeToCancel(sessionId, !!session && running, focused, fail, sessionRootRef)
   useEffect(
     () =>

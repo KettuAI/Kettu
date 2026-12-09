@@ -117,6 +117,7 @@ export function QuestionCard({
   className,
   agentIdOverride,
   hostIdOverride,
+  respondSessionId,
 }: {
   ref: Ref<HTMLDivElement>
   sessionId: string
@@ -125,6 +126,7 @@ export function QuestionCard({
   className?: string
   agentIdOverride?: AgentId | null
   hostIdOverride?: string | null
+  respondSessionId?: string
 }) {
   const { t } = useTranslation('session')
   const { botName, ...shared } = useChoiceCard(
@@ -145,7 +147,8 @@ export function QuestionCard({
   const review = guided && count > 1 && state.review
   // The question whose own answer row is picked while it is still empty.
   const [ownOpen, setOwnOpen] = useState<number | null>(null)
-  const { answering, error, away, send } = useAnswering(sessionId)
+  const targetSessionId = respondSessionId ?? sessionId
+  const { answering, error, away, send } = useAnswering(sessionId, targetSessionId)
   const root = useRef<HTMLDivElement>(null)
   const busy = away || answering !== null
 
@@ -154,7 +157,7 @@ export function QuestionCard({
     // An answer from the card's own controls would leave the focus on nothing once the card goes.
     const focused = !!root.current?.contains(document.activeElement)
     const sent = await send('submit', () =>
-      respondToQuestions(sessionId, permission.requestId, toAnswers(from)),
+      respondToQuestions(targetSessionId, permission.requestId, toAnswers(from)),
     )
     if (sent && focused) emitAppEvent({ kind: 'focus-composer' })
   }
@@ -436,6 +439,7 @@ export function OptionQuestionCard({
   className,
   agentIdOverride,
   hostIdOverride,
+  respondSessionId,
 }: {
   ref: Ref<HTMLDivElement>
   sessionId: string
@@ -444,6 +448,7 @@ export function OptionQuestionCard({
   className?: string
   agentIdOverride?: AgentId | null
   hostIdOverride?: string | null
+  respondSessionId?: string
 }) {
   const { t } = useTranslation('session')
   const { botName, ...shared } = useChoiceCard(
@@ -455,7 +460,8 @@ export function OptionQuestionCard({
   const agentName = botName ?? agent
   const permission = entry.permission!
   const [winner, setWinner] = useState<string | null>(null)
-  const { answering, error, away, send } = useAnswering(sessionId)
+  const targetSessionId = respondSessionId ?? sessionId
+  const { answering, error, away, send } = useAnswering(sessionId, targetSessionId)
   const root = useRef<HTMLDivElement>(null)
   const busy = away || answering !== null
   const choices = permission.options.filter(
@@ -467,7 +473,7 @@ export function OptionQuestionCard({
     if (!option || busy) return
     const focused = !!root.current?.contains(document.activeElement)
     const sent = await send(option.id, () =>
-      respondToPermission(sessionId, permission.requestId, option.id),
+      respondToPermission(targetSessionId, permission.requestId, option.id),
     )
     // The answer of the user's own goes on in the composer.
     if (sent && (focused || option === elsewhere)) emitAppEvent({ kind: 'focus-composer' })

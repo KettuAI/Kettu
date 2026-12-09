@@ -12,11 +12,16 @@ import { answeredBy } from './helpers'
  * The state of answering a waiting card: what is on its way, what failed, and whether the host is
  * out of reach, since an answer cannot reach a host that is not connected.
  */
-export function useAnswering(sessionId: string) {
+export function useAnswering(sessionId: string, respondSessionId?: string) {
   const { t } = useTranslation('session')
+  const targetSessionId = respondSessionId ?? sessionId
   const hostId = useSessionsStore((s) => hostOfPath(s.byId[sessionId]?.projectPath ?? ''))
+  const respondHostId = useSessionsStore((s) =>
+    hostOfPath(s.byId[targetSessionId]?.projectPath ?? ''),
+  )
   const other = useOtherHost(hostId)
-  const away = isAway(other?.connection ?? null)
+  const respondOther = useOtherHost(respondHostId)
+  const away = isAway(other?.connection ?? null) || isAway(respondOther?.connection ?? null)
   const served = useWebHostStore((s) => s.host?.name ?? null)
   const [answering, setAnswering] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -32,7 +37,7 @@ export function useAnswering(sessionId: string) {
       const by = answeredBy(e)
       if (by !== undefined) {
         // The card turns into the first answer as its patch lands, so the note goes in a toast.
-        const host = hostId !== null ? (other?.name ?? null) : served
+        const host = respondHostId !== null ? (respondOther?.name ?? null) : served
         toast(
           by
             ? t('permission.answeredOn', { device: by.name })
