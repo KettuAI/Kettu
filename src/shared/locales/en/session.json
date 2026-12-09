@@ -130,11 +130,13 @@
     "get_session": "Read session",
     "rename_session": "Rename session",
     "archive_session": "Archive session",
+    "unarchive_session": "Unarchive session",
     "start_session": "Start session",
     "read_session_history": "Read session history",
     "send_message": "Send message",
     "stop_session": "Stop session",
     "request_decision": "Ask to pick an option",
+    "request_file_access": "Request file access",
     "set_plan": "Update plan",
     "report_problem": "Draft problem report",
     "browser_navigate": "Open page",
@@ -222,7 +224,11 @@
     "ssh_list_servers": "List managed SSH servers",
     "ssh_request_access": "Request SSH access",
     "ssh_read_file": "Read remote SSH file",
-    "ssh_exec": "Run SSH command"
+    "ssh_exec": "Run SSH command",
+    "ssh_list_ports": "List remote SSH ports",
+    "ssh_forward_port": "Forward remote SSH port",
+    "ssh_stop_forward": "Manage SSH port forwards",
+    "register_project": "Register folder as project"
   },
   "agyTool": {
     "invoke_subagent": "Start sub-agent",
@@ -260,6 +266,7 @@
       "allowOnce": "Allowed once",
       "allowAlways": "Always allowed",
       "allowSession": "Always allowed in this session",
+      "allowBotMcp": "Always allowed for this Bot",
       "rejectOnce": "Denied",
       "rejectAlways": "Always denied",
       "allowedByRoutine": "Allowed by the routine",
@@ -294,6 +301,7 @@
       "allowOnce": "Allow once",
       "allowAlways": "Always allow",
       "allowSession": "Always allow in this session",
+      "allowBotMcp": "Always allow for this Bot",
       "deny": "Deny",
       "touches": "What it touches",
       "more": "{{count}} more",
@@ -302,6 +310,7 @@
         "allowOnce": "Just this once, it will not carry over",
         "allowAlways": "{{agent}} will not ask for this again",
         "allowSession": "{{agent}} will not ask again in this session",
+        "allowBotMcp": "Allowed for this Bot across sessions; revoke in Bot settings",
         "rejectOnce": "{{agent}} was told and will not do it",
         "rejectAlways": "{{agent}} will not ask for this again",
         "cancelled": "The turn ended before an answer",
@@ -574,6 +583,85 @@
     },
     "declinedNote": "Not now"
   },
+  "fileAccess": {
+    "waitingTag": "Waiting for you",
+    "thisMac": "this Mac",
+    "away": "Finish this on {{host}}: macOS asks there.",
+    "title": {
+      "readFile": "{{agent}} needs to read a file macOS protects",
+      "readFiles": "{{agent}} needs to read files macOS protects",
+      "readFolder": "{{agent}} needs to read a folder macOS protects",
+      "editFile": "{{agent}} needs to edit a file macOS protects",
+      "editFiles": "{{agent}} needs to edit files macOS protects",
+      "editFolder": "{{agent}} needs to edit a folder macOS protects"
+    },
+    "location": {
+      "appData": "{{app}}’s data"
+    },
+    "category": {
+      "otherApp": "Other apps’ data",
+      "desktop": "Desktop",
+      "documents": "Documents",
+      "downloads": "Downloads",
+      "icloud": "iCloud Drive",
+      "volumes": "External & network volumes",
+      "mail": "Mail",
+      "messages": "Messages",
+      "safari": "Safari",
+      "protected": "macOS protected location"
+    },
+    "morePaths_one": "and {{count}} more",
+    "morePaths_other": "and {{count}} more",
+    "whyWithMode": "This is macOS privacy, not {{agent}}’s permission mode: <b>{{mode}}</b> is what Kettu lets {{agent}} do; macOS decides which files Kettu can open.",
+    "whyGeneric": "This is macOS privacy, not {{agent}}’s permission mode: macOS decides which files Kettu can open.",
+    "option": {
+      "fdaTitle": "Turn on Full Disk Access",
+      "recommended": "Recommended",
+      "fdaSummary": "Once, in System Settings. Every agent and terminal in Kettu can then open files like this.",
+      "singleTitle": "Allow only this file",
+      "singleSummary": "Pick it in Finder. Kettu copies it into this session for {{agent}} to read; edits don’t go back to the original."
+    },
+    "fdaRequiredNote": "Writing files or reading folders requires Full Disk Access.",
+    "step1": {
+      "pane": "Full Disk Access",
+      "waitingInSettings": "Waiting for you in System Settings",
+      "title": "Turn on Kettu in Full Disk Access",
+      "body": "System Settings opens at <b>Privacy & Security › Full Disk Access</b>. Turn on Kettu. Not in the list? Drag this icon in.",
+      "pickLaterNote": "If macOS asks to quit and reopen, pick “Later” — Kettu checks automatically.",
+      "dragIntoList": "Drag into the list",
+      "dragTitle": "Drag Kettu into the Full Disk Access list"
+    },
+    "step2": {
+      "title": "Turned Kettu on? Reopen Kettu to finish",
+      "body": "macOS gives Kettu Full Disk Access after it reopens. This task picks up where it left off.",
+      "bodyWithOther_one": "macOS gives Kettu Full Disk Access after it reopens. This task picks up where it left off; {{count}} other running session resumes too.",
+      "bodyWithOther_other": "macOS gives Kettu Full Disk Access after it reopens. This task picks up where it left off; {{count}} other running sessions resume too."
+    },
+    "actions": {
+      "continue": "Continue",
+      "openSettings": "Open System Settings",
+      "openAgain": "Open again",
+      "reopen": "Reopen Kettu",
+      "notNow": "Not now",
+      "later": "Later"
+    },
+    "done": {
+      "fdaOn": "Full Disk Access on",
+      "fdaReopened": "Full Disk Access on · Kettu reopened",
+      "copied": "Copied {{name}} · read-only copy",
+      "fileFallback": "file",
+      "declined": "Not allowed",
+      "notApplicable": "Not needed here"
+    },
+    "fallback": {
+      "titleRead": "macOS blocked {{agent}} from reading {{file}}",
+      "titleWrite": "macOS blocked {{agent}} from editing {{file}}",
+      "moreFiles_one": "{{file}} and {{count}} more",
+      "moreFiles_other": "{{file}} and {{count}} more",
+      "body": "Allow it and {{agent}} picks the task back up.",
+      "dismiss": "Dismiss"
+    }
+  },
   "subagent": {
     "fallbackTitle": "Sub-agent",
     "tools_one": "{{count}} tool",
@@ -639,12 +727,20 @@
       "totalCost": "Group cost",
       "ioSummary": "In {{input}} · Out {{output}}",
       "partial": "Partial",
+      "estimatedTag": "Est.",
+      "costSourceMixed": "{{reported}} reported · {{estimated}} est.",
+      "costSourceEstimatedOnly": "Price list estimate",
+      "estimatedNote": "Includes session cost estimated from the built-in price list.",
+      "partialEstimatedNote_one": "{{count}} estimated session includes unpriced turns or models that are excluded.",
+      "partialEstimatedNote_other": "{{count}} estimated sessions include unpriced turns or models that are excluded.",
       "unavailable": "Unavailable",
       "unavailableShort": "No data",
       "noTokensShort": "No tokens",
       "noCostShort": "No cost",
       "tokensUnavailable": "Tokens unavailable",
       "costUnavailable": "Cost unavailable",
+      "rowCostEstimated": "{{cost}} (estimated from built-in price list)",
+      "rowCostEstimatedPartial": "{{cost}} (estimated from built-in price list; excludes unpriced turns)",
       "rowUnavailable": "Usage data unavailable for this session",
       "rowLoadFailed": "Could not load usage data for this session",
       "loadingRow": "Loading usage data…",
@@ -736,7 +832,9 @@
       "none": "None picked",
       "noneWithNote": "None picked: {{note}}"
     },
-    "decisionUndo": "Undid the last choice"
+    "decisionUndo": "Undid the last choice",
+    "fileAccessReopened": "Kettu reopened with Full Disk Access · continuing the task",
+    "fileAccessAllowed": "Allowed reading {{label}}, continue the task"
   },
   "sessionReport": {
     "agent": "The session",
@@ -2797,6 +2895,20 @@
       "unverifiedTitle": "Blocked: unverified SSH host {{alias}}",
       "unverifiedBody": "Verify and trust the fingerprint of {{host}} in Settings › SSH servers before agents can connect.",
       "openSettings": "Open Settings"
+    },
+    "forwards": {
+      "regionLabel": "Active SSH port forwards",
+      "countLabel_one": "{{count}} SSH tunnel",
+      "countLabel_other": "{{count}} SSH tunnels",
+      "open": "Preview",
+      "copyUrl": "Copy URL",
+      "disconnect": "Disconnect",
+      "disconnectAll": "Disconnect all",
+      "showAll": "Show all",
+      "hide": "Collapse",
+      "copiedToast": "Copied {{url}}",
+      "remoteHostHint": "Bound to 127.0.0.1 on {{host}}",
+      "localLoopbackOnly": "Bound to host 127.0.0.1"
     }
   },
   "stateRow": {

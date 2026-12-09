@@ -309,6 +309,9 @@ function RoundState({
         </Badge>
       )
     default:
+      if (round.state === 'working' && round.awaitingUser) {
+        return <Badge variant="warning">{t('state.needsYou')}</Badge>
+      }
       return (
         <Badge variant="info">
           <TurnDots phase="working" />

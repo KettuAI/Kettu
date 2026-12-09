@@ -19,6 +19,9 @@
   background: linear-gradient(var(--bg-app) 55%, color-mix(in srgb, var(--bg-app) 0%, transparent));
   pointer-events: none;
 }
+.avs[data-where='panel'] .ads-room::before {
+  display: none;
+}
 .ads-sheet {
   position: absolute;
   inset: 0;

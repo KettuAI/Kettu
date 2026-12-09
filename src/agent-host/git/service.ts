@@ -8,6 +8,7 @@ import {
   GITHUB_LOGIN,
   GITHUB_PULL_REQUEST_URL,
   GITHUB_STACK_URL,
+  githubIssueUrl,
   githubReferenceOf,
   isRepositoryName,
   type BranchGraphPage,
@@ -45,7 +46,12 @@ import { readCommitContext } from './commit-context'
 import { readPullRequestContext } from './pull-request-context'
 import { readChanges, readCommitDetails, readFileDiff, readIncoming } from './details'
 import { normalizeBranchGraphOptions, readBranchGraph } from './graph'
-import { canChangeRepository, computeGitEvents, listNewCommits } from './events'
+import {
+  canChangeRepository,
+  canMutateGitHubReference,
+  computeGitEvents,
+  listNewCommits,
+} from './events'
 import { CommandError, createExec, failureText, FETCH_TIMEOUT_MS, type Exec } from './exec'
 import {
   fetchFailedRunLog,
@@ -476,13 +482,7 @@ export function createGitService(
       if (outcome.ok) {
         entry.failures = 0
         nextPr = outcome.value
-        const previous = pullRequestCache.get(url)?.value
-        pullRequestCache.set(url, { at: now(), value: nextPr })
-        trimCache(pullRequestCache)
-        if (!previous || !sameJson(previous, nextPr)) {
-          referenceChanged.emit(url, { kind: 'pull', pullRequest: nextPr })
-          syncWatchedPullRequestStates(nextPr)
-        }
+        recordPullRequest(nextPr)
         autoFixPullRequestChanged.emit(nextPr, entry.projectPath)
         if (nextPr.state !== 'open') {
           clearAutoFixTimer(entry)
@@ -772,6 +772,11 @@ export function createGitService(
     return promise
   }
 
+  function invalidateRepositorySummary(state: ProjectState): void {
+    summaries.invalidate(state.projectPath)
+    if (state.status?.repo?.root) summaries.invalidate(state.status.repo.root)
+  }
+
   function bumpRefsEpoch(state: ProjectState): void {
     const active = resolveState(state)
     active.refsEpoch += 1
@@ -780,12 +785,14 @@ export function createGitService(
     active.graphCache.refsEpoch = -1
     if (active.incomingCache.entries.size > 0) active.incomingCache.entries.clear()
     active.incomingCache.refsEpoch = -1
+    invalidateRepositorySummary(active)
   }
 
   function bumpWorktreeEpoch(state: ProjectState): void {
     const active = resolveState(state)
     active.worktreeEpoch += 1
     active.changesCache = null
+    invalidateRepositorySummary(active)
   }
 
   function isStatusFresh(state: ProjectState): boolean {
@@ -1179,6 +1186,37 @@ export function createGitService(
     logChange(state, `gh ${what}`, 'warn', `gh ${what} failed: ${outcome.log}`)
   }
 
+  function recordPullRequest(nextPr: PullRequest, options?: { syncWatched?: boolean }): void {
+    const ts = now()
+    const previousPr = pullRequestCache.get(nextPr.url)?.value
+    pullRequestCache.set(nextPr.url, { at: ts, value: nextPr })
+    trimCache(pullRequestCache)
+    const prChanged = !previousPr || !sameJson(previousPr, nextPr)
+    if (prChanged) {
+      referenceChanged.emit(nextPr.url, { kind: 'pull', pullRequest: nextPr })
+    }
+    // Keep `/issues/<n>` aliases (used by markdown `#123` links) and their watchers in sync with PR updates.
+    const issueUrl = githubIssueUrl(nextPr.owner, nextPr.repo, nextPr.number)
+    const existingIssue = issueCache.get(issueUrl)
+    if (existingIssue || references.watchers(issueUrl).length > 0) {
+      const issueLookup: IssueLookup = { kind: 'pull', pullRequest: nextPr }
+      issueCache.set(issueUrl, { at: ts, value: issueLookup })
+      trimCache(issueCache)
+      if (!existingIssue || !sameJson(existingIssue.value, issueLookup)) {
+        referenceChanged.emit(issueUrl, issueLookup)
+      }
+    }
+    if (prChanged && options?.syncWatched !== false) {
+      syncWatchedPullRequestStates(nextPr)
+    }
+  }
+
+  function invalidateBranchListFor(state: ProjectState): void {
+    const github = state.status?.remote?.github
+    if (!github) return
+    branchListCache.delete(`${github.owner.toLowerCase()}/${github.repo.toLowerCase()}`)
+  }
+
   function applyCurrentPullRequest(
     state: ProjectState,
     branch: string | null,
@@ -1186,6 +1224,7 @@ export function createGitService(
   ): void {
     state.pullRequest = { branch, value }
     announcePullRequest(state, value)
+    if (value) recordPullRequest(value, { syncWatched: false })
   }
 
   function announcePullRequest(state: ProjectState, value: PullRequest | null): void {
@@ -1201,6 +1240,25 @@ export function createGitService(
   }
 
   function setBranchPullRequests(state: ProjectState, map: Map<string, BranchPullRequest>): void {
+    const changedWatched: string[] = []
+    for (const branchPr of map.values()) {
+      const ref = githubReferenceOf(branchPr.url)
+      const issueUrl = ref ? githubIssueUrl(ref.owner, ref.repo, ref.number) : null
+      const cachedPr =
+        pullRequestCache.get(branchPr.url)?.value ??
+        (issueUrl && issueCache.get(issueUrl)?.value.kind === 'pull'
+          ? (issueCache.get(issueUrl)!.value as { kind: 'pull'; pullRequest: PullRequest })
+              .pullRequest
+          : undefined)
+      if (!cachedPr) continue
+      const stale =
+        cachedPr.state !== branchPr.state ||
+        (isLivePullRequest(cachedPr) && (cachedPr.checks.state === 'failing') !== branchPr.failing)
+      if (!stale) continue
+      if (references.watchers(branchPr.url).length > 0) changedWatched.push(branchPr.url)
+      if (issueUrl && references.watchers(issueUrl).length > 0) changedWatched.push(issueUrl)
+    }
+    if (changedWatched.length > 0) references.refreshLive(changedWatched)
     if (sameJson([...state.branchPullRequests], [...map])) return
     state.branchPullRequests = map
     emitBranchPullRequests(state)
@@ -1248,13 +1306,7 @@ export function createGitService(
     }
     const outcome = await viewPullRequestByUrl(exec, url, homedir())
     if (!outcome.ok) throwReferenceFailure(outcome.kind, outcome.message, url)
-    const previous = pullRequestCache.get(url)?.value
-    pullRequestCache.set(url, { at: now(), value: outcome.value })
-    trimCache(pullRequestCache)
-    if (!previous || !sameJson(previous, outcome.value)) {
-      referenceChanged.emit(url, { kind: 'pull', pullRequest: outcome.value })
-      syncWatchedPullRequestStates(outcome.value)
-    }
+    recordPullRequest(outcome.value)
     return outcome.value
   }
 
@@ -1266,11 +1318,26 @@ export function createGitService(
     if (tools.gh.state === 'signed-out') {
       throw new HostError('auth_required', t('git.ghSignedOut'), { reason: 'gh-signed-out' })
     }
+    const existing = issueCache.get(url)
+    const refreshPull = fresh || existing !== undefined
+    // Once GitHub identifies an issue number as a PR, re-reads can query the PR directly.
+    if (existing?.value.kind === 'pull') {
+      const pullRequest = await api.pullRequest(existing.value.pullRequest.url, refreshPull)
+      const value: IssueLookup = { kind: 'pull', pullRequest }
+      const previous = issueCache.get(url)?.value
+      issueCache.set(url, { at: now(), value })
+      trimCache(issueCache)
+      if (!previous || !sameJson(previous, value)) referenceChanged.emit(url, value)
+      return value
+    }
     const outcome = await viewIssueByUrl(exec, url, homedir())
     if (!outcome.ok) throwReferenceFailure(outcome.kind, outcome.message, url)
     const value: IssueLookup =
       'pullRequestUrl' in outcome.value
-        ? { kind: 'pull', pullRequest: await api.pullRequest(outcome.value.pullRequestUrl, fresh) }
+        ? {
+            kind: 'pull',
+            pullRequest: await api.pullRequest(outcome.value.pullRequestUrl, refreshPull),
+          }
         : { kind: 'issue', issue: outcome.value }
     const previous = issueCache.get(url)?.value
     issueCache.set(url, { at: now(), value })
@@ -1650,6 +1717,11 @@ export function createGitService(
     })
     if (fresh.length > 0 && !disposed) sessionEvents.emit(sessionId, fresh)
 
+    if (fresh.some((e) => e.event === 'push')) {
+      invalidateBranchListFor(active)
+      references.refreshLive()
+    }
+
     // A pull request opened some other way shows up only once gh has been asked.
     const branch = after.status.head.branch
     if (branch !== null && knownNoPullRequest === branch && fresh.some((e) => e.event === 'push')) {
@@ -1708,7 +1780,7 @@ export function createGitService(
       if (state.retainers.size === 0) stopLive(state)
     },
 
-    watchReferences(subscriberId, urls, boardUrls = []) {
+    watchReferences(subscriberId, urls, boardUrls = [], options) {
       if (disposed) return
       const filterUrls = (list: readonly string[]) =>
         list.filter(
@@ -1717,7 +1789,7 @@ export function createGitService(
             GITHUB_ISSUE_URL.test(url) ||
             GITHUB_STACK_URL.test(url),
         )
-      references.watch(subscriberId, filterUrls(urls), filterUrls(boardUrls))
+      references.watch(subscriberId, filterUrls(urls), filterUrls(boardUrls), options)
     },
 
     async fetchAutoFixContext(projectPath, pr): Promise<AutoFixContext> {
@@ -2384,8 +2456,16 @@ export function createGitService(
     },
 
     toolCallEnded(projectPath, sessionId, toolCallId, outcome) {
+      if (disposed) return
+      const mutatedReference = canMutateGitHubReference(outcome)
+      if (mutatedReference) references.refreshLive()
       const state = lookup(projectPath)
-      if (!state || disposed) return
+      if (!state) return
+      if (mutatedReference) {
+        const active = resolveState(state)
+        invalidateBranchListFor(active)
+        if (isLive(active)) background(requestPoll(active, true))
+      }
       const key = callKey(sessionId, toolCallId)
       const call = state.calls.get(key)
       state.calls.delete(key)

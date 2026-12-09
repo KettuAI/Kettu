@@ -33,6 +33,7 @@ import type { SurfaceControl } from '@shared/control'
 import type { AgentId } from '@shared/thread'
 import { emitAppEvent, onAppEvent } from '@renderer/app/events'
 import { tabSensors } from '@renderer/components/tab-sensors'
+import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { AlertDialog } from '@renderer/components/ui/alert-dialog'
 import {
   ContextMenu,
@@ -150,9 +151,16 @@ export function TerminalBottomDock({
       setAvailableHeight(Math.max(0, container.clientHeight - gap))
     }
     measure()
-    const observer = new ResizeObserver(measure)
+    const resizeDefer = createShellResizeDeferrer(container, measure)
+    const observer = new ResizeObserver(() => {
+      if (resizeDefer.defer()) return
+      measure()
+    })
     observer.observe(container)
-    return () => observer.disconnect()
+    return () => {
+      resizeDefer.dispose()
+      observer.disconnect()
+    }
   }, [containerRef])
 
   const bounds = bottomHeightBounds(availableHeight)

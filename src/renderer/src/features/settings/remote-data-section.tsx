@@ -1,57 +1,125 @@
-// 设置 › 远程访问 中的「端口隧道」与「文件收件箱」分组组件。
-// 严格遵循远程主机只读安全边界：Web 客户端或查看其他配对主机时仅展示只读禁用态与平铺提示条。
+// Settings › Remote access: Port Tunnels, Discovered Ports / Built-in Client Tunnels, and File Inbox.
+// Paired hosts advertising `remoteDataControl` are directly manageable from Desktop and Web.
 
 import { useEffect, useState } from 'react'
-import { Folder01Icon, SquareLock02Icon } from '@hugeicons/core-free-icons'
+import {
+  ArrowReloadHorizontalIcon,
+  Cancel01Icon,
+  Copy01Icon,
+  FileUploadIcon,
+  Folder01Icon,
+  FolderOpenIcon,
+  LinkSquare02Icon,
+  SquareLock02Icon,
+} from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { Icon } from '@renderer/components/affect/app-shell'
+import { toast } from '@renderer/components/ui/toast'
+import { HostFileBrowserDialog } from '@renderer/features/files/host-file-browser'
 import { errorMessage } from '@renderer/lib/host'
-import { useHostContext } from '@renderer/lib/host-features'
+import { useHostContext, useHostHas } from '@renderer/lib/host-features'
 import { fileManagerName, isWeb } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { describeAgeBucket } from '@renderer/stores/config-sync'
 import {
   chooseLocalInboxDir,
-  disconnectAllLocalForwards,
+  closeScopedClientTunnel,
+  disconnectAllScopedForwards,
   formatInboxDirDisplay,
   formatStorageBytes,
   groupActiveUserForwards,
   INBOX_MIN_FREE_PRESETS,
   isRemoteDataReadOnly,
   openLocalInboxDir,
-  refreshRemoteDataServices,
+  openScopedClientTunnel,
+  refreshScopedRemoteData,
+  remoteDataScopeKey,
   resolveRemoteDataSnapshot,
+  subscribeScopedRemoteData,
   useRemoteDataServicesStore,
 } from '@renderer/stores/remote-data-services'
-import { ControlError, Pill, SetButton, SettingSelect, SettingSwitch } from './controls'
+import { uploadHostFiles } from '@renderer/stores/transfers'
+import { ControlError, Pill, SetButton, SetInput, SettingSelect, SettingSwitch } from './controls'
 import { useApply } from './use-apply'
 
-/** 订阅并合成当前作用域下的端口隧道与文件收件箱状态。 */
+const EMPTY_PORTS: never[] = []
+const EMPTY_TUNNELS: never[] = []
+
+/** Parses `port` or `host:port` (when LAN forwards are enabled) for custom port forwarding. */
+function parseCustomForwardTarget(
+  raw: string,
+  allowLan: boolean,
+): { remoteHost?: string; remotePort: number } | null {
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  if (/^\d+$/.test(trimmed)) {
+    const port = Number(trimmed)
+    return Number.isInteger(port) && port >= 1 && port <= 65535 ? { remotePort: port } : null
+  }
+  const idx = trimmed.lastIndexOf(':')
+  if (idx <= 0) return null
+  const host = trimmed
+    .slice(0, idx)
+    .replace(/^\[|\]$/g, '')
+    .trim()
+  const port = Number(trimmed.slice(idx + 1))
+  if (!host || !Number.isInteger(port) || port < 1 || port > 65535) return null
+  const isLoopback = host === '127.0.0.1' || host === '::1' || host === 'localhost'
+  if (!isLoopback && !allowLan) return null
+  return { remoteHost: host === 'localhost' ? '127.0.0.1' : host, remotePort: port }
+}
+
+/** Subscribes to and synthesizes port tunnel, discovered ports, and file inbox state for the active host scope. */
 function useScopedRemoteData() {
-  const { hostId, useSettingsStore } = useHostScope()
-  const readOnly = isRemoteDataReadOnly(isWeb, hostId)
+  const scope = useHostScope()
+  const { hostId, useSettingsStore } = scope
+  const supportsRemoteControl = useHostHas('remoteDataControl') === true
+  const readOnly = isRemoteDataReadOnly(isWeb, hostId, supportsRemoteControl)
+  const scopeKey = remoteDataScopeKey(isWeb, hostId)
   const allowUserForwards = useSettingsStore((s) => s.settings.remote.allowUserForwards)
+  const allowLanForwards = useSettingsStore((s) => s.settings.remote.allowLanForwards)
   const inboxSetting = useSettingsStore((s) => s.settings.remote.inbox)
-  const localUserForwards = useRemoteDataServicesStore((s) => s.userForwards)
-  const localInbox = useRemoteDataServicesStore((s) => s.inbox)
-  const busy = useRemoteDataServicesStore((s) => s.busy)
+  const scoped = useRemoteDataServicesStore((s) => s.byScope[scopeKey])
+  const fallbackForwards = useRemoteDataServicesStore((s) => s.userForwards)
+  const fallbackInbox = useRemoteDataServicesStore((s) => s.inbox)
+  const fallbackBusy = useRemoteDataServicesStore((s) => s.busy)
+
+  const liveForwards = scoped?.userForwards ?? (scopeKey === 'local' ? fallbackForwards : null)
+  const liveInbox = scoped?.inbox ?? (scopeKey === 'local' ? fallbackInbox : null)
+  const ports = scoped?.ports ?? EMPTY_PORTS
+  const clientTunnels = scoped?.clientTunnels ?? EMPTY_TUNNELS
+  const busy = scoped?.busy ?? (scopeKey === 'local' ? fallbackBusy : false)
 
   useEffect(() => {
-    if (!readOnly) void refreshRemoteDataServices()
-  }, [readOnly])
+    if (readOnly) return
+    const off = subscribeScopedRemoteData(scope, scopeKey)
+    void refreshScopedRemoteData(scope, scopeKey)
+    return off
+  }, [readOnly, scope, scopeKey])
 
   const snapshot = resolveRemoteDataSnapshot({
     readOnly,
     allowUserForwardsSetting: allowUserForwards,
     inboxSetting,
-    localUserForwards,
-    localInbox,
+    localUserForwards: liveForwards,
+    localInbox: liveInbox,
   })
-  return { readOnly, snapshot, busy }
+  return {
+    scope,
+    scopeKey,
+    readOnly,
+    isLocalHost: !isWeb && hostId === null,
+    canOpenClientTunnels: !isWeb && hostId !== null,
+    allowLanForwards,
+    snapshot,
+    ports,
+    clientTunnels,
+    busy,
+  }
 }
 
-/** 端口隧道总开关行：本机可切换，远端主机只读禁用；开启态展示柔和「已开启」状态标签。 */
+/** Port tunnel master switch row. */
 export function UserForwardsToggleRow() {
   const { t } = useTranslation('settings')
   const onHost = useHostContext()
@@ -95,10 +163,35 @@ export function UserForwardsToggleRow() {
   )
 }
 
-/** 当前活跃端口隧道行：按来源设备聚合展示端口芯片，并提供一键「断开全部」。 */
+/** Optional LAN forwarding switch row (allows forwarding non-loopback LAN hosts reachable by this host). */
+export function LanForwardsToggleRow() {
+  const { t } = useTranslation('settings')
+  const { readOnly, allowLanForwards } = useScopedRemoteData()
+  const [apply, error] = useApply()
+
+  return (
+    <div className={readOnly ? 'ui-sg-row ks-disabled-row' : 'ui-sg-row'}>
+      <span className="ui-sg-label">
+        <b>{t('remote.tunnels.lan.name')}</b>
+        <small>{t('remote.tunnels.lan.description')}</small>
+      </span>
+      <span className="ui-sg-control">
+        <ControlError error={error} />
+        <SettingSwitch
+          label={t('remote.tunnels.lan.name')}
+          checked={allowLanForwards}
+          disabled={readOnly}
+          onChange={(next) => apply({ remote: { allowLanForwards: next } })}
+        />
+      </span>
+    </div>
+  )
+}
+
+/** Active inbound port tunnels on this host, grouped by source device, with one-click Disconnect all. */
 export function ActiveUserForwardsRow() {
   const { t } = useTranslation('settings')
-  const { readOnly, snapshot, busy } = useScopedRemoteData()
+  const { scope, scopeKey, readOnly, snapshot, busy } = useScopedRemoteData()
   const [error, setError] = useState<string | null>(null)
   const groups = groupActiveUserForwards(snapshot.userForwards.activeTunnels)
   const hasActive = groups.length > 0
@@ -144,7 +237,9 @@ export function ActiveUserForwardsRow() {
             loading={busy}
             onClick={() => {
               setError(null)
-              void disconnectAllLocalForwards().catch((err: unknown) => setError(errorMessage(err)))
+              void disconnectAllScopedForwards(scope, scopeKey).catch((err: unknown) =>
+                setError(errorMessage(err)),
+              )
             }}
           >
             {t('remote.tunnels.active.disconnectAll')}
@@ -155,81 +250,380 @@ export function ActiveUserForwardsRow() {
   )
 }
 
-/** 只读监听端口发现行：端口隧道开启时自动生效，仅暴露回环端口与进程短名。 */
+/** Live listening port discovery + built-in Desktop local port tunnel controls. */
 export function PortDiscoveryRow() {
   const { t } = useTranslation('settings')
+  const {
+    scope,
+    scopeKey,
+    readOnly,
+    canOpenClientTunnels,
+    allowLanForwards,
+    ports,
+    clientTunnels,
+    busy,
+  } = useScopedRemoteData()
+  const [refreshing, setRefreshing] = useState(false)
+  const [customTarget, setCustomTarget] = useState('')
+  const [error, setError] = useState<string | null>(null)
+
+  const handleRefresh = async () => {
+    setRefreshing(true)
+    setError(null)
+    try {
+      await refreshScopedRemoteData(scope, scopeKey)
+    } catch (err) {
+      setError(errorMessage(err))
+    } finally {
+      setRefreshing(false)
+    }
+  }
+
+  const handleOpenTunnel = async (remotePort: number, remoteHost?: string) => {
+    setError(null)
+    try {
+      const tunnel = await openScopedClientTunnel(scope, scopeKey, { remotePort, remoteHost })
+      if (tunnel) {
+        toast(
+          t('remote.tunnels.client.openedToast', {
+            local: `${tunnel.localHost}:${tunnel.localPort}`,
+            remote: `${tunnel.remoteHost}:${tunnel.remotePort}`,
+          }),
+        )
+      }
+    } catch (err) {
+      setError(errorMessage(err))
+    }
+  }
+
+  const handleCustomSubmit = () => {
+    const parsed = parseCustomForwardTarget(customTarget, allowLanForwards)
+    if (!parsed) {
+      setError(
+        allowLanForwards
+          ? t('remote.tunnels.client.invalidTargetLan')
+          : t('remote.tunnels.client.invalidTargetLoopback'),
+      )
+      return
+    }
+    setCustomTarget('')
+    void handleOpenTunnel(parsed.remotePort, parsed.remoteHost)
+  }
+
+  const copyAddress = (url: string) => {
+    void navigator.clipboard.writeText(url).then(() => {
+      toast(t('remote.tunnels.client.copied', { url }))
+    })
+  }
+
   return (
-    <div className="ui-sg-row">
-      <span className="ui-sg-label">
-        <b>{t('remote.tunnels.discovery.name')}</b>
-        <small>{t('remote.tunnels.discovery.description')}</small>
-      </span>
-      <span className="ui-sg-control">
-        <Pill>{t('remote.tunnels.discovery.autoEnabled')}</Pill>
-      </span>
+    <div className="ui-sg-row flex-col items-stretch gap-3">
+      <div className="flex items-start justify-between gap-3">
+        <span className="ui-sg-label">
+          <b>{t('remote.tunnels.discovery.name')}</b>
+          <small>{t('remote.tunnels.discovery.description')}</small>
+        </span>
+        <span className="ui-sg-control">
+          {!readOnly ? (
+            <SetButton
+              variant="ghost"
+              size="sm"
+              loading={refreshing}
+              icon={<Icon icon={ArrowReloadHorizontalIcon} size={13} />}
+              onClick={() => void handleRefresh()}
+            >
+              {t('remote.tunnels.discovery.refresh')}
+            </SetButton>
+          ) : (
+            <Pill>{t('remote.tunnels.discovery.autoEnabled')}</Pill>
+          )}
+        </span>
+      </div>
+
+      {!readOnly && (
+        <div className="flex flex-col gap-2.5">
+          {ports.length > 0 ? (
+            <div className="flex flex-wrap gap-1.5">
+              {ports.map((entry) => {
+                const matched = clientTunnels.find(
+                  (item) =>
+                    item.remotePort === entry.port &&
+                    (item.remoteHost === '127.0.0.1' || item.remoteHost === entry.host),
+                )
+                return (
+                  <span
+                    key={`${entry.host}:${entry.port}`}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-border bg-muted/40 px-2 py-1 text-xs"
+                  >
+                    <span className="font-mono text-foreground">:{entry.port}</span>
+                    {entry.process && <span className="text-tertiary">{entry.process}</span>}
+                    {canOpenClientTunnels &&
+                      (matched ? (
+                        <span className="font-mono text-success">→ :{matched.localPort}</span>
+                      ) : (
+                        <button
+                          type="button"
+                          className="rounded px-1.5 py-0.5 text-[11px] font-medium text-primary hover:bg-muted"
+                          disabled={busy}
+                          onClick={() => void handleOpenTunnel(entry.port)}
+                        >
+                          {t('remote.tunnels.client.forward')}
+                        </button>
+                      ))}
+                  </span>
+                )
+              })}
+            </div>
+          ) : (
+            <p className="text-xs text-tertiary">{t('remote.tunnels.discovery.empty')}</p>
+          )}
+
+          {canOpenClientTunnels && (
+            <>
+              <div className="flex flex-wrap items-center gap-2">
+                <SetInput
+                  value={customTarget}
+                  aria-label={t('remote.tunnels.client.customPlaceholder')}
+                  placeholder={
+                    allowLanForwards
+                      ? t('remote.tunnels.client.customPlaceholderLan')
+                      : t('remote.tunnels.client.customPlaceholder')
+                  }
+                  className="max-w-60 font-mono text-xs"
+                  onChange={(event) => {
+                    setCustomTarget(event.target.value)
+                    setError(null)
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter') {
+                      event.preventDefault()
+                      handleCustomSubmit()
+                    }
+                  }}
+                />
+                <SetButton
+                  variant="secondary"
+                  size="sm"
+                  disabled={busy || !customTarget.trim()}
+                  onClick={handleCustomSubmit}
+                >
+                  {t('remote.tunnels.client.open')}
+                </SetButton>
+              </div>
+
+              {clientTunnels.length > 0 && (
+                <div className="flex flex-col gap-1.5 pt-1">
+                  {clientTunnels.map((tunnel) => {
+                    const localUrl = `http://${tunnel.localHost}:${tunnel.localPort}`
+                    return (
+                      <div
+                        key={tunnel.id}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border px-2.5 py-1.5 text-xs"
+                      >
+                        <span className="ks-meta-line">
+                          <span className="ks-dot" data-tone="ok" aria-hidden />
+                          <span className="ks-mono-chip">
+                            {tunnel.localHost}:{tunnel.localPort}
+                          </span>
+                          <span className="text-tertiary">→</span>
+                          <span className="ks-mono-chip">
+                            {tunnel.remoteHost}:{tunnel.remotePort}
+                          </span>
+                        </span>
+                        <span className="ks-inline-actions">
+                          <button
+                            type="button"
+                            className="ui-as-icon-btn"
+                            title={t('remote.tunnels.client.copyUrl')}
+                            aria-label={t('remote.tunnels.client.copyUrl')}
+                            onClick={() => copyAddress(localUrl)}
+                          >
+                            <Icon icon={Copy01Icon} size={14} />
+                          </button>
+                          <button
+                            type="button"
+                            className="ui-as-icon-btn"
+                            title={t('remote.tunnels.client.openBrowser')}
+                            aria-label={t('remote.tunnels.client.openBrowser')}
+                            onClick={() => window.open(localUrl, '_blank', 'noreferrer')}
+                          >
+                            <Icon icon={LinkSquare02Icon} size={14} />
+                          </button>
+                          <button
+                            type="button"
+                            className="ui-as-icon-btn"
+                            title={t('remote.tunnels.client.close')}
+                            aria-label={t('remote.tunnels.client.close')}
+                            disabled={busy}
+                            onClick={() => {
+                              setError(null)
+                              void closeScopedClientTunnel(scope, scopeKey, tunnel.id).catch(
+                                (err: unknown) => setError(errorMessage(err)),
+                              )
+                            }}
+                          >
+                            <Icon icon={Cancel01Icon} size={14} />
+                          </button>
+                        </span>
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+            </>
+          )}
+
+          <ControlError error={error} />
+        </div>
+      )}
     </div>
   )
 }
 
-/** 文件收件箱接收目录行：展示等宽路径芯片与剩余可用磁盘空间，本机支持更改与访达打开。 */
+/** File inbox receive directory row: local picker or remote path editor + "Send files" shortcut on Desktop. */
 export function InboxDirRow() {
   const { t } = useTranslation('settings')
-  const { readOnly, snapshot, busy } = useScopedRemoteData()
+  const onHost = useHostContext()
+  const { scope, scopeKey, readOnly, isLocalHost, canOpenClientTunnels, snapshot, busy } =
+    useScopedRemoteData()
+  const [apply, applyError] = useApply()
   const [error, setError] = useState<string | null>(null)
+  const [editing, setEditing] = useState(false)
+  const [draftDir, setDraftDir] = useState('')
+  const [browserOpen, setBrowserOpen] = useState(false)
   const { inbox } = snapshot
   const displayDir = formatInboxDirDisplay(inbox.resolvedDir)
+  const hostName = onHost.host || t('hosts.self.label')
+
+  const saveRemoteDir = async () => {
+    setError(null)
+    const trimmed = draftDir.trim()
+    await apply({ remote: { inbox: { dir: trimmed || null } } })
+    setEditing(false)
+    void refreshScopedRemoteData(scope, scopeKey)
+  }
 
   return (
     <div className={readOnly ? 'ui-sg-row ks-disabled-row' : 'ui-sg-row'}>
       <span className="ui-sg-label">
         <b>{t('remote.inbox.dir.name')}</b>
-        <small>
-          <span className="ks-mono-chip" title={inbox.resolvedDir}>
-            {displayDir}
+        {editing ? (
+          <span className="mt-1.5 flex flex-wrap items-center gap-1.5">
+            <SetInput
+              value={draftDir}
+              placeholder={inbox.defaultDir}
+              aria-label={t('remote.inbox.dir.name')}
+              className="min-w-56 flex-1 font-mono text-xs"
+              onChange={(event) => setDraftDir(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') {
+                  event.preventDefault()
+                  void saveRemoteDir()
+                } else if (event.key === 'Escape') {
+                  setEditing(false)
+                }
+              }}
+            />
+            <SetButton variant="primary" size="sm" onClick={() => void saveRemoteDir()}>
+              {t('remote.inbox.dir.save')}
+            </SetButton>
+            <SetButton variant="ghost" size="sm" onClick={() => setEditing(false)}>
+              {t('remote.inbox.dir.cancel')}
+            </SetButton>
           </span>
-          {inbox.freeBytes !== null && (
-            <>
-              {' · '}
-              {t('remote.inbox.dir.freeSpace', { size: formatStorageBytes(inbox.freeBytes) })}
-            </>
-          )}
-        </small>
+        ) : (
+          <small>
+            <span className="ks-mono-chip" title={inbox.resolvedDir}>
+              {displayDir}
+            </span>
+            {inbox.freeBytes !== null && (
+              <>
+                {' · '}
+                {t('remote.inbox.dir.freeSpace', { size: formatStorageBytes(inbox.freeBytes) })}
+              </>
+            )}
+          </small>
+        )}
       </span>
       <span className="ui-sg-control">
-        <ControlError error={error} />
-        {!readOnly && (
+        <ControlError error={error ?? applyError} />
+        {!readOnly && !editing && (
           <span className="ks-inline-actions">
             <SetButton
               variant="secondary"
               size="sm"
-              loading={busy}
-              onClick={() => {
-                setError(null)
-                void chooseLocalInboxDir().catch((err: unknown) => setError(errorMessage(err)))
-              }}
+              icon={<Icon icon={FolderOpenIcon} size={13} />}
+              onClick={() => setBrowserOpen(true)}
             >
-              {t('remote.inbox.dir.change')}
+              {t('hosts.page.files.browse')}
             </SetButton>
-            <button
-              type="button"
-              className="ui-as-icon-btn"
-              aria-label={t('remote.inbox.dir.openInManager', { manager: fileManagerName() })}
-              title={t('remote.inbox.dir.openInManager', { manager: fileManagerName() })}
-              onClick={() => {
-                setError(null)
-                void openLocalInboxDir().catch((err: unknown) => setError(errorMessage(err)))
-              }}
-            >
-              <Icon icon={Folder01Icon} size={15} />
-            </button>
+            {canOpenClientTunnels && scope.hostId && (
+              <SetButton
+                variant="primary"
+                size="sm"
+                icon={<Icon icon={FileUploadIcon} size={13} />}
+                onClick={() => {
+                  setError(null)
+                  void uploadHostFiles(scope.hostId!).catch((err: unknown) =>
+                    setError(errorMessage(err)),
+                  )
+                }}
+              >
+                {t('remote.inbox.sendFile')}
+              </SetButton>
+            )}
+            {isLocalHost ? (
+              <>
+                <SetButton
+                  variant="secondary"
+                  size="sm"
+                  loading={busy}
+                  onClick={() => {
+                    setError(null)
+                    void chooseLocalInboxDir().catch((err: unknown) => setError(errorMessage(err)))
+                  }}
+                >
+                  {t('remote.inbox.dir.change')}
+                </SetButton>
+                <button
+                  type="button"
+                  className="ui-as-icon-btn"
+                  aria-label={t('remote.inbox.dir.openInManager', { manager: fileManagerName() })}
+                  title={t('remote.inbox.dir.openInManager', { manager: fileManagerName() })}
+                  onClick={() => {
+                    setError(null)
+                    void openLocalInboxDir().catch((err: unknown) => setError(errorMessage(err)))
+                  }}
+                >
+                  <Icon icon={Folder01Icon} size={15} />
+                </button>
+              </>
+            ) : (
+              <SetButton
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  setDraftDir(inbox.isCustomDir ? inbox.resolvedDir : '')
+                  setEditing(true)
+                }}
+              >
+                {t('remote.inbox.dir.change')}
+              </SetButton>
+            )}
           </span>
         )}
       </span>
+      <HostFileBrowserDialog
+        open={browserOpen}
+        onOpenChange={setBrowserOpen}
+        hostId={scope.hostId}
+        hostName={hostName}
+      />
     </div>
   )
 }
 
-/** 文件收件箱接收前弹窗确认开关行。 */
+/** File inbox receive confirmation switch row. */
 export function InboxConfirmRow() {
   const { t } = useTranslation('settings')
   const { readOnly, snapshot } = useScopedRemoteData()
@@ -254,7 +648,7 @@ export function InboxConfirmRow() {
   )
 }
 
-/** 文件收件箱最低剩余磁盘空间保护下拉选择行。 */
+/** File inbox minimum free disk space guard selector row. */
 export function InboxMinFreeRow() {
   const { t } = useTranslation('settings')
   const { readOnly, snapshot } = useScopedRemoteData()
@@ -296,10 +690,10 @@ export function InboxMinFreeRow() {
   )
 }
 
-/** 最近接收文件摘要行（仅本机且存在最近接收记录时展示）。 */
+/** Most recently received file summary row. */
 export function InboxRecentRow() {
   const { t } = useTranslation('settings')
-  const { readOnly, snapshot } = useScopedRemoteData()
+  const { readOnly, isLocalHost, snapshot } = useScopedRemoteData()
   const now = useNow()
   const [error, setError] = useState<string | null>(null)
   const latest = snapshot.inbox.recent[0]
@@ -333,26 +727,29 @@ export function InboxRecentRow() {
       </span>
       <span className="ui-sg-control">
         <ControlError error={error} />
-        <SetButton
-          variant="ghost"
-          size="sm"
-          onClick={() => {
-            setError(null)
-            void openLocalInboxDir().catch((err: unknown) => setError(errorMessage(err)))
-          }}
-        >
-          {t('remote.inbox.recent.openDir')}
-        </SetButton>
+        {isLocalHost && (
+          <SetButton
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              setError(null)
+              void openLocalInboxDir().catch((err: unknown) => setError(errorMessage(err)))
+            }}
+          >
+            {t('remote.inbox.recent.openDir')}
+          </SetButton>
+        )}
       </span>
     </div>
   )
 }
 
-/** 远程查看其他主机时位于端口隧道/收件箱下方的柔和只读安全边界提示（无彩色左竖条）。 */
+/** Soft read-only banner shown only for legacy hosts that do not yet support `remoteDataControl`. */
 export function RemoteDataReadOnlyNote() {
   const { t } = useTranslation('settings')
   const { hostId } = useHostScope()
-  if (!isRemoteDataReadOnly(isWeb, hostId)) return null
+  const supportsRemoteControl = useHostHas('remoteDataControl') === true
+  if (!isRemoteDataReadOnly(isWeb, hostId, supportsRemoteControl)) return null
   return (
     <div className="ks-readonly-note" role="note">
       <Icon icon={SquareLock02Icon} size={15} />

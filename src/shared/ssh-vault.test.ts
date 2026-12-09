@@ -6,13 +6,16 @@ import {
   isValidSshAlias,
   isValidSshUsername,
   MAX_SSH_ALIAS_CHARS,
+  MIN_SSH_LOCAL_FORWARD_PORT,
   normalizeSshAgentSocketPath,
+  normalizeSshForwardRemoteHost,
   parseSshCsvBatch,
   resolveSshTargets,
   sshAliasErrorMessage,
   validateJumpChain,
   validateSshAlias,
   validateSshCommand,
+  validateSshForwardLocalPort,
   type ManagedSshServer,
   type SshAliasError,
 } from './ssh-vault'
@@ -271,5 +274,49 @@ describe('ssh-vault shared helpers', () => {
     ).toBe('~/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock')
     expect(normalizeSshAgentSocketPath("'~/.1password/agent.sock'")).toBe('~/.1password/agent.sock')
     expect(normalizeSshAgentSocketPath('~/.1password/agent.sock')).toBe('~/.1password/agent.sock')
+  })
+
+  it('strictly allows only remote loopback hosts for SSH port forwarding', () => {
+    expect(normalizeSshForwardRemoteHost(undefined)).toBe('127.0.0.1')
+    expect(normalizeSshForwardRemoteHost('')).toBe('127.0.0.1')
+    expect(normalizeSshForwardRemoteHost('  ')).toBe('127.0.0.1')
+    expect(normalizeSshForwardRemoteHost('127.0.0.1')).toBe('127.0.0.1')
+    expect(normalizeSshForwardRemoteHost(' 127.0.0.1 ')).toBe('127.0.0.1')
+    expect(normalizeSshForwardRemoteHost('::1')).toBe('::1')
+    expect(normalizeSshForwardRemoteHost('[::1]')).toBe('::1')
+    expect(normalizeSshForwardRemoteHost('localhost')).toBe('localhost')
+    expect(normalizeSshForwardRemoteHost('LOCALHOST')).toBe('localhost')
+
+    // 严防内网穿透：任何非回环 IP、通配地址、云元数据地址与域名一律拒绝。
+    for (const bad of [
+      '0.0.0.0',
+      '::',
+      '127.0.0.2',
+      '10.0.0.5',
+      '172.16.0.1',
+      '192.168.1.10',
+      '169.254.169.254',
+      '[::ffff:10.0.0.1]',
+      'internal.service.local',
+      'localhost.evil.com',
+      '127.0.0.1\n10.0.0.1',
+    ]) {
+      expect(normalizeSshForwardRemoteHost(bad), `should reject ${bad}`).toBeNull()
+    }
+  })
+
+  it('validates optional local forward port against privileged and out-of-range values', () => {
+    expect(validateSshForwardLocalPort(undefined)).toBeNull()
+    expect(validateSshForwardLocalPort(0)).toBeNull()
+    expect(validateSshForwardLocalPort(MIN_SSH_LOCAL_FORWARD_PORT)).toBeNull()
+    expect(validateSshForwardLocalPort(3000)).toBeNull()
+    expect(validateSshForwardLocalPort(65535)).toBeNull()
+
+    expect(validateSshForwardLocalPort(80)).toMatch(/1024/)
+    expect(validateSshForwardLocalPort(443)).toMatch(/1024/)
+    expect(validateSshForwardLocalPort(1023)).toMatch(/1024/)
+    expect(validateSshForwardLocalPort(-1)).toMatch(/1024/)
+    expect(validateSshForwardLocalPort(65536)).toMatch(/65535/)
+    expect(validateSshForwardLocalPort(3000.5)).toMatch(/integer/i)
   })
 })

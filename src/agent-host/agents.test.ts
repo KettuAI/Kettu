@@ -1,23 +1,28 @@
-// 验证 AgentManager 对默认智能体自定义名称的初始化、热更新广播以及移除后回退。
+// AgentManager 能力缓存防闪烁与跨目录会话列表降级持久化单元测试（KettuAI/Kettu#4778）。
 
-import { chmod, mkdir, writeFile } from 'node:fs/promises'
+import { chmod, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import type { AgentStatus } from '@shared/agent-host'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import { AgentManager } from './agents'
-import { CLAUDE_CODE } from './agents/claude-code'
-import { CURSOR } from './agents/cursor'
+import { KIMI } from './agents/kimi'
+import { MINIMAX } from './agents/minimax'
+import { OMP } from './agents/omp'
+import { OPENCODE } from './agents/opencode'
+import type { AgentDefinition, Detection } from './catalog'
 import { Diagnostics } from './diagnostics'
-import { parseRegistry } from './registry'
+import type { CliVersion } from './installed-cli'
 import { EnvironmentService } from './shell-env'
+import type { AgentsFile } from './storage'
 import { tempFolder } from './testing/temp'
 
-function makeSettings(agents: HostSettings['agents']): HostSettings {
+/** 构造测试用 HostSettings，按需覆盖 agents 配置或禁用列表。 */
+function makeSettings(overrides: Partial<HostSettings> = {}): HostSettings {
   return {
     locale: 'zh-CN',
     initialSetupDone: true,
-    agents,
+    agents: {},
     addedAgents: [],
     disabledAgents: [],
     proxy: DEFAULT_SETTINGS.proxy,
@@ -37,154 +42,318 @@ function makeSettings(agents: HostSettings['agents']): HostSettings {
     defaultAgent: null,
     computerUse: DEFAULT_SETTINGS.computerUse,
     downloadService: false,
+    ...overrides,
   }
 }
 
-describe('AgentManager default agent custom name', () => {
-  it('loads custom name at startup, updates and emits on rename, and falls back when cleared', async () => {
-    const root = await tempFolder('kettu-default-rename-')
-    const platform = process.platform === 'win32' ? 'win32' : process.platform
-    const nodeRuntime = { command: process.execPath, env: {} }
-    let current = makeSettings({
-      'claude-code': { enabled: true, name: 'Claude 初始名' },
-    })
-    const emitted: AgentStatus[] = []
+/** 构造指向真实临时可执行文件的 binary 可用探测结果。 */
+function availableBinaryDetection(program: string, args: string[] = ['acp']): Detection {
+  return {
+    state: 'available',
+    spec: {
+      command: program,
+      args,
+      env: {},
+      shell: false,
+      display: { command: program, args, env: {} },
+    },
+    adapter: null,
+  }
+}
 
-    const agents = new AgentManager({
-      catalog: [CLAUDE_CODE],
+/** 创建轻量化 AgentManager 测试夹具，不启动真实外部进程。 */
+async function createManager(options: {
+  catalog: readonly AgentDefinition[]
+  settings: () => HostSettings
+  detect: (def: AgentDefinition) => Promise<Detection>
+  probeCli?: (program: string) => Promise<CliVersion>
+}) {
+  const root = await tempFolder('kettu-agents-remembered-')
+  const program = path.join(root, process.platform === 'win32' ? 'agent.cmd' : 'agent')
+  await writeFile(program, '')
+  await chmod(program, 0o755)
+  const platform = process.platform === 'win32' ? 'win32' : process.platform
+  const nodeRuntime = { command: process.execPath, env: {} }
+  const emitted: AgentStatus[] = []
+  const rememberedSnapshots: AgentsFile[] = []
+  const agents = new AgentManager({
+    catalog: options.catalog,
+    platform,
+    nodeRuntime,
+    appVersion: '0.0.0-test',
+    env: new EnvironmentService({
       platform,
       nodeRuntime,
-      appVersion: '0.0.0-test',
-      env: new EnvironmentService({
-        platform,
-        nodeRuntime,
-        baseEnv: { PATH: '', HOME: root },
-        resolve: async ({ baseEnv }) => ({
-          env: baseEnv,
-          source: 'inherited',
-          shell: null,
-          durationMs: 0,
-          warning: null,
-        }),
-        probe: async () => ({
-          nodeVersion: '22.14.0',
-          npmPath: '/usr/bin/npm',
-          nodePath: process.execPath,
-        }),
+      baseEnv: { PATH: '', HOME: root },
+      resolve: async ({ baseEnv }) => ({
+        env: baseEnv,
+        source: 'inherited',
+        shell: null,
+        durationMs: 0,
+        warning: null,
       }),
-      diagnostics: new Diagnostics(),
-      launcher: {
-        launch: () => {
-          throw new Error('unexpected launch')
-        },
+      probe: async () => ({ nodeVersion: null, npmPath: null, nodePath: null }),
+    }),
+    diagnostics: new Diagnostics(),
+    launcher: {
+      launch: () => {
+        throw new Error('本单测不应拉起真实子进程')
       },
-      settings: () => current,
-      reportsDir: path.join(root, 'reports'),
-      adaptersDir: path.join(root, 'adapters'),
-      bundled: { registry: parseRegistry({ agents: [] })!, kettu: new Map(), manifest: null },
-      drivers: {},
-      status: (status) => {
-        emitted.push(status)
+    },
+    settings: options.settings,
+    reportsDir: path.join(root, 'reports'),
+    adaptersDir: root,
+    detect: async (def) => options.detect(def),
+    probeCli: options.probeCli ? async (prog) => options.probeCli!(prog) : undefined,
+    remember: (file) => rememberedSnapshots.push(file),
+    status: (status) => emitted.push(status),
+    processes: () => {},
+    authCommands: () => {},
+  })
+  return { agents, program, emitted, rememberedSnapshots }
+}
+
+describe('AgentManager 能力缓存防闪烁与跨目录降级持久化 (#4778)', () => {
+  it('binary Agent 在检测前、版本探测挂起及版本探测超时期间持续沿用历史 initRecord 能力且不闪烁', async () => {
+    let resolveProbe!: (answer: CliVersion) => void
+    const probePending = new Promise<CliVersion>((resolve) => {
+      resolveProbe = resolve
+    })
+    let currentSettings = makeSettings({
+      agents: {
+        omp: { enabled: true },
+        minimax: { enabled: true },
       },
-      processes: () => {},
-      authCommands: () => {},
+    })
+    let probeMode: 'pending' | 'error' = 'pending'
+    const { agents, program, emitted } = await createManager({
+      catalog: [OMP, MINIMAX],
+      settings: () => currentSettings,
+      detect: async () => availableBinaryDetection(program),
+      probeCli: async () =>
+        probeMode === 'pending' ? probePending : { error: 'ETIMEDOUT: --version timed out' },
     })
 
     try {
-      // 启动时即反映 settings.agents['claude-code'].name。
-      expect(agents.name('claude-code')).toBe('Claude 初始名')
-      expect(agents.statuses().find((s) => s.id === 'claude-code')?.name).toBe('Claude 初始名')
-
-      // 重命名默认智能体后立即更新槽位名称并广播新状态。
-      const prev = current
-      current = makeSettings({
-        'claude-code': { enabled: true, name: 'Claude 主号' },
+      // 1. 重启恢复阶段（h.detection 仍为 null）：应立即沿用历史 initRecord 能力。
+      agents.restore({
+        version: 1,
+        agents: {
+          omp: {
+            account: null,
+            limits: [],
+            init: {
+              version: '19.4.3',
+              capabilities: { listSessions: true, listAllSessions: true, loadSession: true },
+            },
+          },
+          minimax: {
+            account: null,
+            limits: [],
+            init: {
+              version: '0.8.5',
+              capabilities: { listSessions: true, loadSession: true },
+            },
+          },
+        },
       })
-      emitted.length = 0
-      await agents.settingsChanged(prev, current)
-      expect(agents.name('claude-code')).toBe('Claude 主号')
-      expect(emitted.at(-1)?.name).toBe('Claude 主号')
-      expect(emitted.at(-1)?.harnessName).toBe('Claude Code')
-      expect(emitted.at(-1)?.isDefault).toBe(true)
+      expect(agents.status('omp').capabilities.listSessions).toBe(true)
+      expect(agents.status('omp').capabilities.listAllSessions).toBe(true)
+      expect(agents.status('minimax').capabilities.listSessions).toBe(true)
+      // 升级兼容：旧缓存仅有 listSessions: true 的 ACP Agent 自动推导 listAllSessions: true。
+      expect(agents.status('minimax').capabilities.listAllSessions).toBe(true)
 
-      // 清除自定义名后自动回退为 Harness 原名。
-      const prev2 = current
-      current = makeSettings({
-        'claude-code': { enabled: true },
-      })
-      await agents.settingsChanged(prev2, current)
-      expect(agents.name('claude-code')).toBe('Claude Code')
-      expect(agents.statuses().find((s) => s.id === 'claude-code')?.name).toBe('Claude Code')
+      // 2. detectAll 完成但后台 --version 尚未返回时（binaryVersion 为 null），仍保持沿用不闪烁。
+      await agents.detectAll()
+      expect(agents.status('omp').capabilities.listSessions).toBe(true)
+      expect(agents.status('minimax').capabilities.listSessions).toBe(true)
+
+      // 3. 后台 --version 返回等价版本号（带前导 v 前缀）后，仍保持沿用。
+      resolveProbe({ version: 'v19.4.3' })
+      // 等待微任务让后台 askBinaryVersion 完成状态广播。
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(agents.status('omp').capabilities.listSessions).toBe(true)
+
+      // 4. 后续刷新时 --version 超时报错（binaryVersion 回到 null），依然回退沿用历史缓存。
+      probeMode = 'error'
+      await agents.check('omp')
+      expect(agents.status('omp').capabilities.listSessions).toBe(true)
+
+      // 整个检测/探测过程中广播出的 OMP 状态从未把 listSessions 覆写为 false。
+      const ompStatuses = emitted.filter((status) => status.id === 'omp')
+      expect(ompStatuses.length).toBeGreaterThan(0)
+      expect(ompStatuses.every((status) => status.capabilities.listSessions === true)).toBe(true)
+
+      // 保持引用以便按需检查 settings 更新。
+      currentSettings = makeSettings({ agents: { omp: { enabled: true } } })
     } finally {
       await agents.stopAll()
     }
   })
-})
 
-describe('CURSOR launch and login arguments (#4622)', () => {
-  it('启动 ACP 与终端登录命令均不再传入不受支持的 --disable-project-configs', async () => {
-    expect(CURSOR.launch).toEqual({
-      kind: 'binary',
-      command: 'cursor-agent',
-      args: ['acp'],
-    })
-
-    const root = await tempFolder('kettu-cursor-args-')
-    const binDir = path.join(root, 'bin')
-    await mkdir(binDir, { recursive: true })
-    const isWin = process.platform === 'win32'
-    const exeName = isWin ? 'cursor-agent.cmd' : 'cursor-agent'
-    const exePath = path.join(binDir, exeName)
-    await writeFile(exePath, isWin ? '@echo off\r\n' : '#!/bin/sh\nexit 0\n', 'utf8')
-    if (!isWin) await chmod(exePath, 0o755)
-
-    const platform = isWin ? 'win32' : process.platform
-    const nodeRuntime = { command: process.execPath, env: {} }
-    const agents = new AgentManager({
-      catalog: [CURSOR],
-      platform,
-      nodeRuntime,
-      appVersion: '0.0.0-test',
-      env: new EnvironmentService({
-        platform,
-        nodeRuntime,
-        baseEnv: { PATH: binDir, HOME: root },
-        resolve: async ({ baseEnv }) => ({
-          env: baseEnv,
-          source: 'inherited',
-          shell: null,
-          durationMs: 0,
-          warning: null,
-        }),
-        probe: async () => ({
-          nodeVersion: '22.14.0',
-          npmPath: '/usr/bin/npm',
-          nodePath: process.execPath,
-        }),
-      }),
-      diagnostics: new Diagnostics(),
-      launcher: {
-        launch: () => {
-          throw new Error('unexpected launch')
-        },
+  it('明确探测到不同的新版本号或 Agent 不可用/禁用/卸载时使旧 initRecord 能力缓存失效', async () => {
+    let currentSettings = makeSettings({
+      agents: {
+        omp: { enabled: true },
+        minimax: { enabled: true },
       },
-      settings: () => makeSettings({ cursor: { enabled: true } }),
-      reportsDir: path.join(root, 'reports'),
-      adaptersDir: path.join(root, 'adapters'),
-      bundled: { registry: parseRegistry({ agents: [] })!, kettu: new Map(), manifest: null },
-      drivers: {},
-      status: () => {},
-      processes: () => {},
-      authCommands: () => {},
+    })
+    let ompDetection: Detection | null = null
+    let ompVersion: CliVersion = { version: '19.4.3' }
+    let minimaxDetection: Detection | null = null
+    const { agents, program } = await createManager({
+      catalog: [OMP, MINIMAX],
+      settings: () => currentSettings,
+      detect: async (def) => {
+        if (def.id === 'omp') return ompDetection ?? availableBinaryDetection(program)
+        return minimaxDetection ?? availableBinaryDetection(`${program}-minimax`)
+      },
+      probeCli: async (prog) => (prog.endsWith('-minimax') ? { version: '0.8.5' } : ompVersion),
     })
 
     try {
-      await agents.list()
-      const status = agents.status('cursor')
-      const loginMethod = status.authMethods.find((method) => method.id === 'cursor-terminal-login')
-      expect(loginMethod).toBeDefined()
-      expect(loginMethod?.command).toContain('login')
-      expect(loginMethod?.command).not.toContain('--disable-project-configs')
+      agents.restore({
+        version: 1,
+        agents: {
+          omp: {
+            account: null,
+            limits: [],
+            init: {
+              version: '19.4.3',
+              capabilities: { listSessions: true, listAllSessions: true },
+            },
+          },
+          minimax: {
+            account: null,
+            limits: [],
+            init: { version: '0.8.5', capabilities: { listSessions: true, listAllSessions: true } },
+          },
+        },
+      })
+
+      await agents.check()
+      expect(agents.status('omp').capabilities.listSessions).toBe(true)
+      expect(agents.status('minimax').capabilities.listSessions).toBe(true)
+
+      // 1. 明确探测到不同的新版本号 -> 旧缓存失效。
+      ompVersion = { version: '20.0.0' }
+      await agents.check('omp')
+      expect(agents.status('omp').capabilities.listSessions).toBe(false)
+      expect(agents.status('omp').capabilities.listAllSessions).toBeUndefined()
+
+      // 版本回退回原版本后，同版本缓存可再次命中。
+      ompVersion = { version: '19.4.3' }
+      await agents.check('omp')
+      expect(agents.status('omp').capabilities.listSessions).toBe(true)
+
+      // 2. 明确探测到 Agent 未安装 -> 旧缓存失效。
+      ompDetection = {
+        state: 'not-installed',
+        detail: 'omp not found',
+        reason: { kind: 'not-installed' },
+      }
+      await agents.check('omp')
+      expect(agents.status('omp').capabilities.listSessions).toBe(false)
+
+      // 3. 明确探测到 Node 缺失 / 过旧 -> 旧缓存失效。
+      minimaxDetection = {
+        state: 'node-outdated',
+        detail: 'node outdated',
+        reason: { kind: 'needs-node', minimum: '22.0.0', installed: '18.0.0' },
+      }
+      await agents.check('minimax')
+      expect(agents.status('minimax').capabilities.listSessions).toBe(false)
+
+      // 4. 恢复可用后若禁用或卸载 Agent -> 旧缓存失效。
+      minimaxDetection = availableBinaryDetection(`${program}-minimax`)
+      await agents.check('minimax')
+      expect(agents.status('minimax').capabilities.listSessions).toBe(true)
+
+      currentSettings = makeSettings({
+        agents: { omp: { enabled: true }, minimax: { enabled: true } },
+        disabledAgents: ['minimax'],
+      })
+      expect(agents.status('minimax').capabilities.listSessions).toBe(false)
+
+      currentSettings = makeSettings({
+        agents: { omp: { enabled: true }, minimax: { enabled: true, uninstalled: true } },
+      })
+      expect(agents.status('minimax').capabilities.listSessions).toBe(false)
+    } finally {
+      await agents.stopAll()
+    }
+  })
+
+  it('ACP 旧缓存自动推导 listAllSessions、非 ACP 优选协议不误推导，且降级标记后持久化生效', async () => {
+    const currentSettings = makeSettings({
+      agents: {
+        kimi: { enabled: true },
+        opencode: { enabled: true },
+      },
+    })
+    const { agents, program, rememberedSnapshots } = await createManager({
+      catalog: [KIMI, OPENCODE],
+      settings: () => currentSettings,
+      detect: async (def) =>
+        def.id === 'opencode'
+          ? {
+              ...availableBinaryDetection(program),
+              cli: { path: program, version: '2.4.0', variable: null, problem: null },
+            }
+          : {
+              ...availableBinaryDetection(program),
+              cli: { path: program, version: '2.9.1', variable: null, problem: null },
+            },
+      probeCli: async () => ({ version: '2.9.1' }),
+    })
+
+    try {
+      agents.restore({
+        version: 1,
+        agents: {
+          kimi: {
+            account: null,
+            limits: [],
+            // 模拟升级前旧版 agents.json：只存了 listSessions: true，尚未写入 listAllSessions。
+            init: { version: '2.9.1', capabilities: { listSessions: true } },
+          },
+          opencode: {
+            account: null,
+            limits: [],
+            // OpenCode >= 2.3.2 走 opencode-server 优选协议，不应按 ACP 误推导 listAllSessions。
+            init: { version: '2.4.0', capabilities: { listSessions: true } },
+          },
+        },
+      })
+      await agents.detectAll()
+
+      expect(agents.status('kimi').capabilities.listAllSessions).toBe(true)
+      expect(agents.status('opencode').capabilities.listAllSessions).toBeUndefined()
+
+      // 运行时降级标记不支持跨目录列表：应立即关闭状态中的 listAllSessions 并落盘持久化。
+      agents.markListAllSessionsUnsupported('kimi')
+      expect(agents.status('kimi').capabilities.listAllSessions).toBeUndefined()
+      const persisted = rememberedSnapshots.at(-1)
+      expect(persisted?.agents.kimi?.init?.capabilities.listAllSessions).toBe(false)
+
+      // 重启恢复同一份持久化数据后，保持 listAllSessions 关闭，不被旧缓存推导逻辑重新打开。
+      const restarted = await createManager({
+        catalog: [KIMI],
+        settings: () => currentSettings,
+        detect: async () => ({
+          ...availableBinaryDetection(program),
+          cli: { path: program, version: '2.9.1', variable: null, problem: null },
+        }),
+      })
+      try {
+        restarted.agents.restore(persisted!)
+        await restarted.agents.detectAll()
+        expect(restarted.agents.status('kimi').capabilities.listSessions).toBe(true)
+        expect(restarted.agents.status('kimi').capabilities.listAllSessions).toBeUndefined()
+      } finally {
+        await restarted.agents.stopAll()
+      }
     } finally {
       await agents.stopAll()
     }

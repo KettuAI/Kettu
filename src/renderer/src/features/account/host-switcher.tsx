@@ -8,26 +8,75 @@ import { Icon, MenuList, Popover, type MenuItem } from '@renderer/components/aff
 import { connectionText, routeName } from '@renderer/features/settings/host-text'
 import { HostIcon } from '@renderer/features/settings/remote-parts'
 import { systemLogoOf } from '@renderer/features/settings/remote-text'
-import { formatShortcut, isMod, isWeb, platform } from '@renderer/lib/platform'
+import { formatShortcut, isHosted, isMod, isWeb, platform } from '@renderer/lib/platform'
 import { useClock, useNow } from '@renderer/lib/use-now'
 import { switchHost } from '@renderer/stores/host-switch'
-import { isAway, useOtherHosts, type OtherHost } from '@renderer/stores/hosts'
+import { useOtherHosts, type OtherHost } from '@renderer/stores/hosts'
 import { useOverlayPresence } from '@renderer/stores/overlays'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
-import { openSettings, THIS_COMPUTER, useViewStore } from '@renderer/stores/view'
-import { chosenHost } from './model'
+import { ONLINE_HOSTS, openSettings, THIS_COMPUTER, useViewStore } from '@renderer/stores/view'
+import { useWebHostStore } from '@renderer/stores/web-host'
+import {
+  buildDesktopHostMenuPlan,
+  resolveDesktopSwitcherState,
+  resolveHostedHostBadge,
+  resolveHostShortcutChoice,
+  resolveHostSwitcherMode,
+  type HostDotState,
+  type HostNoteKind,
+} from './host-switcher-model'
 import { useThisComputerName } from './use-account'
 
-type DotState = 'online' | 'connecting'
-
 /**
- * The host this window controls, at the top of the sidebar while there is more than one: App
- * Shell's workspace button, opening the hosts with Mod+1 to Mod+9 while open.
+ * 侧边栏顶部的主机标识与切换入口：
+ * - 桌面端常驻显示（单机展示轻量本机栏，展开可看本机状态并进入添加电脑；多机提供完整切换与 Mod+1..9 快捷键）；
+ * - 托管 Web 端常驻只读主机标识（当前所连主机名 + OS 图标 + 连接态）；
+ * - 直连 / 自托管中继 Web 端已在左下角显示主机名，顶部保持隐藏避免重复。
  */
 export function HostSwitcher() {
+  const mode = resolveHostSwitcherMode({ isWeb, isHosted, otherHostCount: 0 })
+  if (mode === 'hidden') return null
+  if (mode === 'hosted-readonly') return <HostedHostBadge />
+  return <DesktopHostSwitcher />
+}
+
+/** 托管 Web 端顶部常驻的只读主机标识：展示当前所连远端主机的系统图标、主机名与连接态。 */
+function HostedHostBadge() {
+  const { t: ts } = useTranslation('settings')
+  const webHost = useWebHostStore((s) => s.host)
+  const fallbackName = useThisComputerName()
+  const statusText = useClock((now) => (webHost ? connectionText(ts, webHost, now) : ''))
+
+  const badge = resolveHostedHostBadge({
+    host: webHost,
+    fallbackName,
+    statusText,
+  })
+  const note = noteTextOf(ts, badge.indicator.noteKind)
+
+  return (
+    <span
+      className="ui-as-anchor kettu-host-switcher"
+      data-readonly=""
+      data-away={badge.indicator.away || undefined}
+    >
+      <div className="ui-as-side__workspace" title={badge.title}>
+        <HostTile
+          platform={badge.platform}
+          state={badge.indicator.dotState}
+          away={badge.indicator.away}
+        />
+        <span className="ui-as-side__name">{badge.name}</span>
+        {note && <span className="kettu-host-switcher__note">{note}</span>}
+        {!note && statusText && <span className="sr-only">{statusText}</span>}
+      </div>
+    </span>
+  )
+}
+
+/** 桌面端顶部 HostSwitcher：单机轻量态与多机完整态共用同一按钮槽位，添加主机时布局零跳变。 */
+function DesktopHostSwitcher() {
   const hosts = useOtherHosts()
-  // The web client controls the one host that serves it.
-  if (isWeb || hosts.length === 0) return null
   return <Switcher hosts={hosts} />
 }
 
@@ -39,48 +88,47 @@ function Switcher({ hosts }: { hosts: OtherHost[] }) {
   const [open, setOpen] = useState(false)
   const close = useCallback(() => setOpen(false), [])
 
-  const value = chosenHost(
+  const state = resolveDesktopSwitcherState({
+    hosts,
     filter,
-    hosts.map((h) => h.id),
+    selfName,
+    localPlatform: platform,
+    allHostsLabel: t('hosts.all'),
+    onlineHostsLabel: (count) => t('hosts.onlineCount', { count }),
+  })
+  const { selectedRemote, indicator } = state
+  const awayText = useClock((now) =>
+    selectedRemote && indicator.away ? connectionText(ts, selectedRemote, now) : '',
   )
-  const host = hosts.find((h) => h.id === value) ?? null
-  const away = host !== null && isAway(host.connection)
-  const connecting = host?.connection.state === 'connecting'
-  const awayText = useClock((now) => (host && away ? connectionText(ts, host, now) : ''))
 
-  const name = value === null ? t('hosts.all') : (host?.name ?? selfName)
-  const title =
-    value === null
-      ? t('account.allHostsLine', { count: hosts.length + 1 })
+  const title = state.isAllSelected
+    ? t('account.allHostsLine', { count: hosts.length + 1 })
+    : state.isOnlineSelected
+      ? t('account.onlineHostsTooltip', {
+          label: state.name,
+          names: state.onlineHostNames.join(' · '),
+        })
       : awayText
-        ? `${name} · ${awayText}`
-        : name
-  const note = connecting
-    ? ts('hosts.state.connecting')
-    : away
-      ? ts('hosts.state.offline')
-      : undefined
+        ? `${state.name} · ${awayText}`
+        : state.name
+  const note = noteTextOf(ts, indicator.noteKind)
   const tile =
-    value === null ? (
-      <HostTile icon={<Icon icon={Layers01Icon} size={13} />} />
+    state.isAllSelected || state.isOnlineSelected ? (
+      <HostTile icon={<Icon icon={Layers01Icon} size={13} />} state={indicator.dotState} />
     ) : (
-      <HostTile
-        platform={host?.platform ?? platform}
-        state={host && !away ? (connecting ? 'connecting' : 'online') : undefined}
-      />
+      <HostTile platform={state.platform ?? platform} state={indicator.dotState} />
     )
 
   const onKeyDown = (event: KeyboardEvent<HTMLSpanElement>) => {
     if (!open) {
-      // Arrow Down or Up on the closed button opens the menu, as Enter and Space do.
+      // 关闭态按上下方向键与回车/空格一样展开菜单。
       if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
       event.preventDefault()
       setOpen(true)
       return
     }
-    if (!isMod(event) || event.shiftKey || event.altKey) return
-    const digit = /^Digit([1-9])$/.exec(event.code)?.[1]
-    const choice = digit ? [THIS_COMPUTER, ...hosts.map((h) => h.id)][Number(digit) - 1] : undefined
+    if (!state.isMultiHost || !isMod(event) || event.shiftKey || event.altKey) return
+    const choice = resolveHostShortcutChoice(event.code, hosts)
     if (choice === undefined) return
     event.preventDefault()
     event.stopPropagation()
@@ -91,7 +139,7 @@ function Switcher({ hosts }: { hosts: OtherHost[] }) {
   return (
     <span
       className="ui-as-anchor kettu-host-switcher"
-      data-away={away || undefined}
+      data-away={indicator.away || undefined}
       onKeyDown={onKeyDown}
     >
       <button
@@ -103,18 +151,18 @@ function Switcher({ hosts }: { hosts: OtherHost[] }) {
         onClick={() => setOpen((o) => !o)}
       >
         {tile}
-        <span className="ui-as-side__name">{name}</span>
+        <span className="ui-as-side__name">{state.name}</span>
         {note && <span className="kettu-host-switcher__note">{note}</span>}
         <Icon icon={UnfoldMoreIcon} size={14} />
       </button>
       <Popover open={open} onClose={close} className="ui-as-menu kettu-host-menu">
-        <HostMenu hosts={hosts} value={value} close={close} />
+        <HostMenu hosts={hosts} value={state.value} close={close} />
       </Popover>
     </span>
   )
 }
 
-/** The hosts, mounted only while the menu is open, since their lines count every session. */
+/** 仅在菜单展开时挂载的主机列表，避免常态下重复统计全量会话数。 */
 function HostMenu({
   hosts,
   value,
@@ -132,56 +180,65 @@ function HostMenu({
   useOverlayPresence(true, { dismissible: true })
 
   const pick = (choice: string | null) => () => choose(choice, hosts)
-  const items: MenuItem[] = [
-    {
-      label: selfName,
-      description: t('account.hostLine', {
-        route: t('hosts.thisComputer'),
-        count: counts[SELF] ?? 0,
-      }),
-      logo: <HostTile platform={platform} />,
-      checked: value === THIS_COMPUTER,
-      shortcut: formatShortcut('Mod+1'),
-      onSelect: pick(THIS_COMPUTER),
-    },
-    ...hosts.map((host, index): MenuItem => {
-      const away = isAway(host.connection)
-      const connecting = host.connection.state === 'connecting'
-      return {
-        label: host.name,
-        description:
-          away || connecting
-            ? connectionText(ts, host, now)
-            : t('account.hostLine', { route: routeName(ts, host), count: counts[host.id] ?? 0 }),
-        logo: (
-          <HostTile
-            platform={host.platform}
-            state={connecting ? 'connecting' : away ? undefined : 'online'}
-            away={away}
-          />
-        ),
-        checked: value === host.id,
-        // Mod+N still picks a host away; the row only stops advertising it.
-        shortcut:
-          index < 8 && !away && !connecting ? formatShortcut(`Mod+${index + 2}`) : undefined,
-        onSelect: pick(host.id),
+  const plan = buildDesktopHostMenuPlan({ hosts, value })
+  const items: MenuItem[] = plan.map((entry): MenuItem => {
+    switch (entry.kind) {
+      case 'self':
+        return {
+          label: selfName,
+          description: t('account.hostLine', {
+            route: t('hosts.thisComputer'),
+            count: counts[SELF] ?? 0,
+          }),
+          logo: <HostTile platform={platform} />,
+          checked: entry.checked,
+          shortcut: entry.shortcut ? formatShortcut(entry.shortcut) : undefined,
+          onSelect: entry.selectable ? pick(THIS_COMPUTER) : undefined,
+        }
+      case 'remote': {
+        const { host, indicator } = entry
+        return {
+          label: host.name,
+          description:
+            indicator.away || indicator.connecting
+              ? connectionText(ts, host, now)
+              : t('account.hostLine', { route: routeName(ts, host), count: counts[host.id] ?? 0 }),
+          logo: (
+            <HostTile platform={host.platform} state={indicator.dotState} away={indicator.away} />
+          ),
+          checked: entry.checked,
+          shortcut: entry.shortcut ? formatShortcut(entry.shortcut) : undefined,
+          onSelect: pick(host.id),
+        }
       }
-    }),
-    {
-      label: t('hosts.all'),
-      description: t('account.allHostsLine', { count: hosts.length + 1 }),
-      logo: <HostTile icon={<Icon icon={Layers01Icon} size={13} />} />,
-      checked: value === null,
-      divider: true,
-      onSelect: pick(null),
-    },
-    {
-      label: t('account.addHost'),
-      icon: Add01Icon,
-      divider: true,
-      onSelect: () => openSettings('hosts'),
-    },
-  ]
+      case 'all':
+        return {
+          label: t('hosts.all'),
+          description: t('account.allHostsLine', { count: entry.totalHosts }),
+          logo: <HostTile icon={<Icon icon={Layers01Icon} size={13} />} />,
+          checked: entry.checked,
+          divider: entry.divider,
+          onSelect: pick(null),
+        }
+      case 'online':
+        return {
+          label: t('hosts.onlineCount', { count: entry.onlineHosts }),
+          description: t('account.onlineHostsLine'),
+          logo: <HostTile icon={<Icon icon={Layers01Icon} size={13} />} state="online" />,
+          checked: entry.checked,
+          divider: entry.divider,
+          onSelect: pick(ONLINE_HOSTS),
+        }
+      case 'add':
+        return {
+          label: t('account.addHost'),
+          icon: Add01Icon,
+          divider: entry.divider,
+          onSelect: () => openSettings('hosts'),
+        }
+    }
+  })
+
   return (
     <>
       <span className="ui-as-menu__title">{t('account.hosts')}</span>
@@ -190,7 +247,7 @@ function HostMenu({
   )
 }
 
-/** A host's system on App Shell's logo tile, with a dot at its corner while it is reached. */
+/** 渲染 App Shell 槽位内的主机系统图标，以及可选的在线/连接中角标圆点。 */
 function HostTile({
   platform: system,
   icon,
@@ -199,7 +256,7 @@ function HostTile({
 }: {
   platform?: string
   icon?: ReactNode
-  state?: DotState
+  state?: HostDotState
   away?: boolean
 }) {
   return (
@@ -208,10 +265,19 @@ function HostTile({
       data-logo={system ? (systemLogoOf(system) ?? undefined) : undefined}
       data-away={away || undefined}
     >
-      {icon ?? <HostIcon platform={system ?? platform} />}
+      {icon ?? <HostIcon platform={system ?? ''} />}
       {state && <span aria-hidden className="kettu-host-mark__dot" data-state={state} />}
     </span>
   )
+}
+
+function noteTextOf(
+  ts: ReturnType<typeof useTranslation<'settings'>>['t'],
+  kind: HostNoteKind | undefined,
+): string | undefined {
+  if (kind === 'connecting') return ts('hosts.state.connecting')
+  if (kind === 'offline') return ts('hosts.state.offline')
+  return undefined
 }
 
 function choose(choice: string | null, hosts: readonly OtherHost[]): void {
@@ -219,10 +285,10 @@ function choose(choice: string | null, hosts: readonly OtherHost[]): void {
   switchHost(choice, host?.connection.state === 'connecting')
 }
 
-// This computer's sessions have no host.
+// 本机会话没有远端 hostId。
 const SELF = ''
 
-/** The sessions the sidebar lists, by the host they run on. */
+/** 按所属主机统计侧边栏可见会话数。 */
 function countByHost(byId: Record<string, SessionSummary>): Record<string, number> {
   const counts: Record<string, number> = {}
   for (const summary of Object.values(byId)) {

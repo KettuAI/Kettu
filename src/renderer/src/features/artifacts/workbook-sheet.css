@@ -56,6 +56,9 @@
   align-items: center;
   gap: 4px;
 }
+.awb-fbar__end:empty {
+  display: none;
+}
 .awb-undo {
   display: inline-grid;
   place-items: center;
@@ -211,7 +214,7 @@
 }
 
 /* The dock clears the sheet tabs. */
-.avs-content:has(.awb) > .avs-dock {
+.avs .avs-content:has(.awb) > .avs-dock {
   bottom: calc(52px + var(--avs-content-b));
 }
 

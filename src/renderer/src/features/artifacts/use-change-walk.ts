@@ -79,6 +79,8 @@ export function useChangeWalk({
 }): {
   /** The last open request the viewer took. */
   request: OpenRequest | null
+  /** A newer non-self version arrived while this viewer was open. */
+  arrived: boolean
   walk: ChangeWalk | null
   /** The place the content is asked to bring into view, until `done`. */
   ask: PlaceAsk | null
@@ -256,6 +258,7 @@ export function useChangeWalk({
 
   return {
     request: askedNow,
+    arrived: arrivedNow !== null && arrivedBy !== undefined && arrivedBy.author !== null,
     walk,
     ask,
     landed: landedFor === landKey,

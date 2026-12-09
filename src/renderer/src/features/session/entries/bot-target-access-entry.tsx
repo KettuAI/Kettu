@@ -9,6 +9,7 @@ import {
   CancelCircleIcon,
   ComputerIcon,
   Folder01Icon,
+  FolderAddIcon,
   Tick02Icon,
   TickDouble02Icon,
 } from '@hugeicons/core-free-icons'
@@ -122,8 +123,11 @@ function BotTargetAccessCard({
   }
 
   const busy = answering !== null || away
+  const registerOnly = entry.registerProjectOnly === true
+  const canPromoteProject =
+    entry.requestedFolder === true && entry.hostId === null && requested !== null
 
-  const submit = async (decision: BotTargetAccessDecision) => {
+  const submit = async (decision: BotTargetAccessDecision, registerProject = false) => {
     if (busy) return
     const projectMode: BotHostProjectMode =
       !requested && whole ? 'all_projects' : 'selected_projects'
@@ -138,7 +142,14 @@ function BotTargetAccessCard({
         sessionId,
         entryId: entry.id,
         decision,
-        ...(decision === 'decline' ? {} : { projectMode, projectPaths, level }),
+        ...(decision === 'decline'
+          ? {}
+          : {
+              projectMode,
+              projectPaths,
+              level,
+              ...(registerProject ? { registerProject: true } : {}),
+            }),
       }),
     )
     if (sent && focused) emitAppEvent({ kind: 'focus-composer' })
@@ -146,15 +157,17 @@ function BotTargetAccessCard({
 
   const place = requested ? `${requested.name} · ${entry.hostName}` : entry.hostName
   const levelWord = t(`bots:grants.levels.${level}`)
-  const action = !requested
-    ? t('bots:targetAccess.wantsHost')
-    : entry.requestedFolder
-      ? askedLevel === 'read'
-        ? t('bots:targetAccess.wantsReadFolder')
-        : t('bots:targetAccess.wantsWriteFolder')
-      : askedLevel === 'read'
-        ? t('bots:targetAccess.wantsRead')
-        : t('bots:targetAccess.wantsWrite')
+  const action = registerOnly
+    ? t('bots:targetAccess.wantsRegisterProject')
+    : !requested
+      ? t('bots:targetAccess.wantsHost')
+      : entry.requestedFolder
+        ? askedLevel === 'read'
+          ? t('bots:targetAccess.wantsReadFolder')
+          : t('bots:targetAccess.wantsWriteFolder')
+        : askedLevel === 'read'
+          ? t('bots:targetAccess.wantsRead')
+          : t('bots:targetAccess.wantsWrite')
 
   return (
     <div ref={card} data-entry-id={entry.id} className={cn('min-w-0', className)}>
@@ -168,26 +181,57 @@ function BotTargetAccessCard({
         }}
         action={action}
         target={levels.length > 1 ? place : `${place} · ${levelWord}`}
-        toolIcon={<Icon icon={requested ? Folder01Icon : ComputerIcon} size={12} />}
+        toolIcon={
+          <Icon
+            icon={registerOnly ? FolderAddIcon : requested ? Folder01Icon : ComputerIcon}
+            size={12}
+          />
+        }
         risk="risky"
         reason={entry.reason || undefined}
         scopes={['once']}
         decision={null}
         onDecisionChange={(next) => {
-          if (next) void submit(next.allow ? 'allow_once' : 'decline')
+          if (!next) return
+          if (!next.allow) {
+            void submit('decline')
+            return
+          }
+          if (registerOnly) {
+            void submit('allow_permanent', true)
+            return
+          }
+          void submit('allow_once')
         }}
         revocable={false}
         disabled={busy}
         trailingActions={
-          <button
-            type="button"
-            className="ui-prc__btn ks-permission__always"
-            disabled={busy}
-            onClick={() => void submit('allow_permanent')}
-          >
-            <Icon icon={TickDouble02Icon} size={14} />
-            {t('bots:targetAccess.allowPermanent')}
-          </button>
+          registerOnly ? undefined : (
+            <>
+              <button
+                type="button"
+                className="ui-prc__btn ks-permission__always"
+                disabled={busy}
+                onClick={() => void submit('allow_permanent')}
+              >
+                <Icon icon={TickDouble02Icon} size={14} />
+                {canPromoteProject
+                  ? t('bots:targetAccess.allowFolderPermanent')
+                  : t('bots:targetAccess.allowPermanent')}
+              </button>
+              {canPromoteProject && (
+                <button
+                  type="button"
+                  className="ui-prc__btn ks-permission__always"
+                  disabled={busy}
+                  onClick={() => void submit('allow_permanent', true)}
+                >
+                  <Icon icon={FolderAddIcon} size={14} />
+                  {t('bots:targetAccess.addAsProjectAndAllow')}
+                </button>
+              )}
+            </>
+          )
         }
         labels={{
           title: (name, what) => (
@@ -199,12 +243,18 @@ function BotTargetAccessCard({
             />
           ),
           risk: () => t('bots:targetAccess.needsGrant'),
-          allow: () => (
-            <>
-              <Icon icon={Tick02Icon} size={14} />
-              {t('bots:targetAccess.allowOnce')}
-            </>
-          ),
+          allow: () =>
+            registerOnly ? (
+              <>
+                <Icon icon={FolderAddIcon} size={14} />
+                {t('bots:targetAccess.addAsProjectAndAllow')}
+              </>
+            ) : (
+              <>
+                <Icon icon={Tick02Icon} size={14} />
+                {t('bots:targetAccess.allowOnce')}
+              </>
+            ),
           deny: (
             <>
               <Icon icon={Cancel01Icon} size={14} />
@@ -323,7 +373,9 @@ function BotTargetAccessLine({ entry, className }: { entry: Entry; className?: s
             t={t}
             i18nKey={
               outcome.decision === 'allow_permanent'
-                ? 'targetAccess.addedLine'
+                ? outcome.promotedProject
+                  ? 'targetAccess.promotedLine'
+                  : 'targetAccess.addedLine'
                 : 'targetAccess.onceLine'
             }
             values={{ name: names, level }}

@@ -12,6 +12,7 @@ import { applyProxy } from '../shell-env'
 import {
   FETCH_REQUEST_BYTES,
   FETCH_RESPONSE_BYTES,
+  createCustomHttpTransport,
   createHttpsTransport,
   formatPluginNetworkError,
   httpsTransport,
@@ -177,6 +178,218 @@ describe('network.fetch', () => {
       )
     }
     expect(transport).not.toHaveBeenCalled()
+  })
+
+  it('放行 WebDAV 的 MKCOL 与 PROPFIND 方法（含 Depth 头与可选请求体）并沿用全部安全限制', async () => {
+    const { run, sent, transport } = setup()
+    const propfindBody =
+      '<?xml version="1.0" encoding="utf-8"?><d:propfind xmlns:d="DAV:"><d:prop><d:getetag/></d:prop></d:propfind>'
+
+    // 支持小写方法名规范化，MKCOL 可不带 body。
+    await run('https://api.example.com/dav/vault/', { method: 'mkcol' })
+    expect(sent[0]).toMatchObject({ method: 'MKCOL', body: null })
+
+    // PROPFIND 支持透传 Depth 等 WebDAV 请求头以及 XML 请求体。
+    await run('https://api.example.com/dav/vault/', {
+      method: 'propfind',
+      headers: { Depth: '1', 'Content-Type': 'application/xml; charset=utf-8' },
+      body: propfindBody,
+    })
+    expect(sent[1]).toMatchObject({ method: 'PROPFIND', body: propfindBody })
+    expect(sent[1]!.headers).toEqual({
+      'user-agent': 'Kettu',
+      'accept-encoding': 'identity',
+      depth: '1',
+      'content-type': 'application/xml; charset=utf-8',
+    })
+
+    // 未在白名单内的其他 WebDAV/HTTP 方法仍应拒绝。
+    for (const method of ['MOVE', 'COPY', 'LOCK', 'UNLOCK', 'PROPPATCH', 'OPTIONS']) {
+      await expect(run('https://api.example.com/dav/vault/', { method }), method).rejects.toThrow(
+        /The method must be one of/,
+      )
+    }
+
+    // 请求体超过 256 KiB 上限时，MKCOL 与 PROPFIND 均应被拒绝。
+    const oversized = 'x'.repeat(FETCH_REQUEST_BYTES + 1)
+    for (const method of ['MKCOL', 'PROPFIND']) {
+      await expect(
+        run('https://api.example.com/dav/vault/', { method, body: oversized }),
+        `${method} oversized body`,
+      ).rejects.toThrow(/larger than 256 KB/)
+    }
+
+    // 连接与代理控制头在 WebDAV 方法下依然严格禁止。
+    for (const headers of [
+      { Host: 'evil.example.net', Depth: '1' },
+      { 'Transfer-Encoding': 'chunked', Depth: '1' },
+      { 'Proxy-Authorization': 'Basic abc', Depth: '0' },
+    ]) {
+      await expect(
+        run('https://api.example.com/dav/vault/', { method: 'PROPFIND', headers }),
+      ).rejects.toThrow(/is set by Kettu/)
+    }
+
+    // 未授权域名与私网/回环/保留内部地址在 MKCOL 与 PROPFIND 下均应被拦截。
+    const internalPerms = [
+      'network:api.example.com',
+      'network:app.localhost',
+      'network:printer.local',
+      'network:*.google.internal',
+    ]
+    for (const method of ['MKCOL', 'PROPFIND']) {
+      await expect(
+        run('https://evil.example.net/dav/', { method }, internalPerms),
+        `${method} unauthorized host`,
+      ).rejects.toThrow(/not among the domains this plugin may reach/)
+      for (const blockedUrl of [
+        'https://127.0.0.1/dav/',
+        'https://10.0.0.1/dav/',
+        'https://169.254.169.254/dav/',
+        'https://[::1]/dav/',
+        'https://app.localhost/dav/',
+        'https://printer.local/dav/',
+        'https://metadata.google.internal/dav/',
+      ]) {
+        await expect(
+          run(blockedUrl, { method, headers: { Depth: '1' } }, internalPerms),
+          `${method} ${blockedUrl}`,
+        ).rejects.toThrow()
+      }
+    }
+
+    expect(transport).toHaveBeenCalledTimes(2)
+  })
+
+  it('在 network.custom 源下通过真实传输层放行 MKCOL / PROPFIND，并校验响应体上限与禁止重定向', async () => {
+    const seen: Array<{
+      method: string
+      url: string
+      headers: IncomingMessage['headers']
+      body: string
+    }> = []
+    const server = createServer((req, res) => {
+      const chunks: Buffer[] = []
+      req.on('data', (chunk: Buffer) => chunks.push(chunk))
+      req.on('end', () => {
+        const entry = {
+          method: req.method ?? '',
+          url: req.url ?? '',
+          headers: req.headers,
+          body: Buffer.concat(chunks).toString('utf8'),
+        }
+        seen.push(entry)
+        if (entry.method === 'MKCOL') {
+          res.writeHead(201, { 'content-type': 'text/plain' })
+          res.end('created')
+          return
+        }
+        if (entry.url === '/dav/oversized') {
+          res.writeHead(207, { 'content-type': 'application/xml' })
+          res.end('x'.repeat(FETCH_RESPONSE_BYTES + 1))
+          return
+        }
+        if (entry.url === '/dav/redirect') {
+          res.writeHead(302, { location: 'https://evil.example.net/dav/' })
+          res.end()
+          return
+        }
+        res.writeHead(207, { 'content-type': 'application/xml; charset=utf-8' })
+        res.end('<d:multistatus xmlns:d="DAV:"><d:response/></d:multistatus>')
+      })
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const { port } = server.address() as AddressInfo
+    const origin = `http://127.0.0.1:${port}`
+    try {
+      const call = networkFetch(httpsTransport, {
+        customOrigins: (id) => (id === 'p-webdav' ? [origin] : []),
+        customTransport: createCustomHttpTransport(),
+      })
+      const ctx = { pluginId: 'p-webdav', permissions: ['network.custom'] }
+
+      const mkcolRes = await call.run(ctx, [`${origin}/dav/kettu/`, { method: 'MKCOL' }])
+      expect(mkcolRes).toMatchObject({ status: 201, body: 'created' })
+
+      const propfindXml = '<d:propfind xmlns:d="DAV:"><d:allprop/></d:propfind>'
+      const propfindRes = await call.run(ctx, [
+        `${origin}/dav/kettu/`,
+        {
+          method: 'PROPFIND',
+          headers: { Depth: '1', 'Content-Type': 'application/xml' },
+          body: propfindXml,
+        },
+      ])
+      expect(propfindRes).toMatchObject({
+        status: 207,
+        body: '<d:multistatus xmlns:d="DAV:"><d:response/></d:multistatus>',
+      })
+      expect(seen[0]).toMatchObject({ method: 'MKCOL', url: '/dav/kettu/', body: '' })
+      expect(seen[1]).toMatchObject({ method: 'PROPFIND', url: '/dav/kettu/', body: propfindXml })
+      expect(seen[1]!.headers.depth).toBe('1')
+
+      // PROPFIND 响应超过 256 KiB 时必须被拒绝。
+      await expect(
+        call.run(ctx, [`${origin}/dav/oversized`, { method: 'PROPFIND', headers: { Depth: '1' } }]),
+      ).rejects.toThrow(/larger than 256 KB/)
+
+      // 收到重定向时绝不自动跟随，原样返回 302 与 location。
+      const redirectRes = (await call.run(ctx, [
+        `${origin}/dav/redirect`,
+        { method: 'PROPFIND', headers: { Depth: '0' } },
+      ])) as { status: number; headers: Record<string, string> }
+      expect(redirectRes.status).toBe(302)
+      expect(redirectRes.headers.location).toBe('https://evil.example.net/dav/')
+
+      // 未获该自定义源授权的其他插件即使拥有 network.custom 也会被拦截。
+      await expect(
+        call.run({ pluginId: 'p-other', permissions: ['network.custom'] }, [
+          `${origin}/dav/kettu/`,
+          { method: 'MKCOL' },
+        ]),
+      ).rejects.toThrow()
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    }
+  })
+
+  it('直连 HTTPS 传输层对解析到私网/回环 IP 的 MKCOL 与 PROPFIND 请求仍执行 SSRF 拦截', async () => {
+    let connections = 0
+    const server = createServer(() => {
+      connections++
+    })
+    server.on('connection', () => connections++)
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const { port } = server.address() as AddressInfo
+    try {
+      const transport = createHttpsTransport({
+        lookup: publicLookup((_hostname, _options, callback) =>
+          callback(null, [{ address: '127.0.0.1', family: 4 }]),
+        ),
+      })
+      const call = networkFetch(transport)
+      const ctx = { pluginId: 'p0123456789ab', permissions: ['network:dav.example.com'] }
+
+      for (const method of ['MKCOL', 'PROPFIND']) {
+        await expect(
+          call.run(ctx, [`https://dav.example.com/vault/`, { method, headers: { Depth: '1' } }]),
+          `${method} via networkFetch`,
+        ).rejects.toThrow('resolves to an address on this computer')
+        await expect(
+          httpsTransport({
+            url: new URL(`https://localhost:${port}/vault/`),
+            method,
+            headers: { depth: '1' },
+            body: null,
+            signal: AbortSignal.timeout(5000),
+          }),
+          `${method} direct localhost`,
+        ).rejects.toThrow('resolves to an address on this computer')
+      }
+      expect(connections).toBe(0)
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    }
   })
 })
 

@@ -23,7 +23,7 @@ import { agentName, agentsOn, useAgentsStore } from '@renderer/stores/agents'
 import { nextRuns, scheduleWords as sharedScheduleWords, validateSchedule } from '@shared/schedule'
 import type { RoutineSignal } from './signal'
 
-export { strongestSignal, type RoutineSignal } from './signal'
+export { runningRoutinesCount, strongestSignal, type RoutineSignal } from './signal'
 
 const MINUTE = 60_000
 const HOUR = 60 * MINUTE
@@ -500,7 +500,7 @@ export function signalText(signal: RoutineSignal): string {
     case 'failed':
       return i18n.t('routines:signal.failed')
     case 'running':
-      return i18n.t('routines:signal.running')
+      return i18n.t('routines:signal.running', { count: signal.count })
     case 'unread':
       return i18n.t('routines:signal.unread')
   }

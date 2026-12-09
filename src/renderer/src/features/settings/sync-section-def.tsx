@@ -3,12 +3,19 @@
 import { useEffect } from 'react'
 import { CloudUploadIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import { resolveSyncPageMode, useConfigSyncStore } from '@renderer/stores/config-sync'
+import { isWeb } from '@renderer/lib/platform'
+import {
+  resolveSyncPageMode,
+  shouldShowOnboardingBackendRow,
+  useConfigSyncStore,
+} from '@renderer/stores/config-sync'
 import { Pill, SettingSwitch } from './controls'
 import type { GroupDef, RowDef, SectionDef } from './model'
 import { SyncDialogsHost } from './sync-dialogs'
 import {
+  SyncAutoTrustHandoffRow,
   SyncBackendRow,
+  SyncExecutableGateRow,
   SyncFreeHeroCard,
   SyncFreePluginBackendRow,
   SyncFreeRelayRow,
@@ -51,6 +58,26 @@ const CORE_DOMAIN_LIST = [
     i18nKey: 'commandsRoles',
   },
   { key: 'plugins', rowId: 'domain-plugins', setting: 'sync.domain-plugins', i18nKey: 'plugins' },
+  { key: 'memory', rowId: 'domain-memory', setting: 'sync.domain-memory', i18nKey: 'memory' },
+  { key: 'secrets', rowId: 'domain-secrets', setting: 'sync.domain-secrets', i18nKey: 'secrets' },
+  {
+    key: 'hosts-network',
+    rowId: 'domain-hosts-network',
+    setting: 'sync.domain-hosts-network',
+    i18nKey: 'hostsNetwork',
+  },
+  {
+    key: 'tasks-board',
+    rowId: 'domain-tasks-board',
+    setting: 'sync.domain-tasks-board',
+    i18nKey: 'tasksBoard',
+  },
+  {
+    key: 'client-prefs',
+    rowId: 'domain-client-prefs',
+    setting: 'sync.domain-client-prefs',
+    i18nKey: 'clientPrefs',
+  },
 ] as const
 
 const OPTIONAL_DOMAIN_LIST = [
@@ -132,7 +159,7 @@ export function useSyncSection(): SectionDef {
     return { ...base, rows }
   }
 
-  // ---- 形态二：Pro 首次开启引导态
+  // ---- 形态二：Pro 或已选定第三方存储后端插件的首次开启引导态
   if (mode === 'onboarding') {
     const heroGroup = group('onboarding-hero', t('sync.onboarding.heroGroup'), {
       unlabeled: true,
@@ -143,6 +170,10 @@ export function useSyncSection(): SectionDef {
         </>
       ),
     })
+    const showBackendPicker = shouldShowOnboardingBackendRow(state)
+    const backendGroup = group('backend', t('sync.backend.group'), {
+      description: t('sync.backend.description'),
+    })
     const howKeyWorksGroup = group('how-key-works', t('sync.onboarding.howKeyGroup'))
     const rows: RowDef[] = [
       {
@@ -151,6 +182,17 @@ export function useSyncSection(): SectionDef {
         group: heroGroup,
         render: () => null,
       },
+      ...(showBackendPicker
+        ? [
+            {
+              id: 'backend',
+              setting: 'sync.backend',
+              group: backendGroup,
+              layout: 'custom' as const,
+              render: () => <SyncBackendRow />,
+            } satisfies RowDef,
+          ]
+        : []),
       {
         id: 'master-key',
         setting: 'sync.master-key',
@@ -290,20 +332,42 @@ export function useSyncSection(): SectionDef {
         />
       ),
     })),
+    ...(!isWeb
+      ? [
+          {
+            id: 'master-key',
+            setting: 'sync.master-key',
+            group: cryptoGroup,
+            layout: 'custom' as const,
+            render: () => <SyncMasterKeyRow />,
+          } satisfies RowDef,
+        ]
+      : []),
     {
-      id: 'master-key',
-      setting: 'sync.master-key',
+      id: 'auto-trust-handoff',
+      setting: 'sync.auto-trust-handoff',
       group: cryptoGroup,
       layout: 'custom',
-      render: () => <SyncMasterKeyRow />,
+      render: () => <SyncAutoTrustHandoffRow />,
     },
     {
-      id: 'snapshots',
-      setting: 'sync.snapshots',
+      id: 'require-executable-gate',
+      setting: 'sync.require-executable-gate',
       group: cryptoGroup,
       layout: 'custom',
-      render: () => <SyncSnapshotsRow />,
+      render: () => <SyncExecutableGateRow />,
     },
+    ...(!isWeb
+      ? [
+          {
+            id: 'snapshots',
+            setting: 'sync.snapshots',
+            group: cryptoGroup,
+            layout: 'custom' as const,
+            render: () => <SyncSnapshotsRow />,
+          } satisfies RowDef,
+        ]
+      : []),
     {
       id: 'backend',
       setting: 'sync.backend',
@@ -311,20 +375,24 @@ export function useSyncSection(): SectionDef {
       layout: 'custom',
       render: () => <SyncBackendRow />,
     },
-    {
-      id: 'relay-push',
-      setting: 'sync.relay-push',
-      group: backendGroup,
-      layout: 'custom',
-      render: () => <SyncRelayPushRow />,
-    },
-    {
-      id: 'reset-vault',
-      setting: 'sync.reset-vault',
-      group: dangerGroup,
-      layout: 'custom',
-      render: () => <SyncResetVaultRow />,
-    },
+    ...(!isWeb
+      ? [
+          {
+            id: 'relay-push',
+            setting: 'sync.relay-push',
+            group: backendGroup,
+            layout: 'custom' as const,
+            render: () => <SyncRelayPushRow />,
+          } satisfies RowDef,
+          {
+            id: 'reset-vault',
+            setting: 'sync.reset-vault',
+            group: dangerGroup,
+            layout: 'custom' as const,
+            render: () => <SyncResetVaultRow />,
+          } satisfies RowDef,
+        ]
+      : []),
   ]
 
   return { ...base, rows }

@@ -10,6 +10,12 @@ import type { PortError } from '../port-rpc'
 /** The welcome's feature for byte streams. */
 export const BYTES_FEATURE = 'bytes'
 
+/** The welcome's feature for arbitrary remote file & directory streaming (`file.read`, `file.archive`, `core:file-transfer`). */
+export const FILE_TRANSFER_FEATURE = 'file-transfer'
+
+/** The welcome's feature for host-wide filesystem browsing and editing (`fs.*`). */
+export const HOST_FS_FEATURE = 'host-fs'
+
 /** 超过该 UTF-8 字节数的纯 JSON RPC 回答在客户端支持 `response-stream` 时改走字节流分块发送。 */
 export const STREAMED_RESPONSE_BYTES = 64 * 1024
 
@@ -24,6 +30,9 @@ export const UPLOAD_IDLE_MS = 60_000
 
 /** Media streams a connection may have open at once. */
 export const MAX_MEDIA_STREAMS = 16
+
+/** File/archive download streams a connection may have open at once on the control lane. */
+export const MAX_FILE_STREAMS = 16
 
 /** The device opens an upload of `size` bytes; its ids are odd, each larger than the last. */
 export interface StreamOpen {
@@ -83,6 +92,54 @@ export type MediaReadResult =
   | { kind: 'not_found' }
   | { kind: 'forbidden' }
   | { kind: 'not_media' }
+
+/**
+ * A device's `file.read`: stream any regular file on the host (absolute, `~/...`, or relative to
+ * `projectPath`), with optional byte range. No extension whitelist or size limit.
+ */
+export interface FileReadParams {
+  path: string
+  projectPath?: string
+  /** The first byte, 0 unless given. */
+  offset?: number
+  /** How many bytes, to the end of the file unless given. */
+  length?: number
+}
+
+export type FileReadResult =
+  | {
+      kind: 'granted'
+      name: string
+      size: number
+      mtimeMs: number
+      offset: number
+      /** The bytes the stream carries, fewer than asked when the file ends first. */
+      length: number
+      bytes: StreamRef
+    }
+  | { kind: 'not_found' }
+  | { kind: 'forbidden' }
+  | { kind: 'is_directory' }
+
+/**
+ * A device's `file.archive`: stream one or more files or directories on the host as a ZIP archive
+ * over the control lane with zero temporary disk copies.
+ */
+export interface FileArchiveParams {
+  paths: string[]
+  projectPath?: string
+  archiveName?: string
+}
+
+export type FileArchiveResult =
+  | {
+      kind: 'granted'
+      archiveName: string
+      entryCount: number
+      bytes: StreamRef
+    }
+  | { kind: 'not_found' }
+  | { kind: 'forbidden' }
 
 /** A forward's connections a device may have open at once, on one session. */
 export const MAX_FORWARDS = 32

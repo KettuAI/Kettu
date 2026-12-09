@@ -1,4 +1,5 @@
-import { useLayoutEffect, useMemo, useState, type RefObject } from 'react'
+import { useLayoutEffect, useRef, useState, type RefObject } from 'react'
+import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import {
   measureTopBarOuterMetrics,
   observeTopBarOuterContainer,
@@ -250,6 +251,16 @@ interface MeasuredHeaderState {
   nonWideTier: Exclude<HeaderTier, 'wide'> | null
 }
 
+function sameHeaderLayout(a: SessionHeaderLayout, b: SessionHeaderLayout): boolean {
+  return (
+    a.tier === b.tier &&
+    a.visibleIds.length === b.visibleIds.length &&
+    a.hiddenIds.length === b.hiddenIds.length &&
+    a.visibleIds.every((id, index) => id === b.visibleIds[index]) &&
+    a.hiddenIds.every((id, index) => id === b.hiddenIds[index])
+  )
+}
+
 /**
  * 观察不受 `compactBar` 内边距影响的 TopBar 外层容器宽度（扣除固定基准内边距、左上角占位区与右侧
  * `.kp-bar-tools`），结合 24px 滞回区间重算会话标题栏密度档位与芯片显隐分布。
@@ -266,10 +277,32 @@ export function useSessionHeaderLayout(
     chips: readonly HeaderChipDescriptor[]
   },
 ): SessionHeaderLayout {
-  const [measured, setMeasured] = useState<MeasuredHeaderState>({
+  const measuredRef = useRef<MeasuredHeaderState>({
     contentWidth: null,
     nonWideTier: null,
   })
+  const inputsRef = useRef({ hasCrumb, hasRoundBadge, chips })
+  const [layout, setLayout] = useState<SessionHeaderLayout>(() =>
+    computeSessionHeaderLayout({
+      contentWidth: null,
+      hasCrumb,
+      hasRoundBadge,
+      chips,
+      previousTier: null,
+    }),
+  )
+
+  useLayoutEffect(() => {
+    inputsRef.current = { hasCrumb, hasRoundBadge, chips }
+    const next = computeSessionHeaderLayout({
+      contentWidth: measuredRef.current.contentWidth,
+      hasCrumb,
+      hasRoundBadge,
+      chips,
+      previousTier: measuredRef.current.nonWideTier,
+    })
+    setLayout((prev) => (sameHeaderLayout(prev, next) ? prev : next))
+  }, [hasCrumb, hasRoundBadge, chips])
 
   useLayoutEffect(() => {
     const group = groupRef.current
@@ -294,32 +327,37 @@ export function useSessionHeaderLayout(
       // 忽略主列折叠或最大化隐藏期间的 0 宽度测量，避免误将滞回档位污染为 `xs`。
       if (metrics.outerWidth <= 0) return
       const nextWidth = computeTopBarContentWidth(metrics)
-      setMeasured((prev) => {
-        const nextTier = nextWidth > 0 ? resolveNonWideTier(nextWidth, prev.nonWideTier) : null
-        if (prev.contentWidth === nextWidth && prev.nonWideTier === nextTier) return prev
-        return { contentWidth: nextWidth, nonWideTier: nextTier }
+      const prev = measuredRef.current
+      const nextTier = nextWidth > 0 ? resolveNonWideTier(nextWidth, prev.nonWideTier) : null
+      if (prev.contentWidth === nextWidth && prev.nonWideTier === nextTier) return
+      measuredRef.current = { contentWidth: nextWidth, nonWideTier: nextTier }
+      const { hasCrumb: curCrumb, hasRoundBadge: curBadge, chips: curChips } = inputsRef.current
+      const next = computeSessionHeaderLayout({
+        contentWidth: nextWidth,
+        hasCrumb: curCrumb,
+        hasRoundBadge: curBadge,
+        chips: curChips,
+        previousTier: nextTier,
       })
+      setLayout((current) => (sameHeaderLayout(current, next) ? current : next))
     }
 
+    const resizeDefer = createShellResizeDeferrer(bar, measure)
     if (typeof ResizeObserver !== 'undefined') {
-      observer = new ResizeObserver(measure)
+      observer = new ResizeObserver(() => {
+        if (resizeDefer.defer()) return
+        measure()
+      })
       observeTopBarOuterContainer(observer, bar)
       const tools = bar.querySelector<HTMLElement>('.kp-bar-tools')
       if (tools) observer.observe(tools)
     }
     measure()
-    return () => observer?.disconnect()
+    return () => {
+      resizeDefer.dispose()
+      observer?.disconnect()
+    }
   }, [groupRef])
 
-  return useMemo(
-    () =>
-      computeSessionHeaderLayout({
-        contentWidth: measured.contentWidth,
-        hasCrumb,
-        hasRoundBadge,
-        chips,
-        previousTier: measured.nonWideTier,
-      }),
-    [measured, hasCrumb, hasRoundBadge, chips],
-  )
+  return layout
 }

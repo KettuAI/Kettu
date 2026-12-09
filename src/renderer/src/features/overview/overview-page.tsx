@@ -10,6 +10,7 @@ import { SegmentedControl } from '@renderer/components/segmented-control'
 import { SettingsStyles } from '@renderer/features/routines/kit'
 import { basename } from '@renderer/lib/format'
 import { hostPath } from '@renderer/lib/host-paths'
+import { useBotsStore } from '@renderer/stores/bots'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { returnedTo, useViewStore } from '@renderer/stores/view'
 import { FlowRow, FlowTable } from './flow-view'
@@ -187,6 +188,7 @@ function Groups({
 }) {
   const { t } = useTranslation('overview')
   const { t: ts } = useTranslation('sidebar')
+  const bots = useBotsStore((s) => s.byId)
   if (by === 'state') {
     return STATES.map((state) => {
       const list = rows.filter((row) => row.state === state)
@@ -204,17 +206,33 @@ function Groups({
       )
     })
   }
-  const projects = new Map<string, OverviewRow[]>()
+  const projects = new Map<string, { name: string; rows: OverviewRow[] }>()
   for (const row of rows) {
-    const scratch = row.kind === 'session' && row.node.summary.scratch
+    if (row.kind === 'session' && row.node.summary.origin === 'bot_main') {
+      const botId = row.node.summary.bot?.botId ?? ''
+      const key = botId ? `bot:${botId}` : row.projectPath
+      const name =
+        (botId ? bots[botId]?.name : undefined) ??
+        row.node.summary.bot?.botName ??
+        basename(hostPath(row.projectPath))
+      const existing = projects.get(key)
+      if (existing) existing.rows.push(row)
+      else projects.set(key, { name, rows: [row] })
+      continue
+    }
+    const scratch =
+      (row.kind === 'session' && row.node.summary.scratch) ||
+      (row.kind === 'routine' && (row.node ? row.node.summary.scratch : row.projectPath === ''))
     const key = scratch ? '' : row.projectPath
-    projects.set(key, [...(projects.get(key) ?? []), row])
+    const name = key === '' ? ts('project.noProject') : basename(hostPath(key))
+    const existing = projects.get(key)
+    if (existing) existing.rows.push(row)
+    else projects.set(key, { name, rows: [row] })
   }
-  return [...projects].map(([path, list]) => {
-    const name = path === '' ? ts('project.noProject') : basename(hostPath(path))
+  return [...projects].map(([key, { name, rows: list }]) => {
     const counts = countByState(list)
     return (
-      <section key={path} aria-label={name}>
+      <section key={key} aria-label={name}>
         <h2 className="k-ov-gh">
           <b>{name}</b>
           <span className="k-ov-roll">

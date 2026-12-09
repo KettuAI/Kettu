@@ -10,25 +10,32 @@ import {
 } from '@shared/bots'
 import { emitAppEvent } from '@renderer/app/events'
 import { Button } from '@renderer/components/ui/button'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { CopyWorkSessionDialog } from '@renderer/features/bots/copy-work-session-dialog'
 import { openBotChat } from '@renderer/features/bots/open-bot-chat'
+import { botWorkExecutionLevel, findBotWorkRequest } from '@renderer/lib/bot-ui-state'
 import { basename } from '@renderer/lib/format'
 import { errorMessage, host } from '@renderer/lib/host'
+import { cn } from '@renderer/lib/utils'
 import { useBotsStore } from '@renderer/stores/bots'
 import { sessionTitle } from '@renderer/stores/sessions'
 import { addDraftQuote, quoteToken } from './composer/draft-quotes'
 import { botDraftId, flushDraft, readDraft, writeDraft } from './composer/drafts'
 import { TurnDots } from './turn-dots'
+import { useSessionView } from './use-thread'
 
 /**
- * Replaces the composer inside a Bot-owned work session: the session is read-only to the user,
- * who can stop it while it runs, message the owning Bot about it, or copy it as their own session.
+ * Replaces the composer inside a Bot-owned work session: the session is watch-only to the user
+ * (separate from the Bot's own execution permission level), who can stop it while it runs,
+ * message the owning Bot about it, or copy it as their own session.
  */
 export function BotWorkBar({ summary }: { summary: SessionSummary }) {
   const { t } = useTranslation('bots')
   const botRef = summary.bot
   const knownBot = useBotsStore((s) => (botRef ? s.byId[botRef.botId] : undefined))
+  const request = useBotsStore((s) => findBotWorkRequest(s.requestsById, summary))
+  const session = useSessionView(summary.id)
   const [stopping, setStopping] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [copyOpen, setCopyOpen] = useState(false)
@@ -42,6 +49,7 @@ export function BotWorkBar({ summary }: { summary: SessionSummary }) {
   }
   const running = isWorkingSessionStatus(summary.status)
   const projectName = summary.scratch ? null : basename(summary.projectPath)
+  const executionLevel = botWorkExecutionLevel(summary.agentId, request, session?.config)
 
   const stop = async () => {
     setStopping(true)
@@ -58,12 +66,10 @@ export function BotWorkBar({ summary }: { summary: SessionSummary }) {
   const tellBot = () => {
     if (!botId) return
     // The chat that handed this work out hears about it; the main chat when that one is gone.
-    const request = Object.values(useBotsStore.getState().requestsById).find(
-      (item) => item.sessionId === summary.id,
-    )
+    const latestRequest = findBotWorkRequest(useBotsStore.getState().requestsById, summary)
     const chatSessionId = knownBot
-      ? request
-        ? botRequestChatSession(knownBot, request)
+      ? latestRequest
+        ? botRequestChatSession(knownBot, latestRequest)
         : knownBot.mainSessionId
       : null
     const draftKey = chatSessionId ?? botDraftId(botId)
@@ -94,7 +100,7 @@ export function BotWorkBar({ summary }: { summary: SessionSummary }) {
           size={20}
           className="shrink-0 rounded-[5px]"
         />
-        <p className="min-w-0 flex-1 truncate">
+        <p className="min-w-0 flex-1 truncate" title={t('work.barWatchOnlyHint', { bot: botName })}>
           <Trans
             t={t}
             i18nKey={running ? 'work.barRunning' : 'work.barRan'}
@@ -105,6 +111,30 @@ export function BotWorkBar({ summary }: { summary: SessionSummary }) {
             }}
           />
         </p>
+        {executionLevel && (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <span
+                  className={cn(
+                    'inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-[11px] font-medium whitespace-nowrap',
+                    executionLevel === 'full'
+                      ? 'border-(--tone-red-edge) bg-(--danger-tint) text-danger'
+                      : 'border-(--border-subtle) bg-(--bg-subtle) text-secondary',
+                  )}
+                  data-level={executionLevel}
+                />
+              }
+            >
+              {t(running ? 'work.barLevel' : 'work.barLevelPast', {
+                level: t(`grants.levels.${executionLevel}`),
+              })}
+            </TooltipTrigger>
+            <TooltipContent side="top" className="max-w-xs">
+              {t('work.barWatchOnlyHint', { bot: botName })}
+            </TooltipContent>
+          </Tooltip>
+        )}
         {running && (
           <Button
             variant="destructive-tint"

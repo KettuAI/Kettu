@@ -265,6 +265,15 @@ export function toolFacts(name: string, args: unknown, cwd: string): ToolFacts {
         ...(code ? { rawInput: toLf(code) } : {}),
       }
     }
+    case 'exit_plan_mode': {
+      const plan = str(input.plan)
+      return {
+        title: t('pi.plan.title'),
+        toolKind: 'switch_mode',
+        locations: [],
+        content: plan ? [{ type: 'markdown', markdown: toLf(plan) }] : [],
+      }
+    }
   }
   const mcp = mcpTool(name)
   const raw = Object.keys(input).length > 0 ? JSON.stringify(input, null, 2) : null
@@ -304,6 +313,16 @@ function resultContent(
 ): ToolContent[] {
   const blocks = Array.isArray(result?.content) ? result.content : []
   const text = toLf(blockText(blocks))
+  if (name === 'exit_plan_mode') {
+    const base: ToolContent[] =
+      shown.length > 0
+        ? [...shown]
+        : (() => {
+            const plan = str(record(args).plan)
+            return plan ? [{ type: 'markdown', markdown: toLf(plan) }] : []
+          })()
+    return failed && text ? [...base, { type: 'markdown', markdown: cut(text) }] : base
+  }
   if (failed) return text ? [{ type: 'markdown', markdown: cut(text) }] : []
   const file = toolPath(args, cwd)
   if (name === 'edit' && file) {

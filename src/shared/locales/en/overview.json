@@ -146,6 +146,14 @@
     "ready_one": "{{count}} ready to deliver",
     "ready_other": "{{count}} ready to deliver"
   },
+  "source": {
+    "routine": "Routine",
+    "routineNamed": "Routine · {{name}}",
+    "routineBot": "Routine · {{bot}}",
+    "routineNamedBot": "Routine · {{name}} · {{bot}}",
+    "bot": "Bot",
+    "botNamed": "Bot · {{name}}"
+  },
   "detail": {
     "outputs": "To take",
     "pullRequest": "Pull request",

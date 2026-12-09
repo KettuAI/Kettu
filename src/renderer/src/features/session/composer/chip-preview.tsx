@@ -1,4 +1,4 @@
-import { GlobalIcon, SparklesIcon } from '@hugeicons/core-free-icons'
+import { BubbleChatIcon, GlobalIcon, SparklesIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { githubReferenceFromLink } from '@shared/git'
 import type { SlashCommand } from '@shared/thread'
@@ -72,6 +72,38 @@ export function ChipPreview({
         <blockquote className="max-h-60 overflow-y-auto border-l-2 border-strong pl-2 text-hint leading-[1.55] whitespace-pre-wrap break-words text-primary">
           {chip.quote.text}
         </blockquote>
+      </div>
+    )
+  }
+  if (chip.kind === 'session') {
+    return (
+      <div className="flex w-76 max-w-full flex-col gap-1.5 p-2.5">
+        <div className="flex items-center gap-1.75 text-small">
+          <Glyph icon={BubbleChatIcon} className="size-3.5 shrink-0 text-control-on" />
+          <span className="min-w-0 flex-1 truncate font-medium text-primary">
+            {chip.session.title}
+          </span>
+        </div>
+        <div className="flex flex-col gap-0.5 text-caption text-secondary">
+          <div className="truncate">
+            <span className="text-tertiary">{t('chips.sessionProject')}: </span>
+            <span className="font-mono">{chip.session.projectPath}</span>
+          </div>
+          {chip.session.hostName && (
+            <div className="truncate">
+              <span className="text-tertiary">{t('chips.sessionHost')}: </span>
+              <span>{chip.session.hostName}</span>
+            </div>
+          )}
+          <div className="truncate">
+            <span className="text-tertiary">{t('chips.sessionId')}: </span>
+            <span className="font-mono">{chip.session.sessionId}</span>
+          </div>
+        </div>
+        <div className="flex gap-3 text-caption text-tertiary">
+          <span>{t('chips.clickToOpen')}</span>
+          <span>{t('chips.backspaceRemoves', { key: isMac ? '⌫' : 'Backspace' })}</span>
+        </div>
       </div>
     )
   }

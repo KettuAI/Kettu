@@ -1,8 +1,9 @@
 import { lazy, Suspense, useContext, useEffect, useMemo, useRef, useState } from 'react'
-import { File01Icon, Link01Icon } from '@hugeicons/core-free-icons'
+import { BubbleChatIcon, File01Icon, Link01Icon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { readTextThumb } from '@shared/attachments'
+import { splitSessionMentionsPrompt, type ParsedSessionMention } from '@shared/bot-session-mentions'
 import { githubReferenceFromLink } from '@shared/git'
 import type { PluginMentionRef } from '@shared/plugin-refs'
 import {
@@ -23,6 +24,7 @@ import { ProjectPathContext } from '@renderer/features/files/file-refs'
 import { ReferenceHoverCard } from '@renderer/features/git/gh-reference'
 import { useProjectRepository } from '@renderer/features/git/gh-reference-data'
 import { host } from '@renderer/lib/host'
+import { onHost } from '@renderer/lib/host-paths'
 import { hostPlatform, isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { ensureFiles, openFile, useFilesStore } from '@renderer/stores/files'
@@ -33,6 +35,7 @@ import {
   resolveActiveRepository,
 } from '@renderer/stores/project-repos'
 import { useProjectsStore } from '@renderer/stores/projects'
+import { useSessionsStore } from '@renderer/stores/sessions'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useBrowserStore } from '@renderer/stores/browser'
 import { useDevicesStore } from '@renderer/stores/devices'
@@ -44,7 +47,7 @@ import { useTerminalsStore } from '@renderer/stores/terminals'
 import { revealSurface } from '@renderer/features/shell/open-surfaces'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { artifactListShown, useArtifactsStore } from '@renderer/stores/artifacts'
-import { openBot } from '@renderer/stores/view'
+import { hasSessionSidePanel, openBot, openSession } from '@renderer/stores/view'
 import { openViewer } from '@renderer/stores/viewer'
 import { AttachmentTile, type TileView } from '../attachments/attachment-tile'
 import { openAttachmentPath } from '../attachments/open-attachment'
@@ -104,9 +107,12 @@ export function UserContentView({
   const parsedArtifacts = splitAttachedArtifactsPrompt(rawText)
   const afterArtifacts = parsedArtifacts ? parsedArtifacts.text : rawText
   const parsedBrowser = splitBrowserAnnotationsPrompt(afterArtifacts)
-  const text = parsedBrowser ? parsedBrowser.text : afterArtifacts
+  const afterBrowser = parsedBrowser ? parsedBrowser.text : afterArtifacts
+  const parsedSessions = splitSessionMentionsPrompt(afterBrowser)
+  const text = parsedSessions ? parsedSessions.text : afterBrowser
   const attachedArtifacts = parsedArtifacts?.artifacts ?? []
   const browserAnnotations = parsedBrowser?.annotations ?? []
+  const mentionedSessions: ParsedSessionMention[] = parsedSessions?.sessions ?? []
   const hasAttachedArtifacts = attachedArtifacts.length > 0
   const hiddenArtifacts = useArtifactsStore((s) => s.hidden)
   useEffect(() => {
@@ -164,6 +170,39 @@ export function UserContentView({
       )}
       {browserAnnotations.length > 0 && (
         <SentBrowserAnnotationChips annotations={browserAnnotations} />
+      )}
+      {mentionedSessions.length > 0 && (
+        <div
+          role="list"
+          aria-label={t('chips.sessionLabel')}
+          className="flex flex-wrap items-center gap-1.5"
+        >
+          {mentionedSessions.map((item) => (
+            <button
+              key={item.sessionId}
+              type="button"
+              role="listitem"
+              title={`${item.title}\n${item.projectPath}${item.hostName ? ` · ${item.hostName}` : ''}\n${item.sessionId}`}
+              onClick={() => {
+                const summary = useSessionsStore.getState().byId[item.sessionId]
+                const targetPath = summary?.projectPath ?? onHost(item.hostId, item.projectPath)
+                openSession(item.sessionId, targetPath)
+              }}
+              className="inline-flex h-6 max-w-72 cursor-pointer items-center gap-1.5 overflow-hidden rounded-md bg-background/60 px-2 text-xs text-secondary shadow-card outline-none transition-colors duration-(--duration-fast) hover:text-primary focus-ring"
+            >
+              <HugeiconsIcon
+                icon={BubbleChatIcon}
+                strokeWidth={1.9}
+                aria-hidden
+                className="size-3 shrink-0 text-control-on"
+              />
+              <span className="min-w-0 truncate font-medium text-primary">{item.title}</span>
+              <span className="max-w-24 shrink-0 truncate text-caption text-tertiary">
+                {item.projectName}
+              </span>
+            </button>
+          ))}
+        </div>
       )}
       {refs.length > 0 && (
         <div className="flex flex-wrap gap-1.5">
@@ -443,7 +482,7 @@ function ChipText({
   )
   const links = useLinkOpener(sessionId)
   const opener = (chip: Chip): ((from: HTMLElement) => void) | null => {
-    if (chip.kind === 'command' || chip.kind === 'quote') return null
+    if (chip.kind === 'command' || chip.kind === 'quote' || chip.kind === 'session') return null
     if (chip.kind === 'skill') {
       return sessionId
         ? () =>
@@ -465,6 +504,7 @@ function ChipText({
           !!useBrowserStore.getState().bySession[sessionId]?.tabs.some((tab) => tab.id === id)
         return hasLocal ? () => revealSurface(sessionId, kind, id) : null
       }
+      if (kind === 'device' && !hasSessionSidePanel(sessionId)) return null
       return () => revealSurface(sessionId, kind, id)
     }
     const attachment = attachments.find((a) => a.id === chip.attachmentKey)
@@ -594,7 +634,7 @@ function ChipText({
   )
 }
 
-type SentMentionChip = Exclude<Chip, { kind: 'command' | 'skill' | 'link' | 'quote' }>
+type SentMentionChip = Exclude<Chip, { kind: 'command' | 'skill' | 'link' | 'quote' | 'session' }>
 
 /**
  * A sent user message's file, folder, or image mention chip with desktop hover preview.

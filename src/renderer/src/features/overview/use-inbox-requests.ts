@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { create } from 'zustand'
 import { useShallow } from 'zustand/react/shallow'
 import type { SessionSummary } from '@shared/agent-host'
+import { userWaitingCount } from '@shared/session-groups'
 import type { ThreadEntry } from '@shared/thread'
 import type { WorkflowSuggestion } from '@shared/workflow'
 import { createConcurrencyQueue } from '@renderer/lib/async-queue'
@@ -11,6 +12,7 @@ import { openBotChat } from '@renderer/features/bots/open-bot-chat'
 import { errorMessage, host } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { isAway, useHostsStore } from '@renderer/stores/hosts'
+import { revealMessage } from '@renderer/stores/reveal'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { openSession } from '@renderer/stores/view'
@@ -208,13 +210,12 @@ function fetchSessionRequests(sessionId: string, signature: string): void {
 
 /**
  * 在全局事件入口观察每条 `session.summary`（早于帧合批折叠）：
- * 即使总览页未挂载，也能捕获 `permissionCount` 的 `1 -> 0 -> 1` 与新回合启动，及时失效旧缓存。
+ * 即使总览页未挂载，也能捕获待处理计数的 `1 -> 0 -> 1` 与新回合启动，及时失效旧缓存。
  */
 export function observeInboxSessionSummary(summary: SessionSummary): void {
-  if (summary.origin === 'bot_work') return
   const archived = summary.archivedAt !== null
   const turnStartedAt = summary.turnStartedAt ?? null
-  const permissionCount = summary.permissionCount
+  const permissionCount = userWaitingCount(summary)
   const prev = lastObserved.get(summary.id)
   lastObserved.set(summary.id, { permissionCount, turnStartedAt, archived })
 
@@ -258,8 +259,8 @@ export function inboxHostOpened(hostId: string | null): void {
   const cachedIds = Object.keys(useInboxRequestsStore.getState().bySession)
   const affected = new Set<string>()
   for (const summary of Object.values(sessions)) {
-    if (summary.archivedAt !== null || summary.origin === 'bot_work') continue
-    if (summary.permissionCount <= 0) continue
+    if (summary.archivedAt !== null) continue
+    if (userWaitingCount(summary) <= 0) continue
     if (hostOfPath(summary.projectPath) === hostId) affected.add(summary.id)
   }
   for (const id of cachedIds) {
@@ -279,9 +280,14 @@ export function resetInboxRequestsStore(): void {
   useInboxRequestsStore.setState({ bySession: {}, versions: {} })
 }
 
-/** Opens the session a request belongs to (routing escalated Bot work requests to the Bot chat). */
+/** 打开请求所属的会话：Bot 对话切到对应话题并定位卡片，普通/工作会话打开后定位条目。 */
 export function openRequestSession(item: InboxRequestItem): void {
   if (item.source === 'task') return
+  const entryId = item.source === 'entry' ? item.entryId : null
+  if (item.summary.origin === 'bot_main' && !item.summary.archivedAt && item.summary.bot?.botId) {
+    openBotChat(item.summary.bot.botId, item.sessionId, entryId)
+    return
+  }
   if (item.source === 'entry' && item.entry.kind === 'bot_work_request') {
     const botId = item.summary.bot?.botId
     if (botId) {
@@ -290,13 +296,16 @@ export function openRequestSession(item: InboxRequestItem): void {
     }
   }
   openSession(item.sessionId, item.summary.projectPath)
+  if (entryId) {
+    revealMessage({ sessionId: item.sessionId, entryId, pos: null })
+  }
 }
 
 /** Forces a fresh `sessions.requests` read for a session (e.g. after an answer settles). */
 export function refreshSessionRequests(sessionId: string): void {
   const summary = useSessionsStore.getState().byId[sessionId]
-  if (!summary || summary.archivedAt !== null || summary.origin === 'bot_work') return
-  if (summary.permissionCount <= 0) return
+  if (!summary || summary.archivedAt !== null) return
+  if (userWaitingCount(summary) <= 0) return
   useInboxRequestsStore.getState().invalidateSession(sessionId, { clearBucket: false })
 }
 
@@ -329,10 +338,7 @@ export function useInboxRequests(
   const waitingSessions = useMemo(
     () =>
       Object.values(byId).filter(
-        (summary) =>
-          summary.archivedAt === null &&
-          summary.origin !== 'bot_work' &&
-          summary.permissionCount > 0,
+        (summary) => summary.archivedAt === null && userWaitingCount(summary) > 0,
       ),
     [byId],
   )
@@ -352,7 +358,7 @@ export function useInboxRequests(
         return {
           sessionId: summary.id,
           away: hostKey === 'away',
-          signature: `${summary.permissionCount}:${hostKey}:${version}:${mountId}`,
+          signature: `${userWaitingCount(summary)}:${hostKey}:${version}:${mountId}`,
         }
       }),
     [waitingSessions, hostsStatus, versions, mountId],
@@ -385,6 +391,8 @@ export function useInboxRequests(
         for (const rawEntry of bucket.entries) {
           // Prefer the live replica entry when available so external/local answers settle instantly.
           const liveEntry = replicaState?.byId[rawEntry.id] ?? rawEntry
+          // bot_work 的工具权限由 Bot 接管或上报到 bot_main 呈现，此处仅保留非工具直审项（站点/应用/设备/控制等）。
+          if (summary.origin === 'bot_work' && liveEntry.kind === 'tool') continue
           if (!isEntryWaiting(liveEntry)) continue
           const workSummary =
             liveEntry.kind === 'bot_work_request' ? byId[liveEntry.workSessionId] : undefined
@@ -416,6 +424,7 @@ export function useInboxRequests(
           const key = `${summary.id}:${entryId}`
           if (seenKeys.has(key)) continue
           const entry = replicaState.byId[entryId]
+          if (summary.origin === 'bot_work' && entry?.kind === 'tool') continue
           if (!entry || !isEntryWaiting(entry)) continue
           const workSummary =
             entry.kind === 'bot_work_request' ? byId[entry.workSessionId] : undefined

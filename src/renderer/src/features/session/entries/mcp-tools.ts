@@ -48,11 +48,13 @@ const TARGETS = {
   get_session: [{ session: 'id' }],
   rename_session: ['title'],
   archive_session: [{ session: 'id' }],
+  unarchive_session: [{ session: 'id' }],
   start_session: ['title'],
   read_session_history: [{ session: 'id' }],
   send_message: [{ session: 'id' }],
   stop_session: [{ session: 'id' }],
   request_decision: ['title'],
+  request_file_access: [],
   set_plan: [],
   report_problem: ['title'],
   browser_navigate: ['url'],
@@ -141,6 +143,10 @@ const TARGETS = {
   ssh_request_access: [{ list: 'servers', separator: ', ' }],
   ssh_read_file: ['path', 'server'],
   ssh_exec: ['command'],
+  ssh_list_ports: ['server'],
+  ssh_forward_port: ['server', 'remotePort'],
+  ssh_stop_forward: ['id'],
+  register_project: [{ path: 'path' }],
 } satisfies Record<KettuTool, readonly Target[]>
 
 const known = (tool: string): tool is KettuTool => Object.hasOwn(TARGETS, tool)

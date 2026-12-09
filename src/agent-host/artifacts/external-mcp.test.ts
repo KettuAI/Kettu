@@ -36,6 +36,7 @@ async function createService(
       work: () => [],
       archiveAfterTurn: () => {},
       archiveNow: async () => {},
+      unarchive: async () => {},
       markRead: () => ({ cleared: true, attention: 'none' as const, when: 'now' as const }),
       start: async () => 'new-session',
       carried: () => ({}),
@@ -84,6 +85,7 @@ async function createService(
     mcp: { call: async () => ({ content: [{ type: 'text', text: 'ok' }] }) },
     bots: { call: async () => ({ content: [{ type: 'text', text: 'ok' }] }) },
     genui: { call: async () => ({ content: [{ type: 'text', text: 'ok' }] }) },
+    fileAccess: { call: async () => ({ content: [{ type: 'text', text: 'ok' }] }) },
     skills: {
       of: () => [{ name: 'demo-skill', description: 'Demo skill', dir: '/tmp/demo-skill' }],
     },
@@ -243,6 +245,7 @@ describe('外部 MCP 双通道服务（Streamable HTTP + stdio 桥接）', () =>
     expect(names.has('suggest_next_message')).toBe(false)
     expect(names.has('render_ui')).toBe(false)
     expect(names.has('request_decision')).toBe(false)
+    expect(names.has('request_file_access')).toBe(false)
     expect(names.has('browser_ask_user')).toBe(false)
     expect(names.has('change_settings')).toBe(false)
     expect(names.has('add_mcp_server')).toBe(false)
@@ -388,6 +391,7 @@ describe('SessionTools 外部 MCP 归属隔离与无父会话编排', () => {
     }))
     const renameMock = vi.fn()
     const archiveMock = vi.fn(async () => {})
+    const unarchiveMock = vi.fn(async () => {})
 
     const tools = new SessionTools({
       info: (id: string) => sessionsMap.get(id) ?? null,
@@ -399,6 +403,7 @@ describe('SessionTools 外部 MCP 归属隔离与无父会话编排', () => {
       work: () => [],
       archiveAfterTurn: () => {},
       archiveNow: archiveMock,
+      unarchive: unarchiveMock,
       start: startMock,
       carried: () => {
         throw new Error('外部 MCP 不应调用 carried(recordOf)')
@@ -473,6 +478,10 @@ describe('SessionTools 外部 MCP 归属隔离与无父会话编排', () => {
     expect(archiveUser.isError).toBe(true)
     expect(archiveMock).not.toHaveBeenCalled()
 
+    const unarchiveUser = await tools.call(extCaller, 'unarchive_session', { id: userSession.id })
+    expect(unarchiveUser.isError).toBe(true)
+    expect(unarchiveMock).not.toHaveBeenCalled()
+
     // 3. 对外部自己创建的会话执行上述写操作全部允许
     const sendExt = await tools.call(extCaller, 'send_message', {
       id: extSession.id,
@@ -500,6 +509,12 @@ describe('SessionTools 外部 MCP 归属隔离与无父会话编排', () => {
     const archiveExt = await tools.call(extCaller, 'archive_session', { id: extSession.id })
     expect(archiveExt.isError).toBeFalsy()
     expect(archiveMock).toHaveBeenCalledWith(extSession.id, 'Cursor')
+
+    extSession.archived = true
+    const unarchiveExt = await tools.call(extCaller, 'unarchive_session', { id: extSession.id })
+    expect(unarchiveExt.isError).toBeFalsy()
+    expect(unarchiveExt.structuredContent).toEqual({ id: extSession.id, unarchived: true })
+    expect(unarchiveMock).toHaveBeenCalledWith(extSession.id)
   })
 })
 

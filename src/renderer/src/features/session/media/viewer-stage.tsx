@@ -311,7 +311,6 @@ export function StageItem({
                 ref={clip}
                 src={shown.src}
                 controls
-                controlsList="nodownload"
                 preload="metadata"
                 aria-label={alt}
                 onLoadedMetadata={(event) => {

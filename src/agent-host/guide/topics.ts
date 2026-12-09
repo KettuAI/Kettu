@@ -235,7 +235,7 @@ Use \`request_decision\` when the user must choose between 2-4 visible options (
 
 ## Tidying up
 
-\`rename_session\`, \`mark_session_read\`, and \`archive_session\` work locally or on a paired \`host\`. Use \`mark_session_read\` after consuming a long-lived child session's output to clear its unread badge without archiving it, or omit \`id\` locally to keep your own session read when the current turn finishes normally; it is idempotent when already read and refuses sessions waiting for user input/permission or requiring error attention. Archive your own session only when the user asked you to or your work is clearly done. Archive a finished session once you have its result (call \`stop_session\` first if it or its subagents are still running).`
+\`rename_session\`, \`mark_session_read\`, \`archive_session\`, and \`unarchive_session\` work locally or on a paired \`host\`. Use \`mark_session_read\` after consuming a long-lived child session's output to clear its unread badge without archiving it, or omit \`id\` locally to keep your own session read when the current turn finishes normally; it is idempotent when already read and refuses sessions waiting for user input/permission or requiring error attention. Archive your own session only when the user asked you to or your work is clearly done. Archive a finished session once you have its result (call \`stop_session\` first if it or its subagents are still running). Use \`unarchive_session\` (idempotent when already unarchived) to restore an archived session found via \`list_sessions(include_archived: true)\`.`
 
 /** A workflow an agent can copy, which the tests check the format accepts. */
 export const WORKFLOW_EXAMPLE = `format: 1
@@ -306,8 +306,8 @@ When the user asks for a workflow to keep, write it with \`create_workflow\` and
 - Optional \`when\` is one line saying when to use it. Add translated text under a language code in \`locales\`: \`name\`, \`description\`, \`when\`, \`steps\` (step id to name) and \`outcomes\` (step id to each outcome's name and its translation). Translations are only shown; a step still reports an outcome by its own name.
 - A step has \`id\` (kebab-case), \`name\`, \`prompt\` (what to do, or on the user's step what to ask them), \`by\` (\`agent\`, the default, or \`you\` for a step the user does), \`hand_in\` (\`document\`, \`outcome\`, or \`note\`, the default), and \`outcomes\`.
 - An outcome has a \`name\` and either \`to\`, naming one step or a list of steps that run at once, or \`end: done\` or \`end: dropped\`. An arrow to the step itself or an earlier one sends the work back, and may have its own \`limit\`.
-- Optional on a step: \`you_review: true\` for the user to approve what it hands in, \`hint\` for whoever picks its agent, \`review_of\` naming the steps it reviews, whose agent and model it will not share, and \`tools\` with the \`mcp\` servers and \`skills\` it is handed: each a name Kettu has installed, or a Marketplace entry that Start installs, such as an MCP Registry server's name, a skills catalog id like \`owner/repo:name\`, or \`kettu:<listing>\`. \`role\` names one of Kettu's roles, whose instructions the step's session is given; what the role suggests for the agent is only a hint to whoever picks it.
-- A step that hands in an outcome needs at least two outcomes. The user's step hands in an outcome and has no \`you_review\`, \`hint\`, \`review_of\`, \`tools\` or \`role\`. Every step is reached from the first, and every path ends the task.
+- Optional on a step: \`you_review: true\` for the user to approve what it hands in, \`interactive: true\` (default \`false\`) when the step needs normal multi-turn conversation with the user before reporting, \`hint\` for whoever picks its agent, \`review_of\` naming the steps it reviews, whose agent and model it will not share, and \`tools\` with the \`mcp\` servers and \`skills\` it is handed: each a name Kettu has installed, or a Marketplace entry that Start installs, such as an MCP Registry server's name, a skills catalog id like \`owner/repo:name\`, or \`kettu:<listing>\`. \`role\` names one of Kettu's roles, whose instructions the step's session is given; what the role suggests for the agent is only a hint to whoever picks it.
+- A step that hands in an outcome needs at least two outcomes. The user's step hands in an outcome and has no \`you_review\`, \`interactive\`, \`hint\`, \`review_of\`, \`tools\` or \`role\`. Every step is reached from the first, and every path ends the task.
 - Never name an agent, harness or model: who does each step is picked when it starts.
 
 \`\`\`yaml
@@ -316,7 +316,7 @@ ${WORKFLOW_EXAMPLE}
 
 ## In a step's session
 
-When your session does a step of a task, its first message gives the task, your step, what to hand in and the outcomes. Ask the user about decisions you cannot make from the requirement. Use their answers in the document you hand in. Do the step, then call \`report_step\` with one of the outcomes, a \`note\`, and \`artifact_id\` when the step hands in a document. Kettu checks the report and refuses it with what to fix; do not end your turn before it is accepted. When the result asks you to pick who does the next steps, call \`pick_step_agents\` with an agent for each step, a model and effort where they matter, and a one-line reason for each.`
+When your session does a step of a task, its first message gives the task, your step, what to hand in and the outcomes. Ask the user about decisions you cannot make from the requirement. Use their answers in the document you hand in. Do the step, then call \`report_step\` with one of the outcomes, a \`note\`, and \`artifact_id\` when the step hands in a document. For standard steps, Kettu checks the report and refuses it with what to fix; do not end your turn before it is accepted. For \`interactive: true\` steps, reply normally and end your turn whenever you need the user's input or confirmation (do not abuse blocking question cards just to hold the session open), and call \`report_step\` only after the user confirms the step is done. When the result asks you to pick who does the next steps, call \`pick_step_agents\` with an agent for each step, a model and effort where they matter, and a one-line reason for each.`
 
 const browser = (ref: TopicRef, passwords: boolean) => `# Kettu's browser
 
@@ -720,13 +720,16 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
       'are not listed. Who created a Bot is a record, not authority.\n' +
       '- Dispatch and manage sessions from a Bot main conversation: use the unified session tools ' +
       '(`list_targets`, `list_agents`, `list_sessions`, `start_session`, `get_session`, ' +
-      '`read_session_history`, `send_message`, `stop_session`, `archive_session`) plus `read_bot_work` ' +
+      '`read_session_history`, `send_message`, `stop_session`, `archive_session`, `unarchive_session`) plus `read_bot_work` ' +
       'for the Bot ledger and offline pending queue.\n' +
       '- A Bot touches only what it is granted: projects, folders or whole computers at ' +
       'read-only, read-write files, read-write + commands or full access, and Kettu-held SSH ' +
       'servers at read-only or exec. A session runs at the lower of its grant and who asked. ' +
       'When a target is not granted, `start_session` or `request_bot_target_access` asks the ' +
-      'user with a card (Deny, Just this once, Add to grants).\n' +
+      'user with a card (Deny, Just this once, Add to grants, or Add as project & allow for an ' +
+      'unregistered local folder). To propose registering a newly created or cloned local folder ' +
+      'as a sidebar project, call `register_project`, which ALWAYS waits for an explicit ' +
+      'confirmation card even in Full access mode.\n' +
       '- A Bot work session with write access automatically isolates in a git worktree (ignoring ' +
       '`worktree: false`). In multi-repo projects with more than 8 repositories, pass `repositories` ' +
       '(relative or full paths) to `start_session` to pick which sub-repositories to include.\n' +
@@ -737,7 +740,7 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
       "- In granted projects a Bot may also read the user's own sessions and `send_message` to " +
       'them; such a message starts a turn of its own once the session is idle, at the lower of ' +
       "the Bot's grant and the session's mode, and the session stays the user's: a Bot cannot " +
-      'stop, archive or rename it, and archived sessions are out of reach.\n' +
+      'stop, archive, unarchive or rename it, and archived sessions are out of reach.\n' +
       '- Creating a Bot (`create_bot`): propose a Bot ONLY when the user explicitly asks for one, ' +
       'for a recurring role. Run one-off work in a work session (`start_session`) instead of ' +
       'creating a Bot. `create_bot` works only in a turn started by the user’s own message in a ' +
@@ -872,6 +875,12 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
       'configs.\n' +
       '4. Call `ssh_exec` only for non-interactive commands. Production servers, high-risk ' +
       'commands, and batches over 3 servers always ask for confirmation (even in Full access) and ' +
-      'default to canary-first execution with automatic circuit breaking on error.',
+      'default to canary-first execution with automatic circuit breaking on error.\n' +
+      '5. To preview a web service or dashboard running on a remote server, call `ssh_list_ports` ' +
+      'to discover active TCP LISTEN ports (Linux `ss`/`netstat` and macOS `lsof`), then call ' +
+      '`ssh_forward_port` to map a remote loopback port (`127.0.0.1`, `::1`, or `localhost` only; ' +
+      'non-loopback targets are blocked) onto local `127.0.0.1` and open the returned `previewUrl` ' +
+      'with `browser_navigate`. Call `ssh_stop_forward` when done (or omit `id` to list active ' +
+      'forwards); tunnels also close automatically when the lease expires or the session ends.',
   },
 ]

@@ -41,6 +41,7 @@
     "resetZoom": "Actual size",
     "showShortcuts": "This list",
     "close": "Close tab or leave session",
+    "quit": "Quit Kettu",
     "previousSession": "Previous session",
     "nextSession": "Next session",
     "focusPane": "Go to pane 1–9",

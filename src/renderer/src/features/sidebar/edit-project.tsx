@@ -37,6 +37,7 @@ import {
   normalizeRepoPathKey,
 } from '@renderer/stores/project-repos'
 import { isFolderMissing, projectFolders, useProjectsStore } from '@renderer/stores/projects'
+import { carryActiveNewSessionDraftToProject } from '@renderer/features/session/new-session/draft-transfer'
 import { chooseNewSessionProject, useViewStore } from '@renderer/stores/view'
 import {
   availableSuggestedFolders,
@@ -268,6 +269,7 @@ function EditProjectForm({
       const removed = previous.filter((folder) => !kept.has(folder))
       const selected = useViewStore.getState().projectPath
       if (selected && removed.includes(selected)) {
+        carryActiveNewSessionDraftToProject(updated.path)
         chooseNewSessionProject(updated.path)
       }
       onClose()

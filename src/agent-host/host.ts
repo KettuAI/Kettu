@@ -23,8 +23,10 @@ import { ArtifactPositionStore, LOCAL_DEVICE } from './artifacts/positions'
 import { ArtifactProjectFiles, csvShapeOf } from './artifacts/project-files'
 import { officeSummary } from './artifacts/office-summary'
 import { officeFormatOf, type OfficeSummary } from '@shared/artifact-office-file'
+import type nodeNet from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
+import type tls from 'node:tls'
 import { cp, mkdir, readFile, realpath, rename, rm, stat } from 'node:fs/promises'
 import WebSocket from 'ws'
 import type {
@@ -145,7 +147,9 @@ import { HARNESSES_FOLDER, KETTU_HOME_FOLDER } from '@shared/storage'
 import type {
   AgentId,
   DigestedThreadEntry,
+  FormValues,
   FromDevice,
+  QuestionAnswer,
   ThreadEntry,
   UserContent,
 } from '@shared/thread'
@@ -184,6 +188,11 @@ import { ArtifactService, SERVICE_NAME } from './artifacts/service'
 import { GENUI_WAIT_MS, GenUiTools } from './genui/tools'
 import { CANVAS_FILE, parseCanvasDoc } from '@shared/canvas-doc'
 import { DECISION_WAIT_MS, DecisionTools, type DecisionRenderedPng } from './decision/tools'
+import type { FileAccessCopiedFile, FileAccessMode, FileAccessStatus } from '@shared/file-access'
+import { removeSessionAttachmentCopies } from './file-access/copy'
+import { probeFullDiskAccess } from './file-access/probe'
+import { consumeFileAccessReopen, saveFileAccessReopen } from './file-access/reopen'
+import { FileAccessTools } from './file-access/service'
 import { probeManagedSshServers } from './ssh/client-pool'
 import { SshTools } from './ssh/tools'
 import type { SshSecretsPush, SshVaultSnapshot } from '@shared/ssh-vault'
@@ -229,6 +238,7 @@ import { HostError, invalidParams, notFound } from './errors'
 import { setLocale, t, tSettings, tSettingsEnglish } from './i18n'
 import { FilesService } from './files'
 import { FilesWatches } from './files-watch'
+import { HostFsService } from './host-fs'
 import { HtmlPreviews } from './html-preview'
 import { MediaService } from './media'
 import { MemoryError, type MemoryErrorCode } from './memory/errors'
@@ -265,6 +275,7 @@ import { MarketCallError, MarketTools } from './marketplace/publish-tools'
 import { ROUTINE_WAIT_MS, RoutineTools } from './routines/tools'
 import { MCP_WAIT_MS, McpStaleUndo, McpTools } from './marketplace/mcp-tools'
 import { BotManager } from './bots/manager'
+import { pinnedConnect } from '../remote-host/relay-net'
 import { WebhookConnector, webhookHostId } from './bots/webhooks'
 import { BotTools } from './bots/tools'
 import {
@@ -646,6 +657,8 @@ export interface HostOptions {
   resolveSystemProxy?: SystemProxyResolver
   /** 当前宿主主进程是否自带内置浏览器（桌面端为 true，无头 daemon 为 false）。 */
   hasMainBrowser?: boolean
+  /** True when hosted by the Electron desktop app; false/absent under the headless daemon. */
+  isDesktopApp?: boolean
   /** Invoked as soon as the host instance is constructed, so IPC replies never deadlock startup. */
   onCreated?: (host: AgentHost) => void
 }
@@ -792,6 +805,7 @@ export class AgentHost {
   /** Runs git for the project's files, with the agent environment. */
   private readonly execRunner: ExecRunner
   private readonly files: FilesService
+  private readonly hostFs: HostFsService
   /** The projects whose folders ports watch for the Files pane. */
   private readonly fileWatches: FilesWatches
   private readonly agentFiles: AgentFiles
@@ -897,6 +911,7 @@ export class AgentHost {
   private accountId: string | null = null
   /** Brings the calls to the Bots' webhook entries from Kettu's connector service. */
   private readonly webhookConnector: WebhookConnector
+  private webhookRoute: HostSettings['webhookRoute'] = undefined
   private webhookHost: Promise<string> | null = null
   /** The Marketplace's catalog of MCP servers, from the registry. */
   private readonly marketCatalog: MarketCatalogService
@@ -951,6 +966,21 @@ export class AgentHost {
     (png: DecisionRenderedPng | null) => void
   >()
   private nextDecisionRenderCall = 1
+  /** Pending main-process macOS file access helper calls. */
+  private readonly fileAccessProbeCalls = new Map<number, (status: FileAccessStatus) => void>()
+  private readonly fileAccessPickCalls = new Map<
+    number,
+    (res: { copied?: FileAccessCopiedFile; cancelled?: boolean; error?: string }) => void
+  >()
+  private readonly fileAccessCopyProtectedCalls = new Map<
+    number,
+    (res: { copiedPath: string | null; error?: string }) => void
+  >()
+  private readonly fileAccessReopenCalls = new Map<
+    number,
+    (res: { ok: boolean; error?: string }) => void
+  >()
+  private nextFileAccessCall = 1
   /** Pending OS system proxy lookups awaiting main's or the daemon's answer. */
   private readonly proxyCalls = new Map<number, (proxy: string | null) => void>()
   private nextProxyCall = 1
@@ -971,6 +1001,8 @@ export class AgentHost {
   private readonly genuiTools: GenUiTools
   /** Visual decision (`request_decision`) tool group. */
   private readonly decisionTools: DecisionTools
+  /** macOS file access (`request_file_access`) tool service. */
+  private readonly fileAccessTools: FileAccessTools
   /** Managed SSH Servers tool group, pool, and lease manager. */
   private readonly sshTools: SshTools
   /** 本机静态模型服务商库（不含自建运行时网关）。 */
@@ -1299,6 +1331,13 @@ export class AgentHost {
       describeMedia: (real, info) => this.media.describe(real, info, true),
       trash: (paths) => this.trash(paths),
     })
+    this.hostFs = new HostFsService({
+      platform,
+      homeDir: () => options.homeDir ?? os.homedir(),
+      media: (real, info) => this.media.grantFile(real, info, null, true),
+      describeMedia: (real, info) => this.media.describe(real, info, true),
+      trash: (paths) => this.trash(paths),
+    })
     this.fileWatches = new FilesWatches({
       platform,
       changed: (portId, projectPath) =>
@@ -1387,6 +1426,16 @@ export class AgentHost {
       update: (sessionId, entryId, request) =>
         this.sessions.genuiUpdated(sessionId, entryId, request, GENUI_WAIT_MS),
     })
+    this.fileAccessTools = new FileAccessTools({
+      platform: options.platform,
+      isDesktopApp: options.isDesktopApp === true || options.hasMainBrowser === true,
+      homeDir: options.homeDir ?? os.homedir(),
+      probeFullDiskAccess: () => this.probeFileAccess(),
+      asked: (sessionId, requestId, info) =>
+        this.sessions.fileAccessAsked(sessionId, requestId, info),
+      settled: (requestId, info) => this.sessions.fileAccessSettled(requestId, info),
+      ownerSession: (sessionId) => this.sessions.browserSession(sessionId),
+    })
     this.decisionTools = new DecisionTools({
       platform: options.platform,
       resolveArtifactFrame: (_sessionId, projectPath, artifactId, frame) =>
@@ -1418,6 +1467,7 @@ export class AgentHost {
       recordAlert: (sessionId, draft) => this.sessions.sshAlertRecorded(sessionId, draft),
       audit: (record) => this.options.send({ type: 'host:ssh-audit', record }),
       onLeasesChanged: (leases) => this.hub.broadcast({ type: 'ssh.leases', leases }),
+      onForwardsChanged: (forwards) => this.hub.broadcast({ type: 'ssh.forwards', forwards }),
       botGrants: (sessionId) => {
         const ref = this.sessions.botRefOf(sessionId)
         return ref ? this.bots.sshGrantsFor(ref, sessionId) : null
@@ -1516,6 +1566,7 @@ export class AgentHost {
       checkUpdate: (botId, changes) => this.bots.checkUpdate(botId, changes),
       delete: (botId) => this.bots.delete(botId),
       inspectTargetAccess: (params) => this.bots.inspectTargetAccess(params),
+      inspectRegisterProject: (params) => this.bots.inspectRegisterProject(params),
       applyTargetAccessGrant: (params) => this.bots.applyTargetAccessGrant(params),
       accessWaitMs: (sessionId) =>
         this.bots.accessWaitMs(this.sessions.botRefOf(sessionId), sessionId),
@@ -1573,7 +1624,14 @@ export class AgentHost {
       platform,
       exec: this.execRunner.exec,
     })
-    this.scratch = new ScratchFolders(path.join(options.userDataPath, 'scratch'), platform)
+    this.scratch = new ScratchFolders(
+      path.join(options.userDataPath, 'scratch'),
+      platform,
+      undefined,
+      {
+        customRoot: options.settings.scratchRoot ?? null,
+      },
+    )
     this.remembered = agentsFile(options.userDataPath, log)
     this.updates = agentUpdatesFile(options.userDataPath, log)
     this.registryListing = registryListingFile(options.userDataPath, log)
@@ -2171,6 +2229,7 @@ export class AgentHost {
       bots: this.botTools,
       genui: this.genuiTools,
       decision: this.decisionTools,
+      fileAccess: this.fileAccessTools,
       ssh: this.sshTools,
       plugins: this.pluginTools,
       skills: {
@@ -2207,6 +2266,7 @@ export class AgentHost {
         archiveAfterTurn: (sessionId, agentName) =>
           this.sessions.archiveWhenIdle(sessionId, agentName),
         archiveNow: (sessionId, agentName) => this.sessions.archiveStarted(sessionId, agentName),
+        unarchive: (sessionId) => this.sessions.unarchive(sessionId),
         markRead: (sessionId, options) => this.sessions.markReadFromTool(sessionId, options),
         start: async (callerId, params) => {
           // 传入目标路径或新建 worktree 前先等待 PATH 就绪，确保 Git worktree 归属探测可靠找到 git。
@@ -2672,6 +2732,16 @@ export class AgentHost {
         }),
       reportsDir: path.join(options.userDataPath, 'agent-reports'),
       attachments: this.attachments,
+      fileAccess: {
+        isDesktopApp: options.isDesktopApp === true || options.hasMainBrowser === true,
+        homeDir: options.homeDir ?? os.homedir(),
+        probeFullDiskAccess: () => this.probeFileAccess(),
+        copyProtectedPath: (sourcePath, sentDir) =>
+          this.copyProtectedAttachmentViaMain(sourcePath, sentDir),
+        removeSessionCopies: (sessionId) =>
+          removeSessionAttachmentCopies(options.userDataPath, sessionId),
+        stopped: (sessionId) => this.fileAccessTools.stopped(sessionId),
+      },
       mcp: {
         servers: (sessionId, record, connection, suggests, plan = true) => {
           const listing = this.agents.toolListing(record.agentId)
@@ -2801,6 +2871,7 @@ export class AgentHost {
           this.artifactService.revoke(sessionId)
           this.artifacts.stopUsing(sessionId)
           this.computer?.forget(sessionId)
+          this.fileAccessTools.sessionLeft(sessionId)
           this.browserSites.delete(sessionId)
         },
         guide: (agentId, suggests, plan = true) =>
@@ -2821,7 +2892,8 @@ export class AgentHost {
           this.botTools.turnEnded(sessionId)
           this.genuiTools.turnEnded(sessionId)
           this.decisionTools.turnEnded(sessionId)
-          this.sshTools.abortSession(sessionId)
+          this.fileAccessTools.turnEnded(sessionId)
+          this.sshTools.abortTurn(sessionId)
           if (this.deviceTurns.delete(sessionId)) {
             this.options.send({ type: 'host:device-turn-ended', sessionId })
           }
@@ -2965,6 +3037,11 @@ export class AgentHost {
           })
       },
       botReadRoots: (botId, sessionId) => this.bots?.readRoots(botId, sessionId) ?? [],
+      botWriteRoots: (botId, sessionId) => this.bots?.writeRoots(botId, sessionId) ?? [],
+      botHasMcpToolGrant: (botId, server, tool) =>
+        this.bots?.hasMcpToolGrant(botId, server, tool) ?? false,
+      grantBotMcpTool: (botId, server, tool) =>
+        this.bots?.grantMcpTool(botId, server, tool) ?? Promise.resolve(false),
       restoreBotChat: (sessionId) =>
         this.bots?.restoreChatBySession(sessionId) ?? Promise.resolve(false),
       botMainContext: (botId, sessionId) =>
@@ -2975,6 +3052,8 @@ export class AgentHost {
         this.bots?.mentionTargetsForSession(sessionId, handles) ?? Promise.resolve([]),
       botMainHasActiveWork: (sessionId) =>
         this.bots?.hasActiveWorkForMainSession(sessionId) ?? false,
+      botWorkHasActiveRequest: (sessionId) =>
+        this.bots?.hasActiveRequestForWorkSession(sessionId) ?? false,
       workflowStepActive: (sessionId) => this.tasks?.isActiveStepSession(sessionId) ?? false,
       botWorkPermissionRequested: (snapshot) => {
         void this.bots?.onWorkPermissionRequested(snapshot).catch((error: unknown) => {
@@ -3037,6 +3116,9 @@ export class AgentHost {
             sessionId: summary.id,
             status: summary.status,
             permissionCount: summary.permissionCount,
+            ...(summary.directPermissionCount !== undefined
+              ? { directPermissionCount: summary.directPermissionCount }
+              : {}),
             error: lastTurnError(summary.lastTurn),
             branch: summary.branch,
             archivedAt: summary.archivedAt,
@@ -3059,6 +3141,7 @@ export class AgentHost {
           }
           this.browserTabs.removeSessions([sessionId])
           this.bots.clearTemporaryGrantsForSession(sessionId)
+          this.sshTools.cleanupSession(sessionId)
           void this.bots.onMainSessionRemoved(sessionId)
           void this.bots.onLocalSessionRemoved(sessionId)
           this.hub.broadcast(event)
@@ -3204,6 +3287,7 @@ export class AgentHost {
       locale: () => this.settings.locale,
       settings: () => this.settings,
       projects: () => this.projects.list(),
+      addProject: (folderPath) => this.projects.add(folderPath),
       agents: () => this.agents.statuses(),
       agentOptions: (agentId) => this.agentOptions.get(agentId),
       refreshAgentLimits: (agentId) =>
@@ -3404,7 +3488,12 @@ export class AgentHost {
         secret: (entryId) =>
           Object.hasOwn(this.botWebhookSecrets, entryId) ? this.botWebhookSecrets[entryId]! : null,
         setSecret: (entryId, secret) => this.askBotWebhookSecret(entryId, secret),
-        baseUrl: () => (this.accountId !== null ? `${connectorUrl()}/hooks/` : null),
+        baseUrl: () => this.resolvedWebhookInfo().baseUrl,
+        source: () => {
+          const mode = this.resolvedWebhookInfo().mode
+          return mode === 'none' ? null : mode
+        },
+        unavailable: () => this.resolvedWebhookInfo().unavailable ?? null,
         changed: () => this.webhookConnector.sync(),
         fetch: net,
       },
@@ -3424,10 +3513,33 @@ export class AgentHost {
         const res = await this.botRemoteCall({ kind: 'account_context' })
         return parseBotAccountContext(res, os.hostname()).accessToken
       },
+      target: async () => {
+        const res = await this.botRemoteCall({ kind: 'account_context' })
+        const ctx = parseBotAccountContext(res, os.hostname())
+        if (ctx.webhookRoute !== undefined) {
+          return ctx.webhookRoute
+            ? {
+                url: ctx.webhookRoute.url,
+                token: ctx.webhookRoute.token,
+                pin: ctx.webhookRoute.pin ?? null,
+              }
+            : null
+        }
+        return { url: connectorUrl(), token: ctx.accessToken, pin: null }
+      },
       entryIds: () => this.bots.webhookIds(),
       onCall: (call) => this.bots.handleWebhookCall(call),
-      open: async (url, headers) => {
+      open: async (url, headers, pin) => {
         const target = new URL(url)
+        if (pin) {
+          return new WebSocket(url, {
+            headers,
+            handshakeTimeout: 15_000,
+            maxPayload: 512 * 1024,
+            createConnection: ((opts: tls.ConnectionOptions) =>
+              pinnedConnect(opts, pin)) as unknown as typeof nodeNet.createConnection,
+          })
+        }
         const proxy = await resolveProxyForUrl(
           new URL(url.replace(/^ws/i, 'http')),
           this.env.agentEnv(),
@@ -3447,7 +3559,8 @@ export class AgentHost {
       log: (level, message) => writeLog(level, 'bots', message),
     })
     this.accountId = options.accountId ?? null
-    this.webhookConnector.setAccount(this.accountId)
+    this.webhookRoute = options.settings.webhookRoute
+    this.syncWebhookRoute()
     this.memory.onChange((scope) => {
       if (scope?.layer !== 'bot') return
       void this.bots.onBotMemoryChanged(scope.botId).catch((error: unknown) => {
@@ -3730,7 +3843,19 @@ export class AgentHost {
       bots: this.bots,
       routines: this.routines,
       providers: this.providerLibrary,
+      memory: this.memory,
       listProjects: () => this.projects.list(),
+      applyProjectMeta: async (projectPath, patch) => {
+        const record = this.projects.match(projectPath)
+        await this.projects.update(record, {
+          ...(patch.name !== undefined ? { name: patch.name } : {}),
+          ...(patch.icon !== undefined ? { icon: patch.icon } : {}),
+          ...(patch.scripts !== undefined ? { scripts: patch.scripts } : {}),
+        })
+        if (patch.pinnedAt !== undefined) {
+          this.projects.pin(record, patch.pinnedAt !== null)
+        }
+      },
       onCustomSkillsChanged: async () => {
         await this.skillTerminal.sync()
         this.hub.broadcast({ type: 'market.skillTerminalChanged' })
@@ -3823,6 +3948,13 @@ export class AgentHost {
         `Flagged ${interruptedIds.length} interrupted session(s) for explicit recovery`,
       )
     }
+    const pendingFileAccessReopen = await consumeFileAccessReopen(options.userDataPath, {
+      log: (level, message) => writeLog(level, 'host', message),
+    }).catch(() => null)
+    const fileAccessReopenGranted =
+      pendingFileAccessReopen && options.platform === 'darwin'
+        ? (await host.probeFileAccess().catch(() => 'unknown' as const)) === 'granted'
+        : false
     // After sessions and plugins have loaded, so persisted handoff recovery can write back to
     // source threads and Bot channel plugins are already registered.
     await host.bots.load()
@@ -3862,6 +3994,19 @@ export class AgentHost {
     host.sendFolders()
     void host.sessions.checkWorktrees()
     host.usage.start()
+    if (pendingFileAccessReopen && fileAccessReopenGranted) {
+      setTimeout(() => {
+        void host.sessions
+          .reconcileFileAccessReopenOnStartup(pendingFileAccessReopen, true)
+          .catch((error: unknown) => {
+            writeLog(
+              'warn',
+              'host',
+              `Could not resume reopened file access session: ${String(error)}`,
+            )
+          })
+      }, 150).unref?.()
+    }
     const legacyOwners = await readLegacyKettuOwners(options.userDataPath)
     if (legacyOwners.length > 0) {
       await host.artifacts.claimOwners(legacyOwners).catch((error: unknown) => {
@@ -4356,6 +4501,10 @@ export class AgentHost {
       this.git?.setEnvironment(this.env.agentEnv() as NodeJS.ProcessEnv)
       void this.bots.reconnectChannels()
     }
+    if ((previous.scratchRoot ?? null) !== (next.scratchRoot ?? null)) {
+      await this.scratch.setCustomRoot(next.scratchRoot ?? null)
+      await this.sessions.dropPreparedScratch()
+    }
     if (previous.git.backgroundFetch !== next.git.backgroundFetch) {
       this.git?.setBackgroundFetch(next.git.backgroundFetch)
     }
@@ -4429,6 +4578,17 @@ export class AgentHost {
       void this.ownSkillsChanged()
     }
     this.countCommunity(previous.marketplace, next.marketplace)
+    if (JSON.stringify(previous.webhookRoute) !== JSON.stringify(next.webhookRoute)) {
+      this.webhookRoute = next.webhookRoute
+      this.syncWebhookRoute()
+      void this.bots.refreshViews().catch((error: unknown) => {
+        writeLog(
+          'warn',
+          'bots',
+          `Could not refresh Bots after webhook route changed: ${String(error)}`,
+        )
+      })
+    }
     const removed = await this.agents.settingsChanged(previous, next)
     const turnedOff = next.disabledAgents.filter((id) => !previous.disabledAgents.includes(id))
     const gone = [...removed, ...turnedOff]
@@ -4453,12 +4613,33 @@ export class AgentHost {
     if ((before === null) !== (this.marketAccount === null)) void this.ownSkillsChanged()
   }
 
+  /** Resolves the effective public webhook route summary (settings push or legacy account fallback). */
+  private resolvedWebhookInfo(): NonNullable<HostSettings['webhookRoute']> {
+    if (this.webhookRoute) return this.webhookRoute
+    if (this.accountId !== null) {
+      return { mode: 'official', baseUrl: `${connectorUrl()}/hooks/`, unavailable: null }
+    }
+    return { mode: 'none', baseUrl: null, unavailable: null }
+  }
+
+  /** Updates `WebhookConnector` route key so switching Official <-> Own Relay reconnects immediately. */
+  private syncWebhookRoute(): void {
+    const info = this.resolvedWebhookInfo()
+    if (info.mode === 'own-relay' && info.baseUrl) {
+      this.webhookConnector.setRoute(`own:${info.baseUrl}`)
+    } else if (info.mode === 'official' && this.accountId !== null) {
+      this.webhookConnector.setRoute(`official:${this.accountId}`)
+    } else {
+      this.webhookConnector.setRoute(null)
+    }
+  }
+
   /** `host:account`: updates the active Kettu account scoping artifact ownership and isolation. */
   setAccount(accountId: string | null): void {
     this.artifacts.setAccount(accountId)
     if (accountId === this.accountId) return
     this.accountId = accountId
-    this.webhookConnector.setAccount(accountId)
+    this.syncWebhookRoute()
     void this.bots.refreshViews().catch((error: unknown) => {
       writeLog('warn', 'bots', `Could not refresh Bots after the account changed: ${String(error)}`)
     })
@@ -4777,6 +4958,128 @@ export class AgentHost {
       ...(width !== undefined ? { width } : {}),
       ...(height !== undefined ? { height } : {}),
     })
+  }
+
+  /** Probes macOS Full Disk Access via main (desktop app) or directly from a fresh child process. */
+  private probeFileAccess(): Promise<FileAccessStatus> {
+    if (this.options.platform !== 'darwin') return Promise.resolve('unknown')
+    const isDesktop = this.options.isDesktopApp === true || this.options.hasMainBrowser === true
+    if (!isDesktop) return probeFullDiskAccess({ platform: this.options.platform })
+    const callId = this.nextFileAccessCall++
+    return new Promise<FileAccessStatus>((resolve) => {
+      const timer = setTimeout(() => {
+        if (!this.fileAccessProbeCalls.delete(callId)) return
+        resolve('unknown')
+      }, 4_000)
+      timer.unref?.()
+      this.fileAccessProbeCalls.set(callId, (status) => {
+        clearTimeout(timer)
+        resolve(status)
+      })
+      this.options.send({ type: 'host:file-access-probe', callId })
+    })
+  }
+
+  fileAccessProbeResult(callId: number, status: FileAccessStatus): void {
+    const resolve = this.fileAccessProbeCalls.get(callId)
+    if (!resolve) return
+    this.fileAccessProbeCalls.delete(callId)
+    resolve(status)
+  }
+
+  private pickAndCopyFileViaMain(
+    sessionId: string,
+    defaultPath: string,
+  ): Promise<{ copied?: FileAccessCopiedFile; cancelled?: boolean; error?: string }> {
+    const callId = this.nextFileAccessCall++
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        if (!this.fileAccessPickCalls.delete(callId)) return
+        resolve({ cancelled: true })
+      }, 10 * 60_000)
+      timer.unref?.()
+      this.fileAccessPickCalls.set(callId, (res) => {
+        clearTimeout(timer)
+        resolve(res)
+      })
+      this.options.send({
+        type: 'host:file-access-pick-copy',
+        callId,
+        sessionId,
+        defaultPath,
+        destDir: this.attachments.sentFolder,
+      })
+    })
+  }
+
+  fileAccessPickCopyResult(
+    callId: number,
+    res: { copied?: FileAccessCopiedFile; cancelled?: boolean; error?: string },
+  ): void {
+    const resolve = this.fileAccessPickCalls.get(callId)
+    if (!resolve) return
+    this.fileAccessPickCalls.delete(callId)
+    resolve(res)
+  }
+
+  private copyProtectedAttachmentViaMain(
+    sourcePath: string,
+    destDir: string,
+  ): Promise<string | null> {
+    const callId = this.nextFileAccessCall++
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        if (!this.fileAccessCopyProtectedCalls.delete(callId)) return
+        resolve(null)
+      }, 10_000)
+      timer.unref?.()
+      this.fileAccessCopyProtectedCalls.set(callId, (res) => {
+        clearTimeout(timer)
+        resolve(res.copiedPath)
+      })
+      this.options.send({
+        type: 'host:file-access-copy-protected',
+        callId,
+        sourcePath,
+        destDir,
+      })
+    })
+  }
+
+  fileAccessCopyProtectedResult(callId: number, copiedPath: string | null, error?: string): void {
+    const resolve = this.fileAccessCopyProtectedCalls.get(callId)
+    if (!resolve) return
+    this.fileAccessCopyProtectedCalls.delete(callId)
+    resolve({ copiedPath, ...(error ? { error } : {}) })
+  }
+
+  private requestFileAccessReopenViaMain(params: {
+    sessionId: string
+    entryId: string
+    paths: string[]
+    access: FileAccessMode
+    source: 'tool' | 'fallback'
+  }): Promise<{ ok: boolean; error?: string }> {
+    const callId = this.nextFileAccessCall++
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        if (!this.fileAccessReopenCalls.delete(callId)) return
+        resolve({ ok: false, error: 'Timed out waiting to reopen Kettu' })
+      }, 10_000)
+      timer.unref?.()
+      this.fileAccessReopenCalls.set(callId, (res) => {
+        clearTimeout(timer)
+        resolve(res)
+      })
+      this.options.send({ type: 'host:file-access-reopen', callId, ...params })
+    })
+  }
+
+  fileAccessReopenResult(callId: number, ok: boolean, error?: string): void {
+    const resolve = this.fileAccessReopenCalls.get(callId)
+    if (!resolve) return
+    this.fileAccessReopenCalls.delete(callId)
+    resolve({ ok, ...(error ? { error } : {}) })
   }
 
   /** Asks main or the daemon to resolve the OS system proxy for an http(s) URL. */
@@ -5433,10 +5736,29 @@ export class AgentHost {
 
   /** Updates the host-local Managed SSH vault snapshot; turning off immediately disconnects all sessions. */
   setSshVault(vault: SshVaultSnapshot): void {
-    const wasEnabled = this.sshVault.enabled
+    const prev = this.sshVault
     this.sshVault = vault
-    if (wasEnabled && !vault.enabled) {
+    if (prev.enabled && !vault.enabled) {
       this.sshTools.disconnectAll()
+      return
+    }
+    // 当服务器被删除、主机地址/端口变更或信任指纹被清除/替换时，立即回收对应连接与活跃隧道。
+    const nextById = new Map(vault.servers.filter((s) => !s.deletedAt).map((s) => [s.id, s]))
+    const invalidated: string[] = []
+    for (const oldServer of prev.servers) {
+      const next = nextById.get(oldServer.id)
+      if (
+        !next ||
+        next.host !== oldServer.host ||
+        next.port !== oldServer.port ||
+        next.username !== oldServer.username ||
+        next.hostKey?.fingerprint !== oldServer.hostKey?.fingerprint
+      ) {
+        invalidated.push(oldServer.id)
+      }
+    }
+    if (invalidated.length > 0) {
+      this.sshTools.onVaultServersInvalidated(invalidated)
     }
   }
 
@@ -6283,23 +6605,34 @@ export class AgentHost {
     this.options.send({ type: 'host:report', requestId: message.requestId, result })
   }
 
+  /** 统一受理权限响应：`bot_work` 先经 BotManager 走幂等锁、并发槽位与主对话双向消卡链路，其余交由会话层处理。 */
+  private async respondPermission(
+    sessionId: string,
+    requestId: string,
+    answer:
+      { optionId: string; note?: string } | { answers: QuestionAnswer[] } | { values: FormValues },
+    from?: FromDevice,
+  ): Promise<void> {
+    if (this.sessions.isBotWork(sessionId)) {
+      const handled = await this.bots.answerWorkPermissionFromUser(
+        sessionId,
+        requestId,
+        answer,
+        from,
+      )
+      if (handled) return
+    }
+    await this.sessions.respond(sessionId, requestId, answer, from)
+  }
+
   /** Allow once from a request's notification; a request already answered elsewhere is left. */
   answerPermission(sessionId: string, requestId: string, optionId: string): void {
-    try {
-      void Promise.resolve(this.sessions.respond(sessionId, requestId, { optionId })).catch(
-        (error: unknown) => {
-          this.diagnostics.log(
-            'info',
-            `A notification's answer was not taken: ${(error as Error).message}`,
-          )
-        },
-      )
-    } catch (error) {
+    void this.respondPermission(sessionId, requestId, { optionId }).catch((error: unknown) => {
       this.diagnostics.log(
         'info',
         `A notification's answer was not taken: ${(error as Error).message}`,
       )
-    }
+    })
   }
 
   /** Takes the paths main granted for attachments, then says so, before main answers the renderer. */
@@ -7377,6 +7710,14 @@ export class AgentHost {
     this.openBrowserCalls.clear()
     for (const resolve of this.decisionRenderCalls.values()) resolve(null)
     this.decisionRenderCalls.clear()
+    for (const resolve of this.fileAccessProbeCalls.values()) resolve('unknown')
+    this.fileAccessProbeCalls.clear()
+    for (const resolve of this.fileAccessPickCalls.values()) resolve({ cancelled: true })
+    this.fileAccessPickCalls.clear()
+    for (const resolve of this.fileAccessCopyProtectedCalls.values()) resolve({ copiedPath: null })
+    this.fileAccessCopyProtectedCalls.clear()
+    for (const resolve of this.fileAccessReopenCalls.values()) resolve({ ok: false })
+    this.fileAccessReopenCalls.clear()
     for (const resolve of this.proxyCalls.values()) resolve(null)
     this.proxyCalls.clear()
     for (const resolve of this.pluginSecretCalls.values())
@@ -7549,7 +7890,13 @@ export class AgentHost {
       await this.dispatcher.flush()
       this.pluginWebSockets.dispose()
       this.pluginFiles.dispose()
+      const reopenItems = this.fileAccessTools.pendingReopenItems()
+      if (reopenItems.length > 0) {
+        await saveFileAccessReopen(this.options.userDataPath, reopenItems).catch(() => {})
+      }
+      this.fileAccessTools.shutdown()
       this.sessions.shutdown()
+      this.sshTools.disconnectAll()
       this.agentProviders.dispose()
       this.idleRelease.stop()
       this.plugins.stop()
@@ -8186,7 +8533,19 @@ export class AgentHost {
           ...(maxBytes !== undefined ? { maxBytes } : {}),
           ...(beforeOffset !== undefined ? { beforeOffset } : {}),
         }),
-      'sessions.retry': ({ sessionId }, { portId }) => {
+      'sessions.retry': async ({ sessionId }, { portId }) => {
+        if (sessions.isBotWork(sessionId)) {
+          await sessions.assertUserRetryableBotWork(sessionId)
+          const rearm = await this.bots.rearmForRework(null, sessionId)
+          try {
+            const started = await sessions.retryBotWork(sessionId, portId)
+            if (!started) await rearm?.rollback()
+          } catch (error) {
+            await rearm?.rollback()
+            throw error
+          }
+          return
+        }
         sessions.assertUserWritable(sessionId)
         return sessions.retry(sessionId, portId)
       },
@@ -8808,18 +9167,7 @@ export class AgentHost {
           : values
             ? { values }
             : { optionId: optionId!, ...(note === undefined ? {} : { note }) }
-        const from = fromDevice(device)
-        // 允许在 bot_work 工作会话内就地审批，由 BotManager 统一走幂等锁、并发槽位与主对话双向消卡链路。
-        if (sessions.isBotWork(sessionId)) {
-          const handled = await this.bots.answerWorkPermissionFromUser(
-            sessionId,
-            requestId,
-            answer,
-            from,
-          )
-          if (handled) return
-        }
-        return sessions.respond(sessionId, requestId, answer, from)
+        return this.respondPermission(sessionId, requestId, answer, fromDevice(device))
       },
       'git.status': async ({ projectPath, watcher }, { portId }) => {
         const git = this.requireGit()
@@ -8918,9 +9266,11 @@ export class AgentHost {
       'git.searchReferences': ({ owner, repo, query }) =>
         this.gitCall((g) => g.searchReferences(owner, repo, query)),
       // Its first sweep probes gh, so it waits for the environment as every other git call does.
-      'git.watchReferences': ({ urls, boardUrls }, { portId }) =>
+      'git.watchReferences': ({ urls, boardUrls, refresh }, { portId }) =>
         this.gitCall(async (g) => {
-          if (this.hub.has(portId)) g.watchReferences(portId, urls, boardUrls)
+          if (this.hub.has(portId)) {
+            g.watchReferences(portId, urls, boardUrls, refresh ? { refresh: true } : undefined)
+          }
         }),
       'git.avatarUrl': ({ login }) => this.gitCall((g) => g.avatarUrl(login)),
       'git.currentPullRequest': ({ projectPath }) =>
@@ -9066,11 +9416,21 @@ export class AgentHost {
         ),
       'files.delete': ({ projectPath, paths, permanently }) =>
         this.filesCall(projectPath, (root) => this.files.delete(root, paths, permanently === true)),
-      'files.preview': ({ sessionId, path }, { device }) => {
-        // Served on this computer's loopback address, which only its own browser reaches.
-        if (device) throw new HostError('forbidden', 'Only a window may call "files.preview"')
-        return this.htmlPreviews.url(sessionId, path)
-      },
+      'files.preview': ({ sessionId, path }) => this.htmlPreviews.url(sessionId, path),
+      'fs.roots': () => this.hostFs.roots(),
+      'fs.listDir': ({ path, includeHidden, limit }) =>
+        this.hostFs.listDir({
+          path,
+          ...(includeHidden === undefined ? {} : { includeHidden }),
+          ...(limit === undefined ? {} : { limit }),
+        }),
+      'fs.stat': ({ path }) => this.hostFs.stat(path),
+      'fs.read': ({ path, asText }, { device }) =>
+        this.hostFs.read(path, asText === true, device !== null),
+      'fs.write': ({ path, text, version }) => this.hostFs.write(path, text, version),
+      'fs.mkdir': ({ path }) => this.hostFs.mkdir(path),
+      'fs.rename': ({ from, to }) => this.hostFs.rename(from, to),
+      'fs.delete': ({ paths, permanently }) => this.hostFs.delete(paths, permanently === true),
       'media.open': async ({ projectPath, path, sessionId }) => {
         const root = await projects.resolveDirectory(projectPath)
         await this.assertOpenFolder(root)
@@ -9307,9 +9667,8 @@ export class AgentHost {
         browserApp(ctx)
         this.reportBrowserTabs(ctx.portId, sessionId, tabs)
       },
-      // The first answer goes to the page, whose waiting call then settles the card.
+      // 允许在普通会话与 Bot 工作会话中回应控制步骤交接，避免 bot_work 触发浏览器人工登录时被误拦。
       'control.answerAsk': ({ sessionId, entryId, outcome }, { device }) => {
-        sessions.assertUserWritable(sessionId)
         sessions.answerControlAsk(sessionId, entryId, outcome, fromDevice(device))
         const target = this.browserTurns.targetOf(sessionId)
         if (!target || target.kind === 'main') {
@@ -9344,7 +9703,7 @@ export class AgentHost {
         this.bots.dropMemoryProposal(sessionId, entryId)
       },
       'sessions.answerBotTargetAccess': (
-        { sessionId, entryId, decision, projectMode, projectPaths, level },
+        { sessionId, entryId, decision, projectMode, projectPaths, level, registerProject },
         { device },
       ) =>
         sessions.answerBotTargetAccess(
@@ -9355,6 +9714,7 @@ export class AgentHost {
           projectPaths,
           fromDevice(device),
           level,
+          registerProject,
         ),
       'sessions.undoMemory': ({ sessionId, entryId }) => {
         sessions.assertUserWritable(sessionId)
@@ -9384,6 +9744,10 @@ export class AgentHost {
         if (!leaseId) return { revoked: 0 }
         return { revoked: this.sshTools.leases.revoke(leaseId) ? 1 : 0 }
       },
+      'ssh.listForwards': (params) => this.sshTools.portForwards.list(params?.sessionId),
+      'ssh.stopForward': ({ id, sessionId, all }) => ({
+        stopped: this.sshTools.stopForwardsFromUi({ id, sessionId, all }),
+      }),
       'ssh.probeServers': async ({ serverIds }) => {
         const snap = this.sshVault
         const targets = serverIds
@@ -9431,6 +9795,69 @@ export class AgentHost {
         if (!this.computer?.declineSetup(requestId)) {
           throw new HostError('not_found', t('session.waiting.setup.gone'))
         }
+      },
+      'fileAccess.decline': ({ sessionId, entryId }, { device }) => {
+        const requestId = sessions.declineFileAccess(sessionId, entryId, fromDevice(device))
+        if (!this.fileAccessTools.decline(requestId)) {
+          throw new HostError('not_found', t('session.waiting.fileAccess.gone'))
+        }
+      },
+      'fileAccess.pickFile': async (
+        { sessionId, entryId, path: pickedDefault, runningSend },
+        { device, portId },
+      ) => {
+        if (device) throw new HostError('forbidden', t('hostError.fileAccessHere'))
+        const found = sessions.findFileAccessEntry(sessionId, entryId)
+        if (!found) throw new HostError('not_found', t('session.waiting.fileAccess.gone'))
+        const targetPath = pickedDefault ?? found.entry.paths[0] ?? ''
+        const res = await this.pickAndCopyFileViaMain(sessionId, targetPath)
+        if (res.error) throw new HostError('unavailable', res.error)
+        if (res.cancelled || !res.copied) return { cancelled: true }
+        if (found.entry.source === 'tool') {
+          if (
+            found.requestId === null ||
+            !this.fileAccessTools.completeCopied(found.requestId, [res.copied])
+          ) {
+            throw new HostError('not_found', t('session.waiting.fileAccess.gone'))
+          }
+          return { cancelled: false, copiedPath: res.copied.copiedPath }
+        }
+        await sessions.completeFileAccessFallback(sessionId, entryId, {
+          mode: 'copied',
+          copied: [res.copied],
+          runningSend,
+          portId,
+        })
+        return { cancelled: false, copiedPath: res.copied.copiedPath }
+      },
+      'fileAccess.probe': async () => {
+        const granted = await this.fileAccessTools.probeNow()
+        return { granted }
+      },
+      'fileAccess.reopen': async ({ sessionId, entryId }, { device }) => {
+        if (device) throw new HostError('forbidden', t('hostError.fileAccessHere'))
+        const found = sessions.findFileAccessEntry(sessionId, entryId)
+        if (!found) throw new HostError('not_found', t('session.waiting.fileAccess.gone'))
+        const res = await this.requestFileAccessReopenViaMain({
+          sessionId,
+          entryId,
+          paths: found.entry.paths,
+          access: found.entry.access,
+          source: found.entry.source,
+        })
+        if (!res.ok && res.error) throw new HostError('unavailable', res.error)
+        return { ok: res.ok }
+      },
+      'fileAccess.dismissFallback': ({ sessionId, entryId }) => {
+        sessions.dismissFileAccessFallback(sessionId, entryId)
+      },
+      'fileAccess.completeFallback': async ({ sessionId, entryId, runningSend }, { portId }) => {
+        const sent = await sessions.completeFileAccessFallback(sessionId, entryId, {
+          mode: 'fda',
+          runningSend,
+          portId,
+        })
+        return { sent }
       },
       'browser.answerOrigin': ({ sessionId, entryId, decision }, { device }) => {
         const { owner, requestId } = sessions.answerOrigin(

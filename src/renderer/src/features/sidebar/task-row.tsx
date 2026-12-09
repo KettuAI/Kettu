@@ -16,12 +16,14 @@ import {
   MoreHorizontalIcon,
   PinIcon,
   PinOffIcon,
+  RoboticIcon,
   UserIcon,
 } from '@hugeicons/core-free-icons'
 import { AnimatePresence, motion } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { SessionPullRequest, SessionSummary } from '@shared/agent-host'
+import { resolveTaskBotOwner } from '@shared/bot-sidebar-state'
 import type { TaskSummary, TaskView } from '@shared/workflow'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import {
@@ -62,6 +64,7 @@ import { hostOfPath } from '@renderer/lib/host-paths'
 import { isMac } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { isAway, useOtherHost } from '@renderer/stores/hosts'
+import { useBotsStore } from '@renderer/stores/bots'
 import { sessionTitle, useSessionsStore, type SessionNode } from '@renderer/stores/sessions'
 import { startedSteps, type StepRow } from '@renderer/stores/tasks'
 import { useTaskDragSource } from '@renderer/features/split/session-drag-model'
@@ -195,7 +198,25 @@ export const TaskRow = memo(function TaskRow({
   const { prs, sessionByUrl } = useMemo(() => pullRequestsOf(sessions), [sessions])
   const hasBadges = prs.length > 0
   const activeBadgeOpen = hasBadges && badgeOpen
-  const hasEndContent = Boolean(remoteHostPill) || (!away && hasSessionIndicator(status, null))
+  const fromSessionId = !context ? (task.from?.sessionId ?? null) : null
+  const fromSessionBot = useSessionsStore((s) =>
+    fromSessionId ? s.byId[fromSessionId]?.bot : undefined,
+  )
+  const botBadgeLabel = useBotsStore((s) => {
+    if (!fromSessionId) return null
+    const owner = resolveTaskBotOwner(
+      task,
+      fromSessionBot ? { [fromSessionId]: { bot: fromSessionBot } as SessionSummary } : {},
+      s.byId,
+      s.requestsById,
+    )
+    if (!owner) return null
+    return owner.botName || t('sidebar:row.botBadgeFallback')
+  })
+  const hasEndContent =
+    Boolean(botBadgeLabel) ||
+    Boolean(remoteHostPill) ||
+    (!away && hasSessionIndicator(status, null))
   const folded = hasSteps && !expanded
   const stepCount = steps.length + (originId !== undefined ? 1 : 0)
   const progress =
@@ -276,12 +297,25 @@ export const TaskRow = memo(function TaskRow({
         )
       )}
       <RowEnd empty={!hasEndContent}>
+        {botBadgeLabel && (
+          <span
+            data-task-bot-tag=""
+            title={t('sidebar:row.botWorkTooltip', { bot: botBadgeLabel })}
+            className={cn(
+              'kettu-bot-tag inline-flex h-4.25 max-w-20 shrink-0 items-center gap-0.75 rounded px-1.25 text-caption leading-none text-tertiary',
+              current ? 'bg-surface' : 'bg-subtle',
+            )}
+          >
+            <Glyph icon={RoboticIcon} size={10} className="shrink-0 opacity-75" />
+            <span className="truncate">{botBadgeLabel}</span>
+          </span>
+        )}
         {remoteHostPill && <RemoteHostPill host={remoteHostPill} />}
         {!away && (
           <SessionIndicator
             status={status}
             expiring={null}
-            collapseEmpty={Boolean(remoteHostPill)}
+            collapseEmpty={Boolean(botBadgeLabel) || Boolean(remoteHostPill)}
           />
         )}
       </RowEnd>

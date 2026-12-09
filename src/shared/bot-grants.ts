@@ -3,12 +3,15 @@
 import {
   BOT_MAX_GRANTS,
   isBotGrant,
+  isBotPathEqualOrInside,
+  isBotPlaceGrant,
   normalizeAuthorizedHosts,
   normalizeBotProjectPath,
   type BotAuthorizedFolder,
   type BotAuthorizedHost,
   type BotGrant,
   type BotGrantLevel,
+  type BotMcpToolGrant,
   type BotRequestSourceKind,
   type BotSshGrantLevel,
   type BotTemporaryGrant,
@@ -71,6 +74,7 @@ export function botWorktreeForLevel(
 
 function grantKey(grant: BotGrant): string {
   if (grant.kind === 'ssh') return `ssh:${grant.serverId}`
+  if (grant.kind === 'mcp_tool') return `mcp_tool:${grant.server}\0${grant.tool}`
   const host = grant.hostId ?? ''
   if (grant.kind === 'computer') return `computer:${host}`
   // Remote platforms are not known here; a case-sensitive key keeps distinct paths apart.
@@ -89,6 +93,13 @@ export function normalizeBotGrants(grants: readonly unknown[]): BotGrant[] {
         serverId: raw.serverId.trim(),
         ...(raw.name?.trim() ? { name: raw.name.trim() } : {}),
         level: raw.level,
+      }
+    } else if (raw.kind === 'mcp_tool') {
+      grant = {
+        kind: 'mcp_tool',
+        server: raw.server.trim(),
+        tool: raw.tool.trim(),
+        ...(raw.grantedAt !== undefined ? { grantedAt: raw.grantedAt } : {}),
       }
     } else {
       const hostId = raw.hostId === null ? null : raw.hostId.trim()
@@ -157,7 +168,7 @@ export function grantsFromAuthorizedHosts(
 export function authorizedHostsFromGrants(grants: readonly BotGrant[]): BotAuthorizedHost[] {
   const hosts: BotAuthorizedHost[] = []
   for (const grant of grants) {
-    if (grant.kind === 'ssh') continue
+    if (!isBotPlaceGrant(grant)) continue
     const hostName = grant.hostName ? { hostName: grant.hostName } : {}
     if (grant.kind === 'computer') {
       hosts.push({ hostId: grant.hostId, ...hostName, projectMode: 'all_projects', projects: [] })
@@ -190,7 +201,7 @@ export function authorizedHostsFromGrants(grants: readonly BotGrant[]): BotAutho
 export function highestGrantLevel(grants: readonly BotGrant[]): BotGrantLevel | null {
   let high: BotGrantLevel | null = null
   for (const grant of grants) {
-    if (grant.kind !== 'ssh') high = maxLevel(high, grant.level)
+    if (isBotPlaceGrant(grant)) high = maxLevel(high, grant.level)
   }
   return high
 }
@@ -214,11 +225,12 @@ export function grantLevelForTarget(
 ): BotGrantLevel | null {
   const want = normalizeBotProjectPath(target.path, platform)
   const same = (path: string) => normalizeBotProjectPath(path, platform) === want
+  const coversFolder = (root: string) => isBotPathEqualOrInside(target.path, root, platform)
   let level: BotGrantLevel | null = null
   for (const grant of grants) {
-    if (grant.kind === 'ssh' || grant.hostId !== target.hostId) continue
+    if (!isBotPlaceGrant(grant) || grant.hostId !== target.hostId) continue
     if (target.source === 'extra_folder') {
-      if (grant.kind === 'folder' && same(grant.path)) level = maxLevel(level, grant.level)
+      if (grant.kind === 'folder' && coversFolder(grant.path)) level = maxLevel(level, grant.level)
       continue
     }
     if (grant.kind === 'computer' || (grant.kind === 'project' && same(grant.path))) {
@@ -230,7 +242,7 @@ export function grantLevelForTarget(
     const covers =
       target.source === 'project'
         ? once.projectMode === 'all_projects' || once.projectPaths.some(same)
-        : (once.folderPaths ?? []).some(same)
+        : (once.folderPaths ?? []).some(coversFolder)
     if (covers) level = maxLevel(level, once.level ?? 'read')
   }
   return level
@@ -312,6 +324,9 @@ export function grantNotHeldBy(
   holderGrants: readonly BotGrant[],
   platform: Platform,
 ): boolean {
+  if (grant.kind === 'mcp_tool') {
+    return !hasBotMcpToolGrant(holderGrants, grant.server, grant.tool)
+  }
   if (grant.kind === 'ssh') {
     let held: BotSshGrantLevel | null = null
     for (const candidate of holderGrants) {
@@ -350,8 +365,55 @@ export function widerGrantIndices(
   const out: number[] = []
   for (let i = 0; i < proposed.length; i++) {
     const grant = proposed[i]!
-    const platform = grant.kind === 'ssh' ? 'linux' : platformOfHost(grant.hostId)
+    const platform =
+      grant.kind === 'ssh' || grant.kind === 'mcp_tool' ? 'linux' : platformOfHost(grant.hostId)
     if (grantNotHeldBy(grant, holderGrants, platform)) out.push(i)
   }
   return out
+}
+
+/** Whether `grants` contains an exact persistent MCP tool grant for `(server, tool)`. */
+export function hasBotMcpToolGrant(
+  grants: readonly BotGrant[],
+  server: string,
+  tool: string,
+): boolean {
+  const wantServer = server.trim()
+  const wantTool = tool.trim()
+  if (!wantServer || !wantTool) return false
+  return grants.some(
+    (grant) => grant.kind === 'mcp_tool' && grant.server === wantServer && grant.tool === wantTool,
+  )
+}
+
+/** Returns the Bot's persistent MCP tool grants in stored order. */
+export function mcpToolGrantsOf(grants: readonly BotGrant[]): BotMcpToolGrant[] {
+  return grants.filter((grant): grant is BotMcpToolGrant => grant.kind === 'mcp_tool')
+}
+
+/** Adds or refreshes one concrete MCP tool grant in `grants` without disturbing other grants. */
+export function addBotMcpToolGrant(
+  grants: readonly BotGrant[],
+  target: { server: string; tool: string; grantedAt?: number },
+): BotGrant[] {
+  const next: BotMcpToolGrant = {
+    kind: 'mcp_tool',
+    server: target.server.trim(),
+    tool: target.tool.trim(),
+    ...(target.grantedAt !== undefined ? { grantedAt: target.grantedAt } : {}),
+  }
+  return normalizeBotGrants([...grants, next])
+}
+
+/** Removes the matching concrete MCP tool grant from `grants`, leaving all others untouched. */
+export function removeBotMcpToolGrant(
+  grants: readonly BotGrant[],
+  server: string,
+  tool: string,
+): BotGrant[] {
+  const wantServer = server.trim()
+  const wantTool = tool.trim()
+  return grants.filter(
+    (grant) => grant.kind !== 'mcp_tool' || grant.server !== wantServer || grant.tool !== wantTool,
+  )
 }

@@ -85,6 +85,13 @@ import { DataLaneRouter, type OpenDataStreamOptions } from './data-lane'
 import { DeviceStore } from './devices'
 import { DiscoveryRequests } from './discovery'
 import { DirectListener } from './direct'
+import {
+  HostFileTransferService,
+  pullRemoteArchiveToPath,
+  pullRemoteFileToPath,
+  pushLocalFileToRemote,
+} from './file-transfer'
+import { PluginForwardsManager } from './plugin-forwards'
 import { HostStore, uniqueAddresses } from './hosts'
 import { HostInboxService } from './inbox'
 import { LoopbackListener } from './loopback'
@@ -113,7 +120,7 @@ import {
   type SyncRelayServiceOptions,
 } from './sync-relay'
 import { clearUploads } from './uploads'
-import { UserForwardsService } from './user-forwards'
+import { discoverRemoteLoopbackPorts, UserForwardsService } from './user-forwards'
 
 /** How long an owner's call may wait for the parent, which may reach the network for it. */
 const ADMIN_TIMEOUT_MS = 60_000
@@ -164,8 +171,10 @@ export interface RemoteHostDeps {
   openDevicePort?(device: PortDevice): Promise<PortChannel | null>
   /** A port to main for a host's device session; only the desktop app has one. */
   openMainPort?(hostId: string): Promise<PortChannel | null>
-  /** 可选覆盖：是否允许已配对设备使用受控回环端口转发与端口发现（默认关闭）。 */
+  /** 可选覆盖：是否允许已配对设备使用受控端口转发与端口发现（默认开启）。 */
   allowUserForwards?(): boolean
+  /** 可选覆盖：是否允许已配对设备转发局域网内非回环地址（默认关闭）。 */
+  allowLanForwards?(): boolean
   /** 可选回调：判断本机回环端口是否属于 Kettu 内部屏蔽端口（如内部 MCP 服务端口）。 */
   isBlockedForwardPort?(port: number): boolean
   /** 可选覆盖：实时返回主机流式文件收件箱配置。 */
@@ -196,6 +205,8 @@ export interface StartedRemoteHost {
   readonly userForwards: UserForwardsService
   /** 主机内置流式文件收件箱服务（core:inbox）。 */
   readonly inbox: HostInboxService
+  /** 主机内置双向文件/目录流式传输服务（core:file-transfer）。 */
+  readonly fileTransfer: HostFileTransferService
   /** 在线配置同步热推与 Noise 通道密钥交接服务（core:sync）。 */
   readonly syncRelay: SyncRelayService
   /** 主机与客户端统一的插件流总线（Tier 2 消息通道与 Tier 3 原生二进制套接字桥接）。 */
@@ -259,8 +270,9 @@ export function startRemoteHost(
   let systemName = ''
   // 已配对设备默认允许使用终端，握手时始终向客户端同步该状态
   let terminal = true
-  // 受控回环端口转发默认关闭，仅由主机设置显式开启；屏蔽端口默认拦截内部直连/SSH 监听与注入的 MCP 端口。
-  let allowUserForwards = false
+  // 受控回环端口转发默认开启（可由主机或已配对设备关闭）；局域网转发默认关闭；屏蔽端口默认拦截内部直连/SSH 监听与注入的 MCP 端口。
+  let allowUserForwards = true
+  let allowLanForwards = false
   let inboxConfig: RemoteInboxSettings = { ...DEFAULT_REMOTE_INBOX_SETTINGS }
   const blockedForwardPorts = new Set<number>()
   // The relay: its main origin, Use the Kettu relay, and the account's access token now, which
@@ -460,20 +472,46 @@ export function startRemoteHost(
     return deps.isBlockedForwardPort?.(port) === true
   }
 
+  const BUILTIN_TUNNEL_OWNER = 'kettu.builtin'
+  const activeTransfers = new Map<string, AbortController>()
   let pluginRemote: PluginRemoteBridge | null = null
+  const clientForwards = new PluginForwardsManager({
+    openDataStream,
+    isBlockedLocalPort: isBlockedForwardPort,
+    pluginNameOf: () => 'Kettu',
+    viaOfHost: (hostId) => {
+      const entry = client?.list().find((host) => host.id === hostId)
+      return entry?.connection.state === 'online' && 'address' in entry.connection
+        ? 'direct'
+        : 'relay'
+    },
+    onChanged: () => {
+      emitUserForwardsChanged()
+    },
+    log,
+  })
   const emitUserForwardsChanged = (): void => {
     send({
       type: 'remote-host:user-forwards-changed',
-      tunnels: [...userForwards.listActive(), ...(pluginRemote?.listActiveTunnels() ?? [])],
+      tunnels: [
+        ...userForwards.listActive(),
+        ...clientForwards.listActiveAsUserForwards(),
+        ...(pluginRemote?.listActiveTunnels() ?? []),
+      ],
     })
   }
 
   const userForwards = new UserForwardsService({
     allowUserForwards: () => deps.allowUserForwards?.() ?? allowUserForwards,
+    allowLanForwards: () => deps.allowLanForwards?.() ?? allowLanForwards,
     isBlockedPort: isBlockedForwardPort,
     onChanged: () => {
       emitUserForwardsChanged()
     },
+    log,
+  })
+  const fileTransfer = new HostFileTransferService({
+    getInboxConfig: () => deps.inboxConfig?.() ?? inboxConfig,
     log,
   })
   const inbox = new HostInboxService({
@@ -558,6 +596,7 @@ export function startRemoteHost(
   // 将核心数据面服务与插件流总线挂载至持久化 DataLaneRouter，跨 serve 重启保持有效
   userForwards.register(dataLaneRouter)
   inbox.register(dataLaneRouter)
+  fileTransfer.register(dataLaneRouter)
   syncRelay.register(dataLaneRouter)
   const pluginStreamBus = attachPluginStreamBus(dataLaneRouter, {
     openDataStream,
@@ -1129,7 +1168,8 @@ export function startRemoteHost(
         ? message.systemName
         : os.hostname()
     terminal = message.terminal !== false
-    allowUserForwards = message.allowUserForwards === true
+    allowUserForwards = message.allowUserForwards !== false
+    allowLanForwards = message.allowLanForwards === true
     if (message.inbox !== undefined) {
       inboxConfig = normalizeInboxConfig(message.inbox)
     }
@@ -1486,6 +1526,11 @@ export function startRemoteHost(
       case 'remote-host:user-forwards': {
         const allowed = message.allowed === true
         allowUserForwards = allowed
+        if (typeof message.allowLan === 'boolean') {
+          const prevLan = allowLanForwards
+          allowLanForwards = message.allowLan
+          if (prevLan && !allowLanForwards) userForwards.dropNonLoopback()
+        }
         if (Array.isArray(message.blockedPorts)) {
           blockedForwardPorts.clear()
           for (const port of message.blockedPorts) {
@@ -1497,7 +1542,257 @@ export function startRemoteHost(
       }
       case 'remote-host:user-forwards-drop': {
         userForwards.dropActive('Closed by host owner')
+        clientForwards.closeAll('Closed by host owner')
         remoteBridge.closeAllTunnels('Closed by host owner')
+        break
+      }
+      case 'remote-host:client-tunnel-open': {
+        const { requestId, hostId, remoteHost, remotePort, localPort } = message
+        if (!Number.isSafeInteger(requestId)) break
+        const started = withRunning(async () => {
+          try {
+            const opened = await clientForwards.open(BUILTIN_TUNNEL_OWNER, {
+              hostId,
+              ...(remoteHost ? { remoteHost } : {}),
+              remotePort,
+              ...(localPort !== undefined ? { localPort } : {}),
+            })
+            const found = clientForwards
+              .listClientTunnels(BUILTIN_TUNNEL_OWNER, hostId)
+              .find((item) => item.id === opened.id)
+            send({
+              type: 'remote-host:client-tunnel-result',
+              requestId,
+              ok: true,
+              ...(found
+                ? { tunnel: found }
+                : {
+                    tunnel: {
+                      id: opened.id,
+                      hostId: opened.hostId,
+                      localHost: opened.localHost,
+                      localPort: opened.localPort,
+                      remoteHost: remoteHost?.trim() || '127.0.0.1',
+                      remotePort: opened.remotePort,
+                      via: 'relay',
+                      createdAt: opened.createdAt,
+                    },
+                  }),
+            })
+          } catch (error) {
+            send({
+              type: 'remote-host:client-tunnel-result',
+              requestId,
+              ok: false,
+              error: error instanceof Error ? error.message : String(error),
+            })
+          }
+        })
+        if (!started) {
+          send({
+            type: 'remote-host:client-tunnel-result',
+            requestId,
+            ok: false,
+            error: 'Remote host is not running',
+          })
+        }
+        break
+      }
+      case 'remote-host:client-tunnel-close': {
+        const { requestId, tunnelId } = message
+        if (!Number.isSafeInteger(requestId)) break
+        try {
+          clientForwards.close(BUILTIN_TUNNEL_OWNER, tunnelId)
+          send({ type: 'remote-host:client-tunnel-result', requestId, ok: true })
+        } catch (error) {
+          send({
+            type: 'remote-host:client-tunnel-result',
+            requestId,
+            ok: false,
+            error: error instanceof Error ? error.message : String(error),
+          })
+        }
+        break
+      }
+      case 'remote-host:client-tunnel-list': {
+        const { requestId, hostId } = message
+        if (!Number.isSafeInteger(requestId)) break
+        send({
+          type: 'remote-host:client-tunnels-list',
+          requestId,
+          tunnels: clientForwards.listClientTunnels(BUILTIN_TUNNEL_OWNER, hostId),
+        })
+        break
+      }
+      case 'remote-host:client-ports-discover': {
+        const { requestId, hostId } = message
+        if (!Number.isSafeInteger(requestId)) break
+        const started = withRunning(async () => {
+          try {
+            const ports = await discoverRemoteLoopbackPorts(openDataStream, hostId)
+            send({ type: 'remote-host:client-ports-result', requestId, ok: true, ports })
+          } catch (error) {
+            send({
+              type: 'remote-host:client-ports-result',
+              requestId,
+              ok: false,
+              error: error instanceof Error ? error.message : String(error),
+            })
+          }
+        })
+        if (!started) {
+          send({
+            type: 'remote-host:client-ports-result',
+            requestId,
+            ok: false,
+            error: 'Remote host is not running',
+          })
+        }
+        break
+      }
+      case 'remote-host:file-transfer-cancel': {
+        const controller = activeTransfers.get(message.transferId)
+        controller?.abort()
+        break
+      }
+      case 'remote-host:file-transfer-start': {
+        const { transferId, hostId, op } = message
+        const startedAt = Date.now()
+        const direction = op.kind === 'push-file' ? 'upload' : 'download'
+        const kind = op.kind === 'pull-archive' ? 'archive' : 'file'
+        const controller = new AbortController()
+        activeTransfers.set(transferId, controller)
+        let lastProgressEmit = 0
+        const emit = (patch: {
+          bytesDone: number
+          bytesTotal: number | null
+          state: 'running' | 'done' | 'error' | 'cancelled'
+          savedPath?: string
+          error?: string
+          name?: string
+        }) => {
+          const now = Date.now()
+          if (patch.state === 'running' && now - lastProgressEmit < 120) return
+          lastProgressEmit = now
+          send({
+            type: 'remote-host:file-transfer-event',
+            item: {
+              id: transferId,
+              hostId,
+              direction,
+              kind,
+              name: patch.name ?? op.name,
+              bytesDone: patch.bytesDone,
+              bytesTotal: patch.bytesTotal,
+              state: patch.state,
+              ...(patch.savedPath ? { savedPath: patch.savedPath } : {}),
+              ...(patch.error ? { error: patch.error } : {}),
+              startedAt,
+              updatedAt: now,
+            },
+          })
+        }
+        emit({ bytesDone: 0, bytesTotal: null, state: 'running' })
+        void withRunning(async () => {
+          try {
+            if (op.kind === 'pull-file') {
+              const res = await pullRemoteFileToPath(
+                openDataStream,
+                hostId,
+                {
+                  path: op.path,
+                  ...(op.projectPath ? { projectPath: op.projectPath } : {}),
+                  destPath: op.destPath,
+                },
+                {
+                  signal: controller.signal,
+                  onProgress: (p) =>
+                    emit({
+                      bytesDone: p.bytesReceived,
+                      bytesTotal: p.totalBytes,
+                      state: 'running',
+                    }),
+                },
+              )
+              emit({
+                name: res.filename,
+                bytesDone: res.bytesWritten,
+                bytesTotal: res.bytesWritten,
+                state: 'done',
+                savedPath: op.destPath,
+              })
+            } else if (op.kind === 'pull-archive') {
+              const res = await pullRemoteArchiveToPath(
+                openDataStream,
+                hostId,
+                {
+                  paths: op.paths,
+                  ...(op.projectPath ? { projectPath: op.projectPath } : {}),
+                  ...(op.archiveName ? { archiveName: op.archiveName } : {}),
+                  destPath: op.destPath,
+                },
+                {
+                  signal: controller.signal,
+                  onProgress: (p) =>
+                    emit({ bytesDone: p.bytesReceived, bytesTotal: null, state: 'running' }),
+                },
+              )
+              emit({
+                name: res.archiveName,
+                bytesDone: res.bytesWritten,
+                bytesTotal: res.bytesWritten,
+                state: 'done',
+                savedPath: op.destPath,
+              })
+            } else {
+              const res = await pushLocalFileToRemote(
+                openDataStream,
+                hostId,
+                {
+                  localPath: op.localPath,
+                  ...(op.filename ? { filename: op.filename } : {}),
+                  ...(op.targetDir ? { targetDir: op.targetDir } : {}),
+                  ...(op.projectPath ? { projectPath: op.projectPath } : {}),
+                  ...(op.overwrite ? { overwrite: op.overwrite } : {}),
+                },
+                {
+                  signal: controller.signal,
+                  onProgress: (p) =>
+                    emit({ bytesDone: p.bytesSent, bytesTotal: p.totalBytes, state: 'running' }),
+                },
+              )
+              emit({
+                name: res.savedName,
+                bytesDone: res.bytesWritten,
+                bytesTotal: res.bytesWritten,
+                state: 'done',
+                savedPath: res.savedPath,
+              })
+            }
+          } catch (error) {
+            emit({
+              bytesDone: 0,
+              bytesTotal: null,
+              state: controller.signal.aborted ? 'cancelled' : 'error',
+              error: error instanceof Error ? error.message : String(error),
+            })
+          } finally {
+            activeTransfers.delete(transferId)
+          }
+        })
+        break
+      }
+      case 'remote-host:list-ports': {
+        const { requestId } = message
+        if (!Number.isSafeInteger(requestId)) break
+        void userForwards
+          .listListeningPorts()
+          .then((ports) => {
+            send({ type: 'remote-host:ports-list', requestId, ports })
+          })
+          .catch(() => {
+            send({ type: 'remote-host:ports-list', requestId, ports: [] })
+          })
         break
       }
       case 'remote-host:plugin-permissions': {
@@ -1943,6 +2238,9 @@ export function startRemoteHost(
         }
         withRunning(async () => {
           userForwards.closeAll()
+          clientForwards.closeAll('Remote host stopped')
+          for (const controller of activeTransfers.values()) controller.abort()
+          activeTransfers.clear()
           remoteBridge.dispose()
           const kept = regions?.stop()
           const stopped = serving.then((current) => stopServing(current, reason))
@@ -1971,6 +2269,7 @@ export function startRemoteHost(
     dataLaneRouter,
     userForwards,
     inbox,
+    fileTransfer,
     syncRelay,
     pluginStreamBus,
     pluginRemote: remoteBridge,

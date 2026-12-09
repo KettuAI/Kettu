@@ -17,6 +17,7 @@ import {
   RecordSteps,
   RemoveAll,
   ReportProblem,
+  ScratchRootLocation,
 } from './sections'
 
 function group(id: string, label: string): GroupDef {
@@ -111,6 +112,13 @@ export function buildAdvancedSection({
             } satisfies RowDef,
           ]
         : []),
+      {
+        id: 'scratch-root',
+        setting: 'advanced.scratch-root',
+        group: data,
+        layout: 'bare',
+        render: (text) => <ScratchRootLocation text={text} />,
+      },
       {
         id: 'data-folder',
         setting: 'advanced.data-folder',

@@ -816,6 +816,146 @@ export class MarketKeys {
     })
   }
 
+  /** True when the store could not be decrypted or loaded writable; sync must skip deletions. */
+  isReadOnly(): boolean {
+    return this.readOnly !== null
+  }
+
+  /** Applies E2EE synced secrets (upserts & deletes) atomically without ever touching `backupKey`. */
+  async applySyncSecrets(patch: {
+    providerKeys?: Record<string, string | null>
+    mcpValues?: Record<string, Record<string, string> | null>
+    mcpOauth?: Record<string, string | null>
+    agentEnv?: Record<string, Record<string, string> | null>
+    pluginSecrets?: Record<string, Record<string, string> | null>
+    botWebhookSecrets?: Record<string, string | null>
+    botChannelSecrets?: Record<string, Record<string, string> | null>
+  }): Promise<void> {
+    await this.run(async () => {
+      if (this.readOnly) return
+      const keys: Keys = new Map(Array.from(this.contents.keys, ([k, v]) => [k, new Map(v)]))
+      const oauth = new Map(this.contents.oauth)
+      const agentEnv: Keys = new Map(
+        Array.from(this.contents.agentEnv, ([k, v]) => [k, new Map(v)]),
+      )
+      const pluginSecrets: Keys = new Map(
+        Array.from(this.contents.pluginSecrets, ([k, v]) => [k, new Map(v)]),
+      )
+      const botWebhookSecrets = new Map(this.contents.botWebhookSecrets)
+      const botChannelSecrets: Keys = new Map(
+        Array.from(this.contents.botChannelSecrets, ([k, v]) => [k, new Map(v)]),
+      )
+      const providerKeys = new Map(this.contents.providerKeys)
+
+      for (const [id, key] of Object.entries(patch.providerKeys ?? {})) {
+        if (!PROVIDER_ID_RE.test(id)) continue
+        if (key === null || !key) providerKeys.delete(id)
+        else if (Buffer.byteLength(key, 'utf8') <= MAX_KEY_BYTES) providerKeys.set(id, key)
+      }
+      for (const [id, vals] of Object.entries(patch.mcpValues ?? {})) {
+        if (!id || id.length > MAX_SERVER_ID) continue
+        if (vals === null || Object.keys(vals).length === 0) keys.delete(id)
+        else {
+          const map = new Map<string, string>()
+          for (const [k, v] of Object.entries(vals)) {
+            if (
+              k &&
+              k.length <= MAX_INPUT_NAME &&
+              v &&
+              Buffer.byteLength(v, 'utf8') <= MAX_KEY_BYTES
+            ) {
+              map.set(k, v)
+            }
+          }
+          if (map.size > 0) keys.set(id, map)
+          else keys.delete(id)
+        }
+      }
+      for (const [id, state] of Object.entries(patch.mcpOauth ?? {})) {
+        if (!id || id.length > MAX_SERVER_ID) continue
+        if (state === null) oauth.delete(id)
+        else if (isOAuthState(state)) oauth.set(id, state)
+      }
+      for (const [id, env] of Object.entries(patch.agentEnv ?? {})) {
+        if (!id || id.length > MAX_SERVER_ID) continue
+        if (env === null || Object.keys(env).length === 0) agentEnv.delete(id)
+        else {
+          const map = new Map<string, string>()
+          for (const [k, v] of Object.entries(env)) {
+            if (
+              k &&
+              k.length <= MAX_INPUT_NAME &&
+              v &&
+              Buffer.byteLength(v, 'utf8') <= MAX_KEY_BYTES
+            ) {
+              map.set(k, v)
+            }
+          }
+          if (map.size > 0) agentEnv.set(id, map)
+          else agentEnv.delete(id)
+        }
+      }
+      for (const [id, vals] of Object.entries(patch.pluginSecrets ?? {})) {
+        if (!PLUGIN_ID.test(id)) continue
+        if (vals === null || Object.keys(vals).length === 0) pluginSecrets.delete(id)
+        else {
+          const map = new Map<string, string>()
+          for (const [k, v] of Object.entries(vals)) {
+            if (
+              k &&
+              k.length <= MAX_INPUT_NAME &&
+              v &&
+              Buffer.byteLength(v, 'utf8') <= MAX_KEY_BYTES
+            ) {
+              map.set(k, v)
+            }
+          }
+          if (map.size > 0) pluginSecrets.set(id, map)
+          else pluginSecrets.delete(id)
+        }
+      }
+      for (const [id, secret] of Object.entries(patch.botWebhookSecrets ?? {})) {
+        if (!WEBHOOK_ID.test(id)) continue
+        if (secret === null || !secret) botWebhookSecrets.delete(id)
+        else if (Buffer.byteLength(secret, 'utf8') <= MAX_KEY_BYTES)
+          botWebhookSecrets.set(id, secret)
+      }
+      for (const [id, vals] of Object.entries(patch.botChannelSecrets ?? {})) {
+        if (!BOT_CHANNEL_CONNECTION_ID.test(id)) continue
+        if (vals === null || Object.keys(vals).length === 0) botChannelSecrets.delete(id)
+        else {
+          const map = new Map<string, string>()
+          for (const [k, v] of Object.entries(vals)) {
+            if (
+              k &&
+              k.length <= MAX_INPUT_NAME &&
+              v &&
+              Buffer.byteLength(v, 'utf8') <= MAX_KEY_BYTES
+            ) {
+              map.set(k, v)
+            }
+          }
+          if (map.size > 0) botChannelSecrets.set(id, map)
+          else botChannelSecrets.delete(id)
+        }
+      }
+
+      const next: Contents = {
+        keys,
+        oauth,
+        agentEnv,
+        pluginSecrets,
+        botWebhookSecrets,
+        botChannelSecrets,
+        backupKey: this.contents.backupKey,
+        providerKeys,
+      }
+      if (!sameContents(next, this.contents)) {
+        await this.commit(next, true)
+      }
+    })
+  }
+
   /** Drops the keys of servers and inputs the settings no longer have, as after an uninstall. */
   prune(): void {
     void this.run(async () => {

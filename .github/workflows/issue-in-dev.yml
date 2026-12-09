@@ -1,63 +1,178 @@
 name: Issue in dev
 
-# 当 PR 合并到 dev 分支时，自动将关联的未关闭 issue 标记为 `in-dev`，
-# 并移除 `in-progress` 与 `ready`，避免已合入 dev 的单子掉回待办或被重复认领。
+# When commits land on dev (including squash-merged pull requests from same-repository branches
+# and forks), find the merged pull requests targeting dev, mark their linked open issues as
+# `in-dev`, and remove `in-progress` and `ready` so merged work is not picked up again.
+#
+# Uses `push` on `dev` rather than `pull_request_target` (blocked by GitHub's default event policy
+# on public repositories) or `pull_request` (whose token stays read-only on merged fork PRs).
 on:
-  pull_request_target:
-    types: [closed]
+  push:
     branches: [dev]
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: Commit SHA on dev to inspect (defaults to HEAD)
+        required: false
+        type: string
 
 permissions:
+  contents: read
   issues: write
+  pull-requests: read
 
 jobs:
   mark:
     name: Mark linked issues in dev
-    # 仅在 PR 确实合并进 dev 时触发；不检出 PR 代码，仅通过环境变量解析 issue 编号。
-    if: github.event.pull_request.merged == true
     runs-on: ubuntu-24.04
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
-    defaults:
-      run:
-        shell: bash
     steps:
-      # 通过环境变量传递不可信的 PR 正文，避免拼接到 shell 脚本源码中。
+      # Read the event payload from GITHUB_EVENT_PATH and pass arguments as argv lists so
+      # untrusted PR bodies and commit messages are never interpolated into shell source.
       - name: Move linked open issues to in-dev
-        env:
-          PR_BODY: ${{ github.event.pull_request.body }}
+        shell: python3 {0}
         run: |
-          numbers="$(python3 - <<'PY'
-          import os, re
-          repo = re.escape(os.environ["GH_REPO"])
-          pattern = rf"(?i)(?<![A-Za-z0-9_./-])(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+(?:{repo})?#(\d+)\b"
-          nums = sorted(set(re.findall(pattern, os.environ.get("PR_BODY", ""))), key=int)
-          print("\n".join(nums))
-          PY
-          )"
-          [ -z "$numbers" ] && exit 0
+          import json
+          import os
+          import re
+          import subprocess
+          import sys
+          import time
 
-          while read -r number; do
-            [ -z "$number" ] && continue
-            info="$(gh api "repos/$GH_REPO/issues/$number" 2>/dev/null || true)"
-            [ -z "$info" ] && continue
-            is_pr="$(printf '%s' "$info" | jq -r '.pull_request != null')"
-            [ "$is_pr" = "false" ] || continue
-            state="$(printf '%s' "$info" | jq -r '.state')"
-            [ "$state" = "open" ] || continue
+          REPO = os.environ['GH_REPO']
+          EVENT_NAME = os.environ['GITHUB_EVENT_NAME']
+          EVENT_PATH = os.environ['GITHUB_EVENT_PATH']
+          ZERO_SHA = '0' * 40
+          SHA_RE = re.compile(r'^[0-9a-fA-F]{7,40}$')
+          PR_SUFFIX_RE = re.compile(r'\(#(\d+)\)\s*$')
+          REPO_ESCAPED = re.escape(REPO)
+          CLOSING_RE = re.compile(
+              rf'(?i)(?<![A-Za-z0-9_./-])'
+              rf'(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+'
+              rf'(?:(?:{REPO_ESCAPED})?#|https://github\.com/{REPO_ESCAPED}/issues/)(\d+)\b'
+          )
 
-            has_in_dev="$(printf '%s' "$info" | jq -r 'any(.labels[]?; .name == "in-dev")')"
-            remove_labels="$(printf '%s' "$info" | jq -r '[.labels[]?.name | select(IN("in-progress", "ready"))] | join(",")')"
 
-            args=()
-            if [ "$has_in_dev" != "true" ]; then
-              args+=(--add-label in-dev)
-            fi
-            if [ -n "$remove_labels" ]; then
-              args+=(--remove-label "$remove_labels")
-            fi
-            if [ "${#args[@]}" -gt 0 ]; then
-              gh issue edit "$number" "${args[@]}"
-            fi
-          done <<< "$numbers"
+          def gh_api_json(endpoint, *, allow_not_found=True):
+              proc = subprocess.run(
+                  ['gh', 'api', endpoint],
+                  capture_output=True,
+                  text=True,
+              )
+              if proc.returncode != 0:
+                  stderr = proc.stderr.strip()
+                  if allow_not_found and ('HTTP 404' in stderr or 'HTTP 410' in stderr):
+                      return None
+                  raise RuntimeError(f'gh api {endpoint} failed: {stderr or proc.returncode}')
+              return json.loads(proc.stdout)
+
+
+          def is_merged_into_dev(pr):
+              return bool(
+                  isinstance(pr, dict)
+                  and pr.get('merged_at')
+                  and (pr.get('base') or {}).get('ref') == 'dev'
+              )
+
+
+          def find_dev_prs_for_commit(sha, message=''):
+              pulls = gh_api_json(f'repos/{REPO}/commits/{sha}/pulls', allow_not_found=False)
+              matched = [pr for pr in (pulls or []) if is_merged_into_dev(pr)]
+              if matched:
+                  return matched
+
+              first_line = (message or '').splitlines()[0] if message else ''
+              if not first_line:
+                  commit_data = gh_api_json(f'repos/{REPO}/commits/{sha}')
+                  raw_msg = ((commit_data or {}).get('commit') or {}).get('message') or ''
+                  first_line = raw_msg.splitlines()[0] if raw_msg else ''
+
+              m = PR_SUFFIX_RE.search(first_line)
+              if not m:
+                  return []
+
+              pr_num = m.group(1)
+              for attempt in range(2):
+                  pr = gh_api_json(f'repos/{REPO}/pulls/{pr_num}')
+                  if is_merged_into_dev(pr) and pr.get('merge_commit_sha') == sha:
+                      return [pr]
+                  if attempt == 0:
+                      time.sleep(3)
+                      pulls = gh_api_json(
+                          f'repos/{REPO}/commits/{sha}/pulls',
+                          allow_not_found=False,
+                      )
+                      matched = [p for p in (pulls or []) if is_merged_into_dev(p)]
+                      if matched:
+                          return matched
+              return []
+
+
+          with open(EVENT_PATH, encoding='utf-8') as f:
+              event = json.load(f)
+
+          commits = []
+          if EVENT_NAME == 'workflow_dispatch':
+              sha = ((event.get('inputs') or {}).get('commit') or '').strip()
+              if not sha:
+                  sha = os.environ['GITHUB_SHA']
+              if not SHA_RE.fullmatch(sha):
+                  raise SystemExit(f'Invalid commit SHA: {sha!r}')
+              commits = [(sha, '')]
+          else:
+              if event.get('deleted') or event.get('forced') or event.get('before') == ZERO_SHA:
+                  print('Skipping non-merge push event.')
+                  sys.exit(0)
+              raw_commits = event.get('commits') or []
+              if raw_commits:
+                  commits = [
+                      (c['id'], c.get('message') or '')
+                      for c in raw_commits
+                      if isinstance(c, dict) and c.get('id')
+                  ]
+              else:
+                  head = event.get('head_commit') or {}
+                  sha = head.get('id') or event.get('after')
+                  if sha and sha != ZERO_SHA:
+                      commits = [(sha, head.get('message') or '')]
+
+          prs_by_num = {}
+          for sha, message in commits:
+              for pr in find_dev_prs_for_commit(sha, message):
+                  num = pr.get('number')
+                  if num is not None:
+                      prs_by_num[int(num)] = pr
+
+          issue_numbers = set()
+          for pr in prs_by_num.values():
+              body = pr.get('body') or ''
+              for num in CLOSING_RE.findall(body):
+                  issue_numbers.add(int(num))
+
+          if not issue_numbers:
+              print('No linked issues found in merged dev pull requests.')
+              sys.exit(0)
+
+          for number in sorted(issue_numbers):
+              info = gh_api_json(f'repos/{REPO}/issues/{number}')
+              if not isinstance(info, dict):
+                  continue
+              if info.get('pull_request') is not None:
+                  continue
+              if info.get('state') != 'open':
+                  continue
+
+              labels = [l.get('name') for l in (info.get('labels') or []) if isinstance(l, dict)]
+              has_in_dev = 'in-dev' in labels
+              remove_labels = [l for l in labels if l in ('in-progress', 'ready')]
+
+              args = []
+              if not has_in_dev:
+                  args += ['--add-label', 'in-dev']
+              if remove_labels:
+                  args += ['--remove-label', ','.join(remove_labels)]
+              if args:
+                  print(f'Updating issue #{number}: {" ".join(args)}')
+                  subprocess.run(['gh', 'issue', 'edit', str(number), *args], check=True)

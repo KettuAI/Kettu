@@ -1,6 +1,11 @@
 import type { Project } from '@shared/agent-host'
 import { newSession } from '@renderer/app/actions'
+import {
+  activeBotPageId,
+  findBotWorkSessionForRepo,
+} from '@renderer/features/bots/bot-open-targets'
 import { focusedPane } from '@renderer/features/split/layout'
+import { useBotsStore } from '@renderer/stores/bots'
 import {
   clearCommitBoxProblem,
   selectProjectRepository,
@@ -13,6 +18,7 @@ import { findProjectForRepoPath, sameRepoPath } from '@renderer/stores/project-r
 import { useProjectsStore } from '@renderer/stores/projects'
 import { projectGroupSummaries, useSessionsStore } from '@renderer/stores/sessions'
 import {
+  hasSessionSidePanel,
   newSessionPanel,
   openSession,
   openSingleTab,
@@ -39,9 +45,61 @@ export interface OpenGitPane {
 export function openGitPane(projectPath: string, request: OpenGitPane): void {
   const state = useViewStore.getState()
   const projects = useProjectsStore.getState().projects
+  const targetRepo = request.repoRoot ?? projectPath
+  const targetOwner =
+    findProjectForRepoPath(projects, targetRepo) ?? findProjectForRepoPath(projects, projectPath)
+  const applyGitRequest = (targetPanel: string) => {
+    if (targetOwner && request.repoRoot) {
+      selectProjectRepository(targetOwner.path, request.repoRoot)
+    }
+    const commitKey = request.repoRoot ?? projectPath
+    clearCommitBoxProblem(commitKey)
+    if (request.commit) {
+      useGitStore.setState((s) => ({ commitAsk: { ...s.commitAsk, [commitKey]: request.commit! } }))
+    }
+    setGitPaneTab(targetPanel, request.tab)
+    toggleSidePane(targetPanel, 'git', true)
+  }
+
+  const botId = activeBotPageId(state.main)
+  if (botId || (request.panel && !hasSessionSidePanel(request.panel))) {
+    const resolvedBotId = botId ?? state.botPagePanel?.botId ?? null
+    if (resolvedBotId) {
+      const matched = findBotWorkSessionForRepo(
+        resolvedBotId,
+        targetRepo,
+        useBotsStore.getState().requestsById,
+        useSessionsStore.getState().byId,
+      )
+      if (matched) {
+        openSession(matched.sessionId, matched.projectPath)
+        applyGitRequest(matched.sessionId)
+        return
+      }
+    }
+    if (targetOwner) {
+      const summaries = projectGroupSummaries(
+        useSessionsStore.getState().byId,
+        targetOwner,
+        null,
+        projects,
+      )
+      const latest = summaries
+        .filter((s) => s.archivedAt === null && s.origin !== 'subagent')
+        .sort((a, b) => b.updatedAt - a.updatedAt)[0]
+      if (latest) {
+        openSession(latest.id, latest.projectPath)
+        applyGitRequest(latest.id)
+        return
+      }
+      newSession(targetOwner.path)
+      applyGitRequest(newSessionPanel(targetOwner.path))
+    }
+    return
+  }
+
   const view = focusedPane(state.layout).view
   const focusedPath = paneProjectPath(view, state.projectPath, projects)
-  const targetOwner = findProjectForRepoPath(projects, projectPath)
   const focusedOwner = findProjectForRepoPath(projects, focusedPath)
   const matchesFocused =
     sameRepoPath(focusedPath, projectPath) ||
@@ -51,16 +109,7 @@ export function openGitPane(projectPath: string, request: OpenGitPane): void {
   const panel =
     request.panel ?? (matchesFocused ? panelOf(view, state.projectPath, projects) : null)
   if (!panel) return
-  if (targetOwner && request.repoRoot) {
-    selectProjectRepository(targetOwner.path, request.repoRoot)
-  }
-  const commitKey = request.repoRoot ?? projectPath
-  clearCommitBoxProblem(commitKey)
-  if (request.commit) {
-    useGitStore.setState((s) => ({ commitAsk: { ...s.commitAsk, [commitKey]: request.commit! } }))
-  }
-  setGitPaneTab(panel, request.tab)
-  toggleSidePane(panel, 'git', true)
+  applyGitRequest(panel)
 }
 
 /**

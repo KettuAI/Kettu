@@ -25,7 +25,6 @@ export function LocalAudio({
       <audio
         src={src}
         controls
-        controlsList="nodownload"
         preload="metadata"
         aria-label={name}
         onLoadedMetadata={(event) => setSeconds(event.currentTarget.duration)}

@@ -799,11 +799,14 @@ async function installForCli(
   files: CliFiles,
 ): Promise<{ current: InstalledAdapter | null; minimum: string | null | undefined }> {
   const minimumOf = async (install: InstalledAdapter) =>
-    (await cli.minimum?.(install.dir, launch.package, files)) ?? null
+    (await cli.minimum?.(install.dir, launch.package, files)) ?? cli.oldest ?? null
   const [newest] = installs.atPin
   // Until the pinned version is installed, the older install a start falls back to says it.
   if (!newest) {
-    return { current: null, minimum: installs.other ? await minimumOf(installs.other) : undefined }
+    return {
+      current: null,
+      minimum: installs.other ? await minimumOf(installs.other) : (cli.oldest ?? undefined),
+    }
   }
   // A program the environment names runs whatever its version.
   if (!cli.pinsVersion || !found.version || found.variable) {

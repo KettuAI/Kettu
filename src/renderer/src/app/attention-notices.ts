@@ -3,16 +3,11 @@ import type { AttentionNotice } from '@shared/attention'
 import { botChatOfSession, botSessionTitle } from '@shared/bots'
 import type { Locale } from '@shared/locale'
 import { eventToast } from '@renderer/components/ui/toast'
+import { openBotChat } from '@renderer/features/bots/open-bot-chat'
 import { currentLocale, i18n } from '@renderer/lib/i18n'
 import { shownBotChatSession, useBotsStore } from '@renderer/stores/bots'
 import { sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
-import {
-  openBot,
-  openSession,
-  shownBotId,
-  shownLayoutSessions,
-  useViewStore,
-} from '@renderer/stores/view'
+import { openSession, shownBotId, shownLayoutSessions, useViewStore } from '@renderer/stores/view'
 import type { ToastId } from '@renderer/components/affect/toaster'
 
 // While the window is in front, a session's turn that ends, fails or waits for the user shows as
@@ -130,11 +125,7 @@ export function noticeOf(notice: AttentionNotice): void {
         const summary = useSessionsStore.getState().byId[latest]
         if (!summary) return
         if (summary.origin === 'bot_main' && !summary.archivedAt && summary.bot) {
-          const bots = useBotsStore.getState()
-          const bot = bots.byId[summary.bot.botId]
-          const chat = bot ? botChatOfSession(bot, summary.id) : null
-          if (chat) bots.showChat(bot!.id, chat.id)
-          openBot(summary.bot.botId)
+          openBotChat(summary.bot.botId, summary.id)
         } else {
           openSession(summary.id, summary.projectPath)
         }

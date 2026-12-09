@@ -197,7 +197,7 @@
     "lastRead": "Last read {{ago}}",
     "nextReset": "Next reset: {{window}}, {{time}}",
     "notStarted": "Not started",
-    "backIn": "Back in {{time}}",
+    "reached": "Used up",
     "windowUsed": "{{window}}: {{percent}}% used.",
     "windowLeft": "{{window}}: {{percent}}% left.",
     "prepaidBalance": "Prepaid balance",
@@ -218,11 +218,11 @@
     "passedKey": "Darker track: time passed",
     "percentUsed": "{{percent}}% used",
     "percentLeft": "{{percent}}% left",
-    "outIn": "Runs out in {{time}} · back {{day}}",
+    "outIn": "Est. runs out in {{time}}",
     "pace": {
       "passed": "{{share}} of the window has passed",
-      "out": "runs out in {{time}}, back {{back}}",
-      "heads": "heads for {{percent}}% by the reset"
+      "out": "est. runs out in {{time}}",
+      "heads": "projected {{percent}}% by reset"
     },
     "resets": {
       "title": "Resets ahead",

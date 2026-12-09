@@ -61,7 +61,7 @@ export function panelHeight(value: unknown): number | null {
 }
 
 /** Where main sends the user: the panel's targets, and a session, as the island opens one. */
-export type OpenTarget = TrayTarget | { kind: 'session'; sessionId: string }
+export type OpenTarget = TrayTarget | { kind: 'session'; sessionId: string; entryId?: string }
 
 const PAGE_COMMANDS = {
   usage: 'open-usage',
@@ -97,7 +97,11 @@ export function openTrayTarget(target: OpenTarget): void {
       sendCommand({ kind: PAGE_COMMANDS[target.page] })
       return
     case 'session':
-      sendCommand({ kind: 'open-session', sessionId: target.sessionId })
+      sendCommand({
+        kind: 'open-session',
+        sessionId: target.sessionId,
+        ...(target.entryId !== undefined ? { entryId: target.entryId } : {}),
+      })
   }
 }
 
@@ -164,6 +168,28 @@ export class TrayPanel {
       }, KEEP_AFTER_HIDE_MS)
     }
     this.deps.onHidden?.()
+  }
+
+  /** Immediately hides and destroys the panel window when the tray icon is turned off. */
+  dispose(): void {
+    const wasShown = this.shown
+    this.shown = false
+    this.icon = null
+    this.failed = false
+    this.stopWaiting()
+    if (this.closing) {
+      clearTimeout(this.closing)
+      this.closing = null
+    }
+    const window = this.alive()
+    if (window) {
+      this.window = null
+      if (process.platform === 'darwin') window.setVibrancy(null)
+      limitBroadcasts(window.webContents, [])
+      window.destroy()
+    }
+    this.blurredAt = 0
+    if (wasShown) this.deps.onHidden?.()
   }
 
   open(target: TrayTarget): void {

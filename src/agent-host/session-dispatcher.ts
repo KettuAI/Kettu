@@ -30,6 +30,7 @@ import {
   type RemoteToolDelivery,
   type RemoteToolMarkReadResult,
   type RemoteToolStopResult,
+  type RemoteToolUnarchiveResult,
 } from '@shared/host-dispatch'
 import type { Platform } from '@shared/platform'
 import type { FromBot, FromSession, SessionStatus, StopReason, UserContent } from '@shared/thread'
@@ -733,6 +734,20 @@ export class SessionDispatcher {
       this.pruneAndPersist()
       this.syncEventsNeeded()
     }
+  }
+
+  /** 取消归档已配对远端主机上的目标会话（幂等，返回是否发生状态变更）。 */
+  async unarchiveRemoteSession(
+    hostId: string,
+    sessionId: string,
+  ): Promise<RemoteToolUnarchiveResult> {
+    const outcome = await this.callBridge<RemoteToolUnarchiveResult>({
+      kind: 'unarchive_session',
+      hostId,
+      sessionId,
+    })
+    this.recentSummaries.delete(this.summaryCacheKey(hostId, sessionId))
+    return outcome
   }
 
   async renameRemoteSession(hostId: string, sessionId: string, title: string): Promise<void> {

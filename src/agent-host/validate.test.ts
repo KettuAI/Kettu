@@ -2244,6 +2244,10 @@ describe('computer use requests', () => {
       urls: [pull],
       boardUrls: [pull],
     })
+    expect(posix['git.watchReferences']({ urls: [pull], refresh: true })).toEqual({
+      urls: [pull],
+      refresh: true,
+    })
     expect(posix['git.pullRequest']({ url: pull, fresh: true })).toEqual({
       url: pull,
       fresh: true,
@@ -2251,6 +2255,7 @@ describe('computer use requests', () => {
     expect(posix['git.issue']({ url: issue, fresh: true })).toEqual({ url: issue, fresh: true })
     expect(posix['git.watchReferences']({ urls: [] })).toEqual({ urls: [] })
     rejects(() => posix['git.watchReferences']({ urls: [], boardUrls: 'not-array' }))
+    rejects(() => posix['git.watchReferences']({ urls: [pull], refresh: 'yes' }))
     rejects(() =>
       posix['git.watchReferences']({ urls: [], boardUrls: ['https://github.com/a/b/commit/1'] }),
     )
@@ -3348,6 +3353,51 @@ describe('worktree requests', () => {
         projectPaths: [],
       }),
     )
+    expect(
+      posix['sessions.answerBotTargetAccess']({
+        sessionId: 's1',
+        entryId: 'e:1',
+        decision: 'allow_permanent',
+        projectMode: 'selected_projects',
+        projectPaths: ['/tmp/new-repo'],
+        registerProject: true,
+      }),
+    ).toEqual({
+      sessionId: 's1',
+      entryId: 'e:1',
+      decision: 'allow_permanent',
+      projectMode: 'selected_projects',
+      projectPaths: ['/tmp/new-repo'],
+      registerProject: true,
+    })
+    rejects(() =>
+      posix['sessions.answerBotTargetAccess']({
+        sessionId: 's1',
+        entryId: 'e:1',
+        decision: 'allow_once',
+        projectMode: 'selected_projects',
+        projectPaths: ['/tmp/new-repo'],
+        registerProject: true,
+      }),
+    )
+    rejects(() =>
+      posix['sessions.answerBotTargetAccess']({
+        sessionId: 's1',
+        entryId: 'e:1',
+        decision: 'decline',
+        registerProject: true,
+      }),
+    )
+    rejects(() =>
+      posix['sessions.answerBotTargetAccess']({
+        sessionId: 's1',
+        entryId: 'e:1',
+        decision: 'allow_permanent',
+        projectMode: 'selected_projects',
+        projectPaths: ['/tmp/new-repo'],
+        registerProject: 'yes',
+      }),
+    )
     rejects(() =>
       posix['sessions.answerBotTargetAccess']({
         sessionId: 's1',
@@ -4015,5 +4065,82 @@ describe('static model provider requests', () => {
         }),
       )
     }
+  })
+
+  it('validates bots.webhookCreate and bots.webhookUpdate authMode and authHeader (#4808)', () => {
+    expect(
+      posix['bots.webhookCreate']({
+        botId: 'bot-aabbcc112233',
+        webhook: {
+          name: 'Yunxiao',
+          instruction: 'Review the incoming event.',
+          authMode: 'token',
+          authHeader: 'X-Codeup-Token',
+        },
+      }),
+    ).toEqual({
+      botId: 'bot-aabbcc112233',
+      webhook: {
+        name: 'Yunxiao',
+        instruction: 'Review the incoming event.',
+        authMode: 'token',
+        authHeader: 'X-Codeup-Token',
+      },
+    })
+    expect(
+      posix['bots.webhookUpdate']({
+        botId: 'bot-aabbcc112233',
+        webhookId: 'A'.repeat(24),
+        changes: { authMode: 'none', authHeader: null },
+      }),
+    ).toEqual({
+      botId: 'bot-aabbcc112233',
+      webhookId: 'A'.repeat(24),
+      changes: { authMode: 'none', authHeader: null },
+    })
+    rejects(() =>
+      posix['bots.webhookCreate']({
+        botId: 'bot-aabbcc112233',
+        webhook: { name: 'Bad', instruction: 'Run', authMode: 'basic' },
+      }),
+    )
+    rejects(() =>
+      posix['bots.webhookUpdate']({
+        botId: 'bot-aabbcc112233',
+        webhookId: 'A'.repeat(24),
+        changes: { authHeader: 'x'.repeat(65) },
+      }),
+    )
+  })
+
+  it('validates optional start options on bots.sendMain with parity to bots.sendChat (#4807)', () => {
+    expect(
+      posix['bots.sendMain']({
+        botId: 'bot-aabbcc112233',
+        text: 'Hello',
+        start: {
+          agentId: 'claude-code',
+          model: 'claude-opus-4-6',
+          effort: 'high',
+          mode: 'bypassPermissions',
+        },
+      }),
+    ).toEqual({
+      botId: 'bot-aabbcc112233',
+      text: 'Hello',
+      start: {
+        agentId: 'claude-code',
+        model: 'claude-opus-4-6',
+        effort: 'high',
+        mode: 'bypassPermissions',
+      },
+    })
+    rejects(() =>
+      posix['bots.sendMain']({
+        botId: 'bot-aabbcc112233',
+        text: 'Hello',
+        start: { mode: 123 },
+      }),
+    )
   })
 })

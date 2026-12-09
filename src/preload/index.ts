@@ -121,6 +121,7 @@ const onSshVaultChanged = subscribe('ssh-vault:changed')
 const onRemoteChanged = subscribe('remote:changed')
 const onRemoteUserForwardsChanged = subscribe('remote:user-forwards-changed')
 const onRemoteInboxChanged = subscribe('remote:inbox-changed')
+const onRemoteTransferEvent = subscribe('remote:transfer-event')
 const onConfigSyncChanged = subscribe('config-sync:changed')
 const onIslandChanged = subscribe('island:changed')
 const onNativePluginsChanged = subscribe('native-plugins:changed')
@@ -199,6 +200,7 @@ const api: KettuApi = {
     setPageVisibility: (hidden) => send('app:page-visibility', Boolean(hidden)),
     syncColorMode: (mode) => send('window:color-mode', mode),
     closeWindow: () => send('app:close-window'),
+    quitByShortcut: () => send('app:quit-shortcut'),
     onShortcut,
   },
   artifacts: {
@@ -255,9 +257,19 @@ const api: KettuApi = {
     inboxStatus: () => invoke('remote:inbox-status'),
     chooseInboxDir: () => invoke('remote:inbox-choose-dir'),
     openInboxDir: () => invoke('remote:inbox-open-dir'),
+    listHostPorts: () => invoke('remote:list-host-ports'),
+    downloadFile: (input) => invoke('remote:download-file', input),
+    downloadArchive: (input) => invoke('remote:download-archive', input),
+    uploadFile: (input) => invoke('remote:upload-file', input),
+    cancelTransfer: (transferId) => invoke('remote:cancel-transfer', transferId),
+    openTunnel: (input) => invoke('remote:open-tunnel', input),
+    closeTunnel: (tunnelId) => invoke('remote:close-tunnel', tunnelId),
+    listTunnels: (hostId) => invoke('remote:list-tunnels', hostId ?? null),
+    discoverPorts: (hostId) => invoke('remote:discover-ports', hostId),
     onChanged: onRemoteChanged,
     onUserForwardsChanged: onRemoteUserForwardsChanged,
     onInboxChanged: onRemoteInboxChanged,
+    onTransferEvent: onRemoteTransferEvent,
     onPairing: onRemotePairing,
   },
   configSync: {
@@ -273,6 +285,9 @@ const api: KettuApi = {
     setDomainEnabled: (domain, enabled) =>
       invoke('config-sync:set-domain-enabled', domain, enabled),
     setRelayPushEnabled: (enabled) => invoke('config-sync:set-relay-push-enabled', enabled),
+    setAutoTrustKeyHandoff: (enabled) => invoke('config-sync:set-auto-trust-handoff', enabled),
+    setRequireExecutableGate: (enabled) =>
+      invoke('config-sync:set-require-executable-gate', enabled),
     setBackend: (backendId) => invoke('config-sync:set-backend', backendId),
     syncNow: () => invoke('config-sync:sync-now'),
     resolveGateItems: (input) => invoke('config-sync:resolve-gate-items', input),
@@ -383,6 +398,7 @@ const api: KettuApi = {
   },
   dialogs: {
     openProject: () => invoke('dialog:open-project'),
+    chooseScratchRoot: (defaultPath = null) => invoke('dialog:choose-scratch-root', defaultPath),
     chooseRepository: (defaultPath = null) => invoke('dialog:choose-repository', defaultPath),
     chooseAgentBinary: (harnessId) => invoke('dialog:choose-agent-binary', harnessId),
     chooseAgentFolder: () => invoke('dialog:choose-agent-folder'),
@@ -452,6 +468,11 @@ const api: KettuApi = {
     status: () => invoke('computer:status'),
     requestPermission: (kind) => invoke('computer:request-permission', kind),
     appIcon: (path) => invoke('computer:app-icon', path),
+  },
+  fileAccess: {
+    status: () => invoke('file-access:status'),
+    openSettings: () => invoke('file-access:open-settings'),
+    startAppDrag: () => invoke('file-access:start-app-drag'),
   },
   browser: {
     show: (id, agent, readOnly = false) => invoke('browser:show', id, agent, Boolean(readOnly)),

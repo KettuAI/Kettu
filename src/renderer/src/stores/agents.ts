@@ -106,12 +106,16 @@ export function createAgentsStore(request: HostRequest): AgentsStoreHook {
       }))
     },
     async refresh() {
-      const [statuses, environment] = await Promise.all([
-        request('agents.list', undefined),
-        request('agents.environment', undefined),
+      // 并行请求列表与环境信息并在各自返回时立即生效，避免等待 environment 期间被新到的
+      // `agent.status` 事件超车后又被旧快照 `setAll` 覆写。
+      await Promise.all([
+        request('agents.list', undefined).then((statuses) => {
+          get().setAll(statuses)
+        }),
+        request('agents.environment', undefined).then((environment) => {
+          set((state) => ({ environment: laterEnvironment(state.environment, environment) }))
+        }),
       ])
-      get().setAll(statuses)
-      set((state) => ({ environment: laterEnvironment(state.environment, environment) }))
     },
     async check(agentId) {
       get().setAll(await request('agents.check', agentId ? { agentId } : {}))

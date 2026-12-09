@@ -9,13 +9,13 @@
     "git": "Git",
     "notifications": "Notifications",
     "account": "Account",
-    "sync": "Cloud sync",
+    "sync": "Cloud & Sync",
     "advanced": "Advanced",
     "about": "About",
     "archived": "Archived",
     "artifacts": "Artifacts",
     "sharing": "Sharing",
-    "remote": "Remote access",
+    "remote": "Remote & Relay",
     "marketplace": "Marketplace",
     "browser": "Browser",
     "harnesses": "Harnesses",
@@ -24,7 +24,8 @@
     "hosts": "Hosts",
     "devices": "Mobile devices",
     "ssh-servers": "SSH servers",
-    "computer-use": "Computer use"
+    "computer-use": "Computer use",
+    "system-permissions": "System permissions"
   },
   "page": {
     "title": "Settings",
@@ -157,6 +158,15 @@
       "unavailable": "Available in the installed app.",
       "keywords": "login startup launch start routine"
     },
+    "trayIcon": {
+      "nameMac": "Show menu bar icon",
+      "nameWindows": "Show notification area icon",
+      "nameLinux": "Show system tray icon",
+      "descriptionMac": "Show Kettu’s icon and panel in the menu bar. Turn off to remove it; you can still open Kettu from the Dock.",
+      "descriptionWindows": "Show Kettu’s icon in the notification area. Turn off to remove it; if Kettu runs in the background, open Kettu again to bring the window back.",
+      "descriptionLinux": "Show Kettu’s icon in the system tray. Turn off to remove it; if Kettu runs in the background, open Kettu again to bring the window back.",
+      "keywords": "menu bar menubar status bar tray notification area icon hide remove show"
+    },
     "outlineSummaries": {
       "name": "Summarize messages in the outline",
       "description": "A small model writes the outline when you open it.",
@@ -243,6 +253,9 @@
       "sessions": "Sessions",
       "thread": "Thread",
       "startup": "Startup",
+      "menuBar": "Menu bar",
+      "notificationArea": "Notification area",
+      "systemTray": "System tray",
       "cloud": "Kettu cloud"
     }
   },
@@ -378,6 +391,91 @@
         "origami-rose": "Origami Rose"
       }
     },
+    "trayIcon": {
+      "nameMac": "Menu bar icon",
+      "nameWindows": "Notification area icon",
+      "nameLinux": "System tray icon",
+      "descriptionMac": "Shown in the macOS menu bar. Follows the wallpaper by default, or switch to the colored fox or a custom color.",
+      "descriptionWindows": "Shown in the Windows notification area. Switch styles or tint colors to keep it clear on any taskbar.",
+      "descriptionLinux": "Shown in the Linux system tray. Switch styles or tint colors for your desktop panel.",
+      "colorName": "Tray icon color",
+      "colorDescription": "Custom hex color used when the tray or menu bar icon style is set to Custom color.",
+      "keywords": "menu bar tray notification area icon color tint monochrome white black orange fox follow app icon",
+      "colorKeywords": "menu bar tray icon color hex custom tint",
+      "previewGroup": "Preview background",
+      "defaultBadge": "Default",
+      "recommendedBadge": "Recommended",
+      "options": {
+        "default": "Platform default",
+        "auto": "Automatic",
+        "autoMac": "Auto (template)",
+        "brand": "Colored fox",
+        "app-icon": "Follow app icon",
+        "white": "White",
+        "black": "Black",
+        "color": "Custom color"
+      },
+      "subtitles": {
+        "autoMac": "Tinted by wallpaper",
+        "autoOther": "Adapts to bar & accent",
+        "brand": "Clear on every bar",
+        "app-icon": "Matches selection above",
+        "white": "Locked for dark bars",
+        "black": "Locked for light bars",
+        "color": "Any layered tint"
+      },
+      "scenes": {
+        "win-navy": "Accent blue",
+        "win-light": "Light bar",
+        "win-dark": "Dark bar",
+        "win-mica": "Translucent",
+        "mac-light": "Light bar",
+        "mac-dark": "Dark bar",
+        "mac-color": "Color wallpaper",
+        "mac-notch": "Dark notch",
+        "lin-gnome": "GNOME dark",
+        "lin-kde": "KDE light"
+      },
+      "swatches": {
+        "label": "Curated colors",
+        "fox": "Fox orange",
+        "blue": "Control blue",
+        "mint": "Mint green",
+        "violet": "Violet",
+        "amber": "Amber",
+        "rose": "Rose",
+        "wheel": "Color picker",
+        "hex": "Hex color"
+      },
+      "contrast": {
+        "brand": "Clear · peak {{ratio}}:1",
+        "appIcon": "0.5 px edge guard",
+        "ok": "Contrast {{ratio}}:1 · Clear",
+        "low": "Contrast {{ratio}}:1 · Low",
+        "warning": "Color {{color}} has {{ratio}}:1 contrast on this bar and may be hard to spot.",
+        "suggestFox": "Use fox orange",
+        "suggestWhite": "Use white",
+        "suggestBlack": "Use black"
+      },
+      "notes": {
+        "autoMac": "Uses a macOS template image tinted automatically for light or dark wallpapers.",
+        "autoWindows": "Reads taskbar light/dark mode and accent color luminance to switch between white and black.",
+        "autoLinux": "Follows your desktop color scheme and keeps white on GNOME's dark top bar.",
+        "brandMac": "Draws the fox orange mark in fixed colors without macOS template tinting.",
+        "brandOther": "Recommended: stays crisp on light, dark, colored accent and translucent bars.",
+        "appIcon": "Mirrors your chosen app icon ({{name}}) with an automatic 0.5 px edge guard on matching bars.",
+        "white": "Always draws the layered white fox—handy for dark, colored or translucent bars.",
+        "black": "Always draws the layered black fox—handy for light bars.",
+        "color": "Draws the layered fox in fixed {{color}} while keeping its four-level shading."
+      },
+      "hidden": {
+        "titleMac": "Menu bar icon is hidden",
+        "titleWindows": "Notification area icon is hidden",
+        "titleLinux": "System tray icon is hidden",
+        "description": "Turned off in Settings › General. Show it again to customize its style and color.",
+        "show": "Show again"
+      }
+    },
     "textSize": {
       "name": "Text size",
       "description": "The composer: 14, 15 or 16 px. The thread is a pixel smaller.",
@@ -487,6 +585,9 @@
     "groups": {
       "theme": "Theme",
       "appIcon": "App icon",
+      "trayIconMac": "Menu bar icon",
+      "trayIconWindows": "Notification area icon",
+      "trayIconLinux": "System tray icon",
       "scale": "Zoom and text",
       "conversation": "Conversation",
       "window": "Window",
@@ -911,10 +1012,29 @@
     "groups": {
       "engine": "Browser engine",
       "externalSafety": "External browser safety & control",
+      "network": "Network",
       "signIns": "Sign-ins",
       "links": "Links from agents",
       "siteData": "Site data",
       "allowedSites": "Always allowed"
+    },
+    "proxy": {
+      "name": "Proxy",
+      "description": "Applies only to Kettu’s built-in browser; agents, npx, and updates are unaffected.",
+      "catalogDescription": "Configure a proxy for Kettu’s built-in browser independently from agents, npx, and updates. Accepts \"follow\" (follow global), \"direct\" (no proxy), or a custom proxy URL such as http://127.0.0.1:8899.",
+      "keywords": "proxy http https socks5 network built-in browser direct bypass whistle charles mitmproxy",
+      "follow": "Follow global",
+      "direct": "No proxy",
+      "custom": "Custom",
+      "url": "URL",
+      "noProxyFor": "No proxy for",
+      "invalid": "Enter a URL such as http://127.0.0.1:8899",
+      "socksCredentials": "SOCKS proxies with a username or password are not supported by Electron. Use an HTTP/HTTPS proxy, Follow global / No proxy, or a local unauthenticated SOCKS bridge instead.",
+      "draftNote": "Takes effect as soon as you enter a valid proxy URL; applies only to the built-in browser.",
+      "customActiveNote": "Applies only to the built-in browser partition and takes effect immediately. Local dev servers and loopback addresses stay direct.",
+      "directNote": "The built-in browser always connects directly, ignoring global and system proxies.",
+      "followGlobalCustomNote": "Following the global custom proxy ({{url}}); local dev servers stay direct. <link>Open Advanced › Proxy</link>",
+      "followSystemNote": "Following the system proxy. If you enable “Apply to built-in browser” in <link>Advanced › Proxy</link>, it will apply here too."
     },
     "openLinksIn": {
       "name": "Open links in",
@@ -970,12 +1090,16 @@
       "stateOff": "Off",
       "toggle": {
         "name": "Allow paired devices to open port tunnels",
-        "description": "Off by default. Traffic runs on the isolated encrypted Data Lane without blocking streaming replies or heartbeats.",
+        "description": "On by default for paired devices. Traffic runs on the isolated encrypted Data Lane without blocking streaming replies or heartbeats.",
         "activeDescription": "Traffic runs on the isolated encrypted Data Lane without blocking streaming replies or heartbeats."
+      },
+      "lan": {
+        "name": "Allow forwarding LAN addresses",
+        "description": "Off by default. When enabled, paired devices can also forward non-loopback LAN hosts reachable by this computer."
       },
       "readOnlyHostLine": "Controlled locally on {{host}}. Current status: {{state}}",
       "readOnlyGenericLine": "Controlled locally on that host. Current status: {{state}}",
-      "readOnlyBanner": "Port tunnel switches and file inbox paths are host security boundaries and can only be changed on that computer or via its local CLI.",
+      "readOnlyBanner": "Update Kettu on that host to manage port tunnels and the file inbox remotely.",
       "active": {
         "name": "Active tunnels",
         "empty": "No active port tunnels",
@@ -985,19 +1109,37 @@
         "disconnectAll": "Disconnect all"
       },
       "discovery": {
-        "name": "Read-only listening port discovery",
-        "description": "Allows authorized plugins to list loopback ports and short process names listening on this computer without exposing command arguments or environment variables.",
-        "autoEnabled": "Enabled with tunnels"
+        "name": "Listening ports & local tunnels",
+        "description": "Discovers loopback ports listening on this host and lets paired desktop clients forward them to 127.0.0.1.",
+        "autoEnabled": "Enabled with tunnels",
+        "refresh": "Refresh",
+        "empty": "No listening loopback ports detected right now."
+      },
+      "client": {
+        "forward": "Forward",
+        "open": "Forward port",
+        "customPlaceholder": "Port (e.g. 3000)",
+        "customPlaceholderLan": "Port or host:port",
+        "invalidTargetLoopback": "Enter a valid port (1–65535) or 127.0.0.1:port.",
+        "invalidTargetLan": "Enter a valid port (1–65535) or host:port.",
+        "openedToast": "Forwarding {{local}} → {{remote}}",
+        "copied": "Copied {{url}}",
+        "copyUrl": "Copy local URL",
+        "openBrowser": "Open in browser",
+        "close": "Close tunnel"
       }
     },
     "inbox": {
       "group": "File inbox",
       "description": "Streams multi-GB files into .part staging files and commits atomically after full SHA-256 verification.",
       "keywords": "file inbox drop transfer folder disk space receive",
+      "sendFile": "Send files",
       "dir": {
         "name": "Receive folder",
         "freeSpace": "{{size}} free",
         "change": "Change…",
+        "save": "Save",
+        "cancel": "Cancel",
         "openInManager": "Open in {{manager}}"
       },
       "confirm": {
@@ -1104,11 +1246,16 @@
       "noProxyFor": "No proxy for",
       "applyToBrowser": {
         "name": "Apply to built-in browser",
-        "description": "Route Kettu’s built-in browser through this proxy and its bypass list. Local dev servers stay direct."
+        "description": "Route Kettu’s built-in browser through this proxy and its bypass list. Local dev servers stay direct. For a separate browser proxy, go to <link>Browser › Proxy</link>.",
+        "overriddenDirect": "The built-in browser is currently set to “No proxy”, so this toggle is overridden. Manage in <link>Browser › Proxy</link>.",
+        "overriddenCustom": "The built-in browser currently uses its own custom proxy ({{url}}), so this toggle is overridden. Manage in <link>Browser › Proxy</link>."
       },
       "invalid": "Enter a URL such as http://proxy.example.com:8080",
       "socksCredentials": "SOCKS proxies with a username or password are not supported by Electron and break account refresh and remote relay connections. Use Environment & system, an HTTP/HTTPS proxy, or a local unauthenticated SOCKS bridge instead.",
-      "environmentNote": "Uses environment proxy variables first, falling back to the system proxy until a URL is in."
+      "environmentNote": "Uses environment proxy variables first, falling back to the system proxy until a URL is in.",
+      "browserFollowNote": "The built-in browser follows the system proxy by default. To set or disable a proxy just for the browser, go to <link>Browser › Proxy</link>.",
+      "browserOverriddenDirectNote": "The built-in browser is currently set to “No proxy” and ignores both this setting and the system proxy. Manage in <link>Browser › Proxy</link>.",
+      "browserOverriddenCustomNote": "The built-in browser currently uses its own custom proxy ({{url}}) and ignores both this setting and the system proxy. Manage in <link>Browser › Proxy</link>."
     },
     "report": {
       "name": "Report a problem",
@@ -1164,6 +1311,14 @@
         "body": "Until Kettu restarts again, it opens debugging ports on this computer. They have no password: any program here, the agents in your sessions included, can control Kettu, answer permission requests for you and reach the sites you are signed in to in the built-in browser.",
         "action": "Restart in debug mode"
       }
+    },
+    "scratchRoot": {
+      "name": "No-project session folder",
+      "description": "Default root folder where new no-project (scratch) sessions create their working directories. Existing sessions keep their original paths.",
+      "keywords": "scratch no project workspace root folder directory default path",
+      "default": "Default (data folder)",
+      "choose": "Choose…",
+      "reset": "Reset"
     },
     "dataFolder": {
       "name": "Data folder",
@@ -2036,8 +2191,8 @@
     "shortcuts": "Customize keyboard shortcuts for frequent actions. Recording pauses global shortcuts, and terminal or form inputs are isolated automatically.",
     "notifications": "How Kettu reaches you when an agent needs you or finishes.",
     "notifications_web": "How this page reaches you when an agent on {{host}} needs you or finishes.",
-    "account": "Your Kettu account, for Kettu’s cloud services.",
-    "sync": "Keep your workspace consistent across computers and reinstalls with end-to-end encryption; keys stay on your own devices.",
+    "account": "Your Kettu account, storage quota, and official cloud services.",
+    "sync": "End-to-end encrypted workspace sync across official Kettu Cloud, your own self-hosted relay, or storage plugins; keys stay on your own devices.",
     "agents": "An agent runs on a harness with one account and configuration. Kettu adds one for each harness it finds on first start and for each one you install in Kettu; add any other you want to use.",
     "agents_web": "An agent on {{host}} runs there on a harness with one account and configuration. Kettu adds one there for each harness it finds when {{host}} first starts and for each one you install on it; add any other you want to use.",
     "terminal": "Which shell the side panel’s terminal runs, and how it looks.",
@@ -2048,8 +2203,8 @@
     "archived": "Off the sidebar but kept. Restore a project or session to put it back where it was.",
     "artifacts": "Pages ask before they read project files or ask your agent. Pages that only keep their own data don’t ask.",
     "sharing": "Publish artifacts to links, on Kettu or through your own Cloudflare account; choose who can open a page on Kettu.",
-    "remote": "Use this computer’s sessions from Kettu on an iPhone, an iPad, an Android phone or another computer.",
-    "remote_web": "Use {{host}}’s sessions from Kettu on an iPhone, an iPad, an Android phone or another computer.",
+    "remote": "Paired devices, official or self-hosted relay, direct connections, port tunnels, file inbox, and host-wide file access.",
+    "remote_web": "Paired devices, official or self-hosted relay, direct connections, port tunnels, file inbox, and host-wide file access on {{host}}.",
     "browser": "Built-in browser, desktop browser extension, sign-ins, and site access.",
     "browserWeb": "Links in agents’ replies open in a new tab.",
     "harnesses": "The programs agents run on: Claude Code, Codex and the rest. Kettu uses what is already on your computer, and installs a copy only when there is none.",
@@ -2062,7 +2217,9 @@
     "devices": "Simulators and phones agents may use without asking.",
     "ssh-servers": "Host-local SSH inventory with isolated credentials, host-key pinning, and per-session approval cards.",
     "computer-use": "Lets agents read and drive the desktop apps of this computer, one app and one session at a time.",
-    "computer-use_web": "Lets agents read and drive the desktop apps on {{host}}, one app and one session at a time."
+    "computer-use_web": "Lets agents read and drive the desktop apps on {{host}}, one app and one session at a time.",
+    "system-permissions": "What macOS lets Kettu do on this Mac. Agents and terminals in Kettu get the same.",
+    "system-permissions_web": "What macOS lets Kettu do on {{host}}. Agents and terminals in Kettu get the same."
   },
   "archived": {
     "description": "{{project}} · archived {{when}}",
@@ -2509,6 +2666,12 @@
         "name": "Connect phone or device",
         "description": "Show a QR code or pairing link for {{name}} directly from this computer."
       },
+      "files": {
+        "name": "{{name}}’s files",
+        "description": "Browse, inspect, edit, upload or download any folder on {{name}} over the encrypted channel.",
+        "browse": "Browse files",
+        "send": "Send files"
+      },
       "settings": {
         "name": "{{name}}’s settings",
         "description": "Agents, harnesses, usage, the terminal, remote access and the rest belong to {{name}}: choose it under Host settings at the left of Settings. Only its owner can change them.",
@@ -2767,12 +2930,16 @@
       "stateOff": "Off",
       "toggle": {
         "name": "Allow paired devices to open port tunnels",
-        "description": "Off by default. Traffic runs on the isolated encrypted Data Lane without blocking streaming replies or heartbeats.",
+        "description": "On by default for paired devices. Traffic runs on the isolated encrypted Data Lane without blocking streaming replies or heartbeats.",
         "activeDescription": "Traffic runs on the isolated encrypted Data Lane without blocking streaming replies or heartbeats."
+      },
+      "lan": {
+        "name": "Allow forwarding LAN addresses",
+        "description": "Off by default. When enabled, paired devices can also forward non-loopback LAN hosts reachable by this computer."
       },
       "readOnlyHostLine": "Controlled locally on {{host}}. Current status: {{state}}",
       "readOnlyGenericLine": "Controlled locally on that host. Current status: {{state}}",
-      "readOnlyBanner": "Port tunnel switches and file inbox paths are host security boundaries and can only be changed on that computer or via its local CLI.",
+      "readOnlyBanner": "Update Kettu on that host to manage port tunnels and the file inbox remotely.",
       "active": {
         "name": "Active tunnels",
         "empty": "No active port tunnels",
@@ -2782,19 +2949,37 @@
         "disconnectAll": "Disconnect all"
       },
       "discovery": {
-        "name": "Read-only listening port discovery",
-        "description": "Allows authorized plugins to list loopback ports and short process names listening on this computer without exposing command arguments or environment variables.",
-        "autoEnabled": "Enabled with tunnels"
+        "name": "Listening ports & local tunnels",
+        "description": "Discovers loopback ports listening on this host and lets paired desktop clients forward them to 127.0.0.1.",
+        "autoEnabled": "Enabled with tunnels",
+        "refresh": "Refresh",
+        "empty": "No listening loopback ports detected right now."
+      },
+      "client": {
+        "forward": "Forward",
+        "open": "Forward port",
+        "customPlaceholder": "Port (e.g. 3000)",
+        "customPlaceholderLan": "Port or host:port",
+        "invalidTargetLoopback": "Enter a valid port (1–65535) or 127.0.0.1:port.",
+        "invalidTargetLan": "Enter a valid port (1–65535) or host:port.",
+        "openedToast": "Forwarding {{local}} → {{remote}}",
+        "copied": "Copied {{url}}",
+        "copyUrl": "Copy local URL",
+        "openBrowser": "Open in browser",
+        "close": "Close tunnel"
       }
     },
     "inbox": {
       "group": "File inbox",
       "description": "Streams multi-GB files into .part staging files and commits atomically after full SHA-256 verification.",
       "keywords": "file inbox drop transfer folder disk space receive",
+      "sendFile": "Send files",
       "dir": {
         "name": "Receive folder",
         "freeSpace": "{{size}} free",
         "change": "Change…",
+        "save": "Save",
+        "cancel": "Cancel",
         "openInManager": "Open in {{manager}}"
       },
       "confirm": {
@@ -3430,6 +3615,8 @@
       "wentBack": "Went back from {{from}} to {{to}} {{ago}}: the ACP Registry withdrew {{from}}",
       "onKettu": "Installs the version Kettu's checks recommend in the background. Running sessions keep going, and the next start uses it.",
       "offKettu": "Stays on the version it runs, and offers each new version Kettu's checks recommend.",
+      "onSdk": "Installs the SDK version Kettu's checks recommend in the background. Your own {{command}} CLI is not changed; running sessions keep going, and the next start uses it.",
+      "offSdk": "Stays on the SDK version it runs, and offers each new version Kettu's checks recommend. Your own {{command}} CLI is updated separately.",
       "wentBackBroken": "Went back from {{from}} to {{to}} {{ago}}: Kettu's checks found {{from}} does not work with this version of Kettu",
       "wentBackManifest": "Went back from {{from}} to {{to}} {{ago}}: Kettu's checks recommend {{to}}",
       "wentBackBundled": "Went back from {{from}} to {{to}} {{ago}}: this version of Kettu comes with {{to}}",
@@ -3630,6 +3817,7 @@
       "discoverable": "Devices signed in to your Kettu account will be able to find this computer and ask to be added.",
       "relay": "Changes which relay your devices reach this computer through from other networks.",
       "proxy": "Agents, npx and updates will go through this proxy.",
+      "browserProxy": "Kettu’s built-in browser traffic will be routed using this proxy setting.",
       "source": "Changes where Kettu downloads its updates from.",
       "startedLimits": "Agents will be able to start more sessions and use more of your plan."
     }
@@ -3735,6 +3923,8 @@
         "revoke": "Lease revoked",
         "read_file": "Read file",
         "exec": "Command",
+        "list_ports": "Port probe",
+        "port_forward": "Port forward",
         "blocked": "Blocked / alert"
       }
     },
@@ -3871,6 +4061,13 @@
       "revoke": "Revoke",
       "revokeAll": "Revoke all"
     },
+    "forwards": {
+      "title": "Active port forwards",
+      "open": "Preview",
+      "copyUrl": "Copy URL",
+      "stop": "Disconnect",
+      "stopAll": "Disconnect all"
+    },
     "toast": {
       "disabledDisconnected": "Managed SSH disabled; all active connections closed.",
       "serverAdded": "SSH server added.",
@@ -3883,7 +4080,10 @@
       "removed_one": "Removed {{count}} server.",
       "removed_other": "Removed {{count}} servers.",
       "leaseRevoked": "SSH lease revoked and connections closed.",
-      "allLeasesRevoked": "All SSH leases revoked and connections closed."
+      "allLeasesRevoked": "All SSH leases revoked and connections closed.",
+      "forwardStopped": "SSH port forward disconnected.",
+      "allForwardsStopped": "All SSH port forwards disconnected.",
+      "forwardCopied": "Copied {{url}}"
     }
   },
   "providers": {
@@ -4179,7 +4379,7 @@
     },
     "core": {
       "group": "Synced domains",
-      "description": "Only portable settings and assets sync. API keys, sign-ins, OAuth tokens, conversation transcripts and memories never leave this computer.",
+      "description": "Every domain is end-to-end encrypted with an independent HKDF subkey derived from your 256-bit Sync Master Key. Host and device private identity keys never leave this computer.",
       "settings": {
         "name": "Interface & interaction preferences",
         "description": "Language, color mode, fonts, conversation width, sidebar and tray widgets, notifications and sending preferences (excludes window bounds and local paths)."
@@ -4194,11 +4394,11 @@
       },
       "mcp": {
         "name": "MCP server definitions",
-        "description": "Names, URLs, arguments and tool filters; secrets and OAuth tokens are excluded and marked pending on new computers."
+        "description": "Names, URLs, arguments and tool filters; secrets and OAuth tokens sync separately in the E2EE Credentials Vault."
       },
       "workflows": {
         "name": "Workflows",
-        "description": "Custom workflow definitions and default step policies; new or changed workflows require local approval before running."
+        "description": "Custom workflow definitions and default step policies synced across your paired computers."
       },
       "commandsRoles": {
         "name": "Slash commands & agent roles",
@@ -4206,15 +4406,35 @@
       },
       "plugins": {
         "name": "Installed plugin manifest",
-        "description": "Marketplace and GitHub plugin list plus non-secret settings; excludes local dev plugins and plugin secrets."
+        "description": "Marketplace and GitHub plugin list plus non-secret settings; excludes local dev plugins."
+      },
+      "memory": {
+        "name": "Global, project & Bot memories",
+        "description": "Syncs Layer 1 global memory, Layer 2 project memory (matched by repo/folder name), and Layer 3 Bot memory end-to-end."
+      },
+      "secrets": {
+        "name": "E2EE Credentials Vault",
+        "description": "End-to-end encrypted provider API keys, MCP secrets & OAuth sign-ins, plugin secrets, agent env, Bot secrets, SSH credentials and self-hosted relay key (excludes host/device private identity keys)."
+      },
+      "hostsNetwork": {
+        "name": "Hosts, SSH & relay preferences",
+        "description": "Syncs SSH server bookmarks, relay region preferences, self-hosted relay URL and port-forward / inbox policies."
+      },
+      "tasksBoard": {
+        "name": "Project metadata & board order",
+        "description": "Syncs project display names, icons, scripts and pinned ordering across computers matching the same repository or folder name."
+      },
+      "clientPrefs": {
+        "name": "Cross-platform client preferences",
+        "description": "Compact theme, font, language and interaction preferences synced to Web, iOS, Android and HarmonyOS clients."
       }
     },
     "optional": {
       "group": "Optional extensions",
-      "description": "These items include cross-device safety guards or start off by default; enable as needed.",
+      "description": "Additional workspace templates and structures synced alongside your core domains.",
       "botPersonas": {
         "name": "Bot persona templates",
-        "description": "Syncs names, handles, persona prompts and reply modes; never syncs channel tokens or host ownership."
+        "description": "Syncs names, handles, persona prompts and reply modes; channel tokens sync only when the E2EE Credentials Vault is enabled."
       },
       "routines": {
         "name": "Routine schedule templates",
@@ -4222,15 +4442,15 @@
       },
       "sshBookmarks": {
         "name": "SSH server bookmark metadata",
-        "description": "Syncs aliases, addresses and ports only; private keys never sync and each computer uses its own ssh-agent."
+        "description": "Syncs aliases, addresses, ports and host keys; SSH private keys sync only via the E2EE Credentials Vault."
       },
       "modelProviders": {
-        "name": "Keyless model provider definitions",
-        "description": "Off by default. Syncs endpoints, custom model lists and pricing only; never syncs API keys."
+        "name": "Model provider definitions",
+        "description": "Syncs provider endpoints, custom model lists and pricing; pairs automatically with API keys in the E2EE Credentials Vault."
       }
     },
     "crypto": {
-      "group": "End-to-end encryption & recovery",
+      "group": "End-to-end encryption & trust policy",
       "description": "A dedicated 256-bit sync master key is stored in your OS keychain and derives per-domain keys via HKDF. Kettu servers cannot decrypt or recover it.",
       "keyName": "Sync master key",
       "fingerprintPrefix": "Fingerprint",
@@ -4238,6 +4458,10 @@
       "lastVerified": "Last verified {{age}}",
       "viewRecovery": "View recovery code",
       "transferToNew": "Transfer to new device",
+      "autoTrustHandoffName": "Auto-trust paired devices for key handoff",
+      "autoTrustHandoffDesc": "On by default. Devices you already paired over Noise receive your sync master key automatically without re-entering a 6-digit code.",
+      "executableGateName": "Require approval for synced executable configs",
+      "executableGateDesc": "Off by default for your own paired devices. Turn on to review synced stdio MCP commands, scripts and workflows before activating them.",
       "snapshotsName": "Pre-sync local snapshots",
       "snapshotsCatalogDesc": "Automatic local rollback backups saved before applying remote changes.",
       "snapshotsDesc": "Keeps the latest {{max}} automatic local backups before applying remote changes so you can roll back anytime.",
@@ -4245,12 +4469,17 @@
     },
     "backend": {
       "group": "Storage backend & live relay push",
-      "description": "Uses Kettu’s official zero-knowledge encrypted vault by default, or install a community storage backend plugin from Marketplace.",
+      "description": "Uses Kettu’s official zero-knowledge vault (included on Free 1 GB & Pro 20 GB), your own self-hosted relay, or a community storage backend plugin.",
       "storageName": "Offline encrypted vault backend",
-      "storageDesc": "Official zero-knowledge R2 storage counts toward your 20 GB account quota.",
+      "storageDesc": "Official zero-knowledge R2 storage included on both Free (1 GB) and Pro (20 GB) accounts.",
+      "ownRelayStorageDesc": "Stores end-to-end encrypted ciphertext on your own self-hosted kettu-relay without requiring a Kettu account.",
+      "manageRelay": "Relay settings",
+      "pluginStorageDesc": "Stores end-to-end encrypted ciphertext in the selected third-party backend plugin—works offline from official cloud storage.",
       "officialOption": "Kettu Cloud (Official)",
+      "ownRelayOption": "Self-hosted Relay",
+      "officialProHint": "Sign in to use Kettu Cloud",
       "relayPushName": "Live relay push between online devices",
-      "relayPushDesc": "Paired online computers on the same account push encrypted change notifications over the relay within seconds."
+      "relayPushDesc": "Paired online computers push encrypted change notifications over the relay within seconds."
     },
     "danger": {
       "group": "Danger zone",
@@ -4264,41 +4493,47 @@
     "onboarding": {
       "heroGroup": "Enable cloud sync",
       "title": "Enable end-to-end encrypted workspace sync",
-      "description": "Bring your preferences, themes, skills, sanitized MCP definitions, workflows, slash commands, agent roles and plugin manifest automatically across computers and reinstalls.",
+      "description": "Bring your preferences, themes, skills, memories, E2EE credentials vault, MCP definitions, workflows, slash commands, agent roles, hosts and plugins automatically across devices.",
       "startFresh": "Start new cloud sync",
       "handoffFromPeer": "Transfer key from online computer",
       "restoreWithCode": "Restore with recovery code",
+      "webHostOnlyNote": "To create a brand-new master key or restore a recovery code, run `kettu sync init` on the host or open Settings on the desktop app.",
       "syncedTitle": "Synced with end-to-end encryption",
-      "syncedItem1": "Appearance, fonts, sidebar and tray widget layout",
-      "syncedItem2": "Themes, skills, slash commands and agent roles",
-      "syncedItem3": "Sanitized MCP definitions, workflows and plugin list",
-      "syncedItem4": "Optional: bot templates and routines (paused by default)",
+      "syncedItem1": "Preferences, themes, skills, slash commands and agent roles",
+      "syncedItem2": "Global, project and Bot memories plus project metadata",
+      "syncedItem3": "E2EE Credentials Vault (provider keys, MCP/plugin/Bot/SSH secrets)",
+      "syncedItem4": "MCP definitions, workflows, plugins, SSH bookmarks and templates",
       "localOnlyTitle": "Always stays local, never uploaded",
-      "localOnlyItem1": "All API keys, OAuth tokens, accounts and SSH private keys",
-      "localOnlyItem2": "Local project paths, window bounds and direct ports",
-      "localOnlyItem3": "All conversation transcripts, search indexes and artifacts",
-      "localOnlyItem4": "Global and project memories (relay-only plugins)",
+      "localOnlyItem1": "Host Ed25519/X25519 identity keys and device private keys",
+      "localOnlyItem2": "Kettu account OAuth session tokens and local backup keys",
+      "localOnlyItem3": "Local absolute project paths, window bounds and direct ports",
+      "localOnlyItem4": "Full conversation transcripts, search indexes and local dev plugins",
       "howKeyGroup": "How new devices get your key",
       "way1Title": "Option 1: Online paired-device transfer (Recommended)",
-      "way1Desc": "When both computers are online, request transfer over your existing Noise channel and confirm the 6-digit security code on the old computer.",
-      "way1Badge": "No typing",
+      "way1Desc": "When both computers are online, already-paired devices receive the key automatically over Noise (or confirm a 6-digit code if manual approval is enabled).",
+      "way1Badge": "Zero typing",
       "way2Title": "Option 2: Formatted 256-bit recovery code",
       "way2Desc": "Generated on first setup and stored in your password manager to unlock sync when all other devices are offline or after a reinstall.",
       "way2Badge": "Zero-knowledge backup"
     },
     "free": {
-      "heroGroup": "Upgrade to Pro",
-      "proTitle": "Official offline encrypted storage is part of Pro",
-      "proDesc": "Upgrade to Pro ($12/mo or $120/yr) for the official 20 GB zero-knowledge vault with offline sync and reinstall recovery. Free accounts can still use live relay sync or third-party backend plugins below.",
-      "signedOutTitle": "Sign in to Kettu Pro for official offline encrypted sync",
-      "signedOutDesc": "Sign in and upgrade to Pro for the official 20 GB zero-knowledge vault, or use live relay push and third-party storage backend plugins below.",
-      "upgradePro": "Upgrade to Pro",
+      "heroGroup": "Sign in or pick a backend",
+      "proTitle": "End-to-end encrypted cloud sync is free for every account",
+      "proDesc": "Sign in to enable Kettu Cloud zero-knowledge sync (Free 1 GB / Pro 20 GB), or use your self-hosted relay or a third-party storage plugin below.",
+      "signedOutTitle": "Sign in for free Kettu Cloud E2EE sync, or use your own backend",
+      "signedOutDesc": "Every Kettu account includes zero-knowledge encrypted cloud sync (Free 1 GB / Pro 20 GB). In Local Mode you can also sync via your self-hosted relay or a storage plugin below.",
+      "signInAction": "Sign in to Kettu",
+      "useOwnRelay": "Use self-hosted relay",
+      "upgradePro": "Manage storage",
       "browsePlugins": "Browse storage backend plugins",
-      "availableGroup": "Available on Free right now",
+      "availableGroup": "Available without signing in",
       "relaySyncName": "Live encrypted sync over relay while online",
-      "relaySyncDesc": "Sync config changes end-to-end over the relay whenever two paired computers are online at the same time, without storing data in official cloud storage.",
+      "relaySyncDesc": "Sync config changes end-to-end over the relay whenever two paired computers are online at the same time.",
       "pluginBackendName": "Bring-your-own storage backend plugin (Git / WebDAV / S3)",
       "pluginBackendDesc": "Uses the same Sync Provider and E2EE engine to store encrypted ciphertext in your own private Git repository, WebDAV or S3 bucket.",
+      "pluginBackendInstalledDesc_one": "1 storage backend plugin is installed. Choose it to set up end-to-end encrypted sync.",
+      "pluginBackendInstalledDesc_other": "{{count}} storage backend plugins are installed. Choose one to set up end-to-end encrypted sync.",
+      "selectPluginBackend": "Select plugin backend",
       "openMarketplace": "View in Marketplace"
     },
     "dialogs": {
@@ -4471,6 +4706,25 @@
       "conflictCustom": "Conflicts with “{{name}}”. Change it first or pick another shortcut.",
       "conflictBuiltin": "Conflicts with built-in shortcut “{{name}}”. Pick another shortcut.",
       "conflictStopShortcut": "Conflicts with the Computer use emergency stop shortcut."
+    }
+  },
+  "systemPermissions": {
+    "on": "On",
+    "off": "Off",
+    "openSettings": "Open System Settings",
+    "finishOnMac": "Finish this on the Mac",
+    "fullDiskAccess": {
+      "name": "Full Disk Access",
+      "description": "Open other apps’ data, Mail, Messages and protected folders when an agent reads them.",
+      "keywords": "full disk access privacy tcc protected files mail messages containers"
+    },
+    "accessibility": {
+      "name": "Accessibility",
+      "description": "Computer use: click and type in apps."
+    },
+    "screenRecording": {
+      "name": "Screen Recording",
+      "description": "Computer use: see app windows."
     }
   }
 }

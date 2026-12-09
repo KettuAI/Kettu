@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   Alert02Icon,
+  Archive02Icon,
+  ArrowTurnBackwardIcon,
   GitBranchIcon,
   GitCommitIcon,
   PlayIcon,
@@ -34,6 +36,7 @@ import { startNewSession } from '@renderer/app/actions'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { ChatComposer } from '@renderer/components/affect/chat-composer'
 import { Button } from '@renderer/components/ui/button'
+import { showToast, toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { FIX_URLS, reasonLabel } from '@renderer/features/agents/harness-problem'
 import { FixButton } from '@renderer/features/agents/fix-button'
@@ -66,6 +69,7 @@ import { isMod } from '@renderer/lib/platform'
 import { useClock, useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { useAccountStore } from '@renderer/stores/account'
+import { draftAttachments } from '@renderer/stores/attachments'
 import {
   agentKey,
   optionsLoaded,
@@ -130,6 +134,7 @@ import {
   readDraft,
   readDraftArtifacts,
   readDraftAttachments,
+  readDraftBrowserAnnotations,
 } from './composer/drafts'
 import { useAddMenu } from './composer/add-menu'
 import { StartStyles, TrayStyles } from './composer/affect-styles'
@@ -141,6 +146,15 @@ import { useBlockedEnter } from './composer/use-blocked-enter'
 import { useSlashCommands } from './composer/use-slash-commands'
 import { useBoxText, usePromptBox } from './composer/use-prompt-box'
 import { AgentPicker } from './new-session/agent-picker'
+import {
+  buildHostTargetChange,
+  buildProjectTargetChange,
+  predictNextNewSessionTarget,
+  transferNewSessionDraft,
+  type DisplacedTargetDraft,
+  type NewSessionTargetChange,
+  type TransferNewSessionDraftResult,
+} from './new-session/draft-transfer'
 import { HostMenu } from './new-session/host-menu'
 import { ProjectMenu } from './new-session/project-menu'
 import { SourceFolderMenu } from './new-session/source-folder-menu'
@@ -257,25 +271,24 @@ export function NewSessionView({
     hostId,
     parentId,
   })
+  const draftHoldsMessage = (key: string) => {
+    const live = draftAttachments(key)
+    return hasMessage(
+      readDraft(key),
+      live.length > 0 ? live : readDraftAttachments(key),
+      readDraftArtifacts(key),
+      readDraftBrowserAnnotations(key),
+    )
+  }
   // From the kept draft, so a draft left on an earlier visit hides Pick up from the start.
   const [holdsMessageState, setHoldsMessageState] = useState<{ key: string; holds: boolean }>(
     () => ({
       key: draftKey,
-      holds: hasMessage(
-        readDraft(draftKey),
-        readDraftAttachments(draftKey),
-        readDraftArtifacts(draftKey),
-      ),
+      holds: draftHoldsMessage(draftKey),
     }),
   )
   const holdsMessage =
-    holdsMessageState.key === draftKey
-      ? holdsMessageState.holds
-      : hasMessage(
-          readDraft(draftKey),
-          readDraftAttachments(draftKey),
-          readDraftArtifacts(draftKey),
-        )
+    holdsMessageState.key === draftKey ? holdsMessageState.holds : draftHoldsMessage(draftKey)
   const handleInput = useCallback(
     (holds: boolean) => setHoldsMessageState({ key: draftKey, holds }),
     [draftKey],
@@ -326,7 +339,7 @@ export function NewSessionView({
           <StartStyles />
           <WelcomeHeading />
           <DraftComposer
-            key={draftKey}
+            key={parent?.id ?? 'root'}
             draftKey={draftKey}
             paneId={paneId}
             agentId={agentId}
@@ -413,7 +426,13 @@ function DraftComposer({
 }) {
   const { t } = useTranslation('session')
   const { t: tc } = useTranslation('composer')
-  const [projectError, setProjectError] = useState<string | null>(null)
+  const [projectErrorState, setProjectErrorState] = useState<{
+    key: string
+    message: string | null
+  } | null>(null)
+  const projectError = projectErrorState?.key === draftKey ? projectErrorState.message : null
+  const setProjectError = (message: string | null) =>
+    setProjectErrorState(message ? { key: draftKey, message } : null)
   const sendKey = useSettingsStore((s) => s.settings.general.sendKey)
   const status = useAgentsStore((s) => (agentId ? agentsOn(s, hostId).byId[agentId] : undefined))
   const readings = usePlanReadings()
@@ -693,6 +712,17 @@ function DraftComposer({
   const commandsNote: SlashNote | null =
     !agentId || signIn || task ? null : !ready ? 'chooseProject' : opening ? 'loading' : null
   const stash = usePromptStash({ box, hostId, disabled: submitting })
+  const displacedRef = useRef<DisplacedTargetDraft | null>(null)
+  const restoreStashedRef = useRef(stash.restoreEntry)
+  useEffect(() => {
+    restoreStashedRef.current = stash.restoreEntry
+  }, [stash.restoreEntry])
+  useEffect(
+    () => () => {
+      displacedRef.current = null
+    },
+    [],
+  )
   const add = useAddMenu({
     box,
     agentName: name ?? tc('attachments.theAgent'),
@@ -732,6 +762,7 @@ function DraftComposer({
     permissionMode?: WorkflowPermissionMode,
   ) => {
     if (!agentId || !taskPath) return
+    displacedRef.current = null
     const taken = box.take()
     const base = gitStatus ? currentBase(gitStatus) : null
     const pins = Object.keys(draftStepPins).length > 0 ? draftStepPins : undefined
@@ -875,6 +906,7 @@ function DraftComposer({
               worktreeBaseRepo,
             )
           : null
+      displacedRef.current = null
       void startNewSession(
         activeAgentId,
         projectPath,
@@ -942,10 +974,75 @@ function DraftComposer({
 
   // The host's most recent project comes with it, as the first project does when none is chosen.
   const projects = useProjectsStore((s) => s.projects)
+  const switchTarget = (change: NewSessionTargetChange, applyTarget: () => void) => {
+    const nextTarget = predictNextNewSessionTarget(change)
+    let result: TransferNewSessionDraftResult | null = null
+    if (nextTarget && nextTarget.draftKey !== draftKey) {
+      result = transferNewSessionDraft({
+        fromDraftKey: draftKey,
+        fromHostId: hostId,
+        toDraftKey: nextTarget.draftKey,
+        toHostId: nextTarget.hostId,
+        liveText: editor.current?.text() ?? box.source.text,
+        displaced: displacedRef.current,
+      })
+      displacedRef.current = result.displaced
+    }
+    applyTarget()
+    if (result) {
+      const {
+        stashedTargetEntryId,
+        stashedTargetPersisted,
+        skippedOtherHostCount,
+        keptInOriginForOtherHost,
+      } = result
+      const skippedLine =
+        skippedOtherHostCount > 0
+          ? tc(
+              keptInOriginForOtherHost ? 'stash.crossHostKeptInOrigin' : 'stash.crossHostSkipped',
+              { count: skippedOtherHostCount },
+            )
+          : undefined
+      if (stashedTargetEntryId) {
+        const entryId = stashedTargetEntryId
+        const toastId = showToast(
+          tc(
+            stashedTargetPersisted
+              ? 'stash.targetDraftStashed'
+              : 'stash.targetDraftStashedMemoryOnly',
+          ),
+          {
+            label: tc('stash.switchToTargetDraft'),
+            icon: ArrowTurnBackwardIcon,
+            onClick: () => {
+              if (displacedRef.current?.stashEntryId === entryId) {
+                displacedRef.current = null
+              }
+              restoreStashedRef.current(entryId)
+            },
+          },
+          skippedLine ? { description: skippedLine, tone: 'warning' } : { icon: Archive02Icon },
+        )
+        if (displacedRef.current?.stashEntryId === entryId) {
+          displacedRef.current = { ...displacedRef.current, toastId }
+        }
+      } else if (skippedLine) {
+        toast(skippedLine, undefined, { tone: 'warning' })
+      }
+    }
+    requestAnimationFrame(() => editor.current?.focus())
+  }
+
   const chooseHost = (next: string | null) => {
     const first = activeProjects(projects).find((p) => hostOfPath(p.path) === next && !p.missing)
-    chooseNewSessionHost(next, first?.path ?? null)
-    requestAnimationFrame(() => editor.current?.focus())
+    const nextPath = first?.path ?? null
+    switchTarget(buildHostTargetChange(next, nextPath), () => chooseNewSessionHost(next, nextPath))
+  }
+
+  const chooseProject = (nextPath: string | null, nextHost?: string | null) => {
+    switchTarget(buildProjectTargetChange(nextPath, nextHost), () =>
+      chooseNewSessionProject(nextPath, nextHost),
+    )
   }
 
   const workflowPermissionMode = useWorkflowChoice((s) => s.permissionMode)
@@ -1250,6 +1347,7 @@ function DraftComposer({
                       project={project}
                       noProject={noProject}
                       onError={setProjectError}
+                      onChoose={chooseProject}
                       chip
                       host={hostId}
                     />
@@ -1257,10 +1355,7 @@ function DraftComposer({
                       <SourceFolderMenu
                         project={project}
                         folder={projectPath}
-                        onChoose={(nextFolder) => {
-                          chooseNewSessionProject(nextFolder)
-                          requestAnimationFrame(() => editor.current?.focus())
-                        }}
+                        onChoose={(nextFolder) => chooseProject(nextFolder)}
                       />
                     )}
                   </>

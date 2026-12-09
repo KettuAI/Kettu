@@ -5063,4 +5063,364 @@ describe('workflow ignorePlanLimits (#4669)', () => {
     h.engine.close()
     autoH.engine.close()
   })
+
+  it('#4724：interactive: true 步骤允许自由多轮对话不催促不标 stuck，用户确认后调 report_step 推进 DAG，且默认步骤保持原逻辑', async () => {
+    const INTERACTIVE_FLOW = `format: 1
+name: Interactive Polish
+steps:
+  - id: refine
+    name: Refine Draft
+    interactive: true
+    prompt: Collaborate with the user to polish the draft across multiple turns.
+    outcomes:
+      - name: Ready
+        to: publish
+  - id: publish
+    name: Publish
+    prompt: Publish the finalized draft.
+    outcomes:
+      - name: Done
+        end: done
+`
+    const h = await harness({
+      workflows: { interactive: INTERACTIVE_FLOW, standard: PARALLEL },
+      useRealDefault: true,
+    })
+
+    // 1. 验证默认（未设 interactive）步骤仍保持原有追促 + stuck(no_report) 防漏报逻辑
+    const stdTask = await h.start('standard')
+    const stdSid = h.sessionOf(stdTask.id, 'split')
+    expect(h.created[0]!.prompt).toContain('Do not end your turn before your report is accepted.')
+    h.engine.turnEnded(stdSid, { byUser: false })
+    await h.settle()
+    expect(h.sent.filter((m) => m.sessionId === stdSid)).toHaveLength(1)
+    expect(h.sent.at(-1)!.text).toContain('report_step')
+    h.engine.turnEnded(stdSid, { byUser: false })
+    await h.settle()
+    expect(h.engine.get(stdTask.id).rounds[0]!.stuck?.reason).toBe('no_report')
+
+    // 2. 验证 interactive: true 步骤首轮启动 prompt 注入多轮自由对话引导（不要求首轮前强行 report，不滥用阻塞卡片）
+    const task = await h.start('interactive')
+    const sid = h.sessionOf(task.id, 'refine')
+    const refinePrompt = h.created.find((c) => c.task.stepId === 'refine')!.prompt
+    expect(refinePrompt).toContain('multi-turn conversation')
+    expect(refinePrompt).toContain('blocking question cards')
+    expect(refinePrompt).toContain('report_step')
+    expect(refinePrompt).not.toContain('Do not end your turn before your report is accepted.')
+
+    // 3. 首轮 Agent 正常回复结束（未调 report_step）：严禁追发催促消息，严禁标 stuck，保持会话存活在等待用户态
+    const sentBefore = h.sent.filter((m) => m.sessionId === sid).length
+    h.engine.turnEnded(sid, { byUser: false })
+    await h.settle()
+    expect(h.sent.filter((m) => m.sessionId === sid)).toHaveLength(sentBefore)
+    let view = h.engine.get(task.id)
+    expect(view.status).toBe('running')
+    expect(view.running).toBe(false)
+    expect(view.rounds[0]).toMatchObject({
+      stepId: 'refine',
+      state: 'working',
+      stuck: null,
+      awaitingUser: true,
+    })
+    expect(view.steps[0]!.state).toBe('needs_you')
+    expect(h.engine.isActiveStepSession(sid)).toBe(true)
+    expect(h.engine.working(sid)).toBe(true)
+
+    // 4. 用户连续 3 轮自由发消息交互：每轮开始恢复运行态、正常结束后继续保持存活等待用户，不受轮数限制
+    for (let turn = 1; turn <= 3; turn++) {
+      h.engine.turnStarted(sid, { byUser: true })
+      await h.settle()
+      const activeView = h.engine.get(task.id)
+      expect(activeView.running).toBe(true)
+      expect(activeView.rounds[0]!.awaitingUser).toBeUndefined()
+      expect(activeView.steps[0]!.state).toBe('running')
+
+      h.engine.turnEnded(sid, { byUser: true })
+      await h.settle()
+      const waitingView = h.engine.get(task.id)
+      expect(waitingView.running).toBe(false)
+      expect(waitingView.rounds[0]).toMatchObject({
+        state: 'working',
+        stuck: null,
+        awaitingUser: true,
+      })
+      expect(h.sent.filter((m) => m.sessionId === sid)).toHaveLength(sentBefore)
+    }
+
+    // 5. 第 4 轮用户确认完成后，Agent 调用 report_step：顺利结束本步并推进到下游节点 publish
+    h.engine.turnStarted(sid, { byUser: true })
+    await h.settle()
+    const report = await h.engine.report(sid, {
+      outcome: 'Ready',
+      note: 'User confirmed the revised draft after 3 turns.',
+      artifactId: null,
+    })
+    await h.settle()
+    expect(report.accepted).toBe(true)
+    expect(report.next).toEqual({ kind: 'start', steps: ['publish'] })
+
+    view = h.engine.get(task.id)
+    expect(view.rounds[0]).toMatchObject({
+      stepId: 'refine',
+      state: 'done',
+      outcome: 'Ready',
+    })
+    expect(view.rounds[0]!.awaitingUser).toBeUndefined()
+    expect(view.rounds[1]).toMatchObject({
+      stepId: 'publish',
+      state: 'working',
+    })
+
+    h.engine.close()
+  })
+
+  it('#4724：interactive: true 步骤在重启恢复后保持等待用户态不误发催促，且支持继续多轮对话并完成流转', async () => {
+    const INTERACTIVE_FLOW = `format: 1
+name: Interactive Restart
+steps:
+  - id: discuss
+    name: Discuss
+    interactive: true
+    prompt: Discuss freely with the user before reporting.
+    outcomes:
+      - name: Agreed
+        to: build
+  - id: build
+    name: Build
+    prompt: Implement the agreed design.
+    outcomes:
+      - name: Done
+        end: done
+`
+    const h1 = await harness({
+      workflows: { flow: INTERACTIVE_FLOW },
+      useRealDefault: true,
+    })
+    const task = await h1.start('flow')
+    const sid = h1.sessionOf(task.id, 'discuss')
+    h1.engine.turnEnded(sid, { byUser: false })
+    await h1.settle()
+
+    // 持久化记录经 taskRecordOf 反序列化校验后仍完整保留 interactive 与 awaitingUser
+    const persisted = taskRecordOf(h1.store.get(task.id))
+    expect(persisted).not.toBeNull()
+    expect(persisted!.workflow.steps[0]!.interactive).toBe(true)
+    expect(persisted!.rounds[0]!.awaitingUser).toBe(true)
+    h1.engine.close()
+
+    // 1. 重启恢复场景 A：重启前已处于 awaitingUser 等待态 -> 绝不发送 resumePrompt 催促，继续保持存活
+    const h2 = await harness({
+      workflows: { flow: INTERACTIVE_FLOW },
+      stored: [persisted!],
+      live: [sid],
+      useRealDefault: true,
+    })
+    await h2.settle()
+    expect(h2.sent).toEqual([])
+    expect(h2.engine.isActiveStepSession(sid)).toBe(true)
+    expect(h2.engine.get(task.id).rounds[0]).toMatchObject({
+      state: 'working',
+      stuck: null,
+      awaitingUser: true,
+    })
+
+    // 重启后用户继续多轮对话，再调 report_step 推进下游 build
+    h2.engine.turnStarted(sid, { byUser: true })
+    await h2.settle()
+    h2.engine.turnEnded(sid, { byUser: true })
+    await h2.settle()
+    expect(h2.sent).toEqual([])
+    expect(h2.engine.get(task.id).rounds[0]!.awaitingUser).toBe(true)
+
+    const report = await h2.engine.report(sid, {
+      outcome: 'Agreed',
+      note: 'Finalized after restart.',
+      artifactId: null,
+    })
+    await h2.settle()
+    expect(report.accepted).toBe(true)
+    expect(h2.engine.get(task.id).rounds[1]).toMatchObject({ stepId: 'build', state: 'working' })
+    h2.engine.close()
+
+    // 2. 重启恢复场景 B：重启时正在生成回复（awaitingUser 未置位）-> 发送交互式恢复提示，不催促未经确认就交件
+    const midTurn = structuredClone(persisted!)
+    delete midTurn.rounds[0]!.awaitingUser
+    const h3 = await harness({
+      workflows: { flow: INTERACTIVE_FLOW },
+      stored: [midTurn],
+      live: [sid],
+      useRealDefault: true,
+    })
+    await h3.settle()
+    expect(h3.sent).toHaveLength(1)
+    expect(h3.sent[0]!.text).toContain('interactive step')
+    expect(h3.sent[0]!.text).toContain('Do not call `report_step` until the user confirms')
+    h3.engine.close()
+
+    // 3. 重启恢复场景 C：重启后关联会话已丢失 -> 正常收敛为 stuck(session_gone) 不吞错
+    const h4 = await harness({
+      workflows: { flow: INTERACTIVE_FLOW },
+      stored: [persisted!],
+      live: [],
+      useRealDefault: true,
+    })
+    await h4.settle()
+    expect(h4.engine.get(task.id).rounds[0]).toMatchObject({
+      state: 'stuck',
+      stuck: { reason: 'session_gone' },
+    })
+    h4.engine.close()
+  })
+
+  it('#4724：interactive: true 步骤遇到真实报错、显式取消、删会话或 picking 漏选时不吞错，且兼容本地结构化回报', async () => {
+    const INTERACTIVE_AUTO = `format: 1
+name: Interactive Edge Cases
+steps:
+  - id: chat
+    name: Chat
+    interactive: true
+    prompt: Discuss with the user.
+    outcomes:
+      - name: Next
+        to: build
+  - id: build
+    name: Build
+    prompt: Build it.
+    outcomes:
+      - name: Done
+        end: done
+`
+    // 1. 真实错误（首轮报错 & 用户追问轮报错）与显式取消：均进入 stuck(no_report) 且保留错误详情
+    const h = await harness({ workflows: { flow: INTERACTIVE_AUTO } })
+    const task = await h.start('flow')
+    const sid = h.sessionOf(task.id, 'chat')
+
+    h.engine.turnEnded(sid, { byUser: false, error: 'Upstream API crashed' })
+    await h.settle()
+    expect(h.engine.get(task.id).rounds[0]).toMatchObject({
+      state: 'stuck',
+      stuck: { reason: 'no_report', detail: 'Upstream API crashed' },
+    })
+
+    // 用户直接发消息继续对话并正常回复后，从 stuck 恢复为 awaitingUser，不再回弹 stuck
+    h.engine.turnStarted(sid, { byUser: true })
+    await h.settle()
+    h.engine.turnEnded(sid, { byUser: true })
+    await h.settle()
+    expect(h.engine.get(task.id).rounds[0]).toMatchObject({
+      state: 'working',
+      stuck: null,
+      awaitingUser: true,
+    })
+
+    // 用户追问轮中若被显式取消，仍按取消逻辑收敛为 stuck(no_report)
+    h.engine.turnStarted(sid, { byUser: true })
+    await h.settle()
+    h.engine.turnEnded(sid, { byUser: true, cancelled: true })
+    await h.settle()
+    expect(h.engine.get(task.id).rounds[0]).toMatchObject({
+      state: 'stuck',
+      stuck: { reason: 'no_report' },
+    })
+
+    // 点击 Retry 恢复交互步骤时发送交互式续跑提示而非强制交件催促
+    await h.engine.retry(task.id, 'chat', 'Try again')
+    await h.settle()
+    expect(h.sent.at(-1)!.text).toContain('Try again')
+    expect(h.sent.at(-1)!.text).toContain('only after the user confirms')
+    expect(h.sent.at(-1)!.text).not.toContain('stops the task for the user')
+
+    // 交互步骤弹出非阻塞提问卡并被跳过关闭后，回到 awaitingUser 而不发催促
+    const sentBeforeAsk = h.sent.length
+    h.engine.waiting(sid, true)
+    await h.settle()
+    h.engine.turnEnded(sid, { byUser: false })
+    await h.settle()
+    h.engine.waiting(sid, false)
+    await h.settle()
+    expect(h.sent).toHaveLength(sentBeforeAsk)
+    expect(h.engine.get(task.id).rounds[0]).toMatchObject({
+      state: 'working',
+      asking: false,
+      awaitingUser: true,
+    })
+
+    // 调用 report_step 进入 picking 阶段后若未调 pick_step_agents 结束回合，仍按原逻辑追促并标 no_pick
+    const rep = await h.engine.report(sid, {
+      outcome: 'Next',
+      note: 'Confirmed by user',
+      artifactId: null,
+    })
+    await h.settle()
+    expect(rep.accepted).toBe(true)
+    expect(rep.next).toEqual({ kind: 'pick', steps: ['build'] })
+    expect(h.engine.get(task.id).rounds[0]!.state).toBe('picking')
+    expect(h.engine.get(task.id).rounds[0]!.awaitingUser).toBeUndefined()
+
+    h.engine.turnEnded(sid, { byUser: false })
+    await h.settle()
+    expect(h.sent.at(-1)!.text).toContain('pick_step_agents')
+    h.engine.turnEnded(sid, { byUser: false })
+    await h.settle()
+    expect(h.engine.get(task.id).rounds[0]).toMatchObject({
+      state: 'stuck',
+      stuck: { reason: 'no_pick' },
+    })
+    h.engine.close()
+
+    // 2. 本地非 MCP 结构化回报（structuredReport）+ interactive: true：
+    // 普通对话回合不带 kettu-step-report 块时保持 awaitingUser，确认后附上块即自动推进
+    const hs = await harness({
+      workflows: { flow: INTERACTIVE_AUTO },
+      usesStructuredReport: () => true,
+      useRealDefault: true,
+    })
+    const st = await hs.start('flow')
+    const ssid = hs.sessionOf(st.id, 'chat')
+    expect(hs.created[0]!.fallbackPrompt).toContain('multi-turn conversation')
+
+    hs.engine.turnEnded(ssid, {
+      byUser: false,
+      structuredReport: true,
+      output: 'Here is draft v1. What would you like to revise?',
+    })
+    await hs.settle()
+    expect(hs.sent).toEqual([])
+    expect(hs.engine.get(st.id).rounds[0]).toMatchObject({
+      state: 'working',
+      stuck: null,
+      awaitingUser: true,
+    })
+
+    hs.engine.turnStarted(ssid, { byUser: true })
+    await hs.settle()
+    hs.engine.turnEnded(ssid, {
+      byUser: true,
+      structuredReport: true,
+      output: 'Updated section 2 as requested. Ready to proceed?',
+    })
+    await hs.settle()
+    expect(hs.sent).toEqual([])
+    expect(hs.engine.get(st.id).rounds[0]!.awaitingUser).toBe(true)
+
+    hs.engine.turnStarted(ssid, { byUser: true })
+    await hs.settle()
+    hs.engine.turnEnded(ssid, {
+      byUser: true,
+      structuredReport: true,
+      output:
+        'Great, submitting now.\n\n```kettu-step-report\n{"outcome":"Next","note":"Confirmed by user"}\n```',
+    })
+    await hs.settle()
+    expect(hs.engine.get(st.id).rounds[0]).toMatchObject({
+      stepId: 'chat',
+      state: 'done',
+      outcome: 'Next',
+    })
+    expect(hs.engine.get(st.id).rounds[1]).toMatchObject({
+      stepId: 'build',
+      state: 'working',
+    })
+    hs.engine.close()
+  })
 })

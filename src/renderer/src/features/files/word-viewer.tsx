@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { BoundedMap } from '@renderer/lib/bounded-map'
+import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { OFFICE_PREVIEW_LIMIT } from '@shared/media'
 import { readMedia } from '@renderer/lib/media-bytes'
 import { useLinkOpener } from '@renderer/features/session/composer/link-opener'
@@ -182,10 +183,15 @@ export default function WordStage({
       setReady(true)
       report()
 
-      const resized = new ResizeObserver(() => {
+      const syncFit = () => {
         fit = widthFit()
         if (atFit || zoom < fit) zoomTo(fit)
         else report()
+      }
+      const resizeDefer = createShellResizeDeferrer(container, syncFit)
+      const resized = new ResizeObserver(() => {
+        if (resizeDefer.defer()) return
+        syncFit()
       })
       resized.observe(container)
 
@@ -224,6 +230,7 @@ export default function WordStage({
       container.addEventListener('wheel', onWheel, { passive: false })
 
       teardown = () => {
+        resizeDefer.dispose()
         resized.disconnect()
         container.removeEventListener('scroll', onScroll)
         container.removeEventListener('wheel', onWheel)

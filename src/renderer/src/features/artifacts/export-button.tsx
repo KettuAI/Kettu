@@ -55,6 +55,7 @@ export function ArtifactExport({
   projectFile,
   officeFile = null,
   sheet,
+  size = 'md',
   onDownloadPng,
 }: {
   id: string
@@ -72,6 +73,8 @@ export function ArtifactExport({
   officeFile?: ArtifactOfficeFile | null
   /** The workbook's sheet shown, from 0, which CSV writes. */
   sheet?: number
+  /** `sm`: 24 px button for the side panel's context bar; `md`: 30 px for the main area. */
+  size?: 'md' | 'sm'
   /** Saves a single page as an image, where a host can render it. */
   onDownloadPng?: () => void
 }) {
@@ -223,20 +226,35 @@ export function ArtifactExport({
       className="ads-export"
       items={items}
       title={t('doc.export.title')}
-      trigger={({ open, toggle }) => (
-        <Button
-          size="compact"
-          className="avs-bar__export"
-          aria-haspopup="menu"
-          aria-expanded={open}
-          aria-label={labelled ? undefined : t('doc.export.button')}
-          title={labelled ? undefined : t('doc.export.button')}
-          onClick={toggle}
-        >
-          <Icon icon={Download04Icon} size={15} />
-          {labelled && t('doc.export.button')}
-        </Button>
-      )}
+      trigger={({ open, toggle }) =>
+        size === 'sm' ? (
+          <button
+            type="button"
+            className="avs-ctx__btn avs-ctx__btn--primary"
+            aria-haspopup="menu"
+            aria-expanded={open}
+            aria-label={labelled ? undefined : t('doc.export.button')}
+            title={labelled ? undefined : t('doc.export.button')}
+            onClick={toggle}
+          >
+            <Icon icon={Download04Icon} size={14} />
+            {labelled && <span>{t('doc.export.button')}</span>}
+          </button>
+        ) : (
+          <Button
+            size="compact"
+            className="avs-bar__export"
+            aria-haspopup="menu"
+            aria-expanded={open}
+            aria-label={labelled ? undefined : t('doc.export.button')}
+            title={labelled ? undefined : t('doc.export.button')}
+            onClick={toggle}
+          >
+            <Icon icon={Download04Icon} size={15} />
+            {labelled && t('doc.export.button')}
+          </Button>
+        )
+      }
     />
   )
 }

@@ -92,7 +92,8 @@ export function parseMcpPaste(input: string): ConfiguredMcp[] {
     if (!servers || Object.keys(servers).length === 0 || Object.keys(servers).length > 100)
       return invalid()
     return Object.entries(servers).map(
-      ([name, config]) => configuredMcp(name, config, source) ?? invalid(),
+      ([name, config]) =>
+        configuredMcp(name, config, source, { emptyAsLiteral: false }) ?? invalid(),
     )
   }
   if (/^https?:\/\//i.test(text)) {
@@ -103,8 +104,9 @@ export function parseMcpPaste(input: string): ConfiguredMcp[] {
       return invalid()
     }
     return [
-      configuredMcp(serverName(url.hostname.split('.')[0] ?? '', []), { url: text }, source) ??
-        invalid(),
+      configuredMcp(serverName(url.hostname.split('.')[0] ?? '', []), { url: text }, source, {
+        emptyAsLiteral: false,
+      }) ?? invalid(),
     ]
   }
   const words = splitCommand(text)
@@ -112,7 +114,7 @@ export function parseMcpPaste(input: string): ConfiguredMcp[] {
   const [command, action, target, ...rest] = words
   if ((command === 'claude' || command === 'codex') && action === 'mcp' && target === 'add') {
     const { name, config } = cli(words)
-    return [configuredMcp(name, config, source) ?? invalid()]
+    return [configuredMcp(name, config, source, { emptyAsLiteral: false }) ?? invalid()]
   }
   const base = command!.split(/[\\/]/).pop() ?? 'server'
   const pkg =
@@ -122,10 +124,8 @@ export function parseMcpPaste(input: string): ConfiguredMcp[] {
   const name = pkg || base.replace(/\.(?:exe|cmd|bat)$/i, '')
   const args = [action, target, ...rest].filter((word): word is string => word !== undefined)
   return [
-    configuredMcp(
-      MARKET_NAME.test(name) ? name : serverName(name, []),
-      { command, args },
-      source,
-    ) ?? invalid(),
+    configuredMcp(MARKET_NAME.test(name) ? name : serverName(name, []), { command, args }, source, {
+      emptyAsLiteral: false,
+    }) ?? invalid(),
   ]
 }

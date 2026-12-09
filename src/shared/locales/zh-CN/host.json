@@ -187,6 +187,9 @@
       "setup": {
         "gone": "这张设置引导卡片已不再等待回答"
       },
+      "fileAccess": {
+        "gone": "这个文件访问权限请求已不再等待回答"
+      },
       "mcp": {
         "gone": "这些 MCP 服务器的请求已不再等待回答",
         "answered": "这些 MCP 服务器的请求已经回答过了"
@@ -328,6 +331,8 @@
     "terminalRename": "想把你的终端「{{terminal}}」改名为「{{name}}」",
     "computerApp": "想使用 {{app}}",
     "computerSetup": "想使用你的电脑",
+    "fileAccess": "需要 macOS 文件访问权限",
+    "fileAccessFile": "需要 macOS 权限以访问 {{file}}",
     "controlAsk": {
       "sign_in": "请你登录 {{target}}",
       "code": "请你输入 {{target}} 的验证码",
@@ -793,7 +798,9 @@
     "acceptEdits": "允许本会话中的所有修改",
     "allowSession": "本会话始终允许",
     "allowSessionMode": "将本会话切换为{{mode}}模式",
-    "allowSessionDescription": "本会话中后续工具请求不再询问"
+    "allowSessionDescription": "本会话中后续工具请求不再询问",
+    "allowBotMcp": "对此 Bot 始终允许",
+    "allowBotMcpDescription": "在本 Bot 的所有会话中始终允许使用 MCP 工具 {{server}} · {{tool}}"
   },
   "content": {
     "audioTooLarge": "音频，{{size}}，太大，无法显示",
@@ -1336,7 +1343,62 @@
     "answered": "OpenCode 返回了 {{status}}",
     "usageFailed": "读不了用量。"
   },
+  "omp": {
+    "mode": {
+      "name": "权限模式",
+      "description": "控制 OMP 在执行命令或删除/移动文件前何时询问授权",
+      "default": {
+        "name": "默认",
+        "description": "运行命令及删除、移动文件前先询问"
+      },
+      "auto": {
+        "name": "自动",
+        "description": "安全命令自动放行，风险命令与删除、移动操作先询问"
+      },
+      "plan": {
+        "name": "计划",
+        "description": "只读调研并拟定方案，经你批准后再动手修改"
+      },
+      "fullAccess": {
+        "name": "完全访问",
+        "description": "本会话内 Kettu 不再拦截工具授权"
+      }
+    },
+    "plan": {
+      "title": "计划"
+    }
+  },
   "pi": {
+    "mode": {
+      "name": "权限模式",
+      "description": "控制 Pi 在修改文件或执行命令前何时询问授权",
+      "default": {
+        "name": "默认",
+        "description": "改动文件和运行命令前先询问"
+      },
+      "acceptEdits": {
+        "name": "接受编辑",
+        "description": "工作区内的文件改动自动放行，运行命令前先询问"
+      },
+      "auto": {
+        "name": "自动",
+        "description": "常规改动与安全命令自动放行，删除或敏感操作先询问"
+      },
+      "plan": {
+        "name": "计划",
+        "description": "只读调研并拟定方案，经你批准后再动手修改"
+      },
+      "fullAccess": {
+        "name": "完全访问",
+        "description": "Kettu 不再拦截工具调用（你自装的 Pi 扩展仍正常运行）"
+      }
+    },
+    "plan": {
+      "title": "计划"
+    },
+    "extension": {
+      "dialogReason": "来自 Pi 扩展的交互请求"
+    },
     "tool": {
       "toolSearch": "搜索工具 '{{query}}'",
       "toolSearchAll": "搜索工具",
@@ -1904,6 +1966,7 @@
     "noFolder": "这个会话没有可以运行命令的文件夹",
     "noArtifactFile": "产物的这个版本里没有文件 {{path}}",
     "showHere": "“显示应用”只能在这台电脑上使用。",
+    "fileAccessHere": "macOS 文件访问权限只能在那台 Mac 上授予。",
     "tooManyRequests": "这台设备等待处理的请求太多了",
     "agentStopping": "智能体正在停止"
   },
@@ -1968,6 +2031,7 @@
     "outcomeTwice": "已有另一个结果叫“{{name}}”",
     "personHandsOutcome": "由人完成的步骤要交出结果（outcome）",
     "personNotReviewed": "由人完成的步骤不用审核",
+    "personNotInteractive": "由人完成的步骤不支持多轮对话模式",
     "personNoAgent": "由人完成的步骤不用选智能体",
     "personNoReview": "由人完成的步骤不审核别的步骤",
     "personNoTools": "由人完成的步骤没有会话可以交付工具",

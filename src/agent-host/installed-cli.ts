@@ -109,7 +109,6 @@ const PRERELEASE_TEXT = String.raw`(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)`
 const BUILD_TEXT = String.raw`(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)`
 const VERSION_TEXT = String.raw`\d+\.\d+\.\d+${PRERELEASE_TEXT}?${BUILD_TEXT}?`
 const FIRST_VERSION = new RegExp(String.raw`\b[vV]?(${VERSION_TEXT})`)
-const EXACT_VERSION = new RegExp(`^${VERSION_TEXT}$`)
 
 /** The first `x.y.z` in what `--version` printed, with or without a leading `v`/`V`. */
 export function parseCliVersion(output: string): string | null {
@@ -187,34 +186,30 @@ function isWindowsProgram(file: string): boolean {
   return /\.(?:exe|com)$/i.test(file)
 }
 
-async function readManifest(
-  files: CliFiles,
-  file: string,
-): Promise<Record<string, unknown> | null> {
-  try {
-    const parsed: unknown = JSON.parse(await files.readText(file))
-    return typeof parsed === 'object' && parsed !== null
-      ? (parsed as Record<string, unknown>)
-      : null
-  } catch {
-    return null
-  }
-}
-
 /** `~/.local/bin/<command>` off Windows, from the home folder the environment names. */
 function localBin(env: Env, platform: Platform, command: string): string {
   const home = getEnv(env, 'HOME', platform) ?? os.homedir()
   return path.posix.join(home, '.local', 'bin', command)
 }
 
-// Its install script puts `claude` in `~/.local/bin`, or `%USERPROFILE%\.local\bin` on Windows.
+// Its install script puts `claude` in `~/.local/bin` (and legacy `claude migrate-installer` in
+// `~/.claude/local`), or `%USERPROFILE%\.local\bin` on Windows.
+// Enforce only the fixed stream-json / apply_flag_settings protocol floor rather than locking the
+// user's CLI to the SDK package's rolling `claudeCodeVersion`.
 export const CLAUDE_CLI: AdapterCli = {
   command: 'claude',
   manifestId: 'claude-cli',
   variable: 'CLAUDE_CODE_EXECUTABLE',
-  pinsVersion: true,
+  pinsVersion: false,
+  oldest: '2.1.50',
   installedAt: (env, platform) => {
-    if (platform !== 'win32') return [localBin(env, platform, 'claude')]
+    if (platform !== 'win32') {
+      const home = getEnv(env, 'HOME', platform) ?? os.homedir()
+      return [
+        localBin(env, platform, 'claude'),
+        path.posix.join(home, '.claude', 'local', 'claude'),
+      ]
+    }
     const profile = getEnv(env, 'USERPROFILE', platform)
     return profile ? [path.win32.join(profile, '.local', 'bin', 'claude')] : []
   },
@@ -222,12 +217,6 @@ export const CLAUDE_CLI: AdapterCli = {
   resolve: async (found, platform, files) => {
     const file = await startable(found, platform, files)
     return file && (platform !== 'win32' || isWindowsProgram(file)) ? { path: file, env: {} } : null
-  },
-  // The SDK names the one CLI it was built against.
-  minimum: async (dir, _adapterPackage, files) => {
-    const sdk = path.join(dir, 'node_modules', '@anthropic-ai', 'claude-agent-sdk', 'package.json')
-    const version = (await readManifest(files, sdk))?.claudeCodeVersion
-    return typeof version === 'string' && EXACT_VERSION.test(version) ? version : null
   },
 }
 

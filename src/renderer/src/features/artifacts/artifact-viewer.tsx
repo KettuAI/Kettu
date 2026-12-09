@@ -31,6 +31,11 @@ import { AgentCursorStyles } from '@renderer/components/affect/agent-cursors'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { toast } from '@renderer/components/ui/toast'
 import { useChanges } from '@renderer/features/session/entries/artifact-changes'
+import {
+  attachArtifactToDraft,
+  toAttachedArtifact,
+} from '@renderer/features/session/composer/artifact-attachments'
+import { newSessionDraftId } from '@renderer/features/session/composer/drafts'
 import { useNarrowWindow, usePhoneWindow } from '@renderer/features/shell/narrow'
 import { PaneBody } from '@renderer/features/shell/panel-button'
 import {
@@ -68,9 +73,11 @@ import {
   artifactPageShown,
   closeArtifact,
   keepDoc,
+  newSessionPanelPath,
   openArtifact,
   MAIN_ARTIFACT_PANEL,
   openSessionWithArtifact,
+  panelSession,
   useViewStore,
 } from '@renderer/stores/view'
 import { anchorOf, anchorsOfGroup } from './anchors'
@@ -102,6 +109,8 @@ import { HeldCard } from './edit-panel'
 import { handOffPageErrors, handOffRepair } from './page-error-handoff'
 import { Waiting } from './page-frame'
 import { PageSheet, type SheetAgent } from './page-sheet'
+import { copyPageErrors } from './page-sheet-helpers'
+import { usePageErrors } from './page-errors'
 import { PresenceFaces } from './presence-faces'
 import { CanvasPresent } from './canvas-present'
 import { canvasSheets } from './canvas-sheets'
@@ -114,7 +123,7 @@ import {
   useListsRead,
 } from './use-artifact'
 import { useComments } from './use-comments'
-import { useDeck } from './use-deck'
+import { useDeck, slideName } from './use-deck'
 import { staticCanvas, useCanvasDoc } from './use-canvas-doc'
 import { clampSize, useDocActions } from './use-doc-actions'
 import {
@@ -134,6 +143,7 @@ import {
   type BarFiles,
   type BarPage,
   type BarProps,
+  type PanelPlace,
 } from './viewer-bar'
 import { modesOf } from './viewer-modes'
 import { useSwitcher } from './use-switcher'
@@ -476,6 +486,26 @@ export default function ArtifactViewer(place: ViewerPlace) {
   // A document lays out its own pins beside its blocks, on a host that anchors threads on them.
   const docBlocks = useHostHasRecord('documentSheet') === true
   const [docHeadings, setDocHeadings] = useState(0)
+  const [docSection, setDocSection] = useState<{
+    id: string
+    section: { text: string; index: number; count: number } | null
+  } | null>(null)
+  const onDocSection = useCallback(
+    (section: { text: string; index: number; count: number } | null) =>
+      setDocSection((was) =>
+        was &&
+        was.id === id &&
+        was.section?.text === section?.text &&
+        was.section?.index === section?.index &&
+        was.section?.count === section?.count
+          ? was
+          : { id, section },
+      ),
+    [id],
+  )
+  const shownDocSection = docSection?.id === id ? docSection.section : null
+  const [webScale, setWebScale] = useState(1)
+  const webErrors = usePageErrors(webPage && url ? url.slice(0, -1) : null)
   const [docFocus, setDocFocus] = useState<{ thread: string; seq: number } | null>(null)
 
   // What is picked beside a session is the context its composer offers, until something else is.
@@ -1477,6 +1507,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
               toolsNow.current.askAnchor(anchor, at, docBlocks ? DOCUMENT_ENTRY : ARTIFACT_ENTRY)
             }
             onHeadings={setDocHeadings}
+            onSection={panel ? onDocSection : undefined}
             focusThread={docFocus}
             writing={docWriting}
             follow={agentFollow}
@@ -1538,6 +1569,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
             writer={writer && latest && writerMark ? { name: writer.name, mark: writerMark } : null}
             file={state.file}
             onFile={onPageFile}
+            onScale={panel ? setWebScale : undefined}
             follow={agentFollow}
           />
         )}
@@ -1565,6 +1597,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
   // it, or for a canvas of one file the frame in focus.
   let page: BarPage | null = null
   let chip: ReactNode = null
+  let canvasPlace: Extract<PanelPlace, { kind: 'canvas' }> | null = null
   // The canvas page holding the frame an agent's call writes now.
   const writingFrame = writing?.live && writing.place?.kind === 'frame' ? writing.place.id : null
   const writingPage =
@@ -1576,18 +1609,30 @@ export default function ArtifactViewer(place: ViewerPlace) {
     )
     const current = doc.canvases[at]
     if (current) {
+      const frame = state.opened
+        ? (doc.pages.find((p) => p.id === state.opened)?.name ?? null)
+        : null
+      const pageWriter =
+        writer && writerMark && writingPage !== null && writingPage !== current.id
+          ? { name: writer.name, mark: writerMark }
+          : null
+      canvasPlace = {
+        kind: 'canvas',
+        pageId: current.id,
+        name: current.name,
+        index: at,
+        count: doc.canvases.length,
+        frame,
+        writer: pageWriter,
+      }
       chip = (
         <PageChip
           pageId={current.id}
           name={current.name}
           index={at}
           count={doc.canvases.length}
-          frame={state.opened ? (doc.pages.find((p) => p.id === state.opened)?.name ?? null) : null}
-          writer={
-            writer && writerMark && writingPage !== null && writingPage !== current.id
-              ? { name: writer.name, mark: writerMark }
-              : null
-          }
+          frame={frame}
+          writer={pageWriter}
         />
       )
     }
@@ -1648,6 +1693,8 @@ export default function ArtifactViewer(place: ViewerPlace) {
                   <small className="ads-count">{t('outline.count', { count: docHeadings })}</small>
                 </>
               ),
+              width: place.where === 'panel' ? PAGES_CARD_W : undefined,
+              pop: place.where === 'panel',
               // Open from six headings up, except beside a session; a right card folds it.
               byDefault: docHeadings >= 6 && place.where === 'main',
               open: rightKey !== null ? false : state.left,
@@ -1675,26 +1722,43 @@ export default function ArtifactViewer(place: ViewerPlace) {
               ),
               width: PAGES_CARD_W,
               pop: true,
-              // Open by default where there is more than one page or many frames to find.
-              byDefault: !!doc && (doc.canvases.length > 1 || doc.pages.length > 8),
+              // Never open over the canvas by itself; open/closed is remembered per artifact.
+              byDefault: false,
               open: state.left,
               onOpenChange: (open: boolean) => setViewerState(id, { left: open }),
             }
-          : opening && summary && kind !== 'web' && kind !== 'slides'
+          : showing && isDeck && place.where === 'panel' && deck && deck.slides.length > 0
             ? {
-                title: kind === 'document' ? t('outline.title') : t('pages.title'),
-                // As each kind opens it once it shows, so nothing jumps when it does.
-                byDefault: kind === 'canvas' ? summary.canvas && summary.pages > 8 : false,
+                title: (
+                  <>
+                    {t('deck.slides')}
+                    <small className="ads-count">
+                      {t('card.slides', { count: deck.slides.length })}
+                    </small>
+                  </>
+                ),
+                width: SLIDES_CARD_W,
+                pop: true,
+                byDefault: false,
                 open: state.left,
                 onOpenChange: (open: boolean) => setViewerState(id, { left: open }),
               }
-            : null,
+            : opening && summary && kind !== 'web' && kind !== 'slides'
+              ? {
+                  title: kind === 'document' ? t('outline.title') : t('pages.title'),
+                  byDefault: false,
+                  open: state.left,
+                  onOpenChange: (open: boolean) => setViewerState(id, { left: open }),
+                }
+              : null,
     [
       opening,
       summary,
       kind,
       showing,
       isDocument,
+      isDeck,
+      deck,
       docHeadings,
       rightKey,
       closeRight,
@@ -1736,6 +1800,55 @@ export default function ArtifactViewer(place: ViewerPlace) {
       : null
 
   const switcher = useSwitcher(summary, place.where === 'main')
+  const panelPlace: PanelPlace | null = panel
+    ? canvasPlace
+      ? canvasPlace
+      : page
+        ? { kind: 'legacy-canvas', page }
+        : files
+          ? { kind: 'web', files }
+          : showing && isDocument && shownDocSection
+            ? { kind: 'document', section: shownDocSection }
+            : showing && isDeck && deck && deck.slides.length > 0
+              ? (() => {
+                  const n = Math.min(Math.max(1, deckSlide), deck.slides.length)
+                  const slide = deck.slides[n - 1]!
+                  return {
+                    kind: 'slides',
+                    title: slideName(slide),
+                    current: n,
+                    count: deck.slides.length,
+                  }
+                })()
+              : null
+    : null
+  const versionTone: 'earlier' | 'new' | null =
+    earlier !== null && head !== null
+      ? 'earlier'
+      : latest &&
+          ((changeWalk.arrived && !walk?.dismissed) ||
+            (!!walk && !walk.dismissed && walk.range.to === head))
+        ? 'new'
+        : null
+  const webBrowser =
+    !isWeb && shown
+      ? () =>
+          void window.kettu.artifacts
+            .openExternal(artifactRefOf(id), shown.version)
+            .catch((error: unknown) => console.error(`Could not open ${id}`, error))
+      : null
+  const panelSessionId = panel ? panelSession(panel.panel) : null
+  const onReference =
+    panel && summary
+      ? () => {
+          const draft =
+            panelSessionId ??
+            newSessionDraftId({
+              projectPath: newSessionPanelPath(panel.panel) ?? panel.projectPath,
+            })
+          attachArtifactToDraft(draft, toAttachedArtifact(summary))
+        }
+      : undefined
   const barProps: BarProps = {
     where: place.where,
     kind,
@@ -1748,6 +1861,22 @@ export default function ArtifactViewer(place: ViewerPlace) {
           at: versions?.find((v) => v.version === shown.version)?.createdAt ?? null,
         }
       : null,
+    versionTone,
+    headVersion: head,
+    panelPlace,
+    web:
+      panel && webPage && shown
+        ? {
+            id,
+            scale: webScale,
+            onReload: artifact.stopped ? artifact.restart : artifact.reload,
+            onBrowser: webBrowser,
+            errors: webErrors,
+            onCopyErrors: () => copyPageErrors(webErrors),
+            agent: sheetAgent,
+            canAsk: latest,
+          }
+        : null,
     historyOpen: rightKey === 'history',
     onVersion: toggleHistory,
     mode,
@@ -1800,6 +1929,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
           projectFile={summary.projectFile ?? null}
           officeFile={summary.officeFile ?? null}
           sheet={isBook ? bookSheet : undefined}
+          size={panel ? 'sm' : 'md'}
           onDownloadPng={renders && !shown.canvas ? () => downloadPng(null) : undefined}
         />
       ) : null,
@@ -1818,6 +1948,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
             ...(isBook && { sheet: bookSheet }),
           },
           options: {
+            onReference,
             onReload: artifact.reload,
             historyOpen: rightKey === 'history',
             onVersionHistory: toggleHistory,
@@ -1839,7 +1970,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
       right={right}
       expanded={maximized}
       corner={<ViewerCorner {...barProps} />}
-      start={chip ?? (page ? <PageCrumb page={page} /> : null)}
+      start={panel ? null : (chip ?? (page ? <PageCrumb page={page} /> : null))}
     >
       <div ref={area} className="avs-stage" data-fault={states.gone ? 'deleted' : undefined}>
         {showing && <AgentCursorStyles />}
@@ -1880,15 +2011,17 @@ export default function ArtifactViewer(place: ViewerPlace) {
           <ViewerSlot slot="left">
             <SkeletonRows nested={kind === 'canvas'} />
           </ViewerSlot>
-          <OpeningDock
-            kind={
-              kind === 'canvas' || kind === 'slides'
-                ? 'canvas'
-                : kind === 'document'
-                  ? 'document'
-                  : 'web'
-            }
-          />
+          {!(panel && kind === 'web') && (
+            <OpeningDock
+              kind={
+                kind === 'canvas' || kind === 'slides'
+                  ? 'canvas'
+                  : kind === 'document'
+                    ? 'document'
+                    : 'web'
+              }
+            />
+          )}
         </>
       )}
     </ArtifactShell>
@@ -1981,7 +2114,9 @@ function ConvertedNote({
 /** The room the pill and the dock take over a canvas of one file, which its fit keeps clear. */
 const PILL_ROOM = 56
 /** The Pages card of a canvas document, a little wider than the other kinds' left cards. */
-const PAGES_CARD_W = 290
+const PAGES_CARD_W = 288
+/** The Slides navigator card in the side panel. */
+const SLIDES_CARD_W = 200
 const DOCK_ROOM = 48
 
 /**

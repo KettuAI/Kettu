@@ -14,6 +14,7 @@ import type {
   RemoteToolDelivery,
   RemoteToolMarkReadResult,
   RemoteToolStopResult,
+  RemoteToolUnarchiveResult,
 } from '@shared/host-dispatch'
 import { isPortError } from '@shared/port-rpc'
 import { hostDisplayName, type HostStatus } from '@shared/remote/hosts'
@@ -409,6 +410,88 @@ export async function handleHostBridgeCall(params: {
           })
         }
         return { ok: true, data: null }
+      }
+      case 'unarchive_session': {
+        let target: SessionSummary | undefined
+        let lookupParent: (parentId: string) => Promise<SessionSummary | undefined>
+        try {
+          const inspected = (await callHost(call.hostId, 'sessions.toolInspect', {
+            sessionId: call.sessionId,
+          })) as RemoteSessionInspect
+          target = inspected.summary
+          lookupParent = async (parentId) => {
+            try {
+              const parent = (await callHost(call.hostId, 'sessions.toolInspect', {
+                sessionId: parentId,
+              })) as RemoteSessionInspect
+              return parent.summary
+            } catch (err) {
+              if (isPortError(err) && err.code === 'not_found') return undefined
+              throw err
+            }
+          }
+        } catch (error) {
+          const isSessionNotFound =
+            isPortError(error) &&
+            error.code === 'not_found' &&
+            !/unknown method|method not found|not implemented|no handler/i.test(error.message)
+          if (isSessionNotFound || !isUnsupportedMethodError(error)) throw error
+          const list = (await callHost(call.hostId, 'sessions.list', {})) as SessionSummary[]
+          const byId = new Map((Array.isArray(list) ? list : []).map((item) => [item.id, item]))
+          target = byId.get(call.sessionId)
+          if (!target) {
+            await callHost(call.hostId, 'sessions.unarchive', { sessionId: call.sessionId })
+            return {
+              ok: true,
+              data: { unarchived: true } satisfies RemoteToolUnarchiveResult,
+            }
+          }
+          lookupParent = async (parentId) => byId.get(parentId)
+        }
+        if (target.origin === 'subagent') {
+          return { ok: false, code: 'not_found', message: `Session ${call.sessionId} not found.` }
+        }
+        if (target.origin === 'bot_main') {
+          return {
+            ok: false,
+            code: 'failed',
+            message: 'You cannot unarchive a Bot main conversation.',
+          }
+        }
+        let effectivelyArchived = target.archivedAt !== null && target.archivedAt !== undefined
+        if (!effectivelyArchived) {
+          let cursor: SessionSummary | undefined = target
+          const seen = new Set<string>([target.id])
+          while (cursor?.parentId && !seen.has(cursor.parentId)) {
+            seen.add(cursor.parentId)
+            const parent = await lookupParent(cursor.parentId)
+            if (!parent) break
+            cursor = parent
+            if (cursor.archivedAt !== null && cursor.archivedAt !== undefined) {
+              effectivelyArchived = true
+              if (cursor.origin === 'bot_main') {
+                return {
+                  ok: false,
+                  code: 'failed',
+                  message: 'You cannot unarchive a Bot main conversation.',
+                }
+              }
+            }
+          }
+        }
+        if (!effectivelyArchived) {
+          return {
+            ok: true,
+            data: { unarchived: false } satisfies RemoteToolUnarchiveResult,
+          }
+        }
+        await callHost(call.hostId, 'sessions.unarchive', {
+          sessionId: call.sessionId,
+        })
+        return {
+          ok: true,
+          data: { unarchived: true } satisfies RemoteToolUnarchiveResult,
+        }
       }
       case 'rename_session': {
         try {

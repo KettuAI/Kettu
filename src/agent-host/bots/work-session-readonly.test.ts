@@ -240,6 +240,8 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
     }> = []
 
     let releasePrompt: (() => void) | null = null
+    let rejectPrompt: ((error: Error) => void) | null = null
+    let promptCalls = 0
     const connection = {
       isClosed: false,
       closed: new Promise<void>(() => {}),
@@ -255,10 +257,23 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
         commands: [],
       }),
       loadSession: async () => ({ config: [], commands: [] }),
-      prompt: () =>
-        new Promise<{ stopReason: StopReason; tokens: null; models: [] }>((resolve) => {
-          releasePrompt = () => resolve({ stopReason: 'end_turn', tokens: null, models: [] })
-        }),
+      prompt: () => {
+        promptCalls++
+        return new Promise<{ stopReason: StopReason; tokens: null; models: [] }>(
+          (resolve, reject) => {
+            releasePrompt = () => {
+              releasePrompt = null
+              rejectPrompt = null
+              resolve({ stopReason: 'end_turn', tokens: null, models: [] })
+            }
+            rejectPrompt = (error: Error) => {
+              releasePrompt = null
+              rejectPrompt = null
+              reject(error)
+            }
+          },
+        )
+      },
       cancel: async () => {
         releasePrompt?.()
       },
@@ -357,6 +372,8 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
       answeredEscalated,
       hasPendingPrompt: () => releasePrompt !== null,
       finishPrompt: () => releasePrompt?.(),
+      failPrompt: (error: Error) => rejectPrompt?.(error),
+      promptCallCount: () => promptCalls,
     }
   }
 
@@ -525,6 +542,124 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
     expect(restored.archivedAt).toBeNull()
     expect(restored.origin).toBe('bot_work')
     expect(restored.bot?.botId).toBe(bot.id)
+  })
+
+  it('allows in-place retry of a failed bot_work turn, re-arms its BotRequest, and rejects non-failed bot_work retries (KR-115C3T)', async () => {
+    const h = createSessionHarness()
+    await h.sessions.load()
+
+    const botManager = new BotManager({
+      userDataPath: tmpDir,
+      platform: 'darwin',
+      homeDir: tmpDir,
+      hostName: () => 'Test Mac',
+      settings: makeSettings,
+      projects: () => [{ path: projectDir, name: 'project-app', missing: false, lastOpenedAt: 1 }],
+      agents: () => [fakeAgent('claude-code', 'Claude Code')],
+      sessions: {
+        createMainSession: (params) => h.sessions.createBotMainSession(params),
+        createWorkSession: (params) => h.sessions.createBotWorkSession(params),
+        sendMessage: async (sid, content) => {
+          await h.sessions.queue(sid, content)
+        },
+        readLatestReply: async () => 'Retried reply',
+        archiveSession: async (sid) => {
+          await h.sessions.archive(sid, true)
+        },
+        deleteSession: async (sid) => {
+          await h.sessions.delete(sid)
+        },
+        botRefOf: (sid) => h.sessions.botRefOf(sid),
+        countBotWorkSessions: () => 0,
+        isSessionRunning: (sid) => h.sessions.summary(sid).status === 'running',
+        refreshRelease: (sid) => h.sessions.refreshSessionRelease(sid),
+        upsertReceiptJob: () => {},
+        addHandoffEntry: () => null,
+        updateHandoffEntry: () => {},
+      },
+      emit: () => {},
+      log: () => {},
+      reportDebounceMs: 10,
+    })
+
+    try {
+      await botManager.load()
+      const bot = await botManager.create({
+        name: 'Dev',
+        handle: 'dev-retry',
+        agentId: 'claude-code',
+        grants: [{ kind: 'project', hostId: null, path: projectDir, level: 'commands' }],
+      })
+
+      const request = await botManager.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: projectDir,
+        title: 'Run transient job',
+        prompt: 'Execute build',
+        source: { kind: 'main' },
+      })
+      const workId = request.sessionId!
+      await vi.waitFor(() => expect(h.hasPendingPrompt()).toBe(true))
+
+      // 1. Running bot_work: both assertUserWritable and assertUserRetryableBotWork reject.
+      expect(() => h.sessions.assertUserWritable(workId)).toThrowError(HostError)
+      await expect(h.sessions.assertUserRetryableBotWork(workId)).rejects.toMatchObject({
+        code: 'restricted',
+      })
+
+      // 2. Transient mid-turn error fails the turn and marks the BotRequest failed.
+      h.failPrompt(new Error('Transient network error'))
+      await vi.waitFor(() => expect(h.sessions.summary(workId).status).toBe('ready'))
+      await botManager.onLocalSessionUpdate({
+        sessionId: workId,
+        status: 'ready',
+        permissionCount: 0,
+        error: 'Transient network error',
+        lastTurnEndedAt: Date.now(),
+        lastTurnReason: 'failed',
+      })
+      const failedReq = (await botManager.workOf(bot.id)).find((r) => r.id === request.id)!
+      expect(failedReq.status).toBe('failed')
+      expect(failedReq.endedAt).not.toBeNull()
+      expect(failedReq.error).toContain('Transient network error')
+
+      // General writes remain blocked, but in-place retry is allowed.
+      expect(() => h.sessions.assertUserWritable(workId)).toThrowError(HostError)
+      await expect(h.sessions.assertUserRetryableBotWork(workId)).resolves.toBeUndefined()
+
+      // 3. Re-arm BotRequest and retry the failed turn in place.
+      const rearm = await botManager.rearmForRework(null, workId)
+      expect(rearm).not.toBeNull()
+      const rearmedReq = (await botManager.workOf(bot.id)).find((r) => r.id === request.id)!
+      expect(rearmedReq.status).toBe('running')
+      expect(rearmedReq.endedAt).toBeNull()
+      expect(rearmedReq.error).toBeNull()
+
+      const started = await h.sessions.retryBotWork(workId)
+      expect(started).toBe(true)
+      await vi.waitFor(() => expect(h.promptCallCount()).toBe(2))
+      await vi.waitFor(() => expect(h.hasPendingPrompt()).toBe(true))
+
+      // 4. Retried turn succeeds -> BotRequest transitions cleanly to delivered, and retry is now rejected again.
+      h.finishPrompt()
+      await vi.waitFor(() => expect(h.sessions.summary(workId).status).toBe('ready'))
+      await botManager.onLocalSessionUpdate({
+        sessionId: workId,
+        status: 'ready',
+        permissionCount: 0,
+        lastTurnEndedAt: Date.now(),
+        lastTurnReason: 'end_turn',
+      })
+      const deliveredReq = (await botManager.workOf(bot.id)).find((r) => r.id === request.id)!
+      expect(deliveredReq.status).toBe('delivered')
+      expect(deliveredReq.error).toBeNull()
+      await expect(h.sessions.assertUserRetryableBotWork(workId)).rejects.toMatchObject({
+        code: 'restricted',
+      })
+    } finally {
+      await botManager.dispose()
+    }
   })
 
   it('records device on settleBotWorkRequestEntry so late main-chat responses fail with ALREADY_ANSWERED and clears badge (#4603)', async () => {

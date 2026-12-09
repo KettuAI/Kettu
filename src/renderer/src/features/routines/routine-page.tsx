@@ -110,6 +110,7 @@ import {
   type RoutineDuplicateDraft,
 } from './model'
 import { PermissionField } from './permission-field'
+import { PromptField } from './prompt-field'
 import { routineMenu } from './menu-items'
 import { RunAnnouncements, RunHistory, RunsCard, RunsEmpty } from './run-history'
 import { RunningBadge } from './run-mark'
@@ -212,7 +213,10 @@ function RoutineBody({ routine }: { routine: RoutineView }) {
     () => useRoutinesStore.getState().editingDrafts[routine.id] ?? null,
   )
   const [name, setName] = useState(initialDraft?.name ?? routine.name)
-  const [prompt, setPrompt] = useState(initialDraft?.prompt ?? routine.prompt)
+  const [promptDraft, setPromptDraft] = useState<string | null>(() =>
+    initialDraft && initialDraft.prompt !== routine.prompt ? initialDraft.prompt : null,
+  )
+  const prompt = promptDraft ?? routine.prompt
   // A lower number of kept run sessions that would remove some, until it is confirmed.
   const [trimming, setTrimming] = useState<KeptRunSessions | null>(null)
   const nameCancelled = useRef(false)
@@ -261,19 +265,36 @@ function RoutineBody({ routine }: { routine: RoutineView }) {
 
   const savePrompt = () => {
     if (!prompt.trim()) {
-      setPrompt(routine.prompt)
+      setPromptDraft(null)
       return
     }
-    if (prompt === routine.prompt) return
+    if (prompt === routine.prompt) {
+      setPromptDraft(null)
+      return
+    }
     setError(null)
     useRoutinesStore
       .getState()
       .update(routine.id, { prompt })
       .then(() => {
+        setPromptDraft(null)
         if (name === routine.name) clearRoutineEditingDraft(routine.id)
       })
       .catch((failure: unknown) => {
-        setPrompt(routine.prompt)
+        setPromptDraft(null)
+        setError(errorMessage(failure))
+      })
+  }
+
+  const revertPrompt = (previousValue: string) => {
+    setPromptDraft(null)
+    if (name === routine.name) clearRoutineEditingDraft(routine.id)
+    if (previousValue === routine.prompt) return
+    setError(null)
+    useRoutinesStore
+      .getState()
+      .update(routine.id, { prompt: previousValue })
+      .catch((failure: unknown) => {
         setError(errorMessage(failure))
       })
   }
@@ -492,11 +513,15 @@ function RoutineBody({ routine }: { routine: RoutineView }) {
       <AwayContent away={away}>
         <div className="k-routine__grid">
           <RoutineFields
+            isNew={false}
             hostId={hostId}
             projectHost={hostId}
             prompt={prompt}
-            onPrompt={setPrompt}
+            savedPrompt={routine.prompt}
+            initialEditingPrompt={initialDraft !== null && initialDraft.prompt !== routine.prompt}
+            onPrompt={setPromptDraft}
             onPromptBlur={savePrompt}
+            onPromptRevert={revertPrompt}
             projectPath={routine.projectPath}
             noProject={routine.projectPath === null}
             onProject={(projectPath) => save({ projectPath })}
@@ -892,6 +917,7 @@ function NewRoutine({
       <AwayContent away={away}>
         <div className="k-routine__grid">
           <RoutineFields
+            isNew
             hostId={hostId}
             projectHost={fixedHost}
             prompt={prompt}
@@ -1022,11 +1048,15 @@ function RoutineMark({ agent, hostId }: { agent: AgentId | null; hostId: string 
 }
 
 function RoutineFields({
+  isNew,
   hostId,
   projectHost,
   prompt,
+  savedPrompt,
+  initialEditingPrompt = false,
   onPrompt,
   onPromptBlur,
+  onPromptRevert,
   promptField,
   projectPath,
   noProject,
@@ -1057,13 +1087,18 @@ function RoutineFields({
   onSchedule,
   onScheduleProblem,
 }: {
+  /** Whether the form belongs to New routine (prompt starts in edit mode). */
+  isNew: boolean
   /** The host the routine is on, whose agents it runs, null being this computer. */
   hostId: string | null
   /** The host whose projects the menu lists; undefined lists every host's. */
   projectHost: string | null | undefined
   prompt: string
+  savedPrompt?: string
+  initialEditingPrompt?: boolean
   onPrompt: (prompt: string) => void
   onPromptBlur?: () => void
+  onPromptRevert?: (previousValue: string) => void
   promptField?: RefObject<HTMLTextAreaElement | null>
   projectPath: string | null
   /** Whether the project row says No project now. */
@@ -1123,20 +1158,16 @@ function RoutineFields({
     <div className="k-routine__form">
       <Head title={t('routine.task')} />
       <div className="ui-sg-card">
-        <label className="k-prompt">
-          <span className="ui-sg-label">
-            <b>{t('routine.prompt')}</b>
-            <small>{t('routine.promptDescription')}</small>
-          </span>
-          <textarea
-            ref={promptField}
-            className="ui-sg-textarea"
-            value={prompt}
-            placeholder={t('routine.promptPlaceholder')}
-            onChange={(event) => onPrompt(event.target.value)}
-            onBlur={onPromptBlur}
-          />
-        </label>
+        <PromptField
+          isNew={isNew}
+          value={prompt}
+          {...(savedPrompt !== undefined ? { savedValue: savedPrompt } : {})}
+          initialEditing={initialEditingPrompt}
+          {...(promptField !== undefined ? { textareaRef: promptField } : {})}
+          onChange={onPrompt}
+          {...(onPromptBlur !== undefined ? { onCommit: onPromptBlur } : {})}
+          {...(onPromptRevert !== undefined ? { onRevert: onPromptRevert } : {})}
+        />
         <Row title={t('routine.project')} note={t('routine.projectDescription')}>
           <span className="k-frame">
             <ProjectMenu

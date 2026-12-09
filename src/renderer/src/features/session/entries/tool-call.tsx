@@ -1,7 +1,14 @@
 import { useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import { isMemoryStep, type ThreadEntry } from '@shared/thread'
+import {
+  FILE_ACCESS_TOOL,
+  type FileAccessCopiedFile,
+  type FileAccessOutcome,
+} from '@shared/file-access'
+import { KETTU_SERVER, mcpCallsOf } from '@shared/mcp-call'
+import { isMemoryStep, toolContentItems, type ThreadEntry, type ToolEntry } from '@shared/thread'
 import { ToolCallCard, type ToolCallLabels } from '@renderer/components/affect/tool-call-card'
+import { BrandIcon } from '@renderer/components/brand'
 import { cn } from '@renderer/lib/utils'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useFindRevealNonce } from '@renderer/stores/find'
@@ -10,7 +17,8 @@ import {
   thoughtTranslationOf,
   useThoughtTranslationsStore,
 } from '@renderer/stores/thought-translations'
-import { isFresh } from '@renderer/stores/threads'
+import { isFresh, useThreadsStore } from '@renderer/stores/threads'
+import { FileAccessDoneBadge } from './file-access-entry'
 import { thoughtTitle, toolLabel } from './helpers'
 import { MemoryStep } from './memory-entry'
 import { entryPictures } from './row-pictures'
@@ -40,6 +48,108 @@ function useSessionBot(sessionId: string, wanted: boolean): { name: string | nul
   const known = useSessionsStore((s) => (wanted ? (s.byId[sessionId]?.bot?.botName ?? null) : null))
   const name = useBotsStore((s) => (botId ? (s.byId[botId]?.name ?? null) : null))
   return botId === null ? null : { name: name ?? known }
+}
+
+/** True when `entry` is a call to Kettu's `request_file_access` MCP tool. */
+function isFileAccessTool(entry: ToolEntry): boolean {
+  const calls = mcpCallsOf(entry.title)
+  if (calls?.some((call) => call.server === KETTU_SERVER && call.tool === FILE_ACCESS_TOOL)) {
+    return true
+  }
+  return entry.title.includes(FILE_ACCESS_TOOL)
+}
+
+function parseFileAccessResult(entry: ToolEntry): {
+  outcome: FileAccessOutcome
+  copied?: FileAccessCopiedFile[]
+} | null {
+  const tryParse = (
+    raw: unknown,
+  ): { outcome: FileAccessOutcome; copied?: FileAccessCopiedFile[] } | null => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+    const rec = raw as Record<string, unknown>
+    const status = rec.status
+    if (
+      status !== 'granted' &&
+      status !== 'copied' &&
+      status !== 'declined' &&
+      status !== 'not_applicable'
+    ) {
+      return null
+    }
+    const copied = Array.isArray(rec.copied)
+      ? rec.copied.filter(
+          (item): item is FileAccessCopiedFile =>
+            Boolean(item) &&
+            typeof item === 'object' &&
+            typeof (item as { path?: unknown }).path === 'string' &&
+            typeof (item as { name?: unknown }).name === 'string' &&
+            typeof (item as { originalPath?: unknown }).originalPath === 'string',
+        )
+      : undefined
+    return { outcome: status, ...(copied && copied.length > 0 ? { copied } : {}) }
+  }
+  const fromStructured = tryParse(entry.structured)
+  if (fromStructured) return fromStructured
+  for (const item of toolContentItems(entry)) {
+    if (item.type !== 'markdown') continue
+    const trimmed = item.markdown.trim()
+    if (!trimmed.startsWith('{')) continue
+    try {
+      const parsed = tryParse(JSON.parse(trimmed))
+      if (parsed) return parsed
+    } catch {
+      // Ignore non-JSON output.
+    }
+  }
+  return null
+}
+
+/** Resolves the settled outcome pill for a `request_file_access` tool row, if settled. */
+function useFileAccessRowResult(
+  sessionId: string,
+  entry: ThreadEntry,
+  enabled: boolean,
+): {
+  outcome: FileAccessOutcome
+  reopened?: boolean
+  copied?: readonly FileAccessCopiedFile[]
+} | null {
+  const linked = useThreadsStore((s) => {
+    if (!enabled) return null
+    const state = s.replicas[sessionId]?.state
+    if (!state) return null
+    const idx = state.order.indexOf(entry.id)
+    for (const id of state.order) {
+      const item = state.byId[id]
+      if (item?.kind === 'file_access' && item.source === 'tool' && item.after === entry.id) {
+        return item.outcome !== null ? item : null
+      }
+    }
+    if (idx >= 0) {
+      for (let i = idx + 1; i < Math.min(state.order.length, idx + 4); i++) {
+        const next = state.byId[state.order[i]!]
+        if (!next) continue
+        if (next.kind === 'user') break
+        if (next.kind === 'file_access' && next.source === 'tool') {
+          return next.outcome !== null ? next : null
+        }
+      }
+    }
+    return null
+  })
+  if (!enabled || entry.kind !== 'tool') return null
+  if (linked && linked.outcome !== null) {
+    return {
+      outcome: linked.outcome,
+      reopened: linked.reopened,
+      copied: linked.copied,
+    }
+  }
+  if (entry.status === 'completed') {
+    return parseFileAccessResult(entry)
+  }
+  return null
 }
 
 /**
@@ -96,13 +206,15 @@ export function StepCard({
   const scopeBot = useSessionBot(sessionId, answeredBy === 'bot' || answeredBy === 'routine')
   // A Bot's session answered within its level before results said 'bot'.
   const scopedBy = answeredBy === 'routine' && scopeBot ? 'bot' : answeredBy
+  const fileAccessTool = entry.kind === 'tool' && isFileAccessTool(entry)
+  const fileAccessResult = useFileAccessRowResult(sessionId, entry, fileAccessTool)
   const facts = {
     'data-entry-id': entry.id,
     status,
     startedAt,
     duration,
     time,
-    icon,
+    icon: fileAccessTool ? <BrandIcon size={14} /> : icon,
     labels,
     chevron: rail ? ('after' as const) : ('before' as const),
     className:
@@ -122,19 +234,24 @@ export function StepCard({
     } else if (note === undefined && scopedBy === 'routine') {
       note = t('permission.answer.allowedByRoutine')
     }
+    const summaryNode = fileAccessResult ? (
+      <FileAccessDoneBadge
+        outcome={fileAccessResult.outcome}
+        reopened={fileAccessResult.reopened}
+        copied={fileAccessResult.copied}
+      />
+    ) : label.verb && label.target ? (
+      <ToolSummary entry={entry} target={label.target} note={note} />
+    ) : (
+      note
+    )
     return (
       <ToolCallCard
         {...facts}
         open={open}
         openOnError={openOnError}
         name={label.verb ?? label.target ?? entry.title}
-        summary={
-          label.verb && label.target ? (
-            <ToolSummary entry={entry} target={label.target} note={note} />
-          ) : (
-            note
-          )
-        }
+        summary={summaryNode}
         trail={
           pictures.length > 0 ? <RowThumbs sessionId={sessionId} pictures={pictures} /> : undefined
         }

@@ -83,6 +83,33 @@ describe('the gate a Bot session runs behind, per level', () => {
     expect(check('read', 'fetch', [], false)).toBeNull()
     expect(check('read', 'other', ['/work/other/x'])).toBeNull()
   })
+
+  it('allows reads, edits, deletes and commands inside writeRoots subdirectories while still protecting .git and read-only scope (#4281)', () => {
+    const check = (
+      level: 'read' | 'edit' | 'commands',
+      toolKind: ToolKind,
+      locations: string[],
+      writeRoots: string[] = ['/home/hong/Share/ideas'],
+    ) =>
+      scopeAnswer(
+        { level, web: true },
+        '/home/hong/.kettu/bots/b1/workspace',
+        { toolKind, locations, options: ALLOW },
+        'linux',
+        ['/home/hong/Share/ideas'],
+        { writeRoots },
+      )
+
+    expect(check('commands', 'read', ['/home/hong/Share/ideas/sub/plan.md'])).toBe('allow')
+    expect(check('commands', 'edit', ['/home/hong/Share/ideas/sub/plan.md'])).toBe('allow')
+    expect(check('commands', 'delete', ['/home/hong/Share/ideas/sub/old.md'])).toBe('allow')
+    expect(check('commands', 'execute', ['/home/hong/Share/ideas/sub'])).toBe('allow')
+    // Must still block .git writes, sibling prefixes, and writes under a read-only scope.
+    expect(check('commands', 'edit', ['/home/hong/Share/ideas/.git/config'])).toBeNull()
+    expect(check('commands', 'edit', ['/home/hong/Share/ideas-other/a.md'])).toBeNull()
+    expect(check('read', 'edit', ['/home/hong/Share/ideas/sub/plan.md'])).toBeNull()
+    expect(check('read', 'read', ['/home/hong/Share/ideas/sub/plan.md'])).toBe('allow')
+  })
 })
 
 describe('askingModeForScope', () => {
@@ -98,7 +125,11 @@ describe('askingModeForScope', () => {
     expect(askingModeForScope('deepseek', 'commands')).toBe('workspace-write')
     expect(askingModeForScope('opencode', 'read')).toBe('plan')
     expect(askingModeForScope('opencode', 'edit')).toBe('build')
-    expect(askingModeForScope('pi', 'read')).toBeNull()
+    expect(askingModeForScope('pi', 'read')).toBe('default')
+    expect(askingModeForScope('pi', 'commands')).toBe('default')
+    expect(askingModeForScope('omp', 'read')).toBe('plan')
+    expect(askingModeForScope('omp', 'edit')).toBe('default')
+    expect(askingModeForScope('omp', 'commands')).toBe('default')
     expect(askingModeForScope('gemini', 'read')).toBeNull()
     expect(askingModeForScope('cline', 'commands')).toBeNull()
   })

@@ -4,9 +4,11 @@
 import { Fragment, type ReactNode } from 'react'
 import {
   Cancel01Icon,
+  Clock01Icon,
   ComputerIcon,
   File01Icon,
   GitPullRequestIcon,
+  RoboticIcon,
   Tick02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
@@ -18,15 +20,34 @@ import { TaskRing } from '@renderer/features/tasks/task-ring'
 import { runningFor, shortAgo } from '@renderer/lib/format'
 import { useNow, useSeconds } from '@renderer/lib/use-now'
 import { openArtifact } from '@renderer/stores/view'
-import { rowSubParts, type OverviewRow, type OverviewStep, type StepLook } from './model'
+import {
+  rowSubParts,
+  type OverviewRow,
+  type OverviewRowSource,
+  type OverviewStep,
+  type StepLook,
+} from './model'
 import type { RowFacts, RowOutput } from './use-row-facts'
 
-/** A task's ring or a session's agent. */
+/** A task's ring or a session/routine's agent. */
 export function RowMark({ row, size = 16 }: { row: OverviewRow; size?: number }) {
-  return row.kind === 'task' ? (
-    <TaskRing task={row.task} size={size} />
-  ) : (
-    <AgentMark agent={row.node.summary.agentId} size={size} hostId={row.hostId} />
+  if (row.kind === 'task') {
+    return <TaskRing task={row.task} size={size} />
+  }
+  const agentId =
+    row.kind === 'routine'
+      ? (row.node?.summary.agentId ?? row.routine.agentId)
+      : row.node.summary.agentId
+  return <AgentMark agent={agentId} size={size} hostId={row.hostId} />
+}
+
+/** 定时任务或 Bot 来源标签：轻量图标 + 来源名，不喧宾夺主且支持溢出截断。 */
+export function RowSourceBadge({ source, text }: { source: OverviewRowSource; text: string }) {
+  return (
+    <span className="k-ov-source" data-source={source.kind} title={text}>
+      <Icon icon={source.kind === 'routine' ? Clock01Icon : RoboticIcon} size={11} />
+      <span>{text}</span>
+    </span>
   )
 }
 
@@ -57,6 +78,7 @@ export function RowSub({
 
   return (
     <span className="k-ov-sub" title={parts.fullText}>
+      {facts.source && parts.source && <RowSourceBadge source={facts.source} text={parts.source} />}
       {(lead.length > 0 || parts.extra) && (
         <span className="k-ov-sub__meta">
           {lead.map((item, i) => (

@@ -13,6 +13,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import type { AgentAccount, ContextBreakdown, PlanLimit } from '@shared/agent-host'
 import { canonicalClaudeModel } from '@shared/agents'
 import { carriedEffort } from '@shared/effort'
+import { mcpCallOf } from '@shared/mcp-call'
 import { instantOf } from '@shared/sign-in-end'
 import type { ConfigOption, PendingElicitation, TokenTotals, ToolEntry } from '@shared/thread'
 import {
@@ -2756,6 +2757,7 @@ export class ClaudeConnection implements AgentConnection {
       { type: 'tool_use', id: permission.toolUseID, name: toolName, input },
       targetId,
     )
+    const mcpOrigin = mcpCallOf(toolName)
     let picked: { optionId: string; note?: string } | null
     try {
       const answer = optionAnswer(
@@ -2767,6 +2769,9 @@ export class ClaudeConnection implements AgentConnection {
             options,
             ...(plan ? { plan: typeof input.plan === 'string' ? input.plan : '' } : {}),
             ...(toolName === 'PowerShell' ? { shell: 'powershell' as const } : {}),
+            ...(mcpOrigin && mcpOrigin.direct
+              ? { mcpTool: { server: mcpOrigin.server, tool: mcpOrigin.tool, rawInput: input } }
+              : {}),
           },
           permission.signal,
         ),

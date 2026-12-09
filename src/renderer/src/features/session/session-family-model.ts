@@ -1,12 +1,16 @@
+import type { TFunction } from 'i18next'
 import {
   isActivelyRunning,
   isWaitingBackground,
   type SessionSummary,
   type SessionUsageItem,
 } from '@shared/agent-host'
-import type { SessionUsage } from '@shared/thread'
+import type { SessionUsage, SessionUsageCost } from '@shared/thread'
+import { rollupSessionCosts, type CurrencyAmount, type SessionCostRollup } from '@shared/turn-usage'
 import { hostAt } from '@renderer/lib/host'
 import { childSummaries, hostOfSession } from '@renderer/stores/sessions'
+
+export type { CurrencyAmount }
 
 export type FamilyMemberStatus =
   'waiting' | 'error' | 'auth' | 'running' | 'background' | 'starting' | 'unread' | 'idle'
@@ -48,11 +52,6 @@ export interface MemberUsageState {
   usage: SessionUsage | null
 }
 
-export interface CurrencyAmount {
-  currency: string
-  amount: number
-}
-
 export interface FamilyUsageRollup {
   memberCount: number
   loadingCount: number
@@ -72,13 +71,7 @@ export interface FamilyUsageRollup {
     missingCount: number
     partial: boolean
   }
-  cost: {
-    /** Known cost sums grouped by ISO currency (USD first, then alphabetical); empty when none. */
-    totals: CurrencyAmount[]
-    knownCount: number
-    missingCount: number
-    partial: boolean
-  }
+  cost: SessionCostRollup
   /** Settled members missing both token totals and cost data. */
   missingBothCount: number
   /** True when the exact same settled subset is missing both tokens and cost. */
@@ -303,17 +296,151 @@ export function hasKnownCost(usage: SessionUsage | null | undefined): boolean {
   )
 }
 
+/** 判断会话费用是否来自内置价目表估算兜底（未携带 `source` 的旧数据兼容视为实报）。 */
+export function isEstimatedCost(usage: SessionUsage | null | undefined): boolean {
+  return hasKnownCost(usage) && usage?.cost?.source === 'estimated'
+}
+
+/** 判断会话估算费用是否仅覆盖部分轮次/模型（存在无定价轮次或模型）。 */
+export function isPartialEstimatedCost(usage: SessionUsage | null | undefined): boolean {
+  return isEstimatedCost(usage) && usage?.cost?.partial === true
+}
+
+/** 格式化单会话费用：估算兜底标 `≈ ` 前缀，协议层实报直接展示金额。 */
+export function formatMemberCost(
+  cost: SessionUsageCost,
+  formatMoney: (amount: number, currency: string) => string,
+): string {
+  const formatted = formatMoney(cost.amount, cost.currency)
+  return cost.source === 'estimated' ? `\u2248 ${formatted}` : formatted
+}
+
+/** 格式化同组各币种总费用：仅对包含估算兜底的币种加 `≈ ` 前缀，纯实报币种不加前缀。 */
+export function formatFamilyCostTotals(
+  totals: readonly CurrencyAmount[],
+  formatMoney: (amount: number, currency: string) => string,
+): string {
+  return totals
+    .map((item) => {
+      const formatted = formatMoney(item.amount, item.currency)
+      return item.estimated ? `\u2248 ${formatted}` : formatted
+    })
+    .join(' + ')
+}
+
+/** 生成同组费用卡片副标题，清晰区分「实报 + 估算混合」与「全部按价目表估算」口径；纯实报返回 null。 */
+export function familyCostRollupSubtitle(
+  t: TFunction<'session'>,
+  cost: FamilyUsageRollup['cost'],
+): string | null {
+  if (cost.estimatedCount <= 0) return null
+  if (cost.reportedCount > 0) {
+    return t('sessionFamily.usage.costSourceMixed', {
+      reported: cost.reportedCount,
+      estimated: cost.estimatedCount,
+    })
+  }
+  return t('sessionFamily.usage.costSourceEstimatedOnly')
+}
+
+/** 生成面板底部的估算口径提示语，以及部分轮次/模型无定价时的补充说明。 */
+export function familyEstimatedCostNotes(
+  t: TFunction<'session'>,
+  cost: FamilyUsageRollup['cost'],
+): { estimated: string | null; partialEstimated: string | null } {
+  return {
+    estimated: cost.estimatedCount > 0 ? t('sessionFamily.usage.estimatedNote') : null,
+    partialEstimated:
+      cost.partialEstimatedCount > 0
+        ? t('sessionFamily.usage.partialEstimatedNote', { count: cost.partialEstimatedCount })
+        : null,
+  }
+}
+
+/** 生成同组用量顶部缺失或加载状态说明文案。 */
+export function familyRollupNotice(
+  t: TFunction<'session'>,
+  rollup: FamilyUsageRollup,
+): string | null {
+  if (rollup.loadingCount > 0) {
+    return t('sessionFamily.usage.loading', { count: rollup.loadingCount })
+  }
+  const tokensMissing = rollup.tokens.missingCount
+  const costMissing = rollup.cost.missingCount
+  if (tokensMissing === 0 && costMissing === 0) return null
+
+  const noTokensAtAll = rollup.tokens.knownCount === 0
+  const noCostAtAll = rollup.cost.knownCount === 0
+  if (noTokensAtAll && noCostAtAll) {
+    if (rollup.errorCount === rollup.memberCount) {
+      return t('sessionFamily.usage.loadFailed')
+    }
+    return t('sessionFamily.usage.allUnavailable')
+  }
+
+  if (rollup.sameMissingSet && tokensMissing > 0) {
+    return t('sessionFamily.usage.missingBoth', { count: tokensMissing })
+  }
+  if (tokensMissing > 0 && costMissing === 0) {
+    return t('sessionFamily.usage.missingTokens', { count: tokensMissing })
+  }
+  if (costMissing > 0 && tokensMissing === 0) {
+    return t('sessionFamily.usage.missingCost', { count: costMissing })
+  }
+  return t('sessionFamily.usage.missingMixed', {
+    tokensCount: tokensMissing,
+    costCount: costMissing,
+  })
+}
+
+/** 生成单行会话用量悬浮提示文本，清晰标明实报金额与内置价目表估算口径。 */
+export function formatMemberUsageTooltip(
+  t: TFunction<'session'>,
+  usageState: MemberUsageState,
+  formatters: {
+    exactCount: (n: number) => string
+    money: (amount: number, currency: string) => string
+  },
+): string | undefined {
+  if (usageState.loadState === 'loading') return t('sessionFamily.usage.loadingRow')
+  if (usageState.loadState === 'error') return t('sessionFamily.usage.rowLoadFailed')
+  const usage = usageState.usage
+  const tokOk = hasKnownTokens(usage)
+  const costOk = hasKnownCost(usage)
+  if (!tokOk && !costOk) return t('sessionFamily.usage.rowUnavailable')
+
+  const parts: string[] = []
+  if (tokOk && usage?.tokens) {
+    const input = sessionTotalInput(usage) ?? usage.tokens.input
+    parts.push(
+      t('sessionFamily.usage.rowTokensDetail', {
+        total: formatters.exactCount(usage.tokens.total),
+        input: formatters.exactCount(input),
+        output: formatters.exactCount(usage.tokens.output),
+      }),
+    )
+  } else {
+    parts.push(t('sessionFamily.usage.tokensUnavailable'))
+  }
+  if (costOk && usage?.cost) {
+    const formattedCost = formatMemberCost(usage.cost, formatters.money)
+    if (isPartialEstimatedCost(usage)) {
+      parts.push(t('sessionFamily.usage.rowCostEstimatedPartial', { cost: formattedCost }))
+    } else if (isEstimatedCost(usage)) {
+      parts.push(t('sessionFamily.usage.rowCostEstimated', { cost: formattedCost }))
+    } else {
+      parts.push(formattedCost)
+    }
+  } else {
+    parts.push(t('sessionFamily.usage.costUnavailable'))
+  }
+  return parts.join(' \u00b7 ')
+}
+
 /** Total input tokens of a session (`input + cacheRead + cacheWrite`), matching per-session UI. */
 export function sessionTotalInput(usage: SessionUsage): number | null {
   if (!hasKnownTokens(usage) || !usage.tokens) return null
   return usage.tokens.input + (usage.tokens.cacheRead ?? 0) + (usage.tokens.cacheWrite ?? 0)
-}
-
-function compareCurrencies(a: CurrencyAmount, b: CurrencyAmount): number {
-  if (a.currency === b.currency) return 0
-  if (a.currency === 'USD') return -1
-  if (b.currency === 'USD') return 1
-  return a.currency.localeCompare(b.currency)
 }
 
 /**
@@ -337,10 +464,7 @@ export function rollupFamilyUsage(
   let cacheWriteKnown = 0
   let totalCacheWrite = 0
 
-  let costKnown = 0
-  let costMissing = 0
-  const costByCurrency = new Map<string, number>()
-
+  const settledCosts: (SessionUsageCost | null | undefined)[] = []
   let missingBoth = 0
 
   for (const member of members) {
@@ -352,7 +476,7 @@ export function rollupFamilyUsage(
     if (entry.loadState === 'error') {
       errorCount++
       tokensMissing++
-      costMissing++
+      settledCosts.push(null)
       missingBoth++
       continue
     }
@@ -379,24 +503,14 @@ export function rollupFamilyUsage(
       tokensMissing++
     }
 
-    if (costOk && usage?.cost) {
-      costKnown++
-      // 3 位字母货币码统一转大写聚合，其余计费单位（如 credits）按小写聚合，避免展示为全大写。
-      const trimmed = usage.cost.currency.trim()
-      const code = /^[A-Za-z]{3}$/.test(trimmed) ? trimmed.toUpperCase() : trimmed.toLowerCase()
-      costByCurrency.set(code, (costByCurrency.get(code) ?? 0) + usage.cost.amount)
-    } else {
-      costMissing++
-    }
+    settledCosts.push(costOk ? usage?.cost : null)
 
     if (!tokOk && !costOk) {
       missingBoth++
     }
   }
 
-  const totals: CurrencyAmount[] = [...costByCurrency.entries()]
-    .map(([currency, amount]) => ({ currency, amount }))
-    .sort(compareCurrencies)
+  const cost = rollupSessionCosts(settledCosts)
 
   return {
     memberCount: members.length,
@@ -412,14 +526,9 @@ export function rollupFamilyUsage(
       missingCount: tokensMissing,
       partial: tokensKnown > 0 && tokensMissing > 0,
     },
-    cost: {
-      totals,
-      knownCount: costKnown,
-      missingCount: costMissing,
-      partial: costKnown > 0 && costMissing > 0,
-    },
+    cost,
     missingBothCount: missingBoth,
-    sameMissingSet: tokensMissing === costMissing && tokensMissing === missingBoth,
+    sameMissingSet: tokensMissing === cost.missingCount && tokensMissing === missingBoth,
   }
 }
 
@@ -814,8 +923,11 @@ export function summarizeFamilyTrigger(family: SessionFamily): FamilyTriggerSumm
 }
 
 /**
- * Merges freshly loaded in-memory replica usages with fetched host usages so the active session
- * (and any other watched session) stays live while unloaded siblings use host-fetched data.
+ * 合并渲染端已加载的实时会话用量与后端 `sessions.usages` 拉取结果：
+ * - 实时会话已有协议层实报费用时优先采用实时数据，保证流式刷新实时性；
+ * - 实时会话缺少费用（如 Antigravity / Codex 未上报 `session.usage.cost`）时，
+ *   保留实时 tokens 与上下文统计，并用后端估算兜底费用补全 `cost`；
+ * - 实时数据本身为空且后端请求尚未返回时保持 `loading`，避免首帧误闪「无数据」。
  */
 export function mergeFamilyUsageSources(
   members: readonly Pick<SessionFamilyMember, 'summary'>[],
@@ -827,7 +939,30 @@ export function mergeFamilyUsageSources(
   for (const member of members) {
     const id = member.summary.id
     if (Object.hasOwn(liveById, id)) {
-      merged[id] = { loadState: 'ready', usage: liveById[id] ?? null }
+      const liveUsage = liveById[id] ?? null
+      const hasFetched = Object.hasOwn(fetchedById, id)
+      const fetched = hasFetched ? fetchedById[id] : undefined
+      const fetchedUsage = fetched?.loadState === 'ready' ? fetched.usage : null
+      if (hasKnownCost(liveUsage)) {
+        merged[id] = { loadState: 'ready', usage: liveUsage }
+      } else if (fetchedUsage && hasKnownCost(fetchedUsage)) {
+        merged[id] = {
+          loadState: 'ready',
+          usage: liveUsage
+            ? {
+                ...liveUsage,
+                cost: fetchedUsage.cost,
+                tokens: hasKnownTokens(liveUsage) ? liveUsage.tokens : fetchedUsage.tokens,
+              }
+            : fetchedUsage,
+        }
+      } else if (!liveUsage && !hasFetched && loading) {
+        merged[id] = { loadState: 'loading', usage: null }
+      } else if (!liveUsage && fetchedUsage) {
+        merged[id] = { loadState: 'ready', usage: fetchedUsage }
+      } else {
+        merged[id] = { loadState: 'ready', usage: liveUsage }
+      }
     } else if (Object.hasOwn(fetchedById, id)) {
       merged[id] = fetchedById[id]!
     } else if (loading) {

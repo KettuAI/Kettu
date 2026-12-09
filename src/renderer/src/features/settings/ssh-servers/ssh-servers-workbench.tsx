@@ -7,10 +7,13 @@ import {
   Alert02Icon,
   CheckmarkCircle02Icon,
   Clock01Icon,
+  Copy01Icon,
   Delete02Icon,
   Edit02Icon,
   File02Icon,
+  Globe02Icon,
   Key01Icon,
+  Link01Icon,
   RefreshIcon,
   Search01Icon,
   ServerStack02Icon,
@@ -21,6 +24,7 @@ import { useTranslation } from 'react-i18next'
 import type {
   ManagedSshServer,
   SshAccessLease,
+  SshPortForward,
   SshServerTier,
   SshTestResult,
 } from '@shared/ssh-vault'
@@ -34,7 +38,13 @@ import {
 } from '@renderer/components/ui/dialog'
 import { Switch } from '@renderer/components/ui/switch'
 import { toast } from '@renderer/components/ui/toast'
+import { openLinkIn } from '@renderer/features/session/open-link'
+import {
+  canOpenForwardInBuiltInBrowser,
+  formatForwardRemoteTarget,
+} from '@renderer/features/session/ssh-forwards-model'
 import { TurnDots } from '@renderer/features/session/turn-dots'
+import { isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { refreshSshVault, useHostSshState } from '@renderer/stores/ssh-vault'
@@ -92,7 +102,7 @@ export function SshMasterSwitch() {
 export function SshServersWorkbench() {
   const { t } = useTranslation('settings')
   const scope = useHostScope()
-  const { snapshot, leases, loaded, loading, error } = useHostSshState(scope.hostId)
+  const { snapshot, leases, forwards, loaded, loading, error } = useHostSshState(scope.hostId)
 
   const servers = useMemo(() => snapshot?.servers ?? [], [snapshot])
   const credentials = useMemo(() => snapshot?.credentials ?? [], [snapshot])
@@ -285,6 +295,32 @@ export function SshServersWorkbench() {
     try {
       await scope.request('ssh.revokeLease', lease ? { leaseId: lease.id } : {})
       toast(lease ? t('sshServers.toast.leaseRevoked') : t('sshServers.toast.allLeasesRevoked'))
+    } catch (err) {
+      toast(err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  const canPreviewForward = canOpenForwardInBuiltInBrowser(scope.hostId, isWeb)
+
+  const handleOpenForward = (forward: SshPortForward): void => {
+    if (canPreviewForward) {
+      openLinkIn(forward.previewUrl, 'session', forward.sessionId)
+      return
+    }
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(forward.previewUrl).then(
+        () => toast(t('sshServers.toast.forwardCopied', { url: forward.previewUrl })),
+        (err: unknown) => toast(err instanceof Error ? err.message : String(err)),
+      )
+    }
+  }
+
+  const handleStopForward = async (forward?: SshPortForward): Promise<void> => {
+    try {
+      await scope.request('ssh.stopForward', forward ? { id: forward.id } : { all: true })
+      toast(
+        forward ? t('sshServers.toast.forwardStopped') : t('sshServers.toast.allForwardsStopped'),
+      )
     } catch (err) {
       toast(err instanceof Error ? err.message : String(err))
     }
@@ -773,6 +809,80 @@ export function SshServersWorkbench() {
           </div>
         )}
       </div>
+
+      {forwards.length > 0 && (
+        <div className="flex flex-col gap-2">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2 text-hint font-medium text-secondary">
+              <HugeiconsIcon
+                icon={Link01Icon}
+                size={14}
+                strokeWidth={1.8}
+                className="text-(--switch-on)"
+              />
+              <span>
+                {t('sshServers.forwards.title')} ({forwards.length})
+              </span>
+            </div>
+            <Button
+              type="button"
+              size="xs"
+              variant="destructive-outline"
+              onClick={() => void handleStopForward()}
+            >
+              {t('sshServers.forwards.stopAll')}
+            </Button>
+          </div>
+
+          <div className="divide-y divide-border-subtle overflow-hidden rounded-xl border border-border-default bg-surface">
+            {forwards.map((forward) => (
+              <div
+                key={forward.id}
+                className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 text-hint"
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="min-w-0 max-w-full truncate font-medium text-foreground">
+                      {forward.serverAlias}
+                    </span>
+                    <span className="font-mono text-[11px] tabular-nums text-secondary">
+                      {formatForwardRemoteTarget(forward)} → {forward.localHost}:{forward.localPort}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    onClick={() => handleOpenForward(forward)}
+                  >
+                    <HugeiconsIcon
+                      icon={canPreviewForward ? Globe02Icon : Copy01Icon}
+                      size={12}
+                      strokeWidth={1.9}
+                    />
+                    <span>
+                      {canPreviewForward
+                        ? t('sshServers.forwards.open')
+                        : t('sshServers.forwards.copyUrl')}
+                    </span>
+                  </Button>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="destructive-outline"
+                    onClick={() => void handleStopForward(forward)}
+                  >
+                    {t('sshServers.forwards.stop')}
+                  </Button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       <SshImportDialog
         open={importOpen}

@@ -123,6 +123,7 @@
     "origin": "想打开",
     "app": "想使用",
     "setup": "想使用你的电脑",
+    "fileAccess": "需要 macOS 文件访问权限",
     "step": "需要你操作一步",
     "decision_one": "方案待选 · {{count}} 个选项",
     "decision_other": "方案待选 · {{count}} 个选项",

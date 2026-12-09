@@ -22,6 +22,8 @@ export function PageChip({
   count,
   frame,
   writer,
+  variant = 'float',
+  showToggle = true,
 }: {
   pageId: string
   name: string
@@ -31,6 +33,10 @@ export function PageChip({
   frame: string | null
   /** The agent writing on another page, whose mark the chip carries. */
   writer?: { name: string; mark: ReactNode } | null
+  /** `float`: over the canvas in the main area; `bar`: flat 24 px controls in the side panel bar. */
+  variant?: 'float' | 'bar'
+  /** Whether to show the separate Pages toggle button before the place chip. */
+  showToggle?: boolean
 }) {
   const { t } = useTranslation('artifacts')
   const left = useShell().leftCard
@@ -55,6 +61,56 @@ export function PageChip({
     place.kind === 'total'
       ? t('pages.chipTotal', { count: place.count })
       : t('pages.chipPlace', { at: place.at, count: place.count })
+
+  if (variant === 'bar') {
+    return (
+      <>
+        {showToggle && (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <button
+                  type="button"
+                  aria-label={t('pages.title')}
+                  aria-pressed={open}
+                  onClick={toggle}
+                  className="kp-tool avs-ctx__nav"
+                />
+              }
+            >
+              <Icon icon={Layers01Icon} size={15} />
+            </TooltipTrigger>
+            <TooltipContent>{t('pages.title')}</TooltipContent>
+          </Tooltip>
+        )}
+        <button
+          type="button"
+          aria-haspopup="dialog"
+          aria-expanded={open}
+          aria-label={t('pages.chipLabel', { page: name, where: frame ?? countText })}
+          onClick={toggle}
+          className="avs-ctx__chip"
+          data-flash={flash || undefined}
+        >
+          <span className="avs-ctx__chip-name">{name}</span>
+          {frame ? (
+            <span className="avs-ctx__chip-crumb">
+              <Icon icon={ArrowRight01Icon} size={11} />
+              <span>{frame}</span>
+            </span>
+          ) : (
+            <small>{countText}</small>
+          )}
+          {writer && (
+            <span className="avs-ctx__chip-writer" title={writer.name}>
+              {writer.mark}
+            </span>
+          )}
+          <Icon icon={ArrowDown01Icon} size={11} />
+        </button>
+      </>
+    )
+  }
 
   return (
     <>

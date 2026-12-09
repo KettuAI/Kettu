@@ -6,6 +6,7 @@
 // `~/.gemini/antigravity-cli/brain/`.
 
 import type * as acp from '@agentclientprotocol/sdk/unstable'
+import { isBinaryMediaPlaceholder, mediaKindOfName } from '@shared/media'
 import { fenced } from '../codex/mapper'
 import { unsafeCommand, type Shell } from '../command-safety'
 import type { McpServer } from '../connection'
@@ -498,12 +499,34 @@ function mcpRawOutputText(raw: unknown): string | null {
   return null
 }
 
+/** Whether a read update targets at least one media file that Kettu's tool card renders directly. */
+function readsMediaFile(
+  update: acp.ToolCallUpdate,
+  input: Record<string, unknown> | null,
+): boolean {
+  if (update.locations != null) {
+    return update.locations.some((location) => mediaKindOfName(location.path) !== null)
+  }
+  return typeof input?.Path === 'string' && mediaKindOfName(input.Path) !== null
+}
+
 /** An agy tool call in the shape the mapper reads every agent's. */
 export function fromAgy<T extends acp.ToolCallUpdate>(update: T): T {
   const origin = agyMcpOrigin(update)
   const input = record(update.rawInput)
   if (origin === null && typeof input?.CommandLine === 'string') {
     return command(update, input.CommandLine, input.toolSummary) as T
+  }
+  if (
+    origin === null &&
+    update.status !== 'failed' &&
+    (update.kind === 'read' || toolName(update) === 'read_file') &&
+    readsMediaFile(update, input)
+  ) {
+    const text = resultText(update)
+    if (text !== null && isBinaryMediaPlaceholder(text)) {
+      return { ...update, content: [] }
+    }
   }
   // An ask is titled by its first question, as Claude Code's is, not "Run ask_question".
   if (toolName(update) === 'ask_question' && Array.isArray(input?.questions)) {

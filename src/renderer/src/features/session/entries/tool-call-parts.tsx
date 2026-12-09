@@ -1,5 +1,6 @@
 import { memo, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { isBinaryMediaPlaceholder } from '@shared/media'
 import { hasToolDigest, type ToolEntry } from '@shared/thread'
 import { emitAppEvent } from '@renderer/app/events'
 import { ToolCallSection } from '@renderer/components/affect/tool-call-card'
@@ -84,6 +85,15 @@ export const ToolBody = memo(function ToolBody({
   const extracted = command ? extractCommandContent(entry.content, command) : null
   const output = extracted?.output ?? null
   const content = extracted ? extracted.rest : entry.content.map((item, index) => ({ item, index }))
+  const visibleContent =
+    entry.toolKind === 'read' &&
+    entry.status !== 'failed' &&
+    media.length > 0 &&
+    content.length === 1 &&
+    content[0]!.item.type === 'markdown' &&
+    isBinaryMediaPlaceholder(content[0]!.item.markdown)
+      ? []
+      : content
   const path = entry.locations[0]?.path
   return (
     <>
@@ -113,7 +123,7 @@ export const ToolBody = memo(function ToolBody({
           </ContextMenuContent>
         </ContextMenu>
       )}
-      {content.map(({ item: c, index }) => {
+      {visibleContent.map(({ item: c, index }) => {
         const block = (shown: typeof c) => (
           <ContentBlock
             key={index}

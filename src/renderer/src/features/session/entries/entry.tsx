@@ -38,6 +38,7 @@ import { ProblemReportEntry } from './problem-report-entry'
 import { ProjectHooksEntry } from './project-hooks-entry'
 import { ProjectMcpEntry } from './project-mcp-entry'
 import { ComputerSetupEntry } from './computer-setup-entry'
+import { FileAccessEntry } from './file-access-entry'
 import { SessionStartedEntry } from './session-started-entry'
 import { RemoteDelegationEntry } from './remote-delegation-entry'
 import { SshAccessEntry } from './ssh-access-entry'
@@ -106,6 +107,8 @@ export const Entry = memo(function Entry({
       return <ComputerAppEntry {...props} agentName={agentName} />
     case 'computer_setup':
       return <ComputerSetupEntry {...props} agentName={agentName} />
+    case 'file_access':
+      return <FileAccessEntry {...props} agentName={agentName} />
     case 'project_mcp':
       return <ProjectMcpEntry {...props} agentName={agentName} />
     case 'project_hooks':

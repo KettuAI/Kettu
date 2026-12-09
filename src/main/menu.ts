@@ -29,26 +29,46 @@ export interface MenuDeps {
   reportProblem(): void
 }
 
-// A second Cmd+Q within this long quits; the first only shows a hint.
-const QUIT_PRESS_MS = 2000
+// A second Mod+Q within this long quits; the first only shows a hint.
+export const QUIT_PRESS_MS = 2000
 let quitHintExpiresAt = 0
+let quitHintWindow: BrowserWindow | null = null
 
-/** Quits at once when the key press cannot be seen to be answered, else on the second press. */
-function quitFromMenu(event: Electron.KeyboardEvent): void {
-  const window = currentWindow()
+export interface QuitByShortcutOptions {
+  /** 是否由键盘快捷键触发（菜单点击直接退出，不弹二次按键提示）。 */
+  triggeredByAccelerator?: boolean
+  /** 触发该快捷键的目标主窗口；缺省时回退到当前聚焦窗口。 */
+  window?: BrowserWindow | null
+}
+
+/**
+ * 快捷键触发的二次按键退出（macOS Cmd+Q / Windows & Linux Ctrl+Q）：
+ * 当窗口不可见、最小化、非快捷键触发或仍在倒计时窗口内再次按下时直接退出；否则显示 2 秒居中提示。
+ */
+export function requestQuitByShortcut(options?: QuitByShortcutOptions): void {
+  const candidate =
+    options?.window && !options.window.isDestroyed() ? options.window : currentWindow()
   const now = Date.now()
-  const seen = !!window && window.isVisible() && !window.isMinimized()
+  const seen = !!candidate && candidate.isVisible() && !candidate.isMinimized()
   const armed = now < quitHintExpiresAt
-  if (!event.triggeredByAccelerator || !seen || armed) {
-    if (seen && armed) {
-      sendEvent(window.webContents, 'app:command', { kind: 'quit-hint', countdown: null })
+  const byShortcut = options?.triggeredByAccelerator ?? true
+  if (!byShortcut || !seen || armed) {
+    if (armed) {
+      if (quitHintWindow && !quitHintWindow.isDestroyed()) {
+        sendEvent(quitHintWindow.webContents, 'app:command', { kind: 'quit-hint', countdown: null })
+      }
+      if (seen && candidate !== quitHintWindow) {
+        sendEvent(candidate.webContents, 'app:command', { kind: 'quit-hint', countdown: null })
+      }
     }
     quitHintExpiresAt = 0
+    quitHintWindow = null
     app.quit()
     return
   }
   quitHintExpiresAt = now + QUIT_PRESS_MS
-  sendEvent(window.webContents, 'app:command', {
+  quitHintWindow = candidate
+  sendEvent(candidate.webContents, 'app:command', {
     kind: 'quit-hint',
     countdown: { expiresAt: quitHintExpiresAt, duration: QUIT_PRESS_MS },
   })
@@ -135,7 +155,8 @@ export function installMenu(deps: MenuDeps): void {
         {
           label: t('menu.quit', { name }),
           accelerator: 'Cmd+Q',
-          click: (_item, _window, event) => quitFromMenu(event),
+          click: (_item, _window, event) =>
+            requestQuitByShortcut({ triggeredByAccelerator: event.triggeredByAccelerator }),
         },
       ],
     },

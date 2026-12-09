@@ -18,6 +18,8 @@ import {
   isConversationWidth,
   isTokenUnit,
   normalizeAppIcon,
+  normalizeTrayIconColor,
+  normalizeTrayIconStyle,
   normalizeToolbarSettings,
   readSidebarOrder,
   readSidebarPages,
@@ -256,6 +258,13 @@ function merge(settings: SettingsFile, patch: SettingsPatch): SettingsFile {
   next.appearance = {
     ...next.appearance,
     appIcon: normalizeAppIcon(next.appearance.appIcon) ?? DEFAULT_SETTINGS.appearance.appIcon,
+    trayIconStyle:
+      next.appearance.trayIconStyle === null
+        ? null
+        : (normalizeTrayIconStyle(next.appearance.trayIconStyle) ?? null),
+    trayIconColor:
+      normalizeTrayIconColor(next.appearance.trayIconColor) ??
+      DEFAULT_SETTINGS.appearance.trayIconColor,
     codeSize: isCodeSize(next.appearance.codeSize)
       ? next.appearance.codeSize
       : DEFAULT_SETTINGS.appearance.codeSize,

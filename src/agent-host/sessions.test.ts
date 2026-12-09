@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { access, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -8,10 +8,10 @@ import type { PlanLimit, SessionSummary } from '@shared/agent-host'
 import { KETTU_ALLOW_SESSION_OPTION_ID } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
 import { needsYou } from '@shared/session-groups'
-import type { AgentId, ConfigOption, StopReason, ThreadEntry } from '@shared/thread'
+import type { AgentId, ConfigOption, StopReason, ThreadEntry, TurnUsage } from '@shared/thread'
 import { AcpConnection, inProcessTransport } from './acp/connection'
 import { agentOptionsFile, AgentOptionsStore } from './agent-options'
-import type { AgentManager } from './agents'
+import type { AgentManager, AgentRuntime } from './agents'
 import { CLAUDE_CODE } from './catalog'
 import { claudeSdkDriver } from './claude/driver'
 import type { SdkMessage } from './claude/sdk'
@@ -39,6 +39,7 @@ import { HostError } from './errors'
 import { SessionTools } from './session-tools'
 import { SYNTHETIC_MODE_ID } from './session-updates'
 import {
+  entryHolds,
   fallbackTitle,
   SessionManager,
   type SessionEvents,
@@ -97,6 +98,7 @@ function manager(
     cacheTtl?: SessionManagerDeps['cacheTtl']
     idleRelease?: SessionManagerDeps['idleRelease']
     threads?: Partial<ThreadStore>
+    usage?: SessionManagerDeps['usage']
     settings?: Record<string, unknown>
     options?: AgentOptionsStore
     prepared?: PreparedRecords
@@ -180,6 +182,7 @@ function manager(
     ...(extra.projectMcp ? { projectMcp: extra.projectMcp } : {}),
     ...(extra.projectHooks ? { projectHooks: extra.projectHooks } : {}),
     ...(extra.folderDeclared ? { folderDeclared: extra.folderDeclared } : {}),
+    ...(extra.usage ? { usage: extra.usage } : {}),
     ...(extra.now ? { now: extra.now } : {}),
   } satisfies ConstructorParameters<typeof SessionManager>[0]
   const sessions = new SessionManager(deps)
@@ -6929,6 +6932,7 @@ describe('started-session permission ceiling and applyStartedMode ordering', () 
       work: (id) => sessions.runningWork([id]),
       archiveAfterTurn: (id, agentName) => sessions.archiveWhenIdle(id, agentName),
       archiveNow: (id, agentName) => sessions.archiveStarted(id, agentName),
+      unarchive: (id) => sessions.unarchive(id),
       markRead: (id, options) => sessions.markReadFromTool(id, options),
       start: (callerId, params) => sessions.startFromTool(callerId, params),
       carried: (callerId, agentId) => sessions.carriedOptions(callerId, agentId),
@@ -7165,9 +7169,282 @@ describe('SessionManager.usages', () => {
     expect(usagesSpy).toHaveBeenCalledWith(['s-stored', 's-empty'])
     expect(result).toEqual([
       { sessionId: created.id, usage: liveUsage },
-      { sessionId: 's-stored', usage: storedUsage },
+      {
+        sessionId: 's-stored',
+        usage: {
+          ...storedUsage,
+          cost: { amount: 0.25, currency: 'USD', source: 'reported' },
+        },
+      },
       { sessionId: 's-empty', usage: null },
     ])
+  })
+
+  it('在协议费用缺失时汇总 live 线程的 turn_end.usage.costUsd，并对历史存储会话回退查询 sessionTurnUsage', async () => {
+    const storedRecords: SessionRecord[] = [
+      {
+        id: 's-legacy',
+        agentId: 'antigravity',
+        projectPath: '/repo',
+        acpSessionId: 'acp-legacy',
+        title: 'Legacy agy session',
+        createdAt: 10,
+        updatedAt: 20,
+        lastViewedAt: null,
+        parentId: null,
+        origin: 'user',
+        description: null,
+        branch: null,
+      },
+      {
+        id: 's-unpriced',
+        agentId: 'codex',
+        projectPath: '/repo',
+        acpSessionId: 'acp-unpriced',
+        title: 'Unpriced session',
+        createdAt: 15,
+        updatedAt: 25,
+        lastViewedAt: null,
+        parentId: null,
+        origin: 'user',
+        description: null,
+        branch: null,
+      },
+    ]
+    const store = sessionsFile(dir, log)
+    store.save({ version: 1, sessions: storedRecords })
+    await store.flush()
+
+    const legacyStoredUsage = {
+      used: 18_000,
+      size: 1_000_000,
+      cost: null,
+      tokens: {
+        total: 40_000,
+        input: 30_000,
+        output: 10_000,
+        thought: null,
+        cacheRead: null,
+        cacheWrite: null,
+      },
+    }
+    const sessionTurnUsage = vi.fn(
+      async (sessionId: string): Promise<Record<string, TurnUsage>> => {
+        if (sessionId === 's-legacy') {
+          return {
+            'e:1': {
+              models: [
+                {
+                  model: 'gemini-4-neon',
+                  input: 20_000,
+                  output: 5_000,
+                  cacheRead: 0,
+                  cacheWrite: 0,
+                  costUsd: 0.72,
+                },
+              ],
+              costUsd: 0.72,
+            },
+            'e:2': {
+              models: [
+                {
+                  model: 'gemini-4-neon',
+                  input: 10_000,
+                  output: 5_000,
+                  cacheRead: 0,
+                  cacheWrite: 0,
+                  costUsd: 0.38,
+                },
+              ],
+              costUsd: 0.38,
+            },
+          }
+        }
+        if (sessionId === 's-unpriced') {
+          return {
+            'e:1': {
+              models: [
+                {
+                  model: 'private-local-model',
+                  input: 5_000,
+                  output: 1_000,
+                  cacheRead: 0,
+                  cacheWrite: 0,
+                  costUsd: null,
+                },
+              ],
+              costUsd: null,
+            },
+          }
+        }
+        return {}
+      },
+    )
+
+    const { sessions } = manager(
+      {},
+      {
+        agents: {
+          name: () => 'Antigravity',
+          signedIn: () => {},
+          ensureReady: async () => ({
+            init: { capabilities: {} },
+            connection: {
+              newSession: async () => ({ sessionId: 'acp-live-agy', config: [] }),
+              prompt: () => new Promise(() => {}),
+              register: () => {},
+              unregister: () => {},
+              isClosed: false,
+            },
+          }),
+        },
+        threads: {
+          usages: async (ids: readonly string[]) =>
+            Object.fromEntries(ids.map((id) => [id, id === 's-legacy' ? legacyStoredUsage : null])),
+          write: async () => undefined,
+        },
+        usage: {
+          record: () => {},
+          syncAgents: async () => {},
+          sessionTurnUsage,
+        },
+      },
+    )
+    await sessions.load()
+
+    const liveAgy = await sessions.create({ agentId: 'antigravity', projectPath: '/repo' })
+    const liveReported = await sessions.create({ agentId: 'claude-code', projectPath: '/repo' })
+    const liveMap = (
+      sessions as unknown as {
+        live: Map<
+          string,
+          {
+            thread: {
+              order: string[]
+              byId: Record<string, unknown>
+              session: { usage: unknown }
+            }
+          }
+        >
+      }
+    ).live
+
+    const agyEntry = liveMap.get(liveAgy.id)!
+    agyEntry.thread.session.usage = {
+      used: 50_000,
+      size: 1_000_000,
+      cost: null,
+      tokens: {
+        total: 120_000,
+        input: 90_000,
+        output: 30_000,
+        thought: null,
+        cacheRead: null,
+        cacheWrite: null,
+      },
+    }
+    agyEntry.thread.order.push('e:1', 'e:2')
+    agyEntry.thread.byId['e:1'] = {
+      kind: 'turn_end',
+      id: 'e:1',
+      stopReason: 'end_turn',
+      durationMs: 1_000,
+      usage: {
+        models: [
+          {
+            model: 'gemini-4-neon',
+            input: 60_000,
+            output: 20_000,
+            cacheRead: 0,
+            cacheWrite: 0,
+            costUsd: 0.9,
+          },
+        ],
+        costUsd: 0.9,
+      },
+    }
+    agyEntry.thread.byId['e:2'] = {
+      kind: 'turn_end',
+      id: 'e:2',
+      stopReason: 'end_turn',
+      durationMs: 1_200,
+      usage: {
+        models: [
+          {
+            model: 'custom-unpriced',
+            input: 30_000,
+            output: 10_000,
+            cacheRead: 0,
+            cacheWrite: 0,
+            costUsd: null,
+          },
+        ],
+        costUsd: null,
+      },
+    }
+
+    const reportedEntry = liveMap.get(liveReported.id)!
+    reportedEntry.thread.session.usage = {
+      used: 10_000,
+      size: 200_000,
+      cost: { amount: 0.55, currency: 'USD' },
+      tokens: null,
+    }
+    reportedEntry.thread.order.push('e:1')
+    reportedEntry.thread.byId['e:1'] = {
+      kind: 'turn_end',
+      id: 'e:1',
+      stopReason: 'end_turn',
+      durationMs: 800,
+      usage: {
+        models: [
+          {
+            model: 'claude-sonnet-4-6',
+            input: 5_000,
+            output: 2_000,
+            cacheRead: 0,
+            cacheWrite: 0,
+            costUsd: 1.2,
+          },
+        ],
+        costUsd: 1.2,
+      },
+    }
+
+    const result = await sessions.usages([liveAgy.id, liveReported.id, 's-legacy', 's-unpriced'])
+
+    // live 会话：缺省协议费用时汇总 turn_end 并标 partial；实报存在时优先采用实报且不改写原内存对象
+    expect(result[0]).toEqual({
+      sessionId: liveAgy.id,
+      usage: {
+        ...(agyEntry.thread.session.usage as object),
+        cost: { amount: 0.9, currency: 'USD', source: 'estimated', partial: true },
+      },
+    })
+    expect((agyEntry.thread.session.usage as { cost: unknown }).cost).toBeNull()
+    expect(result[1]).toEqual({
+      sessionId: liveReported.id,
+      usage: {
+        ...(reportedEntry.thread.session.usage as object),
+        cost: { amount: 0.55, currency: 'USD', source: 'reported' },
+      },
+    })
+    // stored 历史会话：通过 usage.sessionTurnUsage 补齐估算费用；全无定价保持 null
+    expect(result[2]).toEqual({
+      sessionId: 's-legacy',
+      usage: {
+        ...legacyStoredUsage,
+        cost: { amount: 0.72 + 0.38, currency: 'USD', source: 'estimated' },
+      },
+    })
+    expect(result[3]).toEqual({
+      sessionId: 's-unpriced',
+      usage: null,
+    })
+    // 已有有效费用的 live 会话不会多余查询 usage.db
+    expect(sessionTurnUsage).toHaveBeenCalledTimes(2)
+    expect(sessionTurnUsage).toHaveBeenCalledWith('s-legacy')
+    expect(sessionTurnUsage).toHaveBeenCalledWith('s-unpriced')
   })
 
   it('passes enforcePermissions only for routine and workflow step sessions, never ordinary user sessions', async () => {
@@ -14163,6 +14440,7 @@ describe('stop_session cascade teardown (#3505)', () => {
       work: (id) => sessions.runningWork([id]),
       archiveAfterTurn: (id, agentName) => sessions.archiveWhenIdle(id, agentName),
       archiveNow: (id, agentName) => sessions.archiveStarted(id, agentName),
+      unarchive: (id) => sessions.unarchive(id),
       markRead: (id, options) => sessions.markReadFromTool(id, options),
       start: (callerId, params) => sessions.startFromTool(callerId, params),
       carried: (callerId, agentId) => sessions.carriedOptions(callerId, agentId),
@@ -21498,5 +21776,1156 @@ describe('recreate gone worktree on user send (#4503)', () => {
         state: 'ready',
       },
     })
+  })
+})
+
+describe('custom scratch session root (#4565)', () => {
+  function makeScratchAgent() {
+    let seq = 0
+    const connection = {
+      isClosed: false,
+      ownInstructions: true,
+      reopen: vi.fn(),
+      register: vi.fn(),
+      unregister: vi.fn(),
+      closeSession: vi.fn(async () => {}),
+      newSession: vi.fn(async () => {
+        seq += 1
+        return { sessionId: `claude-scratch-${seq}`, config: [] }
+      }),
+      prompt: vi.fn(async () => ({ stopReason: 'end_turn' as StopReason })),
+      cancel: vi.fn(async () => {}),
+      setConfigOption: vi.fn(async () => []),
+      deleteSession: vi.fn(async () => {}),
+      resumeSession: vi.fn(async () => ({ config: [] })),
+      loadSession: vi.fn(async () => ({ config: [] })),
+    } as unknown as AgentConnection
+    const runtime = {
+      agentId: 'claude-code' as const,
+      connection,
+      init: {
+        agent: { name: 'Claude Code', version: '1.0.0' },
+        capabilities: {
+          resumeSession: true,
+          loadSession: false,
+          forkSession: true,
+          closeSession: true,
+        },
+        authMethods: [],
+      },
+      account: null,
+    } as unknown as AgentRuntime
+    return {
+      has: () => true,
+      isDisabled: () => false,
+      assertEnabled: () => {},
+      signedIn: () => {},
+      authRequired: () => {},
+      status: () => ({ state: 'ready', capabilities: runtime.init.capabilities, limits: [] }),
+      runtime: () => runtime,
+      ensureReady: async () => runtime,
+      runningConfig: () => ({ folder: null, chosen: null }),
+      environmentConfig: () => null,
+      sessionsChanged: () => {},
+      restoreConfig: (_agentId: string, config: unknown[]) => config,
+    } as unknown as Partial<AgentManager>
+  }
+
+  it('routes only new no-project sessions to custom root, drops stale prepared scratch drafts, and keeps legacy sessions compatible across restarts', async () => {
+    const defaultRoot = path.join(dir, 'scratch')
+    const customRoot = path.join(dir, 'custom-scratch')
+    const fakeHome = path.join(dir, 'fake-home')
+    const scratch = new ScratchFolders(defaultRoot, process.platform, undefined, {
+      homedir: fakeHome,
+    })
+    await scratch.ready()
+
+    const agents = makeScratchAgent()
+    const { sessions, added } = manager({}, { agents, scratch })
+    await sessions.load()
+
+    // 1. 默认根下创建老无项目会话 S1。
+    const legacy = await sessions.create({
+      agentId: 'claude-code',
+      projectPath: null,
+      prompt: [{ type: 'text', text: 'Legacy scratch session' }],
+    })
+    await vi.waitFor(() => expect(sessions.summary(legacy.id).status).toBe('ready'))
+    const realDefault = await realpath(defaultRoot)
+    expect(legacy.scratch).toBe(true)
+    expect(legacy.projectPath.startsWith(realDefault + path.sep)).toBe(true)
+
+    // 2. 预热一个默认根下的无项目草稿会话，然后切换自定义根目录并丢弃旧草稿。
+    const prepared = await sessions.prepare({ agentId: 'claude-code', projectPath: null }, 'port-1')
+    expect(prepared.projectPath.startsWith(realDefault + path.sep)).toBe(true)
+
+    await scratch.setCustomRoot(customRoot)
+    await sessions.dropPreparedScratch()
+    await expect(access(prepared.projectPath)).rejects.toThrow()
+
+    // 3. 切换自定义根后新建无项目会话 S2 落在 customRoot，且 S1 保持原路径与 scratch 标记。
+    const custom = await sessions.create({
+      agentId: 'claude-code',
+      projectPath: null,
+      prompt: [{ type: 'text', text: 'Custom root scratch session' }],
+    })
+    await vi.waitFor(() => expect(sessions.summary(custom.id).status).toBe('ready'))
+    const realCustom = await realpath(customRoot)
+    expect(custom.scratch).toBe(true)
+    expect(custom.projectPath.startsWith(realCustom + path.sep)).toBe(true)
+    expect(sessions.summary(legacy.id).projectPath).toBe(legacy.projectPath)
+    expect(sessions.summary(legacy.id).scratch).toBe(true)
+    expect(added).toHaveLength(0)
+
+    await sessions.flush()
+
+    // 4. 恢复默认目录并模拟宿主重启：S1（默认根）与 S2（旧自定义根）均仍识别为 scratch 且不注册项目。
+    const restartedScratch = new ScratchFolders(defaultRoot, process.platform, undefined, {
+      customRoot: null,
+      homedir: fakeHome,
+    })
+    await restartedScratch.ready()
+    const restarted = manager({}, { agents, scratch: restartedScratch })
+    await restarted.sessions.load()
+
+    expect(restarted.sessions.summary(legacy.id)).toMatchObject({
+      projectPath: legacy.projectPath,
+      scratch: true,
+    })
+    expect(restarted.sessions.summary(custom.id)).toMatchObject({
+      projectPath: custom.projectPath,
+      scratch: true,
+    })
+    expect(restartedScratch.contains(legacy.projectPath)).toBe(true)
+    expect(restartedScratch.contains(custom.projectPath)).toBe(true)
+    expect(restarted.added).toHaveLength(0)
+  })
+})
+
+describe('limit cancelContinue and byAgent wakeup (#4766)', () => {
+  const LIMIT_ERR_5H = "You've hit your 5-hour limit · resets 7pm (Asia/Shanghai)"
+  const LIMIT_ERR_NEXT_5H = "You've hit your 5-hour limit · resets 12am (Asia/Shanghai)"
+  const LIMIT_ERR_7D = "You've hit your weekly limit · resets Mon 9am (Asia/Shanghai)"
+
+  function createLimitHarness(initialNow: number) {
+    let clock = initialNow
+    let acpSeq = 0
+    const targets = new Map<string, SessionTarget>()
+    let agentLimits: PlanLimit[] = []
+    let promptHandler: (
+      acpId: string,
+      blocks: unknown,
+    ) => Promise<{
+      stopReason: StopReason
+      tokens: null
+    }> = async () => {
+      throw new AgentRequestError('agent_error', LIMIT_ERR_5H)
+    }
+
+    // 使用内存 ThreadStore 保存快照，支持模拟宿主机重启后完整恢复线程条目。
+    const storedThreads = new Map<string, StoredThread>()
+    const threads: Partial<ThreadStore> = {
+      load: async (sessionId: string) => storedThreads.get(sessionId) ?? null,
+      page: async (sessionId: string) => {
+        const stored = storedThreads.get(sessionId)
+        if (!stored) return null
+        return {
+          head: stored.head,
+          session: stored.session,
+          entries: stored.entries.map((item) => item.entry),
+          from: stored.entries[0]?.pos ?? 0,
+          older: null,
+          plan: null,
+        }
+      },
+      write: async (sessionId: string, write: ThreadWrite) => {
+        const prev = storedThreads.get(sessionId)
+        const byPos = new Map<number, ThreadEntry>(
+          (prev?.entries ?? []).map((item) => [item.pos, item.entry]),
+        )
+        if (write.replace) byPos.clear()
+        if (write.cut !== undefined) {
+          for (const pos of [...byPos.keys()]) {
+            if (pos >= write.cut) byPos.delete(pos)
+          }
+        }
+        for (const item of write.entries) byPos.set(item.pos, item.entry)
+        const entries = [...byPos.entries()]
+          .sort((a, b) => a[0] - b[0])
+          .map(([pos, entry]) => ({ pos, entry }))
+        storedThreads.set(sessionId, {
+          head: write.head,
+          session: write.session ?? prev?.session ?? EMPTY_SESSION,
+          entries,
+          setAside: write.setAside ?? prev?.setAside ?? [],
+        })
+      },
+      remove: async (sessionIds: readonly string[]) => {
+        for (const sessionId of sessionIds) storedThreads.delete(sessionId)
+      },
+    }
+
+    const capabilities = {
+      resumeSession: true,
+      loadSession: false,
+      prompt: { image: false, audio: false, embeddedContext: false },
+    }
+    const connection = {
+      isClosed: false,
+      register: (acpId: string, target: SessionTarget) => {
+        targets.set(acpId, target)
+      },
+      unregister: (acpId: string) => {
+        targets.delete(acpId)
+      },
+      reopen: () => {},
+      newSession: async () => ({ sessionId: `acp-limit-${++acpSeq}`, config: [] }),
+      resumeSession: async () => ({ config: [] }),
+      prompt: (acpId: string, blocks: unknown) => promptHandler(acpId, blocks),
+      cancel: async () => {},
+      close: () => {},
+    }
+    const runtime = {
+      init: { capabilities },
+      connection,
+    }
+    const agentStatus = () => ({
+      id: 'claude-code' as const,
+      name: 'Claude Code',
+      state: 'ready' as const,
+      capabilities,
+      account: { kind: 'account' as const, label: 'Claude Pro', email: 'me@example.com' },
+      limits: agentLimits,
+    })
+    const makeManager = (continueAfterLimit = true) =>
+      manager(
+        {},
+        {
+          now: () => clock,
+          threads,
+          settings: { continueAfterLimit },
+          agents: {
+            name: () => 'Claude Code',
+            has: () => true,
+            isDisabled: () => false,
+            status: agentStatus,
+            runtime: () => runtime,
+            ensureReady: async () => runtime,
+            refreshLimits: async () => {},
+            runningConfig: () => ({ folder: null, chosen: null }),
+            environmentConfig: () => null,
+            signedIn: () => {},
+            sessionsChanged: () => {},
+            restoreConfig: (_agentId: string, config: unknown) => config,
+          },
+        },
+      )
+
+    return {
+      makeManager,
+      targets,
+      storedThreads,
+      setClock: (next: number) => {
+        clock = next
+      },
+      getClock: () => clock,
+      setLimits: (next: PlanLimit[]) => {
+        agentLimits = next
+      },
+      setPromptHandler: (next: typeof promptHandler) => {
+        promptHandler = next
+      },
+      agentStatus,
+    }
+  }
+
+  it('点过「不自动继续」后，byAgent 后台唤醒再次撞上同一限额窗口不会重排期也不会叠出重复失败卡', async () => {
+    const repo = path.join(dir, 'repo-limit-cancel-by-agent')
+    await mkdir(repo, { recursive: true })
+
+    const baseNow = 1_800_000_000_000
+    const resetsAt5h = baseNow + 2 * 3_600_000
+    const harness = createLimitHarness(baseNow)
+    harness.setLimits([
+      {
+        window: 'five_hour',
+        label: '5-hour',
+        usedPercent: 100,
+        resetsAt: resetsAt5h,
+        state: 'reached',
+        observedAt: baseNow,
+      },
+    ])
+
+    const { sessions } = harness.makeManager(true)
+    await sessions.load()
+
+    const created = await sessions.create({
+      agentId: 'claude-code',
+      projectPath: repo,
+      prompt: [{ type: 'text', text: 'Run background build' }],
+    })
+    const sid = created.id
+
+    // 主回合撞上 5 小时限额，生成第 1 张带 cause: 'turn_failed' 的失败卡并排期自动继续。
+    await vi.waitFor(() => {
+      const lastTurn = sessions.summary(sid).lastTurn
+      expect(lastTurn?.reason).toBe('limit')
+      expect(lastTurn?.continuesAt).toBe(resetsAt5h)
+    })
+    const afterFirst = await sessions.open(sid)
+    const firstNotices = afterFirst.entries.filter((entry) => entry.kind === 'notice')
+    expect(firstNotices).toHaveLength(1)
+    expect(firstNotices[0]).toMatchObject({
+      kind: 'notice',
+      severity: 'error',
+      cause: 'turn_failed',
+      description: LIMIT_ERR_5H,
+    })
+    const firstNoticeId = firstNotices[0]!.id
+    const acpId = afterFirst.session.acpSessionId!
+    const target = harness.targets.get(acpId)!
+    expect(target).toBeDefined()
+
+    // 用户点击「不自动继续」：continuesAt 置为 null，同时记下已取消的限额窗口签名。
+    await sessions.cancelContinue(sid)
+    expect(sessions.summary(sid).lastTurn?.continuesAt).toBeNull()
+
+    // 模拟后台命令退出触发 byAgent 唤醒回合，并带入 12 秒精度的同一 5h 重置时间戳（兼容 /usage 与事件差异）。
+    harness.setClock(baseNow + 90_000)
+    harness.setLimits([
+      {
+        window: 'five_hour',
+        label: '5-hour',
+        usedPercent: 100,
+        resetsAt: resetsAt5h + 12_000,
+        state: 'reached',
+        observedAt: baseNow + 90_000,
+      },
+    ])
+    target.apply({ patches: [], effects: [{ kind: 'agentTurn', phase: 'started' }] })
+    expect(sessions.summary(sid).status).toBe('running')
+    target.apply({
+      patches: [],
+      effects: [
+        {
+          kind: 'agentTurn',
+          phase: 'failed',
+          error: new AgentRequestError('agent_error', LIMIT_ERR_5H),
+        },
+      ],
+    })
+
+    // 不重新开启自动继续，保持 continuesAt: null。
+    expect(sessions.summary(sid).status).toBe('ready')
+    expect(sessions.summary(sid).lastTurn?.reason).toBe('limit')
+    expect(sessions.summary(sid).lastTurn?.continuesAt).toBeNull()
+
+    // 线程中依然只有原失败卡，不叠出第二张无 cause 的割裂卡片。
+    const afterWakeup = await sessions.open(sid)
+    const wakeupNotices = afterWakeup.entries.filter((entry) => entry.kind === 'notice')
+    expect(wakeupNotices).toHaveLength(1)
+    expect(wakeupNotices[0]).toMatchObject({
+      id: firstNoticeId,
+      kind: 'notice',
+      severity: 'error',
+      cause: 'turn_failed',
+      description: LIMIT_ERR_5H,
+    })
+
+    // 连续第二次后台唤醒再次撞上同一限额窗口，依旧不重排期、不叠卡。
+    harness.setClock(baseNow + 180_000)
+    target.apply({ patches: [], effects: [{ kind: 'agentTurn', phase: 'started' }] })
+    target.apply({
+      patches: [],
+      effects: [
+        {
+          kind: 'agentTurn',
+          phase: 'failed',
+          error: new AgentRequestError('agent_error', LIMIT_ERR_5H),
+        },
+      ],
+    })
+    expect(sessions.summary(sid).lastTurn?.continuesAt).toBeNull()
+    const afterSecondWakeup = await sessions.open(sid)
+    expect(afterSecondWakeup.entries.filter((entry) => entry.kind === 'notice')).toHaveLength(1)
+  })
+
+  it('用户主动点击重试或发送新消息会清除已取消的限额窗口标记', async () => {
+    const repo = path.join(dir, 'repo-limit-cancel-user-retry')
+    await mkdir(repo, { recursive: true })
+
+    const baseNow = 1_800_000_000_000
+    const resetsAt5h = baseNow + 2 * 3_600_000
+    const harness = createLimitHarness(baseNow)
+    harness.setLimits([
+      {
+        window: 'five_hour',
+        label: '5-hour',
+        usedPercent: 100,
+        resetsAt: resetsAt5h,
+        state: 'reached',
+        observedAt: baseNow,
+      },
+    ])
+
+    const { sessions } = harness.makeManager(true)
+    await sessions.load()
+
+    const created = await sessions.create({
+      agentId: 'claude-code',
+      projectPath: repo,
+      prompt: [{ type: 'text', text: 'First attempt' }],
+    })
+    const sid = created.id
+    await vi.waitFor(() => expect(sessions.summary(sid).lastTurn?.continuesAt).toBe(resetsAt5h))
+
+    // 取消自动继续。
+    await sessions.cancelContinue(sid)
+    expect(sessions.summary(sid).lastTurn?.continuesAt).toBeNull()
+
+    // 用户主动点击重试：清除取消态，若再次撞上限额则恢复按全局设置排期自动继续。
+    await sessions.retry(sid)
+    await vi.waitFor(() => {
+      expect(sessions.summary(sid).status).toBe('ready')
+      expect(sessions.summary(sid).lastTurn?.reason).toBe('limit')
+      expect(sessions.summary(sid).lastTurn?.continuesAt).toBe(resetsAt5h)
+    })
+
+    // 再次取消后，用户主动发送新消息同样清除取消态。
+    await sessions.cancelContinue(sid)
+    expect(sessions.summary(sid).lastTurn?.continuesAt).toBeNull()
+    await sessions.prompt(sid, [{ type: 'text', text: 'Manual follow-up' }])
+    await vi.waitFor(() => {
+      expect(sessions.summary(sid).status).toBe('ready')
+      expect(sessions.summary(sid).lastTurn?.reason).toBe('limit')
+      expect(sessions.summary(sid).lastTurn?.continuesAt).toBe(resetsAt5h)
+    })
+  })
+
+  it('进入新限额窗口或切换不同限额窗口后清除旧取消态，恢复正常自动继续排期', async () => {
+    const repo = path.join(dir, 'repo-limit-new-window')
+    await mkdir(repo, { recursive: true })
+
+    const baseNow = 1_800_000_000_000
+    const resetsAt5h = baseNow + 2 * 3_600_000
+    const resetsAtNext5h = resetsAt5h + 5 * 3_600_000
+    const resetsAt7d = baseNow + 3 * 24 * 3_600_000
+    const harness = createLimitHarness(baseNow)
+    harness.setLimits([
+      {
+        window: 'five_hour',
+        label: '5-hour',
+        usedPercent: 100,
+        resetsAt: resetsAt5h,
+        state: 'reached',
+        observedAt: baseNow,
+      },
+    ])
+
+    const { sessions } = harness.makeManager(true)
+    await sessions.load()
+
+    const created = await sessions.create({
+      agentId: 'claude-code',
+      projectPath: repo,
+      prompt: [{ type: 'text', text: 'Long running job' }],
+    })
+    const sid = created.id
+    await vi.waitFor(() => expect(sessions.summary(sid).lastTurn?.continuesAt).toBe(resetsAt5h))
+
+    await sessions.cancelContinue(sid)
+    expect(sessions.summary(sid).lastTurn?.continuesAt).toBeNull()
+
+    const snap = await sessions.open(sid)
+    const target = harness.targets.get(snap.session.acpSessionId!)!
+
+    // 进入新的 5 小时限额窗口：清除旧窗口取消态并正常排期新重置时间，同时新增新窗口失败卡。
+    const later = resetsAt5h + 30 * 60_000
+    harness.setClock(later)
+    harness.setLimits([
+      {
+        window: 'five_hour',
+        label: '5-hour',
+        usedPercent: 100,
+        resetsAt: resetsAtNext5h,
+        state: 'reached',
+        observedAt: later,
+      },
+    ])
+    target.apply({ patches: [], effects: [{ kind: 'agentTurn', phase: 'started' }] })
+    target.apply({
+      patches: [],
+      effects: [
+        {
+          kind: 'agentTurn',
+          phase: 'failed',
+          error: new AgentRequestError('agent_error', LIMIT_ERR_NEXT_5H),
+        },
+      ],
+    })
+    expect(sessions.summary(sid).lastTurn?.continuesAt).toBe(resetsAtNext5h)
+    expect((await sessions.open(sid)).entries.filter((e) => e.kind === 'notice')).toHaveLength(2)
+
+    // 取消该 5h 窗口后，如果切换撞上 7 天限额窗口，同样属于新窗口并正常排期。
+    await sessions.cancelContinue(sid)
+    expect(sessions.summary(sid).lastTurn?.continuesAt).toBeNull()
+    harness.setLimits([
+      {
+        window: 'seven_day',
+        label: 'Weekly',
+        usedPercent: 100,
+        resetsAt: resetsAt7d,
+        state: 'reached',
+        observedAt: later + 60_000,
+      },
+    ])
+    target.apply({ patches: [], effects: [{ kind: 'agentTurn', phase: 'started' }] })
+    target.apply({
+      patches: [],
+      effects: [
+        {
+          kind: 'agentTurn',
+          phase: 'failed',
+          error: new AgentRequestError('agent_error', LIMIT_ERR_7D),
+        },
+      ],
+    })
+    expect(sessions.summary(sid).lastTurn?.continuesAt).toBe(resetsAt7d)
+  })
+
+  it('用户未点击「不自动继续」时，byAgent 撞上同一限额窗口仍保持正常自动继续排期且不叠卡', async () => {
+    const repo = path.join(dir, 'repo-limit-normal-by-agent')
+    await mkdir(repo, { recursive: true })
+
+    const baseNow = 1_800_000_000_000
+    const resetsAt5h = baseNow + 2 * 3_600_000
+    const harness = createLimitHarness(baseNow)
+    harness.setLimits([
+      {
+        window: 'five_hour',
+        label: '5-hour',
+        usedPercent: 100,
+        resetsAt: resetsAt5h,
+        state: 'reached',
+        observedAt: baseNow,
+      },
+    ])
+
+    const { sessions } = harness.makeManager(true)
+    await sessions.load()
+
+    const created = await sessions.create({
+      agentId: 'claude-code',
+      projectPath: repo,
+      prompt: [{ type: 'text', text: 'Watch build' }],
+    })
+    const sid = created.id
+    await vi.waitFor(() => expect(sessions.summary(sid).lastTurn?.continuesAt).toBe(resetsAt5h))
+
+    const snap = await sessions.open(sid)
+    const firstNoticeId = snap.entries.find((e) => e.kind === 'notice')!.id
+    const target = harness.targets.get(snap.session.acpSessionId!)!
+
+    // 用户没有取消自动继续；后台唤醒撞上同一未重置限额窗口时，继续保留自动续跑排期，且复用原卡不叠出割裂卡片。
+    target.apply({ patches: [], effects: [{ kind: 'agentTurn', phase: 'started' }] })
+    target.apply({
+      patches: [],
+      effects: [
+        {
+          kind: 'agentTurn',
+          phase: 'failed',
+          error: new AgentRequestError('agent_error', LIMIT_ERR_5H),
+        },
+      ],
+    })
+
+    expect(sessions.summary(sid).lastTurn?.reason).toBe('limit')
+    expect(sessions.summary(sid).lastTurn?.continuesAt).toBe(resetsAt5h)
+    const notices = (await sessions.open(sid)).entries.filter((e) => e.kind === 'notice')
+    expect(notices).toHaveLength(1)
+    expect(notices[0]).toMatchObject({ id: firstNoticeId, cause: 'turn_failed' })
+  })
+
+  it('byAgent 产生可见输出后失败不误复用旧卡，且延迟到达的 turnLimited 同样尊重已取消窗口', async () => {
+    const repo = path.join(dir, 'repo-limit-visible-output-and-delayed')
+    await mkdir(repo, { recursive: true })
+
+    const baseNow = 1_800_000_000_000
+    const resetsAt5h = baseNow + 2 * 3_600_000
+    const limit5h: PlanLimit = {
+      window: 'five_hour',
+      label: '5-hour',
+      usedPercent: 100,
+      resetsAt: resetsAt5h,
+      state: 'reached',
+      observedAt: baseNow,
+    }
+    const harness = createLimitHarness(baseNow)
+    harness.setLimits([limit5h])
+
+    const { sessions } = harness.makeManager(true)
+    await sessions.load()
+
+    const created = await sessions.create({
+      agentId: 'claude-code',
+      projectPath: repo,
+      prompt: [{ type: 'text', text: 'Run job' }],
+    })
+    const sid = created.id
+    await vi.waitFor(() => expect(sessions.summary(sid).lastTurn?.continuesAt).toBe(resetsAt5h))
+
+    await sessions.cancelContinue(sid)
+    const snap = await sessions.open(sid)
+    const target = harness.targets.get(snap.session.acpSessionId!)!
+
+    // 场景 A：byAgent 先输出了新的可见 agent 回复，再撞上同一限额——不重排期，但正常新增失败卡不吞掉中间内容。
+    target.apply({ patches: [], effects: [{ kind: 'agentTurn', phase: 'started' }] })
+    target.apply({
+      patches: [
+        {
+          op: 'entry.add',
+          entry: {
+            kind: 'agent',
+            id: 'm:bg-reply',
+            markdown: '后台任务已完成，准备汇总结果',
+            attachments: [],
+            streaming: false,
+          },
+        },
+      ],
+      effects: [],
+    })
+    target.apply({
+      patches: [],
+      effects: [
+        {
+          kind: 'agentTurn',
+          phase: 'failed',
+          error: new AgentRequestError('agent_error', LIMIT_ERR_5H),
+        },
+      ],
+    })
+    expect(sessions.summary(sid).lastTurn?.continuesAt).toBeNull()
+    expect((await sessions.open(sid)).entries.filter((e) => e.kind === 'notice')).toHaveLength(2)
+
+    // 场景 B：byAgent 失败瞬间 limits 尚未到达（先落为 failed），随后 turnLimited 延迟升级为同一已取消窗口。
+    harness.setLimits([])
+    target.apply({ patches: [], effects: [{ kind: 'agentTurn', phase: 'started' }] })
+    target.apply({
+      patches: [],
+      effects: [
+        {
+          kind: 'agentTurn',
+          phase: 'failed',
+          error: new AgentRequestError('agent_error', LIMIT_ERR_5H),
+        },
+      ],
+    })
+    expect(sessions.summary(sid).lastTurn?.reason).toBe('failed')
+
+    harness.setLimits([limit5h])
+    sessions.turnLimited(sid, harness.agentStatus() as never, limit5h)
+    expect(sessions.summary(sid).lastTurn?.reason).toBe('limit')
+    expect(sessions.summary(sid).lastTurn?.continuesAt).toBeNull()
+  })
+
+  it('持久化重启后保留已取消窗口签名，且兼容旧版仅保存 continuesAt: null 的持久化记录', async () => {
+    const repo = path.join(dir, 'repo-limit-persist-compat')
+    await mkdir(repo, { recursive: true })
+
+    const baseNow = 1_800_000_000_000
+    const resetsAt5h = baseNow + 2 * 3_600_000
+    const limit5h: PlanLimit = {
+      window: 'five_hour',
+      label: '5-hour',
+      usedPercent: 100,
+      resetsAt: resetsAt5h,
+      state: 'reached',
+      observedAt: baseNow,
+    }
+    const harness = createLimitHarness(baseNow)
+    harness.setLimits([limit5h])
+
+    // 1. 新版流程：撞限额 → 取消自动继续 → flush 落盘 → 模拟宿主机重启。
+    const first = harness.makeManager(true)
+    await first.sessions.load()
+    const created = await first.sessions.create({
+      agentId: 'claude-code',
+      projectPath: repo,
+      prompt: [{ type: 'text', text: 'Persist cancel' }],
+    })
+    const sid = created.id
+    await vi.waitFor(() =>
+      expect(first.sessions.summary(sid).lastTurn?.continuesAt).toBe(resetsAt5h),
+    )
+    const firstSnap = await first.sessions.open(sid)
+    const firstNoticeId = firstSnap.entries.find((e) => e.kind === 'notice')!.id
+    await first.sessions.cancelContinue(sid)
+    await first.sessions.flush()
+    first.sessions.shutdown()
+
+    // 验证磁盘 sessions.json 已持久化 cancelledLimit。
+    const persisted = await first.file.load()
+    const saved = persisted.sessions.find((item) => item.id === sid)
+    expect(saved?.cancelledLimit).toEqual({ window: 'five_hour', resetsAt: resetsAt5h })
+
+    // 2. 同时向 sessions.json 注入一条旧版记录（无 cancelledLimit，仅保留 lastTurn.continuesAt: null）。
+    const legacyId = 'sess-legacy-cancelled-limit'
+    const legacyAcpId = 'acp-legacy-limit'
+    const legacyNotice: ThreadEntry = {
+      kind: 'notice',
+      id: 'e:legacy-fail',
+      severity: 'error',
+      title: 'The turn failed',
+      description: LIMIT_ERR_5H,
+      cause: 'turn_failed',
+    }
+    harness.storedThreads.set(legacyId, {
+      head: { agentId: 'claude-code', acpSessionId: legacyAcpId },
+      session: EMPTY_SESSION,
+      entries: [
+        {
+          pos: 0,
+          entry: { kind: 'user', id: 'e:legacy-u', content: [{ type: 'text', text: 'hi' }] },
+        },
+        { pos: 1, entry: legacyNotice },
+      ],
+      setAside: [],
+    })
+    first.file.save({
+      version: 1,
+      sessions: [
+        ...persisted.sessions,
+        {
+          id: legacyId,
+          agentId: 'claude-code',
+          acpSessionId: legacyAcpId,
+          projectPath: repo,
+          title: 'Legacy cancelled session',
+          createdAt: baseNow,
+          updatedAt: baseNow,
+          lastViewedAt: baseNow,
+          parentId: null,
+          origin: 'user',
+          description: null,
+          branch: null,
+          lastTurn: {
+            reason: 'limit',
+            endedAt: baseNow,
+            error: LIMIT_ERR_5H,
+            limit: {
+              window: 'five_hour',
+              label: '5-hour',
+              account: 'Claude Pro',
+              resetsAt: resetsAt5h,
+            },
+            continuesAt: null,
+          },
+        } satisfies SessionRecord,
+      ],
+    })
+    await first.file.flush()
+
+    // 3. 启动全新 SessionManager（模拟重启后恢复），通过 attachEarly 恢复底层连接但不发用户消息，
+    // 验证新旧两条记录在重启后遇到 byAgent 同窗口限额失败时，均不会重排期也不会叠出重复失败卡。
+    const restarted = harness.makeManager(true)
+    await restarted.sessions.load()
+    expect(restarted.sessions.summary(sid).lastTurn?.continuesAt).toBeNull()
+    expect(restarted.sessions.summary(legacyId).lastTurn?.continuesAt).toBeNull()
+
+    // 3a. 新版持久化恢复（带 cancelledLimit）
+    await restarted.sessions.attachEarly(sid)
+    const restartedSnap = await restarted.sessions.open(sid)
+    const restartedTarget = harness.targets.get(restartedSnap.session.acpSessionId!)!
+    expect(restartedTarget).toBeDefined()
+    restartedTarget.apply({ patches: [], effects: [{ kind: 'agentTurn', phase: 'started' }] })
+    restartedTarget.apply({
+      patches: [],
+      effects: [
+        {
+          kind: 'agentTurn',
+          phase: 'failed',
+          error: new AgentRequestError('agent_error', LIMIT_ERR_5H),
+        },
+      ],
+    })
+    expect(restarted.sessions.summary(sid).lastTurn?.reason).toBe('limit')
+    expect(restarted.sessions.summary(sid).lastTurn?.continuesAt).toBeNull()
+    const restartedNotices = (await restarted.sessions.open(sid)).entries.filter(
+      (entry) => entry.kind === 'notice',
+    )
+    expect(restartedNotices).toHaveLength(1)
+    expect(restartedNotices[0]).toMatchObject({ id: firstNoticeId, cause: 'turn_failed' })
+
+    // 3b. 旧版持久化升级兼容（无 cancelledLimit，仅带 lastTurn.continuesAt: null）
+    await restarted.sessions.attachEarly(legacyId)
+    const legacyTarget = harness.targets.get(legacyAcpId)!
+    expect(legacyTarget).toBeDefined()
+    legacyTarget.apply({ patches: [], effects: [{ kind: 'agentTurn', phase: 'started' }] })
+    legacyTarget.apply({
+      patches: [],
+      effects: [
+        {
+          kind: 'agentTurn',
+          phase: 'failed',
+          error: new AgentRequestError('agent_error', LIMIT_ERR_5H),
+        },
+      ],
+    })
+    expect(restarted.sessions.summary(legacyId).lastTurn?.reason).toBe('limit')
+    expect(restarted.sessions.summary(legacyId).lastTurn?.continuesAt).toBeNull()
+    const legacyNotices = (await restarted.sessions.open(legacyId)).entries.filter(
+      (entry) => entry.kind === 'notice',
+    )
+    expect(legacyNotices).toHaveLength(1)
+    expect(legacyNotices[0]).toMatchObject({ id: 'e:legacy-fail', cause: 'turn_failed' })
+    await restarted.sessions.flush()
+    const upgraded = (await restarted.file.load()).sessions.find((item) => item.id === legacyId)
+    expect(upgraded?.cancelledLimit).toEqual({ window: 'five_hour', resetsAt: resetsAt5h })
+  })
+})
+
+describe('ACP v1 跨目录导入列表与缺少 cwd 时的优雅降级 (#4778)', () => {
+  it('支持跨目录的 ACP v1 Agent 在 allFolders=true 时请求无 cwd 并支持分页透传', async () => {
+    const repo = path.join(dir, 'repo-kimi-current')
+    const other = path.join(dir, 'repo-kimi-other')
+    await mkdir(repo, { recursive: true })
+    await mkdir(other, { recursive: true })
+    const calls: Array<{ cwd: string | null; cursor: string | null }> = []
+    const runtime = {
+      init: { capabilities: { listSessions: true, listAllSessions: true } },
+      connection: {
+        listSessions: async (cwd: string | null, cursor: string | null) => {
+          calls.push({ cwd, cursor })
+          if (cwd === null && cursor === null) {
+            return {
+              sessions: [
+                { sessionId: 'kimi-1', title: '其他目录会话 1', updatedAt: null, cwd: other },
+              ],
+              nextCursor: '50',
+            }
+          }
+          if (cwd === null && cursor === '50') {
+            return {
+              sessions: [
+                { sessionId: 'kimi-2', title: '其他目录会话 2', updatedAt: null, cwd: other },
+              ],
+              nextCursor: null,
+            }
+          }
+          return { sessions: [], nextCursor: null }
+        },
+      },
+    }
+    const agents = {
+      name: () => 'Kimi Code',
+      ensureReady: async () => runtime,
+    }
+
+    const { sessions } = manager({}, { agents })
+    try {
+      const page1 = await sessions.listImportable('kimi', repo, null, true)
+      expect(page1.sessions.map((item) => item.acpSessionId)).toEqual(['kimi-1'])
+      expect(page1.nextCursor).toBe('50')
+
+      const page2 = await sessions.listImportable('kimi', repo, '50', true)
+      expect(page2.sessions.map((item) => item.acpSessionId)).toEqual(['kimi-2'])
+      expect(page2.nextCursor).toBeNull()
+
+      expect(calls).toEqual([
+        { cwd: null, cursor: null },
+        { cwd: null, cursor: '50' },
+      ])
+    } finally {
+      sessions.shutdown()
+    }
+  })
+
+  it('上游拒绝无 cwd 的 session/list 时优雅降级回当前项目目录并关闭 listAllSessions', async () => {
+    const repo = path.join(dir, 'repo-strict-current')
+    const other = path.join(dir, 'repo-strict-other')
+    await mkdir(repo, { recursive: true })
+    await mkdir(other, { recursive: true })
+    const calls: Array<{ cwd: string | null; cursor: string | null }> = []
+    const markedUnsupported: string[] = []
+    const runtime = {
+      init: { capabilities: { listSessions: true, listAllSessions: true } },
+      connection: {
+        listSessions: async (cwd: string | null, cursor: string | null) => {
+          calls.push({ cwd, cursor })
+          if (cwd === null) {
+            throw new AgentRequestError('agent_error', 'Invalid params: cwd is required', -32602)
+          }
+          return {
+            sessions: [
+              { sessionId: 'other-ignored', title: '其他目录', updatedAt: null, cwd: other },
+              { sessionId: 'local-1', title: '当前项目会话', updatedAt: null, cwd: repo },
+            ],
+            nextCursor: null,
+          }
+        },
+      },
+    }
+    const agents = {
+      name: () => 'Strict ACP',
+      ensureReady: async () => runtime,
+      markListAllSessionsUnsupported: (agentId: string) => {
+        markedUnsupported.push(agentId)
+        runtime.init.capabilities.listAllSessions = false
+      },
+    }
+
+    const { sessions } = manager({}, { agents })
+    try {
+      // 首次请求 allFolders=true：无 cwd 报 -32602 后自动降级回当前项目目录并过滤无关目录。
+      const first = await sessions.listImportable('omp', repo, null, true)
+      expect(first.sessions.map((item) => item.acpSessionId)).toEqual(['local-1'])
+      expect(first.nextCursor).toBeNull()
+      expect(markedUnsupported).toEqual(['omp'])
+      expect(runtime.init.capabilities.listAllSessions).toBe(false)
+
+      // 降级后再次请求 allFolders=true，直接按当前项目目录查询，不再重复发无 cwd 请求。
+      const second = await sessions.listImportable('omp', repo, null, true)
+      expect(second.sessions.map((item) => item.acpSessionId)).toEqual(['local-1'])
+      expect(calls).toEqual([
+        { cwd: null, cursor: null },
+        { cwd: repo, cursor: null },
+        { cwd: repo, cursor: null },
+      ])
+    } finally {
+      sessions.shutdown()
+    }
+  })
+
+  it('无 cwd 与带 cwd 双双失败，或遇到 auth_required / closed 时不误关 listAllSessions 并透传原错', async () => {
+    const repo = path.join(dir, 'repo-error-cases')
+    await mkdir(repo, { recursive: true })
+
+    // 场景 A：无 cwd 与带 cwd 都失败 -> 属于真实故障，透传原错且不标记不支持全部目录。
+    let markedCount = 0
+    const brokenRuntime = {
+      init: { capabilities: { listSessions: true, listAllSessions: true } },
+      connection: {
+        listSessions: async () => {
+          throw new AgentRequestError('agent_error', 'Storage corrupted', -32603)
+        },
+      },
+    }
+    const brokenAgents = {
+      name: () => 'Broken ACP',
+      ensureReady: async () => brokenRuntime,
+      markListAllSessionsUnsupported: () => {
+        markedCount++
+      },
+    }
+    const { sessions: brokenSessions } = manager({}, { agents: brokenAgents })
+    try {
+      await expect(brokenSessions.listImportable('kimi', repo, null, true)).rejects.toMatchObject({
+        code: 'agent_error',
+        message: 'Storage corrupted',
+      })
+      expect(markedCount).toBe(0)
+      expect(brokenRuntime.init.capabilities.listAllSessions).toBe(true)
+    } finally {
+      brokenSessions.shutdown()
+    }
+
+    // 场景 B：未登录（auth_required）-> 直接透传，不重复回退调用当前项目目录。
+    const authCalls: Array<string | null> = []
+    const authRuntime = {
+      init: { capabilities: { listSessions: true, listAllSessions: true } },
+      connection: {
+        listSessions: async (cwd: string | null) => {
+          authCalls.push(cwd)
+          throw new AgentRequestError('auth_required', 'Authentication required', -32000)
+        },
+      },
+    }
+    const authAgents = {
+      name: () => 'Auth ACP',
+      ensureReady: async () => authRuntime,
+      markListAllSessionsUnsupported: () => {
+        markedCount++
+      },
+    }
+    const { sessions: authSessions } = manager({}, { agents: authAgents })
+    try {
+      await expect(authSessions.listImportable('kimi', repo, null, true)).rejects.toMatchObject({
+        code: 'auth_required',
+      })
+      expect(authCalls).toEqual([null])
+      expect(markedCount).toBe(0)
+      expect(authRuntime.init.capabilities.listAllSessions).toBe(true)
+    } finally {
+      authSessions.shutdown()
+    }
+
+    // 场景 C：连接已关闭（closed）-> 直接透传 agent_unavailable，不误关 listAllSessions。
+    const closedCalls: Array<string | null> = []
+    const closedRuntime = {
+      init: { capabilities: { listSessions: true, listAllSessions: true } },
+      connection: {
+        listSessions: async (cwd: string | null) => {
+          closedCalls.push(cwd)
+          throw new AgentRequestError('closed', 'The agent connection closed')
+        },
+      },
+    }
+    const closedAgents = {
+      name: () => 'Closed ACP',
+      ensureReady: async () => closedRuntime,
+      markListAllSessionsUnsupported: () => {
+        markedCount++
+      },
+    }
+    const { sessions: closedSessions } = manager({}, { agents: closedAgents })
+    try {
+      await expect(closedSessions.listImportable('kimi', repo, null, true)).rejects.toMatchObject({
+        code: 'agent_unavailable',
+      })
+      expect(closedCalls).toEqual([null])
+      expect(markedCount).toBe(0)
+      expect(closedRuntime.init.capabilities.listAllSessions).toBe(true)
+    } finally {
+      closedSessions.shutdown()
+    }
+  })
+
+  it('assertListed 在未知会话遇到上游拒绝无 cwd 时优雅降级为 not_found，且原目录报错时可回退全量检索导入', async () => {
+    const repo = path.join(dir, 'repo-assert-listed')
+    const movedFrom = path.join(dir, 'repo-moved-away')
+    await mkdir(repo, { recursive: true })
+
+    // 场景 A：未知会话在当前目录查无结果后，无 cwd 报 -32602 -> 降级标记并返回 not_found。
+    const marked: string[] = []
+    const strictRuntime = {
+      init: { capabilities: { listSessions: true, listAllSessions: true } },
+      connection: {
+        listSessions: async (cwd: string | null) => {
+          if (cwd === null) {
+            throw new AgentRequestError('agent_error', 'Invalid params: cwd required', -32602)
+          }
+          return { sessions: [], nextCursor: null }
+        },
+      },
+    }
+    const { sessions: strictSessions } = manager(
+      {},
+      {
+        agents: {
+          has: () => true,
+          assertEnabled: () => {},
+          name: () => 'Strict ACP',
+          ensureReady: async () => strictRuntime,
+          markListAllSessionsUnsupported: (agentId: string) => {
+            marked.push(agentId)
+            strictRuntime.init.capabilities.listAllSessions = false
+          },
+        },
+      },
+    )
+    try {
+      await expect(
+        strictSessions.importSession({
+          agentId: 'minimax',
+          projectPath: repo,
+          acpSessionId: 'non-existent',
+        }),
+      ).rejects.toMatchObject({ code: 'not_found' })
+      expect(marked).toEqual(['minimax'])
+      expect(strictRuntime.init.capabilities.listAllSessions).toBe(false)
+    } finally {
+      strictSessions.shutdown()
+    }
+
+    // 场景 B：通过全部目录列出的会话其原目录已不存在、按原 cwd 检索报错 -> 容错回退到无 cwd 检索并成功导入。
+    const movedRuntime = {
+      init: { capabilities: { listSessions: true, listAllSessions: true } },
+      connection: {
+        listSessions: async (cwd: string | null) => {
+          if (cwd === movedFrom) {
+            throw new AgentRequestError('agent_error', 'cwd directory does not exist', -32602)
+          }
+          if (cwd === null) {
+            return {
+              sessions: [
+                { sessionId: 'moved-1', title: '已移动项目会话', updatedAt: null, cwd: movedFrom },
+              ],
+              nextCursor: null,
+            }
+          }
+          return { sessions: [], nextCursor: null }
+        },
+      },
+    }
+    const { sessions: movedSessions } = manager(
+      {},
+      {
+        agents: {
+          has: () => true,
+          assertEnabled: () => {},
+          name: () => 'Kimi Code',
+          ensureReady: async () => movedRuntime,
+        },
+      },
+    )
+    try {
+      await movedSessions.listImportable('kimi', repo, null, true)
+      const imported = await movedSessions.importSession({
+        agentId: 'kimi',
+        projectPath: repo,
+        acpSessionId: 'moved-1',
+      })
+      expect(imported).toMatchObject({
+        agentId: 'kimi',
+        projectPath: repo,
+        title: '已移动项目会话',
+      })
+    } finally {
+      movedSessions.shutdown()
+    }
+  })
+})
+
+describe('entryHolds', () => {
+  const readTool: ThreadEntry = {
+    kind: 'tool',
+    id: 't-read',
+    title: 'Read file',
+    toolKind: 'read',
+    status: 'completed',
+    content: [{ type: 'markdown', markdown: 'Showing binary file of type image/jpeg' }],
+    locations: [{ path: '/Users/me/.gemini-agy/brain/s1/shot.jpg' }],
+    permission: null,
+    permissionResult: null,
+  }
+
+  it('matches exact tool locations and diff paths while keeping deletions, carried images and text out', () => {
+    expect(entryHolds(readTool, '/Users/me/.gemini-agy/brain/s1/shot.jpg')).toBe(true)
+    expect(entryHolds(readTool, '/Users/me/.gemini-agy/brain/s1/')).toBe(false)
+    expect(entryHolds(readTool, 'shot.jpg')).toBe(false)
+    expect(entryHolds(readTool, 'Showing binary file of type image/jpeg')).toBe(false)
+    expect(entryHolds(readTool, '')).toBe(false)
+
+    const diffTool: ThreadEntry = {
+      ...readTool,
+      id: 't-edit',
+      toolKind: 'edit',
+      locations: [],
+      content: [{ type: 'diff', path: '/tmp/out.svg', oldText: null, newText: '<svg/>' }],
+    }
+    expect(entryHolds(diffTool, '/tmp/out.svg')).toBe(true)
+    expect(entryHolds(diffTool, '/tmp/')).toBe(false)
+
+    const deleteTool: ThreadEntry = { ...readTool, id: 't-del', toolKind: 'delete' }
+    expect(entryHolds(deleteTool, '/Users/me/.gemini-agy/brain/s1/shot.jpg')).toBe(false)
+
+    const carriedTool: ThreadEntry = {
+      ...readTool,
+      id: 't-carried',
+      content: [{ type: 'ref', ref: { kind: 'image', mimeType: 'image/png', data: 'AA' } }],
+    }
+    expect(entryHolds(carriedTool, '/Users/me/.gemini-agy/brain/s1/shot.jpg')).toBe(false)
   })
 })

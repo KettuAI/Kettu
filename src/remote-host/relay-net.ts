@@ -214,3 +214,72 @@ export function checkRelayHere(
 ): Promise<OwnRelayCheck> {
   return checkOwnRelay({ ...options, fetchInfo: readRelayInfo, openSocket: openRelaySocket })
 }
+
+/**
+ * Creates a `fetch`-compatible client for a self-hosted relay that validates `pin` on every HTTPS
+ * connection (supporting binary `Uint8Array` bodies for `/v1/sync/*` as well as JSON).
+ */
+export function createPinnedRelayFetch(pin: string | null): typeof fetch {
+  if (!pin) return fetch
+  return (async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    const rawUrl =
+      typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+    const parsed = new URL(rawUrl)
+    if (parsed.protocol !== 'https:') return fetch(input, init)
+    const method = (init?.method ?? 'GET').toUpperCase()
+    const headers: Record<string, string> = {}
+    if (init?.headers) {
+      const h = new Headers(init.headers)
+      h.forEach((value, key) => {
+        headers[key] = value
+      })
+    }
+    let bodyBuf: Buffer | undefined
+    if (init?.body instanceof Uint8Array) {
+      bodyBuf = Buffer.from(init.body.buffer, init.body.byteOffset, init.body.byteLength)
+    } else if (init?.body instanceof ArrayBuffer) {
+      bodyBuf = Buffer.from(init.body)
+    } else if (typeof init?.body === 'string') {
+      bodyBuf = Buffer.from(init.body, 'utf8')
+    }
+    if (bodyBuf && !headers['content-length']) {
+      headers['content-length'] = String(bodyBuf.byteLength)
+    }
+    return new Promise<Response>((resolve, reject) => {
+      const req = https.request(
+        parsed,
+        { method, headers, agent: agentFor(parsed, pin) },
+        (res) => {
+          const chunks: Buffer[] = []
+          res.on('data', (chunk: Buffer) => chunks.push(chunk))
+          res.on('end', () => {
+            const outHeaders = new Headers()
+            for (const [k, v] of Object.entries(res.headers)) {
+              if (typeof v === 'string') outHeaders.append(k, v)
+              else if (Array.isArray(v)) {
+                for (const each of v) outHeaders.append(k, each)
+              }
+            }
+            const status = res.statusCode ?? 502
+            const payload = Buffer.concat(chunks)
+            const body = status === 204 || status === 304 ? null : new Uint8Array(payload)
+            resolve(new Response(body, { status, headers: outHeaders }))
+          })
+          res.on('error', reject)
+        },
+      )
+      const signal = init?.signal
+      const onAbort = () => req.destroy(new Error('Request aborted'))
+      if (signal) {
+        if (signal.aborted) {
+          onAbort()
+          return
+        }
+        signal.addEventListener('abort', onAbort, { once: true })
+        req.on('close', () => signal.removeEventListener('abort', onAbort))
+      }
+      req.on('error', reject)
+      req.end(bodyBuf)
+    })
+  }) as typeof fetch
+}

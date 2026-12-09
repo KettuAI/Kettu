@@ -3,6 +3,8 @@ import {
   ArrowRight01Icon,
   AtIcon,
   ComputerTerminal01Icon,
+  Download01Icon,
+  FileUploadIcon,
   Folder01Icon,
   FolderOpenIcon,
   Link01Icon,
@@ -31,6 +33,13 @@ import {
 } from '@renderer/stores/files'
 import { useTerminalAllowed } from '@renderer/stores/hosts'
 import { sameRepoPath } from '@renderer/stores/project-repos'
+import {
+  canDownloadFromProject,
+  canUploadToRemoteProject,
+  downloadProjectArchive,
+  downloadProjectFile,
+  uploadProjectFiles,
+} from '@renderer/stores/transfers'
 import { ChangeBadge } from './change-badge'
 import { columnOf, NO_PATHS, saveColumn } from './column'
 import { useAnchoredFileHover } from './file-hover-anchor'
@@ -576,6 +585,24 @@ export function MultiRootFileTree({
           >
             <PaneIcon icon={FolderOpenIcon} size={16} />
             {t('preview.showIn', { name: fileManagerName() })}
+          </ContextMenuItem>
+        )}
+        {canUploadToRemoteProject(menuRoot.path) && (
+          <ContextMenuItem onClick={() => void uploadProjectFiles(menuRoot.path, menuFolder)}>
+            <PaneIcon icon={FileUploadIcon} size={16} />
+            {t('upload.choose')}
+          </ContextMenuItem>
+        )}
+        {canDownloadFromProject(menuRoot.path) && menuRow?.kind === 'entry' && (
+          <ContextMenuItem
+            onClick={() =>
+              menuRow.folder
+                ? void downloadProjectArchive(menuRoot.path, [menuRow.path])
+                : void downloadProjectFile(menuRoot.path, menuRow.path)
+            }
+          >
+            <PaneIcon icon={Download01Icon} size={16} />
+            {menuRow.folder ? t('transfer.downloadZip') : t('transfer.download')}
           </ContextMenuItem>
         )}
         {terminal && (
