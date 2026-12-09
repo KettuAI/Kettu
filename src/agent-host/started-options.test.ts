@@ -254,4 +254,82 @@ describe('started-options service_tier and unranked mode helpers (#3089, #3460)'
     expect(offeredServiceTiers(cbOpts)).toBeNull()
     expect(offered(cbOpts).serviceTiers).toBeNull()
   })
+
+  it('excludes Cursor context model_config from speed tiers while recognizing normalized fast boolean', () => {
+    const cursorOpts: AgentOptions = {
+      agentId: 'cursor',
+      config: [
+        {
+          id: 'model',
+          name: 'Model',
+          category: 'model',
+          type: 'select',
+          value: 'claude-fable-5-2',
+          choices: [{ value: 'claude-fable-5-2', name: 'Claude Fable 5.2' }],
+        },
+        {
+          id: 'context',
+          name: 'Context',
+          category: 'model_config',
+          type: 'select',
+          value: '300k',
+          choices: [
+            { value: '300k', name: '300K' },
+            { value: '1m', name: '1M' },
+          ],
+        },
+        {
+          id: 'effort',
+          name: 'Effort',
+          category: 'thought_level',
+          type: 'select',
+          value: 'medium',
+          choices: [
+            { value: 'low', name: 'Low' },
+            { value: 'medium', name: 'Medium' },
+            { value: 'high', name: 'High' },
+          ],
+        },
+        {
+          id: 'fast',
+          name: 'Fast',
+          category: 'model_config',
+          type: 'boolean',
+          value: false,
+        },
+      ],
+      levels: {},
+      remembered: {},
+      observedAt: 1,
+    }
+
+    expect(offeredServiceTierMeta(cursorOpts)).toEqual({
+      optionId: 'fast',
+      type: 'boolean',
+      tiers: [
+        { id: 'standard', name: 'Standard' },
+        { id: 'fast', name: 'Fast' },
+      ],
+    })
+    expect(offered(cursorOpts).models).toEqual([
+      { id: 'claude-fable-5-2', name: 'Claude Fable 5.2', efforts: ['low', 'medium', 'high'] },
+    ])
+    expect(
+      pickedValues(
+        cursorOpts,
+        {},
+        { model: 'claude-fable-5-2', effort: 'high', serviceTier: 'fast' },
+        { id: 'cursor', name: 'Cursor' },
+      ),
+    ).toEqual({
+      values: { model: 'claude-fable-5-2', effort: 'high', fast: true },
+    })
+
+    // 仅含 context 且无 fast 时不应误识别为速度档位。
+    const contextOnly: AgentOptions = {
+      ...cursorOpts,
+      config: cursorOpts.config.filter((o) => o.id !== 'fast'),
+    }
+    expect(offeredServiceTierMeta(contextOnly)).toBeNull()
+  })
 })

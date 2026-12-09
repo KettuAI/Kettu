@@ -221,6 +221,12 @@ import {
 } from './agy-tools'
 import { fromCodeMode } from './code-mode'
 import { fromCodebuddy, parseCodebuddyContextBreakdown } from './codebuddy-tools'
+import {
+  CURSOR_PARAMETERIZED_MODEL_PICKER_META,
+  encodeCursorConfigValue,
+  normalizeCursorConfig,
+  type CursorBooleanSelectEncoding,
+} from './cursor-config'
 import { forkPointMeta, forksAtMessage } from './fork-point'
 import { resolveHiddenPermission } from './hidden-permission'
 import {
@@ -416,10 +422,21 @@ const GOOSE_CLIENT_CAPABILITIES = {
   _meta: { ...CLIENT_CAPABILITIES._meta, goose: { customNotifications: true } },
 }
 
+/** Cursor 仅在客户端声明 `parameterizedModelPicker` 时下发独立思考强度与上下文/快速模式选项。 */
+const CURSOR_CLIENT_CAPABILITIES = {
+  ...CLIENT_CAPABILITIES,
+  _meta: {
+    ...CLIENT_CAPABILITIES._meta,
+    [CURSOR_PARAMETERIZED_MODEL_PICKER_META]: true,
+  },
+}
+
 /** Client capabilities advertised during an ACP v1 `initialize` handshake for `agentId`. */
 export function v1ClientCapabilities(agentId?: AgentId): Record<string, unknown> {
-  if (agentId === 'antigravity') return { ...CLIENT_CAPABILITIES, elicitation: AGY_ELICITATION }
-  if (agentId === 'goose') return GOOSE_CLIENT_CAPABILITIES
+  const harness = agentId ? harnessOf(agentId) : undefined
+  if (harness === 'antigravity') return { ...CLIENT_CAPABILITIES, elicitation: AGY_ELICITATION }
+  if (harness === 'goose') return GOOSE_CLIENT_CAPABILITIES
+  if (harness === 'cursor') return CURSOR_CLIENT_CAPABILITIES
   return CLIENT_CAPABILITIES
 }
 
@@ -755,6 +772,8 @@ export class AcpConnection implements AgentConnection {
   private readonly agyAccess = new Map<string, AgyAccess>()
   /** Grok 会话的托管权限模式状态（按 sessionId 索引）。 */
   private readonly grokAccess = new Map<string, GrokAccess>()
+  /** Cursor 被规范化为布尔开关的字符串下拉选项编码表，供 `setConfigOption` 还原线上字符串值。 */
+  private readonly cursorBooleanSelects = new Map<string, CursorBooleanSelectEncoding>()
   /** Per-session serialization tail for config mutations and agy access restarts. */
   private readonly configQueues = new Map<string, Promise<void>>()
   /** 正在入口等待挂起配置或 agy 重启完成的 prompt 取消唤醒回调集合（按 sessionId 索引）。 */
@@ -1477,8 +1496,28 @@ export class AcpConnection implements AgentConnection {
     return this.hooks.agentId !== undefined && harnessOf(this.hooks.agentId) === 'grok'
   }
 
+  private get cursor(): boolean {
+    return this.hooks.agentId !== undefined && harnessOf(this.hooks.agentId) === 'cursor'
+  }
+
   private map(sessionId: string, update: SessionUpdate, ctx: MapperContext): MapperOutput {
     if (update.sessionUpdate !== 'tool_call' && update.sessionUpdate !== 'tool_call_update') {
+      if (this.cursor && update.sessionUpdate === 'config_option_update') {
+        return {
+          patches: [
+            {
+              op: 'session.update',
+              changes: {
+                config: mergeConfig(
+                  ctx.thread.session.config,
+                  this.config(update.configOptions, null),
+                ),
+              },
+            },
+          ],
+          effects: [],
+        }
+      }
       if (this.agy && update.sessionUpdate === 'available_commands_update') {
         this.agyRawCommands.set(sessionId, update.availableCommands)
         const cwd = this.agyOpened.get(this.agyRootOf(sessionId))?.cwd
@@ -2042,6 +2081,7 @@ export class AcpConnection implements AgentConnection {
     this.agyCleanResumes.clear()
     this.agySuppressedMessages.clear()
     this.grokAccess.clear()
+    this.cursorBooleanSelects.clear()
     this.connection.close()
     this.transport.close()
   }
@@ -2050,7 +2090,8 @@ export class AcpConnection implements AgentConnection {
     options: Parameters<typeof mapConfig>[0],
     modes: Parameters<typeof mapConfig>[1],
   ): ConfigOption[] {
-    return mapConfig(options, modes)
+    const mapped = mapConfig(options, modes)
+    return this.cursor ? normalizeCursorConfig(mapped, this.cursorBooleanSelects) : mapped
   }
 
   private async call<T>(run: () => Promise<T>): Promise<T> {
@@ -2116,11 +2157,7 @@ export class AcpConnection implements AgentConnection {
         {
           protocolVersion: PROTOCOL_VERSION,
           clientInfo: { name: 'Kettu', title: 'Kettu', version: appVersion },
-          clientCapabilities: this.agy
-            ? { ...CLIENT_CAPABILITIES, elicitation: AGY_ELICITATION }
-            : this.goose
-              ? GOOSE_CLIENT_CAPABILITIES
-              : CLIENT_CAPABILITIES,
+          clientCapabilities: v1ClientCapabilities(this.hooks.agentId),
         },
         signal ? { cancellationSignal: signal } : undefined,
       ),
@@ -3771,12 +3808,17 @@ export class AcpConnection implements AgentConnection {
     optionId: string,
     value: string | boolean,
   ): Promise<ConfigOption[]> {
+    const wireValue = this.cursor
+      ? encodeCursorConfigValue(optionId, value, this.cursorBooleanSelects, {
+          fallbackString: true,
+        })
+      : value
     const response = await this.call(() =>
       this.connection.agent.request(
         methods.agent.session.setConfigOption,
-        typeof value === 'boolean'
-          ? { sessionId, configId: optionId, type: 'boolean', value }
-          : { sessionId, configId: optionId, value },
+        typeof wireValue === 'boolean'
+          ? { sessionId, configId: optionId, type: 'boolean', value: wireValue }
+          : { sessionId, configId: optionId, value: wireValue },
       ),
     )
     return this.config(response.configOptions, null)
