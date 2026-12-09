@@ -118,7 +118,13 @@ import type {
   TrayTarget,
   TrayWidgetItem,
 } from './tray'
-import type { ReleaseNotes, ReleaseNotesRequestOptions, UpdateStatus } from './updates'
+import type {
+  ReleaseNotes,
+  ReleaseNotesRange,
+  ReleaseNotesRangeRequestOptions,
+  ReleaseNotesRequestOptions,
+  UpdateStatus,
+} from './updates'
 
 /** Optional configuration passed when creating an added agent. */
 export interface AddAgentOptions {
@@ -463,6 +469,10 @@ export interface IpcInvokeContract {
   'update:release-notes': {
     args: [version: string, options?: ReleaseNotesRequestOptions]
     result: ReleaseNotes
+  }
+  'update:release-notes-range': {
+    args: [version: string, options?: ReleaseNotesRangeRequestOptions]
+    result: ReleaseNotesRange
   }
   'agent-host:restart': { args: []; result: void }
   'terminal-host:restart': { args: []; result: void }
@@ -1504,6 +1514,11 @@ export interface KettuApi {
     dismiss(): Promise<void>
     /** Fetches or reads cached Markdown release notes for a specific version. */
     releaseNotes(version: string, options?: ReleaseNotesRequestOptions): Promise<ReleaseNotes>
+    /** 聚合获取从当前版本到目标版本区间内的倒序发布说明（支持离线与单版本回退）。 */
+    releaseNotesRange(
+      version: string,
+      options?: ReleaseNotesRangeRequestOptions,
+    ): Promise<ReleaseNotesRange>
     onChanged(listener: (status: UpdateStatus) => void): () => void
   }
   /** Agents using the desktop apps of this computer. */

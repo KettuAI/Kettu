@@ -554,6 +554,7 @@ const api: KettuApi = {
     cancelRestartWhenIdle: () => invoke('update:cancel-restart-when-idle'),
     dismiss: () => invoke('update:dismiss'),
     releaseNotes: (version, options) => invoke('update:release-notes', version, options),
+    releaseNotesRange: (version, options) => invoke('update:release-notes-range', version, options),
     onChanged: onUpdateChanged,
   },
   agents: {

@@ -32,7 +32,7 @@ import {
   startFleetUpdateAll,
   updateFleetNode,
 } from '@renderer/stores/fleet-updates'
-import { openReleaseNotes } from '@renderer/stores/updates'
+import { openReleaseNotes, useUpdatesStore } from '@renderer/stores/updates'
 import { openSettings } from '@renderer/stores/view'
 import type { BatchItem, UpdateItem } from './card-model'
 import { CARD_BUTTON } from './update-actions'
@@ -273,6 +273,7 @@ function FleetReviewPopover({
   onClose: () => void
 }) {
   const { t } = useTranslation('updates')
+  const currentVersion = useUpdatesStore((s) => s.status?.current ?? null)
   const { primaryNodes, highestTargetVersion, counts, overallPhase } = summary
 
   return (
@@ -288,7 +289,14 @@ function FleetReviewPopover({
               type="button"
               onClick={() => {
                 onClose()
-                openReleaseNotes({ version: highestTargetVersion, context: 'about' })
+                openReleaseNotes({
+                  version: highestTargetVersion,
+                  fromVersion:
+                    currentVersion && currentVersion !== highestTargetVersion
+                      ? currentVersion
+                      : null,
+                  context: 'about',
+                })
               }}
               className="cursor-pointer border-0 bg-transparent p-0 text-small text-tertiary hover:text-secondary"
             >

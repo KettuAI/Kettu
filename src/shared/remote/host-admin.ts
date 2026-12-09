@@ -49,7 +49,12 @@ import type {
   ThemeInstallResult,
   ThemeLoadFailure,
 } from '../themes'
-import type { ReleaseNotes, UpdateConfirmationAction, UpdateStatus } from '../updates'
+import type {
+  ReleaseNotes,
+  ReleaseNotesRange,
+  UpdateConfirmationAction,
+  UpdateStatus,
+} from '../updates'
 import type { DeviceActivity } from './activity'
 import type { DiscoveryRequestEvent, ReverseGrant, ReverseHost } from './discovery'
 import type { OwnRelayCheck, OwnRelayInput } from './own-relay'
@@ -779,6 +784,10 @@ export interface HostAdminContract {
     params: { version: string; revalidate?: boolean }
     result: ReleaseNotes
   }
+  'updates.releaseNotesRange': {
+    params: { version: string; fromVersion?: string | null; revalidate?: boolean; limit?: number }
+    result: ReleaseNotesRange
+  }
   /** Read-only computer use status of the host (driver and system permissions). */
   'computer.status': { params: undefined; result: ComputerUseStatus }
   /** Current diagnostics state (recording, debug mode status and supported diagnostics actions). */
@@ -921,6 +930,7 @@ const METHODS: Record<HostAdminMethod, true> = {
   'updates.confirm': true,
   'updates.dismiss': true,
   'updates.releaseNotes': true,
+  'updates.releaseNotesRange': true,
   'computer.status': true,
   'diagnostics.status': true,
   'diagnostics.startRecording': true,

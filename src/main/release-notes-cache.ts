@@ -1,9 +1,15 @@
-import { normalizeReleaseVersion, releaseUrl, type ReleaseNotes } from '@shared/updates'
+import {
+  compareReleaseVersions,
+  isPrereleaseVersion,
+  normalizeReleaseVersion,
+  releaseUrl,
+  type ReleaseNotes,
+} from '@shared/updates'
 import { readJsonFile, writeFileAtomic } from './json-file'
 import { createLogger, describeError, type Logger } from './log'
 
 export const RELEASE_NOTES_CACHE_FILE = 'release-notes-cache.json'
-export const RELEASE_NOTES_CACHE_LIMIT = 20
+export const RELEASE_NOTES_CACHE_LIMIT = 40
 export const RELEASE_NOTES_MAX_BYTES = 512 * 1024
 
 const RELEASE_NOTES_CACHE_VERSION = 1
@@ -148,6 +154,27 @@ export class ReleaseNotesCache {
   async get(version: string): Promise<CachedReleaseNotesEntry | undefined> {
     await this.load()
     return this.entries.get(version)
+  }
+
+  /**
+   * 读取区间 `(fromVersion, toVersion]` 内所有已缓存的发布日志，按版本号倒序排列。
+   * 当 `toVersion` 不是预发布版时，自动过滤掉缓存中的 prerelease 条目。
+   */
+  async listInRange(
+    fromVersion: string | null,
+    toVersion: string,
+  ): Promise<CachedReleaseNotesEntry[]> {
+    await this.load()
+    const includePrerelease = isPrereleaseVersion(toVersion)
+    const matched: CachedReleaseNotesEntry[] = []
+    for (const entry of this.entries.values()) {
+      if (!includePrerelease && isPrereleaseVersion(entry.version)) continue
+      if (compareReleaseVersions(entry.version, toVersion) > 0) continue
+      if (fromVersion && compareReleaseVersions(entry.version, fromVersion) <= 0) continue
+      matched.push(entry)
+    }
+    matched.sort((a, b) => compareReleaseVersions(b.version, a.version))
+    return matched
   }
 
   /**
