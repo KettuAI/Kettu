@@ -31,8 +31,7 @@ import {
   type AcpTransport,
 } from './connection'
 import { formatRpcErrorMessage } from './rpc-error'
-import { DELEGATED_SIGN_IN } from './sign-in'
-import { AcpV2Connection } from './v2/connection'
+import { AcpV2Connection, v2ClientCapabilities } from './v2/connection'
 
 const UNSUPPORTED_PROTOCOL_VERSION = -32022
 const AUTH_REQUIRED = -32000
@@ -53,18 +52,6 @@ function resolveMode(hooks: AcpHooks): ProtocolMode {
   if (raw === '1' || raw === 'v1') return 1
   if (raw === '2' || raw === 'v2') return 2
   return 'auto'
-}
-
-function v2ClientCapabilities(agentId: AcpHooks['agentId']): Record<string, unknown> {
-  return {
-    auth: { terminal: {} },
-    elicitation: { url: {} },
-    session: { promptSuggestions: {} },
-    _meta: {
-      [DELEGATED_SIGN_IN]: true,
-      ...(agentId === 'goose' ? { goose: { customNotifications: true } } : {}),
-    },
-  }
 }
 
 function normalizeTransport(transport: AcpTransport | AgentTransport): AcpTransport {
