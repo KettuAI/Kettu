@@ -1968,6 +1968,7 @@
     "outcomeTwice": "已有另一个结果叫“{{name}}”",
     "personHandsOutcome": "由人完成的步骤要交出结果（outcome）",
     "personNotReviewed": "由人完成的步骤不用审核",
+    "personNotInteractive": "由人完成的步骤不支持多轮对话模式",
     "personNoAgent": "由人完成的步骤不用选智能体",
     "personNoReview": "由人完成的步骤不审核别的步骤",
     "personNoTools": "由人完成的步骤没有会话可以交付工具",

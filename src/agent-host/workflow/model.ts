@@ -81,6 +81,8 @@ export interface RoundRecord {
   retryNote: string | null
   stuck: { reason: StuckReason; detail: string | null } | null
   asking: boolean
+  /** 仅 interactive 步骤：Agent 已正常结束本轮回复，正在等待用户在会话内继续多轮对话。 */
+  awaitingUser?: boolean
   /** Lanes still to merge into its folder at a join, the files in conflict, or why it failed. */
   merge: { lanes: string[]; conflicts: string[]; error: string | null } | null
   /** It was reminded once to report or pick after a turn ended without it. */
@@ -330,6 +332,7 @@ function isRound(value: unknown): value is RoundRecord {
     (stuck === null ||
       (isRecord(stuck) && isString(stuck.reason) && isNullableString(stuck.detail))) &&
     typeof value.asking === 'boolean' &&
+    (value.awaitingUser === undefined || typeof value.awaitingUser === 'boolean') &&
     (merge === null ||
       (isRecord(merge) &&
         isStringList(merge.lanes) &&
@@ -390,6 +393,7 @@ function isLockedWorkflow(value: unknown): value is Workflow {
         (step.by === 'agent' || step.by === 'you') &&
         isString(step.handIn) &&
         typeof step.youReview === 'boolean' &&
+        (step.interactive === undefined || typeof step.interactive === 'boolean') &&
         isStringList(step.reviewOf) &&
         isRecord(step.tools) &&
         isStringList(step.tools.mcp) &&

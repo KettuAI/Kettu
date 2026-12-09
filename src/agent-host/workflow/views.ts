@@ -55,7 +55,7 @@ function stepState(task: TaskRecord, stepId: string): StepState {
     case 'starting':
     case 'working':
     case 'picking':
-      return round.asking || round.limited ? 'needs_you' : 'running'
+      return round.asking || round.limited || round.awaitingUser ? 'needs_you' : 'running'
     case 'reviewing':
     case 'person':
       return 'needs_you'
@@ -154,7 +154,9 @@ export function summaryOf(task: TaskRecord): TaskSummary {
     needKinds: [...new Set(needs.map((need) => need.kind))],
     error: needs.some((need) => need.kind === 'stuck' || need.kind === 'end_merge'),
     running: task.rounds.some(
-      (round) => (WORKING.has(round.state) && !round.limited) || round.state === 'queued',
+      (round) =>
+        (WORKING.has(round.state) && !round.limited && !round.awaitingUser) ||
+        round.state === 'queued',
     ),
     branch: main?.worktree?.branch ?? null,
     worktreePath: main?.worktree?.path ?? null,
@@ -194,6 +196,7 @@ function roundView(task: TaskRecord, round: RoundRecord): RoundView {
     sentBack: round.sentBack ? structuredClone(round.sentBack) : null,
     stuck: round.stuck ? { ...round.stuck } : null,
     asking: round.asking,
+    ...(round.awaitingUser ? { awaitingUser: true } : {}),
     merge: round.merge
       ? {
           branches: round.merge.lanes.map((id) => laneOf(task, id)?.worktree?.branch ?? id),

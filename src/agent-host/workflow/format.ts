@@ -241,6 +241,7 @@ function readStep(value: unknown, index: number, p: Problems): WorkflowStep | nu
       'hand_in',
       'outcomes',
       'you_review',
+      'interactive',
       'hint',
       'review_of',
       'tools',
@@ -270,6 +271,12 @@ function readStep(value: unknown, index: number, p: Problems): WorkflowStep | nu
     p.add(join(path, 'you_review'), 'workflowFile.trueOrFalse')
   }
   const youReview = reviewValue === true
+  // 可选布尔字段 interactive（默认 false）：控制该步骤是否允许与用户进行多轮自由对话。
+  const interactiveValue = own(value, 'interactive')
+  if (interactiveValue !== undefined && typeof interactiveValue !== 'boolean') {
+    p.add(join(path, 'interactive'), 'workflowFile.trueOrFalse')
+  }
+  const interactive = interactiveValue === true
   const hint = text(value, 'hint', path, STEP_HINT_CHARS, p, true)
   const reviewOf = names(own(value, 'review_of'), join(path, 'review_of'), p)
   const tools = readTools(own(value, 'tools'), join(path, 'tools'), p)
@@ -307,6 +314,7 @@ function readStep(value: unknown, index: number, p: Problems): WorkflowStep | nu
   if (by === 'you') {
     if (handIn !== 'outcome') p.add(join(path, 'hand_in'), 'workflowFile.personHandsOutcome')
     if (youReview) p.add(join(path, 'you_review'), 'workflowFile.personNotReviewed')
+    if (interactive) p.add(join(path, 'interactive'), 'workflowFile.personNotInteractive')
     if (hint !== null) p.add(join(path, 'hint'), 'workflowFile.personNoAgent')
     if (reviewOf.length > 0) p.add(join(path, 'review_of'), 'workflowFile.personNoReview')
     if (tools.mcp.length + tools.skills.length > 0) {
@@ -331,6 +339,7 @@ function readStep(value: unknown, index: number, p: Problems): WorkflowStep | nu
     handIn,
     outcomes,
     youReview,
+    interactive,
     hint,
     reviewOf,
     tools,

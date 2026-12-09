@@ -84,6 +84,8 @@ export interface WorkflowAstStep {
   by: StepBy
   handIn: HandIn
   youReview: boolean
+  /** 可选：该步骤是否支持与用户进行多轮自由对话（默认 false）。 */
+  interactive?: boolean
   hint: string
   reviewOf: string[]
   tools: StepTools
@@ -365,6 +367,7 @@ function buildStepMap(step: WorkflowAstStep): YAMLMap {
   } else {
     if (step.handIn !== 'note') setScalar(map, 'hand_in', step.handIn)
     if (step.youReview) setScalar(map, 'you_review', true)
+    if (step.interactive) setScalar(map, 'interactive', true)
     if (step.reviewOf.length > 0) setStringList(map, 'review_of', step.reviewOf, { flow: true })
     if (step.hint.trim()) setScalar(map, 'hint', step.hint.trim())
     if (step.role.trim()) setScalar(map, 'role', step.role.trim())
@@ -504,10 +507,23 @@ function validateView(
     add('steps', `cannot have more than ${MAX_WORKFLOW_STEPS} steps`)
   }
 
+  const rawSteps = Array.isArray(raw.steps) ? raw.steps : []
   const ids = new Set<string>()
   const validStepIds = new Set<string>()
   view.steps.forEach((step, idx) => {
     const at = `steps[${idx}]`
+    const rawStep = rawSteps[idx]
+    if (
+      rawStep &&
+      typeof rawStep === 'object' &&
+      !Array.isArray(rawStep) &&
+      Object.hasOwn(rawStep, 'interactive')
+    ) {
+      const rawInteractive = (rawStep as Record<string, unknown>).interactive
+      if (rawInteractive !== undefined && typeof rawInteractive !== 'boolean') {
+        add(`${at}.interactive`, 'must be true or false')
+      }
+    }
     if (!step.id || step.id.length > STEP_ID_MAX || !STEP_ID_RE.test(step.id)) {
       add(`${at}.id`, 'must be lowercase letters, numbers, and hyphens')
     } else if (ids.has(step.id)) {
@@ -543,6 +559,7 @@ function validateView(
     if (step.by === 'you') {
       if (step.handIn !== 'outcome') add(`${at}.hand_in`, 'manual step must use hand_in: outcome')
       if (step.youReview) add(`${at}.you_review`, 'manual step cannot also set you_review')
+      if (step.interactive) add(`${at}.interactive`, 'manual step cannot set interactive')
       if (step.hint.trim()) add(`${at}.hint`, 'manual step cannot set hint')
       if (step.reviewOf.length > 0) add(`${at}.review_of`, 'manual step cannot set review_of')
       if (step.tools.mcp.length + step.tools.skills.length > 0) {
@@ -608,6 +625,7 @@ function validateView(
       by: step.by,
       handIn: step.handIn,
       youReview: step.youReview,
+      interactive: step.interactive === true,
       hint: step.hint.trim() || null,
       reviewOf: step.reviewOf.filter((r) => validStepIds.has(r)),
       tools: { mcp: [...step.tools.mcp], skills: [...step.tools.skills] },
@@ -754,6 +772,7 @@ export function inspectWorkflowYaml(raw: string): WorkflowAstInspection {
       by,
       handIn,
       youReview: obj.you_review === true,
+      interactive: obj.interactive === true,
       hint: typeof obj.hint === 'string' ? obj.hint : '',
       reviewOf: readStringArray(obj.review_of),
       tools: readPlainTools(obj.tools),
@@ -856,6 +875,7 @@ export function patchWorkflowStep(
       // Clean agent-only fields so the file stays valid when switched to manual decision.
       deleteKey(map, 'hand_in')
       deleteKey(map, 'you_review')
+      deleteKey(map, 'interactive')
       deleteKey(map, 'hint')
       deleteKey(map, 'review_of')
       deleteKey(map, 'tools')
@@ -903,6 +923,11 @@ export function patchWorkflowStep(
   if (patch.youReview !== undefined && currentBy !== 'you') {
     if (patch.youReview) setScalar(map, 'you_review', true)
     else deleteKey(map, 'you_review')
+  }
+
+  if (patch.interactive !== undefined && currentBy !== 'you') {
+    if (patch.interactive) setScalar(map, 'interactive', true)
+    else deleteKey(map, 'interactive')
   }
 
   if (patch.hint !== undefined && currentBy !== 'you') {
@@ -1109,6 +1134,7 @@ export function addWorkflowStep(
     by,
     handIn: by === 'you' ? 'outcome' : 'note',
     youReview: false,
+    interactive: false,
     hint: by === 'you' ? '' : (options.hint ?? ''),
     reviewOf: [],
     tools: { mcp: [], skills: [] },
@@ -1197,6 +1223,7 @@ export function addParallelSplit(
       by: 'agent',
       handIn: 'note',
       youReview: false,
+      interactive: false,
       hint: '',
       reviewOf: [],
       tools: { mcp: [], skills: [] },
@@ -1234,6 +1261,7 @@ export function addParallelSplit(
       by: 'agent',
       handIn: 'note',
       youReview: false,
+      interactive: false,
       hint: '',
       reviewOf: [],
       tools: { mcp: [], skills: [] },

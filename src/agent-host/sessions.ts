@@ -16525,10 +16525,13 @@ export class SessionManager {
           this.planContinue(live.record)
         }
         this.persist(live)
+        const cutError = notice.description
+          ? `${notice.title}: ${notice.description}`
+          : notice.title
         const routineTurn =
           (turn
             ? this.reportRun(live, { stopReason: null, error: stopped, usage: null, turn })
-            : false) || this.reportStep(live)
+            : false) || this.reportStep(live, turn, false, cutError)
         this.resolveAutoFixTurn(live.id, { ok: false, error: stopped.message })
         if (!routineTurn) {
           this.deps.events.attention(
@@ -22479,7 +22482,7 @@ export class SessionManager {
           error: { message: overflowTitle },
           usage: null,
           turn,
-        }) || this.reportStep(live, turn)
+        }) || this.reportStep(live, turn, false, overflowTitle)
       this.resolveAutoFixTurn(live.id, { ok: false, error: overflowTitle })
       if (!routineTurn) {
         this.deps.events.attention(live.id, 'error', this.titleOf(live), overflowTitle)
@@ -23812,12 +23815,18 @@ export class SessionManager {
   }
 
   /** 通知工作流引擎某步骤会话回合已结束；步骤会话返回 true 以抑制普通会话通知。 */
-  private reportStep(live: Live, turn?: Turn | null, cancelled = false): boolean {
+  private reportStep(
+    live: Live,
+    turn?: Turn | null,
+    cancelled = false,
+    error?: string | null,
+  ): boolean {
     if (live.record.origin !== 'task') return false
     const output = turn ? this.turnAnswer(live, turn) : null
     this.deps.task?.current?.turnEnded(live.id, {
       byUser: live.userTurn,
       ...(cancelled ? { cancelled: true } : {}),
+      ...(error ? { error } : {}),
       limit: stepLimit(live.record),
       ...(output !== null ? { output } : {}),
       ...(live.stepStructuredReport ? { structuredReport: true } : {}),
@@ -24133,13 +24142,17 @@ export class SessionManager {
           ...(cutNotice.description ? { detail: cutNotice.description } : {}),
         }
       : mapped
+    const stepError =
+      'detail' in runError && runError.detail
+        ? `${runError.message}: ${runError.detail}`
+        : runError.message
     const routineTurn =
       this.reportRun(live, {
         stopReason: null,
         error: runError,
         usage: null,
         turn,
-      }) || this.reportStep(live, turn)
+      }) || this.reportStep(live, turn, false, stepError)
     this.resolveAutoFixTurn(live.id, { ok: false, error: runError.message })
     if (!routineTurn) {
       this.deps.events.attention(

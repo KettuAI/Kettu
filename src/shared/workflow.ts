@@ -104,6 +104,8 @@ export interface WorkflowStep {
   outcomes: WorkflowOutcome[]
   /** The person approves what it hands in before its arrow is followed. */
   youReview: boolean
+  /** 可选：是否允许该步骤与用户进行多轮自由对话，等待用户确认后再上报完成（默认 false）。 */
+  interactive?: boolean
   /** Free text for whoever picks the step's agent. */
   hint: string | null
   /** The steps it reviews, whose agent and model it must not share. */
@@ -411,6 +413,8 @@ export interface RoundView {
   stuck: { reason: StuckReason; detail: string | null } | null
   /** The session asks the person something: a permission, a question or a plan. */
   asking: boolean
+  /** 仅交互式步骤：Agent 已正常结束本轮回复，正在等待用户在会话内继续多轮对话。 */
+  awaitingUser?: boolean
   /** Branches still to merge at a join, and the files that conflict. */
   merge: { branches: string[]; conflicts: string[]; error: string | null } | null
 }
