@@ -772,6 +772,11 @@ export function createGitService(
     return promise
   }
 
+  function invalidateRepositorySummary(state: ProjectState): void {
+    summaries.invalidate(state.projectPath)
+    if (state.status?.repo?.root) summaries.invalidate(state.status.repo.root)
+  }
+
   function bumpRefsEpoch(state: ProjectState): void {
     const active = resolveState(state)
     active.refsEpoch += 1
@@ -780,12 +785,14 @@ export function createGitService(
     active.graphCache.refsEpoch = -1
     if (active.incomingCache.entries.size > 0) active.incomingCache.entries.clear()
     active.incomingCache.refsEpoch = -1
+    invalidateRepositorySummary(active)
   }
 
   function bumpWorktreeEpoch(state: ProjectState): void {
     const active = resolveState(state)
     active.worktreeEpoch += 1
     active.changesCache = null
+    invalidateRepositorySummary(active)
   }
 
   function isStatusFresh(state: ProjectState): boolean {

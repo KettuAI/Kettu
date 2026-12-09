@@ -24,6 +24,8 @@ import {
   type BoardSectionId,
 } from '@shared/board'
 import type { BackgroundTaskView, ThreadEntry, ToolEntry } from '@shared/thread'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { toast } from '@renderer/components/ui/toast'
 import { subagentRunning, useSubagentDigests } from '@renderer/features/session/subagent/progress'
 import { PaneBody, PaneEmpty, PaneIcon } from '@renderer/features/shell/panel-button'
 import { SortableList } from '@renderer/features/sidebar/sortable-list'
@@ -45,7 +47,14 @@ import {
   toggleBoardSection,
   useBoardStore,
 } from '@renderer/stores/board'
-import { hostGitOf, useGitStore } from '@renderer/stores/git'
+import { resolveBoardGitContext } from '@renderer/stores/board-git'
+import {
+  hostGitOf,
+  loadProjectRepositories,
+  refreshAllProjectRepositories,
+  useGitStore,
+} from '@renderer/stores/git'
+import { useProjectsStore } from '@renderer/stores/projects'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { branchName } from '@renderer/features/git/popover-keys'
@@ -71,7 +80,7 @@ import { CommandLogsDialog } from './command-logs-dialog'
 import { collectSessionCommandRuns } from './command-runs-model'
 import { EndedAgent, EndedCommandRow, EndedTask } from './earlier'
 import { computeOverlaySectionMaxHeights } from './floating-board-glide'
-import { BoardGitSectionContent } from './git-section'
+import { BoardGitAllCleanRow, BoardGitMultiRepoList, BoardGitSectionContent } from './git-section'
 import { AgentLive, TaskLive } from './live-rows'
 import { ProjectCard } from './project-card'
 import { BoardSection } from './section-shell'
@@ -250,19 +259,61 @@ export function BoardContent({
 
   const hostId = summary ? hostOfSession(summary) : null
   const workFolder = summary ? sessionFolder(summary) : null
-  const gitStatus = useGitStore((s) =>
-    workFolder ? (s.status[workFolder] ?? s.status[summary?.projectPath ?? '']) : undefined,
+  const projects = useProjectsStore((s) => s.projects)
+  const gitRepositories = useGitStore((s) => s.repositories)
+  const gitStatusMap = useGitStore((s) => s.status)
+  const gitCurrentPrMap = useGitStore((s) => s.currentPr)
+  const gitSelectedRepoMap = useGitStore((s) => s.selectedRepo)
+  const gitRunningMap = useGitStore((s) => s.running)
+  const gitFailedMap = useGitStore((s) => s.failed)
+  const boardGit = useMemo(
+    () =>
+      resolveBoardGitContext({
+        summary,
+        projects,
+        repositories: gitRepositories,
+        statusMap: gitStatusMap,
+        currentPrMap: gitCurrentPrMap,
+        selectedRepoMap: gitSelectedRepoMap,
+        runningMap: gitRunningMap,
+        failedMap: gitFailedMap,
+      }),
+    [
+      summary,
+      projects,
+      gitRepositories,
+      gitStatusMap,
+      gitCurrentPrMap,
+      gitSelectedRepoMap,
+      gitRunningMap,
+      gitFailedMap,
+    ],
   )
-  const gitRunning = useGitStore((s) =>
-    gitStatus ? (s.running[gitStatus.projectPath] ?? null) : null,
+  const gitSummaryKey = boardGit.mode === 'none' ? null : boardGit.summaryKey
+  const shouldLoadGitSummaries = boardGit.mode === 'none' ? false : boardGit.shouldLoadSummaries
+  const reposLoading = useGitStore((s) =>
+    gitSummaryKey ? !!s.repositoriesLoading[gitSummaryKey] : false,
   )
-  const branchPr = useGitStore((s) =>
-    workFolder
-      ? (s.currentPr[workFolder] ?? s.currentPr[summary?.projectPath ?? ''] ?? null)
-      : null,
+  const refreshingAllRepos = useGitStore((s) =>
+    gitSummaryKey ? !!s.refreshingAllRepos[gitSummaryKey] : false,
   )
+  const branchPr =
+    boardGit.mode === 'single'
+      ? boardGit.branchPr
+      : boardGit.mode === 'multi'
+        ? ((boardGit.activeRepoRoot ? gitCurrentPrMap[boardGit.activeRepoRoot] : null) ??
+          (workFolder ? gitCurrentPrMap[workFolder] : null) ??
+          (summary?.projectPath ? gitCurrentPrMap[summary.projectPath] : null) ??
+          null)
+        : null
   // 仅订阅当前会话所属主机的 Git 缓存，避免其他主机状态变动带动当前看板重渲染。
   const hostGit = useGitStore((s) => hostGitOf(s, hostId))
+
+  useEffect(() => {
+    if (gitSummaryKey && shouldLoadGitSummaries) {
+      void loadProjectRepositories(gitSummaryKey).catch(() => {})
+    }
+  }, [gitSummaryKey, shouldLoadGitSummaries])
 
   useEffect(() => {
     artifactListShown(true)
@@ -397,7 +448,7 @@ export function BoardContent({
   ]
 
   const hasSectionContent: Record<BoardSectionId, boolean> = {
-    git: !!gitStatus?.repo,
+    git: boardGit.mode !== 'none',
     agents: subagents.length > 0,
     terminals: orderedTasks.length > 0 || plainCommandRuns.length > 0,
     status: statusPartition.all.length > 0,
@@ -418,7 +469,9 @@ export function BoardContent({
     const overlayMaxHeight =
       layout === 'floating' && overlay ? (overlayMaxHeights[id] ?? null) : null
 
-    if (id === 'git' && gitStatus?.repo) {
+    if (id === 'git' && boardGit.mode === 'single') {
+      const gitStatus = boardGit.status
+      const gitRunning = gitRunningMap[gitStatus.projectPath] ?? null
       const dirtyCount =
         gitStatus.changes.staged +
         gitStatus.changes.unstaged +
@@ -487,8 +540,157 @@ export function BoardContent({
             sessionId={sessionId}
             summary={summary}
             status={gitStatus}
-            branchPr={branchPr}
+            branchPr={boardGit.branchPr}
           />
+        </BoardSection>
+      )
+    }
+
+    if (id === 'git' && boardGit.mode === 'multi') {
+      const repoTotal = boardGit.allRepos.length
+      const rollupParts: ReactNode[] = []
+      if (boardGit.dirtyRepoCount > 0 && boardGit.totalChanges > 0) {
+        rollupParts.push(
+          t('git.multiRollupDirty', {
+            changed: boardGit.dirtyRepoCount,
+            total: repoTotal,
+            count: boardGit.totalChanges,
+          }),
+        )
+      } else if (boardGit.totalAhead > 0 || boardGit.totalBehind > 0) {
+        rollupParts.push(
+          t('git.multiRollupCount', {
+            changed: boardGit.changedRepos.length,
+            total: repoTotal,
+          }),
+        )
+        if (boardGit.totalAhead > 0) {
+          rollupParts.push(t('git.ahead', { count: boardGit.totalAhead }))
+        }
+        if (boardGit.totalBehind > 0) {
+          rollupParts.push(t('git.behind', { count: boardGit.totalBehind }))
+        }
+      } else if (boardGit.changedRepos.length > 0) {
+        rollupParts.push(
+          t('git.multiRollupAttention', {
+            changed: boardGit.changedRepos.length,
+            total: repoTotal,
+          }),
+        )
+      } else {
+        rollupParts.push(t('git.multiRollupClean', { count: repoTotal }))
+      }
+
+      const gitDot =
+        boardGit.totalConflicts > 0 ||
+        boardGit.hasOperation ||
+        boardGit.hasFailure ||
+        boardGit.totalBehind > 0
+          ? 'live'
+          : refreshingAllRepos ||
+              boardGit.anyRunning ||
+              boardGit.totalChanges > 0 ||
+              boardGit.totalAhead > 0
+            ? 'green'
+            : null
+
+      const refreshHint = refreshingAllRepos
+        ? t('git.refreshingAllHint', { count: repoTotal })
+        : t('git.refreshAllHint', { count: repoTotal })
+
+      const handleRefreshAll = (): void => {
+        if (refreshingAllRepos) return
+        const roots = boardGit.allRepos.map((repo) => repo.root)
+        void refreshAllProjectRepositories(boardGit.summaryKey, roots).then((result) => {
+          if (result.total === 0) return
+          if (result.failed > 0) {
+            toast(
+              t('git.refreshedAllFailed', { total: result.total, count: result.failed }),
+              undefined,
+              { tone: 'warning' },
+            )
+            return
+          }
+          if (result.behindRepos > 0) {
+            toast(
+              t('git.refreshedAllBehind', { total: result.total, count: result.behindRepos }),
+              undefined,
+              { tone: 'info' },
+            )
+            return
+          }
+          toast(t('git.refreshedAll', { count: result.total }), undefined, { tone: 'info' })
+        })
+      }
+
+      const cleanOpen = historyMap?.git === true
+      const cleanList =
+        boardGit.cleanRepos.length > 0 ? (
+          <BoardGitMultiRepoList
+            repos={boardGit.cleanRepos}
+            variant="clean"
+            summaryKey={boardGit.summaryKey}
+            isTaskWorktree={boardGit.isTaskWorktree}
+            sessionId={sessionId}
+          />
+        ) : undefined
+
+      return (
+        <BoardSection
+          key={id}
+          id={id}
+          index={index}
+          title={t('sections.git')}
+          open={open}
+          onToggleOpen={() => toggleBoardSection(id)}
+          rollup={joinRollup(rollupParts)}
+          rollupDot={gitDot}
+          remainingCount={boardGit.cleanRepos.length}
+          moreLabel={t('git.cleanReposMore')}
+          drawerOpen={cleanOpen}
+          onToggleDrawer={() => setBoardHistoryOpen(sessionId, 'git', !cleanOpen)}
+          drawerContent={cleanList}
+          headerAction={
+            <Tooltip>
+              <TooltipTrigger render={<span className="inline-flex" />}>
+                <button
+                  type="button"
+                  className="kb-sec-header-action kb-git-refresh-all"
+                  aria-label={refreshHint}
+                  aria-busy={refreshingAllRepos || undefined}
+                  disabled={refreshingAllRepos}
+                  onClick={handleRefreshAll}
+                >
+                  <PaneIcon
+                    icon={RefreshIcon}
+                    size={11}
+                    spin={refreshingAllRepos ? 'kb-icon-spin' : undefined}
+                  />
+                  <span>{refreshingAllRepos ? t('git.refreshingAll') : t('git.refreshAll')}</span>
+                </button>
+              </TooltipTrigger>
+              <TooltipContent side="left">{refreshHint}</TooltipContent>
+            </Tooltip>
+          }
+          sectionRef={setSectionRef}
+          overlayMaxHeight={overlayMaxHeight}
+          bodyContentRef={setBodyContentRef}
+          sortableDisabled={visibleSections.length <= 1}
+        >
+          {boardGit.changedRepos.length > 0 ? (
+            <BoardGitMultiRepoList
+              repos={boardGit.changedRepos}
+              variant="changed"
+              summaryKey={boardGit.summaryKey}
+              isTaskWorktree={boardGit.isTaskWorktree}
+              sessionId={sessionId}
+            />
+          ) : (
+            <BoardGitAllCleanRow
+              count={repoTotal}
+              loading={reposLoading && !boardGit.hasLoadedStatus}
+            />
+          )}
         </BoardSection>
       )
     }

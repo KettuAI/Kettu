@@ -827,6 +827,236 @@
   cursor: default;
 }
 
+/* 多仓库看板紧凑排布：无左侧彩色竖条，全量基于主题 token 适配窄宽度与明暗双主题。 */
+.kb-git-refresh-all {
+  white-space: nowrap;
+}
+
+.kb-git-refresh-all:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.kb-git-multi {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 2px 2px 3px;
+}
+
+.kb-git-multi[data-variant='clean'] {
+  padding-top: 0;
+  padding-bottom: 2px;
+}
+
+.kb-git-repo-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.kb-git-repo-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  padding: 6px;
+  border-radius: 7px;
+  text-align: left;
+  cursor: pointer;
+  outline: none;
+  transition:
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+
+.kb-git-repo-row:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+
+.kb-git-repo-row[data-selected='true']:not(:disabled) {
+  background: var(--bg-selected);
+}
+
+.kb-git-repo-row:focus-visible {
+  outline: 1.5px solid var(--focus-ring-color);
+  outline-offset: -1.5px;
+}
+
+.kb-git-repo-row:disabled,
+.kb-git-repo-row[data-failed='true'] {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.kb-git-repo-row__mark {
+  width: 20px;
+  height: 20px;
+  margin-top: 1px;
+  border-radius: 6px;
+}
+
+.kb-git-repo-row__main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.kb-git-repo-row__top {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.kb-git-repo-row__name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 17px;
+  color: var(--text-primary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kb-git-repo-row[data-variant='clean'] .kb-git-repo-row__name {
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.kb-git-repo-row[data-variant='clean']:hover:not(:disabled) .kb-git-repo-row__name {
+  color: var(--text-primary);
+}
+
+.kb-git-repo-row__tag {
+  flex: none;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--info-tint);
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 15px;
+  color: var(--info);
+  white-space: nowrap;
+}
+
+.kb-git-repo-row__stats {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  font-size: 10.5px;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.kb-git-repo-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 5px;
+  border-radius: 5px;
+  background: var(--info-tint);
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 16px;
+  color: var(--info);
+}
+
+.kb-git-repo-pill--warn {
+  background: var(--warning-tint);
+  color: var(--warning);
+}
+
+.kb-git-repo-sync {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-tertiary);
+}
+
+.kb-git-repo-sync--behind {
+  color: var(--attention);
+}
+
+.kb-git-repo-row__chev {
+  flex: none;
+  color: var(--text-tertiary);
+  opacity: 0.45;
+  transition:
+    opacity var(--duration-fast) ease,
+    transform var(--duration-fast) ease;
+}
+
+.kb-git-repo-row:hover:not(:disabled) .kb-git-repo-row__chev,
+.kb-git-repo-row:focus-visible .kb-git-repo-row__chev {
+  opacity: 1;
+  transform: translateX(1px);
+}
+
+.kb-git-repo-row__sub {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  font-size: 11px;
+  line-height: 15px;
+  color: var(--text-tertiary);
+}
+
+.kb-git-repo-row__branch {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kb-git-repo-row__note {
+  flex: none;
+  font-size: 10.5px;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+
+.kb-git-repo-row__note--warn {
+  color: var(--warning);
+}
+
+.kb-git-repo-row__note--danger {
+  color: var(--danger);
+}
+
+.kb-git-repo-error {
+  margin: 0 6px 2px;
+}
+
+.kb-git-all-clean {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 5px 8px 4px;
+}
+
+.kb-git-all-clean__text {
+  min-width: 0;
+  overflow: hidden;
+  font-size: 11.5px;
+  line-height: 16px;
+  color: var(--text-secondary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* ============================================================================
    Unified 3-Row StatusRow Grammar (Agents / Terminals / Status)
    ============================================================================ */
@@ -1791,7 +2021,10 @@
   .kb-floating-rail .kb-project-card,
   .kb-floating-rail .kb-sec,
   .kb-git-fetch,
+  .kb-git-refresh-all,
   .kb-git-btn,
+  .kb-git-repo-row,
+  .kb-git-repo-row__chev,
   .kb-rail-resizer::before,
   .kb-sec-inner-fade,
   .ks-session-stage[data-board-glide] .kb-floating-rail,
@@ -1837,7 +2070,10 @@
   & .kb-floating-rail .kb-project-card,
   & .kb-floating-rail .kb-sec,
   & .kb-git-fetch,
+  & .kb-git-refresh-all,
   & .kb-git-btn,
+  & .kb-git-repo-row,
+  & .kb-git-repo-row__chev,
   & .kb-rail-resizer::before,
   & .kb-sec-inner-fade,
   & .ks-session-stage[data-board-glide] .kb-floating-rail,

@@ -1,12 +1,15 @@
 import { useRef, useState } from 'react'
 import {
   Alert02Icon,
+  ArrowRight01Icon,
+  CheckmarkCircle02Icon,
   CloudUploadIcon,
   Download04Icon,
   GitBranchIcon,
   GitCommitIcon,
   GitCompareIcon,
   GitPullRequestIcon,
+  RefreshIcon,
   Upload04Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
@@ -31,7 +34,14 @@ import { PaneIcon } from '@renderer/features/shell/panel-button'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { cn } from '@renderer/lib/utils'
 import { useBoardStore } from '@renderer/stores/board'
-import { ghStateOf, openGitDialog, refreshGitProject, useGitStore } from '@renderer/stores/git'
+import type { BoardGitRepoItem } from '@renderer/stores/board-git'
+import {
+  ghStateOf,
+  openGitDialog,
+  refreshGitProject,
+  selectProjectRepository,
+  useGitStore,
+} from '@renderer/stores/git'
 
 /**
  * Compact Git status and quick-action block rendered inside the Board's `git` section:
@@ -329,6 +339,210 @@ export function BoardGitSectionContent({
           <span>{diffLabel}</span>
         </button>
       </div>
+    </div>
+  )
+}
+
+/**
+ * 多仓库项目在对话看板中使用的紧凑仓库列表：
+ * - 有变更仓库在分区主体直接并列展示仓库名、分支与改动/同步数；
+ * - 无改动仓库复用同组件放进底部折叠区，默认收起、展开后同样支持一键进入对应仓库详情。
+ */
+export function BoardGitMultiRepoList({
+  repos,
+  variant,
+  summaryKey,
+  isTaskWorktree,
+  sessionId,
+}: {
+  repos: readonly BoardGitRepoItem[]
+  variant: 'changed' | 'clean'
+  summaryKey: string
+  isTaskWorktree: boolean
+  sessionId: string
+}) {
+  const { t } = useTranslation('board')
+  const { t: tg } = useTranslation('git')
+
+  const openRepo = (repo: BoardGitRepoItem): void => {
+    if (repo.failed) return
+    if (isTaskWorktree) {
+      selectProjectRepository(summaryKey, repo.root)
+      openGitPane(repo.root, { tab: 'changes', panel: sessionId, repoRoot: repo.root })
+      return
+    }
+    openGitPane(summaryKey, { tab: 'changes', panel: sessionId, repoRoot: repo.root })
+  }
+
+  return (
+    <div className="kb-git-multi" data-variant={variant}>
+      {repos.map((repo) => {
+        const runningKind = repo.running?.kind ?? null
+        const isWarn =
+          repo.conflicted > 0 || repo.operation !== null || repo.failed || !!repo.failedOperation
+        const markTone = isWarn ? 'warn' : variant === 'clean' && !runningKind ? 'success' : 'info'
+        const branchText = repo.branch
+          ? repo.branch
+          : repo.detached
+            ? tg('popover.detached')
+            : repo.unborn
+              ? tg('popover.unborn')
+              : '…'
+        const operationLabel = repo.operation
+          ? tg(
+              `status.operation.${repo.operation.kind === 'cherry-pick' ? 'cherryPick' : repo.operation.kind}`,
+            )
+          : null
+        const runningLabel =
+          runningKind === 'fetch'
+            ? t('git.fetching')
+            : runningKind === 'pull'
+              ? t('git.pulling')
+              : runningKind === 'push' ||
+                  runningKind === 'publishBranch' ||
+                  runningKind === 'publishRepo'
+                ? t('git.pushing')
+                : runningKind
+                  ? tg(`status.running.${runningKind}`)
+                  : null
+
+        return (
+          <div key={repo.root} className="kb-git-repo-item">
+            <button
+              type="button"
+              className="kb-git-repo-row"
+              data-variant={variant}
+              data-selected={repo.isSelected ? 'true' : undefined}
+              data-failed={repo.failed ? 'true' : undefined}
+              disabled={repo.failed}
+              aria-label={t('git.openRepoHint', { name: repo.name })}
+              title={
+                repo.location.text
+                  ? `${repo.name} (${repo.location.text}) · ${branchText}`
+                  : `${repo.name} · ${branchText}`
+              }
+              onClick={() => openRepo(repo)}
+            >
+              <span className={cn('kb-mark kb-git-repo-row__mark', `kb-mark--${markTone}`)}>
+                <PaneIcon
+                  icon={
+                    runningKind
+                      ? RefreshIcon
+                      : isWarn
+                        ? Alert02Icon
+                        : isTaskWorktree
+                          ? WORKTREE_ICON
+                          : repo.detached
+                            ? GitCommitIcon
+                            : GitBranchIcon
+                  }
+                  size={12}
+                  spin={runningKind ? 'kb-icon-spin' : undefined}
+                />
+              </span>
+              <span className="kb-git-repo-row__main">
+                <span className="kb-git-repo-row__top">
+                  <span className="kb-git-repo-row__name">{repo.name}</span>
+                  {repo.isSessionRepo && (
+                    <span className="kb-git-repo-row__tag">{t('git.sessionRepoTag')}</span>
+                  )}
+                  <span className="kb-git-repo-row__stats">
+                    {repo.conflicted > 0 ? (
+                      <span className="kb-git-repo-pill kb-git-repo-pill--warn">
+                        {t('git.conflicts', { count: repo.conflicted })}
+                      </span>
+                    ) : repo.changed > 0 ? (
+                      <span className="kb-git-repo-pill">
+                        {t('git.rollupChanges', { count: repo.changed })}
+                      </span>
+                    ) : null}
+                    {repo.ahead > 0 && (
+                      <span className="kb-git-repo-sync">
+                        {t('git.ahead', { count: repo.ahead })}
+                      </span>
+                    )}
+                    {repo.behind > 0 && (
+                      <span className="kb-git-repo-sync kb-git-repo-sync--behind">
+                        {t('git.behind', { count: repo.behind })}
+                      </span>
+                    )}
+                    {!repo.failed && (
+                      <PaneIcon
+                        icon={ArrowRight01Icon}
+                        size={11}
+                        className="kb-git-repo-row__chev"
+                      />
+                    )}
+                  </span>
+                </span>
+                <span className="kb-git-repo-row__sub">
+                  <span className="kb-git-repo-row__branch" title={branchText}>
+                    {branchText}
+                  </span>
+                  {repo.unpublished && (
+                    <span
+                      className="kb-git-unpub"
+                      title={tg('status.notPublished')}
+                      aria-label={tg('status.notPublished')}
+                    >
+                      <PaneIcon icon={CloudUploadIcon} size={11} />
+                    </span>
+                  )}
+                  {operationLabel && (
+                    <span className="kb-git-repo-row__note kb-git-repo-row__note--warn">
+                      {operationLabel}
+                    </span>
+                  )}
+                  {runningLabel && <span className="kb-git-repo-row__note">{runningLabel}</span>}
+                  {repo.failed && (
+                    <span className="kb-git-repo-row__note kb-git-repo-row__note--danger">
+                      {t('git.repoUnreadable')}
+                    </span>
+                  )}
+                </span>
+              </span>
+            </button>
+
+            {repo.failedOperation && (
+              <button
+                type="button"
+                className="kb-git-error kb-git-repo-error"
+                onClick={() => openGitDialog(repo.root, { kind: 'log' })}
+              >
+                <PaneIcon icon={Alert02Icon} size={12} />
+                <span className="kb-git-error__text">
+                  {repo.failedOperation.log || t('git.repoFetchFailed')}
+                </span>
+                <span className="kb-git-error__link">{t('git.viewLog')}</span>
+              </button>
+            )}
+          </div>
+        )
+      })}
+    </div>
+  )
+}
+
+/** 当多仓库项目下全部仓库均无改动时展示的紧凑状态行（其下方紧接默认折叠的无改动仓库列表）。 */
+export function BoardGitAllCleanRow({ count, loading }: { count: number; loading: boolean }) {
+  const { t } = useTranslation('board')
+  return (
+    <div className="kb-git-all-clean">
+      <span
+        className={cn(
+          'kb-mark kb-git-repo-row__mark',
+          loading ? 'kb-mark--info' : 'kb-mark--success',
+        )}
+      >
+        <PaneIcon
+          icon={loading ? RefreshIcon : CheckmarkCircle02Icon}
+          size={12}
+          spin={loading ? 'kb-icon-spin' : undefined}
+        />
+      </span>
+      <span className="kb-git-all-clean__text">
+        {loading ? t('git.loadingRepos') : t('git.allReposClean', { count })}
+      </span>
     </div>
   )
 }
