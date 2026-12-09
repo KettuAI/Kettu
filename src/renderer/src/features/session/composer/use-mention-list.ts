@@ -1,5 +1,6 @@
 import { useDeferredValue, useEffect, useMemo } from 'react'
 import { useShallow } from 'zustand/react/shallow'
+import { topLevelWorkspaceEntries } from '@shared/mention-menu'
 import type { ThreadState } from '@shared/thread'
 import { resolveWorkspaceRoots } from '@renderer/features/files/multi-root'
 import { loadFiles, useFilesStore, watchFiles, type ProjectFiles } from '@renderer/stores/files'
@@ -10,6 +11,7 @@ import {
   foldersOf,
   matchMentions,
   matchMultiRootMentions,
+  MENTION_LIMIT,
   usedFiles,
   usedMultiRootFiles,
   type MentionRow,
@@ -59,6 +61,7 @@ export function useMentionList(
   sessionId: string,
   projectPath: string | null,
   query: string | null,
+  browseMode = false,
 ): MentionList {
   const projects = useProjectsStore((s) => s.projects)
   const roots = useMemo(
@@ -138,6 +141,42 @@ export function useMentionList(
     [multiRoot, multiUsedRows, used],
   )
 
+  const browseRows = useMemo<MentionRow[]>(() => {
+    if (!browseMode || typed !== '') return NO_ROWS
+    if (!multiRoot) {
+      if (!files) return NO_ROWS
+      return topLevelWorkspaceEntries(files.paths, files.folders, MENTION_LIMIT).map((entry) => ({
+        path: entry.path,
+        folder: entry.folder,
+        positions: [],
+      }))
+    }
+    if (!byProject || !projectPath) return NO_ROWS
+    const orderedRoots = [...roots].sort((a, b) => {
+      const aCur = sameRepoPath(a.path, projectPath)
+      const bCur = sameRepoPath(b.path, projectPath)
+      return aCur === bCur ? 0 : aCur ? -1 : 1
+    })
+    const folderRows: MentionRow[] = []
+    const fileRows: MentionRow[] = []
+    for (const root of orderedRoots) {
+      const entry = byProject[root.path]
+      if (!entry) continue
+      for (const item of topLevelWorkspaceEntries(entry.paths, entry.folders, MENTION_LIMIT)) {
+        const row: MentionRow = {
+          path: item.path,
+          folder: item.folder,
+          positions: [],
+          rootPath: root.path,
+          rootLabel: root.label,
+        }
+        if (item.folder) folderRows.push(row)
+        else fileRows.push(row)
+      }
+    }
+    return [...folderRows, ...fileRows].slice(0, MENTION_LIMIT)
+  }, [browseMode, typed, multiRoot, files, byProject, projectPath, roots])
+
   const totalFiles = useMemo(() => {
     if (!multiRoot || !byProject) return undefined
     let count = 0
@@ -152,8 +191,22 @@ export function useMentionList(
     if (typed === null || noProject) {
       return { rows: NO_ROWS, used: false, files, noProject, ...folderMeta }
     }
-    return typed === ''
-      ? { rows: usedRows, used: true, files, noProject, ...folderMeta }
-      : { rows: matched, used: false, files, noProject, ...folderMeta }
-  }, [typed, usedRows, matched, files, noProject, multiRoot, roots.length, totalFiles])
+    if (typed === '') {
+      return browseMode
+        ? { rows: browseRows, used: false, files, noProject, ...folderMeta }
+        : { rows: usedRows, used: true, files, noProject, ...folderMeta }
+    }
+    return { rows: matched, used: false, files, noProject, ...folderMeta }
+  }, [
+    typed,
+    browseMode,
+    browseRows,
+    usedRows,
+    matched,
+    files,
+    noProject,
+    multiRoot,
+    roots.length,
+    totalFiles,
+  ])
 }

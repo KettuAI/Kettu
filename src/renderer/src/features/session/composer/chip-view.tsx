@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import {
   Alert02Icon,
   BrowserIcon,
+  BubbleChatIcon,
   Cancel01Icon,
   ComputerTerminal01Icon,
   SmartPhone01Icon,
@@ -54,6 +55,7 @@ export function ChipView({
     chip.kind !== 'skill' &&
     chip.kind !== 'link' &&
     chip.kind !== 'quote' &&
+    chip.kind !== 'session' &&
     !!chip.missing
   return (
     <span
@@ -80,7 +82,7 @@ export function ChipView({
                   ? 'text-tertiary outline-1 -outline-offset-1 outline-border-strong outline-dashed'
                   : state === 'selected'
                     ? 'bg-[color-mix(in_srgb,var(--control-on)_6%,var(--bg-raised))] shadow-[0_0_0_1.5px_var(--control-on)]'
-                    : chip.kind === 'bot'
+                    : chip.kind === 'bot' || chip.kind === 'session'
                       ? 'bg-[color-mix(in_srgb,var(--control-on)_9%,var(--bg-raised))] shadow-[0_0_0_0.5px_color-mix(in_srgb,var(--control-on)_34%,var(--border-default)),var(--elevation-raised)] hover:shadow-[0_0_0_0.5px_color-mix(in_srgb,var(--control-on)_52%,var(--border-strong)),var(--elevation-raised)]'
                       : chip.kind === 'skill'
                         ? 'bg-[color-mix(in_srgb,var(--control-on)_6%,var(--bg-raised))] shadow-[0_0_0_0.5px_color-mix(in_srgb,var(--control-on)_28%,var(--border-default)),var(--elevation-raised)] hover:shadow-[0_0_0_0.5px_color-mix(in_srgb,var(--control-on)_45%,var(--border-strong)),var(--elevation-raised)]'
@@ -166,8 +168,41 @@ function QuoteBody({ chip }: { chip: Extract<Chip, { kind: 'quote' }> }) {
   )
 }
 
+function SessionBody({
+  chip,
+  surface,
+}: {
+  chip: Extract<Chip, { kind: 'session' }>
+  surface: boolean
+}) {
+  const { t } = useTranslation('composer')
+  return (
+    <>
+      <Glyph icon={BubbleChatIcon} className="size-3.25 shrink-0 text-control-on" />
+      <span className="min-w-0 truncate font-medium text-primary">{chip.label}</span>
+      {chip.session.projectName && (
+        <span className="max-w-24 shrink-0 truncate text-caption text-tertiary">
+          {chip.session.projectName}
+        </span>
+      )}
+      {!surface && (
+        <button
+          type="button"
+          tabIndex={-1}
+          data-chip-remove=""
+          aria-label={t('chips.removeSession')}
+          className="inline-flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-sm text-tertiary transition-colors hover:bg-selected hover:text-primary"
+        >
+          <Glyph icon={Cancel01Icon} className="size-2.75" />
+        </button>
+      )}
+    </>
+  )
+}
+
 function ChipBody({ chip, missing, surface }: { chip: Chip; missing: boolean; surface: boolean }) {
   if (chip.kind === 'quote') return <QuoteBody chip={chip} />
+  if (chip.kind === 'session') return <SessionBody chip={chip} surface={surface} />
   if (chip.kind === 'command') {
     return (
       <span>
