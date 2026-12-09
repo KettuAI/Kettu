@@ -197,4 +197,24 @@ describe('Diagnostics traffic', () => {
     expect(lines).toHaveLength(2)
     expect(diagnostics.agentRecords('claude-code').traffic).toHaveLength(2)
   })
+
+  it('stores structured data on diagnostic log entries when provided', () => {
+    const diagnostics = new Diagnostics({ now: () => 5_000 })
+    const seen: unknown[] = []
+    diagnostics.onLog((entry) => seen.push(entry))
+    diagnostics.log('info', 'plain message')
+    diagnostics.log('info', 'session cancel completed', { endTurnMs: 12, fallbackTriggered: false })
+
+    const entries = diagnostics.logEntries()
+    expect(entries).toEqual([
+      { at: 5_000, level: 'info', message: 'plain message' },
+      {
+        at: 5_000,
+        level: 'info',
+        message: 'session cancel completed',
+        data: { endTurnMs: 12, fallbackTriggered: false },
+      },
+    ])
+    expect(seen).toEqual(entries)
+  })
 })

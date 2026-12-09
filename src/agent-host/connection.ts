@@ -141,7 +141,7 @@ export interface ConnectionHooks {
    * probes (e.g. `agy -p /skills`) unsafe.
    */
   isBusy?(): boolean
-  log(level: 'info' | 'warn' | 'error', message: string): void
+  log(level: 'info' | 'warn' | 'error', message: string, data?: Record<string, unknown>): void
 }
 
 export interface AuthMethodInfo {

@@ -1229,6 +1229,20 @@ interface TurnCacheCheck {
   requestCount: number
 }
 
+/** 回合取消链路的关键阶段单调时间戳（毫秒），用于定位停止卡顿阶段（#4721 / #4722）。 */
+interface TurnCancelTrace {
+  requestedAt: number
+  dispatchedAt: number | null
+  dispatchOutcome: 'sent' | 'raced' | 'failed' | 'no_connection' | null
+  promptExitedAt: number | null
+  promptOutcome: string | null
+  fallbackTriggered: boolean
+}
+
+function elapsedCancelMs(start: number, end: number): number {
+  return Math.max(0, Math.round(end - start))
+}
+
 interface Turn {
   startedAt: number
   /** Start of the active reply segment, reset on wakeup or follow-up after background wait. */
@@ -1255,6 +1269,8 @@ interface Turn {
   portId: string | null
   ended: boolean
   cancelRequested: boolean
+  /** 取消请求发出后的阶段耗时追踪记录，在 endTurn/failTurn 收敛时消费并输出日志。 */
+  cancelTrace?: TurnCancelTrace
   fallback: ReturnType<typeof setTimeout> | null
   /** Bot 汇报/唤醒回合的保守型静默超时探针状态；普通回合或未启用时为 null。 */
   silentStall: SilentStallState | null
@@ -21524,9 +21540,26 @@ export class SessionManager {
           turn.interSession
             ? connection.prompt(live.record.acpSessionId, wire, sent, { interSession: true })
             : connection.prompt(live.record.acpSessionId, wire, sent)
-        ).finally(() => {
-          if (live.unansweredCancel === turn) live.unansweredCancel = null
-        })
+        )
+          .then(
+            (res) => {
+              if (turn.cancelTrace && turn.cancelTrace.promptExitedAt === null) {
+                turn.cancelTrace.promptExitedAt = performance.now()
+                turn.cancelTrace.promptOutcome = res.stopReason
+              }
+              return res
+            },
+            (err: unknown) => {
+              if (turn.cancelTrace && turn.cancelTrace.promptExitedAt === null) {
+                turn.cancelTrace.promptExitedAt = performance.now()
+                turn.cancelTrace.promptOutcome = 'error'
+              }
+              throw err
+            },
+          )
+          .finally(() => {
+            if (live.unansweredCancel === turn) live.unansweredCancel = null
+          })
         this.refreshContext(live)
         if (attempt === 0) {
           // Sent: a retry after a failed sign-in sends what the thread shows, and the records stay
@@ -22737,6 +22770,7 @@ export class SessionManager {
       changes.cacheDrop = null
     }
     this.update(live, changes)
+    this.logCancelCompleted(live, turn, stopReason)
     if (live.thread.session.usage?.cache) this.scheduleCacheRead(live)
     if (harnessOf(live.record.agentId) === 'pi') void this.noteOutsideTail(live.record)
     const git = this.deps.git()
@@ -23486,6 +23520,7 @@ export class SessionManager {
         error: { message: mapped.message },
       })
     }
+    this.logCancelCompleted(live, turn, 'failed')
     this.pauseQueue(live)
     this.persist(live)
     this.touch(live.id)
@@ -24246,6 +24281,41 @@ export class SessionManager {
       )
   }
 
+  /** 输出单次会话取消的端到端阶段耗时打点（cancel 下发、prompt 退出与 endTurn 收敛耗时）。 */
+  private logCancelCompleted(live: Live, turn: Turn, stopReason: StopReason | 'failed'): void {
+    const trace = turn.cancelTrace
+    if (!trace) return
+    turn.cancelTrace = undefined
+    const endTurnAt = performance.now()
+    const cancelDispatchMs =
+      trace.dispatchedAt !== null ? elapsedCancelMs(trace.requestedAt, trace.dispatchedAt) : null
+    const promptExitMs =
+      trace.promptExitedAt !== null
+        ? elapsedCancelMs(trace.requestedAt, trace.promptExitedAt)
+        : null
+    const endTurnMs = elapsedCancelMs(trace.requestedAt, endTurnAt)
+    const convergeMs =
+      trace.promptExitedAt !== null ? elapsedCancelMs(trace.promptExitedAt, endTurnAt) : null
+    const dispatchOutcome = trace.dispatchOutcome ?? (trace.fallbackTriggered ? null : 'raced')
+    this.deps.diagnostics.log(
+      trace.fallbackTriggered ? 'warn' : 'info',
+      'session cancel completed',
+      {
+        sessionId: live.id,
+        acpSessionId: live.record.acpSessionId,
+        agentId: live.record.agentId,
+        stopReason,
+        dispatchOutcome,
+        cancelDispatchMs,
+        promptOutcome: trace.promptOutcome,
+        promptExitMs,
+        convergeMs,
+        endTurnMs,
+        fallbackTriggered: trace.fallbackTriggered,
+      },
+    )
+  }
+
   async cancel(sessionId: string): Promise<void> {
     const live = this.live.get(sessionId)
     // Nothing runs in a session that is not live.
@@ -24267,11 +24337,21 @@ export class SessionManager {
     const turn = live.turn
     if (!turn || turn.ended || turn.cancelRequested) return
     turn.cancelRequested = true
+    const cancelTrace: TurnCancelTrace = {
+      requestedAt: performance.now(),
+      dispatchedAt: null,
+      dispatchOutcome: null,
+      promptExitedAt: null,
+      promptOutcome: null,
+      fallbackTriggered: false,
+    }
+    turn.cancelTrace = cancelTrace
     this.disarmSilentStall(turn)
     // Exclude user-cancelled turns from the persisted running snapshot immediately.
     this.syncRunningSnapshot()
     if (!live.connection) {
       // Still attaching: the prompt never reached the agent.
+      cancelTrace.dispatchOutcome = 'no_connection'
       this.endTurn(live, turn, 'cancelled', null)
       return
     }
@@ -24281,6 +24361,7 @@ export class SessionManager {
     const ended = new Promise<void>((resolve) => turn.ends.push(resolve))
     turn.fallback = setTimeout(() => {
       if (turn.ended) return
+      cancelTrace.fallbackTriggered = true
       this.emit(live, [
         {
           op: 'entry.add',
@@ -24309,13 +24390,34 @@ export class SessionManager {
       }
       this.endTurn(live, turn, 'cancelled', null)
     }, this.timings.cancelFallbackMs)
-    const cancelling = live.connection.cancel(live.record.acpSessionId)
+    const cancelling = live.connection.cancel(live.record.acpSessionId).then(() => {
+      cancelTrace.dispatchedAt = performance.now()
+      cancelTrace.dispatchOutcome = 'sent'
+      if (!turn.ended) {
+        this.deps.diagnostics.log('info', 'session cancel dispatched', {
+          sessionId: live.id,
+          acpSessionId: live.record.acpSessionId,
+          agentId: live.record.agentId,
+          cancelDispatchMs: elapsedCancelMs(cancelTrace.requestedAt, cancelTrace.dispatchedAt),
+        })
+      }
+    })
     // Suppress unhandled rejection if fallback closes the query and aborts an in-flight interrupt.
     void cancelling.catch(() => {})
     try {
       await Promise.race([cancelling, ended])
     } catch (error) {
       if (turn.ended) return
+      cancelTrace.dispatchedAt = performance.now()
+      cancelTrace.dispatchOutcome = 'failed'
+      this.deps.diagnostics.log('warn', 'session cancel dispatch failed', {
+        sessionId: live.id,
+        acpSessionId: live.record.acpSessionId,
+        agentId: live.record.agentId,
+        cancelDispatchMs: elapsedCancelMs(cancelTrace.requestedAt, cancelTrace.dispatchedAt),
+        error: error instanceof Error ? error.message : String(error),
+      })
+      turn.cancelTrace = undefined
       if (turn.fallback) clearTimeout(turn.fallback)
       turn.fallback = null
       turn.cancelRequested = false

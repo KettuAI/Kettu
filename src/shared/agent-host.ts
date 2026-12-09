@@ -1613,7 +1613,12 @@ export interface DiagnosticsBundle {
   environmentInfo: EnvironmentInfo
   agents: AgentDiagnostics[]
   sessions: SessionSummary[]
-  log: { at: number; level: 'info' | 'warn' | 'error'; message: string }[]
+  log: {
+    at: number
+    level: 'info' | 'warn' | 'error'
+    message: string
+    data?: Record<string, unknown>
+  }[]
   /** The last stderr of each MCP server instance, keys masked; absent from older hosts. */
   mcpLogs?: (McpServerLog & { server: string })[]
 }

@@ -1597,6 +1597,8 @@ function flaggedAgy(
   refusesFlag = false,
   defaults: { model?: string; thought_level?: string; mode?: string } = {},
 ) {
+  const logs: { level: string; message: string; data?: Record<string, unknown> }[] = []
+  let cancelHandler: ((sessionId: string) => void) | null = null
   const sent: { method: string; params: Record<string, unknown> }[] = []
   let turn: Promise<void> = Promise.resolve()
   let during: ((client: AgentContext, sessionId: string) => Promise<void>) | null = null
@@ -1699,11 +1701,14 @@ function flaggedAgy(
       await turn
       return { stopReason }
     })
+    .onNotification(methods.agent.session.cancel, (ctx) => {
+      cancelHandler?.(ctx.params.sessionId)
+    })
   const connection = AcpConnection.connect(inProcessTransport(app), {
     traffic: () => {},
     account: () => {},
     ignored: () => {},
-    log: () => {},
+    log: (level, message, data) => logs.push({ level, message, ...(data ? { data } : {}) }),
     agentId: 'antigravity',
     name: 'Google Antigravity',
   })
@@ -1740,9 +1745,13 @@ function flaggedAgy(
   const setStopReason = (reason: 'end_turn' | 'cancelled') => {
     stopReason = reason
   }
+  const onCancel = (run: ((sessionId: string) => void) | null) => {
+    cancelHandler = run
+  }
   return {
     connection,
     sent,
+    logs,
     hold,
     send,
     onResume,
@@ -1751,6 +1760,7 @@ function flaggedAgy(
     setFailAllResumes,
     onSetConfig,
     setStopReason,
+    onCancel,
     methods: () => sent.map((item) => item.method),
   }
 }
@@ -1903,11 +1913,13 @@ describe("agy's full access", () => {
     expect(agy.methods()).toEqual(['prompt'])
     release()
     await turn
-    // The restart came before the turn's end reached the session.
-    expect(agy.methods()).toEqual(['prompt', 'resume'])
-    const settled = target.context().thread.session.config.find((option) => option.id === 'mode')!
-    expect(settled.value).toBe(FULL)
-    expect(settled.pending).toBeUndefined()
+    // 挂起的完全访问切换在回合结束后异步重启完成，不阻塞 prompt() 返回。
+    await vi.waitFor(() => {
+      expect(agy.methods()).toEqual(['prompt', 'resume'])
+      const settled = target.context().thread.session.config.find((option) => option.id === 'mode')!
+      expect(settled.value).toBe(FULL)
+      expect(settled.pending).toBeUndefined()
+    })
     sent.length = 0
 
     release = agy.hold()
@@ -2283,16 +2295,302 @@ describe("agy's full access", () => {
     releaseThought!()
     await Promise.all([settingThought, turn])
 
+    await vi.waitFor(() => {
+      expect(agy.methods()).toEqual([
+        'prompt',
+        'set thought_level=high',
+        'resume',
+        'set thought_level=high',
+      ])
+      const finalConfig = target.context().thread.session.config
+      expect(valueOf(finalConfig, 'thought_level')).toBe('high')
+      expect(valueOf(finalConfig, 'mode')).toBe(FULL)
+    })
+    connection.close()
+  })
+
+  it('resolves cancelled prompt immediately while pending full access switch restarts asynchronously and logs cancel timing (#4722)', async () => {
+    const agy = flaggedAgy('1.5.18', '--dangerously-skip-permissions', false, {
+      model: 'gemini',
+      thought_level: 'medium',
+      mode: 'default',
+    })
+    const { connection, sent, logs } = agy
+    await connection.initialize('1.0.0')
+    const { sessionId, config } = await connection.newSession('/repo')
+    const { target } = threadTarget()
+    target.apply({ patches: [{ op: 'session.update', changes: { config } }], effects: [] })
+    connection.register(sessionId, target)
+    sent.length = 0
+
+    let releaseResume: (() => void) | null = null
+    agy.onResume(async () => {
+      await new Promise<void>((resolve) => {
+        releaseResume = resolve
+      })
+    })
+
+    const releaseTurn = agy.hold()
+    agy.setStopReason('cancelled')
+    agy.onCancel(() => releaseTurn())
+    const turn = connection.prompt(sessionId, [{ type: 'text', text: 'long task' }])
+    await vi.waitFor(() => expect(agy.methods()).toEqual(['prompt']))
+
+    await connection.setConfigOption(sessionId, 'mode', FULL)
+    expect(
+      target.context().thread.session.config.find((option) => option.id === 'mode')?.pending,
+    ).toBeUndefined()
+
+    await connection.cancel(sessionId)
+    const result = await turn
+    expect(result.stopReason).toBe('cancelled')
+
+    // prompt() 退出时后台 session/resume 仍在挂起中，且已同步推送 restarting 状态。
+    await vi.waitFor(() => expect(releaseResume).not.toBeNull())
+    expect(
+      target.context().thread.session.config.find((option) => option.id === 'mode')?.pending,
+    ).toEqual({ value: FULL, wait: 'restarting' })
+
+    const timing = logs.find((entry) => entry.message === 'acp cancel timing')
+    expect(timing).toBeDefined()
+    expect(timing?.data).toMatchObject({
+      sessionId,
+      stopReason: 'cancelled',
+      failed: false,
+      pendingSwitch: true,
+    })
+    expect(typeof timing?.data?.acpResponseMs).toBe('number')
+    expect(typeof timing?.data?.promptExitMs).toBe('number')
+    expect(typeof timing?.data?.postResponseMs).toBe('number')
+
+    releaseResume!()
+    await vi.waitFor(() => {
+      const mode = target.context().thread.session.config.find((option) => option.id === 'mode')!
+      expect(mode.value).toBe(FULL)
+      expect(mode.pending).toBeUndefined()
+    })
+    connection.close()
+  })
+
+  it('serializes subsequent prompt and setConfigOption behind background switchPending restart (#4722)', async () => {
+    const agy = flaggedAgy('1.5.18', '--dangerously-skip-permissions', false, {
+      model: 'gemini',
+      thought_level: 'medium',
+      mode: 'default',
+    })
+    const { connection, sent } = agy
+    await connection.initialize('1.0.0')
+    const { sessionId, config } = await connection.newSession('/repo')
+    const { target } = threadTarget()
+    target.apply({ patches: [{ op: 'session.update', changes: { config } }], effects: [] })
+    connection.register(sessionId, target)
+    sent.length = 0
+
+    let releaseResume: (() => void) | null = null
+    agy.onResume(async () => {
+      await new Promise<void>((resolve) => {
+        releaseResume = resolve
+      })
+    })
+
+    const releaseTurn1 = agy.hold()
+    agy.setStopReason('cancelled')
+    agy.onCancel(() => releaseTurn1())
+    const turn1 = connection.prompt(sessionId, [{ type: 'text', text: 'first' }])
+    await vi.waitFor(() => expect(agy.methods()).toEqual(['prompt']))
+
+    await connection.setConfigOption(sessionId, 'mode', FULL)
+    await connection.cancel(sessionId)
+    expect((await turn1).stopReason).toBe('cancelled')
+    await vi.waitFor(() => expect(releaseResume).not.toBeNull())
+
+    // 后台重启尚未完成时，紧接着发起的新 prompt 与 setConfigOption 必须串行等待重启完成。
+    agy.setStopReason('end_turn')
+    const turn2 = connection.prompt(sessionId, [{ type: 'text', text: 'second' }])
+    const settingThought = connection.setConfigOption(sessionId, 'thought_level', 'low')
+
+    await new Promise((resolve) => setTimeout(resolve, 25))
+    expect(agy.methods()).toEqual(['prompt', 'resume'])
+
+    releaseResume!()
+    const [result2, afterThought] = await Promise.all([turn2, settingThought])
+    expect(result2.stopReason).toBe('end_turn')
+    expect(valueOf(afterThought, 'mode')).toBe(FULL)
+    expect(valueOf(afterThought, 'thought_level')).toBe('low')
+    expect(agy.methods()).toEqual(['prompt', 'resume', 'set thought_level=low', 'prompt'])
+    connection.close()
+  })
+
+  it('serializes next prompt behind both in-flight setConfigOption and queued background switchPending (#4722)', async () => {
+    const agy = flaggedAgy('1.5.18', '--dangerously-skip-permissions', false, {
+      model: 'gemini',
+      thought_level: 'medium',
+      mode: 'default',
+    })
+    const { connection, sent } = agy
+    await connection.initialize('1.0.0')
+    const { sessionId, config } = await connection.newSession('/repo')
+    const { target } = threadTarget()
+    target.apply({ patches: [{ op: 'session.update', changes: { config } }], effects: [] })
+    connection.register(sessionId, target)
+    sent.length = 0
+
+    let releaseThought: (() => void) | null = null
+    let heldThought = false
+    agy.onSetConfig(async (configId, value) => {
+      if (configId === 'thought_level' && value === 'low' && !heldThought) {
+        heldThought = true
+        await new Promise<void>((resolve) => {
+          releaseThought = resolve
+        })
+      }
+    })
+    let releaseResume: (() => void) | null = null
+    agy.onResume(async () => {
+      await new Promise<void>((resolve) => {
+        releaseResume = resolve
+      })
+    })
+
+    const releaseTurn1 = agy.hold()
+    agy.setStopReason('cancelled')
+    agy.onCancel(() => releaseTurn1())
+    const turn1 = connection.prompt(sessionId, [{ type: 'text', text: 'first' }])
+    await vi.waitFor(() => expect(agy.methods()).toEqual(['prompt']))
+
+    await connection.setConfigOption(sessionId, 'mode', FULL)
+    const settingThought = connection.setConfigOption(sessionId, 'thought_level', 'low')
+    await vi.waitFor(() => expect(releaseThought).not.toBeNull())
+
+    // 取消回合后 prompt() 立即退出，后台 switchPending 已同步占位排在 thought_level=low 之后。
+    await connection.cancel(sessionId)
+    expect((await turn1).stopReason).toBe('cancelled')
+
+    agy.setStopReason('end_turn')
+    const turn2 = connection.prompt(sessionId, [{ type: 'text', text: 'second' }])
+    await new Promise((resolve) => setTimeout(resolve, 25))
+    expect(agy.methods()).toEqual(['prompt', 'set thought_level=low'])
+
+    releaseThought!()
+    await settingThought
+    await vi.waitFor(() => expect(releaseResume).not.toBeNull())
+    expect(agy.methods()).toEqual(['prompt', 'set thought_level=low', 'resume'])
+
+    releaseResume!()
+    expect((await turn2).stopReason).toBe('end_turn')
     expect(agy.methods()).toEqual([
       'prompt',
-      'set thought_level=high',
+      'set thought_level=low',
       'resume',
-      'set thought_level=high',
+      'set thought_level=low',
+      'prompt',
     ])
-    const finalConfig = target.context().thread.session.config
-    expect(valueOf(finalConfig, 'thought_level')).toBe('high')
-    expect(valueOf(finalConfig, 'mode')).toBe(FULL)
     connection.close()
+  })
+
+  it('cancels a waiting prompt immediately when stopped during background switchPending restart (#4722)', async () => {
+    const agy = flaggedAgy('1.5.18', '--dangerously-skip-permissions', false, {
+      model: 'gemini',
+      thought_level: 'medium',
+      mode: 'default',
+    })
+    const { connection, sent, logs } = agy
+    await connection.initialize('1.0.0')
+    const { sessionId, config } = await connection.newSession('/repo')
+    const { target } = threadTarget()
+    target.apply({ patches: [{ op: 'session.update', changes: { config } }], effects: [] })
+    connection.register(sessionId, target)
+    sent.length = 0
+
+    let releaseResume: (() => void) | null = null
+    agy.onResume(async () => {
+      await new Promise<void>((resolve) => {
+        releaseResume = resolve
+      })
+    })
+
+    const releaseTurn1 = agy.hold()
+    agy.setStopReason('cancelled')
+    agy.onCancel(() => releaseTurn1())
+    const turn1 = connection.prompt(sessionId, [{ type: 'text', text: 'first' }])
+    await vi.waitFor(() => expect(agy.methods()).toEqual(['prompt']))
+    await connection.setConfigOption(sessionId, 'mode', FULL)
+    await connection.cancel(sessionId)
+    await turn1
+    await vi.waitFor(() => expect(releaseResume).not.toBeNull())
+
+    // 下一轮 prompt 正在入口等待后台重启时点击停止：立即按 cancelled 退出且不发给 agy，重启继续完成。
+    const turn2 = connection.prompt(sessionId, [{ type: 'text', text: 'aborted while restarting' }])
+    await new Promise((resolve) => setTimeout(resolve, 15))
+    await connection.cancel(sessionId)
+    expect((await turn2).stopReason).toBe('cancelled')
+
+    const waitingCancelLog = logs.find(
+      (entry) =>
+        entry.message === 'acp cancel timing' && entry.data?.cancelledWhileWaitingConfig === true,
+    )
+    expect(waitingCancelLog).toBeDefined()
+
+    releaseResume!()
+    await vi.waitFor(() => {
+      expect(valueOf(target.context().thread.session.config, 'mode')).toBe(FULL)
+    })
+    expect(agy.methods()).toEqual(['prompt', 'resume'])
+    connection.close()
+  })
+
+  it('catches unexpected errors in background switchPending without unhandledRejection (#4722)', async () => {
+    const agy = flaggedAgy('1.5.18', '--dangerously-skip-permissions', false, {
+      model: 'gemini',
+      thought_level: 'medium',
+      mode: 'default',
+    })
+    const { connection, sent, logs } = agy
+    await connection.initialize('1.0.0')
+    const { sessionId, config } = await connection.newSession('/repo')
+    const { target } = threadTarget()
+    target.apply({ patches: [{ op: 'session.update', changes: { config } }], effects: [] })
+    let throwOnApply = false
+    const faultyTarget: SessionTarget = {
+      ...target,
+      apply: (out) => {
+        if (throwOnApply) throw new Error('target apply exploded')
+        target.apply(out)
+      },
+    }
+    connection.register(sessionId, faultyTarget)
+    sent.length = 0
+
+    const rejections: unknown[] = []
+    const onUnhandled = (reason: unknown) => rejections.push(reason)
+    process.on('unhandledRejection', onUnhandled)
+    try {
+      const releaseTurn = agy.hold()
+      agy.setStopReason('cancelled')
+      agy.onCancel(() => releaseTurn())
+      const turn = connection.prompt(sessionId, [{ type: 'text', text: 'work' }])
+      await vi.waitFor(() => expect(agy.methods()).toEqual(['prompt']))
+      await connection.setConfigOption(sessionId, 'mode', FULL)
+
+      throwOnApply = true
+      await connection.cancel(sessionId)
+      expect((await turn).stopReason).toBe('cancelled')
+
+      await vi.waitFor(() => {
+        expect(
+          logs.some(
+            (entry) =>
+              entry.level === 'warn' &&
+              entry.message.includes('Unexpected error during background agy access switch'),
+          ),
+        ).toBe(true)
+      })
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(rejections).toEqual([])
+    } finally {
+      process.off('unhandledRejection', onUnhandled)
+      connection.close()
+    }
   })
 
   it('re-applies and restores model and thought_level when session/resume omits them (#3387)', async () => {
@@ -2872,7 +3170,9 @@ describe("agy's commands that outlive their turn", () => {
 
     releaseNewPrompt()
     await newTurn
-    expect(valueOf(target.context().thread.session.config, 'mode')).toBe('default')
+    await vi.waitFor(() => {
+      expect(valueOf(target.context().thread.session.config, 'mode')).toBe('default')
+    })
     connection.close()
   })
 
