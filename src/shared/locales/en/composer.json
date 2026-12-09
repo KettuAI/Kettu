@@ -639,6 +639,14 @@
       "localTitle": "{{provider}} isn’t running",
       "localBody": "This session uses {{target}}, so messages can’t be sent right now. Start {{provider}} and try again, or switch to another model.",
       "switchModel": "Switch model"
+    },
+    "runningHandoffBlocked": {
+      "officialBoundaryTitle": "Can’t switch across official login and a provider mid-turn",
+      "officialBoundaryBody": "Switching to {{target}} requires handing off to a new native session. Wait for the current turn to finish, or start a new session.",
+      "protocolTitle": "Can’t switch across protocols mid-turn",
+      "protocolBody": "{{target}} uses a different API protocol and requires handing off to a new native session. Wait for the current turn to finish, or start a new session.",
+      "thinkingFormatTitle": "Can’t switch to this provider mid-turn",
+      "thinkingFormatBody": "{{target}} cannot read reasoning blocks from the current session and requires handing off to a new native session. Wait for the current turn to finish, or start a new session."
     }
   }
 }

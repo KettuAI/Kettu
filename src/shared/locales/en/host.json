@@ -53,6 +53,7 @@
     "cannotList": "{{agent}} cannot list its sessions",
     "notInAgent": "{{agent}} has no such session for this folder. It may have been deleted.",
     "configBetweenTurns": "{{option}} changes between turns",
+    "providerHandoffWhileRunning": "Switching across protocols or between official login and a model provider requires handing off to a new native session. Wait for the current turn to finish or start a new session.",
     "ultracodeDescription": "Workflows for big tasks",
     "fastDescription": "Faster output, uses more",
     "promptTooLarge": "The message is over 20 MB with its attachments. Remove some to send.",
@@ -232,6 +233,10 @@
       "compacting": "Context window reached its limit. Compacting context before continuing…"
     },
     "turnFailed": "The turn failed",
+    "pendingModelSwitchFailed": {
+      "title": "Could not switch to the queued model",
+      "description": "{{detail}}. Queued messages have been paused so they do not run on the previous model."
+    },
     "archivedByAgent": "{{agent}} archived this session",
     "notArchivedByAgent": {
       "title": "{{agent}} did not archive this session",

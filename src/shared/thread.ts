@@ -168,6 +168,12 @@ export interface SessionProviderView {
   protocol?: ProviderProtocol
 }
 
+/** 会话运行中预约在当前回合结束后生效的模型服务商切换目标（仅内存态，不持久化）。 */
+export interface PendingSessionProvider {
+  provider: SessionProviderView | null
+  sameProtocol: boolean
+}
+
 export interface SessionView {
   id: string // Kettu id; ACP ids are only unique per agent
   agentId: AgentId
@@ -177,6 +183,8 @@ export interface SessionView {
   title: string | null
   /** 会话选用的模型服务商；为 null 或缺省时不注入服务商覆盖。 */
   provider?: SessionProviderView | null
+  /** Ephemeral：会话运行中预约在当前回合结束后切换的模型服务商目标；无预约时为 null 或缺省。 */
+  pendingProvider?: PendingSessionProvider | null
   config: ConfigOption[]
   commands: SlashCommand[]
   usage: SessionUsage | null
