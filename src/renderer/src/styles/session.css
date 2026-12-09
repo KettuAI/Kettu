@@ -443,7 +443,7 @@
 .ks-answer .markdown {
   color: var(--thread-prose);
 }
-/* The fox's caret after the last word while the message streams. */
+/* 流式输出末尾闪烁光标：按 10fps 步进呼吸，整除 60/100/120Hz 避免连续满帧提交，并在降动效下静止。 */
 .ks-answer
   .ui-ansc[data-phase='writing']
   .markdown-chunk:last-child
@@ -461,12 +461,38 @@
   border-radius: 1.5px;
   background: var(--thread-fox);
   vertical-align: 0.1em;
-  animation: ks-caret 1s ease-in-out infinite;
+  animation: ks-caret 1s steps(10, end) infinite;
 }
 @keyframes ks-caret {
   50% {
     opacity: 0.3;
   }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ks-answer
+    .ui-ansc[data-phase='writing']
+    .markdown-chunk:last-child
+    > :is(p, h1, h2, h3, h4, h5, h6):last-child::after,
+  .ks-answer
+    .ui-ansc[data-phase='writing']
+    .markdown-chunk:last-child
+    > :is(ul, ol):last-child
+    > li:last-child::after {
+    animation: none;
+  }
+}
+:root[data-reduce-motion='always']
+  .ks-answer
+  .ui-ansc[data-phase='writing']
+  .markdown-chunk:last-child
+  > :is(p, h1, h2, h3, h4, h5, h6):last-child::after,
+:root[data-reduce-motion='always']
+  .ks-answer
+  .ui-ansc[data-phase='writing']
+  .markdown-chunk:last-child
+  > :is(ul, ol):last-child
+  > li:last-child::after {
+  animation: none;
 }
 
 /* A reply's actions, timestamp and turn duration stay quiet at rest and fade in together on hover
@@ -760,16 +786,20 @@
 .ks-status__label {
   position: relative;
 }
-/* Composited transform-only sweep (matching ToolCallCard's Glint) so active turn status avoids
-   per-frame main-thread background-position repaints while preserving the label's textContent. */
+.ks-status__label--shimmer {
+  contain: paint style;
+  isolation: isolate;
+}
+/* 运行态底部状态扫光：隔离绘制边界并同步限帧至 20fps（32 步 / 1.6s），降低高刷屏 WindowServer 重合成频次。 */
 .ks-status__glint {
   position: absolute;
   inset: 0;
+  contain: paint;
   pointer-events: none;
   user-select: none;
   mask: linear-gradient(90deg, transparent 38%, black 50%, transparent 62%) center / 300% 100%
     no-repeat;
-  animation: ks-status-glint 1.6s linear infinite;
+  animation: ks-status-glint 1.6s steps(32, end) infinite;
 }
 .ks-status__glint::after {
   content: attr(data-text);
@@ -779,7 +809,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--thread-shimmer);
-  animation: ks-status-glint-back 1.6s linear infinite;
+  animation: ks-status-glint-back 1.6s steps(32, end) infinite;
 }
 @keyframes ks-status-glint {
   from {
@@ -983,26 +1013,32 @@
   font-size: 11px;
   line-height: 18px;
 }
-/* A running step's words in ink, dimmed by a band that sweeps across each of them: the card's glint,
-   which moves by transforms alone, lays a copy of the words in the sheet's color over them, as
-   opaque as takes the ink to the faint color. */
+/* 运行中工具步骤扫光：收紧摘要框宽、隔离局部绘制边界，并与外层/内层同步限帧至 20fps（28 步 / 1.4s）。 */
 .ks-thread .ui-tcc[data-status='running'] :is(.ui-tcc__name, .ui-tcc__summary) {
   position: relative;
+  contain: paint style;
+  isolation: isolate;
   color: var(--ui-tcc-ink);
+}
+.ks-thread .ui-tcc[data-status='running'] .ui-tcc__summary {
+  max-width: fit-content;
 }
 .ks-thread .ui-tcc[data-status='running'] .ui-tcc__summary * {
   color: inherit;
 }
 .ks-thread .ui-tcc[data-status='running'] .ui-tcc__main .ui-tcc__glint {
+  contain: paint;
   mask: linear-gradient(90deg, transparent 40%, black 50%, transparent 60%) center / 250% 100%
     no-repeat;
   animation-name: ks-step-glint;
   animation-duration: 1.4s;
+  animation-timing-function: steps(28, end);
 }
 .ks-thread .ui-tcc[data-status='running'] .ui-tcc__main .ui-tcc__glint > span {
   color: color-mix(in srgb, var(--bg-app) 68%, transparent);
   animation-name: ks-step-glint-back;
   animation-duration: 1.4s;
+  animation-timing-function: steps(28, end);
 }
 
 /* The chevron at a row's end shows on hover, on focus and while the row is open. */
@@ -1334,7 +1370,16 @@
 }
 .ks-thread .ui-tcc-group__list > .ui-tcc[data-status='running'] > .ui-tcc__top::before {
   z-index: 1;
-  animation: ks-step-pulse 1.6s var(--ease-out-quint) infinite;
+  contain: strict;
+  /* 时间轴脉冲限制在 20fps 步进，并由关键帧保持前快后慢衰减手感；折叠态自动暂停。 */
+  animation: ks-step-pulse 1.6s steps(32, end) infinite;
+}
+.ks-thread
+  .ui-tcc-group:not([data-open])
+  > .ui-tcc__body
+  .ui-tcc[data-status='running']
+  > .ui-tcc__top::before {
+  animation-play-state: paused;
 }
 
 /* A step that arrives while shown: the rail draws down to it, its dot pops and its row rises. */
@@ -1532,12 +1577,21 @@
     transform: translateY(4px);
   }
 }
-/* Grows to 18 px across, clear of the row's hover well. */
+/* 扩张至 18px 直径并避让悬停背景槽；通过中间关键帧拟合 ease-out 衰减，适配 20fps 步进限帧。 */
 @keyframes ks-step-pulse {
-  from {
+  0% {
     opacity: 0.4;
+    transform: scale(1);
   }
-  to {
+  25% {
+    opacity: 0.16;
+    transform: scale(1.52);
+  }
+  55% {
+    opacity: 0.04;
+    transform: scale(1.74);
+  }
+  100% {
     opacity: 0;
     transform: scale(1.8);
   }
@@ -1626,6 +1680,9 @@
 :root[data-reduce-motion='always'] {
   & .ui-tcc__glint {
     display: none;
+  }
+  & .ui-tcc__spinner {
+    animation: none;
   }
   & .ks-thread .ui-tcc-group__list > .ui-tcc::before,
   & .ks-thread .ui-tcc-group__list > .ui-tcc > .ui-tcc__top,
@@ -4596,7 +4653,8 @@
 }
 .ks-jump[data-mark='waiting'] circle[data-cell='4'] {
   opacity: 1;
-  animation: ks-jump-beat 1.4s ease-in-out infinite;
+  /* 等待态中心点心跳按 20fps 步进限帧，避免在 100/120Hz 高刷屏上持续满帧重绘。 */
+  animation: ks-jump-beat 1.4s steps(28, end) infinite;
 }
 .ks-jump[data-mark='failed'] circle {
   fill: var(--danger);
