@@ -1,5 +1,10 @@
 import type { AgentStatus, PlanLimit, ProviderBalance } from '@shared/agent-host'
 import type { AgentId, HarnessId } from '@shared/thread'
+import {
+  collectAccountPlaces,
+  mergedAccountTitle,
+  type PlanAccountPlace,
+} from '@shared/plan-accounts'
 import { windowParts } from '@shared/plan-limits'
 import { joinPlanTier, planTier } from '@renderer/lib/plan-tier'
 import { planName } from '@shared/session-groups'
@@ -92,11 +97,7 @@ export function cardRings(limits: readonly PlanLimit[], now: number): CardRing[]
 export type CardState = 'ready' | 'reading' | 'notYet' | 'failed'
 
 /** A computer a card is on, null being this computer, and what its agent there is called. */
-export interface CardPlace {
-  hostId: string | null
-  agentId: AgentId
-  agentName: string
-}
+export type CardPlace = PlanAccountPlace
 
 /** One account's card on the Usage page, an OpenCode provider's included. */
 export interface UsageCard {
@@ -196,6 +197,19 @@ export function usageCards(
   // Unidentified cards keyed by their disambiguation group (harness, or opencode provider) so we
   // can mark cards that appear on more than one shown host with an explicit host label.
   const unidentifiedGroups: { card: UsageCard; group: string }[] = []
+  const accountPlaces = collectAccountPlaces(hosts)
+  const accountByCardKey = new Map<string, string>()
+  const agentsByAccount = new Map<string, { hostId: string | null; agent: AgentStatus }[]>()
+  for (const { hostId, agents } of hosts) {
+    for (const agent of agents) {
+      if (agent.disabled || agent.registered === false) continue
+      const account = accountKey(agent)
+      if (account === null) continue
+      const list = agentsByAccount.get(account)
+      if (list) list.push({ hostId, agent })
+      else agentsByAccount.set(account, [{ hostId, agent }])
+    }
+  }
   for (const { hostId, agents } of hosts) {
     const usedHere = used[hostId ?? ''] ?? []
     for (const agent of agents) {
@@ -253,8 +267,11 @@ export function usageCards(
       const key = account === null ? ownKey(hostId, agent.id) : accountCardKey(account)
       const same = cards.find((card) => card.key === key)
       if (same) {
-        same.places.push(place)
+        if (!same.places.some((p) => p.hostId === place.hostId && p.agentId === place.agentId)) {
+          same.places.push(place)
+        }
         same.resets = newerResets(same.resets, resetsOf(agent, hostId))
+        if ((same.balances?.length ?? 0) === 0 && balances.length > 0) same.balances = balances
         continue
       }
       const rings = cardRings(limits, now)
@@ -286,6 +303,7 @@ export function usageCards(
       }
       cards.push(card)
       if (account === null) unidentifiedGroups.push({ card, group: agent.harnessId })
+      else accountByCardKey.set(card.key, account)
     }
   }
   const hostsByGroup = new Map<string, Set<string | null>>()
@@ -301,8 +319,18 @@ export function usageCards(
     if (hostsByGroup.get(group)!.size > 1) card.showHostLabel = true
   }
   for (const card of cards) {
-    const email = card.email?.trim()
-    if (email && new Set(card.places.map((place) => place.agentName)).size > 1) card.name = email
+    const account = accountByCardKey.get(card.key)
+    if (account !== undefined) {
+      const collected = accountPlaces.get(account)
+      if (collected && collected.length > 0) card.places = collected
+      for (const sibling of agentsByAccount.get(account) ?? []) {
+        card.resets = newerResets(card.resets, resetsOf(sibling.agent, sibling.hostId))
+        if ((card.balances?.length ?? 0) === 0 && (sibling.agent.balances?.length ?? 0) > 0) {
+          card.balances = sibling.agent.balances
+        }
+      }
+    }
+    card.name = mergedAccountTitle(card.name, card.email, card.places)
   }
   const limitsOff: AgentStatus[] = []
   for (const agent of limitsOffCandidates) {
