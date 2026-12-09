@@ -2,6 +2,7 @@
 
 import type { SessionSummary } from '@shared/agent-host'
 import { botDeliveryWaits } from '@shared/bot-delivery'
+import type { BotLiveSidebarState } from '@shared/bot-sidebar-state'
 import {
   BOT_DESCRIPTION_CHARS,
   botDefaultChat,
@@ -103,6 +104,7 @@ export function botRowLine(
   bot: BotView,
   requests: readonly BotRequest[],
   now: number = Date.now(),
+  live?: BotLiveSidebarState,
 ): BotLine {
   const isTodayFailed = (r: BotRequest) =>
     r.status === 'failed' && sameLocalDay(r.endedAt ?? r.updatedAt, now)
@@ -126,21 +128,30 @@ export function botRowLine(
   const waiting = newest(
     activeRows.filter((r) => r.status === 'waiting_user' || isWaitingDelivery(r)),
   )
-  if (waiting || bot.needsYouCount > workAskingCount) {
-    return { kind: 'needs', title: waiting?.waitingTitle ?? waiting?.title ?? null }
+  if (waiting || bot.needsYouCount > workAskingCount || (live && live.liveWaitingCount > 0)) {
+    return {
+      kind: 'needs',
+      title: waiting?.waitingTitle ?? waiting?.title ?? live?.waitingWorkflowTitle ?? null,
+    }
   }
 
   const working = activeRows.filter((r) => r.status === 'running' || r.status === 'received')
   if (bot.paused) return { kind: 'paused', finishing: working.length }
   const queued = activeRows.filter((r) => r.status === 'queued')
-  if (working.length > 0 || queued.length > 0 || bot.status === 'running') {
+  if (working.length > 0 || queued.length > 0 || bot.status === 'running' || live?.isLiveWorking) {
     // 仅当全部进行中的任务都落在同一台远端主机上时才附带电脑名。
     const away = working.length > 0 && working.every((r) => r.targetHostId !== null)
     const sameHost = away && working.every((r) => r.targetHostId === working[0]!.targetHostId)
+    const workingCount = Math.max(working.length, live?.liveWorkingCount ?? 0)
     return {
       kind: 'working',
-      title: working.length === 1 && queued.length === 0 ? working[0]!.title : null,
-      working: working.length,
+      title:
+        working.length === 1 && queued.length === 0
+          ? working[0]!.title
+          : working.length === 0 && queued.length === 0
+            ? (live?.singleWorkflowTitle ?? null)
+            : null,
+      working: workingCount,
       queued: queued.length,
       host: sameHost ? hostOf(working[0]!) : null,
     }
@@ -324,6 +335,7 @@ export function botStatus(
   tree: Parameters<typeof collapsedFolderStatus>[0],
   unreadState: Pick<BotUnreadState, 'hasUnread'>,
   away: boolean,
+  live?: BotLiveSidebarState,
 ): RowStatus {
   const work = collapsedFolderStatus(tree, { collapsed: true, away })?.row
   if (away) {
@@ -338,10 +350,12 @@ export function botStatus(
     }
   }
   return {
-    waiting: Math.max(work?.waiting ?? 0, bot.needsYouCount),
+    waiting: Math.max(work?.waiting ?? 0, bot.needsYouCount, live?.liveWaitingCount ?? 0),
     failed: work?.failed ?? false,
     // 已暂停的 Bot 头像自显暂停态，主状态不再显示运行中。
-    running: !bot.paused && ((work?.running ?? false) || bot.status === 'running'),
+    running:
+      !bot.paused &&
+      ((work?.running ?? false) || bot.status === 'running' || Boolean(live?.isLiveWorking)),
     interrupted: work?.interrupted ?? false,
     background: null,
     starting: work?.starting ?? false,

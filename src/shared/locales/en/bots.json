@@ -54,6 +54,7 @@
     "pendingHost": "{{count}} pending offline",
     "subReady": "Ready",
     "subNeedsYou": "{{count}} waiting for you",
+    "openNeedsYou": "Show items needing you",
     "subWorking": "{{count}} working",
     "runningCount_one": "{{count}} Bot session running",
     "runningCount_other": "{{count}} Bot sessions running",
@@ -698,6 +699,8 @@
     "noSsh": "Kettu holds no SSH servers on {{home}} yet.",
     "openSsh": "Add it in Settings › SSH servers",
     "chooseFolder": "Choose a folder that isn't a project…",
+    "folderComputer": "Computer",
+    "folderBrowse": "Browse…",
     "folderPath": "Folder path on {{host}}",
     "folderAdd": "Add folder",
     "newLevel": "New ones get",
@@ -742,6 +745,31 @@
   },
   "manage": {
     "title": "{{name}}'s settings",
+    "tocLabel": "Settings sections",
+    "sections": {
+      "role": "Role",
+      "model": "Model",
+      "access": "Access",
+      "callers": "Who can call it",
+      "notifications": "Notifications",
+      "limits": "Limits",
+      "computer": "Computer",
+      "lifecycle": "Pause or delete"
+    },
+    "sectionSubs": {
+      "role": "Every job {{name}} starts begins with this.",
+      "model": "Default engine and chat level for new chats; each chat can switch in its tray.",
+      "access": "Only what’s listed here can be touched; for anything else {{name}} asks first.",
+      "callers": "Control who, which channels, webhooks, routines, and Bots can reach {{name}}.",
+      "notifications": "Choose when {{name}} notifies you.",
+      "limits": "Optional guardrails; unlimited by default.",
+      "computer": "Where {{name}}’s memory, workspace, and chats live.",
+      "lifecycle": "Pause new work, export a backup, or permanently delete {{name}}."
+    },
+    "pendingGrants": "Pending access requests",
+    "exportTitle": "Export {{name}}",
+    "exportHint": "Save its chats, memory, role, and workspace as a .zip backup.",
+    "export": "Export…",
     "pages": {
       "brain": "Role & Brain",
       "access": "Access & Limits",
@@ -1479,6 +1507,24 @@
     "resize": "Resize browser panel",
     "newTab": "New tab",
     "closeTab": "Close tab"
+  },
+  "needsYou": {
+    "clearDismissible": "Clear dismissible",
+    "clearDismissibleHint": "Archive failed and timed-out reminders only; active approvals stay untouched",
+    "clearedUndo_one": "Cleared {{count}} dismissible reminder · kept in Work record",
+    "clearedUndo_other": "Cleared {{count}} dismissible reminders · kept in Work record",
+    "chatWaitingDesc_one": "Waiting for your answer in this chat",
+    "chatWaitingDesc_other": "{{count}} items waiting for your answer in this chat",
+    "kinds": {
+      "waiting": "Needs approval",
+      "interrupted": "Interrupted",
+      "delivery": "Delivery",
+      "timeout": "Timed out",
+      "failed": "Failed",
+      "grant": "Access request",
+      "workflow": "Workflow",
+      "chat": "Chat"
+    }
   },
   "openTarget": {
     "diffReadOnly": "Read-only",

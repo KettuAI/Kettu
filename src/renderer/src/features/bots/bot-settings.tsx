@@ -1,4 +1,4 @@
-// Bot 四栏配置中心（主区展示）：角色与大脑 / 授权与边界 / 入口与触发 / 运行与系统，所改即保存。
+// One-page Bot settings with a sticky left table of contents (A3 layout, #4661, #3724).
 
 import {
   useCallback,
@@ -16,10 +16,18 @@ import {
   BubbleChatIcon,
   Cancel01Icon,
   Clock01Icon,
+  Download04Icon,
   Edit02Icon,
+  File01Icon,
   FolderOpenIcon,
   LaptopIcon,
+  Link01Icon,
+  Notification01Icon,
+  PauseIcon,
+  ServerStack02Icon,
   Shield01Icon,
+  SlidersHorizontalIcon,
+  SparklesIcon,
   SquareLock01Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
@@ -31,17 +39,27 @@ import {
   BOT_TERMINAL_STATUSES,
   DEFAULT_BOT_CHAT_LEVEL,
   DEFAULT_BOT_LIMITS,
+  botChats,
   normalizeBotCollab,
   normalizeBotNotify,
   type BotAvatar as BotAvatarSpec,
   type BotChanges,
   type BotGrant,
+  type BotGrantAsk,
   type BotHandoffView,
   type BotHostTarget,
   type BotNotify,
+  type BotTargetAccessDecision,
   type BotView,
 } from '@shared/bots'
+import {
+  BOT_SETTINGS_SECTIONS,
+  pickActiveSettingsSection,
+  resolveBotSettingsSection,
+  type BotSettingsSectionId,
+} from '@shared/bot-settings-sections'
 import { TIME_LIMITS, type TimeLimitMinutes } from '@shared/routines'
+import type { BotSshAccessDecision } from '@shared/thread'
 import { Dropdown, Icon, Popover } from '@renderer/components/affect/app-shell'
 import {
   AlertDialog,
@@ -53,17 +71,19 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@renderer/components/ui/tabs'
 import { toast } from '@renderer/components/ui/toast'
 import { minutesLabel, scheduleWords } from '@renderer/features/routines/model'
 import { Markdown } from '@renderer/features/session/markdown'
 import { TurnDots } from '@renderer/features/session/turn-dots'
+import { useEntry } from '@renderer/features/session/use-thread'
 import { DangerButton, Pill, SetButton, SettingSwitch } from '@renderer/features/settings/controls'
 import { EmptyRow, GroupLabel, GroupNote, RowGroup } from '@renderer/features/settings/rows'
 import { ensureBotHostRoute } from '@renderer/lib/bot-ui-state'
-import { errorMessage } from '@renderer/lib/host'
 import { mediumAgo, storageBytes } from '@renderer/lib/format'
+import { errorMessage, host } from '@renderer/lib/host'
+import { onHost } from '@renderer/lib/host-paths'
 import { fileManagerName, isWeb } from '@renderer/lib/platform'
+import { useNow } from '@renderer/lib/use-now'
 import { useBackLayersStore } from '@renderer/stores/back-layers'
 import { openBotColumn } from '@renderer/stores/bot-panel'
 import { useBotsStore } from '@renderer/stores/bots'
@@ -71,20 +91,15 @@ import { useOverlayStore } from '@renderer/stores/overlays'
 import { useRoutinesStore } from '@renderer/stores/routines'
 import {
   closeBotManage,
-  normalizeBotManagePage,
-  openBotManage,
   openMarketplace,
   openNewSession,
   openRoutine,
+  openSession,
   type BotManagePage,
-  type BotManageTab,
 } from '@renderer/stores/view'
 import { AgentModelPicker } from './agent-model-picker'
 import { AvatarPicker, type PendingAvatarUpload } from './avatar-picker'
 import { BotAvatar } from './bot-avatar'
-import { formatBotCreator } from './bot-provenance'
-import { BotSettingsStyles } from './bot-settings-styles'
-import { DeleteBotDialog } from './delete-bot-dialog'
 import {
   mergeGrants,
   summaryOf,
@@ -92,8 +107,11 @@ import {
   useBotTargets,
   useSshServers,
 } from './bot-page-model'
+import { formatBotCreator } from './bot-provenance'
+import { BotSettingsStyles } from './bot-settings-styles'
 import { ChannelEntryPage, ChannelEntryRows, Fact, PlainRow, Section } from './channel-entries'
 import { isPrivateEntry, usesChannel } from './channel-view'
+import { DeleteBotDialog } from './delete-bot-dialog'
 import { AddGrantRow, GrantRow, GrantsCard, LevelMenu } from './grant-rows'
 import { RoleEditor } from './new-bot-page'
 import {
@@ -105,7 +123,22 @@ import {
 } from './webhook-entries'
 import './bot-pages.css'
 
-const PAGES: BotManageTab[] = ['brain', 'access', 'triggers', 'system']
+const SECTION_ICON: Record<BotSettingsSectionId, typeof File01Icon> = {
+  role: File01Icon,
+  model: SparklesIcon,
+  access: Shield01Icon,
+  callers: Link01Icon,
+  notifications: Notification01Icon,
+  limits: SlidersHorizontalIcon,
+  computer: LaptopIcon,
+  lifecycle: PauseIcon,
+}
+
+type EntryView =
+  | { kind: 'list' }
+  | { kind: 'channel'; key: string }
+  | { kind: 'hook'; id: string }
+  | { kind: 'new-hook' }
 
 function isEditable(target: EventTarget | null): boolean {
   const el = target as HTMLElement | null
@@ -113,9 +146,15 @@ function isEditable(target: EventTarget | null): boolean {
   return el.isContentEditable || el.tagName === 'INPUT' || el.tagName === 'TEXTAREA'
 }
 
+function prefersReducedMotion(): boolean {
+  if (typeof window === 'undefined') return true
+  if (document.documentElement.dataset.reduceMotion === 'always') return true
+  return window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false
+}
+
 /**
- * Bot 四栏配置中心：顶部可就地编辑身份并快捷暂停/恢复，下方按「角色与大脑 / 授权与边界 /
- * 入口与触发 / 运行与系统」组织全部配置，所改即保存。
+ * One scrolling Bot settings page with a sticky left table of contents (A3 layout).
+ * Maps legacy `openBotManage(botId, page)` tab names cleanly onto their matching section anchor.
  */
 export default function BotSettings({ botId, page }: { botId: string; page: BotManagePage }) {
   const { t } = useTranslation('bots')
@@ -124,20 +163,103 @@ export default function BotSettings({ botId, page }: { botId: string; page: BotM
   const homeName = useHomeName(botId)
   const targets = useBotTargets(home)
   const entryCount = useEntryCount(bot)
-  const activeTab = normalizeBotManagePage(page)
+  const initialSection = resolveBotSettingsSection(page)
 
-  // 按 Esc 返回对话（输入中或存在浮层/弹窗时不拦截）。
+  const [activeSection, setActiveSection] = useState<BotSettingsSectionId>(initialSection)
+  const [entryView, setEntryView] = useState<EntryView>({ kind: 'list' })
+  const [madeSecret, setMadeSecret] = useState<MadeSecret | null>(null)
+
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const sectionRefs = useRef<Partial<Record<BotSettingsSectionId, HTMLElement | null>>>({})
+  const scrollLockRef = useRef<{ target: BotSettingsSectionId; until: number } | null>(null)
+
+  const setSectionRef = useCallback(
+    (id: BotSettingsSectionId) => (node: HTMLElement | null) => {
+      sectionRefs.current[id] = node
+    },
+    [],
+  )
+
+  const scrollToSection = useCallback((id: BotSettingsSectionId, instant = false) => {
+    setActiveSection(id)
+    const node = sectionRefs.current[id]
+    const scroller = scrollRef.current
+    if (!node || !scroller) return
+    const behavior: ScrollBehavior = instant || prefersReducedMotion() ? 'auto' : 'smooth'
+    scrollLockRef.current = { target: id, until: Date.now() + (behavior === 'smooth' ? 500 : 80) }
+    const scrollerRect = scroller.getBoundingClientRect()
+    const nodeRect = node.getBoundingClientRect()
+    const targetTop = Math.max(0, scroller.scrollTop + (nodeRect.top - scrollerRect.top) - 16)
+    scroller.scrollTo({ top: targetTop, behavior })
+  }, [])
+
+  // Honor external `openBotManage(botId, page)` navigation by scrolling straight to the mapped section.
+  const prevPageRef = useRef<{ botId: string; page: BotManagePage } | null>(null)
+  useEffect(() => {
+    if (entryView.kind !== 'list') return
+    const target = resolveBotSettingsSection(page)
+    const prev = prevPageRef.current
+    prevPageRef.current = { botId, page }
+    if (prev && prev.botId === botId && prev.page === page) return
+    setActiveSection(target)
+    if (target === 'role' && !prev) return
+    const raf = window.requestAnimationFrame(() => scrollToSection(target, !prev))
+    return () => window.cancelAnimationFrame(raf)
+  }, [botId, page, entryView.kind, scrollToSection])
+
+  // Track the visible section on scroll for live left-TOC highlight.
+  useEffect(() => {
+    if (entryView.kind !== 'list') return
+    const scroller = scrollRef.current
+    if (!scroller) return
+    let frame = 0
+    const sync = () => {
+      frame = 0
+      const lock = scrollLockRef.current
+      if (lock && Date.now() < lock.until) return
+      scrollLockRef.current = null
+      const scrollerRect = scroller.getBoundingClientRect()
+      const offsets = BOT_SETTINGS_SECTIONS.flatMap((id) => {
+        const el = sectionRefs.current[id]
+        return el ? [{ id, top: el.getBoundingClientRect().top - scrollerRect.top }] : []
+      })
+      const atBottom =
+        scroller.scrollTop > 0 &&
+        scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 16
+      const next = pickActiveSettingsSection(offsets, { anchorOffset: 96, atBottom })
+      setActiveSection((prev) => (prev === next ? prev : next))
+    }
+    const onScroll = () => {
+      if (frame === 0) frame = window.requestAnimationFrame(sync)
+    }
+    scroller.addEventListener('scroll', onScroll, { passive: true })
+    return () => {
+      scroller.removeEventListener('scroll', onScroll)
+      if (frame !== 0) window.cancelAnimationFrame(frame)
+    }
+  }, [entryView.kind, botId])
+
+  const backToCallers = useCallback(() => {
+    setEntryView({ kind: 'list' })
+    window.requestAnimationFrame(() => scrollToSection('callers', true))
+  }, [scrollToSection])
+
+  // Esc steps back from a channel/webhook sub-page first, then returns to chat.
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented || isEditable(event.target)) return
       if (Object.keys(useOverlayStore.getState().dismissible).length > 0) return
       if (Object.keys(useBackLayersStore.getState().layers).length > 0) return
       event.preventDefault()
-      closeBotManage()
+      if (entryView.kind !== 'list') {
+        backToCallers()
+      } else {
+        closeBotManage()
+      }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [])
+  }, [entryView.kind, backToCallers])
 
   if (!bot) {
     return (
@@ -148,45 +270,223 @@ export default function BotSettings({ botId, page }: { botId: string; page: BotM
       </div>
     )
   }
-  const grants = Array.isArray(bot.grants) ? bot.grants : []
-  const counts: Partial<Record<BotManageTab, number>> = {
-    access: grants.length,
-    triggers: entryCount,
+
+  const secretDialog = <WebhookSecretDialog made={madeSecret} onClose={() => setMadeSecret(null)} />
+
+  if (entryView.kind !== 'list') {
+    return (
+      <div className="kbs-scroll">
+        <BotSettingsStyles />
+        <div className="kettu-settings kbs">
+          <div className="ui-as-page ui-sg ui-ss ui-sm ui-spf kettu-settings__body kbm">
+            {entryView.kind === 'channel' && (
+              <ChannelEntryPage
+                bot={bot}
+                channelKey={entryView.key}
+                homeName={homeName}
+                onBack={backToCallers}
+              />
+            )}
+            {entryView.kind === 'hook' && (
+              <WebhookPage
+                bot={bot}
+                hookId={entryView.id}
+                homeName={homeName}
+                onBack={backToCallers}
+                onSecret={setMadeSecret}
+              />
+            )}
+            {entryView.kind === 'new-hook' && (
+              <NewWebhookPage
+                bot={bot}
+                homeName={homeName}
+                onBack={backToCallers}
+                onCreated={(next) => {
+                  setEntryView({ kind: 'list' })
+                  setMadeSecret(next)
+                  window.requestAnimationFrame(() => scrollToSection('callers', true))
+                }}
+              />
+            )}
+          </div>
+        </div>
+        {secretDialog}
+      </div>
+    )
   }
+
+  const grants = Array.isArray(bot.grants) ? bot.grants : []
+  const pendingGrantCount = bot.grantAsks?.length ?? 0
+  const tocCounts: Partial<Record<BotSettingsSectionId, number>> = {
+    access: grants.length + pendingGrantCount,
+    callers: entryCount,
+  }
+
   return (
-    <div className="kbs-scroll">
+    <div ref={scrollRef} className="kbs-scroll kbs-scroll--onepage">
       <BotSettingsStyles />
-      <div className="kettu-settings kbs">
-        <div className="ui-as-page ui-sg ui-ss ui-sm ui-spf kettu-settings__body kbm">
-          <button type="button" className="kbs-back" onClick={closeBotManage}>
-            <Icon icon={ArrowLeft01Icon} size={15} />
-            {t('manage.backToChat')}
-          </button>
-          <BotIdentity bot={bot} homeName={homeName} />
-          <Tabs
-            value={activeTab}
-            onValueChange={(next) => openBotManage(botId, next as BotManageTab)}
-          >
-            <div className="kbs-tabbar">
-              <TabsList variant="line" aria-label={t('manage.title', { name: bot.name })}>
-                {PAGES.map((id) => (
-                  <TabsTrigger key={id} value={id}>
-                    {t(`manage.pages.${id}`)}
-                    {(counts[id] ?? 0) > 0 && <span className="kbs-tabs__count">{counts[id]}</span>}
-                  </TabsTrigger>
-                ))}
-              </TabsList>
+      <div className="kettu-settings kbs kbs--onepage">
+        <div className="ui-as-page ui-sg ui-ss ui-sm ui-spf kbs-shell kbm">
+          <aside className="kbs-toc" aria-label={t('manage.title', { name: bot.name })}>
+            <button type="button" className="kbs-back kbs-toc__back" onClick={closeBotManage}>
+              <Icon icon={ArrowLeft01Icon} size={15} />
+              <span>{t('manage.backToChat')}</span>
+            </button>
+            <div className="kbs-toc__who">
+              <BotAvatar
+                avatar={bot.avatar}
+                name={bot.name}
+                botId={bot.id}
+                size={32}
+                status={bot.paused ? 'paused' : undefined}
+              />
+              <div className="kbs-toc__who-text">
+                <b className="truncate">{bot.name}</b>
+                <span className="truncate">
+                  @{bot.handle} · {homeName}
+                </span>
+              </div>
             </div>
-            <TabsContent value={activeTab} key={activeTab}>
-              {activeTab === 'brain' && <BrainPage bot={bot} home={home} />}
-              {activeTab === 'access' && <AccessPage bot={bot} home={home} targets={targets} />}
-              {activeTab === 'triggers' && <TriggersPage bot={bot} homeName={homeName} />}
-              {activeTab === 'system' && <SystemPage bot={bot} home={home} homeName={homeName} />}
-            </TabsContent>
-          </Tabs>
+            <nav className="kbs-toc__nav" aria-label={t('manage.tocLabel')}>
+              {BOT_SETTINGS_SECTIONS.map((id) => {
+                const count = tocCounts[id] ?? 0
+                const isActive = activeSection === id
+                return (
+                  <div key={id} className="kbs-toc__entry">
+                    {id === 'lifecycle' && <hr className="kbs-toc__sep" />}
+                    <button
+                      type="button"
+                      className="kbs-toc__item"
+                      data-active={isActive ? '' : undefined}
+                      aria-current={isActive ? 'location' : undefined}
+                      onClick={() => scrollToSection(id)}
+                    >
+                      <Icon icon={SECTION_ICON[id]} size={15} />
+                      <span className="kbs-toc__label">{t(`manage.sections.${id}`)}</span>
+                      {count > 0 && <span className="kbs-toc__count">{count}</span>}
+                    </button>
+                  </div>
+                )
+              })}
+            </nav>
+          </aside>
+
+          <div className="kbs-content">
+            <SettingsAnchorSection
+              id="role"
+              sectionRef={setSectionRef('role')}
+              title={t('manage.sections.role')}
+              subtitle={t('manage.sectionSubs.role', { name: bot.name })}
+              first
+            >
+              <RoleSection bot={bot} homeName={homeName} />
+            </SettingsAnchorSection>
+
+            <SettingsAnchorSection
+              id="model"
+              sectionRef={setSectionRef('model')}
+              title={t('manage.sections.model')}
+              subtitle={t('manage.sectionSubs.model')}
+            >
+              <ModelSection bot={bot} home={home} />
+            </SettingsAnchorSection>
+
+            <SettingsAnchorSection
+              id="access"
+              sectionRef={setSectionRef('access')}
+              title={t('manage.sections.access')}
+              subtitle={t('manage.sectionSubs.access', { name: bot.name })}
+            >
+              <AccessSection bot={bot} home={home} targets={targets} />
+            </SettingsAnchorSection>
+
+            <SettingsAnchorSection
+              id="callers"
+              sectionRef={setSectionRef('callers')}
+              title={t('manage.sections.callers')}
+              subtitle={t('manage.sectionSubs.callers', { name: bot.name })}
+            >
+              <CallersSection
+                bot={bot}
+                homeName={homeName}
+                onOpenChannel={(key) => setEntryView({ kind: 'channel', key })}
+                onOpenHook={(id) => setEntryView({ kind: 'hook', id })}
+                onNewHook={() => setEntryView({ kind: 'new-hook' })}
+              />
+            </SettingsAnchorSection>
+
+            <SettingsAnchorSection
+              id="notifications"
+              sectionRef={setSectionRef('notifications')}
+              title={t('manage.sections.notifications')}
+              subtitle={t('manage.sectionSubs.notifications', { name: bot.name })}
+            >
+              <NotificationsSection bot={bot} />
+            </SettingsAnchorSection>
+
+            <SettingsAnchorSection
+              id="limits"
+              sectionRef={setSectionRef('limits')}
+              title={t('manage.sections.limits')}
+              subtitle={t('manage.sectionSubs.limits')}
+            >
+              <LimitsSection bot={bot} />
+            </SettingsAnchorSection>
+
+            <SettingsAnchorSection
+              id="computer"
+              sectionRef={setSectionRef('computer')}
+              title={t('manage.sections.computer')}
+              subtitle={t('manage.sectionSubs.computer', { name: bot.name })}
+            >
+              <ComputerSection bot={bot} home={home} homeName={homeName} />
+            </SettingsAnchorSection>
+
+            <SettingsAnchorSection
+              id="lifecycle"
+              sectionRef={setSectionRef('lifecycle')}
+              title={t('manage.sections.lifecycle')}
+              subtitle={t('manage.sectionSubs.lifecycle', { name: bot.name })}
+            >
+              <LifecycleSection bot={bot} />
+            </SettingsAnchorSection>
+          </div>
         </div>
       </div>
+      {secretDialog}
     </div>
+  )
+}
+
+function SettingsAnchorSection({
+  id,
+  sectionRef,
+  title,
+  subtitle,
+  first = false,
+  children,
+}: {
+  id: BotSettingsSectionId
+  sectionRef: (node: HTMLElement | null) => void
+  title: string
+  subtitle?: string
+  first?: boolean
+  children: ReactNode
+}) {
+  return (
+    <section
+      ref={sectionRef}
+      id={`bot-settings-${id}`}
+      data-settings-section={id}
+      aria-labelledby={`bot-settings-heading-${id}`}
+      className={first ? 'kbs-sec kbs-sec--first' : 'kbs-sec'}
+    >
+      <header className="kbs-sec__head">
+        <h2 id={`bot-settings-heading-${id}`}>{title}</h2>
+        {subtitle && <p className="kbs-sec__sub">{subtitle}</p>}
+      </header>
+      <div className="k-groups">{children}</div>
+    </section>
   )
 }
 
@@ -227,7 +527,7 @@ function useBotRoutines(botId: string | undefined) {
   )
 }
 
-/** 「入口与触发」标签角标统计：已接入外部渠道 + Webhook + 定时任务。 */
+/** 「谁能叫它」目录计数：已接入外部渠道 + Webhook + 定时任务。 */
 function useEntryCount(bot: BotView | undefined): number {
   const channels = useBotChannels(bot?.id ?? '')
   const routines = useBotRoutines(bot?.id)
@@ -236,11 +536,6 @@ function useEntryCount(bot: BotView | undefined): number {
     (channel) => usesChannel(bot, channel) && !isPrivateEntry(bot, channel),
   ).length
   return outside + (bot.webhooks?.length ?? 0) + routines.length
-}
-
-/** 标签页下方一行概要引导文案。 */
-function Lede({ children }: { children: ReactNode }) {
-  return <p className="ui-as-page-sub k-page-sub kbs-lede">{children}</p>
 }
 
 /** Bot 实时工作状态标。 */
@@ -266,9 +561,57 @@ function BotState({ bot }: { bot: BotView }) {
   )
 }
 
-/**
- * 配置页顶部身份头：就地编辑头像、名称与 @代号，展示所在主机、实时状态及快捷暂停/恢复按钮。
- */
+// ---------- 1. Role (Identity + ROLE.md) ----------
+
+const DELIVERY_HEADING = /交付|deliver/i
+
+function textOf(node: ReactNode): string {
+  if (typeof node === 'string' || typeof node === 'number') return String(node)
+  if (Array.isArray(node)) return node.map(textOf).join('')
+  return ''
+}
+
+function RoleHeading({
+  as: Tag,
+  slot,
+  children,
+  className,
+  id,
+}: { as: 'h1' | 'h2' | 'h3'; slot: string } & ComponentProps<'h2'>) {
+  const { t } = useTranslation('bots')
+  return (
+    <Tag data-streamdown={slot} className={className} id={id}>
+      {children}
+      {DELIVERY_HEADING.test(textOf(children)) && (
+        <>
+          {' '}
+          <Pill tone="primary">{t('manage.deliveryTag')}</Pill>
+        </>
+      )}
+    </Tag>
+  )
+}
+
+type HeadingProps = ComponentProps<'h2'> & ExtraProps
+
+const ROLE_COMPONENTS = {
+  h1: ({ children, className, id }: HeadingProps) => (
+    <RoleHeading as="h1" slot="heading-1" className={className} id={id}>
+      {children}
+    </RoleHeading>
+  ),
+  h2: ({ children, className, id }: HeadingProps) => (
+    <RoleHeading as="h2" slot="heading-2" className={className} id={id}>
+      {children}
+    </RoleHeading>
+  ),
+  h3: ({ children, className, id }: HeadingProps) => (
+    <RoleHeading as="h3" slot="heading-3" className={className} id={id}>
+      {children}
+    </RoleHeading>
+  ),
+}
+
 function BotIdentity({ bot, homeName }: { bot: BotView; homeName: string }) {
   const { t, i18n } = useTranslation('bots')
   const save = useSave(bot.id)
@@ -276,10 +619,21 @@ function BotIdentity({ bot, homeName }: { bot: BotView; homeName: string }) {
   const setPaused = useBotsStore((s) => s.setPaused)
   const uploadAvatar = useBotsStore((s) => s.uploadAvatar)
   const [name, setName] = useState(bot.name)
+  const [seenName, setSeenName] = useState(bot.name)
   const [handle, setHandle] = useState(bot.handle)
+  const [seenHandle, setSeenHandle] = useState(bot.handle)
   const [avatarOpen, setAvatarOpen] = useState(false)
   const [upload, setUpload] = useState<PendingAvatarUpload | null>(null)
   const provenance = formatBotCreator(bot, botsById, t, i18n.language)
+
+  if (bot.name !== seenName) {
+    setSeenName(bot.name)
+    setName(bot.name)
+  }
+  if (bot.handle !== seenHandle) {
+    setSeenHandle(bot.handle)
+    setHandle(bot.handle)
+  }
 
   const saveName = () => {
     const next = name.trim()
@@ -414,69 +768,16 @@ function BotIdentity({ bot, homeName }: { bot: BotView; homeName: string }) {
   )
 }
 
-// ---------- 1. 角色与大脑 (Brain) ----------
-
-const DELIVERY_HEADING = /交付|deliver/i
-
-function textOf(node: ReactNode): string {
-  if (typeof node === 'string' || typeof node === 'number') return String(node)
-  if (Array.isArray(node)) return node.map(textOf).join('')
-  return ''
-}
-
-/** 识别 ROLE.md 中的交付规则标题，标记蓝色「交付规则」胶囊。 */
-function RoleHeading({
-  as: Tag,
-  slot,
-  children,
-  className,
-  id,
-}: { as: 'h1' | 'h2' | 'h3'; slot: string } & ComponentProps<'h2'>) {
-  const { t } = useTranslation('bots')
-  return (
-    <Tag data-streamdown={slot} className={className} id={id}>
-      {children}
-      {DELIVERY_HEADING.test(textOf(children)) && (
-        <>
-          {' '}
-          <Pill tone="primary">{t('manage.deliveryTag')}</Pill>
-        </>
-      )}
-    </Tag>
-  )
-}
-
-type HeadingProps = ComponentProps<'h2'> & ExtraProps
-
-const ROLE_COMPONENTS = {
-  h1: ({ children, className, id }: HeadingProps) => (
-    <RoleHeading as="h1" slot="heading-1" className={className} id={id}>
-      {children}
-    </RoleHeading>
-  ),
-  h2: ({ children, className, id }: HeadingProps) => (
-    <RoleHeading as="h2" slot="heading-2" className={className} id={id}>
-      {children}
-    </RoleHeading>
-  ),
-  h3: ({ children, className, id }: HeadingProps) => (
-    <RoleHeading as="h3" slot="heading-3" className={className} id={id}>
-      {children}
-    </RoleHeading>
-  ),
-}
-
-/** Role and Brain settings tab: default chat engine and ROLE.md document. */
-function BrainPage({ bot, home }: { bot: BotView; home: string | null }) {
+function RoleSection({ bot, homeName }: { bot: BotView; homeName: string }) {
   const { t } = useTranslation('bots')
   const save = useSave(bot.id)
-
   const currentRole = bot.roleMarkdown ?? ''
   const [editing, setEditing] = useState(false)
   const [role, setRole] = useState(currentRole)
   const [roleConflict, setRoleConflict] = useState(false)
   const baseRoleHashRef = useRef<string | undefined>(bot.roleHash)
   const savingRoleRef = useRef<Promise<boolean> | null>(null)
+
   const saveRole = async (): Promise<boolean> => {
     if (role === currentRole) {
       setRoleConflict(false)
@@ -504,6 +805,7 @@ function BrainPage({ bot, home }: { bot: BotView; home: string | null }) {
     savingRoleRef.current = pending
     return pending
   }
+
   const lines = currentRole.trim() ? currentRole.trim().split('\n').length : 0
   const facts = [
     ...(bot.roleChangedAt ? [t('manage.roleChanged', { when: mediumAgo(bot.roleChangedAt) })] : []),
@@ -512,113 +814,256 @@ function BrainPage({ bot, home }: { bot: BotView; home: string | null }) {
 
   return (
     <>
-      <Lede>{t('manage.brainSub', { name: bot.name })}</Lede>
-      <div className="k-groups">
-        <Section label={t('manage.brainEngine')} foot={t('manage.brainModeFoot')}>
-          <PlainRow name={t('manage.agentAndModel')} line={t('manage.chatAgentHint')}>
-            <AgentModelPicker
-              hostId={home}
-              owner={bot.name}
-              value={{ agentId: bot.agentId, model: bot.model, effort: bot.effort }}
-              onChange={(next) => void save(next)}
-              side="bottom"
-              align="end"
-              className="kbs-agent-field"
-            />
-          </PlainRow>
-          <PlainRow name={t('manage.chatLevel')} line={t('manage.chatLevelHint')}>
-            <LevelMenu
-              label={t('manage.chatLevel')}
-              value={bot.chatLevel ?? DEFAULT_BOT_CHAT_LEVEL}
-              levels={BOT_GRANT_LEVELS}
-              words={(level) => t(`grants.levels.${level}`)}
-              onChange={(chatLevel) => void save({ chatLevel })}
-            />
-          </PlainRow>
-        </Section>
-
-        <section aria-label="ROLE.md" className="k-group">
-          <GroupLabel
-            group={{
-              id: 'role',
-              label: 'ROLE.md',
-              description: facts,
-              actions: editing ? (
-                <>
-                  {roleConflict && (
-                    <SetButton
-                      onClick={() => {
-                        setRole(currentRole)
-                        baseRoleHashRef.current = bot.roleHash
-                        setRoleConflict(false)
-                        setEditing(false)
-                      }}
-                    >
-                      {t('create.cancel')}
-                    </SetButton>
-                  )}
+      <BotIdentity bot={bot} homeName={homeName} />
+      <section aria-label="ROLE.md" className="k-group">
+        <GroupLabel
+          group={{
+            id: 'role-doc',
+            label: 'ROLE.md',
+            description: facts,
+            actions: editing ? (
+              <>
+                {roleConflict && (
                   <SetButton
-                    variant="primary"
                     onClick={() => {
-                      void saveRole().then((ok) => {
-                        if (ok) setEditing(false)
-                      })
+                      setRole(currentRole)
+                      baseRoleHashRef.current = bot.roleHash
+                      setRoleConflict(false)
+                      setEditing(false)
                     }}
                   >
-                    {t('manage.roleDone')}
+                    {t('create.cancel')}
                   </SetButton>
-                </>
-              ) : (
+                )}
                 <SetButton
-                  icon={<Icon icon={Edit02Icon} size={14} />}
+                  variant="primary"
                   onClick={() => {
-                    setRole(currentRole)
-                    baseRoleHashRef.current = bot.roleHash
-                    setRoleConflict(false)
-                    setEditing(true)
+                    void saveRole().then((ok) => {
+                      if (ok) setEditing(false)
+                    })
                   }}
                 >
-                  {t('manage.roleEdit')}
+                  {t('manage.roleDone')}
                 </SetButton>
-              ),
+              </>
+            ) : (
+              <SetButton
+                icon={<Icon icon={Edit02Icon} size={14} />}
+                onClick={() => {
+                  setRole(currentRole)
+                  baseRoleHashRef.current = bot.roleHash
+                  setRoleConflict(false)
+                  setEditing(true)
+                }}
+              >
+                {t('manage.roleEdit')}
+              </SetButton>
+            ),
+          }}
+        />
+        {editing ? (
+          <RoleEditor
+            value={role}
+            onChange={setRole}
+            onBlur={() => {
+              void saveRole()
             }}
+            foot={[t('create.roleSummary'), t('manage.roleMarkdown')]}
           />
-          {editing ? (
-            <RoleEditor
-              value={role}
-              onChange={setRole}
-              onBlur={() => {
-                void saveRole()
-              }}
-              foot={[t('create.roleSummary'), t('manage.roleMarkdown')]}
-            />
-          ) : (
-            <RowGroup>
-              <div className="k-row">
-                {currentRole.trim() ? (
-                  <div className="kbs-doc">
-                    <Markdown
-                      markdown={currentRole}
-                      className="k-mem__prose"
-                      components={ROLE_COMPONENTS}
-                    />
-                  </div>
-                ) : (
-                  <EmptyRow title={t('manage.roleEmpty')} hint={t('manage.roleEmptyHint')} />
-                )}
-              </div>
-            </RowGroup>
-          )}
-          <GroupNote>{t('manage.roleFoot')}</GroupNote>
-        </section>
-      </div>
+        ) : (
+          <RowGroup>
+            <div className="k-row">
+              {currentRole.trim() ? (
+                <div className="kbs-doc">
+                  <Markdown
+                    markdown={currentRole}
+                    className="k-mem__prose"
+                    components={ROLE_COMPONENTS}
+                  />
+                </div>
+              ) : (
+                <EmptyRow title={t('manage.roleEmpty')} hint={t('manage.roleEmptyHint')} />
+              )}
+            </div>
+          </RowGroup>
+        )}
+        <GroupNote>{t('manage.roleFoot')}</GroupNote>
+      </section>
     </>
   )
 }
 
-// ---------- 2. Access ----------
+// ---------- 2. Model (Default Agent/Model/Effort + Chat Permission Level) ----------
 
-function AccessPage({
+function ModelSection({ bot, home }: { bot: BotView; home: string | null }) {
+  const { t } = useTranslation('bots')
+  const save = useSave(bot.id)
+  return (
+    <RowGroup>
+      <PlainRow name={t('manage.agentAndModel')} line={t('manage.chatAgentHint')}>
+        <AgentModelPicker
+          hostId={home}
+          owner={bot.name}
+          value={{ agentId: bot.agentId, model: bot.model, effort: bot.effort }}
+          onChange={(next) => void save(next)}
+          side="bottom"
+          align="end"
+          className="kbs-agent-field"
+        />
+      </PlainRow>
+      <PlainRow name={t('manage.chatLevel')} line={t('manage.chatLevelHint')}>
+        <LevelMenu
+          label={t('manage.chatLevel')}
+          value={bot.chatLevel ?? DEFAULT_BOT_CHAT_LEVEL}
+          levels={BOT_GRANT_LEVELS}
+          words={(level) => t(`grants.levels.${level}`)}
+          onChange={(chatLevel) => void save({ chatLevel })}
+        />
+      </PlainRow>
+    </RowGroup>
+  )
+}
+
+// ---------- 3. Access (Pending Grant Asks + Workspace + Grants + SSH) ----------
+
+function PendingGrantAskRow({ bot, ask }: { bot: BotView; ask: BotGrantAsk }) {
+  const { t } = useTranslation('bots')
+  const now = useNow()
+  const showChat = useBotsStore((s) => s.showChat)
+  const request = useBotsStore((s) =>
+    Object.values(s.requestsById).find(
+      (item) => item.botId === bot.id && item.sessionId === ask.sessionId,
+    ),
+  )
+  const targetEntry = useEntry(ask.sessionId, ask.entryId, 'bot_target_access')
+  const [busy, setBusy] = useState(false)
+
+  const chat = botChats(bot).find((item) => item.sessionId === ask.sessionId)
+  const name = ask.ssh?.alias ?? ask.projectName ?? ask.hostName
+  const minutesLeft = Math.max(0, Math.ceil((ask.expiresAt - now) / 60_000))
+  const requestedPath = targetEntry?.requestedProjectPath ?? null
+  const canAnswerSsh = Boolean(ask.ssh)
+  const canAnswerTarget = !ask.ssh && Boolean(requestedPath)
+
+  const openSource = () => {
+    closeBotManage()
+    if (chat) showChat(bot.id, chat.id)
+    else if (request?.sessionId) {
+      openSession(request.sessionId, onHost(request.targetHostId, request.projectPath))
+    }
+  }
+
+  const answerSsh = async (decision: BotSshAccessDecision) => {
+    if (busy || !ask.ssh) return
+    setBusy(true)
+    try {
+      await host('sessions.answerBotSshAccess', {
+        sessionId: ask.sessionId,
+        entryId: ask.entryId,
+        decision,
+        ...(decision === 'decline' ? {} : { level: ask.ssh.level }),
+      })
+    } catch (error) {
+      toast(errorMessage(error), undefined, { tone: 'warning' })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const answerTarget = async (decision: BotTargetAccessDecision) => {
+    if (busy) return
+    setBusy(true)
+    try {
+      await host('sessions.answerBotTargetAccess', {
+        sessionId: ask.sessionId,
+        entryId: ask.entryId,
+        decision,
+        ...(decision === 'decline' || !requestedPath
+          ? {}
+          : {
+              projectMode: 'selected_projects' as const,
+              projectPaths: [requestedPath],
+              level: ask.level,
+            }),
+      })
+    } catch (error) {
+      toast(errorMessage(error), undefined, { tone: 'warning' })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const what =
+    ask.projectName === null
+      ? t('targetAccess.askHost')
+      : ask.level === 'read'
+        ? t('targetAccess.askRead')
+        : t('targetAccess.askWrite')
+  const title = ask.ssh
+    ? t(ask.ssh.level === 'exec' ? 'sshAccess.askRowExec' : 'sshAccess.askRowRead', { name })
+    : t('targetAccess.askRow', { what, name })
+  const meta = [
+    ask.hostName,
+    ...(minutesLeft > 0 ? [t('profile.expiresIn', { count: minutesLeft })] : []),
+  ]
+    .filter(Boolean)
+    .join(' · ')
+
+  return (
+    <PlainRow
+      lead={<Icon icon={ask.ssh ? ServerStack02Icon : Shield01Icon} size={16} />}
+      name={title}
+      line={meta}
+    >
+      <div className="kbs-ask-acts">
+        {canAnswerSsh ? (
+          <>
+            <SetButton
+              variant="primary"
+              disabled={busy}
+              onClick={() => void answerSsh('allow_once')}
+            >
+              {t('profile.allowOnce')}
+            </SetButton>
+            <SetButton disabled={busy} onClick={() => void answerSsh('allow_permanent')}>
+              {t('profile.alwaysAllow')}
+            </SetButton>
+            <SetButton variant="ghost" disabled={busy} onClick={() => void answerSsh('decline')}>
+              {t('targetAccess.decline')}
+            </SetButton>
+          </>
+        ) : canAnswerTarget ? (
+          <>
+            <SetButton
+              variant="primary"
+              disabled={busy}
+              onClick={() => void answerTarget('allow_once')}
+            >
+              {t('profile.allowOnce')}
+            </SetButton>
+            <SetButton disabled={busy} onClick={() => void answerTarget('allow_permanent')}>
+              {t('profile.alwaysAllow')}
+            </SetButton>
+            <SetButton variant="ghost" disabled={busy} onClick={() => void answerTarget('decline')}>
+              {t('targetAccess.decline')}
+            </SetButton>
+          </>
+        ) : (
+          <>
+            <SetButton variant="primary" disabled={busy} onClick={openSource}>
+              {t('tasks.handleInChat')}
+            </SetButton>
+            <SetButton variant="ghost" disabled={busy} onClick={() => void answerTarget('decline')}>
+              {t('targetAccess.decline')}
+            </SetButton>
+          </>
+        )}
+      </div>
+    </PlainRow>
+  )
+}
+
+function AccessSection({
   bot,
   home,
   targets,
@@ -634,6 +1079,7 @@ function AccessPage({
   const revealWorkspace = useBotsStore((s) => s.revealWorkspace)
   const [bytes, setBytes] = useState<number | null>(null)
   const grants = Array.isArray(bot.grants) ? bot.grants : []
+  const grantAsks = bot.grantAsks ?? []
   const setGrants = (nextGrants: BotGrant[]) => void save({ grants: nextGrants })
   const indexed = grants.map((grant, index) => ({ grant, index }))
   const places = indexed.filter(({ grant }) => grant.kind !== 'ssh')
@@ -676,85 +1122,71 @@ function AccessPage({
 
   return (
     <>
-      <Lede>{t('manage.resourcesSub', { name: bot.name })}</Lede>
-      <div className="kbs-callout">
-        <span className="kbs-callout__ico" aria-hidden>
-          <Icon icon={Shield01Icon} size={15} />
-        </span>
-        <div className="kbs-callout__body">
-          <div className="kbs-callout__title">{t('manage.twoLayerTitle')}</div>
-          <p className="kbs-callout__desc">{t('manage.twoLayerDesc')}</p>
-        </div>
-      </div>
-      <div className="k-groups">
-        <Section label={t('manage.projectsAndComputers')} count={places.length || undefined}>
-          <GrantsCard>
-            {places.length === 0 && (
-              <div className="k-row">
-                <EmptyRow
-                  title={t('manage.noGrants')}
-                  hint={t('manage.noGrantsHint', { name: bot.name })}
-                />
-              </div>
-            )}
-            {places.map(row)}
-            {add(['projects', 'ssh'], t('grants.addProjects'))}
-          </GrantsCard>
+      {grantAsks.length > 0 && (
+        <Section label={t('manage.pendingGrants')} count={grantAsks.length}>
+          {grantAsks.map((ask) => (
+            <PendingGrantAskRow key={ask.entryId} bot={bot} ask={ask} />
+          ))}
         </Section>
-        <Section
-          label={t('manage.sshServers')}
-          count={ssh.length || undefined}
-          description={t('manage.sshNote', { name: bot.name })}
-        >
-          <GrantsCard>
-            {ssh.length === 0 && (
-              <div className="k-row">
-                <EmptyRow title={t('manage.noSshGrants')} />
-              </div>
-            )}
-            {ssh.map(row)}
-            {add(['ssh', 'projects'], t('grants.addSsh'))}
-          </GrantsCard>
-        </Section>
-        <Section label={t('manage.space')} description={t('manage.spaceNote')}>
-          <PlainRow
-            lead={<Icon icon={FolderOpenIcon} size={16} />}
-            name={t('manage.spaceName', { name: bot.name })}
-            line={[t('manage.spaceHolds'), ...(bytes === null ? [] : [storageBytes(bytes)])].join(
-              ' · ',
-            )}
-          >
-            <div className="kbs-space-acts">
-              <SetButton
-                onClick={() => {
-                  openBotColumn(bot.id, 'space')
-                }}
-              >
-                {t('manage.openSpaceInSide')}
-              </SetButton>
-              {home === null && !isWeb && (
-                <SetButton
-                  variant="ghost"
-                  onClick={() =>
-                    void revealWorkspace(bot.id).catch((error: unknown) =>
-                      toast(errorMessage(error), undefined, { tone: 'warning' }),
-                    )
-                  }
-                >
-                  {t('manage.showIn', { name: fileManagerName() })}
-                </SetButton>
-              )}
+      )}
+      <Section label={t('manage.projectsAndComputers')} count={places.length || undefined}>
+        <GrantsCard>
+          {places.length === 0 && (
+            <div className="k-row">
+              <EmptyRow
+                title={t('manage.noGrants')}
+                hint={t('manage.noGrantsHint', { name: bot.name })}
+              />
             </div>
-          </PlainRow>
-        </Section>
-      </div>
+          )}
+          {places.map(row)}
+          {add(['projects', 'ssh'], t('grants.addProjects'))}
+        </GrantsCard>
+      </Section>
+      <Section label={t('manage.sshServers')} count={ssh.length || undefined}>
+        <GrantsCard>
+          {ssh.length === 0 && (
+            <div className="k-row">
+              <EmptyRow title={t('manage.noSshGrants')} />
+            </div>
+          )}
+          {ssh.map(row)}
+          {add(['ssh', 'projects'], t('grants.addSsh'))}
+        </GrantsCard>
+      </Section>
+      <Section label={t('manage.space')}>
+        <PlainRow
+          lead={<Icon icon={FolderOpenIcon} size={16} />}
+          name={t('manage.spaceName', { name: bot.name })}
+          line={[t('manage.spaceHolds'), ...(bytes === null ? [] : [storageBytes(bytes)])].join(
+            ' · ',
+          )}
+        >
+          <div className="kbs-space-acts">
+            <SetButton onClick={() => openBotColumn(bot.id, 'space')}>
+              {t('manage.openSpaceInSide')}
+            </SetButton>
+            {home === null && !isWeb && (
+              <SetButton
+                variant="ghost"
+                onClick={() =>
+                  void revealWorkspace(bot.id).catch((error: unknown) =>
+                    toast(errorMessage(error), undefined, { tone: 'warning' }),
+                  )
+                }
+              >
+                {t('manage.showIn', { name: fileManagerName() })}
+              </SetButton>
+            )}
+          </div>
+        </PlainRow>
+      </Section>
     </>
   )
 }
 
-// ---------- 3. 入口与触发 (Triggers — 含同页联动的私密与 Bot 协作) ----------
+// ---------- 4. Who can call it (Direct entries, Private/Collab, Channels, Webhooks, Routines) ----------
 
-/** 一对彼此交活过的 Bot 记录，按最近一次排前。 */
 interface HandoffPair {
   key: string
   fromBotId: string
@@ -763,7 +1195,6 @@ interface HandoffPair {
   last: BotHandoffView
 }
 
-/** 归并当前 Bot 与其他 Bot 的协作对。 */
 function handoffPairs(bot: BotView): HandoffPair[] {
   const pairs = new Map<string, HandoffPair>()
   for (const handoff of bot.handoffs ?? []) {
@@ -781,13 +1212,19 @@ function handoffPairs(bot: BotView): HandoffPair[] {
   return [...pairs.values()].sort((a, b) => b.last.createdAt - a.last.createdAt)
 }
 
-type EntryView =
-  | { kind: 'list' }
-  | { kind: 'channel'; key: string }
-  | { kind: 'hook'; id: string }
-  | { kind: 'new-hook' }
-
-function TriggersPage({ bot, homeName }: { bot: BotView; homeName: string }) {
+function CallersSection({
+  bot,
+  homeName,
+  onOpenChannel,
+  onOpenHook,
+  onNewHook,
+}: {
+  bot: BotView
+  homeName: string
+  onOpenChannel: (key: string) => void
+  onOpenHook: (id: string) => void
+  onNewHook: () => void
+}) {
   const { t } = useTranslation('bots')
   const save = useSave(bot.id)
   const botsById = useBotsStore((s) => s.byId)
@@ -795,16 +1232,11 @@ function TriggersPage({ bot, homeName }: { bot: BotView; homeName: string }) {
   const homes = useBotsStore((s) => s.homes)
   const routines = useBotRoutines(bot.id)
   const channels = useBotChannels(bot.id)
-  const [view, setView] = useState<EntryView>({ kind: 'list' })
-  const [made, setMade] = useState<MadeSecret | null>(null)
-  const back = useCallback(() => setView({ kind: 'list' }), [])
-  const openChannel = useCallback((key: string) => setView({ kind: 'channel', key }), [])
   const outside = channels.filter(
     (channel) => usesChannel(bot, channel) && !isPrivateEntry(bot, channel),
   ).length
   const hooks = bot.webhooks ?? []
 
-  // 私密与 Bot 协作状态（同页实时联动上方外部渠道与 Webhook）
   const collab = normalizeBotCollab(bot.collab)
   const isPrivate = collab.private
   const others = Object.values(botsById)
@@ -822,41 +1254,8 @@ function TriggersPage({ bot, homeName }: { bot: BotView; homeName: string }) {
     .map((other) => other.name)
     .join(t('manage.listSep'))
 
-  const secret = <WebhookSecretDialog made={made} onClose={() => setMade(null)} />
-  if (view.kind === 'channel') {
-    return <ChannelEntryPage bot={bot} channelKey={view.key} homeName={homeName} onBack={back} />
-  }
-  if (view.kind === 'hook') {
-    return (
-      <>
-        <WebhookPage
-          bot={bot}
-          hookId={view.id}
-          homeName={homeName}
-          onBack={back}
-          onSecret={setMade}
-        />
-        {secret}
-      </>
-    )
-  }
-  if (view.kind === 'new-hook') {
-    return (
-      <NewWebhookPage
-        bot={bot}
-        homeName={homeName}
-        onBack={back}
-        onCreated={(next) => {
-          setView({ kind: 'list' })
-          setMade(next)
-        }}
-      />
-    )
-  }
-
   return (
-    <>
-      <Lede>{t('manage.triggersSub')}</Lede>
+    <div className="k-groups" data-bot-collab="">
       {isPrivate && (
         <div className="kbs-callout kbs-callout--lock">
           <span className="kbs-callout__ico" aria-hidden>
@@ -868,251 +1267,237 @@ function TriggersPage({ bot, homeName }: { bot: BotView; homeName: string }) {
           </div>
         </div>
       )}
-      <div className="k-groups" data-bot-collab="">
-        {/* 1. 你的直达入口 */}
-        <Section label={t('manage.you')}>
+
+      {/* 1. Direct entries */}
+      <Section label={t('manage.you')}>
+        <PlainRow
+          lead={<Icon icon={BubbleChatIcon} size={16} />}
+          name={t('manage.botPage')}
+          line={t('manage.botPageHint')}
+        >
+          <Fact>{t('manage.alwaysOn')}</Fact>
+        </PlainRow>
+        <ChannelEntryRows bot={bot} homeName={homeName} part="private" onOpen={onOpenChannel} />
+      </Section>
+
+      {/* 2. Privacy & Bot collaboration (live linkage dimming outside channels & webhooks below) */}
+      <Section label={t('manage.privateAndCollab')}>
+        <PlainRow
+          name={t('collab.privateSwitch')}
+          line={t('collab.privateHint', { name: bot.name })}
+        >
+          <SettingSwitch
+            label={t('collab.privateSwitch')}
+            checked={isPrivate}
+            onChange={(on) => void save({ collab: { private: on } })}
+          />
+        </PlainRow>
+        {isPrivate ? (
           <PlainRow
-            lead={<Icon icon={BubbleChatIcon} size={16} />}
-            name={t('manage.botPage')}
-            line={t('manage.botPageHint')}
+            name={t('collab.exceptions')}
+            line={t('collab.exceptionsHint', { name: bot.name })}
           >
-            <Fact>{t('manage.alwaysOn')}</Fact>
+            <span className="kbm-chips">
+              {exceptions.map((other) => (
+                <span key={other.id} className="kbm-chip">
+                  <BotAvatar avatar={other.avatar} name={other.name} botId={other.id} size={16} />
+                  {other.name}
+                  <button
+                    type="button"
+                    className="kbm-chip__x"
+                    aria-label={t('collab.removeException', { name: other.name })}
+                    onClick={() =>
+                      void save({
+                        collab: {
+                          exceptions: collab.exceptions.filter((id) => id !== other.id),
+                        },
+                      })
+                    }
+                  >
+                    <Icon icon={Cancel01Icon} size={11} />
+                  </button>
+                </span>
+              ))}
+              <Dropdown
+                align="end"
+                title={t('collab.addException')}
+                items={
+                  addable.length > 0
+                    ? addable.map((other) => ({
+                        label: other.name,
+                        description: `@${other.handle}`,
+                        logo: (
+                          <BotAvatar
+                            avatar={other.avatar}
+                            name={other.name}
+                            botId={other.id}
+                            size={16}
+                          />
+                        ),
+                        onSelect: () =>
+                          void save({
+                            collab: { exceptions: [...collab.exceptions, other.id] },
+                          }),
+                      }))
+                    : [{ label: t('collab.noOtherBots'), disabled: true }]
+                }
+                trigger={({ open, toggle }) => (
+                  <SetButton
+                    variant="ghost"
+                    icon={<Icon icon={Add01Icon} size={14} />}
+                    aria-label={t('collab.addException')}
+                    title={t('collab.addException')}
+                    aria-haspopup="menu"
+                    aria-expanded={open}
+                    onClick={toggle}
+                  />
+                )}
+              />
+            </span>
           </PlainRow>
-          <ChannelEntryRows bot={bot} homeName={homeName} part="private" onOpen={openChannel} />
-        </Section>
-
-        {/* 2. 外部渠道与群聊（私密模式下同页实时灰显） */}
-        <section
-          aria-label={t('manage.channels')}
-          className="k-group kbs-dimmable"
-          data-dimmed={isPrivate ? '' : undefined}
-        >
-          <SectionHead
-            label={t('manage.channels')}
-            count={outside}
-            badge={isPrivate ? t('manage.pausedByPrivate') : undefined}
-          />
-          {channels.length === 0 ? (
-            <RowGroup>
-              <div className="k-row">
-                <EmptyRow
-                  title={t('manage.noChannels')}
-                  hint={t('manage.noChannelsHint', { name: bot.name })}
-                  action={
-                    <SetButton
-                      onClick={() => {
-                        closeBotManage()
-                        openMarketplace({ tab: 'plugins' })
-                      }}
-                    >
-                      {t('manage.browsePlugins')}
-                    </SetButton>
-                  }
-                />
-              </div>
-            </RowGroup>
-          ) : (
-            <ChannelEntryRows bot={bot} homeName={homeName} part="external" onOpen={openChannel} />
-          )}
-          <p className="ui-sg-hint">{t('manage.channelsNote')}</p>
-        </section>
-
-        {/* 3. Webhooks（私密模式下同页实时灰显） */}
-        <section
-          aria-label={t('manage.webhooks')}
-          className="k-group kbs-dimmable"
-          data-dimmed={isPrivate ? '' : undefined}
-        >
-          <SectionHead
-            label={t('manage.webhooks')}
-            count={hooks.length}
-            badge={isPrivate ? t('manage.pausedByPrivate') : undefined}
-          />
-          <WebhookRows
-            bot={bot}
-            onOpen={(id) => setView({ kind: 'hook', id })}
-            onNew={() => setView({ kind: 'new-hook' })}
-          />
-        </section>
-
-        {/* 4. 定时任务 Routines */}
-        <Section label={t('manage.routines')} count={routines.length || undefined}>
-          {routines.map((routine) => (
-            <PlainRow
-              key={routine.id}
-              lead={<Icon icon={Clock01Icon} size={16} />}
-              name={routine.name}
-              line={[
-                scheduleWords(routine.trigger.schedule),
-                ...(routine.enabled ? [] : [t('manage.routineOff')]),
-              ].join(' · ')}
-            >
-              <SetButton
-                variant="ghost"
-                onClick={() => {
-                  closeBotManage()
-                  openRoutine(routine.id)
-                }}
-              >
-                {t('manage.routineEdit')}
-              </SetButton>
-            </PlainRow>
-          ))}
-          <div className="k-row kbg-add">
-            <button
-              type="button"
-              className="kbg-add__row"
-              onClick={() => {
-                closeBotManage()
-                openRoutine(null, { botId: bot.id })
-              }}
-            >
-              <Icon icon={Add01Icon} size={15} />
-              {t('manage.routineAssign', { name: bot.name })}
-            </button>
-          </div>
-        </Section>
-
-        {/* 5. 私密模式与 Bot 间协作（原独立 Collab Tab 合并至此，同页实时联动） */}
-        <Section
-          label={t('manage.privateAndCollab')}
-          foot={isPrivate ? t('collab.privateFoot', { name: bot.name }) : t('collab.outsideFoot')}
-        >
+        ) : (
           <PlainRow
-            name={t('collab.privateSwitch')}
-            line={t('collab.privateHint', { name: bot.name })}
+            name={t('collab.accept')}
+            line={
+              sample
+                ? t('collab.acceptHint', { name: bot.name, bots: sample })
+                : t('collab.acceptHintAny', { name: bot.name })
+            }
           >
             <SettingSwitch
-              label={t('collab.privateSwitch')}
-              checked={isPrivate}
-              onChange={(on) => void save({ collab: { private: on } })}
+              label={t('collab.accept')}
+              checked={collab.acceptHandoffs}
+              onChange={(on) => void save({ collab: { acceptHandoffs: on } })}
             />
           </PlainRow>
-          {isPrivate ? (
-            <PlainRow
-              name={t('collab.exceptions')}
-              line={t('collab.exceptionsHint', { name: bot.name })}
-            >
-              <span className="kbm-chips">
-                {exceptions.map((other) => (
-                  <span key={other.id} className="kbm-chip">
-                    <BotAvatar avatar={other.avatar} name={other.name} botId={other.id} size={16} />
-                    {other.name}
-                    <button
-                      type="button"
-                      className="kbm-chip__x"
-                      aria-label={t('collab.removeException', { name: other.name })}
-                      onClick={() =>
-                        void save({
-                          collab: {
-                            exceptions: collab.exceptions.filter((id) => id !== other.id),
-                          },
-                        })
-                      }
-                    >
-                      <Icon icon={Cancel01Icon} size={11} />
-                    </button>
-                  </span>
-                ))}
-                <Dropdown
-                  align="end"
-                  title={t('collab.addException')}
-                  items={
-                    addable.length > 0
-                      ? addable.map((other) => ({
-                          label: other.name,
-                          description: `@${other.handle}`,
-                          logo: (
-                            <BotAvatar
-                              avatar={other.avatar}
-                              name={other.name}
-                              botId={other.id}
-                              size={16}
-                            />
-                          ),
-                          onSelect: () =>
-                            void save({
-                              collab: { exceptions: [...collab.exceptions, other.id] },
-                            }),
-                        }))
-                      : [{ label: t('collab.noOtherBots'), disabled: true }]
-                  }
-                  trigger={({ open, toggle }) => (
-                    <SetButton
-                      variant="ghost"
-                      icon={<Icon icon={Add01Icon} size={14} />}
-                      aria-label={t('collab.addException')}
-                      title={t('collab.addException')}
-                      aria-haspopup="menu"
-                      aria-expanded={open}
-                      onClick={toggle}
-                    />
-                  )}
-                />
-              </span>
-            </PlainRow>
-          ) : (
-            <PlainRow
-              name={t('collab.accept')}
-              line={
-                sample
-                  ? t('collab.acceptHint', { name: bot.name, bots: sample })
-                  : t('collab.acceptHintAny', { name: bot.name })
-              }
-            >
-              <SettingSwitch
-                label={t('collab.accept')}
-                checked={collab.acceptHandoffs}
-                onChange={(on) => void save({ collab: { acceptHandoffs: on } })}
-              />
-            </PlainRow>
-          )}
-        </Section>
+        )}
+      </Section>
 
-        <Section label={t('collab.recent')}>
-          {pairs.length === 0 ? (
+      {/* 3. Outside channels (dimmed when private) */}
+      <section
+        aria-label={t('manage.channels')}
+        className="k-group kbs-dimmable"
+        data-dimmed={isPrivate ? '' : undefined}
+      >
+        <SectionHead
+          label={t('manage.channels')}
+          count={outside}
+          badge={isPrivate ? t('manage.pausedByPrivate') : undefined}
+        />
+        {channels.length === 0 ? (
+          <RowGroup>
             <div className="k-row">
-              <EmptyRow title={t('collab.noRecent')} hint={t('collab.noRecentHint')} />
+              <EmptyRow
+                title={t('manage.noChannels')}
+                hint={t('manage.noChannelsHint', { name: bot.name })}
+                action={
+                  <SetButton
+                    onClick={() => {
+                      closeBotManage()
+                      openMarketplace({ tab: 'plugins' })
+                    }}
+                  >
+                    {t('manage.browsePlugins')}
+                  </SetButton>
+                }
+              />
             </div>
-          ) : (
-            pairs.map((pair) => {
-              const other = pair.fromBotId === bot.id ? pair.toBotId : pair.fromBotId
-              const known = botsById[other]
-              return (
-                <PlainRow
-                  key={pair.key}
-                  lead={
-                    <BotAvatar
-                      avatar={known?.avatar ?? { kind: 'monogram', text: '?', palette: 'slate' }}
-                      name={nameOf(other)}
-                      botId={other}
-                      size={20}
-                    />
-                  }
-                  name={t('collab.pair', {
-                    from: nameOf(pair.fromBotId),
-                    to: nameOf(pair.toBotId),
-                  })}
-                  line={[
-                    t('collab.pairCount', { count: pair.count }),
-                    t('collab.pairLast', {
-                      when: mediumAgo(pair.last.createdAt),
-                      title: pair.last.title,
-                    }),
-                    t(`collab.outcome.${pair.last.status}`),
-                  ].join(' · ')}
-                />
-              )
-            })
-          )}
+          </RowGroup>
+        ) : (
+          <ChannelEntryRows bot={bot} homeName={homeName} part="external" onOpen={onOpenChannel} />
+        )}
+      </section>
+
+      {/* 4. Webhooks (dimmed when private) */}
+      <section
+        aria-label={t('manage.webhooks')}
+        className="k-group kbs-dimmable"
+        data-dimmed={isPrivate ? '' : undefined}
+      >
+        <SectionHead
+          label={t('manage.webhooks')}
+          count={hooks.length}
+          badge={isPrivate ? t('manage.pausedByPrivate') : undefined}
+        />
+        <WebhookRows bot={bot} onOpen={onOpenHook} onNew={onNewHook} />
+      </section>
+
+      {/* 5. Routines */}
+      <Section label={t('manage.routines')} count={routines.length || undefined}>
+        {routines.map((routine) => (
+          <PlainRow
+            key={routine.id}
+            lead={<Icon icon={Clock01Icon} size={16} />}
+            name={routine.name}
+            line={[
+              scheduleWords(routine.trigger.schedule),
+              ...(routine.enabled ? [] : [t('manage.routineOff')]),
+            ].join(' · ')}
+          >
+            <SetButton
+              variant="ghost"
+              onClick={() => {
+                closeBotManage()
+                openRoutine(routine.id)
+              }}
+            >
+              {t('manage.routineEdit')}
+            </SetButton>
+          </PlainRow>
+        ))}
+        <div className="k-row kbg-add">
+          <button
+            type="button"
+            className="kbg-add__row"
+            onClick={() => {
+              closeBotManage()
+              openRoutine(null, { botId: bot.id })
+            }}
+          >
+            <Icon icon={Add01Icon} size={15} />
+            {t('manage.routineAssign', { name: bot.name })}
+          </button>
+        </div>
+      </Section>
+
+      {/* 6. Recent handoffs (only shown when handoffs exist to avoid clutter) */}
+      {pairs.length > 0 && (
+        <Section label={t('collab.recent')} count={pairs.length}>
+          {pairs.map((pair) => {
+            const other = pair.fromBotId === bot.id ? pair.toBotId : pair.fromBotId
+            const known = botsById[other]
+            return (
+              <PlainRow
+                key={pair.key}
+                lead={
+                  <BotAvatar
+                    avatar={known?.avatar ?? { kind: 'monogram', text: '?', palette: 'slate' }}
+                    name={nameOf(other)}
+                    botId={other}
+                    size={20}
+                  />
+                }
+                name={t('collab.pair', {
+                  from: nameOf(pair.fromBotId),
+                  to: nameOf(pair.toBotId),
+                })}
+                line={[
+                  t('collab.pairCount', { count: pair.count }),
+                  t('collab.pairLast', {
+                    when: mediumAgo(pair.last.createdAt),
+                    title: pair.last.title,
+                  }),
+                  t(`collab.outcome.${pair.last.status}`),
+                ].join(' · ')}
+              />
+            )
+          })}
         </Section>
-      </div>
-      {secret}
-    </>
+      )}
+    </div>
   )
 }
 
-/** 自定义分组标题头（用于卡片由外部组件渲染的分组）。 */
 function SectionHead({ label, count, badge }: { label: string; count: number; badge?: string }) {
   return (
     <header className="ui-sg-head">
@@ -1125,13 +1510,39 @@ function SectionHead({ label, count, badge }: { label: string; count: number; ba
   )
 }
 
-// ---------- 4. 运行与系统 (System) ----------
+// ---------- 5. Notifications ----------
+
+const NOTIFY: (keyof BotNotify)[] = ['waiting', 'done', 'failed']
+
+function NotificationsSection({ bot }: { bot: BotView }) {
+  const { t } = useTranslation('bots')
+  const save = useSave(bot.id)
+  const notify = normalizeBotNotify(bot.notify)
+  return (
+    <RowGroup>
+      {NOTIFY.map((kind) => (
+        <PlainRow
+          key={kind}
+          name={t(`manage.notifyKinds.${kind}`)}
+          line={t(`manage.notifyHints.${kind}`)}
+        >
+          <SettingSwitch
+            label={t(`manage.notifyKinds.${kind}`)}
+            checked={notify[kind]}
+            onChange={(on) => void save({ notify: { [kind]: on } })}
+          />
+        </PlainRow>
+      ))}
+    </RowGroup>
+  )
+}
+
+// ---------- 6. Optional limits ----------
 
 const UNLIMITED = 'unlimited'
 const CONCURRENT_CHOICES = [1, 2, 3, 4, 5, 6, 8, 10]
 const DAILY_CHOICES = [10, 20, 50, 100, 200, 500]
 const UNATTENDED_ROUND_CHOICES = [5, 10, 20, 50]
-const NOTIFY: (keyof BotNotify)[] = ['waiting', 'done', 'failed']
 
 function withCurrent(choices: readonly number[], current: number | null): string[] {
   const all =
@@ -1141,7 +1552,83 @@ function withCurrent(choices: readonly number[], current: number | null): string
   return [UNLIMITED, ...all.map(String)]
 }
 
-function SystemPage({
+function LimitsSection({ bot }: { bot: BotView }) {
+  const { t } = useTranslation('bots')
+  const save = useSave(bot.id)
+  const concurrent = bot.limits?.maxConcurrent ?? DEFAULT_BOT_LIMITS.maxConcurrent
+  const daily = bot.limits?.maxDaily ?? DEFAULT_BOT_LIMITS.maxDaily
+  const timeLimit = bot.limits?.timeLimitMinutes ?? DEFAULT_BOT_LIMITS.timeLimitMinutes
+  const unattendedRounds = bot.limits?.maxUnattendedRounds ?? DEFAULT_BOT_LIMITS.maxUnattendedRounds
+
+  return (
+    <RowGroup>
+      <PlainRow name={t('manage.concurrent')} line={t('manage.concurrentHint')}>
+        <LevelMenu
+          label={t('manage.concurrent')}
+          value={concurrent === null ? UNLIMITED : String(concurrent)}
+          levels={withCurrent(CONCURRENT_CHOICES, concurrent)}
+          words={(n) =>
+            n === UNLIMITED
+              ? t('manage.unlimited')
+              : t('manage.concurrentValue', { count: Number(n) })
+          }
+          onChange={(n) =>
+            void save({ limits: { maxConcurrent: n === UNLIMITED ? null : Number(n) } })
+          }
+        />
+      </PlainRow>
+      <PlainRow name={t('manage.daily')} line={t('manage.dailyHint')}>
+        <LevelMenu
+          label={t('manage.daily')}
+          value={daily === null ? UNLIMITED : String(daily)}
+          levels={withCurrent(DAILY_CHOICES, daily)}
+          words={(n) =>
+            n === UNLIMITED ? t('manage.unlimited') : t('manage.dailyValue', { count: Number(n) })
+          }
+          onChange={(n) => void save({ limits: { maxDaily: n === UNLIMITED ? null : Number(n) } })}
+        />
+      </PlainRow>
+      <PlainRow name={t('manage.timeLimit')} line={t('manage.timeLimitHint')}>
+        <LevelMenu
+          label={t('manage.timeLimit')}
+          value={timeLimit === null ? UNLIMITED : String(timeLimit)}
+          levels={[UNLIMITED, ...TIME_LIMITS.map(String)]}
+          words={(n) =>
+            n === UNLIMITED ? t('manage.unlimited') : minutesLabel(Number(n) as TimeLimitMinutes)
+          }
+          onChange={(n) =>
+            void save({
+              limits: {
+                timeLimitMinutes: n === UNLIMITED ? null : (Number(n) as TimeLimitMinutes),
+              },
+            })
+          }
+        />
+      </PlainRow>
+      <PlainRow name={t('manage.unattendedRounds')} line={t('manage.unattendedRoundsHint')}>
+        <LevelMenu
+          label={t('manage.unattendedRounds')}
+          value={unattendedRounds === null ? UNLIMITED : String(unattendedRounds)}
+          levels={withCurrent(UNATTENDED_ROUND_CHOICES, unattendedRounds)}
+          words={(n) =>
+            n === UNLIMITED
+              ? t('manage.unlimited')
+              : t('manage.unattendedRoundsValue', { count: Number(n) })
+          }
+          onChange={(n) =>
+            void save({
+              limits: { maxUnattendedRounds: n === UNLIMITED ? null : Number(n) },
+            })
+          }
+        />
+      </PlainRow>
+    </RowGroup>
+  )
+}
+
+// ---------- 7. Computer (Home host & Move) ----------
+
+function ComputerSection({
   bot,
   home,
   homeName,
@@ -1151,22 +1638,14 @@ function SystemPage({
   homeName: string
 }) {
   const { t } = useTranslation('bots')
-  const save = useSave(bot.id)
-  const setPaused = useBotsStore((s) => s.setPaused)
   const moveHome = useBotsStore((s) => s.moveHome)
   const refreshTargets = useBotsStore((s) => s.refreshTargets)
   const targets = useBotsStore((s) => s.targets)
   const target = targets.find((h) => h.hostId === null)
   const homes = useMemo(() => targets.filter((h) => h.hostId !== null && h.online), [targets])
   const requestsById = useBotsStore((s) => s.requestsById)
-  const [deleteOpen, setDeleteOpen] = useState(false)
   const [moveTo, setMoveTo] = useState<BotHostTarget | null>(null)
   const [moving, setMoving] = useState(false)
-  const notify = normalizeBotNotify(bot.notify)
-  const concurrent = bot.limits?.maxConcurrent ?? DEFAULT_BOT_LIMITS.maxConcurrent
-  const daily = bot.limits?.maxDaily ?? DEFAULT_BOT_LIMITS.maxDaily
-  const timeLimit = bot.limits?.timeLimitMinutes ?? DEFAULT_BOT_LIMITS.timeLimitMinutes
-  const unattendedRounds = bot.limits?.maxUnattendedRounds ?? DEFAULT_BOT_LIMITS.maxUnattendedRounds
 
   useEffect(() => {
     void refreshTargets(home)
@@ -1202,138 +1681,26 @@ function SystemPage({
 
   return (
     <>
-      <Lede>{t('manage.systemSub')}</Lede>
-      <div className="k-groups">
-        <Section label={t('manage.home')}>
-          <PlainRow lead={<Icon icon={LaptopIcon} size={16} />} name={homeName} line={homeLine}>
-            <Dropdown
-              align="end"
-              title={t('manage.moveHomeChoose')}
-              items={homes.map((h) => ({ label: h.name, onSelect: () => setMoveTo(h) }))}
-              trigger={({ open, toggle }) => (
-                <SetButton
-                  aria-haspopup="menu"
-                  aria-expanded={open}
-                  disabled={busyWork || homes.length === 0}
-                  title={homes.length === 0 ? t('manage.moveHomeNone') : undefined}
-                  onClick={toggle}
-                >
-                  {t('manage.moveHome')}
-                </SetButton>
-              )}
-            />
-          </PlainRow>
-        </Section>
-        <Section label={t('manage.limits')}>
-          <PlainRow name={t('manage.concurrent')} line={t('manage.concurrentHint')}>
-            <LevelMenu
-              label={t('manage.concurrent')}
-              value={concurrent === null ? UNLIMITED : String(concurrent)}
-              levels={withCurrent(CONCURRENT_CHOICES, concurrent)}
-              words={(n) =>
-                n === UNLIMITED
-                  ? t('manage.unlimited')
-                  : t('manage.concurrentValue', { count: Number(n) })
-              }
-              onChange={(n) =>
-                void save({ limits: { maxConcurrent: n === UNLIMITED ? null : Number(n) } })
-              }
-            />
-          </PlainRow>
-          <PlainRow name={t('manage.daily')} line={t('manage.dailyHint')}>
-            <LevelMenu
-              label={t('manage.daily')}
-              value={daily === null ? UNLIMITED : String(daily)}
-              levels={withCurrent(DAILY_CHOICES, daily)}
-              words={(n) =>
-                n === UNLIMITED
-                  ? t('manage.unlimited')
-                  : t('manage.dailyValue', { count: Number(n) })
-              }
-              onChange={(n) =>
-                void save({ limits: { maxDaily: n === UNLIMITED ? null : Number(n) } })
-              }
-            />
-          </PlainRow>
-          <PlainRow name={t('manage.timeLimit')} line={t('manage.timeLimitHint')}>
-            <LevelMenu
-              label={t('manage.timeLimit')}
-              value={timeLimit === null ? UNLIMITED : String(timeLimit)}
-              levels={[UNLIMITED, ...TIME_LIMITS.map(String)]}
-              words={(n) =>
-                n === UNLIMITED
-                  ? t('manage.unlimited')
-                  : minutesLabel(Number(n) as TimeLimitMinutes)
-              }
-              onChange={(n) =>
-                void save({
-                  limits: {
-                    timeLimitMinutes: n === UNLIMITED ? null : (Number(n) as TimeLimitMinutes),
-                  },
-                })
-              }
-            />
-          </PlainRow>
-          <PlainRow name={t('manage.unattendedRounds')} line={t('manage.unattendedRoundsHint')}>
-            <LevelMenu
-              label={t('manage.unattendedRounds')}
-              value={unattendedRounds === null ? UNLIMITED : String(unattendedRounds)}
-              levels={withCurrent(UNATTENDED_ROUND_CHOICES, unattendedRounds)}
-              words={(n) =>
-                n === UNLIMITED
-                  ? t('manage.unlimited')
-                  : t('manage.unattendedRoundsValue', { count: Number(n) })
-              }
-              onChange={(n) =>
-                void save({
-                  limits: { maxUnattendedRounds: n === UNLIMITED ? null : Number(n) },
-                })
-              }
-            />
-          </PlainRow>
-        </Section>
-        <Section label={t('manage.notify')}>
-          {NOTIFY.map((kind) => (
-            <PlainRow
-              key={kind}
-              name={t(`manage.notifyKinds.${kind}`)}
-              line={t(`manage.notifyHints.${kind}`)}
-            >
-              <SettingSwitch
-                label={t(`manage.notifyKinds.${kind}`)}
-                checked={notify[kind]}
-                onChange={(on) => void save({ notify: { [kind]: on } })}
-              />
-            </PlainRow>
-          ))}
-        </Section>
-        <Section label={t('manage.pauseAndDelete')}>
-          <PlainRow
-            name={
-              bot.paused
-                ? t('manage.resumeTitle', { name: bot.name })
-                : t('manage.pauseTitle', { name: bot.name })
-            }
-            line={bot.paused ? t('manage.resumeHint') : t('manage.pauseHint')}
-          >
-            <SetButton
-              onClick={() =>
-                void setPaused(bot.id, !bot.paused).catch((error: unknown) =>
-                  toast(errorMessage(error), undefined, { tone: 'warning' }),
-                )
-              }
-            >
-              {bot.paused ? t('resume') : t('pause')}
-            </SetButton>
-          </PlainRow>
-          <PlainRow
-            name={t('manage.deleteTitle', { name: bot.name })}
-            line={t('manage.deleteHint')}
-          >
-            <DangerButton onClick={() => setDeleteOpen(true)}>{t('manage.delete')}</DangerButton>
-          </PlainRow>
-        </Section>
-      </div>
+      <RowGroup>
+        <PlainRow lead={<Icon icon={LaptopIcon} size={16} />} name={homeName} line={homeLine}>
+          <Dropdown
+            align="end"
+            title={t('manage.moveHomeChoose')}
+            items={homes.map((h) => ({ label: h.name, onSelect: () => setMoveTo(h) }))}
+            trigger={({ open, toggle }) => (
+              <SetButton
+                aria-haspopup="menu"
+                aria-expanded={open}
+                disabled={busyWork || homes.length === 0}
+                title={homes.length === 0 ? t('manage.moveHomeNone') : undefined}
+                onClick={toggle}
+              >
+                {t('manage.moveHome')}
+              </SetButton>
+            )}
+          />
+        </PlainRow>
+      </RowGroup>
       <AlertDialog open={moveTo !== null} onOpenChange={(open) => !open && setMoveTo(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>
@@ -1356,6 +1723,66 @@ function SystemPage({
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+    </>
+  )
+}
+
+// ---------- 8. Pause, export or delete ----------
+
+function LifecycleSection({ bot }: { bot: BotView }) {
+  const { t } = useTranslation('bots')
+  const setPaused = useBotsStore((s) => s.setPaused)
+  const exportBot = useBotsStore((s) => s.exportBot)
+  const [exporting, setExporting] = useState(false)
+  const [deleteOpen, setDeleteOpen] = useState(false)
+
+  const handleExport = async () => {
+    if (exporting) return
+    setExporting(true)
+    try {
+      const saved = await exportBot(bot.id)
+      if (saved) toast(t('sidebar.menu.exportedToast', { name: bot.name }))
+    } catch (error) {
+      toast(errorMessage(error), undefined, { tone: 'warning' })
+    } finally {
+      setExporting(false)
+    }
+  }
+
+  return (
+    <>
+      <RowGroup>
+        <PlainRow
+          name={
+            bot.paused
+              ? t('manage.resumeTitle', { name: bot.name })
+              : t('manage.pauseTitle', { name: bot.name })
+          }
+          line={bot.paused ? t('manage.resumeHint') : t('manage.pauseHint')}
+        >
+          <SetButton
+            onClick={() =>
+              void setPaused(bot.id, !bot.paused).catch((error: unknown) =>
+                toast(errorMessage(error), undefined, { tone: 'warning' }),
+              )
+            }
+          >
+            {bot.paused ? t('resume') : t('pause')}
+          </SetButton>
+        </PlainRow>
+        <PlainRow name={t('manage.exportTitle', { name: bot.name })} line={t('manage.exportHint')}>
+          <SetButton
+            icon={<Icon icon={Download04Icon} size={14} />}
+            disabled={exporting}
+            onClick={() => void handleExport()}
+          >
+            {t('manage.export')}
+          </SetButton>
+        </PlainRow>
+        <PlainRow name={t('manage.deleteTitle', { name: bot.name })} line={t('manage.deleteHint')}>
+          <DangerButton onClick={() => setDeleteOpen(true)}>{t('manage.delete')}</DangerButton>
+        </PlainRow>
+      </RowGroup>
       <DeleteBotDialog
         bot={bot}
         open={deleteOpen}

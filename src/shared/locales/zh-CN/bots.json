@@ -54,6 +54,7 @@
     "pendingHost": "{{count}} 条离线待办",
     "subReady": "常驻就绪",
     "subNeedsYou": "{{count}} 项等你拍板",
+    "openNeedsYou": "查看待处理项",
     "subWorking": "{{count}} 个会话处理中",
     "runningCount_one": "{{count}} 个 Bot 会话运行中",
     "runningCount_other": "{{count}} 个 Bot 会话运行中",
@@ -698,6 +699,8 @@
     "noSsh": "{{home}} 上还没有 Kettu 保管的 SSH 服务器。",
     "openSsh": "在设置 › SSH 服务器里添加",
     "chooseFolder": "选一个不是项目的文件夹…",
+    "folderComputer": "电脑",
+    "folderBrowse": "浏览…",
     "folderPath": "{{host}} 上的文件夹路径",
     "folderAdd": "添加文件夹",
     "newLevel": "新加的给",
@@ -742,6 +745,31 @@
   },
   "manage": {
     "title": "{{name}} 的设置",
+    "tocLabel": "设置目录",
+    "sections": {
+      "role": "角色",
+      "model": "模型与默认权限",
+      "access": "授权",
+      "callers": "谁能叫它",
+      "notifications": "通知",
+      "limits": "可选限额",
+      "computer": "主电脑",
+      "lifecycle": "暂停与删除"
+    },
+    "sectionSubs": {
+      "role": "{{name}} 接的每件活都会从这里的身份与职责开始。",
+      "model": "新对话默认使用的引擎与权限级别，单个对话可在托盘中随时切换。",
+      "access": "只有这里列出的内容 {{name}} 才能动，超出范围会先来问你。",
+      "callers": "控制哪些人、外部渠道、Webhook、定时任务和其他 Bot 能叫 {{name}}。",
+      "notifications": "选择 {{name}} 在哪些情况下提醒你。",
+      "limits": "可选的防跑飞限额，默认均不设上限。",
+      "computer": "{{name}} 的记忆、工作区与对话所在的主电脑。",
+      "lifecycle": "暂停接新活、导出备份，或彻底删除 {{name}}。"
+    },
+    "pendingGrants": "待审批授权请求",
+    "exportTitle": "导出 {{name}}",
+    "exportHint": "把对话、记忆、职责与工作区打包导出为 .zip 备份。",
+    "export": "导出…",
     "pages": {
       "brain": "角色与大脑",
       "access": "授权与边界",
@@ -1479,6 +1507,24 @@
     "resize": "调整浏览器面板宽度",
     "newTab": "新建标签页",
     "closeTab": "关闭标签页"
+  },
+  "needsYou": {
+    "clearDismissible": "清理可忽略项",
+    "clearDismissibleHint": "仅清理失败与审批超时提醒，不会静默处理待审批卡片",
+    "clearedUndo_one": "已清理 {{count}} 条可忽略提醒 · 工作记录仍保留",
+    "clearedUndo_other": "已清理 {{count}} 条可忽略提醒 · 工作记录仍保留",
+    "chatWaitingDesc_one": "这个对话里有 1 项待你处理",
+    "chatWaitingDesc_other": "这个对话里有 {{count}} 项待你处理",
+    "kinds": {
+      "waiting": "待审批",
+      "interrupted": "中断待恢复",
+      "delivery": "待确认交付",
+      "timeout": "审批超时",
+      "failed": "执行失败",
+      "grant": "授权请求",
+      "workflow": "工作流",
+      "chat": "对话"
+    }
   },
   "openTarget": {
     "diffReadOnly": "只读",
