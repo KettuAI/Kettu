@@ -844,4 +844,71 @@ describe('multi-repository task-folder worktrees', () => {
     expect(msg).toContain('30 Git repositories found')
     expect(msg).toContain('+5 more')
   })
+
+  it('WorktreeManager.create 重建已删工作树时，多仓按各自最新默认分支创建，单仓 singleRepository 不卷入工作区其他子仓 (#4503)', async () => {
+    const tmp = await mkdtemp(path.join(tmpdir(), 'kettu-wt-4503-'))
+    try {
+      const ws = path.join(tmp, 'ws')
+      const repoA = await initRepo(path.join(ws, 'repo-a'), 'main')
+      const repoB = await initRepo(path.join(ws, 'repo-b'), 'develop')
+      const repoC = await initRepo(path.join(ws, 'repo-c'), 'main')
+      // 在两个默认分支上推进新提交，验证重建时拉取最新基线提交而非旧基线。
+      const latestA = await commit(repoA, 'latest-a.txt', 'v2-a\n')
+      const latestB = await commit(repoB, 'latest-b.txt', 'v2-b\n')
+      await writeFile(path.join(repoA, '.env.local'), 'SECRET=1\n')
+
+      const wtRoot = path.join(tmp, 'wt-root')
+      const manager = new WorktreeManager({
+        git: createWorktreeGit({
+          exec: createExec(() => ({ ...process.env, ...ENV })).exec,
+          platform: PLATFORM,
+          homeDir: tmp,
+        }),
+        platform: PLATFORM,
+        root: () => wtRoot,
+        settings: () => ({
+          branchTemplate: 'kettu/{slug}',
+          copy: ['.env.local'],
+          setup: null,
+          waitForSetup: false,
+        }),
+        env: async () => ({}),
+        projectRepositories: async () => ({
+          projectRoot: ws,
+          repositories: [repoA, repoB, repoC],
+        }),
+        log: () => {},
+      })
+
+      // 1. 多仓任务目录重建：传原 repositories 且省略 base，每个子仓基于各自最新默认分支（main / develop）切出新工作树。
+      const multi = await manager.create(ws, {
+        repositories: [repoA, repoB],
+        projectRoot: ws,
+        text: 'Continue multi task',
+      })
+      expect(multi.repositories).toHaveLength(2)
+      const entryA = multi.repositories!.find((item) => item.repo === repoA)!
+      const entryB = multi.repositories!.find((item) => item.repo === repoB)!
+      expect(entryA.base).toBe('main')
+      expect(entryA.baseOid).toBe(latestA)
+      expect(entryB.base).toBe('develop')
+      expect(entryB.baseOid).toBe(latestB)
+      await manager.copyLocalFiles(ws, multi)
+      expect(await readFile(path.join(entryA.path, '.env.local'), 'utf8')).toBe('SECRET=1\n')
+
+      // 2. 多仓工作区下的单仓子目录工作树重建：传 singleRepository: true，严格走单仓工作树，不卷入 repoB / repoC。
+      const single = await manager.create(repoA, {
+        singleRepository: true,
+        text: 'Continue single repo',
+      })
+      expect(single.repositories).toBeUndefined()
+      expect(single.base).toBe('main')
+      expect(single.baseOid).toBe(latestA)
+      expect(await exists(path.join(single.path, 'latest-a.txt'))).toBe(true)
+      await manager.copyLocalFiles(repoA, single)
+      expect(await readFile(path.join(single.path, '.env.local'), 'utf8')).toBe('SECRET=1\n')
+    } finally {
+      await rm(tmp, { recursive: true, force: true })
+    }
+  })
 })

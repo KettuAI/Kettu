@@ -1849,6 +1849,8 @@
     "missingTitle": "工作树的文件夹在 Kettu 之外被删掉了",
     "removedTitle": "工作树的文件夹已删除",
     "recreate": "下一条消息会按分支 <branch/> 重建",
+    "goneTitle": "原工作树和分支已删除",
+    "goneRecreate": "下一条消息会基于最新默认分支自动新建工作树继续",
     "gone": "这个会话的工作树和分支都已删除，不能再继续对话。",
     "agentWorktree": "在自己的工作树 <branch/> 里工作过",
     "agentWorktreeUnnamed": "在自己的工作树里工作过",

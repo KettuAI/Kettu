@@ -1929,6 +1929,8 @@
     "missingTitle": "The worktree folder was deleted outside Kettu",
     "removedTitle": "The worktree folder was removed",
     "recreate": "Your next message recreates it from <branch/>",
+    "goneTitle": "Worktree and branch removed",
+    "goneRecreate": "Your next message creates a new worktree from the latest default branch",
     "gone": "This session's worktree and branch were removed, so it can't continue.",
     "agentWorktree": "Worked in its own worktree <branch/>",
     "agentWorktreeUnnamed": "Worked in its own worktree",

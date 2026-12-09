@@ -406,7 +406,7 @@ function Pending({ card, agent }: { card: WorkflowSuggestion; agent: string }) {
     away,
     archived,
     origin: summary?.origin,
-    worktreeState: summary?.worktree?.state,
+    worktree: summary?.worktree,
   })
   const name = nameOf(card.workflow, i18n.language)
 
