@@ -9,6 +9,8 @@ import { afterEach, describe, expect, it } from 'vitest'
 import type { McpServer } from '../connection'
 import {
   DIRECT_TOOLS,
+  EXIT_PLAN_TITLE,
+  EXIT_PLAN_TOOL,
   NAVIGATE_COMMAND,
   NAVIGATE_READY_STATUS,
   NAVIGATE_STATUS,
@@ -17,6 +19,8 @@ import {
   PERMISSION_GATE_VARIABLE,
   PERMISSION_NONCE_VARIABLE,
   PERMISSION_TITLE,
+  PLAN_CHECK_TITLE,
+  PROJECT_TRUST_VARIABLE,
   piAutoAllowTools,
   piExtension,
   piMcpToolName,
@@ -34,6 +38,7 @@ afterEach(async () => {
   delete process.env[PERMISSION_GATE_VARIABLE]
   delete process.env[PERMISSION_NONCE_VARIABLE]
   delete process.env[PERMISSION_AUTO_ALLOW_VARIABLE]
+  delete process.env[PROJECT_TRUST_VARIABLE]
   await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
 })
 
@@ -372,5 +377,155 @@ describe("Kettu's extension for Pi", () => {
     expect(
       await toolHandlers[1]!({ toolCallId: 'c8', toolName: 'bash', input: { command: 'ls' } }, ctx),
     ).toEqual({ block: true, reason: 'Tool call denied by Kettu permission policy' })
+  })
+
+  it('forwards project_trust override when configured and strips env var', async () => {
+    process.env[PROJECT_TRUST_VARIABLE] = 'no'
+    const extension = await written()
+    const trustHandlers: (() => unknown)[] = []
+    extension({
+      on: (name: string, handler: () => unknown) => {
+        if (name === 'project_trust') trustHandlers.push(handler)
+      },
+    })
+    expect(process.env[PROJECT_TRUST_VARIABLE]).toBeUndefined()
+    expect(trustHandlers).toHaveLength(1)
+    expect(trustHandlers[0]!()).toEqual({ trusted: 'no', remember: false })
+  })
+
+  it('toggles Plan mode prompt guidance and exit_plan_mode tool dynamically and routes approval responses', async () => {
+    const nonce = 'plan-nonce-456'
+    process.env[PERMISSION_GATE_VARIABLE] = '1'
+    process.env[PERMISSION_NONCE_VARIABLE] = nonce
+    const extension = await written()
+
+    let activeTools = ['read', 'grep', 'find', 'ls', 'write', 'edit', 'bash']
+    interface RegisteredTool {
+      name: string
+      defaultActive?: boolean
+      execute: (
+        toolCallId: string,
+        params: Record<string, unknown>,
+        signal?: AbortSignal,
+        onUpdate?: unknown,
+        ctx?: unknown,
+      ) => Promise<{ content: { type: string; text: string }[]; isError?: boolean }>
+    }
+    const registeredTools: RegisteredTool[] = []
+    const beforeHandlers: ((event: unknown, ctx: unknown) => Promise<unknown>)[] = []
+    const toolHandlers: ((event: unknown, ctx: unknown) => Promise<unknown>)[] = []
+
+    extension({
+      registerTool: (tool: RegisteredTool) => {
+        registeredTools.push(tool)
+      },
+      getActiveTools: () => [...activeTools],
+      setActiveTools: (next: string[]) => {
+        activeTools = [...next]
+      },
+      on: (name: string, handler: (event: unknown, ctx: unknown) => Promise<unknown>) => {
+        if (name === 'before_agent_start') beforeHandlers.push(handler)
+        if (name === 'tool_call') toolHandlers.push(handler)
+      },
+    })
+
+    const registeredTool = registeredTools[0]
+    expect(registeredTool?.name).toBe(EXIT_PLAN_TOOL)
+    expect(registeredTool?.defaultActive).toBe(false)
+    expect(beforeHandlers).toHaveLength(1)
+
+    let planOn = true
+    let nextInput: string | undefined = JSON.stringify({ approved: false, note: 'Add tests' })
+    const confirms: [string, string][] = []
+    const inputs: [string, string][] = []
+    const ctx = {
+      hasUI: true,
+      ui: {
+        confirm: async (title: string, message: string) => {
+          confirms.push([title, message])
+          if (title === PLAN_CHECK_TITLE) return planOn
+          return false
+        },
+        input: async (title: string, placeholder: string) => {
+          inputs.push([title, placeholder])
+          return nextInput
+        },
+      },
+    }
+
+    // Plan mode active: activates exit_plan_mode and appends read-only guidance.
+    const started = (await beforeHandlers[0]!({ systemPrompt: 'Base prompt' }, ctx)) as {
+      systemPrompt: string
+    }
+    expect(confirms[0]).toEqual([PLAN_CHECK_TITLE, nonce])
+    expect(activeTools).toContain(EXIT_PLAN_TOOL)
+    expect(started.systemPrompt).toContain('Base prompt')
+    expect(started.systemPrompt).toContain(EXIT_PLAN_TOOL)
+
+    // Top-level exit_plan_mode bypasses the tool_call confirm gate, while nested calls do not.
+    expect(
+      await toolHandlers[0]!(
+        { toolCallId: 'p1', toolName: EXIT_PLAN_TOOL, input: { plan: '# Plan' } },
+        ctx,
+      ),
+    ).toBeUndefined()
+    expect(
+      await toolHandlers[0]!(
+        {
+          toolCallId: 'p2',
+          toolName: EXIT_PLAN_TOOL,
+          input: { plan: '# Nested' },
+          parentToolCallId: 'parent-1',
+        },
+        ctx,
+      ),
+    ).toMatchObject({ block: true, reason: expect.stringContaining('Plan mode') })
+
+    // Empty plan is rejected locally without opening the approval card.
+    const emptyRes = await registeredTool!.execute('p-empty', { plan: '   ' }, undefined, null, ctx)
+    expect(emptyRes.isError).toBe(true)
+    expect(inputs).toHaveLength(0)
+
+    // Keep planning with note keeps exit_plan_mode active and returns revision guidance.
+    const reviseRes = await registeredTool!.execute(
+      'p-revise',
+      { plan: '# Plan v1' },
+      undefined,
+      null,
+      ctx,
+    )
+    expect(reviseRes.isError).toBeUndefined()
+    expect(reviseRes.content[0]!.text).toContain('Add tests')
+    expect(inputs[0]![0]).toBe(EXIT_PLAN_TITLE)
+    expect(JSON.parse(inputs[0]![1])).toEqual({
+      nonce,
+      toolCallId: 'p-revise',
+      plan: '# Plan v1',
+    })
+    expect(activeTools).toContain(EXIT_PLAN_TOOL)
+
+    // Keep planning without note tells the model to stop and wait for the user's message.
+    nextInput = JSON.stringify({ approved: false })
+    const waitRes = await registeredTool!.execute(
+      'p-wait',
+      { plan: '# Plan v2' },
+      undefined,
+      null,
+      ctx,
+    )
+    expect(waitRes.content[0]!.text).toContain('stop and wait')
+    expect(activeTools).toContain(EXIT_PLAN_TOOL)
+
+    // Approving deactivates exit_plan_mode and clears planActive immediately.
+    nextInput = JSON.stringify({ approved: true, mode: 'accept-edits' })
+    const okRes = await registeredTool!.execute('p-ok', { plan: '# Plan v3' }, undefined, null, ctx)
+    expect(okRes.isError).toBeUndefined()
+    expect(okRes.content[0]!.text).toContain('accept-edits')
+    expect(activeTools).not.toContain(EXIT_PLAN_TOOL)
+
+    // Next turn outside Plan mode keeps exit_plan_mode inactive and leaves prompt unchanged.
+    planOn = false
+    expect(await beforeHandlers[0]!({ systemPrompt: 'Base prompt' }, ctx)).toBeUndefined()
+    expect(activeTools).not.toContain(EXIT_PLAN_TOOL)
   })
 })

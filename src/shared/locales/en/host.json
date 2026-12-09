@@ -1346,6 +1346,36 @@
     "usageFailed": "Usage could not be read."
   },
   "pi": {
+    "mode": {
+      "name": "Permission mode",
+      "description": "Control when Pi asks before editing files or running commands",
+      "default": {
+        "name": "Default",
+        "description": "Ask before edits and commands"
+      },
+      "acceptEdits": {
+        "name": "Accept edits",
+        "description": "Allow edits inside the workspace; ask before commands"
+      },
+      "auto": {
+        "name": "Auto",
+        "description": "Allow routine edits and safe commands; ask before risky or destructive actions"
+      },
+      "plan": {
+        "name": "Plan",
+        "description": "Read-only research and planning; review and approve the plan before making changes"
+      },
+      "fullAccess": {
+        "name": "Full access",
+        "description": "Never ask for Kettu tool approvals (custom Pi extensions still run)"
+      }
+    },
+    "plan": {
+      "title": "Plan"
+    },
+    "extension": {
+      "dialogReason": "Requested by a Pi extension"
+    },
     "tool": {
       "toolSearch": "Search tools for '{{query}}'",
       "toolSearchAll": "Search tools",

@@ -208,6 +208,7 @@ export const START_MODE_HARNESSES: readonly HarnessId[] = [
   'deepseek',
   'antigravity',
   'grok',
+  'pi',
 ]
 
 /** Google Antigravity's full access, Kettu's mode for agy's `--dangerously-skip-permissions`. */
@@ -220,6 +221,7 @@ export const FULL_ACCESS_MODES: readonly string[] = [
   'danger-full-access',
   ANTIGRAVITY_FULL_ACCESS,
   'yolo',
+  'full-access',
 ]
 
 export function isFullAccessMode(value: string | undefined): boolean {

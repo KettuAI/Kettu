@@ -120,7 +120,7 @@ describe('the mode of a started session', () => {
     expect(started({ harness: 'claude-code', mode: 'auto' }, claude)).toBe('default')
     const dsh = { harness: 'deepseek', mode: 'workspace-write' } as const
     expect(started({ harness: 'claude-code', mode: 'auto' }, dsh, 'plan')).toBe('read-only')
-    for (const harness of ['claude-code', 'codex', 'deepseek', 'antigravity'] as const) {
+    for (const harness of ['claude-code', 'codex', 'deepseek', 'antigravity', 'pi'] as const) {
       for (const ceiling of [1, 2, 3] as ModeRank[]) {
         expect(startableModes(harness, ceiling)).not.toContain('plan')
       }
@@ -152,6 +152,7 @@ describe('the mode of a started session', () => {
     expect(defaultMode('codex')).toBe('agent')
     expect(defaultMode('deepseek')).toBe('workspace-write')
     expect(defaultMode('antigravity')).toBe('default')
+    expect(defaultMode('pi')).toBe('auto')
 
     // With no explicit Settings > Agents start mode or resolved override, null falls back to each
     // harness's own built-in default so list_agents never promises wider modes than start_session.
@@ -161,6 +162,8 @@ describe('the mode of a started session', () => {
     expect(startedCeiling(4, 'deepseek', null)).toBe(2)
     expect(startedCeiling(4, 'codex', null)).toBe(3)
     expect(startedCeiling(2, 'codex', null)).toBe(2)
+    expect(startedCeiling(4, 'pi', null)).toBe(3)
+    expect(startedCeiling(2, 'pi', null)).toBe(2)
 
     // Explicit resolved defaults (such as Claude Code permissions.defaultMode) raise the ceiling
     // up to STARTED_MAX (never full access), while staying bounded by the starter's rank.
@@ -172,10 +175,16 @@ describe('the mode of a started session', () => {
     expect(startedCeiling(3, 'claude-code', 'dontAsk')).toBe(1)
   })
 
-  it('keeps unranked harnesses uncapped as starters while ranking all four ranked harnesses consistently', () => {
-    for (const harness of ['opencode', 'pi', 'gemini', 'cursor'] as const) {
+  it('keeps unranked harnesses uncapped as starters while ranking all ranked harnesses consistently', () => {
+    for (const harness of ['opencode', 'gemini', 'cursor'] as const) {
       expect(starterRank(harness, 'default', false)).toBeNull()
     }
+    expect(starterRank('pi', 'plan', false)).toBe(1)
+    expect(starterRank('pi', 'auto', false)).toBe(3)
+    expect(starterRank('pi', 'full-access', false)).toBe(4)
+    expect(startableModes('pi', 3)).toEqual(['default', 'accept-edits', 'auto'])
+    expect(startableModes('pi', 4)).toEqual(['default', 'accept-edits', 'auto', 'full-access'])
+    expect(startedMode('pi', 'full-access', startedCeiling(4, 'pi', null))).toBe('auto')
     expect(startedMode('claude-code', 'auto', startedCeiling(3, 'claude-code', null))).toBe(
       'default',
     )
@@ -222,6 +231,14 @@ describe('the mode of a started session', () => {
         'same-scope',
       ),
     ).toBe('danger-full-access')
+    expect(
+      started(
+        { harness: 'claude-code', mode: 'bypassPermissions' },
+        { harness: 'pi', mode: 'default' },
+        undefined,
+        'same-scope',
+      ),
+    ).toBe('full-access')
 
     // Reverse cross-harness: Antigravity Full access parent -> Claude Code & Codex Full access.
     expect(

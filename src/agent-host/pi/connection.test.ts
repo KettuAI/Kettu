@@ -29,6 +29,8 @@ import type { HostedSpawnOptions } from '../driver'
 import { newTurnScope, type MapperEffect } from '../session-updates'
 import { dialogTimeout, PiConnection, promptMessage, turnError } from './connection'
 import {
+  EXIT_PLAN_TITLE,
+  EXIT_PLAN_TOOL,
   NAVIGATE_COMMAND,
   NAVIGATE_READY_STATUS,
   NAVIGATE_STATUS,
@@ -36,7 +38,10 @@ import {
   PERMISSION_GATE_VARIABLE,
   PERMISSION_NONCE_VARIABLE,
   PERMISSION_TITLE,
+  PLAN_CHECK_TITLE,
+  PROJECT_TRUST_VARIABLE,
 } from './extension'
+import { PI_SESSION_ALLOW_OPTION_ID } from './policy'
 import { scopeAnswer } from '../routines/scope'
 import stored from './fixtures/entries.json'
 import old from './fixtures/old-081.json'
@@ -414,10 +419,22 @@ describe('starting a session', () => {
     expect(options.env.KETTU_MODEL_SCOPE).toBe('1')
   })
 
-  it('offers the model and the thinking level under the ids stored sessions hold', async () => {
+  it('offers the permission mode, model and thinking level under the ids stored sessions hold', async () => {
     const { connection, cwd } = await connect()
     const { config } = await connection.newSession(cwd)
     expect(config).toMatchObject([
+      {
+        id: 'mode',
+        category: 'mode',
+        value: 'auto',
+        choices: [
+          { value: 'default' },
+          { value: 'accept-edits' },
+          { value: 'auto' },
+          { value: 'plan' },
+          { value: 'full-access' },
+        ],
+      },
       {
         id: 'model',
         category: 'model',
@@ -447,7 +464,7 @@ describe('starting a session', () => {
       { id: 'example', models: 2 },
       { id: 'deepseek', models: 1 },
     ])
-    expect(config[0]?.choices).toEqual([
+    expect(config.find((option) => option.id === 'model')?.choices).toEqual([
       {
         value: 'example/small-model',
         name: 'example/Small',
@@ -733,9 +750,15 @@ describe('options', () => {
       provider: 'example',
       modelId: 'big/model',
     })
-    expect(config[0]).toMatchObject({ id: 'model', value: 'example/big/model' })
+    expect(config.find((option) => option.id === 'model')).toMatchObject({
+      id: 'model',
+      value: 'example/big/model',
+    })
     const level = await connection.setConfigOption(sessionId, 'thought_level', 'low')
-    expect(level[1]).toMatchObject({ id: 'thought_level', value: 'low' })
+    expect(level.find((option) => option.id === 'thought_level')).toMatchObject({
+      id: 'thought_level',
+      value: 'low',
+    })
     await expect(connection.setConfigOption(sessionId, 'model', 'example/gone')).rejects.toThrow(
       'Model not found: example/gone',
     )
@@ -757,17 +780,20 @@ describe('options', () => {
     })
     const { sessionId, config } = await connection.newSession(cwd)
     // The model in use stays listed beside the scope.
-    expect(config[0]!.choices!.map((choice) => choice.value)).toEqual([
-      'example/small-model',
-      'example/big/model',
-    ])
+    expect(
+      config.find((option) => option.id === 'model')!.choices!.map((choice) => choice.value),
+    ).toEqual(['example/small-model', 'example/big/model'])
     const scoped = await connection.setConfigOption(sessionId, 'model', 'example/big/model')
-    expect(scoped[0]!.choices!.map((choice) => choice.value)).toEqual(['example/big/model'])
+    expect(
+      scoped.find((option) => option.id === 'model')!.choices!.map((choice) => choice.value),
+    ).toEqual(['example/big/model'])
     const seen = watch()
     connection.register(sessionId, seen.target)
     spawned[0]!.send({ type: 'thinking_level_changed', level: 'max' })
     await tick()
-    expect(seen.thread().session.config[1]).toMatchObject({ id: 'thought_level', value: 'max' })
+    expect(
+      seen.thread().session.config.find((option) => option.id === 'thought_level'),
+    ).toMatchObject({ id: 'thought_level', value: 'max' })
   })
 })
 
@@ -850,7 +876,7 @@ describe('sessions pi keeps', () => {
       nextCursor: null,
     })
     const opened = await connection.resumeSession('pi-session-7', cwd)
-    expect(opened.config).toHaveLength(2)
+    expect(opened.config).toHaveLength(3)
     await connection.deleteSession('pi-session-7')
     await expect(stat(file)).rejects.toThrow()
     expect((await connection.listSessions(cwd, null)).sessions).toEqual([])
@@ -1963,7 +1989,7 @@ describe('Pi enforced permission gate for Routines and workflow steps', () => {
     await connection.closeSession(opened.sessionId)
   })
 
-  it('rejects forged __kettu_permission__ dialogs in ordinary sessions where enforcePermissions is off', async () => {
+  it('rejects forged __kettu_permission__ dialogs with wrong nonce in ordinary sessions', async () => {
     const { connection, spawned, cwd } = await connect({ version: '1.5.2' })
     const opened = await connection.newSession(cwd)
     const seen = watch()
@@ -2049,6 +2075,366 @@ describe('Pi enforced permission gate for Routines and workflow steps', () => {
       { type: 'extension_ui_response', id: 'req-gate-cancel', cancelled: true },
     ])
 
+    await connection.closeSession(opened.sessionId)
+  })
+
+  it('uses --no-approve on Pi >= 1.8.0 for enforced sessions and keeps user extensions in ordinary sessions', async () => {
+    const { connection, spawned, cwd } = await connect({ version: '1.8.0' })
+    await connection.newSession(cwd, { projectTrusted: true })
+    expect(spawned[0]!.options.args).not.toContain('--no-extensions')
+    expect(spawned[0]!.options.args).not.toContain('--no-approve')
+    expect(spawned[0]!.options.env[PERMISSION_GATE_VARIABLE]).toBe('1')
+    expect(spawned[0]!.options.env[PROJECT_TRUST_VARIABLE]).toBe('yes')
+
+    await connection.newSession(cwd, { enforcePermissions: true })
+    expect(spawned[1]!.options.args).not.toContain('--no-extensions')
+    expect(spawned[1]!.options.args).toContain('--no-approve')
+    expect(spawned[1]!.options.env[PERMISSION_GATE_VARIABLE]).toBe('1')
+    expect(spawned[1]!.options.env[PROJECT_TRUST_VARIABLE]).toBe('no')
+  })
+
+  it('switches Pi permission modes live without restarting, applies session grants, and labels third-party extension dialogs', async () => {
+    const { connection, spawned, cwd } = await connect({ version: '1.8.0' })
+    await writeFile(path.join(cwd, 'app.ts'), 'export const x = 1\n')
+    const opened = await connection.newSession(cwd)
+    const pi = spawned[0]!
+    const nonce = pi.options.env[PERMISSION_NONCE_VARIABLE]!
+
+    const pending: { request: PermissionRequest; resolve: (a: PermissionAnswer) => void }[] = []
+    const seen = watch((request, signal) => {
+      return new Promise<PermissionAnswer>((resolve, reject) => {
+        pending.push({ request, resolve })
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+      })
+    })
+    connection.register(opened.sessionId, seen.target)
+
+    const sendGate = (id: string, toolCallId: string, toolName: string, input: unknown) =>
+      pi.send({
+        type: 'extension_ui_request',
+        id,
+        method: 'confirm',
+        title: PERMISSION_TITLE,
+        message: JSON.stringify({
+          nonce,
+          toolCallId,
+          toolName,
+          input,
+          parentToolCallId: null,
+        }),
+      })
+
+    // In default auto mode, safe shell commands and workspace writes allow without prompting.
+    sendGate('req-auto-git', 'c-auto-1', 'bash', { command: 'git status' })
+    await vi.waitFor(() =>
+      expect(pi.sent('extension_ui_response')).toContainEqual({
+        type: 'extension_ui_response',
+        id: 'req-auto-git',
+        confirmed: true,
+      }),
+    )
+    expect(seen.asked).toHaveLength(0)
+
+    // Hot-switching to default mode happens in place (no respawn) and blocks workspace edits.
+    const defaultCfg = await connection.setConfigOption(opened.sessionId, 'mode', 'default')
+    expect(spawned).toHaveLength(1)
+    expect(defaultCfg.find((o) => o.id === 'mode')?.value).toBe('default')
+    sendGate('req-def-write', 'c-def-1', 'write', {
+      path: 'app.ts',
+      content: 'export const x = 2\n',
+    })
+    await vi.waitFor(() => expect(pending).toHaveLength(1))
+
+    // Switching up to accept-edits immediately unblocks the queued workspace edit.
+    await connection.setConfigOption(opened.sessionId, 'mode', 'accept-edits')
+    await vi.waitFor(() =>
+      expect(pi.sent('extension_ui_response')).toContainEqual({
+        type: 'extension_ui_response',
+        id: 'req-def-write',
+        confirmed: true,
+      }),
+    )
+
+    // Third-party MCP tool prompts with a fine-grained session grant option; selecting it allows
+    // subsequent calls to the same tool automatically.
+    await connection.setConfigOption(opened.sessionId, 'mode', 'auto')
+    sendGate('req-mcp-1', 'c-mcp-1', 'mcp__github__create_issue', { title: 'one' })
+    await vi.waitFor(() => expect(pending).toHaveLength(2))
+    const mcpReq = pending[1]!
+    expect(mcpReq.request.options.some((o) => o.id === PI_SESSION_ALLOW_OPTION_ID)).toBe(true)
+    mcpReq.resolve({ optionId: PI_SESSION_ALLOW_OPTION_ID })
+    await vi.waitFor(() =>
+      expect(pi.sent('extension_ui_response')).toContainEqual({
+        type: 'extension_ui_response',
+        id: 'req-mcp-1',
+        confirmed: true,
+      }),
+    )
+    sendGate('req-mcp-2', 'c-mcp-2', 'mcp__github__create_issue', { title: 'two' })
+    await vi.waitFor(() =>
+      expect(pi.sent('extension_ui_response')).toContainEqual({
+        type: 'extension_ui_response',
+        id: 'req-mcp-2',
+        confirmed: true,
+      }),
+    )
+
+    // Full access immediately allows even destructive bash commands at Kettu's gate without asking.
+    await connection.setConfigOption(opened.sessionId, 'mode', 'full-access')
+    sendGate('req-full', 'c-full-1', 'bash', { command: 'rm -rf dist' })
+    await vi.waitFor(() =>
+      expect(pi.sent('extension_ui_response')).toContainEqual({
+        type: 'extension_ui_response',
+        id: 'req-full',
+        confirmed: true,
+      }),
+    )
+
+    // User-installed Pi extension confirm dialogs still render and clearly label their source.
+    pi.send({
+      type: 'extension_ui_request',
+      id: 'ext-confirm-1',
+      method: 'confirm',
+      title: 'Custom extension check',
+      message: 'Allow custom action?',
+    })
+    await vi.waitFor(() => expect(pending).toHaveLength(3))
+    expect(pending[2]!.request.reason).toBe('Requested by a Pi extension')
+    pending[2]!.resolve({ optionId: 'yes' })
+    await vi.waitFor(() =>
+      expect(pi.sent('extension_ui_response')).toContainEqual({
+        type: 'extension_ui_response',
+        id: 'ext-confirm-1',
+        confirmed: true,
+      }),
+    )
+    await connection.closeSession(opened.sessionId)
+  })
+
+  it('runs Pi Plan mode end-to-end: answers plan check, hard-denies mutations, presents Plan approval card, and hot-switches on approval', async () => {
+    const { connection, spawned, cwd } = await connect({ version: '1.8.0' })
+    await writeFile(path.join(cwd, 'notes.md'), 'hello\n')
+    const opened = await connection.newSession(cwd)
+    const pi = spawned[0]!
+    const nonce = pi.options.env[PERMISSION_NONCE_VARIABLE]!
+
+    const pending: { request: PermissionRequest; resolve: (a: PermissionAnswer) => void }[] = []
+    const seen = watch((request, signal) => {
+      return new Promise<PermissionAnswer>((resolve, reject) => {
+        pending.push({ request, resolve })
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+      })
+    })
+    connection.register(opened.sessionId, seen.target)
+
+    // In initial auto mode, plan check reports false and forged exit_plan_mode is cancelled.
+    pi.send({
+      type: 'extension_ui_request',
+      id: 'chk-auto',
+      method: 'confirm',
+      title: PLAN_CHECK_TITLE,
+      message: nonce,
+    })
+    pi.send({
+      type: 'extension_ui_request',
+      id: 'exit-outside-plan',
+      method: 'input',
+      title: EXIT_PLAN_TITLE,
+      placeholder: JSON.stringify({ nonce, toolCallId: 'c-bad', plan: '# Not in plan mode' }),
+    })
+    await vi.waitFor(() =>
+      expect(pi.sent('extension_ui_response')).toEqual(
+        expect.arrayContaining([
+          { type: 'extension_ui_response', id: 'chk-auto', confirmed: false },
+          { type: 'extension_ui_response', id: 'exit-outside-plan', cancelled: true },
+        ]),
+      ),
+    )
+    expect(pending).toHaveLength(0)
+
+    // Switch accept-edits -> plan so prePlanMode remembers accept-edits.
+    await connection.setConfigOption(opened.sessionId, 'mode', 'accept-edits')
+    const planCfg = await connection.setConfigOption(opened.sessionId, 'mode', 'plan')
+    expect(planCfg.find((o) => o.id === 'mode')?.value).toBe('plan')
+
+    // Plan check returns true with valid nonce and false with bad nonce.
+    pi.send({
+      type: 'extension_ui_request',
+      id: 'chk-plan',
+      method: 'confirm',
+      title: PLAN_CHECK_TITLE,
+      message: nonce,
+    })
+    pi.send({
+      type: 'extension_ui_request',
+      id: 'chk-bad-nonce',
+      method: 'confirm',
+      title: PLAN_CHECK_TITLE,
+      message: 'wrong-nonce',
+    })
+    await vi.waitFor(() =>
+      expect(pi.sent('extension_ui_response')).toEqual(
+        expect.arrayContaining([
+          { type: 'extension_ui_response', id: 'chk-plan', confirmed: true },
+          { type: 'extension_ui_response', id: 'chk-bad-nonce', confirmed: false },
+        ]),
+      ),
+    )
+
+    // Reads allow automatically while writes and commands are hard-denied without prompting.
+    pi.send({
+      type: 'extension_ui_request',
+      id: 'gate-read',
+      method: 'confirm',
+      title: PERMISSION_TITLE,
+      message: JSON.stringify({
+        nonce,
+        toolCallId: 'c-read',
+        toolName: 'read',
+        input: { path: 'notes.md' },
+        parentToolCallId: null,
+      }),
+    })
+    pi.send({
+      type: 'extension_ui_request',
+      id: 'gate-write',
+      method: 'confirm',
+      title: PERMISSION_TITLE,
+      message: JSON.stringify({
+        nonce,
+        toolCallId: 'c-write',
+        toolName: 'write',
+        input: { path: 'notes.md', content: 'mutated' },
+        parentToolCallId: null,
+      }),
+    })
+    pi.send({
+      type: 'extension_ui_request',
+      id: 'gate-bash',
+      method: 'confirm',
+      title: PERMISSION_TITLE,
+      message: JSON.stringify({
+        nonce,
+        toolCallId: 'c-bash',
+        toolName: 'bash',
+        input: { command: 'git status' },
+        parentToolCallId: null,
+      }),
+    })
+    await vi.waitFor(() =>
+      expect(pi.sent('extension_ui_response')).toEqual(
+        expect.arrayContaining([
+          { type: 'extension_ui_response', id: 'gate-read', confirmed: true },
+          { type: 'extension_ui_response', id: 'gate-write', confirmed: false },
+          { type: 'extension_ui_response', id: 'gate-bash', confirmed: false },
+        ]),
+      ),
+    )
+    expect(pending).toHaveLength(0)
+
+    // First exit_plan_mode opens Plan approval card with prePlanMode (accept-edits) preferred.
+    pi.send({
+      type: 'tool_execution_start',
+      toolCallId: 'plan-1',
+      toolName: EXIT_PLAN_TOOL,
+      args: { plan: '# Plan v1\n\n1. Step A' },
+    })
+    pi.send({
+      type: 'extension_ui_request',
+      id: 'exit-1',
+      method: 'input',
+      title: EXIT_PLAN_TITLE,
+      placeholder: JSON.stringify({
+        nonce,
+        toolCallId: 'plan-1',
+        plan: '# Plan v1\n\n1. Step A',
+      }),
+    })
+    await vi.waitFor(() => expect(pending).toHaveLength(1))
+    expect(pending[0]!.request.plan).toBe('# Plan v1\n\n1. Step A')
+    expect(pending[0]!.request.options).toMatchObject([
+      { id: 'exit-plan-default', kind: 'allow_once' },
+      { id: 'exit-plan-accept-edits', kind: 'allow_always', preferred: true },
+      { id: 'exit-plan-auto', kind: 'allow_always' },
+      { id: 'keep_planning', kind: 'reject_once', note: true },
+    ])
+
+    // Choosing Keep planning with a note stays in Plan mode and preserves plan markdown on the entry.
+    pending[0]!.resolve({ optionId: 'keep_planning', note: 'Include rollback step' })
+    await vi.waitFor(() =>
+      expect(pi.sent('extension_ui_response')).toContainEqual({
+        type: 'extension_ui_response',
+        id: 'exit-1',
+        value: JSON.stringify({ approved: false, note: 'Include rollback step' }),
+      }),
+    )
+    pi.send({
+      type: 'tool_execution_end',
+      toolCallId: 'plan-1',
+      toolName: EXIT_PLAN_TOOL,
+      result: { content: [{ type: 'text', text: 'Keep planning' }] },
+      isError: false,
+    })
+    await tick()
+    const planEntry1 = seen.thread().byId['t:plan-1']
+    expect(planEntry1).toMatchObject({
+      kind: 'tool',
+      toolKind: 'switch_mode',
+      status: 'completed',
+      content: [{ type: 'markdown', markdown: '# Plan v1\n\n1. Step A' }],
+    })
+
+    // Second exit_plan_mode approved in auto mode hot-switches session mode and pushes updated config.
+    pi.send({
+      type: 'tool_execution_start',
+      toolCallId: 'plan-2',
+      toolName: EXIT_PLAN_TOOL,
+      args: { plan: '# Plan v2\n\n1. Step A\n2. Rollback' },
+    })
+    pi.send({
+      type: 'extension_ui_request',
+      id: 'exit-2',
+      method: 'input',
+      title: EXIT_PLAN_TITLE,
+      placeholder: JSON.stringify({
+        nonce,
+        toolCallId: 'plan-2',
+        plan: '# Plan v2\n\n1. Step A\n2. Rollback',
+      }),
+    })
+    await vi.waitFor(() => expect(pending).toHaveLength(2))
+    pending[1]!.resolve({ optionId: 'exit-plan-auto' })
+    await vi.waitFor(() =>
+      expect(pi.sent('extension_ui_response')).toContainEqual({
+        type: 'extension_ui_response',
+        id: 'exit-2',
+        value: JSON.stringify({ approved: true, mode: 'auto' }),
+      }),
+    )
+    expect(seen.thread().session.config.find((o) => o.id === 'mode')?.value).toBe('auto')
+    expect(spawned).toHaveLength(1)
+
+    // Subsequent workspace write is now allowed immediately in the same process.
+    pi.send({
+      type: 'extension_ui_request',
+      id: 'gate-write-after',
+      method: 'confirm',
+      title: PERMISSION_TITLE,
+      message: JSON.stringify({
+        nonce,
+        toolCallId: 'c-write-after',
+        toolName: 'write',
+        input: { path: 'notes.md', content: 'approved' },
+        parentToolCallId: null,
+      }),
+    })
+    await vi.waitFor(() =>
+      expect(pi.sent('extension_ui_response')).toContainEqual({
+        type: 'extension_ui_response',
+        id: 'gate-write-after',
+        confirmed: true,
+      }),
+    )
     await connection.closeSession(opened.sessionId)
   })
 })

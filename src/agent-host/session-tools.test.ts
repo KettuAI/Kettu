@@ -1180,7 +1180,7 @@ describe('start_session mode', () => {
     )
   })
 
-  it('refuses explicit mode on unranked harnesses like OpenCode, Pi, Gemini, and Cursor', async () => {
+  it('refuses explicit mode on unranked harnesses like OpenCode, Gemini, and Cursor while accepting ranked Pi modes', async () => {
     const { tools: t, start } = starting({
       agent: { id: 'codex', name: 'Codex' },
       others: [
@@ -1190,7 +1190,7 @@ describe('start_session mode', () => {
         { id: 'cursor', name: 'Cursor' },
       ],
     })
-    for (const agentId of ['opencode', 'pi', 'gemini', 'cursor']) {
+    for (const agentId of ['opencode', 'gemini', 'cursor']) {
       const out = await t.call(caller, 'start_session', {
         prompt: 'x',
         agent: agentId,
@@ -1200,6 +1200,17 @@ describe('start_session mode', () => {
       expect(text(out)).toContain('cannot be chosen here')
     }
     expect(start).not.toHaveBeenCalled()
+
+    const piStarted = await t.call(caller, 'start_session', {
+      prompt: 'x',
+      agent: 'pi',
+      mode: 'accept-edits',
+    })
+    expect(piStarted.isError).toBeUndefined()
+    expect(start).toHaveBeenCalledWith(
+      'starter',
+      expect.objectContaining({ agentId: 'pi', mode: 'accept-edits' }),
+    )
   })
 })
 
