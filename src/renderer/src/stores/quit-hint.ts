@@ -1,6 +1,15 @@
 import { create } from 'zustand'
+import { formatShortcutForPlatform, shortcutKeyCapsForPlatform } from '@shared/shortcuts'
 
-/** The first Cmd+Q's window: when a second press stops quitting, and how long it is in all. */
+/** 按当前系统生成二次退出 HUD 的键帽序列与读屏标签（macOS：`⌘`+`Q`，Windows/Linux：`Ctrl`+`Q`）。 */
+export function quitHintKeys(platformName: string): { caps: string[]; label: string } {
+  return {
+    caps: shortcutKeyCapsForPlatform('Mod+Q', platformName),
+    label: formatShortcutForPlatform('Mod+Q', platformName),
+  }
+}
+
+/** The first Mod+Q's window (Cmd+Q / Ctrl+Q): when a second press quits, and how long it is in all. */
 export interface QuitCountdown {
   expiresAt: number
   duration: number

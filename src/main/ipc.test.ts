@@ -392,21 +392,25 @@ describe('browser find and DevTools IPC validation', () => {
     expect(mayUse(eventFrom(contents), 'settings:get')).toBe(false)
     expect(mayUse(eventFrom(contents), 'browser:set-devtools')).toBe(false)
     expect(mayUse(eventFrom(contents), 'window:color-mode')).toBe(false)
+    expect(mayUse(eventFrom(contents), 'app:quit-shortcut')).toBe(false)
   })
 
-  it('window:color-mode 仅允许主窗口发送，拒绝托盘面板与覆盖层页面', () => {
+  it('window:color-mode 与 app:quit-shortcut 仅允许主窗口发送，拒绝托盘面板与覆盖层页面', () => {
     const mainContents = new FakeContents()
     expect(mayUse(eventFrom(mainContents), 'window:color-mode')).toBe(true)
+    expect(mayUse(eventFrom(mainContents), 'app:quit-shortcut')).toBe(true)
 
     const panelContents = new FakeContents()
     const panelWindow = {}
     windows.set(panelContents, panelWindow)
     markPanel(panelWindow as unknown as Electron.BrowserWindow)
     expect(mayUse(eventFrom(panelContents), 'window:color-mode')).toBe(false)
+    expect(mayUse(eventFrom(panelContents), 'app:quit-shortcut')).toBe(false)
 
     const overlayContents = new FakeContents()
     markOverlay(overlayContents as unknown as WebContents)
     expect(mayUse(eventFrom(overlayContents), 'window:color-mode')).toBe(false)
+    expect(mayUse(eventFrom(overlayContents), 'app:quit-shortcut')).toBe(false)
   })
 })
 

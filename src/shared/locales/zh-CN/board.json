@@ -188,7 +188,7 @@
     "groupRunning": "运行中",
     "groupEnded": "已结束",
     "emptyRuns": "没有匹配的命令运行记录。",
-    "searchPlaceholder": "搜索日志... (⌘F)",
+    "searchPlaceholder": "搜索日志... ({{shortcut}})",
     "prevMatch": "上一处匹配",
     "nextMatch": "下一处匹配",
     "clearSearch": "清除搜索",

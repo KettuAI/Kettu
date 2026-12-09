@@ -273,4 +273,39 @@ describe('forwardedKey', () => {
       forwardedKey(keyInput({ key: 'n', code: 'KeyN', control: true }), 'win32', overrides),
     ).toBeNull()
   })
+
+  it('forwards Ctrl+Q on Windows/Linux (with repeat flag) and leaves Cmd+Q to macOS menu', () => {
+    const winQuit = keyInput({ key: 'q', code: 'KeyQ', control: true })
+    expect(forwardedKey(winQuit, 'win32')).toMatchObject({
+      key: 'q',
+      code: 'KeyQ',
+      ctrlKey: true,
+      shiftKey: false,
+      altKey: false,
+    })
+    expect(forwardedKey(winQuit, 'linux')).toMatchObject({
+      key: 'q',
+      code: 'KeyQ',
+      ctrlKey: true,
+    })
+    // 长按连发需携带 repeat，防止渲染进程误判为第二次按下直接退出。
+    expect(
+      forwardedKey(
+        keyInput({ key: 'q', code: 'KeyQ', control: true, isAutoRepeat: true }),
+        'win32',
+      ),
+    ).toMatchObject({
+      code: 'KeyQ',
+      ctrlKey: true,
+      repeat: true,
+    })
+    // Ctrl+Shift+Q、Ctrl+Alt+Q（德语键盘 AltGr+Q = @）与 macOS Cmd+Q 均不应转发。
+    expect(
+      forwardedKey(keyInput({ key: 'Q', code: 'KeyQ', control: true, shift: true }), 'win32'),
+    ).toBeNull()
+    expect(
+      forwardedKey(keyInput({ key: '@', code: 'KeyQ', control: true, alt: true }), 'win32'),
+    ).toBeNull()
+    expect(forwardedKey(keyInput({ key: 'q', code: 'KeyQ', meta: true }), 'darwin')).toBeNull()
+  })
 })

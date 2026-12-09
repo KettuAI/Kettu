@@ -205,7 +205,7 @@
     "groupRunning": "Running",
     "groupEnded": "Ended",
     "emptyRuns": "No matching command runs.",
-    "searchPlaceholder": "Search log... (⌘F)",
+    "searchPlaceholder": "Search log... ({{shortcut}})",
     "prevMatch": "Previous match",
     "nextMatch": "Next match",
     "clearSearch": "Clear search",
