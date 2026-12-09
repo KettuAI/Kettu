@@ -2,13 +2,17 @@ import { useEffect, useMemo, useSyncExternalStore } from 'react'
 import { create } from 'zustand'
 import { isBotRequestAwaitingApproval } from '@shared/bots'
 import { createConcurrencyQueue, type QueueTask } from '@renderer/lib/async-queue'
+import { routineHost } from '@renderer/lib/host'
 import { readJson, writeJson } from '@renderer/lib/storage'
 import { useBotsStore } from '@renderer/stores/bots'
+import { useRoutinesStore } from '@renderer/stores/routines'
 import { activeOverviewTree, useSessionsStore } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { openOverview } from '@renderer/stores/view'
 import { overviewBadgeCounts, type InboxFilterKind, type OverviewBadgeCounts } from './inbox-model'
-import { overviewRows, type OverviewRow, type OverviewState } from './model'
+import { isInboxRestSectionOpen, overviewRows, type OverviewRow, type OverviewState } from './model'
+
+export { isInboxRestSectionOpen }
 
 function escalatedWorkSet(
   requestsById: ReturnType<typeof useBotsStore.getState>['requestsById'],
@@ -22,19 +26,23 @@ function escalatedWorkSet(
   return set
 }
 
-/** The page's rows, from the tasks and sessions every connected host lists. */
+/** The page's rows, from the tasks, sessions, and running routines every connected host lists. */
 export function useOverviewRows(): OverviewRow[] {
   const tasks = useTasksStore((s) => s.summaries)
   const byId = useSessionsStore((s) => s.byId)
   const bots = useBotsStore((s) => s.byId)
   const requestsById = useBotsStore((s) => s.requestsById)
+  const routines = useRoutinesStore((s) => s.byId)
   return useMemo(
     () =>
       overviewRows(tasks, activeOverviewTree(byId), escalatedWorkSet(requestsById), {
         bots,
         requestsById,
+        routines,
+        sessionsById: byId,
+        routineHostOf: routineHost,
       }),
-    [tasks, byId, bots, requestsById],
+    [tasks, byId, bots, requestsById, routines],
   )
 }
 
@@ -169,6 +177,7 @@ interface OverviewUiStore {
   setInboxKindFilter(filter: InboxFilterKind): void
   setInboxPicked(picked: string | null): void
   setInboxEnlargedKey(key: string | null): void
+  setInboxUnfolded(state: string, open: boolean): void
   toggleInboxUnfolded(state: string): void
   setScrollTop(scrollTop: number): void
   resetSessionView(): void
@@ -185,6 +194,10 @@ export const useOverviewUiStore = create<OverviewUiStore>()((set) => ({
   setInboxKindFilter: (inboxKindFilter) => set({ inboxKindFilter }),
   setInboxPicked: (inboxPicked) => set({ inboxPicked }),
   setInboxEnlargedKey: (inboxEnlargedKey) => set({ inboxEnlargedKey }),
+  setInboxUnfolded: (state, open) =>
+    set((s) => ({
+      inboxUnfolded: { ...s.inboxUnfolded, [state]: open },
+    })),
   toggleInboxUnfolded: (state) =>
     set((s) => ({
       inboxUnfolded: { ...s.inboxUnfolded, [state]: !s.inboxUnfolded[state] },

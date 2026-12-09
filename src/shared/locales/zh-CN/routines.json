@@ -84,7 +84,9 @@
     "waiting_one": "{{count}} 个运行在等待批准",
     "waiting_other": "{{count}} 个运行在等待批准",
     "failed": "一个运行失败",
-    "running": "一个运行正在工作",
+    "running_one": "{{count}} 个定时任务运行中",
+    "running_other": "{{count}} 个定时任务运行中",
+    "withRunning": "{{signal}}，{{running}}",
     "unread": "一个运行已结束"
   },
   "state": {

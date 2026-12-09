@@ -40,7 +40,7 @@ import {
   type SettledOutcome,
 } from './inbox-model'
 import { doneOf, type OverviewRow } from './model'
-import { OutputChip, RowMark, RowSub, StepMark } from './parts'
+import { OutputChip, RowMark, RowSourceBadge, RowSub, StepMark } from './parts'
 import { openRequestSession } from './use-inbox-requests'
 import { useRowFacts } from './use-row-facts'
 
@@ -553,14 +553,24 @@ export function InboxAnsweredDetail({
 export function OverviewRowDetail({ row }: { row: OverviewRow }) {
   const { t } = useTranslation('overview')
   const facts = useRowFacts(row)
-  const kids = row.kind === 'session' ? row.node.children : []
+  const kids =
+    row.kind === 'session'
+      ? row.node.children
+      : row.kind === 'routine'
+        ? (row.node?.children ?? [])
+        : []
   return (
     <article className="ui-sg-card k-ov-detail" aria-label={facts.title}>
       <div className="k-ov-detail__body">
-        <span className="k-ov-verdict" data-state={row.state}>
-          <i />
-          {t(`states.${row.state}`)}
-        </span>
+        <div className="k-ov-detail__tags">
+          <span className="k-ov-verdict" data-state={row.state}>
+            <i />
+            {t(`states.${row.state}`)}
+          </span>
+          {facts.source && facts.sourceText && (
+            <RowSourceBadge source={facts.source} text={facts.sourceText} />
+          )}
+        </div>
         <h2>
           <RowMark row={row} size={18} />
           {facts.title}

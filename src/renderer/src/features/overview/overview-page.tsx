@@ -220,7 +220,9 @@ function Groups({
       else projects.set(key, { name, rows: [row] })
       continue
     }
-    const scratch = row.kind === 'session' && row.node.summary.scratch
+    const scratch =
+      (row.kind === 'session' && row.node.summary.scratch) ||
+      (row.kind === 'routine' && (row.node ? row.node.summary.scratch : row.projectPath === ''))
     const key = scratch ? '' : row.projectPath
     const name = key === '' ? ts('project.noProject') : basename(hostPath(key))
     const existing = projects.get(key)
