@@ -669,7 +669,32 @@ describe('desktop-app-binary 静态检测', () => {
     ).toEqual({
       type: 'Application',
       terminal: false,
+      noDisplay: false,
+      hidden: false,
       execProgram: '/opt/ZCode/zcode',
+      tryExec: null,
+      workDir: null,
+      electronRunAsNode: false,
+    })
+
+    expect(
+      parseDesktopEntry(
+        [
+          '[Desktop Entry]',
+          'Name=Claude Code URL Handler',
+          'Comment=Handle claude-cli:// deep links for Claude Code',
+          'Exec="/home/alice/.local/bin/claude" --handle-uri %u',
+          'Type=Application',
+          'NoDisplay=true',
+          'MimeType=x-scheme-handler/claude-cli;',
+        ].join('\n'),
+      ),
+    ).toEqual({
+      type: 'Application',
+      terminal: false,
+      noDisplay: true,
+      hidden: false,
+      execProgram: '/home/alice/.local/bin/claude',
       tryExec: null,
       workDir: null,
       electronRunAsNode: false,
@@ -725,5 +750,141 @@ describe('desktop-app-binary 静态检测', () => {
     expect(await isLinuxDesktopExecutable(tuiCli, { desktopEntryDirs: [appsDir] })).toBe(false)
     expect(await isLinuxDesktopExecutable(userCli, { desktopEntryDirs: [appsDir] })).toBe(false)
     expect(await isLinuxDesktopExecutable(portableGui, { desktopEntryDirs: [appsDir] })).toBe(true)
+  })
+
+  it('Linux 放行 NoDisplay=true URL 协议处理器（如 Claude Code npm bin/claude.exe）与 Hidden=true 覆盖，同时继续拦截真实 GUI 应用', async () => {
+    const dir = await tempFolder('kettu-linux-url-handler-')
+    const xdgAppsDir = path.join(dir, 'home', '.local', 'share', 'applications')
+    const sysAppsDir = path.join(dir, 'usr', 'share', 'applications')
+    const localBin = path.join(dir, 'home', '.local', 'bin')
+    const npmPkgBin = path.join(
+      dir,
+      'home',
+      '.local',
+      'lib',
+      'node_modules',
+      '@anthropic-ai',
+      'claude-code',
+      'bin',
+    )
+    const nativeVersionsDir = path.join(dir, 'home', '.local', 'share', 'claude', 'versions')
+    await mkdir(xdgAppsDir, { recursive: true })
+    await mkdir(sysAppsDir, { recursive: true })
+    await mkdir(localBin, { recursive: true })
+    await mkdir(npmPkgBin, { recursive: true })
+    await mkdir(nativeVersionsDir, { recursive: true })
+
+    // 1. Claude Code 2.1.337+ npm 安装：~/.local/bin/claude -> .../bin/claude.exe（真实内容为 Linux ELF64），
+    //    且 Claude Code 自动注册 ~/.local/share/applications/claude-code-url-handler.desktop（NoDisplay=true）。
+    const claudeNpmExe = path.join(npmPkgBin, 'claude.exe')
+    await writeFile(
+      claudeNpmExe,
+      makeElfBinary({ needed: ['librt.so.1', 'libc.so.6', 'libpthread.so.0', 'libm.so.6'] }),
+    )
+    await chmod(claudeNpmExe, 0o755)
+    const claudeLink = path.join(localBin, 'claude')
+    await symlink(claudeNpmExe, claudeLink)
+    await writeFile(
+      path.join(xdgAppsDir, 'claude-code-url-handler.desktop'),
+      [
+        '[Desktop Entry]',
+        'Name=Claude Code URL Handler',
+        'Comment=Handle claude-cli:// deep links for Claude Code',
+        `Exec="${claudeLink}" --handle-uri %u`,
+        'Type=Application',
+        'NoDisplay=true',
+        'MimeType=x-scheme-handler/claude-cli;',
+      ].join('\n'),
+      'utf8',
+    )
+
+    // 2. URL handler Exec 直接指向 realpath（bin/claude.exe）或官方 native 版本路径时同样放行。
+    const claudeNativeBin = path.join(nativeVersionsDir, '2.1.340')
+    await writeFile(claudeNativeBin, makeElfBinary({ needed: ['libc.so.6', 'libdl.so.2'] }))
+    await chmod(claudeNativeBin, 0o755)
+    const claudeNativeLink = path.join(localBin, 'claude-native')
+    await symlink(claudeNativeBin, claudeNativeLink)
+    await writeFile(
+      path.join(xdgAppsDir, 'claude-direct-url-handler.desktop'),
+      [
+        '[Desktop Entry]',
+        'Name=Claude Code URL Handler',
+        `Exec="${claudeNpmExe}" --handle-uri %u`,
+        'Type=Application',
+        'NoDisplay=true',
+        'MimeType=x-scheme-handler/claude-cli;',
+      ].join('\n'),
+      'utf8',
+    )
+    await writeFile(
+      path.join(xdgAppsDir, 'claude-native-url-handler.desktop'),
+      [
+        '[Desktop Entry]',
+        'Name=Claude Code URL Handler',
+        `Exec="${claudeNativeLink}" --handle-uri %u`,
+        'Type=Application',
+        'NoDisplay=true',
+        'MimeType=x-scheme-handler/claude-cli;',
+      ].join('\n'),
+      'utf8',
+    )
+
+    // 3. 用户级目录中的 Hidden=true 条目按 XDG 规范覆盖系统目录同名可见条目。
+    const hiddenBin = path.join(dir, 'hidden-cli')
+    await writeFile(hiddenBin, makeElfBinary({ needed: ['libc.so.6'] }))
+    await chmod(hiddenBin, 0o755)
+    await writeFile(
+      path.join(sysAppsDir, 'hidden-cli.desktop'),
+      `[Desktop Entry]\nType=Application\nName=Hidden\nExec="${hiddenBin}"\n`,
+      'utf8',
+    )
+    await writeFile(
+      path.join(xdgAppsDir, 'hidden-cli.desktop'),
+      `[Desktop Entry]\nType=Application\nName=Hidden\nExec="${hiddenBin}"\nHidden=true\n`,
+      'utf8',
+    )
+
+    // 4. 真实桌面 GUI 应用即使同时带有 NoDisplay=true URL handler，仍由 GTK/Electron 静态规则拦截。
+    const gtkWithUrlHandler = path.join(dir, 'gtk-with-url-handler')
+    await writeFile(gtkWithUrlHandler, makeElfBinary({ needed: ['libgtk-3.so.0', 'libc.so.6'] }))
+    await writeFile(
+      path.join(xdgAppsDir, 'gtk-url-handler.desktop'),
+      `[Desktop Entry]\nType=Application\nName=GTK URL Handler\nExec="${gtkWithUrlHandler}" %u\nNoDisplay=true\n`,
+      'utf8',
+    )
+
+    // 5. 显式声明 NoDisplay=false 的静态桌面应用仍正常拦截。
+    const visibleStaticGui = path.join(dir, 'visible-static-gui')
+    await writeFile(visibleStaticGui, makeElfBinary({ needed: [] }))
+    await writeFile(
+      path.join(sysAppsDir, 'visible-static-gui.desktop'),
+      `[Desktop Entry]\nType=Application\nName=Visible GUI\nExec="${visibleStaticGui}" %U\nNoDisplay=false\n`,
+      'utf8',
+    )
+
+    const opts = { desktopEntryDirs: [xdgAppsDir, sysAppsDir] }
+    expect(await isLinuxDesktopExecutable(claudeLink, opts)).toBe(false)
+    expect(await isLinuxDesktopExecutable(claudeNpmExe, opts)).toBe(false)
+    expect(await isLinuxDesktopExecutable(claudeNativeLink, opts)).toBe(false)
+    expect(await isLinuxDesktopExecutable(hiddenBin, opts)).toBe(false)
+    expect(await isLinuxDesktopExecutable(gtkWithUrlHandler, opts)).toBe(true)
+    expect(await isLinuxDesktopExecutable(visibleStaticGui, opts)).toBe(true)
+
+    // 端到端链路：findInstalledCli 与 runnableProgram 在 Linux 下均放行带 URL handler 的 npm claude（.exe ELF）。
+    const probe = vi.fn(async () => ({ version: '2.1.337' }))
+    const found = await findInstalledCli(CLAUDE_CLI, {
+      platform: 'linux',
+      env: { PATH: localBin, HOME: path.join(dir, 'home') },
+      isExecutable: async (file) => file === claudeLink || file === claudeNpmExe,
+      isDesktopApp: (file) => isLinuxDesktopExecutable(file, opts),
+      files: CLI_FILES,
+      probe,
+    })
+    expect(found?.installed.path).toBe(claudeLink)
+    expect(found?.installed.version).toBe('2.1.337')
+    expect(found?.installed.problem).toBeNull()
+    expect(probe).toHaveBeenCalledTimes(1)
+    expect(await runnableProgram(claudeLink, 'linux')).toBe(claudeLink)
+    expect(await runnableProgram(claudeNpmExe, 'linux')).toBe(claudeNpmExe)
   })
 })

@@ -1,8 +1,9 @@
 // 静态识别桌面 GUI 应用可执行文件（例如 Windows PE GUI 子系统程序 `Antigravity.exe`、macOS
 // 桌面 `.app/Contents/MacOS/*` 主程序，或 Linux Electron/GTK/Qt/WebKitGTK/`.desktop` 桌面应用），
 // 全程不启动目标进程，防止 Kettu 在探测版本或运行 CLI harness 时误拉起桌面 IDE/应用窗口；同时放行
-// 显式声明为纯后台无界面的 macOS CLI `.app` 包（例如 Claude Code 2.1.339+ 打包的 `claude.app`）
-// 以及显式以 `ELECTRON_RUN_AS_NODE` 运行的 Linux CLI 包装脚本。
+// 显式声明为纯后台无界面的 macOS CLI `.app` 包（例如 Claude Code 2.1.339+ 打包的 `claude.app`）、
+// Linux 下 `NoDisplay=true` / `Hidden=true` 的非菜单 `.desktop` 条目（例如 Claude Code 自动注册的
+// `claude-code-url-handler.desktop`）以及显式以 `ELECTRON_RUN_AS_NODE` 运行的 Linux CLI 包装脚本。
 
 import { execFile } from 'node:child_process'
 import { open, readdir, readFile, realpath, stat } from 'node:fs/promises'
@@ -95,6 +96,8 @@ const NON_DESKTOP_SCRIPT_EXT_RE = /\.(?:cjs|mjs|js|ts|py|rb|pl)$/i
 export interface LinuxDesktopEntry {
   type: string | null
   terminal: boolean
+  noDisplay: boolean
+  hidden: boolean
   execProgram: string | null
   tryExec: string | null
   workDir: string | null
@@ -673,6 +676,8 @@ export function parseDesktopEntry(text: string): LinuxDesktopEntry | null {
   let seenDesktopEntry = false
   let type: string | null = null
   let terminal = false
+  let noDisplay = false
+  let hidden = false
   let execRaw: string | null = null
   let tryExec: string | null = null
   let workDir: string | null = null
@@ -696,6 +701,8 @@ export function parseDesktopEntry(text: string): LinuxDesktopEntry | null {
     const value = line.slice(eq + 1).trim()
     if (key === 'Type') type = value
     else if (key === 'Terminal') terminal = value.toLowerCase() === 'true'
+    else if (key === 'NoDisplay') noDisplay = value.toLowerCase() === 'true'
+    else if (key === 'Hidden') hidden = value.toLowerCase() === 'true'
     else if (key === 'Exec') execRaw = value
     else if (key === 'TryExec') tryExec = value || null
     else if (key === 'Path') workDir = value || null
@@ -706,6 +713,8 @@ export function parseDesktopEntry(text: string): LinuxDesktopEntry | null {
   return {
     type,
     terminal,
+    noDisplay,
+    hidden,
     execProgram: execParsed?.program ?? null,
     tryExec,
     workDir,
@@ -749,14 +758,28 @@ function isSystemAppPath(file: string): boolean {
   return LINUX_SYSTEM_APP_PREFIXES.some((prefix) => file.startsWith(prefix))
 }
 
-/** 检查给定的 Linux `.desktop` 目录中是否存在明确指向目标二进制的非终端桌面应用条目。 */
+/** 检查给定的 Linux `.desktop` 目录中是否存在明确指向目标二进制的可见非终端桌面应用条目。 */
 async function matchesLinuxDesktopEntry(
   targetPaths: ReadonlySet<string>,
-  targetBasenames: ReadonlySet<string>,
   targetDirs: ReadonlySet<string>,
-  allowBareSystemMatch: boolean,
   entryDirs: readonly string[],
 ): Promise<boolean> {
+  const adjacentBasenamesByDir = new Map<string, Set<string>>()
+  const systemBareBasenames = new Set<string>()
+  for (const targetPath of targetPaths) {
+    const dir = path.posix.dirname(targetPath)
+    const base = path.posix.basename(targetPath)
+    let names = adjacentBasenamesByDir.get(dir)
+    if (!names) {
+      names = new Set()
+      adjacentBasenamesByDir.set(dir, names)
+    }
+    names.add(base)
+    if (isSystemAppPath(targetPath) && !targetPath.includes('/node_modules/')) {
+      systemBareBasenames.add(base)
+    }
+  }
+
   const dirsToScan: Array<{ dir: string; adjacent: boolean }> = []
   const seenDirs = new Set<string>()
   for (const dir of targetDirs) {
@@ -780,6 +803,10 @@ async function matchesLinuxDesktopEntry(
     return resolved !== null && targetPaths.has(path.posix.resolve(resolved))
   }
 
+  // 按 FreeDesktop 规范，高优先级 XDG 目录中的同名 `.desktop` 文件（含 Hidden=true / NoDisplay=true）
+  // 会覆盖低优先级系统目录中的同名条目。
+  const seenXdgEntryNames = new Set<string>()
+
   for (const { dir, adjacent } of dirsToScan) {
     let entries: string[]
     try {
@@ -789,6 +816,7 @@ async function matchesLinuxDesktopEntry(
     }
     const desktopFiles = entries.filter((name) => name.endsWith('.desktop'))
     for (const name of desktopFiles) {
+      if (!adjacent && seenXdgEntryNames.has(name)) continue
       const fullPath = path.posix.join(dir, name)
       let text: string
       try {
@@ -798,8 +826,16 @@ async function matchesLinuxDesktopEntry(
       } catch {
         continue
       }
+      if (!adjacent) seenXdgEntryNames.add(name)
       const parsed = parseDesktopEntry(text)
-      if (!parsed || parsed.type !== 'Application' || parsed.terminal || parsed.electronRunAsNode) {
+      if (
+        !parsed ||
+        parsed.type !== 'Application' ||
+        parsed.terminal ||
+        parsed.noDisplay ||
+        parsed.hidden ||
+        parsed.electronRunAsNode
+      ) {
         continue
       }
       if (parsed.tryExec?.startsWith('/') && (await matchesAbsoluteCandidate(parsed.tryExec))) {
@@ -814,9 +850,11 @@ async function matchesLinuxDesktopEntry(
       if (parsed.workDir?.startsWith('/')) {
         if (await matchesAbsoluteCandidate(path.posix.join(parsed.workDir, prog))) return true
       }
-      // 同目录 `.desktop` 允许按文件名匹配便携包二进制；系统菜单目录仅限系统应用路径，防止误杀 ~/.local/bin CLI。
-      if (!prog.includes('/') && targetBasenames.has(prog)) {
-        if (adjacent || allowBareSystemMatch) return true
+      // 同目录 `.desktop` 允许按文件名匹配便携包二进制；系统菜单目录仅限系统应用路径（且排除 node_modules），
+      // 防止误杀 ~/.local/bin/* 个人 CLI 或指向 /usr/lib/node_modules 的 npm CLI。
+      if (!prog.includes('/')) {
+        if (adjacent && adjacentBasenamesByDir.get(dir)?.has(prog)) return true
+        if (systemBareBasenames.has(prog)) return true
       }
     }
   }
@@ -931,7 +969,6 @@ async function checkLinuxDesktopExecutable(
   const real = await realpath(file).catch(() => null)
   const candidates = real && real !== file ? [file, real] : [file]
   const targetPaths = new Set(candidates.map((p) => path.posix.resolve(p)))
-  const targetBasenames = new Set(candidates.map((p) => path.posix.basename(p)))
   const targetDirs = new Set(candidates.map((p) => path.posix.dirname(path.posix.resolve(p))))
   const entryDirs = options.desktopEntryDirs ?? linuxDesktopEntryDirs(options.env)
 
@@ -955,14 +992,7 @@ async function checkLinuxDesktopExecutable(
       }
     }
 
-    const allowBareSystem = [...targetPaths].some(isSystemAppPath)
-    return matchesLinuxDesktopEntry(
-      targetPaths,
-      targetBasenames,
-      targetDirs,
-      allowBareSystem,
-      entryDirs,
-    )
+    return matchesLinuxDesktopEntry(targetPaths, targetDirs, entryDirs)
   }
 
   // ELF 二进制三层静态检测：1) 相邻 Electron/Chromium 目录布局；2) DT_NEEDED GUI 共享库；3) .desktop 指向。
@@ -973,14 +1003,7 @@ async function checkLinuxDesktopExecutable(
   const needed = await readElfNeededLibraries(real ?? file)
   if (needed?.some((lib) => LINUX_GUI_SHARED_LIB_RE.test(lib))) return true
 
-  const allowBareSystem = [...targetPaths].some(isSystemAppPath)
-  return matchesLinuxDesktopEntry(
-    targetPaths,
-    targetBasenames,
-    targetDirs,
-    allowBareSystem,
-    entryDirs,
-  )
+  return matchesLinuxDesktopEntry(targetPaths, targetDirs, entryDirs)
 }
 
 /**
