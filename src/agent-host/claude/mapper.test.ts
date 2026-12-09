@@ -342,9 +342,19 @@ describe('replayed user messages with Kettu preambles', () => {
     ])
 
     expect(entries).toEqual([
-      { kind: 'user', id: 'm:u1', content: [{ type: 'text', text: 'Check PR #3154' }] },
-      { kind: 'user', id: 'm:u2', content: [{ type: 'text', text: 'Run checks' }] },
-      { kind: 'user', id: 'm:u4', content: [{ type: 'text', text: `Keep inline ${botContext}` }] },
+      {
+        kind: 'user',
+        id: 'm:u1',
+        agentRef: 'u1',
+        content: [{ type: 'text', text: 'Check PR #3154' }],
+      },
+      { kind: 'user', id: 'm:u2', agentRef: 'u2', content: [{ type: 'text', text: 'Run checks' }] },
+      {
+        kind: 'user',
+        id: 'm:u4',
+        agentRef: 'u4',
+        content: [{ type: 'text', text: `Keep inline ${botContext}` }],
+      },
     ])
   })
 })

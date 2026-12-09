@@ -1036,8 +1036,8 @@ it('forks from an earlier reply without committing or being blocked by a pending
   await window.until(() => said(window.entries(id)).includes('three'))
 })
 
-it('still fails with rewind.noPoint when set-aside turns contain completed agent output', async () => {
-  const { server, started, window, id } = await sessionWithReplies(['one', 'two'])
+it('clears pending rewind state and restores turns when set-aside turns contain completed agent output and history misses the point', async () => {
+  const { server, started, window, id, send } = await sessionWithReplies(['one', 'two'])
   const two = entryOf(window, id, 'two')
   // Simulate the agent losing 'two' from its history even though Kettu recorded a full turn for it.
   const { threadId, turnId } = started.get('two')!
@@ -1055,14 +1055,16 @@ it('still fails with rewind.noPoint when set-aside turns contain completed agent
   await window.untilEntry(id, (entry) => entry.kind === 'notice' && entry.severity === 'error')
   const notice = window.entries(id).find((entry) => entry.kind === 'notice')
   expect(notice).toMatchObject({
-    description: expect.stringMatching(/no longer has this message/i),
+    description: expect.stringMatching(/no longer has this message.*Restored the earlier turns/i),
   })
   expect(started.has('two replacement')).toBe(false)
-  expect(window.thread(id).session.rewound).toEqual({ turns: 1 })
+  // 坏回退挂起态被自动清除且原有对话已自动恢复，无需手动放回。
+  expect(window.thread(id).session.rewound).toBeNull()
+  expect(said(window.entries(id))).toContain('two')
 
-  // Set-aside turns remain intact for putBack.
-  await window.request('sessions.putBack', { sessionId: id })
-  await window.until(() => said(window.entries(id)).includes('two'))
+  // 后续继续发送消息不再被坏挂起态阻塞。
+  await send('three after recovery')
+  expect(said(window.entries(id))).toContain('three after recovery')
 })
 
 it('preserves the original earlier rewind point when rewinding a newly failed send while rewound', async () => {
@@ -1272,6 +1274,7 @@ it('skips staging and committing a zero-output cancelled turn in OpenCode', asyn
 async function scriptedClaude(
   options: {
     configDir?: string
+    omitForkedFrom?: boolean
     onPrompt?: (
       query: FakeClaudeSdk['queries'][number],
       input: Parameters<FakeClaudeSdk['script']>[1],
@@ -1282,6 +1285,7 @@ async function scriptedClaude(
           userUuid: string,
           text: string,
           replyText: string,
+          userContent?: unknown,
         ) => Promise<string>
       },
     ) => void
@@ -1316,6 +1320,7 @@ async function scriptedClaude(
     userUuid: string,
     text: string,
     replyText: string,
+    userContent?: unknown,
   ): Promise<string> => {
     const list = transcripts.get(sessionId) ?? []
     const lastUuid = (list.at(-1)?.uuid as string | undefined) ?? null
@@ -1325,7 +1330,7 @@ async function scriptedClaude(
         type: 'user',
         uuid: userUuid,
         parentUuid: lastUuid,
-        message: { role: 'user', content: [{ type: 'text', text }] },
+        message: { role: 'user', content: userContent ?? [{ type: 'text', text }] },
       },
       {
         type: 'assistant',
@@ -1367,12 +1372,14 @@ async function scriptedClaude(
       const newUuid = `f${nextFork}-${++nextCopyUuid}`
       uuidMap.set(oldUuid, newUuid)
       const oldParent = typeof record.parentUuid === 'string' ? record.parentUuid : null
-      return {
+      const base: TranscriptRecord = {
         ...record,
         uuid: newUuid,
         parentUuid: oldParent ? (uuidMap.get(oldParent) ?? null) : null,
-        forkedFrom: { sessionId, messageUuid: oldUuid },
       }
+      if (!options.omitForkedFrom) base.forkedFrom = { sessionId, messageUuid: oldUuid }
+      else delete base.forkedFrom
+      return base
     })
     transcripts.set(forkedId, copied)
     await writeTranscript(forkedId)
@@ -1388,20 +1395,22 @@ async function scriptedClaude(
     const text = promptTextOf(input)
     const replyText = `reply:${text}`
     query.running()
-    void recordTurn(query.sessionId, input.uuid, text, replyText).then((replyUuid) => {
-      query.emit({
-        type: 'assistant',
-        message: {
-          id: `msg_${replyUuid}`,
-          model: 'claude-opus-5',
-          content: [{ type: 'text', text: replyText }],
-        },
-        parent_tool_use_id: null,
-        uuid: replyUuid,
-        session_id: query.sessionId,
-      })
-      query.finish()
-    })
+    void recordTurn(query.sessionId, input.uuid, text, replyText, input.message.content).then(
+      (replyUuid) => {
+        query.emit({
+          type: 'assistant',
+          message: {
+            id: `msg_${replyUuid}`,
+            model: 'claude-opus-5',
+            content: [{ type: 'text', text: replyText }],
+          },
+          parent_tool_use_id: null,
+          uuid: replyUuid,
+          session_id: query.sessionId,
+        })
+        query.finish()
+      },
+    )
   }
 
   const driver: HostedDriver = {
@@ -1749,13 +1758,22 @@ it('still fails with rewind.noPoint when a cancelled turn already recorded parti
     await window.untilEntry(id, (entry) => entry.kind === 'notice' && entry.severity === 'error')
     const notice = window.entries(id).find((entry) => entry.kind === 'notice')
     expect(notice).toMatchObject({
-      description: expect.stringMatching(/no longer has this message/i),
+      description: expect.stringMatching(/no longer has this message.*Restored the earlier turns/i),
     })
-    expect(window.thread(id).session.rewound).toEqual({ turns: 1 })
+    // 自动清除挂起态并恢复已记录的部分产出，避免后续每轮连续失败。
+    expect(window.thread(id).session.rewound).toBeNull()
+    expect(said(window.entries(id))).toContain('two partial')
 
-    // Recorded partial work stays intact for putBack.
-    await window.request('sessions.putBack', { sessionId: id })
-    await window.until(() => said(window.entries(id)).includes('two partial'))
+    // 后续发送新消息能直接恢复并成功完成。
+    await window.request('sessions.queue', {
+      sessionId: id,
+      content: [{ type: 'text', text: 'three recovered' }],
+    })
+    await window.until(
+      () =>
+        said(window.entries(id)).includes('three recovered') &&
+        window.summary(id)?.status === 'ready',
+    )
   }
 })
 
@@ -2236,4 +2254,185 @@ it('recovers editing the first turn when it streamed partial output before stopp
   )
   expect(said(window.entries(id))).toEqual(['first retried cleanly'])
   expect(window.thread(id).session.rewound).toBeNull()
+})
+
+it('rewinds image-only and text-plus-image prompts in a forked Claude Code session without forkedFrom metadata', async () => {
+  const claude = await scriptedClaude({ omitForkedFrom: true })
+  const host = await startTestHost({
+    fakeAs: ['claude-code'],
+    protocols: { 'claude-code': 'claude-sdk' },
+    drivers: { 'claude-sdk': claude.driver },
+    sessionTimings: { checkpointMs: 10 },
+  })
+  hosts.push(host)
+  const window = host.connect()
+  const { id } = await window.request('sessions.create', {
+    agentId: 'claude-code',
+    projectPath: host.project,
+  })
+  await window.open(id)
+  await window.untilStatus(id, 'ready')
+
+  const pngBase64 =
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII='
+  const imageRef = {
+    type: 'ref' as const,
+    ref: { kind: 'image' as const, mimeType: 'image/png', data: pngBase64 },
+  }
+
+  // 1) 发送文本、纯图片（无文字）、图文混合三轮消息。
+  await window.request('sessions.queue', {
+    sessionId: id,
+    content: [{ type: 'text', text: 'one' }],
+  })
+  await window.until(
+    () => said(window.entries(id)).includes('one') && window.summary(id)?.status === 'ready',
+  )
+
+  const countBeforeImage = window.entries(id).filter((e) => e.kind === 'user').length
+  await window.request('sessions.queue', {
+    sessionId: id,
+    content: [imageRef],
+  })
+  await window.until(
+    () =>
+      window.entries(id).filter((e) => e.kind === 'user').length === countBeforeImage + 1 &&
+      window.summary(id)?.status === 'ready',
+  )
+
+  await window.request('sessions.queue', {
+    sessionId: id,
+    content: [{ type: 'text', text: 'camera check' }, imageRef],
+  })
+  await window.until(
+    () =>
+      said(window.entries(id)).includes('camera check') && window.summary(id)?.status === 'ready',
+  )
+
+  // 2) Fork 会话（底层 fork transcript 故意省略 forkedFrom），验证图文与纯图片消息均能顺利 rewind。
+  const forked = await window.request('sessions.fork', { sessionId: id })
+  const openedFork = await window.open(forked.id)
+  const forkUsers = openedFork.entries.filter(
+    (entry): entry is Extract<ThreadEntry, { kind: 'user' }> => entry.kind === 'user',
+  )
+  expect(forkUsers).toHaveLength(3)
+  const imageOnlyEntry = forkUsers[1]!
+  const mixedEntry = forkUsers[2]!
+
+  // 3) 先回退并重发图文混合消息。
+  await window.request('sessions.rewind', {
+    sessionId: forked.id,
+    entryId: mixedEntry.id,
+    draft: [],
+  })
+  await window.request('sessions.queue', {
+    sessionId: forked.id,
+    content: [{ type: 'text', text: 'camera check v2' }, imageRef],
+  })
+  await window.until(
+    () =>
+      said(window.entries(forked.id)).includes('camera check v2') &&
+      window.summary(forked.id)?.status === 'ready',
+  )
+  expect(window.thread(forked.id).session.rewound).toBeNull()
+
+  // 4) 再回退纯图片消息（即使人为清空其 agentRef 模拟老版本/导入记录，也应通过序号兜底精准回退）。
+  const currentForkUsers = window
+    .entries(forked.id)
+    .filter((entry): entry is Extract<ThreadEntry, { kind: 'user' }> => entry.kind === 'user')
+  expect(currentForkUsers[1]?.id).toBe(imageOnlyEntry.id)
+  // 删除当前 fork transcript 中所有 forkedFrom 字段已由 omitForkedFrom 保证；同时把该条消息的
+  // transcript uuid 改成不等于 agentRef，强制走无文本纯图片序号回退路径。
+  const activeAcpId = window.thread(forked.id).session.acpSessionId!
+  const records = claude.transcripts.get(activeAcpId)!
+  for (const record of records) {
+    if (record.type === 'user' && record.uuid === currentForkUsers[1]!.agentRef) {
+      const oldUuid = String(record.uuid)
+      record.uuid = 'rewritten-image-uuid'
+      for (const next of records) {
+        if (next.parentUuid === oldUuid) next.parentUuid = 'rewritten-image-uuid'
+      }
+    }
+  }
+  await claude.writeTranscript(activeAcpId)
+
+  const userTextsOf = (entries: ThreadEntry[]) =>
+    entries
+      .filter((entry): entry is Extract<ThreadEntry, { kind: 'user' }> => entry.kind === 'user')
+      .map((entry) =>
+        entry.content.flatMap((part) => (part.type === 'text' ? [part.text] : [])).join('\n'),
+      )
+
+  await window.request('sessions.rewind', {
+    sessionId: forked.id,
+    entryId: imageOnlyEntry.id,
+    draft: [],
+  })
+  await window.request('sessions.queue', {
+    sessionId: forked.id,
+    content: [imageRef, { type: 'text', text: 'image replaced' }],
+  })
+  await window.until(
+    () =>
+      userTextsOf(window.entries(forked.id)).includes('image replaced') &&
+      window.summary(forked.id)?.status === 'ready',
+  )
+  expect(window.thread(forked.id).session.rewound).toBeNull()
+  expect(userTextsOf(window.entries(forked.id))).toEqual(['one', 'image replaced'])
+})
+
+it('clears bad Claude rewind state and lets subsequent messages succeed when jsonl truly drops the target prompt', async () => {
+  const claude = await scriptedClaude()
+  const host = await startTestHost({
+    fakeAs: ['claude-code'],
+    protocols: { 'claude-code': 'claude-sdk' },
+    drivers: { 'claude-sdk': claude.driver },
+    sessionTimings: { checkpointMs: 10 },
+  })
+  hosts.push(host)
+  const window = host.connect()
+  const { id } = await window.request('sessions.create', {
+    agentId: 'claude-code',
+    projectPath: host.project,
+  })
+  await window.open(id)
+  await window.untilStatus(id, 'ready')
+
+  const send = async (text: string) => {
+    await window.request('sessions.queue', { sessionId: id, content: [{ type: 'text', text }] })
+    await window.until(
+      () => said(window.entries(id)).includes(text) && window.summary(id)?.status === 'ready',
+    )
+  }
+
+  await send('one')
+  await send('two')
+
+  // 模拟底层 jsonl 确实丢失了第二轮记录（仅剩第一轮），强制触发真实 RewindPointMissingError。
+  const acpId = window.thread(id).session.acpSessionId!
+  const records = claude.transcripts.get(acpId)!
+  claude.transcripts.set(acpId, records.slice(0, 2))
+  await claude.writeTranscript(acpId)
+
+  const two = entryOf(window, id, 'two')
+  await window.request('sessions.rewind', { sessionId: id, entryId: two.id, draft: [] })
+  await window.until(() => window.thread(id).session.rewound?.turns === 1)
+
+  await window.request('sessions.queue', {
+    sessionId: id,
+    content: [{ type: 'text', text: 'two edited' }],
+  })
+  await window.untilEntry(id, (entry) => entry.kind === 'notice' && entry.severity === 'error')
+  const errorNotice = window.entries(id).find((entry) => entry.kind === 'notice')
+  expect(errorNotice).toMatchObject({
+    description: expect.stringMatching(/no longer has this message.*Restored the earlier turns/i),
+  })
+  // 坏回退挂起态已被清除且原对话已恢复，不再卡死会话。
+  expect(window.thread(id).session.rewound).toBeNull()
+  expect(said(window.entries(id))).toContain('two')
+
+  // 后续继续发送新消息可以直接成功，不会再反复触发 rewind.noPoint。
+  await send('three continues')
+  expect(said(window.entries(id))).toContain('three continues')
+  expect(window.entries(id).filter((entry) => entry.kind === 'notice')).toHaveLength(1)
 })
