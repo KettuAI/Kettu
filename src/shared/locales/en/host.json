@@ -1347,6 +1347,31 @@
     "answered": "OpenCode answered {{status}}",
     "usageFailed": "Usage could not be read."
   },
+  "omp": {
+    "mode": {
+      "name": "Permission mode",
+      "description": "Control when OMP asks before running commands or destructive actions",
+      "default": {
+        "name": "Default",
+        "description": "Ask before shell commands and destructive file actions"
+      },
+      "auto": {
+        "name": "Auto",
+        "description": "Allow safe commands; ask before risky or destructive actions"
+      },
+      "plan": {
+        "name": "Plan",
+        "description": "Read-only research and planning; review and approve the plan before making changes"
+      },
+      "fullAccess": {
+        "name": "Full access",
+        "description": "Never ask for Kettu tool approvals in this session"
+      }
+    },
+    "plan": {
+      "title": "Plan"
+    }
+  },
   "pi": {
     "mode": {
       "name": "Permission mode",

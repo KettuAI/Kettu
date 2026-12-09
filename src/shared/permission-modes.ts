@@ -53,7 +53,8 @@ export type ModeRank = 1 | 2 | 3 | 4
 export const FULL_ACCESS_RANK: ModeRank = 4
 
 /** Harnesses whose permission modes Kettu ranks on a shared 1..4 scale. */
-export type RankedHarness = 'claude-code' | 'codex' | 'deepseek' | 'antigravity' | 'grok' | 'pi'
+export type RankedHarness =
+  'claude-code' | 'codex' | 'deepseek' | 'antigravity' | 'grok' | 'pi' | 'omp'
 
 /** Collaboration option id used by Codex for plan mode alongside its permission mode. */
 export const CODEX_COLLABORATION_OPTION_ID = 'collaboration_mode'
@@ -101,6 +102,12 @@ const MODE_RANKS: Record<RankedHarness, Readonly<Record<string, ModeRank>>> = {
     plan: 1,
     'full-access': 4,
   },
+  omp: {
+    default: 1,
+    auto: 3,
+    plan: 1,
+    'full-access': 4,
+  },
 }
 
 /** Modes offered by each ranked harness, ordered narrow to wide (matching agent menus). */
@@ -111,6 +118,7 @@ const RANKED_MODES: Record<RankedHarness, readonly string[]> = {
   antigravity: ['default', 'accept-edits', 'auto', 'plan', ANTIGRAVITY_FULL_ACCESS],
   grok: ['default', 'auto', 'plan', 'bypassPermissions'],
   pi: ['default', 'accept-edits', 'auto', 'plan', 'full-access'],
+  omp: ['default', 'auto', 'plan', 'full-access'],
 }
 
 export function isRankedHarness(harness: HarnessId): harness is RankedHarness {
@@ -548,9 +556,9 @@ export function resolveSessionAlwaysAllowAction(input: {
     return null
   }
 
-  // While Pi is in read-only Plan mode, never offer to jump directly into Full access from a
-  // sensitive-read prompt; the user exits Plan mode via the Plan approval card or mode picker.
-  if (harness === 'pi' && effective?.planning) {
+  // While Pi or OMP is in read-only Plan mode, never offer to jump directly into Full access from
+  // a permission prompt; the user exits Plan mode via the Plan approval card or mode picker.
+  if ((harness === 'pi' || harness === 'omp') && effective?.planning) {
     return null
   }
 

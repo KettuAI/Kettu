@@ -1338,6 +1338,31 @@
     "answered": "OpenCode 返回了 {{status}}",
     "usageFailed": "读不了用量。"
   },
+  "omp": {
+    "mode": {
+      "name": "权限模式",
+      "description": "控制 OMP 在执行命令或删除/移动文件前何时询问授权",
+      "default": {
+        "name": "默认",
+        "description": "运行命令及删除、移动文件前先询问"
+      },
+      "auto": {
+        "name": "自动",
+        "description": "安全命令自动放行，风险命令与删除、移动操作先询问"
+      },
+      "plan": {
+        "name": "计划",
+        "description": "只读调研并拟定方案，经你批准后再动手修改"
+      },
+      "fullAccess": {
+        "name": "完全访问",
+        "description": "本会话内 Kettu 不再拦截工具授权"
+      }
+    },
+    "plan": {
+      "title": "计划"
+    }
+  },
   "pi": {
     "mode": {
       "name": "权限模式",
