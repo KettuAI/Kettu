@@ -655,6 +655,21 @@ export function isBrowserElementAnnotation(value: unknown): value is BrowserElem
 }
 
 /**
+ * 判断当前选中的浏览器标签页是否正由 Agent 独占控制（回合进行中且选中页即为 `agentTab`），
+ * 此时工具栏中的标注与页面尺寸等用户操作均需禁用等待接管或完成。
+ */
+export function isAgentOwnedBrowserTab(
+  state: Pick<BrowserState, 'control' | 'selected' | 'agentTab'> | undefined,
+): boolean {
+  return (
+    state !== undefined &&
+    state.control.kind === 'agent' &&
+    state.selected !== null &&
+    state.selected === state.agentTab
+  )
+}
+
+/**
  * The active browser control for UI surfaces (label, turn status). Returns null when idle or when
  * takeover/ask control no longer has a live agent tab (all tabs closed or the agent tab is gone).
  */
