@@ -709,6 +709,142 @@ describe('importing a discovered MCP server', () => {
       service.stop()
     }
   })
+
+  it('imports a Codex stdio server whose env table contains empty strings alongside non-empty values', async () => {
+    const { McpDiscoveryService } = await import('../agent-host/marketplace/mcp-discovery')
+    const { SettingsStore } = await import('./settings')
+    const { installDiscoveredMcp } = await import('./mcp-install')
+    const codexFile = {
+      agentId: 'codex' as const,
+      path: join(dir, 'config.toml'),
+      layout: 'codex' as const,
+    }
+    const settings = await SettingsStore.load(dir)
+    servers = settings.get().marketplace.mcp
+    settings.onChange((current) => {
+      servers = current.marketplace.mcp
+    })
+    const service = new McpDiscoveryService({
+      files: () => [codexFile],
+      library: () => servers,
+      changed: () => {},
+    })
+    try {
+      await writeFile(
+        codexFile.path,
+        [
+          '[mcp_servers.node_repl]',
+          'command = "/Applications/ChatGPT.app/Contents/Resources/cua_node/bin/node_repl"',
+          'env_vars = ["BROWSER_USE_ACCESS_EXECUTOR_ID"]',
+          'startup_timeout_sec = 120.0',
+          '',
+          '[mcp_servers.node_repl.env]',
+          'CODEX_HOME = "/Users/demo/.codex"',
+          'NODE_REPL_INSTRUCTIONS_USE_CASE_BROWSER = ""',
+          'NODE_REPL_INSTRUCTIONS_USE_CASE_CHROME = ""',
+          'NODE_REPL_NATIVE_PIPE_CONNECT_TIMEOUT_MS = "1000"',
+        ].join('\n'),
+      )
+      const summary = await service.scan()
+      expect(summary.errors).toEqual([])
+      expect(summary.servers).toHaveLength(1)
+      const row = summary.servers[0]!
+      expect(row.name).toBe('node_repl')
+      expect(row.nameConflict).toBe(false)
+      expect(row.sources[0]?.keys).toEqual([
+        'CODEX_HOME',
+        'NODE_REPL_NATIVE_PIPE_CONNECT_TIMEOUT_MS',
+      ])
+
+      const entries = service.prepare([{ id: row.id, name: row.name, agents: 'all' }])
+      const keys = await load()
+      const warnings: string[] = []
+      expect(
+        await installDiscoveredMcp(settings, keys, entries, {
+          warn: (message) => warnings.push(message),
+        }),
+      ).toBeNull()
+      expect(warnings).toEqual([])
+      await settings.flush()
+
+      const id = entries[0]!.server.id
+      expect((await load()).values()).toEqual({
+        [id]: {
+          CODEX_HOME: '/Users/demo/.codex',
+          NODE_REPL_NATIVE_PIPE_CONNECT_TIMEOUT_MS: '1000',
+        },
+      })
+      const saved = settings.get().marketplace.mcp.find((entry) => entry.id === id)!
+      expect(saved.spec).toEqual({
+        type: 'stdio',
+        command: '/Applications/ChatGPT.app/Contents/Resources/cua_node/bin/node_repl',
+        args: [],
+        env: [
+          { name: 'CODEX_HOME', input: true, secret: true, required: true },
+          { name: 'NODE_REPL_INSTRUCTIONS_USE_CASE_BROWSER', value: '' },
+          { name: 'NODE_REPL_INSTRUCTIONS_USE_CASE_CHROME', value: '' },
+          {
+            name: 'NODE_REPL_NATIVE_PIPE_CONNECT_TIMEOUT_MS',
+            input: true,
+            secret: true,
+            required: true,
+          },
+        ],
+      })
+    } finally {
+      service.stop()
+    }
+  })
+
+  it('keeps empty headers as literals while still detecting differences against non-empty secrets', async () => {
+    const { McpDiscoveryService } = await import('../agent-host/marketplace/mcp-discovery')
+    const files = ['first', 'second'].map((app) => ({
+      app,
+      path: join(dir, `empty-diff-${app}.json`),
+      layout: 'standard' as const,
+    }))
+    const service = new McpDiscoveryService({
+      files: () => files,
+      library: () => [],
+      changed: () => {},
+    })
+    try {
+      await writeFile(
+        files[0]!.path,
+        JSON.stringify({
+          mcpServers: {
+            remote: {
+              url: 'https://mcp.example.com/mcp',
+              headers: { 'X-Empty': '', 'X-Token': '' },
+            },
+          },
+        }),
+      )
+      await writeFile(
+        files[1]!.path,
+        JSON.stringify({
+          mcpServers: {
+            remote: {
+              url: 'https://mcp.example.com/mcp',
+              headers: { 'X-Empty': '', 'X-Token': 'live-secret' },
+            },
+          },
+        }),
+      )
+      const summary = await service.scan()
+      expect(summary.servers).toHaveLength(1)
+      expect(summary.servers[0]!.differentKeys).toEqual(['X-Token'])
+      expect(summary.servers[0]!.spec).toMatchObject({
+        type: 'http',
+        headers: [
+          { name: 'X-Empty', value: '' },
+          { name: 'X-Token', value: '' },
+        ],
+      })
+    } finally {
+      service.stop()
+    }
+  })
 })
 
 describe('model provider API keys', () => {

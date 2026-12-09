@@ -693,7 +693,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     sshSecrets: () => sshSecrets.pushPayload(),
     onSshAudit: (record) => void sshAudit.append(record),
     marketOAuth: (serverId, state) => void marketKeys.setOAuth(serverId, state),
-    installMcp: (entries) => installDiscoveredMcp(settings, marketKeys, entries),
+    installMcp: (entries) => installDiscoveredMcp(settings, marketKeys, entries, log),
     mcpBackupKey: () =>
       marketKeys.ensureBackupKey().then(
         () => null,

@@ -1,7 +1,7 @@
 // Unified "Import from your agents" dialog: combines unimported MCP servers and external agent
 // skills into one checklist while keeping the advanced MCP conflict review dialog reachable.
 
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { displayTitle } from '@shared/marketplace'
 import { Checkbox } from '@renderer/components/ui/checkbox'
@@ -48,6 +48,10 @@ function ImportDialogInner({ onClose }: { onClose: () => void }) {
   const skillsData = scope.useMarketplaceStore((s) => s.skills)
   const keptSkills = scope.useSettingsStore((s) => s.settings.marketplace.skills)
 
+  useEffect(() => {
+    void scope.useMarketplaceStore.getState().loadDiscovery()
+  }, [scope])
+
   const summary = useMemo(
     () =>
       buildAgentImportSummary(
@@ -66,7 +70,10 @@ function ImportDialogInner({ onClose }: { onClose: () => void }) {
     for (const item of summary.mcp) {
       if (!item.needsReview) keys.add(item.key)
     }
+    const seenSkillNames = new Set<string>()
     for (const item of summary.skills) {
+      if (seenSkillNames.has(item.name)) continue
+      seenSkillNames.add(item.name)
       keys.add(item.key)
     }
     return keys
@@ -108,24 +115,32 @@ function ImportDialogInner({ onClose }: { onClose: () => void }) {
     if (selectedCount === 0 || busy) return
     setBusy(true)
     let importedCount = 0
+    let hasFailure = false
     try {
       if (selectedMcp.length > 0) {
-        await scope.request('market.importMcp', {
-          choices: selectedMcp.map((item) => ({
-            id: item.row.id,
-            name: item.row.name,
-            agents: 'all' as const,
-            another: false,
-          })),
-        })
-        importedCount += selectedMcp.length
+        try {
+          await scope.request('market.importMcp', {
+            choices: selectedMcp.map((item) => ({
+              id: item.row.id,
+              name: item.row.name,
+              agents: 'all' as const,
+              another: false,
+            })),
+          })
+          importedCount += selectedMcp.length
+        } catch {
+          hasFailure = true
+          toast(t('marketplace:mcp.importFailed'), undefined, { tone: 'warning' })
+        }
       }
       for (const skill of selectedSkills) {
-        const res = await importExternalSkillAction(scope, {
-          path: skill.path,
-          agents: 'all',
-        })
-        if (res?.status === 'imported') importedCount++
+        const res = await importExternalSkillAction(
+          scope,
+          { path: skill.path, agents: 'all' },
+          { silent: true },
+        )
+        if (res === null) hasFailure = true
+        else if (res.status === 'imported') importedCount++
       }
       void scope.useMarketplaceStore.getState().loadDiscovery()
       void scope.useMarketplaceStore.getState().loadSkills(false, true)
@@ -134,9 +149,7 @@ function ImportDialogInner({ onClose }: { onClose: () => void }) {
           tone: 'success',
         })
       }
-      onClose()
-    } catch {
-      toast(t('marketplace:mcp.importFailed'), undefined, { tone: 'warning' })
+      if (!hasFailure) onClose()
     } finally {
       setBusy(false)
     }

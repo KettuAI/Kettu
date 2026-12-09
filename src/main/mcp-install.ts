@@ -1,4 +1,5 @@
 import type { McpInstallEntry } from '@shared/mcp-discovery'
+import type { Logger } from './log'
 import type { MarketKeys } from './market-keys'
 import { mergeSettings, validateSettingsPatch } from './settings-schema'
 import type { SettingsStore } from './settings'
@@ -7,6 +8,7 @@ export async function installDiscoveredMcp(
   settings: SettingsStore,
   keys: MarketKeys,
   entries: McpInstallEntry[],
+  log?: Pick<Logger, 'warn'>,
 ): Promise<string | null> {
   if (!Array.isArray(entries) || entries.length === 0 || entries.length > 100) {
     return 'Choose between 1 and 100 MCP servers to install.'
@@ -31,7 +33,10 @@ export async function installDiscoveredMcp(
       settings.update(patch)
     })
     return null
-  } catch {
+  } catch (error) {
+    log?.warn(
+      `Could not install discovered MCP servers: ${error instanceof Error ? error.message : String(error)}`,
+    )
     return 'Could not save the MCP servers and their keys.'
   }
 }
