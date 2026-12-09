@@ -11,8 +11,6 @@ import type { SectionDef } from './model'
 const LEFT_OUT: Partial<Record<SectionDef['id'], readonly string[] | 'all'>> = {
   browser: ['proxy', 'open-links-in', 'clear-data', 'allowed-sites'],
   ...(isHosted ? {} : { account: 'all' as const }),
-  // 配置 E2EE 云同步由桌面客户端本机管理。
-  sync: 'all',
   // Kettu's cloud is switched on the computer itself.
   general: [
     'confirm-quit',

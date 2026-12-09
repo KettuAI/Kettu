@@ -3,6 +3,7 @@
 import { useEffect } from 'react'
 import { CloudUploadIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { isWeb } from '@renderer/lib/platform'
 import {
   resolveSyncPageMode,
   shouldShowOnboardingBackendRow,
@@ -331,13 +332,17 @@ export function useSyncSection(): SectionDef {
         />
       ),
     })),
-    {
-      id: 'master-key',
-      setting: 'sync.master-key',
-      group: cryptoGroup,
-      layout: 'custom',
-      render: () => <SyncMasterKeyRow />,
-    },
+    ...(!isWeb
+      ? [
+          {
+            id: 'master-key',
+            setting: 'sync.master-key',
+            group: cryptoGroup,
+            layout: 'custom' as const,
+            render: () => <SyncMasterKeyRow />,
+          } satisfies RowDef,
+        ]
+      : []),
     {
       id: 'auto-trust-handoff',
       setting: 'sync.auto-trust-handoff',
@@ -352,13 +357,17 @@ export function useSyncSection(): SectionDef {
       layout: 'custom',
       render: () => <SyncExecutableGateRow />,
     },
-    {
-      id: 'snapshots',
-      setting: 'sync.snapshots',
-      group: cryptoGroup,
-      layout: 'custom',
-      render: () => <SyncSnapshotsRow />,
-    },
+    ...(!isWeb
+      ? [
+          {
+            id: 'snapshots',
+            setting: 'sync.snapshots',
+            group: cryptoGroup,
+            layout: 'custom' as const,
+            render: () => <SyncSnapshotsRow />,
+          } satisfies RowDef,
+        ]
+      : []),
     {
       id: 'backend',
       setting: 'sync.backend',
@@ -366,20 +375,24 @@ export function useSyncSection(): SectionDef {
       layout: 'custom',
       render: () => <SyncBackendRow />,
     },
-    {
-      id: 'relay-push',
-      setting: 'sync.relay-push',
-      group: backendGroup,
-      layout: 'custom',
-      render: () => <SyncRelayPushRow />,
-    },
-    {
-      id: 'reset-vault',
-      setting: 'sync.reset-vault',
-      group: dangerGroup,
-      layout: 'custom',
-      render: () => <SyncResetVaultRow />,
-    },
+    ...(!isWeb
+      ? [
+          {
+            id: 'relay-push',
+            setting: 'sync.relay-push',
+            group: backendGroup,
+            layout: 'custom' as const,
+            render: () => <SyncRelayPushRow />,
+          } satisfies RowDef,
+          {
+            id: 'reset-vault',
+            setting: 'sync.reset-vault',
+            group: dangerGroup,
+            layout: 'custom' as const,
+            render: () => <SyncResetVaultRow />,
+          } satisfies RowDef,
+        ]
+      : []),
   ]
 
   return { ...base, rows }
