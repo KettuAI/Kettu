@@ -139,6 +139,8 @@
     "request_file_access": "Request file access",
     "set_plan": "Update plan",
     "report_problem": "Draft problem report",
+    "browser_targets": "List browser targets",
+    "browser_select_target": "Select browser target",
     "browser_navigate": "Open page",
     "browser_navigate_back": "Go back",
     "browser_reload": "Reload page",
@@ -364,6 +366,9 @@
   },
   "tabAccess": {
     "where": "Reads the page and clicks and types in it, with your sign-ins in this browser"
+  },
+  "browserTargetAccess": {
+    "where": "Opens and controls pages in this browser profile, using its sign-ins"
   },
   "terminalRename": {
     "to": "To “{{name}}”",
@@ -1987,6 +1992,7 @@
       "device": "use a device",
       "terminal": "use your terminal",
       "tab": "use your tab",
+      "browserTarget": "switch to your browser",
       "terminalRename": "rename your terminal",
       "app": "use an app",
       "projectMcp": "start MCP servers",

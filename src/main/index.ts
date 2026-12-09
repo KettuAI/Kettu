@@ -657,8 +657,8 @@ async function start(): Promise<void> {
   let externalServicePort: number | null = null
   // Other hosts' agents drive the pages of the turns this computer sends them.
   const remoteBrowser = new RemoteBrowser({
-    run: (callId, sessionId, tool, args, projectPath, waiting, allowTab) =>
-      browserTools!.call(callId, sessionId, tool, args, projectPath, waiting, allowTab),
+    run: (callId, sessionId, tool, args, projectPath, waiting, allowTab, options) =>
+      browserTools!.call(callId, sessionId, tool, args, projectPath, waiting, allowTab, options),
     forward: (hostId, sessionId, forward) =>
       remoteHost.forward(
         hostId,
@@ -1136,6 +1136,9 @@ async function start(): Promise<void> {
             request.projectPath,
             undefined,
             request.allowTab,
+            request.allowTarget || request.isolated
+              ? { allowTarget: request.allowTarget, isolated: request.isolated }
+              : undefined,
           )
         : Promise.resolve({
             error: { code: 'no_page', message: t('browserRemote.otherHost') },

@@ -39,6 +39,7 @@ export const SurfaceAccessEntry = memo(function SurfaceAccessEntry({
   if (!entry) return null
   const rename = entry.rename
   const page = entry.surface === 'browser'
+  const browserTarget = page && entry.browserTarget === true
   const texts = rename === undefined ? ANSWER_TEXT : RENAME_TEXT
   const allow = t(
     rename === undefined ? 'terminalAccess.decision.allow' : 'terminalRename.decision.allow',
@@ -50,28 +51,32 @@ export const SurfaceAccessEntry = memo(function SurfaceAccessEntry({
       agentName={agentName}
       className={animation}
       action={t(
-        page
-          ? 'access.action.tab'
-          : rename === undefined
-            ? 'access.action.terminal'
-            : 'access.action.terminalRename',
+        browserTarget
+          ? 'access.action.browserTarget'
+          : page
+            ? 'access.action.tab'
+            : rename === undefined
+              ? 'access.action.terminal'
+              : 'access.action.terminalRename',
       )}
       target={entry.targetName}
       glyph={page ? GlobalIcon : rename === undefined ? ComputerTerminal01Icon : PencilEdit02Icon}
       reason={
-        page
-          ? t('tabAccess.where')
-          : rename === undefined
-            ? t(
-                entry.readOnly
-                  ? 'terminalAccess.whereRead'
-                  : entry.passwords
-                    ? 'terminalAccess.whereTypes'
-                    : 'terminalAccess.where',
-              )
-            : rename
-              ? t('terminalRename.to', { name: rename })
-              : t('terminalRename.toAuto')
+        browserTarget
+          ? t('browserTargetAccess.where')
+          : page
+            ? t('tabAccess.where')
+            : rename === undefined
+              ? t(
+                  entry.readOnly
+                    ? 'terminalAccess.whereRead'
+                    : entry.passwords
+                      ? 'terminalAccess.whereTypes'
+                      : 'terminalAccess.where',
+                )
+              : rename
+                ? t('terminalRename.to', { name: rename })
+                : t('terminalRename.toAuto')
       }
       // The card reads an allow for this session as its own.
       answer={entry.revoked ? 'revoked' : entry.decision === 'allow' ? 'session' : entry.decision}

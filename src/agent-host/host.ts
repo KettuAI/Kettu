@@ -2177,6 +2177,13 @@ export class AgentHost {
             { readOnly: false },
             SURFACE_ACCESS_WAIT_MS,
           ),
+        askTarget: (sessionId, target) =>
+          this.sessions.surfaceAccessAsked(
+            sessionId,
+            { surface: 'browser', id: target.id, name: target.name },
+            { readOnly: false, browserTarget: true },
+            SURFACE_ACCESS_WAIT_MS,
+          ),
         used: (sessionId, title) => this.sessions.surfaceUsed(sessionId, 'browser', title),
         shared: (sessionId, tabId) => sharedWith(this.sharedTabs, tabId, sessionId),
       },
@@ -7234,6 +7241,8 @@ export class AgentHost {
         args: request.args,
         projectPath: request.projectPath,
         ...(request.allowTab ? { allowTab: request.allowTab } : {}),
+        ...(request.allowTarget ? { allowTarget: request.allowTarget } : {}),
+        ...(request.isolated ? { isolated: true } : {}),
       })
     })
   }

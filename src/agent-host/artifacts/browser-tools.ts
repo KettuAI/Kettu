@@ -1,5 +1,4 @@
-// The seventeen browser tools of the `kettu` MCP server: what agents are told, the schemas, the
-// checks, and the forwarding to main, which drives the calling session's page.
+// Kettu 内置 MCP 服务的 19 个浏览器工具定义、参数校验、审批门禁与主进程转发封装。
 
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
 import type {
@@ -49,6 +48,8 @@ export type BrowserToolDeps = {
   pageOf(sessionId: string): string | null
   /** The project of the session whose page a call drives; '' when it has none to name. */
   projectOf(sessionId: string): string
+  /** 判断目标会话是否为隔离 Bot 工作会话（强制锁定内置浏览器，禁止切换或操控外部桌面浏览器）。 */
+  isolated?(sessionId: string): boolean
   /** How a tab the user opened is allowed; without it every such tab is refused. */
   access?: BrowserAccessDeps
 }
@@ -59,6 +60,8 @@ export interface BrowserAccessDeps {
   fullAccess(sessionId: string): boolean
   /** Asks the user in the thread whether the agent may use their tab. */
   ask(sessionId: string, tab: { id: string; title: string }): Promise<SurfaceAccessAnswer>
+  /** 在会话流中发起交互审批卡，确认是否允许首次跨 Profile 切换至指定外部浏览器目标。 */
+  askTarget?(sessionId: string, target: { id: string; name: string }): Promise<SurfaceAccessAnswer>
   /** Full access let the agent use a tab of the user's without asking. */
   used(sessionId: string, title: string): void
   /** The user referenced the tab in a message to the session, which allows it. */
@@ -149,6 +152,7 @@ function sizeText(name: keyof typeof PAGE_SIZES): string {
  * the agent's own tabs, and on a tab the user opened Kettu asks them in its own card instead.
  */
 export const BROWSER_READ_TOOLS: readonly BrowserToolName[] = [
+  'browser_targets',
   'browser_snapshot',
   'browser_take_screenshot',
   'browser_wait_for',
@@ -156,8 +160,9 @@ export const BROWSER_READ_TOOLS: readonly BrowserToolName[] = [
   'browser_network_requests',
 ]
 
-/** 仅在 Auto 模式下自动放行的本地浏览器调试工具（导航仅限本地开发服务，用户标签页另由 Kettu 授权卡把关）。 */
+/** 仅在 Auto 模式下自动放行的本地浏览器调试工具（导航仅限本地开发服务，用户标签页与首次跨 Profile 切换另由 Kettu 授权卡把关）。 */
 export const BROWSER_AUTO_MODE_TOOLS: readonly BrowserToolName[] = [
+  'browser_select_target',
   'browser_navigate',
   'browser_navigate_back',
   'browser_reload',
@@ -171,6 +176,102 @@ export const BROWSER_AUTO_MODE_TOOLS: readonly BrowserToolName[] = [
   'browser_tabs',
   'browser_resize',
 ]
+
+const BROWSER_ENGINE_ENUM = ['builtin', 'extension', 'autoconnect'] as const
+
+const CURRENT_BROWSER_TARGET = object(
+  {
+    id: {
+      type: ['string', 'null'],
+      description:
+        'Target ID ("builtin", "autoconnect", an extension instance ID, or null when offline).',
+    },
+    engine: {
+      type: 'string',
+      enum: [...BROWSER_ENGINE_ENUM],
+      description: 'Effective browser engine bound to this session.',
+    },
+    name: { type: 'string', description: 'Display name of the bound browser target.' },
+    profileName: {
+      type: ['string', 'null'],
+      description: 'External browser profile name, or null when not applicable.',
+    },
+    browserId: {
+      type: ['string', 'null'],
+      description: 'Normalized browser type (e.g. chrome, edge, brave, arc, vivaldi), or null.',
+    },
+    browserName: {
+      type: ['string', 'null'],
+      description: 'Browser display name (e.g. Google Chrome), or null for Kettu built-in.',
+    },
+    mode: {
+      type: 'string',
+      enum: [...BROWSER_ENGINE_ENUM],
+      description: 'Connection mode of the bound target.',
+    },
+    online: { type: 'boolean', description: 'Whether the bound target is currently available.' },
+  },
+  ['id', 'engine', 'name', 'profileName', 'browserId', 'browserName', 'mode', 'online'],
+)
+
+const EXTERNAL_BROWSER_TARGET = object(
+  {
+    id: { type: 'string', description: 'Stable target ID to pass to browser_select_target.' },
+    name: { type: 'string', description: 'Display name (e.g. "Google Chrome · test2").' },
+    profileName: {
+      type: ['string', 'null'],
+      description: 'Browser profile name, or null for Chrome direct.',
+    },
+    browserId: {
+      type: ['string', 'null'],
+      description: 'Normalized browser type (e.g. chrome, edge, brave, arc, vivaldi, chromium).',
+    },
+    browserName: { type: 'string', description: 'Browser brand display name.' },
+    browserVersion: {
+      type: ['string', 'null'],
+      description: 'Browser version when reported.',
+    },
+    mode: {
+      type: 'string',
+      enum: ['extension', 'autoconnect'],
+      description: 'Connection mode: extension (Native Messaging) or autoconnect (Chrome direct).',
+    },
+    extensionVersion: {
+      type: ['string', 'null'],
+      description: 'Connected Kettu Browser Extension version, or null for Chrome direct.',
+    },
+    online: {
+      type: 'boolean',
+      description: 'Whether this external target is currently connected and online.',
+    },
+    isDefault: {
+      type: 'boolean',
+      description: 'Whether this target is the global default external browser target.',
+    },
+    activeTabs: {
+      type: 'integer',
+      description: 'Number of active Kettu-attached or Kettu-grouped tabs in this target.',
+    },
+    current: {
+      type: 'boolean',
+      description: 'Whether this target is currently bound to this session.',
+    },
+  },
+  [
+    'id',
+    'name',
+    'profileName',
+    'browserId',
+    'browserName',
+    'browserVersion',
+    'mode',
+    'extensionVersion',
+    'online',
+    'isDefault',
+    'activeTabs',
+    'current',
+  ],
+)
 
 const TAB = object(
   {
@@ -190,6 +291,83 @@ const TAB = object(
 )
 
 export const BROWSER_TOOLS: Tool[] = [
+  {
+    name: 'browser_targets',
+    title: 'Browser targets',
+    description:
+      'Lists this session’s effective browser engine, currently bound target, whether this session ' +
+      'is an isolated Bot work session restricted to Kettu’s built-in browser, and all connected ' +
+      'external desktop browser profiles (Chrome, Edge, Brave, Arc, Vivaldi, Chromium via extension ' +
+      'or Chrome direct) with their IDs, profile names, connection mode, extension version, online ' +
+      'status, default external target flag and active tab count.',
+    inputSchema: object({}),
+    outputSchema: output({
+      engine: {
+        type: 'string',
+        enum: [...BROWSER_ENGINE_ENUM],
+        description: 'Effective browser engine currently used by this session.',
+      },
+      defaultEngine: {
+        type: 'string',
+        enum: [...BROWSER_ENGINE_ENUM],
+        description: 'Global default browser engine configured in Kettu Settings.',
+      },
+      isolated: {
+        type: 'boolean',
+        description:
+          'True when this is an isolated Bot work session restricted to Kettu built-in browser.',
+      },
+      currentTarget: CURRENT_BROWSER_TARGET,
+      targets: {
+        type: 'array',
+        items: EXTERNAL_BROWSER_TARGET,
+        description: 'Connected external desktop browser targets and profiles.',
+      },
+    }),
+    annotations: { ...READ_ONLY },
+  },
+  {
+    name: 'browser_select_target',
+    title: 'Select browser target',
+    description:
+      'Switches this session’s bound browser target to a connected external desktop browser ' +
+      'profile (matched by target ID, profile name or display name from browser_targets), back to ' +
+      'Kettu’s built-in browser ("builtin"), to the global default external target ("default"), or ' +
+      'to Chrome direct ("autoconnect"). The first switch to another external browser profile in a ' +
+      'session asks the user to confirm unless in Full access; isolated Bot work sessions stay ' +
+      'locked to Kettu’s built-in browser and cannot switch to external targets.',
+    inputSchema: object(
+      {
+        target: {
+          type: 'string',
+          maxLength: 200,
+          description:
+            'Target ID from browser_targets, connected profile name or display name (e.g. "test2" ' +
+            'or "Google Chrome · test2"), "builtin", "default", or "autoconnect".',
+        },
+      },
+      ['target'],
+    ),
+    outputSchema: output({
+      switched: {
+        type: 'boolean',
+        description:
+          'True when the session binding changed; false when already bound to this target.',
+      },
+      engine: {
+        type: 'string',
+        enum: [...BROWSER_ENGINE_ENUM],
+        description: 'Effective browser engine now bound to this session.',
+      },
+      isolated: {
+        type: 'boolean',
+        description:
+          'True when this is an isolated Bot work session restricted to Kettu built-in browser.',
+      },
+      currentTarget: CURRENT_BROWSER_TARGET,
+    }),
+    annotations: { openWorldHint: false },
+  },
   {
     name: 'browser_navigate',
     title: 'Navigate',
@@ -578,6 +756,8 @@ function checked(name: BrowserToolName, value: unknown): BrowserCall {
   }
   const o = (value ?? {}) as Args
   const allowed: Record<BrowserToolName, string[]> = {
+    browser_targets: [],
+    browser_select_target: ['target'],
     browser_navigate: ['url', 'forward_ports'],
     browser_navigate_back: [],
     browser_reload: [],
@@ -629,6 +809,12 @@ function checked(name: BrowserToolName, value: unknown): BrowserCall {
   }
   const args: Args = {}
   switch (name) {
+    case 'browser_select_target': {
+      const target = text('target', true, 200)!.trim()
+      if (target === '') throw invalid('target must not be empty.')
+      args.target = target
+      break
+    }
     case 'browser_navigate': {
       const url = text('url', true, 8_192)!
       if (url.trim() === '') throw invalid('url must not be empty.')
@@ -805,8 +991,9 @@ function checked(name: BrowserToolName, value: unknown): BrowserCall {
 export function timeoutFor(tool: BrowserToolName, args: Args): number {
   // 在最短 MCP 传输超时（30 s）内留出安全余量：主进程于 CONTROL_WAIT_MS 返回分段等待，此处多留 WAIT_EXTRA_MS 兜底。
   if (tool === 'browser_ask_user') return CONTROL_WAIT_MS + WAIT_EXTRA_MS
-  // Selecting a released tab loads its page again.
+  // Selecting a released tab loads its page again; selecting Chrome direct may wait on initial connect.
   if (
+    tool === 'browser_select_target' ||
     tool === 'browser_navigate' ||
     tool === 'browser_navigate_back' ||
     tool === 'browser_reload' ||
@@ -943,12 +1130,14 @@ export class BrowserTools {
         message: 'This session no longer exists, so it has no browser.',
       })
     }
+    const isolated = this.deps.isolated?.(page) === true
     const request: BrowserCallRequest = {
       callId: this.nextId++,
       sessionId: page,
       tool,
       args: asked.args,
       projectPath: this.deps.projectOf(page),
+      ...(isolated ? { isolated: true } : {}),
     }
     let answer = await this.forward(request, timeoutFor(tool, asked.args), caller.sessionId)
     const theirs =
@@ -971,8 +1160,72 @@ export class BrowserTools {
       const again = { ...request, callId: this.nextId++, allowTab: tab.id }
       answer = await this.forward(again, timeoutFor(tool, asked.args), caller.sessionId)
     }
+    const targetNeed =
+      'error' in answer && answer.error.code === 'needs_allow' ? answer.error.target : null
+    if (targetNeed && typeof targetNeed.id === 'string' && typeof targetNeed.name === 'string') {
+      const target = { id: targetNeed.id, name: targetNeed.name.slice(0, MAX_TAB_TITLE) }
+      const decision = await this.allowedTarget(page, target)
+      if (decision === 'waiting') {
+        return failure({
+          code: 'needs_allow',
+          message: `The user has not answered yet whether this session may switch to browser target "${target.name}". Call browser_select_target again to keep waiting.`,
+        })
+      }
+      if (decision !== 'allow') {
+        return failure({
+          code: 'not_allowed',
+          message: `The user did not allow this session to switch to browser target "${target.name}". Stay on the current browser target or ask the user to switch manually.`,
+        })
+      }
+      const again: BrowserCallRequest = {
+        ...request,
+        callId: this.nextId++,
+        allowTarget: target.id,
+      }
+      answer = await this.forward(again, timeoutFor(tool, asked.args), caller.sessionId)
+    }
     if ('error' in answer) return failure(answer.error)
     return this.result(tool, answer.result)
+  }
+
+  /**
+   * 校验本会话是否获准首次跨 Profile 切换至外部浏览器目标：
+   * Full access 自动放行并记录审计提示；其余模式通过既有交互审批卡向用户确认。
+   */
+  private async allowedTarget(
+    sessionId: string,
+    target: { id: string; name: string },
+  ): Promise<SurfaceAccessAnswer | 'waiting'> {
+    const access = this.deps.access
+    if (!access) return 'deny'
+    if (access.fullAccess(sessionId)) {
+      access.used(sessionId, target.name)
+      return 'allow'
+    }
+    if (!access.askTarget) return 'deny'
+    const key = `target\n${sessionId}\n${target.id}`
+    if (this.granted.delete(key)) return 'allow'
+    let asking = this.asking.get(key)
+    if (!asking) {
+      asking = access
+        .askTarget(sessionId, target)
+        .then((answer) => {
+          if (answer === 'allow') this.granted.add(key)
+          return answer
+        })
+        .finally(() => this.asking.delete(key))
+      this.asking.set(key, asking)
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const decision = await Promise.race([
+      asking,
+      new Promise<'waiting'>((resolve) => {
+        timer = setTimeout(() => resolve('waiting'), CONTROL_WAIT_MS)
+      }),
+    ])
+    clearTimeout(timer)
+    if (decision === 'allow') this.granted.delete(key)
+    return decision
   }
 
   /**

@@ -1455,6 +1455,8 @@ export interface SurfaceAccessEntry {
   passwords?: true
   /** It asked to give the terminal this name, which an allow does this once, and nothing else. */
   rename?: string
+  /** 为 true 时表示本次审批为跨 Profile 切换外部浏览器目标，而非访问单个用户标签页。 */
+  browserTarget?: true
   decision: SurfaceAccessAnswer | null
   /** When an unanswered request counts as denied, in the host's milliseconds. */
   expiresAt?: number
@@ -3684,6 +3686,7 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         (value.surface === 'terminal' || value.surface === 'browser') &&
         typeof value.targetId === 'string' &&
         (value.rename === undefined || typeof value.rename === 'string') &&
+        (value.browserTarget === undefined || value.browserTarget === true) &&
         typeof value.targetName === 'string' &&
         (value.decision === null ||
           value.decision === 'allow' ||

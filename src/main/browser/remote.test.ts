@@ -77,6 +77,32 @@ describe('parseDeviceCall', () => {
         forwards: Array.from({ length: 9 }, (_, i) => ({ host: 'localhost', port: 8000 + i })),
       }),
     ).toBeNull()
+
+    // 正确解析 allowTarget 与 isolated 字段，并拒绝非法类型。
+    const selectCall = parseDeviceCall({
+      callId: 2,
+      sessionId: 's1',
+      tool: 'browser_select_target',
+      args: { target: 'test2' },
+      projectPath: '/proj',
+      allowTarget: 'prof-test2',
+      isolated: true,
+    })
+    expect(selectCall).toMatchObject({
+      tool: 'browser_select_target',
+      allowTarget: 'prof-test2',
+      isolated: true,
+    })
+    expect(
+      parseDeviceCall({
+        callId: 3,
+        sessionId: 's1',
+        tool: 'browser_select_target',
+        args: { target: 'test2' },
+        projectPath: '/proj',
+        isolated: 'yes',
+      }),
+    ).toBeNull()
   })
 })
 
@@ -190,5 +216,30 @@ describe('RemoteBrowser forwarding', () => {
 
     remote.pageRemoved('s1')
     expect(remote.hostOf('s1')).toBeNull()
+  })
+
+  it('forwards allowTarget and isolated flags for browser_select_target calls', async () => {
+    const { remote, run } = makeRemote(async (_h, _s, fwd) => fwd.port)
+
+    await remote.call(HOST_ID, {
+      callId: 14,
+      sessionId: 'bot-work-1',
+      tool: 'browser_select_target',
+      args: { target: 'test2' },
+      projectPath: '/proj',
+      allowTarget: 'prof-test2',
+      isolated: true,
+    })
+
+    expect(run).toHaveBeenCalledWith(
+      14,
+      'bot-work-1',
+      'browser_select_target',
+      { target: 'test2' },
+      expect.any(String),
+      expect.any(Function),
+      undefined,
+      { allowTarget: 'prof-test2', isolated: true },
+    )
   })
 })

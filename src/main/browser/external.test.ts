@@ -480,4 +480,56 @@ describe('ExternalBrowserManager + BrowserTools (Chrome AutoConnect)', () => {
     expect(evals.some((e) => e.expr.includes('"kind":"idle"'))).toBe(true)
     expect(evals.some((e) => e.expr.includes('"kind":"agent"'))).toBe(true)
   })
+
+  it('lists and switches to Chrome direct (autoconnect) via browser_targets and browser_select_target (#4814)', async () => {
+    const { tools } = await setup({ browserSettings: { defaultEngine: 'builtin' } })
+
+    const before = await tools.call(1, 's-auto', 'browser_targets', {})
+    expect('result' in before).toBe(true)
+    if (!('result' in before)) return
+    expect(before.result.value).toMatchObject({
+      engine: 'builtin',
+      defaultEngine: 'builtin',
+      isolated: false,
+      currentTarget: { id: 'builtin', engine: 'builtin' },
+      targets: [
+        expect.objectContaining({
+          id: 'autoconnect',
+          mode: 'autoconnect',
+          browserName: 'Google Chrome',
+          online: false,
+        }),
+      ],
+    })
+
+    // 首次从 builtin 切到 autoconnect 需要审批。
+    const needAllow = await tools.call(2, 's-auto', 'browser_select_target', {
+      target: 'autoconnect',
+    })
+    expect('error' in needAllow && needAllow.error.code).toBe('needs_allow')
+
+    // 审批后建立连接并切换成功。
+    const switched = await tools.call(
+      3,
+      's-auto',
+      'browser_select_target',
+      { target: 'autoconnect' },
+      '',
+      undefined,
+      undefined,
+      { allowTarget: 'autoconnect' },
+    )
+    expect('result' in switched && switched.result.value).toMatchObject({
+      switched: true,
+      engine: 'autoconnect',
+      currentTarget: { id: 'autoconnect', mode: 'autoconnect', online: true },
+    })
+
+    const after = await tools.call(4, 's-auto', 'browser_targets', {})
+    expect('result' in after && after.result.value).toMatchObject({
+      engine: 'autoconnect',
+      currentTarget: { id: 'autoconnect', online: true },
+      targets: [expect.objectContaining({ id: 'autoconnect', online: true, current: true })],
+    })
+  })
 })

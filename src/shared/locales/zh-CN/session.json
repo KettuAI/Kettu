@@ -123,6 +123,8 @@
     "request_file_access": "请求文件访问权限",
     "set_plan": "更新计划",
     "report_problem": "起草问题报告",
+    "browser_targets": "查看浏览器目标",
+    "browser_select_target": "切换浏览器目标",
     "browser_navigate": "打开网页",
     "browser_navigate_back": "返回上一页",
     "browser_reload": "重新载入网页",
@@ -348,6 +350,9 @@
   },
   "tabAccess": {
     "where": "读取这个网页，并在里面点击和输入；用的是这个浏览器里你的登录"
+  },
+  "browserTargetAccess": {
+    "where": "在这个浏览器配置中打开并操作网页，使用的是里面的登录状态"
   },
   "terminalRename": {
     "to": "改成「{{name}}」",
@@ -1908,6 +1913,7 @@
       "device": "使用设备",
       "terminal": "使用你的终端",
       "tab": "使用你的标签页",
+      "browserTarget": "切换到你的浏览器",
       "terminalRename": "给你的终端改名",
       "app": "使用应用",
       "projectMcp": "启动 MCP 服务器",

@@ -1092,8 +1092,10 @@ export class BrowserCdp {
         return this.deps.tabs(sessionId, args)
       case 'browser_resize':
         return this.resize(sessionId, args)
+      case 'browser_targets':
+      case 'browser_select_target':
       case 'browser_ask_user':
-        throw new ToolFailure('invalid', 'browser_ask_user does not run as a page action.')
+        throw new ToolFailure('invalid', `${tool} does not run as a page action.`)
     }
   }
 

@@ -16,7 +16,11 @@ import {
   type SurfaceControl,
 } from '@shared/control'
 import { BrowserCdp, ToolFailure, waitFailure } from './cdp'
-import type { ExternalBrowserManager } from './external'
+import {
+  builtinBrowserTarget,
+  formatBrowserTargetsText,
+  type ExternalBrowserManager,
+} from './external'
 import { listTabs, tabsText } from './tabs'
 import type { CdpTargetLike } from './transport'
 import { NoBrowserWindowError, type BrowserViews, type NavigateResult } from './views'
@@ -244,17 +248,23 @@ export class BrowserTools {
     projectPath = '',
     waiting?: (waiting: boolean) => void,
     allowTab?: string,
+    options?: { allowTarget?: string; isolated?: boolean },
   ): Promise<BrowserCallAnswer> {
     const startedAt = Date.now()
     if (!isName(tool)) {
       return error('invalid', `Unknown browser tool ${tool}.`)
     }
+    const isolated = options?.isolated === true || this.deps.views.isReadOnly(sessionId)
+    if (tool === 'browser_targets') {
+      return this.inspectTargets(sessionId, isolated)
+    }
+    if (tool === 'browser_select_target') {
+      const target = typeof args.target === 'string' ? args.target : ''
+      if (target.trim() === '') return error('invalid', 'target must not be empty.')
+      return this.selectTarget(sessionId, target, isolated, options?.allowTarget)
+    }
     // 若用户在进入新会话前已在扩展里暂存了共享标签，普通会话首次调用浏览器工具时自动认领并切至桌面扩展引擎。
-    if (
-      this.deps.external &&
-      !this.deps.views.isReadOnly(sessionId) &&
-      this.deps.external.hasPendingSharedTabs()
-    ) {
+    if (this.deps.external && !isolated && this.deps.external.hasPendingSharedTabs()) {
       await this.deps.external.claimPendingSharedTabs(sessionId)
     }
     const external =
@@ -263,7 +273,7 @@ export class BrowserTools {
         : null
     if (external) {
       // Read-only / isolated Bot work sessions must never drive the user's real desktop browser.
-      if (this.deps.views.isReadOnly(sessionId)) {
+      if (isolated) {
         return error(
           'not_allowed',
           'Isolated Bot sessions cannot control your desktop browser. Use Kettu built-in browser instead.',
@@ -356,6 +366,72 @@ export class BrowserTools {
     } finally {
       this.deps.views.setOriginWait(sessionId, callId, null)
     }
+  }
+
+  /** 处理 `browser_targets`：查询当前会话生效引擎/目标与已连接外部浏览器 Profile 列表。 */
+  private async inspectTargets(sessionId: string, isolated: boolean): Promise<BrowserCallAnswer> {
+    const builtinOnline = this.deps.views.hasWindow()
+    if (this.deps.external) {
+      return {
+        result: await this.deps.external.inspectTargets(sessionId, { isolated, builtinOnline }),
+      }
+    }
+    const currentTarget = builtinBrowserTarget(builtinOnline)
+    const value = {
+      engine: 'builtin' as const,
+      defaultEngine: 'builtin' as const,
+      isolated,
+      currentTarget,
+      targets: [],
+    }
+    return {
+      result: {
+        text: formatBrowserTargetsText(value),
+        value,
+      },
+    }
+  }
+
+  /** 处理 `browser_select_target`：切换当前会话绑定的浏览器目标，校验隔离边界与审批门禁。 */
+  private async selectTarget(
+    sessionId: string,
+    target: string,
+    isolated: boolean,
+    allowTarget?: string,
+  ): Promise<BrowserCallAnswer> {
+    const builtinOnline = this.deps.views.hasWindow()
+    if (this.deps.external) {
+      return this.deps.external.selectTarget(sessionId, target, {
+        isolated,
+        builtinOnline,
+        allowTarget,
+      })
+    }
+    const lower = target.trim().toLowerCase()
+    if (isolated && lower !== 'builtin') {
+      return error(
+        'not_allowed',
+        'Isolated Bot work sessions are restricted to Kettu built-in browser and cannot switch to an external desktop browser.',
+      )
+    }
+    if (lower === 'builtin') {
+      const currentTarget = builtinBrowserTarget(builtinOnline)
+      return {
+        result: {
+          text: 'This session is already bound to Kettu built-in browser.',
+          value: {
+            switched: false,
+            engine: 'builtin',
+            isolated,
+            currentTarget,
+          },
+        },
+      }
+    }
+    return error(
+      'unavailable',
+      `No external desktop browser targets are available for "${target.trim()}". Call browser_targets first to see available targets.`,
+    )
   }
 
   /** `browser_tabs`: what the agent's tabs are, and its new, selected or closed one. */

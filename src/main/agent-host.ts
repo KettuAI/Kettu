@@ -1777,7 +1777,7 @@ export class AgentHost {
 
   /** Runs a call on the session's page and posts its answer; a page that fails says why. */
   private browserCall(message: Extract<HostToMain, { type: 'host:browser-call' }>): void {
-    const { callId, sessionId, tool, args, projectPath, allowTab } = message
+    const { callId, sessionId, tool, args, projectPath, allowTab, allowTarget, isolated } = message
     if (
       !Number.isSafeInteger(callId) ||
       typeof sessionId !== 'string' ||
@@ -1796,6 +1796,8 @@ export class AgentHost {
           args,
           projectPath: typeof projectPath === 'string' ? projectPath : '',
           ...(typeof allowTab === 'string' ? { allowTab } : {}),
+          ...(typeof allowTarget === 'string' ? { allowTarget } : {}),
+          ...(isolated === true ? { isolated: true } : {}),
         })
       : Promise.resolve({
           error: { code: 'no_page', message: 'This build drives no browser.' },
