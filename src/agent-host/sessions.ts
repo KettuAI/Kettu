@@ -61,6 +61,7 @@ import {
   type SessionSummary,
   type SessionUsageItem,
   type SideChatAgent,
+  type SideChatAskResult,
   type LightAgent,
   type StartNotice,
   type StillRunning,
@@ -324,8 +325,10 @@ import {
   type SessionProviderView,
   type SessionUsageCost,
   type SideChatEntry,
+  type SideChatQueuedItem,
   type SideChatRoute,
   type SideChatSaw,
+  type SideChatSteer,
   type SideChatView,
   type ThreadEntry,
   type ThreadState,
@@ -442,6 +445,7 @@ import {
   type SideAnswer,
   type SideAnswerEvents,
   type SideQuestion,
+  type SideTurnSteerHandle,
 } from './connection'
 import type { Diagnostics } from './diagnostics'
 import { isDiskFullError } from './disk-full'
@@ -589,6 +593,8 @@ import {
   SIDE_ANSWER_CHARS,
   SIDE_STEPS,
   SIDE_TEXT_MS,
+  SideChatQueue,
+  SideChatQueueFullError,
   answerFork,
   answerHidden,
   answersForOthers,
@@ -2719,7 +2725,17 @@ export class SessionManager {
   private readonly contextRuns = new Map<string, Promise<ContextBreakdown | null>>()
   private readonly contextEstimateRuns = new WeakMap<Live, Promise<ContextEstimates | null>>()
   /** The side question each session is answering, stopped through its controller. */
-  private readonly sideRuns = new Map<string, AbortController>()
+  private readonly sideRuns = new Map<
+    string,
+    {
+      controller: AbortController
+      entryId: string
+      steerHandle: SideTurnSteerHandle | null
+      pendingSteers: Set<Promise<unknown>>
+    }
+  >()
+  /** Ephemeral per-session pending side questions waiting behind an active side answer. */
+  private readonly sideQueues = new SideChatQueue()
   /** The forks asked for a session's next-message suggestion, one at a time. */
   private readonly suggestRuns = new Map<string, AbortController>()
   /** Content-free counters for Antigravity hidden-marker next-message suggestions. */
@@ -3164,7 +3180,7 @@ export class SessionManager {
     if (this.waitingCountOf(live) > 0) return true
     if (live.background || live.scheduled > 0 || waitingBackground === true) return true
     if ((background ?? []).some((task) => task.status === 'running')) return true
-    if (this.sideRuns.has(live.id)) return true
+    if (this.sideRuns.has(live.id) || this.sideQueues.has(live.id)) return true
     if (live.record.origin === 'subagent') {
       return live.childRunning
     }
@@ -17447,7 +17463,7 @@ export class SessionManager {
     // 未发送的 problem_report 草稿卡同样保活会话，避免用户切走后丢失草稿。
     if (this.hasOpenProblemReport(live)) return 'problem report'
     if (this.contextRuns.has(live.id)) return 'context'
-    if (this.sideRuns.has(live.id)) return 'side question'
+    if (this.sideRuns.has(live.id) || this.sideQueues.has(live.id)) return 'side question'
     const [first] = this.workingSubagents(live)
     if (first) return first.waiting ? 'subagent waiting' : 'subagent'
     if (this.deps.botMainHasActiveWork?.(live.id)) return 'bot work'
@@ -26254,17 +26270,35 @@ export class SessionManager {
   /** The session's side chat; null for a subagent, which has none. */
   private sideOf(live: Live): SideChatView | null {
     if (live.record.origin === 'subagent') return null
-    return (
-      live.thread.session.sideChat ?? {
-        route: this.sideRouteOf(live.record.agentId),
-        answerAgent: null,
-        entries: [],
-      }
-    )
+    const queue = this.sideQueues.list(live.id)
+    const canSteer = this.sideRuns.get(live.id)?.steerHandle != null
+    const current = live.thread.session.sideChat
+    return {
+      route: current?.route ?? this.sideRouteOf(live.record.agentId),
+      answerAgent: current?.answerAgent ?? null,
+      entries: current?.entries ?? [],
+      ...(queue.length > 0 ? { queue } : {}),
+      ...(canSteer ? { canSteer: true } : {}),
+    }
   }
 
   private setSide(live: Live, side: SideChatView): void {
-    this.update(live, { sideChat: { ...side, route: this.sideRouteOf(live.record.agentId) } })
+    const queue = this.sideQueues.list(live.id)
+    const canSteer = this.sideRuns.get(live.id)?.steerHandle != null
+    this.update(live, {
+      sideChat: {
+        route: this.sideRouteOf(live.record.agentId),
+        answerAgent: side.answerAgent,
+        entries: side.entries,
+        ...(queue.length > 0 ? { queue } : {}),
+        ...(canSteer ? { canSteer: true } : {}),
+      },
+    })
+  }
+
+  private syncSide(live: Live): void {
+    const side = this.sideOf(live)
+    if (side) this.setSide(live, side)
   }
 
   private sideEntry(live: Live, entryId: string): SideChatEntry | null {
@@ -26281,23 +26315,104 @@ export class SessionManager {
     this.setSide(live, { ...side, entries })
   }
 
+  private enqueueSide(
+    live: Live,
+    question: string,
+    quote: string | null,
+    agentId: AgentId | null,
+  ): SideChatQueuedItem {
+    const item: SideChatQueuedItem = {
+      id: randomUUID(),
+      question,
+      quote,
+      ...(agentId !== null ? { agentId } : {}),
+      queuedAt: this.now(),
+    }
+    try {
+      this.sideQueues.enqueue(live.id, item)
+    } catch (error) {
+      if (error instanceof SideChatQueueFullError) {
+        throw new HostError('busy', t('session.side.queueFull', { max: error.max }))
+      }
+      throw error
+    }
+    this.syncSide(live)
+    return item
+  }
+
+  /**
+   * Attempts to inject guidance directly into the active side-chat turn via its live steer handle.
+   * Returns true only when injected; any error or ended turn returns false so the caller can
+   * safely fall back to queuing.
+   */
+  private async trySteerActiveSide(
+    live: Live,
+    run: {
+      controller: AbortController
+      entryId: string
+      steerHandle: SideTurnSteerHandle | null
+      pendingSteers: Set<Promise<unknown>>
+    },
+    question: string,
+    quote: string | null,
+    onSteered?: () => void,
+  ): Promise<boolean> {
+    const handle = run.steerHandle
+    if (!handle) return false
+    const task = (async (): Promise<boolean> => {
+      try {
+        const outcome = await handle.steer(questionText(question, quote))
+        if (outcome !== 'injected') return false
+        onSteered?.()
+        const current = this.sideEntry(live, run.entryId)
+        if (current) {
+          const steer: SideChatSteer = {
+            id: randomUUID(),
+            question,
+            quote,
+            at: this.now(),
+          }
+          this.patchSideEntry(live, run.entryId, {
+            steers: [...(current.steers ?? []), steer],
+          })
+        } else {
+          this.syncSide(live)
+        }
+        return true
+      } catch (error) {
+        this.deps.diagnostics.log(
+          'warn',
+          `Steering the side question of ${live.id} failed, falling back to queue: ${logText(error)}`,
+        )
+        return false
+      }
+    })()
+    run.pendingSteers.add(task)
+    try {
+      return await task
+    } finally {
+      run.pendingSteers.delete(task)
+    }
+  }
+
   /**
    * Asks a side question and answers it beside the session: the request returns once it is
-   * asked, the answer arrives in `sideChat` patches. `agentId` picks the agent that answers for a
-   * session whose own agent cannot, and the session keeps it.
+   * asked, queued, or steered, and the answer arrives in `sideChat` patches. While an answer is
+   * already running, `mode: 'steer'` tries live steering into the active turn (Codex) and falls
+   * back to queuing when unavailable or failing; otherwise it queues in FIFO order.
    */
   async sideAsk(
     sessionId: string,
     question: string,
     quote: string | null,
     agentId: AgentId | null,
-  ): Promise<void> {
+    mode: 'queue' | 'steer' = 'queue',
+  ): Promise<SideChatAskResult> {
     const record = this.recordOf(sessionId)
     if (record.origin === 'subagent') throw new HostError('restricted', t('session.side.subagent'))
     if (record.archivedAt !== undefined) {
       throw new HostError('restricted', t('session.side.archived'))
     }
-    if (this.sideRuns.has(sessionId)) throw new HostError('busy', t('session.side.busy'))
     const own = this.sideRouteOf(record.agentId)
     const borrowed = agentId !== null && agentId !== record.agentId
     if (borrowed && !this.sideAgents(sessionId).some((agent) => agent.agentId === agentId)) {
@@ -26307,14 +26422,6 @@ export class SessionManager {
       )
     }
     const live = await this.revive(sessionId)
-    // Another request may have started one while the session came back.
-    if (this.sideRuns.has(sessionId)) throw new HostError('busy', t('session.side.busy'))
-    // The side question sees the conversation as the thread shows it, cut where an edit went.
-    if (live.record.rewound) {
-      await this.applyRewind(live).catch((error: unknown) => {
-        throw agentError(error)
-      })
-    }
     const side = this.sideOf(live)!
     const answerAgent = borrowed ? agentId : side.answerAgent
     const answering = borrowed || own === 'none' ? answerAgent : record.agentId
@@ -26325,7 +26432,68 @@ export class SessionManager {
       )
     }
     this.deps.agents.assertEnabled(answering)
-    const route = answering === record.agentId && own !== 'none' ? own : 'hidden'
+
+    const active = this.sideRuns.get(sessionId)
+    if (active) {
+      if (mode === 'steer' && active.steerHandle !== null) {
+        const steered = await this.trySteerActiveSide(live, active, question, quote)
+        if (steered) return { outcome: 'steered' }
+        if (
+          live.closing ||
+          live.removing ||
+          this.records.get(sessionId)?.archivedAt !== undefined
+        ) {
+          return { outcome: 'queued' }
+        }
+        if (this.sideRuns.has(sessionId)) {
+          const queued = this.enqueueSide(live, question, quote, agentId)
+          return { outcome: 'queued', itemId: queued.id }
+        }
+        if (this.sideQueues.has(sessionId)) {
+          const queued = this.enqueueSide(live, question, quote, agentId)
+          void this.drainSideQueue(live)
+          return { outcome: 'queued', itemId: queued.id }
+        }
+        return this.startSideQuestion(live, question, quote, agentId)
+      }
+      const queued = this.enqueueSide(live, question, quote, agentId)
+      return { outcome: 'queued', itemId: queued.id }
+    }
+
+    return this.startSideQuestion(live, question, quote, agentId)
+  }
+
+  private async startSideQuestion(
+    live: Live,
+    question: string,
+    quote: string | null,
+    agentId: AgentId | null,
+  ): Promise<SideChatAskResult> {
+    const sessionId = live.id
+    // The side question sees the conversation as the thread shows it, cut where an edit went.
+    if (live.record.rewound) {
+      await this.applyRewind(live).catch((error: unknown) => {
+        throw agentError(error)
+      })
+    }
+    // Another request may have started one while rewind was applied.
+    if (this.sideRuns.has(sessionId)) {
+      const queued = this.enqueueSide(live, question, quote, agentId)
+      return { outcome: 'queued', itemId: queued.id }
+    }
+    const own = this.sideRouteOf(live.record.agentId)
+    const borrowed = agentId !== null && agentId !== live.record.agentId
+    const side = this.sideOf(live)!
+    const answerAgent = borrowed ? agentId : side.answerAgent
+    const answering = borrowed || own === 'none' ? answerAgent : live.record.agentId
+    if (answering === null) {
+      throw new HostError(
+        'agent_unavailable',
+        t('session.side.pickAgent', { agent: this.deps.agents.name(live.record.agentId) }),
+      )
+    }
+    this.deps.agents.assertEnabled(answering)
+    const route = answering === live.record.agentId && own !== 'none' ? own : 'hidden'
     const entry: SideChatEntry = {
       id: randomUUID(),
       question,
@@ -26342,17 +26510,72 @@ export class SessionManager {
       answeredAt: null,
     }
     this.sideCleared.delete(sessionId)
+    const run = {
+      controller: new AbortController(),
+      entryId: entry.id,
+      steerHandle: null as SideTurnSteerHandle | null,
+      pendingSteers: new Set<Promise<unknown>>(),
+    }
+    this.sideRuns.set(sessionId, run)
     const entries = [...side.entries, entry].slice(-SIDE_ENTRIES)
     this.setSide(live, { ...side, answerAgent, entries })
-    const controller = new AbortController()
-    this.sideRuns.set(sessionId, controller)
-    void this.answerSide(live, entry, controller.signal).finally(() => {
-      if (this.sideRuns.get(sessionId) === controller) this.sideRuns.delete(sessionId)
+    void this.answerSide(live, entry, run).finally(async () => {
+      if (run.pendingSteers.size > 0) {
+        await Promise.allSettled([...run.pendingSteers])
+      }
+      run.steerHandle = null
+      if (this.sideRuns.get(sessionId) !== run) return
+      this.sideRuns.delete(sessionId)
+      this.syncSide(live)
+      const shouldDrain =
+        !run.controller.signal.aborted &&
+        !live.closing &&
+        !live.removing &&
+        this.records.get(sessionId)?.archivedAt === undefined
+      if (shouldDrain) {
+        await this.drainSideQueue(live)
+      }
       this.refreshRelease(live)
     })
+    return { outcome: 'started' }
   }
 
-  private async answerSide(live: Live, entry: SideChatEntry, signal: AbortSignal): Promise<void> {
+  private async drainSideQueue(live: Live): Promise<void> {
+    const sessionId = live.id
+    if (
+      this.sideRuns.has(sessionId) ||
+      live.closing ||
+      live.removing ||
+      this.records.get(sessionId)?.archivedAt !== undefined
+    ) {
+      return
+    }
+    const { next } = this.sideQueues.shift(sessionId)
+    if (!next) return
+    this.syncSide(live)
+    try {
+      await this.startSideQuestion(live, next.question, next.quote, next.agentId ?? null)
+    } catch (error) {
+      this.deps.diagnostics.log(
+        'warn',
+        `Could not start queued side question of ${sessionId}: ${logText(error)}`,
+      )
+      this.sideQueues.clear(sessionId)
+      this.syncSide(live)
+    }
+  }
+
+  private async answerSide(
+    live: Live,
+    entry: SideChatEntry,
+    run: {
+      controller: AbortController
+      entryId: string
+      steerHandle: SideTurnSteerHandle | null
+      pendingSteers: Set<Promise<unknown>>
+    },
+  ): Promise<void> {
+    const signal = run.controller.signal
     const earlier = (this.sideOf(live)?.entries ?? []).filter((item) => item.id !== entry.id)
     const ask = {
       question: questionText(entry.question, entry.quote),
@@ -26374,6 +26597,11 @@ export class SessionManager {
         if (steps && steps.length < SIDE_STEPS) {
           this.patchSideEntry(live, entry.id, { steps: [...steps, step] })
         }
+      },
+      steerHandle: (handle) => {
+        if (this.sideRuns.get(live.id) !== run) return
+        run.steerHandle = signal.aborted ? null : handle
+        this.syncSide(live)
       },
     }
     const ended = (changes: Partial<SideChatEntry>): void => {
@@ -26592,17 +26820,90 @@ export class SessionManager {
     )
   }
 
-  /** Stops the side question being answered; its question stays, marked stopped. */
+  /** Removes one pending question from the session's side-chat queue. */
+  async sideUnqueue(sessionId: string, itemId: string): Promise<{ removed: boolean }> {
+    const record = this.recordOf(sessionId)
+    if (record.origin === 'subagent') throw new HostError('restricted', t('session.side.subagent'))
+    const { removed } = this.sideQueues.remove(sessionId, itemId)
+    if (!removed) return { removed: false }
+    const live = this.live.get(sessionId)
+    if (live) {
+      this.syncSide(live)
+      this.refreshRelease(live)
+    }
+    return { removed: true }
+  }
+
+  /**
+   * Steers a queued side question directly into the running Codex side-chat turn.
+   * When live steering is unavailable or fails, the item stays at the front of the queue.
+   */
+  async sideSteer(sessionId: string, itemId: string): Promise<{ outcome: 'steered' | 'queued' }> {
+    const record = this.recordOf(sessionId)
+    if (record.origin === 'subagent') throw new HostError('restricted', t('session.side.subagent'))
+    if (record.archivedAt !== undefined) {
+      throw new HostError('restricted', t('session.side.archived'))
+    }
+    const item = this.sideQueues.find(sessionId, itemId)
+    if (!item) throw notFound(t('session.noQueued'))
+    const live = await this.revive(sessionId)
+    const run = this.sideRuns.get(sessionId)
+    if (!run || !run.steerHandle) {
+      this.sideQueues.moveToFront(sessionId, itemId)
+      this.syncSide(live)
+      if (!this.sideRuns.has(sessionId) && !live.closing && !live.removing) {
+        await this.drainSideQueue(live)
+      }
+      return { outcome: 'queued' }
+    }
+    const steered = await this.trySteerActiveSide(live, run, item.question, item.quote, () => {
+      this.sideQueues.remove(sessionId, itemId)
+    })
+    if (steered) return { outcome: 'steered' }
+    this.sideQueues.moveToFront(sessionId, itemId)
+    this.syncSide(live)
+    if (
+      !this.sideRuns.has(sessionId) &&
+      !run.controller.signal.aborted &&
+      !live.closing &&
+      !live.removing
+    ) {
+      await this.drainSideQueue(live)
+    }
+    return { outcome: 'queued' }
+  }
+
+  /** Stops the side question being answered and clears any queued side questions. */
   sideStop(sessionId: string): void {
     this.recordOf(sessionId)
-    this.sideRuns.get(sessionId)?.abort()
+    const hadQueue = this.sideQueues.has(sessionId)
+    this.sideQueues.clear(sessionId)
+    const run = this.sideRuns.get(sessionId)
+    if (run) {
+      run.steerHandle = null
+      run.controller.abort()
+    }
+    if (hadQueue || run) {
+      const live = this.live.get(sessionId)
+      if (live) {
+        this.syncSide(live)
+        this.refreshRelease(live)
+      }
+    }
   }
 
   /** Empties the side chat, or with `undo` puts back what the last clear emptied. */
   async sideClear(sessionId: string, undo: boolean): Promise<void> {
     const record = this.recordOf(sessionId)
     if (record.origin === 'subagent') return
-    if (!undo) this.sideRuns.get(sessionId)?.abort()
+    if (!undo) {
+      this.sideQueues.clear(sessionId)
+      const run = this.sideRuns.get(sessionId)
+      if (run) {
+        run.steerHandle = null
+        run.controller.abort()
+      }
+    }
     const live = await this.revive(sessionId)
     const side = this.sideOf(live)!
     if (undo) {
@@ -26612,7 +26913,10 @@ export class SessionManager {
       this.setSide(live, { ...side, entries: [...cleared, ...side.entries].slice(-SIDE_ENTRIES) })
       return
     }
-    if (side.entries.length === 0) return
+    if (side.entries.length === 0) {
+      this.syncSide(live)
+      return
+    }
     this.sideCleared.set(
       sessionId,
       side.entries.map((entry) =>
@@ -26660,11 +26964,21 @@ export class SessionManager {
     )
   }
 
-  /** Stops what the sessions' side questions run and drops what is kept for them. */
+  /** Stops what the sessions' side questions run and drops queued/cleared state for them. */
   private endSide(ids: readonly string[], forget: boolean): void {
     for (const id of ids) {
-      this.sideRuns.get(id)?.abort()
+      const hadQueue = this.sideQueues.has(id)
+      this.sideQueues.clear(id)
+      const run = this.sideRuns.get(id)
+      if (run) {
+        run.steerHandle = null
+        run.controller.abort()
+      }
       if (forget) this.sideCleared.delete(id)
+      if (hadQueue || run) {
+        const live = this.live.get(id)
+        if (live && !live.removing) this.syncSide(live)
+      }
     }
   }
 
@@ -33253,8 +33567,9 @@ export class SessionManager {
     for (const sessionId of [...this.unqueuedUndo.keys()]) {
       void this.discardHeldUnqueued(sessionId)
     }
-    for (const run of this.sideRuns.values()) run.abort()
+    for (const run of this.sideRuns.values()) run.controller.abort()
     this.sideRuns.clear()
+    this.sideQueues.clearAll()
     for (const run of this.suggestRuns.values()) run.abort()
     this.suggestRuns.clear()
     if (this.followTimer) clearInterval(this.followTimer)

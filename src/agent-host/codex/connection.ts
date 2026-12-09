@@ -39,6 +39,7 @@ import {
   type SideAnswer,
   type SideAnswerEvents,
   type SideQuestion,
+  type SideTurnSteerHandle,
 } from '../connection'
 import type { AgentTransport } from '../driver'
 import type { Env } from '../find-command'
@@ -1555,7 +1556,37 @@ export class CodexConnection implements AgentConnection {
     const threadId = record.id
     const done: string[] = []
     let current = ''
+    let activeTurnId: string | null = null
+    let closed = false
     const answer = (): string => [...done, ...(current ? [current] : [])].join('\n\n')
+    const steerHandle: SideTurnSteerHandle = {
+      steer: async (text: string) => {
+        if (closed || signal.aborted) return 'promptRequired'
+        const currentRecord = this.threads.get(threadId)
+        if (!currentRecord || (!currentRecord.running && !currentRecord.prompting)) {
+          return 'promptRequired'
+        }
+        const turnId = currentRecord.running?.id ?? currentRecord.prompting?.turnId ?? activeTurnId
+        if (!turnId) return 'promptRequired'
+        try {
+          await this.rpc.request('turn/steer', {
+            threadId,
+            input: userInputs([{ type: 'text', text }]),
+            expectedTurnId: turnId,
+          })
+          return 'injected'
+        } catch (error) {
+          if (
+            error instanceof RpcError &&
+            (error.code === METHOD_NOT_FOUND ||
+              (error.code === INVALID_REQUEST && /turn/i.test(error.message)))
+          ) {
+            return 'promptRequired'
+          }
+          throw this.toError(error)
+        }
+      },
+    }
     this.pending.delete(threadId)
     this.collectors.set(threadId, ({ method, params }) => {
       const p = params as { item?: ThreadItem; delta?: unknown }
@@ -1571,10 +1602,23 @@ export class CodexConnection implements AgentConnection {
         if (step) events.step(step)
       }
     })
-    const stop = (): void => void this.cancel(threadId).catch(() => {})
+    const stop = (): void => {
+      closed = true
+      activeTurnId = null
+      events.steerHandle?.(null)
+      void this.cancel(threadId).catch(() => {})
+    }
     signal.addEventListener('abort', stop)
     try {
-      const result = await this.prompt(threadId, [{ type: 'text', text: sideTurnText(ask) }])
+      signal.throwIfAborted()
+      const result = await this.prompt(
+        threadId,
+        [{ type: 'text', text: sideTurnText(ask) }],
+        (turnId) => {
+          activeTurnId = turnId
+          if (!closed && !signal.aborted) events.steerHandle?.(steerHandle)
+        },
+      )
       return {
         text: answer(),
         synthetic: false,
@@ -1582,6 +1626,9 @@ export class CodexConnection implements AgentConnection {
         model: record.settings.model || null,
       }
     } finally {
+      closed = true
+      activeTurnId = null
+      events.steerHandle?.(null)
       signal.removeEventListener('abort', stop)
       this.collectors.delete(threadId)
       await this.removeHidden(threadId, (message) =>

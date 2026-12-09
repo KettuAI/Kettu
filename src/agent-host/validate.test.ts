@@ -231,12 +231,35 @@ describe('createValidators', () => {
         question: 'Why?',
         quote: 'This line',
         agentId: 'claude-code',
+        mode: 'steer',
       }),
-    ).toEqual({ sessionId: 's', question: 'Why?', quote: 'This line', agentId: 'claude-code' })
+    ).toEqual({
+      sessionId: 's',
+      question: 'Why?',
+      quote: 'This line',
+      agentId: 'claude-code',
+      mode: 'steer',
+    })
+    expect(posix['sessions.sideAsk']({ sessionId: 's', question: 'Why?', mode: 'queue' })).toEqual({
+      sessionId: 's',
+      question: 'Why?',
+      mode: 'queue',
+    })
+    rejects(() => posix['sessions.sideAsk']({ sessionId: 's', question: 'Why?', mode: 'now' }))
     rejects(() => posix['sessions.sideAsk']({ sessionId: 's', question: '  \n ' }))
     rejects(() => posix['sessions.sideAsk']({ sessionId: 's', question: 'x'.repeat(32_001) }))
     rejects(() => posix['sessions.sideAsk']({ sessionId: 's', question: 'Why?', quote: '' }))
     rejects(() => posix['sessions.sideAsk']({ sessionId: 's', question: 'Why?', agentId: 'nope!' }))
+    expect(posix['sessions.sideUnqueue']({ sessionId: 's', itemId: 'item-1', extra: 1 })).toEqual({
+      sessionId: 's',
+      itemId: 'item-1',
+    })
+    rejects(() => posix['sessions.sideUnqueue']({ sessionId: 's', itemId: '' }))
+    expect(posix['sessions.sideSteer']({ sessionId: 's', itemId: 'item-1', extra: 1 })).toEqual({
+      sessionId: 's',
+      itemId: 'item-1',
+    })
+    rejects(() => posix['sessions.sideSteer']({ sessionId: 's', itemId: '' }))
     expect(posix['sessions.sideClear']({ sessionId: 's', undo: true })).toEqual({
       sessionId: 's',
       undo: true,

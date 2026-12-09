@@ -27,6 +27,7 @@
       "subagent": "子智能体没有侧聊",
       "archived": "先恢复这个会话，才能在旁边问",
       "busy": "上一个侧聊问题还没答完",
+      "queueFull": "侧聊最多同时排队 {{max}} 条问题",
       "pickAgent": "{{agent}} 不能侧聊，请选一个智能体来答",
       "cannotAnswer": "{{agent}} 不能替别的会话回答侧聊",
       "noAnswer": "{{agent}} 没有答上这个问题"

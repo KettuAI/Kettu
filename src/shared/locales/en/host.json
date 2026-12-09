@@ -27,6 +27,7 @@
       "subagent": "Subagents have no side chat",
       "archived": "Restore the session to ask beside it",
       "busy": "The last side question is still being answered",
+      "queueFull": "At most {{max}} side questions can be queued at once",
       "pickAgent": "{{agent}} cannot answer side questions; pick an agent to answer them",
       "cannotAnswer": "{{agent}} cannot answer side questions for another session",
       "noAnswer": "{{agent}} gave no answer to this question"

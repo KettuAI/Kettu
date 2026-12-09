@@ -8494,9 +8494,23 @@ export class AgentHost {
         }
         return result
       },
-      'sessions.sideAsk': ({ sessionId, question, quote, agentId }) => {
+      'sessions.sideAsk': ({ sessionId, question, quote, agentId, mode }) => {
         sessions.assertUserWritable(sessionId)
-        return sessions.sideAsk(sessionId, question, quote ?? null, agentId ?? null)
+        return sessions.sideAsk(
+          sessionId,
+          question,
+          quote ?? null,
+          agentId ?? null,
+          mode ?? 'queue',
+        )
+      },
+      'sessions.sideUnqueue': ({ sessionId, itemId }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.sideUnqueue(sessionId, itemId)
+      },
+      'sessions.sideSteer': ({ sessionId, itemId }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.sideSteer(sessionId, itemId)
       },
       'sessions.sideStop': ({ sessionId }) => {
         sessions.assertUserWritable(sessionId)
