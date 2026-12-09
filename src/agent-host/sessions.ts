@@ -3837,7 +3837,20 @@ export class SessionManager {
   private workOpen(live: Live, ownTurn: boolean): boolean {
     if (ownTurn && (isWorkingSessionStatus(live.thread.session.status) || live.turn)) return true
     if (live.pendingInterSession.length > 0) return true
+    if (live.agentTurn) return true
+    if (this.hasActiveBackgroundWork(live)) return true
     return this.workingSubagents(live).length > 0
+  }
+
+  /** 判断会话是否仍有运行中的后台任务（后台命令 / Monitor / 工作流或后台等待态，不含纯定时任务）。 */
+  private hasActiveBackgroundWork(live: Live): boolean {
+    if (live.background || live.thread.session.waitingBackground === true) return true
+    return (live.thread.session.background ?? []).some(
+      (task) =>
+        task.status === 'running' &&
+        task.schedule?.mode !== 'timer' &&
+        task.schedule?.mode !== 'cron',
+    )
   }
 
   /** Whether the session or one it was started from belongs to a Bot. */
@@ -12370,16 +12383,22 @@ export class SessionManager {
       case 'subagent':
         this.applySubagent(live, effect)
         break
-      case 'background':
+      case 'background': {
+        const changed = !live.background
         live.background = true
         this.refreshRelease(live)
+        if (changed && this.underBot(live.id)) this.touch(live.id)
         break
-      case 'backgroundRunning':
+      }
+      case 'backgroundRunning': {
+        const changed = live.background !== effect.running
         live.background = effect.running
         live.backgroundListed = effect.listed
         this.refreshRelease(live)
         this.syncRunningSnapshot()
+        if (changed && this.underBot(live.id)) this.touch(live.id)
         break
+      }
       case 'scheduled':
         live.scheduled = effect.jobs
         this.refreshRelease(live)
@@ -12394,6 +12413,7 @@ export class SessionManager {
       case 'tasks':
         this.update(live, { background: effect.tasks })
         this.showStillRunning(live)
+        if (this.underBot(live.id)) this.touch(live.id)
         break
       case 'suggestion': {
         // One that comes once the next turn started, as a queued message, is about the last one.

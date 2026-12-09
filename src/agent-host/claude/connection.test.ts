@@ -37,7 +37,7 @@ import {
   type MapperOutput,
 } from '../session-updates'
 import { FakeChild, FakeClaudeSdk, type FakeQuery } from '../testing/fake-claude-sdk'
-import { ClaudeConnection, promptContent } from './connection'
+import { ClaudeConnection, promptContent, type ClaudeConnectionOptions } from './connection'
 import { claudeSdkDriver } from './driver'
 import { ANSWER_IN_REPLY, QUESTION_UNREADABLE, QUESTIONS_SKIPPED } from './permissions'
 import type { PostModelSwitchHookInput, SdkMessage, StoredMessage } from './sdk'
@@ -137,6 +137,7 @@ async function setup(
   env: Record<string, string> = {},
   spec: Partial<LaunchSpec> = {},
   extra: Partial<HostedContext> = {},
+  connectionOptions?: ClaudeConnectionOptions,
 ) {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-claude-sdk-'))
   dirs.push(dir)
@@ -180,7 +181,7 @@ async function setup(
   const driver = claudeSdkDriver(async (file) => {
     loaded.push(file)
     return sdk
-  })
+  }, connectionOptions)
   const connection = driver.connect(context)
   const init = await connection.initialize('1.0.0')
   return {
@@ -2508,6 +2509,208 @@ describe('a turn', () => {
     await expect(
       s.connection.prompt(sessionId, [{ type: 'text', text: 'Watch logs' }]),
     ).resolves.toMatchObject({ stopReason: 'end_turn' })
+  })
+
+  it('settles a turn with a background shell or Monitor task, holds wakeup handoff, and resumes agentTurn without running state', async () => {
+    const system = (query: FakeQuery, fields: Record<string, unknown>) =>
+      ({ type: 'system', session_id: query.sessionId, ...fields }) as SdkMessage
+    const resultMsg = (query: FakeQuery) =>
+      ({
+        type: 'result',
+        subtype: 'success',
+        is_error: false,
+        result: '',
+        stop_reason: 'end_turn',
+        terminal_reason: 'completed',
+        total_cost_usd: 0,
+        usage: { input_tokens: 10, output_tokens: 5 },
+        modelUsage: {},
+        session_id: query.sessionId,
+      }) as SdkMessage
+    const bgRuns = () =>
+      target.effects.flatMap((effect) =>
+        effect.kind === 'backgroundRunning' ? [effect.running] : [],
+      )
+
+    // 第一轮启动内置 Monitor（线上 task_type 为 local_bash），在 result 处结算，随后 CLI 进入 idle。
+    s.sdk.script = (query) => {
+      query.running()
+      query.emit(
+        system(query, { subtype: 'init' }),
+        assistant(query, 'msg_m1', [
+          {
+            type: 'tool_use',
+            id: 'toolu_mon',
+            name: 'Monitor',
+            input: { command: 'npm run build', description: 'Watch build', timeout_ms: 60_000 },
+          },
+        ]),
+        system(query, {
+          subtype: 'task_started',
+          task_id: 'b-mon',
+          tool_use_id: 'toolu_mon',
+          description: 'Watch build',
+          task_type: 'local_bash',
+          is_backgrounded: true,
+        }),
+        system(query, {
+          subtype: 'background_tasks_changed',
+          tasks: [{ task_id: 'b-mon', task_type: 'local_bash', description: 'Watch build' }],
+        }),
+        assistant(query, 'msg_m2', [{ type: 'text', text: 'Waiting for build monitor.' }]),
+        resultMsg(query),
+        system(query, { subtype: 'session_state_changed', state: 'idle' }),
+      )
+    }
+
+    await expect(
+      s.connection.prompt(sessionId, [{ type: 'text', text: 'Run and watch build' }]),
+    ).resolves.toMatchObject({ stopReason: 'end_turn' })
+    const query = s.sdk.last
+    const taskLists = () =>
+      target.effects.flatMap((effect) => (effect.kind === 'tasks' ? [effect.tasks] : []))
+    expect(taskLists().at(-1)).toMatchObject([
+      { id: 'b-mon', kind: 'monitor', command: 'npm run build', status: 'running' },
+    ])
+    expect(bgRuns().at(-1)).toBe(true)
+
+    // 后台 Monitor 完成后先发 task_updated / task_notification / background_tasks_changed([])；
+    // 交接保护窗口内暂缓释放 backgroundRunning: false，避免提前判定空闲。
+    query.emit(
+      system(query, {
+        subtype: 'task_updated',
+        task_id: 'b-mon',
+        patch: { status: 'completed' },
+      }),
+      system(query, {
+        subtype: 'task_notification',
+        task_id: 'b-mon',
+        tool_use_id: 'toolu_mon',
+        status: 'completed',
+        summary: 'Build finished',
+        output_file: '',
+      }),
+      system(query, { subtype: 'background_tasks_changed', tasks: [] }),
+    )
+    await settle()
+    expect(bgRuns().at(-1)).toBe(true)
+
+    // 即使 CLI 未发送 session_state_changed: running 且 session.busy 为 false，
+    // 收到顶层 <task-notification> 用户消息 + assistant + result 仍应自动唤醒并收口 agentTurn。
+    query.emit(
+      {
+        type: 'user',
+        message: { role: 'user', content: '<task-notification>Build finished</task-notification>' },
+        parent_tool_use_id: null,
+        origin: { kind: 'task-notification' },
+        isReplay: true,
+        session_id: query.sessionId,
+      } as SdkMessage,
+      assistant(query, 'msg_m3', [{ type: 'text', text: 'Build succeeded, deploying now.' }]),
+      resultMsg(query),
+    )
+    await settle()
+    expect(turns()).toEqual([
+      { kind: 'agentTurn', phase: 'started' },
+      {
+        kind: 'agentTurn',
+        phase: 'ended',
+        result: expect.objectContaining({ stopReason: 'end_turn' }),
+      },
+    ])
+    // agentTurn 启动后立即释放交接保护，确保最终 backgroundRunning 回落为 false。
+    expect(bgRuns().at(-1)).toBe(false)
+    expect(target.entries().at(-1)).toMatchObject({
+      kind: 'agent',
+      markdown: 'Build succeeded, deploying now.',
+    })
+  })
+
+  it('releases deferred backgroundRunning after handoff timeout if no wakeup arrives, and immediately on explicit stopTask', async () => {
+    const custom = await setup({}, {}, {}, { wakeupHandoffMs: 30 })
+    const customTarget = new Target()
+    const { sessionId: sid } = await custom.connection.newSession('/repo')
+    custom.connection.register(sid, customTarget)
+    const system = (query: FakeQuery, fields: Record<string, unknown>) =>
+      ({ type: 'system', session_id: query.sessionId, ...fields }) as SdkMessage
+    const bgRuns = () =>
+      customTarget.effects.flatMap((effect) =>
+        effect.kind === 'backgroundRunning' ? [effect.running] : [],
+      )
+
+    try {
+      custom.sdk.script = (query) => {
+        query.running()
+        query.emit(
+          system(query, {
+            subtype: 'task_started',
+            task_id: 'sh-timeout',
+            description: 'Build',
+            task_type: 'local_bash',
+            is_backgrounded: true,
+          }),
+          system(query, {
+            subtype: 'background_tasks_changed',
+            tasks: [{ task_id: 'sh-timeout', task_type: 'local_bash', description: 'Build' }],
+          }),
+        )
+        query.finish()
+      }
+      await custom.connection.prompt(sid, [{ type: 'text', text: 'Start build' }])
+      const query = custom.sdk.last
+      expect(bgRuns().at(-1)).toBe(true)
+
+      // 任务自然结束后若上游确实未唤醒，超过交接保护窗口自动回落为 false。
+      query.emit(
+        system(query, {
+          subtype: 'task_notification',
+          task_id: 'sh-timeout',
+          status: 'completed',
+          summary: 'done',
+          output_file: '',
+        }),
+        system(query, { subtype: 'background_tasks_changed', tasks: [] }),
+      )
+      await settle()
+      expect(bgRuns().at(-1)).toBe(true)
+      await vi.waitFor(() => expect(bgRuns().at(-1)).toBe(false), { timeout: 500 })
+
+      // 再启动一个后台命令并由用户显式 stopTask：收到停止通知后应立即释放，不等待超时窗口。
+      custom.sdk.script = (q) => {
+        q.running()
+        q.emit(
+          system(q, {
+            subtype: 'task_started',
+            task_id: 'sh-stop',
+            description: 'Long server',
+            task_type: 'local_bash',
+            is_backgrounded: true,
+          }),
+          system(q, {
+            subtype: 'background_tasks_changed',
+            tasks: [{ task_id: 'sh-stop', task_type: 'local_bash', description: 'Long server' }],
+          }),
+        )
+        q.finish()
+      }
+      await custom.connection.prompt(sid, [{ type: 'text', text: 'Start server' }])
+      expect(bgRuns().at(-1)).toBe(true)
+      await custom.connection.stopTask!(sid, 'sh-stop')
+      query.emit(
+        system(query, {
+          subtype: 'task_notification',
+          task_id: 'sh-stop',
+          status: 'stopped',
+          summary: 'stopped',
+          output_file: '',
+        }),
+        system(query, { subtype: 'background_tasks_changed', tasks: [] }),
+      )
+      await settle()
+      expect(bgRuns().at(-1)).toBe(false)
+    } finally {
+      custom.connection.close()
+    }
   })
 
   it('rejects a second concurrent prompt without pushing input or invoking sent', async () => {

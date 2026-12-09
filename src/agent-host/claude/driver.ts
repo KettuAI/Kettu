@@ -4,7 +4,7 @@
 import { pathToFileURL } from 'node:url'
 import type { HostedDriver } from '../driver'
 import { t } from '../i18n'
-import { ClaudeConnection, type LoadSdk } from './connection'
+import { ClaudeConnection, type ClaudeConnectionOptions, type LoadSdk } from './connection'
 import type { ClaudeSdk } from './sdk'
 import { restoreConfig } from './stored-config'
 
@@ -34,12 +34,15 @@ export async function loadClaudeSdk(entry: string): Promise<ClaudeSdk> {
 }
 
 /** The driver, loading the SDK with `load`; a test passes a fake SDK's. */
-export function claudeSdkDriver(load: LoadSdk = loadClaudeSdk): HostedDriver {
+export function claudeSdkDriver(
+  load: LoadSdk = loadClaudeSdk,
+  options?: ClaudeConnectionOptions,
+): HostedDriver {
   return {
     kind: 'hosted',
     reads: { limits: true, context: true },
     restoreConfig,
-    connect: (context) => new ClaudeConnection(context, load),
+    connect: (context) => new ClaudeConnection(context, load, options),
   }
 }
 

@@ -359,20 +359,50 @@ describe('replayed user messages with Kettu preambles', () => {
   })
 })
 
-describe('holdsIdleBack', () => {
-  it('treats running non-shell background tasks as holding idle back, but not shell tasks', () => {
+describe('holdsIdleBack and Monitor mapping', () => {
+  it('treats running shell, Monitor, and non-shell background tasks as holding idle back, while excluding foreground and ambient tasks', () => {
     const mapper = new ClaudeMapper('claude-1', os.tmpdir())
     expect(mapper.holdsIdleBack()).toBe(false)
 
+    // 前台阻塞命令与 ambient 任务不应阻断 idle。
+    mapper.live({
+      type: 'system',
+      subtype: 'task_started',
+      task_id: 'fg-1',
+      task_type: 'local_bash',
+      is_backgrounded: false,
+      description: 'Foreground build',
+    } as unknown as SdkMessage)
+    mapper.live({
+      type: 'system',
+      subtype: 'task_started',
+      task_id: 'amb-1',
+      task_type: 'monitor_ws',
+      ambient: true,
+      description: 'Ambient watcher',
+    } as unknown as SdkMessage)
+    expect(mapper.holdsIdleBack()).toBe(false)
+
+    // 后台 shell（run_in_background）运行中应返回 true，结束后回落为 false。
     mapper.live({
       type: 'system',
       subtype: 'task_started',
       task_id: 'sh-1',
       task_type: 'local_bash',
-      description: 'Dev server',
+      is_backgrounded: true,
+      description: 'Background build',
+    } as unknown as SdkMessage)
+    expect(mapper.holdsIdleBack()).toBe(true)
+
+    mapper.live({
+      type: 'system',
+      subtype: 'task_notification',
+      task_id: 'sh-1',
+      status: 'completed',
     } as unknown as SdkMessage)
     expect(mapper.holdsIdleBack()).toBe(false)
 
+    // monitor_mcp 与 remote_agent 运行中同样返回 true，结束后回落为 false。
     mapper.live({
       type: 'system',
       subtype: 'task_started',
@@ -398,6 +428,88 @@ describe('holdsIdleBack', () => {
       description: 'Remote worker',
     } as unknown as SdkMessage)
     expect(mapper.holdsIdleBack()).toBe(true)
+  })
+
+  it('maps built-in Monitor local_bash tasks to kind monitor even when background_tasks_changed arrives before task_started', () => {
+    const { effects } = run([
+      {
+        type: 'assistant',
+        uuid: 'a-mon',
+        message: {
+          id: 'm-mon',
+          content: [
+            {
+              type: 'tool_use',
+              id: 'toolu_mon',
+              name: 'Monitor',
+              input: {
+                command: 'tail -f build.log',
+                description: 'Watch build log',
+                timeout_ms: 300_000,
+              },
+            },
+          ],
+        },
+      },
+      // 先到无 tool_use_id 的 background_tasks_changed（按 local_bash 暂记为 shell）。
+      {
+        type: 'system',
+        subtype: 'background_tasks_changed',
+        tasks: [
+          {
+            task_id: 'b-mon',
+            task_type: 'local_bash',
+            description: 'Watch build log',
+          },
+        ],
+      },
+      // 后到带 tool_use_id 的 task_started，必须升级为 monitor 并附带命令。
+      {
+        type: 'system',
+        subtype: 'task_started',
+        task_id: 'b-mon',
+        tool_use_id: 'toolu_mon',
+        task_type: 'local_bash',
+        is_backgrounded: true,
+        description: 'Watch build log',
+      },
+    ])
+    const taskSnapshots = effects.flatMap((effect) =>
+      effect.kind === 'tasks' ? [effect.tasks] : [],
+    )
+    expect(taskSnapshots.at(-1)).toMatchObject([
+      {
+        id: 'b-mon',
+        kind: 'monitor',
+        title: 'Watch build log',
+        command: 'tail -f build.log',
+        status: 'running',
+      },
+    ])
+  })
+
+  it('clears backgroundRunning when a monitor_mcp task started without is_backgrounded completes', () => {
+    const { effects } = run([
+      {
+        type: 'system',
+        subtype: 'task_started',
+        task_id: 'mon-mcp-1',
+        task_type: 'monitor_mcp',
+        description: 'Watch deployment',
+      },
+      {
+        type: 'system',
+        subtype: 'task_notification',
+        task_id: 'mon-mcp-1',
+        status: 'completed',
+        summary: 'Deployment finished',
+      },
+    ])
+    const runs = effects.filter((effect) => effect.kind === 'backgroundRunning')
+    expect(runs).toEqual([
+      { kind: 'backgroundRunning', running: true, listed: false },
+      { kind: 'backgroundRunning', running: false, listed: false },
+    ])
   })
 })
 
