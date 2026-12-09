@@ -134,6 +134,42 @@ function collectFocusContext(
   }
 }
 
+/** 判断按键事件是否为提示词暂存快捷键（Alt+Shift+S），避开 Swarm 的 Alt+S 与保存键 Mod+S。 */
+export function isPromptStashKey(
+  event: Pick<
+    KeyboardEvent,
+    'key' | 'code' | 'altKey' | 'shiftKey' | 'ctrlKey' | 'metaKey' | 'isComposing' | 'repeat'
+  > & { keyCode?: number },
+): boolean {
+  if (event.isComposing || event.keyCode === 229 || event.repeat) return false
+  return (
+    event.altKey &&
+    event.shiftKey &&
+    !event.ctrlKey &&
+    !event.metaKey &&
+    (event.code === 'KeyS' || event.key.toLowerCase() === 's')
+  )
+}
+
+/** 判断当前上下文是否允许触发提示词暂存快捷键，严格隔离内置终端、代码编辑器与表单输入焦点。 */
+export function canTriggerPromptStashShortcut(context: {
+  inTerminal: boolean
+  inCodeEditor: boolean
+  inTextInput?: boolean
+  settingsOpen: boolean
+  layerOpen: boolean
+  composerVisible: boolean
+}): boolean {
+  return (
+    !context.inTerminal &&
+    !context.inCodeEditor &&
+    !context.inTextInput &&
+    !context.settingsOpen &&
+    !context.layerOpen &&
+    context.composerVisible
+  )
+}
+
 /**
  * 全局应用快捷键分发器：
  * - 核心 15 项操作基于 `@shared/shortcuts` 可覆写注册表动态解析并执行严格焦点隔离；
@@ -341,6 +377,21 @@ export function useKeyboardShortcuts(): void {
         (!layerOpen() || shown('[data-outline-card]'))
       ) {
         return run(event, () => emitAppEvent({ kind: 'toggle-outline' }))
+      }
+
+      // 13.5 固定内置：暂存当前聚焦输入框提示词（Alt+Shift+S），严格隔离内置终端、代码编辑器与表单输入焦点。
+      if (
+        isPromptStashKey(event) &&
+        canTriggerPromptStashShortcut({
+          inTerminal: focus.inTerminal,
+          inCodeEditor: focus.inCodeEditor,
+          inTextInput: focus.inTextInput,
+          settingsOpen: view.settings.open,
+          layerOpen: layerOpen(),
+          composerVisible: sessionsShown(view.main) || view.main.kind === 'bot',
+        })
+      ) {
+        return run(event, () => emitAppEvent({ kind: 'stash-prompt' }))
       }
 
       // 14. 以下为固定内置的 Mod 组合快捷键（缩放、分屏 1-9、查找、关闭、历史、附件等）。

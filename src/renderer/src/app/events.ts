@@ -47,6 +47,7 @@ export type AppEvent =
   | { kind: 'draft-written'; draft: string; focus?: true }
   | { kind: 'add-attachments' } // Mod+U: the composer's Add files or photos…
   | { kind: 'open-add-menu' } // Mod+Shift+A: the composer's plus menu
+  | { kind: 'stash-prompt' } // Alt+Shift+S: 暂存聚焦输入框中的提示词或展开暂存草稿箱
   | { kind: 'find-in-session' } // Mod+F: the find bar of the session in focus
   | { kind: 'find-in-terminal'; terminalId?: string } // Cmd+F / Ctrl+Shift+F: the find bar of the focused terminal
   | { kind: 'find-in-browser'; sessionId?: string | null } // Mod+F: the find bar of the built-in browser

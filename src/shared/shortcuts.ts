@@ -687,6 +687,7 @@ export type BuiltinReservedShortcutId =
   | 'filesSearch'
   | 'addFiles'
   | 'addMenu'
+  | 'stashPrompt'
   | 'newTerminal'
   | 'focusPane'
   | 'zoomIn'
@@ -715,6 +716,7 @@ export function builtinReservedShortcuts(
     { id: 'filesSearch', keys: 'Mod+P' },
     { id: 'addFiles', keys: 'Mod+U' },
     { id: 'addMenu', keys: 'Mod+Shift+A' },
+    { id: 'stashPrompt', keys: 'Alt+Shift+S' },
     { id: 'newTerminal', keys: 'Ctrl+Shift+`' },
     { id: 'back', keys: mac ? 'Mod+[' : 'Alt+Left' },
     { id: 'forward', keys: mac ? 'Mod+]' : 'Alt+Right' },

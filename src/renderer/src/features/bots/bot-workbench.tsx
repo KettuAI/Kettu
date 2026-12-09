@@ -106,6 +106,8 @@ import type { SelectOption } from '@renderer/features/session/composer/levels'
 import { useModeControl } from '@renderer/features/session/composer/mode-control'
 import { isSelect, onCycleKeys } from '@renderer/features/session/composer/options'
 import { PromptBox } from '@renderer/features/session/composer/prompt-box'
+import { PromptStashControls } from '@renderer/features/session/composer/prompt-stash'
+import { usePromptStash } from '@renderer/features/session/composer/use-prompt-stash'
 import { SendButton } from '@renderer/features/session/composer/send-button'
 import { useBlockedEnter } from '@renderer/features/session/composer/use-blocked-enter'
 import { useBoxText, usePromptBox } from '@renderer/features/session/composer/use-prompt-box'
@@ -2083,7 +2085,14 @@ export function BotEmptyComposer({
     () => slashCommands.filter((command) => command.name !== 'btw'),
     [slashCommands],
   )
-  const add = useAddMenu({ box, agentName: botAgentName, commands })
+  const stash = usePromptStash({ box, hostId, disabled })
+  const add = useAddMenu({
+    box,
+    agentName: botAgentName,
+    commands,
+    onStash: stash.stashCurrent,
+    canStash: stash.canStash,
+  })
 
   const heldBy = useBoxText(box, (text) => attachmentsBlock(attachments, text)?.message ?? null)
   const held = heldBy === null ? null : attachmentsBlock(attachments, box.source.text)
@@ -2250,6 +2259,7 @@ export function BotEmptyComposer({
         }}
         addRequest={box.addRequest}
         {...(disabled ? { approvalModes: [] } : modeControl)}
+        extra={<PromptStashControls stash={stash} />}
         models={[]}
         modelSlot={
           <AgentModelPicker

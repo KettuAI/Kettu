@@ -8920,6 +8920,69 @@ body[data-composer-menu-open] .kettu-toasts {
   flex: none;
   color: var(--ui-ccc-faint);
 }
+/* 提示词暂存与草稿箱角标控件：位于输入框底栏，显式声明样式避免被 ChatComposer button reset 覆盖。 */
+.kettu-stash-group {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+}
+.kettu-stash-trigger {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 6px 0 7px;
+  border-radius: 999px;
+  color: var(--ui-ccc-icon);
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard),
+    transform var(--duration-fast) var(--ease-standard);
+}
+.kettu-stash-trigger:hover,
+.kettu-stash-trigger:is([data-popup-open], [aria-expanded='true']) {
+  background: var(--ui-ccc-wash);
+  color: var(--ui-ccc-ink);
+}
+.kettu-stash-trigger:active {
+  transform: scale(0.96);
+}
+.kettu-stash-trigger__icon {
+  flex: none;
+}
+.kettu-stash-count {
+  display: inline-grid;
+  place-items: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4.5px;
+  border-radius: 999px;
+  background: var(--bg-selected);
+  font-size: 11px;
+  font-weight: var(--weight-medium);
+  line-height: 1;
+  color: var(--ui-ccc-ink);
+}
+@media (pointer: coarse) {
+  .kettu-stash-trigger {
+    height: 34px;
+    padding: 0 8px 0 9px;
+  }
+}
+:root[data-reduce-motion='always'] .kettu-stash-trigger {
+  transition-duration: 1ms;
+}
+:root[data-reduce-motion='always'] .kettu-stash-trigger:active {
+  transform: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .kettu-stash-trigger:active {
+    transform: none;
+  }
+}
 /* Keep composer controls on a single clean row in narrow windows and split panes: the model picker
    and option menus truncate gracefully before pushing the Send button or overflowing. */
 .kettu-composer .ui-ccc__tools {

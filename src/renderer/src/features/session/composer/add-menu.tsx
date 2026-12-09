@@ -1,4 +1,5 @@
 import {
+  ArchiveArrowDownIcon,
   ArrowMoveDownRightIcon,
   AtIcon,
   Attachment01Icon,
@@ -15,6 +16,7 @@ import type { ComposerAddSection } from '@renderer/components/affect/chat-compos
 import { formatShortcut, isWeb } from '@renderer/lib/platform'
 import { useFormattedShortcut } from '@renderer/lib/shortcuts'
 import { useBrowserStore } from '@renderer/stores/browser'
+import { PROMPT_STASH_SHORTCUT } from '@renderer/stores/prompt-stash'
 import { shownSidePane, useViewStore } from '@renderer/stores/view'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { usePhoneWindow } from '@renderer/features/shell/narrow'
@@ -30,6 +32,8 @@ export function useAddMenu({
   box,
   agentName,
   commands,
+  onStash,
+  canStash = false,
   onDelegate,
   delegateDisabled,
   onCrossHostDelegate,
@@ -39,6 +43,10 @@ export function useAddMenu({
   box: PromptBoxState
   agentName: string
   commands: readonly SlashCommand[]
+  /** 主动暂存当前提示词；为空时禁用。 */
+  onStash?: () => void
+  /** 输入框当前是否存在可暂存内容。 */
+  canStash?: boolean
   /** Opens the delegation agent picker; absent where this session cannot delegate. */
   onDelegate?: () => void
   /** Why delegation cannot be used right now (e.g. no agents available). */
@@ -131,6 +139,18 @@ export function useAddMenu({
               },
             ]
           : []),
+        ...(onStash
+          ? [
+              {
+                id: 'stash',
+                label: t('stash.stashAction'),
+                icon: <Glyph icon={ArchiveArrowDownIcon} />,
+                shortcut: phone ? undefined : formatShortcut(PROMPT_STASH_SHORTCUT),
+                description: canStash ? undefined : t('stash.emptyToStash'),
+                disabled: !canStash,
+              },
+            ]
+          : []),
       ],
     },
     ...(onDelegate || onCrossHostDelegate || onSideChat
@@ -187,6 +207,7 @@ export function useAddMenu({
     else if (id === 'screenshot') box.screenshot()
     else if (id === 'mention') startWord('@')
     else if (id === 'commands') startWord('/')
+    else if (id === 'stash') onStash?.()
     else if (id === 'delegate') onDelegate?.()
     else if (id === 'cross-host-delegate') onCrossHostDelegate?.()
     else if (id === 'side-chat') onSideChat?.()
