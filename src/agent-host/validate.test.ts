@@ -3810,4 +3810,31 @@ describe('static model provider requests', () => {
     rejects(() => posix['providers.setKey']({ providerId: 'BAD ID', apiKey: 'sk-1234' }))
     rejects(() => posix['providers.test']({}))
   })
+
+  it('validates bots.update optional expectedRoleHash (#4639)', () => {
+    const upperHash = 'A'.repeat(64)
+    expect(
+      posix['bots.update']({
+        botId: 'bot-aabbcc112233',
+        changes: {
+          roleMarkdown: '# Updated',
+          expectedRoleHash: upperHash,
+        },
+      }),
+    ).toEqual({
+      botId: 'bot-aabbcc112233',
+      changes: {
+        roleMarkdown: '# Updated',
+        expectedRoleHash: 'a'.repeat(64),
+      },
+    })
+    for (const bad of ['short', 'z'.repeat(64), 123, null]) {
+      rejects(() =>
+        posix['bots.update']({
+          botId: 'bot-aabbcc112233',
+          changes: { expectedRoleHash: bad },
+        }),
+      )
+    }
+  })
 })

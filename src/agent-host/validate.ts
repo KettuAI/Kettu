@@ -1496,6 +1496,7 @@ function botChanges(value: unknown): BotChanges {
     'limits',
     'paused',
     'roleMarkdown',
+    'expectedRoleHash',
     'chatLevel',
     'notify',
     'collab',
@@ -1582,6 +1583,13 @@ function botChanges(value: unknown): BotChanges {
   if (o.paused !== undefined) changes.paused = flag(o, 'paused')
   if (o.roleMarkdown !== undefined) {
     changes.roleMarkdown = boundedText(o, 'roleMarkdown', BOT_ROLE_CHARS)
+  }
+  if (o.expectedRoleHash !== undefined) {
+    const hash = string(o, 'expectedRoleHash', 128)
+    if (!/^[a-f0-9]{64}$/i.test(hash)) {
+      throw invalidParams('expectedRoleHash must be a 64-character hex SHA-256 hash')
+    }
+    changes.expectedRoleHash = hash.toLowerCase()
   }
   if (o.notify !== undefined) {
     const notify = fields(o.notify)

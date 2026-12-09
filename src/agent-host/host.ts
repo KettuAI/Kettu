@@ -263,7 +263,7 @@ import { PluginConverter } from './marketplace/plugin-conversions'
 import { MarketCallError, MarketTools } from './marketplace/publish-tools'
 import { ROUTINE_WAIT_MS, RoutineTools } from './routines/tools'
 import { MCP_WAIT_MS, McpStaleUndo, McpTools } from './marketplace/mcp-tools'
-import { BotManager, legacyView } from './bots/manager'
+import { BotManager } from './bots/manager'
 import { WebhookConnector, webhookHostId } from './bots/webhooks'
 import { BotTools } from './bots/tools'
 import {
@@ -1504,23 +1504,9 @@ export class AgentHost {
     this.botTools = new BotTools({
       list: () => this.bots.list(),
       get: (botId) => this.bots.get(botId),
-      findByHandle: (handle) => {
+      findByHandle: async (handle) => {
         const found = this.bots.findByHandle(handle)
-        return found
-          ? {
-              ...found,
-              ...legacyView(found),
-              roleMarkdown: this.bots.roleOf(found.id),
-              status: 'idle',
-              unread: found.unread === true,
-              activeCount: 0,
-              needsYouCount: 0,
-              pendingHostCount: 0,
-              todayCount: 0,
-              memoryCount: 0,
-              lastActivityAt: null,
-            }
-          : null
+        return found ? this.bots.get(found.id) : null
       },
       create: (draft) => this.bots.create(draft),
       update: (botId, changes) => this.bots.update(botId, changes),

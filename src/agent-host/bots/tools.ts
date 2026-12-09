@@ -670,7 +670,7 @@ export type BotTargetAccessAnswer =
 export interface BotToolsDeps {
   list(): Promise<BotList>
   get(botId: string): Promise<BotView>
-  findByHandle(handle: string): BotView | null
+  findByHandle(handle: string): BotView | null | Promise<BotView | null>
   create(draft: BotDraft): Promise<BotView>
   update(botId: string, changes: BotChanges): Promise<BotView>
   /** Throws what `create` would refuse, so no card asks for a change that cannot be made. */
@@ -1142,7 +1142,7 @@ export class BotTools {
   private async resolveBot(ref: unknown, caller?: Caller): Promise<BotView> {
     if (typeof ref !== 'string' || !ref.trim()) throw new Refusal('Missing bot id or @handle.')
     const clean = ref.trim().replace(/^@/, '')
-    const found = this.deps.findByHandle(clean) ?? (await this.deps.get(clean))
+    const found = (await this.deps.findByHandle(clean)) ?? (await this.deps.get(clean))
     // A private Bot reads as missing to everyone it does not let in.
     if (caller && this.deps.canSeeBot && !this.deps.canSeeBot(caller.sessionId, found.id)) {
       throw new Refusal(`Bot ${clean} not found`)
@@ -1942,7 +1942,11 @@ export class BotTools {
     }
     if (o.roleMarkdown !== undefined) {
       const roleMarkdown = parseRoleMarkdownArg(o.roleMarkdown)
-      if (roleMarkdown !== existing.roleMarkdown) changes.roleMarkdown = roleMarkdown
+      if (roleMarkdown !== existing.roleMarkdown) {
+        changes.roleMarkdown = roleMarkdown
+        // 携带提议时的磁盘快照哈希，避免审批等待期间外部编辑 ROLE.md 被静默覆盖。
+        if (existing.roleHash) changes.expectedRoleHash = existing.roleHash
+      }
     }
     if (Object.keys(changes).length === 0) {
       throw new Refusal(
@@ -1951,7 +1955,8 @@ export class BotTools {
       )
     }
     if (this.deps.checkUpdate) await this.deps.checkUpdate(existing.id, changes)
-    const onlyRoleEdit = Object.keys(changes).length === 1 && changes.roleMarkdown !== undefined
+    const changedFields = Object.keys(changes).filter((k) => k !== 'expectedRoleHash')
+    const onlyRoleEdit = changedFields.length === 1 && changes.roleMarkdown !== undefined
     const nextFields: BotCardFields = {
       ...before,
       ...(changes.name !== undefined ? { name: changes.name } : {}),

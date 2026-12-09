@@ -506,6 +506,7 @@
     "failed_agent_unusable": "Bot 变更失败：这个智能体现在不能运行 Bot",
     "failed_unsafe_folder": "Bot 变更失败：有个文件夹是系统或密钥文件夹，Bot 不能用",
     "failed_not_found": "Bot 变更失败：这个 Bot 已经不在了",
+    "failed_role_conflict": "Bot 变更失败：ROLE.md 已被外部修改，请刷新后重试",
     "openBot": "打开 Bot",
     "fieldName": "名称",
     "fieldHandle": "代号",
