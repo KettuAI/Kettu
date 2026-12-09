@@ -263,9 +263,10 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
     }
   })
   link.onMessage((message) => {
-    // The host dropped patches for this browser, which fell behind: the sessions shown read again.
+    // The host dropped patches for this browser, which fell behind: the sessions and git views read again.
     if (message.type === 'resync') {
       void import('@renderer/stores/threads').then(({ rewatchAll }) => rewatchAll())
+      void import('@renderer/stores/git').then(({ rewatchGit }) => rewatchGit(null))
       return
     }
     const { host } = useWebHostStore.getState()
@@ -600,7 +601,13 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       download: downloadFile,
       copyPath,
     }),
-    avatars: { load: async () => null },
+    avatars: {
+      load: async (url) => {
+        const known = useWebHostStore.getState().info ?? (await hostInfo().catch(() => null))
+        if (!known?.avatars) return null
+        return admin('avatars.load', { url }).catch(() => null)
+      },
+    },
     loginItem: { getStatus: async () => ({ available: false, requiresApproval: false }) },
     // A browser has no system dialog for the host's files, so the path is typed in the page.
     dialogs: {

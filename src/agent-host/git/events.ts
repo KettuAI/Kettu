@@ -78,6 +78,88 @@ const NAMESPACED_PR_TOOL_NAME =
   /^[A-Za-z0-9][A-Za-z0-9_-]*(?:(?:\s*[:：]\s*|\/|\.|__)[A-Za-z0-9][A-Za-z0-9_-]*)*?(?:\s*[:：]\s*|\/|\.|__)(?:create_pull_request|createPullRequest)$/i
 const UNDERSCORE_PR_TOOL_NAME = /^(?:mcp_)?[A-Za-z0-9][A-Za-z0-9_-]*_create_pull_request$/i
 
+const GH_PR_MUTATING_SUBCOMMANDS: ReadonlySet<string> = new Set([
+  'create',
+  'new',
+  'merge',
+  'close',
+  'reopen',
+  'ready',
+  'edit',
+  'review',
+  'comment',
+])
+const GH_ISSUE_MUTATING_SUBCOMMANDS: ReadonlySet<string> = new Set([
+  'create',
+  'close',
+  'reopen',
+  'edit',
+  'comment',
+  'develop',
+])
+const GH_API_MUTATING_METHODS: ReadonlySet<string> = new Set(['POST', 'PATCH', 'PUT', 'DELETE'])
+const GH_API_REFERENCE_PATH = /(?:^|\/)(?:pulls|issues)(?:\/|\?|$)/i
+const GH_MUTATION_VALUE_FLAGS: ReadonlySet<string> = new Set([
+  '--repo',
+  '--hostname',
+  '--body',
+  '--body-file',
+  '--comment',
+  '--title',
+  '--base',
+  '--head',
+  '--assignee',
+  '--add-assignee',
+  '--remove-assignee',
+  '--label',
+  '--add-label',
+  '--remove-label',
+  '--reviewer',
+  '--add-reviewer',
+  '--remove-reviewer',
+  '--milestone',
+  '--project',
+  '--add-project',
+  '--remove-project',
+  '--subject',
+  '--match-head-commit',
+  '--author-email',
+  '--reason',
+])
+const GH_MUTATION_SHORT_VALUE_FLAGS: ReadonlySet<string> = new Set([
+  'a',
+  'B',
+  'b',
+  'F',
+  'H',
+  'l',
+  'm',
+  'p',
+  'r',
+  'R',
+  't',
+])
+const GH_API_VALUE_FLAGS: ReadonlySet<string> = new Set([
+  '--hostname',
+  '--header',
+  '--preview',
+  '--jq',
+  '--template',
+  '--cache',
+])
+const GH_API_BODY_VALUE_FLAGS: ReadonlySet<string> = new Set(['--field', '--raw-field', '--input'])
+const REF_MUTATION_TOOL_SUFFIX =
+  '(?:(?:create|merge|update|close|reopen|review|comment)_(?:pull_request|issue)|(?:create|merge|update|close|reopen|review|comment)(?:PullRequest|Issue))'
+const DIRECT_REF_MUTATION_TOOL_NAME = new RegExp(`^${REF_MUTATION_TOOL_SUFFIX}$`, 'i')
+const NAMESPACED_REF_MUTATION_TOOL_NAME = new RegExp(
+  `^[A-Za-z0-9][A-Za-z0-9_-]*(?:(?:\\s*[:：]\\s*|\\/|\\.|__)[A-Za-z0-9][A-Za-z0-9_-]*)*?(?:\\s*[:：]\\s*|\\/|\\.|__)${REF_MUTATION_TOOL_SUFFIX}$`,
+  'i',
+)
+const UNDERSCORE_REF_MUTATION_TOOL_NAME = new RegExp(
+  `^(?:mcp_)?[A-Za-z0-9][A-Za-z0-9_-]*_${REF_MUTATION_TOOL_SUFFIX}$`,
+  'i',
+)
+
 export interface NewCommit {
   oid: string
   subject: string
@@ -869,6 +951,201 @@ export function canOpenPullRequest(tool: ToolCallContext): boolean {
   }
   if (tool.toolKind === 'other') {
     return typeof tool.title === 'string' && isPullRequestCreationToolTitle(tool.title)
+  }
+  return false
+}
+
+function isGhApiReferenceMutation(args: readonly string[]): boolean {
+  let explicitMethod: string | null = null
+  let hasBody = false
+  let targetsReference = false
+  let afterDoubleDash = false
+
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!
+    if (!afterDoubleDash && arg === '--') {
+      afterDoubleDash = true
+      continue
+    }
+    if (!afterDoubleDash && arg.startsWith('-')) {
+      if (arg === '-h' || arg === '--help' || isDisablingLongFlag(arg, '--help')) return false
+      if (arg === '-X' || arg === '--method') {
+        explicitMethod = (args[i + 1] ?? '').toUpperCase()
+        i++
+        continue
+      }
+      if (arg.startsWith('--method=')) {
+        explicitMethod = arg.slice('--method='.length).toUpperCase()
+        continue
+      }
+      if (arg.startsWith('-X') && arg.length > 2) {
+        explicitMethod = arg.slice(2).toUpperCase()
+        continue
+      }
+      if (
+        arg === '-f' ||
+        arg === '-F' ||
+        GH_API_BODY_VALUE_FLAGS.has(arg) ||
+        arg.startsWith('-f') ||
+        arg.startsWith('-F') ||
+        arg.startsWith('--field=') ||
+        arg.startsWith('--raw-field=') ||
+        arg.startsWith('--input=')
+      ) {
+        hasBody = true
+        if (arg === '-f' || arg === '-F' || GH_API_BODY_VALUE_FLAGS.has(arg)) i++
+        continue
+      }
+      if (
+        arg === '-H' ||
+        arg === '-p' ||
+        arg === '-q' ||
+        arg === '-t' ||
+        GH_API_VALUE_FLAGS.has(arg)
+      ) {
+        i++
+        continue
+      }
+      continue
+    }
+    if (GH_API_REFERENCE_PATH.test(arg)) targetsReference = true
+  }
+
+  if (!targetsReference) return false
+  if (explicitMethod !== null) return GH_API_MUTATING_METHODS.has(explicitMethod)
+  return hasBody
+}
+
+/** Whether a `gh` invocation mutates a GitHub pull request or issue state. */
+function isGhReferenceMutation(args: readonly string[]): boolean {
+  let i = 0
+  while (i < args.length && args[i]!.startsWith('-')) {
+    const arg = args[i]!
+    if (arg === '-h' || arg === '--help' || arg === '--version') return false
+    if (arg === '-R' || arg === '--repo' || arg === '--hostname') {
+      i += 2
+      continue
+    }
+    if (arg.startsWith('-R') || arg.startsWith('--repo=') || arg.startsWith('--hostname=')) {
+      i++
+      continue
+    }
+    return false
+  }
+  const group = args[i]
+  if (group === 'api') return isGhApiReferenceMutation(args.slice(i + 1))
+  if (group !== 'pr' && group !== 'issue') return false
+  i++
+
+  while (i < args.length && args[i]!.startsWith('-')) {
+    const arg = args[i]!
+    if (arg === '-h' || arg === '--help') return false
+    if (arg === '-R' || arg === '--repo' || arg === '--hostname') {
+      i += 2
+      continue
+    }
+    if (arg.startsWith('-R') || arg.startsWith('--repo=') || arg.startsWith('--hostname=')) {
+      i++
+      continue
+    }
+    return false
+  }
+  const sub = args[i]
+  const allowed = group === 'pr' ? GH_PR_MUTATING_SUBCOMMANDS : GH_ISSUE_MUTATING_SUBCOMMANDS
+  if (!sub || !allowed.has(sub)) return false
+  i++
+
+  for (; i < args.length; i++) {
+    const arg = args[i]!
+    if (arg === '--') break
+    if (arg.startsWith('--')) {
+      if (
+        isDisablingLongFlag(arg, '--help') ||
+        isDisablingLongFlag(arg, '--web') ||
+        isDisablingLongFlag(arg, '--dry-run')
+      ) {
+        return false
+      }
+      if (!arg.includes('=') && GH_MUTATION_VALUE_FLAGS.has(arg)) i++
+      continue
+    }
+    if (arg.startsWith('-') && arg.length > 1) {
+      for (let j = 1; j < arg.length; j++) {
+        const flag = arg[j]!
+        if (flag === 'h' || flag === 'w') return false
+        if (GH_MUTATION_SHORT_VALUE_FLAGS.has(flag)) {
+          if (j === arg.length - 1) i++
+          break
+        }
+      }
+    }
+  }
+  return true
+}
+
+function clauseMutatesGitHubReference(rawWords: readonly string[], depth: number): boolean {
+  let words = rawWords
+  for (;;) {
+    while (
+      words.length > 0 &&
+      (LEADING_SHELL_KEYWORDS.has(words[0]!) || ENV_ASSIGNMENT.test(words[0]!))
+    ) {
+      words = words.slice(1)
+    }
+    if (words.length === 0) return false
+    const head = commandBaseName(words[0]!)
+    const rest = words.slice(1)
+    const unwrapped = unwrapCommandWrapper(head, rest)
+    if (unwrapped === null) return false
+    if (unwrapped !== undefined) {
+      words = unwrapped
+      continue
+    }
+    if (depth < MAX_PARSE_DEPTH) {
+      const inline = shellInlineScript(head, rest)
+      if (inline !== null) return commandMutatesGitHubReference(inline, depth + 1)
+    }
+    return head === 'gh' && isGhReferenceMutation(rest)
+  }
+}
+
+/** Whether a shell command mutates a GitHub pull request or issue (e.g. `gh pr merge`). */
+export function commandMutatesGitHubReference(command: string, depth = 0): boolean {
+  if (depth > MAX_PARSE_DEPTH || command.trim() === '') return false
+  const { clauses, substitutions } = parseShellClauses(command)
+  if (clauses.some((words) => clauseMutatesGitHubReference(words, depth))) return true
+  if (depth < MAX_PARSE_DEPTH) {
+    return substitutions.some((sub) => commandMutatesGitHubReference(sub, depth + 1))
+  }
+  return false
+}
+
+/** Whether an MCP/non-shell tool title identifies a PR/issue mutation tool. */
+export function isGitHubReferenceMutationToolTitle(title: string): boolean {
+  const trimmed = title.trim()
+  if (trimmed === '') return false
+  for (const rawSegment of trimmed.split(/\s*,\s*/)) {
+    const segment = rawSegment.replace(/^Run\s+/i, '').trim()
+    if (
+      DIRECT_REF_MUTATION_TOOL_NAME.test(segment) ||
+      NAMESPACED_REF_MUTATION_TOOL_NAME.test(segment) ||
+      UNDERSCORE_REF_MUTATION_TOOL_NAME.test(segment)
+    ) {
+      return true
+    }
+  }
+  return false
+}
+
+/** Whether a completed tool call may have changed a GitHub PR or issue's state on GitHub. */
+export function canMutateGitHubReference(tool: ToolCallContext): boolean {
+  if (tool.status !== 'completed') return false
+  if (tool.toolKind === 'execute') {
+    const command = tool.rawInput?.trim() || tool.title?.trim() || ''
+    return command !== '' && commandMutatesGitHubReference(command)
+  }
+  if (tool.toolKind === 'other') {
+    return typeof tool.title === 'string' && isGitHubReferenceMutationToolTitle(tool.title)
   }
   return false
 }

@@ -8956,9 +8956,11 @@ export class AgentHost {
       'git.searchReferences': ({ owner, repo, query }) =>
         this.gitCall((g) => g.searchReferences(owner, repo, query)),
       // Its first sweep probes gh, so it waits for the environment as every other git call does.
-      'git.watchReferences': ({ urls, boardUrls }, { portId }) =>
+      'git.watchReferences': ({ urls, boardUrls, refresh }, { portId }) =>
         this.gitCall(async (g) => {
-          if (this.hub.has(portId)) g.watchReferences(portId, urls, boardUrls)
+          if (this.hub.has(portId)) {
+            g.watchReferences(portId, urls, boardUrls, refresh ? { refresh: true } : undefined)
+          }
         }),
       'git.avatarUrl': ({ login }) => this.gitCall((g) => g.avatarUrl(login)),
       'git.currentPullRequest': ({ projectPath }) =>

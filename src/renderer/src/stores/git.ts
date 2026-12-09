@@ -381,6 +381,7 @@ export function receiveGitStatus(status: GitStatus): void {
 
 export function receiveCurrentPr(projectPath: string, pr: PullRequest | null): void {
   useGitStore.setState((s) => ({ currentPr: { ...s.currentPr, [projectPath]: pr } }))
+  if (pr) receivePullRequest(pr, pr.url, hostOfPath(projectPath))
 }
 
 // The projects a pane in view shows, which keep their repository live.
@@ -893,7 +894,8 @@ export function setPaneGraphRepo(panel: string, repoRoot: string | null): void {
 }
 
 const RETRY_MS = 60_000
-// Active board cards check freshness at 30s; non-board links stay heavily cached for 5m.
+// Hovering a live card refreshes after 15s; active board cards check at 30s; background links stay cached for 5m.
+export const HOVER_STALE_MS = 15_000
 export const BOARD_STALE_MS = 30_000
 const STALE_MS = 5 * 60_000
 const MAX_CACHED_REFS = 200
@@ -936,7 +938,9 @@ function setCapped<T>(
 }
 
 function receivePullRequest(pr: PullRequest, asked: string, hostId: string | null = null): void {
-  setLoadedAt(hostId, asked, Date.now())
+  const at = Date.now()
+  setLoadedAt(hostId, asked, at)
+  if (asked !== pr.url) setLoadedAt(hostId, pr.url, at)
   updateHostGit(hostId, (h) => ({
     pullRequests: setCapped(h.pullRequests, pr.url, pr, MAX_CACHED_REFS),
     pullRequestAliases:
@@ -1087,7 +1091,7 @@ export function loadReference(
     return
   }
   if (ref.kind === 'stack') {
-    void loadStack(ref.url, again, false, hostId)
+    void loadStack(ref.url, again, again, hostId)
     return
   }
   void loadIssue(ref.url, again, hostId)
@@ -1111,10 +1115,20 @@ function isStale(hostId: string | null, url: string, staleMs = STALE_MS): boolea
   ) {
     return true
   }
-  const at = loadedAtByHost.get(gitHostKey(hostId))?.get(url)
+  const hostLoaded = loadedAtByHost.get(gitHostKey(hostId))
+  const canonical = h.pullRequestAliases[url] ?? url
+  const urlAt = hostLoaded?.get(url)
+  const canonicalAt = canonical !== url ? hostLoaded?.get(canonical) : undefined
+  const at =
+    urlAt !== undefined && canonicalAt !== undefined
+      ? Math.max(urlAt, canonicalAt)
+      : (urlAt ?? canonicalAt)
+  const pr = h.pullRequests[canonical]
+  if (pr) {
+    if (pr.state !== 'open' && pr.state !== 'draft') return false
+    return at === undefined || Date.now() - at >= staleMs
+  }
   if (at === undefined || Date.now() - at < staleMs) return false
-  const pr = h.pullRequests[h.pullRequestAliases[url] ?? url]
-  if (pr) return pr.state === 'open' || pr.state === 'draft'
   const stack = h.stacks[url]
   if (stack) return stack.state === 'open'
   if (unavailable) return unavailable === 'timeout' || unavailable === 'unavailable'
@@ -1123,7 +1137,10 @@ function isStale(hostId: string | null, url: string, staleMs = STALE_MS): boolea
 
 // Lets the next load ask gh again; what is shown stays until the new answer replaces it.
 function forget(hostId: string | null, url: string): void {
-  loadedAtByHost.get(gitHostKey(hostId))?.delete(url)
+  const hostLoaded = loadedAtByHost.get(gitHostKey(hostId))
+  const canonical = hostGitOf(useGitStore.getState(), hostId).pullRequestAliases[url]
+  hostLoaded?.delete(url)
+  if (canonical) hostLoaded?.delete(canonical)
   referenceLoads.delete(scopedKey(hostId, url))
 }
 
@@ -1241,7 +1258,11 @@ function syncHostReferences(hostId: string | null, again: boolean): void {
   if (key === sent && (!again || key === '')) return
   if (key === '') sentReferencesByHost.delete(hostId)
   else sentReferencesByHost.set(hostId, key)
-  const payload = boardUrls.length > 0 ? { urls, boardUrls } : { urls }
+  const payload = {
+    urls,
+    ...(boardUrls.length > 0 ? { boardUrls } : {}),
+    ...(again && urls.length > 0 ? { refresh: true } : {}),
+  }
   void hostAt(hostId, 'git.watchReferences', payload).catch(() => {
     if (key !== '' && sentReferencesByHost.get(hostId) === key) {
       sentReferencesByHost.delete(hostId)

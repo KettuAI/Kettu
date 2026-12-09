@@ -5038,8 +5038,14 @@ export function createValidators(platform: Platform): Validators {
         })
       }
       const urls = parseUrlList(o.urls, 'urls')
-      if (o.boardUrls === undefined) return { urls }
-      return { urls, boardUrls: parseUrlList(o.boardUrls, 'boardUrls') }
+      if (o.refresh !== undefined && typeof o.refresh !== 'boolean') {
+        throw invalidParams('refresh must be a boolean')
+      }
+      return {
+        urls,
+        ...(o.boardUrls === undefined ? {} : { boardUrls: parseUrlList(o.boardUrls, 'boardUrls') }),
+        ...(o.refresh === undefined ? {} : { refresh: o.refresh }),
+      }
     },
     'git.avatarUrl': (params) => {
       const login = string(fields(params), 'login', 128)

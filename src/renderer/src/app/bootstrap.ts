@@ -796,7 +796,10 @@ export function bootstrap(): Promise<unknown> {
         receiveSshForwards(hostId, [])
         autoFixHostClosed(hostId)
       },
-      resync: (hostId) => rewatchAll((sessionId) => sessionHost(sessionId) === hostId),
+      resync: (hostId) => {
+        rewatchAll((sessionId) => sessionHost(sessionId) === hostId)
+        rewatchGit(hostId)
+      },
     })
     useHostsStore.subscribe((state, previous) => {
       if (waitingSessions.size > 0 && state.status !== previous.status) {
