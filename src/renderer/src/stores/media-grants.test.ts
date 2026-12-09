@@ -13,6 +13,7 @@ import {
   invalidateMediaForProject,
   invalidateMediaForSession,
   openMedia,
+  peekMedia,
   subscribeMedia,
 } from '@renderer/features/session/media/grants'
 import {
@@ -248,6 +249,118 @@ describe('media grants cache', () => {
       expect(instA.renewed).toBe(false)
     } finally {
       unsubA()
+    }
+  })
+
+  it('等价路径写法共享 media.open Grant 缓存键、合并并发请求并保留原始请求路径', async () => {
+    const requestedPaths: string[] = []
+    let resolveFirst!: (result: MediaOpenResult) => void
+    const firstPromise = new Promise<MediaOpenResult>((resolve) => {
+      resolveFirst = resolve
+    })
+    hostMock.mockImplementation((method: string, params: { path: string }) => {
+      if (method !== 'media.open') return Promise.resolve(undefined)
+      requestedPaths.push(params.path)
+      return firstPromise
+    })
+
+    const root = '/Users/dev/project'
+    // 并发以 file:// URI、相对路径与 ./.. 写法请求同一文件：应合并为 1 次后端请求
+    const p1 = openMedia(root, 'file:///Users/dev/project/%E5%9B%BE%201.png', 's-alias')
+    const p2 = openMedia(root, '图 1.png', 's-alias')
+    const p3 = openMedia(root, './sub/../图 1.png', 's-alias')
+
+    expect(requestedPaths).toEqual(['file:///Users/dev/project/%E5%9B%BE%201.png'])
+
+    const granted: MediaOpenResult = {
+      kind: 'granted',
+      grant: {
+        url: 'kettu-media://tok-alias/pic.png?v=1',
+        kind: 'image',
+        mimeType: 'image/png',
+        size: 512,
+        mtimeMs: 1,
+        version: '512:1:1:abc',
+      },
+    }
+    resolveFirst(granted)
+
+    expect(await p1).toEqual(granted)
+    expect(await p2).toEqual(granted)
+    expect(await p3).toEqual(granted)
+
+    // 已缓存后，通过其他等价写法 peek 与 open 均直接命中缓存
+    expect(peekMedia(root, 'file://localhost/Users/dev/project/图 1.png', 's-alias')).toEqual(
+      granted,
+    )
+    expect(await openMedia(root, '/Users/dev/project/图 1.png', 's-alias')).toEqual(granted)
+    expect(requestedPaths).toHaveLength(1)
+  })
+
+  it('Windows 大小写/反斜杠与远程 kettu-host 工作区下复用缓存键且跨别名共享订阅更新', async () => {
+    vi.useFakeTimers()
+    const requestedPaths: string[] = []
+    let seq = 0
+    hostMock.mockImplementation(async (method: string, params: { path: string }) => {
+      if (method !== 'media.open') return undefined
+      requestedPaths.push(params.path)
+      seq++
+      return {
+        kind: 'granted',
+        grant: {
+          url: `kettu-media://tok-win-${seq}/hero.png?v=${seq}`,
+          kind: 'image',
+          mimeType: 'image/png',
+          size: 100 + seq,
+          mtimeMs: seq,
+          version: `${100 + seq}:${seq}:${seq}:v${seq}`,
+        },
+      } satisfies MediaOpenResult
+    })
+
+    const winRoot = 'kettu-host:0123456789abcdef0123456789abcdef:C:\\Users\\Dev\\Project'
+    const updatesA: string[] = []
+    const updatesB: string[] = []
+
+    const unsubA = subscribeMedia(
+      winRoot,
+      'file:///C:/Users/Dev/Project/assets/hero.png',
+      's-win',
+      (res) => {
+        if (res.kind === 'granted') updatesA.push(res.grant.url)
+      },
+    )
+    const unsubB = subscribeMedia(winRoot, 'Assets\\Hero.PNG', 's-win', (res) => {
+      if (res.kind === 'granted') updatesB.push(res.grant.url)
+    })
+
+    try {
+      const first = await openMedia(winRoot, 'Assets\\Hero.PNG', 's-win')
+      expect(first.kind).toBe('granted')
+      // 两个等价路径的订阅者都收到首次通知
+      expect(updatesA).toHaveLength(1)
+      expect(updatesB).toHaveLength(1)
+      expect(requestedPaths).toEqual(['Assets\\Hero.PNG'])
+
+      // 通过 file:// URI 读取直接命中同一份缓存
+      const second = await openMedia(
+        winRoot,
+        'file://localhost/c%3A/users/dev/project/./sub/../assets/HERO.png',
+        's-win',
+      )
+      expect(second).toEqual(first)
+      expect(requestedPaths).toHaveLength(1)
+
+      // 首个订阅者退订后，项目失效重校验改用剩余活跃订阅者 B 的原始路径发起请求
+      unsubA()
+      invalidateMediaForProject(winRoot)
+      await vi.advanceTimersByTimeAsync(150)
+      expect(requestedPaths).toEqual(['Assets\\Hero.PNG', 'Assets\\Hero.PNG'])
+      expect(updatesA).toHaveLength(1)
+      expect(updatesB).toHaveLength(2)
+    } finally {
+      unsubA()
+      unsubB()
     }
   })
 })

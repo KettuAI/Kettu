@@ -127,6 +127,7 @@ export function buildRunSnapshot(
   sessionId: string,
   entries: readonly (ThreadEntry | undefined)[],
   latest: boolean,
+  projectPath?: string | null,
 ): RunSnapshot {
   const shown: ThreadEntry[] = []
   for (const entry of entries) {
@@ -160,7 +161,7 @@ export function buildRunSnapshot(
       if (isDiffContentItem(item)) diffs.push(item)
     }
   }
-  const pictures = runPictures(shown)
+  const pictures = runPictures(shown, projectPath)
   let lastThoughtTitle: string | null = null
   if (running || latest) {
     for (let i = shown.length - 1; i >= 0; i--) {

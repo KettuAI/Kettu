@@ -52,7 +52,7 @@ export const ToolCard = memo(function ToolCard({
   const labels = useToolCallLabels()
   const ref = useRef<HTMLDivElement>(null)
   const permission = entry?.permission ?? null
-  const media = useMemo(() => (entry ? toolMedia(entry) : []), [entry])
+  const media = useMemo(() => (entry ? toolMedia(entry, projectPath) : []), [entry, projectPath])
 
   useEffect(() => {
     if (permission && !botWork) revealWaiting(ref.current)

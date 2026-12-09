@@ -112,7 +112,7 @@ export function StepCard({
   }
   if (entry.kind === 'tool') {
     const label = toolLabel(entry, projectPath, entry.status === 'completed')
-    const pictures = entryPictures(entry)
+    const pictures = entryPictures(entry, projectPath)
     if (note === undefined && deniedOnItsOwn) {
       note = t('permission.answer.deniedOutsideScope')
     } else if (note === undefined && scopedBy === 'bot') {
