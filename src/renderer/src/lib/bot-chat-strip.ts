@@ -32,6 +32,13 @@ const STRIP_CHIP_GAP = 2
 const STRIP_END_GAP = 8
 
 /**
+ * 标签在无状态点时的最小固定非文本占用宽度（px）：
+ * 左内边距 10 + 右内边距 4 + 内部间距 2 + 关闭/归档按钮 20 = 36px。
+ * 与 `.kbw-chat[data-dismissable]` 及 `.kbw-chat__action` 的几何尺寸一致。
+ */
+const CHIP_MIN_CHROME = 36
+
+/**
  * 标签非文本基础占用宽度（px）：
  * 左内边距 10 + 右内边距 4 + 内部间距 2 + 关闭/归档按钮 20 + 6px 状态点/加粗稳定余量。
  * 使用稳定余量而非动态状态点宽度，避免对话在运行/未读切换时导致可见数量反复抖动。
@@ -67,6 +74,29 @@ export interface PlanBotChatStripInput<T extends BotChatStripItem> {
   shownChatId: string
   /** 对话条容器当前实测宽度（px）；未测量或非正值时回退到默认可见数。 */
   containerWidth: number | null
+}
+
+/**
+ * 对话标签的 Flex 布局档位：
+ * - `short`：自然宽 ≤ 76px，禁用收缩以精准落实 `min(自然宽, 76px)`，既不撑胖极短标题也不压扁「新对话」；
+ * - `medium`：自然宽 > 76px 且估算宽 ≤ 156px，保持自然宽并以 `76px` 作为最小宽度兜底；
+ * - `long`：估算宽 > 156px，以 `156px` 作为有界 `flex-basis` 对齐 `planBotChatStrip()` 预算，消除 Flexbox 冻结效应。
+ */
+export type BotChatChipFlexTier = 'short' | 'medium' | 'long'
+
+export interface BotChatChipFlexSpec {
+  /** 标签 Flex 布局档位。 */
+  tier: BotChatChipFlexTier
+  /** 与 `planBotChatStrip()` 对齐的 CSS `flex-basis`（短/中标题为 `'auto'`，长标题为 `156`）。 */
+  flexBasis: 'auto' | number
+  /** 仅长标题在容器存在余量时于 `[156, maxWidth]` 间自然舒展。 */
+  flexGrow: 0 | 1
+  /** 自然宽 ≤ 76px 的短标题禁用收缩，防止被长标题挤成「新.」或 `0px`。 */
+  flexShrink: 0 | 1
+  /** CSS `min-width` 下限（px）；`short` 档由 `flexShrink: 0` 维持真实自然宽，不强制撑宽至 76px。 */
+  minWidth: number
+  /** CSS `max-width` 上限（px）；长标题按估算自然宽钳位在 `[156, 204]`，避免宽屏右侧留白。 */
+  maxWidth: number
 }
 
 export interface BotChatStripPlan<T extends BotChatStripItem> {
@@ -114,6 +144,17 @@ export function estimateChatTitleWidth(title: string): number {
 }
 
 /**
+ * 估算单个对话标签在无状态点时的自然宽度（px，不做 76px 下限钳位），
+ * 用于准确判断短标题（如 3 字「新对话」≈ 75px）是否小于等于 `BOT_CHAT_CHIP_MIN_WIDTH`。
+ */
+export function estimateBotChatChipNaturalWidth(
+  item: Pick<BotChatStripItem, 'title' | 'hasLeadIcon'>,
+): number {
+  const chrome = CHIP_MIN_CHROME + (item.hasLeadIcon ? CHIP_LEAD_ICON_WIDTH : 0)
+  return chrome + estimateChatTitleWidth(item.title)
+}
+
+/**
  * 估算单个对话标签的自然宽度（px），钳位在 `[BOT_CHAT_CHIP_MIN_WIDTH, BOT_CHAT_CHIP_MAX_WIDTH]`。
  */
 export function estimateBotChatChipWidth(
@@ -122,6 +163,50 @@ export function estimateBotChatChipWidth(
   const chrome = CHIP_BASE_CHROME + (item.hasLeadIcon ? CHIP_LEAD_ICON_WIDTH : 0)
   const raw = chrome + estimateChatTitleWidth(item.title)
   return Math.min(BOT_CHAT_CHIP_MAX_WIDTH, Math.max(BOT_CHAT_CHIP_MIN_WIDTH, raw))
+}
+
+/**
+ * 为单个可见对话标签计算与 `planBotChatStrip()` 宽度预算一致的 Flexbox 参数：
+ * 1. 自然宽 ≤ 76px 的短标题：保持自然宽并禁用收缩，落实 `min(自然宽, 76px)` 保护；
+ * 2. 估算宽 ≤ 156px 的中短标题：保持自然宽并设置 `min-width: 76px` 保护，避免 `.kbw-chat__t` 归零；
+ * 3. 估算宽 > 156px 的长标题：以 `156px`（`BOT_CHAT_CHIP_COMFORT_WIDTH`）作为有界 `flex-basis`，
+ *    消除 W3C Flexbox §9.7 下因 `flex-basis: auto`（未截断文本宽）导致的 204px 冻结挤压效应。
+ */
+export function resolveBotChatChipFlex(
+  item: Pick<BotChatStripItem, 'title' | 'hasLeadIcon'>,
+): BotChatChipFlexSpec {
+  const naturalWidth = estimateBotChatChipNaturalWidth(item)
+  if (naturalWidth <= BOT_CHAT_CHIP_MIN_WIDTH) {
+    return {
+      tier: 'short',
+      flexBasis: 'auto',
+      flexGrow: 0,
+      flexShrink: 0,
+      minWidth: 0,
+      maxWidth: BOT_CHAT_CHIP_MAX_WIDTH,
+    }
+  }
+
+  const estimatedWidth = estimateBotChatChipWidth(item)
+  if (estimatedWidth <= BOT_CHAT_CHIP_COMFORT_WIDTH) {
+    return {
+      tier: 'medium',
+      flexBasis: 'auto',
+      flexGrow: 0,
+      flexShrink: 1,
+      minWidth: BOT_CHAT_CHIP_MIN_WIDTH,
+      maxWidth: BOT_CHAT_CHIP_MAX_WIDTH,
+    }
+  }
+
+  return {
+    tier: 'long',
+    flexBasis: BOT_CHAT_CHIP_COMFORT_WIDTH,
+    flexGrow: 1,
+    flexShrink: 1,
+    minWidth: BOT_CHAT_CHIP_MIN_WIDTH,
+    maxWidth: Math.min(BOT_CHAT_CHIP_MAX_WIDTH, estimatedWidth),
+  }
 }
 
 /**

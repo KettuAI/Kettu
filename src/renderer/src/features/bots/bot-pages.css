@@ -1436,12 +1436,17 @@
   min-width: 0;
   align-items: center;
   gap: 2px;
+  /* 极端挤压下水平裁切避免标签覆盖右侧溢出入口，同时保留首尾 3px 焦点环空间。 */
+  margin-inline: -3px;
+  padding-inline: 3px;
+  overflow-x: clip;
+  overflow-y: visible;
 }
 .kbw-chat {
   position: relative;
   display: inline-flex;
   flex: 0 1 auto;
-  min-width: 0;
+  min-width: 76px;
   max-width: 204px;
   align-items: center;
   gap: 2px;
@@ -1455,8 +1460,21 @@
     background-color var(--duration-fast) ease,
     color var(--duration-fast) ease;
 }
-/* 极窄屏仅展示当前活跃对话时放宽最大宽度限制，充分利用剩余空间。 */
+/* 自然宽 ≤ 76px 的短标题（如「新对话」）禁用收缩，落实 min(自然宽, 76px) 保护且不撑宽极短标题。 */
+.kbw-chat[data-flex-tier='short'] {
+  flex: 0 0 auto;
+  min-width: 0;
+}
+/* 估算宽超过舒适宽度的长标题对齐 planBotChatStrip() 156px 预算，消除 Flexbox 冻结效应并在空余时舒展至上限。 */
+.kbw-chat[data-flex-tier='long'] {
+  flex: 1 1 156px;
+  min-width: 76px;
+  max-width: var(--kbw-chat-max, 204px);
+}
+/* 极窄屏仅展示当前活跃对话时放宽最大宽度与收缩限制，充分利用剩余空间且不挤占右侧溢出入口。 */
 .kbw-chats__tabs > .kbw-chat:only-child {
+  flex: 0 1 auto;
+  min-width: 0;
   max-width: 100%;
 }
 .kbw-chat[data-dismissable] {

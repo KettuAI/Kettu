@@ -129,7 +129,7 @@ import { readTranslateX } from '@renderer/features/shell/side-panel-glide'
 import { NoDrag, TopBar } from '@renderer/features/shell/top-bar'
 import { fullTime, mediumAgo } from '@renderer/lib/format'
 import { botHost, errorMessage, hostAt } from '@renderer/lib/host'
-import { planBotChatStrip } from '@renderer/lib/bot-chat-strip'
+import { planBotChatStrip, resolveBotChatChipFlex } from '@renderer/lib/bot-chat-strip'
 import { onHost } from '@renderer/lib/host-paths'
 import { isMod } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
@@ -1513,6 +1513,14 @@ function ChatChip({
   const isEmpty = chat.sessionId === null
   const canSetDefault = !isDefault && isBotDefaultCandidate(chat)
   const actionLabel = isEmpty ? t('chats.closeEmpty') : t('chats.archiveThis')
+  const chipFlex = resolveBotChatChipFlex({
+    title,
+    hasLeadIcon: isDefault || Boolean(chat.channel),
+  })
+  const chipStyle =
+    chipFlex.tier === 'long'
+      ? ({ '--kbw-chat-max': `${chipFlex.maxWidth}px` } as CSSProperties)
+      : undefined
 
   return (
     <ContextMenu>
@@ -1523,6 +1531,8 @@ function ChatChip({
             data-selected={selected ? '' : undefined}
             data-default={isDefault ? '' : undefined}
             data-dismissable={canDismiss ? '' : undefined}
+            data-flex-tier={chipFlex.tier}
+            style={chipStyle}
           />
         }
       >
