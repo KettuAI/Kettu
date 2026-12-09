@@ -34,3 +34,137 @@
   margin: 0;
   vertical-align: middle;
 }
+
+/* 安全白名单 HTML 块恢复标准 HTML 空白折叠，避免 .kd-prose 的 pre-wrap 放大源码缩进与换行。 */
+.kd-prose div[data-raw][data-drawn][data-html-block] {
+  white-space: normal;
+}
+.kd-prose
+  div[data-raw][data-drawn][data-html-block][data-html-local-images-only]:not(:has(img[src])) {
+  display: none;
+}
+.kd-prose div[data-raw][data-drawn][data-html-block] pre {
+  white-space: pre;
+}
+.kd-prose div[data-raw][data-drawn][data-html-block] > :first-child {
+  margin-top: 0;
+}
+.kd-prose div[data-raw][data-drawn][data-html-block] > :last-child {
+  margin-bottom: 1em;
+}
+.kd-prose div[data-raw][data-drawn][data-html-block] [data-align='left'] {
+  text-align: left;
+}
+.kd-prose div[data-raw][data-drawn][data-html-block] [data-align='center'] {
+  text-align: center;
+}
+.kd-prose div[data-raw][data-drawn][data-html-block] [data-align='right'] {
+  text-align: right;
+}
+.kd-prose div[data-raw][data-drawn][data-html-block] [data-align='justify'] {
+  text-align: justify;
+}
+.kd-prose div[data-raw][data-drawn][data-html-block] [data-valign='top'] {
+  vertical-align: top;
+}
+.kd-prose div[data-raw][data-drawn][data-html-block] [data-valign='middle'] {
+  vertical-align: middle;
+}
+.kd-prose div[data-raw][data-drawn][data-html-block] [data-valign='bottom'] {
+  vertical-align: bottom;
+}
+.kd-prose div[data-raw][data-drawn][data-html-block] [data-valign='baseline'] {
+  vertical-align: baseline;
+}
+
+/* HTML 块内图片按行内块排版，既遵循外层 align 对齐又支持多枚图标/徽章同行混排。 */
+.kd-prose div[data-raw][data-drawn][data-html-block] picture {
+  display: inline-block;
+  max-width: 100%;
+  vertical-align: middle;
+}
+.kd-prose div[data-raw][data-drawn][data-html-block] img {
+  display: inline-block;
+  margin: 4px 2px;
+  vertical-align: middle;
+}
+.kd-prose div[data-raw][data-drawn][data-html-block] img[data-align='left'] {
+  display: block;
+  margin: 8px auto 8px 0;
+}
+.kd-prose div[data-raw][data-drawn][data-html-block] img[data-align='center'] {
+  display: block;
+  margin: 8px auto;
+}
+.kd-prose div[data-raw][data-drawn][data-html-block] img[data-align='right'] {
+  display: block;
+  margin: 8px 0 8px auto;
+}
+
+.kd-prose div[data-raw][data-drawn][data-html-block] sub,
+.kd-prose div[data-raw][data-drawn][data-html-block] sup {
+  position: relative;
+  font-size: 0.75em;
+  line-height: 0;
+  vertical-align: baseline;
+}
+.kd-prose div[data-raw][data-drawn][data-html-block] sup {
+  top: -0.45em;
+}
+.kd-prose div[data-raw][data-drawn][data-html-block] sub {
+  bottom: -0.25em;
+}
+.kd-prose div[data-raw][data-drawn][data-html-block] kbd {
+  display: inline-block;
+  padding: 1px 5px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  font-family: var(--font-mono);
+  font-size: 0.84em;
+  line-height: 1.4;
+  color: var(--text-primary);
+  vertical-align: baseline;
+}
+.kd-prose div[data-raw][data-drawn][data-html-block] details {
+  margin: 0 0 1em;
+  padding: 10px 14px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-card);
+}
+.kd-prose div[data-raw][data-drawn][data-html-block] summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.kd-prose div[data-raw][data-drawn][data-html-block] details[open] > summary {
+  margin-bottom: 8px;
+}
+.kd-prose div[data-raw][data-drawn][data-html-block] details > :last-child {
+  margin-bottom: 0;
+}
+.kd-prose div[data-raw][data-drawn][data-html-block] table {
+  margin: 4px 0 1em;
+}
+
+/* 远程 http(s) 图片在离线安全策略下降级为轻量徽章，保留 alt 文案与外层链接可点击性。 */
+.kd-prose div[data-raw][data-drawn][data-html-block] [data-remote-image] {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  margin: 2px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  font-family: var(--font-sans);
+  font-size: 0.8em;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  vertical-align: middle;
+}
+.kd-prose div[data-raw][data-drawn][data-html-block] a:has(> [data-remote-image]) {
+  text-decoration: none;
+}
+.kd-prose div[data-raw][data-drawn][data-html-block] a > [data-remote-image] {
+  color: var(--link);
+}
