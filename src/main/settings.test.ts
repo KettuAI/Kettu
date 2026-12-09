@@ -19,6 +19,7 @@ import {
   DEFAULT_SETTINGS,
   hasUnsupportedSocksProxyCredentials,
   INBOX_MIN_FREE_BYTES_MAX,
+  stepZoom,
   TOKEN_UNITS,
 } from '@shared/settings'
 import { CATALOG } from '@shared/settings-catalog'
@@ -3649,5 +3650,26 @@ describe('customizable keyboard shortcuts settings (#4388)', () => {
     })
     expect(badRoot.settings.shortcuts.overrides).toEqual({})
     expect(badRoot.problems).toContain('"shortcuts.overrides" must be an object')
+  })
+})
+
+describe('appearance.zoom 默认缩放与重置行为', () => {
+  it('默认界面缩放为 100%，且重置步进（step = 0）回到 100%', async () => {
+    expect(DEFAULT_SETTINGS.appearance.zoom).toBe(1)
+    expect((await SettingsStore.load(dir)).get().appearance.zoom).toBe(1)
+    expect(stepZoom(1.1, 0)).toBe(1)
+    expect(stepZoom(0.9, 0)).toBe(1)
+    expect(stepZoom(1.5, 0)).toBe(1)
+  })
+
+  it('保留已有 settings.json 中保存的 110% 缩放，缺失或非法值时回退到 100%', async () => {
+    await save({ version: 1, appearance: { zoom: 1.1 } })
+    expect((await SettingsStore.load(dir)).get().appearance.zoom).toBe(1.1)
+
+    await save({ version: 1, appearance: {} })
+    expect((await SettingsStore.load(dir)).get().appearance.zoom).toBe(1)
+
+    await save({ version: 1, appearance: { zoom: 99 } })
+    expect((await SettingsStore.load(dir)).get().appearance.zoom).toBe(1)
   })
 })
