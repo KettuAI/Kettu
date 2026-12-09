@@ -67,6 +67,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/main/remote-update-flow.test.ts',
   'src/main/update-provider.test.ts',
   'src/main/update-resume.test.ts',
+  'src/main/updater-release-notes.test.ts',
   'src/main/updater-shutdown.test.ts',
   'src/main/updater-stall.test.ts',
   'src/main/window.test.ts',

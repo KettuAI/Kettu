@@ -209,7 +209,12 @@ function useHelpItems(close: () => void): ProfileMenuItem[] {
         close()
         if (latest) {
           const isReady = state?.kind === 'ready' && state.version === latest
-          const fromVersion = isReady
+          const isPendingOrAvailable =
+            (state?.kind === 'ready' ||
+              state?.kind === 'available' ||
+              state?.kind === 'downloading') &&
+            state.version === latest
+          const fromVersion = isPendingOrAvailable
             ? status?.current && status.current !== latest
               ? status.current
               : null
@@ -219,7 +224,11 @@ function useHelpItems(close: () => void): ProfileMenuItem[] {
           openReleaseNotes({
             version: latest,
             fromVersion,
-            context: isReady ? 'pending' : fromVersion ? 'updated' : 'about',
+            context: isReady
+              ? 'pending'
+              : fromVersion && !isPendingOrAvailable
+                ? 'updated'
+                : 'about',
           })
         } else {
           openPage(RELEASES_URL)

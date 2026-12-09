@@ -1,12 +1,4 @@
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ComponentProps,
-  type ReactNode,
-} from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   ArrowUpRight01Icon,
   Cancel01Icon,
@@ -16,273 +8,73 @@ import {
 } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
-import type { Components, ExtraProps } from 'streamdown'
-import type { Locale } from '@shared/locale'
-import { releaseUrl, type ReleaseNotes } from '@shared/updates'
+import {
+  compareReleaseVersions,
+  releaseCompareUrl,
+  releaseUrl,
+  type ReleaseNotesRange,
+} from '@shared/updates'
 import { BrandIcon } from '@renderer/components/brand'
 import { Button } from '@renderer/components/ui/button'
 import { Dialog, DialogClose, DialogContent, DialogTitle } from '@renderer/components/ui/dialog'
-import { Markdown } from '@renderer/features/session/markdown'
 import { errorMessage } from '@renderer/lib/host'
+import {
+  activeReleaseLocale,
+  countReleaseCategories,
+  DEFAULT_EXPANDED_RELEASE_COUNT,
+  defaultExpandedVersions,
+  formatReleasePublishedDate,
+  parseReleaseNotes,
+  type ReleaseNotesFilter,
+} from '@renderer/lib/release-notes-parser'
 import { cn } from '@renderer/lib/utils'
 import {
   closeReleaseNotes,
-  consumeReleaseNotesRevalidate,
-  deleteCachedReleaseNotes,
+  consumeReleaseNotesRangeRevalidate,
+  deleteCachedReleaseNotesRange,
   getCachedReleaseNotes,
+  getCachedReleaseNotesRange,
   openUpdateDialog,
   releaseNotesCacheKey,
-  setCachedReleaseNotes,
+  setCachedReleaseNotesRange,
   useUpdatesStore,
   type ReleaseNotesContext,
   type ReleaseNotesTarget,
 } from '@renderer/stores/updates'
-import {
-  parseInlineMarkdown,
-  parseReleaseNotes,
-  type ParsedReleaseNotes,
-  type ReleaseItem,
-  type ReleasePrRef,
-} from './release-notes-parser'
+import { ReleaseRangeTimeline, type ReleaseVersionEntry } from './release-notes-timeline'
 
-// Delay skeleton visibility so cached hits render immediately without flashing.
+// 延迟显示骨架屏，命中缓存时同步无闪烁呈现。
 const SKELETON_DELAY_MS = 120
 const COPIED_RESET_MS = 1400
 const SCROLL_FADE_THRESHOLD_PX = 4
 
-export type ReleaseNotesFilter = 'all' | 'feat' | 'fix'
+export type { ReleaseNotesFilter }
 
 export type ReleaseNotesLoadState =
   | { status: 'loading'; showSkeleton: boolean }
   | { status: 'error'; message: string }
-  | { status: 'loaded'; notes: ReleaseNotes }
-
-function activeLocale(language: string): Locale {
-  return language.startsWith('zh') ? 'zh-CN' : 'en'
-}
-
-function formatPublishedDate(publishedAt: string | null, locale: Locale): string | null {
-  if (!publishedAt) return null
-  const date = new Date(publishedAt)
-  if (Number.isNaN(date.getTime())) return null
-  try {
-    return new Intl.DateTimeFormat(locale === 'zh-CN' ? 'zh-CN' : 'en-US', {
-      year: 'numeric',
-      month: 'long',
-      day: 'numeric',
-    }).format(date)
-  } catch {
-    return date.toISOString().slice(0, 10)
-  }
-}
-
-function isWebUrl(raw: string): boolean {
-  const parsed = URL.parse(raw)
-  return parsed !== null && (parsed.protocol === 'http:' || parsed.protocol === 'https:')
-}
-
-function InlineMarkdownText({ text, externalHint }: { text: string; externalHint: string }) {
-  const tokens = useMemo(() => parseInlineMarkdown(text), [text])
-  return (
-    <>
-      {tokens.map((token, index) => {
-        switch (token.kind) {
-          case 'text':
-            return <span key={index}>{token.text}</span>
-          case 'code':
-            return (
-              <code
-                key={index}
-                className="rounded-[5px] bg-hover px-1.25 py-0.5 font-mono text-[11.5px] text-(--shell-ink)"
-              >
-                {token.text}
-              </code>
-            )
-          case 'strong':
-            return (
-              <strong key={index} className="font-semibold text-(--shell-ink)">
-                {token.text}
-              </strong>
-            )
-          case 'em':
-            return <em key={index}>{token.text}</em>
-          case 'link':
-            return (
-              <a
-                key={index}
-                href={token.url}
-                target="_blank"
-                rel="noreferrer"
-                title={externalHint}
-                className="border-b border-strong text-(--shell-ink) no-underline transition-colors hover:border-(--control-on) hover:text-(--control-on)"
-              >
-                {token.text}
-              </a>
-            )
-        }
-      })}
-    </>
-  )
-}
-
-function PrPills({ prs, externalHint }: { prs: ReleasePrRef[]; externalHint: string }) {
-  if (prs.length === 0) return null
-  return (
-    <span className="flex shrink-0 items-center gap-1">
-      {prs.map((pr) => (
-        <a
-          key={pr.number}
-          href={pr.url}
-          target="_blank"
-          rel="noreferrer"
-          title={externalHint}
-          className="rounded-[5px] bg-surface px-1.5 py-0.5 font-mono text-[11px] leading-tight whitespace-nowrap text-tertiary no-underline shadow-[inset_0_0_0_var(--hairline)_var(--border-default)] transition-colors hover:text-(--shell-ink) hover:shadow-[inset_0_0_0_var(--hairline)_var(--border-strong)] focus-ring"
-        >
-          {pr.label}
-        </a>
-      ))}
-    </span>
-  )
-}
-
-function FeatureCard({ item, externalHint }: { item: ReleaseItem; externalHint: string }) {
-  const hasLead = Boolean(item.lead)
-  return (
-    <article
-      data-slot="release-notes-feature-card"
-      className="rounded-[11px] bg-subtle px-3.5 py-3 shadow-[inset_0_0_0_var(--hairline)_var(--border-subtle)] transition-shadow hover:shadow-[inset_0_0_0_var(--hairline)_var(--border-default)]"
-    >
-      <div
-        className={cn(
-          'flex items-baseline justify-between gap-2.5',
-          hasLead && item.body && 'mb-1',
-        )}
-      >
-        <span className="text-[13.5px] leading-[1.4] font-semibold text-(--shell-ink)">
-          {hasLead ? (
-            <InlineMarkdownText text={item.lead!} externalHint={externalHint} />
-          ) : (
-            <InlineMarkdownText text={item.body} externalHint={externalHint} />
-          )}
-        </span>
-        <PrPills prs={item.prs} externalHint={externalHint} />
-      </div>
-      {hasLead && item.body && (
-        <p className="m-0 text-[12.8px] leading-[1.62] text-secondary">
-          <InlineMarkdownText text={item.body} externalHint={externalHint} />
-        </p>
-      )}
-    </article>
-  )
-}
-
-function FixRow({
-  item,
-  locale,
-  externalHint,
-}: {
-  item: ReleaseItem
-  locale: Locale
-  externalHint: string
-}) {
-  const separator = locale === 'zh-CN' ? '：' : ': '
-  return (
-    <li
-      data-slot="release-notes-fix-row"
-      className="grid grid-cols-[10px_1fr_auto] items-baseline gap-2.5 border-b-[0.5px] border-subtle px-0.5 py-2.25 text-[13px] leading-[1.56] text-secondary last:border-b-0 last:pb-0.5"
-    >
-      <span
-        aria-hidden="true"
-        className="size-[4.5px] -translate-y-[1.5px] justify-self-center rounded-full bg-border-strong"
-      />
-      <span className="min-w-0">
-        {item.lead && (
-          <>
-            <strong className="font-semibold text-(--shell-ink)">
-              <InlineMarkdownText text={item.lead} externalHint={externalHint} />
-            </strong>
-            {item.body ? separator : null}
-          </>
-        )}
-        {item.body && <InlineMarkdownText text={item.body} externalHint={externalHint} />}
-      </span>
-      <PrPills prs={item.prs} externalHint={externalHint} />
-    </li>
-  )
-}
+  | { status: 'loaded'; range: ReleaseNotesRange }
 
 function LoadingSkeleton() {
   return (
     <div data-slot="release-notes-skeleton" aria-busy="true" className="select-none">
-      <div className="mb-3 h-3.5 w-22 rounded-md bg-subtle motion-safe:animate-pulse" />
       {[0, 1].map((card) => (
         <div
           key={card}
-          className="mb-2 flex flex-col gap-2 rounded-[11px] bg-subtle px-3.5 py-3.25 motion-safe:animate-pulse"
+          className="mb-2.5 flex flex-col gap-2.5 rounded-[11px] bg-subtle px-3.5 py-3 motion-safe:animate-pulse"
         >
-          <div className={cn('h-3.25 rounded-md bg-hover', card === 0 ? 'w-[58%]' : 'w-[48%]')} />
-          <div className={cn('h-2.75 rounded-md bg-hover', card === 0 ? 'w-[94%]' : 'w-[90%]')} />
-          <div className={cn('h-2.75 rounded-md bg-hover', card === 0 ? 'w-[74%]' : 'w-[68%]')} />
+          <div className="flex items-center justify-between gap-3">
+            <div className={cn('h-3.25 rounded-md bg-hover', card === 0 ? 'w-28' : 'w-24')} />
+            <div className="h-3 w-12 rounded-md bg-hover" />
+          </div>
+          <div className="flex flex-col gap-2">
+            <div className={cn('h-3 rounded-md bg-hover', card === 0 ? 'w-[92%]' : 'w-[86%]')} />
+            <div className={cn('h-3 rounded-md bg-hover', card === 0 ? 'w-[78%]' : 'w-[70%]')} />
+          </div>
         </div>
       ))}
-      <div className="mt-4.5 mb-3 h-3.5 w-17 rounded-md bg-subtle motion-safe:animate-pulse" />
-      <div className="flex flex-col gap-2.75 motion-safe:animate-pulse">
-        <div className="h-3 w-[96%] rounded-md bg-subtle" />
-        <div className="h-3 w-[86%] rounded-md bg-subtle" />
-        <div className="h-3 w-[90%] rounded-md bg-subtle" />
-      </div>
     </div>
   )
-}
-
-function createReleaseMarkdownComponents(externalHint: string): Components {
-  return {
-    a(props: ComponentProps<'a'> & ExtraProps) {
-      const href = typeof props.href === 'string' ? props.href : ''
-      if (!isWebUrl(href)) return <span>{props.children}</span>
-      return (
-        <a
-          href={href}
-          target="_blank"
-          rel="noreferrer"
-          title={externalHint}
-          className="border-b border-strong text-(--shell-ink) no-underline transition-colors hover:border-(--control-on) hover:text-(--control-on)"
-        >
-          {props.children}
-        </a>
-      )
-    },
-    inlineCode({ className, children }: ComponentProps<'code'> & ExtraProps) {
-      return (
-        <code
-          className={cn(
-            'rounded-[5px] bg-hover px-1.25 py-0.5 font-mono text-[11.5px] text-(--shell-ink)',
-            className,
-          )}
-        >
-          {children}
-        </code>
-      )
-    },
-    img(props: ComponentProps<'img'> & ExtraProps) {
-      const src = typeof props.src === 'string' ? props.src : ''
-      if (isWebUrl(src)) {
-        const label = (typeof props.alt === 'string' && props.alt.trim()) || URL.parse(src)?.host
-        return (
-          <a
-            href={src}
-            target="_blank"
-            rel="noreferrer"
-            title={externalHint}
-            className="border-b border-strong text-(--shell-ink) no-underline transition-colors hover:border-(--control-on) hover:text-(--control-on)"
-          >
-            {label ?? src}
-          </a>
-        )
-      }
-      return props.alt ? <span>{props.alt}</span> : null
-    },
-  }
 }
 
 export interface ReleaseNotesDialogViewProps {
@@ -290,7 +82,7 @@ export interface ReleaseNotesDialogViewProps {
   version: string
   fromVersion?: string | null
   context: ReleaseNotesContext
-  /** True when the host actually has `version` downloaded and ready to restart into. */
+  /** 当前宿主确实已下载 `version` 并准备好重启安装时为 true。 */
   canRestart: boolean
   overDialog?: boolean
   loadState: ReleaseNotesLoadState
@@ -304,8 +96,10 @@ export interface ReleaseNotesDialogViewProps {
 }
 
 /**
- * Restrained monochrome in-app Release Notes modal aligned with Kettu's v2 Hi-Fi specification.
- * Uses only native Kettu primitives (`Dialog`, `Button`, `BrandIcon`, shared `Markdown`).
+ * 克制中性风格的应用内更新日志弹窗：
+ * - 跨版本升级时以「当前版本 → 目标版本」倒序聚合区间内各版本；
+ * - 统一采用「新增 / 改进 / 修复」精简标签分层摘要，默认展开最新 1~2 版，其余折叠可展开；
+ * - 每版独立提供跳转 GitHub Release 的完整详情外链。
  */
 export function ReleaseNotesDialogView({
   open,
@@ -324,34 +118,79 @@ export function ReleaseNotesDialogView({
   onRestartToUpdate,
 }: ReleaseNotesDialogViewProps) {
   const { t, i18n } = useTranslation('updates')
-  const locale = activeLocale(i18n.language)
+  const locale = activeReleaseLocale(i18n.language)
   const externalHint = t('releaseNotes.openExternalHint')
 
   const normalizedVersion = releaseNotesCacheKey(version)
-  const htmlUrl =
-    loadState.status === 'loaded' ? loadState.notes.htmlUrl : releaseUrl(normalizedVersion)
+  const normalizedFrom = useMemo(() => {
+    if (!fromVersion) return null
+    const key = releaseNotesCacheKey(fromVersion)
+    return compareReleaseVersions(key, normalizedVersion) < 0 ? key : null
+  }, [fromVersion, normalizedVersion])
 
-  const parsed: ParsedReleaseNotes | null = useMemo(() => {
-    if (loadState.status !== 'loaded') return null
-    return parseReleaseNotes(loadState.notes.body, locale)
+  const entries: ReleaseVersionEntry[] = useMemo(() => {
+    if (loadState.status !== 'loaded') return []
+    return loadState.range.releases.map((release) => ({
+      release,
+      parsed: parseReleaseNotes(release.body, locale),
+    }))
   }, [loadState, locale])
 
-  const markdownComponents = useMemo(
-    () => createReleaseMarkdownComponents(externalHint),
-    [externalHint],
+  const counts = useMemo(
+    () => countReleaseCategories(entries.map((entry) => entry.parsed)),
+    [entries],
   )
 
-  const showFilters =
-    loadState.status === 'loaded' &&
-    parsed !== null &&
-    parsed.mode === 'structured' &&
-    parsed.features.length > 0 &&
-    parsed.fixes.length > 0
+  const nonZeroCategoryCount =
+    (counts.added > 0 ? 1 : 0) + (counts.improved > 0 ? 1 : 0) + (counts.fixed > 0 ? 1 : 0)
+  const showFilters = loadState.status === 'loaded' && nonZeroCategoryCount >= 2
 
-  const totalItems = parsed ? parsed.features.length + parsed.fixes.length : 0
+  // 若当前选中的筛选分类在本次数据中数量为 0，自动回落为「全部」。
+  const effectiveFilter: ReleaseNotesFilter =
+    filter === 'added' && counts.added === 0
+      ? 'all'
+      : filter === 'improved' && counts.improved === 0
+        ? 'all'
+        : filter === 'fixed' && counts.fixed === 0
+          ? 'all'
+          : filter
+
+  // 记录用户手动切换过的版本展开状态，其余版本按默认规则展开最新 2 版。
+  const [toggledVersions, setToggledVersions] = useState<Readonly<Record<string, boolean>>>({})
+  const expandedVersions = useMemo(() => {
+    const defaults = defaultExpandedVersions(
+      entries.map((entry) => entry.release.version),
+      DEFAULT_EXPANDED_RELEASE_COUNT,
+    )
+    const result = new Set(defaults)
+    for (const [ver, isOpen] of Object.entries(toggledVersions)) {
+      if (isOpen) result.add(ver)
+      else result.delete(ver)
+    }
+    return result
+  }, [entries, toggledVersions])
+
+  const handleToggleVersion = useCallback(
+    (targetVersion: string) => {
+      setToggledVersions((prev) => {
+        const currentlyExpanded = expandedVersions.has(targetVersion)
+        return { ...prev, [targetVersion]: !currentlyExpanded }
+      })
+    },
+    [expandedVersions],
+  )
+
+  const loadedRange = loadState.status === 'loaded' ? loadState.range : null
+  const isMultiRelease = entries.length > 1
+  const singleEntry = entries.length === 1 ? entries[0]! : null
+  const primaryHtmlUrl =
+    isMultiRelease && normalizedFrom
+      ? releaseCompareUrl(normalizedFrom, normalizedVersion)
+      : (singleEntry?.release.htmlUrl ?? releaseUrl(normalizedVersion))
+
   const showPendingActions = context === 'pending' && canRestart && loadState.status === 'loaded'
 
-  // Soft 22 px top/bottom edge fades while scrolling.
+  // 滚动时顶部与底部柔光渐隐边。
   const bodyRef = useRef<HTMLDivElement>(null)
   const [fades, setFades] = useState({ top: false, bottom: false })
 
@@ -377,7 +216,7 @@ export function ReleaseNotesDialogView({
       cancelAnimationFrame(frame)
       observer.disconnect()
     }
-  }, [open, loadState, filter, parsed?.markdown, updateFades])
+  }, [open, loadState, effectiveFilter, expandedVersions, updateFades])
 
   const handleFilterClick = (next: ReleaseNotesFilter) => {
     onFilterChange(next)
@@ -388,7 +227,7 @@ export function ReleaseNotesDialogView({
     }
   }
 
-  // Build header version badge based on context.
+  // 顶部版本范围胶囊。
   let versionPill: ReactNode
   if (context === 'pending' && canRestart) {
     versionPill = (
@@ -398,17 +237,17 @@ export function ReleaseNotesDialogView({
       >
         <span aria-hidden="true" className="size-[5.5px] rounded-full bg-(--control-on)" />
         <span>
-          {fromVersion ? `${fromVersion} → ${normalizedVersion}` : `v${normalizedVersion}`}
+          {normalizedFrom ? `${normalizedFrom} → ${normalizedVersion}` : `v${normalizedVersion}`}
         </span>
       </span>
     )
-  } else if (fromVersion) {
+  } else if (normalizedFrom) {
     versionPill = (
       <span
         data-slot="release-notes-version-pill"
         className="inline-flex h-5.25 items-center gap-1 rounded-md bg-subtle px-2 font-mono text-[11.5px] leading-none font-medium text-tertiary shadow-[inset_0_0_0_var(--hairline)_var(--border-subtle)]"
       >
-        <span>{fromVersion} →</span>
+        <span>{normalizedFrom} →</span>
         <strong className="font-semibold text-(--shell-ink)">{normalizedVersion}</strong>
       </span>
     )
@@ -432,37 +271,58 @@ export function ReleaseNotesDialogView({
     )
   }
 
-  // Build header meta subtitle.
+  // 顶部副标题元信息汇总。
   const metaParts: string[] = []
   if (loadState.status === 'loading') {
-    metaParts.push(t('releaseNotes.loadingMeta', { version: normalizedVersion }))
+    metaParts.push(
+      normalizedFrom
+        ? t('releaseNotes.loadingRangeMeta', {
+            from: normalizedFrom,
+            version: normalizedVersion,
+          })
+        : t('releaseNotes.loadingMeta', { version: normalizedVersion }),
+    )
   } else if (loadState.status === 'error') {
     metaParts.push(t('releaseNotes.errorMeta', { version: normalizedVersion }))
   } else {
     if (context === 'pending' && canRestart) {
       metaParts.push(t('releaseNotes.readyMeta'))
-    } else {
-      const formattedDate = formatPublishedDate(loadState.notes.publishedAt, locale)
+    }
+    if (isMultiRelease) {
+      metaParts.push(t('releaseNotes.releaseCount', { count: entries.length }))
+    } else if (!(context === 'pending' && canRestart) && singleEntry) {
+      const formattedDate = formatReleasePublishedDate(singleEntry.release.publishedAt, locale)
       if (formattedDate) metaParts.push(t('releaseNotes.publishedOn', { date: formattedDate }))
     }
-    if (parsed?.mode === 'structured') {
-      if (parsed.features.length > 0) {
-        metaParts.push(t('releaseNotes.featureCount', { count: parsed.features.length }))
-      }
-      if (parsed.fixes.length > 0) {
-        metaParts.push(t('releaseNotes.fixCount', { count: parsed.fixes.length }))
-      }
+    if (counts.added > 0) {
+      metaParts.push(t('releaseNotes.addedCount', { count: counts.added }))
+    }
+    if (counts.improved > 0) {
+      metaParts.push(t('releaseNotes.improvedCount', { count: counts.improved }))
+    }
+    if (counts.fixed > 0) {
+      metaParts.push(t('releaseNotes.fixCount', { count: counts.fixed }))
     }
   }
 
-  const showFeaturesSection =
-    parsed?.mode === 'structured' &&
-    parsed.features.length > 0 &&
-    (filter === 'all' || filter === 'feat')
-  const showFixesSection =
-    parsed?.mode === 'structured' &&
-    parsed.fixes.length > 0 &&
-    (filter === 'all' || filter === 'fix')
+  const filterTabs: Array<{ id: ReleaseNotesFilter; label: string; count: number }> = [
+    { id: 'all', label: t('releaseNotes.filters.all'), count: counts.all },
+    ...(counts.added > 0
+      ? [{ id: 'added' as const, label: t('releaseNotes.filters.added'), count: counts.added }]
+      : []),
+    ...(counts.improved > 0
+      ? [
+          {
+            id: 'improved' as const,
+            label: t('releaseNotes.filters.improved'),
+            count: counts.improved,
+          },
+        ]
+      : []),
+    ...(counts.fixed > 0
+      ? [{ id: 'fixed' as const, label: t('releaseNotes.filters.fixed'), count: counts.fixed }]
+      : []),
+  ]
 
   const primaryButtonClass =
     'h-7.5 rounded-lg bg-(--shell-button) px-3.25 text-[12.5px] font-medium text-(--shell-on-ink) shadow-none hover:bg-(--shell-button-hover)'
@@ -474,9 +334,9 @@ export function ReleaseNotesDialogView({
         showCloseButton={false}
         forceOverlay={overDialog}
         data-slot="release-notes-dialog"
-        className="flex max-h-[min(82svh,664px)] w-[600px] max-w-[calc(100%-2rem)] flex-col gap-0 overflow-hidden rounded-2xl bg-surface p-0 text-primary shadow-(--shell-dialog-shadow) select-text sm:max-w-[600px]"
+        className="flex max-h-[min(82svh,680px)] w-[600px] max-w-[calc(100%-2rem)] flex-col gap-0 overflow-hidden rounded-2xl bg-surface p-0 text-primary shadow-(--shell-dialog-shadow) select-text sm:max-w-[600px]"
       >
-        {/* Fixed monochrome header */}
+        {/* 固定头部 */}
         <header
           data-slot="release-notes-header"
           className={cn(
@@ -532,22 +392,8 @@ export function ReleaseNotesDialogView({
               data-slot="release-notes-filters"
               className="mt-3.5 inline-flex items-center gap-0.5 rounded-lg bg-subtle p-[2.5px] shadow-[inset_0_0_0_var(--hairline)_var(--border-subtle)]"
             >
-              {(
-                [
-                  { id: 'all', label: t('releaseNotes.filters.all'), count: totalItems },
-                  {
-                    id: 'feat',
-                    label: t('releaseNotes.filters.features'),
-                    count: parsed.features.length,
-                  },
-                  {
-                    id: 'fix',
-                    label: t('releaseNotes.filters.fixes'),
-                    count: parsed.fixes.length,
-                  },
-                ] as const
-              ).map((tab) => {
-                const active = filter === tab.id
+              {filterTabs.map((tab) => {
+                const active = effectiveFilter === tab.id
                 return (
                   <button
                     key={tab.id}
@@ -572,7 +418,7 @@ export function ReleaseNotesDialogView({
           )}
         </header>
 
-        {/* Scrollable body with soft top/bottom edge fades */}
+        {/* 可滚动内容区 + 上下边缘渐隐 */}
         <div
           data-slot="release-notes-body-shell"
           data-fade-top={fades.top ? '' : undefined}
@@ -590,7 +436,7 @@ export function ReleaseNotesDialogView({
             ref={bodyRef}
             data-slot="release-notes-body"
             onScroll={updateFades}
-            className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5.5 pt-4.5 pb-5.5"
+            className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5.5 pt-4 pb-5"
           >
             {loadState.status === 'loading' &&
               (loadState.showSkeleton ? <LoadingSkeleton /> : <div className="min-h-40" />)}
@@ -619,7 +465,7 @@ export function ReleaseNotesDialogView({
                     {t('releaseNotes.tryAgain')}
                   </Button>
                   <a
-                    href={htmlUrl}
+                    href={primaryHtmlUrl}
                     target="_blank"
                     rel="noreferrer"
                     title={externalHint}
@@ -634,84 +480,47 @@ export function ReleaseNotesDialogView({
               </div>
             )}
 
-            {loadState.status === 'loaded' && parsed && parsed.mode === 'structured' && (
+            {loadState.status === 'loaded' && loadedRange && (
               <div data-slot="release-notes-structured">
-                {parsed.intro && (
-                  <p className="mt-0 mb-4 text-[13px] leading-[1.6] text-secondary">
-                    <InlineMarkdownText text={parsed.intro} externalHint={externalHint} />
-                  </p>
-                )}
+                <ReleaseRangeTimeline
+                  entries={entries}
+                  locale={locale}
+                  filter={effectiveFilter}
+                  expandedVersions={expandedVersions}
+                  onToggleVersion={handleToggleVersion}
+                  variant="detailed"
+                  partial={loadedRange.partial}
+                  truncated={loadedRange.truncated}
+                  fromVersion={loadedRange.fromVersion ?? normalizedFrom}
+                  toVersion={normalizedVersion}
+                />
 
-                {showFeaturesSection && (
-                  <section data-group="feat" className={cn(showFixesSection ? 'mb-5.5' : 'mb-0')}>
-                    <div className="mb-2.5 flex items-center justify-between">
-                      <span className="text-xs font-semibold tracking-[0.01em] text-tertiary">
-                        {t('releaseNotes.sections.features')}
+                {!loadedRange.partial && !loadedRange.truncated && (
+                  <div className="mt-3.5 rounded-[10px] bg-subtle px-3.25 py-2.25 text-xs leading-[1.55] text-secondary">
+                    {t('releaseNotes.footnotePrefix')}
+                    <a
+                      href={
+                        isMultiRelease && normalizedFrom
+                          ? releaseCompareUrl(normalizedFrom, normalizedVersion)
+                          : (singleEntry?.parsed.compareUrl ?? primaryHtmlUrl)
+                      }
+                      target="_blank"
+                      rel="noreferrer"
+                      title={externalHint}
+                      className="inline-flex items-center gap-0.5 border-b border-strong text-(--shell-ink) no-underline transition-colors hover:border-(--control-on) hover:text-(--control-on)"
+                    >
+                      <span>
+                        {isMultiRelease && normalizedFrom
+                          ? t('releaseNotes.compareLink', {
+                              from: normalizedFrom,
+                              to: normalizedVersion,
+                            })
+                          : t('releaseNotes.footnoteLink', { version: normalizedVersion })}
                       </span>
-                      <span className="font-mono text-[11px] text-(--shell-faint)">
-                        {parsed.features.length}
-                      </span>
-                    </div>
-                    <div className="flex flex-col gap-2">
-                      {parsed.features.map((item) => (
-                        <FeatureCard key={item.id} item={item} externalHint={externalHint} />
-                      ))}
-                    </div>
-                  </section>
-                )}
-
-                {showFixesSection && (
-                  <section data-group="fix">
-                    <div className="mb-2.5 flex items-center justify-between">
-                      <span className="text-xs font-semibold tracking-[0.01em] text-tertiary">
-                        {t('releaseNotes.sections.fixes')}
-                      </span>
-                      <span className="font-mono text-[11px] text-(--shell-faint)">
-                        {parsed.fixes.length}
-                      </span>
-                    </div>
-                    <ul className="m-0 list-none p-0">
-                      {parsed.fixes.map((item) => (
-                        <FixRow
-                          key={item.id}
-                          item={item}
-                          locale={locale}
-                          externalHint={externalHint}
-                        />
-                      ))}
-                    </ul>
-                  </section>
-                )}
-
-                <div className="mt-4 rounded-[10px] bg-subtle px-3.25 py-2.5 text-xs leading-[1.55] text-secondary">
-                  {t('releaseNotes.footnotePrefix')}
-                  <a
-                    href={parsed.compareUrl ?? htmlUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    title={externalHint}
-                    className="inline-flex items-center gap-0.5 border-b border-strong text-(--shell-ink) no-underline transition-colors hover:border-(--control-on) hover:text-(--control-on)"
-                  >
-                    <span>{t('releaseNotes.footnoteLink', { version: normalizedVersion })}</span>
-                    <HugeiconsIcon icon={ArrowUpRight01Icon} size={12} strokeWidth={1.8} />
-                  </a>
-                  {t('releaseNotes.footnoteSuffix')}
-                </div>
-              </div>
-            )}
-
-            {loadState.status === 'loaded' && parsed && parsed.mode === 'markdown' && (
-              <div data-slot="release-notes-markdown">
-                {parsed.markdown.trim().length > 0 ? (
-                  <Markdown
-                    markdown={parsed.markdown}
-                    components={markdownComponents}
-                    className="rn-prose text-[13.5px] leading-[1.68] text-primary"
-                  />
-                ) : (
-                  <p className="m-0 py-6 text-center text-[13px] text-secondary">
-                    {t('releaseNotes.empty', { version: normalizedVersion })}
-                  </p>
+                      <HugeiconsIcon icon={ArrowUpRight01Icon} size={12} strokeWidth={1.8} />
+                    </a>
+                    {t('releaseNotes.footnoteSuffix')}
+                  </div>
                 )}
               </div>
             )}
@@ -725,21 +534,25 @@ export function ReleaseNotesDialogView({
           />
         </div>
 
-        {/* Fixed footer */}
+        {/* 固定底部操作栏 */}
         <footer
           data-slot="release-notes-footer"
           className="flex shrink-0 items-center justify-between gap-3 border-t-[0.5px] border-subtle bg-surface px-5 py-3"
         >
           <div className="flex items-center gap-3.5">
             <a
-              href={htmlUrl}
+              href={primaryHtmlUrl}
               target="_blank"
               rel="noreferrer"
               title={externalHint}
               data-slot="release-notes-github-link"
               className="inline-flex items-center gap-1 text-[12.5px] leading-none font-medium text-secondary no-underline transition-colors hover:text-(--shell-ink) focus-ring"
             >
-              <span>{t('releaseNotes.viewOnGitHub')}</span>
+              <span>
+                {isMultiRelease
+                  ? t('releaseNotes.viewFullChangelog')
+                  : t('releaseNotes.viewOnGitHub')}
+              </span>
               <HugeiconsIcon icon={ArrowUpRight01Icon} size={13} strokeWidth={1.8} />
             </a>
             <button
@@ -788,24 +601,49 @@ export function ReleaseNotesDialogView({
   )
 }
 
+function initialCachedRange(
+  toVersion: string,
+  fromVersion: string | null,
+): ReleaseNotesRange | undefined {
+  const cachedRange = getCachedReleaseNotesRange(toVersion, fromVersion)
+  if (cachedRange) return cachedRange
+  if (!fromVersion) {
+    const cachedSingle = getCachedReleaseNotes(toVersion)
+    if (cachedSingle) {
+      return {
+        fromVersion: null,
+        toVersion,
+        releases: [cachedSingle],
+      }
+    }
+  }
+  return undefined
+}
+
 function ReleaseNotesDialogSession({ target }: { target: ReleaseNotesTarget }) {
   const readyVersion = useUpdatesStore((s) =>
     s.status?.state.kind === 'ready' ? s.status.state.version : null,
   )
   const normalized = releaseNotesCacheKey(target.version)
+  const normalizedFrom = useMemo(() => {
+    if (!target.fromVersion) return null
+    const key = releaseNotesCacheKey(target.fromVersion)
+    return compareReleaseVersions(key, normalized) < 0 ? key : null
+  }, [target.fromVersion, normalized])
+
   const [attempt, setAttempt] = useState(0)
   const [filter, setFilter] = useState<ReleaseNotesFilter>('all')
   const [copied, setCopied] = useState(false)
   const copiedTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
 
   const [loadState, setLoadState] = useState<ReleaseNotesLoadState>(() => {
-    const cached = getCachedReleaseNotes(normalized)
-    return cached ? { status: 'loaded', notes: cached } : { status: 'loading', showSkeleton: false }
+    const cached = initialCachedRange(normalized, normalizedFrom)
+    return cached ? { status: 'loaded', range: cached } : { status: 'loading', showSkeleton: false }
   })
 
   useEffect(() => {
     if (attempt === 0) {
-      const cached = getCachedReleaseNotes(normalized)
+      const cached = initialCachedRange(normalized, normalizedFrom)
       if (cached) return
     }
 
@@ -818,16 +656,18 @@ function ReleaseNotesDialogSession({ target }: { target: ReleaseNotesTarget }) {
       }
     }, SKELETON_DELAY_MS)
 
-    const revalidate = attempt > 0 || consumeReleaseNotesRevalidate(normalized)
-    const request = revalidate
-      ? window.kettu.updates.releaseNotes(normalized, { revalidate: true })
-      : window.kettu.updates.releaseNotes(normalized)
+    const revalidate = attempt > 0 || consumeReleaseNotesRangeRevalidate(normalized, normalizedFrom)
+    const request = window.kettu.updates.releaseNotesRange(normalized, {
+      ...(normalizedFrom ? { fromVersion: normalizedFrom } : {}),
+      ...(revalidate ? { revalidate: true } : {}),
+    })
+
     request
-      .then((notes) => {
+      .then((range) => {
         if (cancelled) return
         clearTimeout(skeletonTimer)
-        setCachedReleaseNotes(notes)
-        setLoadState({ status: 'loaded', notes })
+        setCachedReleaseNotesRange(range, normalizedFrom)
+        setLoadState({ status: 'loaded', range })
       })
       .catch((error: unknown) => {
         if (cancelled) return
@@ -839,12 +679,12 @@ function ReleaseNotesDialogSession({ target }: { target: ReleaseNotesTarget }) {
       cancelled = true
       clearTimeout(skeletonTimer)
     }
-  }, [normalized, attempt])
+  }, [normalized, normalizedFrom, attempt])
 
   useEffect(() => () => clearTimeout(copiedTimer.current), [])
 
   const handleRetry = () => {
-    deleteCachedReleaseNotes(normalized)
+    deleteCachedReleaseNotesRange(normalized, normalizedFrom)
     setLoadState({ status: 'loading', showSkeleton: false })
     setAttempt((n) => n + 1)
   }
@@ -877,7 +717,7 @@ function ReleaseNotesDialogSession({ target }: { target: ReleaseNotesTarget }) {
     <ReleaseNotesDialogView
       open
       version={normalized}
-      fromVersion={target.fromVersion}
+      fromVersion={normalizedFrom}
       context={target.context}
       canRestart={canRestart}
       overDialog={target.overDialog}

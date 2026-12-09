@@ -75,7 +75,7 @@ import type {
   ReportPrepareResult,
   UnsavedFile,
 } from '@shared/ipc'
-import type { ReleaseNotesRequestOptions } from '@shared/updates'
+import type { ReleaseNotesRangeRequestOptions, ReleaseNotesRequestOptions } from '@shared/updates'
 import { parseReportRequest, type PreparedReport } from '@shared/report'
 import { isHarnessId, type HarnessId } from '@shared/thread'
 import { isTraySwitch, isTraySwitchAction, isTrayTarget, isTrayWidgetList } from '@shared/tray'
@@ -319,6 +319,35 @@ function releaseNotesOptions(value: unknown): ReleaseNotesRequestOptions | undef
     throw new Error('Release notes "revalidate" must be a boolean')
   }
   return revalidate ? { revalidate: true } : undefined
+}
+
+function releaseNotesRangeOptions(value: unknown): ReleaseNotesRangeRequestOptions | undefined {
+  if (value === undefined || value === null) return undefined
+  if (typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error('Release notes range options must be an object')
+  }
+  const record = value as { revalidate?: unknown; fromVersion?: unknown; limit?: unknown }
+  if (record.revalidate !== undefined && typeof record.revalidate !== 'boolean') {
+    throw new Error('Release notes "revalidate" must be a boolean')
+  }
+  if (
+    record.fromVersion !== undefined &&
+    record.fromVersion !== null &&
+    typeof record.fromVersion !== 'string'
+  ) {
+    throw new Error('Release notes "fromVersion" must be a string or null')
+  }
+  if (
+    record.limit !== undefined &&
+    (typeof record.limit !== 'number' || !Number.isFinite(record.limit) || record.limit <= 0)
+  ) {
+    throw new Error('Release notes "limit" must be a positive number')
+  }
+  return {
+    ...(record.revalidate ? { revalidate: true } : {}),
+    ...(record.fromVersion !== undefined ? { fromVersion: record.fromVersion } : {}),
+    ...(record.limit !== undefined ? { limit: record.limit } : {}),
+  }
 }
 
 const SESSION_ID_MAX_CHARS = 256
@@ -962,6 +991,9 @@ export function registerIpcHandlers({
   handle('update:dismiss', 0, () => updater.dismiss())
   handle('update:release-notes', 2, (_, version, options) =>
     updater.releaseNotes(version, releaseNotesOptions(options)),
+  )
+  handle('update:release-notes-range', 2, (_, version, options) =>
+    updater.releaseNotesRange(version, releaseNotesRangeOptions(options)),
   )
 
   handle('agent-host:restart', 0, () => {

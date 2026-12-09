@@ -46,7 +46,7 @@ import {
   useFleetSummary,
   useFleetUpdatesStore,
 } from '@renderer/stores/fleet-updates'
-import { openReleaseNotes } from '@renderer/stores/updates'
+import { openReleaseNotes, useUpdatesStore } from '@renderer/stores/updates'
 import { openSettings } from '@renderer/stores/view'
 
 const STRATEGIES: readonly {
@@ -123,6 +123,7 @@ export function HostFleetUpdatePill({ hostId }: { hostId: string | null }) {
 export function FleetUpdateCard() {
   const { t } = useTranslation('updates')
   const summary = useFleetSummary()
+  const currentVersion = useUpdatesStore((s) => s.status?.current ?? null)
   const strategy = useFleetUpdatesStore((s) => s.strategy)
   const pendingActions = useFleetUpdatesStore((s) => s.pendingActions)
   const [skippedOpen, setSkippedOpen] = useState(false)
@@ -170,6 +171,10 @@ export function FleetUpdateCard() {
               onClick={() =>
                 openReleaseNotes({
                   version: highestTargetVersion,
+                  fromVersion:
+                    currentVersion && currentVersion !== highestTargetVersion
+                      ? currentVersion
+                      : null,
                   context: 'about',
                   overDialog: true,
                 })

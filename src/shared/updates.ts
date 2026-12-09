@@ -229,8 +229,90 @@ export interface ReleaseNotesRequestOptions {
   revalidate?: boolean
 }
 
+/** 跨版本区间聚合更新日志结果，按版本号倒序排列（最新在前）。 */
+export interface ReleaseNotesRange {
+  /** 起始版本（不含）；单版本查看或未提供有效旧版本时为 null。 */
+  fromVersion: string | null
+  /** 目标版本（含），归一化后的 semver（不含前导 v）。 */
+  toVersion: string
+  /** 区间 (fromVersion, toVersion] 内的发布日志列表（按版本号倒序）。 */
+  releases: ReleaseNotes[]
+  /** 是否因离线、限流或网络异常回退为部分/单版本结果。 */
+  partial?: boolean
+  /** 区间内是否存在超过最大条数上限而截断的更早版本。 */
+  truncated?: boolean
+}
+
+export interface ReleaseNotesRangeRequestOptions extends ReleaseNotesRequestOptions {
+  /** 起始版本（不含）；缺失或大于等于目标版本时按单版本处理。 */
+  fromVersion?: string | null
+  /** 最多返回的区间版本条数（受上限约束，默认 20）。 */
+  limit?: number
+}
+
+/** 跨版本聚合视图默认最多展示的发布版本数量，避免超长历史拖慢渲染与网络。 */
+export const MAX_RELEASE_NOTES_RANGE_COUNT = 20
+
 const RELEASE_VERSION_MAX_LENGTH = 64
 const RELEASE_VERSION_PATTERN = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/
+const SEMVER_PARSE_PATTERN = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/i
+
+export interface ParsedReleaseVersion {
+  major: number
+  minor: number
+  patch: number
+  pre: string[]
+}
+
+/** 解析 semver 版本号（允许前导 `v` 与可选 build metadata）；非法格式返回 null。 */
+export function parseReleaseVersion(version: string): ParsedReleaseVersion | null {
+  const match = SEMVER_PARSE_PATTERN.exec(version.trim())
+  if (!match) return null
+  return {
+    major: Number(match[1]),
+    minor: Number(match[2]),
+    patch: Number(match[3]),
+    pre: match[4] ? match[4].split('.') : [],
+  }
+}
+
+/** Semver 比较：`a < b` 返回负数，`a > b` 返回正数，相等返回 0，任一无效返回 NaN。 */
+export function compareReleaseVersions(a: string, b: string): number {
+  const left = parseReleaseVersion(a)
+  const right = parseReleaseVersion(b)
+  if (!left || !right) return Number.NaN
+  if (left.major !== right.major) return left.major - right.major
+  if (left.minor !== right.minor) return left.minor - right.minor
+  if (left.patch !== right.patch) return left.patch - right.patch
+  if (left.pre.length === 0 || right.pre.length === 0) return right.pre.length - left.pre.length
+  for (let i = 0; i < Math.max(left.pre.length, right.pre.length); i++) {
+    const x = left.pre[i]
+    const y = right.pre[i]
+    if (x === undefined || y === undefined) return x === undefined ? -1 : 1
+    const numeric = /^\d+$/.test(x) && /^\d+$/.test(y)
+    if (numeric && Number(x) !== Number(y)) return Number(x) - Number(y)
+    if (!numeric && x !== y) return x < y ? -1 : 1
+  }
+  return 0
+}
+
+/** 判断版本号是否包含 prerelease 标识（如 `0.2.0-beta.1`）。 */
+export function isPrereleaseVersion(version: string): boolean {
+  const parsed = parseReleaseVersion(version)
+  return parsed !== null && parsed.pre.length > 0
+}
+
+/**
+ * 判断 `fromVersion -> toVersion` 是否为相邻单个 patch 正式版升级（如 `0.1.58 -> 0.1.59`）。
+ * 此类升级区间 `(from, to]` 仅包含目标版本本身，无需额外拉取版本列表。
+ */
+export function isAdjacentPatchUpgrade(fromVersion: string, toVersion: string): boolean {
+  const from = parseReleaseVersion(fromVersion)
+  const to = parseReleaseVersion(toVersion)
+  if (!from || !to) return false
+  if (from.pre.length > 0 || to.pre.length > 0) return false
+  return from.major === to.major && from.minor === to.minor && to.patch === from.patch + 1
+}
 
 /**
  * Validates and normalizes a release version tag (`0.1.35` or `v0.1.35` -> `0.1.35`).
@@ -247,11 +329,19 @@ export function normalizeReleaseVersion(value: unknown): string | null {
 }
 
 export const RELEASES_URL = 'https://github.com/KettuAI/Kettu/releases'
-export const GITHUB_RELEASE_API_URL = 'https://api.github.com/repos/KettuAI/Kettu/releases/tags'
+export const GITHUB_RELEASES_LIST_API_URL = 'https://api.github.com/repos/KettuAI/Kettu/releases'
+export const GITHUB_RELEASE_API_URL = `${GITHUB_RELEASES_LIST_API_URL}/tags`
 
 export function releaseUrl(version: string): string {
   const normalized = normalizeReleaseVersion(version) ?? version.replace(/^v/i, '')
   return `${RELEASES_URL}/tag/v${normalized}`
+}
+
+/** 生成两个版本间的 GitHub Compare 页面链接，用于区间外链查看完整提交与变更。 */
+export function releaseCompareUrl(fromVersion: string, toVersion: string): string {
+  const from = normalizeReleaseVersion(fromVersion) ?? fromVersion.replace(/^v/i, '')
+  const to = normalizeReleaseVersion(toVersion) ?? toVersion.replace(/^v/i, '')
+  return `https://github.com/KettuAI/Kettu/compare/v${encodeURIComponent(from)}...v${encodeURIComponent(to)}`
 }
 
 export function releaseApiUrl(version: string): string {

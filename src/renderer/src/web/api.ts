@@ -34,6 +34,7 @@ import {
 } from '@shared/remote/host-admin'
 import { parseDiscoveryEvent } from '@shared/remote/discovery'
 import type { TerminalEvent } from '@shared/terminal-host'
+import { compareReleaseVersions, normalizeReleaseVersion } from '@shared/updates'
 import { copyPath } from '@renderer/lib/copy-path'
 import { reduceWebHost, useWebHostStore, type WebHost } from '@renderer/stores/web-host'
 import { devicePlatform, pageAddress } from './browser-env'
@@ -746,6 +747,43 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
           'updates.releaseNotes',
           options?.revalidate ? { version, revalidate: true } : { version },
         ),
+      releaseNotesRange: async (version, options) => {
+        const params: HostAdminParams<'updates.releaseNotesRange'> = {
+          version,
+          ...(options?.fromVersion !== undefined ? { fromVersion: options.fromVersion } : {}),
+          ...(options?.revalidate ? { revalidate: true } : {}),
+          ...(options?.limit !== undefined ? { limit: options.limit } : {}),
+        }
+        try {
+          return await admin('updates.releaseNotesRange', params)
+        } catch (error) {
+          // 兼容尚未升级的旧版宿主：若远端不支持范围方法，则优雅回退至单版本更新说明接口。
+          const code =
+            typeof error === 'object' && error !== null && 'code' in error
+              ? String((error as { code?: unknown }).code)
+              : ''
+          const msg = error instanceof Error ? error.message : String(error)
+          if (code === 'unknown_method' || /unknown method/i.test(msg)) {
+            const single = await admin(
+              'updates.releaseNotes',
+              options?.revalidate ? { version, revalidate: true } : { version },
+            )
+            const toVersion = normalizeReleaseVersion(version) ?? single.version
+            const rawFrom = options?.fromVersion
+              ? normalizeReleaseVersion(options.fromVersion)
+              : null
+            const fromVersion =
+              rawFrom && compareReleaseVersions(rawFrom, toVersion) < 0 ? rawFrom : null
+            return {
+              fromVersion,
+              toVersion,
+              releases: [single],
+              ...(fromVersion ? { partial: true } : {}),
+            }
+          }
+          throw error
+        }
+      },
       onChanged: (listener) => adminEvent('updates.changed', (event) => listener(event.status)),
     },
     // Computer use drives the apps of the host; paired devices can only read its status.
