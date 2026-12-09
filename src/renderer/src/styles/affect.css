@@ -1727,7 +1727,7 @@ li[data-row-exit='dust'] > * {
 /* The host switcher at the sidebar's top (features/account/host-switcher.tsx): App Shell's
    workspace button, its tile centered on the nav icons' column and its name on their text column,
    as the account row's avatar and name are. */
-/* With one host the switcher renders nothing, and its slot takes no room. */
+/* 直连 / 自托管 Web 端顶部不渲染主机切换器时隐藏槽位，避免占据空白高度。 */
 .kettu-frame .ui-as-side__ws:empty {
   display: none;
 }
@@ -1751,6 +1751,13 @@ li[data-row-exit='dust'] > * {
   height: 32px;
   padding: 0 8px 0 4px;
 }
+/* 托管 Web 端顶部只读主机标识不可点击展开，保持静默悬停态。 */
+.kettu-host-switcher[data-readonly] > .ui-as-side__workspace {
+  cursor: default;
+}
+.kettu-host-switcher[data-readonly] > .ui-as-side__workspace:hover {
+  background: transparent;
+}
 .kettu-host-switcher > .ui-as-side__workspace[aria-expanded='true'] {
   background: var(--hover);
 }
@@ -1772,13 +1779,17 @@ li[data-row-exit='dust'] > * {
   font-weight: 400;
   color: var(--faint);
 }
+/* 侧边栏折叠为窄轨时隐藏状态短注，仅保留紧凑主机图标对齐。 */
+.ui-as-app > .ui-as-side[data-rail] .kettu-host-switcher__note {
+  display: none;
+}
 .kettu-host-switcher[data-away] .ui-as-side__name,
 .kettu-host-tile[data-away] > svg,
 .kettu-host-switcher[data-away] .kettu-host-tile > svg {
   opacity: 0.5;
 }
 /* On a hovered row the cut takes the row's fill: the translucent hover over the surface below. */
-.kettu-host-switcher
+.kettu-host-switcher:not([data-readonly])
   > .ui-as-side__workspace:is(:hover, [aria-expanded='true'])
   .kettu-host-mark__dot {
   box-shadow:
