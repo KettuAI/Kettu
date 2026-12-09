@@ -1444,4 +1444,34 @@ describe('BotManager chats', () => {
       '开关关闭时的首条消息原文',
     )
   })
+
+  it('forwards start options on bots.sendMain to createMainSession with full parity to bots.sendChat (#4807)', async () => {
+    const manager = h.makeManager()
+    const bot = await manager.create({
+      name: 'Ops',
+      handle: 'ops',
+      agentId: 'claude-code',
+      chatLevel: 'full',
+      grants: [],
+    })
+
+    const res = await manager.sendMain({
+      botId: bot.id,
+      text: 'Start with explicit agent and mode',
+      start: {
+        agentId: 'antigravity',
+        model: 'gemini-4-neon',
+        effort: 'xhigh',
+        mode: 'always-approve',
+      },
+    })
+    expect(res.sessionId).toBeTruthy()
+    expect(h.created).toHaveLength(1)
+    expect(h.created[0]).toMatchObject({
+      sessionId: res.sessionId,
+      agentId: 'antigravity',
+      level: 'full',
+      mode: 'always-approve',
+    })
+  })
 })

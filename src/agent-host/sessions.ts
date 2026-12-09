@@ -24,6 +24,7 @@ import type { PermissionRelay } from '@shared/plugin-channels'
 import { deriveSwarmBadgeSummary } from '@shared/swarm'
 import { createHash, randomUUID } from 'node:crypto'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
+import { realpathSync } from 'node:fs'
 import { mkdir, realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -357,6 +358,7 @@ import {
 } from './bots/delivery'
 import type { BotAnswer, BotAsk, BotTargetAccessAnswer, BotTargetAccessAsk } from './bots/tools'
 import { MODE_OPTION as AGY_MODE_OPTION } from './acp/agy-plan'
+import { GROK_MODE_OPTION } from './acp/grok-access'
 import { parseContextReport } from './acp/claude-reports'
 import { workflowToolStructured } from './workflow/tools'
 import {
@@ -812,7 +814,7 @@ export const SESSION_TIMINGS: SessionTimings = {
   contextDebounceMs: 500,
   diskFullCooldownMs: 60_000,
   runningHeartbeatMs: 30_000,
-  botReportSilentStallMs: 120_000,
+  botReportSilentStallMs: 300_000,
   decisionUndoGraceMs: DECISION_UNDO_GRACE_MS,
 }
 
@@ -1162,6 +1164,8 @@ export interface SessionManagerDeps {
   onBotChatTitleChanged?(sessionId: string, title: string, source: 'auto' | 'regenerate'): void
   /** Folders a Bot session may read outside its own: the Bot's local grants and one-time grants. */
   botReadRoots?(botId: string, sessionId: string): string[]
+  /** Extra local folders explicitly granted write/commands/full access to a Bot. */
+  botWriteRoots?(botId: string, sessionId: string): string[]
   /** Brings an archived chat back as one of its Bot's chats; false when no Bot keeps it. */
   restoreBotChat?(sessionId: string): Promise<boolean>
   /** Returns the hidden `<kettu-bot-context>` system block for one of a Bot's chats. */
@@ -1172,6 +1176,8 @@ export interface SessionManagerDeps {
   botMentionTargets?(sessionId: string, handles: readonly string[]): Promise<BotMentionTarget[]>
   /** Whether `sessionId` is a Bot main session with active in-flight dispatched work. */
   botMainHasActiveWork?(sessionId: string): boolean
+  /** Whether `sessionId` is a local `bot_work` session owned by an active unfinished `BotRequest`. */
+  botWorkHasActiveRequest?(sessionId: string): boolean
   /** 该本地会话是否正处于运行中的工作流步骤（阻止 idle in view 误释放引发失步）。 */
   workflowStepActive?(sessionId: string): boolean
   /** Resolves Bot `FromSession` metadata for attributing prompts inside its work sessions. */
@@ -1296,6 +1302,8 @@ interface Turn {
   priorLimit: LastTurnLimit | null
   /** True when this turn carries an inter-session message or child completion report. */
   interSession: boolean
+  /** True when a user explicitly retried a failed `bot_work` turn and may recreate a removed clean worktree. */
+  recoverGoneWorktree?: boolean
   /** Whether the turn added visible output, work, or steered input to the thread. */
   hadOutput: boolean
   /** Told once it has ended, as an edit from a message waits for the turn it stops. */
@@ -2152,11 +2160,54 @@ const TURN_STREAM_ACTIVITY_ENTRY_KINDS = new Set<ThreadEntry['kind']>([
   'compaction',
   'subagent',
   'session_started',
+  'artifact',
+  'genui',
+  'decision',
+  'problem_report',
+  'bot_handoff',
 ])
 
+/** 仅由当前会话自身 MCP 工具主动发起的交互卡片条目类型，命中时视为本轮存在真实活动。 */
+const INTERACTIVE_MCP_ACTIVITY_ENTRY_KINDS = new Set<ThreadEntry['kind']>([
+  'artifact',
+  'genui',
+  'decision',
+  'browser_origin',
+  'control_ask',
+  'device_access',
+  'surface_access',
+  'computer_app',
+  'computer_setup',
+  'problem_report',
+  'market_publish',
+  'settings_change',
+  'routine_change',
+  'mcp_change',
+  'bot_target_access',
+  'bot_change',
+  'bot_ssh_access',
+  'ssh_access',
+  'ssh_exec',
+])
+
+/** 判断一条非 pending 的用量更新是否带来了真实的 token 进展，避免重复元信息掩盖静默卡死。 */
+function usageProgressed(before: SessionView['usage'], after: SessionView['usage']): boolean {
+  if (!after || after.pending) return false
+  const hasRealCount =
+    after.used > 0 || (after.tokens?.input ?? 0) > 0 || (after.tokens?.output ?? 0) > 0
+  if (!hasRealCount) return false
+  if (!before || before.pending) return true
+  return (
+    after.used !== before.used ||
+    after.tokens?.input !== before.tokens?.input ||
+    after.tokens?.output !== before.tokens?.output ||
+    after.cache?.lastRequestAt !== before.cache?.lastRequestAt
+  )
+}
+
 /**
- * 判断一批代理输出是否包含真实流式响应、思考增量、工具调用/输出或后台执行进展。
- * 故意忽略 `session.update`（如 commands/config/title/usage）与普通 `notice`，避免元信息掩盖彻底静默卡死。
+ * 判断一批代理输出是否包含真实流式响应、思考增量、工具调用/输出、请求用量或后台执行进展。
+ * 故意忽略无进展的 `session.update`（如 commands/config/title）与普通 `notice`，避免元信息掩盖彻底静默卡死。
  */
 function hasTurnStreamActivity(
   thread: Pick<ThreadState, 'byId'>,
@@ -2183,6 +2234,8 @@ function hasTurnStreamActivity(
       case 'artifactWrite':
       case 'agentTurn':
       case 'background':
+      case 'request':
+      case 'contextRefresh':
         return true
       case 'backgroundRunning':
         if (effect.running) return true
@@ -4071,6 +4124,15 @@ export class SessionManager {
       const hadMessages = live.record.hasMessages === true
       const applied = this.applyWithPlanLinks(live, patch)
       if (!applied.applied) continue
+      if (
+        !live.replaying &&
+        live.turn &&
+        !live.turn.ended &&
+        patch.op === 'entry.add' &&
+        INTERACTIVE_MCP_ACTIVITY_ENTRY_KINDS.has(patch.entry.kind)
+      ) {
+        this.noteTurnStreamActivity(live.turn)
+      }
       if (!hadMessages && live.record.hasMessages === true) becameNonEmpty = true
       plan ||= applied.changedPlan
       activity = live.activity.follow(live.thread, patch, this.now()) || activity
@@ -7701,14 +7763,18 @@ export class SessionManager {
     await mkdir(params.workspaceDir, { recursive: true })
     const now = this.now()
     const effectiveLevel = params.level ?? BOT_WORKSPACE_LEVEL
+    const harness = harnessOf(params.bot.agentId)
+    const rawMode = typeof params.mode === 'string' ? params.mode.trim() : ''
+    const normalizedMode =
+      rawMode.length > 0 && isRanked(harness) ? normalizeModeAlias(harness, rawMode) : rawMode
     const explicitMode =
-      typeof params.mode === 'string' &&
-      params.mode.length > 0 &&
-      (!params.outside || botModeAllowedByCeiling(params.bot.agentId, params.mode, effectiveLevel))
-        ? params.mode
+      normalizedMode.length > 0 &&
+      (!params.outside ||
+        botModeAllowedByCeiling(params.bot.agentId, normalizedMode, effectiveLevel))
+        ? normalizedMode
         : null
     const agyNativeMode =
-      !params.outside && !explicitMode && harnessOf(params.bot.agentId) === 'antigravity'
+      !params.outside && !explicitMode && harness === 'antigravity'
         ? effectiveLevel === 'commands'
           ? 'auto'
           : effectiveLevel === 'write'
@@ -7770,6 +7836,7 @@ export class SessionManager {
       live.startValues = this.scopedStartValues(params.bot.agentId, built.values)
       if (initialNativeMode) {
         const modeId =
+          modeOptionId(params.bot.agentId) ??
           modeOptionIdFor(params.bot.agentId) ??
           this.deps.options?.get(params.bot.agentId)?.config.find((o) => o.category === 'mode')
             ?.id ??
@@ -8777,6 +8844,56 @@ export class SessionManager {
   }
 
   /**
+   * 仅允许用户在 `bot_work` 工作会话非运行态且末轮明确处于失败/可重试态时原地点击重试，
+   * 其余状态（运行中、等待审批、已成功结束或已取消）仍按只读规则严格拦截。
+   */
+  async assertUserRetryableBotWork(sessionId: string): Promise<void> {
+    this.assertRegistered(sessionId)
+    const record = this.recordOf(sessionId)
+    if (record.origin !== 'bot_work') return
+    if (this.isArchived(record)) {
+      throw new HostError('restricted', t('session.botWork.readOnly'))
+    }
+    const live = this.live.get(sessionId)
+    if (live) {
+      const { status } = live.thread.session
+      if (
+        live.opening !== null ||
+        live.turn !== null ||
+        status === 'running' ||
+        status === 'starting' ||
+        status === 'awaiting_permission'
+      ) {
+        throw new HostError('restricted', t('session.botWork.readOnly'))
+      }
+      const retryable =
+        status === 'failed' ||
+        status === 'auth_required' ||
+        (canSend(status) &&
+          (retryableTurn(live.thread) !== null || trailingRetryableNotice(live.thread) !== null))
+      if (!retryable) {
+        throw new HostError('restricted', t('session.botWork.readOnly'))
+      }
+      return
+    }
+    const stored = await this.readThread(record)
+    if (stored) {
+      const thread = threadFromSnapshot({
+        session: this.closedView(record),
+        entries: stored.entries.map((item) => item.entry),
+        seq: 0,
+      })
+      if (retryableTurn(thread) !== null || trailingRetryableNotice(thread) !== null) {
+        return
+      }
+      throw new HostError('restricted', t('session.botWork.readOnly'))
+    }
+    if (record.lastTurn?.reason !== 'failed' && record.lastTurn?.reason !== 'limit') {
+      throw new HostError('restricted', t('session.botWork.readOnly'))
+    }
+  }
+
+  /**
    * 校验用户是否可在项目侧独立归档该会话：
    * 普通会话照常放行；Bot 工作会话（`bot_work`）仅允许在非运行态时归档，
    * 避免误杀仍在执行或等待审批中的 Bot 任务。
@@ -9701,6 +9818,14 @@ export class SessionManager {
     if (changes.error || changes.status === 'awaiting_permission') {
       if (live.turn) live.turn.markReadOnEnd = false
     }
+    if (
+      changes.status === 'awaiting_permission' &&
+      !live.replaying &&
+      live.turn &&
+      !live.turn.ended
+    ) {
+      this.noteTurnStreamActivity(live.turn)
+    }
     let next = changes
     if (
       changes.status === 'awaiting_permission' &&
@@ -9726,9 +9851,8 @@ export class SessionManager {
       }
     }
     this.emit(live, [{ op: 'session.update', changes: next }])
-    if ('status' in next) this.refreshRelease(live)
-    else if ('background' in next || 'waitingBackground' in next) {
-      this.deps.agents.sessionActivityChanged?.(live.record.agentId)
+    if ('status' in next || 'background' in next || 'waitingBackground' in next) {
+      this.refreshRelease(live)
     }
     // New session shows a prepared session through its summary, not its patches.
     if (live.prepared && ('config' in next || 'status' in next)) this.touch(live.id)
@@ -12309,6 +12433,7 @@ export class SessionManager {
           })
         : output.patches
     const finished = this.deps.plugins ? this.finishedTools(live, patches) : []
+    const usageBefore = live.thread.session.usage
     const hadUsagePatch =
       !live.replaying &&
       patches.some((patch) => patch.op === 'session.update' && 'usage' in patch.changes)
@@ -12329,7 +12454,8 @@ export class SessionManager {
       !live.replaying &&
       live.turn &&
       !live.turn.ended &&
-      hasTurnStreamActivity(live.thread, patches, output.effects)
+      (hasTurnStreamActivity(live.thread, patches, output.effects) ||
+        (hadUsagePatch && usageProgressed(usageBefore, live.thread.session.usage)))
     ) {
       this.noteTurnStreamActivity(live.turn)
     }
@@ -14830,11 +14956,12 @@ export class SessionManager {
       return
     }
     const finalConfig = live.thread.session.config
-    // Clear the startup-only mode hold once a user session's (or policy-resolved task step's)
-    // initial mode is settled so later resumes preserve the effective mode directly.
+    // Clear the startup-only mode hold once a user session's, Bot main chat's, or policy-resolved
+    // task step's initial mode is settled so later resumes preserve the effective mode directly.
     if (
       live.record.origin === 'user' ||
-      (live.record.origin === 'task' && live.startedMode?.scope === 'same-scope')
+      ((live.record.origin === 'task' || live.record.origin === 'bot_main') &&
+        live.startedMode?.scope === 'same-scope')
     ) {
       live.startedMode = null
     }
@@ -16546,6 +16673,22 @@ export class SessionManager {
    * turn of a message, failed or refused by the model provider for want of credit.
    */
   async retry(sessionId: string, portId?: string): Promise<void> {
+    await this.retryInternal(sessionId, portId)
+  }
+
+  /**
+   * Retries a failed turn on a `bot_work` session in place, allowing recovery of a clean worktree
+   * removed on failure. Returns true when a retry turn or reopen actually started.
+   */
+  async retryBotWork(sessionId: string, portId?: string): Promise<boolean> {
+    return this.retryInternal(sessionId, portId, { recoverGoneWorktree: true })
+  }
+
+  private async retryInternal(
+    sessionId: string,
+    portId?: string,
+    options?: { recoverGoneWorktree?: boolean },
+  ): Promise<boolean> {
     this.assertRegistered(sessionId)
     // A subagent recovers with its parent; its own failures are the agent's to retry.
     if (this.recordOf(sessionId).origin === 'subagent') {
@@ -16562,7 +16705,7 @@ export class SessionManager {
           !canSend(live.thread.session.status) ||
           (!retryableTurn(live.thread) && !trailingRetryableNotice(live.thread))
         ) {
-          return
+          return false
         }
       } else {
         // A failed turn is sent again after a restart too, from its stored thread. If the latest
@@ -16572,17 +16715,21 @@ export class SessionManager {
           !retryableTurn(thread) &&
           !(snapshot.older !== null && hasTrailingRetryableNotice(thread))
         ) {
-          return
+          return false
         }
         live = await this.revive(sessionId)
       }
     }
-    if (live.opening) return live.opening
+    if (live.opening) {
+      await live.opening
+      return true
+    }
     const status = live.thread.session.status
     const failed = canSend(status) ? retryableTurn(live.thread) : null
     if (failed) {
       await this.recoverMissingStartOptionsForRetry(live)
-      if (live.closing || this.live.get(sessionId) !== live || live.opening) return
+      if (live.closing || this.live.get(sessionId) !== live || live.opening) return false
+      if (live.thread.session.queuePaused) this.update(live, { queuePaused: false })
       live.used = true
       // 用户主动点击重试开启新一轮尝试，清除先前针对该限额窗口的取消自动继续标记。
       delete live.record.cancelledLimit
@@ -16597,8 +16744,12 @@ export class SessionManager {
           undefined,
           undefined,
           true,
+          undefined,
+          undefined,
+          undefined,
+          options?.recoverGoneWorktree,
         )
-        return
+        return true
       }
       // The same prompt again, under its own entry; the turn attaches the session if it has to.
       this.startTurn(
@@ -16608,12 +16759,14 @@ export class SessionManager {
         failed.prompt.id,
         portId,
         this.isInterSessionEntry(live.thread, failed.prompt),
+        options?.recoverGoneWorktree,
       )
-      return
+      return true
     }
     if (canSend(status) && trailingRetryableNotice(live.thread)) {
       await this.recoverMissingStartOptionsForRetry(live)
-      if (live.closing || this.live.get(sessionId) !== live || live.opening) return
+      if (live.closing || this.live.get(sessionId) !== live || live.opening) return false
+      if (live.thread.session.queuePaused) this.update(live, { queuePaused: false })
       live.used = true
       // 用户主动重试截断页末尾的失败回合时，同样清除已取消的限额窗口标记。
       delete live.record.cancelledLimit
@@ -16625,16 +16778,22 @@ export class SessionManager {
         undefined,
         undefined,
         true,
+        undefined,
+        undefined,
+        undefined,
+        options?.recoverGoneWorktree,
       )
-      return
+      return true
     }
     const failure = live.failure
-    if (status !== 'failed' && status !== 'auth_required') return
+    if (status !== 'failed' && status !== 'auth_required') return false
     if (this.deps.agents.status(live.record.agentId).state === 'failed') {
       await this.deps.agents.retry(live.record.agentId).catch(() => {})
       // A retry that came in meanwhile took the session: it sends what is left, once.
       const taken = live.thread.session.status
-      if ((taken !== 'failed' && taken !== 'auth_required') || live.failure !== failure) return
+      if ((taken !== 'failed' && taken !== 'auth_required') || live.failure !== failure) {
+        return false
+      }
     }
     delete live.record.cancelledLimit
     switch (failure?.action) {
@@ -16642,12 +16801,16 @@ export class SessionManager {
         this.update(live, { status: 'starting', error: null })
         this.touch(live.id)
         await this.startNew(live).catch(() => {})
-        return
+        return true
       case 'prompt':
         // The turn attaches the session again if it has to.
         await this.recoverMissingStartOptionsForRetry(live)
-        if (live.closing || this.live.get(sessionId) !== live || live.opening) return
-        this.update(live, { status: 'ready', error: null })
+        if (live.closing || this.live.get(sessionId) !== live || live.opening) return false
+        this.update(live, {
+          status: 'ready',
+          error: null,
+          ...(live.thread.session.queuePaused ? { queuePaused: false } : {}),
+        })
         this.startTurn(
           live,
           failure.content,
@@ -16655,13 +16818,14 @@ export class SessionManager {
           failure.entryId,
           portId,
           failure.interSession === true,
+          options?.recoverGoneWorktree,
         )
-        return
+        return true
       case 'load':
       case 'resume':
         // "Reopen": a resume that failed falls back to replaying the history.
         await this.runOpening(live)
-        return
+        return true
       default:
         if (!live.record.acpSessionId) {
           this.update(live, { status: 'starting', error: null })
@@ -16670,6 +16834,7 @@ export class SessionManager {
         } else {
           await this.runOpening(live)
         }
+        return true
     }
   }
 
@@ -16905,7 +17070,7 @@ export class SessionManager {
     if (live.deliveringInterSession || live.interSessionTimer !== null) return 'inter-session'
     if (live.rewinding) return 'rewind'
     if (live.switchingBranch) return 'branch'
-    if (live.background) return 'background'
+    if (live.background || live.thread.session.waitingBackground === true) return 'background'
     if (live.scheduled > 0) return 'scheduled'
     // Non-blocking decision cards survive idle release; only blocking or other waits hold the agent.
     if (this.nonDecisionWaitingCount(live) > 0) return 'waiting'
@@ -16916,6 +17081,9 @@ export class SessionManager {
     const [first] = this.workingSubagents(live)
     if (first) return first.waiting ? 'subagent waiting' : 'subagent'
     if (this.deps.botMainHasActiveWork?.(live.id)) return 'bot work'
+    if (live.record.origin === 'bot_work' && this.deps.botWorkHasActiveRequest?.(live.id)) {
+      return 'bot work'
+    }
     if (this.deps.workflowStepActive?.(live.id)) return 'workflow step'
     return null
   }
@@ -18792,6 +18960,7 @@ export class SessionManager {
     interSession?: true,
     language?: string,
     channel?: FromChannel,
+    recoverGoneWorktree?: boolean,
   ): void {
     live.used = true
     live.userTurn =
@@ -18812,7 +18981,7 @@ export class SessionManager {
       language,
       channel,
     )
-    this.startTurn(live, content, now, entryId, portId, interSession === true)
+    this.startTurn(live, content, now, entryId, portId, interSession === true, recoverGoneWorktree)
     // 用户在空闲态亲自发送文字消息回复时，同步结案此前遗留的非阻塞异步提问卡，避免持续阻塞工作流 report_step（#4270）。
     if (live.userTurn) this.skipQuestions(live, true)
   }
@@ -20358,8 +20527,18 @@ export class SessionManager {
     entryId: string | null = null,
     portId: string | null = null,
     interSession = false,
+    recoverGoneWorktree?: boolean,
   ): void {
-    const turn = this.openTurn(live, now, content, entryId, portId, false, interSession)
+    const turn = this.openTurn(
+      live,
+      now,
+      content,
+      entryId,
+      portId,
+      false,
+      interSession,
+      recoverGoneWorktree,
+    )
     if (live.record.origin === 'routine' && !live.routineTurnStarted) {
       live.routineTurnStarted = true
       this.deps.routine?.current?.turnStarted(live.id)
@@ -20376,6 +20555,7 @@ export class SessionManager {
     portId: string | null,
     byAgent: boolean,
     interSession = false,
+    recoverGoneWorktree?: boolean,
   ): Turn {
     const account = this.deps.agents.has(live.record.agentId)
       ? (this.deps.agents.status(live.record.agentId).account ?? null)
@@ -20406,6 +20586,7 @@ export class SessionManager {
       byAgent,
       priorLimit,
       interSession,
+      ...(recoverGoneWorktree ? { recoverGoneWorktree: true } : {}),
       hadOutput: false,
       ends: [],
       suggestion: null,
@@ -21704,13 +21885,14 @@ export class SessionManager {
     let attempt = 0
     const turnOpening = turn.entryId ? live.thread.byId[turn.entryId] : undefined
     const allowRecoverGoneWorktree =
-      !turn.byAgent &&
-      !turn.interSession &&
-      turn.autoCompact === undefined &&
-      !(
-        turnOpening?.kind === 'user' &&
-        (turnOpening.kettu === true || turnOpening.from !== undefined)
-      )
+      turn.recoverGoneWorktree === true ||
+      (!turn.byAgent &&
+        !turn.interSession &&
+        turn.autoCompact === undefined &&
+        !(
+          turnOpening?.kind === 'user' &&
+          (turnOpening.kettu === true || turnOpening.from !== undefined)
+        ))
     const worktreeHintText = allowRecoverGoneWorktree
       ? (fallbackTitle(turn.content) ?? '')
       : undefined
@@ -25754,6 +25936,34 @@ export class SessionManager {
     )
   }
 
+  /**
+   * Resolves extra readable and writable roots for scope checks, including canonical realpaths
+   * for symlinked working directories so subdirectories under a granted folder are never flagged
+   * as outside the session workspace.
+   */
+  private scopeExtraRoots(live: Live): { readRoots: string[]; writeRoots: string[] } {
+    const bot = live.record.bot
+    const readRoots = new Set<string>(
+      bot ? (this.deps.botReadRoots?.(bot.botId, live.id) ?? []) : live.routineReadRoots,
+    )
+    const writeRoots = new Set<string>(
+      bot ? (this.deps.botWriteRoots?.(bot.botId, live.id) ?? []) : [],
+    )
+    const cwd = workDir(live.record)
+    if (cwd) {
+      try {
+        const canonical = realpathSync(cwd)
+        if (canonical && canonical !== cwd) {
+          readRoots.add(canonical)
+          writeRoots.add(canonical)
+        }
+      } catch {
+        // Ignore unavailable directories during synchronous scope checks.
+      }
+    }
+    return { readRoots: [...readRoots], writeRoots: [...writeRoots] }
+  }
+
   /** The `allow_once` option the run's scope allows, or null when the request waits. */
   private routineAnswer(
     live: Live,
@@ -25769,10 +25979,7 @@ export class SessionManager {
       const computedRisk = request.risk ?? (heuristicRisky ? 'risky' : 'safe')
       if (computedRisk !== 'safe') return null
     }
-    const bot = live.record.bot
-    const readRoots = bot
-      ? (this.deps.botReadRoots?.(bot.botId, live.id) ?? [])
-      : live.routineReadRoots
+    const { readRoots, writeRoots } = this.scopeExtraRoots(live)
     const allowOutsideReads = this.routineAllowsOutsideReads(live)
     return scopeAnswer(
       scope,
@@ -25784,7 +25991,10 @@ export class SessionManager {
       },
       this.deps.platform,
       readRoots,
-      allowOutsideReads ? { allowOutsideReads: true } : undefined,
+      {
+        ...(allowOutsideReads ? { allowOutsideReads: true } : {}),
+        ...(writeRoots.length > 0 ? { writeRoots } : {}),
+      },
     )
   }
 
@@ -25815,7 +26025,8 @@ export class SessionManager {
       requiresUser = true
     } else {
       const effectiveScope = live.routineScope
-      const readRoots = this.deps.botReadRoots?.(bot.botId, live.id) ?? []
+      const { readRoots, writeRoots } = this.scopeExtraRoots(live)
+      const scopeOptions = writeRoots.length > 0 ? { writeRoots } : undefined
       const inGrant =
         effectiveScope !== null &&
         withinScope(
@@ -25824,6 +26035,7 @@ export class SessionManager {
           { toolKind, locations: locations.map((loc) => loc.path) },
           this.deps.platform,
           readRoots,
+          scopeOptions,
         )
       if (!inGrant) {
         const outsidePath =
@@ -25835,6 +26047,7 @@ export class SessionManager {
             { toolKind, locations: locations.map((loc) => loc.path) },
             this.deps.platform,
             readRoots,
+            scopeOptions,
           ) === false
         reason = outsidePath ? 'outside_scope' : 'above_grant'
         requiresUser = true
@@ -26082,6 +26295,71 @@ export class SessionManager {
         return Promise.resolve({ optionId })
       }
     }
+    // Bot 会话在原生模式（routineScope 为 null，如 Antigravity auto / full-access）下访问已授权
+    // 外部文件夹或其子目录时，仅对工作区之外且落在已授权 readRoots / writeRoots 内的非高危操作自动放行，
+    // 绝不绕过工作区内部原有的敏感文件或用户 ask 规则。
+    if (
+      live.record.bot &&
+      live.routineScope === null &&
+      request.plan === undefined &&
+      !request.elicitation &&
+      !request.questions &&
+      request.risk !== 'destructive'
+    ) {
+      const entry = live.thread.byId[request.toolEntryId]
+      if (
+        entry?.kind === 'tool' &&
+        entry.locations.length > 0 &&
+        !riskyRequest(entry.toolKind, entry.rawInput, request.shell)
+      ) {
+        const { readRoots, writeRoots } = this.scopeExtraRoots(live)
+        if (readRoots.length > 0 || writeRoots.length > 0) {
+          const cwd = workDir(live.record)
+          const locations = entry.locations.map((loc) => loc.path)
+          const insideCwdOnly = withinScope(
+            { level: 'commands', web: true },
+            cwd,
+            { toolKind: entry.toolKind, locations },
+            this.deps.platform,
+          )
+          if (!insideCwdOnly) {
+            const ceiling =
+              live.record.origin === 'bot_main'
+                ? (this.deps.botChatCeiling?.(live.record.bot.botId, live.id) ?? 'full')
+                : 'full'
+            const rank = live.record.origin === 'bot_main' ? this.starterRank(live.id) : null
+            const effectiveLevel: PermissionScope['level'] =
+              ceiling === 'read' || rank === 1
+                ? 'read'
+                : ceiling === 'write' || rank === 2
+                  ? 'edit'
+                  : 'commands'
+            const optionId = scopeAnswer(
+              { level: effectiveLevel, web: false },
+              cwd,
+              { toolKind: entry.toolKind, locations, options: request.options },
+              this.deps.platform,
+              readRoots,
+              writeRoots.length > 0 ? { writeRoots } : undefined,
+            )
+            if (optionId !== null) {
+              this.emit(live, [
+                {
+                  op: 'entry.update',
+                  id: request.toolEntryId,
+                  changes: {
+                    permission: null,
+                    permissionResult: { optionId, kind: 'allow_once', by: 'bot' },
+                  },
+                },
+              ])
+              this.touch(live.id)
+              return Promise.resolve({ optionId })
+            }
+          }
+        }
+      }
+    }
     // A step answers inside its scope until it reports; anything else waits for the user.
     if (live.record.origin === 'task' && this.deps.task?.current?.working(live.id)) {
       const optionId = this.stepAnswer(live, request)
@@ -26108,6 +26386,8 @@ export class SessionManager {
       live.sessionAlwaysAllow &&
       live.routineScope === null &&
       (live.record.origin === 'task' ||
+        live.record.origin === 'bot_work' ||
+        live.record.origin === 'bot_main' ||
         (live.record.origin === 'routine' && !live.routineTurnEnded)) &&
       request.plan === undefined &&
       !request.elicitation &&
@@ -26118,7 +26398,12 @@ export class SessionManager {
     ) {
       const allowOnce = request.options.find((option) => option.kind === 'allow_once')
       if (allowOnce) {
-        const by = live.record.origin === 'routine' ? 'routine' : 'task'
+        const by =
+          live.record.origin === 'routine'
+            ? 'routine'
+            : live.record.origin === 'bot_work' || live.record.origin === 'bot_main'
+              ? 'bot'
+              : 'task'
         this.emit(live, [
           {
             op: 'entry.update',
@@ -28294,6 +28579,9 @@ export class SessionManager {
     }
     const options = { ...this.startModeOf(agentId), ...params.options }
     const callerLive = this.live.get(callerId)
+    if (callerLive?.turn && !callerLive.turn.ended) {
+      this.noteTurnStreamActivity(callerLive.turn)
+    }
     const inheritedScope =
       callerLive?.routineScope !== null && callerLive?.routineScope !== undefined
         ? callerLive.routineScope
@@ -32541,6 +32829,8 @@ function modeOptionId(agentId: AgentId): string | null {
       return DSH_CONFIG.mode
     case 'antigravity':
       return AGY_MODE_OPTION
+    case 'grok':
+      return GROK_MODE_OPTION
     default:
       return null
   }

@@ -2763,6 +2763,20 @@ export function normalizeBotProjectPath(projectPath: string, platform: Platform)
   return isAbsolute ? `/${segments.join('/')}` : segments.join('/')
 }
 
+/** Whether `targetPath` is equal to `rootPath` or a descendant path inside it on `platform`. */
+export function isBotPathEqualOrInside(
+  targetPath: string,
+  rootPath: string,
+  platform: Platform,
+): boolean {
+  const target = normalizeBotProjectPath(targetPath, platform)
+  const root = normalizeBotProjectPath(rootPath, platform)
+  if (!target || !root) return false
+  if (target === root) return true
+  const sep = platform === 'win32' ? '\\' : '/'
+  return target.startsWith(root.endsWith(sep) ? root : `${root}${sep}`)
+}
+
 /** Extracts the folder basename of a project path using the target host's platform separators. */
 export function botProjectBasename(projectPath: string, platform: Platform): string {
   const cleaned =
@@ -3496,16 +3510,43 @@ export function resolveAuthorizedTarget(
   }
 
   const matchExtraFolder = (): AuthorizedBotTargetResult | null => {
-    const folder = rule.extraFolders.find(
+    const exact = rule.extraFolders.find(
       (item) => normalizeBotProjectPath(item.path, hostInfo.platform) === wantKey,
     )
+    let folder = exact
+    if (!folder) {
+      let bestLen = -1
+      for (const item of rule.extraFolders) {
+        if (!isBotPathEqualOrInside(cleanPath, item.path, hostInfo.platform)) continue
+        const itemKey = normalizeBotProjectPath(item.path, hostInfo.platform)
+        if (
+          itemKey.length > bestLen ||
+          (itemKey.length === bestLen && item.access === 'write' && folder?.access !== 'write')
+        ) {
+          folder = item
+          bestLen = itemKey.length
+        }
+      }
+    }
     if (!folder) return null
-    const safety = checkBotExtraFolderSafety(folder.path, hostInfo.platform)
-    if (!safety.ok) {
+    const targetPath = exact ? folder.path : cleanPath
+    const rootSafety = checkBotExtraFolderSafety(folder.path, hostInfo.platform)
+    if (!rootSafety.ok) {
       return {
         ok: false,
         code: 'dangerous_path',
-        reason: safety.reason,
+        reason: rootSafety.reason,
+        host: hostInfo,
+      }
+    }
+    const targetSafety = exact
+      ? rootSafety
+      : checkBotExtraFolderSafety(targetPath, hostInfo.platform)
+    if (!targetSafety.ok) {
+      return {
+        ok: false,
+        code: 'dangerous_path',
+        reason: targetSafety.reason,
         host: hostInfo,
       }
     }
@@ -3513,8 +3554,10 @@ export function resolveAuthorizedTarget(
       ok: true,
       host: hostInfo,
       project: {
-        path: folder.path,
-        name: folder.name || botProjectBasename(folder.path, hostInfo.platform),
+        path: targetPath,
+        name: exact
+          ? folder.name || botProjectBasename(folder.path, hostInfo.platform)
+          : botProjectBasename(targetPath, hostInfo.platform),
       },
       source: 'extra_folder',
       folderAccess: folder.access,

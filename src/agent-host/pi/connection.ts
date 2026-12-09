@@ -190,7 +190,7 @@ interface Session {
   /** Messages in pi's queue, which a settled run leaves there. */
   queued: number
   /** Dialogs waiting for the user, by pi's id for the request. */
-  dialogs: Map<string, AbortController>
+  dialogs: Map<string, { abort: AbortController; proc: Proc; answered: boolean }>
   /** Per-process nonce authenticating Kettu's extension permission gate; null when not enforced. */
   permissionNonce: string | null
   /** Ephemeral status entries and text widgets published by native Pi extensions. */
@@ -1457,7 +1457,10 @@ export class PiConnection implements AgentConnection {
     const proc = session?.proc
     if (!session || !proc || (!session.turn && !session.busy)) return
     session.cancelling = true
+    // Settle pending extension UI permission dialogs and clear UI state before clear_queue/abort
+    // so Pi never tears down with dangling blocked extension UI handles (e.g. UV_HANDLE_CLOSING).
     this.endDialogs(session)
+    this.clearExtensionUi(session)
     try {
       // Pi runs what is left in its queue after a stop, so the queue is emptied first.
       if (session.turn && this.since(STEERING_SINCE)) {
@@ -1847,7 +1850,8 @@ export class PiConnection implements AgentConnection {
       ...(dialog.detail ? { rawInput: dialog.detail } : {}),
     }
     const abort = new AbortController()
-    session.dialogs.set(request.id, abort)
+    const dialogEntry = { abort, proc, answered: false }
+    session.dialogs.set(request.id, dialogEntry)
     // Pi answers a dialog with a timeout by itself once the time is up, and the card goes with it.
     const stopTimer = dialogTimeout(request.timeout, () =>
       abort.abort(new Error('The dialog timed out')),
@@ -1873,11 +1877,17 @@ export class PiConnection implements AgentConnection {
     }
     // A dialog withdrawn with its run has no one left to answer.
     if (withdrawn && abort.signal.aborted) {
-      proc.rpc.answer(request.id, { cancelled: true })
+      if (!dialogEntry.answered) {
+        dialogEntry.answered = true
+        proc.rpc.answer(request.id, { cancelled: true })
+      }
       return
     }
     const given = withdrawn ? { cancelled: true as const } : dialog.answer(answer)
-    proc.rpc.answer(request.id, given)
+    if (!dialogEntry.answered) {
+      dialogEntry.answered = true
+      proc.rpc.answer(request.id, given)
+    }
     this.deliver(session.id, () => ({
       patches: [
         {
@@ -1918,7 +1928,8 @@ export class PiConnection implements AgentConnection {
       return
     }
     const abort = new AbortController()
-    session.dialogs.set(request.id, abort)
+    const dialogEntry = { abort, proc, answered: false }
+    session.dialogs.set(request.id, dialogEntry)
     let answer: PermissionAnswer = 'cancelled'
     let withdrawn = false
     try {
@@ -1999,7 +2010,10 @@ export class PiConnection implements AgentConnection {
       session.dialogs.delete(request.id)
     }
     if (withdrawn && abort.signal.aborted) {
-      proc.rpc.answer(request.id, { cancelled: true })
+      if (!dialogEntry.answered) {
+        dialogEntry.answered = true
+        proc.rpc.answer(request.id, { cancelled: true })
+      }
       return
     }
     const allowed =
@@ -2007,7 +2021,10 @@ export class PiConnection implements AgentConnection {
       answer !== 'cancelled' &&
       'optionId' in answer &&
       answer.optionId === PI_PERMISSION_ALLOW
-    proc.rpc.answer(request.id, { confirmed: allowed })
+    if (!dialogEntry.answered) {
+      dialogEntry.answered = true
+      proc.rpc.answer(request.id, { confirmed: allowed })
+    }
   }
 
   private homeDir(): string | undefined {
@@ -2017,8 +2034,15 @@ export class PiConnection implements AgentConnection {
   }
 
   private endDialogs(session: Session): void {
-    for (const abort of session.dialogs.values()) abort.abort(new Error('The run ended'))
+    const entries = [...session.dialogs.entries()]
     session.dialogs.clear()
+    for (const [id, dialog] of entries) {
+      if (!dialog.answered && !dialog.proc.stopping) {
+        dialog.answered = true
+        dialog.proc.rpc.answer(id, { cancelled: true })
+      }
+      dialog.abort.abort(new Error('The run ended'))
+    }
   }
 
   private takeNavigationOutcome(session: Session, raw: string | undefined): void {

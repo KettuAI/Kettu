@@ -4,6 +4,7 @@
 // event-driven merged reports, and @Bot handoff flows.
 
 import { randomBytes, randomUUID } from 'node:crypto'
+import { realpathSync } from 'node:fs'
 import { readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -78,6 +79,7 @@ import {
   isDefaultBotCollab,
   isBotPrivate,
   botHandoffTitle,
+  isBotPathEqualOrInside,
   normalizeBotProjectPath,
   parseBotChannelProject,
   resolveAuthorizedTarget,
@@ -2484,6 +2486,23 @@ export class BotManager {
     return false
   }
 
+  /**
+   * Whether `sessionId` is a local `bot_work` session owned by an active unfinished `BotRequest`
+   * (`received`, `running`, or `waiting_user`), used by SessionManager to prevent premature
+   * `out of view` idle release before the work finishes or transitions to a terminal state.
+   */
+  hasActiveRequestForWorkSession(sessionId: string): boolean {
+    for (const req of this.requests.values()) {
+      if (req.targetHostId !== null || req.sessionId !== sessionId || req.archivedAt !== null) {
+        continue
+      }
+      if (req.status === 'received' || req.status === 'running' || req.status === 'waiting_user') {
+        return true
+      }
+    }
+    return false
+  }
+
   /** Finds a Bot by its unique lowercase handle. */
   findByHandle(handle: string): Bot | null {
     const clean = handle.trim().toLowerCase()
@@ -2607,6 +2626,23 @@ export class BotManager {
     return minGrantLevel(level, ceiling)
   }
 
+  /** Expands local root paths with their resolved realpaths so symlinked grants match cleanly. */
+  private expandLocalRootPaths(rawPaths: Iterable<string>): string[] {
+    const out = new Set<string>()
+    for (const raw of rawPaths) {
+      const trimmed = raw.trim()
+      if (!trimmed) continue
+      out.add(trimmed)
+      try {
+        const resolved = realpathSync(trimmed)
+        if (resolved) out.add(resolved)
+      } catch {
+        // Keep the configured path even if the folder is temporarily unavailable.
+      }
+    }
+    return [...out]
+  }
+
   /**
    * Folders on this computer a Bot session may read outside its own folder: every granted local
    * project and folder, and what the user allowed once in that session.
@@ -2629,8 +2665,32 @@ export class BotManager {
       if (once.hostId !== null) continue
       if (once.projectMode === 'all_projects') roots.push(...localProjects())
       else roots.push(...once.projectPaths)
+      if (once.folderPaths?.length) roots.push(...once.folderPaths)
     }
-    return [...new Set(roots)]
+    return this.expandLocalRootPaths(roots)
+  }
+
+  /**
+   * Local extra folders explicitly granted write/commands/full access to this Bot (never
+   * registered Git projects, which still route edits through isolated worktree sessions).
+   */
+  writeRoots(botId: string, sessionId: string): string[] {
+    const bot = this.bots.get(botId)
+    if (!bot) return []
+    const roots: string[] = []
+    for (const grant of bot.grants) {
+      if (grant.kind !== 'folder' || grant.hostId !== null) continue
+      if (grantLevelRank(grant.level) >= grantLevelRank('write')) {
+        roots.push(grant.path)
+      }
+    }
+    for (const once of this.getTemporaryGrants(botId, sessionId)) {
+      if (once.hostId !== null || !once.folderPaths?.length) continue
+      if (grantLevelRank(once.level ?? 'read') >= grantLevelRank('write')) {
+        roots.push(...once.folderPaths)
+      }
+    }
+    return this.expandLocalRootPaths(roots)
   }
 
   /** Whether `canonical` is the workspace directory of any Bot on this host. */
@@ -5491,15 +5551,38 @@ export class BotManager {
       grants,
     )
     if (verdict.ok) return verdict
-    for (const path of rest) {
+    for (const candidate of rest) {
       const typed = resolveAuthorizedTarget(
         targetPolicy(bot),
         targetHostId,
-        path,
+        candidate,
         allTargets,
         grants,
       )
-      if (typed.ok) return typed
+      if (!typed.ok) continue
+      if (typed.source === 'extra_folder' && targetHostId === null) {
+        // Prevent symlink escapes out of a granted folder while still allowing legitimate
+        // symlinked granted folders and their subdirectories.
+        const grantedFolders: string[] = []
+        for (const grant of bot.grants) {
+          if (grant.kind === 'folder' && grant.hostId === null) grantedFolders.push(grant.path)
+        }
+        for (const once of grants ?? []) {
+          if (once.hostId === null && once.folderPaths?.length) {
+            grantedFolders.push(...once.folderPaths)
+          }
+        }
+        let contained = false
+        for (const root of grantedFolders) {
+          const canonicalRoot = await this.canonicalTarget(null, root)
+          if (isBotPathEqualOrInside(first!, canonicalRoot, typed.host.platform)) {
+            contained = true
+            break
+          }
+        }
+        if (!contained) continue
+      }
+      return typed
     }
     return verdict
   }
@@ -5649,6 +5732,13 @@ export class BotManager {
             .map((key) =>
               folderCandidates.find(
                 (item) => normalizeBotProjectPath(item.path, host.platform) === key,
+              ),
+            )
+            .find((item) => item !== undefined) ??
+          wantKeys
+            .map((key) =>
+              folderCandidates.find((item) =>
+                isBotPathEqualOrInside(key, item.path, host.platform),
               ),
             )
             .find((item) => item !== undefined) ??
@@ -7088,8 +7178,12 @@ export class BotManager {
     content?: UserContent[]
     sourceSessionId?: string
     sourceHostId?: string | null
+    start?: BotChatStart
   }): Promise<{ sessionId: string; bot: BotView }> {
-    return this.sendMainInternal(params, { trackAsOther: true })
+    return this.sendMainInternal(params, {
+      trackAsOther: true,
+      ...(params.start ? { start: params.start } : {}),
+    })
   }
 
   private async sendMainInternal(
@@ -8718,6 +8812,7 @@ export class BotManager {
         request.error = null
         request.summary = null
         this.noteWaitOver(bot, request)
+        this.deps.sessions.refreshRelease?.(created.sessionId)
       } else {
         const remoteRes = await this.callRemote({
           kind: 'dispatch_session',
@@ -9503,6 +9598,7 @@ export class BotManager {
     }
 
     const snapshot = this.applyReworkRearm(request, { clearArchived: true })
+    if (targetHostId === null) this.deps.sessions.refreshRelease?.(sessionId)
     await this.persistRequests()
     let titleRollback: BotChatTitleRollback | undefined
     if (!this.disposed) {
@@ -9525,6 +9621,7 @@ export class BotManager {
         rolledBack = true
         if (!this.canRollbackReworkRearm(request, snapshot, { clearArchived: true })) return
         this.restoreReworkRearm(request, snapshot)
+        if (targetHostId === null) this.deps.sessions.refreshRelease?.(sessionId)
         await this.persistRequests()
         const restoredBot = await this.restoreChatTitleFromTask(titleRollback)
         if (this.disposed) return
@@ -13018,6 +13115,9 @@ export class BotManager {
       this.emitRequest(request)
       await this.emitBotChanged(this.bots.get(request.botId) ?? bot)
       await this.reconcileHandoffsForRequest(request, { allowSettle: true })
+      if (request.sessionId && request.targetHostId === null) {
+        this.deps.sessions.refreshRelease?.(request.sessionId)
+      }
       if (bot.mainSessionId) this.deps.sessions.refreshRelease?.(bot.mainSessionId)
       this.drainAfter(request)
       return
@@ -13070,6 +13170,9 @@ export class BotManager {
     void this.deliverExternalOutcome(bot, request)
     const scheduled = request.parentRequestId ? false : this.scheduleMainReport(bot, request)
     await this.reconcileHandoffsForRequest(request, { allowSettle: !scheduled })
+    if (request.sessionId && request.targetHostId === null) {
+      this.deps.sessions.refreshRelease?.(request.sessionId)
+    }
     this.drainAfter(request)
     if (this.isTriggered(request)) {
       void this.trimTriggered(this.bots.get(bot.id) ?? bot).catch((error: unknown) => {

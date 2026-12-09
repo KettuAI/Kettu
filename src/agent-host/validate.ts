@@ -4201,6 +4201,7 @@ export function createValidators(platform: Platform): Validators {
           : {
               sourceHostId: o.sourceHostId === null ? null : string(o, 'sourceHostId', ID_CHARS),
             }),
+        ...(o.start === undefined ? {} : { start: botChatStart(o.start) }),
       }
     },
     'bots.resetMain': (params) => ({ botId: string(fields(params), 'botId', ID_CHARS) }),

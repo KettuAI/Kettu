@@ -4395,6 +4395,43 @@ describe('BotManager & BotTools', () => {
       rawBot.grants.push({ kind: 'folder', hostId: null, path: '/etc', level: 'full' })
       await writeFile(botJsonPath, JSON.stringify(rawBot, null, 2), 'utf8')
 
+      // 12. Granted folder subdirectories dispatch cleanly and readRoots/writeRoots include them,
+      //     while symlink escapes outside the granted folder are blocked (#4281).
+      const subDataDir = path.join(dataDir, 'nested', 'ideas')
+      const outsideSecretDir = path.join(fakeHome, 'outside-secret')
+      const escapeLink = path.join(dataDir, 'escape-link')
+      await mkdir(subDataDir, { recursive: true })
+      await mkdir(outsideSecretDir, { recursive: true })
+      await symlink(outsideSecretDir, escapeLink)
+
+      expect(extraMgr.readRoots(bot.id, 'main-1')).toContain(docsDir)
+      expect(extraMgr.readRoots(bot.id, 'main-1')).toContain(dataDir)
+      expect(extraMgr.writeRoots(bot.id, 'main-1')).toContain(dataDir)
+      expect(extraMgr.writeRoots(bot.id, 'main-1')).not.toContain(docsDir)
+
+      const subReq = await extraMgr.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: subDataDir,
+        title: 'Work in nested granted folder',
+        prompt: 'Process nested ideas',
+        source: { kind: 'main' },
+      })
+      expect(subReq.extraFolder).toBe(true)
+      expect(subReq.worktree).toBe(false)
+      expect(subReq.status).toBe('running')
+
+      await expect(
+        extraMgr.dispatch({
+          botId: bot.id,
+          targetHostId: null,
+          projectPath: escapeLink,
+          title: 'Symlink escape',
+          prompt: 'Try to escape granted folder',
+          source: { kind: 'main' },
+        }),
+      ).rejects.toThrow()
+
       const reloadedMgr = makeExtraManager()
       try {
         await reloadedMgr.load()
