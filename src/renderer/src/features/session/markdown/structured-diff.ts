@@ -1,6 +1,7 @@
 // 将协议层结构化 Diff 转换为 @pierre/diffs <FileDiff> 可直接渲染的 FileDiffMetadata。
 
 import { parsePatchFiles, type FileDiffMetadata } from '@pierre/diffs'
+import { customCodeLanguageFromFilePath } from '@shared/code-language'
 import { hunksOfDiff, structuredDiffToPatch } from '@shared/diff-hunks'
 import type { DiffContent } from '@shared/thread'
 
@@ -56,6 +57,8 @@ export function parseStructuredFileDiff(input: StructuredDiffInput): FileDiffMet
     if (fileDiff.prevName !== undefined) {
       delete fileDiff.prevName
     }
+    const lang = customCodeLanguageFromFilePath(input.path)
+    if (lang) fileDiff.lang = lang
     return fileDiff
   } catch {
     return null

@@ -27,6 +27,11 @@ import {
 } from '@codemirror/view'
 import { styleTags, tags } from '@lezer/highlight'
 import { basicSetup, EditorView } from 'codemirror'
+import {
+  customExtensionsForLanguage,
+  fileNameFromPath,
+  fileNameWithLowercaseExtension,
+} from '@shared/code-language'
 import type { FileContent } from '@shared/files'
 import { useCodeThemes } from '@renderer/features/session/markdown/code-themes'
 import { useDark } from '@renderer/hooks/use-dark'
@@ -37,7 +42,6 @@ import { editorTheme } from './code-theme'
 import { mountCodeEditorView, reconfigureEditorThemeIfNeeded } from './code-editor-init'
 import { noteRange } from './code-note-mark'
 import { lineBreakOf, lineChange } from './editor-text'
-import { nameOf } from './paths'
 
 type TextContent = Extract<FileContent, { kind: 'text' }>
 
@@ -66,16 +70,34 @@ function yamlAsCodeBlocks(support: LanguageSupport): LanguageSupport {
   return new LanguageSupport(language, support.support)
 }
 
-const LANGUAGES = languages.map((description) =>
-  description.name === 'YAML'
-    ? LanguageDescription.of({
-        name: description.name,
-        alias: description.alias,
-        extensions: description.extensions,
-        load: () => description.load().then(yamlAsCodeBlocks),
-      })
-    : description,
-)
+const LANGUAGES = languages.map((description) => {
+  if (description.name === 'YAML') {
+    return LanguageDescription.of({
+      name: description.name,
+      alias: description.alias,
+      extensions: description.extensions,
+      ...(description.filename ? { filename: description.filename } : {}),
+      load: () => description.load().then(yamlAsCodeBlocks),
+    })
+  }
+  const extraExtensions = customExtensionsForLanguage(description.name)
+  if (extraExtensions.length === 0) return description
+  return LanguageDescription.of({
+    name: description.name,
+    alias: [...description.alias, ...extraExtensions],
+    extensions: [...description.extensions, ...extraExtensions],
+    ...(description.filename ? { filename: description.filename } : {}),
+    load: () => description.load(),
+  })
+})
+
+function matchEditorLanguage(filePath: string): LanguageDescription | null {
+  const fileName = fileNameFromPath(filePath)
+  const exact = LanguageDescription.matchFilename(LANGUAGES, fileName)
+  if (exact) return exact
+  const loweredExt = fileNameWithLowercaseExtension(filePath)
+  return loweredExt !== fileName ? LanguageDescription.matchFilename(LANGUAGES, loweredExt) : null
+}
 
 // The search panel's rules match CodeMirror's own `.cm-panel.cm-search` so they win over it.
 const chrome = EditorView.theme({
@@ -446,7 +468,7 @@ function createBuffer(
     EditorState.lineSeparator.of(lineBreakOf(content.text)),
     theme.of(colors),
     language.of([]),
-    loadLanguage(LanguageDescription.matchFilename(LANGUAGES, nameOf(filenamePath))),
+    loadLanguage(matchEditorLanguage(filenamePath)),
     readOnly.of(EditorState.readOnly.of(!content.editable)),
     marked,
     noteRange,
