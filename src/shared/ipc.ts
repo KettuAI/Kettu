@@ -237,7 +237,7 @@ export type AppCommand =
   /** Kettu was started again to debug, while this run is a normal one. */
   | { kind: 'confirm-debug-restart' }
   | { kind: 'toggle-sidebar' }
-  | { kind: 'open-session'; sessionId: string }
+  | { kind: 'open-session'; sessionId: string; entryId?: string }
   | { kind: 'open-overview-request'; sessionId: string; entryId: string; enlarge?: boolean }
   | { kind: 'open-task'; taskId: string }
   | { kind: 'open-routines' }

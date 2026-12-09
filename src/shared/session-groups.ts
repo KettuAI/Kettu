@@ -31,9 +31,23 @@ export function listed(summary: SessionSummary): boolean {
   return summary.archivedAt === null && summary.origin !== 'subagent' && !summary.prepared
 }
 
+/**
+ * 返回某会话需要直接呈现给用户的待处理请求数：
+ * - 普通会话与 `bot_main` 直接使用 `permissionCount`；
+ * - `bot_work` 的工具权限由所属 Bot 接管或上报到 `bot_main` 展示，此处仅计入无法上报的直审等待项
+ *   （`directPermissionCount`，如站点/应用/设备授权与控制交接），避免重复计数并防止非工具请求漏审。
+ */
+export function userWaitingCount(
+  summary: Pick<SessionSummary, 'origin' | 'permissionCount' | 'directPermissionCount'>,
+): number {
+  return summary.origin === 'bot_work'
+    ? (summary.directPermissionCount ?? 0)
+    : summary.permissionCount
+}
+
 export function needsYou(summary: SessionSummary): boolean {
-  // Bot 工作会话对用户只读，权限请求由所属 Bot 接管或上报到 bot_main 对话中审批。
-  if (summary.origin === 'bot_work') return false
+  // Bot 工作会话的工具权限由所属 Bot 接管或上报到 bot_main 审批；仅直审非工具等待项直接提示用户。
+  if (summary.origin === 'bot_work') return (summary.directPermissionCount ?? 0) > 0
   return summary.attention === 'permission' || summary.status === 'awaiting_permission'
 }
 

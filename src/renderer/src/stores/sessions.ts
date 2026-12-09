@@ -416,7 +416,7 @@ function indexOf(byId: Record<string, SessionSummary>): SessionIndex {
         if (isActivityOrigin(root) && isActivityActiveNode(s)) {
           activityRoots.add(root.id)
         }
-        if ((listedOrigin(root) || root.origin === 'bot_work') && isOverviewActiveNode(s)) {
+        if (isActivityOrigin(root) && isOverviewActiveNode(s)) {
           overviewActiveRoots.add(root.id)
         }
       }
@@ -732,7 +732,7 @@ function updateIndexForUpsert(
   let overviewActiveRoots = prevIndex.overviewActiveRoots
   let activeOverviewTree = prevIndex.activeOverviewTree
   if (
-    (listedOrigin(root) || root.origin === 'bot_work') &&
+    isActivityOrigin(root) &&
     !root.archivedAt &&
     (overviewActiveRoots.has(root.id) || isOverviewActiveNode(next))
   ) {
@@ -1270,14 +1270,14 @@ export function activeActivityTree(byId: Record<string, SessionSummary>): readon
 
 const overviewTrees = new WeakMap<Record<string, SessionSummary>, SessionNode[]>()
 
-/** Every non-archived user session and Bot work session on any host, for the Overview page. */
+/** 所有宿主上未归档的普通会话、Bot 主对话与 Bot 工作会话树，供总览页使用。 */
 export function overviewTree(byId: Record<string, SessionSummary>): readonly SessionNode[] {
   let tree = overviewTrees.get(byId)
   if (!tree) {
     tree = buildTree(
       byId,
       Object.values(byId),
-      (s) => listedOrigin(s) || s.origin === 'bot_work',
+      (s) => isActivityOrigin(s),
       (s) => !s.archivedAt,
     )
     overviewTrees.set(byId, tree)
@@ -1285,7 +1285,7 @@ export function overviewTree(byId: Record<string, SessionSummary>): readonly Ses
   return tree
 }
 
-/** 仅针对 Overview 关心的活跃会话与 Bot 工作会话子树建树，避免每次心跳全表遍历。 */
+/** 仅针对 Overview 关心的活跃会话、Bot 主对话与 Bot 工作会话子树建树，避免每次心跳全表遍历。 */
 export function activeOverviewTree(byId: Record<string, SessionSummary>): readonly SessionNode[] {
   const index = indexOf(byId)
   if (!index.activeOverviewTree) {
@@ -1293,7 +1293,7 @@ export function activeOverviewTree(byId: Record<string, SessionSummary>): readon
     index.activeOverviewTree = buildTree(
       byId,
       candidates,
-      (s) => listedOrigin(s) || s.origin === 'bot_work',
+      (s) => isActivityOrigin(s),
       (s) => !s.archivedAt,
     )
   }

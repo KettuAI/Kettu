@@ -338,6 +338,7 @@ export function classifyActivityNode(
   )
 
   if (node.summary.origin === 'bot_work') {
+    const directWaitingCount = node.summary.directPermissionCount ?? 0
     const isEscalated = options?.escalatedWorkIds?.has(node.summary.id) ?? false
     const targetMainId = options?.botMainByWorkId?.get(node.summary.id)
     const botId = node.summary.bot?.botId
@@ -347,14 +348,14 @@ export function classifyActivityNode(
         : botId != null && (options?.waitingBotIds?.has(botId) ?? false)
     const ownWaiting = node.own.permissionCount > 0 || hasWaitingSummary(node.summary)
 
-    // 1. 若 bot_work 下的普通子会话自身在等用户审批，直接进入 waiting。
-    if (waitingChild) {
+    // 1. bot_work 存在不经 Bot 上报的直审非工具等待项，或其普通子会话在等用户审批时，直接进入 waiting。
+    if (directWaitingCount > 0 || waitingChild) {
       return {
         bucket: 'waiting',
-        status:
-          isEscalated && coveredByWaitingMain
-            ? { ...status, waiting: Math.max(1, childWaitingCount(node)) }
-            : status,
+        status: {
+          ...status,
+          waiting: Math.max(1, directWaitingCount + childWaitingCount(node)),
+        },
       }
     }
 

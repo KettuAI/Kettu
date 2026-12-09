@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { SessionSummary } from '@shared/agent-host'
+import type { BotRequest, BotView } from '@shared/bots'
 import type { PendingPermission, ThreadEntry, ThreadState, ToolEntry } from '@shared/thread'
 import type { TaskSummary, WorkflowSuggestion } from '@shared/workflow'
 import {
@@ -14,6 +15,7 @@ import {
   settledOutcomeOf,
   suggestionToInboxItem,
 } from '@renderer/features/overview/inbox-model'
+import { overviewRows } from '@renderer/features/overview/model'
 import { activeOverviewTree } from '@renderer/stores/sessions'
 
 const STD_OPTIONS: PendingPermission['options'] = [
@@ -451,6 +453,88 @@ describe('overviewBadgeCounts & formatBadgeCount', () => {
     expect(counts.waiting).toBe(8)
     // ready session + readyTask = 2.
     expect(counts.ready).toBe(2)
+  })
+
+  it('在总览 Flow/Timeline 纳入未归档 bot_main，防重已上报 bot_work，并计入 bot_work 直审非工具权限', () => {
+    const botMain = makeSummary({
+      id: 's-bot-main',
+      origin: 'bot_main',
+      status: 'awaiting_permission',
+      attention: 'permission',
+      permissionCount: 1,
+      projectPath: '/bots/review/workspace',
+      bot: { botId: 'bot-1', botName: '云效评审助手', role: 'main' },
+    })
+    const archivedChatMain = makeSummary({
+      id: 's-bot-main-archived',
+      origin: 'bot_main',
+      status: 'awaiting_permission',
+      attention: 'permission',
+      permissionCount: 2,
+      projectPath: '/bots/review/workspace',
+      bot: { botId: 'bot-1', botName: '云效评审助手', role: 'main' },
+    })
+    const escalatedWork = makeSummary({
+      id: 's-bot-work-escalated',
+      origin: 'bot_work',
+      status: 'awaiting_permission',
+      attention: 'permission',
+      permissionCount: 1,
+      projectPath: '/repo',
+      bot: { botId: 'bot-1', botName: '云效评审助手', role: 'work' },
+    })
+    const directWork = makeSummary({
+      id: 's-bot-work-origin',
+      origin: 'bot_work',
+      status: 'awaiting_permission',
+      attention: 'permission',
+      permissionCount: 1,
+      directPermissionCount: 1,
+      projectPath: '/repo',
+      bot: { botId: 'bot-1', botName: '云效评审助手', role: 'work' },
+    })
+    const bots = {
+      'bot-1': {
+        id: 'bot-1',
+        name: '云效评审助手',
+        mainSessionId: botMain.id,
+        chats: [
+          { id: 'c-main', kind: 'main', sessionId: botMain.id, archived: false },
+          { id: 'c-old', kind: 'topic', sessionId: archivedChatMain.id, archived: true },
+        ],
+      } as unknown as BotView,
+    }
+    const requestsById = {
+      'req-1': {
+        id: 'req-1',
+        botId: 'bot-1',
+        sessionId: escalatedWork.id,
+        status: 'waiting_user',
+        escalatedSessionId: botMain.id,
+        escalatedEntryId: 'bwr-1',
+      } as unknown as BotRequest,
+    }
+    const byId = {
+      [botMain.id]: botMain,
+      [archivedChatMain.id]: archivedChatMain,
+      [escalatedWork.id]: escalatedWork,
+      [directWork.id]: directWork,
+    }
+
+    const tree = activeOverviewTree(byId)
+    expect(tree.map((n) => n.summary.id)).toContain(botMain.id)
+
+    const escalatedSet = new Set([escalatedWork.id])
+    const rows = overviewRows({}, tree, escalatedSet, { bots, requestsById })
+    // bot_main 与带直审非工具权限的 bot_work 均进入等你处理；已归档对话与已由 bot_main 承载的 escalatedWork 不重复出现。
+    expect(rows.map((r) => [r.key, r.state])).toEqual([
+      [`session:${botMain.id}`, 'you'],
+      [`session:${directWork.id}`, 'you'],
+    ])
+
+    const badge = overviewBadgeCounts({}, byId, tree, escalatedSet, { bots, requestsById })
+    // 1 (botMain) + 1 (directWork) = 2；已归档 chat 与仅上报工具权限的 escalatedWork 不计入。
+    expect(badge.waiting).toBe(2)
   })
 
   it('caps badge text at 99+', () => {

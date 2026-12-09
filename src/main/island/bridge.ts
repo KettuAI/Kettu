@@ -114,7 +114,7 @@ export interface IslandBridgeDeps {
 }
 
 export type IslandTarget =
-  | { kind: 'session'; hostKey: string; sessionId: string }
+  | { kind: 'session'; hostKey: string; sessionId: string; entryId?: string }
   | { kind: 'overview-request'; hostKey: string; sessionId: string; entryId: string }
   | { kind: 'task'; hostKey: string; taskId: string }
   | { kind: 'new-session' }
@@ -350,8 +350,29 @@ export class IslandBridge {
       return
     }
     if ('taskId' in message) return
-    const row = message.kind === 'routine-paused' ? null : this.rowKeyOf(hostKey, message.sessionId)
-    this.send({ type: 'pop', row, kind: message.kind, title, body })
+    let row = message.kind === 'routine-paused' ? null : this.rowKeyOf(hostKey, message.sessionId)
+    // session.summary 往往先于 attention 几毫秒进入 50ms 合批队列：若此时尚未刷出该行，立即同步 flush 再查一次，避免弹窗丢失 row。
+    if (row === null && message.kind !== 'routine-paused' && this.flushTimer !== null) {
+      clearTimeout(this.flushTimer)
+      this.flushTimer = null
+      this.flush()
+      row = this.rowKeyOf(hostKey, message.sessionId)
+    }
+    const fallbackAction =
+      row === null && message.kind !== 'routine-paused'
+        ? this.popAction({
+            kind: 'open',
+            target: { kind: 'session', hostKey, sessionId: message.sessionId },
+          })
+        : null
+    this.send({
+      type: 'pop',
+      row,
+      kind: message.kind,
+      title,
+      body,
+      ...(fallbackAction ? { action: fallbackAction } : {}),
+    })
   }
 
   /** Kettu's update changed: its notice follows. */
@@ -695,7 +716,12 @@ export class IslandBridge {
               sessionId: owner.sessionId,
               entryId: owner.decisionEntryId,
             }
-          : { kind: 'session', hostKey: owner.hostKey, sessionId: owner.sessionId },
+          : {
+              kind: 'session',
+              hostKey: owner.hostKey,
+              sessionId: owner.sessionId,
+              ...(owner.entryId !== undefined ? { entryId: owner.entryId } : {}),
+            },
     )
   }
 

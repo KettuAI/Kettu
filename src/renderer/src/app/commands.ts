@@ -1,10 +1,13 @@
 import { useEffect } from 'react'
+import { emitAppEvent } from '@renderer/app/events'
+import { openBotChat } from '@renderer/features/bots/open-bot-chat'
 import { askRemoveDevice } from '@renderer/features/settings/device-remove'
 import { openOverviewDecision } from '@renderer/features/overview/use-overview'
 import { recordAction, watchNavigation } from '@renderer/lib/action-log'
 import { confirmDebugRestart } from '@renderer/stores/debug'
 import { showQuitHint } from '@renderer/stores/quit-hint'
 import { openReport } from '@renderer/stores/report'
+import { revealMessage } from '@renderer/stores/reveal'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { askUpdateList, checkForUpdates } from '@renderer/stores/updates'
 import { useTasksStore } from '@renderer/stores/tasks'
@@ -63,7 +66,19 @@ export function useAppCommands(): void {
             break
           case 'open-session': {
             const summary = useSessionsStore.getState().byId[command.sessionId]
-            if (summary) openSession(summary.id, summary.projectPath)
+            if (!summary) break
+            const entryId = command.entryId ?? null
+            if (summary.origin === 'bot_main' && !summary.archivedAt && summary.bot?.botId) {
+              openBotChat(summary.bot.botId, summary.id, entryId)
+              break
+            }
+            openSession(summary.id, summary.projectPath)
+            if (entryId) {
+              revealMessage({ sessionId: summary.id, entryId, pos: null })
+              requestAnimationFrame(() =>
+                emitAppEvent({ kind: 'reveal-entry', sessionId: summary.id, entryId }),
+              )
+            }
             break
           }
           case 'open-overview-request':
