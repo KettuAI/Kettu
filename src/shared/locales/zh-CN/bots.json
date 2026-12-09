@@ -543,6 +543,8 @@
     "decline": "拒绝",
     "allowOnce": "只这一次",
     "allowPermanent": "加入授权",
+    "allowFolderPermanent": "仅授权此文件夹",
+    "addAsProjectAndAllow": "作为项目添加并授权",
     "notDoneDeclined": "已拒绝访问「{{host}}」",
     "notDoneExpired": "访问「{{host}}」的授权请求已超时",
     "notDoneEnded": "回合已结束，未授权访问「{{host}}」",
@@ -554,10 +556,13 @@
     "wantsHost": "用一台还没授权的电脑",
     "wantsReadFolder": "读一个还没授权的文件夹",
     "wantsWriteFolder": "修改一个还没授权的文件夹",
+    "wantsRegisterProject": "将一个本地文件夹添加为侧边栏项目",
     "addedLine": "已加入授权：<b>{{name}}</b>（{{level}}）",
+    "promotedLine": "已添加为项目并授权：<b>{{name}}</b>（{{level}}）",
     "onceLine": "只这一次：<b>{{name}}</b>（{{level}}）",
     "wholeComputer": "整台电脑",
     "askRow": "允许{{what}} {{name}}",
+    "askRowRegisterProject": "将 {{name}} 添加为项目",
     "askRead": "读取",
     "askWrite": "修改",
     "askHost": "使用"
@@ -675,6 +680,7 @@
       "read": "只读",
       "exec": "可执行"
     },
+    "mcpToolAlways": "始终允许",
     "levelLabel": "{{name}} 的级别",
     "remove": "移除",
     "folderKind": "文件夹",
@@ -805,6 +811,11 @@
     "noGrants": "还没有授权",
     "noGrantsHint": "加之前，{{name}} 动任何项目都会先来问你。",
     "noSshGrants": "还没有授权 SSH 服务器",
+    "mcpTools": "MCP 工具授权",
+    "noMcpToolGrants": "还没有已授权的 MCP 工具",
+    "noMcpToolGrantsHint": "你在审批卡中选择「对此 Bot 始终允许」的 MCP 工具会显示在这里，可随时撤销。",
+    "mcpToolGrantedHint": "对此 Bot 始终允许",
+    "revokeMcpTool": "撤销",
     "entriesSub": "私聊和每个群各是一段对话，在对话条里；评论和 Webhook 每件事一段会话。",
     "you": "你自己",
     "botPage": "Bot 页和手机",
@@ -1179,7 +1190,8 @@
     "grantWrite": "想修改 {{name}}，目前还不在 {{bot}} 的授权里。",
     "grantHost": "想访问 {{name}}，目前还不在 {{bot}} 的授权里。",
     "grantSshRead": "想通过 SSH 查看 {{name}}，目前还不在 {{bot}} 的授权里。",
-    "grantSshExec": "想通过 SSH 在 {{name}} 执行命令，目前还不在 {{bot}} 的授权里。"
+    "grantSshExec": "想通过 SSH 在 {{name}} 执行命令，目前还不在 {{bot}} 的授权里。",
+    "grantRegisterProject": "想将 {{name}} 添加为侧边栏项目并授予 {{bot}} 访问权限。"
   },
   "tasks": {
     "inProgress_one": "{{count}} 件进行中",

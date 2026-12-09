@@ -29,6 +29,7 @@ import {
   SlidersHorizontalIcon,
   SparklesIcon,
   SquareLock01Icon,
+  Wrench01Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { ExtraProps } from 'streamdown'
@@ -40,6 +41,7 @@ import {
   DEFAULT_BOT_CHAT_LEVEL,
   DEFAULT_BOT_LIMITS,
   botChats,
+  isBotPlaceGrant,
   normalizeBotCollab,
   normalizeBotNotify,
   type BotAvatar as BotAvatarSpec,
@@ -48,6 +50,7 @@ import {
   type BotGrantAsk,
   type BotHandoffView,
   type BotHostTarget,
+  type BotMcpToolGrant,
   type BotNotify,
   type BotTargetAccessDecision,
   type BotView,
@@ -970,7 +973,7 @@ function PendingGrantAskRow({ bot, ask }: { bot: BotView; ask: BotGrantAsk }) {
     }
   }
 
-  const answerTarget = async (decision: BotTargetAccessDecision) => {
+  const answerTarget = async (decision: BotTargetAccessDecision, registerProject = false) => {
     if (busy) return
     setBusy(true)
     try {
@@ -984,6 +987,7 @@ function PendingGrantAskRow({ bot, ask }: { bot: BotView; ask: BotGrantAsk }) {
               projectMode: 'selected_projects' as const,
               projectPaths: [requestedPath],
               level: ask.level,
+              ...(registerProject ? { registerProject: true } : {}),
             }),
       })
     } catch (error) {
@@ -1001,7 +1005,9 @@ function PendingGrantAskRow({ bot, ask }: { bot: BotView; ask: BotGrantAsk }) {
         : t('targetAccess.askWrite')
   const title = ask.ssh
     ? t(ask.ssh.level === 'exec' ? 'sshAccess.askRowExec' : 'sshAccess.askRowRead', { name })
-    : t('targetAccess.askRow', { what, name })
+    : ask.registerProjectOnly
+      ? t('targetAccess.askRowRegisterProject', { name })
+      : t('targetAccess.askRow', { what, name })
   const meta = [
     ask.hostName,
     ...(minutesLeft > 0 ? [t('profile.expiresIn', { count: minutesLeft })] : []),
@@ -1029,6 +1035,19 @@ function PendingGrantAskRow({ bot, ask }: { bot: BotView; ask: BotGrantAsk }) {
               {t('profile.alwaysAllow')}
             </SetButton>
             <SetButton variant="ghost" disabled={busy} onClick={() => void answerSsh('decline')}>
+              {t('targetAccess.decline')}
+            </SetButton>
+          </>
+        ) : canAnswerTarget && ask.registerProjectOnly ? (
+          <>
+            <SetButton
+              variant="primary"
+              disabled={busy}
+              onClick={() => void answerTarget('allow_permanent', true)}
+            >
+              {t('targetAccess.addAsProjectAndAllow')}
+            </SetButton>
+            <SetButton variant="ghost" disabled={busy} onClick={() => void answerTarget('decline')}>
               {t('targetAccess.decline')}
             </SetButton>
           </>
@@ -1082,8 +1101,11 @@ function AccessSection({
   const grantAsks = bot.grantAsks ?? []
   const setGrants = (nextGrants: BotGrant[]) => void save({ grants: nextGrants })
   const indexed = grants.map((grant, index) => ({ grant, index }))
-  const places = indexed.filter(({ grant }) => grant.kind !== 'ssh')
+  const places = indexed.filter(({ grant }) => isBotPlaceGrant(grant))
   const ssh = indexed.filter(({ grant }) => grant.kind === 'ssh')
+  const mcpTools = indexed.filter(
+    (item): item is { grant: BotMcpToolGrant; index: number } => item.grant.kind === 'mcp_tool',
+  )
 
   useEffect(() => {
     let live = true
@@ -1152,6 +1174,40 @@ function AccessSection({
           )}
           {ssh.map(row)}
           {add(['ssh', 'projects'], t('grants.addSsh'))}
+        </GrantsCard>
+      </Section>
+      <Section label={t('manage.mcpTools')} count={mcpTools.length || undefined}>
+        <GrantsCard>
+          {mcpTools.length === 0 ? (
+            <div className="k-row">
+              <EmptyRow
+                title={t('manage.noMcpToolGrants')}
+                hint={t('manage.noMcpToolGrantsHint')}
+              />
+            </div>
+          ) : (
+            mcpTools.map(({ grant, index }) => (
+              <div key={`${grant.server}:${grant.tool}:${index}`} className="k-row">
+                <div className="ui-sg-row kbg-row">
+                  <span className="kbg-row__lead" aria-hidden>
+                    <Icon icon={Wrench01Icon} size={16} />
+                  </span>
+                  <span className="ui-sg-label">
+                    <b>{`${grant.server} · ${grant.tool}`}</b>
+                    <small>{t('manage.mcpToolGrantedHint')}</small>
+                  </span>
+                  <span className="ui-sg-control">
+                    <SetButton
+                      variant="ghost"
+                      onClick={() => setGrants(grants.filter((_, j) => j !== index))}
+                    >
+                      {t('manage.revokeMcpTool')}
+                    </SetButton>
+                  </span>
+                </div>
+              </div>
+            ))
+          )}
         </GrantsCard>
       </Section>
       <Section label={t('manage.space')}>

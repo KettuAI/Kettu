@@ -801,7 +801,9 @@
     "acceptEdits": "Allow all edits in this session",
     "allowSession": "Always allow in this session",
     "allowSessionMode": "Switch this session to {{mode}}",
-    "allowSessionDescription": "Allow tool requests for the rest of this session"
+    "allowSessionDescription": "Allow tool requests for the rest of this session",
+    "allowBotMcp": "Always allow for this Bot",
+    "allowBotMcpDescription": "Always allow MCP tool {{server}} · {{tool}} for this Bot across sessions"
   },
   "content": {
     "audioTooLarge": "Audio, {{size}}, too large to show",

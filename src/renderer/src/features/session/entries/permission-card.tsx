@@ -7,7 +7,10 @@ import {
   TickDouble02Icon,
 } from '@hugeicons/core-free-icons'
 import { Trans, useTranslation } from 'react-i18next'
-import { KETTU_ALLOW_SESSION_OPTION_ID } from '@shared/permission-modes'
+import {
+  KETTU_ALLOW_BOT_MCP_OPTION_ID,
+  KETTU_ALLOW_SESSION_OPTION_ID,
+} from '@shared/permission-modes'
 import {
   previewsCommand,
   type AgentId,
@@ -243,6 +246,7 @@ export function PermissionEntry({
     const option = answers.allows[s]
     if (!option) return ''
     if (option.id === KETTU_ALLOW_SESSION_OPTION_ID) return t('permission.card.allowSession')
+    if (option.id === KETTU_ALLOW_BOT_MCP_OPTION_ID) return t('permission.card.allowBotMcp')
     const alike = answers.scopes.filter((x) => answers.allows[x]?.kind === option.kind).length
     if (alike === 1 && option.kind === 'allow_once') return t('permission.card.allowOnce')
     if (alike === 1 && option.kind === 'allow_always') return t('permission.card.allowAlways')
@@ -253,7 +257,12 @@ export function PermissionEntry({
   const allowNote = (s: PermissionScope): string | undefined => {
     const option = answers.allows[s]
     if (!option) return undefined
-    if (option.id === KETTU_ALLOW_SESSION_OPTION_ID) return option.description
+    if (
+      option.id === KETTU_ALLOW_SESSION_OPTION_ID ||
+      option.id === KETTU_ALLOW_BOT_MCP_OPTION_ID
+    ) {
+      return option.description
+    }
     const name = plainName(option.name)
     return name === allowWords(s) ? option.description : name
   }
@@ -302,7 +311,12 @@ export function PermissionEntry({
       }
     }
     const isSessionAllow = result.optionId === KETTU_ALLOW_SESSION_OPTION_ID
-    const key = isSessionAllow ? 'allowSession' : ANSWER_KEY[result.kind]
+    const isBotMcpAllow = result.optionId === KETTU_ALLOW_BOT_MCP_OPTION_ID
+    const key = isSessionAllow
+      ? 'allowSession'
+      : isBotMcpAllow
+        ? 'allowBotMcp'
+        : ANSWER_KEY[result.kind]
     const note = t(`permission.card.note.${key}`, { agent: agentName })
     const { relayed } = result
     if (relayed) {
@@ -411,7 +425,11 @@ export function PermissionEntry({
               title={option.description}
               onClick={() => void respond(option)}
             >
-              {plainName(option.name)}
+              {option.id === KETTU_ALLOW_BOT_MCP_OPTION_ID
+                ? t('permission.card.allowBotMcp')
+                : option.id === KETTU_ALLOW_SESSION_OPTION_ID
+                  ? t('permission.card.allowSession')
+                  : plainName(option.name)}
             </button>
           ))}
           trailingActions={rest.map((s) => (

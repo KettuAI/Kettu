@@ -226,7 +226,8 @@
     "ssh_exec": "Run SSH command",
     "ssh_list_ports": "List remote SSH ports",
     "ssh_forward_port": "Forward remote SSH port",
-    "ssh_stop_forward": "Manage SSH port forwards"
+    "ssh_stop_forward": "Manage SSH port forwards",
+    "register_project": "Register folder as project"
   },
   "agyTool": {
     "invoke_subagent": "Start sub-agent",
@@ -264,6 +265,7 @@
       "allowOnce": "Allowed once",
       "allowAlways": "Always allowed",
       "allowSession": "Always allowed in this session",
+      "allowBotMcp": "Always allowed for this Bot",
       "rejectOnce": "Denied",
       "rejectAlways": "Always denied",
       "allowedByRoutine": "Allowed by the routine",
@@ -298,6 +300,7 @@
       "allowOnce": "Allow once",
       "allowAlways": "Always allow",
       "allowSession": "Always allow in this session",
+      "allowBotMcp": "Always allow for this Bot",
       "deny": "Deny",
       "touches": "What it touches",
       "more": "{{count}} more",
@@ -306,6 +309,7 @@
         "allowOnce": "Just this once, it will not carry over",
         "allowAlways": "{{agent}} will not ask for this again",
         "allowSession": "{{agent}} will not ask again in this session",
+        "allowBotMcp": "Allowed for this Bot across sessions; revoke in Bot settings",
         "rejectOnce": "{{agent}} was told and will not do it",
         "rejectAlways": "{{agent}} will not ask for this again",
         "cancelled": "The turn ended before an answer",

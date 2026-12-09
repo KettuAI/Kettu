@@ -1,0 +1,956 @@
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { AgentStatus, HostEvent, Project } from '@shared/agent-host'
+import type { AgentId } from '@shared/agents'
+import { DEFAULT_BOT_LIMITS, type Bot, type BotRemoteAnswer, type BotView } from '@shared/bots'
+import { KETTU_ALLOW_BOT_MCP_OPTION_ID } from '@shared/permission-modes'
+import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
+import type { PermissionOption, StopReason, ToolEntry } from '@shared/thread'
+import type { AgentManager } from '../agents'
+import type { PermissionRequest, PromptBlock, SessionTarget } from '../connection'
+import { Diagnostics } from '../diagnostics'
+import type { Projects } from '../projects'
+import type { ScratchFolders } from '../scratch'
+import { SESSION_TIMINGS, SessionManager, type SessionEvents } from '../sessions'
+import { returnedFile, sessionsFile } from '../storage'
+import { BotManager, type BotManagerDeps, type BotSessionBridge } from './manager'
+import {
+  BotTools,
+  REGISTER_PROJECT,
+  REQUEST_BOT_TARGET_ACCESS,
+  UPDATE_BOT,
+  botToolsForRole,
+  isBotToolAllowedForRole,
+  type BotAnswer,
+  type BotTargetAccessAnswer,
+  type BotTargetAccessAsk,
+} from './tools'
+
+const ALLOW_AND_DENY: PermissionOption[] = [
+  { id: 'allow-once', name: 'Allow once', kind: 'allow_once' },
+  { id: 'reject-once', name: 'Deny', kind: 'reject_once' },
+]
+
+function makeHostSettings(): HostSettings {
+  return {
+    locale: 'en',
+    initialSetupDone: true,
+    agents: {},
+    addedAgents: [],
+    disabledAgents: [],
+    proxy: { mode: 'environment' },
+    git: { ...DEFAULT_SETTINGS.git },
+    mcp: { kettu: { off: [] } },
+    marketplace: { mcp: [], skills: [] },
+    startModes: {},
+    idleSessions: DEFAULT_SETTINGS.idleSessions,
+    workflow: DEFAULT_SETTINGS.workflow,
+    startedSessions: DEFAULT_SETTINGS.startedSessions,
+    bots: { maxConcurrent: 6, allowAgentHandoff: true },
+    usage: { fromComputer: false },
+    sessionTitles: true,
+    promptSuggestions: true,
+    continueAfterLimit: true,
+    agentPasswords: false,
+    lightModel: { mode: 'small' },
+    defaultAgent: 'claude-code',
+    computerUse: DEFAULT_SETTINGS.computerUse,
+    downloadService: false,
+  }
+}
+
+function fakeAgentStatus(id: AgentId, name: string): AgentStatus {
+  return {
+    id,
+    name,
+    harnessId: id as AgentStatus['harnessId'],
+    harnessName: name,
+    isDefault: id === 'claude-code',
+    hidden: false,
+    disabled: false,
+    apiKey: null,
+    state: 'ready',
+    version: '1.0.0',
+    package: null,
+    signIn: 'signed-in',
+    authMethods: [],
+    canLogout: false,
+    account: null,
+    limits: [],
+    detail: null,
+    installUrl: null,
+    progress: [],
+    launchCommand: id,
+    binaryOverride: null,
+    binaryCommand: null,
+    update: null,
+    updateCheckedAt: null,
+    updateSkipped: false,
+    task: null,
+    installMethods: [],
+    cli: null,
+    configDir: null,
+    kettuServer: { runs: true, active: true },
+    capabilities: {
+      loadSession: true,
+      listSessions: true,
+      resumeSession: true,
+      closeSession: true,
+      deleteSession: true,
+      forkSession: false,
+      forkAtMessage: false,
+      steering: true,
+      reports: false,
+      context: false,
+      liveContext: false,
+      account: false,
+      mcpHttp: true,
+      prompt: null,
+    },
+  }
+}
+
+function makeMcpPermissionRequest(params: {
+  id: string
+  server: string
+  tool: string
+  rawInput?: Record<string, unknown>
+  elicitation?: PermissionRequest['elicitation']
+}): PermissionRequest {
+  const entry: ToolEntry = {
+    kind: 'tool',
+    id: params.id,
+    title: `mcp__${params.server}__${params.tool}`,
+    toolKind: 'other',
+    status: 'pending',
+    content: [],
+    locations: [],
+    ...(params.rawInput ? { rawInput: JSON.stringify(params.rawInput) } : {}),
+    permission: null,
+    permissionResult: null,
+  }
+  return {
+    toolCallId: `call-${params.id}`,
+    toolEntryId: params.id,
+    options: ALLOW_AND_DENY,
+    mcpTool: {
+      server: params.server,
+      tool: params.tool,
+      ...(params.rawInput ? { rawInput: params.rawInput } : {}),
+    },
+    ...(params.elicitation ? { elicitation: params.elicitation } : {}),
+    output: {
+      patches: [{ op: 'entry.add', entry }],
+      effects: [],
+    },
+  }
+}
+
+function makeSessionBridge(): BotSessionBridge {
+  let seq = 1
+  return {
+    createMainSession: async () => ({ sessionId: `bot-main-${seq++}` }),
+    botMainSessions: () => [],
+    chatSessionState: () => 'missing',
+    sendMessage: async () => {},
+    createWorkSession: async () => ({ sessionId: `bot-work-${seq++}`, branch: null }),
+    stopSession: async () => {},
+    deleteBotSessions: async () => [],
+    markBotContextDirty: () => {},
+    upsertReceiptJob: () => {},
+    addHandoffEntry: () => `handoff-${seq++}`,
+    updateHandoffEntry: () => {},
+    countBotWorkSessions: () => 0,
+    isSessionRunning: () => false,
+    readLatestReply: async () => null,
+    archiveSession: async () => {},
+    deleteSession: async () => {},
+  }
+}
+
+describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction context (#4580)', () => {
+  let tmpDir: string
+  let fakeHome: string
+  const sessionManagers: SessionManager[] = []
+  const botManagers: BotManager[] = []
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(path.join(os.tmpdir(), 'kettu-bot-mcp-'))
+    fakeHome = path.join(tmpDir, 'home')
+    await mkdir(fakeHome, { recursive: true })
+  })
+
+  afterEach(async () => {
+    for (const sm of sessionManagers.splice(0)) {
+      sm.shutdown()
+      await sm.flush()
+    }
+    for (const bm of botManagers.splice(0)) {
+      await bm.dispose()
+    }
+    await rm(tmpDir, { recursive: true, force: true })
+  })
+
+  async function createBotManager(options?: {
+    projects?: Project[]
+    addProject?: (folderPath: string) => Promise<Project>
+  }) {
+    const projectList = options?.projects ?? []
+    const events: HostEvent[] = []
+    const addProject =
+      options?.addProject ??
+      vi.fn(async (folderPath: string): Promise<Project> => {
+        const added: Project = {
+          path: folderPath,
+          name: path.basename(folderPath),
+          missing: false,
+          lastOpenedAt: Date.now(),
+        }
+        projectList.push(added)
+        return added
+      })
+    const deps: BotManagerDeps = {
+      userDataPath: path.join(tmpDir, 'user-data'),
+      platform: process.platform === 'win32' ? 'win32' : 'darwin',
+      homeDir: fakeHome,
+      hostName: () => 'My Mac',
+      locale: () => 'en',
+      settings: () => makeHostSettings(),
+      projects: () => [...projectList],
+      addProject,
+      agents: () => [
+        fakeAgentStatus('claude-code', 'Claude Code'),
+        fakeAgentStatus('codex', 'Codex'),
+      ],
+      sessions: makeSessionBridge(),
+      remote: async (call): Promise<BotRemoteAnswer> => {
+        if (call.kind === 'list_targets') return { ok: true, data: [] }
+        return { ok: true, data: null }
+      },
+      emit: (event) => {
+        events.push(event)
+      },
+      log: () => {},
+    }
+    const manager = new BotManager(deps)
+    await manager.load()
+    botManagers.push(manager)
+    return { manager, projectList, addProject, events }
+  }
+
+  async function createSessionHarness(options: {
+    botManager?: BotManager
+    ownInstructions?: boolean
+    botMainContext?: (botId: string, sessionId: string) => Promise<string | null>
+    promptHandler?: (
+      agentId: AgentId,
+      acpSessionId: string,
+      blocks: PromptBlock[],
+      target: SessionTarget,
+    ) => Promise<{ stopReason: StopReason; tokens: null; models: [] }>
+  }) {
+    const targetsByAcp = new Map<string, SessionTarget>()
+    const prompts: Array<{ agentId: AgentId; acpSessionId: string; text: string }> = []
+    let acpSeq = 1
+
+    const makeRuntime = (agentId: AgentId) => {
+      const connection = {
+        isClosed: false,
+        ownInstructions: options.ownInstructions ?? false,
+        closed: new Promise<void>(() => {}),
+        register: (acpId: string, t: SessionTarget) => {
+          targetsByAcp.set(acpId, t)
+        },
+        unregister: (acpId: string) => {
+          targetsByAcp.delete(acpId)
+        },
+        reopen: () => {},
+        newSession: async () => ({
+          sessionId: `acp-${agentId}-${acpSeq++}`,
+          config: [],
+          commands: [{ name: 'compact', description: 'Compact context' }],
+        }),
+        loadSession: async () => ({
+          config: [],
+          commands: [{ name: 'compact', description: 'Compact context' }],
+        }),
+        setConfigOption: async () => [],
+        setMode: async () => {},
+        prompt: async (acpSessionId: string, blocks: PromptBlock[]) => {
+          const text = blocks.map((b) => (b.type === 'text' ? b.text : '')).join('')
+          prompts.push({ agentId, acpSessionId, text })
+          const target = targetsByAcp.get(acpSessionId)
+          if (options.promptHandler && target) {
+            return options.promptHandler(agentId, acpSessionId, blocks, target)
+          }
+          return { stopReason: 'end_turn' as StopReason, tokens: null, models: [] }
+        },
+        cancel: async () => {},
+        closeSession: async () => {},
+      }
+      return {
+        agentId,
+        init: {
+          version: '1.0.0',
+          capabilities: {
+            loadSession: true,
+            closeSession: true,
+            steering: true,
+            prompt: { image: false, audio: false, embeddedContext: false },
+          },
+        },
+        connection,
+      }
+    }
+
+    const runtimes = new Map<AgentId, ReturnType<typeof makeRuntime>>()
+    const runtimeOf = (agentId: AgentId) => {
+      let rt = runtimes.get(agentId)
+      if (!rt) {
+        rt = makeRuntime(agentId)
+        runtimes.set(agentId, rt)
+      }
+      return rt
+    }
+
+    const sessions = new SessionManager({
+      platform: 'darwin',
+      agents: {
+        has: () => true,
+        isDisabled: () => false,
+        assertEnabled: () => {},
+        runningConfig: () => null,
+        sessionsChanged: () => {},
+        restoreConfig: (_agentId: string, config: unknown[]) => config,
+        status: (agentId: AgentId) => ({
+          capabilities: runtimeOf(agentId).init.capabilities,
+          limits: [],
+        }),
+        whileOpening: (_agentId: string, start: Promise<unknown>) => start,
+        runtime: (agentId: AgentId) => runtimeOf(agentId),
+        ensureReady: async (agentId: AgentId) => runtimeOf(agentId),
+        name: (agentId: AgentId) => (agentId === 'codex' ? 'Codex' : 'Claude Code'),
+        signedIn: () => {},
+        authRequired: () => {},
+        hasContext: () => false,
+        refreshLimits: async () => {},
+      } as unknown as AgentManager,
+      projects: {
+        list: () => [],
+        resolveDirectory: async (folder: string) => folder,
+        add: async () => {},
+      } as unknown as Projects,
+      scratch: { contains: () => false } as unknown as ScratchFolders,
+      file: sessionsFile(path.join(tmpDir, 'sessions'), () => {}),
+      returned: returnedFile(path.join(tmpDir, 'sessions'), () => {}),
+      portOpen: () => false,
+      threads: null,
+      reportsDir: path.join(tmpDir, 'reports'),
+      diagnostics: new Diagnostics(),
+      git: () => null,
+      events: new Proxy({} as SessionEvents, { get: () => () => {} }),
+      settings: () => makeHostSettings(),
+      timings: { ...SESSION_TIMINGS, checkpointMs: 60_000 },
+      botHasMcpToolGrant: options.botManager
+        ? (botId, server, tool) => options.botManager!.hasMcpToolGrant(botId, server, tool)
+        : undefined,
+      grantBotMcpTool: options.botManager
+        ? (botId, server, tool) => options.botManager!.grantMcpTool(botId, server, tool)
+        : undefined,
+      botMainContext: options.botMainContext,
+    })
+    await sessions.load()
+    sessionManagers.push(sessions)
+    return { sessions, targetsByAcp, prompts }
+  }
+
+  async function findToolEntry(
+    sessions: SessionManager,
+    sessionId: string,
+    id: string,
+  ): Promise<ToolEntry> {
+    const snap = await sessions.snapshot(sessionId)
+    const entry = snap.entries.find((e) => e.id === id)
+    if (!entry || entry.kind !== 'tool') throw new Error(`Tool entry ${id} not found`)
+    return entry
+  }
+
+  it('persists Bot-level MCP tool grant on approval, auto-approves across sessions/agents, isolates per Bot & tool, and revokes immediately (#4605)', async () => {
+    const { manager } = await createBotManager()
+    const botA = await manager.create({
+      name: 'Ops Bot',
+      handle: 'ops',
+      agentId: 'claude-code',
+      grants: [],
+    })
+    const botB = await manager.create({
+      name: 'Other Bot',
+      handle: 'other',
+      agentId: 'claude-code',
+      grants: [],
+    })
+
+    const { sessions, targetsByAcp } = await createSessionHarness({ botManager: manager })
+    const workspaceA = path.join(tmpDir, 'ws-a')
+    const workspaceB = path.join(tmpDir, 'ws-b')
+    await mkdir(workspaceA, { recursive: true })
+    await mkdir(workspaceB, { recursive: true })
+
+    const makeBotRecord = (view: BotView, agentId: AgentId): Bot => ({
+      id: view.id,
+      name: view.name,
+      handle: view.handle,
+      description: '',
+      avatar: view.avatar,
+      agentId,
+      model: null,
+      effort: null,
+      grants: [],
+      limits: view.limits,
+      paused: false,
+      mainSessionId: null,
+      createdAt: view.createdAt,
+      updatedAt: view.updatedAt,
+    })
+
+    // Session 1 for Bot A on Claude Code.
+    const { sessionId: s1 } = await sessions.createBotMainSession({
+      bot: makeBotRecord(botA, 'claude-code'),
+      workspaceDir: workspaceA,
+      workspaceScoped: true,
+      title: botA.name,
+    })
+    const target1 = [...targetsByAcp.values()][0]!
+
+    // 1. First call to Magpie routed query tool prompts and offers KETTU_ALLOW_BOT_MCP_OPTION_ID.
+    const req1 = makeMcpPermissionRequest({
+      id: 'tool:1',
+      server: 'magpie',
+      tool: 'call_tool',
+      rawInput: { name: 'yunxiao__get_current_user', arguments: {} },
+    })
+    const answer1Promise = target1.requestPermission(req1, new AbortController().signal)
+    const entry1 = await findToolEntry(sessions, s1, 'tool:1')
+    expect(entry1.permission).not.toBeNull()
+    expect(entry1.permission!.options.some((o) => o.id === KETTU_ALLOW_BOT_MCP_OPTION_ID)).toBe(
+      true,
+    )
+
+    // User clicks "Always allow for this Bot" -> underlying harness receives allow-once AND grant persists on Bot A.
+    await sessions.respond(s1, entry1.permission!.requestId, {
+      optionId: KETTU_ALLOW_BOT_MCP_OPTION_ID,
+    })
+    await expect(answer1Promise).resolves.toEqual({ optionId: 'allow-once' })
+    expect(manager.hasMcpToolGrant(botA.id, 'magpie', 'yunxiao__get_current_user')).toBe(true)
+    expect(manager.hasMcpToolGrant(botB.id, 'magpie', 'yunxiao__get_current_user')).toBe(false)
+
+    // 2. Bot A calling the SAME query tool in a NEW session AND after switching agent (codex) auto-approves immediately!
+    const { sessionId: s2 } = await sessions.createBotMainSession({
+      bot: makeBotRecord(botA, 'codex'),
+      workspaceDir: workspaceA,
+      workspaceScoped: true,
+      title: botA.name,
+    })
+    const target2 = [...targetsByAcp.values()].at(-1)!
+    const req2 = makeMcpPermissionRequest({
+      id: 'tool:2',
+      server: 'magpie',
+      tool: 'call_tool',
+      rawInput: { name: 'yunxiao__get_current_user', arguments: {} },
+    })
+    const answer2 = await target2.requestPermission(req2, new AbortController().signal)
+    expect(answer2).toEqual({ optionId: 'allow-once' })
+    const entry2 = await findToolEntry(sessions, s2, 'tool:2')
+    expect(entry2.permission).toBeNull()
+    expect(entry2.permissionResult).toMatchObject({ kind: 'allow_once', by: 'bot' })
+
+    // 3. Bot A calling a WRITE tool via the same Magpie call_tool still prompts!
+    const reqWrite = makeMcpPermissionRequest({
+      id: 'tool:write',
+      server: 'magpie',
+      tool: 'call_tool',
+      rawInput: { name: 'yunxiao__create_workitem', arguments: { title: 'Prod bug' } },
+    })
+    const writePromise = target2.requestPermission(reqWrite, new AbortController().signal)
+    const entryWrite = await findToolEntry(sessions, s2, 'tool:write')
+    expect(entryWrite.permission).not.toBeNull()
+    expect(entryWrite.permission!.options.some((o) => o.id === KETTU_ALLOW_BOT_MCP_OPTION_ID)).toBe(
+      true,
+    )
+    await sessions.respond(s2, entryWrite.permission!.requestId, { optionId: 'reject-once' })
+    await expect(writePromise).resolves.toEqual({ optionId: 'reject-once' })
+
+    // 4. Bot B calling the same query tool still prompts!
+    const { sessionId: sB } = await sessions.createBotMainSession({
+      bot: makeBotRecord(botB, 'claude-code'),
+      workspaceDir: workspaceB,
+      workspaceScoped: true,
+      title: botB.name,
+    })
+    const targetB = [...targetsByAcp.values()].at(-1)!
+    const reqB = makeMcpPermissionRequest({
+      id: 'tool:b1',
+      server: 'magpie',
+      tool: 'call_tool',
+      rawInput: { name: 'yunxiao__get_current_user', arguments: {} },
+    })
+    const bPromise = targetB.requestPermission(reqB, new AbortController().signal)
+    const entryB = await findToolEntry(sessions, sB, 'tool:b1')
+    expect(entryB.permission).not.toBeNull()
+    await sessions.respond(sB, entryB.permission!.requestId, { optionId: 'reject-once' })
+    await expect(bPromise).resolves.toEqual({ optionId: 'reject-once' })
+
+    // 5. Revoking the grant on Bot A takes effect IMMEDIATELY in already-open session s2!
+    await manager.revokeMcpToolGrant(botA.id, 'magpie', 'yunxiao__get_current_user')
+    expect(manager.hasMcpToolGrant(botA.id, 'magpie', 'yunxiao__get_current_user')).toBe(false)
+    const reqAfterRevoke = makeMcpPermissionRequest({
+      id: 'tool:after-revoke',
+      server: 'magpie',
+      tool: 'call_tool',
+      rawInput: { name: 'yunxiao__get_current_user', arguments: {} },
+    })
+    const afterRevokePromise = target2.requestPermission(
+      reqAfterRevoke,
+      new AbortController().signal,
+    )
+    const entryAfterRevoke = await findToolEntry(sessions, s2, 'tool:after-revoke')
+    expect(entryAfterRevoke.permission).not.toBeNull()
+    await sessions.respond(s2, entryAfterRevoke.permission!.requestId, { optionId: 'reject-once' })
+    await expect(afterRevokePromise).resolves.toEqual({ optionId: 'reject-once' })
+
+    // 6. Safety boundaries: run_code and elicitation NEVER auto-approve and NEVER offer KETTU_ALLOW_BOT_MCP_OPTION_ID.
+    await manager.grantMcpTool(botA.id, 'magpie', 'run_code')
+    const reqRunCode = makeMcpPermissionRequest({
+      id: 'tool:run-code',
+      server: 'magpie',
+      tool: 'run_code',
+      rawInput: { code: 'return 1' },
+    })
+    const runCodePromise = target2.requestPermission(reqRunCode, new AbortController().signal)
+    const entryRunCode = await findToolEntry(sessions, s2, 'tool:run-code')
+    expect(entryRunCode.permission).not.toBeNull()
+    expect(
+      entryRunCode.permission!.options.some((o) => o.id === KETTU_ALLOW_BOT_MCP_OPTION_ID),
+    ).toBe(false)
+    await sessions.respond(s2, entryRunCode.permission!.requestId, { optionId: 'reject-once' })
+    await expect(runCodePromise).resolves.toEqual({ optionId: 'reject-once' })
+
+    await manager.grantMcpTool(botA.id, 'github', 'login')
+    const reqElicit = makeMcpPermissionRequest({
+      id: 'tool:elicit',
+      server: 'github',
+      tool: 'login',
+      elicitation: {
+        kind: 'url',
+        server: 'github',
+        message: 'Sign in to GitHub',
+        url: 'https://github.com/login',
+      },
+    })
+    const elicitPromise = target2.requestPermission(reqElicit, new AbortController().signal)
+    const entryElicit = await findToolEntry(sessions, s2, 'tool:elicit')
+    expect(entryElicit.permission).not.toBeNull()
+    expect(
+      entryElicit.permission!.options.some((o) => o.id === KETTU_ALLOW_BOT_MCP_OPTION_ID),
+    ).toBe(false)
+    await sessions.respond(s2, entryElicit.permission!.requestId, { optionId: 'reject-once' })
+    await expect(elicitPromise).resolves.toEqual({ optionId: 'reject-once' })
+  })
+
+  it('requires explicit user confirmation for register_project even in Full access, blocks unsafe paths, and cleanly promotes folders (#4405)', async () => {
+    const newRepoDir = path.join(fakeHome, 'workspace', 'cloned-repo')
+    const existingProjDir = path.join(fakeHome, 'workspace', 'existing-proj')
+    const regularFile = path.join(fakeHome, 'workspace', 'readme.txt')
+    await mkdir(newRepoDir, { recursive: true })
+    await mkdir(existingProjDir, { recursive: true })
+    await writeFile(regularFile, 'hello')
+
+    const { manager, projectList, addProject } = await createBotManager({
+      projects: [{ path: existingProjDir, name: 'existing-proj', missing: false, lastOpenedAt: 1 }],
+    })
+    // Full access computer grant — register_project MUST STILL require explicit user confirmation!
+    const fullBot = await manager.create({
+      name: 'Full Bot',
+      handle: 'fullbot',
+      agentId: 'claude-code',
+      grants: [
+        { kind: 'computer', hostId: null, level: 'full' },
+        { kind: 'folder', hostId: null, path: newRepoDir, level: 'read' },
+      ],
+    })
+    const limitedBot = await manager.create({
+      name: 'Scoped Bot',
+      handle: 'scopedbot',
+      agentId: 'claude-code',
+      grants: [],
+    })
+
+    // Role visibility: register_project is exposed in bot_main and bot_work, not user/subagent/routine.
+    expect(
+      botToolsForRole({ origin: 'bot_main', isDerived: false }).some(
+        (t) => t.name === REGISTER_PROJECT,
+      ),
+    ).toBe(true)
+    expect(
+      botToolsForRole({ origin: 'bot_work', isDerived: false }).some(
+        (t) => t.name === REGISTER_PROJECT,
+      ),
+    ).toBe(true)
+    expect(isBotToolAllowedForRole(REGISTER_PROJECT, { origin: 'user', isDerived: false })).toBe(
+      false,
+    )
+    expect(isBotToolAllowedForRole(REGISTER_PROJECT, { origin: 'routine', isDerived: false })).toBe(
+      false,
+    )
+
+    // Unsafe paths are strictly rejected before showing any confirmation card.
+    for (const badPath of [
+      '/',
+      '/etc',
+      fakeHome,
+      path.join(tmpDir, 'user-data'),
+      'relative/path',
+      path.join(fakeHome, 'workspace', '..', 'escape'),
+      path.join(fakeHome, 'workspace', 'does-not-exist'),
+      regularFile,
+    ]) {
+      const inspected = await manager.inspectRegisterProject({
+        botId: fullBot.id,
+        path: badPath,
+        reason: 'test',
+      })
+      expect(inspected.kind).toBe('denied')
+    }
+
+    // Already-registered project returns already_registered without asking.
+    const already = await manager.inspectRegisterProject({
+      botId: fullBot.id,
+      path: existingProjDir,
+      reason: 'already there',
+    })
+    expect(already.kind).toBe('already_registered')
+
+    // Verify SessionManager.answerBotTargetAccess enforces registerProjectOnly & promotedProject cleanly.
+    const { sessions } = await createSessionHarness({ botManager: manager })
+    const wsDir = path.join(tmpDir, 'ws-reg')
+    await mkdir(wsDir, { recursive: true })
+    const { sessionId: regSessionId } = await sessions.createBotMainSession({
+      bot: {
+        id: fullBot.id,
+        name: fullBot.name,
+        handle: fullBot.handle,
+        description: '',
+        avatar: fullBot.avatar,
+        agentId: 'claude-code',
+        model: null,
+        effort: null,
+        grants: fullBot.grants,
+        limits: fullBot.limits,
+        paused: false,
+        mainSessionId: null,
+        createdAt: fullBot.createdAt,
+        updatedAt: fullBot.updatedAt,
+      },
+      workspaceDir: wsDir,
+      workspaceScoped: true,
+      title: fullBot.name,
+    })
+    const cardCheck = await manager.inspectRegisterProject({
+      botId: fullBot.id,
+      path: newRepoDir,
+      reason: 'Check SessionManager enforcement',
+    })
+    expect(cardCheck.kind).toBe('ask')
+    if (cardCheck.kind !== 'ask') throw new Error('expected ask')
+    const askedOnSession = sessions.botTargetAccessAsked(regSessionId, cardCheck.card, 60_000)
+    expect(askedOnSession).not.toBeNull()
+    expect(sessions.pendingBotTargetAsks(fullBot.id)).toEqual([
+      expect.objectContaining({ entryId: askedOnSession!.entryId, registerProjectOnly: true }),
+    ])
+    // Reject allow_once and reject allow_permanent without registerProject: true on registerProjectOnly cards!
+    expect(() =>
+      sessions.answerBotTargetAccess(
+        regSessionId,
+        askedOnSession!.entryId,
+        'allow_once',
+        'selected_projects',
+        [cardCheck.card.requestedProjectPath!],
+      ),
+    ).toThrow(/project/i)
+    expect(() =>
+      sessions.answerBotTargetAccess(
+        regSessionId,
+        askedOnSession!.entryId,
+        'allow_permanent',
+        'selected_projects',
+        [cardCheck.card.requestedProjectPath!],
+      ),
+    ).toThrow(/project/i)
+    // Accept allow_permanent with registerProject: true -> resolves with promotedProject: true!
+    sessions.answerBotTargetAccess(
+      regSessionId,
+      askedOnSession!.entryId,
+      'allow_permanent',
+      'selected_projects',
+      [cardCheck.card.requestedProjectPath!],
+      undefined,
+      'full',
+      true,
+    )
+    await expect(askedOnSession!.answer).resolves.toMatchObject({
+      decision: 'allow_permanent',
+      promotedProject: true,
+    })
+
+    // Wire BotTools to test full confirmation card flow (decline + confirm + folder promotion).
+    let pendingAnswer: ((answer: BotTargetAccessAnswer) => void) | null = null
+    const asks: BotTargetAccessAsk[] = []
+    const tools = new BotTools({
+      list: () => manager.list(),
+      get: (id) => manager.get(id),
+      findByHandle: async (h) => {
+        const found = manager.findByHandle(h)
+        return found ? manager.get(found.id) : null
+      },
+      create: (d) => manager.create(d),
+      update: (id, c) => manager.update(id, c),
+      delete: (id) => manager.delete(id),
+      inspectTargetAccess: (p) => manager.inspectTargetAccess(p),
+      inspectRegisterProject: (p) => manager.inspectRegisterProject(p),
+      applyTargetAccessGrant: (p) => manager.applyTargetAccessGrant(p),
+      workOf: (id) => manager.workOf(id),
+      handoff: vi.fn(),
+      countSessions: () => 0,
+      allowAgentHandoff: () => true,
+      botIdOfSession: (sid) => (sid === 's-full' ? fullBot.id : limitedBot.id),
+      sessionAgent: () => 'claude-code',
+      agents: () => [fakeAgentStatus('claude-code', 'Claude Code')],
+      ask: () => ({ entryId: 'c1', answer: new Promise<BotAnswer>(() => {}) }),
+      settle: () => {},
+      askTargetAccess: (_sid, ask) => {
+        asks.push(ask)
+        return {
+          entryId: `ta-${asks.length}`,
+          answer: new Promise<BotTargetAccessAnswer>((resolve) => {
+            pendingAnswer = resolve
+          }),
+        }
+      },
+    })
+
+    // 1. Even with Full access computer grant, register_project MUST ask and wait for user!
+    const declinedCall = tools.call({ sessionId: 's-full', project: tmpDir }, REGISTER_PROJECT, {
+      path: newRepoDir,
+      reason: 'Newly cloned repository for upcoming PRs',
+    })
+    await vi.waitFor(() => expect(asks).toHaveLength(1))
+    expect(asks[0]).toMatchObject({
+      botId: fullBot.id,
+      hostId: null,
+      requestedFolder: true,
+      registerProjectOnly: true,
+    })
+    // User declines -> projects.add is NOT called and grants remain untouched.
+    pendingAnswer!({ decision: 'decline' })
+    const declinedRes = await declinedCall
+    expect(declinedRes.structuredContent).toMatchObject({
+      outcome: 'decline',
+      promotedProject: false,
+    })
+    expect(addProject).not.toHaveBeenCalled()
+    expect(projectList.some((p) => p.path === newRepoDir)).toBe(false)
+
+    // 2. User confirms -> registers project, inherits Full computer grant, and drops stale folder grant!
+    const approvedCall = tools.call({ sessionId: 's-full', project: tmpDir }, REGISTER_PROJECT, {
+      path: newRepoDir,
+      reason: 'Newly cloned repository for upcoming PRs',
+    })
+    await vi.waitFor(() => expect(asks).toHaveLength(2))
+    pendingAnswer!({
+      decision: 'allow_permanent',
+      projectMode: 'selected_projects',
+      projectPaths: [asks[1]!.requestedProjectPath!],
+      level: 'full',
+      promotedProject: true,
+    })
+    const approvedRes = await approvedCall
+    expect(approvedRes.structuredContent).toMatchObject({
+      outcome: 'allow_permanent',
+      promotedProject: true,
+      level: 'full',
+    })
+    expect(addProject).toHaveBeenCalledTimes(1)
+    const updatedFullBot = await manager.get(fullBot.id)
+    expect(updatedFullBot.grants).toEqual([{ kind: 'computer', hostId: null, level: 'full' }])
+
+    // 3. Scoped Bot without a computer grant using request_bot_target_access with "Add as project & allow":
+    const anotherDir = path.join(fakeHome, 'workspace', 'another-repo')
+    await mkdir(anotherDir, { recursive: true })
+    const promoteCall = tools.call(
+      { sessionId: 's-limited', project: tmpDir },
+      REQUEST_BOT_TARGET_ACCESS,
+      {
+        hostId: null,
+        projectPath: anotherDir,
+        level: 'commands',
+        reason: 'Need worktree access to build this repo',
+      },
+    )
+    await vi.waitFor(() => expect(asks).toHaveLength(3))
+    expect(asks[2]).toMatchObject({
+      botId: limitedBot.id,
+      hostId: null,
+      requestedFolder: true,
+    })
+    expect(asks[2]!.registerProjectOnly).toBeUndefined()
+    pendingAnswer!({
+      decision: 'allow_permanent',
+      projectMode: 'selected_projects',
+      projectPaths: [asks[2]!.requestedProjectPath!],
+      level: 'write',
+      promotedProject: true,
+    })
+    const promoteRes = await promoteCall
+    expect(promoteRes.structuredContent).toMatchObject({
+      outcome: 'allow_permanent',
+      promotedProject: true,
+      level: 'write',
+    })
+    expect(addProject).toHaveBeenCalledTimes(2)
+    const updatedLimitedBot = await manager.get(limitedBot.id)
+    expect(updatedLimitedBot.grants).toEqual([
+      expect.objectContaining({
+        kind: 'project',
+        hostId: null,
+        level: 'write',
+      }),
+    ])
+
+    // 4. update_bot refuses agent-proposed mcp_tool grants and preserves existing user-approved ones.
+    await manager.grantMcpTool(limitedBot.id, 'magpie', 'yunxiao__get_current_user')
+    const refusedMcpProposal = await tools.call(
+      { sessionId: 's-limited', project: tmpDir },
+      UPDATE_BOT,
+      {
+        bot: limitedBot.id,
+        grants: [{ kind: 'mcp_tool', server: 'magpie', tool: 'yunxiao__delete_issue' }],
+      },
+    )
+    expect(refusedMcpProposal.isError).toBe(true)
+
+    let changeResolve: ((a: BotAnswer) => void) | null = null
+    const updateTools = new BotTools({
+      list: () => manager.list(),
+      get: (id) => manager.get(id),
+      findByHandle: async () => null,
+      create: (d) => manager.create(d),
+      update: (id, c) => manager.update(id, c),
+      delete: (id) => manager.delete(id),
+      workOf: async () => [],
+      handoff: vi.fn(),
+      countSessions: () => 0,
+      allowAgentHandoff: () => true,
+      botIdOfSession: () => limitedBot.id,
+      sessionAgent: () => 'claude-code',
+      agents: () => [fakeAgentStatus('claude-code', 'Claude Code')],
+      ask: () => ({
+        entryId: 'upd-1',
+        answer: new Promise<BotAnswer>((resolve) => {
+          changeResolve = resolve
+        }),
+      }),
+      settle: () => {},
+    })
+    const updCall = updateTools.call({ sessionId: 's-limited', project: tmpDir }, UPDATE_BOT, {
+      bot: limitedBot.id,
+      grants: [{ kind: 'computer', hostId: null, level: 'read' }],
+    })
+    await vi.waitFor(() => expect(changeResolve).not.toBeNull())
+    changeResolve!({ decision: 'confirm' })
+    await updCall
+    expect(manager.hasMcpToolGrant(limitedBot.id, 'magpie', 'yunxiao__get_current_user')).toBe(true)
+  })
+
+  it('re-injects refreshed Bot context on the next turn after bot_main compaction and keeps /compact pure (#4580)', async () => {
+    let contextSeq = 0
+    const workspaceDir = path.join(tmpDir, 'bot-compact-ws')
+    await mkdir(workspaceDir, { recursive: true })
+
+    let triggerCompactionOnPrompt = false
+    const { sessions, prompts } = await createSessionHarness({
+      ownInstructions: true,
+      botMainContext: async () =>
+        `<kettu-bot-context version="${++contextSeq}">Role + Memory dir + Active work</kettu-bot-context>`,
+      promptHandler: async (_agentId, _acpSessionId, _blocks, target) => {
+        if (triggerCompactionOnPrompt) {
+          triggerCompactionOnPrompt = false
+          target.apply({
+            patches: [
+              {
+                op: 'entry.add',
+                entry: {
+                  kind: 'compaction',
+                  id: `compact:${prompts.length}`,
+                  status: 'completed',
+                  summary: 'Compacted earlier conversation',
+                },
+              },
+            ],
+            effects: [],
+          })
+        }
+        return { stopReason: 'end_turn', tokens: null, models: [] }
+      },
+    })
+
+    const bot: Bot = {
+      id: 'bot-compact-1',
+      name: 'Memory Bot',
+      handle: 'membot',
+      description: '',
+      avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
+      agentId: 'claude-code',
+      model: null,
+      effort: null,
+      grants: [],
+      limits: { ...DEFAULT_BOT_LIMITS },
+      paused: false,
+      mainSessionId: null,
+      createdAt: 1000,
+      updatedAt: 1000,
+    }
+    const { sessionId } = await sessions.createBotMainSession({
+      bot,
+      workspaceDir,
+      workspaceScoped: true,
+      title: bot.name,
+    })
+
+    // Turn 1: regular message (ownInstructions=true means harness owns initial instructions).
+    await sessions.prompt(sessionId, [{ type: 'text', text: 'First question' }])
+    await vi.waitFor(() => expect(prompts).toHaveLength(1))
+    expect(prompts[0]!.text).toBe('First question')
+
+    // Turn 2: manual /compact — must go as pure `/compact` with no suffix or prefix, and mark bot context dirty!
+    const contextCallsBeforeCompact = contextSeq
+    triggerCompactionOnPrompt = true
+    await sessions.prompt(sessionId, [{ type: 'text', text: '/compact' }])
+    await vi.waitFor(() => expect(prompts).toHaveLength(2))
+    expect(prompts[1]!.text).toBe('/compact')
+
+    // Turn 3: next user turn after compaction MUST re-inject freshly-fetched `<kettu-bot-context>`!
+    await sessions.prompt(sessionId, [{ type: 'text', text: 'Continue after compact' }])
+    await vi.waitFor(() => expect(prompts).toHaveLength(3))
+    expect(prompts[2]!.text).toContain(
+      `<kettu-bot-context version="${contextCallsBeforeCompact + 1}">`,
+    )
+    expect(prompts[2]!.text).toContain('Continue after compact')
+
+    // Turn 4: subsequent turn does NOT redundantly re-inject bot context!
+    await sessions.prompt(sessionId, [{ type: 'text', text: 'Normal follow-up' }])
+    await vi.waitFor(() => expect(prompts).toHaveLength(4))
+    expect(prompts[3]!.text).toBe('Normal follow-up')
+  })
+})

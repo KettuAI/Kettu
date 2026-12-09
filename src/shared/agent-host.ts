@@ -3572,6 +3572,8 @@ export interface HostContract {
       projectPaths?: string[]
       /** A lower level than the card asked for; the card's level when absent. */
       level?: BotGrantLevel
+      /** When true with `allow_permanent` on an unregistered local folder, registers it as a sidebar project. */
+      registerProject?: boolean
     }
     result: void
   }

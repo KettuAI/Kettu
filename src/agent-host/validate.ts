@@ -5829,6 +5829,16 @@ export function createValidators(platform: Platform): Validators {
           projectPaths.push(item.trim())
         }
       }
+      let registerProject: boolean | undefined
+      if (o.registerProject !== undefined) {
+        if (typeof o.registerProject !== 'boolean') {
+          throw invalidParams('registerProject must be a boolean')
+        }
+        registerProject = o.registerProject
+      }
+      if (registerProject === true && decision !== 'allow_permanent') {
+        throw invalidParams('registerProject requires decision allow_permanent')
+      }
       if (
         decision !== 'decline' &&
         (projectMode ?? 'selected_projects') === 'selected_projects' &&
@@ -5843,6 +5853,7 @@ export function createValidators(platform: Platform): Validators {
         ...(projectMode === undefined ? {} : { projectMode }),
         ...(projectPaths === undefined ? {} : { projectPaths }),
         ...(o.level === undefined ? {} : { level: grantLevel(o.level) }),
+        ...(registerProject === undefined ? {} : { registerProject }),
       }
     },
     'sessions.undoMemory': (params) => {

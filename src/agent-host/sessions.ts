@@ -68,6 +68,7 @@ import {
   captureTaskPermissionFromConfig,
   CODEX_COLLABORATION_OPTION_ID,
   effectiveModeOf,
+  KETTU_ALLOW_BOT_MCP_OPTION_ID,
   KETTU_ALLOW_SESSION_OPTION_ID,
   modeOptionIdFor,
   resolveInheritedParentMode,
@@ -78,6 +79,7 @@ import {
   type TaskPermissionPolicy,
   type WorkflowPermissionMode,
 } from '@shared/permission-modes'
+import { resolveBotMcpToolTarget } from '@shared/bot-mcp-grants'
 import { resolveHarnessCapabilities } from '@shared/harness-capabilities'
 import { LOCALES } from '@shared/locale'
 import { PROMPT_BYTES, promptShare } from '@shared/attachments'
@@ -1025,6 +1027,8 @@ export interface BotWorkPermissionSnapshot {
   reason: BotWorkPermissionReason
   /** True when the request requires explicit user approval and the Bot must not self-approve it. */
   requiresUser: boolean
+  /** Resolved concrete MCP tool `(server, tool)` when Kettu could identify one unambiguously. */
+  mcpTool?: { server: string; tool: string }
 }
 
 export interface SessionManagerDeps {
@@ -1166,6 +1170,10 @@ export interface SessionManagerDeps {
   botReadRoots?(botId: string, sessionId: string): string[]
   /** Extra local folders explicitly granted write/commands/full access to a Bot. */
   botWriteRoots?(botId: string, sessionId: string): string[]
+  /** Whether this Bot currently holds a persistent MCP tool grant for `(server, tool)`. */
+  botHasMcpToolGrant?(botId: string, server: string, tool: string): boolean
+  /** Persists a concrete MCP tool grant on this Bot after explicit user approval. */
+  grantBotMcpTool?(botId: string, server: string, tool: string): Promise<boolean | void>
   /** Brings an archived chat back as one of its Bot's chats; false when no Bot keeps it. */
   restoreBotChat?(sessionId: string): Promise<boolean>
   /** Returns the hidden `<kettu-bot-context>` system block for one of a Bot's chats. */
@@ -1385,6 +1393,13 @@ interface PendingRequest {
   sessionAllow?: {
     allowOnceId: string
     action: SessionAlwaysAllowAction
+  }
+  /** Kettu-synthesized Bot-scoped persistent MCP tool authorization metadata when offered. */
+  botMcpAllow?: {
+    botId: string
+    server: string
+    tool: string
+    allowOnceId: string
   }
   answer(answer: PermissionAnswer): void
 }
@@ -7119,6 +7134,7 @@ export class SessionManager {
     projectPaths?: string[],
     device?: FromDevice,
     level?: BotGrantLevel,
+    registerProject?: boolean,
   ): void {
     const record = this.recordOf(sessionId)
     const live = this.live.get(sessionId)
@@ -7157,6 +7173,16 @@ export class SessionManager {
       this.settleBotTargetAccess(sessionId, entryId, { decision: 'decline' }, device)
       return
     }
+    const promote = registerProject === true
+    if (
+      promote &&
+      (decision !== 'allow_permanent' || entry.requestedFolder !== true || entry.hostId !== null)
+    ) {
+      throw invalidParams('Only an unregistered local folder can be added as a project.')
+    }
+    if (entry.registerProjectOnly === true && (!promote || decision !== 'allow_permanent')) {
+      throw invalidParams('Confirming this card requires adding the folder as a project.')
+    }
     // A plain folder's card grants that folder alone, whatever the answer names.
     const folder = entry.requestedFolder === true ? entry.requestedProjectPath : null
     const resolvedMode: BotHostProjectMode = folder
@@ -7182,7 +7208,13 @@ export class SessionManager {
     this.settleBotTargetAccess(
       sessionId,
       entryId,
-      { decision, projectMode: resolvedMode, projectPaths: resolvedPaths, level: allowed },
+      {
+        decision,
+        projectMode: resolvedMode,
+        projectPaths: resolvedPaths,
+        level: allowed,
+        ...(promote ? { promotedProject: true as const } : {}),
+      },
       device,
     )
   }
@@ -7227,6 +7259,7 @@ export class SessionManager {
           hostName: entry.hostName,
           level: entry.level ?? 'read',
           expiresAt: entry.expiresAt,
+          ...(entry.registerProjectOnly ? { registerProjectOnly: true as const } : {}),
         })
       }
       for (const id of live.thread.order) {
@@ -7281,6 +7314,7 @@ export class SessionManager {
                 projectMode: answer.projectMode,
                 projectPaths: answer.projectPaths,
                 ...(answer.level ? { level: answer.level } : {}),
+                ...(answer.promotedProject ? { promotedProject: true as const } : {}),
               }
             : { decision: answer.decision }
         this.emit(live, [
@@ -12487,6 +12521,10 @@ export class SessionManager {
     // A compacted context lost what went ahead of a prompt, so the next prompt sends it again.
     if (!live.replaying && output.patches.some((patch) => compacted(live.thread, patch))) {
       live.compactedSinceBaseline = true
+      // 压缩完成后标记 Bot 主对话上下文为脏，确保下一轮自动重新注入角色、记忆目录与活跃工作摘要，防止失忆。
+      if (live.record.origin === 'bot_main') {
+        this.dirtyBotContextSessions.add(live.id)
+      }
       // 压缩完成后旧前缀缓存已重建，清除已冻结的系统提示词前缀快照，以便后续重连按最新状态重新生成。
       if (live.record.promptPrefixSnapshot) {
         delete live.record.promptPrefixSnapshot
@@ -20034,16 +20072,27 @@ export class SessionManager {
       const botMentionGuidance = mentionHandles
         ? await this.botMentionGuidanceFor(live, mentionHandles)
         : null
+      const botContext =
+        live.record.origin === 'bot_main' &&
+        !opensWithCommand(resolved.wire) &&
+        this.dirtyBotContextSessions.has(live.id)
+          ? await this.botMainContextFor(live.id, live.record)
+          : null
       if (!live.turn || live.turn.ended || !live.connection) return queueAtFront()
       // Ensure the prior reply segment is closed before starting the new user turn.
       if (live.turn && !live.turn.ended && !live.turn.settledByWait) {
         this.emitWaitingTurnEnd(live, live.turn, this.now())
       }
-      const steerWire: PromptBlock[] = botMentionGuidance
-        ? [{ type: 'text', text: `${botMentionGuidance}\n\n` }, ...resolved.wire]
-        : resolved.wire
+      let steerWire: PromptBlock[] = resolved.wire
+      if (botContext) {
+        steerWire = [{ type: 'text', text: `${botContext}\n\n` }, ...steerWire]
+      }
+      if (botMentionGuidance) {
+        steerWire = [{ type: 'text', text: `${botMentionGuidance}\n\n` }, ...steerWire]
+      }
       const outcome = await live.connection.steer(live.record.acpSessionId, steerWire)
       if (outcome === 'promptRequired') return queueAtFront()
+      if (botContext) this.dirtyBotContextSessions.delete(live.id)
       const now = this.now()
       // A follow-up sent while idle waiting on background work begins a new turn rather than
       // steering mid-reply, so it is emitted as a normal user entry (not `steered: true`).
@@ -20256,15 +20305,25 @@ export class SessionManager {
     const botMentionGuidance = mentionHandles
       ? await this.botMentionGuidanceFor(live, mentionHandles)
       : null
+    const botContext =
+      live.record.origin === 'bot_main' &&
+      !opensWithCommand(resolved.wire) &&
+      this.dirtyBotContextSessions.has(live.id)
+        ? await this.botMainContextFor(live.id, live.record)
+        : null
     if (!live.turn || live.turn.ended || !live.connection) {
       throw new HostError('busy', t('session.noTurn'))
     }
     if (fromWaiting && live.turn && !live.turn.ended && !live.turn.settledByWait) {
       this.emitWaitingTurnEnd(live, live.turn, this.now())
     }
-    const steerWire: PromptBlock[] = botMentionGuidance
-      ? [{ type: 'text', text: `${botMentionGuidance}\n\n` }, ...resolved.wire]
-      : resolved.wire
+    let steerWire: PromptBlock[] = resolved.wire
+    if (botContext) {
+      steerWire = [{ type: 'text', text: `${botContext}\n\n` }, ...steerWire]
+    }
+    if (botMentionGuidance) {
+      steerWire = [{ type: 'text', text: `${botMentionGuidance}\n\n` }, ...steerWire]
+    }
     let outcome
     try {
       outcome = await live.connection.steer(live.record.acpSessionId, steerWire)
@@ -20278,6 +20337,7 @@ export class SessionManager {
       if (canSend(live.thread.session.status)) this.drainQueue(live)
       return false
     }
+    if (botContext) this.dirtyBotContextSessions.delete(live.id)
     const now = this.now()
     const steered: ThreadEntry = {
       kind: 'user',
@@ -26005,6 +26065,7 @@ export class SessionManager {
     requestId: string,
     tool: ToolEntry | undefined,
     permission: NonNullable<ToolEntry['permission']>,
+    mcpTool?: { server: string; tool: string } | null,
   ): BotWorkPermissionSnapshot | null {
     const bot = live.record.bot
     if (!bot) return null
@@ -26073,6 +26134,7 @@ export class SessionManager {
       permission,
       reason,
       requiresUser,
+      ...(mcpTool ? { mcpTool } : {}),
     }
   }
 
@@ -26383,6 +26445,53 @@ export class SessionManager {
     // (enabled via Full access or clicking "Always allow in this session"). Never auto-approves
     // plans, questions, MCP elicitations, non-blocking cards, or destructive requests.
     const gateEntry = live.thread.byId[request.toolEntryId]
+    const isBotSession = Boolean(
+      live.record.bot && (live.record.origin === 'bot_main' || live.record.origin === 'bot_work'),
+    )
+    const isPlainToolGate =
+      request.plan === undefined &&
+      !request.elicitation &&
+      !request.questions &&
+      !request.nonBlocking &&
+      !(gateEntry?.kind === 'tool' && gateEntry.question !== undefined)
+    // Bot-level persistent MCP tool grant check (#4605): checks live Bot grants before prompting
+    // across open/new sessions and agent switches. Elicitations, opaque code-exec, and destructive
+    // requests are never auto-approved.
+    const botMcpTool =
+      isBotSession && isPlainToolGate
+        ? resolveBotMcpToolTarget({
+            ...(request.mcpTool ? { mcpTool: request.mcpTool } : {}),
+            ...(gateEntry?.kind === 'tool'
+              ? {
+                  title: gateEntry.title,
+                  toolKind: gateEntry.toolKind,
+                  rawInput: gateEntry.rawInput,
+                }
+              : {}),
+          })
+        : null
+    if (
+      botMcpTool &&
+      live.record.bot &&
+      request.risk !== 'destructive' &&
+      this.deps.botHasMcpToolGrant?.(live.record.bot.botId, botMcpTool.server, botMcpTool.tool)
+    ) {
+      const allowOnce = request.options.find((option) => option.kind === 'allow_once')
+      if (allowOnce) {
+        this.emit(live, [
+          {
+            op: 'entry.update',
+            id: request.toolEntryId,
+            changes: {
+              permission: null,
+              permissionResult: { optionId: allowOnce.id, kind: 'allow_once', by: 'bot' },
+            },
+          },
+        ])
+        this.touch(live.id)
+        return Promise.resolve({ optionId: allowOnce.id })
+      }
+    }
     if (
       live.sessionAlwaysAllow &&
       live.routineScope === null &&
@@ -26493,6 +26602,26 @@ export class SessionManager {
       else nextOptions.unshift(sessionOption)
       options = nextOptions
     }
+    const allowOnceForBotMcp =
+      botMcpTool && live.record.bot && computedRisk !== 'destructive'
+        ? (request.options.find((option) => option.kind === 'allow_once') ?? null)
+        : null
+    if (botMcpTool && live.record.bot && allowOnceForBotMcp) {
+      const botMcpOption: PermissionOption = {
+        id: KETTU_ALLOW_BOT_MCP_OPTION_ID,
+        name: t('permission.allowBotMcp'),
+        kind: 'allow_always',
+        description: t('permission.allowBotMcpDescription', {
+          server: botMcpTool.server,
+          tool: botMcpTool.tool,
+        }),
+      }
+      const nextOptions = [...options]
+      const allowIdx = nextOptions.findIndex((option) => option.kind === 'allow_once')
+      if (allowIdx >= 0) nextOptions.splice(allowIdx + 1, 0, botMcpOption)
+      else nextOptions.unshift(botMcpOption)
+      options = nextOptions
+    }
     return new Promise<PermissionAnswer>((resolve, reject) => {
       const onAbort = (): void => {
         this.settlePermission(live, requestId, 'withdrawn')
@@ -26510,6 +26639,16 @@ export class SessionManager {
         nonBlocking: request.nonBlocking === true,
         ...(sessionAllowAction && allowOnceForSession
           ? { sessionAllow: { allowOnceId: allowOnceForSession.id, action: sessionAllowAction } }
+          : {}),
+        ...(botMcpTool && live.record.bot && allowOnceForBotMcp
+          ? {
+              botMcpAllow: {
+                botId: live.record.bot.botId,
+                server: botMcpTool.server,
+                tool: botMcpTool.tool,
+                allowOnceId: allowOnceForBotMcp.id,
+              },
+            }
           : {}),
         answer: (answer) => {
           signal.removeEventListener('abort', onAbort)
@@ -26587,6 +26726,7 @@ export class SessionManager {
             requestId,
             tool,
             createdPermission,
+            botMcpTool,
           )
           if (snapshot) this.deps.botWorkPermissionRequested?.(snapshot)
         }
@@ -26842,6 +26982,7 @@ export class SessionManager {
     let given: PermissionAnswer
     const form = pending.elicitation?.kind === 'form' ? pending.elicitation : null
     let sessionAllow: PendingRequest['sessionAllow']
+    let botMcpAllow: PendingRequest['botMcpAllow']
     if ('answers' in answer) {
       if (!pending.questions) throw invalidParams(`Request ${requestId} asks no questions`)
       result = questionsResult(pending.questions, answer.answers, device)
@@ -26885,6 +27026,9 @@ export class SessionManager {
       if (optionId === KETTU_ALLOW_SESSION_OPTION_ID && pending.sessionAllow) {
         sessionAllow = pending.sessionAllow
         given = { optionId: pending.sessionAllow.allowOnceId }
+      } else if (optionId === KETTU_ALLOW_BOT_MCP_OPTION_ID && pending.botMcpAllow) {
+        botMcpAllow = pending.botMcpAllow
+        given = { optionId: pending.botMcpAllow.allowOnceId }
       } else {
         given = note ? { optionId, note } : { optionId }
       }
@@ -26936,6 +27080,44 @@ export class SessionManager {
             ])
           }
         })
+        .finally(() => {
+          pending.answer(given)
+          if (pending.outsideTurn) this.afterAnswer(live)
+          if (live.pendingInterSession.length > 0 && this.blockingWaitingCount(live) === 0) {
+            this.scheduleInterSessionDelivery(live, true)
+          }
+          this.touch(live.id)
+        })
+    }
+    if (botMcpAllow && this.deps.grantBotMcpTool) {
+      const { botId, server, tool, allowOnceId } = botMcpAllow
+      return this.deps
+        .grantBotMcpTool(botId, server, tool)
+        .then(
+          () => undefined,
+          (error: unknown) => {
+            this.deps.diagnostics.log(
+              'warn',
+              `Session ${live.id} could not persist Bot MCP tool grant ${server} · ${tool} for ${botId}: ${agentError(error).message}`,
+            )
+            // Reflect truthfully on the folded card that only this single request was allowed.
+            if (this.live.get(live.id) === live) {
+              this.emit(live, [
+                {
+                  op: 'entry.update',
+                  id: pending.toolEntryId,
+                  changes: {
+                    permissionResult: {
+                      ...result,
+                      optionId: allowOnceId,
+                      kind: 'allow_once',
+                    },
+                  },
+                },
+              ])
+            }
+          },
+        )
         .finally(() => {
           pending.answer(given)
           if (pending.outsideTurn) this.afterAnswer(live)
@@ -29089,14 +29271,24 @@ export class SessionManager {
     const fromWaiting = live.thread.session.waitingBackground === true
     const wireContent = this.interSessionWireContent(batch)
     const resolved = await this.resolveAttachments(live, wireContent)
+    const botContext =
+      live.record.origin === 'bot_main' &&
+      !opensWithCommand(resolved.wire) &&
+      this.dirtyBotContextSessions.has(live.id)
+        ? await this.botMainContextFor(live.id, live.record)
+        : null
     if (!live.turn || live.turn.ended || !live.connection) return 'promptRequired'
     if (fromWaiting && !live.turn.settledByWait) {
       this.emitWaitingTurnEnd(live, live.turn, this.now())
     }
-    const outcome = await live.connection.steer(live.record.acpSessionId, resolved.wire, {
+    const steerWire: PromptBlock[] = botContext
+      ? [{ type: 'text', text: `${botContext}\n\n` }, ...resolved.wire]
+      : resolved.wire
+    const outcome = await live.connection.steer(live.record.acpSessionId, steerWire, {
       interSession: true,
     })
     if (outcome === 'promptRequired') return 'promptRequired'
+    if (botContext) this.dirtyBotContextSessions.delete(live.id)
     const batchIds = new Set(batch.map((item) => item.id))
     live.pendingInterSession = live.pendingInterSession.filter((item) => !batchIds.has(item.id))
     const now = this.now()

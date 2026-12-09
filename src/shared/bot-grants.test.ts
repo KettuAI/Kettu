@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
+  addBotMcpToolGrant,
+  authorizedHostsFromGrants,
   botTurnLevel,
   botWorktreeForLevel,
   callerLevelOfRank,
@@ -7,13 +9,18 @@ import {
   grantLevelForTarget,
   grantNotHeldBy,
   grantsFromAuthorizedHosts,
+  hasBotMcpToolGrant,
+  highestGrantLevel,
+  mcpToolGrantsOf,
   minGrantLevel,
   normalizeBotGrants,
+  removeBotMcpToolGrant,
   scopeOfLevel,
   sshGrantsAt,
   widerGrantIndices,
 } from './bot-grants'
 import {
+  isBotGrant,
   resolveAuthorizedTarget,
   type BotAuthorizedHost,
   type BotGrant,
@@ -346,5 +353,64 @@ describe('wider grant detection for Bot-proposed create_bot cards', () => {
         remoteHost,
       ]),
     ).toMatchObject({ ok: false, code: 'dangerous_path' })
+  })
+})
+
+describe('Bot MCP tool grants (#4605)', () => {
+  it('validates, normalizes, adds, checks, and removes concrete mcp_tool grants', () => {
+    expect(isBotGrant({ kind: 'mcp_tool', server: 'magpie', tool: 'yunxiao__get_user' })).toBe(true)
+    expect(
+      isBotGrant({ kind: 'mcp_tool', server: 'magpie', tool: 'yunxiao__get_user', grantedAt: 100 }),
+    ).toBe(true)
+    expect(isBotGrant({ kind: 'mcp_tool', server: '', tool: 'get_user' })).toBe(false)
+    expect(isBotGrant({ kind: 'mcp_tool', server: 'magpie', tool: 'yunxiao__*' })).toBe(false)
+    expect(isBotGrant({ kind: 'mcp_tool', server: '*', tool: 'get_user' })).toBe(false)
+    expect(isBotGrant({ kind: 'mcp_tool', server: 'magpie', tool: 'get_user', extra: true })).toBe(
+      false,
+    )
+
+    const normalized = normalizeBotGrants([
+      { kind: 'mcp_tool', server: ' magpie ', tool: ' yunxiao__get_user ', grantedAt: 100 },
+      { kind: 'mcp_tool', server: 'magpie', tool: 'yunxiao__get_user', grantedAt: 200 },
+      { kind: 'mcp_tool', server: 'github', tool: 'list_issues' },
+      { kind: 'mcp_tool', server: 'magpie', tool: '*' },
+    ])
+    expect(normalized).toEqual([
+      { kind: 'mcp_tool', server: 'magpie', tool: 'yunxiao__get_user', grantedAt: 200 },
+      { kind: 'mcp_tool', server: 'github', tool: 'list_issues' },
+    ])
+
+    expect(hasBotMcpToolGrant(normalized, 'magpie', 'yunxiao__get_user')).toBe(true)
+    expect(hasBotMcpToolGrant(normalized, 'magpie', 'yunxiao__create_workitem')).toBe(false)
+    expect(mcpToolGrantsOf(normalized)).toHaveLength(2)
+
+    const added = addBotMcpToolGrant(normalized, {
+      server: 'linear',
+      tool: 'get_issue',
+      grantedAt: 300,
+    })
+    expect(hasBotMcpToolGrant(added, 'linear', 'get_issue')).toBe(true)
+    const removed = removeBotMcpToolGrant(added, 'magpie', 'yunxiao__get_user')
+    expect(hasBotMcpToolGrant(removed, 'magpie', 'yunxiao__get_user')).toBe(false)
+    expect(hasBotMcpToolGrant(removed, 'linear', 'get_issue')).toBe(true)
+
+    // mcp_tool grants never leak into place levels or authorizedHosts.
+    expect(authorizedHostsFromGrants(removed)).toEqual([])
+    expect(highestGrantLevel(removed)).toBeNull()
+    expect(
+      grantLevelForTarget(removed, [], { hostId: null, path: '/app', source: 'project' }, 'darwin'),
+    ).toBeNull()
+
+    // Proposer check flags unheld mcp_tool grants.
+    expect(
+      grantNotHeldBy({ kind: 'mcp_tool', server: 'linear', tool: 'get_issue' }, removed, 'darwin'),
+    ).toBe(false)
+    expect(
+      grantNotHeldBy(
+        { kind: 'mcp_tool', server: 'magpie', tool: 'yunxiao__get_user' },
+        removed,
+        'darwin',
+      ),
+    ).toBe(true)
   })
 })

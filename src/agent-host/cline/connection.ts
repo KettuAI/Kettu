@@ -32,7 +32,7 @@ import { messageStream, RpcClosed, RpcError, RpcPeer } from '../codex/rpc'
 import type { HostedContext } from '../driver'
 import { t } from '../i18n'
 import type { MapperContext, MapperOutput } from '../session-updates'
-import { SessionMapper, tokenTotals } from './mapper'
+import { mcpTool, SessionMapper, tokenTotals } from './mapper'
 import { configOptions, currentModel, settingsChange, type Choices } from './options'
 import {
   ERROR,
@@ -799,6 +799,7 @@ export class ClineConnection implements AgentConnection {
     if (!session || !target) return { approved: false }
     const asking = this.asking(session, signal)
     try {
+      const mcpOrigin = mcpTool(params.toolName)
       const answer = await target.requestPermission(
         {
           toolCallId: params.toolCallId,
@@ -814,6 +815,15 @@ export class ClineConnection implements AgentConnection {
             { id: OPTION.always, name: t('cline.permission.allowAlways'), kind: 'allow_always' },
             { id: OPTION.reject, name: t('dsh.permission.reject'), kind: 'reject_once' },
           ],
+          ...(mcpOrigin
+            ? {
+                mcpTool: {
+                  server: mcpOrigin.server,
+                  tool: mcpOrigin.tool,
+                  rawInput: params.input,
+                },
+              }
+            : {}),
         },
         asking.signal,
       )

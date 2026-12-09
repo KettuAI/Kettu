@@ -14,7 +14,7 @@ import {
   type GrantedBotSessionRow,
   type SessionMentionRef,
 } from '@shared/bot-session-mentions'
-import type { BotView } from '@shared/bots'
+import { isBotPlaceGrant, type BotView } from '@shared/bots'
 import type { Platform } from '@shared/platform'
 import { botHost, host } from '@renderer/lib/host'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
@@ -185,7 +185,7 @@ export function useBotGrantedSessions(
   const untitledLabel = t('mentions.untitledSession')
 
   const hasGrants = Boolean(
-    bot && Array.isArray(bot.grants) && bot.grants.some((g) => g.kind !== 'ssh'),
+    bot && Array.isArray(bot.grants) && bot.grants.some((g) => isBotPlaceGrant(g)),
   )
 
   const rows = useMemo<GrantedBotSessionRow[]>(() => {
@@ -198,7 +198,7 @@ export function useBotGrantedSessions(
     let selfHostId: string | null = null
     if (botHomeHostId !== null && hostsStatus?.hosts) {
       for (const grant of grants) {
-        if (grant.kind !== 'ssh' && grant.hostId !== null && !knownRemoteIds.has(grant.hostId)) {
+        if (isBotPlaceGrant(grant) && grant.hostId !== null && !knownRemoteIds.has(grant.hostId)) {
           selfHostId = grant.hostId
           break
         }

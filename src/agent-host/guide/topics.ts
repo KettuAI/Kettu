@@ -726,7 +726,10 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
       'read-only, read-write files, read-write + commands or full access, and Kettu-held SSH ' +
       'servers at read-only or exec. A session runs at the lower of its grant and who asked. ' +
       'When a target is not granted, `start_session` or `request_bot_target_access` asks the ' +
-      'user with a card (Deny, Just this once, Add to grants).\n' +
+      'user with a card (Deny, Just this once, Add to grants, or Add as project & allow for an ' +
+      'unregistered local folder). To propose registering a newly created or cloned local folder ' +
+      'as a sidebar project, call `register_project`, which ALWAYS waits for an explicit ' +
+      'confirmation card even in Full access mode.\n' +
       '- A Bot work session with write access automatically isolates in a git worktree (ignoring ' +
       '`worktree: false`). In multi-repo projects with more than 8 repositories, pass `repositories` ' +
       '(relative or full paths) to `start_session` to pick which sub-repositories to include.\n' +

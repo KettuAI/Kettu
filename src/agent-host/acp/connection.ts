@@ -204,6 +204,7 @@ import {
 } from './agy-store'
 import { AgySwarm, stripAgySwarmDeadHint } from './agy-swarm'
 import { inferSwarmWorkerRole } from '@shared/swarm'
+import { mcpCallOf } from '@shared/mcp-call'
 import {
   AGY_TRANSIENT_NOT_FOUND_CONTINUE_PROMPT,
   AgyNotFoundRetryState,
@@ -212,6 +213,7 @@ import {
 import { addModels, PromptChain, steersAgy, type ChainAnswer } from './agy-steering'
 import {
   agyAutoAllowed,
+  agyMcpOrigin,
   agyPlanUpdate,
   fromAgy,
   inWholeFile,
@@ -1023,6 +1025,53 @@ export class AcpConnection implements AgentConnection {
           if (insertAt >= 0) options.splice(insertAt + 1, 0, sessionOption)
           else options.unshift(sessionOption)
         }
+        const resolvedMcpTool = (():
+          { server: string; tool: string; rawInput?: unknown } | undefined => {
+          const origin = agyMcpOrigin(asked)
+          if (origin) {
+            return {
+              server: origin.server,
+              tool: origin.tool,
+              ...(asked.rawInput !== undefined ? { rawInput: asked.rawInput } : {}),
+            }
+          }
+          const rawName = (asked as { name?: unknown }).name
+          const name = typeof rawName === 'string' ? rawName.trim() : ''
+          const claudeCall =
+            mcpCallOf(name) ??
+            (typeof toolCall.title === 'string' ? mcpCallOf(toolCall.title) : null)
+          if (claudeCall && claudeCall.direct) {
+            return {
+              server: claudeCall.server,
+              tool: claudeCall.tool,
+              ...(asked.rawInput !== undefined ? { rawInput: asked.rawInput } : {}),
+            }
+          }
+          if (this.agy && name.startsWith('mcp_')) {
+            const rest = name.slice(4)
+            const knownServers = [
+              ...(this.autoAllowed.get(ctx.params.sessionId)?.byServer.keys() ?? []),
+            ].sort((a, b) => b.length - a.length)
+            for (const server of knownServers) {
+              if (rest.startsWith(`${server}_`) && rest.length > server.length + 1) {
+                return {
+                  server,
+                  tool: rest.slice(server.length + 1),
+                  ...(asked.rawInput !== undefined ? { rawInput: asked.rawInput } : {}),
+                }
+              }
+            }
+            const split = rest.indexOf('_')
+            if (split > 0 && split < rest.length - 1) {
+              return {
+                server: rest.slice(0, split),
+                tool: rest.slice(split + 1),
+                ...(asked.rawInput !== undefined ? { rawInput: asked.rawInput } : {}),
+              }
+            }
+          }
+          return undefined
+        })()
         this.agyWait?.onCardStart(ctx.params.sessionId)
         this.ompWait?.onCardStart(ctx.params.sessionId)
         let answer: PermissionAnswer
@@ -1033,6 +1082,7 @@ export class AcpConnection implements AgentConnection {
               toolEntryId: entryId,
               output,
               options,
+              ...(resolvedMcpTool ? { mcpTool: resolvedMcpTool } : {}),
               ...(agyDecision?.action === 'ask'
                 ? {
                     risk: agyDecision.risk,
