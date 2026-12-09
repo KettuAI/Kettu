@@ -1611,6 +1611,16 @@
     "cancel": "Don't continue",
     "cancelFailed": "Couldn't stop the continuation"
   },
+  "limitReached": {
+    "title": "{{limit}} limit reached",
+    "resets": "Resets {{time}}",
+    "note": "Another agent can carry on in this session.",
+    "noteNoSwitch": "Wait for the limit to reset, or view usage across your accounts.",
+    "switchAgent": "Switch agent",
+    "viewUsage": "View usage",
+    "noOtherAgent": "No other available agents to switch to",
+    "heldOutside": "Release this session from the terminal before switching agents"
+  },
   "thread": {
     "label": "Thread",
     "olderFailed": "Couldn't load earlier messages",

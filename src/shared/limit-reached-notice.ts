@@ -1,0 +1,286 @@
+// Pure logic for the thread-end "plan limit reached" notice card:
+// resolves whether an exhausted window currently holds back a session, formats future reset times,
+// and determines whether switching to another agent is available from the card.
+
+import type { LastTurn, PlanLimit, SessionSummary } from './agent-host'
+import { limitsForModel, modelOptionForValue, resetTimeText } from './plan-limits'
+import type {
+  AgentId,
+  ConfigOption,
+  PendingSessionProvider,
+  SessionProviderView,
+  SessionStatus,
+} from './thread'
+
+export type LimitNoticeSessionOrigin = SessionSummary['origin']
+
+export interface SessionLimitNoticeInput {
+  /** Session lifecycle status. */
+  status: SessionStatus
+  /** Idle-waiting on background tasks presents as stopped between turns. */
+  waitingBackground?: boolean
+  /** Session origin; subagents and bot work sessions do not show a user-facing switch card. */
+  origin: LimitNoticeSessionOrigin
+  /** Live config options from the thread session, if loaded. */
+  config?: readonly ConfigOption[]
+  /** Fallback model id from the session summary when `config` lacks a model option. */
+  summaryModel?: string | null
+  /** Newest plan-limit readings for the session's current agent. */
+  limits?: readonly PlanLimit[]
+  /** Last turn outcome from the session summary. */
+  lastTurn?: LastTurn | null
+  /** Active custom model provider bound to this session, if any. */
+  provider?: SessionProviderView | null
+  /** Pending custom model provider switch, if any. */
+  pendingProvider?: PendingSessionProvider | null
+  /** Account label of the current agent (e.g. "Claude Max"), if known. */
+  accountLabel?: string | null
+  /** Display name of the current agent, used when no account label is available. */
+  agentName: string
+  /** True once the user has picked another agent to take over on the next message. */
+  hasPendingSwitch?: boolean
+  /** True when the session's agent was removed or disabled and must be replaced. */
+  mustSwitch?: boolean
+  /** True when the session or its project is archived. */
+  archived?: boolean
+  /** True when the session's host is offline. */
+  away?: boolean
+  /** True when the session's worktree metadata is corrupted and read-only. */
+  unreadableWorktree?: boolean
+  /** True when the container page locks messaging (such as a paused Bot). */
+  locked?: boolean
+  /** Current timestamp in ms. */
+  now: number
+}
+
+export interface ResolvedLimitReachedNotice {
+  /** Whether the notice came from a live quota reading or the last failed turn fallback. */
+  source: 'live' | 'last_turn'
+  /** Window identifier (e.g. `five_hour`, `seven_day`, `seven_day_opus`). */
+  window: PlanLimit['window']
+  /** Fallback window label reported by the agent (e.g. "5-hour", "Weekly"). */
+  label: string
+  /** Account or agent label shown under the card title. */
+  account: string
+  /** Epoch ms when the window resets, or null when unknown. */
+  resetsAt: number | null
+  /** Scheduled auto-continue timestamp from `lastTurn` when still in the future. */
+  continuesAt: number | null
+}
+
+export interface SwitchAgentCandidate {
+  id: AgentId
+  registered?: boolean
+  disabled?: boolean
+  hidden?: boolean
+  /** Whether this agent can be started/chosen in the agent switcher. */
+  startable: boolean
+}
+
+export interface SwitchAgentAvailabilityInput {
+  status: SessionStatus
+  waitingBackground?: boolean
+  origin: LimitNoticeSessionOrigin
+  currentAgentId: AgentId
+  candidates: readonly SwitchAgentCandidate[]
+  /** False while this host's agents have not finished loading yet. */
+  agentsLoaded?: boolean
+  heldOutside?: boolean
+  archived?: boolean
+  away?: boolean
+  unreadableWorktree?: boolean
+  locked?: boolean
+}
+
+export type SwitchAgentBlockedReason =
+  'unavailable_session' | 'held_outside' | 'running' | 'loading_agents' | 'no_other_agent'
+
+export type SwitchAgentAvailability =
+  | { available: true; alternativeCount: number }
+  | { available: false; reason: SwitchAgentBlockedReason; alternativeCount: 0 }
+
+function validFutureTime(at: number | null | undefined, now: number): number | null {
+  return typeof at === 'number' && Number.isFinite(at) && at > now ? at : null
+}
+
+function firstNonEmpty(...values: (string | null | undefined)[]): string {
+  for (const value of values) {
+    if (typeof value === 'string') {
+      const trimmed = value.trim()
+      if (trimmed.length > 0) return trimmed
+    }
+  }
+  return ''
+}
+
+function isIdleStatus(status: SessionStatus, waitingBackground?: boolean): boolean {
+  return (
+    status === 'ready' ||
+    status === 'closed' ||
+    (status === 'running' && waitingBackground === true)
+  )
+}
+
+function isActiveReachedLimit(limit: PlanLimit, now: number): boolean {
+  if (limit.extraUsage) return false
+  if (limit.resetsAt !== null && (!Number.isFinite(limit.resetsAt) || limit.resetsAt <= now)) {
+    return false
+  }
+  const used = limit.usedPercent !== null ? Math.round(limit.usedPercent) : -1
+  return limit.state === 'reached' || used >= 100
+}
+
+/**
+ * Resolves the reached plan-limit notice to display at the end of a session thread.
+ * Prefers live plan-limit readings matching the session's active model (picking the reached window
+ * that resets last), and falls back to `lastTurn` when the latest turn failed with `reason: 'limit'`
+ * and no fresher live reading has cleared or covered that window.
+ */
+export function resolveLimitReachedNotice(
+  input: SessionLimitNoticeInput,
+): ResolvedLimitReachedNotice | null {
+  if (
+    input.archived ||
+    input.away ||
+    input.unreadableWorktree ||
+    input.locked ||
+    input.hasPendingSwitch ||
+    input.mustSwitch
+  ) {
+    return null
+  }
+  if (input.origin === 'subagent' || input.origin === 'bot_work') return null
+  if (!isIdleStatus(input.status, input.waitingBackground)) return null
+  // Sessions routed through a custom model provider are not blocked by official subscription limits.
+  const effectiveProvider = input.pendingProvider
+    ? input.pendingProvider.provider
+    : (input.provider ?? null)
+  if (effectiveProvider) return null
+
+  const configModel = input.config?.find((o) => o.category === 'model' && o.type === 'select')
+  const model = configModel ?? modelOptionForValue(undefined, input.summaryModel)
+  const liveLimits = input.limits ?? []
+  const modelLiveLimits = limitsForModel(liveLimits, model)
+
+  const resetsOrder = (limit: PlanLimit): number => limit.resetsAt ?? Infinity
+  const liveReached = modelLiveLimits
+    .filter((limit) => isActiveReachedLimit(limit, input.now))
+    .sort((a, b) => resetsOrder(b) - resetsOrder(a))[0]
+
+  const continuesAt =
+    input.lastTurn?.reason === 'limit'
+      ? validFutureTime(input.lastTurn.continuesAt, input.now)
+      : null
+
+  if (liveReached) {
+    return {
+      source: 'live',
+      window: liveReached.window,
+      label: liveReached.label,
+      account: firstNonEmpty(input.accountLabel, input.agentName),
+      resetsAt: validFutureTime(liveReached.resetsAt, input.now),
+      continuesAt,
+    }
+  }
+
+  const lastTurn = input.lastTurn
+  if (lastTurn?.reason !== 'limit' || !lastTurn.limit) return null
+
+  const turnLimit = lastTurn.limit
+  if (
+    turnLimit.resetsAt !== null &&
+    (!Number.isFinite(turnLimit.resetsAt) || turnLimit.resetsAt <= input.now)
+  ) {
+    return null
+  }
+
+  const synthetic: PlanLimit = {
+    window: turnLimit.window,
+    label: turnLimit.label,
+    usedPercent: 100,
+    resetsAt: turnLimit.resetsAt,
+    state: 'reached',
+    observedAt: lastTurn.endedAt,
+  }
+  if (limitsForModel([synthetic], model).length === 0) return null
+
+  const coveredByExtraUsage = liveLimits.some(
+    (limit) =>
+      limit.window === turnLimit.window &&
+      limit.extraUsage === true &&
+      (limit.resetsAt === null || limit.resetsAt > input.now),
+  )
+  if (coveredByExtraUsage) return null
+
+  // A strictly newer live reading for this model with no reached windows means the quota recovered.
+  const latestObservedAt = modelLiveLimits.reduce<number | null>(
+    (max, limit) => (max === null || limit.observedAt > max ? limit.observedAt : max),
+    null,
+  )
+  if (latestObservedAt !== null && latestObservedAt > lastTurn.endedAt) return null
+
+  return {
+    source: 'last_turn',
+    window: turnLimit.window,
+    label: turnLimit.label,
+    account: firstNonEmpty(input.accountLabel, turnLimit.account, input.agentName),
+    resetsAt: validFutureTime(turnLimit.resetsAt, input.now),
+    continuesAt,
+  }
+}
+
+/**
+ * Formats a future reset timestamp for the limit-reached card in `locale`.
+ * Returns null when the timestamp is missing, invalid, or already at/past `now`.
+ */
+export function formatLimitResetTime(
+  resetsAt: number | null | undefined,
+  now: number,
+  locale: string,
+): string | null {
+  const future = validFutureTime(resetsAt, now)
+  if (future === null) return null
+  return resetTimeText(future, now, locale)
+}
+
+/**
+ * Determines whether the "Switch agent" action on the limit-reached card can be used right now,
+ * and counts how many startable alternative agents exist on the session's host.
+ */
+export function evaluateSwitchAgentAvailability(
+  input: SwitchAgentAvailabilityInput,
+): SwitchAgentAvailability {
+  if (
+    input.origin === 'subagent' ||
+    input.origin === 'bot_work' ||
+    input.archived ||
+    input.away ||
+    input.unreadableWorktree ||
+    input.locked
+  ) {
+    return { available: false, reason: 'unavailable_session', alternativeCount: 0 }
+  }
+  if (input.heldOutside) {
+    return { available: false, reason: 'held_outside', alternativeCount: 0 }
+  }
+  if (!isIdleStatus(input.status, input.waitingBackground)) {
+    return { available: false, reason: 'running', alternativeCount: 0 }
+  }
+
+  const alternativeCount = input.candidates.filter(
+    (candidate) =>
+      candidate.id !== input.currentAgentId &&
+      candidate.registered !== false &&
+      !candidate.disabled &&
+      !candidate.hidden &&
+      candidate.startable,
+  ).length
+
+  if (alternativeCount > 0) {
+    return { available: true, alternativeCount }
+  }
+  if (input.agentsLoaded === false) {
+    return { available: false, reason: 'loading_agents', alternativeCount: 0 }
+  }
+  return { available: false, reason: 'no_other_agent', alternativeCount: 0 }
+}

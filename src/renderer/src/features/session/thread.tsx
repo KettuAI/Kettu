@@ -45,6 +45,7 @@ import { TurnStepsGroup } from './entries/turn-steps-group'
 import { resetTurnStepsExpanded } from './entries/turn-steps-model'
 import { FindInSession } from './find/find-in-session'
 import { JumpToLatest } from './jump-to-latest'
+import { LimitReachedNotice } from './limit-reached-notice'
 import { MessageOutline } from './outline/message-outline'
 import { RevealTarget } from './outline/reveal-target'
 import { hoverReply } from './reply-hover'
@@ -600,6 +601,7 @@ export const Thread = memo(function Thread({
   agentName,
   working,
   commenting,
+  locked = false,
 }: {
   sessionId: string
   projectPath: string
@@ -608,6 +610,8 @@ export const Thread = memo(function Thread({
   working: boolean
   /** The session has a composer, which takes comments on passages. */
   commenting: boolean
+  /** The enclosing page locks messaging (such as a paused Bot). */
+  locked?: boolean
 }) {
   const { t } = useTranslation('session')
   const autoCollapseAfterTurn = useSettingsStore(
@@ -1254,6 +1258,7 @@ export const Thread = memo(function Thread({
                   <SwarmReceiptCard sessionId={sessionId} snapshot={swarmSnapshot} />
                 </div>
               )}
+              <LimitReachedNotice sessionId={sessionId} agentName={agentName} locked={locked} />
               <BotLastSyncLine sessionId={sessionId} />
               <ReplyMarks
                 sessionId={sessionId}

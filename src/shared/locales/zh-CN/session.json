@@ -1551,6 +1551,16 @@
     "cancel": "不继续",
     "cancelFailed": "没能取消自动继续"
   },
+  "limitReached": {
+    "title": "{{limit}}限额已用完",
+    "resets": "{{time}} 重置",
+    "note": "可以换一个智能体在这个会话里继续。",
+    "noteNoSwitch": "可等待限额重置，或打开用量查看各账号额度。",
+    "switchAgent": "换智能体",
+    "viewUsage": "查看用量",
+    "noOtherAgent": "暂无其他可切换的智能体",
+    "heldOutside": "请先在终端结束接管后再切换智能体"
+  },
   "thread": {
     "label": "对话",
     "olderFailed": "无法加载更早的消息",
