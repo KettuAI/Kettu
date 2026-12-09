@@ -2,6 +2,7 @@
 // the host's key and the settings, starts the hosts and stops them in order. It alone writes the
 // settings, so a change from the CLI comes through the control socket and applies at once.
 
+import { OWN_RELAY_SYNC_BACKEND_ID, type ConfigSyncBackendOption } from '@shared/config-sync'
 import { bundleForDevice, ReportShelf } from '@shared/log/report-bundle'
 import { chmod, readdir, rm } from 'node:fs/promises'
 import os from 'node:os'
@@ -24,18 +25,27 @@ import {
 import type { DiagnosticsStatus } from '@shared/remote/host-admin'
 import { matchLocale, resolveLocale } from '@shared/locale'
 import type { MarketAccount } from '@shared/market-publish'
+import { parsePluginSyncBackendId } from '@shared/plugin-sync'
+import { PLUGIN_THEMES_FILE } from '@shared/plugin-themes'
 import { addressKey, MAX_OWN_ADDRESSES, parsePort } from '@shared/remote/address'
 import { PUSH_URL, PUSH_URL_ENV, pushUrlFrom } from '@shared/remote/push'
-import { RELAY_TOKENS_FEATURE, RELAY_URL, RELAY_URL_ENV, relayUrlFrom } from '@shared/remote/relay'
+import {
+  RELAY_TOKENS_FEATURE,
+  RELAY_URL,
+  RELAY_URL_ENV,
+  SYNC_FEATURE,
+  relayUrlFrom,
+} from '@shared/remote/relay'
 import {
   RELAY_LINK_ENV,
   parseRelayLink,
   type OwnRelayCheck,
   type OwnRelayInput,
 } from '@shared/remote/own-relay'
+import { BUILTIN_THEME_ID } from '@shared/themes'
 import { useOwnRelay } from '../main/own-relay'
 import { loadAccessKey, saveAccessKey } from '../main/remote-identity'
-import { checkRelayHere } from '../remote-host/relay-net'
+import { checkRelayHere, createPinnedRelayFetch } from '../remote-host/relay-net'
 import type { HostAdmin } from '../main/host-admin'
 import { Account, NotSignedIn } from '../main/account'
 import { accountBaseUrl, AccountApi, clientInfo, DAEMON_CLIENT } from '../main/account/service'
@@ -47,6 +57,12 @@ import { MarketKeys, marketKeysFile } from '../main/market-keys'
 import { SshAuditLog, sshAuditFile } from '../main/ssh-audit'
 import { SshSecretsStore, sshSecretsFile } from '../main/ssh-secrets'
 import { SshVault, sshVaultFile } from '../main/ssh-vault'
+import { KettuCloudSyncBackend } from '../main/sync/cloud-backend'
+import { DesktopLocalSyncAdapter } from '../main/sync/local-adapter'
+import { PluginSyncStorageBackend } from '../main/sync/plugin-backend'
+import { ConfigSyncService } from '../main/sync/service'
+import { ThemeCatalog } from '../main/theme-catalog'
+import { readPluginThemes, readThemeFolder, readThemeSources, ThemeStore } from '../main/themes'
 import { installDiscoveredMcp } from '../main/mcp-install'
 import { watchClockJump } from '../main/clock-jump'
 import { RelayFeatures, RelayToken, readRelayFeatures } from '../main/relay-token'
@@ -201,11 +217,21 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
   await prepareDataFolder(options.dataPath)
   let stopping = false
   let hosts: Hosts | null = null
+  let configSync: ConfigSyncService | null = null
   let debugPorts: DebugPortsFile | null = null
 
   const starting = (): Hosts => {
     if (!hosts) throw new ControlError('unavailable', 'The daemon is starting')
     return hosts
+  }
+  const runSyncAction = async <T>(run: (service: ConfigSyncService) => Promise<T>): Promise<T> => {
+    if (!configSync) throw new ControlError('unavailable', 'Cloud sync is starting')
+    try {
+      return await run(configSync)
+    } catch (error) {
+      if (error instanceof ControlError) throw error
+      throw new ControlError('unavailable', error instanceof Error ? error.message : String(error))
+    }
   }
   // Set once the settings and the keys are read: checks the owner's relay and switches to it.
   let ownRelay: ((input: OwnRelayInput) => Promise<OwnRelayCheck>) | null = null
@@ -450,6 +476,22 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       if (!status) throw new ControlError('unavailable', 'Agent host is not ready yet')
       return status
     },
+    'sync.status': () => runSyncAction((service) => service.getState()),
+    'sync.init': () => runSyncAction((service) => service.enableFresh()),
+    'sync.restore': ({ recoveryCode }) =>
+      runSyncAction((service) => service.restoreWithRecoveryCode(recoveryCode)),
+    'sync.handoff': (params) =>
+      runSyncAction((service) => service.requestKeyHandoff(params?.targetHostId)),
+    'sync.now': () => runSyncAction((service) => service.syncNow()),
+    'sync.setEnabled': ({ enabled }) => runSyncAction((service) => service.setEnabled(enabled)),
+    'sync.setDomain': ({ domain, enabled }) =>
+      runSyncAction((service) => service.setDomainEnabled(domain, enabled)),
+    'sync.setBackend': ({ backendId }) => runSyncAction((service) => service.setBackend(backendId)),
+    'sync.setAutoTrustHandoff': ({ enabled }) =>
+      runSyncAction((service) => service.setAutoTrustKeyHandoff(enabled)),
+    'sync.setRequireExecutableGate': ({ enabled }) =>
+      runSyncAction((service) => service.setRequireExecutableGate(enabled)),
+    'sync.reset': () => runSyncAction((service) => service.resetCloudVault()),
     'ssh.setup': async ({ device }) => {
       const running = starting()
       // Throws while nothing listens, before the device is added.
@@ -588,6 +630,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         hosts?.accountChanged()
         hosts?.settingsChanged(new Set(['remote']))
         hosts?.marketAccountChanged()
+        void configSync?.onAccountChanged()
       },
       log: accountLog,
     })
@@ -793,6 +836,10 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       log.info(`Device ${device.id} joined (${via})`)
     },
     relayUnauthorized: (token) => relayToken?.unauthorized(token),
+    syncPeerNotified: (notification) => configSync?.handleIncomingPeerNotification(notification),
+    syncHandoffConfirm: (prompt) => configSync?.handleIncomingKeyHandoffConfirm(prompt),
+    pluginSyncBackendsChanged: () => void configSync?.onPluginBackendsChanged(),
+    ownRelayCapsChanged: () => void configSync?.onAccountChanged(),
   })
   hosts = running
   if (account) {
@@ -824,6 +871,140 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       },
     })
   const updaterFetch = proxiedFetch(() => settings.get().proxy, options.env)
+  const themesDir = path.join(options.dataPath, 'themes')
+  const sourcesFile = path.join(options.dataPath, 'theme-sources.json')
+  const pluginThemesFile = path.join(options.dataPath, PLUGIN_THEMES_FILE)
+  const themes = new ThemeStore(
+    await readThemeFolder(themesDir),
+    await readThemeSources(sourcesFile),
+    await readPluginThemes(pluginThemesFile),
+    BUILTIN_THEME_ID,
+    {
+      dir: themesDir,
+      sourcesFile,
+      pluginFile: pluginThemesFile,
+      catalog: new ThemeCatalog(updaterFetch),
+      // The daemon has no window to show a theme in; each device shows the one it chose.
+      select: () => {},
+      changed: () => admin?.themesChanged(themes.hostThemes()),
+    },
+  )
+  const configSyncLog = createLogger('config-sync')
+  const resolvedDaemonDeviceId =
+    (await loadAccountDeviceId(options.dataPath, (message) => configSyncLog.warn(message)).catch(
+      () => undefined,
+    )) ?? os.hostname()
+  const configSyncFetch = ((input: string | URL | Request, init?: RequestInit) => {
+    const url =
+      typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+    return updaterFetch(url, init ?? {})
+  }) as typeof fetch
+  const configSyncAccessToken = async (): Promise<string | null> => {
+    if (!signedIn() || !account) return null
+    return (await account.currentToken().catch(() => null))?.token ?? null
+  }
+  const ownRelaySyncConfig = () => {
+    const { ownRelayEnabled, ownRelay } = settings.get().remote
+    if (!ownRelayEnabled || !ownRelay?.url || !accessKey) return null
+    const features = running.ownRelayFeatures(ownRelay.url, ownRelay.pin)
+    if (!features || !features.includes(SYNC_FEATURE)) return null
+    return {
+      url: ownRelay.url,
+      pin: ownRelay.pin,
+      supportsSync: true,
+      getAccessKey: async () => accessKey,
+      fetch: createPinnedRelayFetch(ownRelay.pin),
+    }
+  }
+  configSync = new ConfigSyncService({
+    userDataPath: options.dataPath,
+    getDeviceId: () => resolvedDaemonDeviceId,
+    getDeviceName: hostName,
+    getAccountStatus: () =>
+      account?.status() ?? { state: 'signed-out', reason: null, failure: null },
+    isCloudEnabled: () => settings.get().cloud.enabled,
+    getAccessToken: configSyncAccessToken,
+    ...(accountBase ? { accountBaseUrl: accountBase } : {}),
+    identityCipher: NO_SYSTEM_ENCRYPTION,
+    adapter: new DesktopLocalSyncAdapter({
+      userDataPath: options.dataPath,
+      settings,
+      themes,
+      sshVault,
+      marketKeys,
+      sshSecrets,
+      ownRelayKey: {
+        read: async () => accessKey,
+        write: async (key) => {
+          if (key) {
+            await saveAccessKey(options.dataPath, NO_SYSTEM_ENCRYPTION, key)
+            accessKey = key
+          } else {
+            accessKey = null
+          }
+          running.relayChanged()
+        },
+      },
+      agentHost: {
+        readSnapshot: () => running.readConfigSyncSnapshot(),
+        applyChanges: (request) => running.applyConfigSyncChanges(request),
+      },
+      log: configSyncLog,
+    }),
+    getOwnRelaySyncConfig: ownRelaySyncConfig,
+    listPluginBackends: (): ConfigSyncBackendOption[] =>
+      running.listPluginSyncBackends().map((backend) => ({
+        id: backend.id,
+        name: backend.name,
+        kind: 'plugin',
+        pluginId: backend.pluginId,
+        ...(backend.description ? { description: backend.description } : {}),
+        requiresPro: false,
+      })),
+    createBackend: (backendId) => {
+      if (backendId === 'kettu-cloud') {
+        if (!accountBase) throw new Error('Account service URL is not configured')
+        return new KettuCloudSyncBackend({
+          accountUrl: accountBase,
+          getAccessToken: configSyncAccessToken,
+          deviceId: resolvedDaemonDeviceId,
+          fetch: configSyncFetch,
+        })
+      }
+      if (backendId === OWN_RELAY_SYNC_BACKEND_ID) {
+        const own = ownRelaySyncConfig()
+        if (!own) {
+          throw new Error('Self-hosted relay sync backend is not available or lacks sync support')
+        }
+        return new KettuCloudSyncBackend({
+          id: OWN_RELAY_SYNC_BACKEND_ID,
+          syncBaseUrl: `${own.url.replace(/\/+$/, '')}/v1/sync`,
+          getAccessToken: own.getAccessKey,
+          deviceId: resolvedDaemonDeviceId,
+          fetch: own.fetch,
+        })
+      }
+      if (parsePluginSyncBackendId(backendId)) {
+        return new PluginSyncStorageBackend({
+          backendId,
+          invoke: (call) => running.invokePluginSyncBackend(call),
+        })
+      }
+      throw new Error(`Unsupported sync storage backend: ${backendId}`)
+    },
+    listOnlinePeers: () => running.onlinePeers(),
+    sendPeerNotification: (notification) => running.sendSyncPeerNotification(notification),
+    requestRemoteKeyHandoff: (params) => running.requestSyncKeyHandoff(params),
+    answerRemoteKeyHandoffConfirm: (confirmId, approved, masterKeyBase64) =>
+      running.answerSyncKeyHandoffConfirm(confirmId, approved, masterKeyBase64),
+    fetch: configSyncFetch,
+    log: configSyncLog,
+  })
+  running.onHostsChanged(() => configSync?.onOnlinePeersChanged())
+  configSync.onChange((state) => admin?.syncChanged(state))
+  void configSync.start().catch((error: unknown) => {
+    configSyncLog.warn(`Daemon config sync init failed: ${String(error)}`)
+  })
   const updater = new DaemonUpdater({
     version: options.version,
     bundleDir: options.bundleDir,
@@ -848,6 +1029,8 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     marketKeys,
     sshVault,
     sshAudit,
+    themes,
+    sync: configSync,
     useOwnRelay: useOwn,
     updates: updater,
     runningWork: () => collectBusyWork(2_000),
@@ -995,6 +1178,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         log.info('Stopping')
         clockJump.stop()
         updater.stop()
+        configSync?.stop()
         relayToken?.stop()
         account?.stop()
         await Promise.all([nativePlugins.dispose(), running.stop()])

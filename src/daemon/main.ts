@@ -68,6 +68,7 @@ import {
   stoppedReport,
   terminalReport,
 } from './report'
+import { syncInitReport, syncStatusReport } from './sync-cli'
 import { confirmDaemonRestart, type RestartGuardAction } from './restart-guard'
 import {
   installService,
@@ -939,6 +940,19 @@ async function run(command: Exclude<Command, { kind: 'help' | 'version' | 'usage
     case 'mcp-rotate-token':
       return externalMcp(socket, command)
 
+    case 'sync-status':
+    case 'sync-init':
+    case 'sync-restore':
+    case 'sync-handoff':
+    case 'sync-now':
+    case 'sync-set-enabled':
+    case 'sync-set-domain':
+    case 'sync-set-backend':
+    case 'sync-set-auto-trust':
+    case 'sync-set-gate':
+    case 'sync-reset':
+      return configSyncCli(socket, command)
+
     case 'relay':
     case 'relay-use':
     case 'relay-set':
@@ -1209,6 +1223,127 @@ async function requests(
         : `Turned down ${request.device.name}.\n`,
     )
     return 0
+  } catch (error) {
+    if (error instanceof NotRunning) throw new Failure(error.message, NOT_RUNNING)
+    if (error instanceof ControlError) throw new Failure(error.message)
+    throw error
+  }
+}
+
+async function configSyncCli(
+  socket: string,
+  command: Extract<
+    Command,
+    {
+      kind:
+        | 'sync-status'
+        | 'sync-init'
+        | 'sync-restore'
+        | 'sync-handoff'
+        | 'sync-now'
+        | 'sync-set-enabled'
+        | 'sync-set-domain'
+        | 'sync-set-backend'
+        | 'sync-set-auto-trust'
+        | 'sync-set-gate'
+        | 'sync-reset'
+    }
+  >,
+): Promise<number> {
+  try {
+    switch (command.kind) {
+      case 'sync-status': {
+        const state = await callControl(socket, 'sync.status', undefined)
+        out(syncStatusReport(state))
+        return 0
+      }
+      case 'sync-init': {
+        const result = await callControl(socket, 'sync.init', undefined, 60_000)
+        out(syncInitReport(result.state, result.recovery))
+        return 0
+      }
+      case 'sync-restore': {
+        const state = await callControl(
+          socket,
+          'sync.restore',
+          { recoveryCode: command.recoveryCode },
+          60_000,
+        )
+        out('Restored master key and pulled encrypted configuration.\n')
+        out(syncStatusReport(state))
+        return 0
+      }
+      case 'sync-handoff': {
+        const state = await callControl(
+          socket,
+          'sync.handoff',
+          command.targetHostId ? { targetHostId: command.targetHostId } : undefined,
+          70_000,
+        )
+        out('Requested sync master key from paired computer over Noise.\n')
+        if (state.handoff?.sasCode && !state.keyInitialized) {
+          out(`Verification code: ${state.handoff.sasCode}\n`)
+        }
+        out(syncStatusReport(state))
+        return 0
+      }
+      case 'sync-now': {
+        const state = await callControl(socket, 'sync.now', undefined, 60_000)
+        out(syncStatusReport(state))
+        return state.status === 'error' ? 1 : 0
+      }
+      case 'sync-set-enabled': {
+        const state = await callControl(
+          socket,
+          'sync.setEnabled',
+          { enabled: command.enabled },
+          60_000,
+        )
+        out(syncStatusReport(state))
+        return 0
+      }
+      case 'sync-set-domain': {
+        const state = await callControl(socket, 'sync.setDomain', {
+          domain: command.domain,
+          enabled: command.enabled,
+        })
+        out(`Sync domain ${command.domain}: ${command.enabled ? 'on' : 'off'}\n`)
+        out(syncStatusReport(state))
+        return 0
+      }
+      case 'sync-set-backend': {
+        const state = await callControl(socket, 'sync.setBackend', {
+          backendId: command.backendId,
+        })
+        out(syncStatusReport(state))
+        return 0
+      }
+      case 'sync-set-auto-trust': {
+        const state = await callControl(socket, 'sync.setAutoTrustHandoff', {
+          enabled: command.enabled,
+        })
+        out(`Auto-trust paired key handoff: ${state.autoTrustPairedKeyHandoff ? 'on' : 'off'}\n`)
+        return 0
+      }
+      case 'sync-set-gate': {
+        const state = await callControl(socket, 'sync.setRequireExecutableGate', {
+          enabled: command.enabled,
+        })
+        out(`Executable asset approval gate: ${state.requireExecutableGate ? 'on' : 'off'}\n`)
+        return 0
+      }
+      case 'sync-reset': {
+        if (!command.yes) {
+          throw new Failure(
+            'Refusing to wipe the remote encrypted sync vault without --yes. Re-run with `kettu sync reset --yes`.',
+          )
+        }
+        const state = await callControl(socket, 'sync.reset', undefined, 60_000)
+        out(`Reset remote encrypted sync vault (vault generation ${state.vaultGeneration}).\n`)
+        out(syncStatusReport(state))
+        return 0
+      }
+    }
   } catch (error) {
     if (error instanceof NotRunning) throw new Failure(error.message, NOT_RUNNING)
     if (error instanceof ControlError) throw new Failure(error.message)

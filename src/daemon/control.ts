@@ -3,6 +3,13 @@
 // ports, framed as their sockets frame it.
 
 import type { Server } from 'node:net'
+import {
+  CONFIG_SYNC_CORE_DOMAINS,
+  CONFIG_SYNC_OPTIONAL_KEYS,
+  type ConfigSyncDomainKey,
+  type ConfigSyncRecoveryCodeResult,
+  type ConfigSyncState,
+} from '@shared/config-sync'
 import type { DebugStatus } from '@shared/debug'
 import {
   EXTERNAL_MCP_PORT_MAX,
@@ -217,6 +224,34 @@ export interface ControlCalls {
   'mcp.external.set': { params: Partial<ExternalMcpSettings>; result: ExternalMcpStatus }
   /** 轮换对外开放 Kettu 内置 MCP 本地 HTTP 端点的 Bearer Token。 */
   'mcp.external.rotateToken': { params: undefined; result: ExternalMcpStatus }
+  /** 查询本 daemon 的 E2EE 配置云同步实时状态。 */
+  'sync.status': { params: undefined; result: ConfigSyncState }
+  /** 生成全新 256-bit E2EE 同步主密钥并完成首次同步，返回一次性恢复码。 */
+  'sync.init': {
+    params: undefined
+    result: { state: ConfigSyncState; recovery: ConfigSyncRecoveryCodeResult }
+  }
+  /** 使用已有恢复码还原同步主密钥并拉取远端密文配置。 */
+  'sync.restore': { params: { recoveryCode: string }; result: ConfigSyncState }
+  /** 向在线已配对主机经 Noise 通道请求转交 E2EE 同步主密钥。 */
+  'sync.handoff': { params: { targetHostId?: string } | undefined; result: ConfigSyncState }
+  /** 立即执行一轮双向 E2EE 配置同步。 */
+  'sync.now': { params: undefined; result: ConfigSyncState }
+  /** 开启或暂停本 daemon 的 E2EE 配置云同步。 */
+  'sync.setEnabled': { params: { enabled: boolean }; result: ConfigSyncState }
+  /** 切换指定核心域或可选扩展域的同步开关。 */
+  'sync.setDomain': {
+    params: { domain: ConfigSyncDomainKey; enabled: boolean }
+    result: ConfigSyncState
+  }
+  /** 切换 E2EE 密文存储后端（kettu-cloud / own-relay / plugin:*）。 */
+  'sync.setBackend': { params: { backendId: string }; result: ConfigSyncState }
+  /** 切换已配对设备高信任自动转交同步主密钥策略。 */
+  'sync.setAutoTrustHandoff': { params: { enabled: boolean }; result: ConfigSyncState }
+  /** 切换新机可执行资产可选 S6 审批门禁策略。 */
+  'sync.setRequireExecutableGate': { params: { enabled: boolean }; result: ConfigSyncState }
+  /** 重置云端 E2EE 加密库并递增代次。 */
+  'sync.reset': { params: undefined; result: ConfigSyncState }
 }
 
 export interface TerminalReport {
@@ -516,6 +551,76 @@ const validators: { [M in ControlMethod]: (raw: unknown) => Params<M> } = {
     return patch
   },
   'mcp.external.rotateToken': none,
+  'sync.status': none,
+  'sync.init': none,
+  'sync.restore': (raw) => {
+    const { recoveryCode } = record(raw)
+    if (
+      typeof recoveryCode !== 'string' ||
+      recoveryCode.trim().length === 0 ||
+      recoveryCode.length > 512
+    ) {
+      throw new ControlError('invalid_params', 'recoveryCode must be a non-empty string')
+    }
+    return { recoveryCode: recoveryCode.trim() }
+  },
+  'sync.handoff': (raw) => {
+    if (raw === undefined || raw === null) return undefined
+    const { targetHostId } = record(raw)
+    if (targetHostId === undefined) return {}
+    if (
+      typeof targetHostId !== 'string' ||
+      targetHostId.trim().length === 0 ||
+      targetHostId.length > 128
+    ) {
+      throw new ControlError('invalid_params', 'targetHostId must be a non-empty string')
+    }
+    return { targetHostId: targetHostId.trim() }
+  },
+  'sync.now': none,
+  'sync.setEnabled': (raw) => {
+    const { enabled } = record(raw)
+    if (typeof enabled !== 'boolean') {
+      throw new ControlError('invalid_params', 'enabled must be a boolean')
+    }
+    return { enabled }
+  },
+  'sync.setDomain': (raw) => {
+    const { domain, enabled } = record(raw)
+    const valid =
+      typeof domain === 'string' &&
+      ((CONFIG_SYNC_CORE_DOMAINS as readonly string[]).includes(domain) ||
+        (CONFIG_SYNC_OPTIONAL_KEYS as readonly string[]).includes(domain))
+    if (!valid) {
+      throw new ControlError('invalid_params', `Unknown sync domain "${String(domain)}"`)
+    }
+    if (typeof enabled !== 'boolean') {
+      throw new ControlError('invalid_params', 'enabled must be a boolean')
+    }
+    return { domain: domain as ConfigSyncDomainKey, enabled }
+  },
+  'sync.setBackend': (raw) => {
+    const { backendId } = record(raw)
+    if (typeof backendId !== 'string' || backendId.trim().length === 0 || backendId.length > 128) {
+      throw new ControlError('invalid_params', 'backendId must be a non-empty string')
+    }
+    return { backendId: backendId.trim() }
+  },
+  'sync.setAutoTrustHandoff': (raw) => {
+    const { enabled } = record(raw)
+    if (typeof enabled !== 'boolean') {
+      throw new ControlError('invalid_params', 'enabled must be a boolean')
+    }
+    return { enabled }
+  },
+  'sync.setRequireExecutableGate': (raw) => {
+    const { enabled } = record(raw)
+    if (typeof enabled !== 'boolean') {
+      throw new ControlError('invalid_params', 'enabled must be a boolean')
+    }
+    return { enabled }
+  },
+  'sync.reset': none,
 }
 
 export interface ControlServer {
