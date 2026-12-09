@@ -96,6 +96,7 @@
     { "fg": "--bg-surface", "on": ["--text-primary", "--attention"] },
     { "fg": "--primary-foreground", "on": ["--primary-from", "--primary-hover-from"] },
     { "fg": "--bg-app", "on": ["--text-primary"] },
-    { "fg": "--toast-foreground", "on": ["--toast"] }
+    { "fg": "--toast-foreground", "on": ["--toast"] },
+    { "fg": "--tooltip-fg", "on": ["--tooltip-bg"] }
   ]
 }

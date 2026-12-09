@@ -378,6 +378,133 @@ export function selectWorktreeRepositories(
   return { ok: false, reason: 'too_many' }
 }
 
+export type ResolveRequestedRepositoriesResult =
+  | { ok: true; resolved: string[] }
+  | { ok: false; reason: 'empty' }
+  | { ok: false; reason: 'invalid'; input: string }
+  | { ok: false; reason: 'ambiguous'; input: string; candidates: string[] }
+
+/** 将子仓库路径格式化为相对于 `projectRoot` 的可读展示路径（位于项目外时保留原路径）。 */
+export function formatRepositoryLabel(
+  repoPath: string,
+  projectRoot: string,
+  platform: Platform,
+): string {
+  const p = api(platform)
+  const resolvedRoot = p.resolve(projectRoot)
+  const resolvedRepo = p.resolve(repoPath)
+  if (samePath(resolvedRepo, resolvedRoot, platform)) return '.'
+  if (isInside(resolvedRepo, resolvedRoot, platform)) {
+    const rel = p.relative(resolvedRoot, resolvedRepo)
+    return platform === 'win32' ? rel.replace(/\\/g, '/') : rel
+  }
+  return repoPath
+}
+
+/**
+ * 将调用方传入的 `repositories`（支持绝对路径、相对 `projectRoot` 路径或唯一子仓库目录名）
+ * 解析为 `available` 中的规范仓库路径；若存在重名歧义或未命中则返回结构化错误。
+ */
+export function resolveRequestedRepositories(input: {
+  available: readonly string[]
+  requested: readonly string[]
+  projectRoot: string
+  platform: Platform
+}): ResolveRequestedRepositoriesResult {
+  const { available, requested, projectRoot, platform } = input
+  if (requested.length === 0) return { ok: false, reason: 'empty' }
+  const p = api(platform)
+  const resolvedRoot = p.resolve(projectRoot)
+  const availableByKey = new Map<string, string>()
+  const byBasename = new Map<string, string[]>()
+  for (const repo of available) {
+    const key = pathKey(repo, platform)
+    if (availableByKey.has(key)) continue
+    availableByKey.set(key, repo)
+    const baseKey = foldSegment(folderName(repo, platform), platform)
+    const bucket = byBasename.get(baseKey)
+    if (bucket) bucket.push(repo)
+    else byBasename.set(baseKey, [repo])
+  }
+
+  const seen = new Set<string>()
+  const resolved: string[] = []
+  for (const entry of requested) {
+    const trimmed = entry.trim()
+    if (trimmed === '') return { ok: false, reason: 'invalid', input: entry }
+
+    let matched: string | undefined
+    if (p.isAbsolute(trimmed)) {
+      matched = availableByKey.get(pathKey(trimmed, platform))
+    } else {
+      const normalizedRel = trimmed.replace(/[\\/]+$/, '')
+      const joined =
+        normalizedRel === '' || normalizedRel === '.'
+          ? resolvedRoot
+          : p.resolve(resolvedRoot, normalizedRel)
+      matched = availableByKey.get(pathKey(joined, platform))
+      // 相对路径未直接命中且不带目录分隔符时，尝试按唯一子仓库目录名匹配。
+      if (!matched && !/[\\/]/.test(normalizedRel)) {
+        const candidates = byBasename.get(foldSegment(normalizedRel, platform)) ?? []
+        if (candidates.length === 1) {
+          matched = candidates[0]
+        } else if (candidates.length > 1) {
+          return {
+            ok: false,
+            reason: 'ambiguous',
+            input: entry,
+            candidates: candidates
+              .map((repo) => formatRepositoryLabel(repo, resolvedRoot, platform))
+              .sort((a, b) => a.localeCompare(b)),
+          }
+        }
+      }
+    }
+
+    if (!matched) return { ok: false, reason: 'invalid', input: entry }
+    const key = pathKey(matched, platform)
+    if (seen.has(key)) continue
+    seen.add(key)
+    resolved.push(matched)
+  }
+
+  return resolved.length > 0 ? { ok: true, resolved } : { ok: false, reason: 'empty' }
+}
+
+const DEFAULT_TOO_MANY_REPOS_SHOWN = 25
+
+/**
+ * 构造超过默认多仓库自动全选上限时的可行动报错，包含原本地化提示、可选子仓库列表与
+ * `start_session` 的 `repositories` 传参指引，便于 Bot 或 Agent 直接重试解除死锁。
+ */
+export function formatTooManyReposMessage(input: {
+  baseMessage: string
+  available: readonly string[]
+  projectRoot: string
+  platform: Platform
+  limit?: number
+  maxShown?: number
+}): string {
+  const limit = input.limit ?? WORKTREE_DEFAULT_REPO_LIMIT
+  const maxShown = input.maxShown ?? DEFAULT_TOO_MANY_REPOS_SHOWN
+  const labels = [
+    ...new Set(
+      input.available.map((repo) => formatRepositoryLabel(repo, input.projectRoot, input.platform)),
+    ),
+  ].sort((a, b) => a.localeCompare(b))
+  const total = labels.length
+  if (total === 0) return input.baseMessage
+  const shown = labels.slice(0, maxShown)
+  const remaining = total - shown.length
+  const listText =
+    remaining > 0 ? `${shown.join(', ')}, ... (+${remaining} more)` : shown.join(', ')
+  return (
+    `${input.baseMessage} (${total} Git repositories found, exceeding the default limit of ${limit}). ` +
+    'Pass `repositories` (relative paths or full paths) to `start_session`, or configure default ' +
+    `worktree repositories in project settings. Available repositories: ${listText}.`
+  )
+}
+
 export interface ShareEntriesResult {
   linked: string[]
   copied: string[]

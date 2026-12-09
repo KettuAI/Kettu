@@ -197,6 +197,7 @@ const api: KettuApi = {
     reportInteractive: () => send('perf:interactive'),
     setUnsaved: (files) => send('app:set-unsaved', files),
     setPageVisibility: (hidden) => send('app:page-visibility', Boolean(hidden)),
+    syncColorMode: (mode) => send('window:color-mode', mode),
     closeWindow: () => send('app:close-window'),
     onShortcut,
   },
@@ -386,7 +387,6 @@ const api: KettuApi = {
     chooseAgentBinary: (harnessId) => invoke('dialog:choose-agent-binary', harnessId),
     chooseAgentFolder: () => invoke('dialog:choose-agent-folder'),
     chooseMcpbFile: () => invoke('dialog:choose-mcpb-file'),
-    chooseTokenFile: () => invoke('dialog:choose-token-file'),
     chooseShell: () => invoke('dialog:choose-shell'),
     exportConversation: (title, markdown) => invoke('dialog:export-conversation', title, markdown),
     exportUsage: (name, format, content) => invoke('dialog:export-usage', name, format, content),
@@ -555,6 +555,7 @@ const api: KettuApi = {
     cancelRestartWhenIdle: () => invoke('update:cancel-restart-when-idle'),
     dismiss: () => invoke('update:dismiss'),
     releaseNotes: (version, options) => invoke('update:release-notes', version, options),
+    releaseNotesRange: (version, options) => invoke('update:release-notes-range', version, options),
     onChanged: onUpdateChanged,
   },
   agents: {

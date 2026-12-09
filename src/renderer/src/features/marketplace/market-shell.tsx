@@ -1,12 +1,21 @@
-// Page header, top-right @handle chip (D1), and the two-space Discover / Installed segmented bar.
+// 市场页头、右上角账号名称胶囊，以及支持前缘拉伸与拖拽切换的「发现 / 已安装」分段滑块。
 
-import { useEffect, type ReactNode } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  type KeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+} from 'react'
 import { UserCircleIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { reviewVersions } from '@shared/market-publish'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { identityOf } from '@renderer/features/account/model'
 import { useAccountStore } from '@renderer/stores/account'
+import { useHostScope } from '@renderer/stores/host-scope'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { setMarketplaceTab } from '@renderer/stores/view'
 import { useAttentionSummary } from './hooks'
@@ -14,9 +23,12 @@ import { usePublishedStore } from './published-hooks'
 
 export type MarketSpace = 'discover' | 'installed' | 'you'
 
-/** Top-right @handle chip when signed in (with orange dot when something needs you), else Sign in. */
-export function AccountChip({ active }: { active: boolean }) {
+type SegmentSpace = 'discover' | 'installed'
+
+/** 右上角账号胶囊：已登录时优先展示账号显示名称（含待处理橙点），未登录时展示登录入口。 */
+export function AccountChip({ active, onPrefetch }: { active: boolean; onPrefetch?: () => void }) {
   const { t } = useTranslation('marketplace')
+  const { hostId } = useHostScope()
   const accountStatus = useAccountStore((s) => s.status)
   const hideAccount = useSettingsStore((s) => s.settings.privacy.hideAccount)
   const publishedStore = usePublishedStore()
@@ -29,10 +41,13 @@ export function AccountChip({ active }: { active: boolean }) {
     else if (state.account && !state.published && !state.loading) void state.load()
   }, [publishedStore, hostAccount])
 
+  const isLocalHost = hostId === null
   const identity = identityOf(accountStatus)
-  const signedIn = identity.signedIn || Boolean(hostAccount)
+  const localAccount =
+    isLocalHost && accountStatus?.state === 'signed-in' ? accountStatus.account : null
+  const signedIn = Boolean(localAccount) || Boolean(hostAccount)
 
-  // Orange dot when a published version was refused or an agent prepared a draft to review.
+  // 有审核未通过的版本或智能体生成的待发草稿时，在胶囊末尾展示橙点提醒。
   const needsYou = (() => {
     if (!published) return false
     if (published.drafts.length > 0) return true
@@ -46,6 +61,8 @@ export function AccountChip({ active }: { active: boolean }) {
         type="button"
         className="mx-me"
         aria-current={active ? 'page' : undefined}
+        onMouseEnter={onPrefetch}
+        onFocus={onPrefetch}
         onClick={() => setMarketplaceTab('published')}
       >
         <span className="mx-av" data-tone="plain" aria-hidden="true">
@@ -56,22 +73,21 @@ export function AccountChip({ active }: { active: boolean }) {
     )
   }
 
-  const handle = published?.mine?.publisher?.handle
+  // 优先展示账号显示名称，首帧即可稳定渲染，避免异步拉取发布资料后跳变成 @handle。
+  const displayName =
+    (isLocalHost
+      ? localAccount?.name?.trim() || hostAccount?.name?.trim()
+      : hostAccount?.name?.trim()) || ''
+  const email = (isLocalHost ? localAccount?.email || hostAccount?.email : hostAccount?.email) || ''
+  const emailPrefix = email ? email.split('@')[0]?.trim() || '' : ''
+  const handle = published?.mine?.publisher?.handle?.trim() || ''
   const label = hideAccount
     ? t('redesign.account.you')
-    : handle
-      ? `@${handle}`
-      : hostAccount?.name?.trim() ||
-        identity.name ||
-        hostAccount?.email.split('@')[0] ||
-        t('redesign.account.you')
-  const initial = (
-    handle?.charAt(0) ||
-    identity.initial ||
-    hostAccount?.name?.trim().charAt(0) ||
-    hostAccount?.email.charAt(0) ||
-    '?'
-  ).toUpperCase()
+    : displayName || emailPrefix || (handle ? `@${handle}` : t('redesign.account.you'))
+  const initialSource =
+    displayName || emailPrefix || handle || (isLocalHost ? identity.initial || '' : '')
+  const initial = (Array.from(initialSource)[0] ?? '?').toUpperCase()
+  const avatar = isLocalHost && !hideAccount ? identity.avatar : null
 
   return (
     <button
@@ -83,11 +99,15 @@ export function AccountChip({ active }: { active: boolean }) {
           ? t('redesign.account.openNeedsYou', { label })
           : t('redesign.account.open', { label })
       }
+      onMouseEnter={onPrefetch}
+      onFocus={onPrefetch}
       onClick={() => setMarketplaceTab('published')}
     >
-      <span className="mx-av" aria-hidden="true">
-        {identity.avatar && !hideAccount ? (
-          <img src={identity.avatar} alt="" draggable={false} />
+      <span className="mx-av" data-tone={hideAccount ? 'plain' : undefined} aria-hidden="true">
+        {hideAccount ? (
+          <Icon icon={UserCircleIcon} size={14} />
+        ) : avatar ? (
+          <img src={avatar} alt="" draggable={false} />
         ) : (
           initial
         )}
@@ -98,48 +118,342 @@ export function AccountChip({ active }: { active: boolean }) {
   )
 }
 
-/** Marketplace title row + sticky two-space Discover / Installed bar. */
-export function MarketShellHeader({ space, end }: { space: MarketSpace; end?: ReactNode }) {
+/** 发现 / 已安装分段滑块：带前缘领先拉伸、按住横拖切换，以及进出个人页的原地淡隐/弹入。 */
+function MarketSpaceSwitcher({
+  space,
+  count,
+  onPrefetchInstalled,
+}: {
+  space: MarketSpace
+  count: number
+  onPrefetchInstalled?: () => void
+}) {
+  const { t } = useTranslation('marketplace')
+  const trackRef = useRef<HTMLDivElement>(null)
+  const pillRef = useRef<HTMLSpanElement>(null)
+  const discoverRef = useRef<HTMLButtonElement>(null)
+  const installedRef = useRef<HTMLButtonElement>(null)
+  const latestSpaceRef = useRef<MarketSpace>(space)
+  const wasVisibleRef = useRef(false)
+  const suppressClickRef = useRef(false)
+  const dragRef = useRef<{
+    pointerId: number
+    startX: number
+    dragging: boolean
+    moved: boolean
+  } | null>(null)
+
+  useLayoutEffect(() => {
+    latestSpaceRef.current = space
+  }, [space])
+
+  const selectSpace = useCallback((next: SegmentSpace) => {
+    if (next === latestSpaceRef.current) return
+    latestSpaceRef.current = next
+    setMarketplaceTab(next === 'discover' ? 'all' : 'installed')
+  }, [])
+
+  const placePill = useCallback((animate: boolean) => {
+    const track = trackRef.current
+    const pill = pillRef.current
+    if (!track || !pill) return
+
+    const activeSpace = latestSpaceRef.current
+    const btn =
+      activeSpace === 'discover'
+        ? discoverRef.current
+        : activeSpace === 'installed'
+          ? installedRef.current
+          : null
+
+    if (!btn || !btn.offsetWidth) {
+      pill.dataset.visible = 'false'
+      wasVisibleRef.current = false
+      return
+    }
+
+    const targetLeft = btn.offsetLeft
+    const targetRight = Math.max(2, track.clientWidth - targetLeft - btn.offsetWidth)
+    const prevLeft = parseFloat(pill.style.left)
+    // 首次就位、尺寸校准或从个人页返回时先无过渡落位，再原地弹入，避免从旧位置横飞。
+    const instant =
+      !pill.dataset.ready || !animate || !wasVisibleRef.current || Number.isNaN(prevLeft)
+
+    if (instant) {
+      pill.dataset.instant = 'true'
+      delete pill.dataset.dir
+      pill.style.left = `${targetLeft}px`
+      pill.style.right = `${targetRight}px`
+      void pill.offsetWidth
+      delete pill.dataset.instant
+      pill.dataset.ready = '1'
+      pill.dataset.visible = 'true'
+      wasVisibleRef.current = true
+      return
+    }
+
+    if (Math.abs(targetLeft - prevLeft) > 0.5) {
+      pill.dataset.dir = targetLeft > prevLeft ? 'right' : 'left'
+    }
+    pill.style.left = `${targetLeft}px`
+    pill.style.right = `${targetRight}px`
+    pill.dataset.visible = 'true'
+    wasVisibleRef.current = true
+  }, [])
+
+  // 空间切换或角标数字变化时同步更新滑块位置。
+  useLayoutEffect(() => {
+    placePill(true)
+  }, [space, placePill])
+
+  useLayoutEffect(() => {
+    placePill(false)
+  }, [count, placePill])
+
+  // 监听轨道、按钮尺寸及字体就绪变化，确保缩放或角标变化后滑块始终贴合。
+  useLayoutEffect(() => {
+    const track = trackRef.current
+    if (!track) return
+    let cancelled = false
+    let rafId = 0
+
+    const scheduleSync = () => {
+      cancelAnimationFrame(rafId)
+      rafId = requestAnimationFrame(() => {
+        if (!cancelled) placePill(false)
+      })
+    }
+
+    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(scheduleSync) : null
+    observer?.observe(track)
+    if (discoverRef.current) observer?.observe(discoverRef.current)
+    if (installedRef.current) observer?.observe(installedRef.current)
+
+    void document.fonts?.ready?.then(() => {
+      if (!cancelled) placePill(false)
+    })
+
+    return () => {
+      cancelled = true
+      cancelAnimationFrame(rafId)
+      observer?.disconnect()
+    }
+  }, [placePill])
+
+  const spaceAtClientX = (clientX: number): SegmentSpace => {
+    const dBtn = discoverRef.current
+    const iBtn = installedRef.current
+    if (!dBtn || !iBtn) return 'discover'
+    const dRect = dBtn.getBoundingClientRect()
+    const iRect = iBtn.getBoundingClientRect()
+    const dDist = Math.abs(clientX - (dRect.left + dRect.width / 2))
+    const iDist = Math.abs(clientX - (iRect.left + iRect.width / 2))
+    return dDist <= iDist ? 'discover' : 'installed'
+  }
+
+  const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return
+    const targetBtn = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-space]')
+    if (!targetBtn) return
+    const targetSpace = targetBtn.dataset.space as SegmentSpace
+    if (targetSpace === 'installed') onPrefetchInstalled?.()
+    trackRef.current?.setAttribute('data-pressed', 'true')
+    dragRef.current = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      dragging: targetSpace === latestSpaceRef.current,
+      moved: false,
+    }
+    try {
+      event.currentTarget.setPointerCapture(event.pointerId)
+    } catch {
+      // 忽略不支持指针捕获的环境（如测试容器）。
+    }
+  }
+
+  const handlePointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current
+    if (!drag || event.pointerId !== drag.pointerId) return
+    if (Math.abs(event.clientX - drag.startX) > 4) {
+      drag.moved = true
+      drag.dragging = true
+    }
+    if (!drag.dragging) return
+    const next = spaceAtClientX(event.clientX)
+    if (next === 'installed') onPrefetchInstalled?.()
+    selectSpace(next)
+  }
+
+  const finishPointer = (event: ReactPointerEvent<HTMLDivElement>, commitClick: boolean) => {
+    const drag = dragRef.current
+    if (!drag || event.pointerId !== drag.pointerId) return
+    const wasMoved = drag.moved
+    dragRef.current = null
+    trackRef.current?.removeAttribute('data-pressed')
+    try {
+      if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+        event.currentTarget.releasePointerCapture(event.pointerId)
+      }
+    } catch {
+      // 忽略释放指针捕获失败的情况。
+    }
+    if (!commitClick) return
+    if (wasMoved) {
+      suppressClickRef.current = true
+      requestAnimationFrame(() => {
+        suppressClickRef.current = false
+      })
+      return
+    }
+    const el =
+      typeof document.elementFromPoint === 'function'
+        ? document.elementFromPoint(event.clientX, event.clientY)
+        : (event.target as Element | null)
+    const targetBtn = el?.closest<HTMLButtonElement>('[data-space]')
+    if (targetBtn) {
+      suppressClickRef.current = true
+      requestAnimationFrame(() => {
+        suppressClickRef.current = false
+      })
+      selectSpace(targetBtn.dataset.space as SegmentSpace)
+    }
+  }
+
+  const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (
+      event.key !== 'ArrowLeft' &&
+      event.key !== 'ArrowRight' &&
+      event.key !== 'Home' &&
+      event.key !== 'End'
+    ) {
+      return
+    }
+    event.preventDefault()
+    const next: SegmentSpace =
+      event.key === 'Home'
+        ? 'discover'
+        : event.key === 'End'
+          ? 'installed'
+          : latestSpaceRef.current === 'discover'
+            ? 'installed'
+            : 'discover'
+    if (next === 'installed') onPrefetchInstalled?.()
+    selectSpace(next)
+    ;(next === 'discover' ? discoverRef.current : installedRef.current)?.focus({
+      preventScroll: true,
+    })
+  }
+
+  return (
+    <div
+      ref={trackRef}
+      className="mx-seg"
+      role="tablist"
+      aria-label={t('page.title')}
+      onPointerDown={handlePointerDown}
+      onPointerMove={handlePointerMove}
+      onPointerUp={(e) => finishPointer(e, true)}
+      onPointerCancel={(e) => finishPointer(e, false)}
+      onKeyDown={handleKeyDown}
+    >
+      <span ref={pillRef} className="mx-seg__pill" aria-hidden="true" />
+      <button
+        ref={discoverRef}
+        type="button"
+        role="tab"
+        className="mx-seg__btn"
+        data-space="discover"
+        tabIndex={space === 'installed' ? -1 : 0}
+        aria-selected={space === 'discover'}
+        onClick={() => {
+          if (suppressClickRef.current) {
+            suppressClickRef.current = false
+            return
+          }
+          selectSpace('discover')
+        }}
+      >
+        <span>{t('v2.spaces.discover')}</span>
+      </button>
+      <button
+        ref={installedRef}
+        type="button"
+        role="tab"
+        className="mx-seg__btn"
+        data-space="installed"
+        tabIndex={space === 'installed' ? 0 : -1}
+        aria-selected={space === 'installed'}
+        onMouseEnter={onPrefetchInstalled}
+        onFocus={onPrefetchInstalled}
+        onClick={() => {
+          if (suppressClickRef.current) {
+            suppressClickRef.current = false
+            return
+          }
+          selectSpace('installed')
+        }}
+      >
+        <span>{t('v2.spaces.installed')}</span>
+        {count > 0 && (
+          <span
+            className="mx-count"
+            aria-label={t('redesign.installed.needsAttentionCount', { count })}
+          >
+            {count}
+          </span>
+        )}
+      </button>
+    </div>
+  )
+}
+
+/** 市场标题栏 + 粘滞的「发现 / 已安装」操作栏。 */
+export function MarketShellHeader({
+  space,
+  end,
+  onPrefetchInstalled,
+  onPrefetchYou,
+}: {
+  space: MarketSpace
+  end?: ReactNode
+  onPrefetchInstalled?: () => void
+  onPrefetchYou?: () => void
+}) {
   const { t } = useTranslation('marketplace')
   const attention = useAttentionSummary()
   const count = attention.needsAttention
+  const endRef = useRef<HTMLDivElement>(null)
+  const prevSpaceRef = useRef<MarketSpace>(space)
+
+  // 仅在跨空间切换时为顶栏右侧专属控件播放轻柔淡入，首次挂载不闪动。
+  useLayoutEffect(() => {
+    const prev = prevSpaceRef.current
+    prevSpaceRef.current = space
+    if (prev === space) return
+    const el = endRef.current
+    if (!el) return
+    el.classList.remove('mx-bar__end--enter')
+    void el.offsetWidth
+    el.classList.add('mx-bar__end--enter')
+  }, [space])
 
   return (
     <>
       <div className="mx-head">
         <h1 className="ui-as-page-title">{t('page.title')}</h1>
-        <AccountChip active={space === 'you'} />
+        <AccountChip active={space === 'you'} onPrefetch={onPrefetchYou} />
       </div>
       <div className="mx-bar">
-        <div className="mx-seg" role="tablist" aria-label={t('page.title')}>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={space === 'discover'}
-            onClick={() => {
-              if (space !== 'discover') setMarketplaceTab('all')
-            }}
-          >
-            {t('v2.spaces.discover')}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={space === 'installed'}
-            onClick={() => setMarketplaceTab('installed')}
-          >
-            <span>{t('v2.spaces.installed')}</span>
-            {count > 0 && (
-              <span
-                className="mx-count"
-                aria-label={t('redesign.installed.needsAttentionCount', { count })}
-              >
-                {count}
-              </span>
-            )}
-          </button>
-        </div>
-        {end && <div className="mx-bar__end">{end}</div>}
+        <MarketSpaceSwitcher
+          space={space}
+          count={count}
+          onPrefetchInstalled={onPrefetchInstalled}
+        />
+        {end && (
+          <div ref={endRef} className="mx-bar__end">
+            {end}
+          </div>
+        )}
       </div>
     </>
   )

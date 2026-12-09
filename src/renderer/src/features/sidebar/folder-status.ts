@@ -37,17 +37,22 @@ const PRIORITY: readonly FolderIndicatorKind[] = [
 function classifySession(node: SessionNode): FolderIndicatorKind | null {
   const { summary } = node
   if (summary.archivedAt != null) return null
+  // Bot 工作会话对用户只读，其自身权限由 Bot 处理或上报至主对话，不计入项目文件夹的「等你审批」。
   if (
-    node.own.permissionCount > 0 ||
-    summary.attention === 'permission' ||
-    summary.status === 'awaiting_permission'
+    summary.origin !== 'bot_work' &&
+    (node.own.permissionCount > 0 ||
+      summary.attention === 'permission' ||
+      summary.status === 'awaiting_permission')
   ) {
     return 'waiting'
   }
   if (summary.attention === 'error' || summary.status === 'failed') {
     return 'failed'
   }
-  if (isActivelyRunning(summary)) {
+  if (
+    isActivelyRunning(summary) ||
+    (summary.origin === 'bot_work' && node.own.permissionCount > 0)
+  ) {
     return 'running'
   }
   if (summary.interrupted) {
@@ -56,7 +61,7 @@ function classifySession(node: SessionNode): FolderIndicatorKind | null {
   if (summary.status === 'starting') {
     return 'starting'
   }
-  if (summary.attention === 'unread') {
+  if (summary.origin !== 'bot_work' && summary.attention === 'unread') {
     return 'unread'
   }
   return null

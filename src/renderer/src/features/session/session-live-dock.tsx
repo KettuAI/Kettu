@@ -35,12 +35,17 @@ import type { AgentId, ComputerUseView } from '@shared/thread'
 import { useControlAgent } from '@renderer/components/control/use-control-agent'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { usePane } from '@renderer/features/split/pane-context'
+import { SWARM_ICON } from '@renderer/features/swarm/swarm-icon'
+import { useSwarmContext } from '@renderer/features/swarm/use-swarm'
+import '@renderer/features/swarm/swarm.css'
 import { errorMessage, host } from '@renderer/lib/host'
 import { platform } from '@renderer/lib/platform'
+import { useFormattedShortcut } from '@renderer/lib/shortcuts'
 import { useSeconds } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { useBrowserStore } from '@renderer/stores/browser'
 import { controlDevice, useDevicesStore } from '@renderer/stores/devices'
+import { useProjectsStore } from '@renderer/stores/projects'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
 import {
@@ -51,7 +56,13 @@ import {
   useTerminalsStore,
 } from '@renderer/stores/terminals'
 import { useThreadsStore } from '@renderer/stores/threads'
-import { focusPane, toggleBoard } from '@renderer/stores/view'
+import {
+  focusPane,
+  shownPanel,
+  toggleBoard,
+  toggleSidePane,
+  useViewStore,
+} from '@renderer/stores/view'
 import { useAppIcon } from './app-icon'
 import {
   buildDockEntries,
@@ -66,6 +77,7 @@ import {
   type DockGroupItem,
   type DockGroupKind,
   type DockPopoverMode,
+  type DockSwarmInput,
   type ScheduleHint,
 } from './live-dock-model'
 import { TurnDots } from './turn-dots'
@@ -216,6 +228,7 @@ interface DockHandlers {
   onTerminalHandBack: (id: string) => void
   onTerminalPassword: (id: string) => void
   onOpenBoard: () => void
+  onOpenSwarm: () => void
 }
 
 function GroupSubList({ entry, handlers }: { entry: DockGroupEntry; handlers: DockHandlers }) {
@@ -281,6 +294,7 @@ function DockEntryRow({
   const { t: tControl } = useTranslation('control')
   const { t: tSession } = useTranslation('session')
   const { t: tTerminal } = useTranslation('terminal')
+  const swarmShortcut = useFormattedShortcut('toggleSwarm')
   const textId = useId()
   const agentName = handlers.agent?.name ?? tControl('agent')
   const b = <b dir="auto" />
@@ -706,6 +720,47 @@ function DockEntryRow({
         </button>
       )
       break
+
+    case 'swarm': {
+      const info = entry.swarm
+      const statusText =
+        info.waitingApprovalCount > 0
+          ? tSession('swarm.dock.waitingApproval', { count: info.waitingApprovalCount })
+          : info.activeCount > 0
+            ? tSession('swarm.dock.active', { active: info.activeCount, total: info.totalCount })
+            : tSession('swarm.dock.idle', { total: info.totalCount })
+      const preview = info.latestPost
+        ? `#${info.latestPost.seq} @${info.latestPost.agent}: ${info.latestPost.preview}`
+        : tSession('swarm.dock.postCount', { count: info.postCount })
+      mark = <HugeiconsIcon icon={SWARM_ICON} strokeWidth={1.9} className="size-3.5" />
+      title = `${info.title} · ${statusText} · ${preview}`
+      text = (
+        <>
+          <b dir="auto">{tSession('swarm.dock.title', { title: info.title })}</b>
+          <i aria-hidden>·</i>
+          <span className="ks-row__sub">{statusText}</span>
+          <i aria-hidden>·</i>
+          <span className="ks-row__sub" dir="auto">
+            {preview}
+          </span>
+        </>
+      )
+      actions = (
+        <>
+          <kbd className="ksw-dock-kbd">{swarmShortcut}</kbd>
+          <button
+            type="button"
+            className="ks-tray-btn ks-tray-btn--quiet"
+            aria-describedby={textId}
+            onClick={handlers.onOpenSwarm}
+          >
+            {tSession('swarm.dock.open')}
+            <HugeiconsIcon icon={ArrowRight01Icon} strokeWidth={2} className="size-3" aria-hidden />
+          </button>
+        </>
+      )
+      break
+    }
   }
 
   const you = entry.kind.endsWith('-you')
@@ -788,6 +843,11 @@ export const SessionLiveDock = memo(function SessionLiveDock({
   const computerIcon = useAppIcon(computerView?.appPath ?? null)
   const waitingApp = useWaitingApp(sessionId, !!computerView)
   const stopShortcut = useSettingsStore((s) => s.settings.computerUse.stopShortcut)
+  const projects = useProjectsStore((s) => s.projects)
+  const swarm = useSwarmContext(sessionId)
+  const swarmPaneOpen = useViewStore(
+    (s) => shownPanel(s, projects) === sessionId && s.sidePane[sessionId] === 'swarm',
+  )
 
   const browser = useBrowserStore((s) =>
     showSurfaces ? activeBrowserControl(s.bySession[sessionId]) : null,
@@ -855,6 +915,39 @@ export const SessionLiveDock = memo(function SessionLiveDock({
     [rawTerminals],
   )
 
+  const dockSwarm = useMemo<DockSwarmInput | null>(() => {
+    if (!swarm.hasSwarm || swarmPaneOpen) return null
+    const snapshot = swarm.snapshot
+    const badge = swarm.badge
+    const latest = snapshot?.posts.at(-1)
+    const firstLine = latest
+      ? (latest.text
+          .split(/\r?\n/)
+          .find((line) => line.trim().length > 0)
+          ?.trim() ?? '')
+      : ''
+    const activeCount = snapshot
+      ? snapshot.members.filter((m) => m.state === 'working').length
+      : (badge?.activeCount ?? 0)
+    const totalCount = snapshot
+      ? snapshot.members.filter((m) => m.state !== 'killed').length
+      : (badge?.totalCount ?? 0)
+    return {
+      title: snapshot?.title || badge?.title || tSession('swarm.untitled'),
+      activeCount,
+      totalCount,
+      postCount: snapshot?.posts.length ?? badge?.postCount ?? 0,
+      waitingApprovalCount: badge?.waitingApprovalCount ?? 0,
+      latestPost: latest
+        ? {
+            seq: latest.seq,
+            agent: latest.agent,
+            preview: firstLine.length > 72 ? `${firstLine.slice(0, 71)}…` : firstLine,
+          }
+        : null,
+    }
+  }, [swarm.hasSwarm, swarm.snapshot, swarm.badge, swarmPaneOpen, tSession])
+
   const entries = useMemo(
     () =>
       buildDockEntries({
@@ -866,8 +959,9 @@ export const SessionLiveDock = memo(function SessionLiveDock({
         terminals,
         background,
         hasAgent: agent !== null,
+        swarm: dockSwarm,
       }),
-    [computerView, waitingApp, stopping, browser, devices, terminals, background, agent],
+    [computerView, waitingApp, stopping, browser, devices, terminals, background, agent, dockSwarm],
   )
 
   const primary = entries[0] ?? null
@@ -896,6 +990,12 @@ export const SessionLiveDock = memo(function SessionLiveDock({
     // Bot 主对话禁用悬浮看板，点击后台运行提示时直接在右侧边面板打开可关闭的看板标签。
     if (isBotMain) toggleBoard(sessionId, true, { allowFloating: false })
     else toggleBoard(sessionId, true)
+  }, [close, pane, sessionId])
+
+  const openSwarm = useCallback(() => {
+    close()
+    if (pane && !pane.focused) focusPane(pane.paneId)
+    toggleSidePane(sessionId, 'swarm', true)
   }, [close, pane, sessionId])
 
   const stopTitle =
@@ -960,6 +1060,7 @@ export const SessionLiveDock = memo(function SessionLiveDock({
         revealTerminal(id)
       },
       onOpenBoard: openBoard,
+      onOpenSwarm: openSwarm,
     }),
     [
       agent,
@@ -970,6 +1071,7 @@ export const SessionLiveDock = memo(function SessionLiveDock({
       onComputerStop,
       onError,
       openBoard,
+      openSwarm,
       scheduleHint,
       sessionId,
       stopTitle,

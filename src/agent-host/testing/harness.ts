@@ -16,6 +16,7 @@ import type { PortChannel } from '@shared/port-channel'
 import { PortRequestError, type FromPort } from '@shared/port-rpc'
 import type { PortDevice } from '@shared/remote/device'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
+import type { TerminalCall, TerminalCallAnswer } from '@shared/terminal-agent'
 import {
   applyPatches,
   threadEntries,
@@ -325,6 +326,8 @@ export interface TestHostOptions {
   startedSessions?: HostSettings['startedSessions']
   /** 可选跨主机桥接回调，用于双主机端到端集成测试。 */
   hostBridge?: HostOptions['hostBridge']
+  /** 可选终端控制通道回调，用于验证 `host:terminal-call`（如项目脚本或回复代码块运行）。 */
+  onTerminalCall?: (call: TerminalCall) => TerminalCallAnswer | Promise<TerminalCallAnswer>
 }
 
 export interface TestHost {
@@ -441,6 +444,12 @@ export async function startTestHost(options: TestHostOptions = {}): Promise<Test
       if (message.type === 'host:bridge-call' && message.call.kind === 'list_targets') {
         const { callId } = message
         queueMicrotask(() => started?.hostBridgeResult(callId, { ok: true, data: [] }))
+      }
+      if (message.type === 'host:terminal-call' && options.onTerminalCall) {
+        const { callId, call } = message
+        void Promise.resolve(options.onTerminalCall(call)).then((answer) => {
+          started?.terminalResult(callId, answer)
+        })
       }
     },
     git: options.git ?? null,

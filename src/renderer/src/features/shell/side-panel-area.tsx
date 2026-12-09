@@ -84,6 +84,7 @@ const DevicesPane = lazy(() => import('@renderer/features/devices/devices-pane')
 const ComputerPane = lazy(() => import('@renderer/features/computer/computer-pane'))
 const RequestsPane = lazy(() => import('@renderer/features/requests/requests-pane'))
 const BoardPane = lazy(() => import('@renderer/features/board/board-pane'))
+const SwarmPane = lazy(() => import('@renderer/features/swarm/swarm-pane'))
 const SideChatPane = lazy(() => import('@renderer/features/side-chat/side-chat-rail'))
 const GitPane = lazy(() => import('@renderer/features/git/pane/git-pane'))
 const BranchGraphPane = lazy(() => import('@renderer/features/git/pane/branch-graph-pane'))
@@ -601,6 +602,8 @@ export function SidePanelArea({
                           <RequestsPane key={renderPanel} panel={renderPanel} />
                         ) : held === 'board' ? (
                           <BoardPane sessionId={renderPanel} />
+                        ) : held === 'swarm' ? (
+                          <SwarmPane panel={renderPanel} maximized={maximized} />
                         ) : held === 'sideChat' ? (
                           <SideChatPane key={renderPanel} sessionId={renderPanel} />
                         ) : held === 'artifacts' ? (

@@ -696,6 +696,13 @@ export interface SessionWorktree {
   failure?: WorktreeFailure // with state 'setup-failed'
 }
 
+/** 判断工作树元数据是否损坏不可读（存储层空路径/空分支兜底占位，绝不可自动恢复或回落项目目录）。 */
+export function isWorktreeUnreadable(
+  worktree: Pick<SessionWorktree, 'path' | 'branch'> | undefined,
+): boolean {
+  return worktree !== undefined && (worktree.path === '' || worktree.branch === '')
+}
+
 /** Per-repository inspection details for a task-folder worktree. */
 export interface WorktreeRepositoryInspection {
   repo: string

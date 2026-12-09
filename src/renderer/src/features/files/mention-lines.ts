@@ -6,6 +6,7 @@ import { useMemo } from 'react'
 import { EditorView } from '@codemirror/view'
 import type { SelectedLineRange } from '@pierre/diffs'
 import type { Project, SessionSummary } from '@shared/agent-host'
+import { isWorktreeUnreadable } from '@shared/git'
 import type { SessionView } from '@shared/thread'
 import { usePendingSession } from '@renderer/stores/pending-sessions'
 import { attachMention } from '@renderer/features/session/composer/attachments'
@@ -95,7 +96,7 @@ function isSessionComposerEditable(input: {
     const owner = findProjectForSession(projects, summary)
     if (owner && isProjectArchived(owner)) return false
   }
-  if (summary.worktree?.state === 'gone') return false
+  if (summary.worktree?.state === 'gone' && isWorktreeUnreadable(summary.worktree)) return false
   return threadStatus !== null && threadStatus !== 'starting'
 }
 

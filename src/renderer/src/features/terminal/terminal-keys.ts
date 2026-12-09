@@ -32,6 +32,8 @@ export interface TerminalKeyActions {
   paste(): void
   askSelection(): void
   openSearch?(): void
+  /** 判断按键是否为当前配置的切换终端快捷键，命中时放行给外层应用处理而不写入 PTY。 */
+  isToggleTerminalKey?(event: TerminalKeyEvent): boolean
   jumpCommand?(direction: 'prev' | 'next'): boolean
   notifyHeld(): void
   now?: () => number
@@ -151,7 +153,17 @@ export function createTerminalKeyController(actions: TerminalKeyActions): Termin
         return true
       }
       if (event.code !== 'KeyC') ctrlCCopied = false
-      if (event.ctrlKey && !event.metaKey && event.code === 'Backquote') return false
+      if (actions.isToggleTerminalKey?.(event)) return false
+      // 固定内置的新建终端（Ctrl+Shift+`）以及未注入动态回调时的默认 Ctrl+` 均交由外层应用处理。
+      if (
+        event.ctrlKey &&
+        !event.metaKey &&
+        !event.altKey &&
+        event.code === 'Backquote' &&
+        (event.shiftKey || !actions.isToggleTerminalKey)
+      ) {
+        return false
+      }
       const mod = actions.isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
       if (event.key.toLowerCase() === 'l' && mod && !event.shiftKey && actions.hasSelection()) {
         event.preventDefault()

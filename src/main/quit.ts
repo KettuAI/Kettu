@@ -6,6 +6,7 @@ import type { SettingsFile } from '@shared/settings'
 import {
   LOCAL_UPDATE_INITIATOR,
   restartWaitsFor,
+  summarizeBusyTerminalDetails,
   updateConfirmationChoices,
   type UpdateBusySummary,
   type UpdateConfirmationAction,
@@ -326,10 +327,14 @@ export class QuitFlow {
           : [[], []]
       if (sessions.length > 0 || terminals.length > 0 || unsaved.length > 0) {
         const waitableSessions = sessions.filter(restartWaitsFor).length
+        const backgroundTerminals = terminals.filter((terminal) => terminal.background).length
+        const terminalDetails = summarizeBusyTerminalDetails(terminals)
         const busy: UpdateBusySummary = {
           sessions: sessions.length,
           waitableSessions,
           terminals: terminals.length,
+          ...(backgroundTerminals > 0 ? { backgroundTerminals } : {}),
+          ...(terminalDetails.length > 0 ? { terminalDetails } : {}),
           unsavedFiles: unsaved.length,
         }
         const choices = updateConfirmationChoices(busy)

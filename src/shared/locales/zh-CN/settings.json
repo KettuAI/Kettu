@@ -3,6 +3,7 @@
     "general": "通用",
     "conversation": "对话",
     "appearance": "外观",
+    "shortcuts": "快捷键",
     "agents": "智能体",
     "terminal": "终端",
     "git": "Git",
@@ -745,6 +746,11 @@
     "waitingHint": "请在浏览器打开的页面中完成登录。",
     "signedOut": "已退出登录",
     "notSignedIn": "未能登录",
+    "refreshFailed": "凭证刷新失败",
+    "refreshProblems": {
+      "socks-proxy-auth": "账号登录态刷新失败：Electron 不支持带用户名密码的 SOCKS 代理。请前往 设置 › 高级 › 代理 改用「跟随环境与系统」、HTTP/HTTPS 代理，或本地无认证 SOCKS 桥接。",
+      "proxy": "通过当前代理刷新账号登录态失败，请检查 设置 › 高级 › 代理 或切回「跟随环境与系统」。"
+    },
     "reasons": {
       "account-page": "这台电脑已在账号页面上被退出登录。",
       "admin": "Kettu 支持团队结束了这台电脑上的登录。",
@@ -1099,6 +1105,7 @@
         "description": "让 Kettu 内置浏览器也使用此代理及绕过规则，本地开发服务器仍保持直连。"
       },
       "invalid": "请输入 URL，例如 http://proxy.example.com:8080",
+      "socksCredentials": "Electron 不支持带用户名密码的 SOCKS 代理，会导致账号登录态刷新失败与手机远程中继断连。请改用「跟随环境与系统」、HTTP/HTTPS 代理，或本地无认证 SOCKS 桥接。",
       "environmentNote": "填入 URL 前，将优先使用环境变量代理，未设置时跟随系统代理。"
     },
     "report": {
@@ -1442,57 +1449,7 @@
       "switchExistingFolder": "改用已有目录…",
       "restoreAutoFolder": "恢复自动新建",
       "changeFolder": "更换…",
-      "altSourcesLabel": "其他凭据来源（可选）",
-      "altSourcesDefaultHint": "默认创建后直接应用内 Google 登录",
-      "altSourcesSelectedHint": "再次点击恢复应用内 Google 登录",
-      "sourceKeychainShort": "钥匙串快照",
-      "sourceKeychainHint": "只读复制本机系统钥匙串凭据，不改原钥匙串。",
-      "sourceKeychainCardEmail": "只读复制 {{email}}",
-      "sourceKeychainMissing": "本机系统钥匙串中未检测到可用的 Antigravity 登录。",
-      "sourceKeychainProbing": "正在检查本机系统钥匙串…",
-      "sourceAvailable": "可用",
-      "sourceUnavailable": "未检出",
-      "sourcePicked": "已选择",
-      "sourceFileTitle": "导入令牌文件",
-      "sourceFileHint": "支持 antigravity-oauth-token 与 Antigravity Tools 导出的单/多账号 JSON。",
-      "chooseAnotherTokenFile": "更换其他文件…",
-      "tokenPicker": {
-        "accountsBadge": "{{count}} 个账号",
-        "selectedRatioBadge": "已选 {{selected}}/{{total}}",
-        "invalidBadge": "格式无效",
-        "formatNative": "原生 agy 令牌",
-        "formatLegacy": "旧版 OAuth 格式",
-        "formatTools": "Antigravity Tools 格式",
-        "formatOpenCodeV3": "OpenCode v3 格式",
-        "singleUnknownEmail": "已识别令牌（首次运行时读取邮箱）",
-        "singleSub": "{{format}} · 检测到 1 个可用账号",
-        "replaceFile": "更换文件…",
-        "reselectFile": "重新选择…",
-        "summaryAll": "· {{total}} 个账号",
-        "summaryPartial": "· {{total}} 个账号（{{usable}} 可用）",
-        "searchPlaceholder": "按邮箱筛选账号…",
-        "listLabel": "令牌文件中的账号列表",
-        "unnamedAccount": "未命名账号 #{{index}}",
-        "noMatches": "没有匹配 “{{query}}” 的账号",
-        "invalidTokenTag": "令牌无效",
-        "currentAccountTag": "当前账号",
-        "usedByTag": "已用于「{{name}}」",
-        "pickHint": "请选择 1 个账号写入当前独立目录",
-        "selectedSummary": "已选 {{account}}",
-        "overwriteNote": "将覆盖当前目录凭据（0600）",
-        "importingNote": "正在写入 0600 隔离令牌…",
-        "importSelectedButton": "导入选中账号",
-        "errorInvalidTitle": "无法识别该令牌文件",
-        "errorInvalidJson": "文件不是合法的 JSON 格式。支持 antigravity-oauth-token、Antigravity Tools 导出数组或旧版 OAuth JSON。",
-        "errorEmptyTitle": "文件中没有账号记录",
-        "errorEmptyDetail": "导出的账号数组为空，请至少导出 1 个账号后再重试。",
-        "errorNoUsableTitle": "无法导入：未找到可用账号",
-        "errorNoUsableSingle": "未检测到有效的 refresh_token 或 access_token。支持 antigravity-oauth-token、Antigravity Tools 导出数组或旧版 OAuth JSON。",
-        "errorNoUsableMultiple": "文件中的 {{count}} 条记录均缺少有效 refresh_token，请重新导出后重试，或直接使用上方 Google 登录。"
-      },
       "submitAndSignIn": "创建并去登录",
-      "submitImportKeychain": "创建并快照导入",
-      "submitImportFile": "创建并导入文件",
       "folderProbing": "正在检查目录…",
       "folderHasToken": "检测到已有凭据 · {{email}}",
       "folderHasTokenUnknown": "检测到已有 Antigravity 登录凭据（添加后直接使用）。",
@@ -1512,30 +1469,25 @@
         "starting": "正在启动本地 agy 并生成授权链接…",
         "startingHint": "已注入独立 HOME 与本地文件凭据模式。",
         "startFailedTitle": "启动 Google 登录失败",
-        "step1Kicker": "Step 01",
-        "step1KickerDone": "Step 01 · 已打开浏览器",
+        "step1Kicker": "步骤 1",
+        "step1KickerDone": "步骤 1 · 已打开浏览器",
         "step1Title": "前往 Google 完成账号授权",
         "openBrowser": "前往 Google 登录",
         "copyLink": "复制",
         "copied": "已复制",
         "restartLink": "重新生成链接",
-        "step2Kicker": "Step 02",
+        "step2Kicker": "步骤 2",
         "step2Title": "粘贴浏览器返回的授权码",
         "step2Placeholder": "粘贴授权码或 http://localhost:… 完整回调 URL",
         "step2Hint": "授权码仅通过标准输入（stdin）直传本地 agy，绝不落盘或写入日志。",
         "stdinBadge": "stdin 直传 · 不写日志",
         "codeRecognized": "已识别回调",
         "submit": "完成登录",
-        "auxKeychain": "钥匙串快照",
-        "auxFile": "导入令牌文件",
         "fallbackToggle": "终端兜底命令",
         "openInTerminal": "在内置终端运行",
         "shellPosix": "macOS / Linux",
         "shellPowerShell": "PowerShell",
         "shellCmd": "CMD",
-        "importKeychainButton": "快照导入",
-        "importFileButton": "选择文件…",
-        "importHint": "只读复制到此独立目录并设为 0600 权限，绝不修改本机系统钥匙串。",
         "footerDefault": "更新本机默认 Antigravity 登录"
       }
     },
@@ -1793,6 +1745,7 @@
         "session": "跟随发起会话",
         "sessionHint": "统一沿用发起会话的智能体、模型（含自定义模型）与思考深度",
         "pinned": "固定指定",
+        "customGroup": "自定义",
         "customModelPlaceholder": "输入自定义模型 ID（如 xingchiapi/gpt-6.1-sol）…",
         "effortPlaceholder": "思考深度（可选，如 high）",
         "applyCustom": "设为固定",
@@ -1933,6 +1886,8 @@
         "acpNoRewind": "ACP 协议未提供会话回退接口",
         "acpStdioAlwaysHttpDepends": "始终支持 stdio；HTTP MCP 取决于适配器声明",
         "acpStdioOnlyNoHttp": "仅支持 stdio；适配器未声明 HTTP MCP",
+        "agyForkHistoryFallback": "支持原生整会话分叉（agy 1.5.23+）；历史消息点分叉自动降级为上下文延续",
+        "agyForkMinVersion": "需要 Antigravity CLI 1.5.23 或更高版本",
         "clineModelRequestsOnly": "支持单会话模型请求记录；用量页历史统计尚未接入",
         "clineSdkOnly": "仅在 Cline SDK 模式下可用（ACP 回退或已压缩会话不支持）",
         "codexEstimatesOnly": "仅估算 Skills 与 MCP 定义占用，无完整分类构成",
@@ -2065,6 +2020,7 @@
     "general": "语言、输入方式，以及新会话和启动时的行为。",
     "conversation": "管理对话界面布局与会话看板等相关设置。",
     "appearance": "主题、颜色模式、缩放和文字大小。改动立即生效。",
+    "shortcuts": "自定义高频核心操作的快捷键。录制时自动暂停全局热键，并在内置终端与输入框内严格隔离，防止劫持常规输入。",
     "notifications": "智能体需要你或完成时，Kettu 如何通知你。",
     "notifications_web": "{{host}} 上的智能体需要你或完成时，这个页面如何通知你。",
     "account": "你的 Kettu 账号，用于 Kettu 的云服务。",
@@ -2334,6 +2290,7 @@
       "modalTitle": "官方中继节点",
       "modalDescription": "仅用于选择连接其他电脑时的官方中继区域，不混入任何自建中继，不暴露底层域名或 IP。",
       "modalPerHostNote": "若某台电脑配置了自建中继，请进入该电脑详情页选择「自动择优 / 优先自建 / 仅官方」。",
+      "unavailableNote": "原选节点当前不在可用清单中，暂按自动择优连接；恢复可用后会自动切回。",
       "auto": {
         "name": "自动",
         "summaryTitle": "自动择优",
@@ -2575,7 +2532,10 @@
         "foreground": "{{name}} 上的 Kettu 正在前台运行且未安装服务，无法经 SSH 自动重启。请在那台机器上运行 <code>kettu update</code> 后重启 <code>kettu run</code>，或先停掉它再运行 <code>kettu service install</code>。",
         "confirmTitle": "把 {{name}} 上的 Kettu 更新到 {{version}}？",
         "confirmBody": "更新要重启 {{name}} 上的 Kettu，下面这些正在那里运行，会被停掉：",
-        "confirm": "更新并重启"
+        "confirmBackgroundWarning": "重启 Kettu 会一并终止由内置终端启动的后台进程。",
+        "confirmCgroupWarning": "Linux 上 kettu.service 保持 KillMode=mixed，重启会立即向服务 cgroup 内残留的后台进程（含 nohup/setsid 进程）发送 SIGKILL。",
+        "confirm": "更新并重启",
+        "confirmTerminate": "终止进程并更新"
       },
       "ssh": {
         "reconnect": "立即重连",
@@ -2594,6 +2554,10 @@
         "otherHost": "{{target}} 现在连到的是另一台机器，不是 {{name}}，所以那里什么都没动。如果 {{name}} 换了地址，先修改它的 SSH 地址。",
         "busy": "{{name}} 上正在做别的改动，等它做完再试。",
         "terminal": "{{command}}，在 {{project}} 的终端里",
+        "terminalGlobal": "{{command}}，在内置终端里",
+        "backgroundProcess": "{{command}}（后台进程）",
+        "backgroundProcessPid": "{{command}}（PID {{pid}}，后台进程）",
+        "backgroundProcessProject": "{{command}}（PID {{pid}}，{{project}} 后台进程）",
         "failed": {
           "update": "没能更新 {{name}} 上的 Kettu。",
           "address": "没能登录 {{target}}，地址没有改。",
@@ -2609,6 +2573,7 @@
         "body": "从 {{name}} 卸载 Kettu，这台电脑也不再记着它。和 {{name}} 配对的其他设备也连不上它了。",
         "turns_one": "这一轮正在 {{name}} 上运行，会被停掉：",
         "turns_other": "这些轮次正在 {{name}} 上运行，会被停掉：",
+        "activeWork": "以下正在 {{name}} 上运行的会话、内置终端或后台进程会被停掉：",
         "confirm": "卸载并移除",
         "working": "正在卸载…",
         "removeOnly": "只移除，不卸载",
@@ -3143,6 +3108,14 @@
       },
       "connecting": "正在连接 Kettu 中继…",
       "failed": "连不上 Kettu 中继",
+      "authFailed": {
+        "socks-proxy-auth": "连不上 Kettu 中继（代理配置不受支持）",
+        "proxy": "连不上 Kettu 中继（代理连接失败）"
+      },
+      "authFailedHint": {
+        "socks-proxy-auth": "Electron 不支持带用户名密码的 SOCKS 代理，导致账号凭证无法刷新、官方中继断连。请前往 设置 › 高级 › 代理 改用「跟随环境与系统」、HTTP/HTTPS 代理，或本地无认证 SOCKS 桥接。",
+        "proxy": "无法通过当前代理刷新账号凭证，官方中继已断连。请检查 设置 › 高级 › 代理；同一网络里的设备仍可直连。"
+      },
       "conflict": "另一份 Kettu 在用这个身份",
       "conflictHint": "另一份 Kettu 正以这台电脑的身份登录中继，比如用复制来的数据文件夹启动的那份。退出它之后再重试。",
       "conflictHint_web": "另一份 Kettu 正以 {{host}} 的身份登录中继，比如用复制来的数据文件夹启动的那份。退出它之后再重试。",
@@ -4337,6 +4310,103 @@
         "confirmRestoreDesc": "即将把本机配置恢复到“{{reason}}”前的状态，当前本地改动会被覆盖。确定继续吗？",
         "confirmRestoreAction": "确认还原"
       }
+    }
+  },
+  "shortcuts": {
+    "keywords": "快捷键 热键 键位 改键 自定义 恢复默认 shortcut hotkey keybinding",
+    "recordGuide": "点击右侧键位即可录制新快捷键，按 Esc 取消。",
+    "customizedCount_other": "已自定义 {{count}} 项快捷键。点击右侧键位即可录制新快捷键。",
+    "resetAll": "全部恢复默认",
+    "resetOne": "恢复默认",
+    "resetOneTitle": "恢复默认快捷键（{{shortcut}}）",
+    "change": "修改“{{name}}”的快捷键",
+    "clickToRecord": "点击录制新快捷键",
+    "recording": "按下快捷键…（Esc 取消）",
+    "recordingHint": "请按下新的快捷键组合，或按 Esc 取消",
+    "conflictBadge": "冲突",
+    "groups": {
+      "general": "通用",
+      "sessions": "会话",
+      "composer": "输入框",
+      "terminal": "终端"
+    },
+    "items": {
+      "newSession": {
+        "name": "新建会话",
+        "description": "在当前项目中发起新会话。"
+      },
+      "newSessionNoProject": {
+        "name": "新建无项目会话",
+        "description": "不绑定项目目录直接发起独立会话。"
+      },
+      "searchSessions": {
+        "name": "搜索与命令面板",
+        "description": "打开全局搜索，快速切换会话、项目、操作与设置。"
+      },
+      "openProject": {
+        "name": "打开项目",
+        "description": "选择本地目录并添加为项目。"
+      },
+      "settings": {
+        "name": "打开设置",
+        "description": "打开 Kettu 设置窗口。"
+      },
+      "toggleSidebar": {
+        "name": "显示或隐藏侧边栏",
+        "description": "展开或收起左侧侧边栏。"
+      },
+      "toggleAlwaysOnTop": {
+        "name": "切换窗口置顶",
+        "description": "将主窗口置顶于其他应用窗口之上，或取消置顶。"
+      },
+      "showShortcuts": {
+        "name": "快捷键一览",
+        "description": "打开全部快捷键速查列表。"
+      },
+      "previousSession": {
+        "name": "上一个会话",
+        "description": "按侧边栏顺序切换到上一项会话或任务。"
+      },
+      "nextSession": {
+        "name": "下一个会话",
+        "description": "按侧边栏顺序切换到下一项会话或任务。"
+      },
+      "jumpToMessage": {
+        "name": "跳转到消息",
+        "description": "打开当前会话的消息大纲快速跳转。"
+      },
+      "toggleSwarm": {
+        "name": "开关 Swarm 面板",
+        "description": "在启用了 Swarm 协作的会话中打开或关闭右侧 Swarm 面板。"
+      },
+      "focusComposer": {
+        "name": "聚焦输入框",
+        "description": "将键盘焦点切回会话消息输入框。"
+      },
+      "sideChat": {
+        "name": "开关侧聊",
+        "description": "打开、聚焦或收起当前会话的侧聊栏。"
+      },
+      "toggleTerminal": {
+        "name": "显示或隐藏终端",
+        "description": "展开或收起当前工作区的内置终端。"
+      }
+    },
+    "builtin": {
+      "filesSearch": "在工作区中查找文件",
+      "devTools": "切换浏览器开发者工具",
+      "newBrowserTab": "新建浏览器标签页"
+    },
+    "errors": {
+      "invalid": "该按键组合不可作为快捷键。",
+      "missingModifier": "请配合 Ctrl 或 Alt 使用，或直接使用功能键（F1–F12）。",
+      "missingModifierMac": "请配合 ⌘、⌃ 或 ⌥ 使用，或直接使用功能键（F1–F12）。",
+      "reservedSystem": "系统保留快捷键不可覆盖，请改用其他按键组合。",
+      "unsupported": "当前不支持该按键，请勿使用 Win/Super 键或输入法候选态。",
+      "unsupportedMac": "当前不支持该按键，请先结束输入法组合态后再录制。",
+      "conflictCustom": "与“{{name}}”冲突，请先修改该项或改用其他按键。",
+      "conflictBuiltin": "与内置快捷键“{{name}}”冲突，请改用其他按键。",
+      "conflictStopShortcut": "与 Computer use 紧急停止快捷键冲突，请改用其他按键。"
     }
   }
 }

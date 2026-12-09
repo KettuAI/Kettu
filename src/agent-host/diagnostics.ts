@@ -53,6 +53,7 @@ export interface LogEntry {
   at: number
   level: 'info' | 'warn' | 'error'
   message: string
+  data?: Record<string, unknown>
 }
 
 class AgentBuffers {
@@ -378,9 +379,14 @@ export class Diagnostics {
     }
   }
 
-  log(level: LogEntry['level'], message: string): void {
-    writeLog(level, 'host', message)
-    const entry = { at: this.now(), level, message }
+  log(level: LogEntry['level'], message: string, data?: Record<string, unknown>): void {
+    writeLog(level, 'host', message, data)
+    const entry: LogEntry = {
+      at: this.now(),
+      level,
+      message,
+      ...(data && Object.keys(data).length > 0 ? { data } : {}),
+    }
     this.logRing.push(entry)
     for (const listener of this.listeners) listener(entry)
   }

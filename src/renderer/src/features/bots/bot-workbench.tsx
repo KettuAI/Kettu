@@ -106,6 +106,8 @@ import type { SelectOption } from '@renderer/features/session/composer/levels'
 import { useModeControl } from '@renderer/features/session/composer/mode-control'
 import { isSelect, onCycleKeys } from '@renderer/features/session/composer/options'
 import { PromptBox } from '@renderer/features/session/composer/prompt-box'
+import { PromptStashControls } from '@renderer/features/session/composer/prompt-stash'
+import { usePromptStash } from '@renderer/features/session/composer/use-prompt-stash'
 import { SendButton } from '@renderer/features/session/composer/send-button'
 import { useBlockedEnter } from '@renderer/features/session/composer/use-blocked-enter'
 import { useBoxText, usePromptBox } from '@renderer/features/session/composer/use-prompt-box'
@@ -129,7 +131,7 @@ import { readTranslateX } from '@renderer/features/shell/side-panel-glide'
 import { NoDrag, TopBar } from '@renderer/features/shell/top-bar'
 import { fullTime, mediumAgo } from '@renderer/lib/format'
 import { botHost, errorMessage, hostAt } from '@renderer/lib/host'
-import { planBotChatStrip } from '@renderer/lib/bot-chat-strip'
+import { planBotChatStrip, resolveBotChatChipFlex } from '@renderer/lib/bot-chat-strip'
 import { onHost } from '@renderer/lib/host-paths'
 import { isMod } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
@@ -139,18 +141,26 @@ import { agentName } from '@renderer/stores/agents'
 import { useBackLayersStore } from '@renderer/stores/back-layers'
 import {
   botPanelWidth,
-  clampBotPanelWidth,
   closeBotMemoryDoc,
+  estimateBotSheetWidth,
   ICONS_ONLY_BOT_PANEL_WIDTH,
-  MIN_BOT_CHAT_WIDTH,
-  MIN_BOT_PANEL_WIDTH,
   openBotColumn,
+  resolveBotSheetLayout,
+  sameBotSheetLayout,
   setBotPanelOpen,
   setBotPanelOverlay,
   setBotRecord,
   useBotPanelStore,
+  type BotSheetLayout,
+  type BotSheetMeasurement,
 } from '@renderer/stores/bot-panel'
-import { useBotsStore } from '@renderer/stores/bots'
+import {
+  botEmptyStartKey,
+  isDefaultBotEmptyStart,
+  resolveBotEmptyStart,
+  useBotsStore,
+  type BotEmptyComposerStart,
+} from '@renderer/stores/bots'
 import {
   isAway,
   useHostsStore,
@@ -173,6 +183,7 @@ import {
   closeBotManage,
   openBotEditor,
   openBotManage,
+  setBotPagePanel,
   toggleTerminal,
   useViewStore,
 } from '@renderer/stores/view'
@@ -195,6 +206,13 @@ const NO_COMMANDS: SlashCommand[] = []
 const BOT_COLUMN_GLIDE_MS = 320
 /** 窄窗浮层模式进出场动画时长（毫秒）。 */
 const BOT_FLOAT_GLIDE_MS = 220
+
+/** 跨切页缓存最近一次观测到的 Bot 单卡片宽度与窗口宽度，避免重挂首帧同步回流与二次渲染。 */
+let lastBotSheetMeasurement: BotSheetMeasurement | null = null
+
+function currentWindowWidth(): number {
+  return typeof window !== 'undefined' && Number.isFinite(window.innerWidth) ? window.innerWidth : 0
+}
 
 const BotSettings = lazy(() => import('./bot-settings'))
 const TerminalBottomDock = lazy(() =>
@@ -242,7 +260,18 @@ export default function BotWorkbench({ botId }: { botId: string }) {
   const oneRef = useRef<HTMLDivElement>(null)
   const chatColRef = useRef<HTMLDivElement>(null)
   const slotRef = useRef<HTMLDivElement>(null)
-  const [sheetWidth, setSheetWidth] = useState(0)
+  const preferredWidth = useBotPanelStore((s) => botPanelWidth(s, botId))
+  const dockedOpen = useBotPanelStore((s) => !s.closed[botId])
+  const overlayOpen = useBotPanelStore((s) => s.overlay === botId)
+  const sheetWidthRef = useRef<number>(
+    estimateBotSheetWidth(lastBotSheetMeasurement, currentWindowWidth(), preferredWidth),
+  )
+  const [sheetLayout, setSheetLayout] = useState<BotSheetLayout>(() =>
+    resolveBotSheetLayout(
+      estimateBotSheetWidth(lastBotSheetMeasurement, currentWindowWidth(), preferredWidth),
+      preferredWidth,
+    ),
+  )
   const [liveWidth, setLiveWidth] = useState<number | null>(null)
   const [resizing, setResizing] = useState(false)
 
@@ -250,17 +279,31 @@ export default function BotWorkbench({ botId }: { botId: string }) {
   useLayoutEffect(() => {
     const el = sheetRef.current
     if (!el) return
-    const measure = () => setSheetWidth(Math.round(el.clientWidth))
-    measure()
-    const observer = new ResizeObserver(measure)
+    const syncLayout = (rawWidth: number, recordMeasurement: boolean) => {
+      const width = Math.round(rawWidth)
+      if (width > 0) {
+        sheetWidthRef.current = width
+        if (recordMeasurement) {
+          lastBotSheetMeasurement = {
+            sheetWidth: width,
+            windowWidth: currentWindowWidth(),
+          }
+        }
+      }
+      const next = resolveBotSheetLayout(sheetWidthRef.current, preferredWidth)
+      setSheetLayout((prev) => (sameBotSheetLayout(prev, next) ? prev : next))
+    }
+    // 仅按内存中的已知宽度校对偏好列宽，绝不在挂载期同步读取 el.clientWidth 触发强制回流；
+    // 真实容器尺寸由 ResizeObserver 在浏览器自然布局后异步校对，且仅在布局状态变更时触发更新。
+    syncLayout(sheetWidthRef.current, false)
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry) syncLayout(entry.contentRect.width, true)
+    })
     observer.observe(el)
     return () => observer.disconnect()
-  }, [botId, hasBot])
+  }, [botId, hasBot, preferredWidth])
 
-  const preferredWidth = useBotPanelStore((s) => botPanelWidth(s, botId))
-  const dockedOpen = useBotPanelStore((s) => !s.closed[botId])
-  const overlayOpen = useBotPanelStore((s) => s.overlay === botId)
-  const floating = sheetWidth > 0 && sheetWidth - preferredWidth < MIN_BOT_CHAT_WIDTH
+  const { floating, dockedWidth, floatWidth } = sheetLayout
   const columnOpen = floating ? overlayOpen : dockedOpen
   const showColumnArea = settingsPage === null && memoryDoc === null && !recordShown
 
@@ -327,12 +370,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
       }
       return
     }
-    const width =
-      slot && slot.offsetWidth > 0
-        ? slot.offsetWidth
-        : sheetWidth > 0
-          ? clampBotPanelWidth(preferredWidth, sheetWidth)
-          : preferredWidth
+    const width = slot && slot.offsetWidth > 0 ? slot.offsetWidth : dockedWidth
     const previousTx = interruptedTxRef.current
     interruptedTxRef.current = null
     const clampedTx = previousTx === null ? null : Math.min(Math.max(previousTx, 0), width)
@@ -356,7 +394,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
       one.style.removeProperty('--kbp-glide-open-x')
       one.style.removeProperty('--kbp-glide-from-x')
     }
-  }, [dockedGlide, floating, preferredWidth, sheetWidth, showColumnArea])
+  }, [dockedGlide, dockedWidth, floating, showColumnArea])
 
   useEffect(() => {
     if (!dockedGlide) return
@@ -430,7 +468,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
 
   const panel = chatSessionId ?? bot?.mainSessionId ?? botPanel(botId)
   useEffect(() => {
-    useViewStore.setState({ botPagePanel: { botId, panel } })
+    setBotPagePanel(botId, panel)
   }, [botId, panel])
 
   const placeSummary = chatSummary ?? mainSummary
@@ -542,12 +580,6 @@ export default function BotWorkbench({ botId }: { botId: string }) {
     memoryDoc === null &&
     !recordShown
 
-  const dockedWidth =
-    sheetWidth > 0 ? clampBotPanelWidth(preferredWidth, sheetWidth) : preferredWidth
-  const floatWidth =
-    sheetWidth > 0
-      ? Math.min(preferredWidth, Math.max(MIN_BOT_PANEL_WIDTH, sheetWidth - 12))
-      : preferredWidth
   const effectiveDockedWidth = liveWidth ?? dockedWidth
   const iconsOnly = effectiveDockedWidth < ICONS_ONLY_BOT_PANEL_WIDTH
 
@@ -809,7 +841,6 @@ export function BotTopBar({
 }) {
   const { t } = useTranslation('bots')
   const newChat = useNewChat(bot.id)
-  const counts = useBotColumnCounts(bot)
 
   const toggleSettings = () => {
     closeBotMemoryDoc()
@@ -869,26 +900,7 @@ export function BotTopBar({
         {showCollapsedControls && (
           <>
             <span aria-hidden className="kbw-bar-sep" />
-            {showStatusButton && counts.totalWaiting > 0 ? (
-              <button
-                type="button"
-                className="kbw-bar-btn kbp-bar-status"
-                data-tone="fox"
-                onClick={() => openBotColumn(bot.id, 'tasks')}
-              >
-                <span className="kbp-fdot" aria-hidden />
-                <span>{t('profile.barWaiting', { count: counts.totalWaiting })}</span>
-              </button>
-            ) : showStatusButton && counts.working > 0 ? (
-              <button
-                type="button"
-                className="kbw-bar-btn kbp-bar-status"
-                onClick={() => openBotColumn(bot.id, 'tasks')}
-              >
-                <TurnDots phase="working" className="text-(--thread-fox)" />
-                <span>{t('profile.barWorking', { count: counts.working })}</span>
-              </button>
-            ) : null}
+            {showStatusButton && <BotTopBarStatusButton bot={bot} />}
             <Tooltip>
               <TooltipTrigger
                 render={
@@ -911,6 +923,38 @@ export function BotTopBar({
       </NoDrag>
     </TopBar>
   )
+}
+
+/** 仅在右侧 Bot 独立列收起时挂载的顶栏状态按钮，避免列展开时与 BotProfileColumn 重复计算任务计数。 */
+function BotTopBarStatusButton({ bot }: { bot: BotView }) {
+  const { t } = useTranslation('bots')
+  const counts = useBotColumnCounts(bot)
+  if (counts.totalWaiting > 0) {
+    return (
+      <button
+        type="button"
+        className="kbw-bar-btn kbp-bar-status"
+        data-tone="fox"
+        onClick={() => openBotColumn(bot.id, 'tasks')}
+      >
+        <span className="kbp-fdot" aria-hidden />
+        <span>{t('profile.barWaiting', { count: counts.totalWaiting })}</span>
+      </button>
+    )
+  }
+  if (counts.working > 0) {
+    return (
+      <button
+        type="button"
+        className="kbw-bar-btn kbp-bar-status"
+        onClick={() => openBotColumn(bot.id, 'tasks')}
+      >
+        <TurnDots phase="working" className="text-(--thread-fox)" />
+        <span>{t('profile.barWorking', { count: counts.working })}</span>
+      </button>
+    )
+  }
+  return null
 }
 
 /** 开启 Bot 新对话，并自动退出配置中心与记忆文档视图。 */
@@ -1507,6 +1551,14 @@ function ChatChip({
   const isEmpty = chat.sessionId === null
   const canSetDefault = !isDefault && isBotDefaultCandidate(chat)
   const actionLabel = isEmpty ? t('chats.closeEmpty') : t('chats.archiveThis')
+  const chipFlex = resolveBotChatChipFlex({
+    title,
+    hasLeadIcon: isDefault || Boolean(chat.channel),
+  })
+  const chipStyle =
+    chipFlex.tier === 'long'
+      ? ({ '--kbw-chat-max': `${chipFlex.maxWidth}px` } as CSSProperties)
+      : undefined
 
   return (
     <ContextMenu>
@@ -1517,6 +1569,8 @@ function ChatChip({
             data-selected={selected ? '' : undefined}
             data-default={isDefault ? '' : undefined}
             data-dismissable={canDismiss ? '' : undefined}
+            data-flex-tier={chipFlex.tier}
+            style={chipStyle}
           />
         }
       >
@@ -1969,14 +2023,20 @@ export function BotEmptyComposer({
     content: UserContent[]
     startedAt: number
   } | null>(null)
-  const [start, setStart] = useState<{
-    agentId: BotView['agentId']
-    model: string | null
-    effort: string | null
-    mode: string | null
-  }>({ agentId: bot.agentId, model: bot.model, effort: bot.effort, mode: null })
+  const chatKey = botEmptyStartKey(bot.id, shownChat.id)
+  const savedStart = useBotsStore((s) => s.emptyStart[chatKey] ?? null)
+  const setEmptyStart = useBotsStore((s) => s.setEmptyStart)
+  const clearEmptyStart = useBotsStore((s) => s.clearEmptyStart)
+  const start = useMemo<BotEmptyComposerStart>(
+    () => resolveBotEmptyStart(bot, savedStart),
+    [bot, savedStart],
+  )
+  const updateStart = (updater: (current: BotEmptyComposerStart) => BotEmptyComposerStart) => {
+    const next = updater(start)
+    if (isDefaultBotEmptyStart(bot, next)) clearEmptyStart(chatKey)
+    else setEmptyStart(chatKey, next)
+  }
   const sendingRef = useRef(false)
-  const chatKey = `${bot.id}:${shownChat.id}`
   const draft = isMain ? botDraftId(bot.id) : botDraftId(chatKey)
   const activePending = (pendingPrompt?.key === chatKey ? pendingPrompt : null) ?? storePending
   const disabled = bot.paused || offline || sending || activePending !== null
@@ -2007,7 +2067,7 @@ export function BotEmptyComposer({
   const modeControl = useModeControl(
     emptyMode,
     (_optionId, next) => {
-      if (typeof next === 'string') setStart((current) => ({ ...current, mode: next }))
+      if (typeof next === 'string') updateStart((current) => ({ ...current, mode: next }))
       return Promise.resolve(true)
     },
     {
@@ -2061,7 +2121,14 @@ export function BotEmptyComposer({
     () => slashCommands.filter((command) => command.name !== 'btw'),
     [slashCommands],
   )
-  const add = useAddMenu({ box, agentName: botAgentName, commands })
+  const stash = usePromptStash({ box, hostId, disabled })
+  const add = useAddMenu({
+    box,
+    agentName: botAgentName,
+    commands,
+    onStash: stash.stashCurrent,
+    canStash: stash.canStash,
+  })
 
   const heldBy = useBoxText(box, (text) => attachmentsBlock(attachments, text)?.message ?? null)
   const held = heldBy === null ? null : attachmentsBlock(attachments, box.source.text)
@@ -2228,6 +2295,7 @@ export function BotEmptyComposer({
         }}
         addRequest={box.addRequest}
         {...(disabled ? { approvalModes: [] } : modeControl)}
+        extra={<PromptStashControls stash={stash} />}
         models={[]}
         modelSlot={
           <AgentModelPicker
@@ -2235,7 +2303,7 @@ export function BotEmptyComposer({
             owner={bot.name}
             value={{ agentId: start.agentId, model: start.model, effort: start.effort }}
             onChange={(next) =>
-              setStart((current) => ({
+              updateStart((current) => ({
                 ...current,
                 ...next,
                 mode: next.agentId !== current.agentId ? null : current.mode,

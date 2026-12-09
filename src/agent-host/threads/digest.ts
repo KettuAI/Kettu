@@ -2,7 +2,7 @@
 // it reads, which are most of their bytes; `sessions.entry` reads an entry whole when it opens one.
 
 import { diffHunkStats, hunksOfDiff } from '@shared/diff-hunks'
-import { workflowToolOfTitle } from '@shared/mcp-call'
+import { workflowToolOfCall } from '@shared/mcp-call'
 import type {
   DigestedThreadEntry,
   DigestedToolEntry,
@@ -21,7 +21,7 @@ function isInlineCardTool(entry: ToolEntry): boolean {
     entry.planVersion !== undefined ||
     entry.question !== undefined ||
     entry.elicitation !== undefined ||
-    workflowToolOfTitle(entry.title) !== null
+    workflowToolOfCall(entry.title, entry.rawInput) !== null
   )
 }
 

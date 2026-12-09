@@ -217,7 +217,7 @@ function MediaUnder({ node }: ExtraProps) {
   const projectPath = useContext(ProjectPathContext)
   const sessionId = useContext(SessionIdContext)
   const enabled = !!projectPath && !!sessionId && !!named
-  const paths = namedMedia(node)
+  const paths = namedMedia(node, projectPath)
   const key = paths.join('\0')
   const ref = useRef<HTMLDivElement>(null)
   const [claim, setClaim] = useState<MediaClaim<Element> | null>(null)
@@ -247,7 +247,7 @@ function Paragraph(props: ComponentProps<'p'> & ExtraProps) {
   const projectPath = useContext(ProjectPathContext)
   const sessionId = useContext(SessionIdContext)
   // Outside a session the pictures cannot be read, so they stay their alt text.
-  const pictures = projectPath && sessionId ? pictureRun(props.node) : null
+  const pictures = projectPath && sessionId ? pictureRun(props.node, projectPath) : null
   if (pictures) {
     return (
       <div data-media-block="">
@@ -378,8 +378,12 @@ function MarkdownImpl({
   // Finishing re-renders every code block and table to enable their controls; deferring it lets
   // React split that work across frames instead of blocking one.
   const live = useDeferredValue(activeStreaming)
+  const projectPath = useContext(ProjectPathContext)
   const chunks = useChunks(usePreprocessedMarkdown(smoothText, live))
-  const [named] = useState(() => new NamedMedia())
+  const [named] = useState(() => new NamedMedia(undefined, projectPath))
+  useLayoutEffect(() => {
+    named.setWorkspaceRoot(projectPath)
+  }, [named, projectPath])
   const allowReveal = live && !reducedMotion && !multiStreaming && pace === 'normal'
   return (
     <div className={cn('markdown', className)}>

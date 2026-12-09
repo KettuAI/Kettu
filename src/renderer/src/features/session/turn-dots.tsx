@@ -1,18 +1,11 @@
 import { useMemo, useRef } from 'react'
 import { cn } from 'cn'
 import { useDotLoops } from './dot-loops'
-import {
-  BY_PHASE,
-  CELLS,
-  turnDotAnimations,
-  type DotPattern,
-  type RunningPhase,
-} from './turn-dot-patterns'
+import { BY_PHASE, CELLS, type DotPattern, type RunningPhase } from './turn-dot-patterns'
 
 /**
- * The running turn's mark: nine dots in the fox's orange acting out the phase. Each dot only
- * changes its opacity, on its own delay into the phase's loop; reduced motion holds the frame the
- * loop starts on. Rendered as a 3x3 CSS Grid of HTML spans with `contain: strict`.
+ * 运行中回合的九点状态指示器：九个圆点由共享低频限帧时钟同步驱动透明度变化；
+ * 减弱动效时停留在起始帧；外层网格通过 `contain: strict` 与独立合成层隔离重绘边界。
  */
 export function TurnDots({
   phase,
@@ -23,7 +16,7 @@ export function TurnDots({
   phase: RunningPhase
   className?: string
   slower?: number
-  /** Stops the loop and leaves every dot at rest, as for a mark that is no longer shown. */
+  /** 为真时停止动画并让所有圆点保持静止态。 */
   still?: boolean
 }) {
   const pattern = BY_PHASE[phase]
@@ -39,8 +32,7 @@ export function TurnDots({
 }
 
 /**
- * Work that runs on after the turn: the running dots' walk round the edge at half its speed, in the
- * secondary text color, so it never reads as a running turn.
+ * 回合结束后的后台运行指示器：沿外圈半速行进，使用次级文本色以区分主回合。
  */
 export function BackgroundDots({ className }: { className?: string }) {
   return (
@@ -65,11 +57,8 @@ function DotGrid({
   className: string
 }) {
   const cells = useRef<(HTMLSpanElement | null)[]>([])
-  const dots = useMemo(
-    () => (still ? null : turnDotAnimations(pattern, slower)),
-    [pattern, slower, still],
-  )
-  useDotLoops(cells, dots)
+  const spec = useMemo(() => (still ? null : { pattern, slower }), [pattern, slower, still])
+  useDotLoops(cells, spec)
   return (
     <span
       data-turn-dots

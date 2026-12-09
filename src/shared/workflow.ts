@@ -45,6 +45,13 @@ export type WorkflowDefaultStepAgent =
   | { mode: 'pinned'; agentId: AgentId; model: string; effort?: string | null }
 
 export const DEFAULT_WORKFLOW_STEP_AGENT: WorkflowDefaultStepAgent = { mode: 'session' }
+
+/**
+ * 任务级步骤模型策略覆盖（由工作流建议卡片启动前选定）：
+ * - `auto`：按步骤动态选模（覆盖宿主默认步骤策略）；
+ * - `locked`：全流程锁定指定的 Agent / 模型 / 思考层级，透传为各未单步 Pin 步骤的默认执行参数。
+ */
+export type TaskStepModelPolicy = { mode: 'auto' } | { mode: 'locked'; pick: StepPick }
 export const WORKFLOW_NAME_CHARS = 80
 export const WORKFLOW_DESCRIPTION_CHARS = 2_000
 export const STEP_PROMPT_CHARS = 20_000
@@ -534,6 +541,10 @@ export interface TaskView extends TaskSummary {
   from: { sessionId: string } | null
   /** Task-level permission policy applied across steps; absent from an older host. */
   permission?: TaskPermissionPolicy | null
+  /** Per-task step model policy chosen at task start; absent from an older host. */
+  stepModel?: TaskStepModelPolicy | null
+  /** 本次工作流是否已标记跳过本地套餐限额预检；旧宿主或未开启时省略。 */
+  ignorePlanLimits?: boolean
   /** What it delivered so far; absent from an older host. */
   deliverables?: TaskDeliverable[]
 }
@@ -559,6 +570,10 @@ export interface TaskStart {
   permissionMode?: WorkflowPermissionMode | 'inherit'
   /** Who does steps for this task only, by step id. */
   pins?: Record<string, StepPick>
+  /** Optional per-task step model policy overriding host defaultStepAgent and Auto picks. */
+  stepModel?: TaskStepModelPolicy
+  /** 为本次工作流跳过本地套餐限额预检（默认关闭，保留套餐耗尽时的保护等待）。 */
+  ignorePlanLimits?: boolean
   /** The task's worktree in a Git repository: the ref to cut from and its branch's name. */
   worktree?: { base: string; branch?: string; repositories?: string[] }
   /** Optional BCP 47 UI language tag of the client starting the task, for auto-generated titles. */
@@ -835,4 +850,13 @@ export function isStepPick(value: unknown): value is StepPick {
     optionalText(pick.host, STEP_HOST_CHARS) &&
     optionalText(pick.project, STEP_PROJECT_CHARS)
   )
+}
+
+/** 校验任务级步骤模型策略（`auto` 或携带合法 `StepPick` 的 `locked`）。 */
+export function isTaskStepModelPolicy(value: unknown): value is TaskStepModelPolicy {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const policy = value as Record<string, unknown>
+  if (policy.mode === 'auto') return true
+  if (policy.mode === 'locked') return isStepPick(policy.pick)
+  return false
 }

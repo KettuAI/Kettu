@@ -11,6 +11,7 @@ import type {
 // shell and git.
 
 import { DEVICE_ACCESS_WAIT_MS, type DeviceCall, type DeviceCallAnswer } from '@shared/device-agent'
+import { projectScriptCommandProblem } from '@shared/project-scripts'
 import {
   replyRunNotice,
   type TerminalCall,
@@ -263,7 +264,7 @@ import { PluginConverter } from './marketplace/plugin-conversions'
 import { MarketCallError, MarketTools } from './marketplace/publish-tools'
 import { ROUTINE_WAIT_MS, RoutineTools } from './routines/tools'
 import { MCP_WAIT_MS, McpStaleUndo, McpTools } from './marketplace/mcp-tools'
-import { BotManager, legacyView } from './bots/manager'
+import { BotManager } from './bots/manager'
 import { WebhookConnector, webhookHostId } from './bots/webhooks'
 import { BotTools } from './bots/tools'
 import {
@@ -1458,6 +1459,7 @@ export class AgentHost {
         const canonical = await this.projects.resolveDirectory(value).catch(() => null)
         return canonical === null ? null : (this.projects.find(canonical)?.path ?? null)
       },
+      folder: (value) => this.projects.resolveDirectory(value).catch(() => null),
       ask: (sessionId, ask) => this.sessions.routineAsked(sessionId, ask, ROUTINE_WAIT_MS),
       settle: (sessionId, entryId, outcome) =>
         this.sessions.routineSettled(sessionId, entryId, outcome),
@@ -1504,23 +1506,9 @@ export class AgentHost {
     this.botTools = new BotTools({
       list: () => this.bots.list(),
       get: (botId) => this.bots.get(botId),
-      findByHandle: (handle) => {
+      findByHandle: async (handle) => {
         const found = this.bots.findByHandle(handle)
-        return found
-          ? {
-              ...found,
-              ...legacyView(found),
-              roleMarkdown: this.bots.roleOf(found.id),
-              status: 'idle',
-              unread: found.unread === true,
-              activeCount: 0,
-              needsYouCount: 0,
-              pendingHostCount: 0,
-              todayCount: 0,
-              memoryCount: 0,
-              lastActivityAt: null,
-            }
-          : null
+        return found ? this.bots.get(found.id) : null
       },
       create: (draft) => this.bots.create(draft),
       update: (botId, changes) => this.bots.update(botId, changes),
@@ -2305,6 +2293,7 @@ export class AgentHost {
               ...(params.mode !== undefined ? { mode: params.mode } : {}),
               ...(params.serviceTier !== undefined ? { serviceTier: params.serviceTier } : {}),
               worktree: params.worktree === true,
+              ...(params.repositories ? { repositories: params.repositories } : {}),
               ...(params.retryOf ? { retryOf: params.retryOf } : {}),
               ...(params.after ? { after: params.after } : {}),
               ...(params.fromFolderWork
@@ -2537,6 +2526,7 @@ export class AgentHost {
     })
     this.sessions = new SessionManager({
       platform,
+      appVersion: options.appVersion,
       agents: this.agents,
       agentProviders: this.agentProviders,
       projects: this.projects,
@@ -2962,6 +2952,18 @@ export class AgentHost {
       botChatLevel: (botId, sessionId) => this.bots?.chatLevel(botId, sessionId) ?? null,
       botChatCeiling: (botId, sessionId) => this.bots?.chatCeiling(botId, sessionId) ?? 'full',
       botChatName: (botId, sessionId) => this.bots?.chatName(botId, sessionId) ?? null,
+      botChatAutoTitleEligible: (sessionId, botId) =>
+        this.bots?.canAutoTitleChatSession(sessionId, botId) ?? false,
+      onBotChatTitleChanged: (sessionId, title, source) => {
+        void this.bots
+          ?.syncChatTitleFromSession(sessionId, title, source)
+          .catch((error: unknown) => {
+            log(
+              'warn',
+              `Failed to sync auto-generated title for Bot chat ${sessionId}: ${String(error)}`,
+            )
+          })
+      },
       botReadRoots: (botId, sessionId) => this.bots?.readRoots(botId, sessionId) ?? [],
       restoreBotChat: (sessionId) =>
         this.bots?.restoreChatBySession(sessionId) ?? Promise.resolve(false),
@@ -3172,6 +3174,7 @@ export class AgentHost {
           this.bots.notifyRoutineRunEnded(botId, routine, run),
       },
       log,
+      platform,
       resolveProject: (value) => this.projects.resolveDirectory(value),
       timings: options.routineTimings,
       ...(options.routineClock ? { clock: options.routineClock } : {}),
@@ -6283,7 +6286,14 @@ export class AgentHost {
   /** Allow once from a request's notification; a request already answered elsewhere is left. */
   answerPermission(sessionId: string, requestId: string, optionId: string): void {
     try {
-      this.sessions.respond(sessionId, requestId, { optionId })
+      void Promise.resolve(this.sessions.respond(sessionId, requestId, { optionId })).catch(
+        (error: unknown) => {
+          this.diagnostics.log(
+            'info',
+            `A notification's answer was not taken: ${(error as Error).message}`,
+          )
+        },
+      )
     } catch (error) {
       this.diagnostics.log(
         'info',
@@ -7044,6 +7054,53 @@ export class AgentHost {
   }
 
   /**
+   * 在当前会话目录（含 worktree）的内置终端中一键执行项目已持久化的自定义脚本。
+   * 仅从后端持久化记录读取命令并再次校验安全边界，拒绝未持久化或越界目录执行。
+   */
+  private async runProjectScript(
+    params: { sessionId: string; scriptId: string },
+    device: PortDevice | null,
+  ): Promise<{ terminalId: string }> {
+    const sessionId = this.sessions.browserSession(params.sessionId)
+    if (!sessionId) throw new HostError('not_found', t('session.notFound'))
+    const folder = this.sessions.sessionFolder(sessionId) ?? this.sessions.sessionProject(sessionId)
+    if (!folder) throw new HostError('restricted', t('hostError.noFolder'))
+    const ownerPath = this.sessions.sessionProjectOwner(sessionId)
+    const projectPath = this.sessions.sessionProject(sessionId)
+    const project =
+      (ownerPath ? this.projects.find(ownerPath) : undefined) ??
+      (projectPath ? this.projects.find(projectPath) : undefined) ??
+      (projectPath ? await this.projects.matchRepository(projectPath) : undefined)
+    if (!project) {
+      throw new HostError(
+        'not_found',
+        t('project.noProject', { path: ownerPath ?? projectPath ?? folder }),
+      )
+    }
+    const script = project.scripts?.find((item) => item.id === params.scriptId)
+    if (!script) {
+      throw new HostError('not_found', `Project script "${params.scriptId}" was not found`)
+    }
+    const problem = projectScriptCommandProblem(script.command)
+    if (problem !== null) {
+      throw new HostError('invalid_params', `Project script cannot run (${problem})`)
+    }
+    const answer = await this.terminalCall({
+      kind: 'script',
+      sessionId,
+      folder,
+      command: script.command,
+      name: script.name,
+      fromDevice: device !== null,
+    })
+    if ('error' in answer) {
+      throw new HostError(REPLY_RUN_ERRORS[answer.error.code], answer.error.message)
+    }
+    if (answer.result.kind !== 'terminal') throw new HostError('internal', 'No terminal opened')
+    return { terminalId: answer.result.terminal.id }
+  }
+
+  /**
    * The terminals, browser tabs and devices a user's message references: the session's agent may
    * use them from now on, as the user shared them. A terminal of a session that exists gets the
    * allow at once, so its tab says so; the rest is given on the agent's first call, as New
@@ -7694,9 +7751,6 @@ export class AgentHost {
       'agents.finishAgyLogin': ({ agentId, code }) => agents.finishAntigravityLogin(agentId, code),
       'agents.cancelAgyLogin': ({ agentId }) => agents.cancelAntigravityLogin(agentId),
       'agents.probeAgyFolder': ({ folder }) => agents.probeAntigravityFolder(folder),
-      'agents.probeAgyKeychain': () => agents.probeAntigravityKeychain(),
-      'agents.importAgyToken': ({ agentId, source }) =>
-        agents.importAntigravityToken(agentId, source),
       'agents.logout': ({ agentId }) => agents.logout(agentId),
       'agents.providerAction': (input) => agents.providerAction(input),
       'agents.retry': ({ agentId }) => agents.retry(agentId),
@@ -7972,12 +8026,13 @@ export class AgentHost {
         return projects.listScanned()
       },
       'projects.add': ({ path }) => projects.add(path),
-      'projects.update': ({ path, name, folders, icon, ignoreRepositories }) =>
+      'projects.update': ({ path, name, folders, icon, ignoreRepositories, scripts }) =>
         projects.update(projects.matchPrimary(path), {
           ...(name !== undefined ? { name } : {}),
           ...(folders !== undefined ? { folders } : {}),
           ...(icon !== undefined ? { icon } : {}),
           ...(ignoreRepositories !== undefined ? { ignoreRepositories } : {}),
+          ...(scripts !== undefined ? { scripts } : {}),
         }),
       'projects.rescan': ({ path }) => projects.rescan(projects.matchPrimary(path)),
       'projects.deepScan': ({ path, scanId }) =>
@@ -8374,6 +8429,10 @@ export class AgentHost {
         sessions.assertUserWritable(params.sessionId)
         return this.runReplyCommand(params, portId, device)
       },
+      'sessions.runProjectScript': (params, { device }) => {
+        sessions.assertUserWritable(params.sessionId)
+        return this.runProjectScript(params, device)
+      },
       'sessions.unqueue': ({ sessionId, itemId, holdForUndo }) => {
         sessions.assertUserWritable(sessionId)
         return sessions.unqueue(sessionId, itemId, holdForUndo === true)
@@ -8413,13 +8472,16 @@ export class AgentHost {
         sessions.assertUserWritable(sessionId)
         return this.sessionMcpServer(sessionId, serverId, action)
       },
-      'sessions.rename': ({ sessionId, title }) => {
+      'sessions.rename': async ({ sessionId, title }) => {
         sessions.assertUserWritable(sessionId)
-        return sessions.rename(sessionId, title)
+        sessions.rename(sessionId, title)
+        await this.bots.syncChatRenamedFromSession(sessionId, title)
       },
-      'sessions.regenerateTitle': ({ sessionId, language }) => {
+      'sessions.regenerateTitle': async ({ sessionId, language }) => {
         sessions.assertUserWritable(sessionId)
-        return sessions.regenerateTitle(sessionId, language)
+        const result = await sessions.regenerateTitle(sessionId, language)
+        await this.bots.syncChatTitleFromSession(sessionId, result.title, 'regenerate')
+        return result
       },
       'sessions.close': ({ sessionId }) => {
         sessions.assertUserWritable(sessionId)
@@ -8430,13 +8492,10 @@ export class AgentHost {
         return sessions.pin(sessionId, pinned)
       },
       'sessions.archive': ({ sessionId, subSessions }) => {
-        sessions.assertUserWritable(sessionId)
+        sessions.assertUserArchivable(sessionId)
         return sessions.archive(sessionId, subSessions ?? true)
       },
-      'sessions.unarchive': ({ sessionId }) => {
-        sessions.assertUserWritable(sessionId)
-        return sessions.unarchive(sessionId)
-      },
+      'sessions.unarchive': ({ sessionId }) => sessions.unarchive(sessionId),
       'sessions.markUnread': ({ sessionId, unread }) => {
         sessions.assertUserWritable(sessionId)
         return sessions.markUnread(sessionId, unread)
@@ -8654,7 +8713,7 @@ export class AgentHost {
         text: await this.workflowSuggestions.file(id),
       }),
       'workflows.answerSuggestion': async (
-        { id, answer, agentId, options, permissionMode, language },
+        { id, answer, agentId, options, permissionMode, stepModel, language },
         { device },
       ) => {
         const from = fromDevice(device)
@@ -8664,6 +8723,7 @@ export class AgentHost {
               ...(agentId ? { agentId } : {}),
               ...(options ? { options } : {}),
               ...(permissionMode ? { permissionMode } : {}),
+              ...(stepModel ? { stepModel } : {}),
               ...(language ? { language } : {}),
             }
             const { view, done } = await this.workflowSuggestions.start(id, first, from)
@@ -8726,6 +8786,8 @@ export class AgentHost {
       'tasks.runLocal': ({ taskId, stepId }) => this.tasks.runLocal(taskId, stepId),
       'tasks.extendSendBackLimit': ({ taskId, stepId }) =>
         this.tasks.extendSendBackLimit(taskId, stepId),
+      'tasks.ignorePlanLimits': ({ taskId, stepId, note }) =>
+        this.tasks.ignorePlanLimits(taskId, stepId ?? null, note ?? null),
       'tasks.cancel': ({ taskId }) => this.tasks.cancel(taskId),
       'tasks.delete': ({ taskId }) => this.tasks.delete(taskId),
       'tasks.note': ({ taskId, text }) => this.tasks.note(taskId, text),
@@ -8737,23 +8799,27 @@ export class AgentHost {
         await sessions.removeAll()
         this.options.send({ type: 'host:media-revoke', sessionId: null })
       },
-      'permissions.respond': (
+      'permissions.respond': async (
         { sessionId, requestId, optionId, note, answers, values },
         { device },
       ) => {
+        const answer = answers
+          ? { answers }
+          : values
+            ? { values }
+            : { optionId: optionId!, ...(note === undefined ? {} : { note }) }
+        const from = fromDevice(device)
+        // 允许在 bot_work 工作会话内就地审批，由 BotManager 统一走幂等锁、并发槽位与主对话双向消卡链路。
         if (sessions.isBotWork(sessionId)) {
-          throw new HostError('restricted', t('session.botWork.permissionInBot'))
+          const handled = await this.bots.answerWorkPermissionFromUser(
+            sessionId,
+            requestId,
+            answer,
+            from,
+          )
+          if (handled) return
         }
-        return sessions.respond(
-          sessionId,
-          requestId,
-          answers
-            ? { answers }
-            : values
-              ? { values }
-              : { optionId: optionId!, ...(note === undefined ? {} : { note }) },
-          fromDevice(device),
-        )
+        return sessions.respond(sessionId, requestId, answer, from)
       },
       'git.status': async ({ projectPath, watcher }, { portId }) => {
         const git = this.requireGit()

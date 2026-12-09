@@ -6,6 +6,8 @@
   position: relative;
   height: 100%;
   overflow-y: auto;
+  /* 预留滚动条槽宽，避免在长短空间之间切换时居中列发生横向跳动。 */
+  scrollbar-gutter: stable;
   overscroll-behavior: none;
   /* Integrations reflows its two columns by this name's width. */
   container: ui-as-main / inline-size;

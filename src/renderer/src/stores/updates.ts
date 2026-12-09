@@ -1,6 +1,12 @@
 import { create } from 'zustand'
 import type { AgentId } from '@shared/thread'
-import { normalizeReleaseVersion, type ReleaseNotes, type UpdateStatus } from '@shared/updates'
+import {
+  compareReleaseVersions,
+  normalizeReleaseVersion,
+  type ReleaseNotes,
+  type ReleaseNotesRange,
+  type UpdateStatus,
+} from '@shared/updates'
 import { readJson, writeJson } from '@renderer/lib/storage'
 
 /** A harness update asked for in the batch the update card follows, with how it ended so far. */
@@ -87,11 +93,21 @@ export function closeReleaseNotes(): void {
 
 // Renderer-side memory cache so revisiting a release renders synchronously without flicker.
 const releaseNotesCache = new Map<string, ReleaseNotes>()
+const releaseNotesRangeCache = new Map<string, ReleaseNotesRange>()
 let releaseNotesRevalidatePending = false
 const revalidatedReleaseNotes = new Set<string>()
+const revalidatedReleaseNotesRanges = new Set<string>()
 
 export function releaseNotesCacheKey(version: string): string {
   return normalizeReleaseVersion(version) ?? version.replace(/^v/i, '')
+}
+
+/** 归一化跨版本区间缓存键；当 `fromVersion` 缺失或不早于目标版本时按单版本键处理。 */
+export function releaseNotesRangeCacheKey(toVersion: string, fromVersion?: string | null): string {
+  const to = releaseNotesCacheKey(toVersion)
+  const rawFrom = fromVersion ? releaseNotesCacheKey(fromVersion) : null
+  const validFrom = rawFrom && compareReleaseVersions(rawFrom, to) < 0 ? rawFrom : null
+  return validFrom ? `${validFrom}->${to}` : to
 }
 
 export function getCachedReleaseNotes(version: string): ReleaseNotes | undefined {
@@ -106,10 +122,44 @@ export function deleteCachedReleaseNotes(version: string): void {
   releaseNotesCache.delete(releaseNotesCacheKey(version))
 }
 
+export function getCachedReleaseNotesRange(
+  toVersion: string,
+  fromVersion?: string | null,
+): ReleaseNotesRange | undefined {
+  return releaseNotesRangeCache.get(releaseNotesRangeCacheKey(toVersion, fromVersion))
+}
+
+export function setCachedReleaseNotesRange(
+  range: ReleaseNotesRange,
+  requestedFromVersion?: string | null,
+): void {
+  const key = releaseNotesRangeCacheKey(
+    range.toVersion,
+    requestedFromVersion !== undefined ? requestedFromVersion : range.fromVersion,
+  )
+  releaseNotesRangeCache.set(key, range)
+  const canonicalKey = releaseNotesRangeCacheKey(range.toVersion, range.fromVersion)
+  if (canonicalKey !== key) releaseNotesRangeCache.set(canonicalKey, range)
+  // 同步填充单版本缓存，使后续单版查看与区间查看互相复用。
+  for (const item of range.releases) {
+    setCachedReleaseNotes(item)
+  }
+}
+
+export function deleteCachedReleaseNotesRange(
+  toVersion: string,
+  fromVersion?: string | null,
+): void {
+  releaseNotesRangeCache.delete(releaseNotesRangeCacheKey(toVersion, fromVersion))
+  deleteCachedReleaseNotes(toVersion)
+}
+
 export function clearReleaseNotesCache(): void {
   releaseNotesCache.clear()
+  releaseNotesRangeCache.clear()
   releaseNotesRevalidatePending = false
   revalidatedReleaseNotes.clear()
+  revalidatedReleaseNotesRanges.clear()
 }
 
 /**
@@ -121,6 +171,18 @@ export function consumeReleaseNotesRevalidate(version: string): boolean {
   const key = releaseNotesCacheKey(version)
   if (revalidatedReleaseNotes.has(key)) return false
   revalidatedReleaseNotes.add(key)
+  return true
+}
+
+/** 显式检查更新后，每个版本区间仅触发一次强制上游重验。 */
+export function consumeReleaseNotesRangeRevalidate(
+  toVersion: string,
+  fromVersion?: string | null,
+): boolean {
+  if (!releaseNotesRevalidatePending) return false
+  const key = releaseNotesRangeCacheKey(toVersion, fromVersion)
+  if (revalidatedReleaseNotesRanges.has(key)) return false
+  revalidatedReleaseNotesRanges.add(key)
   return true
 }
 

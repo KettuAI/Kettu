@@ -132,6 +132,8 @@ import type { IdleReleaseState } from './idle-release'
 import type { WorkflowPermissionMode } from './permission-modes'
 import type { ProjectIcon } from './project-icon'
 export type { ProjectIcon, ProjectIconColor, ProjectIconName } from './project-icon'
+import type { ProjectScript } from './project-scripts'
+export type { ProjectScript, ProjectScriptIcon } from './project-scripts'
 export type { SessionInterrupted, SessionInterruptedReason } from './thread'
 import type {
   AgentOwnPlugins,
@@ -252,6 +254,8 @@ import type {
 } from './routines'
 import type { AgentColor } from './settings'
 import type { CatalogSection } from './settings-catalog'
+import type { SwarmBadgeSummary } from './swarm'
+export type { SwarmBadgeSummary } from './swarm'
 import type { TurnPhase } from './turn-phase'
 import type { TurnUndoFileDigest, TurnUndoPreview, TurnUndoResult } from './turn-undo'
 import type {
@@ -266,6 +270,7 @@ import type {
   WorkflowSuggestion,
   StepPick,
   TaskStart,
+  TaskStepModelPolicy,
   TaskSummary,
   TaskView,
 } from './workflow'
@@ -676,15 +681,6 @@ export interface AgyFolderProbe {
   hasSessions: boolean
 }
 
-/** Read-only probe of this computer's system keyring for a snapshotable Antigravity sign-in. */
-export interface AgyKeychainProbe {
-  available: boolean
-  email: string | null
-}
-
-/** Source used to import OAuth credentials into an isolated Antigravity agent folder. */
-export type AgyTokenImportSource = { kind: 'keychain' } | { kind: 'file'; content: string }
-
 /** Isolation status and fallback terminal commands for a Google Antigravity agent. */
 export interface AgyIsolationInfo {
   mode: 'file' | 'keychain'
@@ -847,6 +843,8 @@ export interface AgentStatus {
     deleteSession: boolean
     forkSession: boolean
     forkAtMessage: boolean // `session/fork` up to a message, through the adapters' fork point
+    /** 上游仅原生支持末尾分叉时，历史消息点分叉自动降级为携带截断上下文的新会话。 */
+    forkAtMessageFallback?: boolean
     steering: boolean // `_session/steering` into a running turn
     rewind?: boolean // cuts a session's conversation before a turn, for an edit from a message
     rewindFiles?: boolean // that cut also takes back the files the agent changed since
@@ -1134,6 +1132,8 @@ export interface Project {
    * and are not yet added to the project. Suggested only; never auto-authorized.
    */
   suggestedFolders?: SuggestedFolder[]
+  /** 项目级自定义一键脚本列表，按用户配置的顺序展示（未配置时省略）。 */
+  scripts?: ProjectScript[]
 }
 
 /** One external folder suggested by a `.code-workspace` file in the project folder. */
@@ -1301,6 +1301,8 @@ export interface SessionSummary {
   // Set when an actively running turn was interrupted by a restart, update, or crash; absent when
   // cleared or on older hosts
   interrupted?: SessionInterrupted | null
+  /** 活跃或历史 Swarm 协同的轻量徽标摘要；非 Swarm 会话缺省或为 null。 */
+  swarm?: SwarmBadgeSummary | null
 }
 
 /**
@@ -1611,7 +1613,12 @@ export interface DiagnosticsBundle {
   environmentInfo: EnvironmentInfo
   agents: AgentDiagnostics[]
   sessions: SessionSummary[]
-  log: { at: number; level: 'info' | 'warn' | 'error'; message: string }[]
+  log: {
+    at: number
+    level: 'info' | 'warn' | 'error'
+    message: string
+    data?: Record<string, unknown>
+  }[]
   /** The last stderr of each MCP server instance, keys masked; absent from older hosts. */
   mcpLogs?: (McpServerLog & { server: string })[]
 }
@@ -1640,13 +1647,6 @@ export interface HostContract {
   'agents.cancelAgyLogin': { params: { agentId: AgentId }; result: void }
   // Probes an existing folder for Antigravity tokens, config and sessions before adding it.
   'agents.probeAgyFolder': { params: { folder: string }; result: AgyFolderProbe }
-  // Read-only probe of this computer's system keyring for a snapshotable Antigravity sign-in.
-  'agents.probeAgyKeychain': { params: void; result: AgyKeychainProbe }
-  // Imports an OAuth token snapshot (from system keyring or token file) into an isolated agent.
-  'agents.importAgyToken': {
-    params: { agentId: AgentId; source: AgyTokenImportSource }
-    result: { email: string | null }
-  }
   'agents.logout': { params: { agentId: AgentId }; result: void }
   'agents.providerAction': { params: AgentProviderAction; result: void }
   'agents.retry': { params: { agentId: AgentId }; result: void }
@@ -1967,6 +1967,8 @@ export interface HostContract {
       icon?: ProjectIcon | null
       // Paths relative to the project folder of found repositories to leave out.
       ignoreRepositories?: string[]
+      // 项目级自定义一键脚本列表；传空数组表示清空全部自定义脚本。
+      scripts?: ProjectScript[]
     }
     result: Project
   }
@@ -2497,6 +2499,8 @@ export interface HostContract {
       options?: Record<string, string | boolean>
       // Explicit task-level permission override for `start`, or `'inherit'` for the source session.
       permissionMode?: WorkflowPermissionMode | 'inherit'
+      // Optional per-task step model policy for `start`: Auto or locked Agent/model/effort.
+      stepModel?: TaskStepModelPolicy
       // Optional BCP 47 UI language tag of the client starting the task, for auto-generated titles.
       language?: string
     }
@@ -2532,6 +2536,11 @@ export interface HostContract {
   'tasks.runLocal': { params: { taskId: string; stepId: string }; result: TaskView }
   // 退回达到上限后单次追加 +1 轮上限并继续推进。
   'tasks.extendSendBackLimit': { params: { taskId: string; stepId: string }; result: TaskView }
+  // 为本次工作流标记跳过本地套餐限额预检并立即恢复当前受限步骤。
+  'tasks.ignorePlanLimits': {
+    params: { taskId: string; stepId?: string; note?: string }
+    result: TaskView
+  }
   'tasks.cancel': { params: { taskId: string }; result: TaskView }
   // A task that is not running, with its steps' sessions.
   'tasks.delete': { params: { taskId: string }; result: void }
@@ -2910,6 +2919,13 @@ export interface HostContract {
   'sessions.runCommand': {
     params: { sessionId: string; command: string; notify: boolean }
     result: { terminalId: string; notified: boolean }
+  }
+  /**
+   * 在当前会话的工作目录（含 worktree）对应的内置终端中一键运行已持久化的项目脚本。
+   */
+  'sessions.runProjectScript': {
+    params: { sessionId: string; scriptId: string }
+    result: { terminalId: string }
   }
   'sessions.unqueue': {
     params: { sessionId: string; itemId: string; holdForUndo?: boolean }
@@ -3729,8 +3745,6 @@ export const HOST_METHODS = [
   'agents.finishAgyLogin',
   'agents.cancelAgyLogin',
   'agents.probeAgyFolder',
-  'agents.probeAgyKeychain',
-  'agents.importAgyToken',
   'agents.logout',
   'agents.providerAction',
   'agents.retry',
@@ -3938,6 +3952,7 @@ export const HOST_METHODS = [
   'sessions.contextEstimates',
   'sessions.queue',
   'sessions.runCommand',
+  'sessions.runProjectScript',
   'sessions.unqueue',
   'sessions.restoreUnqueued',
   'sessions.discardUnqueued',
@@ -4083,6 +4098,7 @@ export const HOST_METHODS = [
   'tasks.reopenRound',
   'tasks.runLocal',
   'tasks.extendSendBackLimit',
+  'tasks.ignorePlanLimits',
   'tasks.cancel',
   'tasks.delete',
   'tasks.note',

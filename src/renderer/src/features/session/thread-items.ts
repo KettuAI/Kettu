@@ -6,6 +6,7 @@ import {
   type ThreadState,
 } from '@shared/thread'
 import { isArtifactWrite } from './entries/artifact-writes'
+import { isQuietSwarmTool } from './entries/agy-tools'
 import { workflowCardOf } from './entries/workflow-tools'
 import { FOLDED_LINES, FOLD_OVER } from './markdown/code-meta'
 
@@ -108,7 +109,10 @@ function charOf(entry: ThreadEntry | undefined): string {
   if (result && (typeof result !== 'object' || result.by !== 'routine')) return 'r'
   if (
     entry.status === 'completed' &&
-    (entry.toolKind === 'read' || entry.toolKind === 'search' || entry.toolKind === 'fetch')
+    (entry.toolKind === 'read' ||
+      entry.toolKind === 'search' ||
+      entry.toolKind === 'fetch' ||
+      isQuietSwarmTool(entry))
   ) {
     return 'g'
   }

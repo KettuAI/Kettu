@@ -34,8 +34,9 @@ import {
 } from '@shared/remote/host-admin'
 import { parseDiscoveryEvent } from '@shared/remote/discovery'
 import type { TerminalEvent } from '@shared/terminal-host'
+import { compareReleaseVersions, normalizeReleaseVersion } from '@shared/updates'
 import { copyPath } from '@renderer/lib/copy-path'
-import { useWebHostStore, type WebHost } from '@renderer/stores/web-host'
+import { reduceWebHost, useWebHostStore, type WebHost } from '@renderer/stores/web-host'
 import { devicePlatform, pageAddress } from './browser-env'
 import { exportAs } from './exports'
 import { closeFrame, exportFiles, openFrame } from './frames'
@@ -166,32 +167,7 @@ export interface WebHostContext {
 
 /** The host as Settings shows it, once the link's state changed to `state` at `now`. */
 export function webHost(previous: WebHost, state: LinkState, now: number): WebHost {
-  switch (state.kind) {
-    case 'connecting':
-      return previous
-    case 'connected': {
-      const { host, device } = state.welcome
-      return {
-        ...previous,
-        name: host.name,
-        platform: host.platform,
-        version: host.version,
-        connection: previous.address
-          ? { state: 'online', address: previous.address }
-          : { state: 'online', relay: relayUrl },
-        lastOnlineAt: now,
-        device: { id: device.id, name: device.name },
-      }
-    }
-    case 'reconnecting':
-      return {
-        ...previous,
-        connection: { state: 'offline' },
-        lastOnlineAt: previous.connection.state === 'online' ? now : previous.lastOnlineAt,
-      }
-    case 'stopped':
-      return { ...previous, connection: { state: 'stopped', reason: state.reason } }
-  }
+  return reduceWebHost(previous, state, now, relayUrl)
 }
 
 function askPath(
@@ -638,24 +614,6 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       chooseRepository: (defaultPath = null) => askPath('project', defaultPath ?? null),
       chooseAgentFolder: () => askPath('agentFolder', null),
       chooseMcpbFile: () => Promise.resolve(null),
-      chooseTokenFile: async () => {
-        const file = await new Promise<File | null>((resolve) => {
-          const input = document.createElement('input')
-          input.type = 'file'
-          let settled = false
-          const finish = (picked: File | null): void => {
-            if (settled) return
-            settled = true
-            resolve(picked)
-          }
-          input.onchange = () => finish(input.files?.[0] ?? null)
-          input.oncancel = () => finish(null)
-          input.click()
-        })
-        if (!file) return null
-        if (file.size > 1024 * 1024) throw new Error('Token file is too large (max 1 MiB)')
-        return { name: file.name, content: await file.text() }
-      },
       chooseAgentBinary: (harnessId) =>
         askPath(
           'agentProgram',
@@ -778,8 +736,8 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       download: () => done(admin('updates.download')),
       cancel: () => done(admin('updates.cancel')),
       restart: () => done(admin('updates.restart')),
-      // The computer's own window asks about its running work; a browser cannot see it.
-      runningWork: () => Promise.resolve({ sessions: [], terminals: [] }),
+      runningWork: () =>
+        admin('updates.runningWork').catch(() => ({ sessions: [], terminals: [] })),
       restartConfirmed: () => done(admin('updates.restart')),
       restartWhenIdle: () => unsupported('restart the computer once its sessions finish'),
       cancelRestartWhenIdle: () => done(admin('updates.cancel')),
@@ -789,6 +747,43 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
           'updates.releaseNotes',
           options?.revalidate ? { version, revalidate: true } : { version },
         ),
+      releaseNotesRange: async (version, options) => {
+        const params: HostAdminParams<'updates.releaseNotesRange'> = {
+          version,
+          ...(options?.fromVersion !== undefined ? { fromVersion: options.fromVersion } : {}),
+          ...(options?.revalidate ? { revalidate: true } : {}),
+          ...(options?.limit !== undefined ? { limit: options.limit } : {}),
+        }
+        try {
+          return await admin('updates.releaseNotesRange', params)
+        } catch (error) {
+          // 兼容尚未升级的旧版宿主：若远端不支持范围方法，则优雅回退至单版本更新说明接口。
+          const code =
+            typeof error === 'object' && error !== null && 'code' in error
+              ? String((error as { code?: unknown }).code)
+              : ''
+          const msg = error instanceof Error ? error.message : String(error)
+          if (code === 'unknown_method' || /unknown method/i.test(msg)) {
+            const single = await admin(
+              'updates.releaseNotes',
+              options?.revalidate ? { version, revalidate: true } : { version },
+            )
+            const toVersion = normalizeReleaseVersion(version) ?? single.version
+            const rawFrom = options?.fromVersion
+              ? normalizeReleaseVersion(options.fromVersion)
+              : null
+            const fromVersion =
+              rawFrom && compareReleaseVersions(rawFrom, toVersion) < 0 ? rawFrom : null
+            return {
+              fromVersion,
+              toVersion,
+              releases: [single],
+              ...(fromVersion ? { partial: true } : {}),
+            }
+          }
+          throw error
+        }
+      },
       onChanged: (listener) => adminEvent('updates.changed', (event) => listener(event.status)),
     },
     // Computer use drives the apps of the host; paired devices can only read its status.

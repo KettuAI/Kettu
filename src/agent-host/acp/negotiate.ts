@@ -2,6 +2,7 @@
 // fallback to ACP v1, then hands the negotiated stream to either `AcpConnection` (v1) or
 // `AcpV2Connection` (v2) without restarting the agent process or re-sending `initialize`.
 
+import { harnessOf } from '@shared/agents'
 import type { ContextBreakdown, ContextEstimates } from '@shared/context'
 import type { AnyMessage, Stream } from '@agentclientprotocol/sdk/unstable'
 import type { ConfigOption } from '@shared/thread'
@@ -240,7 +241,7 @@ export class DualAcpConnection implements AgentConnection {
       this.attachDelegate(AcpConnection.connect(this.raw, this.hooks), 1)
     } else if (this.mode === 2) {
       this.attachDelegate(AcpV2Connection.connect(this.raw, this.hooks), 2)
-    } else if (hooks.agentId === 'antigravity') {
+    } else if (hooks.agentId !== undefined && harnessOf(hooks.agentId) === 'antigravity') {
       // Preserve eager capability checks for Antigravity before `initialize` settles.
       this.readContext = (sessionId, cwd, options) =>
         this.requireDelegate().readContext?.(sessionId, cwd, options) ?? Promise.resolve(null)

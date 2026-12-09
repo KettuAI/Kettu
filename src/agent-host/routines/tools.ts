@@ -25,6 +25,8 @@ import {
   ROUTINE_ID,
   ROUTINE_NAME_CHARS,
   ROUTINE_NAME_FROM_PROMPT,
+  ROUTINE_PATH_CHARS,
+  ROUTINE_READ_ROOTS_LIMIT,
   TIME_LIMITS,
   WORKING_RUNS,
   type PermissionScope,
@@ -71,7 +73,7 @@ export const ROUTINE_HARNESSES: readonly HarnessId[] = SHARED_ROUTINE_HARNESSES
 
 const AGENT_CHARS = 120
 const OPTION_CHARS = 200
-const PATH_CHARS = 4096
+const PATH_CHARS = ROUTINE_PATH_CHARS
 const CRON_CHARS = 200
 /** The option categories a Routine keeps, as the Routines page saves them. */
 const KEPT_CATEGORIES: ReadonlySet<ConfigOption['category']> = new Set([
@@ -146,6 +148,14 @@ const SETTINGS: Record<string, object> = {
     description:
       "The folder of one of Kettu's projects on this computer, where its runs work; null for " +
       "the Routine's own empty folder. Without it on create, your session's project.",
+  },
+  readRoots: {
+    type: 'array',
+    items: { type: 'string', minLength: 1, maxLength: PATH_CHARS },
+    maxItems: ROUTINE_READ_ROOTS_LIMIT,
+    description:
+      'Extra folders outside the project that runs may read and search without asking. ' +
+      'Each must be an existing folder on this computer; pass [] to clear.',
   },
   scope: {
     type: 'string',
@@ -303,6 +313,8 @@ export interface RoutineToolsDeps {
   sessionProject(sessionId: string): string | null
   /** The canonical path of one of Kettu's projects on this host; null when it is none. */
   project(path: string): Promise<string | null>
+  /** 校验并规范化本机任意已存在的文件夹路径（供额外可读文件夹使用）；不存在或非目录时返回 null。 */
+  folder?(path: string): Promise<string | null>
   /** Adds the card to the thread; null for a session Kettu holds no thread for. */
   ask(
     sessionId: string,
@@ -569,6 +581,15 @@ function sameSchedule(a: Schedule, b: Schedule): boolean {
   return stable(a) === stable(b)
 }
 
+function sameReadRoots(
+  a: readonly string[] | undefined,
+  b: readonly string[] | undefined,
+): boolean {
+  const left = a ?? []
+  const right = b ?? []
+  return left.length === right.length && left.every((item, index) => item === right[index])
+}
+
 export class RoutineTools {
   /** The cards calls opened, by session. */
   private readonly jobs = new Map<string, CardJob[]>()
@@ -645,6 +666,9 @@ export class RoutineTools {
         (run.error ? ` (${run.error.message})` : '')
       : 'no runs yet'
     const permissionExtra =
+      (view.readRoots && view.readRoots.length > 0
+        ? `, read roots ${view.readRoots.join(', ')}`
+        : '') +
       (view.permissionMode ? `, mode ${view.permissionMode}` : '') +
       (view.allowSubsessions ? ', sub-sessions allowed' : '')
     const line =
@@ -669,6 +693,7 @@ export class RoutineTools {
         model: card.model,
         effort: card.effort,
         project: view.projectPath,
+        readRoots: view.readRoots ?? [],
         scope: view.scope.level,
         web: view.scope.web,
         permissionMode: view.permissionMode ?? null,
@@ -822,6 +847,7 @@ export class RoutineTools {
       prompt: routine.prompt,
       schedule: routine.trigger.schedule,
       projectPath: routine.projectPath,
+      ...(routine.readRoots !== undefined ? { readRoots: [...routine.readRoots] } : {}),
       agentId: routine.agentId,
       model: names.model,
       effort: names.effort,
@@ -848,6 +874,38 @@ export class RoutineTools {
       )
     }
     return found
+  }
+
+  /** 校验并规范化额外可读文件夹路径列表，不存在或非目录直接拒绝。 */
+  private async readRootsOf(value: unknown): Promise<string[]> {
+    if (!Array.isArray(value)) {
+      throw new Refusal('readRoots must be a list of existing folder paths.')
+    }
+    if (value.length > ROUTINE_READ_ROOTS_LIMIT) {
+      throw new Refusal(`readRoots may list at most ${ROUTINE_READ_ROOTS_LIMIT} folders.`)
+    }
+    const resolve = this.deps.folder ?? this.deps.project
+    const out: string[] = []
+    const seen = new Set<string>()
+    for (const item of value) {
+      if (
+        typeof item !== 'string' ||
+        item.length === 0 ||
+        item.length > PATH_CHARS ||
+        item.includes('\0')
+      ) {
+        throw new Refusal('Each readRoots entry must be an existing folder path.')
+      }
+      const found = await resolve(item)
+      if (found === null) {
+        throw new Refusal(`Nothing was done: ${item} is not an existing folder on this computer.`)
+      }
+      if (!seen.has(found)) {
+        seen.add(found)
+        out.push(found)
+      }
+    }
+    return out
   }
 
   private async routineView(input: Record<string, unknown>): Promise<RoutineView> {
@@ -899,6 +957,10 @@ export class RoutineTools {
     const options = await this.routineOptions(agentId, this.remembered(agentId), pick)
     const projectPath =
       'project' in o ? await this.projectOf(o.project) : this.deps.sessionProject(caller.sessionId)
+    const readRoots =
+      o.readRoots === undefined || o.readRoots === null
+        ? undefined
+        : await this.readRootsOf(o.readRoots)
     const scope: PermissionScope = {
       level: o.scope === undefined || o.scope === null ? DEFAULT_SCOPE.level : levelOf(o.scope),
       web: o.web === undefined || o.web === null ? DEFAULT_SCOPE.web : webOf(o.web),
@@ -910,6 +972,7 @@ export class RoutineTools {
       prompt,
       agentId,
       projectPath,
+      ...(readRoots && readRoots.length > 0 ? { readRoots } : {}),
       options,
       trigger: { kind: 'schedule', schedule },
       scope,
@@ -984,6 +1047,10 @@ export class RoutineTools {
     if ('project' in o) {
       const projectPath = await this.projectOf(o.project)
       if (projectPath !== view.projectPath) changes.projectPath = projectPath
+    }
+    if (o.readRoots !== undefined && o.readRoots !== null) {
+      const nextReadRoots = await this.readRootsOf(o.readRoots)
+      if (!sameReadRoots(nextReadRoots, view.readRoots)) changes.readRoots = nextReadRoots
     }
     const hasScope = o.scope !== undefined && o.scope !== null
     const hasWeb = o.web !== undefined && o.web !== null

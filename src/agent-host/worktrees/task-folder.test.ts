@@ -22,9 +22,11 @@ import { createWorktreeGit } from './git'
 import { WorktreeManager } from './manager'
 import {
   computeTaskFolderLayout,
+  formatTooManyReposMessage,
   lowestCommonAncestor,
   removeContainerSafely,
   resolveAddedRepositoryPath,
+  resolveRequestedRepositories,
   selectWorktreeRepositories,
 } from './task-folder'
 
@@ -706,5 +708,207 @@ describe('multi-repository task-folder worktrees', () => {
     ).rejects.toMatchObject({ code: 'EBUSY' })
     expect(exhausted).toBe(3)
     await rm(root, { recursive: true, force: true })
+  })
+
+  it('resolveRequestedRepositories 支持绝对路径、相对路径与唯一目录名，并拦截重名歧义 (#4476)', () => {
+    const projectRoot = '/work/Projects'
+    const available = [
+      '/work/Projects/kettu',
+      '/work/Projects/services/api',
+      '/work/Projects/packages/web',
+      '/work/Projects/legacy/web',
+    ]
+
+    expect(
+      resolveRequestedRepositories({
+        available,
+        requested: ['kettu', 'api', '/work/Projects/packages/web'],
+        projectRoot,
+        platform: 'darwin',
+      }),
+    ).toEqual({
+      ok: true,
+      resolved: [
+        '/work/Projects/kettu',
+        '/work/Projects/services/api',
+        '/work/Projects/packages/web',
+      ],
+    })
+
+    expect(
+      resolveRequestedRepositories({
+        available,
+        requested: ['web'],
+        projectRoot,
+        platform: 'darwin',
+      }),
+    ).toEqual({
+      ok: false,
+      reason: 'ambiguous',
+      input: 'web',
+      candidates: ['legacy/web', 'packages/web'],
+    })
+
+    expect(
+      resolveRequestedRepositories({
+        available,
+        requested: ['missing'],
+        projectRoot,
+        platform: 'darwin',
+      }),
+    ).toEqual({
+      ok: false,
+      reason: 'invalid',
+      input: 'missing',
+    })
+  })
+
+  it('WorktreeManager.createDefault 在 >8 个子仓库时前置短路并给出可选列表与指引，传 repositories 时直达目标子仓库 (#4476)', async () => {
+    const projectRoot = '/work/Projects'
+    const repos = Array.from(
+      { length: 12 },
+      (_, i) => `${projectRoot}/repo-${String(i + 1).padStart(2, '0')}`,
+    )
+    const probed: string[] = []
+    let createCalls = 0
+    const createdRecords: string[][] = []
+
+    const fakeGit = {
+      defaultBase: async (repoPath: string) => {
+        probed.push(repoPath)
+        return { base: 'main', baseOid: '1'.repeat(40) }
+      },
+      create: async (request: { repositories?: string[] }) => {
+        createCalls += 1
+        createdRecords.push(request.repositories ?? [])
+        return {
+          path: '/tmp/wt/Projects-fix',
+          branch: 'kettu/fix',
+          base: 'main',
+          baseOid: '1'.repeat(40),
+        } as WorktreeRecord
+      },
+    } as unknown as WorktreeGit
+
+    const manager = new WorktreeManager({
+      git: fakeGit,
+      platform: 'darwin',
+      root: () => null,
+      settings: () => ({
+        branchTemplate: 'kettu/{slug}',
+        copy: [],
+        setup: null,
+        waitForSetup: false,
+      }),
+      env: async () => ({}),
+      projectRepositories: async () => ({ projectRoot, repositories: repos }),
+      log: () => {},
+    })
+
+    // 1. 未指定 repositories 且无项目默认列表：前置短路报错，不进入 create()，并列出可选子仓库与传参指引。
+    let errMsg = ''
+    try {
+      await manager.createDefault(projectRoot, { text: 'Fix repo-01' })
+    } catch (error) {
+      errMsg = error instanceof Error ? error.message : String(error)
+    }
+    expect(errMsg).toContain('repositories')
+    expect(errMsg).toContain('start_session')
+    expect(errMsg).toContain('repo-01')
+    expect(errMsg).toContain('repo-12')
+    expect(createCalls).toBe(0)
+    // 12 个仓库中只需分批探测确认 > 8 即可短路（4 * 3 = 12，不重复进 create）。
+    expect(probed.length).toBeLessThanOrEqual(12)
+
+    // 2. 显式传入 repositories 时跳过全量 defaultBase 探测，直接交由 create() 处理。
+    probed.length = 0
+    const record = await manager.createDefault(projectRoot, {
+      text: 'Fix repo-01',
+      repositories: ['repo-01', 'repo-02'],
+    })
+    expect(record?.branch).toBe('kettu/fix')
+    expect(probed).toEqual([])
+    expect(createCalls).toBe(1)
+    expect(createdRecords).toEqual([['repo-01', 'repo-02']])
+
+    // 3. 格式化截断验证（超过 25 个时显示 +N more）。
+    const msg = formatTooManyReposMessage({
+      baseMessage: 'Select which repositories to include in this worktree',
+      available: Array.from(
+        { length: 30 },
+        (_, i) => `${projectRoot}/r-${String(i + 1).padStart(2, '0')}`,
+      ),
+      projectRoot,
+      platform: 'darwin',
+    })
+    expect(msg).toContain('30 Git repositories found')
+    expect(msg).toContain('+5 more')
+  })
+
+  it('WorktreeManager.create 重建已删工作树时，多仓按各自最新默认分支创建，单仓 singleRepository 不卷入工作区其他子仓 (#4503)', async () => {
+    const tmp = await mkdtemp(path.join(tmpdir(), 'kettu-wt-4503-'))
+    try {
+      const ws = path.join(tmp, 'ws')
+      const repoA = await initRepo(path.join(ws, 'repo-a'), 'main')
+      const repoB = await initRepo(path.join(ws, 'repo-b'), 'develop')
+      const repoC = await initRepo(path.join(ws, 'repo-c'), 'main')
+      // 在两个默认分支上推进新提交，验证重建时拉取最新基线提交而非旧基线。
+      const latestA = await commit(repoA, 'latest-a.txt', 'v2-a\n')
+      const latestB = await commit(repoB, 'latest-b.txt', 'v2-b\n')
+      await writeFile(path.join(repoA, '.env.local'), 'SECRET=1\n')
+
+      const wtRoot = path.join(tmp, 'wt-root')
+      const manager = new WorktreeManager({
+        git: createWorktreeGit({
+          exec: createExec(() => ({ ...process.env, ...ENV })).exec,
+          platform: PLATFORM,
+          homeDir: tmp,
+        }),
+        platform: PLATFORM,
+        root: () => wtRoot,
+        settings: () => ({
+          branchTemplate: 'kettu/{slug}',
+          copy: ['.env.local'],
+          setup: null,
+          waitForSetup: false,
+        }),
+        env: async () => ({}),
+        projectRepositories: async () => ({
+          projectRoot: ws,
+          repositories: [repoA, repoB, repoC],
+        }),
+        log: () => {},
+      })
+
+      // 1. 多仓任务目录重建：传原 repositories 且省略 base，每个子仓基于各自最新默认分支（main / develop）切出新工作树。
+      const multi = await manager.create(ws, {
+        repositories: [repoA, repoB],
+        projectRoot: ws,
+        text: 'Continue multi task',
+      })
+      expect(multi.repositories).toHaveLength(2)
+      const entryA = multi.repositories!.find((item) => item.repo === repoA)!
+      const entryB = multi.repositories!.find((item) => item.repo === repoB)!
+      expect(entryA.base).toBe('main')
+      expect(entryA.baseOid).toBe(latestA)
+      expect(entryB.base).toBe('develop')
+      expect(entryB.baseOid).toBe(latestB)
+      await manager.copyLocalFiles(ws, multi)
+      expect(await readFile(path.join(entryA.path, '.env.local'), 'utf8')).toBe('SECRET=1\n')
+
+      // 2. 多仓工作区下的单仓子目录工作树重建：传 singleRepository: true，严格走单仓工作树，不卷入 repoB / repoC。
+      const single = await manager.create(repoA, {
+        singleRepository: true,
+        text: 'Continue single repo',
+      })
+      expect(single.repositories).toBeUndefined()
+      expect(single.base).toBe('main')
+      expect(single.baseOid).toBe(latestA)
+      expect(await exists(path.join(single.path, 'latest-a.txt'))).toBe(true)
+      await manager.copyLocalFiles(repoA, single)
+      expect(await readFile(path.join(single.path, '.env.local'), 'utf8')).toBe('SECRET=1\n')
+    } finally {
+      await rm(tmp, { recursive: true, force: true })
+    }
   })
 })

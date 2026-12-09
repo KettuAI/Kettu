@@ -3851,4 +3851,120 @@ describe('get_session and send_message failure reason surfacing (#4623)', () => 
     validate('send_message', sendErr)
     expect(rollback).not.toHaveBeenCalled()
   })
+
+  it('start_session 校验并透传 repositories 给 Bot 派发与普通会话，且拦截与 worktree: false 的冲突 (#4476)', async () => {
+    const botDispatchCalls: unknown[] = []
+    const localStartCalls: unknown[] = []
+    const botMain: ToolSession = {
+      ...session('bot-main', null),
+      origin: 'bot_main',
+    }
+    const plainParent = session('starter', null)
+    const createdChild = session('child-repo', 'starter')
+
+    const tools = new SessionTools({
+      info: (id: string) =>
+        id === 'bot-main'
+          ? botMain
+          : id === 'starter'
+            ? plainParent
+            : id === 'child-repo'
+              ? createdChild
+              : null,
+      agents: () => [
+        {
+          id: 'codex',
+          name: 'Codex',
+          harnessId: 'codex',
+          harnessName: 'Codex',
+          state: 'ready',
+          signIn: 'signed-in',
+        } as unknown as AgentStatus,
+      ],
+      started: () => [],
+      limits: () => ({ working: 3, reports: 10 }),
+      carried: () => ({}),
+      agentOptions: () => null,
+      readOptions: async () => {},
+      mode: async () => null,
+      choices: async () => ({ model: null, effort: null }),
+      held: () => false,
+      starterRank: () => 4,
+      inheritanceScope: () => 'same-scope',
+      offersFullAccess: () => true,
+      startMode: () => undefined,
+      botIdOfSession: (id: string) => (id === 'bot-main' ? 'b1' : null),
+      botDispatch: async (params: unknown) => {
+        botDispatchCalls.push(params)
+        return {
+          status: 'running',
+          requestId: 'req-repos-1',
+          sessionId: 'work-repos-1',
+          targetHostName: 'This Mac',
+          projectName: 'Projects',
+        }
+      },
+      start: async (_ownerId: string, params: unknown) => {
+        localStartCalls.push(params)
+        return 'child-repo'
+      },
+      dispatcher: {
+        listTargets: async () => [
+          {
+            hostId: null,
+            name: 'This Mac',
+            platform: 'darwin',
+            online: true,
+            projects: [{ path: '/work/Projects', name: 'Projects' }],
+            agents: [],
+          },
+        ],
+        resolveProject: () => ({ path: '/work/Projects', name: 'Projects' }),
+        remoteStartedCandidates: () => [],
+      } as unknown as SessionDispatcher,
+    } as unknown as SessionToolsDeps)
+
+    // 1. Bot 主对话传入 repositories 时去重并透传给 botDispatch。
+    const botRes = await tools.call({ sessionId: 'bot-main', project: '/bot' }, 'start_session', {
+      prompt: 'Fix kettu bug',
+      project: '/work/Projects',
+      repositories: ['kettu', ' relay ', 'kettu'],
+    })
+    expect(botRes.isError).toBeUndefined()
+    expect(botDispatchCalls).toHaveLength(1)
+    expect(botDispatchCalls[0]).toMatchObject({
+      projectPath: '/work/Projects',
+      repositories: ['kettu', 'relay'],
+    })
+
+    // 2. 普通会话传 repositories（省略 worktree）自动启用 worktree 并透传 repositories。
+    const localRes = await tools.call(caller, 'start_session', {
+      prompt: 'Review kettu',
+      project: '/work/Projects',
+      repositories: ['kettu'],
+    })
+    expect(localRes.isError).toBeUndefined()
+    expect(localStartCalls).toHaveLength(1)
+    expect(localStartCalls[0]).toMatchObject({
+      projectPath: '/work/Projects',
+      worktree: true,
+      repositories: ['kettu'],
+    })
+
+    // 3. 非法空数组与 worktree: false 冲突均返回清晰 invalid 错误。
+    const emptyRes = await tools.call(caller, 'start_session', {
+      prompt: 'Bad',
+      repositories: [],
+    })
+    expect(emptyRes.isError).toBe(true)
+    expect(emptyRes.structuredContent).toMatchObject({ code: 'invalid' })
+
+    const conflictRes = await tools.call(caller, 'start_session', {
+      prompt: 'Bad',
+      worktree: false,
+      repositories: ['kettu'],
+    })
+    expect(conflictRes.isError).toBe(true)
+    expect(text(conflictRes)).toContain('worktree: false')
+  })
 })

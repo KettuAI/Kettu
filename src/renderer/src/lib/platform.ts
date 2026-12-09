@@ -89,6 +89,20 @@ export function formatShortcut(shortcut: string): string {
             return '⌃'
           case 'Enter':
             return '↩'
+          case 'Backspace':
+            return '⌫'
+          case 'Delete':
+            return '⌦'
+          case 'Tab':
+            return '⇥'
+          case 'Up':
+            return '↑'
+          case 'Down':
+            return '↓'
+          case 'Left':
+            return '←'
+          case 'Right':
+            return '→'
           case 'Esc':
             return 'Esc'
           default:
@@ -97,7 +111,24 @@ export function formatShortcut(shortcut: string): string {
       })
       .join('')
   }
-  return parts.map((part) => (part === 'Mod' ? 'Ctrl' : part)).join('+')
+  return parts
+    .map((part) => {
+      switch (part) {
+        case 'Mod':
+          return 'Ctrl'
+        case 'Up':
+          return '↑'
+        case 'Down':
+          return '↓'
+        case 'Left':
+          return '←'
+        case 'Right':
+          return '→'
+        default:
+          return part
+      }
+    })
+    .join('+')
 }
 
 /** Whether the event carries the platform's main modifier and no other. */

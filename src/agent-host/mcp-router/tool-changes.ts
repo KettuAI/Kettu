@@ -95,9 +95,125 @@ function sortKeys(value: unknown): unknown {
   return out
 }
 
+// 仅匹配官方 JSON Schema 规范 URI，避免任意文本或提示词注入藏入 $schema 绕过摘要校验。
+const STANDARD_JSON_SCHEMA_URI =
+  /^https?:\/\/json-schema\.org\/(?:draft(?:-\d+|\/\d{4}-\d{2}|\/next)\/)?(?:hyper-)?schema#?$/
+
+// 这些关键字的值是「子 Schema 映射」（key 为业务属性名/定义名，value 为子 Schema）；
+// 空映射与省略在 JSON Schema 语义上等价，非空映射必须保留全部 key，仅对其 value 递归规范化。
+const EMPTY_OMISSIBLE_SCHEMA_MAPS = new Set([
+  'properties',
+  'patternProperties',
+  '$defs',
+  'definitions',
+  'dependentSchemas',
+])
+
+// 这些关键字的值是单个子 Schema（或布尔值）。
+const SINGLE_SUBSCHEMA_KEYS = new Set([
+  'additionalProperties',
+  'additionalItems',
+  'unevaluatedProperties',
+  'unevaluatedItems',
+  'contains',
+  'propertyNames',
+  'not',
+  'if',
+  'then',
+  'else',
+  'contentSchema',
+])
+
+// 这些关键字的值是子 Schema 数组。
+const SUBSCHEMA_ARRAY_KEYS = new Set(['allOf', 'anyOf', 'oneOf', 'prefixItems'])
+
+function normalizeSchemaMap(map: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {}
+  for (const key of Object.keys(map).sort()) {
+    const child = map[key]
+    if (child !== undefined) out[key] = normalizeSchemaNode(child)
+  }
+  return out
+}
+
+function normalizeSchemaNode(value: unknown): unknown {
+  if (!isRecord(value)) return sortKeys(value)
+  const out: Record<string, unknown> = {}
+  for (const key of Object.keys(value).sort()) {
+    const child = value[key]
+    if (child === undefined) continue
+
+    // 剥离标准 JSON Schema 元信息声明（如 draft-07 / 2020-12 URI），非标准值原样保留。
+    if (key === '$schema' && typeof child === 'string' && STANDARD_JSON_SCHEMA_URI.test(child)) {
+      continue
+    }
+
+    // 归一化空的子 Schema 映射（如 "properties": {}），非空映射仅递归规范化各子 Schema 值。
+    if (EMPTY_OMISSIBLE_SCHEMA_MAPS.has(key) && isRecord(child)) {
+      const normalized = normalizeSchemaMap(child)
+      if (Object.keys(normalized).length === 0) continue
+      out[key] = normalized
+      continue
+    }
+
+    // 归一化空的 "required": []，并对纯字符串必填集合排序去重，完整保留必填项增删改校验。
+    if (key === 'required' && Array.isArray(child)) {
+      if (child.length === 0) continue
+      if (child.every((item): item is string => typeof item === 'string')) {
+        out[key] = [...new Set(child)].sort()
+        continue
+      }
+    }
+
+    // Draft-07 `items` 可为单个子 Schema 或元组形式的子 Schema 数组。
+    if (key === 'items') {
+      out[key] = Array.isArray(child) ? child.map(normalizeSchemaNode) : normalizeSchemaNode(child)
+      continue
+    }
+
+    // Draft-07 `dependencies` 的值可能是子 Schema 对象或属性名数组，空对象等价于省略。
+    if (key === 'dependencies' && isRecord(child)) {
+      const normalized: Record<string, unknown> = {}
+      for (const depKey of Object.keys(child).sort()) {
+        const dep = child[depKey]
+        if (dep === undefined) continue
+        normalized[depKey] = isRecord(dep) ? normalizeSchemaNode(dep) : sortKeys(dep)
+      }
+      if (Object.keys(normalized).length === 0) continue
+      out[key] = normalized
+      continue
+    }
+
+    if (SINGLE_SUBSCHEMA_KEYS.has(key)) {
+      out[key] = normalizeSchemaNode(child)
+      continue
+    }
+
+    if (SUBSCHEMA_ARRAY_KEYS.has(key) && Array.isArray(child)) {
+      out[key] = child.map(normalizeSchemaNode)
+      continue
+    }
+
+    // 其余字段（description、enum、const、default、pattern 等）按字面值保留并排序键。
+    out[key] = sortKeys(child)
+  }
+  return out
+}
+
+/**
+ * 对 MCP 工具的 inputSchema 做无安全语义影响的 JSON Schema 方言等价规范化，
+ * 避免不同智能体连接按客户端裁剪 Schema 的 HTTP MCP 时触发误报变更。
+ */
+export function normalizeInputSchema(schema: unknown): unknown {
+  return normalizeSchemaNode(schema)
+}
+
 /** What a tool's definition is compared by: its description and parameters, keys in order. */
 export function toolDigest(tool: McpToolDefinition): string {
-  const shape = { description: tool.description ?? '', inputSchema: tool.inputSchema ?? null }
+  const shape = {
+    description: tool.description ?? '',
+    inputSchema: normalizeInputSchema(tool.inputSchema ?? null),
+  }
   return createHash('sha256').update(canonicalJson(shape)).digest('hex')
 }
 

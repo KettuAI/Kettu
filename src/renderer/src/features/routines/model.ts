@@ -571,6 +571,9 @@ export function duplicateRoutineDraft(routine: Routine): RoutineDraft {
     prompt: routine.prompt,
     agentId: routine.agentId,
     projectPath: routine.projectPath,
+    ...(routine.readRoots && routine.readRoots.length > 0
+      ? { readRoots: [...routine.readRoots] }
+      : {}),
     ...(routine.botId !== undefined ? { botId: routine.botId } : {}),
     options: routine.options.map((option) => ({ id: option.id, value: option.value })),
     trigger: { kind: 'schedule', schedule: cloneSchedule(routine.trigger.schedule) },

@@ -239,7 +239,20 @@
       "list": "List sub-agents",
       "kill": "Stop sub-agents",
       "kill_all": "Stop all sub-agents"
-    }
+    },
+    "swarm": {
+      "title": "Name Swarm",
+      "add": "Add member",
+      "model": "Switch member model",
+      "kill": "Remove member",
+      "status": "Check Swarm status",
+      "models": "List Swarm models",
+      "default": "Run Swarm action",
+      "worktreeTag": "Isolated workspace"
+    },
+    "post_message": "Post to Swarm board",
+    "read_board": "Read Swarm board",
+    "swarm_wait": "Wait for Swarm updates"
   },
   "permission": {
     "outsideScope": "Outside this routine's permissions: {{level}}.",
@@ -699,6 +712,22 @@
       "background": "The computer was cut off while background work ran; Kettu asked this work to check it and continue",
       "released": "Started again; Kettu asked this work to continue from where it stopped"
     },
+    "resumeDivider": {
+      "label": "{{prefix}} · {{suffix}}",
+      "prefix": {
+        "update": "Kettu updated to {{version}}",
+        "updateBare": "Kettu restarted for an update",
+        "restart": "Kettu restarted",
+        "crash": "Kettu quit unexpectedly",
+        "retry": "Retrying"
+      },
+      "suffix": {
+        "default": "Continuing where it stopped",
+        "background": "Checking background work, then continuing",
+        "user": "Checking what still needs you, then continuing"
+      },
+      "sentToAgent": "Sent to the agent"
+    },
     "decisionAnswer": {
       "pick": "You picked {{label}}",
       "pickWithNote": "You picked {{label}} — {{note}}",
@@ -822,6 +851,7 @@
   "replyFooter": {
     "copyReply": "Copy reply",
     "fork": "Fork from here",
+    "forkCarried": "Fork from here (carries earlier context)",
     "forking": "Forking…",
     "forkNotReady": "Forks once the session is ready",
     "label": "Reply actions",
@@ -876,9 +906,11 @@
     "openInFiles": "Open in Files"
   },
   "workspace": {
-    "title": "Session workspace",
+    "title": "Workspace",
+    "chipShort": "Workspace",
     "chip_one": "{{name}} + {{count}} folder",
     "chip_other": "{{name}} + {{count}} folders",
+    "foldersTitle": "Directories",
     "writable": "Writable",
     "readOnly": "Read-only",
     "primary": "Primary cwd",
@@ -886,7 +918,48 @@
     "granted": "Granted",
     "notGranted": "Not granted",
     "cwdOnlyHint": "{{agent}} can only access the primary working directory (cwd). Additional external folders are not granted to its sandbox.",
-    "acpDependsHint": "Additional folder access depends on whether {{agent}}’s ACP adapter declares support."
+    "acpDependsHint": "Additional folder access depends on whether {{agent}}’s ACP adapter declares support.",
+    "openIn": {
+      "fileManagerAction": "Open in {{name}}",
+      "appAction": "Open in {{name}}",
+      "chooseTarget": "Choose external app",
+      "groupFileManager": "File manager",
+      "groupEditors": "Editors & IDEs",
+      "groupTerminals": "Terminals"
+    },
+    "scripts": {
+      "title": "Project scripts",
+      "addShort": "Add",
+      "addButton": "Add project script",
+      "addTitle": "Add project script",
+      "editTitle": "Edit project script",
+      "empty": "Save frequent commands here and run them in the built-in terminal with one click.",
+      "nameLabel": "Name",
+      "namePlaceholder": "Dev server, Test, Lint…",
+      "iconLabel": "Icon",
+      "commandLabel": "Shell command",
+      "commandPlaceholder": "pnpm dev",
+      "runDirHint": "Runs in the built-in terminal under {{name}} (or this session’s worktree).",
+      "runDisabled": "Built-in terminal is unavailable for this session.",
+      "cancel": "Cancel",
+      "saveAdd": "Add script",
+      "saveEdit": "Save changes",
+      "edit": "Edit script",
+      "delete": "Delete script",
+      "deleted": "Removed script “{{name}}”",
+      "moveUp": "Move up",
+      "moveDown": "Move down",
+      "icons": {
+        "play": "Run",
+        "terminal": "Terminal",
+        "hammer": "Build",
+        "test": "Test",
+        "rocket": "Launch",
+        "wrench": "Tooling",
+        "bug": "Debug",
+        "spark": "Quick action"
+      }
+    }
   },
   "undoTurn": {
     "title": "Undo turn changes",
@@ -1899,6 +1972,8 @@
     "missingTitle": "The worktree folder was deleted outside Kettu",
     "removedTitle": "The worktree folder was removed",
     "recreate": "Your next message recreates it from <branch/>",
+    "goneTitle": "Worktree and branch removed",
+    "goneRecreate": "Your next message creates a new worktree from the latest default branch",
     "gone": "This session's worktree and branch were removed, so it can't continue.",
     "agentWorktree": "Worked in its own worktree <branch/>",
     "agentWorktreeUnnamed": "Worked in its own worktree",
@@ -1959,6 +2034,17 @@
       "firstRun": "First run, no time estimate yet",
       "about": "About {{time}}",
       "autoModel": "Auto · Model per step",
+      "lockedModelBadge": "Locked · {{target}}",
+      "lockedModelEmpty": "Locked · Choose a model",
+      "modelPicker": {
+        "label": "Step model strategy",
+        "auto": "Auto",
+        "locked": "Lock model",
+        "autoHint": "Each step picks the agent and model it needs.",
+        "lockedHint": "All steps use this agent, model, and effort by default, overriding Auto selection.",
+        "agentLabel": "Agent, model & effort",
+        "customModelPlaceholder": "Custom model ID (optional)"
+      },
       "usesMore": "Uses some more than doing it here",
       "usesMuchMore": "Uses a lot more than doing it here",
       "worktree": "New worktree",
@@ -2371,6 +2457,7 @@
     "filterAll": "All",
     "selectAll": "Select all rows",
     "emptyTable": "No matching rows",
+    "chartTotal": "Total",
     "copied": "Copied to clipboard",
     "copyFailed": "Could not copy",
     "promoteArtifact": "Save as Artifact",
@@ -2752,5 +2839,124 @@
     "count_other": "{{count}} items",
     "back": "Back",
     "viewers": "Also viewing"
+  },
+  "swarm": {
+    "untitled": "Untitled Swarm",
+    "overviewFallback": "Multi-agent overview",
+    "counts": "{{active}} active · {{standby}} standby",
+    "progressRatio": "{{done}} / {{total}} done",
+    "status": {
+      "live": "Live",
+      "idle": "Standby",
+      "done": "Completed"
+    },
+    "tabs": {
+      "label": "Swarm views",
+      "board": "Board",
+      "members": "Members",
+      "graph": "Graph"
+    },
+    "empty": {
+      "noSwarm": "No Swarm is active in this session.",
+      "loading": "Syncing Swarm state…"
+    },
+    "role": {
+      "coordinator": "Coordinator",
+      "worker": "Worker",
+      "verifier": "Verifier",
+      "monitor": "Monitor"
+    },
+    "workspace": {
+      "inherit": "Shared workspace",
+      "share": "Isolated copy",
+      "branch": "Isolated clone"
+    },
+    "workspaceShort": {
+      "inherit": "shared",
+      "share": "copy",
+      "branch": "clone"
+    },
+    "memberState": {
+      "working": "Working",
+      "waiting": "Standby · $0 idle",
+      "stopped": "Stopped",
+      "killed": "Removed",
+      "quotaPaused": "Quota paused"
+    },
+    "postKind": {
+      "brief": "Brief",
+      "done": "Done",
+      "stall": "Stall"
+    },
+    "board": {
+      "searchPlaceholder": "Search posts, @member or #seq…",
+      "follow": "Follow",
+      "followTooltip": "Auto-scroll to newest posts",
+      "allChannels": "All",
+      "memberFilter": "@{{name}}",
+      "empty": "No matching board posts.",
+      "newMessages": "New messages",
+      "detailTitle": "Post preview",
+      "filterByAuthor": "Filter @{{name}}"
+    },
+    "members": {
+      "searchPlaceholder": "Search members, roles or models…",
+      "empty": "No matching Swarm members.",
+      "groupCoordinator": "Coordinator ({{count}})",
+      "groupWorking": "Working ({{count}})",
+      "groupStandby": "Standby · idle at zero cost ({{count}})",
+      "groupKilled": "Removed ({{count}})",
+      "latestSeq": "Latest #{{seq}}",
+      "locateCoordinator": "Switch to Coordinator",
+      "viewReadOnly": "View read-only",
+      "openSession": "Open session",
+      "switchModel": "Switch model",
+      "remove": "Remove"
+    },
+    "graph": {
+      "empty": "No members available for topology view.",
+      "replay": "Replay",
+      "pause": "Pause",
+      "timeline": "Collaboration timeline",
+      "live": "Live",
+      "ariaLabel": "Swarm @mention collaboration graph",
+      "nodeHint": "Click a node to focus its links",
+      "viewInBoard": "View in board",
+      "noPosts": "No posts at this point in the timeline."
+    },
+    "receipt": {
+      "progress": "{{done}}/{{total}} done",
+      "openPane": "Open Swarm panel",
+      "postCount": "{{count}} messages on the shared board"
+    },
+    "headerChip": {
+      "active": "Swarm {{active}}/{{total}}",
+      "idle": "Swarm {{total}}",
+      "tooltip": "{{title}} · Open Swarm panel ({{shortcut}})"
+    },
+    "dock": {
+      "title": "Swarm · {{title}}",
+      "active": "{{active}}/{{total}} active",
+      "idle": "{{total}} members",
+      "waitingApproval": "{{count}} awaiting approval",
+      "postCount": "{{count}} posts",
+      "open": "Open panel"
+    },
+    "workerBar": {
+      "killedNotice": "<b>@{{name}}</b> was permanently removed by the Coordinator and its workspace was cleaned up.",
+      "backToCoordinator": "Back to Coordinator",
+      "dmBadge": "Direct message · @{{name}}",
+      "privateHint": "Visible only to this member, not posted to the shared board",
+      "askSwitchModel": "Request model switch",
+      "placeholder": "Direct message @{{name}} (Enter to send, Shift+Enter for new line)…",
+      "inputLabel": "Send direct message to @{{name}}",
+      "defaultModel": "Default model",
+      "acpDirect": "ACP direct",
+      "send": "Send"
+    },
+    "toast": {
+      "switchModelPrefilled": "Switched to Coordinator and prefilled model switch request for @{{name}} — review and send",
+      "killPrefilled": "Switched to Coordinator and prefilled safe removal request for @{{name}} — review and send"
+    }
   }
 }

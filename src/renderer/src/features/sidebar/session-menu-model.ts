@@ -115,7 +115,9 @@ export interface SessionMenuContext {
  * not hold.
  */
 export function sessionMenuGroups(
-  summary: Pick<SessionSummary, 'status' | 'parentId' | 'origin' | 'pr' | 'prs'>,
+  summary: Pick<SessionSummary, 'status' | 'parentId' | 'origin' | 'pr' | 'prs'> & {
+    archivedAt?: number | null
+  },
   {
     canFork,
     shown = false,
@@ -143,14 +145,18 @@ export function sessionMenuGroups(
       running ? ['stop'] : [],
     ].filter((group) => group.length > 0) as SessionMenuItem[][]
   }
-  // A Bot work session is owned by its Bot and read-only to the user: only inspection items and Stop.
+  // Bot 工作会话对用户保持只读：仅提供只读查看项、运行中停止，以及完成后在项目侧独立归档。
   if (summary.origin === 'bot_work') {
+    const canArchive = !running && summary.parentId === null && summary.archivedAt == null
     const groups: SessionMenuItem[][] =
       place === 'more'
         ? [
             ['openInEditor', 'showInFolder'],
             ['copySessionId', 'exportConversation'],
-            [...(leave ? (['leave'] as const) : []), ...(running ? (['stop'] as const) : [])],
+            [
+              ...(leave ? (['leave'] as const) : []),
+              ...(running ? (['stop'] as const) : canArchive ? (['archive'] as const) : []),
+            ],
           ]
         : [
             [
@@ -162,7 +168,7 @@ export function sessionMenuGroups(
               'showInFolder',
               'exportConversation',
             ],
-            running ? ['stop'] : [],
+            running ? ['stop'] : canArchive ? ['archive'] : [],
           ]
     const missing = new Set<SessionMenuItem>(local ? [] : ['openInEditor', 'showInFolder'])
     return groups
@@ -261,6 +267,14 @@ export function multiSessionMenuGroups(
     (s) => s.origin !== 'subagent' && s.origin !== 'bot_work' && s.origin !== 'bot_main',
   )
   const topLevel = own && every((s) => s.parentId === null)
+  // 项目侧边栏支持将已完成的 bot_work 与普通会话一起批量归档，但运行中的 bot_work 不可直接归档。
+  const canArchive = every(
+    (s) =>
+      s.parentId === null &&
+      s.origin !== 'subagent' &&
+      s.origin !== 'bot_main' &&
+      (s.origin !== 'bot_work' || !isRunning(s)),
+  )
   const running = every(isRunning)
   const reading: MultiSessionMenuItem[] = every((s) => s.attention === 'unread')
     ? ['read']
@@ -278,7 +292,7 @@ export function multiSessionMenuGroups(
     own ? [...reading, ...pinning] : [],
     [
       ...(running ? (['stop'] as const) : []),
-      ...(topLevel ? (['archive'] as const) : []),
+      ...(canArchive ? (['archive'] as const) : []),
       ...(own && every((s) => !isRunning(s)) ? (['delete'] as const) : []),
     ],
   ]

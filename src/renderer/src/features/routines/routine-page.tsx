@@ -536,6 +536,9 @@ function RoutineBody({ routine }: { routine: RoutineView }) {
             onKept={saveKept}
             scope={routine.scope}
             onScope={(scope) => save({ scope })}
+            readRoots={routine.readRoots ?? []}
+            onReadRoots={(readRoots) => save({ readRoots })}
+            onReadRootsError={setError}
             permissionMode={routine.permissionMode ?? null}
             onPermissionMode={(permissionMode) => save({ permissionMode })}
             allowSubsessions={routine.allowSubsessions === true}
@@ -695,6 +698,13 @@ function NewRoutine({
         ? { ...copy.draft.scope }
         : (seed?.scope ?? DEFAULT_SCOPE),
   )
+  const [readRoots, setReadRoots] = useState<string[]>(() =>
+    restoredDraft
+      ? [...restoredDraft.readRoots]
+      : copy?.draft.readRoots
+        ? [...copy.draft.readRoots]
+        : [],
+  )
   const [permissionMode, setPermissionMode] = useState<WorkflowPermissionMode | null>(
     restoredDraft ? restoredDraft.permissionMode : (copy?.draft.permissionMode ?? null),
   )
@@ -729,6 +739,7 @@ function NewRoutine({
       timeLimit,
       kept,
       scope,
+      readRoots,
       permissionMode,
       allowSubsessions,
       botId,
@@ -745,6 +756,7 @@ function NewRoutine({
     timeLimit,
     kept,
     scope,
+    readRoots,
     permissionMode,
     allowSubsessions,
     botId,
@@ -790,6 +802,7 @@ function NewRoutine({
           prompt,
           agentId,
           projectPath,
+          ...(readRoots.length > 0 ? { readRoots } : {}),
           options: entry ? routineOptions(entry, values) : optionsFrom(values),
           trigger: { kind: 'schedule', schedule },
           scope,
@@ -896,6 +909,7 @@ function NewRoutine({
                 const start = readHostDefaultAgent(on, useAgentsStore.getState())
                 setAgentId(start)
                 setValues(initialValues(start, on))
+                setReadRoots([])
               }
             }}
             onProjectError={setError}
@@ -925,6 +939,9 @@ function NewRoutine({
             onKept={setKept}
             scope={scope}
             onScope={setScope}
+            readRoots={readRoots}
+            onReadRoots={setReadRoots}
+            onReadRootsError={setError}
             permissionMode={permissionMode}
             onPermissionMode={setPermissionMode}
             allowSubsessions={allowSubsessions}
@@ -1025,6 +1042,9 @@ function RoutineFields({
   onKept,
   scope,
   onScope,
+  readRoots,
+  onReadRoots,
+  onReadRootsError,
   permissionMode,
   onPermissionMode,
   allowSubsessions,
@@ -1060,6 +1080,9 @@ function RoutineFields({
   onKept: (kept: KeptRunSessions) => void
   scope: PermissionScope
   onScope: (scope: PermissionScope) => void
+  readRoots: readonly string[]
+  onReadRoots: (roots: string[]) => void
+  onReadRootsError: (message: string | null) => void
   permissionMode: WorkflowPermissionMode | null
   onPermissionMode: (mode: WorkflowPermissionMode | null) => void
   allowSubsessions: boolean
@@ -1169,6 +1192,10 @@ function RoutineFields({
         scope={scope}
         agentId={agentId}
         onChange={onScope}
+        readRoots={readRoots}
+        onReadRoots={onReadRoots}
+        onReadRootsError={onReadRootsError}
+        hostId={hostId}
         permissionMode={permissionMode}
         onPermissionMode={onPermissionMode}
         allowSubsessions={allowSubsessions}

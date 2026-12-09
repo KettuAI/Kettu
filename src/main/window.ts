@@ -20,7 +20,11 @@ import {
   placeWindow,
   type SavedWindowState,
 } from './window-bounds'
-import { titleBarHeight, trafficLightPosition } from './window-controls'
+import {
+  buildTitleBarOverlay,
+  trafficLightPosition,
+  type TitleBarOverlayOptions,
+} from './window-controls'
 import {
   attachAppVisibilityListeners,
   WindowVisibilityTracker,
@@ -30,10 +34,8 @@ import {
 
 const log = createLogger('window')
 
-// Windows and Linux: must match --bg-sidebar in the renderer's tokens.css, or the window flashes
-// on load. On macOS the window is clear over the system's sidebar material, which the page tints.
+// 全平台（含 macOS）均须与渲染器 tokens.css 的 --bg-sidebar 保持一致，防止启动或切主题时白闪/黑闪。
 const BACKGROUND_COLOR = { light: '#f8f8f8', dark: '#0e0e10' }
-const CLEAR = '#00000000'
 
 // The symbols of the Windows and Linux window controls: --text-primary of each theme.
 const SYMBOL_COLOR = { light: '#10161e', dark: '#e8ecf1' }
@@ -200,19 +202,66 @@ export function appWindows(): BrowserWindow[] {
   )
 }
 
-function colors(): WindowColors {
-  const mode = nativeTheme.shouldUseDarkColors ? 'dark' : 'light'
+export type WindowColorMode = 'light' | 'dark'
+
+/** Windows 主题翻转同步兜底超时（毫秒）：避免页面异常或未回调时窗口控制图标停留在旧色调。 */
+export const WIN32_THEME_OVERLAY_FALLBACK_MS = 800
+
+// 记录每个主窗口当前已应用的明暗模式，确保 Windows 等待渲染端翻转帧期间不被缩放或自定义主题提前泄露新色调。
+const windowColorModes = new WeakMap<BrowserWindow, WindowColorMode>()
+// 记录 Windows 主窗口等待渲染端主题翻转帧的兜底定时器。
+const pendingThemeSyncTimers = new Map<BrowserWindow, ReturnType<typeof setTimeout>>()
+
+function effectiveColorMode(): WindowColorMode {
+  return nativeTheme.shouldUseDarkColors ? 'dark' : 'light'
+}
+
+function colors(mode: WindowColorMode = effectiveColorMode()): WindowColors {
   const fallback = { background: BACKGROUND_COLOR[mode], symbol: SYMBOL_COLOR[mode] }
   return chosen ? windowColors(chosen[mode].colors, mode, fallback) : fallback
 }
 
 export function backgroundColor(): string {
-  return process.platform === 'darwin' ? CLEAR : colors().background
+  return colors().background
 }
 
-function titleBarOverlay(): { color: string; symbolColor: string; height: number } {
-  const { background, symbol } = colors()
-  return { color: background, symbolColor: symbol, height: titleBarHeight(zoom) }
+function titleBarOverlay(mode: WindowColorMode = effectiveColorMode()): TitleBarOverlayOptions {
+  const { background, symbol } = colors(mode)
+  return buildTitleBarOverlay({
+    platform: process.platform,
+    background,
+    symbol,
+    zoom,
+  })
+}
+
+function clearPendingThemeSync(window: BrowserWindow): void {
+  const timer = pendingThemeSyncTimers.get(window)
+  if (timer !== undefined) {
+    clearTimeout(timer)
+    pendingThemeSyncTimers.delete(window)
+  }
+}
+
+function paintWindow(window: BrowserWindow, mode: WindowColorMode): void {
+  if (window.isDestroyed()) return
+  windowColorModes.set(window, mode)
+  window.setBackgroundColor(colors(mode).background)
+  if (process.platform !== 'darwin') window.setTitleBarOverlay(titleBarOverlay(mode))
+}
+
+function windowModeForUpdate(window: BrowserWindow): WindowColorMode {
+  if (process.platform === 'win32' && pendingThemeSyncTimers.has(window)) {
+    return windowColorModes.get(window) ?? effectiveColorMode()
+  }
+  return effectiveColorMode()
+}
+
+function shouldDeferWin32ThemeOverlay(window: BrowserWindow): boolean {
+  if (process.platform !== 'win32') return false
+  if (window.isDestroyed() || !window.isVisible() || window.isMinimized()) return false
+  if (window.webContents.isDestroyed() || window.webContents.isLoading?.()) return false
+  return true
 }
 
 /** Zooms every window and moves its window controls with the top bar. */
@@ -222,7 +271,7 @@ export function applyZoom(factor: ZoomLevel): void {
   for (const window of appWindows()) {
     window.webContents.setZoomFactor(zoom)
     if (process.platform === 'darwin') window.setWindowButtonPosition(trafficLightPosition(zoom))
-    else window.setTitleBarOverlay(titleBarOverlay())
+    else window.setTitleBarOverlay(titleBarOverlay(windowModeForUpdate(window)))
   }
 }
 
@@ -246,22 +295,56 @@ export function applyTheme(theme: SettingsFile['appearance']['theme']): void {
   if (nativeTheme.themeSource !== theme) nativeTheme.themeSource = theme
 }
 
-function repaint(): void {
+function onNativeThemeUpdated(): void {
+  const target = effectiveColorMode()
   for (const window of appWindows()) {
-    window.setBackgroundColor(backgroundColor())
-    if (process.platform !== 'darwin') window.setTitleBarOverlay(titleBarOverlay())
+    if (process.platform !== 'win32') {
+      paintWindow(window, target)
+      continue
+    }
+    if (windowColorModes.get(window) === target) {
+      clearPendingThemeSync(window)
+      continue
+    }
+    if (!shouldDeferWin32ThemeOverlay(window)) {
+      clearPendingThemeSync(window)
+      paintWindow(window, target)
+      continue
+    }
+    // Windows 可见主窗口不在此刻抢跑刷 titleBarOverlay，等待渲染端主题翻转帧通知；超时后兜底同步。
+    clearPendingThemeSync(window)
+    const timer = setTimeout(() => {
+      pendingThemeSyncTimers.delete(window)
+      if (!window.isDestroyed() && !panels.has(window)) {
+        paintWindow(window, effectiveColorMode())
+      }
+    }, WIN32_THEME_OVERLAY_FALLBACK_MS)
+    pendingThemeSyncTimers.set(window, timer)
   }
+}
+
+/**
+ * 渲染端在主题翻转帧（View Transition `ready` 或同步切换落定）上报生效明暗模式，
+ * 用于对齐 Windows 原生 `titleBarOverlay` 符号色与窗口底色；非 Windows 平台无副作用。
+ */
+export function syncWindowColorMode(window: BrowserWindow, mode: WindowColorMode): void {
+  if (process.platform !== 'win32') return
+  if (window.isDestroyed() || panels.has(window)) return
+  if (mode === effectiveColorMode()) clearPendingThemeSync(window)
+  paintWindow(window, mode)
 }
 
 /** Gives every window the chosen theme's background and window controls. */
 export function applyWindowTheme(next: Theme | null): void {
   chosen = next
-  repaint()
+  for (const window of appWindows()) {
+    paintWindow(window, windowModeForUpdate(window))
+  }
 }
 
 /** Keeps each window's background and window controls in step with the effective theme. */
 export function watchTheme(): void {
-  nativeTheme.on('updated', repaint)
+  nativeTheme.on('updated', onNativeThemeUpdated)
 }
 
 /** Owns window-state.json: the main window's size, position and maximized state. */
@@ -330,24 +413,20 @@ export function createMainWindow(start: StartMode = 'window'): BrowserWindow {
   // On macOS the Dock carries the icon, updated by src/main/app-icon.ts.
   const icon = isMac ? null : currentWindowIcon()
 
+  const initialMode = effectiveColorMode()
   const window = new BrowserWindow({
     ...placement.bounds,
     minWidth: MIN_SIZE.width,
     minHeight: MIN_SIZE.height,
     show: false,
     alwaysOnTop,
-    backgroundColor: backgroundColor(),
+    backgroundColor: colors(initialMode).background,
     autoHideMenuBar: true,
     ...(icon ? { icon } : {}),
     titleBarStyle: 'hidden',
     ...(isMac
-      ? {
-          trafficLightPosition: trafficLightPosition(zoom),
-          vibrancy: 'sidebar',
-          // Grays out with the window when another one is active, as the system's sidebars do.
-          visualEffectState: 'followWindow',
-        }
-      : { titleBarOverlay: titleBarOverlay() }),
+      ? { trafficLightPosition: trafficLightPosition(zoom) }
+      : { titleBarOverlay: titleBarOverlay(initialMode) }),
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
       sandbox: true,
@@ -358,6 +437,7 @@ export function createMainWindow(start: StartMode = 'window'): BrowserWindow {
       additionalArguments: [`--kettu-system-locale=${options.systemLocale}`],
     },
   })
+  windowColorModes.set(window, initialMode)
 
   applyWindowAppIcon(window)
   if (alwaysOnTop) applyAlwaysOnTopToWindow(window, true)
@@ -368,21 +448,7 @@ export function createMainWindow(start: StartMode = 'window'): BrowserWindow {
   window.on('show', reapplyAlwaysOnTop)
   window.on('restore', reapplyAlwaysOnTop)
   window.on('leave-full-screen', reapplyAlwaysOnTop)
-  // macOS 隐藏或最小化窗口时主动释放 sidebar 毛玻璃合成，恢复显示时重新挂载，显著降低后台 WindowServer 占用。
   if (isMac) {
-    if (start === 'hidden') window.setVibrancy(null)
-    window.on('hide', () => {
-      if (!window.isDestroyed()) window.setVibrancy(null)
-    })
-    window.on('minimize', () => {
-      if (!window.isDestroyed()) window.setVibrancy(null)
-    })
-    window.on('show', () => {
-      if (!window.isDestroyed()) window.setVibrancy('sidebar')
-    })
-    window.on('restore', () => {
-      if (!window.isDestroyed()) window.setVibrancy('sidebar')
-    })
     // 同步 macOS 原生全屏态至渲染进程，系统隐藏交通灯时收回顶栏左侧占位。
     const syncFullScreen = (fullScreen: boolean): void => {
       if (!window.isDestroyed() && !window.webContents.isDestroyed()) {
@@ -413,6 +479,8 @@ export function createMainWindow(start: StartMode = 'window'): BrowserWindow {
   window.on('blur', () => syncFocus(false))
   window.webContents.on('did-finish-load', () => syncFocus(window.isFocused()))
   window.on('closed', () => {
+    clearPendingThemeSync(window)
+    windowColorModes.delete(window)
     hiddenOnClose.delete(window)
     visibilityTracker.onWindowClosed(window)
   })

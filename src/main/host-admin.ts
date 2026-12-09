@@ -6,6 +6,7 @@ import { stat } from 'node:fs/promises'
 import path from 'node:path'
 import type { ComputerUseStatus } from '@shared/computer-use'
 import type { AdminAnswer, HostToMain } from '@shared/host-control'
+import type { RunningWork } from '@shared/ipc'
 import type { Platform } from '@shared/platform'
 import type { MarketKeyState } from '@shared/marketplace'
 import type { PortErrorCode } from '@shared/port-rpc'
@@ -68,6 +69,8 @@ import {
   isUpdateConfirmationAction,
   normalizeReleaseVersion,
   type ReleaseNotes,
+  type ReleaseNotesRange,
+  type ReleaseNotesRangeRequestOptions,
   type ReleaseNotesRequestOptions,
   type UpdateConfirmationAction,
   type UpdateInitiator,
@@ -219,6 +222,7 @@ export interface AdminThemes {
 
 export interface AdminUpdates {
   getStatus(): UpdateStatus
+  runningWork?(): Promise<RunningWork>
   check(): Promise<UpdateStatus>
   download(initiator?: UpdateInitiator): Promise<void>
   startRemoteDownload?(initiator: UpdateInitiator): UpdateStatus
@@ -232,6 +236,10 @@ export interface AdminUpdates {
   revokeRemoteDevice?(deviceId: string): void
   dismiss(): void
   releaseNotes?(version: unknown, options?: ReleaseNotesRequestOptions): Promise<ReleaseNotes>
+  releaseNotesRange?(
+    version: unknown,
+    options?: ReleaseNotesRangeRequestOptions,
+  ): Promise<ReleaseNotesRange>
 }
 
 /**
@@ -260,6 +268,8 @@ export interface HostAdminDeps {
   sharing: AdminSharing | null
   /** Null where Kettu is not updated from Settings, as under the daemon. */
   updates: AdminUpdates | null
+  /** 查询当前宿主上受重启/更新影响的活跃会话、内置终端与服务 cgroup 后台进程。 */
+  runningWork?: () => Promise<RunningWork>
   /** Read-only computer use status of this host; null where unavailable, as under the daemon. */
   computerStatus?: (() => Promise<ComputerUseStatus>) | null
   /** Host diagnostics actions and live status; null where unavailable. */
@@ -786,6 +796,11 @@ export class HostAdmin {
         return this.sharing().setAuto(fields(params).enabled)
       case 'updates.status':
         return this.updates().getStatus()
+      case 'updates.runningWork': {
+        if (this.deps.runningWork) return this.deps.runningWork()
+        if (this.deps.updates?.runningWork) return this.deps.updates.runningWork()
+        throw new AdminError('unavailable', t('hostAdmin.noUpdates'))
+      }
       case 'updates.check':
         return this.updates().check()
       case 'updates.download': {
@@ -868,6 +883,49 @@ export class HostAdmin {
           throw new AdminError('unavailable', t('hostAdmin.noUpdates'))
         }
         return updates.releaseNotes(version, record.revalidate ? { revalidate: true } : undefined)
+      }
+      case 'updates.releaseNotesRange': {
+        const record = fields(params)
+        const version = normalizeReleaseVersion(record.version)
+        if (!version) throw invalid('"version" must be a valid release version')
+        let fromVersion: string | null | undefined
+        if (record.fromVersion !== undefined && record.fromVersion !== null) {
+          const normalizedFrom = normalizeReleaseVersion(record.fromVersion)
+          if (!normalizedFrom) throw invalid('"fromVersion" must be a valid release version')
+          fromVersion = normalizedFrom
+        } else if (record.fromVersion === null) {
+          fromVersion = null
+        }
+        if (record.revalidate !== undefined && typeof record.revalidate !== 'boolean') {
+          throw invalid('"revalidate" must be a boolean')
+        }
+        if (
+          record.limit !== undefined &&
+          (typeof record.limit !== 'number' || !Number.isFinite(record.limit) || record.limit <= 0)
+        ) {
+          throw invalid('"limit" must be a positive number')
+        }
+        const updates = this.updates()
+        if (updates.releaseNotesRange) {
+          return updates.releaseNotesRange(version, {
+            ...(fromVersion !== undefined ? { fromVersion } : {}),
+            ...(record.revalidate ? { revalidate: true } : {}),
+            ...(record.limit !== undefined ? { limit: record.limit } : {}),
+          })
+        }
+        if (!updates.releaseNotes) {
+          throw new AdminError('unavailable', t('hostAdmin.noUpdates'))
+        }
+        const single = await updates.releaseNotes(
+          version,
+          record.revalidate ? { revalidate: true } : undefined,
+        )
+        return {
+          fromVersion: fromVersion ?? null,
+          toVersion: version,
+          releases: [single],
+          ...(fromVersion ? { partial: true } : {}),
+        }
       }
       case 'computer.status': {
         if (!this.deps.computerStatus) {

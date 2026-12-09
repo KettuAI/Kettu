@@ -10,6 +10,7 @@ import type {
   ToolEntry,
   UserContent,
 } from '@shared/thread'
+import { kettuGatewayCallOf } from '@shared/mcp-call'
 import { addSpeedSample, latestTime, timeRequest } from '@shared/output-speed'
 import { t } from '../i18n'
 import { isSleepToolName } from '../interruptible-wait'
@@ -63,10 +64,12 @@ interface RequestTiming {
   tokens: number
 }
 
-/** Output for one session, built against its thread when it is delivered. */
+/** 单条会话投递，在送达时基于目标线程上下文生成补丁与副作用。 */
 export interface Delivery {
-  /** The agent's own id of the session: the session's, or a subagent's task id. */
+  /** Agent 侧的会话 ID：主会话 ID 或原生子代理的 task ID。 */
   sessionId: string
+  /** 若本条投递报告了后台运行状态切换，附带其摘要以便连接层做唤醒交接保护。 */
+  backgroundRunning?: { running: boolean; listed: boolean }
   map(ctx: MapperContext): MapperOutput
 }
 
@@ -184,12 +187,20 @@ const TASK_TITLE_LIMIT = 300
 const TASK_SUMMARY_LIMIT = 1000
 const TASK_COMMAND_LIMIT = 2000
 
-/** The board's kind for a Claude Code task type, or null for a subagent, which is a session. */
-function backgroundKind(taskType: unknown): BackgroundTaskView['kind'] | null {
+/** 将 Claude Code 的任务类型映射到任务面板分类；原生子代理返回 null（走独立会话）。 */
+function backgroundKind(
+  taskType: unknown,
+  toolName?: string,
+  taskKind?: unknown,
+): BackgroundTaskView['kind'] | null {
   const type = typeof taskType === 'string' ? taskType.toLowerCase() : ''
+  const explicitKind = typeof taskKind === 'string' ? taskKind.toLowerCase() : ''
   if (type === 'local_agent' || type === 'subagent') return null
+  // 内置 Monitor 工具在线上发送 task_type: 'local_bash'，需结合工具名或 kind 映射为 monitor。
+  if (toolName === 'Monitor' || explicitKind === 'monitor' || type.includes('monitor')) {
+    return 'monitor'
+  }
   if (type.includes('bash') || type.includes('shell')) return 'shell'
-  if (type.includes('monitor')) return 'monitor'
   if (type.includes('workflow')) return 'workflow'
   return 'other'
 }
@@ -882,7 +893,10 @@ export class ClaudeMapper {
     const status: ToolEntry['status'] = block.is_error === true ? 'failed' : 'completed'
     const content = resultContent(name, block, structured, entry.content)
     const own = name.startsWith(KETTU_PREFIX)
-      ? workflowToolStructured(name.slice(KETTU_PREFIX.length), structured)
+      ? workflowToolStructured(
+          kettuGatewayCallOf(name, tool?.input)?.tool ?? name.slice(KETTU_PREFIX.length),
+          structured,
+        )
       : undefined
     const changes = {
       status,
@@ -1096,10 +1110,14 @@ export class ClaudeMapper {
       out.patches.push({
         op: 'entry.update',
         id,
-        changes: { content: appendContent(existing.content, content) },
+        changes: {
+          content: appendContent(existing.content, content),
+          ...(existing.agentRef || !uuid ? {} : { agentRef: uuid }),
+        },
       })
     } else {
-      addEntry(ctx, out, { kind: 'user', id, content })
+      // 回放历史用户消息时保留其 Claude transcript uuid 作为 agentRef，供后续 fork / rewind 精确匹配。
+      addEntry(ctx, out, { kind: 'user', id, content, ...(uuid ? { agentRef: uuid } : {}) })
     }
     return out
   }
@@ -1202,13 +1220,14 @@ export class ClaudeMapper {
     const taskId = typeof message.task_id === 'string' ? message.task_id : null
     if (!taskId) return []
     const counts = message.ambient !== true && message.skip_transcript !== true
-    const work = counts && message.is_backgrounded === true ? this.workStarted(taskId) : []
     const subagent =
       message.task_type === 'local_agent' || typeof message.subagent_type === 'string'
+    // 原生子代理仅在明确 is_backgrounded === true 时计入后台；非子代理（shell / Monitor / workflow 等）
+    // 除明确在前台阻塞（is_backgrounded === false）外均计入 working，确保结束通知能正确回落 backgroundRunning。
+    const trackedBackground =
+      counts && (subagent ? message.is_backgrounded === true : message.is_backgrounded !== false)
+    const work = trackedBackground ? this.workStarted(taskId) : []
     if (!subagent) {
-      // A command that still blocks its call is no background work, and sends no list or end that
-      // would take it back; one moved there later is counted by its update.
-      if (counts && message.is_backgrounded === undefined) this.unreported.add(taskId)
       const started: Delivery[] =
         counts && message.is_backgrounded !== false
           ? [
@@ -1334,12 +1353,12 @@ export class ClaudeMapper {
     }
   }
 
-  /** A command or monitor Claude Code started: listed unless it still blocks its tool call. */
+  /** Claude Code 启动的后台命令或 Monitor：仅在非前台阻塞时展示到后台任务列表。 */
   private backgroundStarted(message: SystemMessage, taskId: string): Delivery[] {
-    const kind = backgroundKind(message.task_type)
-    if (kind === null || message.ambient === true || message.skip_transcript === true) return []
     const tool =
       typeof message.tool_use_id === 'string' ? this.tools.get(message.tool_use_id) : null
+    const kind = backgroundKind(message.task_type, tool?.name, message.kind)
+    if (kind === null || message.ambient === true || message.skip_transcript === true) return []
     const title = taskTitle(
       message.description,
       inputOf(tool?.input).command,
@@ -1348,13 +1367,20 @@ export class ClaudeMapper {
     const command = this.taskCommand(kind, message.tool_use_id)
     const known = this.background.get(taskId)
     if (known?.status === 'running') {
-      // The report that listed it first may have come without its description or its call.
+      // 若 background_tasks_changed 先于 task_started 到达且未带 tool_use_id，需在此补齐 monitor 类型、标题与命令。
       const next = {
         ...known,
+        ...(kind === 'monitor' && known.kind !== 'monitor' ? { kind } : {}),
         ...(title !== '' ? { title } : {}),
         ...(command !== undefined ? { command } : {}),
       }
-      if (next.title === known.title && next.command === known.command) return []
+      if (
+        next.kind === known.kind &&
+        next.title === known.title &&
+        next.command === known.command
+      ) {
+        return []
+      }
       this.background.set(taskId, next)
       return this.backgroundDelivery()
     }
@@ -1379,9 +1405,9 @@ export class ClaudeMapper {
     return this.backgroundDelivery()
   }
 
-  /** The command of the Bash call that started a shell task, when that call is known. */
+  /** 提取 shell 或命令型 Monitor 任务对应的命令行文本。 */
   private taskCommand(kind: BackgroundTaskView['kind'], toolUseId: unknown): string | undefined {
-    if (kind !== 'shell' || typeof toolUseId !== 'string') return undefined
+    if ((kind !== 'shell' && kind !== 'monitor') || typeof toolUseId !== 'string') return undefined
     const command = inputOf(this.tools.get(toolUseId)?.input).command
     return typeof command === 'string' && command !== ''
       ? clip(command, TASK_COMMAND_LIMIT)
@@ -1418,8 +1444,20 @@ export class ClaudeMapper {
         this.foreground.delete(id)
         continue
       }
-      const kind = typeof entry.subagent_type === 'string' ? null : backgroundKind(entry.task_type)
-      if (kind === null || this.background.has(id)) continue
+      const tool = typeof entry.tool_use_id === 'string' ? this.tools.get(entry.tool_use_id) : null
+      const kind =
+        typeof entry.subagent_type === 'string'
+          ? null
+          : backgroundKind(entry.task_type, tool?.name, entry.kind)
+      if (kind === null) continue
+      const existing = this.background.get(id)
+      if (existing) {
+        if (existing.status === 'running' && kind === 'monitor' && existing.kind !== 'monitor') {
+          this.background.set(id, { ...existing, kind })
+          changed = true
+        }
+        continue
+      }
       const held = this.foreground.get(id)
       this.foreground.delete(id)
       const command = this.taskCommand(kind, entry.tool_use_id)
@@ -1462,7 +1500,13 @@ export class ClaudeMapper {
     }
     this.told = now
     const effect: MapperEffect = { kind: 'backgroundRunning', ...now }
-    return [{ sessionId: this.sessionId, map: () => ({ patches: [], effects: [effect] }) }]
+    return [
+      {
+        sessionId: this.sessionId,
+        backgroundRunning: now,
+        map: () => ({ patches: [], effects: [effect] }),
+      },
+    ]
   }
 
   /**
@@ -1537,6 +1581,7 @@ export class ClaudeMapper {
       ? [
           {
             sessionId: this.sessionId,
+            backgroundRunning: { running: false, listed: false },
             map: () => ({
               patches: [],
               effects: [{ kind: 'backgroundRunning', running: false, listed: false }],
@@ -1579,11 +1624,11 @@ export class ClaudeMapper {
     return this.subagentState(parent, taskId, { kind: waits ? 'requires_action' : 'running' })
   }
 
-  /** Whether a running subagent or non-shell background task keeps Claude Code from going idle. */
+  /** 只要仍有运行中的原生子代理或任意后台任务（含 shell / Monitor / workflow 等），即可能延后 idle。 */
   holdsIdleBack(): boolean {
-    if (this.running.size > 0) return true
+    if (this.running.size > 0 || this.working.size > 0) return true
     for (const task of this.background.values()) {
-      if (task.kind !== 'shell' && task.status === 'running') return true
+      if (task.status === 'running') return true
     }
     return false
   }

@@ -163,6 +163,7 @@ import {
   isPace,
   isStepPick,
   type StepPick,
+  type TaskStepModelPolicy,
 } from '@shared/workflow'
 import type { ClockRequest, ClockZone } from '@shared/usage'
 import {
@@ -175,6 +176,8 @@ import {
   ROUTINE_NAME_CHARS,
   ROUTINE_OPTION_CHARS,
   ROUTINE_OPTION_LIMIT,
+  ROUTINE_PATH_CHARS,
+  ROUTINE_READ_ROOTS_LIMIT,
   PROMPT_CHARS,
   type RoutineChanges,
   type RoutineDraft,
@@ -231,6 +234,12 @@ import {
   ViewDataError,
 } from './plugin-runtime/view-data'
 import { validateProjectIcon, type ProjectIcon } from '@shared/project-icon'
+import {
+  PROJECT_SCRIPT_ID_MAX,
+  PROJECT_SCRIPT_ID_RE,
+  validateProjectScripts,
+  type ProjectScript,
+} from '@shared/project-scripts'
 import { MAX_IGNORED_REPOSITORIES, normalizeRepositoryPath } from './project-repositories'
 import { MAX_PROJECT_FOLDERS, PROJECT_NAME_MAX } from './projects'
 import { TITLE_CHARS } from './session-tools'
@@ -862,6 +871,29 @@ function optionalWorkflowPermissionMode(o: Fields): WorkflowPermissionMode | 'in
   throw invalidParams('permissionMode must be inherit, ask, accept-edits, auto or full-access')
 }
 
+function optionalTaskStepModelPolicy(o: Fields): TaskStepModelPolicy | undefined {
+  const value = o.stepModel
+  if (value === undefined) return undefined
+  const policy = fields(value)
+  if (policy.mode === 'auto') return { mode: 'auto' }
+  if (policy.mode === 'locked') {
+    const pick = stepPickOf(policy.pick)
+    if (!pick) throw invalidParams('stepModel.pick must name an agent, model and effort')
+    if (pick.model !== null && pick.model.trim() === '') {
+      throw invalidParams('stepModel.pick.model must not be empty')
+    }
+    return {
+      mode: 'locked',
+      pick: {
+        ...pick,
+        model: pick.model !== null ? pick.model.trim() : null,
+        effort: pick.effort !== null ? pick.effort.trim() || null : null,
+      },
+    }
+  }
+  throw invalidParams('stepModel must be { mode: "auto" } or { mode: "locked", pick }')
+}
+
 function taskStart(value: unknown, platform: Platform): HostParams<'tasks.start'> {
   const o = fields(value)
   const pace = o.pace === undefined ? 'balanced' : o.pace
@@ -870,8 +902,10 @@ function taskStart(value: unknown, platform: Platform): HostParams<'tasks.start'
   const paceReason = optionalNote(o, 'paceReason', PICK_REASON_CHARS)
   const from = o.from === undefined ? undefined : { sessionId: sessionId(fields(o.from)) }
   const permissionMode = optionalWorkflowPermissionMode(o)
+  const stepModel = optionalTaskStepModelPolicy(o)
   const language = optionalLanguageTag(o)
   const autoAgent = optionalFlag(o, 'autoAgent')
+  const ignorePlanLimits = optionalFlag(o, 'ignorePlanLimits')
   return {
     projectPath: absolutePath(o, 'projectPath', platform),
     workflowId: workflowId(o),
@@ -883,6 +917,8 @@ function taskStart(value: unknown, platform: Platform): HostParams<'tasks.start'
     ...(autoAgent === undefined ? {} : { autoAgent }),
     options: configValues(o.options ?? {}),
     ...(permissionMode === undefined ? {} : { permissionMode }),
+    ...(stepModel === undefined ? {} : { stepModel }),
+    ...(ignorePlanLimits === undefined ? {} : { ignorePlanLimits }),
     ...(o.pins === undefined ? {} : { pins: stepPicks(o.pins) }),
     ...(o.worktree === undefined ? {} : { worktree: worktreeRequest(o.worktree, platform) }),
     ...(from ? { from } : {}),
@@ -912,6 +948,7 @@ function answerSuggestion(value: unknown): HostParams<'workflows.answerSuggestio
     throw invalidParams('answer must be start, decline, another, reconsider, save or not_save')
   }
   const permissionMode = optionalWorkflowPermissionMode(o)
+  const stepModel = optionalTaskStepModelPolicy(o)
   const language = optionalLanguageTag(o)
   return {
     id: suggestionId(o),
@@ -919,6 +956,7 @@ function answerSuggestion(value: unknown): HostParams<'workflows.answerSuggestio
     ...(o.agentId === undefined ? {} : { agentId: agentId(o) }),
     ...(o.options === undefined ? {} : { options: configValues(o.options) }),
     ...(permissionMode === undefined ? {} : { permissionMode }),
+    ...(stepModel === undefined ? {} : { stepModel }),
     ...(language === undefined ? {} : { language }),
   }
 }
@@ -1202,6 +1240,24 @@ function routineProjectPath(o: Fields, platform: Platform): string | null {
   return o.projectPath === null ? null : absolutePath(o, 'projectPath', platform)
 }
 
+/** 校验定时任务的额外可读文件夹列表（必须为合法的本机绝对路径数组，且不超过上限）。 */
+function routineReadRoots(value: unknown, platform: Platform): string[] {
+  if (!Array.isArray(value)) throw invalidParams('readRoots must be a list of folder paths')
+  if (value.length > ROUTINE_READ_ROOTS_LIMIT) {
+    throw invalidParams(`readRoots may have at most ${ROUTINE_READ_ROOTS_LIMIT} folders`)
+  }
+  return value.map((item, index) => {
+    if (typeof item !== 'string' || item.length === 0 || item.length > ROUTINE_PATH_CHARS) {
+      throw invalidParams(`readRoots[${index}] must be a non-empty folder path`)
+    }
+    if (item.includes('\0')) throw invalidParams(`readRoots[${index}] contains a NUL character`)
+    if (!isAbsolutePath(item, platform)) {
+      throw invalidParams(`readRoots[${index}] must be an absolute path`)
+    }
+    return item
+  })
+}
+
 function routineDraft(value: unknown, platform: Platform): RoutineDraft {
   const o = fields(value)
   const name = o.name === undefined ? '' : o.name
@@ -1222,11 +1278,13 @@ function routineDraft(value: unknown, platform: Platform): RoutineDraft {
     }
   }
   const allowSubsessions = optionalFlag(o, 'allowSubsessions')
+  const readRoots = o.readRoots === undefined ? undefined : routineReadRoots(o.readRoots, platform)
   return {
     name,
     prompt: o.prompt,
     agentId: agentId(o),
     projectPath: routineProjectPath(o, platform),
+    ...(readRoots === undefined ? {} : { readRoots }),
     ...(o.botId === undefined
       ? {}
       : {
@@ -1254,6 +1312,7 @@ function routineChanges(value: unknown, platform: Platform): RoutineChanges {
     'prompt',
     'agentId',
     'projectPath',
+    'readRoots',
     'botId',
     'options',
     'trigger',
@@ -1282,6 +1341,7 @@ function routineChanges(value: unknown, platform: Platform): RoutineChanges {
   }
   if (o.agentId !== undefined) changes.agentId = agentId(o)
   if (o.projectPath !== undefined) changes.projectPath = routineProjectPath(o, platform)
+  if (o.readRoots !== undefined) changes.readRoots = routineReadRoots(o.readRoots, platform)
   if (o.botId !== undefined) {
     changes.botId = o.botId === null || o.botId === '' ? null : string(o, 'botId', ID_CHARS)
   }
@@ -1496,6 +1556,7 @@ function botChanges(value: unknown): BotChanges {
     'limits',
     'paused',
     'roleMarkdown',
+    'expectedRoleHash',
     'chatLevel',
     'notify',
     'collab',
@@ -1582,6 +1643,13 @@ function botChanges(value: unknown): BotChanges {
   if (o.paused !== undefined) changes.paused = flag(o, 'paused')
   if (o.roleMarkdown !== undefined) {
     changes.roleMarkdown = boundedText(o, 'roleMarkdown', BOT_ROLE_CHARS)
+  }
+  if (o.expectedRoleHash !== undefined) {
+    const hash = string(o, 'expectedRoleHash', 128)
+    if (!/^[a-f0-9]{64}$/i.test(hash)) {
+      throw invalidParams('expectedRoleHash must be a 64-character hex SHA-256 hash')
+    }
+    changes.expectedRoleHash = hash.toLowerCase()
   }
   if (o.notify !== undefined) {
     const notify = fields(o.notify)
@@ -2380,22 +2448,6 @@ export function createValidators(platform: Platform): Validators {
       const o = fields(params)
       return { folder: absolutePath(o, 'folder', platform) }
     },
-    'agents.probeAgyKeychain': none,
-    'agents.importAgyToken': (params) => {
-      const o = fields(params)
-      const src = fields(o.source)
-      if (src.kind === 'keychain') {
-        return { agentId: agentId(o), source: { kind: 'keychain' as const } }
-      }
-      if (src.kind === 'file') {
-        const content = string(src, 'content', 1024 * 1024)
-        if (!content.trim() || content.includes('\0')) {
-          throw invalidParams('token file content is invalid')
-        }
-        return { agentId: agentId(o), source: { kind: 'file' as const, content } }
-      }
-      throw invalidParams('source.kind must be keychain or file')
-    },
     'agents.logout': agent,
     'agents.providerAction': (params) => {
       const o = fields(params)
@@ -3156,12 +3208,19 @@ export function createValidators(platform: Platform): Validators {
           return normalized
         })
       }
+      let scripts: ProjectScript[] | undefined
+      if (o.scripts !== undefined) {
+        const checked = validateProjectScripts(o.scripts)
+        if (!checked.ok) throw invalidParams(checked.reason)
+        scripts = checked.scripts
+      }
       return {
         path,
         ...(name !== undefined ? { name } : {}),
         ...(folders !== undefined ? { folders } : {}),
         ...(icon !== undefined ? { icon } : {}),
         ...(ignoreRepositories !== undefined ? { ignoreRepositories } : {}),
+        ...(scripts !== undefined ? { scripts } : {}),
       }
     },
     'projects.rescan': folder,
@@ -3948,6 +4007,14 @@ export function createValidators(platform: Platform): Validators {
       if (problem) throw invalidParams(`command cannot run: ${problem}`)
       return { sessionId: sessionId(o), command, notify: flag(o, 'notify') }
     },
+    'sessions.runProjectScript': (params) => {
+      const o = fields(params)
+      const scriptId = string(o, 'scriptId', PROJECT_SCRIPT_ID_MAX)
+      if (!PROJECT_SCRIPT_ID_RE.test(scriptId)) {
+        throw invalidParams('scriptId must be a valid project script identifier')
+      }
+      return { sessionId: sessionId(o), scriptId }
+    },
     'sessions.unqueue': (params) => {
       const o = fields(params)
       if (o.holdForUndo !== undefined && typeof o.holdForUndo !== 'boolean') {
@@ -4715,6 +4782,16 @@ export function createValidators(platform: Platform): Validators {
     'tasks.extendSendBackLimit': (params) => {
       const o = fields(params)
       return { taskId: taskId(o), stepId: stepId(o) }
+    },
+    'tasks.ignorePlanLimits': (params) => {
+      const o = fields(params)
+      const step = o.stepId === undefined ? undefined : stepId(o)
+      const note = optionalNote(o, 'note', TASK_NOTE_CHARS)
+      return {
+        taskId: taskId(o),
+        ...(step === undefined ? {} : { stepId: step }),
+        ...(note === undefined ? {} : { note }),
+      }
     },
     'tasks.cancel': (params) => ({ taskId: taskId(fields(params)) }),
     'tasks.delete': (params) => ({ taskId: taskId(fields(params)) }),

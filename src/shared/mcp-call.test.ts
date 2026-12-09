@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { mcpCallOf, mcpCallsOf, workflowToolOfTitle } from './mcp-call'
+import {
+  kettuGatewayCallOf,
+  mcpCallOf,
+  mcpCallsOf,
+  workflowToolOfCall,
+  workflowToolOfTitle,
+} from './mcp-call'
 
 describe('mcpCallOf', () => {
   it("reads Claude Code's names for Kettu's and other servers' tools", () => {
@@ -163,5 +169,54 @@ describe('workflowToolOfTitle', () => {
     ]) {
       expect(workflowToolOfTitle(title), title).toBeNull()
     }
+  })
+
+  it('通过 call_kettu_tool 网关间接调用工作流卡片工具时正确解包并排除说明查询与第三方 server', () => {
+    const rawJson = JSON.stringify({
+      tool: 'suggest_workflow',
+      arguments: { workflow_id: 'draft:abcdefgh1234', title: 'Deploy flow' },
+    })
+    for (const title of [
+      'mcp__kettu__call_kettu_tool',
+      'kettu: call_kettu_tool',
+      'kettu：call_kettu_tool',
+      'mcp_kettu_call_kettu_tool',
+      'call_kettu_tool',
+    ]) {
+      expect(workflowToolOfCall(title, rawJson), title).toBe('start')
+      expect(kettuGatewayCallOf(title, rawJson), title).toEqual({
+        tool: 'suggest_workflow',
+        arguments: { workflow_id: 'draft:abcdefgh1234', title: 'Deploy flow' },
+      })
+    }
+
+    // 兼容已解析对象与字符串化的内层 arguments。
+    expect(
+      workflowToolOfCall('mcp__kettu__call_kettu_tool', {
+        server: 'kettu',
+        tool: 'create_workflow',
+        arguments: JSON.stringify({ yaml: 'steps: []' }),
+      }),
+    ).toBe('create')
+
+    // 无 arguments（仅查工具说明）或第三方 server 一律不识别为 Kettu 工作流卡片工具。
+    expect(
+      workflowToolOfCall('mcp__kettu__call_kettu_tool', {
+        tool: 'suggest_workflow',
+      }),
+    ).toBeNull()
+    expect(
+      workflowToolOfCall('mcp__kettu__call_kettu_tool', {
+        server: 'other',
+        tool: 'suggest_workflow',
+        arguments: { workflow_id: 'wf-1' },
+      }),
+    ).toBeNull()
+    expect(
+      workflowToolOfCall('mcp__other__call_kettu_tool', {
+        tool: 'suggest_workflow',
+        arguments: { workflow_id: 'wf-1' },
+      }),
+    ).toBeNull()
   })
 })

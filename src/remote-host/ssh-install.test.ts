@@ -14,7 +14,7 @@ import {
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { RELEASES_ENV } from '../daemon/update'
+import { CHECKSUMS_ENV, PACKAGE_FILE_ENV, RELEASES_ENV } from '../daemon/update'
 import { CHECKSUMS, INSTALL_SCRIPT, SignedReleaseError } from '../daemon/signed-release'
 import { keyPair, releasesFetch, signedFiles, type TestPlace } from '../daemon/testing/releases'
 import { installRun, verifiedInstallRun } from './ssh'
@@ -213,6 +213,53 @@ describe.skipIf(!system.supported)('the install script with checksums given', ()
       expect(run.stdout).toContain('The checksums given list no')
       expect(t.linked()).toBe(false)
     }
+  })
+
+  it('在提供已验签 KETTU_CHECKSUMS 与匹配本地 KETTU_PACKAGE_FILE 时直接本地校验安装而不发起网络下载', () => {
+    const t = setup()
+    const localArchive = path.join(t.root, 'releases', 'download', 'v0.2.0', t.file)
+    const run = sh(null, [INSTALL, '--no-service', '--version', '0.2.0'], t.home, {
+      [CHECKSUMS_ENV]: `${t.hash}  ${t.file}\n`,
+      [PACKAGE_FILE_ENV]: localArchive,
+      // 故意指向不可达的远端地址，验证完全走本地零下载路径。
+      [RELEASES_ENV]: 'file:///nonexistent-kettu-releases-dir',
+    })
+    expect(run.status).toBe(0)
+    expect(run.stdout).toContain(`Using verified local package ${t.file}`)
+    expect(run.stdout).toContain('Installed the Kettu daemon 0.2.0')
+    expect(t.linked()).toBe(true)
+  })
+
+  it('本地 KETTU_PACKAGE_FILE 缺失或校验和不匹配时安全回落至远端下载并验证通过后安装', () => {
+    const t = setup()
+    const corruptedLocal = path.join(t.root, 'corrupted.tar.gz')
+    writeFileSync(corruptedLocal, 'corrupted-data')
+
+    for (const candidate of [path.join(t.root, 'missing.tar.gz'), corruptedLocal]) {
+      const home = mkdtempSync(path.join(t.root, 'home-fallback-'))
+      const run = sh(null, [INSTALL, '--no-service', '--version', '0.2.0'], home, {
+        [CHECKSUMS_ENV]: `${t.hash}  ${t.file}\n`,
+        [PACKAGE_FILE_ENV]: candidate,
+        [RELEASES_ENV]: t.releases,
+      })
+      expect(run.status).toBe(0)
+      expect(run.stderr).toContain('falling back to download')
+      expect(run.stdout).toContain('Installed the Kettu daemon 0.2.0')
+      expect(existsSync(path.join(home, '.local', 'bin', 'kettu'))).toBe(true)
+    }
+  })
+
+  it('未提供 KETTU_CHECKSUMS 时拒绝直接信任 KETTU_PACKAGE_FILE，回落至远端校验安装', () => {
+    const t = setup((hash) => `${hash}  ${system.name}.tar.gz\n`)
+    const corruptedLocal = path.join(t.root, 'unverified.tar.gz')
+    writeFileSync(corruptedLocal, 'unverified-data')
+    const run = sh(null, [INSTALL, '--no-service', '--version', '0.2.0'], t.home, {
+      [PACKAGE_FILE_ENV]: corruptedLocal,
+      [RELEASES_ENV]: t.releases,
+    })
+    expect(run.status).toBe(0)
+    expect(run.stderr).toContain('Ignoring KETTU_PACKAGE_FILE without verified KETTU_CHECKSUMS')
+    expect(t.linked()).toBe(true)
   })
 })
 

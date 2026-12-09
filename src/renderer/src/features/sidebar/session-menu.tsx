@@ -399,7 +399,13 @@ export function SessionMenuItems({
         )
       case 'fork':
         return (
-          <DropdownMenuItem key={name} {...props} onClick={() => void forkSession(id)}>
+          <DropdownMenuItem
+            key={name}
+            {...props}
+            onClick={() =>
+              void forkSession(id).catch((error: unknown) => toast(errorMessage(error)))
+            }
+          >
             <ForkIcon />
             {summary.worktree && hasLiveWorktree(summary)
               ? t('worktree.forkNew')

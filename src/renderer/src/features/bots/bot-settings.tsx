@@ -4,6 +4,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ComponentProps,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -188,14 +189,19 @@ export default function BotSettings({ botId, page }: { botId: string; page: BotM
 
 /** 立即提交单项修改到 Bot，失败时以 Toast 提示。 */
 function useSave(botId: string) {
+  const { t } = useTranslation('bots')
   const update = useBotsStore((s) => s.update)
-  return async (changes: BotChanges): Promise<boolean> => {
+  return async (changes: BotChanges): Promise<BotView | null> => {
     try {
-      await update(botId, changes)
-      return true
+      return await update(botId, changes)
     } catch (error) {
-      toast(errorMessage(error), undefined, { tone: 'warning' })
-      return false
+      const data = error instanceof Error ? (error as { data?: { reason?: unknown } }).data : null
+      const message =
+        data?.reason === 'role_conflict'
+          ? t('changeCard.failed_role_conflict')
+          : errorMessage(error)
+      toast(message, undefined, { tone: 'warning' })
+      return null
     }
   }
 }
@@ -464,9 +470,35 @@ function BrainPage({ bot, home }: { bot: BotView; home: string | null }) {
   const currentRole = bot.roleMarkdown ?? ''
   const [editing, setEditing] = useState(false)
   const [role, setRole] = useState(currentRole)
-  const saveRole = () => {
-    if (role === currentRole) return
-    void save({ roleMarkdown: role, description: summaryOf(role) })
+  const [roleConflict, setRoleConflict] = useState(false)
+  const baseRoleHashRef = useRef<string | undefined>(bot.roleHash)
+  const savingRoleRef = useRef<Promise<boolean> | null>(null)
+  const saveRole = async (): Promise<boolean> => {
+    if (role === currentRole) {
+      setRoleConflict(false)
+      return true
+    }
+    if (savingRoleRef.current) return savingRoleRef.current
+    const expectedRoleHash = baseRoleHashRef.current
+    const pending = save({
+      roleMarkdown: role,
+      description: summaryOf(role),
+      ...(expectedRoleHash ? { expectedRoleHash } : {}),
+    })
+      .then((updated) => {
+        if (!updated) {
+          setRoleConflict(true)
+          return false
+        }
+        baseRoleHashRef.current = updated.roleHash
+        setRoleConflict(false)
+        return true
+      })
+      .finally(() => {
+        if (savingRoleRef.current === pending) savingRoleRef.current = null
+      })
+    savingRoleRef.current = pending
+    return pending
   }
   const lines = currentRole.trim() ? currentRole.trim().split('\n').length : 0
   const facts = [
@@ -499,20 +531,37 @@ function BrainPage({ bot, home }: { bot: BotView; home: string | null }) {
               label: 'ROLE.md',
               description: facts,
               actions: editing ? (
-                <SetButton
-                  variant="primary"
-                  onClick={() => {
-                    saveRole()
-                    setEditing(false)
-                  }}
-                >
-                  {t('manage.roleDone')}
-                </SetButton>
+                <>
+                  {roleConflict && (
+                    <SetButton
+                      onClick={() => {
+                        setRole(currentRole)
+                        baseRoleHashRef.current = bot.roleHash
+                        setRoleConflict(false)
+                        setEditing(false)
+                      }}
+                    >
+                      {t('create.cancel')}
+                    </SetButton>
+                  )}
+                  <SetButton
+                    variant="primary"
+                    onClick={() => {
+                      void saveRole().then((ok) => {
+                        if (ok) setEditing(false)
+                      })
+                    }}
+                  >
+                    {t('manage.roleDone')}
+                  </SetButton>
+                </>
               ) : (
                 <SetButton
                   icon={<Icon icon={Edit02Icon} size={14} />}
                   onClick={() => {
                     setRole(currentRole)
+                    baseRoleHashRef.current = bot.roleHash
+                    setRoleConflict(false)
                     setEditing(true)
                   }}
                 >
@@ -525,7 +574,9 @@ function BrainPage({ bot, home }: { bot: BotView; home: string | null }) {
             <RoleEditor
               value={role}
               onChange={setRole}
-              onBlur={saveRole}
+              onBlur={() => {
+                void saveRole()
+              }}
               foot={[t('create.roleSummary'), t('manage.roleMarkdown')]}
             />
           ) : (

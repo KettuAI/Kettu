@@ -2,6 +2,7 @@
 // acts on. Every protocol's mapper produces these, and the helpers here hold for each of them.
 
 import type { PlanLimit } from '@shared/agent-host'
+import type { SwarmMemberInfo } from '@shared/swarm'
 import {
   stripLegacyBotContextFromContent,
   type BackgroundTaskView,
@@ -80,6 +81,8 @@ export type MapperEffect =
       state?: SubagentState
       /** A worktree the agent made for the subagent itself, which Kettu only shows. */
       worktree?: AgentWorktree
+      /** Swarm 成员元数据（省略表示不变，null 表示清除）。 */
+      swarmMember?: SwarmMemberInfo | null
     }
   | { kind: 'limit'; limit: PlanLimit }
   // The plan accepts requests again, which ends a block a window showed.

@@ -300,8 +300,8 @@ function SourceLabel({ bot, request }: { bot: BotView; request: BotRequest }): R
     default: {
       const sessionId = botRequestChatSession(bot, request)
       const chat = botChats(bot).find((item) => item.sessionId === sessionId)
-      if (!chat || chat.kind === 'main') return t('chats.main')
-      return chat.title || t('chats.untitled')
+      if (!chat) return t('chats.main')
+      return chat.title || (chat.kind === 'main' ? t('chats.main') : t('chats.untitled'))
     }
   }
 }

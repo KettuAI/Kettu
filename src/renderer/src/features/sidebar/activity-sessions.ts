@@ -5,6 +5,7 @@ import {
   botChats,
   botDefaultChat,
   botRequestChatSession,
+  isBotRequestAwaitingApproval,
   type BotRequest,
   type BotView,
 } from '@shared/bots'
@@ -433,7 +434,7 @@ function resolveEscalatedBotWork(
   const botMainByWorkId = new Map<string, string>()
   if (requestsById) {
     for (const req of Object.values(requestsById)) {
-      if (req.status !== 'waiting_user' || req.archivedAt !== null || !req.sessionId) continue
+      if (!isBotRequestAwaitingApproval(req) || !req.sessionId) continue
       escalatedWorkIds.add(req.sessionId)
       const bot = bots?.[req.botId]
       const targetMain = bot ? botRequestChatSession(bot, req) : null

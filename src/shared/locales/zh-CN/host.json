@@ -42,6 +42,8 @@
     "cannotLoad": "{{agent}} 不支持加载或恢复会话",
     "cannotSteer": "{{agent}} 不支持在对话进行中接收消息",
     "cannotFork": "{{agent}} 不支持复制会话",
+    "cannotForkAgyVersion": "{{agent}} {{version}} 不支持原生会话分叉，请将 Antigravity CLI 升级至 {{minVersion}} 或更高版本。",
+    "cannotForkAgyUpgrade": "{{agent}} 不支持原生会话分叉，请将 Antigravity CLI 升级至 {{minVersion}} 或更高版本。",
     "cannotForkAt": "{{agent}} 只能从最新一条回复另开会话",
     "noForkPoint": "无法从这条回复另开会话",
     "forkTitle": "{{title}}（副本）",
@@ -82,6 +84,7 @@
     },
     "botWork": {
       "readOnly": "这段工作会话归 Bot 所有，仅可查看。请告诉 Bot，或复制为你的会话来接手。",
+      "archiveRunning": "请先停止这段正在运行的 Bot 工作会话，再进行归档。",
       "permissionInBot": "请在 Bot 的主对话里处理这个请求。",
       "notBotWork": "这不是一段 Bot 工作会话",
       "autoEscalated": "这段工作会话需要你决定后才能继续。",
@@ -265,6 +268,10 @@
       "title": "{{agent}} 未响应工作汇报",
       "description": "唤醒 Bot 并自动重试一次后仍未收到任何输出或工具活动。可点击重试或发送消息继续。"
     },
+    "forkCarried": {
+      "title": "已从历史消息点另开会话（上下文延续）",
+      "description": "当前 Antigravity CLI 仅原生支持从会话末尾分叉。此分支保留了截至该回复的对话，并在你发送下一条消息时携上述上下文开启新会话。"
+    },
     "lostValues": {
       "fork": {
         "title": "这个副本没能沿用全部设置",
@@ -439,7 +446,6 @@
     "noLogout": "{{agent}} 不支持退出登录",
     "agyIsolationTooOld": "当前 Google Antigravity 版本（{{version}}）不支持多账号隔离登录（需要 agy {{minVersion}} 或更高版本）。请先升级 agy，避免串号写入系统钥匙串。",
     "agyOnly": "{{agent}} 不是 Google Antigravity 智能体",
-    "agyIsolatedOnly": "令牌导入仅支持新增的独立隔离 Google Antigravity 账号（{{agent}} 使用系统钥匙串）",
     "keyInSettings": "{{method}} 要在设置 › 智能体里 {{agent}} 的页面上填写",
     "signInOnComputer": "{{agent}} 在它所在的电脑上打开浏览器登录，请到那台电脑上登录。",
     "signInCancelled": "{{agent}} 的登录已取消。",
@@ -2046,7 +2052,8 @@
     "starting": "请等会话启动完成",
     "noPoint": "智能体的历史里已经没有这条消息",
     "nothing": "没有可以放回原处的内容",
-    "failed": "没能回到重新编辑的消息：{{reason}}"
+    "failed": "没能回到重新编辑的消息：{{reason}}",
+    "failedMissing": "没能回到重新编辑的消息：{{reason}}。已恢复原有对话，你可以直接继续发送，或新建会话。"
   },
   "branch": {
     "unsupported": "{{agent}} 不支持在同一会话中切换分支",

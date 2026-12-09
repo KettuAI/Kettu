@@ -182,6 +182,8 @@ export interface SessionToolsDeps {
       projectPath?: string | null
       /** Start in a worktree of its own. */
       worktree?: boolean
+      /** Optional Git repositories to include when creating a multi-repo worktree. */
+      repositories?: string[]
       /** 外部 MCP 发起时的来源展示名。 */
       externalTitle?: string
     },
@@ -344,6 +346,7 @@ export interface SessionToolsDeps {
     mode?: string
     serviceTier?: string
     worktree?: boolean
+    repositories?: string[]
     sourceSessionId: string
     /** The caller is a Bot work session in the Bot's own folder, not the main chat. */
     fromFolderWork?: true
@@ -597,7 +600,13 @@ const PROJECT_TARGET: Schema = {
 const WORKTREE: Schema = {
   type: 'boolean',
   default: false,
-  description: 'Create new git worktree.',
+  description: 'Create new git worktree (write-capable Bot work always isolates in a worktree).',
+}
+const REPOSITORIES: Schema = {
+  type: 'array',
+  items: { type: 'string', minLength: 1, maxLength: PROJECT_CHARS },
+  maxItems: 64,
+  description: 'Git repos to include in a multi-repo worktree (relative or full paths).',
 }
 const TITLE: Schema = {
   type: 'string',
@@ -1038,6 +1047,7 @@ export const SESSION_TOOLS: Tool[] = [
         host: HOST,
         project: PROJECT_TARGET,
         worktree: WORKTREE,
+        repositories: REPOSITORIES,
         title: TITLE,
         agent: AGENT,
         model: MODEL,
@@ -1382,6 +1392,35 @@ function worktreeArg(o: Args): boolean {
   return value
 }
 
+const MAX_START_REPOSITORIES = 64
+
+function repositoriesArg(o: Args): string[] | undefined {
+  const value = o.repositories
+  if (value === undefined || value === null) return undefined
+  if (!Array.isArray(value) || value.length === 0 || value.length > MAX_START_REPOSITORIES) {
+    throw invalid(
+      `repositories must be a non-empty list of 1 to ${MAX_START_REPOSITORIES} repository paths or names.`,
+    )
+  }
+  const seen = new Set<string>()
+  const list: string[] = []
+  for (const item of value) {
+    if (typeof item !== 'string') {
+      throw invalid('Each entry in repositories must be a non-empty string.')
+    }
+    const trimmed = item.trim()
+    if (trimmed === '' || longer(trimmed, PROJECT_CHARS) || trimmed.includes('\0')) {
+      throw invalid(
+        `Each entry in repositories must be 1 to ${PROJECT_CHARS} characters without null bytes.`,
+      )
+    }
+    if (seen.has(trimmed)) continue
+    seen.add(trimmed)
+    list.push(trimmed)
+  }
+  return list
+}
+
 function title(o: Args): string {
   const value = o.title
   if (typeof value !== 'string' || value.length === 0 || longer(value, TITLE_CHARS)) {
@@ -1720,6 +1759,7 @@ export class SessionTools {
             'host',
             'project',
             'worktree',
+            'repositories',
             'title',
             'agent',
             'model',
@@ -2819,6 +2859,8 @@ export class SessionTools {
     const reported = external ? false : report(o)
     const named = roleRef(o)
     const projectParam = projectTargetArg(o)
+    const explicitWorktreeFalse = o.worktree === false
+    const repositories = repositoriesArg(o)
     const useWorktree = worktreeArg(o)
     const retryOf = retryOfArg(o)
     const after = afterArg(o)
@@ -2870,6 +2912,7 @@ export class SessionTools {
         mode: rawWantedMode,
         serviceTier: pick.serviceTier,
         worktree: useWorktree,
+        ...(repositories ? { repositories } : {}),
         ...(retryOf ? { retryOf } : {}),
         ...(after ? { after } : {}),
       })
@@ -2880,6 +2923,10 @@ export class SessionTools {
     if (after) {
       throw new SessionToolError('invalid', 'after applies only to work a Bot starts.')
     }
+    if (repositories && explicitWorktreeFalse) {
+      throw new SessionToolError('invalid', 'repositories cannot be combined with worktree: false.')
+    }
+    const effectiveWorktree = useWorktree || repositories !== undefined
 
     // A started session may not start another, which rules out loops across hosts; a Bot work
     // session may start only a local sub-session in its own project.
@@ -2925,7 +2972,8 @@ export class SessionTools {
         pick,
         rawWantedMode,
         roleRef: named,
-        worktree: useWorktree,
+        worktree: effectiveWorktree,
+        ...(repositories ? { repositories } : {}),
         report: reported,
       })
     }
@@ -3034,7 +3082,8 @@ export class SessionTools {
         ...(wanted === undefined ? {} : { mode: wanted }),
         ...(role ? { role: role.ref } : {}),
         ...(targetProjectPath === undefined ? {} : { projectPath: targetProjectPath }),
-        ...(useWorktree ? { worktree: true } : {}),
+        ...(effectiveWorktree ? { worktree: true } : {}),
+        ...(repositories ? { repositories } : {}),
         ...(caller.external ? { externalTitle: caller.external.label } : {}),
         options,
         report: reported,
@@ -3144,6 +3193,7 @@ export class SessionTools {
       mode?: string
       serviceTier?: string
       worktree: boolean
+      repositories?: string[]
       fromFolderWork?: true
       retryOf?: string
       after?: string
@@ -3226,6 +3276,7 @@ export class SessionTools {
       ...(params.mode ? { mode: params.mode } : {}),
       ...(params.serviceTier ? { serviceTier: params.serviceTier } : {}),
       worktree: params.worktree,
+      ...(params.repositories ? { repositories: params.repositories } : {}),
       sourceSessionId: caller.sessionId,
       ...(params.fromFolderWork ? { fromFolderWork: true as const } : {}),
       ...(params.retryOf ? { retryOf: params.retryOf } : {}),
@@ -3276,6 +3327,7 @@ export class SessionTools {
       rawWantedMode?: string
       roleRef?: string
       worktree: boolean
+      repositories?: string[]
       report: boolean
     },
   ): Promise<CallToolResult> {
@@ -3429,6 +3481,7 @@ export class SessionTools {
         ...(Object.keys(options).length > 0 ? { options } : {}),
         ...(params.roleRef ? { role: params.roleRef } : {}),
         worktree: params.worktree,
+        ...(params.repositories ? { repositories: params.repositories } : {}),
         report: params.report,
       })
       created = started.summary

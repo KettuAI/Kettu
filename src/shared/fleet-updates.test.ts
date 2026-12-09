@@ -543,4 +543,55 @@ describe('fleet-updates pure model', () => {
     expect(afterSelfUpgrade.targetVersion).toBe('0.1.45')
     expect(afterSelfUpgrade.canTrigger).toBe(true)
   })
+
+  it('存在后台终端或 cgroup 进程时禁止自动确认，并在节点快照中透传受影响摘要与警示标志', () => {
+    const confirmation = {
+      requestId: 'req-bg-1',
+      version: '0.1.60',
+      initiator: { kind: 'remote' as const, deviceId: 'd1', deviceName: 'Mac' },
+      busy: {
+        sessions: 0,
+        waitableSessions: 0,
+        terminals: 2,
+        backgroundTerminals: 1,
+        terminalDetails: [
+          { title: 'npm run dev', projectPath: '/repo/web' },
+          { title: 'sleep 7777', pid: 7777, background: true },
+        ],
+        systemdCgroupKill: true,
+        unsavedFiles: 0,
+      },
+      choices: ['now' as const, 'cancel' as const],
+      requestedAt: 1000,
+    }
+
+    // 即使在批量更新下选择了 now 或 whenIdle，也不得静默终止后台终端进程。
+    expect(shouldAutoConfirmRemote(confirmation, 'now', true)).toBeNull()
+    expect(shouldAutoConfirmRemote(confirmation, 'whenIdle', true)).toBeNull()
+
+    const node = deriveFleetNode(
+      baseInput({
+        id: 'linux-dev',
+        platform: 'linux',
+        status: {
+          state: { kind: 'ready', version: '0.1.60' },
+          mode: 'install',
+          readOnly: false,
+          current: '0.1.59',
+          updatedFrom: null,
+          dismissed: null,
+          restartWhenIdle: null,
+          phase: 'awaiting_confirmation',
+          requestId: 'req-bg-1',
+          confirmation,
+        },
+      }),
+    )
+
+    expect(node.phase).toBe('awaiting_confirmation')
+    expect(node.busyTerminals).toBe(2)
+    expect(node.backgroundTerminals).toBe(1)
+    expect(node.systemdCgroupKill).toBe(true)
+    expect(node.terminalDetails).toEqual(confirmation.busy.terminalDetails)
+  })
 })

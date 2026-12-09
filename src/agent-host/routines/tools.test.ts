@@ -90,7 +90,13 @@ function routine(overrides: Partial<RoutineView> = {}): RoutineView {
   }
 }
 
-function harness(options: { sessionAgent?: AgentId; routines?: RoutineView[] } = {}) {
+function harness(
+  options: {
+    sessionAgent?: AgentId
+    routines?: RoutineView[]
+    folders?: readonly string[]
+  } = {},
+) {
   const routines = new Map((options.routines ?? [routine()]).map((r) => [r.id, r]))
   const created: RoutineDraft[] = []
   const updated: [string, RoutineChanges][] = []
@@ -125,6 +131,10 @@ function harness(options: { sessionAgent?: AgentId; routines?: RoutineView[] } =
     sessionAgent: () => options.sessionAgent ?? 'claude-code',
     sessionProject: () => '/p',
     project: async (path) => (path === '/p' || path === '/q' ? path : null),
+    folder: async (path) => {
+      const allowed = options.folders ?? ['/p', '/q', '/extra/docs', '/extra/notes']
+      return allowed.includes(path) ? path : null
+    },
     ask: (_, ask) => {
       asked.push(ask)
       return { entryId: 'e1', answer: new Promise((resolve) => (answer = resolve)) }
@@ -476,6 +486,46 @@ describe('Routine permissionMode and allowSubsessions (#2885)', () => {
     const badSub = await create(h.tools, { allowSubsessions: 'yes' })
     expect(badSub.isError).toBe(true)
     expect(text(badSub)).toContain('allowSubsessions')
+    expect(h.asked).toEqual([])
+  })
+})
+
+describe('Routine readRoots (#3821)', () => {
+  it('propagates readRoots on create, update, clear, card fields, and list output', async () => {
+    const h = harness()
+    const pendingCreate = create(h.tools, {
+      readRoots: ['/extra/docs', '/extra/docs', '/extra/notes'],
+    })
+    await vi.waitFor(() => expect(h.asked).toHaveLength(1))
+    expect(h.asked[0]!.routine.readRoots).toEqual(['/extra/docs', '/extra/notes'])
+    h.answer({ decision: 'confirm' })
+    await pendingCreate
+    expect(h.created[0]?.readRoots).toEqual(['/extra/docs', '/extra/notes'])
+
+    const listed = await h.tools.call(CALLER, LIST_ROUTINES, {})
+    expect(text(listed)).toContain('read roots /extra/docs, /extra/notes')
+
+    const pendingUpdate = h.tools.call(CALLER, UPDATE_ROUTINE, {
+      routine: 'r-00000000000f',
+      readRoots: [],
+    })
+    await vi.waitFor(() => expect(h.asked).toHaveLength(2))
+    expect(h.asked[1]!.before?.readRoots).toEqual(['/extra/docs', '/extra/notes'])
+    expect(h.asked[1]!.routine.readRoots).toEqual([])
+    h.answer({ decision: 'confirm' })
+    await pendingUpdate
+    expect(h.updated[0]).toEqual(['r-00000000000f', { readRoots: [] }])
+  })
+
+  it('rejects non-existing folders and malformed readRoots without asking', async () => {
+    const h = harness()
+    const missing = await create(h.tools, { readRoots: ['/does/not/exist'] })
+    expect(missing.isError).toBe(true)
+    expect(text(missing)).toContain('not an existing folder')
+
+    const badType = await create(h.tools, { readRoots: '/extra/docs' })
+    expect(badType.isError).toBe(true)
+    expect(text(badType)).toContain('readRoots')
     expect(h.asked).toEqual([])
   })
 })

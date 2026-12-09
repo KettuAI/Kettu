@@ -24,6 +24,7 @@ async function startControl(overrides: Partial<ControlHandlers>): Promise<string
   }
   const handlers: ControlHandlers = {
     status: stub,
+    'busy.get': stub,
     'host.socket': stub,
     'devices.list': stub,
     'devices.remove': stub,

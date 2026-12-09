@@ -41,6 +41,7 @@ import {
   useSessionsStore,
 } from '@renderer/stores/sessions'
 import { useGitHubStarStore } from '@renderer/stores/github-star'
+import { useSettingsStore } from '@renderer/stores/settings'
 import { useTasksStore } from '@renderer/stores/tasks'
 import type { SettingsSection } from '@renderer/stores/view'
 import { useHostName, useNamesHosts, useWindowHost } from '@renderer/stores/window-host'
@@ -52,6 +53,7 @@ const SECTIONS: readonly SettingsSection[] = [
   'general',
   'conversation',
   'appearance',
+  'shortcuts',
   'notifications',
   'account',
   'sync',
@@ -465,9 +467,15 @@ function onHost(only: string | null | undefined, hostId: string | null): boolean
 function useActionEntries(): SearchEntry[] {
   const { t } = useTranslation('sidebar')
   const starred = useGitHubStarStore((s) => s.state?.starred ?? false)
+  const overrides = useSettingsStore((s) => s.settings.shortcuts?.overrides)
   return useMemo(() => {
     const english = i18n.getFixedT('en', 'sidebar')
-    const keys = new Map(shortcutList('enter').map((shortcut) => [shortcut.action, shortcut.keys]))
+    const keys = new Map(
+      shortcutList('enter', 'queue', !isWeb, overrides).map((shortcut) => [
+        shortcut.action,
+        shortcut.keys,
+      ]),
+    )
     const listed = (action: SearchAction): boolean =>
       !(isWeb && action === 'openProject') && !(starred && action === 'starKettu')
     return SEARCH_ACTIONS.filter(listed).map((action): SearchEntry => {
@@ -485,7 +493,7 @@ function useActionEntries(): SearchEntry[] {
         shortcut: (shortcut && keys.get(shortcut)) || null,
       }
     })
-  }, [t, starred])
+  }, [overrides, t, starred])
 }
 
 /** The hosts Search reads plugins from: the narrowed host, or every reachable host. */

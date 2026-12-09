@@ -5,7 +5,12 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { BOT_SPACE_ADD_MAX_BYTES, BOT_SPACE_TEMP_KEEP_MS } from '@shared/bots'
-import { BotStorage, resolveSpaceFileName, sniffSpaceFileExtension } from './storage'
+import {
+  BotStorage,
+  resolveSpaceFileName,
+  scanWorkspaceBytes,
+  sniffSpaceFileExtension,
+} from './storage'
 
 const BOT = 'bot-space01'
 const DAY_MS = 24 * 60 * 60_000
@@ -244,5 +249,126 @@ describe('BotStorage space', () => {
     for (const bad of ['', '   ', '.', '..', '.hidden', '../../.env']) {
       expect(() => resolveSpaceFileName(bad, pngBytes, 'image/png')).toThrow(/Invalid file name/)
     }
+  })
+
+  it('scans workspace bytes with symlink skipping, entry/time/depth caps, and event-loop yields', async () => {
+    const outside = path.join(tmpDir, 'outside-scan')
+    await mkdir(outside)
+    await writeFile(path.join(outside, 'huge.bin'), Buffer.alloc(4096))
+
+    const nested = path.join(root, 'notes', 'nested', 'deep')
+    await mkdir(nested, { recursive: true })
+    await writeFile(path.join(root, 'notes', 'a.txt'), '12345')
+    await writeFile(path.join(root, 'notes', 'nested', 'b.txt'), '123456')
+    await writeFile(path.join(nested, 'c.txt'), '1234567')
+    await symlink(path.join(outside, 'huge.bin'), path.join(root, 'notes', 'link-file.bin'))
+    await symlink(outside, path.join(root, 'notes', 'link-dir'))
+
+    // 正常扫描计入全部常规文件并严格忽略符号链接。
+    const full = await scanWorkspaceBytes(root)
+    expect(full.truncated).toBe(false)
+    expect(full.totalBytes).toBe(5 + 6 + 7)
+
+    // 深度上限保护：仅遍历到 depth=1 时不进入 notes/nested/deep。
+    const shallow = await scanWorkspaceBytes(root, { maxDepth: 1 })
+    expect(shallow.totalBytes).toBe(5)
+
+    // 条目上限保护：触发 maxEntries 时提前安全截断。
+    const cappedEntries = await scanWorkspaceBytes(root, { maxEntries: 3 })
+    expect(cappedEntries.truncated).toBe(true)
+    expect(cappedEntries.visitedEntries).toBeLessThanOrEqual(3)
+
+    // 时间预算保护：时钟跨过 maxDurationMs 时提前收口。
+    let tick = 1000
+    const timedOut = await scanWorkspaceBytes(root, {
+      maxDurationMs: 50,
+      now: () => {
+        const current = tick
+        tick += 30
+        return current
+      },
+    })
+    expect(timedOut.truncated).toBe(true)
+
+    // 事件循环让出保护：大量小文件扫描期间允许 setImmediate 回调插入执行，避免饿死其他 RPC。
+    const manyDir = path.join(root, 'tmp', 'many')
+    await mkdir(manyDir, { recursive: true })
+    await Promise.all(
+      Array.from({ length: 40 }, (_, i) => writeFile(path.join(manyDir, `f-${i}.txt`), 'ab')),
+    )
+    let interleaved = false
+    const scanPromise = scanWorkspaceBytes(manyDir, { concurrency: 2, yieldEvery: 4 })
+    setImmediate(() => {
+      interleaved = true
+    })
+    const manyResult = await scanPromise
+    expect(manyResult.truncated).toBe(false)
+    expect(manyResult.totalBytes).toBe(80)
+    expect(interleaved).toBe(true)
+  })
+
+  it('caches workspace bytes within TTL and invalidates immediately on workspace mutations', async () => {
+    let clock = Date.now()
+    const cachedStorage = new BotStorage(tmpDir, () => {}, {
+      workspaceBytesCacheTtlMs: 30_000,
+      now: () => clock,
+    })
+    const deepDir = path.join(root, 'notes', 'sub', 'leaf')
+    await mkdir(deepDir, { recursive: true })
+    await writeFile(path.join(deepDir, 'seed.txt'), '1234567890')
+
+    const first = await cachedStorage.listSpace(BOT, 'darwin')
+    expect(first.totalBytes).toBe(10)
+
+    // 在 TTL 内修改深层子目录内容（不影响顶层 4 目录 mtime 指纹），应命中缓存而不全盘重扫。
+    await writeFile(path.join(deepDir, 'seed.txt'), '12345678901234567890')
+    const hit = await cachedStorage.listWorkspace(BOT, undefined, 'darwin')
+    expect(hit.totalBytes).toBe(10)
+
+    // 超过 TTL 后应重新扫描并反映最新字节数。
+    clock += 31_000
+    const refreshed = await cachedStorage.listSpace(BOT, 'darwin')
+    expect(refreshed.totalBytes).toBe(20)
+
+    // addToSpace 写入新文件后，即使时钟未前进也应立即失效缓存并返回新字节数。
+    await cachedStorage.addToSpace(BOT, 'drop.txt', new Uint8Array([1, 2, 3, 4, 5]), 'darwin')
+    const afterAdd = await cachedStorage.listSpace(BOT, 'darwin')
+    expect(afterAdd.totalBytes).toBe(25)
+
+    // sweepTemp 移除过期临时文件后立即失效缓存。
+    const oldLog = path.join(root, 'tmp', 'expired.log')
+    await writeFile(oldLog, '1234567')
+    const expiredSec = (clock - 8 * DAY_MS) / 1000
+    await utimes(oldLog, expiredSec, expiredSec)
+    cachedStorage.invalidateWorkspaceBytesCache(BOT)
+    expect((await cachedStorage.listSpace(BOT, 'darwin')).totalBytes).toBe(32)
+    expect(await cachedStorage.sweepTemp(BOT, clock, BOT_SPACE_TEMP_KEEP_MS, 'darwin')).toBe(1)
+    expect((await cachedStorage.listSpace(BOT, 'darwin')).totalBytes).toBe(25)
+
+    // cleanWorkspace 清理后即使在同一毫秒也立即失效缓存。
+    await cachedStorage.cleanWorkspace(BOT, undefined, 'darwin')
+    const afterClean = await cachedStorage.listWorkspace(BOT, undefined, 'darwin')
+    expect(afterClean.totalBytes).toBe(0)
+  })
+
+  it('prevents an invalidated in-flight workspace scan from poisoning subsequent cache reads', async () => {
+    const clock = 50_000
+    const cachedStorage = new BotStorage(tmpDir, () => {}, {
+      workspaceBytesCacheTtlMs: 30_000,
+      now: () => clock,
+    })
+    const batchDir = path.join(root, 'notes', 'batch')
+    await mkdir(batchDir, { recursive: true })
+    await Promise.all(
+      Array.from({ length: 20 }, (_, i) => writeFile(path.join(batchDir, `b-${i}.txt`), '12345')),
+    )
+
+    // 并发发起扫描与清空操作，确保旧扫描结果绝不会覆盖清理后的 0 字节状态。
+    const staleScan = cachedStorage.listSpace(BOT, 'darwin')
+    await cachedStorage.cleanWorkspace(BOT, undefined, 'darwin')
+    await staleScan
+
+    const afterClean = await cachedStorage.listSpace(BOT, 'darwin')
+    expect(afterClean.totalBytes).toBe(0)
   })
 })

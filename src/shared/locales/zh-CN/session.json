@@ -223,7 +223,20 @@
       "list": "列出子智能体",
       "kill": "停止子智能体",
       "kill_all": "停止所有子智能体"
-    }
+    },
+    "swarm": {
+      "title": "命名 Swarm",
+      "add": "添加成员",
+      "model": "切换成员模型",
+      "kill": "移除成员",
+      "status": "查看 Swarm 状态",
+      "models": "查看 Swarm 可用模型",
+      "default": "执行 Swarm 操作",
+      "worktreeTag": "独立工作区"
+    },
+    "post_message": "在留言板发言",
+    "read_board": "读取 Swarm 留言板",
+    "swarm_wait": "等待 Swarm 动态"
   },
   "permission": {
     "outsideScope": "超出此定时任务的权限：{{level}}。",
@@ -488,7 +501,7 @@
     "stopLabel": "这一轮不再使用电脑，回合继续"
   },
   "computerPane": {
-    "title": "Computer",
+    "title": "电脑",
     "live": "实时",
     "paused": "已暂停",
     "show": "显示 {{app}}",
@@ -673,6 +686,22 @@
       "background": "电脑断开时后台还有活，Kettu 让它检查后台的活并接着做",
       "released": "重新发起，Kettu 让它从停下的地方接着做"
     },
+    "resumeDivider": {
+      "label": "{{prefix}} · {{suffix}}",
+      "prefix": {
+        "update": "Kettu 已更新到 {{version}}",
+        "updateBare": "Kettu 更新重启过",
+        "restart": "Kettu 重启过",
+        "crash": "Kettu 异常退出过",
+        "retry": "重试上一轮"
+      },
+      "suffix": {
+        "default": "从中断处继续",
+        "background": "检查后台任务后继续",
+        "user": "重新确认后继续"
+      },
+      "sentToAgent": "Kettu 发给它的内容"
+    },
     "decisionAnswer": {
       "pick": "你选了 {{label}}",
       "pickWithNote": "你选了 {{label}} — {{note}}",
@@ -787,6 +816,7 @@
   "replyFooter": {
     "copyReply": "复制回复",
     "fork": "从这里另开会话",
+    "forkCarried": "从这里另开会话（携带截断上下文）",
     "forking": "正在另开会话…",
     "forkNotReady": "会话就绪后才能另开会话",
     "label": "回复操作",
@@ -836,8 +866,10 @@
     "openInFiles": "在文件面板中打开"
   },
   "workspace": {
-    "title": "会话工作区",
+    "title": "工作区",
+    "chipShort": "工作区",
     "chip_other": "{{name}} + {{count}} 个目录",
+    "foldersTitle": "授权目录",
     "writable": "可写",
     "readOnly": "只读",
     "primary": "主目录 cwd",
@@ -845,7 +877,48 @@
     "granted": "已授权",
     "notGranted": "未授权",
     "cwdOnlyHint": "{{agent}} 仅支持访问主工作目录（cwd），外部额外目录不会授予其沙箱。",
-    "acpDependsHint": "外部额外目录授权取决于 {{agent}} 的 ACP 适配器是否声明支持。"
+    "acpDependsHint": "外部额外目录授权取决于 {{agent}} 的 ACP 适配器是否声明支持。",
+    "openIn": {
+      "fileManagerAction": "在{{name}}中打开",
+      "appAction": "在 {{name}} 中打开",
+      "chooseTarget": "切换外部打开方式",
+      "groupFileManager": "文件管理器",
+      "groupEditors": "编辑器与 IDE",
+      "groupTerminals": "外部终端"
+    },
+    "scripts": {
+      "title": "项目脚本",
+      "addShort": "添加",
+      "addButton": "添加项目脚本",
+      "addTitle": "添加项目脚本",
+      "editTitle": "编辑项目脚本",
+      "empty": "将常用命令保存在这里，点击即可在当前目录的内置终端中一键运行。",
+      "nameLabel": "脚本名称",
+      "namePlaceholder": "开发服务、单测、Lint…",
+      "iconLabel": "图标",
+      "commandLabel": "Shell 命令",
+      "commandPlaceholder": "pnpm dev",
+      "runDirHint": "将在 {{name}}（或当前会话的 worktree）的内置终端中运行。",
+      "runDisabled": "当前会话暂不支持运行内置终端脚本。",
+      "cancel": "取消",
+      "saveAdd": "添加脚本",
+      "saveEdit": "保存更改",
+      "edit": "编辑脚本",
+      "delete": "删除脚本",
+      "deleted": "已删除脚本「{{name}}」",
+      "moveUp": "上移",
+      "moveDown": "下移",
+      "icons": {
+        "play": "运行",
+        "terminal": "终端",
+        "hammer": "构建",
+        "test": "测试",
+        "rocket": "启动",
+        "wrench": "工具",
+        "bug": "调试",
+        "spark": "快捷"
+      }
+    }
   },
   "undoTurn": {
     "title": "撤销本轮更改",
@@ -1819,6 +1892,8 @@
     "missingTitle": "工作树的文件夹在 Kettu 之外被删掉了",
     "removedTitle": "工作树的文件夹已删除",
     "recreate": "下一条消息会按分支 <branch/> 重建",
+    "goneTitle": "原工作树和分支已删除",
+    "goneRecreate": "下一条消息会基于最新默认分支自动新建工作树继续",
     "gone": "这个会话的工作树和分支都已删除，不能再继续对话。",
     "agentWorktree": "在自己的工作树 <branch/> 里工作过",
     "agentWorktreeUnnamed": "在自己的工作树里工作过",
@@ -1876,6 +1951,17 @@
       "firstRun": "第一次用，估不出时间",
       "about": "大约 {{time}}",
       "autoModel": "Auto · 按需求选模型",
+      "lockedModelBadge": "锁定 · {{target}}",
+      "lockedModelEmpty": "锁定 · 选择模型",
+      "modelPicker": {
+        "label": "步骤模型策略",
+        "auto": "Auto",
+        "locked": "锁定模型",
+        "autoHint": "各步骤按需求自动挑选智能体与模型。",
+        "lockedHint": "全流程各步骤默认使用此处锁定的智能体、模型与思考层级，覆盖自动选模。",
+        "agentLabel": "智能体、模型与思考层级",
+        "customModelPlaceholder": "自定义模型 ID（可选）"
+      },
       "usesMore": "比直接做多用一些额度",
       "usesMuchMore": "比直接做多用不少额度",
       "worktree": "新工作树",
@@ -2267,6 +2353,7 @@
     "filterAll": "全部",
     "selectAll": "全选",
     "emptyTable": "无匹配数据",
+    "chartTotal": "总计",
     "copied": "已复制到剪贴板",
     "copyFailed": "复制失败",
     "promoteArtifact": "升格为 Artifact",
@@ -2625,5 +2712,124 @@
     "count_other": "{{count}} 项",
     "back": "返回",
     "viewers": "同时查看的设备"
+  },
+  "swarm": {
+    "untitled": "未命名 Swarm",
+    "overviewFallback": "多代理协作概览",
+    "counts": "{{active}} 活跃 · {{standby}} 待命",
+    "progressRatio": "{{done}} / {{total}} 已完成",
+    "status": {
+      "live": "运行中",
+      "idle": "待命中",
+      "done": "已完成"
+    },
+    "tabs": {
+      "label": "Swarm 视图",
+      "board": "动态流",
+      "members": "成员",
+      "graph": "协作图"
+    },
+    "empty": {
+      "noSwarm": "当前会话尚未开启 Swarm 多代理协作。",
+      "loading": "正在同步 Swarm 协作状态…"
+    },
+    "role": {
+      "coordinator": "协调者",
+      "worker": "执行",
+      "verifier": "验证",
+      "monitor": "监控"
+    },
+    "workspace": {
+      "inherit": "共享工作区",
+      "share": "独立副本",
+      "branch": "独立克隆"
+    },
+    "workspaceShort": {
+      "inherit": "共享",
+      "share": "副本",
+      "branch": "克隆"
+    },
+    "memberState": {
+      "working": "活跃中",
+      "waiting": "待命 · 零耗额",
+      "stopped": "已休眠",
+      "killed": "已移除",
+      "quotaPaused": "额度暂停"
+    },
+    "postKind": {
+      "brief": "简报",
+      "done": "完成",
+      "stall": "阻塞"
+    },
+    "board": {
+      "searchPlaceholder": "搜索帖子、@成员或 #序号…",
+      "follow": "跟随",
+      "followTooltip": "自动滚动跟随最新留言",
+      "allChannels": "全部",
+      "memberFilter": "@{{name}}",
+      "empty": "暂无匹配的留言记录。",
+      "newMessages": "新消息",
+      "detailTitle": "帖子全文预览",
+      "filterByAuthor": "只看 @{{name}}"
+    },
+    "members": {
+      "searchPlaceholder": "搜索成员、角色或模型…",
+      "empty": "没有匹配的 Swarm 成员。",
+      "groupCoordinator": "协调者 ({{count}})",
+      "groupWorking": "活跃中 ({{count}})",
+      "groupStandby": "待命中 · 休眠零耗额 ({{count}})",
+      "groupKilled": "已移除 ({{count}})",
+      "latestSeq": "最近 #{{seq}}",
+      "locateCoordinator": "切回协调者",
+      "viewReadOnly": "查看只读记录",
+      "openSession": "打开会话",
+      "switchModel": "换模型",
+      "remove": "移除"
+    },
+    "graph": {
+      "empty": "暂无可展示的成员拓扑。",
+      "replay": "回放",
+      "pause": "暂停",
+      "timeline": "协作时间轴",
+      "live": "实时",
+      "ariaLabel": "Swarm 成员 @mention 协作关系图",
+      "nodeHint": "点击节点聚焦关联连线",
+      "viewInBoard": "在动态流查看",
+      "noPosts": "当前时间点暂无留言。"
+    },
+    "receipt": {
+      "progress": "{{done}}/{{total}} 已完成",
+      "openPane": "打开 Swarm 面板",
+      "postCount": "共享留言板共 {{count}} 条消息"
+    },
+    "headerChip": {
+      "active": "Swarm {{active}}/{{total}}",
+      "idle": "Swarm {{total}}",
+      "tooltip": "{{title}} · 点击打开面板（{{shortcut}}）"
+    },
+    "dock": {
+      "title": "Swarm · {{title}}",
+      "active": "{{active}}/{{total}} 活跃",
+      "idle": "共 {{total}} 成员",
+      "waitingApproval": "{{count}} 项待审批",
+      "postCount": "共 {{count}} 条留言",
+      "open": "打开面板"
+    },
+    "workerBar": {
+      "killedNotice": "<b>@{{name}}</b> 已由 Coordinator 永久移除，其工作区已清理。",
+      "backToCoordinator": "返回 Coordinator",
+      "dmBadge": "直连私信 · @{{name}}",
+      "privateHint": "仅此成员可见，不发至共享消息板",
+      "askSwitchModel": "请求换模型",
+      "placeholder": "给 @{{name}} 发私信（Enter 发送，Shift+Enter 换行）…",
+      "inputLabel": "给 @{{name}} 发送直连私信",
+      "defaultModel": "默认模型",
+      "acpDirect": "ACP 直连",
+      "send": "发送"
+    },
+    "toast": {
+      "switchModelPrefilled": "已切回 Coordinator 并预填 @{{name}} 的换模型指令，请确认后发送",
+      "killPrefilled": "已切回 Coordinator 并预填移除 @{{name}} 的安全指令，请确认后发送"
+    }
   }
 }

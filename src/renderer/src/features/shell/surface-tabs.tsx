@@ -78,6 +78,8 @@ import { SiteMark } from '@renderer/features/browser/site-mark'
 import { markOf, rowOf, statusOf, useAddable } from '@renderer/features/devices/device-marks'
 import { DeviceRow } from '@renderer/features/devices/device-row'
 import { useSessionView } from '@renderer/features/session/use-thread'
+import { markSwarmAutoOpenDismissed } from '@renderer/features/swarm/swarm-store'
+import { useSwarmContext } from '@renderer/features/swarm/use-swarm'
 import { runSessionMenuAccelerator } from '@renderer/features/sidebar/session-menu-model'
 import { requestCloseAllTerminals } from '@renderer/features/terminal/close-all-terminals-model'
 import { TerminalFolderSubmenu } from '@renderer/features/terminal/terminal-folder-menu'
@@ -385,6 +387,11 @@ function useSingleItems(
   const activity = useBoardActivity(sessionId ?? '')
   const boardNews = useBoardNews(sessionId)
   const chatNews = useSideChatNews(sessionId)
+  const swarm = useSwarmContext(sessionId)
+  const swarmActiveCount = swarm.snapshot
+    ? swarm.snapshot.members.filter((member) => member.state === 'working').length
+    : (swarm.badge?.activeCount ?? 0)
+  const swarmNeeds = swarm.badge?.waitingApprovalCount ?? 0
   const computer = useSessionView(sessionId ?? '')?.computer?.control
   const summary = useSessionsStore((s) => (sessionId ? s.byId[sessionId] : undefined))
   const sessionAgent = summary?.agentId ?? null
@@ -392,7 +399,7 @@ function useSingleItems(
   return useMemo(() => {
     const agent = sessionAgent ? agentName(sessionAgent, hostId) : ''
     return (tabs ?? [])
-      .filter((kind) => includeBoard || kind !== 'board')
+      .filter((kind) => (includeBoard || kind !== 'board') && (swarm.hasSwarm || kind !== 'swarm'))
       .map((kind): SurfaceItem => {
         const selected = shown === kind
         const name = t(`shell:surfaces.list.${kind}`)
@@ -401,10 +408,20 @@ function useSingleItems(
             ? { tone: 'fox', label: t('shell:surfaces.news') }
             : kind === 'sideChat' && chatNews
               ? { tone: 'fox', label: t('shell:headerTools.sideChatNews') }
-              : null
+              : kind === 'swarm' && swarmActiveCount > 0 && swarmNeeds === 0
+                ? {
+                    tone: 'live',
+                    label: t('shell:surfaces.swarmLive', { count: swarmActiveCount }),
+                  }
+                : null
         const control: SurfaceItem['control'] =
           kind === 'computer' && computer ? (computer === 'you' ? 'you' : 'agent') : null
-        const needs = kind === 'board' && !selected ? activity.needs : 0
+        const needs =
+          kind === 'board' && !selected
+            ? activity.needs
+            : kind === 'swarm' && !selected
+              ? swarmNeeds
+              : 0
         return {
           key: surfaceKey(kind),
           kind,
@@ -435,6 +452,9 @@ function useSingleItems(
     tb,
     tabs,
     includeBoard,
+    swarm.hasSwarm,
+    swarmActiveCount,
+    swarmNeeds,
     shown,
     activity.needs,
     boardNews,
@@ -827,7 +847,10 @@ export function SurfaceTabs({
       } else if (item.doc?.kind === 'artifact' || item.doc?.kind === 'plugin') {
         closeDoc(panel, item.key)
       } else if (item.doc) closeFileDoc(panel, projectPath, item.doc)
-      else if (!isDocKind(item.kind)) removeSideTab(panel, item.kind)
+      else if (!isDocKind(item.kind)) {
+        if (item.kind === 'swarm' && sessionId) markSwarmAutoOpenDismissed(sessionId)
+        removeSideTab(panel, item.kind)
+      }
     },
     [panel, projectPath, sessionId],
   )
@@ -1063,7 +1086,10 @@ export function SurfaceTabs({
           label={t('common:pane.collapse')}
           pressed
           className="kp-head__toggle"
-          onClick={() => closeSidePanel(panel)}
+          onClick={() => {
+            if (shown === 'swarm' && sessionId) markSwarmAutoOpenDismissed(sessionId)
+            closeSidePanel(panel)
+          }}
         >
           <PaneIcon icon={SidebarRightIcon} size={16} />
         </PanelButton>

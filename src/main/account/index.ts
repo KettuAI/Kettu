@@ -4,6 +4,7 @@
 
 import type {
   AccountPlan,
+  AccountRefreshProblem,
   AccountStatus,
   AccountUsage,
   SignedOutReason,
@@ -69,6 +70,8 @@ export interface AccountOptions {
   bringToFront: () => void
   /** The picture at an avatar URL as a data: URL; null when it is none or did not load. */
   avatar: (url: string) => Promise<string | null>
+  /** 清理底层头像失败/404 退避缓存并中止挂起请求，便于刷新恢复、切代理或重连时立即重试。 */
+  resetAvatarRetry?: () => void
   /** What the browser shows when the sign-in failed after it came back to Kettu. */
   failureText: () => string
   /** Whether Kettu's services are on for this computer; while off, nothing here reaches them. */
@@ -83,6 +86,35 @@ export interface AccountOptions {
   refreshRetryWindowMs?: number
   /** Escalating cooldowns (ms) after an exhausted transient refresh round. */
   refreshCooldownMs?: readonly number[]
+  /** 返回当前已知的代理配置阻断原因（例如 Electron 不支持的带账密 SOCKS 代理），用于精确归因刷新失败。 */
+  proxyWarning?: () => 'socks-proxy-auth' | null
+}
+
+const PROXY_ERROR_PATTERN =
+  /ERR_SOCKS_CONNECTION_FAILED|ERR_PROXY_CONNECTION_FAILED|ERR_NO_SUPPORTED_PROXIES|ERR_TUNNEL_CONNECTION_FAILED|ERR_PROXY_AUTH_UNSUPPORTED|ERR_MANDATORY_PROXY_CONFIGURATION_FAILED/i
+
+/**
+ * 结合当前已知代理告警与底层错误信息，识别账号刷新是否被失效代理阻断；
+ * 普通瞬态网络波动或上游 5xx 返回 null，避免短暂抖动误报代理故障。
+ */
+function classifyRefreshProblem(
+  error: unknown,
+  proxyWarning: 'socks-proxy-auth' | null,
+): AccountRefreshProblem | null {
+  if (proxyWarning === 'socks-proxy-auth') return 'socks-proxy-auth'
+  const parts: string[] = []
+  let current: unknown = error
+  for (let depth = 0; depth < 4 && current; depth++) {
+    if (current instanceof Error) {
+      if (current.message) parts.push(current.message)
+      current = current.cause
+    } else {
+      parts.push(String(current))
+      break
+    }
+  }
+  if (PROXY_ERROR_PATTERN.test(parts.join(' '))) return 'proxy'
+  return null
 }
 
 /** The stored sign-in went while a request was out, as by Sign out. */
@@ -124,6 +156,8 @@ export class Account {
   private refreshFailures = 0
   private refreshCooldownUntil = 0
   private lastTransientError: Error | null = null
+  /** 最近一次刷新账号凭证或拉取账号信息失败的原因，用于界面透出并避免静默失联。 */
+  private refreshProblem: AccountRefreshProblem | null = null
   /** Serializes writes and removals of `account.json` so profile updates never clobber a rotation. */
   private persisting: Promise<void> = Promise.resolve()
   private signingIn: {
@@ -137,13 +171,16 @@ export class Account {
     reason: null,
     failure: null,
   }
-  private avatar: { url: string; picture: string | null } | null = null
+  /** 已成功加载的账号头像缓存（绝不保存空图占位，失败状态仅由 avatarFailed 记录）。 */
+  private avatar: { url: string; picture: string } | null = null
   /** 当前正在拉取的账号头像元数据，用于并发去重与过期回调丢弃。 */
   private avatarLoading: { url: string; generation: number; attempt: number } | null = null
-  /** 上次头像拉取失败的 URL 与时间戳，用于控制自动重试冷却。 */
+  /** 上次头像拉取失败的 URL 与时间戳，用于控制短 TTL 自动重试退避。 */
   private avatarFailed: { url: string; at: number } | null = null
   /** 每次头像拉取递增的序号，避免旧请求晚到覆盖新请求状态。 */
   private avatarAttempt = 0
+  /** 上一次账号信息检查是否因网络/服务异常失败，用于恢复连通时自动清理头像失败缓存并重试。 */
+  private lastCheckFailed = false
   /** From the last read of the account; not written down, since it changes on the service. */
   private limits: { plan: AccountPlan | null; usage: AccountUsage | null; points: number | null } =
     { plan: null, usage: null, points: null }
@@ -207,6 +244,7 @@ export class Account {
       manageUrl: this.page('/account/'),
       pointsUrl: this.page('/account/points/'),
       plainText: stored.plainText,
+      ...(this.refreshProblem ? { refreshProblem: this.refreshProblem } : {}),
     }
   }
 
@@ -253,6 +291,18 @@ export class Account {
     }
   }
 
+  /** 代理配置更新或手动重连后清除刷新失败退避与头像失败缓存，立即重试拉取头像并校验账号状态。 */
+  onProxyChanged(): void {
+    this.refreshBackoffAbort?.abort()
+    this.resetRefreshCooldown()
+    this.avatarFailed = null
+    this.lastCheckFailed = false
+    this.options.resetAvatarRetry?.()
+    if (this.stopped || !this.stored || this.signingIn || !this.options.cloud()) return
+    this.loadAvatar(true)
+    void this.check()
+  }
+
   /**
    * Reads the account again, refreshing the access token when needed, as Settings › Account does
    * when it shows. A sign-in the service ended signs out here and says why.
@@ -260,16 +310,24 @@ export class Account {
   async check(): Promise<AccountStatus> {
     if (!this.stored || this.signingIn || !this.options.cloud()) return this.status()
     const generation = this.generation
+    let forceAvatar = false
     try {
       const me = await this.withToken((token) => this.options.api.me(token))
       if (generation === this.generation) {
+        const recovered = this.lastCheckFailed || this.refreshProblem !== null
+        const avatarChanged = this.stored?.profile.avatarUrl !== me.account.avatarUrl
+        this.lastCheckFailed = false
+        forceAvatar = recovered || avatarChanged
         await this.update(me)
         if (this.options.deviceName) void this.syncClientName()
       }
     } catch (error) {
+      if (generation === this.generation) {
+        this.lastCheckFailed = true
+      }
       await this.failed(error)
     }
-    this.loadAvatar()
+    this.loadAvatar(forceAvatar)
     return this.status()
   }
 
@@ -550,10 +608,15 @@ export class Account {
     if (!stored || this.avatar?.url !== stored.profile.avatarUrl) this.avatar = null
     this.avatarLoading = null
     this.avatarFailed = null
+    this.lastCheckFailed = false
+    this.refreshProblem = null
     this.resetRefreshCooldown()
     this.resetClientNameSync()
     this.emit()
-    if (stored && this.options.deviceName) void this.syncClientName()
+    if (stored) {
+      this.loadAvatar(true)
+      if (this.options.deviceName) void this.syncClientName()
+    }
   }
 
   /**
@@ -638,7 +701,7 @@ export class Account {
     }
     loopback.answer({ location: this.page('/signin/app/?done=1') })
     this.signingIn = null
-    this.loadAvatar()
+    this.loadAvatar(true)
     this.emit()
     if (this.options.deviceName) void this.syncClientName()
     this.options.bringToFront()
@@ -661,8 +724,11 @@ export class Account {
     this.stored = stored
     this.limits = { plan: me.plan, usage: me.usage, points: me.points }
     this.access = { token: tokens.accessToken, expiresAt: tokens.accessExpiresAt }
+    if (this.avatar?.url !== stored.profile.avatarUrl) this.avatar = null
     this.avatarLoading = null
     this.avatarFailed = null
+    this.lastCheckFailed = false
+    this.refreshProblem = null
     this.resetRefreshCooldown()
     this.resetClientNameSync()
   }
@@ -675,7 +741,9 @@ export class Account {
     const { profile, subscription } = stored
     const limits = { plan: me.plan, usage: me.usage, points: me.points }
     const limitsChanged = JSON.stringify(limits) !== JSON.stringify(this.limits)
+    const problemCleared = this.refreshProblem !== null
     this.limits = limits
+    this.refreshProblem = null
     if (
       profile.id === me.account.id &&
       profile.email === me.account.email &&
@@ -683,8 +751,13 @@ export class Account {
       profile.avatarUrl === me.account.avatarUrl &&
       subscription === me.subscription
     ) {
-      if (limitsChanged) this.emit()
+      if (limitsChanged || problemCleared) this.emit()
       return
+    }
+    if (profile.avatarUrl !== me.account.avatarUrl) {
+      this.avatar = null
+      this.avatarLoading = null
+      this.avatarFailed = null
     }
     this.stored = { ...stored, profile: me.account, subscription: me.subscription }
     this.emit()
@@ -830,6 +903,7 @@ export class Account {
     }
     this.access = { token: tokens.accessToken, expiresAt: tokens.accessExpiresAt }
     this.resetRefreshCooldown()
+    this.setRefreshProblem(null)
     return tokens.accessToken
   }
 
@@ -858,11 +932,21 @@ export class Account {
       await this.forget('invalid')
       return
     }
+    if (isTransientRefreshError(error) && this.stored) {
+      this.setRefreshProblem(classifyRefreshProblem(error, this.options.proxyWarning?.() ?? null))
+    }
     this.options.log.warn(`Could not read the account: ${(error as Error).message}`)
+  }
+
+  private setRefreshProblem(next: AccountRefreshProblem | null): void {
+    if (this.refreshProblem === next) return
+    this.refreshProblem = next
+    if (this.stored && !this.signingIn) this.emit()
   }
 
   private async forget(reason: SignedOutReason | null): Promise<void> {
     this.refreshBackoffAbort?.abort()
+    this.refreshProblem = null
     this.resetRefreshCooldown()
     this.resetClientNameSync()
     if (!this.stored && this.signedOut.reason === reason && this.signedOut.failure === null) return
@@ -872,6 +956,7 @@ export class Account {
     this.avatar = null
     this.avatarLoading = null
     this.avatarFailed = null
+    this.lastCheckFailed = false
     this.limits = { plan: null, usage: null, points: null }
     this.signedOut = { reason, failure: null }
     this.emit()
@@ -883,6 +968,7 @@ export class Account {
   }
 
   private recordTransientRefreshFailure(error: unknown): void {
+    this.setRefreshProblem(classifyRefreshProblem(error, this.options.proxyWarning?.() ?? null))
     const cooldowns = this.options.refreshCooldownMs ?? REFRESH_FAILURE_COOLDOWN_MS
     if (cooldowns.length === 0) return
     const cooldown = cooldowns[Math.min(this.refreshFailures, cooldowns.length - 1)]!
@@ -1053,23 +1139,23 @@ export class Account {
       return
     }
     // 同一 URL 已成功拿到图片时无需重复拉取。
-    if (this.avatar?.url === url && this.avatar.picture !== null) return
+    if (this.avatar?.url === url) return
+    const hadFailure = this.avatarFailed?.url === url
     if (!force) {
       // 同一登录代际下该 URL 正在拉取中，避免并发重复发请求。
       if (this.avatarLoading?.url === url && this.avatarLoading.generation === this.generation) {
         return
       }
-      // 刚失败过的同一 URL 在冷却期内不重复拉取，防止窗口频繁 focus 反复触发。
-      if (
-        this.avatarFailed?.url === url &&
-        this.now() - this.avatarFailed.at < AVATAR_RETRY_COOLDOWN_MS
-      ) {
+      // 刚失败过的同一 URL 在短 TTL 退避冷却期内不重复拉取，防止窗口频繁 focus 反复触发。
+      if (hadFailure && this.now() - this.avatarFailed!.at < AVATAR_RETRY_COOLDOWN_MS) {
         return
       }
     }
-    if (this.avatar?.url !== url) {
-      this.avatar = { url, picture: null }
+    // 强制重试或冷却到期后重试时，同步清理底层头像失败/404 缓存，确保本次真正重新拉取。
+    if (force || hadFailure) {
+      this.options.resetAvatarRetry?.()
     }
+    this.avatar = null
     this.avatarFailed = null
     const generation = this.generation
     const attempt = ++this.avatarAttempt
@@ -1091,7 +1177,8 @@ export class Account {
         this.avatarFailed = null
         this.emit()
       } else {
-        this.avatar = { url, picture: null }
+        // 拉取失败不写空图占位，仅记录短 TTL 退避时间，到期或刷新/重连时自动重试。
+        this.avatar = null
         this.avatarFailed = { url, at: this.now() }
       }
     }

@@ -387,7 +387,13 @@
     "archivedSome": "Archived {{done}} of {{total}} sessions. {{error}}",
     "deleteCount": "Delete {{count}}…",
     "moreFor": "More for {{title}}",
-    "deleteKeepsAppCopy": "{{agent}} keeps its own copy, which Kettu can’t delete."
+    "deleteKeepsAppCopy": "{{agent}} keeps its own copy, which Kettu can’t delete.",
+    "swarmLabel": "Swarm",
+    "swarmActive": "Swarm · {{count}}",
+    "swarmUntitled": "Untitled Swarm",
+    "swarmTooltip": "{{title}} · {{active}}/{{total}} active · {{posts}} posts",
+    "botBadgeFallback": "Bot",
+    "botWorkTooltip": "Run by {{bot}}"
   },
   "export": {
     "menu": "Export conversation…",

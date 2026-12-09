@@ -52,6 +52,8 @@ const NOTE_KEYS: Readonly<Record<CapabilityNoteKey, string>> = {
   acpNoRewind: 'agents.capabilities.notes.acpNoRewind',
   acpStdioAlwaysHttpDepends: 'agents.capabilities.notes.acpStdioAlwaysHttpDepends',
   acpStdioOnlyNoHttp: 'agents.capabilities.notes.acpStdioOnlyNoHttp',
+  agyForkHistoryFallback: 'agents.capabilities.notes.agyForkHistoryFallback',
+  agyForkMinVersion: 'agents.capabilities.notes.agyForkMinVersion',
   clineModelRequestsOnly: 'agents.capabilities.notes.clineModelRequestsOnly',
   clineSdkOnly: 'agents.capabilities.notes.clineSdkOnly',
   codexEstimatesOnly: 'agents.capabilities.notes.codexEstimatesOnly',

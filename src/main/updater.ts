@@ -7,11 +7,18 @@ import { parse as parseYaml } from 'yaml'
 import type { Platform } from '@shared/platform'
 import type { SettingsFile } from '@shared/settings'
 import {
+  GITHUB_RELEASES_LIST_API_URL,
   LOCAL_UPDATE_INITIATOR,
+  MAX_RELEASE_NOTES_RANGE_COUNT,
+  isAdjacentPatchUpgrade,
+  isPrereleaseVersion,
   normalizeReleaseVersion,
+  parseReleaseVersion,
   releaseApiUrl,
   releaseUrl,
   type ReleaseNotes,
+  type ReleaseNotesRange,
+  type ReleaseNotesRangeRequestOptions,
   type ReleaseNotesRequestOptions,
   type UpdateBusySummary,
   type UpdateConfirmationAction,
@@ -116,10 +123,35 @@ const FINALIZE_STALL_MS = 60_000
 // Grace period for electron-updater to settle after cancellation before breaking out of a hung wait.
 const CANCEL_SETTLE_GRACE_MS = 5_000
 const RELEASE_NOTES_TIMEOUT_MS = 15_000
+/** 跨版本列表接口单次拉取超时上限，避免直连 GitHub 不畅时长时间阻塞弹窗。 */
+const RELEASE_NOTES_RANGE_TIMEOUT_MS = 8_000
+/** 镜像补齐中间 patch 版本的单次探测超时上限。 */
+const RELEASE_NOTES_MIRROR_PROBE_TIMEOUT_MS = 5_000
 const RELEASE_NOTES_SIGNATURE_MAX_BYTES = 4096
+/** GitHub Releases 分页列表响应上限（2 MiB），容纳 30 条双语发布说明。 */
+const RELEASE_NOTES_LIST_MAX_BYTES = 2 * 1024 * 1024
+const RELEASE_NOTES_LIST_PER_PAGE = 30
+const RELEASE_NOTES_LIST_MAX_PAGES = 2
+const RELEASE_NOTES_RANGE_MAX_LIMIT = 30
+/** GitHub 列表不可达时，允许通过签名镜像并发补齐的最大中间 patch 数量。 */
+const MAX_MIRROR_PATCH_PROBE = 5
 /** Conditional GitHub API revalidation window for cached API responses carrying an ETag. */
 const RELEASE_NOTES_REVALIDATE_MS = 24 * 60 * 60 * 1000
+/** GitHub Releases 第 1 页内存缓存有效期（10 分钟），连续开关弹窗无需重复拉取。 */
+const RELEASE_NOTES_LIST_TTL_MS = 10 * 60 * 1000
 const RELEASE_NOTES_UTF8 = new TextDecoder('utf-8', { fatal: false })
+
+interface CachedGitHubReleasesPage {
+  fetchedAt: number
+  etag: string | null
+  items: ReleaseNotes[]
+  hasMore: boolean
+}
+
+interface CachedReleaseNotesRangeEntry {
+  fetchedAt: number
+  range: ReleaseNotesRange
+}
 
 function manifestFileName(platform: Platform, arch: string): string {
   if (platform === 'darwin') return 'latest-mac.yml'
@@ -138,7 +170,7 @@ class GitHubReleaseNotesError extends Error {
   }
 }
 
-export type { ReleaseNotesRequestOptions }
+export type { ReleaseNotesRangeRequestOptions, ReleaseNotesRequestOptions }
 
 function looksLikeHtmlFragment(text: string): boolean {
   const trimmed = text.trim()
@@ -392,6 +424,12 @@ export class Updater {
   private readonly releaseNotesCache: ReleaseNotesCache
   /** In-flight release notes requests deduplicated by normalized semver version. */
   private readonly releaseNotesPending = new Map<string, Promise<ReleaseNotes>>()
+  /** 跨版本区间拉取并发去重表。 */
+  private readonly releaseNotesRangePending = new Map<string, Promise<ReleaseNotesRange>>()
+  /** 完整跨版本区间结果的内存快照缓存，避免重复请求同一历史区间。 */
+  private readonly releaseNotesRangeCache = new Map<string, CachedReleaseNotesRangeEntry>()
+  /** GitHub Releases 第 1 页列表缓存（带 ETag 条件请求）。 */
+  private githubReleasesPage1Cache: CachedGitHubReleasesPage | null = null
 
   constructor(private readonly deps: UpdaterDeps) {
     const current = app.getVersion()
@@ -1018,6 +1056,405 @@ export class Updater {
     return request
   }
 
+  /**
+   * 聚合获取 `(fromVersion, toVersion]` 区间内的发布日志（按版本号倒序排列，最新在前）。
+   * - 单版本或相邻单个 patch 升级直接复用单版本缓存与高可用链路，零多余请求；
+   * - 跨多版本优先通过一次 GitHub Releases 列表请求批量拉取并写入本地缓存；
+   * - 遇到离线、限流或网络异常时，自动回退至本地持久化缓存、目标版本高可用链路与有限签名镜像补齐，绝不阻断展示。
+   */
+  async releaseNotesRange(
+    rawToVersion: unknown,
+    options?: ReleaseNotesRangeRequestOptions,
+  ): Promise<ReleaseNotesRange> {
+    const toVersion = normalizeReleaseVersion(rawToVersion)
+    if (!toVersion) throw new Error(t('updater.invalidVersion'))
+
+    const normalizedFrom =
+      options?.fromVersion !== undefined && options.fromVersion !== null
+        ? normalizeReleaseVersion(options.fromVersion)
+        : null
+    const fromVersion =
+      normalizedFrom && compareVersions(normalizedFrom, toVersion) < 0 ? normalizedFrom : null
+    const revalidate = options?.revalidate === true
+    const rawLimit = options?.limit
+    const limit =
+      typeof rawLimit === 'number' && Number.isFinite(rawLimit) && rawLimit > 0
+        ? Math.max(1, Math.min(RELEASE_NOTES_RANGE_MAX_LIMIT, Math.floor(rawLimit)))
+        : MAX_RELEASE_NOTES_RANGE_COUNT
+
+    // 单版本或相邻单 patch 升级：区间仅含目标版本本身，直接复用单版高可用链路。
+    if (!fromVersion || isAdjacentPatchUpgrade(fromVersion, toVersion)) {
+      const single = await this.releaseNotes(
+        toVersion,
+        revalidate ? { revalidate: true } : undefined,
+      )
+      return {
+        fromVersion,
+        toVersion,
+        releases: [single],
+      }
+    }
+
+    const cacheKey = `${fromVersion}->${toVersion}:${limit}`
+    if (!revalidate) {
+      const cached = this.releaseNotesRangeCache.get(cacheKey)
+      if (cached && this.now() - cached.fetchedAt < RELEASE_NOTES_REVALIDATE_MS) {
+        return cached.range
+      }
+    }
+
+    const pendingKey = `${cacheKey}:${revalidate ? '1' : '0'}`
+    const pending = this.releaseNotesRangePending.get(pendingKey)
+    if (pending) return pending
+
+    const request = this.resolveReleaseNotesRange(fromVersion, toVersion, limit, revalidate)
+      .then((range) => {
+        if (!range.partial) {
+          this.releaseNotesRangeCache.set(cacheKey, { fetchedAt: this.now(), range })
+        }
+        return range
+      })
+      .finally(() => {
+        if (this.releaseNotesRangePending.get(pendingKey) === request) {
+          this.releaseNotesRangePending.delete(pendingKey)
+        }
+      })
+
+    this.releaseNotesRangePending.set(pendingKey, request)
+    return request
+  }
+
+  private async resolveReleaseNotesRange(
+    fromVersion: string,
+    toVersion: string,
+    limit: number,
+    revalidate: boolean,
+  ): Promise<ReleaseNotesRange> {
+    let listError: unknown = null
+    try {
+      const fetched = await this.fetchGitHubReleaseRange(fromVersion, toVersion, limit, revalidate)
+      const byVersion = new Map<string, ReleaseNotes>()
+      for (const item of fetched.releases) {
+        byVersion.set(item.version, item)
+      }
+      let missingTargetInList = false
+      // 若列表前页尚未包含目标版本（例如缓存延迟或刚发布），补拉单版目标说明兜底。
+      if (!byVersion.has(toVersion)) {
+        missingTargetInList = true
+        const target = await this.releaseNotes(
+          toVersion,
+          revalidate ? { revalidate: true } : undefined,
+        ).catch(() => null)
+        if (target) byVersion.set(target.version, target)
+      }
+      if (byVersion.size > 0) {
+        const sorted = [...byVersion.values()].sort((a, b) => compareVersions(b.version, a.version))
+        const truncated = fetched.truncated || sorted.length > limit
+        const partial = missingTargetInList && fetched.releases.length === 0 && fetched.hasMore
+        const releases = sorted.slice(0, limit)
+        return {
+          fromVersion,
+          toVersion,
+          releases,
+          ...(partial ? { partial: true } : {}),
+          ...(truncated ? { truncated: true } : {}),
+        }
+      }
+    } catch (error) {
+      listError = error
+      log.warn(
+        `Could not load release range ${fromVersion} -> ${toVersion} from GitHub list; falling back to cache/mirror: ${errorMessage(error)}`,
+      )
+    }
+
+    // 离线、限流或网络异常回退路径：合并本地持久化缓存 + 目标版本高可用链路 + 同 minor 有限镜像补齐。
+    const byVersion = new Map<string, ReleaseNotes>()
+    const cachedEntries = await this.releaseNotesCache.listInRange(fromVersion, toVersion)
+    for (const entry of cachedEntries) {
+      byVersion.set(entry.version, toReleaseNotes(entry))
+    }
+
+    let targetError: unknown = null
+    if (!byVersion.has(toVersion) || revalidate) {
+      try {
+        const target = await this.releaseNotes(
+          toVersion,
+          revalidate ? { revalidate: true } : undefined,
+        )
+        byVersion.set(target.version, target)
+      } catch (error) {
+        targetError = error
+      }
+    }
+
+    // 在允许自动镜像源时，针对同 major.minor 的有限 patch 跨度并发补齐缺失中间版本。
+    const fromParsed = parseReleaseVersion(fromVersion)
+    const toParsed = parseReleaseVersion(toVersion)
+    const sameStableMinor =
+      fromParsed !== null &&
+      toParsed !== null &&
+      fromParsed.pre.length === 0 &&
+      toParsed.pre.length === 0 &&
+      fromParsed.major === toParsed.major &&
+      fromParsed.minor === toParsed.minor &&
+      toParsed.patch > fromParsed.patch
+
+    if (this.sourceChoice() === 'auto' && sameStableMinor) {
+      const missingPatches: string[] = []
+      for (
+        let patch = toParsed.patch - 1;
+        patch > fromParsed.patch && missingPatches.length < MAX_MIRROR_PATCH_PROBE;
+        patch--
+      ) {
+        const candidate = `${toParsed.major}.${toParsed.minor}.${patch}`
+        if (!byVersion.has(candidate)) missingPatches.push(candidate)
+      }
+      if (missingPatches.length > 0) {
+        const probed = await Promise.all(
+          missingPatches.map((ver) =>
+            this.fetchMirrorManifestReleaseNotes(
+              ver,
+              revalidate,
+              RELEASE_NOTES_MIRROR_PROBE_TIMEOUT_MS,
+            ).catch(() => null),
+          ),
+        )
+        for (const item of probed) {
+          if (item) byVersion.set(item.version, item)
+        }
+      }
+    }
+
+    if (byVersion.size === 0) {
+      throw (
+        targetError ??
+        listError ??
+        new Error(t('updater.releaseNotesNotFound', { version: toVersion }))
+      )
+    }
+
+    const sorted = [...byVersion.values()].sort((a, b) => compareVersions(b.version, a.version))
+    const totalExpectedPatches =
+      sameStableMinor && fromParsed && toParsed ? toParsed.patch - fromParsed.patch : null
+    const truncated =
+      sorted.length > limit || (totalExpectedPatches !== null && totalExpectedPatches > limit)
+    const releases = sorted.slice(0, limit)
+    const completeByPatchCount =
+      totalExpectedPatches !== null &&
+      toParsed !== null &&
+      totalExpectedPatches <= limit &&
+      releases.length === totalExpectedPatches &&
+      releases.every(
+        (item, index) =>
+          item.version === `${toParsed.major}.${toParsed.minor}.${toParsed.patch - index}`,
+      )
+
+    return {
+      fromVersion,
+      toVersion,
+      releases,
+      ...(!completeByPatchCount ? { partial: true } : {}),
+      ...(truncated ? { truncated: true } : {}),
+    }
+  }
+
+  private async fetchGitHubReleaseRange(
+    fromVersion: string,
+    toVersion: string,
+    limit: number,
+    revalidate: boolean,
+  ): Promise<{ releases: ReleaseNotes[]; truncated: boolean; hasMore: boolean }> {
+    const includePrerelease = isPrereleaseVersion(toVersion)
+    const collected = new Map<string, ReleaseNotes>()
+    let reachedFrom = false
+    let truncated = false
+    let lastPageHasMore = false
+
+    const collectPage = (items: readonly ReleaseNotes[]): void => {
+      for (const item of items) {
+        if (!includePrerelease && isPrereleaseVersion(item.version)) continue
+        const cmpTo = compareVersions(item.version, toVersion)
+        if (Number.isNaN(cmpTo) || cmpTo > 0) continue
+        const cmpFrom = compareVersions(item.version, fromVersion)
+        if (Number.isNaN(cmpFrom)) continue
+        if (cmpFrom <= 0) {
+          reachedFrom = true
+          continue
+        }
+        if (!collected.has(item.version)) {
+          collected.set(item.version, item)
+        }
+      }
+    }
+
+    for (let page = 1; page <= RELEASE_NOTES_LIST_MAX_PAGES; page++) {
+      const pageResult = await this.fetchGitHubReleasesListPage(page, revalidate)
+      lastPageHasMore = pageResult.hasMore
+      collectPage(pageResult.items)
+
+      // 批量写入持久化缓存，便于后续离线查看或打开单版详情时瞬间命中。
+      for (const item of collected.values()) {
+        const existing = this.releaseNotesCache.getSync(item.version)
+        if (!existing || existing.body !== item.body || !existing.publishedAt) {
+          void this.releaseNotesCache.set({
+            ...item,
+            etag: existing?.body === item.body ? (existing.etag ?? null) : null,
+            source: 'github',
+          })
+        }
+      }
+
+      if (collected.size > limit) {
+        truncated = true
+        break
+      }
+      if (reachedFrom || !pageResult.hasMore) break
+    }
+
+    const sorted = [...collected.values()].sort((a, b) => compareVersions(b.version, a.version))
+    if (sorted.length > limit || (!reachedFrom && lastPageHasMore && sorted.length > 0)) {
+      truncated = true
+    }
+    return {
+      releases: sorted.slice(0, limit),
+      truncated,
+      hasMore: !reachedFrom && lastPageHasMore,
+    }
+  }
+
+  private async fetchGitHubReleasesListPage(
+    page: number,
+    revalidate: boolean,
+  ): Promise<{ items: ReleaseNotes[]; hasMore: boolean }> {
+    const cachedPage1 = page === 1 ? this.githubReleasesPage1Cache : null
+    if (
+      page === 1 &&
+      cachedPage1 &&
+      !revalidate &&
+      this.now() - cachedPage1.fetchedAt < RELEASE_NOTES_LIST_TTL_MS
+    ) {
+      return { items: cachedPage1.items, hasMore: cachedPage1.hasMore }
+    }
+
+    const url = `${GITHUB_RELEASES_LIST_API_URL}?per_page=${RELEASE_NOTES_LIST_PER_PAGE}&page=${page}`
+    const fetcher = this.deps.fetchReleaseNotes ?? ((target, init) => fetch(target, init))
+    const headers: Record<string, string> = {
+      Accept: 'application/vnd.github+json',
+      'User-Agent': updaterUserAgent(app.getVersion(), this.platform, this.arch),
+      'X-GitHub-Api-Version': '2022-11-28',
+    }
+    if (page === 1 && cachedPage1?.etag && !revalidate) {
+      headers['If-None-Match'] = cachedPage1.etag
+    }
+    if (revalidate) {
+      headers['Cache-Control'] = 'no-cache'
+      headers['Pragma'] = 'no-cache'
+    }
+
+    let response: Response
+    try {
+      response = await fetcher(url, {
+        headers,
+        signal: AbortSignal.timeout(RELEASE_NOTES_RANGE_TIMEOUT_MS),
+      })
+    } catch (error) {
+      if (isAbortTimeoutError(error)) {
+        throw new GitHubReleaseNotesError(t('updater.releaseNotesTimeout'), undefined, {
+          cause: error,
+        })
+      }
+      const reason = errorMessage(error)
+      throw new GitHubReleaseNotesError(t('updater.releaseNotesFailed', { reason }), undefined, {
+        cause: error,
+      })
+    }
+
+    if (response.status === 304 && page === 1 && cachedPage1) {
+      void response.body?.cancel()
+      const nextEtag = normalizeEtag(response.headers.get('etag')) ?? cachedPage1.etag
+      this.githubReleasesPage1Cache = {
+        ...cachedPage1,
+        etag: nextEtag,
+        fetchedAt: this.now(),
+      }
+      return { items: cachedPage1.items, hasMore: cachedPage1.hasMore }
+    }
+
+    if (!response.ok) {
+      void response.body?.cancel()
+      if (response.status === 403 || response.status === 429) {
+        throw new GitHubReleaseNotesError(
+          t('updater.releaseNotesRateLimited', { status: response.status }),
+          response.status,
+        )
+      }
+      throw new GitHubReleaseNotesError(
+        t('updater.releaseNotesHttpError', { status: response.status }),
+        response.status,
+      )
+    }
+
+    let bytes: Buffer | null
+    try {
+      bytes = await readBody(response, RELEASE_NOTES_LIST_MAX_BYTES)
+    } catch (error) {
+      if (isAbortTimeoutError(error)) {
+        throw new GitHubReleaseNotesError(t('updater.releaseNotesTimeout'), undefined, {
+          cause: error,
+        })
+      }
+      const reason = errorMessage(error)
+      throw new GitHubReleaseNotesError(t('updater.releaseNotesFailed', { reason }), undefined, {
+        cause: error,
+      })
+    }
+    if (!bytes) {
+      throw new GitHubReleaseNotesError(t('updater.releaseNotesTooLarge'))
+    }
+
+    let payload: unknown
+    try {
+      payload = JSON.parse(RELEASE_NOTES_UTF8.decode(bytes))
+    } catch (error) {
+      throw new GitHubReleaseNotesError(t('updater.releaseNotesInvalid'), undefined, {
+        cause: error,
+      })
+    }
+    if (!Array.isArray(payload)) {
+      throw new GitHubReleaseNotesError(t('updater.releaseNotesInvalid'))
+    }
+
+    const items: ReleaseNotes[] = []
+    for (const rawItem of payload) {
+      if (typeof rawItem !== 'object' || rawItem === null || Array.isArray(rawItem)) continue
+      const record = rawItem as Record<string, unknown>
+      if (record.draft === true) continue
+      const version = normalizeReleaseVersion(record.tag_name)
+      if (!version) continue
+      // GitHub `prerelease` 标记为 true 但 tag 不含 `-` 时也视为预发布跳过。
+      if (record.prerelease === true && !isPrereleaseVersion(version)) continue
+      const rawBody = typeof record.body === 'string' ? record.body.trim() : ''
+      if (Buffer.byteLength(rawBody, 'utf8') > RELEASE_NOTES_MAX_BYTES) continue
+      items.push({
+        version,
+        publishedAt: normalizePublishedAt(record.published_at),
+        body: rawBody,
+        htmlUrl: safeReleaseHtmlUrl(record.html_url, version),
+      })
+    }
+
+    const hasMore = payload.length >= RELEASE_NOTES_LIST_PER_PAGE
+    if (page === 1) {
+      this.githubReleasesPage1Cache = {
+        fetchedAt: this.now(),
+        etag: normalizeEtag(response.headers.get('etag')),
+        items,
+        hasMore,
+      }
+    }
+    return { items, hasMore }
+  }
+
   private shouldRevalidateReleaseNotes(entry: CachedReleaseNotesEntry): boolean {
     return this.now() - entry.updatedAt >= RELEASE_NOTES_REVALIDATE_MS
   }
@@ -1108,10 +1545,17 @@ export class Updater {
   private async fetchMirrorManifestReleaseNotes(
     version: string,
     noCache = false,
+    maxTimeoutMs?: number,
   ): Promise<ReleaseNotes | null> {
     const { sources, timeoutMs } = this.releaseNotesMirrorSources()
+    const effectiveTimeout = maxTimeoutMs ? Math.min(timeoutMs, maxTimeoutMs) : timeoutMs
     for (const source of sources) {
-      const notes = await this.fetchSignedManifestReleaseNotes(source, version, timeoutMs, noCache)
+      const notes = await this.fetchSignedManifestReleaseNotes(
+        source,
+        version,
+        effectiveTimeout,
+        noCache,
+      )
       if (notes) return notes
     }
     return null

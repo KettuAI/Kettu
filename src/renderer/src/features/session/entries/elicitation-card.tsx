@@ -293,12 +293,14 @@ export function ElicitationCard({
   entry,
   agentName,
   className,
+  respondSessionId,
 }: {
   ref: Ref<HTMLDivElement>
   sessionId: string
   entry: ToolEntry
   agentName: string
   className?: string
+  respondSessionId?: string
 }) {
   const permission = entry.permission!
   const request = permission.elicitation!
@@ -310,6 +312,7 @@ export function ElicitationCard({
       request={request}
       agentName={agentName}
       className={className}
+      respondSessionId={respondSessionId}
     />
   ) : (
     <LinkCard
@@ -319,6 +322,7 @@ export function ElicitationCard({
       request={request}
       agentName={agentName}
       className={className}
+      respondSessionId={respondSessionId}
     />
   )
 }
@@ -330,6 +334,7 @@ function FormCard({
   request,
   agentName,
   className,
+  respondSessionId,
 }: {
   ref: Ref<HTMLDivElement>
   sessionId: string
@@ -337,12 +342,14 @@ function FormCard({
   request: Extract<PendingElicitation, { kind: 'form' }>
   agentName: string
   className?: string
+  respondSessionId?: string
 }) {
   const { t } = useTranslation('session')
   const permission = entry.permission!
   const [draft, setDraft] = useState(() => startValues(request.fields))
   const [tried, setTried] = useState(false)
-  const { answering, error, away, send } = useAnswering(sessionId)
+  const targetSessionId = respondSessionId ?? sessionId
+  const { answering, error, away, send } = useAnswering(sessionId, targetSessionId)
   const body = useRef<HTMLDivElement>(null)
   const busy = away || answering !== null
   const decline = permission.options.find((o) => o.kind === 'reject_once')
@@ -355,14 +362,16 @@ function FormCard({
     if (!ready) return
     const focused = !!body.current?.contains(document.activeElement)
     const sent = await send('submit', () =>
-      respondWithValues(sessionId, permission.requestId, toValues(request.fields, draft)),
+      respondWithValues(targetSessionId, permission.requestId, toValues(request.fields, draft)),
     )
     if (sent && focused) emitAppEvent({ kind: 'focus-composer' })
   }
 
   const declineIt = () => {
     if (!decline || busy) return
-    void send(decline.id, () => respondToPermission(sessionId, permission.requestId, decline.id))
+    void send(decline.id, () =>
+      respondToPermission(targetSessionId, permission.requestId, decline.id),
+    )
   }
 
   return (
@@ -443,6 +452,7 @@ function LinkCard({
   request,
   agentName,
   className,
+  respondSessionId,
 }: {
   ref: Ref<HTMLDivElement>
   sessionId: string
@@ -450,10 +460,12 @@ function LinkCard({
   request: Extract<PendingElicitation, { kind: 'url' }>
   agentName: string
   className?: string
+  respondSessionId?: string
 }) {
   const { t } = useTranslation('session')
   const permission = entry.permission!
-  const { answering, error, away, send } = useAnswering(sessionId)
+  const targetSessionId = respondSessionId ?? sessionId
+  const { answering, error, away, send } = useAnswering(sessionId, targetSessionId)
   const busy = away || answering !== null
   const accept = permission.options.find((o) => o.kind === 'allow_once')
   const decline = permission.options.find((o) => o.kind === 'reject_once')
@@ -463,7 +475,7 @@ function LinkCard({
   const open = async () => {
     if (busy || !accept || !usable) return
     const sent = await send(accept.id, () =>
-      respondToPermission(sessionId, permission.requestId, accept.id),
+      respondToPermission(targetSessionId, permission.requestId, accept.id),
     )
     if (sent) openLinkIn(request.url, 'browser', null)
   }
@@ -488,7 +500,7 @@ function LinkCard({
         onDeny={() => {
           if (!decline || busy) return
           void send(decline.id, () =>
-            respondToPermission(sessionId, permission.requestId, decline.id),
+            respondToPermission(targetSessionId, permission.requestId, decline.id),
           )
         }}
         preview={

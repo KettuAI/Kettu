@@ -475,6 +475,7 @@ async function harness(
   return {
     engine,
     library,
+    workflowIds,
     store,
     created,
     sent,
@@ -2872,6 +2873,154 @@ steps:
       pickedBy: { kind: 'default_pinned' },
     })
   })
+
+  it('locks every unpinned step across the whole task when stepModel is locked, overriding Auto, role and reviewOf (#4621)', async () => {
+    const ROLE_AND_REVIEW = `format: 1
+name: Locked Flow
+steps:
+  - id: plan
+    name: Plan
+    role: architect
+    prompt: Plan it.
+    outcomes:
+      - name: Done
+        to: build
+  - id: build
+    name: Build
+    prompt: Build it.
+    outcomes:
+      - name: Done
+        to: review
+  - id: review
+    name: Review
+    review_of: build
+    prompt: Review it.
+    outcomes:
+      - name: Done
+        end: done
+`
+    const h = await harness({
+      workflows: { locked: ROLE_AND_REVIEW },
+      agents: [
+        agent('claude-code', ['opus', 'sonnet']),
+        agent('codex', ['gpt-5.4'], {
+          models: [
+            {
+              value: 'gpt-5.4',
+              name: 'gpt-5.4',
+              note: null,
+              efforts: ['low', 'medium', 'high', 'xhigh'],
+            },
+          ],
+        }),
+      ],
+      defaultStepAgent: () => ({ mode: 'auto' }),
+    })
+
+    const lockedPolicy = {
+      mode: 'locked' as const,
+      pick: { agentId: 'codex' as const, model: 'gpt-5.4', effort: 'xhigh' },
+    }
+    const task = await h.engine.start(
+      {
+        projectPath: '/repo',
+        workflowId: h.workflowIds.locked!,
+        text: 'Lock all steps',
+        pace: 'balanced',
+        agentId: 'claude-code',
+        options: { model: 'opus' },
+        stepModel: lockedPolicy,
+      },
+      { sessionId: 'main-chat' },
+    )
+    await h.settle()
+
+    // 第 1 步虽带有 role 且发起会话是 claude-code，仍严格执行锁定的 codex/gpt-5.4/xhigh。
+    expect(h.created[0]).toMatchObject({
+      agentId: 'codex',
+      options: { model: 'gpt-5.4', effort: 'xhigh' },
+    })
+    expect(h.engine.get(task.id).stepModel).toEqual(lockedPolicy)
+
+    // 第 1 步汇报后无需 pick_step_agents，直接以锁定模型启动第 2 步。
+    const r1 = await h.engine.report(h.sessionOf(task.id, 'plan'), done)
+    expect(r1.accepted).toBe(true)
+    expect(r1.next).toEqual({ kind: 'start', steps: ['build'] })
+    await h.settle()
+    expect(h.created[1]).toMatchObject({
+      agentId: 'codex',
+      options: { model: 'gpt-5.4', effort: 'xhigh' },
+    })
+
+    // 即使第 3 步带 review_of: build，显式全流程锁模也不应私自改换其他模型。
+    const r2 = await h.engine.report(h.sessionOf(task.id, 'build'), done)
+    expect(r2.accepted).toBe(true)
+    expect(r2.next).toEqual({ kind: 'start', steps: ['review'] })
+    await h.settle()
+    expect(h.created[2]).toMatchObject({
+      agentId: 'codex',
+      options: { model: 'gpt-5.4', effort: 'xhigh' },
+    })
+
+    // 验证持久化恢复后 stepModel 完整保留，且单步 task pin 仍可覆盖特定步骤。
+    const stored = [...h.store.values()]
+    expect(stored[0]?.stepModel).toEqual(lockedPolicy)
+    expect(taskRecordOf(stored[0])?.stepModel).toEqual(lockedPolicy)
+
+    // 同时验证自定义/中转模型 ID 与 effort 在 locked 策略下全链路原样透传。
+    const customTask = await h.engine.start({
+      projectPath: '/repo',
+      workflowId: h.workflowIds.locked!,
+      text: 'Custom model lock',
+      pace: 'balanced',
+      agentId: 'claude-code',
+      options: {},
+      stepModel: {
+        mode: 'locked',
+        pick: { agentId: 'codex', model: 'relay/gpt-custom-pro', effort: 'xhigh' },
+      },
+      pins: {
+        build: { agentId: 'claude-code', model: 'sonnet', effort: null },
+      },
+    })
+    await h.settle()
+    expect(h.created.at(-1)).toMatchObject({
+      agentId: 'codex',
+      options: { model: 'relay/gpt-custom-pro', effort: 'xhigh' },
+    })
+    const cr1 = await h.engine.report(h.sessionOf(customTask.id, 'plan'), done)
+    expect(cr1.next).toEqual({ kind: 'start', steps: ['build'] })
+    await h.settle()
+    // 单步显式 Pin 优先级高于任务级锁定模型。
+    expect(h.created.at(-1)).toMatchObject({
+      agentId: 'claude-code',
+      options: { model: 'sonnet' },
+    })
+  })
+
+  it('overrides host pinned/session default back to Auto when task stepModel is auto (#4621)', async () => {
+    const h = await harness({
+      workflows: { parallel: PARALLEL },
+      agents: [agent('claude-code', ['opus', 'sonnet']), agent('codex', ['gpt'])],
+      defaultStepAgent: () => ({ mode: 'pinned', agentId: 'codex', model: 'gpt' }),
+    })
+
+    const task = await h.engine.start({
+      projectPath: '/repo',
+      workflowId: h.workflowIds.parallel!,
+      text: 'Force auto',
+      pace: 'balanced',
+      agentId: 'claude-code',
+      options: { model: 'opus' },
+      stepModel: { mode: 'auto' },
+    })
+    await h.settle()
+
+    expect(h.created[0]).toMatchObject({ agentId: 'claude-code', options: { model: 'opus' } })
+    const reported = await h.engine.report(h.sessionOf(task.id, 'split'), done)
+    expect(reported.accepted).toBe(true)
+    expect(reported.next).toEqual({ kind: 'pick', steps: ['front', 'back'] })
+  })
 })
 
 describe('local structured-report fallback for harnesses without Kettu MCP', () => {
@@ -4630,5 +4779,288 @@ steps:
     expect(joinRes.accepted).toBe(true)
     expect(h.engine.get(task.id).status).toBe('done')
     h.engine.close()
+  })
+})
+
+describe('workflow ignorePlanLimits (#4669)', () => {
+  it('默认保留套餐限额保护等待，在启动等待态点击忽略限额继续后放行本任务、跳过后续预检且重启不丢', async () => {
+    const resetsAt = Date.now() + 3_600_000
+    const limitedCodex = agent('codex', ['gpt-5.4'], {
+      limits: () => [
+        {
+          window: 'five_hour',
+          label: '5-hour',
+          usedPercent: 100,
+          resetsAt,
+          state: 'reached',
+          observedAt: Date.now(),
+        },
+      ],
+    })
+    const h = await harness({
+      workflows: { parallel: PARALLEL },
+      agents: [limitedCodex],
+      useRealDefault: true,
+    })
+    const [wf] = await h.library.list()
+
+    // 任务 A 与任务 B 默认均受套餐窗口用尽保护等待，不自动启动会话。
+    const taskA = await h.engine.start({
+      projectPath: '/repo',
+      workflowId: wf!.id,
+      text: 'Run with extra credits',
+      agentId: 'codex',
+      options: { model: 'gpt-5.4' },
+    })
+    const taskB = await h.engine.start({
+      projectPath: '/repo',
+      workflowId: wf!.id,
+      text: 'Keep protected',
+      agentId: 'codex',
+      options: { model: 'gpt-5.4' },
+    })
+    await h.settle()
+    expect(taskA.ignorePlanLimits).toBeUndefined()
+    expect(taskA.waiting).toEqual([
+      expect.objectContaining({
+        stepId: 'split',
+        blocked: { kind: 'limit', agentId: 'codex', resetsAt },
+      }),
+    ])
+    expect(taskA.needs).toEqual([
+      { kind: 'blocked', stepId: 'split', reason: { kind: 'limit', agentId: 'codex', resetsAt } },
+    ])
+    expect(h.created).toHaveLength(0)
+
+    // 普通 retry 保留保护等待，不绕过本地套餐预检。
+    const retried = await h.engine.retry(taskA.id, 'split', null)
+    await h.settle()
+    expect(retried.waiting[0]?.blocked).toEqual({ kind: 'limit', agentId: 'codex', resetsAt })
+    expect(h.created).toHaveLength(0)
+
+    // 仅对任务 A 点击「忽略限额继续」：任务 A 立即放行启动并透传备注，任务 B 保持等待。
+    const resumed = await h.engine.ignorePlanLimits(taskA.id, 'split', 'Use add-on credits')
+    await h.settle()
+    expect(resumed.ignorePlanLimits).toBe(true)
+    expect(resumed.waiting).toEqual([])
+    expect(resumed.needs).toEqual([])
+    expect(h.engine.get(taskA.id).rounds[0]).toMatchObject({
+      stepId: 'split',
+      state: 'working',
+      by: { agentId: 'codex', model: 'gpt-5.4' },
+    })
+    expect(h.created).toHaveLength(1)
+    expect(h.created[0]!.prompt).toContain('Use add-on credits')
+    expect(h.engine.get(taskB.id).waiting[0]?.blocked).toEqual({
+      kind: 'limit',
+      agentId: 'codex',
+      resetsAt,
+    })
+
+    // 模拟宿主重启并经 taskRecordOf 反序列化：任务 A 的 ignorePlanLimits 必须持久化不丢。
+    const persisted = [...h.store.values()].map((record) => {
+      const checked = taskRecordOf(JSON.parse(JSON.stringify(record)))
+      expect(checked).not.toBeNull()
+      return checked!
+    })
+    const liveIds = h.engine
+      .get(taskA.id)
+      .rounds.map((r) => r.sessionId)
+      .filter((id): id is string => id !== null)
+    const restarted = await harness({
+      workflows: { parallel: PARALLEL },
+      agents: [limitedCodex],
+      useRealDefault: true,
+      stored: persisted,
+      live: liveIds,
+    })
+    await restarted.settle()
+    expect(restarted.engine.get(taskA.id).ignorePlanLimits).toBe(true)
+    expect(restarted.engine.get(taskB.id).ignorePlanLimits).toBeUndefined()
+
+    // 重启后完成第一步，流转到下游并行步骤 front/back 时仍跳过本地套餐预检直接启动。
+    const splitSession = restarted.sessionOf(taskA.id, 'split')
+    const report = await restarted.engine.report(splitSession, {
+      outcome: 'Done',
+      note: 'Split finished',
+      artifactId: null,
+    })
+    expect(report.accepted).toBe(true)
+    await restarted.settle()
+
+    const afterSplit = restarted.engine.get(taskA.id)
+    expect(afterSplit.waiting).toEqual([])
+    expect(afterSplit.needs).toEqual([])
+    expect(afterSplit.rounds.filter((r) => r.stepId === 'front')[0]?.state).toBe('working')
+    expect(afterSplit.rounds.filter((r) => r.stepId === 'back')[0]?.state).toBe('working')
+    // 任务 B 重启后仍维持默认限额保护。
+    expect(restarted.engine.get(taskB.id).waiting[0]?.blocked).toEqual({
+      kind: 'limit',
+      agentId: 'codex',
+      resetsAt,
+    })
+
+    h.engine.close()
+    restarted.engine.close()
+  })
+
+  it('在步骤继续等待态（含并行等待、Auto 选人与运行中限额暂停）均可通过忽略限额继续放行并守住非限额边界', async () => {
+    const resetsAt = Date.now() + 3_600_000
+    let exhausted = false
+    const dynamicCodex = agent('codex', ['gpt-5.4'], {
+      limits: () =>
+        exhausted
+          ? [
+              {
+                window: 'five_hour',
+                label: '5-hour',
+                usedPercent: 100,
+                resetsAt,
+                state: 'reached',
+                observedAt: Date.now(),
+              },
+            ]
+          : [],
+    })
+    const h = await harness({
+      workflows: { parallel: PARALLEL, tools: TOOLS },
+      known: { mcp: ['docs'], skills: ['review-kit'] },
+      agents: [dynamicCodex],
+      useRealDefault: true,
+    })
+    const list = await h.library.list()
+    const parallelWf = list.find((w) => w.name === 'Parallel')!
+    const toolsWf = list.find((w) => w.name === 'Tools')!
+
+    // 场景 1：第一步正常完成，流转到下游并行步骤时限额耗尽 -> front/back 双双卡在等待态；
+    // 点击一次 ignorePlanLimits 后两步同时放行，备注仅传给触发步骤。
+    const flowTask = await h.engine.start({
+      projectPath: '/repo',
+      workflowId: parallelWf.id,
+      text: 'Mid-workflow exhaustion',
+      agentId: 'codex',
+      options: { model: 'gpt-5.4' },
+    })
+    await h.settle()
+    exhausted = true
+    const splitReport = await h.engine.report(h.sessionOf(flowTask.id, 'split'), {
+      outcome: 'Done',
+      note: 'Ready for front and back',
+      artifactId: null,
+    })
+    expect(splitReport.accepted).toBe(true)
+    await h.settle()
+
+    const blockedView = h.engine.get(flowTask.id)
+    expect(blockedView.waiting.map((w) => w.stepId).sort()).toEqual(['back', 'front'])
+    expect(blockedView.waiting.every((w) => w.blocked?.kind === 'limit')).toBe(true)
+
+    const unblocked = await h.engine.ignorePlanLimits(flowTask.id, 'front', 'Continue front first')
+    await h.settle()
+    expect(unblocked.ignorePlanLimits).toBe(true)
+    expect(unblocked.waiting).toEqual([])
+    const frontCreated = h.created.find(
+      (c) => c.task.taskId === flowTask.id && c.task.stepId === 'front',
+    )!
+    const backCreated = h.created.find(
+      (c) => c.task.taskId === flowTask.id && c.task.stepId === 'back',
+    )!
+    expect(frontCreated.prompt).toContain('Continue front first')
+    expect(backCreated.prompt).not.toContain('Continue front first')
+
+    // 场景 2：运行中步骤因限额暂停（round.limited）时调用 ignorePlanLimits 唤醒会话并支持 Auto 选人放行。
+    const autoH = await harness({
+      workflows: { parallel: PARALLEL },
+      agents: [dynamicCodex],
+    })
+    exhausted = false
+    const [autoWf] = await autoH.library.list()
+    const heldTask = await autoH.engine.start({
+      projectPath: '/repo',
+      workflowId: autoWf!.id,
+      text: 'Held mid-turn',
+      agentId: 'codex',
+      options: { model: 'gpt-5.4' },
+    })
+    await autoH.settle()
+    const heldSession = autoH.sessionOf(heldTask.id, 'split')
+    exhausted = true
+    autoH.engine.turnEnded(heldSession, { byUser: false, limit: { continuesAt: resetsAt } })
+    await autoH.settle()
+    expect(autoH.engine.get(heldTask.id).needs).toEqual([
+      { kind: 'blocked', stepId: 'split', reason: { kind: 'limit', agentId: 'codex', resetsAt } },
+    ])
+
+    const resumedHeld = await autoH.engine.ignorePlanLimits(
+      heldTask.id,
+      'split',
+      'Credits available now',
+    )
+    await autoH.settle()
+    expect(resumedHeld.ignorePlanLimits).toBe(true)
+    expect(resumedHeld.needs).toEqual([])
+    expect(autoH.sent.at(-1)).toMatchObject({ sessionId: heldSession })
+    expect(autoH.sent.at(-1)!.text).toContain('Credits available now')
+
+    // 唤醒后该步骤交件并调用 pick_step_agents 选同一个已达限额的 codex 时，checkPick 自动跳过本地限额预检放行。
+    const heldReport = await autoH.engine.report(heldSession, {
+      outcome: 'Done',
+      note: 'Finished split',
+      artifactId: null,
+    })
+    expect(heldReport.accepted).toBe(true)
+    const picked = await autoH.engine.pick(heldSession, [
+      { step: 'front', agent: 'codex', model: 'gpt-5.4', effort: null, reason: 'extra credits' },
+      { step: 'back', agent: 'codex', model: 'gpt-5.4', effort: null, reason: 'extra credits' },
+    ])
+    expect(picked.accepted).toBe(true)
+    await autoH.settle()
+    expect(autoH.engine.get(heldTask.id).waiting).toEqual([])
+    expect(autoH.engine.get(heldTask.id).rounds.filter((r) => r.stepId === 'front')[0]?.state).toBe(
+      'working',
+    )
+
+    // 场景 3：start() 显式传入 ignorePlanLimits: true 时跳过启动预检直接开跑。
+    const directTask = await h.engine.start({
+      projectPath: '/repo',
+      workflowId: parallelWf.id,
+      text: 'Direct start ignoring limits',
+      agentId: 'codex',
+      options: { model: 'gpt-5.4' },
+      ignorePlanLimits: true,
+    })
+    await h.settle()
+    expect(directTask.ignorePlanLimits).toBe(true)
+    expect(directTask.waiting).toEqual([])
+    expect(h.engine.get(directTask.id).rounds[0]?.state).toBe('working')
+
+    // 场景 4：非限额阻塞（缺工具）不会被 ignorePlanLimits 误放行；未知步骤与已结束任务返回规范错误。
+    const toolsTask = await h.engine.start({
+      projectPath: '/repo',
+      workflowId: toolsWf.id,
+      text: 'Missing tools',
+      agentId: 'codex',
+      options: { model: 'gpt-5.4' },
+    })
+    await h.settle()
+    expect(toolsTask.waiting[0]?.blocked).toEqual({
+      kind: 'tools',
+      missing: ['docs', 'review-kit'],
+    })
+    const stillToolsBlocked = await h.engine.ignorePlanLimits(toolsTask.id, 'research', null)
+    expect(stillToolsBlocked.waiting[0]?.blocked).toEqual({
+      kind: 'tools',
+      missing: ['docs', 'review-kit'],
+    })
+    await expect(
+      h.engine.ignorePlanLimits(toolsTask.id, 'no-such-step', null),
+    ).rejects.toMatchObject({ code: 'not_found' })
+    await h.engine.cancel(toolsTask.id)
+    await expect(h.engine.ignorePlanLimits(toolsTask.id, 'research', null)).rejects.toMatchObject({
+      code: 'conflict',
+    })
+
+    h.engine.close()
+    autoH.engine.close()
   })
 })

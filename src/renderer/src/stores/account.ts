@@ -24,6 +24,7 @@ async function take(call: () => Promise<AccountStatus>, what: string): Promise<v
 export async function initAccount(): Promise<void> {
   window.kettu.account.onChanged((status) => useAccountStore.setState({ status }))
   window.addEventListener('focus', () => void checkAccount())
+  window.addEventListener('online', () => void checkAccount())
   await take(() => window.kettu.account.status(), 'read the account')
   await checkAccount()
 }

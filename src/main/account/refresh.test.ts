@@ -472,4 +472,67 @@ describe('Account refresh locking, retry, persistence, and error handling', () =
     expect((await account.currentToken('access-2'))?.token).toBe('access-3')
     expect(refreshCount).toBe(2)
   })
+
+  it('向界面透出带账密 SOCKS/代理刷新故障，并在代理切换修复后立即清零冷却恢复 (#4587)', async () => {
+    let proxyBroken: 'socks-proxy-auth' | 'proxy' | null = 'socks-proxy-auth'
+    const fetchMock = vi.fn<AccountFetch>(async (url) => {
+      if (proxyBroken === 'socks-proxy-auth') {
+        throw new Error('net::ERR_SOCKS_CONNECTION_FAILED')
+      }
+      if (proxyBroken === 'proxy') {
+        throw new Error('net::ERR_PROXY_CONNECTION_FAILED')
+      }
+      const path = new URL(url).pathname
+      if (path === '/api/oauth/token') {
+        return json({
+          access_token: 'access-recovered',
+          refresh_token: 'refresh-recovered',
+          expires_in: 3600,
+        })
+      }
+      return json({
+        account: { id: 'acct-1', email: 'me@example.com', name: 'Me', avatarUrl: null },
+        subscription: { status: 'active' },
+      })
+    })
+
+    const account = await loadAccount(fetchMock, {
+      refreshRetryDelaysMs: [],
+      refreshCooldownMs: [60_000],
+      proxyWarning: () => (proxyBroken === 'socks-proxy-auth' ? 'socks-proxy-auth' : null),
+    })
+
+    // 1. 带账密 SOCKS5 代理导致刷新失败：保留账号并向界面透出 socks-proxy-auth 故障。
+    expect(await account.currentToken()).toBeNull()
+    expect(account.status()).toMatchObject({
+      state: 'signed-in',
+      refreshProblem: 'socks-proxy-auth',
+    })
+    expect(statuses.at(-1)).toMatchObject({
+      state: 'signed-in',
+      refreshProblem: 'socks-proxy-auth',
+    })
+
+    // 2. 普通代理连接失败（无 SOCKS 账密告警）透出 proxy 故障。
+    proxyBroken = 'proxy'
+    account.onProxyChanged()
+    await vi.waitFor(() => {
+      expect(account.status()).toMatchObject({
+        state: 'signed-in',
+        refreshProblem: 'proxy',
+      })
+    })
+
+    // 3. 切回正常代理后，onProxyChanged 立即跳过冷却并重刷成功，清除 refreshProblem。
+    proxyBroken = null
+    account.onProxyChanged()
+    await vi.waitFor(() => {
+      const current = account.status()
+      expect(current.state).toBe('signed-in')
+      if (current.state === 'signed-in') {
+        expect(current.refreshProblem).toBeUndefined()
+      }
+    })
+    expect((await account.currentToken())?.token).toBe('access-recovered')
+  })
 })

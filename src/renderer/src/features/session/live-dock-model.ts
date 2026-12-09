@@ -44,6 +44,16 @@ export interface DockDeviceInput {
   control: ActiveControl
 }
 
+/** Live Dock 展示的 Swarm 精简状态输入。 */
+export interface DockSwarmInput {
+  title: string
+  activeCount: number
+  totalCount: number
+  postCount: number
+  waitingApprovalCount: number
+  latestPost?: { seq: number; agent: string; preview: string } | null
+}
+
 export interface DockInput {
   computer: ComputerUseView | null
   computerWaitingApp: string | null
@@ -53,6 +63,8 @@ export interface DockInput {
   terminals: readonly DockTerminalInput[]
   background: BackgroundWork | null
   hasAgent: boolean
+  /** 当前会话存在 Swarm 且右侧 Swarm 面板未打开时传入。 */
+  swarm?: DockSwarmInput | null
 }
 
 export type DockEntry =
@@ -180,6 +192,13 @@ export type DockEntry =
       priority: 4
       tone: 'neutral'
       items: DockGroupItem[]
+    }
+  | {
+      key: 'swarm'
+      kind: 'swarm'
+      priority: 4
+      tone: 'neutral' | 'amber'
+      swarm: DockSwarmInput
     }
   | {
       key: string
@@ -336,6 +355,7 @@ export function buildDockEntries(input: DockInput): DockEntry[] {
     terminals,
     background,
     hasAgent,
+    swarm,
   } = input
 
   // Computer use: stopping takes precedence over waiting app, matching ComputerLabel behavior.
@@ -519,6 +539,17 @@ export function buildDockEntries(input: DockInput): DockEntry[] {
         items: agentTerminals,
       })
     }
+  }
+
+  // Swarm 活跃状态条（P4：右侧 Swarm 面板未展开时在输入框上方常驻紧凑入口）
+  if (swarm) {
+    p4.push({
+      key: 'swarm',
+      kind: 'swarm',
+      priority: 4,
+      tone: swarm.waitingApprovalCount > 0 ? 'amber' : 'neutral',
+      swarm,
+    })
   }
 
   // Background still-running work (P5)

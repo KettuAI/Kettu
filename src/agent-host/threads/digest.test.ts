@@ -188,6 +188,28 @@ describe('tool digests', () => {
       content: [{ type: 'digest', of: 'markdown' }],
     })
   })
+
+  it('经 call_kettu_tool 间接调用的工作流卡片工具不被摘要截断，但仅查询说明或第三方 server 仍照常摘要', () => {
+    const longOutput = `The user sees your suggestion in card wfs-abcdefghij23.\n${'x'.repeat(DIGEST_OUTPUT_BYTES * 2)}`
+    const viaGateway = tool({
+      title: 'mcp__kettu__call_kettu_tool',
+      rawInput: JSON.stringify({
+        tool: 'suggest_workflow',
+        arguments: { workflow_id: 'draft:abcdefgh1234', task: 't'.repeat(DIGEST_INPUT_BYTES) },
+      }),
+      content: [{ type: 'markdown', markdown: longOutput }],
+    })
+    expect(digestEntry(viaGateway)).toBe(viaGateway)
+
+    const describeOnly = tool({
+      title: 'mcp__kettu__call_kettu_tool',
+      rawInput: JSON.stringify({ tool: 'suggest_workflow' }),
+      content: [{ type: 'markdown', markdown: 'x'.repeat(DIGEST_OUTPUT_BYTES + 10) }],
+    })
+    expect(digestEntry(describeOnly)).toMatchObject({
+      content: [{ type: 'digest', of: 'markdown' }],
+    })
+  })
 })
 
 describe('diff counts', () => {

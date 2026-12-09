@@ -12,6 +12,13 @@ import {
 } from '@renderer/features/session/markdown/local-images'
 
 export type HtmlAlign = 'left' | 'center' | 'right'
+export type HtmlTheme = 'light' | 'dark'
+
+/** 经过白名单校验后的单个本地 `srcset` 候选项。 */
+export interface LocalSrcsetCandidate {
+  src: string
+  descriptor: string | null
+}
 
 /** One `<img>` element found in an HTML fragment, with safe layout and link context. */
 export interface ParsedHtmlImage {
@@ -33,7 +40,36 @@ const NAMED_ENTITIES: Record<string, string> = {
   quot: '"',
   apos: "'",
   nbsp: '\u00a0',
+  middot: '·',
+  bull: '•',
+  mdash: '—',
+  ndash: '–',
+  hellip: '…',
+  copy: '©',
+  reg: '®',
+  trade: '™',
+  times: '×',
+  divide: '÷',
+  plusmn: '±',
+  laquo: '«',
+  raquo: '»',
+  lsaquo: '‹',
+  rsaquo: '›',
+  larr: '←',
+  rarr: '→',
+  uarr: '↑',
+  darr: '↓',
+  harr: '↔',
+  ensp: '\u2002',
+  emsp: '\u2003',
+  thinsp: '\u2009',
+  shy: '\u00ad',
+  sect: '§',
+  deg: '°',
+  check: '✓',
 }
+
+const SRCSET_DESCRIPTOR_RE = /^(?:\d+(?:\.\d+)?x|\d+w)$/i
 
 // Containers whose contents are never rendered as visible HTML images.
 const SKIP_CONTAINERS = new Set([
@@ -45,6 +81,9 @@ const SKIP_CONTAINERS = new Set([
   'noscript',
   'template',
   'iframe',
+  'object',
+  'applet',
+  'form',
   'svg',
   'math',
   'pre',
@@ -83,7 +122,7 @@ const STANDALONE_TAGS = new Set([
 ])
 const NON_IMAGE_RAW_KINDS = new Set(['CommentBlock', 'ProcessingInstructionBlock', 'LinkReference'])
 
-type ParsedTag =
+export type ParsedTag =
   | { kind: 'comment'; end: number }
   | { kind: 'other'; end: number }
   | { kind: 'close'; tagName: string; end: number }
@@ -96,14 +135,21 @@ type ParsedTag =
       end: number
     }
 
-function decodeHtmlEntities(text: string): string {
+/** 解码常见命名实体与合法数字字符引用（拦截 NUL 与代理项码点）。 */
+export function decodeHtmlEntities(text: string): string {
   return text.replace(/&(#x[\da-f]{1,6}|#\d{1,7}|[a-z]+);/gi, (entity, name: string) => {
     if (name[0] !== '#') return NAMED_ENTITIES[name.toLowerCase()] ?? entity
     const code =
       name[1] === 'x' || name[1] === 'X' ? parseInt(name.slice(2), 16) : parseInt(name.slice(1), 10)
-    return Number.isFinite(code) && code > 0 && code <= 0x10ffff
-      ? String.fromCodePoint(code)
-      : '\uFFFD'
+    if (
+      !Number.isFinite(code) ||
+      code <= 0 ||
+      code > 0x10ffff ||
+      (code >= 0xd800 && code <= 0xdfff)
+    ) {
+      return '\uFFFD'
+    }
+    return String.fromCodePoint(code)
   })
 }
 
@@ -126,20 +172,36 @@ function parseAlign(tagName: string, raw: string | undefined): HtmlAlign | null 
   return value === 'left' || value === 'center' || value === 'right' ? value : null
 }
 
-function safeWebHref(raw: string | undefined): string | null {
+/** 判断字符串中是否包含 ASCII 控制字符（0x00–0x1F 或 0x7F）。 */
+export function hasAsciiControlChar(text: string): boolean {
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i)
+    if (code <= 0x1f || code === 0x7f) return true
+  }
+  return false
+}
+
+/** 仅放行显式 `http:` / `https:` 安全外链，拒绝控制字符与危险协议。 */
+export function safeWebHref(raw: string | undefined): string | null {
   if (!raw) return null
-  const parsed = URL.parse(raw.trim())
+  const trimmed = raw.trim()
+  if (!trimmed || hasAsciiControlChar(trimmed) || !/^https?:/i.test(trimmed)) return null
+  const parsed = URL.parse(trimmed)
   if (!parsed || (parsed.protocol !== 'http:' && parsed.protocol !== 'https:')) return null
   return parsed.href
 }
 
-/** Parses one HTML tag starting at `start` (`source[start] === '<'`), or returns null. */
-function parseTag(source: string, start: number): ParsedTag | null {
+/** 解析单个以 `<` 开头的 HTML 标签（含注释与声明），非法片段返回 null。 */
+export function parseHtmlTag(source: string, start: number): ParsedTag | null {
   const len = source.length
   if (start + 1 >= len) return null
   if (source.startsWith('<!--', start)) {
     const close = source.indexOf('-->', start + 4)
     return { kind: 'comment', end: close < 0 ? len : close + 3 }
+  }
+  if (source.startsWith('<![CDATA[', start)) {
+    const close = source.indexOf(']]>', start + 9)
+    return { kind: 'other', end: close < 0 ? len : close + 3 }
   }
   const next = source[start + 1]!
   if (next === '!' || next === '?') {
@@ -224,8 +286,8 @@ function parseTag(source: string, start: number): ParsedTag | null {
   return null
 }
 
-/** Finds the position right after a matching `</tagName>` closing tag, case-insensitively. */
-function skipContainer(source: string, from: number, tagName: string): number {
+/** 查找匹配的 `</tagName>` 结束标签之后的位置（大小写不敏感），用于跳过 raw-text 危险容器。 */
+export function skipHtmlContainer(source: string, from: number, tagName: string): number {
   const lower = source.toLowerCase()
   const needle = `</${tagName}`
   let pos = from
@@ -238,6 +300,83 @@ function skipContainer(source: string, from: number, tagName: string): number {
     pos = idx + 2
   }
   return source.length
+}
+
+/** 按嵌套深度跳过同名危险容器子树（如 `<form>`、`<object>`、`<svg>`、`<math>`）。 */
+export function skipNestedHtmlContainer(source: string, from: number, tagName: string): number {
+  let depth = 1
+  let i = from
+  while (i < source.length && depth > 0) {
+    const lt = source.indexOf('<', i)
+    if (lt < 0) return source.length
+    const tag = parseHtmlTag(source, lt)
+    if (!tag) {
+      i = lt + 1
+      continue
+    }
+    i = tag.end
+    if (tag.kind === 'comment' || tag.kind === 'other') continue
+    if (tag.kind === 'open' && tag.tagName === tagName && !tag.selfClosing) {
+      depth++
+    } else if (tag.kind === 'close' && tag.tagName === tagName) {
+      depth--
+    }
+  }
+  return i
+}
+
+/**
+ * 解析 `<source srcset="...">` 中的本地图片候选列表。
+ * 仅保留通过 `isLocalImage` 校验的本地路径与合法像素密度/宽度描述符，其余候选一律忽略。
+ */
+export function parseLocalSrcset(raw: string | undefined): LocalSrcsetCandidate[] {
+  if (!raw) return []
+  const candidates: LocalSrcsetCandidate[] = []
+  for (const part of raw.split(',')) {
+    const trimmed = part.trim()
+    if (!trimmed) continue
+    const tokens = trimmed.split(/\s+/)
+    let descriptor: string | null = null
+    let url = trimmed
+    if (tokens.length >= 2 && SRCSET_DESCRIPTOR_RE.test(tokens[tokens.length - 1]!)) {
+      descriptor = tokens[tokens.length - 1]!.toLowerCase()
+      url = trimmed.slice(0, trimmed.length - tokens[tokens.length - 1]!.length).trim()
+    } else if (tokens.length > 1) {
+      // 既可能是含空格的本地路径，也可能是非法描述符；若末段形如无效描述符且无扩展名则仍由后续校验兜底。
+      url = trimmed
+    }
+    if (!url || !isLocalImage(url)) continue
+    candidates.push({ src: url, descriptor })
+  }
+  return candidates
+}
+
+/** 将本地 `srcset` 候选序列化存入 `data-local-srcset`，供 grant 异步就绪与主题切换时还原。 */
+export function serializeLocalSrcset(candidates: readonly LocalSrcsetCandidate[]): string {
+  return JSON.stringify(candidates)
+}
+
+/** 从 `data-local-srcset` 还原本地 `srcset` 候选列表。 */
+export function deserializeLocalSrcset(raw: string | undefined): LocalSrcsetCandidate[] {
+  if (!raw) return []
+  try {
+    const parsed = JSON.parse(raw) as unknown
+    if (!Array.isArray(parsed)) return []
+    const out: LocalSrcsetCandidate[] = []
+    for (const item of parsed) {
+      if (!item || typeof item !== 'object') continue
+      const src = (item as { src?: unknown }).src
+      const descriptor = (item as { descriptor?: unknown }).descriptor
+      if (typeof src !== 'string' || !isLocalImage(src)) continue
+      if (descriptor !== null && descriptor !== undefined && typeof descriptor !== 'string')
+        continue
+      if (typeof descriptor === 'string' && !SRCSET_DESCRIPTOR_RE.test(descriptor)) continue
+      out.push({ src, descriptor: descriptor ?? null })
+    }
+    return out
+  } catch {
+    return []
+  }
 }
 
 /** Replaces matched backtick code spans with spaces so code examples are not parsed as HTML. */
@@ -267,7 +406,7 @@ export function parseHtmlImages(source: string): ParsedHtmlImage[] {
   while (i < source.length) {
     const lt = source.indexOf('<', i)
     if (lt < 0) break
-    const tag = parseTag(source, lt)
+    const tag = parseHtmlTag(source, lt)
     if (!tag) {
       i = lt + 1
       continue
@@ -284,7 +423,7 @@ export function parseHtmlImages(source: string): ParsedHtmlImage[] {
       continue
     }
     if (SKIP_CONTAINERS.has(tag.tagName)) {
-      if (!tag.selfClosing) i = skipContainer(source, i, tag.tagName)
+      if (!tag.selfClosing) i = skipHtmlContainer(source, i, tag.tagName)
       continue
     }
     if (tag.tagName === 'img') {
@@ -335,7 +474,7 @@ export function isStandaloneHtmlImages(source: string): boolean {
       break
     }
     if (source.slice(i, lt).trim() !== '') return false
-    const tag = parseTag(source, lt)
+    const tag = parseHtmlTag(source, lt)
     if (!tag) return false
     i = tag.end
     if (tag.kind === 'comment') continue
@@ -351,9 +490,45 @@ export function hasHtmlImages(source: string): boolean {
   return isStandaloneHtmlImages(source) || parseHtmlImages(maskCodeSpans(source)).length > 0
 }
 
+/** 提取 HTML 片段中 `<picture>` 内部 `<source srcset="...">` 引用的本地图片路径。 */
+export function parseHtmlPictureSources(source: string): string[] {
+  const paths: string[] = []
+  let pictureDepth = 0
+  let i = 0
+  while (i < source.length) {
+    const lt = source.indexOf('<', i)
+    if (lt < 0) break
+    const tag = parseHtmlTag(source, lt)
+    if (!tag) {
+      i = lt + 1
+      continue
+    }
+    i = tag.end
+    if (tag.kind === 'comment' || tag.kind === 'other') continue
+    if (tag.kind === 'close') {
+      if (tag.tagName === 'picture' && pictureDepth > 0) pictureDepth--
+      continue
+    }
+    if (SKIP_CONTAINERS.has(tag.tagName)) {
+      if (!tag.selfClosing) i = skipHtmlContainer(source, i, tag.tagName)
+      continue
+    }
+    if (tag.tagName === 'picture' && !tag.selfClosing) {
+      pictureDepth++
+      continue
+    }
+    if (tag.tagName === 'source' && pictureDepth > 0) {
+      for (const candidate of parseLocalSrcset(tag.attrs.srcset)) {
+        paths.push(candidate.src)
+      }
+    }
+  }
+  return paths
+}
+
 /**
- * Collects every image source referenced by `content`, including both standard Markdown `image`
- * nodes and local HTML `<img>` elements held in `rawBlock` nodes.
+ * 收集 `content` 引用的全部本地图片路径，包括标准 Markdown `image` 节点、
+ * `rawBlock` 中的本地 HTML `<img>` 以及 `<picture><source srcset>` 候选路径。
  */
 export function collectReaderImages(content: JSONContent, out: string[] = []): string[] {
   if (content.type === 'image' && typeof content.attrs?.src === 'string') {
@@ -362,6 +537,9 @@ export function collectReaderImages(content: JSONContent, out: string[] = []): s
     const kind = String(content.attrs.kind ?? '')
     if (!NON_IMAGE_RAW_KINDS.has(kind)) {
       const text = kind === 'HTMLBlock' ? content.attrs.source : maskCodeSpans(content.attrs.source)
+      for (const src of parseHtmlPictureSources(text)) {
+        out.push(src)
+      }
       for (const img of parseHtmlImages(text)) {
         if (isLocalImage(img.src)) out.push(img.src)
       }
@@ -383,7 +561,7 @@ function applyImageDimensions(
   img.style.objectFit = style?.objectFit ?? ''
 }
 
-function applyGrantedHtmlImage(img: HTMLImageElement, grant: MediaGrant | undefined): void {
+export function applyGrantedHtmlImage(img: HTMLImageElement, grant: MediaGrant | undefined): void {
   const width = parseImageDimension(img.dataset.imgWidth)
   const rawHeight = parseImageDimension(img.dataset.imgHeight)
   const height = rawHeight?.unit === 'px' ? rawHeight : null
@@ -401,12 +579,14 @@ function applyGrantedHtmlImage(img: HTMLImageElement, grant: MediaGrant | undefi
   }
 }
 
-function createLocalHtmlImage(
-  parsed: ParsedHtmlImage,
+/** 根据已解析的 grant 与目标文档实例构造本地安全 `<img>` 元素（不直接暴露未授权路径）。 */
+export function createLocalHtmlImage(
+  parsed: Pick<ParsedHtmlImage, 'src' | 'alt' | 'title' | 'width' | 'height'>,
   granted: ReadonlyMap<string, MediaGrant>,
   inline: boolean,
+  doc: Document = document,
 ): HTMLImageElement {
-  const img = document.createElement('img')
+  const img = doc.createElement('img')
   img.dataset.localSrc = parsed.src
   if (parsed.width) img.dataset.imgWidth = parsed.width.css
   if (parsed.height) img.dataset.imgHeight = parsed.height.css
@@ -501,12 +681,83 @@ export function replaceInlineHtmlImages(
   }
 }
 
-/** Applies newly resolved local image grants to every rendered HTML `<img>` inside `root`. */
+/** 读取当前文档主题（用于 `<picture><source media="(prefers-color-scheme: ...)">` 同步）。 */
+function currentHtmlTheme(): HtmlTheme {
+  return typeof document !== 'undefined' && document.documentElement?.dataset?.theme === 'dark'
+    ? 'dark'
+    : 'light'
+}
+
+/** 同步单个 `<picture>` 内的所有本地 `<source>` 与兜底 `<img>`，按应用主题精确切换已授权源。 */
+export function syncGrantedPicture(
+  picture: HTMLElement,
+  granted: ReadonlyMap<string, MediaGrant>,
+  activeTheme: HtmlTheme = currentHtmlTheme(),
+): void {
+  let matchedSchemeGrant: MediaGrant | undefined
+  let fallbackSourceGrant: MediaGrant | undefined
+
+  for (const source of picture.querySelectorAll<HTMLSourceElement>('source[data-local-srcset]')) {
+    const candidates = deserializeLocalSrcset(source.dataset.localSrcset)
+    const grantedParts: string[] = []
+    let firstGrant: MediaGrant | undefined
+    for (const candidate of candidates) {
+      const grant = granted.get(candidate.src)
+      if (!grant) continue
+      if (!firstGrant) firstGrant = grant
+      grantedParts.push(candidate.descriptor ? `${grant.url} ${candidate.descriptor}` : grant.url)
+    }
+
+    const scheme = source.dataset.colorScheme
+    if (scheme === 'dark' || scheme === 'light') {
+      if (scheme === activeTheme && grantedParts.length > 0) {
+        source.setAttribute('media', 'all')
+        source.setAttribute('srcset', grantedParts.join(', '))
+        if (!matchedSchemeGrant) matchedSchemeGrant = firstGrant
+      } else {
+        source.setAttribute('media', 'not all')
+        source.removeAttribute('srcset')
+      }
+      continue
+    }
+
+    const originalMedia = source.dataset.sourceMedia
+    if (originalMedia) {
+      source.setAttribute('media', originalMedia)
+    } else {
+      source.removeAttribute('media')
+    }
+    if (grantedParts.length > 0) {
+      source.setAttribute('srcset', grantedParts.join(', '))
+      if (!fallbackSourceGrant) fallbackSourceGrant = firstGrant
+    } else {
+      source.removeAttribute('srcset')
+    }
+  }
+
+  for (const img of picture.querySelectorAll<HTMLImageElement>('img[data-local-src]')) {
+    const written = img.dataset.localSrc ?? ''
+    const ownGrant = granted.get(written)
+    // 当主题命中的 <source> 已授权时优先同步其 grant，避免 <img src> 缺失触发 :not([src]) 隐藏或错用非当前主题尺寸。
+    applyGrantedHtmlImage(img, matchedSchemeGrant ?? ownGrant ?? fallbackSourceGrant)
+  }
+}
+
+/** 将最新解析完成的本地图片 grant 与应用主题同步应用到 `root` 内的全部 HTML 图片与 `<picture>` 源。 */
 export function syncGrantedHtmlImages(
   root: ParentNode,
   granted: ReadonlyMap<string, MediaGrant>,
+  activeTheme: HtmlTheme = currentHtmlTheme(),
 ): void {
+  const handledImgs = new Set<HTMLImageElement>()
+  for (const picture of root.querySelectorAll<HTMLElement>('picture')) {
+    syncGrantedPicture(picture, granted, activeTheme)
+    for (const img of picture.querySelectorAll<HTMLImageElement>('img[data-local-src]')) {
+      handledImgs.add(img)
+    }
+  }
   for (const img of root.querySelectorAll<HTMLImageElement>('img[data-local-src]')) {
+    if (handledImgs.has(img)) continue
     const written = img.dataset.localSrc ?? ''
     applyGrantedHtmlImage(img, granted.get(written))
   }

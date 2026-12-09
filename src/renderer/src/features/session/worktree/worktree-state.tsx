@@ -85,6 +85,8 @@ export function WorktreeState({
     case 'missing':
     case 'removed':
       return <MissingRow branch={worktree.branch} missing={worktree.state === 'missing'} />
+    case 'gone':
+      return <GoneRow />
     default:
       return null
   }
@@ -240,6 +242,23 @@ function MissingRow({ branch, missing }: { branch: string; missing: boolean }) {
         />
       }
       hint={`${title} · ${t('worktree.recreate', { branch }).replace('<branch/>', branch)}`}
+    />
+  )
+}
+
+function GoneRow() {
+  const { t } = useTranslation('session')
+  const title = t('worktree.goneTitle')
+  const note = t('worktree.goneRecreate')
+  return (
+    <StateRow
+      tone="neutral"
+      live
+      data-state="worktree-gone"
+      mark={<Glyph icon={InformationCircleIcon} size={15} />}
+      title={title}
+      note={note}
+      hint={`${title} · ${note}`}
     />
   )
 }
