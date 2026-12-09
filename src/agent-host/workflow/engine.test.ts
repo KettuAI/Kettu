@@ -475,6 +475,7 @@ async function harness(
   return {
     engine,
     library,
+    workflowIds,
     store,
     created,
     sent,
@@ -2871,6 +2872,154 @@ steps:
       state: 'working',
       pickedBy: { kind: 'default_pinned' },
     })
+  })
+
+  it('locks every unpinned step across the whole task when stepModel is locked, overriding Auto, role and reviewOf (#4621)', async () => {
+    const ROLE_AND_REVIEW = `format: 1
+name: Locked Flow
+steps:
+  - id: plan
+    name: Plan
+    role: architect
+    prompt: Plan it.
+    outcomes:
+      - name: Done
+        to: build
+  - id: build
+    name: Build
+    prompt: Build it.
+    outcomes:
+      - name: Done
+        to: review
+  - id: review
+    name: Review
+    review_of: build
+    prompt: Review it.
+    outcomes:
+      - name: Done
+        end: done
+`
+    const h = await harness({
+      workflows: { locked: ROLE_AND_REVIEW },
+      agents: [
+        agent('claude-code', ['opus', 'sonnet']),
+        agent('codex', ['gpt-5.4'], {
+          models: [
+            {
+              value: 'gpt-5.4',
+              name: 'gpt-5.4',
+              note: null,
+              efforts: ['low', 'medium', 'high', 'xhigh'],
+            },
+          ],
+        }),
+      ],
+      defaultStepAgent: () => ({ mode: 'auto' }),
+    })
+
+    const lockedPolicy = {
+      mode: 'locked' as const,
+      pick: { agentId: 'codex' as const, model: 'gpt-5.4', effort: 'xhigh' },
+    }
+    const task = await h.engine.start(
+      {
+        projectPath: '/repo',
+        workflowId: h.workflowIds.locked!,
+        text: 'Lock all steps',
+        pace: 'balanced',
+        agentId: 'claude-code',
+        options: { model: 'opus' },
+        stepModel: lockedPolicy,
+      },
+      { sessionId: 'main-chat' },
+    )
+    await h.settle()
+
+    // 第 1 步虽带有 role 且发起会话是 claude-code，仍严格执行锁定的 codex/gpt-5.4/xhigh。
+    expect(h.created[0]).toMatchObject({
+      agentId: 'codex',
+      options: { model: 'gpt-5.4', effort: 'xhigh' },
+    })
+    expect(h.engine.get(task.id).stepModel).toEqual(lockedPolicy)
+
+    // 第 1 步汇报后无需 pick_step_agents，直接以锁定模型启动第 2 步。
+    const r1 = await h.engine.report(h.sessionOf(task.id, 'plan'), done)
+    expect(r1.accepted).toBe(true)
+    expect(r1.next).toEqual({ kind: 'start', steps: ['build'] })
+    await h.settle()
+    expect(h.created[1]).toMatchObject({
+      agentId: 'codex',
+      options: { model: 'gpt-5.4', effort: 'xhigh' },
+    })
+
+    // 即使第 3 步带 review_of: build，显式全流程锁模也不应私自改换其他模型。
+    const r2 = await h.engine.report(h.sessionOf(task.id, 'build'), done)
+    expect(r2.accepted).toBe(true)
+    expect(r2.next).toEqual({ kind: 'start', steps: ['review'] })
+    await h.settle()
+    expect(h.created[2]).toMatchObject({
+      agentId: 'codex',
+      options: { model: 'gpt-5.4', effort: 'xhigh' },
+    })
+
+    // 验证持久化恢复后 stepModel 完整保留，且单步 task pin 仍可覆盖特定步骤。
+    const stored = [...h.store.values()]
+    expect(stored[0]?.stepModel).toEqual(lockedPolicy)
+    expect(taskRecordOf(stored[0])?.stepModel).toEqual(lockedPolicy)
+
+    // 同时验证自定义/中转模型 ID 与 effort 在 locked 策略下全链路原样透传。
+    const customTask = await h.engine.start({
+      projectPath: '/repo',
+      workflowId: h.workflowIds.locked!,
+      text: 'Custom model lock',
+      pace: 'balanced',
+      agentId: 'claude-code',
+      options: {},
+      stepModel: {
+        mode: 'locked',
+        pick: { agentId: 'codex', model: 'relay/gpt-custom-pro', effort: 'xhigh' },
+      },
+      pins: {
+        build: { agentId: 'claude-code', model: 'sonnet', effort: null },
+      },
+    })
+    await h.settle()
+    expect(h.created.at(-1)).toMatchObject({
+      agentId: 'codex',
+      options: { model: 'relay/gpt-custom-pro', effort: 'xhigh' },
+    })
+    const cr1 = await h.engine.report(h.sessionOf(customTask.id, 'plan'), done)
+    expect(cr1.next).toEqual({ kind: 'start', steps: ['build'] })
+    await h.settle()
+    // 单步显式 Pin 优先级高于任务级锁定模型。
+    expect(h.created.at(-1)).toMatchObject({
+      agentId: 'claude-code',
+      options: { model: 'sonnet' },
+    })
+  })
+
+  it('overrides host pinned/session default back to Auto when task stepModel is auto (#4621)', async () => {
+    const h = await harness({
+      workflows: { parallel: PARALLEL },
+      agents: [agent('claude-code', ['opus', 'sonnet']), agent('codex', ['gpt'])],
+      defaultStepAgent: () => ({ mode: 'pinned', agentId: 'codex', model: 'gpt' }),
+    })
+
+    const task = await h.engine.start({
+      projectPath: '/repo',
+      workflowId: h.workflowIds.parallel!,
+      text: 'Force auto',
+      pace: 'balanced',
+      agentId: 'claude-code',
+      options: { model: 'opus' },
+      stepModel: { mode: 'auto' },
+    })
+    await h.settle()
+
+    expect(h.created[0]).toMatchObject({ agentId: 'claude-code', options: { model: 'opus' } })
+    const reported = await h.engine.report(h.sessionOf(task.id, 'split'), done)
+    expect(reported.accepted).toBe(true)
+    expect(reported.next).toEqual({ kind: 'pick', steps: ['front', 'back'] })
   })
 })
 

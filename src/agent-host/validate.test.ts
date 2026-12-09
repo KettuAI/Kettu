@@ -2884,6 +2884,81 @@ describe('worktree requests', () => {
     }
   })
 
+  it('validates optional stepModel on tasks.start and workflows.answerSuggestion (#4621)', () => {
+    const locked = {
+      mode: 'locked',
+      pick: { agentId: 'codex', model: ' gpt-5.4 ', effort: ' high ' },
+    }
+    const expectedLocked = {
+      mode: 'locked',
+      pick: { agentId: 'codex', model: 'gpt-5.4', effort: 'high' },
+    }
+
+    expect(
+      posix['tasks.start']({
+        projectPath: '/repo',
+        workflowId: 'reviewed',
+        text: 'Ship feature',
+        pace: 'balanced',
+        agentId: 'codex',
+        stepModel: { mode: 'auto' },
+      }),
+    ).toMatchObject({ stepModel: { mode: 'auto' } })
+    expect(
+      posix['tasks.start']({
+        projectPath: '/repo',
+        workflowId: 'reviewed',
+        text: 'Ship feature',
+        pace: 'balanced',
+        agentId: 'codex',
+        stepModel: locked,
+      }),
+    ).toMatchObject({ stepModel: expectedLocked })
+
+    expect(
+      posix['workflows.answerSuggestion']({
+        id: 'wfs-aaaaaaaaaaaa',
+        answer: 'start',
+        stepModel: { mode: 'auto' },
+      }),
+    ).toMatchObject({ stepModel: { mode: 'auto' } })
+    expect(
+      posix['workflows.answerSuggestion']({
+        id: 'wfs-aaaaaaaaaaaa',
+        answer: 'start',
+        stepModel: locked,
+      }),
+    ).toMatchObject({ stepModel: expectedLocked })
+
+    for (const bad of [
+      null,
+      'auto',
+      { mode: 'session' },
+      { mode: 'locked' },
+      { mode: 'locked', pick: null },
+      { mode: 'locked', pick: { agentId: 'unknown', model: 'x', effort: null } },
+      { mode: 'locked', pick: { agentId: 'codex', model: '   ', effort: null } },
+    ]) {
+      rejects(() =>
+        posix['tasks.start']({
+          projectPath: '/repo',
+          workflowId: 'reviewed',
+          text: 'Ship feature',
+          pace: 'balanced',
+          agentId: 'codex',
+          stepModel: bad,
+        }),
+      )
+      rejects(() =>
+        posix['workflows.answerSuggestion']({
+          id: 'wfs-aaaaaaaaaaaa',
+          answer: 'start',
+          stepModel: bad,
+        }),
+      )
+    }
+  })
+
   it('validates workflows.save and optional pace / autoAgent on tasks.start', () => {
     expect(
       posix['workflows.save']({

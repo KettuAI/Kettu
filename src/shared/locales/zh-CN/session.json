@@ -1905,6 +1905,17 @@
       "firstRun": "第一次用，估不出时间",
       "about": "大约 {{time}}",
       "autoModel": "Auto · 按需求选模型",
+      "lockedModelBadge": "锁定 · {{target}}",
+      "lockedModelEmpty": "锁定 · 选择模型",
+      "modelPicker": {
+        "label": "步骤模型策略",
+        "auto": "Auto",
+        "locked": "锁定模型",
+        "autoHint": "各步骤按需求自动挑选智能体与模型。",
+        "lockedHint": "全流程各步骤默认使用此处锁定的智能体、模型与思考层级，覆盖自动选模。",
+        "agentLabel": "智能体、模型与思考层级",
+        "customModelPlaceholder": "自定义模型 ID（可选）"
+      },
       "usesMore": "比直接做多用一些额度",
       "usesMuchMore": "比直接做多用不少额度",
       "worktree": "新工作树",

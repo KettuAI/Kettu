@@ -35,7 +35,7 @@ import {
 import { parseDiscoveryEvent } from '@shared/remote/discovery'
 import type { TerminalEvent } from '@shared/terminal-host'
 import { copyPath } from '@renderer/lib/copy-path'
-import { useWebHostStore, type WebHost } from '@renderer/stores/web-host'
+import { reduceWebHost, useWebHostStore, type WebHost } from '@renderer/stores/web-host'
 import { devicePlatform, pageAddress } from './browser-env'
 import { exportAs } from './exports'
 import { closeFrame, exportFiles, openFrame } from './frames'
@@ -166,32 +166,7 @@ export interface WebHostContext {
 
 /** The host as Settings shows it, once the link's state changed to `state` at `now`. */
 export function webHost(previous: WebHost, state: LinkState, now: number): WebHost {
-  switch (state.kind) {
-    case 'connecting':
-      return previous
-    case 'connected': {
-      const { host, device } = state.welcome
-      return {
-        ...previous,
-        name: host.name,
-        platform: host.platform,
-        version: host.version,
-        connection: previous.address
-          ? { state: 'online', address: previous.address }
-          : { state: 'online', relay: relayUrl },
-        lastOnlineAt: now,
-        device: { id: device.id, name: device.name },
-      }
-    }
-    case 'reconnecting':
-      return {
-        ...previous,
-        connection: { state: 'offline' },
-        lastOnlineAt: previous.connection.state === 'online' ? now : previous.lastOnlineAt,
-      }
-    case 'stopped':
-      return { ...previous, connection: { state: 'stopped', reason: state.reason } }
-  }
+  return reduceWebHost(previous, state, now, relayUrl)
 }
 
 function askPath(

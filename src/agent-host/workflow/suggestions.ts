@@ -26,6 +26,7 @@ import {
   type SuggestionAnswer,
   type SuggestionFacts,
   type TaskStart,
+  type TaskStepModelPolicy,
   type TaskView,
   type Workflow,
   type WorkflowEntry,
@@ -56,6 +57,7 @@ type First = {
   agentId?: AgentId
   options?: Record<string, string | boolean>
   permissionMode?: WorkflowPermissionMode | 'inherit'
+  stepModel?: TaskStepModelPolicy
   language?: string
 }
 
@@ -1056,8 +1058,15 @@ export class WorkflowSuggestions {
   private async startTask(id: string, record: SuggestionRecord, first: First): Promise<string> {
     const projectPath = this.deps.sessions.projectOf(record.sessionId)
     if (!projectPath) throw notFound(t('workflow.noProject'))
-    const agentId = first.agentId ?? this.deps.sessions.agentOf(record.sessionId) ?? record.agentId
-    const inherited = (await this.deps.sessions.optionsOf?.(record.sessionId, agentId)) ?? {}
+    const lockedPick = first.stepModel?.mode === 'locked' ? first.stepModel.pick : null
+    const agentId =
+      lockedPick?.agentId ??
+      first.agentId ??
+      this.deps.sessions.agentOf(record.sessionId) ??
+      record.agentId
+    const inherited = lockedPick
+      ? {}
+      : ((await this.deps.sessions.optionsOf?.(record.sessionId, agentId)) ?? {})
     const options = mergeWorkflowOptions(null, agentId, inherited, first.options ?? {})
     const params = {
       projectPath,
@@ -1068,6 +1077,7 @@ export class WorkflowSuggestions {
       agentId,
       options,
       ...(first.permissionMode ? { permissionMode: first.permissionMode } : {}),
+      ...(first.stepModel ? { stepModel: first.stepModel } : {}),
       ...(first.language ? { language: first.language } : {}),
     }
     const from = { sessionId: record.sessionId }

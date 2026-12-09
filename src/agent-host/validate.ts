@@ -163,6 +163,7 @@ import {
   isPace,
   isStepPick,
   type StepPick,
+  type TaskStepModelPolicy,
 } from '@shared/workflow'
 import type { ClockRequest, ClockZone } from '@shared/usage'
 import {
@@ -864,6 +865,29 @@ function optionalWorkflowPermissionMode(o: Fields): WorkflowPermissionMode | 'in
   throw invalidParams('permissionMode must be inherit, ask, accept-edits, auto or full-access')
 }
 
+function optionalTaskStepModelPolicy(o: Fields): TaskStepModelPolicy | undefined {
+  const value = o.stepModel
+  if (value === undefined) return undefined
+  const policy = fields(value)
+  if (policy.mode === 'auto') return { mode: 'auto' }
+  if (policy.mode === 'locked') {
+    const pick = stepPickOf(policy.pick)
+    if (!pick) throw invalidParams('stepModel.pick must name an agent, model and effort')
+    if (pick.model !== null && pick.model.trim() === '') {
+      throw invalidParams('stepModel.pick.model must not be empty')
+    }
+    return {
+      mode: 'locked',
+      pick: {
+        ...pick,
+        model: pick.model !== null ? pick.model.trim() : null,
+        effort: pick.effort !== null ? pick.effort.trim() || null : null,
+      },
+    }
+  }
+  throw invalidParams('stepModel must be { mode: "auto" } or { mode: "locked", pick }')
+}
+
 function taskStart(value: unknown, platform: Platform): HostParams<'tasks.start'> {
   const o = fields(value)
   const pace = o.pace === undefined ? 'balanced' : o.pace
@@ -872,6 +896,7 @@ function taskStart(value: unknown, platform: Platform): HostParams<'tasks.start'
   const paceReason = optionalNote(o, 'paceReason', PICK_REASON_CHARS)
   const from = o.from === undefined ? undefined : { sessionId: sessionId(fields(o.from)) }
   const permissionMode = optionalWorkflowPermissionMode(o)
+  const stepModel = optionalTaskStepModelPolicy(o)
   const language = optionalLanguageTag(o)
   const autoAgent = optionalFlag(o, 'autoAgent')
   return {
@@ -885,6 +910,7 @@ function taskStart(value: unknown, platform: Platform): HostParams<'tasks.start'
     ...(autoAgent === undefined ? {} : { autoAgent }),
     options: configValues(o.options ?? {}),
     ...(permissionMode === undefined ? {} : { permissionMode }),
+    ...(stepModel === undefined ? {} : { stepModel }),
     ...(o.pins === undefined ? {} : { pins: stepPicks(o.pins) }),
     ...(o.worktree === undefined ? {} : { worktree: worktreeRequest(o.worktree, platform) }),
     ...(from ? { from } : {}),
@@ -914,6 +940,7 @@ function answerSuggestion(value: unknown): HostParams<'workflows.answerSuggestio
     throw invalidParams('answer must be start, decline, another, reconsider, save or not_save')
   }
   const permissionMode = optionalWorkflowPermissionMode(o)
+  const stepModel = optionalTaskStepModelPolicy(o)
   const language = optionalLanguageTag(o)
   return {
     id: suggestionId(o),
@@ -921,6 +948,7 @@ function answerSuggestion(value: unknown): HostParams<'workflows.answerSuggestio
     ...(o.agentId === undefined ? {} : { agentId: agentId(o) }),
     ...(o.options === undefined ? {} : { options: configValues(o.options) }),
     ...(permissionMode === undefined ? {} : { permissionMode }),
+    ...(stepModel === undefined ? {} : { stepModel }),
     ...(language === undefined ? {} : { language }),
   }
 }

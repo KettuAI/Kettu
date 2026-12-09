@@ -8641,7 +8641,7 @@ export class AgentHost {
         text: await this.workflowSuggestions.file(id),
       }),
       'workflows.answerSuggestion': async (
-        { id, answer, agentId, options, permissionMode, language },
+        { id, answer, agentId, options, permissionMode, stepModel, language },
         { device },
       ) => {
         const from = fromDevice(device)
@@ -8651,6 +8651,7 @@ export class AgentHost {
               ...(agentId ? { agentId } : {}),
               ...(options ? { options } : {}),
               ...(permissionMode ? { permissionMode } : {}),
+              ...(stepModel ? { stepModel } : {}),
               ...(language ? { language } : {}),
             }
             const { view, done } = await this.workflowSuggestions.start(id, first, from)

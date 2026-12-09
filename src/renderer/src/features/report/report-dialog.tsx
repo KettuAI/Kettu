@@ -34,7 +34,13 @@ import { signIn, useAccountStore } from '@renderer/stores/account'
 import { agentName } from '@renderer/stores/agents'
 import { useHostCloudOff } from '@renderer/stores/host-scope'
 import { useOtherHost } from '@renderer/stores/hosts'
-import { closeReport, useReportStore, type ReportDialog as Opened } from '@renderer/stores/report'
+import {
+  closeReport,
+  isReportSaveOnly,
+  useReportStore,
+  type ReportDialog as Opened,
+} from '@renderer/stores/report'
+import { useWebHostStore } from '@renderer/stores/web-host'
 import { answerReportEntry, NOT_SUBMITTED, prepare, submit, type Bundle } from './report-flow'
 import { reportPrefill, type PrefillText } from './report-prefill'
 
@@ -126,9 +132,19 @@ function ReportForm({ dialog }: { dialog: Opened }) {
   const local = dialog.hostId === null && !isWeb
   const signedIn = useAccountStore((s) => s.status?.state === 'signed-in')
   const signingIn = useAccountStore((s) => s.status?.state === 'signing-in')
+  const webHostAccount = useWebHostStore((s) => s.host?.account)
   // When the target host turned Kettu cloud off, reports are only saved: nothing goes to Kettu.
   const cloudOff = useHostCloudOff(dialog.hostId)
   const mustSignIn = local && !signedIn && !cloudOff
+  const webSaveOnly =
+    isWeb &&
+    isReportSaveOnly({
+      hostId: dialog.hostId,
+      isWeb,
+      cloudOff,
+      localSignedIn: signedIn,
+      webHostAccount,
+    })
   const latest = useRef<PreparedReport | null>(null)
   useEffect(() => {
     latest.current = prepared?.report ?? null
@@ -345,7 +361,7 @@ function ReportForm({ dialog }: { dialog: Opened }) {
           {t('viewContents')}
         </Button>
         <span className="flex-1" />
-        {!cloudOff && (
+        {!cloudOff && !webSaveOnly && (
           <Button
             type="button"
             variant="outline"

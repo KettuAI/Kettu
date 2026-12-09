@@ -2,6 +2,7 @@ import { create } from 'zustand'
 import type { Platform } from '@shared/platform'
 import type { HostInfo } from '@shared/remote/host-admin'
 import type { ClientRelayNodes, HostConnection } from '@shared/remote/hosts'
+import type { LinkState } from '@shared/remote/link'
 import type { DirectAddress } from '@shared/remote/protocol'
 
 // The host the web client connects to, the one that served its page, as Settings shows it. The web
@@ -22,6 +23,8 @@ export interface WebHost {
   lastOnlineAt: number | null
   /** This browser on the host: its id there once welcomed, and the name the host lists it by. */
   device: { id: string | null; name: string }
+  /** 所连主机登录的 Kettu 云账号 ID；未登录为 null，首次握手完成前为 undefined。 */
+  account?: string | null
 }
 
 /** What this browser can do about the host, which the web client's entry provides. */
@@ -69,3 +72,39 @@ export const useWebHostStore = create<WebHostStore>()(() => ({
   setRelayPreference: null,
   measureRelays: null,
 }))
+
+/** 根据远端连接状态更新 WebHost 快照（纯函数，含握手 `welcome.account` 登录态同步）。 */
+export function reduceWebHost(
+  previous: WebHost,
+  state: LinkState,
+  now: number,
+  relay: string,
+): WebHost {
+  switch (state.kind) {
+    case 'connecting':
+      return previous
+    case 'connected': {
+      const { host, device, account } = state.welcome
+      return {
+        ...previous,
+        name: host.name,
+        platform: host.platform,
+        version: host.version,
+        connection: previous.address
+          ? { state: 'online', address: previous.address }
+          : { state: 'online', relay },
+        lastOnlineAt: now,
+        device: { id: device.id, name: device.name },
+        account: account ?? null,
+      }
+    }
+    case 'reconnecting':
+      return {
+        ...previous,
+        connection: { state: 'offline' },
+        lastOnlineAt: previous.connection.state === 'online' ? now : previous.lastOnlineAt,
+      }
+    case 'stopped':
+      return { ...previous, connection: { state: 'stopped', reason: state.reason } }
+  }
+}
