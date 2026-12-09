@@ -508,6 +508,164 @@ describe('sessions store indexing and deduplication', () => {
     settleAfterEvent(false)
     expect(useSessionsStore.getState().byId).toEqual({})
   })
+
+  it('incrementally updates activityTree for bot_main running/ready/closed transitions and clears on archive/delete (#4705)', () => {
+    const store = useSessionsStore.getState()
+    const unrelated = makeSummary('u-other', { projectPath: '/proj/other', updatedAt: 10 })
+    const botMain = makeSummary('bm-1', {
+      origin: 'bot_main',
+      projectPath: '/userData/bots/bot-1/workspace',
+      status: 'running',
+      updatedAt: 100,
+      bot: { botId: 'bot-1', role: 'main', botName: 'Dev' },
+    })
+
+    store.setAll([unrelated, botMain])
+    const initialById = useSessionsStore.getState().byId
+    // 预热 SessionIndex 与 activityTree 缓存，确保后续 upsert 命中增量更新快路径。
+    const unrelatedBefore = projectSummaries(initialById, '/proj/other')
+    const initialActivity = activeActivityTree(initialById)
+    expect(initialActivity.map((n) => n.summary.id)).toEqual(['bm-1'])
+    expect(initialActivity[0]?.running).toBe(true)
+
+    // running -> ready（attention 保持 none）：命中增量路径，移除活动根并失效 activityTree 缓存。
+    store.upsert({ ...botMain, status: 'ready', updatedAt: 110 })
+    const afterReady = useSessionsStore.getState().byId
+    expect(projectSummaries(afterReady, '/proj/other')).toBe(unrelatedBefore)
+    expect(activeActivityTree(afterReady)).toEqual([])
+
+    // ready -> running（反向增量切换）：重新纳入 activityRoots 并重建 activityTree。
+    store.upsert({ ...botMain, status: 'running', updatedAt: 120 })
+    const afterRestart = useSessionsStore.getState().byId
+    expect(projectSummaries(afterRestart, '/proj/other')).toBe(unrelatedBefore)
+    const restartedActivity = activeActivityTree(afterRestart)
+    expect(restartedActivity.map((n) => n.summary.id)).toEqual(['bm-1'])
+    expect(restartedActivity[0]?.running).toBe(true)
+
+    // running 期间心跳更新标题：activityTree 缓存必须失效并返回最新节点快照。
+    store.upsert({ ...botMain, status: 'running', title: 'Updated bot chat', updatedAt: 130 })
+    const afterTick = useSessionsStore.getState().byId
+    expect(projectSummaries(afterTick, '/proj/other')).toBe(unrelatedBefore)
+    expect(activeActivityTree(afterTick)[0]?.summary.title).toBe('Updated bot chat')
+
+    // running -> closed：同样走增量路径并清除运行态残留。
+    store.upsert({ ...botMain, status: 'closed', title: 'Updated bot chat', updatedAt: 140 })
+    const afterClosed = useSessionsStore.getState().byId
+    expect(projectSummaries(afterClosed, '/proj/other')).toBe(unrelatedBefore)
+    expect(activeActivityTree(afterClosed)).toEqual([])
+
+    // 归档（upsert 标记 archivedAt 与乐观 archiveNow）后立即从 activityTree 移除。
+    store.upsert({ ...botMain, status: 'running', updatedAt: 150 })
+    expect(activeActivityTree(useSessionsStore.getState().byId).map((n) => n.summary.id)).toEqual([
+      'bm-1',
+    ])
+    store.upsert({ ...botMain, status: 'running', archivedAt: 160, updatedAt: 160 })
+    expect(activeActivityTree(useSessionsStore.getState().byId)).toEqual([])
+
+    // 取消归档恢复后，验证乐观 archiveNow 归档与回滚语义。
+    store.upsert({ ...botMain, status: 'running', archivedAt: null, updatedAt: 170 })
+    expect(activeActivityTree(useSessionsStore.getState().byId).map((n) => n.summary.id)).toEqual([
+      'bm-1',
+    ])
+    const settleArchiveRollback = store.archiveNow('bm-1')
+    expect(activeActivityTree(useSessionsStore.getState().byId)).toEqual([])
+    settleArchiveRollback(false)
+    expect(activeActivityTree(useSessionsStore.getState().byId).map((n) => n.summary.id)).toEqual([
+      'bm-1',
+    ])
+    const settleArchiveConfirm = store.archiveNow('bm-1')
+    expect(activeActivityTree(useSessionsStore.getState().byId)).toEqual([])
+    settleArchiveConfirm(true)
+    expect(activeActivityTree(useSessionsStore.getState().byId)).toEqual([])
+
+    // 删除（乐观 deleteNow 与 remove）后从 activityTree 移除。
+    store.upsert({ ...botMain, status: 'running', archivedAt: null, updatedAt: 180 })
+    expect(activeActivityTree(useSessionsStore.getState().byId).map((n) => n.summary.id)).toEqual([
+      'bm-1',
+    ])
+    const settleDeleteRollback = store.deleteNow('bm-1')
+    expect(activeActivityTree(useSessionsStore.getState().byId)).toEqual([])
+    settleDeleteRollback(false)
+    expect(activeActivityTree(useSessionsStore.getState().byId).map((n) => n.summary.id)).toEqual([
+      'bm-1',
+    ])
+    store.remove('bm-1')
+    expect(activeActivityTree(useSessionsStore.getState().byId)).toEqual([])
+  })
+
+  it('incrementally updates activityTree for bot_work (and nested child) running/ready transitions and archive/delete (#4705)', () => {
+    const store = useSessionsStore.getState()
+    const unrelated = makeSummary('u-other', { projectPath: '/proj/other', updatedAt: 10 })
+    // 具备 lastTurn 的 bot_work 在 running ↔ ready 之间保持 projectListedSession 为 true，必走增量快路径。
+    const botWork = makeSummary('bw-1', {
+      origin: 'bot_work',
+      projectPath: '/proj/a',
+      status: 'running',
+      updatedAt: 200,
+      lastTurn: { reason: 'end_turn', endedAt: 150 },
+      bot: { botId: 'bot-1', role: 'work', botName: 'Dev' },
+    })
+    const workParent = makeSummary('bw-parent', {
+      origin: 'bot_work',
+      projectPath: '/proj/a',
+      status: 'ready',
+      updatedAt: 180,
+      lastTurn: { reason: 'end_turn', endedAt: 180 },
+      bot: { botId: 'bot-1', role: 'work', botName: 'Dev' },
+    })
+    const workChild = makeSummary('bw-child', {
+      origin: 'user',
+      parentId: 'bw-parent',
+      projectPath: '/proj/a',
+      status: 'ready',
+      updatedAt: 185,
+    })
+
+    store.setAll([unrelated, botWork, workParent, workChild])
+    const initialById = useSessionsStore.getState().byId
+    const unrelatedBefore = projectSummaries(initialById, '/proj/other')
+    expect(activeActivityTree(initialById).map((n) => n.summary.id)).toEqual(['bw-1'])
+
+    // bot_work 返工结束：running -> ready 命中增量快路径，正确从 activityTree 移除。
+    store.upsert({ ...botWork, status: 'ready', updatedAt: 210 })
+    const afterWorkReady = useSessionsStore.getState().byId
+    expect(projectSummaries(afterWorkReady, '/proj/other')).toBe(unrelatedBefore)
+    expect(activeActivityTree(afterWorkReady)).toEqual([])
+
+    // bot_work 再次启动：ready -> running 命中增量快路径，重新进入 activityTree。
+    store.upsert({ ...botWork, status: 'running', updatedAt: 220 })
+    const afterWorkRestart = useSessionsStore.getState().byId
+    expect(projectSummaries(afterWorkRestart, '/proj/other')).toBe(unrelatedBefore)
+    expect(activeActivityTree(afterWorkRestart).map((n) => n.summary.id)).toEqual(['bw-1'])
+
+    // 空闲 bot_work 下的子会话从 ready -> running -> ready 增量切换，同步维护根活动状态。
+    store.upsert({ ...workChild, status: 'running', updatedAt: 230 })
+    const afterChildRunning = useSessionsStore.getState().byId
+    expect(projectSummaries(afterChildRunning, '/proj/other')).toBe(unrelatedBefore)
+    expect(
+      activeActivityTree(afterChildRunning)
+        .map((n) => n.summary.id)
+        .sort(),
+    ).toEqual(['bw-1', 'bw-parent'])
+
+    store.upsert({ ...workChild, status: 'ready', updatedAt: 240 })
+    const afterChildReady = useSessionsStore.getState().byId
+    expect(projectSummaries(afterChildReady, '/proj/other')).toBe(unrelatedBefore)
+    expect(activeActivityTree(afterChildReady).map((n) => n.summary.id)).toEqual(['bw-1'])
+
+    // 归档与删除运行中的 bot_work 后立即从 activityTree 移除。
+    store.upsert({ ...botWork, status: 'running', archivedAt: 250, updatedAt: 250 })
+    expect(activeActivityTree(useSessionsStore.getState().byId)).toEqual([])
+
+    store.upsert({ ...botWork, status: 'running', archivedAt: null, updatedAt: 260 })
+    expect(activeActivityTree(useSessionsStore.getState().byId).map((n) => n.summary.id)).toEqual([
+      'bw-1',
+    ])
+    const settleDelete = store.deleteNow('bw-1')
+    expect(activeActivityTree(useSessionsStore.getState().byId)).toEqual([])
+    settleDelete(true)
+    expect(activeActivityTree(useSessionsStore.getState().byId)).toEqual([])
+  })
 })
 
 describe('groupSessionTree', () => {
