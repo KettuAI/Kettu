@@ -33,6 +33,7 @@ import {
 } from './session-header-hooks'
 import {
   HEADER_CHIP_PRIORITY,
+  isCompactBarTier,
   useSessionHeaderLayout,
   type HeaderChipDescriptor,
 } from './session-header-layout'
@@ -325,7 +326,7 @@ export const SessionHeader = memo(function SessionHeader({
     chips: chipDescriptors,
   })
   const visibleChipSet = useMemo(() => new Set(layout.visibleIds), [layout.visibleIds])
-  const compactBar = layout.tier === 'narrow' || layout.tier === 'xs'
+  const compactBar = isCompactBarTier(layout.tier)
 
   return (
     <TopBar
