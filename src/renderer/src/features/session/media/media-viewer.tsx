@@ -725,7 +725,7 @@ function ViewerLayer({ request, closing }: { request: ViewerRequest; closing: bo
               <TooltipContent side="bottom" align="start" className="max-w-md break-all">
                 <span className="flex flex-col gap-0.5">
                   {name}
-                  {facts && <span className="text-background/60 tabular">{facts}</span>}
+                  {facts && <span className="text-tooltip-fg/60 tabular">{facts}</span>}
                 </span>
               </TooltipContent>
             </Tooltip>

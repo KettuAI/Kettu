@@ -289,6 +289,10 @@
   --toast-info: #9ab8da;
   --toast-muted: #8a94a3;
   --elevation-toast: 0 0 0 1px rgb(255 255 255 / 6%), 0 12px 30px -10px rgb(10 16 24 / 50%);
+  /* 悬停提示与划词悬浮条语义色：浅色保持黑底白字，暗色使用深灰浮层、柔和微亮描边与白字。 */
+  --tooltip-bg: #1f1f1f;
+  --tooltip-fg: #ffffff;
+  --tooltip-border: transparent;
 
   /* Lightly raised: each layer is a 1 px ring (in the roles below) and a soft drop, which these
      hold. */
@@ -1092,6 +1096,10 @@
     --media-shade: rgb(10 14 20 / 55%);
     --media-badge: rgb(16 22 30 / 65%);
     --media-overlay: rgb(16 22 30 / 72%);
+    /* 暗色悬停提示与划词悬浮条语义色：深灰浮层 + 柔和微亮描边 + 白字，避免反色刺眼泛白。 */
+    --tooltip-bg: #2c2c30;
+    --tooltip-fg: #f4f4f5;
+    --tooltip-border: rgb(255 255 255 / 14%);
 
     --elevation-popover: 0 12px 28px -10px rgb(0 0 0 / 50%), 0 1px 2px rgb(0 0 0 / 40%);
     --elevation-tray-pop: 0 -14px 32px -12px rgb(0 0 0 / 60%);
@@ -1651,6 +1659,10 @@
   --media-shade: rgb(10 14 20 / 55%);
   --media-badge: rgb(16 22 30 / 65%);
   --media-overlay: rgb(16 22 30 / 72%);
+  /* 暗色悬停提示与划词悬浮条语义色：与 prefers-color-scheme: dark 保持一致。 */
+  --tooltip-bg: #2c2c30;
+  --tooltip-fg: #f4f4f5;
+  --tooltip-border: rgb(255 255 255 / 14%);
 
   --elevation-popover: 0 12px 28px -10px rgb(0 0 0 / 50%), 0 1px 2px rgb(0 0 0 / 40%);
   --elevation-tray-pop: 0 -14px 32px -12px rgb(0 0 0 / 60%);
