@@ -8400,9 +8400,10 @@ export class AgentHost {
         sessions.assertUserWritable(sessionId)
         return this.sessionMcpServer(sessionId, serverId, action)
       },
-      'sessions.rename': ({ sessionId, title }) => {
+      'sessions.rename': async ({ sessionId, title }) => {
         sessions.assertUserWritable(sessionId)
-        return sessions.rename(sessionId, title)
+        sessions.rename(sessionId, title)
+        await this.bots.syncChatRenamedFromSession(sessionId, title)
       },
       'sessions.regenerateTitle': ({ sessionId, language }) => {
         sessions.assertUserWritable(sessionId)
