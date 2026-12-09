@@ -74,8 +74,10 @@ describe('installMenu File submenu new-session commands', () => {
     const newSessionItem = submenu[newSessionIndex]!
     const noProjectItem = submenu[newSessionIndex + 1]!
     expect(newSessionItem.accelerator).toBe('Cmd+N')
+    expect(newSessionItem.registerAccelerator).toBeUndefined()
     expect(noProjectItem.label).toBe('menu.newSessionNoProject')
-    expect(noProjectItem.accelerator).toBe('CmdOrCtrl+Shift+N')
+    expect(noProjectItem.accelerator).toBe('Shift+Cmd+N')
+    expect(noProjectItem.registerAccelerator).toBeUndefined()
 
     newSessionItem.click?.({} as never, undefined, {} as never)
     noProjectItem.click?.({} as never, undefined, {} as never)
@@ -83,6 +85,36 @@ describe('installMenu File submenu new-session commands', () => {
       { kind: 'new-session' },
       { kind: 'new-session-no-project' },
     ])
+  })
+
+  it('syncs custom shortcut overrides to macOS menu accelerators and hands focus-isolated handling to renderer', () => {
+    Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true })
+    installMenu({
+      ...DEPS,
+      shortcuts: () => ({
+        newSession: 'Mod+Shift+E',
+        toggleSidebar: 'Alt+Shift+B',
+        toggleAlwaysOnTop: 'F8',
+      }),
+    })
+
+    const fileMenu = harness.builtTemplate?.find((item) => item.label === 'menu.file')
+    const fileSub = (fileMenu?.submenu ?? []) as MenuItemConstructorOptions[]
+    const newSessionItem = fileSub.find((item) => item.label === 'menu.newSession')
+    expect(newSessionItem?.accelerator).toBe('Shift+Cmd+E')
+    expect(newSessionItem?.registerAccelerator).toBe(false)
+
+    const viewMenu = harness.builtTemplate?.find((item) => item.label === 'menu.view')
+    const viewSub = (viewMenu?.submenu ?? []) as MenuItemConstructorOptions[]
+    const sidebarItem = viewSub.find((item) => item.label === 'menu.toggleSidebar')
+    expect(sidebarItem?.accelerator).toBe('Alt+Shift+B')
+    expect(sidebarItem?.registerAccelerator).toBe(false)
+
+    const windowMenu = harness.builtTemplate?.find((item) => item.label === 'menu.window')
+    const windowSub = (windowMenu?.submenu ?? []) as MenuItemConstructorOptions[]
+    const pinItem = windowSub.find((item) => item.id === 'window.alwaysOnTop')
+    expect(pinItem?.accelerator).toBe('F8')
+    expect(pinItem?.registerAccelerator).toBe(false)
   })
 
   it('clears the application menu on non-macOS platforms', () => {

@@ -20,7 +20,8 @@ import {
   SessionMenuItems,
 } from '@renderer/features/sidebar/session-menu'
 import { runSessionMenuAccelerator } from '@renderer/features/sidebar/session-menu-model'
-import { formatShortcut, isMac } from '@renderer/lib/platform'
+import { isMac } from '@renderer/lib/platform'
+import { useFormattedShortcut } from '@renderer/lib/shortcuts'
 import { cn } from '@renderer/lib/utils'
 import { useDevicesStore } from '@renderer/stores/devices'
 import { useBrowserStore } from '@renderer/stores/browser'
@@ -195,6 +196,7 @@ function useBarTools({
     }
     toggleSidePane(panel, id, true)
   }
+  const swarmShortcut = useFormattedShortcut('toggleSwarm')
   const tools: Tool[] = []
   if (swarm.hasSwarm && sessionId) {
     const activeCount = swarm.snapshot
@@ -208,7 +210,7 @@ function useBarTools({
       label: [
         t('headerTools.swarm'),
         activeCount > 0 ? t('surfaces.swarmLive', { count: activeCount }) : null,
-        formatShortcut('Alt+S'),
+        swarmShortcut,
       ]
         .filter(Boolean)
         .join(' \u00b7 '),

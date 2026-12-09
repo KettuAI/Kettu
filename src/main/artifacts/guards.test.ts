@@ -243,4 +243,34 @@ describe('forwardedKey', () => {
       forwardedKey(keyInput({ key: 'N', code: 'KeyN', meta: true, shift: true }), 'darwin'),
     ).toBeNull()
   })
+
+  it('forwards overridden custom shortcuts dynamically across platforms', () => {
+    const overrides = {
+      newSession: 'Mod+Shift+E',
+      searchSessions: 'Alt+Shift+K',
+    }
+    // macOS 上自定义后的菜单项由渲染进程接管，Artifact 帧需转发新按键并放行旧按键。
+    expect(
+      forwardedKey(
+        keyInput({ key: 'E', code: 'KeyE', meta: true, shift: true }),
+        'darwin',
+        overrides,
+      ),
+    ).toMatchObject({ code: 'KeyE', metaKey: true, shiftKey: true })
+    expect(
+      forwardedKey(keyInput({ key: 'n', code: 'KeyN', meta: true }), 'darwin', overrides),
+    ).toBeNull()
+
+    // Windows 上自定义后的搜索快捷键同样应转发，旧的 Ctrl+N 不再被 newSession 转发。
+    expect(
+      forwardedKey(
+        keyInput({ key: 'K', code: 'KeyK', alt: true, shift: true }),
+        'win32',
+        overrides,
+      ),
+    ).toMatchObject({ code: 'KeyK', altKey: true, shiftKey: true })
+    expect(
+      forwardedKey(keyInput({ key: 'n', code: 'KeyN', control: true }), 'win32', overrides),
+    ).toBeNull()
+  })
 })

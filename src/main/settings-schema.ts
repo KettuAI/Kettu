@@ -83,6 +83,13 @@ import {
 } from '@shared/settings'
 import { isComputerApp, isStopShortcut } from '@shared/computer-use'
 import {
+  CUSTOMIZABLE_SHORTCUT_MAP,
+  isCustomizableShortcutId,
+  sanitizeShortcutOverrides,
+  validateCustomShortcut,
+  type CustomShortcutOverrides,
+} from '@shared/shortcuts'
+import {
   IDLE_LIMITS,
   IDLE_RELEASE_MODES,
   IN_VIEW_MINUTES,
@@ -313,6 +320,52 @@ const isStopShortcutValue: Check = (value, path) =>
   isStopShortcut(value)
     ? null
     : `"${path}" must be empty or two or more modifiers and a key, such as Control+Alt+Command+.`
+
+/** 校验用户自定义快捷键覆写表：仅接受已知动作 ID 及合法、非系统保留的快捷键字符串。 */
+const isShortcutOverrides: Check = (value, path) => {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return `"${path}" must be an object`
+  }
+  for (const [id, shortcut] of Object.entries(value)) {
+    if (!isCustomizableShortcutId(id)) {
+      return `"${path}" names an unknown shortcut "${id}"`
+    }
+    const checked = validateCustomShortcut(shortcut)
+    if (!checked.ok) {
+      if (checked.reason === 'missing-modifier') {
+        return `"${path}.${id}" must include Mod, Ctrl or Alt (or use F1-F12)`
+      }
+      if (checked.reason === 'reserved-system') {
+        return `"${path}.${id}" uses a reserved system shortcut`
+      }
+      return `"${path}.${id}" must be a valid shortcut such as Mod+K`
+    }
+  }
+  return null
+}
+
+/** 宽容读取磁盘上的快捷键覆写表：跳过未知或无效条目，保留其余合法覆写。 */
+function readShortcutOverrides(raw: unknown, problems: string[]): CustomShortcutOverrides {
+  if (!isRecord(raw)) {
+    problems.push('"shortcuts.overrides" must be an object')
+    return {}
+  }
+  const result: CustomShortcutOverrides = {}
+  for (const [id, value] of Object.entries(raw)) {
+    if (!isCustomizableShortcutId(id)) {
+      problems.push(`"shortcuts.overrides" names an unknown shortcut "${id}"`)
+      continue
+    }
+    const checked = validateCustomShortcut(value)
+    if (!checked.ok) {
+      problems.push(`"shortcuts.overrides.${id}" is not a valid customizable shortcut`)
+      continue
+    }
+    if (checked.normalized === CUSTOMIZABLE_SHORTCUT_MAP[id].defaultKeys) continue
+    result[id] = checked.normalized
+  }
+  return result
+}
 
 /** The sites the "Always open" choice remembers, each a host mapped to where it opens. */
 /** Apps the user always allows, each once, with an identity the host would make. */
@@ -591,6 +644,9 @@ const SECTION_FIELDS = {
     allowedApps: isComputerApps,
     pauseOnUse: isBoolean,
     stopShortcut: isStopShortcutValue,
+  },
+  shortcuts: {
+    overrides: isShortcutOverrides,
   },
   cloud: { enabled: isBoolean },
   onboarding: { done: isBoolean, step: oneOf(...ONBOARDING_STEPS) },
@@ -1900,6 +1956,9 @@ export function mergeSettings(
   }
   const normalizedAppIcon = normalizeAppIcon(next.appearance.appIcon)
   if (normalizedAppIcon) next.appearance.appIcon = normalizedAppIcon
+  if (patch.shortcuts?.overrides !== undefined) {
+    next.shortcuts.overrides = sanitizeShortcutOverrides(patch.shortcuts.overrides)
+  }
   if (patch.proxy) next.proxy = normalizeProxy(patch.proxy)
   if (patch.mcp?.kettu) {
     const baseExternal = resolveExternalMcpSettings(current.mcp.kettu.external)
@@ -2317,6 +2376,10 @@ export function parseSettingsFile(raw: unknown): LoadedSettings {
     for (const [key, check] of Object.entries(fields)) {
       if (!(key in value)) continue
       if (section === 'appearance' && TOOLBAR_APPEARANCE_KEYS.has(key)) continue
+      if (section === 'shortcuts' && key === 'overrides') {
+        target[key] = readShortcutOverrides(value[key], problems)
+        continue
+      }
       const lenient = LENIENT_FIELDS[section]?.[key]
       if (lenient && Array.isArray(value[key])) {
         target[key] = lenient(value[key])

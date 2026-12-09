@@ -25,6 +25,7 @@ import {
   type SettingsPatch,
 } from '@shared/settings'
 import { readTrayWidgets } from '@shared/tray-widgets'
+import { sanitizeShortcutOverrides } from '@shared/shortcuts'
 import type { LinkState } from '@shared/remote/link'
 
 const KEY = 'kettu.settings'
@@ -288,6 +289,15 @@ function merge(settings: SettingsFile, patch: SettingsPatch): SettingsFile {
         ? { ...settings.notifications.sounds, ...givenSounds }
         : settings.notifications.sounds,
     ),
+  }
+  const givenOverrides =
+    typeof patch.shortcuts?.overrides === 'object' &&
+    patch.shortcuts.overrides !== null &&
+    !Array.isArray(patch.shortcuts.overrides)
+      ? patch.shortcuts.overrides
+      : settings.shortcuts.overrides
+  next.shortcuts = {
+    overrides: sanitizeShortcutOverrides(givenOverrides),
   }
   return next
 }

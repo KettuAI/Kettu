@@ -2,7 +2,7 @@ import { memo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { Glyph } from '@renderer/features/shell/glyph'
-import { formatShortcut } from '@renderer/lib/platform'
+import { useFormattedShortcut } from '@renderer/lib/shortcuts'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { shownPanel, useViewStore } from '@renderer/stores/view'
 import { SWARM_ICON } from './swarm-icon'
@@ -16,6 +16,7 @@ import './swarm.css'
 export const SwarmHeaderChip = memo(function SwarmHeaderChip({ sessionId }: { sessionId: string }) {
   const { t } = useTranslation('session')
   const ctx = useSwarmContext(sessionId)
+  const swarmShortcut = useFormattedShortcut('toggleSwarm')
   const projects = useProjectsStore((s) => s.projects)
   const swarmOpen = useViewStore(
     (s) => shownPanel(s, projects) === sessionId && s.sidePane[sessionId] === 'swarm',
@@ -40,7 +41,7 @@ export const SwarmHeaderChip = memo(function SwarmHeaderChip({ sessionId }: { se
 
   const tip = t('swarm.headerChip.tooltip', {
     title,
-    shortcut: formatShortcut('Alt+S'),
+    shortcut: swarmShortcut,
   })
 
   return (

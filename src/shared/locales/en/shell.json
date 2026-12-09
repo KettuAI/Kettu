@@ -24,6 +24,7 @@
   "shortcuts": {
     "title": "Keyboard shortcuts",
     "search": "Search shortcuts",
+    "customize": "Customize shortcuts…",
     "noMatch": "No shortcut matches.",
     "newSession": "New session",
     "newSessionNoProject": "New session without project",

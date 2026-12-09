@@ -29,6 +29,7 @@ import { TurnDots } from '@renderer/features/session/turn-dots'
 import { PaneBody, PaneContext, PaneIcon, PanelButton } from '@renderer/features/shell/panel-button'
 import { errorMessage, host } from '@renderer/lib/host'
 import { formatShortcut, isMod } from '@renderer/lib/platform'
+import { useFormattedShortcut } from '@renderer/lib/shortcuts'
 import { agentName } from '@renderer/stores/agents'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
@@ -65,6 +66,7 @@ function SideChat({ sessionId, agentId, hostId }: Props) {
   const draft = useSideChatStore((s) => s.drafts[sessionId] ?? NO_DRAFT)
   const focusAsked = useSideChatStore((s) => s.focus[sessionId] ?? 0)
   const sendKey = useSettingsStore((s) => s.settings.general.sendKey)
+  const sideChatShortcut = useFormattedShortcut('sideChat')
   const input = useRef<HTMLTextAreaElement>(null)
   const scroller = useRef<HTMLDivElement>(null)
   const [error, setError] = useState<string | null>(null)
@@ -250,7 +252,7 @@ function SideChat({ sessionId, agentId, hostId }: Props) {
               send: sendKey === 'enter' ? 'Enter' : formatShortcut('Mod+Enter'),
             })}
           </span>
-          <span>{t('sideChat.hint.close', { keys: formatShortcut('Mod+J') })}</span>
+          <span>{t('sideChat.hint.close', { keys: sideChatShortcut })}</span>
         </div>
       </div>
     </PaneBody>

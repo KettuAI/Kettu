@@ -1,12 +1,13 @@
 import type { ITheme, Terminal } from '@xterm/xterm'
 import type { FitAddon } from '@xterm/addon-fit'
 import { isBotWorkSession } from '@shared/bots'
+import { isTerminalControlKey, matchesShortcutEvent, resolveShortcut } from '@shared/shortcuts'
 import { TERMINAL_FLOW } from '@shared/terminal-host'
 import { emitAppEvent } from '@renderer/app/events'
 import { openSessionLink } from '@renderer/features/session/open-link'
 import { createCssColorResolver } from '@renderer/lib/css-color'
 import { notifyTerminal, terminals } from '@renderer/lib/host'
-import { isMac, isMod, isWeb } from '@renderer/lib/platform'
+import { isMac, isMod, isWeb, platform } from '@renderer/lib/platform'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { holdsTerminalInput, setSink, useTerminalsStore } from '@renderer/stores/terminals'
@@ -282,6 +283,15 @@ async function create(id: string, token: { current: Promise<Instance> | null }):
     },
     openSearch: () => {
       emitAppEvent({ kind: 'find-in-terminal', terminalId: id })
+    },
+    isToggleTerminalKey: (event) => {
+      const binding = resolveShortcut(
+        'toggleTerminal',
+        useSettingsStore.getState().settings.shortcuts?.overrides,
+      )
+      return (
+        !isTerminalControlKey(binding, platform) && matchesShortcutEvent(event, binding, platform)
+      )
     },
     jumpCommand: (direction) => shellIntegration.jump(direction),
     notifyHeld: () => held(instance),

@@ -3,6 +3,7 @@
     "general": "General",
     "conversation": "Conversation",
     "appearance": "Appearance",
+    "shortcuts": "Shortcuts",
     "agents": "Agents",
     "terminal": "Terminal",
     "git": "Git",
@@ -2032,6 +2033,7 @@
     "general": "Language, how you type, and what new sessions and launches do.",
     "conversation": "Board layout and conversation workspace preferences.",
     "appearance": "Theme, color mode, zoom and text size. Changes apply at once.",
+    "shortcuts": "Customize keyboard shortcuts for frequent actions. Recording pauses global shortcuts, and terminal or form inputs are isolated automatically.",
     "notifications": "How Kettu reaches you when an agent needs you or finishes.",
     "notifications_web": "How this page reaches you when an agent on {{host}} needs you or finishes.",
     "account": "Your Kettu account, for Kettu’s cloud services.",
@@ -4370,6 +4372,104 @@
         "confirmRestoreDesc": "Your local configuration will be restored to the state before “{{reason}}”, replacing current local edits. Continue?",
         "confirmRestoreAction": "Restore snapshot"
       }
+    }
+  },
+  "shortcuts": {
+    "keywords": "shortcut shortcuts hotkey keybinding keyboard map bind reset custom",
+    "recordGuide": "Click any shortcut to record a new key combination. Press Esc to cancel.",
+    "customizedCount_one": "{{count}} customized shortcut. Click any shortcut to record a new key combination.",
+    "customizedCount_other": "{{count}} customized shortcuts. Click any shortcut to record a new key combination.",
+    "resetAll": "Reset all",
+    "resetOne": "Reset",
+    "resetOneTitle": "Restore default ({{shortcut}})",
+    "change": "Change shortcut for {{name}}",
+    "clickToRecord": "Click to record a new shortcut",
+    "recording": "Press keys… (Esc to cancel)",
+    "recordingHint": "Press the new shortcut, or Esc to cancel",
+    "conflictBadge": "Conflict",
+    "groups": {
+      "general": "General",
+      "sessions": "Sessions",
+      "composer": "Composer",
+      "terminal": "Terminal"
+    },
+    "items": {
+      "newSession": {
+        "name": "New session",
+        "description": "Start a new session in the active project."
+      },
+      "newSessionNoProject": {
+        "name": "New session without project",
+        "description": "Start a standalone session without binding a project folder."
+      },
+      "searchSessions": {
+        "name": "Search & command palette",
+        "description": "Open global search to jump between sessions, projects, actions and settings."
+      },
+      "openProject": {
+        "name": "Open project",
+        "description": "Choose a local folder to add as a project."
+      },
+      "settings": {
+        "name": "Settings",
+        "description": "Open the Settings modal."
+      },
+      "toggleSidebar": {
+        "name": "Toggle sidebar",
+        "description": "Show or hide the left sidebar."
+      },
+      "toggleAlwaysOnTop": {
+        "name": "Toggle always on top",
+        "description": "Pin or unpin the main window above other windows."
+      },
+      "showShortcuts": {
+        "name": "Keyboard shortcuts",
+        "description": "Open the quick-reference list of all shortcuts."
+      },
+      "previousSession": {
+        "name": "Previous session",
+        "description": "Switch to the previous item in sidebar order."
+      },
+      "nextSession": {
+        "name": "Next session",
+        "description": "Switch to the next item in sidebar order."
+      },
+      "jumpToMessage": {
+        "name": "Jump to message",
+        "description": "Open the message outline for the active session."
+      },
+      "toggleSwarm": {
+        "name": "Toggle Swarm panel",
+        "description": "Open or close the Swarm collaboration panel when active."
+      },
+      "focusComposer": {
+        "name": "Focus the composer",
+        "description": "Move keyboard focus back to the message input."
+      },
+      "sideChat": {
+        "name": "Toggle side chat",
+        "description": "Open, focus or collapse the side chat rail."
+      },
+      "toggleTerminal": {
+        "name": "Show or hide terminal",
+        "description": "Toggle the built-in terminal for the current workspace."
+      }
+    },
+    "builtin": {
+      "filesSearch": "Find file in workspace",
+      "devTools": "Toggle browser DevTools",
+      "newBrowserTab": "New browser tab"
+    },
+    "errors": {
+      "invalid": "That key combination cannot be used as a shortcut.",
+      "missingModifier": "Include Ctrl or Alt with a key, or use a function key (F1–F12).",
+      "missingModifierMac": "Include ⌘, ⌃ or ⌥ with a key, or use a function key (F1–F12).",
+      "reservedSystem": "System shortcuts cannot be overwritten. Choose another combination.",
+      "unsupported": "That key is not supported here. Avoid the Windows/Super key or IME input.",
+      "unsupportedMac": "That key is not supported here. Finish IME input before recording.",
+      "conflictCustom": "Conflicts with “{{name}}”. Change it first or pick another shortcut.",
+      "conflictBuiltin": "Conflicts with built-in shortcut “{{name}}”. Pick another shortcut.",
+      "conflictStopShortcut": "Conflicts with the Computer use emergency stop shortcut."
     }
   }
 }
