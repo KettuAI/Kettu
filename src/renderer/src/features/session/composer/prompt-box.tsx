@@ -14,6 +14,7 @@ import { SparklesIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { DelegateTargetAgent } from '@shared/agent-host'
 import { SESSION_MENTION_LIMIT, type GrantedBotSessionRow } from '@shared/bot-session-mentions'
+import { resolveEmptyBackspaceAttachment } from '@shared/composer-attachments'
 import { removeMentionTrigger, resolveMentionMenuLayout } from '@shared/mention-menu'
 import { isSkillCommand, type AgentId, type SlashCommand } from '@shared/thread'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
@@ -28,6 +29,7 @@ import { cn } from '@renderer/lib/utils'
 import { PLUGIN_REF_LIMITS } from '@shared/plugin-refs'
 import type { BotView } from '@shared/bots'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
+import { draftAttachments } from '@renderer/stores/attachments'
 import { sortedBots, useBotsStore } from '@renderer/stores/bots'
 import { rememberReferenceSummary, useGitStore } from '@renderer/stores/git'
 import {
@@ -43,7 +45,7 @@ import { TextDialog, type TextDialogTarget } from '../attachments/text-dialog'
 import { ArtifactPickerPopover, AttachedArtifactChips } from './artifact-picker'
 import { useArtifactDrop } from './artifact-drop'
 import { AttachmentTray } from './attachment-tray'
-import { attachMention } from './attachments'
+import { attachMention, removeAttachment } from './attachments'
 import { BrowserAnnotationChips } from './browser-annotation-chips'
 import { DelegateAgentPickerPopover, DelegateRecipientChip } from './delegate-picker'
 import {
@@ -886,6 +888,22 @@ export function PromptBox({
       box.moveHistory(event.key === 'ArrowDown')
     )
       return true
+    const backspaceAttachment = resolveEmptyBackspaceAttachment({
+      event,
+      text: source.text.length > 0 ? source.text : (editor.current?.text() ?? source.text),
+      selection: editor.current?.selection() ?? null,
+      disabled,
+      popoverOpen: open || box.artifactPickerOpen || box.delegatePickerOpen || viewing !== null,
+      composing: composition !== null,
+      attachments: draftAttachments(draft),
+      hidden: chips.hidden,
+    })
+    if (backspaceAttachment) {
+      event.preventDefault()
+      removeAttachment(draft, backspaceAttachment.key)
+      box.focus()
+      return true
+    }
     onKeyDown(event, { popoverOpen: open })
     return event.defaultPrevented
   }
