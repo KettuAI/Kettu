@@ -31,11 +31,21 @@ import {
 import { restartWaitsFor, type UpdateStatus } from '@shared/updates'
 import { hostDisplayName, HOSTS_FILE, type HostsStatus } from '@shared/remote/hosts'
 import { PUSH_URL, PUSH_URL_ENV, pushUrlFrom } from '@shared/remote/push'
-import { RELAY_TOKENS_FEATURE, RELAY_URL, RELAY_URL_ENV, relayUrlFrom } from '@shared/remote/relay'
+import {
+  RELAY_TOKENS_FEATURE,
+  RELAY_URL,
+  RELAY_URL_ENV,
+  relayUrlFrom,
+  SYNC_FEATURE,
+} from '@shared/remote/relay'
 import type { RemoteStatus } from '@shared/remote/status'
 import type { HostInboxStatus, InboxRecentItem } from '@shared/remote/inbox'
 import type { UserForwardsStatus } from '@shared/remote/user-forwards'
-import type { ConfigSyncBackendOption, ConfigSyncOnlinePeer } from '@shared/config-sync'
+import {
+  OWN_RELAY_SYNC_BACKEND_ID,
+  type ConfigSyncBackendOption,
+  type ConfigSyncOnlinePeer,
+} from '@shared/config-sync'
 import type {
   PluginRemoteAnswer,
   PluginRemoteCall,
@@ -46,8 +56,8 @@ import { parsePluginSyncBackendId } from '@shared/plugin-sync'
 import type { ComputerHold } from '@shared/computer-use'
 import type { SettingFacts } from '@shared/host-control'
 import {
-  appliesCustomProxyToBrowser,
   DEFAULT_INBOX_DIR_NAME,
+  resolveEffectiveBrowserProxy,
   stepZoom,
   type SettingsFile,
   type ZoomStep,
@@ -137,6 +147,7 @@ import { IdleSleepBlocker } from './power-save'
 import {
   BrowserProxySync,
   CustomProxyAuthHandler,
+  detectUnsupportedSocksBrowserProxyAuth,
   detectUnsupportedSocksProxyAuth,
   sessionProxy,
 } from './proxy'
@@ -161,7 +172,8 @@ import { watchPresence } from './presence'
 import { watchClockJump, type ClockJumpWatcher } from './clock-jump'
 import { RelayFeatures, RelayToken, readRelayFeatures } from './relay-token'
 import { useOwnRelay } from './own-relay'
-import { checkRelayHere } from '../remote-host/relay-net'
+import { OwnRelayCapabilities, resolveBotWebhookRoute } from './webhook-route'
+import { checkRelayHere, createPinnedRelayFetch } from '../remote-host/relay-net'
 import { accessKeyEnd, relayChoiceInit } from '@shared/remote/own-relay'
 import { relayReport } from '@shared/remote/status'
 import { readJsonFile } from './json-file'
@@ -328,10 +340,9 @@ async function start(): Promise<void> {
   let browserSessionForProxyAuth: Electron.Session | null = null
   const proxyAuth = new CustomProxyAuthHandler({
     getProxy: () => settings.get().proxy,
-    allowWebContents: (wc, proxy) =>
-      appliesCustomProxyToBrowser(proxy) &&
-      browserSessionForProxyAuth !== null &&
-      wc.session === browserSessionForProxyAuth,
+    getBrowserProxy: () => settings.get().browser.proxy,
+    isBrowserWebContents: (wc) =>
+      browserSessionForProxyAuth !== null && wc.session === browserSessionForProxyAuth,
     onWarn: (message) => log.warn(message),
   })
   app.on('login', (event, wc, details, authInfo, callback) => {
@@ -345,7 +356,17 @@ async function start(): Promise<void> {
       `${source} ${socksAuth.endpoint} includes SOCKS credentials, which Chromium/Electron sessions do not support; use an HTTP/HTTPS proxy or a local unauthenticated SOCKS bridge instead.`,
     )
   }
+  const warnIfUnsupportedSocksBrowserProxy = (
+    browserProxy: SettingsFile['browser']['proxy'],
+  ): void => {
+    const socksAuth = detectUnsupportedSocksBrowserProxyAuth(browserProxy)
+    if (!socksAuth) return
+    log.warn(
+      `Browser custom proxy ${socksAuth.endpoint} includes SOCKS credentials, which Chromium/Electron sessions do not support; use an HTTP/HTTPS proxy, follow global / no proxy, or a local unauthenticated SOCKS bridge instead.`,
+    )
+  }
   warnIfUnsupportedSocksProxy(settings.get().proxy)
+  warnIfUnsupportedSocksBrowserProxy(settings.get().browser.proxy)
   // The catalog's own session, so its requests follow the proxy setting and keep no cookies or
   // storage. Only its dialog reads it, so startup does not wait for the proxy.
   const themesSession = session.fromPartition('kettu-themes')
@@ -419,7 +440,7 @@ async function start(): Promise<void> {
   watchTheme()
   configureWindows({ state: windowState, systemLocale })
   setBadgeEnabled(settings.get().notifications.badge)
-  // From launch until quitting, whatever Run in the background says. The updater is made later.
+  // Shown while general.trayIcon is on, whatever Run in the background says. The updater is made later.
   let checkForUpdates = (): void => {}
   // The panel's page reads its settings as it starts, so it opens only once main answers calls.
   let ipcReady = false
@@ -478,10 +499,12 @@ async function start(): Promise<void> {
             return true
           },
           hidePanel: () => trayPanel.hide(),
+          disposePanel: () => trayPanel.dispose(),
         }
       : {}),
   })
-  tray.start()
+  tray.setAppearance(settings.get().appearance)
+  tray.setVisible(settings.get().general.trayIcon)
 
   const mediaGrants = new MediaGrants()
   const browserOrigins = await BrowserOriginStore.load(userDataPath)
@@ -492,7 +515,7 @@ async function start(): Promise<void> {
   const browserProxy = new BrowserProxySync(browserSession, {
     onError: (error) => log.warn(`Failed to update built-in browser proxy: ${String(error)}`),
   })
-  void browserProxy.sync(settings.get().proxy)
+  void browserProxy.sync(settings.get().proxy, settings.get().browser.proxy)
   const siteIcons = SiteIcons.open(userDataPath, {
     fetch: async (url, init) => {
       await browserProxy.ready()
@@ -810,7 +833,11 @@ async function start(): Promise<void> {
           ? { kind: 'app' }
           : target.kind === 'new-session'
             ? { kind: 'new-session' }
-            : { kind: 'session', sessionId: target.sessionId },
+            : {
+                kind: 'session',
+                sessionId: target.sessionId,
+                ...(target.entryId !== undefined ? { entryId: target.entryId } : {}),
+              },
       )
     },
     updateStatus: () => updaterMade?.getStatus() ?? null,
@@ -890,8 +917,37 @@ async function start(): Promise<void> {
   let remoteHostRef: RemoteHost | null = null
   let inboxStatusRef: (() => Promise<HostInboxStatus>) | null = null
   let configSyncRef: ConfigSyncService | null = null
+  const ownRelayCaps = new OwnRelayCapabilities()
+  let ownRelayKeyRef: () => string | null = () => null
+  let accountSignedInRef: () => boolean = () => false
+  const buildHostSettings = (file: SettingsFile = settings.get()) => {
+    const own = file.remote.ownRelay
+    const resolved = resolveBotWebhookRoute({
+      cloudEnabled: file.cloud.enabled,
+      signedIn: accountSignedInRef(),
+      officialRelayEnabled: file.remote.relay,
+      officialAccessToken: null,
+      ownRelayEnabled: file.remote.ownRelayEnabled,
+      ownRelay: own,
+      ownRelayKey: ownRelayKeyRef(),
+      ownRelayFeatures: own ? ownRelayCaps.peek(own.url, own.pin) : null,
+    })
+    return {
+      ...hostSettings(file, systemLocale),
+      webhookRoute: resolved.info,
+    }
+  }
+  const refreshOwnRelayCapabilities = (): void => {
+    const file = settings.get()
+    const own = file.remote.ownRelay
+    if (!file.remote.ownRelayEnabled || !own) return
+    void ownRelayCaps.ensure(own.url, own.pin).then(() => {
+      agentHost.pushSettings(buildHostSettings())
+      void configSyncRef?.onAccountChanged()
+    })
+  }
   const agentHost = new AgentHost({
-    settings: () => hostSettings(settings.get(), systemLocale),
+    settings: () => buildHostSettings(),
     // The menu bar panel's port takes only the events it draws, never sessions or requests.
     portEvents: (webContents) => (trayPanel?.owns(webContents) ? TRAY_HOST_EVENTS : undefined),
     colorMode,
@@ -903,7 +959,7 @@ async function start(): Promise<void> {
     browserTabs: () => browserTabsReporter.takeLocalSnapshot(),
     onMarketOAuth: (serverId, state) => void marketKeys.setOAuth(serverId, state),
     openBrowser: (url) => shell.openExternal(url),
-    installMcp: (entries) => installDiscoveredMcp(settings, marketKeys, entries),
+    installMcp: (entries) => installDiscoveredMcp(settings, marketKeys, entries, log),
     mcpBackupKey: () =>
       marketKeys.ensureBackupKey().then(
         () => null,
@@ -1101,6 +1157,10 @@ async function start(): Promise<void> {
       }
       return renderArtifactFrame?.(target.artifactId, target.version, target.frame) ?? null
     },
+    reopenForFileAccess: () => {
+      if (!quit) throw new Error('Restart controller is not ready')
+      return quit.restart(() => ({}), true)
+    },
     marketAccount: () => marketAccount(),
     accountId: () => activeAccountId(),
     market: (call) =>
@@ -1197,6 +1257,7 @@ async function start(): Promise<void> {
     cloud: cloudOn,
     changed: (status) => {
       agentHost.pushAccount(activeAccountId())
+      agentHost.pushSettings(buildHostSettings())
       artifactsAccountChanged?.()
       broadcast('account:changed', status)
       sharingKettuChanged?.()
@@ -1225,6 +1286,9 @@ async function start(): Promise<void> {
     log.error('The own relay access key cannot be read', error)
     return null
   })
+  ownRelayKeyRef = () => ownRelayKey
+  accountSignedInRef = () => signedIn()
+  refreshOwnRelayCapabilities()
   const mainRelay = new RelayFeatures(() => readRelayFeatures(relayUrl))
   const relayToken = new RelayToken({
     current: (refused) => account.currentToken(refused),
@@ -1449,9 +1513,25 @@ async function start(): Promise<void> {
       openHostIds: new Set(hostSessions.openHosts()),
       getAccountContext: async () => {
         const current = accountInUse() ? await account.currentToken().catch(() => null) : null
+        const file = settings.get()
+        const own = file.remote.ownRelay
+        const ownFeatures =
+          file.remote.ownRelayEnabled && own ? await ownRelayCaps.ensure(own.url, own.pin) : null
+        const resolved = resolveBotWebhookRoute({
+          cloudEnabled: file.cloud.enabled,
+          signedIn: signedIn(),
+          officialRelayEnabled: file.remote.relay,
+          officialAccessToken: current?.token ?? null,
+          ownRelayEnabled: file.remote.ownRelayEnabled,
+          ownRelay: own,
+          ownRelayKey,
+          ownRelayFeatures: ownFeatures,
+        })
         return {
           hostId: hostName() || hostname(),
           accessToken: current?.token ?? null,
+          webhookRoute: resolved.route,
+          webhookUnavailable: resolved.info.unavailable ?? null,
         }
       },
       callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
@@ -1536,8 +1616,13 @@ async function start(): Promise<void> {
           remoteHost.relayChanged()
           remoteHost.directChanged()
           remoteChanged()
+          agentHost.pushSettings(buildHostSettings())
         },
-        check: checkRelayHere,
+        check: async (opts) => {
+          const checked = await checkRelayHere(opts)
+          if (checked.ok) ownRelayCaps.seed(checked.url, checked.pin, checked.features)
+          return checked
+        },
       }),
     discoverable: () => settings.get().remote.discoverable,
     account: () => {
@@ -1571,10 +1656,12 @@ async function start(): Promise<void> {
     // 已配对设备默认始终允许使用主机终端，握手继续向旧客户端回报 terminal: true
     terminal: () => true,
     allowUserForwards: () => settings.get().remote.allowUserForwards,
+    allowLanForwards: () => settings.get().remote.allowLanForwards,
     inbox: () => settings.get().remote.inbox,
     blockedForwardPorts: () =>
       [localServicePort, externalServicePort].filter((port): port is number => port !== null),
     userForwardsChanged: () => broadcastUserForwardsChanged(),
+    fileTransferEvent: (item) => broadcast('remote:transfer-event', item),
     inboxReceived: (item) => {
       recentInboxItems = [
         item,
@@ -1639,12 +1726,15 @@ async function start(): Promise<void> {
     activeTunnels: remoteHost.activeUserForwards,
   })
   const broadcastUserForwardsChanged = (): void => {
-    broadcast('remote:user-forwards-changed', userForwardsStatus())
+    const status = userForwardsStatus()
+    broadcast('remote:user-forwards-changed', status)
+    hostAdmin?.forwardsChanged(status)
   }
   const disconnectAllUserForwards = (): UserForwardsStatus => {
     remoteHost.dropUserForwards()
     const status = userForwardsStatus()
     broadcast('remote:user-forwards-changed', status)
+    hostAdmin?.forwardsChanged(status)
     return status
   }
   const inboxStatus = async (): Promise<HostInboxStatus> => {
@@ -1667,6 +1757,7 @@ async function start(): Promise<void> {
   const broadcastInboxChanged = async (): Promise<void> => {
     const status = await inboxStatus()
     broadcast('remote:inbox-changed', status)
+    hostAdmin?.inboxChanged(status)
   }
   const chooseInboxDir = async (window: BrowserWindow | null): Promise<HostInboxStatus | null> => {
     const current = settings.get().remote.inbox.dir?.trim() || defaultInboxDir
@@ -1701,6 +1792,19 @@ async function start(): Promise<void> {
     if (!accountInUse()) return null
     return (await account.currentToken().catch(() => null))?.token ?? null
   }
+  const ownRelaySyncConfig = () => {
+    const { ownRelayEnabled, ownRelay } = settings.get().remote
+    if (!ownRelayEnabled || !ownRelay?.url || !ownRelayKey) return null
+    const features = ownRelayCaps.peek(ownRelay.url, ownRelay.pin)
+    if (!features || !features.includes(SYNC_FEATURE)) return null
+    return {
+      url: ownRelay.url,
+      pin: ownRelay.pin,
+      supportsSync: true,
+      getAccessKey: async () => ownRelayKey,
+      fetch: createPinnedRelayFetch(ownRelay.pin),
+    }
+  }
   const configSync = new ConfigSyncService({
     userDataPath,
     getDeviceId: () => resolvedAccountDeviceId,
@@ -1715,12 +1819,26 @@ async function start(): Promise<void> {
       settings,
       themes,
       sshVault,
+      marketKeys,
+      sshSecrets,
+      ownRelayKey: {
+        read: async () => ownRelayKey,
+        write: async (key) => {
+          if (key) {
+            await saveAccessKey(userDataPath, identityCipher, key)
+            ownRelayKey = key
+          } else {
+            ownRelayKey = null
+          }
+        },
+      },
       agentHost: {
         readSnapshot: () => agentHost.readConfigSyncSnapshot(),
         applyChanges: (request) => agentHost.applyConfigSyncChanges(request),
       },
       log: configSyncLog,
     }),
+    getOwnRelaySyncConfig: ownRelaySyncConfig,
     listPluginBackends: (): ConfigSyncBackendOption[] =>
       agentHost.listPluginSyncBackends().map((backend) => ({
         id: backend.id,
@@ -1737,6 +1855,19 @@ async function start(): Promise<void> {
           getAccessToken: configSyncAccessToken,
           deviceId: resolvedAccountDeviceId,
           fetch: configSyncFetch,
+        })
+      }
+      if (backendId === OWN_RELAY_SYNC_BACKEND_ID) {
+        const own = ownRelaySyncConfig()
+        if (!own) {
+          throw new Error('Self-hosted relay sync backend is not available or lacks sync support')
+        }
+        return new KettuCloudSyncBackend({
+          id: OWN_RELAY_SYNC_BACKEND_ID,
+          syncBaseUrl: `${own.url.replace(/\/+$/, '')}/v1/sync`,
+          getAccessToken: own.getAccessKey,
+          deviceId: resolvedAccountDeviceId,
+          fetch: own.fetch,
         })
       }
       if (parsePluginSyncBackendId(backendId)) {
@@ -1763,7 +1894,10 @@ async function start(): Promise<void> {
     log: configSyncLog,
   })
   configSyncRef = configSync
-  configSync.onChange((state) => broadcast('config-sync:changed', state))
+  configSync.onChange((state) => {
+    broadcast('config-sync:changed', state)
+    hostAdmin?.syncChanged(state)
+  })
   void configSync.start().catch((error: unknown) => {
     configSyncLog.warn(`配置云同步初始化失败: ${String(error)}`)
   })
@@ -2045,6 +2179,9 @@ async function start(): Promise<void> {
       diagnostics: true,
       artifactRecords: [...ARTIFACT_RECORDS],
       sshVault: true,
+      avatars: true,
+      remoteDataControl: true,
+      configSync: true,
     }),
     restart: (which) => (which === 'agent' ? agentHost.restart() : terminalHost.restart()),
     sharing,
@@ -2071,6 +2208,16 @@ async function start(): Promise<void> {
     marketKeys,
     sshVault,
     sshAudit,
+    avatars,
+    forwards: {
+      status: userForwardsStatus,
+      disconnectAll: disconnectAllUserForwards,
+      listPorts: () => remoteHost.listListeningPorts(),
+    },
+    inbox: {
+      status: inboxStatus,
+    },
+    sync: configSync,
     thumbnail: (id, version, layout) => artifacts.thumbnail(ownArtifact(id), version, layout),
     partThumbnail: (id, version, part) => artifacts.partThumbnail(ownArtifact(id), version, part),
     png: (id, version, page, size) => artifacts.png(ownArtifact(id), version, page, size),
@@ -2137,13 +2284,20 @@ async function start(): Promise<void> {
     }
     island.settingsChanged()
     // The agent host reads `general.sessionTitles`, `general.lightModel`,
-    // `general.localizeUpstreamTitles`, `general.sessionTitleConstraints` and
-    // `general.thinkingTranslationModel`, which `reachesHost` cannot single out.
-    if (reachesHost(changed) || localeChanged || changed.has('general')) {
-      agentHost.pushSettings(hostSettings(next, systemLocale))
+    // `general.localizeUpstreamTitles`, `general.sessionTitleConstraints`,
+    // `general.thinkingTranslationModel` and `general.scratchRoot`, which `reachesHost` cannot single out.
+    if (
+      reachesHost(changed) ||
+      localeChanged ||
+      changed.has('general') ||
+      changed.has('remote') ||
+      changed.has('cloud')
+    ) {
+      agentHost.pushSettings(buildHostSettings(next))
     }
     if (changed.has('marketplace')) marketKeys.prune()
     if (changed.has('remote')) {
+      refreshOwnRelayCapabilities()
       remoteHost.directChanged()
       remoteHost.terminalChanged()
       remoteHost.relayChanged()
@@ -2185,6 +2339,7 @@ async function start(): Promise<void> {
     }
     if (changed.has('appearance')) {
       applyAppIcon(next.appearance.appIcon)
+      tray.setAppearance(next.appearance)
       applyTheme(next.appearance.theme)
       applyZoom(next.appearance.zoom)
       applyAlwaysOnTop(next.appearance.alwaysOnTop)
@@ -2192,7 +2347,10 @@ async function start(): Promise<void> {
       themes.choose(next.appearance.colorTheme)
     }
     if (changed.has('notifications')) setBadgeEnabled(next.notifications.badge)
-    if (changed.has('general')) syncLoginItem(next.general.openAtLogin)
+    if (changed.has('general')) {
+      syncLoginItem(next.general.openAtLogin)
+      tray.setVisible(next.general.trayIcon)
+    }
     if (changed.has('proxy')) {
       terminalHost.pushProxy(next.proxy)
       proxyAuth.reset()
@@ -2212,8 +2370,17 @@ async function start(): Promise<void> {
         account.onProxyChanged()
         relayToken.resume()
       })
-      void browserProxy.sync(next.proxy)
-      if (appliesCustomProxyToBrowser(next.proxy)) {
+      void browserProxy.sync(next.proxy, next.browser.proxy)
+      const effectiveBrowser = resolveEffectiveBrowserProxy(next.proxy, next.browser.proxy)
+      if (effectiveBrowser.kind === 'custom' && effectiveBrowser.source === 'global') {
+        void browserSession.clearAuthCache().catch(() => {})
+      }
+    }
+    if (changed.has('browser')) {
+      proxyAuth.reset()
+      warnIfUnsupportedSocksBrowserProxy(next.browser.proxy)
+      void browserProxy.sync(next.proxy, next.browser.proxy)
+      if (resolveEffectiveBrowserProxy(next.proxy, next.browser.proxy).kind === 'custom') {
         void browserSession.clearAuthCache().catch(() => {})
       }
     }

@@ -21,6 +21,7 @@ import {
   type AvailableCommand,
   type ClientConnection,
   type ContentBlock,
+  type CreateElicitationResponse,
   type InitializeResponse,
   type McpServer as AcpMcpServer,
   type PromptResponse,
@@ -138,6 +139,32 @@ import {
   planWrite,
 } from './agy-plan'
 import {
+  DEFAULT_OMP_MODE,
+  OMP_AUTO_MODE,
+  OMP_DEFAULT_MODE,
+  OMP_FULL_ACCESS_MODE,
+  OMP_MODE_OPTION,
+  OMP_PLAN_MODE,
+  OMP_SESSION_ALLOW_OPTION_ID,
+  OmpSessionGrants,
+  evaluateOmpPermission,
+  hasNativeOmpFullMode,
+  isOmpMode,
+  ompPermissionOptions,
+  supportsOmpPlanMode,
+  withOmpMode,
+  type OmpBuildMode,
+  type OmpMode,
+  type OmpPolicyDecision,
+} from './omp-access'
+import {
+  OMP_ELICITATION,
+  askOmpInCard,
+  extractOmpPlanWrite,
+  parseOmpPlanApproval,
+  promptOmpPlanApproval,
+} from './omp-elicitation'
+import {
   GROK_AUTO_MODE,
   GROK_DEFAULT_MODE,
   GROK_DEFAULT_YOLO_META,
@@ -204,6 +231,7 @@ import {
 } from './agy-store'
 import { AgySwarm, stripAgySwarmDeadHint } from './agy-swarm'
 import { inferSwarmWorkerRole } from '@shared/swarm'
+import { mcpCallOf } from '@shared/mcp-call'
 import {
   AGY_TRANSIENT_NOT_FOUND_CONTINUE_PROMPT,
   AgyNotFoundRetryState,
@@ -212,6 +240,7 @@ import {
 import { addModels, PromptChain, steersAgy, type ChainAnswer } from './agy-steering'
 import {
   agyAutoAllowed,
+  agyMcpOrigin,
   agyPlanUpdate,
   fromAgy,
   inWholeFile,
@@ -221,6 +250,12 @@ import {
 } from './agy-tools'
 import { fromCodeMode } from './code-mode'
 import { fromCodebuddy, parseCodebuddyContextBreakdown } from './codebuddy-tools'
+import {
+  CURSOR_PARAMETERIZED_MODEL_PICKER_META,
+  encodeCursorConfigValue,
+  normalizeCursorConfig,
+  type CursorBooleanSelectEncoding,
+} from './cursor-config'
 import { forkPointMeta, forksAtMessage } from './fork-point'
 import { resolveHiddenPermission } from './hidden-permission'
 import {
@@ -416,10 +451,22 @@ const GOOSE_CLIENT_CAPABILITIES = {
   _meta: { ...CLIENT_CAPABILITIES._meta, goose: { customNotifications: true } },
 }
 
+/** Cursor 仅在客户端声明 `parameterizedModelPicker` 时下发独立思考强度与上下文/快速模式选项。 */
+const CURSOR_CLIENT_CAPABILITIES = {
+  ...CLIENT_CAPABILITIES,
+  _meta: {
+    ...CLIENT_CAPABILITIES._meta,
+    [CURSOR_PARAMETERIZED_MODEL_PICKER_META]: true,
+  },
+}
+
 /** Client capabilities advertised during an ACP v1 `initialize` handshake for `agentId`. */
 export function v1ClientCapabilities(agentId?: AgentId): Record<string, unknown> {
-  if (agentId === 'antigravity') return { ...CLIENT_CAPABILITIES, elicitation: AGY_ELICITATION }
-  if (agentId === 'goose') return GOOSE_CLIENT_CAPABILITIES
+  const harness = agentId ? harnessOf(agentId) : undefined
+  if (harness === 'antigravity') return { ...CLIENT_CAPABILITIES, elicitation: AGY_ELICITATION }
+  if (harness === 'omp') return { ...CLIENT_CAPABILITIES, elicitation: OMP_ELICITATION }
+  if (harness === 'goose') return GOOSE_CLIENT_CAPABILITIES
+  if (harness === 'cursor') return CURSOR_CLIENT_CAPABILITIES
   return CLIENT_CAPABILITIES
 }
 
@@ -584,6 +631,20 @@ interface GrokAccess {
   /** 上游是否已原生提供包含完全访问的 mode 选项（为 true 时直接透传上游）。 */
   nativeMode: boolean
   /** 展示给界面的最新配置列表。 */
+  config: ConfigOption[]
+}
+
+/** Per-session Kettu-managed permission and plan state for OMP (`omp acp`). */
+interface OmpAccess {
+  mode: OmpMode
+  beforePlan: OmpBuildMode
+  switchingTo: OmpMode | null
+  nativeMode: boolean
+  supportsPlan: boolean
+  enforced: boolean
+  cwd: string | null
+  grants: OmpSessionGrants
+  lastPlanMarkdown: string | null
   config: ConfigOption[]
 }
 
@@ -755,6 +816,12 @@ export class AcpConnection implements AgentConnection {
   private readonly agyAccess = new Map<string, AgyAccess>()
   /** Grok 会话的托管权限模式状态（按 sessionId 索引）。 */
   private readonly grokAccess = new Map<string, GrokAccess>()
+  /** Per-session Kettu-managed permission state for OMP sessions. */
+  private readonly ompAccess = new Map<string, OmpAccess>()
+  /** Monotonic counter for synthetic tool call IDs on OMP form elicitations. */
+  private ompElicitationSeq = 0
+  /** Cursor 被规范化为布尔开关的字符串下拉选项编码表，供 `setConfigOption` 还原线上字符串值。 */
+  private readonly cursorBooleanSelects = new Map<string, CursorBooleanSelectEncoding>()
   /** Per-session serialization tail for config mutations and agy access restarts. */
   private readonly configQueues = new Map<string, Promise<void>>()
   /** 正在入口等待挂起配置或 agy 重启完成的 prompt 取消唤醒回调集合（按 sessionId 索引）。 */
@@ -981,6 +1048,46 @@ export class AcpConnection implements AgentConnection {
           }
         }
 
+        let ompDecision: OmpPolicyDecision | null = null
+        let ompState: OmpAccess | undefined
+        if (this.omp) {
+          ompState = this.ompAccess.get(ctx.params.sessionId)
+          if (ompState && !ompState.nativeMode) {
+            ompDecision = evaluateOmpPermission(ctx.params.toolCall, {
+              mode: ompState.switchingTo ?? ompState.mode,
+              cwd: ompState.cwd,
+              enforced: ompState.enforced,
+              grants: ompState.grants,
+              platform: this.hooks.platform,
+              homeDir: this.hooks.home,
+            })
+            if (ompDecision.action === 'allow' && allowOnceId !== null) {
+              // Respect PLUG-7: even auto-allowed calls run installed permission plugin preflight.
+              if (target.hasPermissionPlugins?.() && target.checkPermissionPlugin) {
+                const context = target.context()
+                const toolCall = askedCall(ctx.params.toolCall, this.naming, context)
+                const { entryId, output } = mapPermissionToolCall(toolCall, context)
+                const denied = await target.checkPermissionPlugin(
+                  {
+                    toolCallId: ctx.params.toolCall.toolCallId,
+                    toolEntryId: entryId,
+                    output,
+                    options: ompPermissionOptions(ctx.params.options, ompDecision),
+                  },
+                  ctx.signal,
+                )
+                if (denied !== null) {
+                  const picked = optionAnswer(denied)
+                  return picked === 'cancelled'
+                    ? { outcome: { outcome: 'cancelled' } }
+                    : { outcome: { outcome: 'selected', optionId: picked.optionId } }
+                }
+              }
+              return { outcome: { outcome: 'selected', optionId: allowOnceId } }
+            }
+          }
+        }
+
         const shaped = this.agy
           ? await inWholeFile(
               fromAgy(asked),
@@ -990,7 +1097,10 @@ export class AcpConnection implements AgentConnection {
         const context = target.context()
         const toolCall = askedCall(shaped, this.naming, context)
         const { entryId, output } = mapPermissionToolCall(toolCall, context)
-        const options = mapPermissionOptions(ctx.params.options)
+        const options =
+          this.omp && ompDecision !== null
+            ? ompPermissionOptions(ctx.params.options, ompDecision)
+            : mapPermissionOptions(ctx.params.options)
         // agy ACP 仅提供 allow_once / reject_once；对非高危拦截补齐「本会话总是允许」选项。
         if (
           this.agy &&
@@ -1004,20 +1114,74 @@ export class AcpConnection implements AgentConnection {
           if (insertAt >= 0) options.splice(insertAt + 1, 0, sessionOption)
           else options.unshift(sessionOption)
         }
+        const resolvedMcpTool = (():
+          { server: string; tool: string; rawInput?: unknown } | undefined => {
+          const origin = agyMcpOrigin(asked)
+          if (origin) {
+            return {
+              server: origin.server,
+              tool: origin.tool,
+              ...(asked.rawInput !== undefined ? { rawInput: asked.rawInput } : {}),
+            }
+          }
+          const rawName = (asked as { name?: unknown }).name
+          const name = typeof rawName === 'string' ? rawName.trim() : ''
+          const claudeCall =
+            mcpCallOf(name) ??
+            (typeof toolCall.title === 'string' ? mcpCallOf(toolCall.title) : null)
+          if (claudeCall && claudeCall.direct) {
+            return {
+              server: claudeCall.server,
+              tool: claudeCall.tool,
+              ...(asked.rawInput !== undefined ? { rawInput: asked.rawInput } : {}),
+            }
+          }
+          if (this.agy && name.startsWith('mcp_')) {
+            const rest = name.slice(4)
+            const knownServers = [
+              ...(this.autoAllowed.get(ctx.params.sessionId)?.byServer.keys() ?? []),
+            ].sort((a, b) => b.length - a.length)
+            for (const server of knownServers) {
+              if (rest.startsWith(`${server}_`) && rest.length > server.length + 1) {
+                return {
+                  server,
+                  tool: rest.slice(server.length + 1),
+                  ...(asked.rawInput !== undefined ? { rawInput: asked.rawInput } : {}),
+                }
+              }
+            }
+            const split = rest.indexOf('_')
+            if (split > 0 && split < rest.length - 1) {
+              return {
+                server: rest.slice(0, split),
+                tool: rest.slice(split + 1),
+                ...(asked.rawInput !== undefined ? { rawInput: asked.rawInput } : {}),
+              }
+            }
+          }
+          return undefined
+        })()
         this.agyWait?.onCardStart(ctx.params.sessionId)
         this.ompWait?.onCardStart(ctx.params.sessionId)
         let answer: PermissionAnswer
         try {
+          const riskDecision =
+            agyDecision?.action === 'ask'
+              ? agyDecision
+              : ompDecision?.action === 'ask'
+                ? ompDecision
+                : null
           answer = await target.requestPermission(
             {
               toolCallId: ctx.params.toolCall.toolCallId,
               toolEntryId: entryId,
               output,
               options,
-              ...(agyDecision?.action === 'ask'
+              ...(resolvedMcpTool ? { mcpTool: resolvedMcpTool } : {}),
+              ...(riskDecision
                 ? {
-                    risk: agyDecision.risk,
-                    ...(agyDecision.reason ? { reason: agyDecision.reason } : {}),
+                    risk: riskDecision.risk,
+                    ...(riskDecision.reason ? { reason: riskDecision.reason } : {}),
                   }
                 : {}),
             },
@@ -1040,6 +1204,17 @@ export class AcpConnection implements AgentConnection {
           agyGrants?.add(agyDecision.sessionGrant)
           return { outcome: { outcome: 'selected', optionId: allowOnceId } }
         }
+        // Record fine-grained OMP session grant and return allow_once so OMP stays reversible.
+        if (
+          this.omp &&
+          picked.optionId === OMP_SESSION_ALLOW_OPTION_ID &&
+          ompDecision?.action === 'ask' &&
+          ompDecision.sessionGrant &&
+          allowOnceId !== null
+        ) {
+          ompState?.grants.add(ompDecision.sessionGrant)
+          return { outcome: { outcome: 'selected', optionId: allowOnceId } }
+        }
         return { outcome: { outcome: 'selected', optionId: picked.optionId } }
       })
       .onRequest(methods.client.elicitation.create, async (ctx) => {
@@ -1056,6 +1231,15 @@ export class AcpConnection implements AgentConnection {
           } finally {
             this.agyWait?.onCardEnd(sessionId)
           }
+        }
+        if (this.omp && asked && typeof sessionId === 'string') {
+          const ompResponse = await this.handleOmpElicitation(
+            sessionId,
+            ctx.params,
+            asked,
+            ctx.signal,
+          )
+          if (ompResponse) return ompResponse
         }
         // Otherwise only a sign-in's page is taken, on the client that asked for that sign-in.
         const page = requestUrlElicitation(ctx.params)
@@ -1477,8 +1661,28 @@ export class AcpConnection implements AgentConnection {
     return this.hooks.agentId !== undefined && harnessOf(this.hooks.agentId) === 'grok'
   }
 
+  private get cursor(): boolean {
+    return this.hooks.agentId !== undefined && harnessOf(this.hooks.agentId) === 'cursor'
+  }
+
   private map(sessionId: string, update: SessionUpdate, ctx: MapperContext): MapperOutput {
     if (update.sessionUpdate !== 'tool_call' && update.sessionUpdate !== 'tool_call_update') {
+      if (this.cursor && update.sessionUpdate === 'config_option_update') {
+        return {
+          patches: [
+            {
+              op: 'session.update',
+              changes: {
+                config: mergeConfig(
+                  ctx.thread.session.config,
+                  this.config(update.configOptions, null),
+                ),
+              },
+            },
+          ],
+          effects: [],
+        }
+      }
       if (this.agy && update.sessionUpdate === 'available_commands_update') {
         this.agyRawCommands.set(sessionId, update.availableCommands)
         const cwd = this.agyOpened.get(this.agyRootOf(sessionId))?.cwd
@@ -2042,6 +2246,8 @@ export class AcpConnection implements AgentConnection {
     this.agyCleanResumes.clear()
     this.agySuppressedMessages.clear()
     this.grokAccess.clear()
+    this.ompAccess.clear()
+    this.cursorBooleanSelects.clear()
     this.connection.close()
     this.transport.close()
   }
@@ -2050,7 +2256,8 @@ export class AcpConnection implements AgentConnection {
     options: Parameters<typeof mapConfig>[0],
     modes: Parameters<typeof mapConfig>[1],
   ): ConfigOption[] {
-    return mapConfig(options, modes)
+    const mapped = mapConfig(options, modes)
+    return this.cursor ? normalizeCursorConfig(mapped, this.cursorBooleanSelects) : mapped
   }
 
   private async call<T>(run: () => Promise<T>): Promise<T> {
@@ -2116,11 +2323,7 @@ export class AcpConnection implements AgentConnection {
         {
           protocolVersion: PROTOCOL_VERSION,
           clientInfo: { name: 'Kettu', title: 'Kettu', version: appVersion },
-          clientCapabilities: this.agy
-            ? { ...CLIENT_CAPABILITIES, elicitation: AGY_ELICITATION }
-            : this.goose
-              ? GOOSE_CLIENT_CAPABILITIES
-              : CLIENT_CAPABILITIES,
+          clientCapabilities: v1ClientCapabilities(this.hooks.agentId),
         },
         signal ? { cancellationSignal: signal } : undefined,
       ),
@@ -2135,13 +2338,16 @@ export class AcpConnection implements AgentConnection {
     }
     const caps = init.agentCapabilities ?? {}
     const session = caps.sessionCapabilities ?? {}
+    const canListSessions = session.list != null
     const result: AgentInit = {
       protocolVersion: init.protocolVersion,
       name: init.agentInfo?.title ?? init.agentInfo?.name ?? null,
       version: init.agentInfo?.version ?? null,
       capabilities: {
         loadSession: caps.loadSession === true,
-        listSessions: session.list != null,
+        listSessions: canListSessions,
+        // ACP v1 声明 `session.list` 时默认开启跨目录列表能力，若上游 CLI 拒绝缺 `cwd` 则由会话层降级。
+        listAllSessions: canListSessions,
         resumeSession: session.resume != null,
         closeSession: session.close != null,
         deleteSession: session.delete != null,
@@ -2520,7 +2726,12 @@ export class AcpConnection implements AgentConnection {
     )
     return {
       sessionId: response.sessionId,
-      config: await this.openedGrok(response.sessionId, openedConfig, options),
+      config: await this.openedOmp(
+        response.sessionId,
+        cwd,
+        await this.openedGrok(response.sessionId, openedConfig, options),
+        options,
+      ),
     }
   }
 
@@ -2580,7 +2791,12 @@ export class AcpConnection implements AgentConnection {
       this.config(response.configOptions, response.modes),
     )
     return {
-      config: await this.openedGrok(sessionId, openedConfig, options),
+      config: await this.openedOmp(
+        sessionId,
+        cwd,
+        await this.openedGrok(sessionId, openedConfig, options),
+        options,
+      ),
     }
   }
 
@@ -2683,7 +2899,12 @@ export class AcpConnection implements AgentConnection {
       : resumedConfig
     const openedConfig = this.opened(sessionId, cwd, options, preserved, full)
     return {
-      config: await this.openedGrok(sessionId, openedConfig, options),
+      config: await this.openedOmp(
+        sessionId,
+        cwd,
+        await this.openedGrok(sessionId, openedConfig, options),
+        options,
+      ),
     }
   }
 
@@ -2830,7 +3051,12 @@ export class AcpConnection implements AgentConnection {
         : baseConfig
     return {
       sessionId: response.sessionId,
-      config: await this.openedGrok(response.sessionId, forkedConfig, options),
+      config: await this.openedOmp(
+        response.sessionId,
+        cwd,
+        await this.openedGrok(response.sessionId, forkedConfig, options),
+        options,
+      ),
     }
   }
 
@@ -2866,6 +3092,7 @@ export class AcpConnection implements AgentConnection {
     this.autoAllowed.delete(sessionId)
     this.agyAccess.delete(sessionId)
     this.grokAccess.delete(sessionId)
+    this.ompAccess.delete(sessionId)
     this.agyPlans.delete(sessionId)
     this.agyBuildModes.delete(sessionId)
     this.agyWindows.delete(sessionId)
@@ -2906,10 +3133,10 @@ export class AcpConnection implements AgentConnection {
     cwd: string | null,
     cursor: string | null,
   ): Promise<{ sessions: ListedSession[]; nextCursor: string | null }> {
-    if (cwd === null) return { sessions: [], nextCursor: null }
+    // `cwd === null` 时省略 `params.cwd` 以请求全部目录会话，保留既有分页游标参数。
     const response = await this.call(() =>
       this.connection.agent.request(methods.agent.session.list, {
-        cwd,
+        ...(cwd ? { cwd } : {}),
         ...(cursor ? { cursor } : {}),
       }),
     )
@@ -3368,9 +3595,16 @@ export class AcpConnection implements AgentConnection {
     target.apply(out)
   }
 
-  /** Notes a call of agy's that writes the session's plan, once it has written it. */
+  /** Notes a call that writes a session's plan file (agy artifacts or OMP `local://*.md`). */
   private notePlanWrite(sessionId: string, update: SessionUpdate): void {
     if (update.sessionUpdate !== 'tool_call' && update.sessionUpdate !== 'tool_call_update') return
+    if (this.omp) {
+      const access = this.ompAccess.get(sessionId)
+      if (access && (access.mode === OMP_PLAN_MODE || access.switchingTo === OMP_PLAN_MODE)) {
+        const plan = extractOmpPlanWrite(update)
+        if (plan !== null) access.lastPlanMarkdown = plan
+      }
+    }
     const plans = this.agyPlans.get(sessionId)
     if (!plans || !this.prompting.has(sessionId)) return
     const file = plans.calls.get(update.toolCallId) ?? planWrite(update, sessionId, plans.last)
@@ -3675,10 +3909,19 @@ export class AcpConnection implements AgentConnection {
     trace.notifiedAt = performance.now()
   }
 
-  async setMode(sessionId: string, modeId: string): Promise<void> {
+  private async requestSetMode(sessionId: string, modeId: string): Promise<void> {
     await this.call(() =>
       this.connection.agent.request(methods.agent.session.setMode, { sessionId, modeId }),
     )
+  }
+
+  async setMode(sessionId: string, modeId: string): Promise<void> {
+    const ompAccess = this.ompAccess.get(sessionId)
+    if (ompAccess && !ompAccess.nativeMode && isOmpMode(modeId)) {
+      await this.setConfigOption(sessionId, OMP_MODE_OPTION, modeId)
+      return
+    }
+    await this.requestSetMode(sessionId, modeId)
   }
 
   /** Runs config mutations for a session strictly one at a time so restarts snapshot settled config. */
@@ -3710,6 +3953,15 @@ export class AcpConnection implements AgentConnection {
         const config = await this.requestConfig(sessionId, optionId, value)
         grokAccess.config = withGrokMode(config, grokAccess.mode)
         return grokAccess.config
+      }
+      const ompAccess = this.ompAccess.get(sessionId)
+      if (ompAccess && !ompAccess.nativeMode) {
+        if (optionId === OMP_MODE_OPTION && typeof value === 'string' && isOmpMode(value)) {
+          return this.switchOmpMode(sessionId, ompAccess, value)
+        }
+        const config = await this.requestConfig(sessionId, optionId, value)
+        ompAccess.config = withOmpMode(config, ompAccess.mode, ompAccess.supportsPlan)
+        return ompAccess.config
       }
       const access = this.agyAccess.get(sessionId)
       if (access) {
@@ -3771,12 +4023,17 @@ export class AcpConnection implements AgentConnection {
     optionId: string,
     value: string | boolean,
   ): Promise<ConfigOption[]> {
+    const wireValue = this.cursor
+      ? encodeCursorConfigValue(optionId, value, this.cursorBooleanSelects, {
+          fallbackString: true,
+        })
+      : value
     const response = await this.call(() =>
       this.connection.agent.request(
         methods.agent.session.setConfigOption,
-        typeof value === 'boolean'
-          ? { sessionId, configId: optionId, type: 'boolean', value }
-          : { sessionId, configId: optionId, value },
+        typeof wireValue === 'boolean'
+          ? { sessionId, configId: optionId, type: 'boolean', value: wireValue }
+          : { sessionId, configId: optionId, value: wireValue },
       ),
     )
     return this.config(response.configOptions, null)
@@ -3848,6 +4105,10 @@ export class AcpConnection implements AgentConnection {
     const grokAccess = this.grokAccess.get(sessionId)
     if (grokAccess && !grokAccess.nativeMode) {
       return this.withGrokAccess(sessionId, grokAccess, out, update)
+    }
+    const ompAccess = this.ompAccess.get(sessionId)
+    if (ompAccess && !ompAccess.nativeMode) {
+      return this.withOmpAccess(ompAccess, out, update)
     }
     const access = this.agyAccess.get(sessionId)
     if (!access) return out
@@ -3983,6 +4244,194 @@ export class AcpConnection implements AgentConnection {
       patch.changes.config = access.config
     }
     return out
+  }
+
+  // Kettu-managed permission modes and form elicitations for OMP (`omp acp`).
+
+  private async openedOmp(
+    sessionId: string,
+    cwd: string,
+    config: ConfigOption[],
+    options: SessionOptions,
+  ): Promise<ConfigOption[]> {
+    if (!this.omp) return config
+    const supportsPlan = supportsOmpPlanMode(config)
+    const grants = new OmpSessionGrants(this.hooks.platform)
+    if (hasNativeOmpFullMode(config)) {
+      this.ompAccess.set(sessionId, {
+        mode: OMP_DEFAULT_MODE,
+        beforePlan: OMP_AUTO_MODE,
+        switchingTo: null,
+        nativeMode: true,
+        supportsPlan,
+        enforced: options.enforcePermissions === true,
+        cwd,
+        grants,
+        lastPlanMarkdown: null,
+        config,
+      })
+      return config
+    }
+    const upstreamMode = currentMode(config)
+    const initialMode: OmpMode =
+      options.fullAccess === true && !options.hidden
+        ? OMP_FULL_ACCESS_MODE
+        : options.enforcePermissions === true
+          ? OMP_DEFAULT_MODE
+          : upstreamMode === OMP_PLAN_MODE && supportsPlan
+            ? OMP_PLAN_MODE
+            : DEFAULT_OMP_MODE
+    if (!options.hidden && upstreamMode === OMP_PLAN_MODE && initialMode !== OMP_PLAN_MODE) {
+      await this.requestSetMode(sessionId, OMP_DEFAULT_MODE).catch(() => {})
+    }
+    const shown = withOmpMode(config, initialMode, supportsPlan)
+    const beforePlan: OmpBuildMode =
+      initialMode === OMP_DEFAULT_MODE ? OMP_DEFAULT_MODE : OMP_AUTO_MODE
+    this.ompAccess.set(sessionId, {
+      mode: initialMode,
+      beforePlan,
+      switchingTo: null,
+      nativeMode: false,
+      supportsPlan,
+      enforced: options.enforcePermissions === true,
+      cwd,
+      grants,
+      lastPlanMarkdown: null,
+      config: shown,
+    })
+    return shown
+  }
+
+  private async switchOmpMode(
+    sessionId: string,
+    access: OmpAccess,
+    target: OmpMode,
+  ): Promise<ConfigOption[]> {
+    const previous = access.mode
+    if (target === OMP_PLAN_MODE) {
+      if (!access.supportsPlan) {
+        throw new AgentRequestError('agent_error', 'Plan mode is not available in this OMP session')
+      }
+      if (previous === OMP_DEFAULT_MODE || previous === OMP_AUTO_MODE) {
+        access.beforePlan = previous
+      }
+      access.switchingTo = OMP_PLAN_MODE
+      try {
+        if (previous !== OMP_PLAN_MODE) {
+          await this.requestSetMode(sessionId, OMP_PLAN_MODE)
+        }
+        access.mode = OMP_PLAN_MODE
+      } finally {
+        access.switchingTo = null
+      }
+    } else if (previous === OMP_PLAN_MODE) {
+      access.switchingTo = target
+      try {
+        await this.requestSetMode(sessionId, OMP_DEFAULT_MODE)
+        access.mode = target
+        access.lastPlanMarkdown = null
+        if (target === OMP_DEFAULT_MODE || target === OMP_AUTO_MODE) {
+          access.beforePlan = target
+        }
+      } finally {
+        access.switchingTo = null
+      }
+    } else {
+      access.mode = target
+      if (target === OMP_DEFAULT_MODE || target === OMP_AUTO_MODE) {
+        access.beforePlan = target
+      }
+    }
+    const base = this.targets.get(sessionId)?.context().thread.session.config ?? access.config
+    access.config = withOmpMode(
+      base.length > 0 ? base : access.config,
+      access.mode,
+      access.supportsPlan,
+    )
+    return access.config
+  }
+
+  private withOmpAccess(
+    access: OmpAccess,
+    out: MapperOutput,
+    update?: SessionUpdate,
+  ): MapperOutput {
+    if (update?.sessionUpdate === 'current_mode_update' && access.switchingTo === null) {
+      if (update.currentModeId === OMP_PLAN_MODE) {
+        if (access.mode === OMP_DEFAULT_MODE || access.mode === OMP_AUTO_MODE) {
+          access.beforePlan = access.mode
+        }
+        access.mode = OMP_PLAN_MODE
+      } else if (access.mode === OMP_PLAN_MODE) {
+        access.mode = access.beforePlan
+        access.lastPlanMarkdown = null
+      }
+    }
+    const activeMode = access.switchingTo ?? access.mode
+    for (const patch of out.patches) {
+      if (patch.op !== 'session.update' || !patch.changes.config) continue
+      access.config = withOmpMode(patch.changes.config, activeMode, access.supportsPlan)
+      patch.changes.config = access.config
+    }
+    return out
+  }
+
+  private async handleOmpElicitation(
+    sessionId: string,
+    params: unknown,
+    target: SessionTarget,
+    signal: AbortSignal,
+  ): Promise<CreateElicitationResponse | null> {
+    const planPrompt = parseOmpPlanApproval(params)
+    if (planPrompt) {
+      const access = this.ompAccess.get(sessionId)
+      const preferredMode: OmpBuildMode = access?.beforePlan ?? OMP_AUTO_MODE
+      this.ompWait?.onCardStart(sessionId)
+      try {
+        const outcome = await promptOmpPlanApproval(planPrompt, {
+          toolCallId: `omp-plan-${++this.ompElicitationSeq}`,
+          planMarkdown: access?.lastPlanMarkdown ?? null,
+          preferredMode,
+          target,
+          signal,
+        })
+        if (outcome.approvedMode !== null && access && !access.nativeMode) {
+          access.mode = outcome.approvedMode
+          access.beforePlan = outcome.approvedMode
+          access.lastPlanMarkdown = null
+          const base = target.context().thread.session.config
+          access.config = withOmpMode(
+            base.length > 0 ? base : access.config,
+            access.mode,
+            access.supportsPlan,
+          )
+          target.apply({
+            patches: [{ op: 'session.update', changes: { config: access.config } }],
+            effects: [],
+          })
+        } else if (outcome.approvedMode === null && outcome.note) {
+          // OMP's Refine plan elicitation carries no free-text field; steer the user's revision
+          // note into the active turn so OMP refines the plan with their exact feedback.
+          const note = outcome.note
+          queueMicrotask(() => {
+            void this.steer(sessionId, [{ type: 'text', text: note }]).catch(() => {})
+          })
+        }
+        return outcome.response
+      } finally {
+        this.ompWait?.onCardEnd(sessionId)
+      }
+    }
+    this.ompWait?.onCardStart(sessionId)
+    try {
+      return await askOmpInCard(params, {
+        toolCallId: `omp-elicit-${++this.ompElicitationSeq}`,
+        target,
+        signal,
+      })
+    } finally {
+      this.ompWait?.onCardEnd(sessionId)
+    }
   }
 
   private windowStateOf(sessionId: string) {

@@ -1,8 +1,8 @@
 // Builds the app icons, the tray's images, the renderer's icon, fox and glyphs, the README's lockups
-// and the macOS disk image's backgrounds from the icon's drawing in tools/brand/fox.mjs and the
-// wordmark in src/shared/brand.ts, with `pnpm exec electron tools/brand/build.mjs`; Chromium draws
-// every size from the vector source. No dependencies but the Inter font the backgrounds' text is
-// set in.
+// and the macOS disk image's backgrounds from the icon's drawing in tools/brand/fox.mjs, Kettu's
+// daytime snowfield illustration in tools/brand/snowfield-day.jpg and the wordmark in
+// src/shared/brand.ts, with `pnpm exec electron tools/brand/build.mjs`. No dependencies but the
+// Inter font the backgrounds' text is set in.
 
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -17,15 +17,15 @@ import {
   foxSvg,
   GLYPH_CANVAS,
   glyphSvg,
+  trayBrandGlyphSvg,
   trayGlyphSvg,
 } from './fox.mjs'
 
 const root = resolve(import.meta.dirname, '../..')
 const INK = '#1c1b18'
 const PAPER = '#f4f3ee'
-// The disk image's bench, ink at 4.5% over paper, and the ink of its lines, 5.1:1 on the bench.
-const BENCH = '#eae9e4'
-const BENCH_TEXT = '#62615d'
+const FOX_ORANGE = '#FA5615'
+const PAW_START = '#8593B0'
 // The icon's canvas, and the tile centred on it.
 const ICON_CANVAS = 1024
 const ICON_TILE = 960
@@ -102,72 +102,138 @@ async function iconComposer(dir) {
   writeFileSync(join(dir, 'icon.json'), `${JSON.stringify(document, null, 2)}\n`)
 }
 
-// On macOS 27 the app icon's tile ends this far above the bottom of its box.
-const TILE_INSET = 12
-// The first-launch lines of a build that is not signed with a Developer ID, on their baselines.
+// The first-launch lines of a build that is not signed with a Developer ID.
 const FIRST_LAUNCH_LINES = [
   {
-    y: 267.6,
-    text: 'Blocked on first launch? System Settings › Privacy & Security › Open Anyway',
+    question: 'Blocked on first launch? ',
+    steps: ['System Settings', 'Privacy & Security', 'Open Anyway'],
   },
-  { y: 286.6, text: '首次打开被阻止？系统设置 › 隐私与安全性 › 仍要打开' },
+  {
+    question: '首次打开被阻止？',
+    steps: ['系统设置', '隐私与安全性', '仍要打开'],
+  },
 ]
-// Ink at 22%, 50% and 100%, so the arrows grow toward the Applications folder.
-const CHEVRON_OPACITY = [0.22, 0.5, 1]
+const PAW_XS = [258, 287, 316, 345, 374]
+const SHIELD_ICON =
+  `<svg width="18" height="18" viewBox="0 0 18 18">` +
+  `<path d="M9 1.6 L15.2 3.9 V8.4 C15.2 12.3 12.6 15.3 9 16.5 C5.4 15.3 2.8 12.3 2.8 8.4 V3.9 Z" fill="none" stroke="${FOX_ORANGE}" stroke-width="1.6" stroke-linejoin="round"/>` +
+  `<path d="M9 5.6 V9.4" stroke="${FOX_ORANGE}" stroke-width="1.7" stroke-linecap="round"/>` +
+  `<circle cx="9" cy="12" r="1.05" fill="${FOX_ORANGE}"/></svg>`
 
-/** Right-pointing chevrons with a 60 degree peak, centred on cx, cy. */
-function chevrons(cx, cy) {
-  const height = 16
-  const gap = 15
-  const width = (height / 2) * Math.sqrt(3)
-  const left = cx - ((CHEVRON_OPACITY.length - 1) * gap + width) / 2
-  return CHEVRON_OPACITY.map((opacity, i) => {
-    const tip = left + width + i * gap
-    const d = `M${n(tip - width)} ${n(cy - height / 2)}L${n(tip)} ${n(cy)}L${n(tip - width)} ${n(cy + height / 2)}`
-    return `<path d="${d}" fill="none" stroke="${INK}" stroke-opacity="${opacity}" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>`
+const escapeHtml = (text) => text.replaceAll('&', '&amp;')
+
+function mixHex(a, b, t) {
+  const channels = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16))
+  const [from, to] = [channels(a), channels(b)]
+  return (
+    '#' +
+    from
+      .map((v, i) =>
+        Math.round(v + (to[i] - v) * t)
+          .toString(16)
+          .padStart(2, '0'),
+      )
+      .join('')
+  )
+}
+
+/** A single fox paw print with an offset white highlight behind it, as if pressed into snow. */
+function pawPrint(x, y, rotation, fill, opacity) {
+  const shape = (color) =>
+    `<path d="M6 13.4c-2.5 0-4.1-1.25-4.1-2.95 0-1.85 1.85-3.9 4.1-3.9s4.1 2.05 4.1 3.9c0 1.7-1.6 2.95-4.1 2.95z" fill="${color}"/>` +
+    `<ellipse cx="2.1" cy="5.5" rx="1.2" ry="1.6" transform="rotate(-20 2.1 5.5)" fill="${color}"/>` +
+    `<ellipse cx="4.75" cy="2.35" rx="1.28" ry="1.72" fill="${color}"/>` +
+    `<ellipse cx="7.25" cy="2.35" rx="1.28" ry="1.72" fill="${color}"/>` +
+    `<ellipse cx="9.9" cy="5.5" rx="1.2" ry="1.6" transform="rotate(20 9.9 5.5)" fill="${color}"/>`
+  return (
+    `<g transform="translate(${n(x)} ${n(y)}) rotate(${rotation}) scale(1.4) translate(-6 -7.5)">` +
+    `<g transform="translate(-0.7 0)" opacity="${n(Math.min(1, opacity + 0.25))}">${shape('#ffffff')}</g>` +
+    `<g opacity="${n(opacity)}">${shape(fill)}</g></g>`
+  )
+}
+
+/** Five fox paw prints walking from the app icon toward Applications. */
+function pawTrail(width, height, cy) {
+  const prints = PAW_XS.map((x, i) => {
+    const t = i / (PAW_XS.length - 1)
+    const y = cy + 2 - 6 * Math.sin(Math.PI * t) + (i % 2 ? 5.5 : -5.5)
+    const fill = mixHex(PAW_START, FOX_ORANGE, Math.pow(t, 1.4))
+    const opacity = 0.3 + 0.65 * t
+    return pawPrint(x, y, 90, fill, opacity)
   }).join('')
+  return `<svg class="lyr" style="left:0;top:0;z-index:2" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">${prints}</svg>`
 }
 
 /** The Inter the interface is set in, embedded so the page needs no font on the machine. */
-function interFace() {
+function interFaceRule() {
   const file = createRequire(import.meta.url).resolve(
     '@fontsource-variable/inter/files/inter-latin-wght-normal.woff2',
   )
   const data = readFileSync(file).toString('base64')
-  return `<style>@font-face{font-family:'Inter Variable';font-weight:100 900;src:url(data:font/woff2;base64,${data}) format('woff2')}</style>`
+  return `@font-face{font-family:'Inter Variable';font-weight:100 900;src:url(data:font/woff2;base64,${data}) format('woff2')}`
+}
+
+/** Kettu's daytime snowfield illustration, embedded as a data URI for offscreen rendering. */
+function snowfieldDataUri() {
+  const data = readFileSync(join(import.meta.dirname, 'snowfield-day.jpg')).toString('base64')
+  return `data:image/jpeg;base64,${data}`
+}
+
+/** The frosted card explaining how to open a build without a Developer ID signature. */
+function firstLaunchCard() {
+  const lines = FIRST_LAUNCH_LINES.map(({ question, steps }) => {
+    const path = steps
+      .map((step) => `<b>${escapeHtml(step)}</b>`)
+      .join('<span class="sep"> › </span>')
+    return `<span><span class="guide__q">${escapeHtml(question)}</span>${path}</span>`
+  }).join('')
+  return `<div class="guide">${SHIELD_ICON}<div class="guide__lines">${lines}</div></div>`
 }
 
 /**
  * The disk image's background at `scale` pixels to the point, drawn for the Finder window in
- * DMG_LAYOUT: paper above and a bench below, which the two icons stand on, with chevrons between
- * them. `firstLaunch` adds the lines that tell how to open a build macOS does not trust yet.
+ * DMG_LAYOUT: Kettu's daytime snowfield illustration, a warm light and white veil behind the icon
+ * row, and five fox paw prints between the icons. `firstLaunch` adds the frosted card that tells
+ * how to open a build macOS does not trust yet.
  */
 function dmgBackground(scale, firstLaunch) {
-  const { width, height, iconSize, app, applications } = DMG_LAYOUT
-  const edge = app.y + iconSize / 2 - TILE_INSET
-  const style = `font-family:'Inter Variable','PingFang SC',sans-serif;font-size:12px;font-weight:400;fill:${BENCH_TEXT}`
-  const lines = FIRST_LAUNCH_LINES.map(
-    ({ y, text }) =>
-      `<text x="${width / 2}" y="${y}" text-anchor="middle" style="${style}">${text.replaceAll('&', '&amp;')}</text>`,
+  const { width, height, app } = DMG_LAYOUT
+  const css =
+    (firstLaunch ? interFaceRule() : '') +
+    `*{box-sizing:border-box}` +
+    `body{-webkit-font-smoothing:antialiased}` +
+    `.dmg{position:relative;width:${width}px;height:${height}px;overflow:hidden;isolation:isolate;zoom:${scale}}` +
+    `.lyr{position:absolute;pointer-events:none}` +
+    `.photo{left:0;top:-4px;width:640px;height:427px;object-fit:cover}` +
+    `.sun{inset:0;background:radial-gradient(circle 240px at 560px -20px,rgba(255,238,220,.7),rgba(255,238,220,0) 70%)}` +
+    `.veil{inset:0;background:radial-gradient(ellipse 330px 120px at 320px 196px,rgba(255,255,255,.62),rgba(255,255,255,0) 72%),radial-gradient(ellipse 260px 70px at 320px 336px,rgba(255,255,255,.55),rgba(255,255,255,0) 80%)}` +
+    `.guide{position:absolute;z-index:2;left:50%;top:312px;transform:translateX(-50%);display:flex;align-items:center;gap:11px;padding:9px 16px 9px 12px;border-radius:13px;font:450 11px/15px 'Inter Variable','PingFang SC',sans-serif;letter-spacing:-.003em;white-space:nowrap;color:#2f3340;background:rgba(255,255,255,.74);backdrop-filter:blur(6px);box-shadow:0 0 0 .5px rgba(40,50,80,.14),0 4px 14px rgba(60,75,110,.10)}` +
+    `.guide svg{flex:none}` +
+    `.guide b{font-weight:620}` +
+    `.guide .sep{opacity:.45;padding:0 1px}` +
+    `.guide__lines{display:grid;gap:2px}` +
+    `.guide__q{color:#6a7080}`
+  return (
+    `<style>${css}</style>` +
+    `<div class="dmg">` +
+    `<img class="lyr photo" src="${snowfieldDataUri()}">` +
+    `<div class="lyr sun"></div>` +
+    `<div class="lyr veil"></div>` +
+    pawTrail(width, height, app.y) +
+    (firstLaunch ? firstLaunchCard() : '') +
+    `</div>`
   )
-  const body =
-    `<rect width="${width}" height="${height}" fill="${PAPER}"/>` +
-    `<rect y="${edge}" width="${width}" height="${height - edge}" fill="${BENCH}"/>` +
-    `<rect y="${edge}" width="${width}" height="0.5" fill="${INK}" fill-opacity="0.16"/>` +
-    chevrons((app.x + applications.x) / 2, app.y) +
-    (firstLaunch ? interFace() + lines.join('') : '')
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${width * scale}" height="${height * scale}" viewBox="0 0 ${width} ${height}">${body}</svg>`
 }
 
 let window
-async function render(svgText, width, height) {
+async function render(markup, width, height) {
   window.setContentSize(width, height)
-  const html = `<!doctype html><html><head><meta charset="utf-8"></head><body style="margin:0;background:transparent;overflow:hidden">${svgText}</body></html>`
+  const html = `<!doctype html><html><head><meta charset="utf-8"></head><body style="margin:0;background:transparent;overflow:hidden">${markup}</body></html>`
   await window.loadURL(`data:text/html;base64,${Buffer.from(html).toString('base64')}`)
-  // Lets the page lay out, load the fonts it uses and paint again before the capture.
+  // Lets the page lay out, decode any images, load the fonts it uses and paint again before capture.
   const frames = 'new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))'
   await window.webContents.executeJavaScript(
-    `${frames}.then(() => document.fonts.ready).then(() => ${frames})`,
+    `${frames}.then(() => Promise.all([document.fonts.ready, ...[...document.images].map((img) => img.decode())])).then(() => ${frames})`,
   )
   const image = await window.webContents.capturePage({ x: 0, y: 0, width, height })
   const { width: w, height: h } = image.getSize()
@@ -280,6 +346,36 @@ async function main() {
     const size = GLYPH_CANVAS * scale
     const png = await render(trayGlyphSvg('menubar', { size }), size, size)
     writeFileSync(join(tray, `tray-menubar${suffix}.png`), png)
+    const brandPng = await render(trayBrandGlyphSvg('menubar', { size }), size, size)
+    writeFileSync(join(tray, `tray-menubar-brand${suffix}.png`), brandPng)
+  }
+  // Square-filling monochrome masks for runtime custom color tinting on Windows (1x/2x/3x).
+  for (const [size, suffix] of [
+    [16, ''],
+    [32, '@2x'],
+    [48, '@3x'],
+  ]) {
+    writeFileSync(
+      join(tray, `tray-mask${suffix}.png`),
+      await render(trayGlyphSvg('tray', { size, color: '#fff' }), size, size),
+    )
+  }
+  // Flat three-tone brand orange fox for Windows (.ico) and Linux (padded PNG).
+  {
+    const sizes = []
+    for (const size of [16, 20, 24, 32, 40, 48]) {
+      sizes.push({ size, data: await render(trayBrandGlyphSvg('tray', { size }), size, size) })
+    }
+    writeFileSync(join(tray, 'tray-brand.ico'), ico(sizes))
+    for (const [size, suffix] of [
+      [24, ''],
+      [48, '@2x'],
+    ]) {
+      writeFileSync(
+        join(tray, `tray-brand${suffix}.png`),
+        await render(trayBrandGlyphSvg('linux-tray', { size }), size, size),
+      )
+    }
   }
   for (const [name, color] of [
     ['black', '#000'],

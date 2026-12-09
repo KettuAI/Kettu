@@ -24,7 +24,7 @@ import { EditorView, keymap, placeholder as placeholderText } from '@codemirror/
 import { MAX_HEIGHT_SHARE, useComposerHeight } from '@renderer/stores/composer-height'
 import { cjkWordKeymap, cjkWordMouseSelection } from './cjk-words'
 import { ARTIFACT_DRAG_TYPE } from './artifact-attachments'
-import { chipHooks, chips, keepAsText, type ChipHooks } from './editor-chips'
+import { chipHooks, chips, keepLinkAsTextSpec, type ChipHooks } from './editor-chips'
 import { focusOnContextMenu } from './editor-context-menu'
 import {
   clampSelectionOffset,
@@ -449,7 +449,9 @@ export function ComposerEditor({
         })
       },
       keepAsText: (from, to) => {
-        view.current?.dispatch({ effects: keepAsText.of({ from, to }) })
+        const editor = view.current
+        if (!editor) return
+        editor.dispatch(keepLinkAsTextSpec(editor.state, from, to))
       },
       chipElement: (pos) => {
         const editor = view.current

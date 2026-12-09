@@ -13,6 +13,7 @@ import type { BrowserConsoleError } from '@shared/browser'
 import { emitAppEvent } from '@renderer/app/events'
 import { toast } from '@renderer/components/ui/toast'
 import { PaneIcon, PanelButton } from '@renderer/features/shell/panel-button'
+import { isShellResizing } from '@renderer/features/shell/shell-resize'
 import { useBrowserStore } from '@renderer/stores/browser'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
@@ -85,6 +86,7 @@ export function BrowserDevToolsDock({
     const element = bodyRef.current
     if (!element) return
     const observer = new ResizeObserver(() => {
+      if (isShellResizing(element)) return
       reportBounds()
       onLayoutChange()
     })

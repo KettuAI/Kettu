@@ -22,6 +22,8 @@ export type HostFeature = keyof Pick<
   | 'dualRelay'
   | 'relayMeasure'
   | 'diagnostics'
+  | 'remoteDataControl'
+  | 'configSync'
 >
 
 /**

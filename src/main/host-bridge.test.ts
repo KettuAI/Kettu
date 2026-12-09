@@ -376,4 +376,134 @@ describe('main host-bridge', () => {
 
     expect(markedUnreadCalls).toEqual([{ sessionId: 'old-unread', unread: false }])
   })
+
+  it('路由 unarchive_session 到 sessions.unarchive，支持幂等、保护 bot_main 并兼容旧版主机降级 (#4647)', async () => {
+    const hosts: HostStatus[] = [
+      makeHost({ id: 'new-host', name: 'New Host', platform: 'linux' }),
+      makeHost({ id: 'old-host', name: 'Old Host', platform: 'linux' }),
+    ]
+    const openHostIds = new Set(['new-host', 'old-host'])
+    const unarchiveCalls: { hostId: string; sessionId: string }[] = []
+
+    const newSummaries: Record<
+      string,
+      {
+        id: string
+        origin: string
+        parentId: string | null
+        archivedAt: number | null
+      }
+    > = {
+      'arch-1': { id: 'arch-1', origin: 'user', parentId: null, archivedAt: 100 },
+      'active-1': { id: 'active-1', origin: 'user', parentId: null, archivedAt: null },
+      'bot-main-arch': { id: 'bot-main-arch', origin: 'bot_main', parentId: null, archivedAt: 100 },
+      'child-under-bot-main': {
+        id: 'child-under-bot-main',
+        origin: 'bot_work',
+        parentId: 'bot-main-arch',
+        archivedAt: null,
+      },
+      'child-under-user': {
+        id: 'child-under-user',
+        origin: 'user',
+        parentId: 'arch-1',
+        archivedAt: null,
+      },
+      'sub-1': { id: 'sub-1', origin: 'subagent', parentId: 'active-1', archivedAt: 100 },
+    }
+
+    const callHost = vi.fn(async (hostId: string, method: string, payload: unknown) => {
+      if (hostId === 'new-host' && method === 'sessions.toolInspect') {
+        const { sessionId } = payload as { sessionId: string }
+        const found = newSummaries[sessionId]
+        if (!found) {
+          throw new PortRequestError({
+            code: 'not_found',
+            message: `Session ${sessionId} not found.`,
+          })
+        }
+        return {
+          summary: found,
+          lastReply: null,
+          mode: null,
+          choices: { model: null, effort: null },
+          held: false,
+        }
+      }
+      if (hostId === 'old-host' && method === 'sessions.toolInspect') {
+        throw new PortRequestError({
+          code: 'unknown_method',
+          message: 'Unknown method sessions.toolInspect',
+        })
+      }
+      if (hostId === 'old-host' && method === 'sessions.list') {
+        return [
+          { id: 'old-arch', origin: 'user', parentId: null, archivedAt: 200 },
+          { id: 'old-active', origin: 'user', parentId: null, archivedAt: null },
+          { id: 'old-bot-main', origin: 'bot_main', parentId: null, archivedAt: 200 },
+        ]
+      }
+      if (method === 'sessions.unarchive') {
+        const { sessionId } = payload as { sessionId: string }
+        if (sessionId === 'old-missing' || (hostId === 'new-host' && !newSummaries[sessionId])) {
+          throw new PortRequestError({ code: 'not_found', message: 'Session not found' })
+        }
+        unarchiveCalls.push({ hostId, sessionId })
+        return undefined
+      }
+      return undefined
+    })
+
+    const run = (hostId: string, sessionId: string) =>
+      handleHostBridgeCall({
+        hosts,
+        openHostIds,
+        callHost,
+        call: { kind: 'unarchive_session', hostId, sessionId },
+      })
+
+    // 新版主机：已归档正常恢复，未归档幂等不发 unarchive RPC，随父归档的子会话也会触发恢复。
+    expect(await run('new-host', 'arch-1')).toEqual({ ok: true, data: { unarchived: true } })
+    expect(await run('new-host', 'active-1')).toEqual({ ok: true, data: { unarchived: false } })
+    expect(await run('new-host', 'child-under-user')).toEqual({
+      ok: true,
+      data: { unarchived: true },
+    })
+
+    // 禁止恢复 bot_main 或位于已归档 bot_main 下的子会话；subagent 与不存在的会话返回 not_found。
+    const botMainDenied = await run('new-host', 'bot-main-arch')
+    expect(botMainDenied.ok).toBe(false)
+    if (!botMainDenied.ok) expect(botMainDenied.code).toBe('failed')
+
+    const underBotMainDenied = await run('new-host', 'child-under-bot-main')
+    expect(underBotMainDenied.ok).toBe(false)
+    if (!underBotMainDenied.ok) expect(underBotMainDenied.code).toBe('failed')
+
+    const subagentMissing = await run('new-host', 'sub-1')
+    expect(subagentMissing.ok).toBe(false)
+    if (!subagentMissing.ok) expect(subagentMissing.code).toBe('not_found')
+
+    const missingNew = await run('new-host', 'missing-1')
+    expect(missingNew.ok).toBe(false)
+    if (!missingNew.ok) expect(missingNew.code).toBe('not_found')
+    // 新版主机 sessions.toolInspect 返回会话不存在时，不应误判为旧版主机而回落 sessions.list。
+    expect(callHost).not.toHaveBeenCalledWith('new-host', 'sessions.list', expect.anything())
+
+    // 旧版主机：缺少 sessions.toolInspect 时自动降级 sessions.list + sessions.unarchive。
+    expect(await run('old-host', 'old-arch')).toEqual({ ok: true, data: { unarchived: true } })
+    expect(await run('old-host', 'old-active')).toEqual({ ok: true, data: { unarchived: false } })
+    const oldBotMainDenied = await run('old-host', 'old-bot-main')
+    expect(oldBotMainDenied.ok).toBe(false)
+    if (!oldBotMainDenied.ok) expect(oldBotMainDenied.code).toBe('failed')
+
+    const oldMissing = await run('old-host', 'old-missing')
+    expect(oldMissing.ok).toBe(false)
+    if (!oldMissing.ok) expect(oldMissing.code).toBe('not_found')
+
+    expect(unarchiveCalls).toEqual([
+      { hostId: 'new-host', sessionId: 'arch-1' },
+      { hostId: 'new-host', sessionId: 'child-under-user' },
+      { hostId: 'old-host', sessionId: 'old-arch' },
+    ])
+  })
 })

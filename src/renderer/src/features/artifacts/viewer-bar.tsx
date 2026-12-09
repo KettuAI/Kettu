@@ -2,24 +2,33 @@ import { useState, type ReactNode } from 'react'
 import type { IconSvgElement } from '@hugeicons/react'
 import {
   ArrowDown01Icon,
-  Message01Icon,
+  ArrowReloadHorizontalIcon,
   BrowserIcon,
+  LinkSquare02Icon,
+  Message01Icon,
   MoreHorizontalIcon,
   PlayIcon,
   Share08Icon,
+  SidebarLeftIcon,
   SquareArrowExpand01Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import type { PageErrors } from '@shared/artifact-runtime/page-errors'
 import { Dropdown, Icon, type MenuItem } from '@renderer/components/affect/app-shell'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { PaneContext } from '@renderer/features/shell/panel-button'
 import { NoDrag, TopBar } from '@renderer/features/shell/top-bar'
-import { longAgo } from '@renderer/lib/format'
+import { longAgo, shortAgo } from '@renderer/lib/format'
 import { useNow } from '@renderer/lib/use-now'
+import { usePageWidth } from '@renderer/stores/artifact-page-width'
 import type { ViewerMode } from '@renderer/stores/artifact-viewer'
 import { KIND_ICON } from './kinds'
 import { useArtifactMenu, type MenuOptions, type MenuTarget } from './menu-entries'
 import { ModePill } from './mode-pill'
 import type { ArtifactKind } from './model'
+import { PageChip } from './page-chip'
+import { ErrorChip, WidthMenu, type SheetAgent } from './page-sheet'
+import { pageWidthIcon, pageWidthItems, pageWidthLabel } from './page-sheet-helpers'
 import { ShareButton } from './share-popover'
 import { useShell } from './viewer-shell-context'
 
@@ -36,6 +45,34 @@ export interface BarFiles {
   items: MenuItem[]
 }
 
+/** Where the user is inside the artifact, shown on the left of the side panel's context bar. */
+export type PanelPlace =
+  | {
+      kind: 'canvas'
+      pageId: string
+      name: string
+      index: number
+      count: number
+      frame: string | null
+      writer: { name: string; mark: ReactNode } | null
+    }
+  | { kind: 'legacy-canvas'; page: BarPage }
+  | { kind: 'web'; files: BarFiles }
+  | { kind: 'document'; section: { text: string; index: number; count: number } }
+  | { kind: 'slides'; title: string; current: number; count: number }
+
+/** Web page tools housed in the side panel's context bar instead of a bottom dock. */
+export interface PanelWebTools {
+  id: string
+  scale: number
+  onReload: () => void
+  onBrowser: (() => void) | null
+  errors: readonly PageErrors[]
+  onCopyErrors: () => void
+  agent: SheetAgent | null
+  canAsk: boolean
+}
+
 /** What the viewer's frame offers; what an artifact cannot do here is left out. */
 export interface BarProps {
   where: 'main' | 'panel'
@@ -45,6 +82,14 @@ export interface BarProps {
   switcher: MenuItem[] | null
   files: BarFiles | null
   version: { number: number; at: number | null } | null
+  /** Highlight tone for the side panel's version chip: viewing an earlier version, or a new one arrived. */
+  versionTone?: 'earlier' | 'new' | null
+  /** Latest version number, paired with `versionTone === 'earlier'` ("v9 of 12"). */
+  headVersion?: number | null
+  /** The side panel bar's place indicator on the left. */
+  panelPlace?: PanelPlace | null
+  /** Web page tools moved into the side panel's context bar. */
+  web?: PanelWebTools | null
   historyOpen: boolean
   onVersion: () => void
   mode: ViewerMode
@@ -64,7 +109,7 @@ export interface BarProps {
   /** Shows it in the main area's viewer, from the side panel only. */
   onOpenMain: (() => void) | null
   share: { id: string; title: string; shown: number; head: number } | null
-  /** The Export button, in the main area's bar. */
+  /** The Export button, in the main area's bar and in a maximized side panel. */
   exporting: ReactNode
   menu: { target: MenuTarget; options: MenuOptions } | null
 }
@@ -72,8 +117,8 @@ export interface BarProps {
 /**
  * The viewer's one bar. In the main area: the kind's mark and title, which switches artifacts,
  * the version and a web page's files, then who is here, Present, Share, Export, More and the
- * conversation. In the side panel the tab carries the mark and title, so there is no bar at all
- * but for a web page, whose page fills the panel and keeps its files and mode in a thin bar.
+ * conversation. In the side panel: the panel's standard 32 px context bar for every artifact kind,
+ * with place and version on the left and kind tools, mode, actions and More on the right.
  */
 export function ViewerBar(props: BarProps) {
   if (props.where === 'main') {
@@ -83,37 +128,29 @@ export function ViewerBar(props: BarProps) {
       </TopBar>
     )
   }
-  if (props.kind !== 'web') return null
-  return (
-    <div className="avs-head">
-      <div className="avs-bar">
-        <NoDrag className="avs-bar__lead">
-          {props.files && <FilesChip files={props.files} />}
-        </NoDrag>
-        <NoDrag className="avs-bar__tools">
-          <Pill {...props} />
-          <PanelMore {...props} />
-        </NoDrag>
-      </div>
-    </div>
-  )
+  return <PanelBar {...props} />
 }
 
 /**
- * What floats at the content's top right: the mode pill, and in the side panel More. A web page
- * has these in its bar instead, and a sheet at the end of its formula bar, `inline`.
+ * What floats at the content's top right in the main area: the mode pill. A web page has this in
+ * its bar instead, a sheet at the end of its formula bar (`inline`), and the side panel puts
+ * everything in its context bar so nothing floats over the content.
  */
 export function ViewerCorner({ inline = false, ...props }: BarProps & { inline?: boolean }) {
+  if (props.where === 'panel') return null
   if (props.kind === 'web' || (props.kind === 'sheet' && !inline)) return null
-  return (
-    <>
-      <Pill {...props} />
-      {props.where === 'panel' && <PanelMore {...props} />}
-    </>
-  )
+  return <Pill {...props} />
 }
 
-function Pill({ kind, mode, onMode, comments, modesOff, editOff = null }: BarProps) {
+function Pill({
+  kind,
+  mode,
+  onMode,
+  comments,
+  modesOff,
+  editOff = null,
+  size = 'md',
+}: BarProps & { size?: 'md' | 'sm' }) {
   return (
     <ModePill
       kind={kind}
@@ -122,6 +159,7 @@ function Pill({ kind, mode, onMode, comments, modesOff, editOff = null }: BarPro
       comments={comments}
       off={modesOff}
       editOff={editOff}
+      size={size}
     />
   )
 }
@@ -221,30 +259,363 @@ function MainRow(props: BarProps) {
   )
 }
 
-/** In the side panel, More takes what the main area's bar shows, Share's popover included. */
-function PanelMore({ share, onPresent, onOpenMain, presenceItems, menu }: BarProps) {
-  const { t } = useTranslation('artifacts')
+function PanelBar(props: BarProps) {
+  const {
+    panelPlace = null,
+    version,
+    versionTone = null,
+    headVersion = null,
+    historyOpen,
+    onVersion,
+    presence,
+    presenceItems,
+    onPresent,
+    onOpenMain,
+    share,
+    exporting,
+    web = null,
+    menu,
+  } = props
+  const { t } = useTranslation(['artifacts', 'common'])
+  const { tier, tight, leftCard } = useShell()
+  const now = useNow()
+  const wide = tier === 'wide'
   const [sharing, setSharing] = useState(false)
-  if (!menu) return null
+  const webWidth = usePageWidth(web?.id ?? '')
+  const webAsk = web?.canAsk && web.agent?.ask ? web.agent : null
+
+  // Folded items go to the top of More in their bar order under 480 px.
+  const foldedItems: MenuItem[] = tight
+    ? [
+        ...(web
+          ? [
+              {
+                label: t('sheet.width.short'),
+                icon: pageWidthIcon(webWidth),
+                shortcut: pageWidthLabel(webWidth, web.scale, t),
+                submenu: pageWidthItems(web.id, webWidth, t),
+              },
+              {
+                label: t('viewer.reload'),
+                icon: ArrowReloadHorizontalIcon,
+                onSelect: web.onReload,
+              },
+            ]
+          : []),
+        ...(onPresent ? [{ label: t('viewer.present'), icon: PlayIcon, onSelect: onPresent }] : []),
+        ...(share
+          ? [{ label: t('menu.share'), icon: Share08Icon, onSelect: () => setSharing(true) }]
+          : []),
+        ...(webAsk && webAsk.ask
+          ? [
+              {
+                label: t('sheet.ask', { agent: webAsk.name }),
+                logo: webAsk.mark,
+                onSelect: webAsk.ask,
+              },
+            ]
+          : []),
+        ...presenceItems,
+      ]
+    : !wide
+      ? presenceItems
+      : []
+
   const extra: MenuItem[] = [
+    ...foldedItems,
     ...(onOpenMain
-      ? [{ label: t('viewer.openInMain'), icon: SquareArrowExpand01Icon, onSelect: onOpenMain }]
+      ? [
+          {
+            label: t('viewer.openInMain'),
+            icon: SquareArrowExpand01Icon,
+            divider: foldedItems.length > 0,
+            onSelect: onOpenMain,
+          },
+        ]
       : []),
-    ...(onPresent ? [{ label: t('viewer.present'), icon: PlayIcon, onSelect: onPresent }] : []),
-    ...(share
-      ? [{ label: t('menu.share'), icon: Share08Icon, onSelect: () => setSharing(true) }]
-      : []),
-    ...presenceItems,
   ]
-  return (
+
+  const placeEl = (() => {
+    if (!panelPlace) return null
+    switch (panelPlace.kind) {
+      case 'canvas':
+        return (
+          <PageChip
+            variant="bar"
+            showToggle={!tight}
+            pageId={panelPlace.pageId}
+            name={panelPlace.name}
+            index={panelPlace.index}
+            count={panelPlace.count}
+            frame={panelPlace.frame}
+            writer={panelPlace.writer}
+          />
+        )
+      case 'legacy-canvas':
+        return <PageCrumb page={panelPlace.page} variant="bar" />
+      case 'web':
+        return <FilesChip files={panelPlace.files} variant="bar" />
+      case 'document': {
+        const open = leftCard?.shown ?? false
+        const toggle = () => leftCard?.setShown(!open)
+        const countText = t('outline.sectionOf', {
+          at: panelPlace.section.index,
+          count: panelPlace.section.count,
+        })
+        return (
+          <>
+            {!tight && leftCard && (
+              <CtxIconButton
+                icon={SidebarLeftIcon}
+                label={t('outline.title')}
+                pressed={open}
+                className="avs-ctx__nav"
+                onClick={toggle}
+              />
+            )}
+            <button
+              type="button"
+              className="avs-ctx__chip"
+              aria-haspopup="dialog"
+              aria-expanded={open}
+              aria-label={`${panelPlace.section.text}, ${countText}`}
+              onClick={toggle}
+            >
+              <span className="avs-ctx__chip-name">{panelPlace.section.text}</span>
+              <small>{countText}</small>
+              <Icon icon={ArrowDown01Icon} size={11} />
+            </button>
+          </>
+        )
+      }
+      case 'slides': {
+        const open = leftCard?.shown ?? false
+        const toggle = () => leftCard?.setShown(!open)
+        const countText = t('canvas.counter', {
+          number: panelPlace.current,
+          count: panelPlace.count,
+        })
+        return (
+          <>
+            {!tight && leftCard && (
+              <CtxIconButton
+                icon={SidebarLeftIcon}
+                label={t('deck.slides')}
+                pressed={open}
+                className="avs-ctx__nav"
+                onClick={toggle}
+              />
+            )}
+            <button
+              type="button"
+              className="avs-ctx__chip"
+              aria-haspopup="dialog"
+              aria-expanded={open}
+              aria-label={`${panelPlace.title}, ${countText}`}
+              onClick={toggle}
+            >
+              <span className="avs-ctx__chip-name">{panelPlace.title}</span>
+              <small>{countText}</small>
+              <Icon icon={ArrowDown01Icon} size={11} />
+            </button>
+          </>
+        )
+      }
+    }
+  })()
+
+  const versionText = version
+    ? versionTone === 'earlier' && headVersion != null
+      ? t('viewer.versionEarlier', { version: version.number, head: headVersion })
+      : versionTone === 'new'
+        ? t('viewer.versionNew', { version: version.number })
+        : version.at !== null
+          ? `${t('viewer.version', { version: version.number })} · ${
+              tier === 'narrow' ? shortAgo(version.at, now) : longAgo(version.at, now)
+            }`
+          : t('viewer.version', { version: version.number })
+    : null
+
+  const tools = (
     <>
+      {wide && presence}
+      {!tight && web && (
+        <>
+          <WidthMenu id={web.id} width={webWidth} scale={web.scale} side="bottom" variant="bar" />
+          <CtxIconButton
+            icon={ArrowReloadHorizontalIcon}
+            label={t('viewer.reload')}
+            onClick={web.onReload}
+          />
+          {wide && web.onBrowser && (
+            <CtxIconButton
+              icon={LinkSquare02Icon}
+              label={t('viewer.openInBrowser')}
+              onClick={web.onBrowser}
+            />
+          )}
+          {web.errors.length > 0 && (
+            <ErrorChip
+              errors={web.errors}
+              agent={web.agent}
+              onCopy={web.onCopyErrors}
+              side="bottom"
+              variant="bar"
+            />
+          )}
+          <span aria-hidden className="avs-ctx__rule" />
+        </>
+      )}
+      <Pill {...props} size="sm" />
+      {wide && (onPresent || share || exporting || webAsk) && (
+        <span aria-hidden className="avs-ctx__rule" />
+      )}
+      {!tight && !wide && webAsk && webAsk.ask && (
+        <CtxAskButton agent={webAsk} labelled={false} onClick={webAsk.ask} />
+      )}
+      {!tight &&
+        onPresent &&
+        (wide ? (
+          <CtxLabelButton icon={PlayIcon} label={t('viewer.present')} onClick={onPresent} />
+        ) : (
+          <CtxIconButton icon={PlayIcon} label={t('viewer.present')} onClick={onPresent} />
+        ))}
       {share && (
-        <span className="avs-bar__share" data-folded>
-          <ShareButton {...share} compact open={sharing} onOpenChange={setSharing} />
+        <span className="avs-bar__share" data-folded={tight || undefined}>
+          <ShareButton
+            {...share}
+            compact={!wide}
+            {...(tight ? { open: sharing, onOpenChange: setSharing } : {})}
+          />
         </span>
       )}
-      <MoreMenu target={menu.target} options={menu.options} extra={extra} />
+      {wide && exporting}
+      {wide && webAsk && webAsk.ask && (
+        <CtxAskButton agent={webAsk} labelled onClick={webAsk.ask} />
+      )}
+      {menu && (
+        <MoreMenu
+          target={menu.target}
+          options={{
+            ...menu.options,
+            // Web reload lives in the context bar (and at the top of More when tight).
+            onReload: web ? undefined : menu.options.onReload,
+          }}
+          extra={extra}
+          panel
+        />
+      )}
     </>
+  )
+
+  return (
+    <PaneContext className="avs-ctx" tools={tools}>
+      {placeEl}
+      {version && versionText && (
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <button
+                type="button"
+                aria-pressed={historyOpen}
+                aria-label={t('viewer.versionChip', { version: version.number })}
+                data-tone={versionTone ?? undefined}
+                onClick={onVersion}
+                className="avs-ctx__ver"
+              />
+            }
+          >
+            {versionText}
+          </TooltipTrigger>
+          <TooltipContent>{t('viewer.history')}</TooltipContent>
+        </Tooltip>
+      )}
+    </PaneContext>
+  )
+}
+
+function CtxIconButton({
+  icon,
+  label,
+  pressed,
+  size = 15,
+  className,
+  onClick,
+}: {
+  icon: IconSvgElement
+  label: string
+  pressed?: boolean
+  size?: number
+  className?: string
+  onClick: () => void
+}) {
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <button
+            type="button"
+            aria-label={label}
+            aria-pressed={pressed}
+            onClick={onClick}
+            className={className ? `kp-tool avs-ctx__tool ${className}` : 'kp-tool avs-ctx__tool'}
+          />
+        }
+      >
+        <Icon icon={icon} size={size} />
+      </TooltipTrigger>
+      <TooltipContent>{label}</TooltipContent>
+    </Tooltip>
+  )
+}
+
+function CtxLabelButton({
+  icon,
+  label,
+  onClick,
+}: {
+  icon: IconSvgElement
+  label: string
+  onClick: () => void
+}) {
+  return (
+    <button type="button" onClick={onClick} className="avs-ctx__btn">
+      <Icon icon={icon} size={14} />
+      <span>{label}</span>
+    </button>
+  )
+}
+
+function CtxAskButton({
+  agent,
+  labelled,
+  onClick,
+}: {
+  agent: SheetAgent
+  labelled: boolean
+  onClick: () => void
+}) {
+  const { t } = useTranslation('artifacts')
+  const full = t('sheet.ask', { agent: agent.name })
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <button
+            type="button"
+            aria-label={labelled ? undefined : full}
+            onClick={onClick}
+            className="avs-ctx__btn avs-ctx__ask"
+          />
+        }
+      >
+        <span className="aps-ask__mark" aria-hidden>
+          {agent.mark}
+        </span>
+        <span>{labelled ? full : t('doc.ask')}</span>
+      </TooltipTrigger>
+      {!labelled && <TooltipContent>{full}</TooltipContent>}
+    </Tooltip>
   )
 }
 
@@ -295,8 +666,9 @@ function Switcher({
   )
 }
 
-function FilesChip({ files }: { files: BarFiles }) {
+function FilesChip({ files, variant = 'main' }: { files: BarFiles; variant?: 'main' | 'bar' }) {
   const { t } = useTranslation('artifacts')
+  const bar = variant === 'bar'
   return (
     <Dropdown
       align="start"
@@ -306,20 +678,34 @@ function FilesChip({ files }: { files: BarFiles }) {
         <span className="avs-files__count">{t('viewer.files.count', { count: files.count })}</span>
       }
       items={files.items}
-      trigger={({ open, toggle }) => (
-        <button
-          type="button"
-          className="avs-bar__file"
-          aria-haspopup="menu"
-          aria-expanded={open}
-          aria-label={`${t('viewer.files.label')}: ${files.current}`}
-          onClick={toggle}
-        >
-          <Icon icon={BrowserIcon} size={14} />
-          <span>{files.current}</span>
-          <Icon icon={ArrowDown01Icon} size={12} />
-        </button>
-      )}
+      trigger={({ open, toggle }) =>
+        bar ? (
+          <button
+            type="button"
+            className="avs-ctx__chip avs-ctx__chip--mono"
+            aria-haspopup="menu"
+            aria-expanded={open}
+            aria-label={`${t('viewer.files.label')}: ${files.current}`}
+            onClick={toggle}
+          >
+            <span className="avs-ctx__chip-name">{files.current}</span>
+            <Icon icon={ArrowDown01Icon} size={11} />
+          </button>
+        ) : (
+          <button
+            type="button"
+            className="avs-bar__file"
+            aria-haspopup="menu"
+            aria-expanded={open}
+            aria-label={`${t('viewer.files.label')}: ${files.current}`}
+            onClick={toggle}
+          >
+            <Icon icon={BrowserIcon} size={14} />
+            <span>{files.current}</span>
+            <Icon icon={ArrowDown01Icon} size={12} />
+          </button>
+        )
+      }
     />
   )
 }
@@ -357,9 +743,16 @@ function BarAction({
   )
 }
 
-/** A canvas's page, chosen from its pages, at the content's top left. */
-export function PageCrumb({ page }: { page: BarPage }) {
+/** A canvas's page, chosen from its pages, at the content's top left or in the side panel bar. */
+export function PageCrumb({
+  page,
+  variant = 'float',
+}: {
+  page: BarPage
+  variant?: 'float' | 'bar'
+}) {
   const { t } = useTranslation('artifacts')
+  const bar = variant === 'bar'
   return (
     <Dropdown
       align="start"
@@ -372,11 +765,11 @@ export function PageCrumb({ page }: { page: BarPage }) {
           aria-haspopup="menu"
           aria-expanded={open}
           onClick={toggle}
-          className="avs-bar__page"
+          className={bar ? 'avs-ctx__chip' : 'avs-bar__page'}
           title={page.name}
         >
-          <span>{page.name}</span>
-          <Icon icon={ArrowDown01Icon} size={12} />
+          <span className={bar ? 'avs-ctx__chip-name' : undefined}>{page.name}</span>
+          <Icon icon={ArrowDown01Icon} size={bar ? 11 : 12} />
         </button>
       )}
     />
@@ -387,15 +780,21 @@ function MoreMenu({
   target,
   options,
   extra,
+  panel = false,
 }: {
   target: MenuTarget
   options: MenuOptions
   extra: MenuItem[]
+  panel?: boolean
 }) {
   const { t } = useTranslation('artifacts')
   const items = useArtifactMenu(target, options)
   const all =
-    extra.length > 0 ? [...extra, { ...items[0]!, divider: true }, ...items.slice(1)] : items
+    extra.length > 0 && items.length > 0
+      ? [...extra, { ...items[0]!, divider: true }, ...items.slice(1)]
+      : extra.length > 0
+        ? extra
+        : items
   return (
     <Dropdown
       align="end"
@@ -411,7 +810,7 @@ function MoreMenu({
                 aria-haspopup="menu"
                 aria-expanded={open}
                 onClick={toggle}
-                className="avs-bar__btn"
+                className={panel ? 'kp-tool avs-ctx__tool' : 'avs-bar__btn'}
               />
             }
           >

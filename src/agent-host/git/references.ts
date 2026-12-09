@@ -9,6 +9,8 @@ export const BOARD_REFERENCE_REFRESH_MS = 60_000
 export const REFERENCE_REFRESH_MS = 5 * 60_000
 /** A non-board reference watched again is read at once when its last read is older than this. */
 export const REFERENCE_SHOWN_MS = 5 * 60_000
+/** Minimum age before an explicit focus/visibility/reconnect re-sync re-reads a non-board live ref. */
+export const REFERENCE_RESYNC_MS = 30_000
 /** The most references one subscriber has watched; the rest are ignored. */
 export const MAX_WATCHED_REFERENCES = 60
 
@@ -21,16 +23,40 @@ export interface ReferenceWatchDeps {
   now: () => number
   /** When a reference was last read, whether it can still change, and whether checks are pending. */
   cached: (url: string) => { at: number; live: boolean; pending?: boolean } | undefined
-  /** Reads a reference; `fresh` bypasses general caching for due board refreshes. */
+  /** Reads a reference; `fresh` bypasses general caching for due board or explicit refreshes. */
   read: (url: string, fresh?: boolean) => Promise<unknown>
+}
+
+export interface ReferenceWatchOptions {
+  /** Re-read stale non-board live references (window focus, tab visibility, reconnect). */
+  refresh?: boolean
 }
 
 export interface ReferenceWatcher {
   /** Replaces what a subscriber shows; an empty list releases it. */
-  watch(subscriberId: string, urls: readonly string[], boardUrls?: readonly string[]): void
+  watch(
+    subscriberId: string,
+    urls: readonly string[],
+    boardUrls?: readonly string[],
+    options?: ReferenceWatchOptions,
+  ): void
+  /** Forces an immediate fresh read of currently watched live references (or `urls` when given). */
+  refreshLive(urls?: readonly string[]): void
   watchers(url: string): string[]
   release(subscriberId: string): void
   stop(): void
+}
+
+interface SweepRequest {
+  onShown: boolean
+  refresh: boolean
+  force: boolean
+  targets: Set<string> | null
+}
+
+function mergeTargets(a: Set<string> | null, b: Set<string> | null): Set<string> | null {
+  if (a === null || b === null) return null
+  return new Set([...a, ...b])
 }
 
 export function createReferenceWatcher(deps: ReferenceWatchDeps): ReferenceWatcher {
@@ -38,6 +64,7 @@ export function createReferenceWatcher(deps: ReferenceWatchDeps): ReferenceWatch
   const failures = new Map<string, { count: number; retryAt: number }>()
   let timer: ReturnType<typeof setTimeout> | null = null
   let sweeping = false
+  let pendingSweep: SweepRequest | null = null
 
   function watched(): { all: string[]; board: Set<string> } {
     const board = new Set<string>()
@@ -54,20 +81,23 @@ export function createReferenceWatcher(deps: ReferenceWatchDeps): ReferenceWatch
   function isDue(
     url: string,
     isBoard: boolean,
-    onShown: boolean,
+    req: SweepRequest,
     entry: { at: number; live: boolean; pending?: boolean } | undefined,
   ): boolean {
     const failed = failures.get(url)
     if (failed && deps.now() < failed.retryAt) return false
     if (!entry) return true
     if (!entry.live) return false
+    if (req.force) return true
     const minAge = isBoard
-      ? onShown || entry.pending
+      ? req.onShown || entry.pending
         ? BOARD_REFERENCE_PENDING_MS
         : BOARD_REFERENCE_REFRESH_MS
-      : onShown
-        ? REFERENCE_SHOWN_MS
-        : REFERENCE_REFRESH_MS
+      : req.refresh
+        ? REFERENCE_RESYNC_MS
+        : req.onShown
+          ? REFERENCE_SHOWN_MS
+          : REFERENCE_REFRESH_MS
     return deps.now() - entry.at >= minAge
   }
 
@@ -78,8 +108,23 @@ export function createReferenceWatcher(deps: ReferenceWatchDeps): ReferenceWatch
     failures.set(url, { count, retryAt: deps.now() + delay })
   }
 
+  function queueSweep(next: SweepRequest): void {
+    if (sweeping) {
+      pendingSweep = pendingSweep
+        ? {
+            onShown: pendingSweep.onShown || next.onShown,
+            refresh: pendingSweep.refresh || next.refresh,
+            force: pendingSweep.force || next.force,
+            targets: mergeTargets(pendingSweep.targets, next.targets),
+          }
+        : next
+      return
+    }
+    void runSweep(next)
+  }
+
   // One read at a time, so a long list never opens many gh processes at once.
-  async function sweep(onShown: boolean): Promise<void> {
+  async function runSweep(req: SweepRequest): Promise<void> {
     if (sweeping) return
     sweeping = true
     try {
@@ -88,11 +133,12 @@ export function createReferenceWatcher(deps: ReferenceWatchDeps): ReferenceWatch
       for (const url of failures.keys()) if (!activeSet.has(url)) failures.delete(url)
       for (const url of all) {
         if (subscribers.size === 0) break
+        if (req.targets !== null && !req.targets.has(url)) continue
         const isBoard = board.has(url)
         const cached = deps.cached(url)
-        if (!isDue(url, isBoard, onShown, cached)) continue
+        if (!isDue(url, isBoard, req, cached)) continue
         try {
-          await deps.read(url, isBoard)
+          await deps.read(url, isBoard || req.refresh || req.force)
           failures.delete(url)
         } catch {
           noteFailure(url, isBoard)
@@ -100,6 +146,14 @@ export function createReferenceWatcher(deps: ReferenceWatchDeps): ReferenceWatch
       }
     } finally {
       sweeping = false
+      if (subscribers.size > 0) {
+        const next = pendingSweep
+        pendingSweep = null
+        if (next) void runSweep(next)
+        else arm()
+      } else {
+        pendingSweep = null
+      }
     }
   }
 
@@ -107,7 +161,7 @@ export function createReferenceWatcher(deps: ReferenceWatchDeps): ReferenceWatch
     if (timer !== null || subscribers.size === 0) return
     timer = setTimeout(() => {
       timer = null
-      void sweep(false).then(arm)
+      queueSweep({ onShown: false, refresh: false, force: false, targets: null })
     }, TICK_MS)
     timer.unref()
   }
@@ -115,7 +169,8 @@ export function createReferenceWatcher(deps: ReferenceWatchDeps): ReferenceWatch
   function pausePolling(): void {
     if (timer !== null) clearTimeout(timer)
     timer = null
-    // 清理已过期的失败退避记录，保留仍在退避期内的项，防止 1->0->1 切换抹除指数退避。
+    pendingSweep = null
+    // Drop expired backoff entries while preserving active backoffs across brief 1->0->1 toggles.
     const now = deps.now()
     for (const [url, entry] of failures) {
       if (now >= entry.retryAt) failures.delete(url)
@@ -125,12 +180,13 @@ export function createReferenceWatcher(deps: ReferenceWatchDeps): ReferenceWatch
   function stop(): void {
     subscribers.clear()
     failures.clear()
+    pendingSweep = null
     if (timer !== null) clearTimeout(timer)
     timer = null
   }
 
   return {
-    watch(subscriberId, urls, boardUrls = []) {
+    watch(subscriberId, urls, boardUrls = [], options) {
       const boardSet = new Set(boardUrls)
       const next = [...new Set([...urls, ...boardUrls])].slice(0, MAX_WATCHED_REFERENCES)
       const cappedBoard = new Set([...boardSet].filter((url) => next.includes(url)))
@@ -141,7 +197,18 @@ export function createReferenceWatcher(deps: ReferenceWatchDeps): ReferenceWatch
         return
       }
       arm()
-      void sweep(true)
+      queueSweep({
+        onShown: true,
+        refresh: options?.refresh === true,
+        force: false,
+        targets: null,
+      })
+    },
+    refreshLive(urls) {
+      if (subscribers.size === 0) return
+      const targets = urls === undefined ? null : new Set(urls)
+      if (targets !== null && targets.size === 0) return
+      queueSweep({ onShown: false, refresh: false, force: true, targets })
     },
     watchers(url) {
       return [...subscribers].filter(([, entry]) => entry.all.includes(url)).map(([id]) => id)

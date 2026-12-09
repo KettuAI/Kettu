@@ -1,5 +1,9 @@
 import { create } from 'zustand'
 import type { SessionSummary } from '@shared/agent-host'
+import {
+  shouldAutoCloseBotBrowserOnState,
+  shouldAutoOpenBotBrowserOnState,
+} from '@shared/bot-open-targets'
 import { isBotWorkSession } from '@shared/bots'
 import {
   activeBrowserControl,
@@ -27,6 +31,7 @@ import {
   surfaceKey,
 } from '@renderer/stores/surface-tabs'
 import {
+  closeSidePanel,
   panelSession,
   shownPanel,
   toggleSidePane,
@@ -294,6 +299,8 @@ export function handleBrowserAnnotatedEvent(event: BrowserElementAnnotatedEvent)
   return true
 }
 
+export { shouldAutoCloseBotBrowserOnState, shouldAutoOpenBotBrowserOnState }
+
 /**
  * Follows the page state main sends, and tells main which sessions still exist, so a page closes
  * once its session leaves the host's memory. The first navigation of a session shows its tab when
@@ -311,8 +318,25 @@ export function initBrowser(): void {
       useBrowserStore.getState().forget(state.sessionId)
       return
     }
+    const prev = useBrowserStore.getState().bySession[state.sessionId]
     useBrowserStore.getState().receive(state)
     rememberPages(state)
+    const origin = sessions.byId[state.sessionId]?.origin
+    const ext = useBrowserStore.getState().externalBySession[state.sessionId]
+    if (
+      (!ext || ext.engine === 'builtin') &&
+      shouldAutoOpenBotBrowserOnState(prev, state, origin)
+    ) {
+      if (useViewStore.getState().sidePane[state.sessionId] !== 'browser') {
+        useViewStore.setState((s) => ({
+          sidePane: { ...s.sidePane, [state.sessionId]: 'browser' },
+        }))
+      }
+    } else if (shouldAutoCloseBotBrowserOnState(prev, state, origin, ext?.engine)) {
+      if (useViewStore.getState().sidePane[state.sessionId] === 'browser') {
+        closeSidePanel(state.sessionId)
+      }
+    }
   })
   window.kettu.browser.onExternalState((state) => {
     const sessions = useSessionsStore.getState()
@@ -344,6 +368,16 @@ export function initBrowser(): void {
     if (!(sessionId in byId) || sessionArchived(byId, sessionId)) return
     const ext = useBrowserStore.getState().externalBySession[sessionId]
     if (ext && ext.engine !== 'builtin') return
+    if (byId[sessionId]?.origin === 'bot_main') {
+      // Bot workbench does not mount SidePanelArea; opening the browser drawer directly reveals the
+      // live page so the user can inspect it or take over manual sign-in (#4751).
+      useViewStore.setState((s) =>
+        s.sidePane[sessionId] === 'browser'
+          ? s
+          : { sidePane: { ...s.sidePane, [sessionId]: 'browser' } },
+      )
+      return
+    }
     const shown = useViewStore.getState().sidePane[sessionId]
     if (shown === undefined || shown === 'surfaces') {
       // Nothing else in the session's panel: show the browser, without taking the focus.

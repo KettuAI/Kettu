@@ -8,6 +8,7 @@ import {
 } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ATTACHMENT_LIMIT } from '@shared/attachments'
+import type { SessionMentionRef } from '@shared/bot-session-mentions'
 import type { BrowserElementAnnotation } from '@shared/browser'
 import type { PluginMentionRef } from '@shared/plugin-refs'
 import { mentionedSkills } from '@shared/slash'
@@ -79,6 +80,12 @@ import {
   restoreDraftMentions,
   setDraftMentions,
 } from './plugin-mentions'
+import {
+  draftSessionMentions,
+  hydrateDraftSessionMentions,
+  restoreDraftSessionMentions,
+  setDraftSessionMentions,
+} from './session-mentions'
 import { useInputHistory } from './use-input-history'
 
 // The state of the box both composers share, the session's and New session's; see PromptBox.
@@ -89,6 +96,7 @@ export interface Taken {
   held: DraftAttachment[]
   mentions: readonly PluginMentionRef[]
   quotes: readonly DraftQuote[]
+  sessionMentions: readonly SessionMentionRef[]
   artifacts: readonly AttachedArtifact[]
   browserAnnotations: readonly BrowserElementAnnotation[]
   delegateTarget: DelegateTarget | null
@@ -200,6 +208,7 @@ export function usePromptBox({
   const [source] = useState(() => {
     hydrateDraftMentions(draft)
     hydrateDraftQuotes(draft)
+    hydrateDraftSessionMentions(draft)
     hydrateDraftArtifactAttachments(draft)
     hydrateDraftBrowserAnnotations(draft)
     hydrateDraftDelegateTarget(draft)
@@ -248,13 +257,22 @@ export function usePromptBox({
     activeDraft.current = draft
     hydrateDraftMentions(draft)
     hydrateDraftQuotes(draft)
+    hydrateDraftSessionMentions(draft)
     hydrateDraftArtifactAttachments(draft)
     hydrateDraftBrowserAnnotations(draft)
     hydrateDraftDelegateTarget(draft)
     closeHistory()
     const next = readDraft(draft)
-    source.set(next, null)
-    editor.current?.setText(next)
+    const current = editor.current?.text() ?? source.text
+    // 同输入框切换发送目标并原地迁移草稿时，文本已一致则保留编辑器选区与撤销栈，避免闪烁。
+    if (next !== current) {
+      source.set(next, null)
+      editor.current?.setText(next)
+    } else if (source.text !== next) {
+      source.set(next, source.caret)
+    }
+    setArtifactPickerOpen(false)
+    setDelegatePickerOpen(false)
     setError(null)
   }, [draft, source, closeHistory])
 
@@ -494,6 +512,7 @@ export function usePromptBox({
     const held = attachments
     const mentions = draftMentions(draft)
     const quotes = draftQuotes(draft)
+    const sessionMentions = draftSessionMentions(draft)
     const attachedArtifacts = draftArtifactAttachments(draft)
     const annotations = draftBrowserAnnotations(draft)
     const delegate = draftDelegateTarget(draft)
@@ -505,6 +524,7 @@ export function usePromptBox({
     setDraftAttachments(draft, [])
     setDraftMentions(draft, [])
     setDraftQuotes(draft, [])
+    setDraftSessionMentions(draft, [])
     setDraftArtifactAttachments(draft, [])
     setDraftBrowserAnnotations(draft, [])
     setDraftDelegateTarget(draft, null)
@@ -515,6 +535,7 @@ export function usePromptBox({
       held,
       mentions,
       quotes,
+      sessionMentions,
       artifacts: attachedArtifacts,
       browserAnnotations: annotations,
       delegateTarget: delegate,
@@ -527,6 +548,7 @@ export function usePromptBox({
       held,
       mentions,
       quotes,
+      sessionMentions,
       artifacts: attachedArtifacts,
       browserAnnotations: annotations,
       delegateTarget: delegate,
@@ -534,6 +556,7 @@ export function usePromptBox({
     (e: unknown) => {
       setError(errorMessage(e))
       restoreDraftQuotes(draft, quotes)
+      restoreDraftSessionMentions(draft, sessionMentions)
       putBackDraft(draft, prompt, held)
       restoreDraftMentions(draft, mentions)
       restoreDraftArtifactAttachments(draft, attachedArtifacts)

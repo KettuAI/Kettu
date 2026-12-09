@@ -15,6 +15,7 @@ import {
   type ToastId,
   type ToastOptions as AffectToastOptions,
 } from '@renderer/components/affect/toaster'
+import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { useOverlayStore } from '@renderer/stores/overlays'
 
 /** What a toast reports, which picks its icon and its color. */
@@ -72,11 +73,12 @@ const actionOf = (action: ToastActionSpec) => ({
   onClick: () => action.onClick(),
 })
 
-/**
- * Confirms a finished action at the foot of the window, such as a removal whose row is gone. An
- * action, such as Undo, keeps the toast up longer and closes it when chosen.
- */
-export function toast(title: string, action?: ToastActionSpec, options: ToastOptions = {}) {
+/** 显示一条 Toast 并返回其 ID，供调用方按需调用 `dismissToast` 提前关闭。 */
+export function showToast(
+  title: string,
+  action?: ToastActionSpec,
+  options: ToastOptions = {},
+): ToastId {
   const { tone, icon, duration, description } = options
   const show =
     tone === 'success' ? affectToast.success : tone === 'info' ? affectToast.info : affectToast
@@ -91,12 +93,20 @@ export function toast(title: string, action?: ToastActionSpec, options: ToastOpt
     ) : icon ? (
       <HugeiconsIcon icon={icon} strokeWidth={1.9} aria-hidden className="size-3.75 text-icon" />
     ) : undefined
-  track((settings) => show(title, settings), {
+  return track((settings) => show(title, settings), {
     icon: mark,
     ...(description !== undefined && { description }),
     ...(action && { action: actionOf(action) }),
     ...((duration !== undefined || action) && { duration: duration ?? 6000 }),
   })
+}
+
+/**
+ * Confirms a finished action at the foot of the window, such as a removal whose row is gone. An
+ * action, such as Undo, keeps the toast up longer and closes it when chosen.
+ */
+export function toast(title: string, action?: ToastActionSpec, options: ToastOptions = {}): void {
+  void showToast(title, action, options)
 }
 
 /**
@@ -346,7 +356,11 @@ export function Toaster() {
       box.style.height = '0px'
     }
     fit()
-    const observer = new ResizeObserver(fit)
+    const resizeDefer = createShellResizeDeferrer(area, fit)
+    const observer = new ResizeObserver(() => {
+      if (resizeDefer.defer()) return
+      fit()
+    })
     observer.observe(area)
     for (const el of floorElements) observer.observe(el)
     const shell = area.closest<HTMLElement>('.ui-as-app')
@@ -356,6 +370,7 @@ export function Toaster() {
     shell?.addEventListener('transitionend', onShellTransitionEnd)
     window.addEventListener('resize', fit)
     return () => {
+      resizeDefer.dispose()
       observer.disconnect()
       shell?.removeEventListener('transitionend', onShellTransitionEnd)
       window.removeEventListener('resize', fit)

@@ -49,7 +49,16 @@ import {
   redeemShortPairingCode,
   revokeShortPairingCode,
 } from '@shared/remote/short-pairing'
-import { downloadFile, mediaRequest, saveMedia, type SaveProgress } from './media'
+import type { RemoteTransferItem } from '@shared/remote/transfers'
+import {
+  cancelWebTransfer,
+  downloadFile,
+  downloadRemoteArchiveWeb,
+  downloadRemoteFileWeb,
+  mediaRequest,
+  saveMedia,
+  type SaveProgress,
+} from './media'
 import { browserNotifications, notifyAttention, notifyTest } from './notifications'
 import { playWebNotificationSound } from '@renderer/lib/notification-sound'
 import { pushProblem, type WebPush } from './push'
@@ -186,6 +195,10 @@ function askPath(
 export function webApi(link: HostLink, settings: WebSettings, context: WebHostContext): KettuApi {
   // The last welcome's, kept while the link reconnects.
   let hostSystem: Platform | null = null
+  const webTransferListeners = new Set<(item: RemoteTransferItem) => void>()
+  const emitWebTransfer = (item: RemoteTransferItem): void => {
+    for (const listener of webTransferListeners) listener(item)
+  }
   const admin: AdminCall = <M extends HostAdminMethod>(
     method: M,
     ...params: HostAdminParams<M> extends undefined ? [] : [HostAdminParams<M>]
@@ -263,9 +276,10 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
     }
   })
   link.onMessage((message) => {
-    // The host dropped patches for this browser, which fell behind: the sessions shown read again.
+    // The host dropped patches for this browser, which fell behind: the sessions and git views read again.
     if (message.type === 'resync') {
       void import('@renderer/stores/threads').then(({ rewatchAll }) => rewatchAll())
+      void import('@renderer/stores/git').then(({ rewatchGit }) => rewatchGit(null))
       return
     }
     const { host } = useWebHostStore.getState()
@@ -347,6 +361,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       setUnsaved: () => {},
       setPageVisibility: () => {},
       closeWindow: () => {},
+      quitByShortcut: () => {},
       onCommand: (listener) => {
         commands.add(listener)
         return () => commands.delete(listener)
@@ -493,53 +508,73 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       retryRelay: () => done(admin('remote.retryRelay')),
       measureRelays: () => done(admin('remote.measureRelays')),
       useOwnRelay: (input) => admin('remote.useOwnRelay', input),
-      // Web 客户端连接远端主机时，端口隧道与文件收件箱受只读安全边界保护，仅可读设置快照。
       userForwardsStatus: () =>
-        Promise.resolve({
+        admin('forwards.status').catch(() => ({
           enabled: settings.current().remote.allowUserForwards,
           activeTunnels: [],
+        })),
+      disconnectAllUserForwards: () => admin('forwards.disconnectAll'),
+      inboxStatus: () =>
+        admin('inbox.status').catch(() => {
+          const inbox = settings.current().remote.inbox
+          const resolvedDir = inbox.dir?.trim() || '~/Downloads/Kettu Drop'
+          return {
+            resolvedDir,
+            defaultDir: '~/Downloads/Kettu Drop',
+            isCustomDir: inbox.dir !== null && inbox.dir.trim().length > 0,
+            freeBytes: null,
+            requireConfirm: inbox.requireConfirm,
+            minFreeBytes: inbox.minFreeBytes,
+            activeTransfers: 0,
+            recent: [],
+          }
         }),
-      disconnectAllUserForwards: () => unsupported('manage port forwarding tunnels on the host'),
-      inboxStatus: () => {
-        const inbox = settings.current().remote.inbox
-        const resolvedDir = inbox.dir?.trim() || '~/Downloads/Kettu Drop'
-        return Promise.resolve({
-          resolvedDir,
-          defaultDir: '~/Downloads/Kettu Drop',
-          isCustomDir: inbox.dir !== null && inbox.dir.trim().length > 0,
-          freeBytes: null,
-          requireConfirm: inbox.requireConfirm,
-          minFreeBytes: inbox.minFreeBytes,
-          activeTransfers: 0,
-          recent: [],
-        })
-      },
-      chooseInboxDir: () => unsupported('change the file inbox directory on the host'),
-      openInboxDir: () => unsupported('open the file inbox directory on the host'),
+      chooseInboxDir: () => unsupported('open a native folder dialog on the host'),
+      openInboxDir: () => unsupported('open the host file manager'),
+      listHostPorts: () => admin('forwards.listPorts').catch(() => []),
+      downloadFile: (input) => downloadRemoteFileWeb(link, input, emitWebTransfer),
+      downloadArchive: (input) => downloadRemoteArchiveWeb(link, input, emitWebTransfer),
+      uploadFile: () => unsupported('stream binary files to host inbox from the browser'),
+      cancelTransfer: async (transferId) => cancelWebTransfer(transferId),
+      openTunnel: () => unsupported('open local TCP port tunnels from the browser'),
+      closeTunnel: () => unsupported('close local TCP port tunnels from the browser'),
+      listTunnels: () => Promise.resolve([]),
+      discoverPorts: () => admin('forwards.listPorts').catch(() => []),
       onChanged: (listener) => adminEvent('remote.changed', (event) => listener(event.status)),
-      onUserForwardsChanged: never,
-      onInboxChanged: never,
+      onUserForwardsChanged: (listener) =>
+        adminEvent('forwards.changed', (event) => listener(event.status)),
+      onInboxChanged: (listener) => adminEvent('inbox.changed', (event) => listener(event.status)),
+      onTransferEvent: (listener) => {
+        webTransferListeners.add(listener)
+        return () => {
+          webTransferListeners.delete(listener)
+        }
+      },
       onPairing: (listener) => adminEvent('remote.pairing', (event) => listener(event.event)),
     },
-    // 配置 E2EE 云同步仅在桌面客户端本机管理，Web 客户端屏蔽全部变更调用。
+    // 已配对 Web 客户端经主机 HostAdmin 管理目标主机的 E2EE 云同步状态与策略。
     configSync: {
-      getState: () => unsupported('manage E2EE config sync'),
-      enableFresh: () => unsupported('enable E2EE config sync'),
-      restoreWithRecoveryCode: () => unsupported('restore E2EE config sync recovery code'),
-      requestKeyHandoff: () => unsupported('request E2EE config sync key handoff'),
-      approveKeyHandoff: () => unsupported('approve E2EE config sync key handoff'),
-      rejectKeyHandoff: () => unsupported('reject E2EE config sync key handoff'),
-      getRecoveryCode: () => unsupported('view E2EE config sync recovery code'),
-      setEnabled: () => unsupported('toggle E2EE config sync'),
-      setDomainEnabled: () => unsupported('change E2EE config sync domains'),
-      setRelayPushEnabled: () => unsupported('toggle E2EE config sync relay push'),
-      setBackend: () => unsupported('change E2EE config sync backend'),
-      syncNow: () => unsupported('trigger E2EE config sync'),
-      resolveGateItems: () => unsupported('approve E2EE config sync gate items'),
-      resolveConflict: () => unsupported('resolve E2EE config sync conflicts'),
-      restoreSnapshot: () => unsupported('restore E2EE config sync snapshots'),
-      resetCloudVault: () => unsupported('reset E2EE config sync vault'),
-      onChange: never,
+      getState: () => admin('sync.status'),
+      enableFresh: () => unsupported('initialize a new E2EE sync master key from the browser'),
+      restoreWithRecoveryCode: () =>
+        unsupported('restore an E2EE sync recovery code from the browser'),
+      requestKeyHandoff: (targetHostId) =>
+        admin('sync.handoff', targetHostId ? { targetHostId } : {}),
+      approveKeyHandoff: () => unsupported('approve E2EE sync key handoff from the browser'),
+      rejectKeyHandoff: () => unsupported('reject E2EE sync key handoff from the browser'),
+      getRecoveryCode: () => unsupported('view the E2EE sync recovery code from the browser'),
+      setEnabled: (enabled) => admin('sync.setEnabled', { enabled }),
+      setDomainEnabled: (domain, enabled) => admin('sync.setDomain', { domain, enabled }),
+      setRelayPushEnabled: () => unsupported('toggle E2EE sync relay push from the browser'),
+      setAutoTrustKeyHandoff: (enabled) => admin('sync.setAutoTrustHandoff', { enabled }),
+      setRequireExecutableGate: (enabled) => admin('sync.setRequireExecutableGate', { enabled }),
+      setBackend: (backendId) => admin('sync.setBackend', { backendId }),
+      syncNow: () => admin('sync.now'),
+      resolveGateItems: () => unsupported('approve E2EE sync gate items from the browser'),
+      resolveConflict: () => unsupported('resolve E2EE sync conflicts from the browser'),
+      restoreSnapshot: () => unsupported('restore E2EE sync snapshots from the browser'),
+      resetCloudVault: () => unsupported('reset E2EE sync vault from the browser'),
+      onChange: (listener) => adminEvent('sync.changed', (event) => listener(event.state)),
     },
     // This page reaches only the host that served it, which Settings > Hosts shows from the
     // connection itself.
@@ -599,7 +634,13 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       download: downloadFile,
       copyPath,
     }),
-    avatars: { load: async () => null },
+    avatars: {
+      load: async (url) => {
+        const known = useWebHostStore.getState().info ?? (await hostInfo().catch(() => null))
+        if (!known?.avatars) return null
+        return admin('avatars.load', { url }).catch(() => null)
+      },
+    },
     loginItem: { getStatus: async () => ({ available: false, requiresApproval: false }) },
     // A browser has no system dialog for the host's files, so the path is typed in the page.
     dialogs: {
@@ -611,6 +652,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
           activeProjects(useProjectsStore.getState().projects)[0]?.path ?? null,
         )
       },
+      chooseScratchRoot: (defaultPath = null) => askPath('scratchRoot', defaultPath ?? null),
       chooseRepository: (defaultPath = null) => askPath('project', defaultPath ?? null),
       chooseAgentFolder: () => askPath('agentFolder', null),
       chooseMcpbFile: () => Promise.resolve(null),
@@ -792,6 +834,11 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       requestPermission: () => unsupported('use the computer'),
       // The app's icon lies on the host, which the page cannot read; the label shows a generic one.
       appIcon: async () => null,
+    },
+    fileAccess: {
+      status: async () => (await admin('computer.status')).fullDiskAccess ?? 'unknown',
+      openSettings: () => unsupported('open System Settings'),
+      startAppDrag: async () => false,
     },
     browser: {
       show: () => unsupported('show the browser'),

@@ -50,7 +50,7 @@ const SPEED_OPTION_IDS: ReadonlySet<string> = new Set([
   'fast-mode',
   'fast_mode',
 ])
-const NON_SPEED_MODEL_CONFIG_IDS: ReadonlySet<string> = new Set(['context_window'])
+const NON_SPEED_MODEL_CONFIG_IDS: ReadonlySet<string> = new Set(['context_window', 'context'])
 const STANDARD_ALIASES: ReadonlySet<string> = new Set([
   'standard',
   'default',

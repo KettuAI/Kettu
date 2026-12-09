@@ -6348,3 +6348,104 @@ describe('Antigravity /swarm 集成（状态同步、死文案剥离与 Worker �
     futureConn.close()
   })
 })
+
+describe("agy's binary media reads", () => {
+  it('strips agy binary media placeholders for readable media files while keeping non-media and failed reads', async () => {
+    const events: unknown[] = [
+      {
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'read-jpg',
+        name: 'read_file',
+        kind: 'read',
+        status: 'completed',
+        title: 'File susp_raise.jpg',
+        locations: [{ path: '/Users/elliot/.gemini-agy-t3/brain/conv/susp_raise.jpg' }],
+        rawInput: { Path: '/Users/elliot/.gemini-agy-t3/brain/conv/susp_raise.jpg' },
+        content: [
+          {
+            type: 'content',
+            content: { type: 'text', text: 'Showing binary file of type image/jpeg' },
+          },
+        ],
+      },
+      {
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'read-pdf',
+        name: 'read_file',
+        kind: 'read',
+        status: 'completed',
+        title: 'File spec.pdf',
+        locations: [{ path: '/tmp/spec.pdf' }],
+        rawInput: { Path: '/tmp/spec.pdf' },
+        content: [
+          {
+            type: 'content',
+            content: { type: 'text', text: 'Showing binary file of type application/pdf' },
+          },
+        ],
+      },
+      {
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'read-bin',
+        name: 'read_file',
+        kind: 'read',
+        status: 'completed',
+        title: 'File payload.bin',
+        locations: [{ path: '/tmp/payload.bin' }],
+        rawInput: { Path: '/tmp/payload.bin' },
+        content: [
+          {
+            type: 'content',
+            content: { type: 'text', text: 'Showing binary file of type image/jpeg' },
+          },
+        ],
+      },
+      {
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'read-failed',
+        name: 'read_file',
+        kind: 'read',
+        status: 'failed',
+        title: 'File broken.png',
+        locations: [{ path: '/tmp/broken.png' }],
+        rawInput: { Path: '/tmp/broken.png' },
+        content: [
+          {
+            type: 'content',
+            content: { type: 'text', text: 'Showing binary file of type image/png' },
+          },
+        ],
+      },
+    ]
+    const { connection } = connect('1.5.15', async (client, sessionId) => {
+      for (const value of events) {
+        await client.notify(methods.client.session.update, update(sessionId, value))
+      }
+    })
+    await connection.initialize('1.0.0')
+    const { sessionId } = await connection.newSession('/repo')
+    const base = threadTarget()
+    connection.register(sessionId, base.target)
+
+    await connection.prompt(sessionId, [{ type: 'text', text: 'inspect media' }])
+
+    const byId = Object.fromEntries(base.entries().map((entry) => [entry.id, entry]))
+    expect(byId['t:read-jpg']).toMatchObject({
+      kind: 'tool',
+      toolKind: 'read',
+      status: 'completed',
+      locations: [{ path: '/Users/elliot/.gemini-agy-t3/brain/conv/susp_raise.jpg' }],
+      content: [],
+    })
+    expect(byId['t:read-pdf']).toMatchObject({
+      content: [{ type: 'markdown', markdown: 'Showing binary file of type application/pdf' }],
+    })
+    expect(byId['t:read-bin']).toMatchObject({
+      content: [{ type: 'markdown', markdown: 'Showing binary file of type image/jpeg' }],
+    })
+    expect(byId['t:read-failed']).toMatchObject({
+      content: [{ type: 'markdown', markdown: 'Showing binary file of type image/png' }],
+    })
+    connection.close()
+  })
+})

@@ -104,7 +104,7 @@
     "quit": "退出",
     "restartNow": "立即重启",
     "restartWhenIdle": "完成后重启",
-    "pressAgain": "再按一次 ⌘Q 退出",
+    "pressAgain": "再按一次 {{shortcut}} 退出",
     "again": "再按一次退出",
     "titleClose": "要关闭窗口吗？",
     "unsavedFiles": "以下文件有未保存的更改：",

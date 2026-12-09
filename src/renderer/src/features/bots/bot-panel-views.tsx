@@ -716,11 +716,19 @@ export function BotSpacePreview({
               </Tooltip>
             </div>
           </div>
-          <div className="kbs-preview__meta">
-            <span>{bytes(data?.size ?? entry.size)}</span>
-            <span aria-hidden>·</span>
-            <span title={fullTime(entry.updatedAt)}>{fileListDate(entry.updatedAt, now, t)}</span>
-          </div>
+          {(data !== null || entry.size > 0 || entry.updatedAt > 0) && (
+            <div className="kbs-preview__meta">
+              {(data !== null || entry.size > 0) && <span>{bytes(data?.size ?? entry.size)}</span>}
+              {(data !== null || entry.size > 0) && entry.updatedAt > 0 && (
+                <span aria-hidden>·</span>
+              )}
+              {entry.updatedAt > 0 && (
+                <span title={fullTime(entry.updatedAt)}>
+                  {fileListDate(entry.updatedAt, now, t)}
+                </span>
+              )}
+            </div>
+          )}
         </div>
 
         {loading && (

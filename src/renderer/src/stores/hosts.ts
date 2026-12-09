@@ -3,6 +3,7 @@ import type { Platform } from '@shared/platform'
 import type { DiscoveredHost, DiscoveredHosts } from '@shared/remote/discovery'
 import {
   hostDisplayName,
+  isHostOnline,
   normalizeHostDisplayName,
   type HostConnection,
   type HostsStatus,
@@ -15,7 +16,7 @@ import { isWeb } from '@renderer/lib/platform'
 import { readJson, writeJson } from '@renderer/lib/storage'
 import { useSettingsStore } from './settings'
 import { reattachTerminals } from './terminals'
-import { THIS_COMPUTER, useViewStore } from './view'
+import { ONLINE_HOSTS, THIS_COMPUTER, useViewStore } from './view'
 
 /** What the window shows of another host this computer connects to. */
 export interface OtherHost {
@@ -195,8 +196,10 @@ export function useOtherHost(hostId: string | null): OtherHost | null {
 }
 
 /**
- * The hosts the sidebar lists, this computer (null) first, or in the `order` the user dragged
- * them into with those it does not name last; the one it is narrowed to alone.
+ * 计算侧边栏当前应展示的主机列表（本机为 `null`，其余为远端 `hostId`）：
+ * - `null`：全部电脑，按用户拖拽顺序排列；
+ * - `ONLINE_HOSTS`：动态筛选仅保留本机与当前在线（`connection.state === 'online'`）的远端主机；
+ * - `THIS_COMPUTER` 或具体远端 ID：仅展示该单台主机，若远端已移除则安全回退为全部电脑。
  */
 export function shownHosts(
   hosts: readonly OtherHost[],
@@ -205,8 +208,37 @@ export function shownHosts(
 ): (string | null)[] {
   const all = orderedHosts([null, ...hosts.map((h) => h.id)], order)
   if (filter === null) return all
+  if (filter === ONLINE_HOSTS) {
+    const onlineIds = new Set(
+      hosts.filter((host) => isHostOnline(host.connection)).map((host) => host.id),
+    )
+    return all.filter((id) => id === null || onlineIds.has(id))
+  }
   const one = filter === THIS_COMPUTER ? null : filter
   return all.includes(one) ? [one] : all
+}
+
+/**
+ * 在当前可见主机列表内将 `from` 位置的主机拖到 `to` 位置，同时保留未展示主机在既有 `hostOrder` 中的相对槽位。
+ */
+export function reorderHostOrder(
+  currentOrder: readonly string[],
+  visibleHosts: readonly (string | null)[],
+  from: number,
+  to: number,
+): string[] {
+  const visible = visibleHosts.map((hostId) => hostId ?? THIS_COMPUTER)
+  if (from === to || from < 0 || to < 0 || from >= visible.length || to >= visible.length) {
+    return currentOrder.length > 0 ? [...currentOrder] : visible
+  }
+  const reordered = [...visible]
+  const [moved] = reordered.splice(from, 1)
+  reordered.splice(to, 0, moved!)
+  if (currentOrder.length === 0) return reordered
+  const visibleSet = new Set(visible)
+  const nextVisible = reordered.values()
+  const merged = [...new Set([...currentOrder, ...visible])]
+  return merged.map((key) => (visibleSet.has(key) ? (nextVisible.next().value ?? key) : key))
 }
 
 /** `hosts` in the user's `order`, by id or `THIS_COMPUTER`; those it does not name keep theirs, last. */
@@ -237,6 +269,8 @@ export function awayHosts(): string[] {
     .filter((host) => isAway(host.connection))
     .map((host) => host.id)
 }
+
+export { isHostOnline }
 
 /** Whether a host's sessions show greyed: it is neither connected nor connecting. */
 export function isAway(connection: HostConnection | null): boolean {

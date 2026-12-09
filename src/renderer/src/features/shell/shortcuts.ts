@@ -28,6 +28,7 @@ export type ShortcutAction =
   | 'resetZoom'
   | 'showShortcuts'
   | 'close'
+  | 'quit'
   | 'previousSession'
   | 'nextSession'
   | 'focusPane'
@@ -88,6 +89,7 @@ export function shortcutList(
     { group: 'general', action: 'resetZoom', keys: 'Mod+0' },
     { group: 'general', action: 'showShortcuts', keys: keyOf('showShortcuts') },
     { group: 'general', action: 'close', keys: 'Mod+W' },
+    ...(desktop ? [{ group: 'general' as const, action: 'quit' as const, keys: 'Mod+Q' }] : []),
     { group: 'sessions', action: 'previousSession', keys: keyOf('previousSession') },
     { group: 'sessions', action: 'nextSession', keys: keyOf('nextSession') },
     { group: 'sessions', action: 'focusPane', keys: 'Mod+1-9' },

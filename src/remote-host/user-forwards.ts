@@ -41,7 +41,7 @@ const MAX_PORTS_RESPONSE_BYTES = 256 * 1024
 const textEncoder = new TextEncoder()
 const textDecoder = new TextDecoder()
 
-export type LoopbackConnectFn = (host: UserForwardLoopbackHost, port: number) => net.Socket
+export type LoopbackConnectFn = (host: string, port: number) => net.Socket
 export type ProbeListeningPortsFn = () => Promise<DiscoveredLoopbackPort[]>
 
 export type OpenDataStreamFn = (
@@ -52,8 +52,10 @@ export type OpenDataStreamFn = (
 ) => Promise<MuxStream>
 
 export interface UserForwardsServiceOptions {
-  /** 是否允许受控回环端口转发与端口发现（必须由主机设置显式开启，默认 false）。 */
+  /** 是否允许受控端口转发与端口发现（默认开启，可由主机或已配对设备随时切换）。 */
   allowUserForwards: () => boolean
+  /** 是否允许转发局域网内非回环主机地址（默认关闭）。 */
+  allowLanForwards?: () => boolean
   /** 判断目标端口是否属于 Kettu 内部屏蔽端口（例如内部 MCP 服务端口或直连监听端口）。 */
   isBlockedPort?: (port: number) => boolean
   /** 单设备最大并发转发隧道数，默认 `MAX_USER_FORWARDS_PER_DEVICE`（64）。 */
@@ -75,20 +77,22 @@ interface ActiveTunnel {
   readonly id: string
   readonly deviceId: string
   readonly deviceName: string
-  readonly host: UserForwardLoopbackHost
+  readonly host: string
   readonly port: number
   readonly via: 'direct' | 'relay'
   readonly openedAt: number
   close(reason?: string): void
 }
 
-const defaultLoopbackConnect: LoopbackConnectFn = (host, port) =>
-  net.connect({
+const defaultLoopbackConnect: LoopbackConnectFn = (host, port) => {
+  const ipVersion = net.isIP(host)
+  return net.connect({
     host,
     port,
-    family: host === '::1' ? 6 : 4,
+    ...(ipVersion === 6 ? { family: 6 } : ipVersion === 4 ? { family: 4 } : {}),
     allowHalfOpen: true,
   })
+}
 
 /** 检测当前宿主机的字节序（Linux `/proc/net/tcp*` 以宿主字节序编码 32 位地址字）。 */
 function hostIsLittleEndian(): boolean {
@@ -498,6 +502,29 @@ export class UserForwardsService {
     if (hadAny) this.notifyChanged()
   }
 
+  /** 关闭当前所有非回环（局域网）活跃隧道，保留本机回环隧道。 */
+  dropNonLoopback(reason = 'LAN port forwarding disabled'): void {
+    let dropped = false
+    for (const [deviceId, set] of [...this.tunnelsByDevice.entries()]) {
+      for (const tunnel of [...set]) {
+        if (!isLoopbackHost(tunnel.host)) {
+          tunnel.close(reason)
+          set.delete(tunnel)
+          dropped = true
+        }
+      }
+      if (set.size === 0) this.tunnelsByDevice.delete(deviceId)
+    }
+    if (dropped) this.notifyChanged()
+  }
+
+  /** 主动探测当前主机上的回环监听端口列表（供主机设置与远程管理接口调用）。 */
+  async listListeningPorts(): Promise<DiscoveredLoopbackPort[]> {
+    if (this.closed || !this.options.allowUserForwards()) return []
+    const raw = await this.probeListeningPorts()
+    return sanitizeAndFilterPorts(raw, this.options.isBlockedPort)
+  }
+
   private async handleForward(request: IncomingLaneRequest): Promise<void> {
     if (this.closed || !this.options.allowUserForwards()) {
       request.reject({
@@ -507,14 +534,15 @@ export class UserForwardsService {
       return
     }
 
-    const parsed = parseUserForwardMeta(request.meta)
+    const allowLan = this.options.allowLanForwards?.() === true
+    const parsed = parseUserForwardMeta(request.meta, { allowLan })
     if (!parsed.ok) {
       request.reject({ code: parsed.code, message: parsed.message })
       return
     }
 
     const { host, port } = parsed.target
-    if (this.options.isBlockedPort?.(port)) {
+    if (isLoopbackHost(host) && this.options.isBlockedPort?.(port)) {
       request.reject({
         code: 'forbidden',
         message: `Target loopback port ${port} is blocked on this host`,

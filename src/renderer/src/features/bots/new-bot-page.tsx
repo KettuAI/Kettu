@@ -18,6 +18,7 @@ import {
   BOT_NAME_CHARS,
   BOT_ROLE_CHARS,
   DEFAULT_BOT_LIMITS,
+  isBotPlaceGrant,
   slugifyBotHandle,
   type BotAvatar as BotAvatarSpec,
   type BotExampleId,
@@ -32,6 +33,7 @@ import { GroupNote } from '@renderer/features/settings/rows'
 import { TopBar } from '@renderer/features/shell/top-bar'
 import { resolveHostDefaultAgent } from '@renderer/features/session/new-session/default-agent'
 import { back } from '@renderer/app/history'
+import { DEFAULT_BOT_AVATAR, resolveExampleIdentity } from '@renderer/lib/bot-ui-state'
 import { errorMessage, hostAt } from '@renderer/lib/host'
 import { useAgentsStore } from '@renderer/stores/agents'
 import { useBotsStore } from '@renderer/stores/bots'
@@ -58,13 +60,7 @@ import {
 import { AddGrantRow, GrantRow, GrantsCard } from './grant-rows'
 import './bot-pages.css'
 
-const DEFAULT_AVATAR: BotAvatarSpec = { kind: 'preset', preset: 'owl', palette: 'indigo' }
-
-function sameAvatar(a: BotAvatarSpec, b: BotAvatarSpec): boolean {
-  return (
-    a.kind === 'preset' && b.kind === 'preset' && a.preset === b.preset && a.palette === b.palette
-  )
-}
+const DEFAULT_AVATAR: BotAvatarSpec = DEFAULT_BOT_AVATAR
 
 /** The level an example suggests for the resources added after it. */
 function exampleLevel(id: BotExampleId | null | undefined): BotGrantLevel {
@@ -98,11 +94,13 @@ export default function NewBotPage({
   const [name, setName] = useState(
     prefill ? prefill.name : start ? t(`examples.${start.id}.name`) : '',
   )
+  const [nameTouched, setNameTouched] = useState(Boolean(prefill))
   const [handle, setHandle] = useState(prefill ? prefill.handle : (start?.defaultHandle ?? ''))
-  const [handleEdited, setHandleEdited] = useState(Boolean(prefill || start))
+  const [handleTouched, setHandleTouched] = useState(Boolean(prefill))
   const [avatar, setAvatar] = useState<BotAvatarSpec>(
     prefill?.avatar ?? start?.avatar ?? DEFAULT_AVATAR,
   )
+  const [avatarTouched, setAvatarTouched] = useState(Boolean(prefill?.avatar))
   const [upload, setUpload] = useState<PendingAvatarUpload | null>(null)
   const [role, setRole] = useState(
     prefill ? prefill.roleMarkdown : start ? t(`examples.${start.id}.role`) : '',
@@ -132,7 +130,9 @@ export default function NewBotPage({
       ? (selfName ?? t('thisComputer'))
       : (others.find((h) => h.id === home)?.name ?? ''))
   const displayName = name.trim() || t('create.namePlaceholder')
-  const places = grants.flatMap((grant, index) => (grant.kind === 'ssh' ? [] : [{ grant, index }]))
+  const places = grants.flatMap((grant, index) =>
+    isBotPlaceGrant(grant) ? [{ grant, index }] : [],
+  )
   const sshGrants = grants.flatMap((grant, index) =>
     grant.kind === 'ssh' ? [{ grant, index }] : [],
   )
@@ -144,15 +144,30 @@ export default function NewBotPage({
         ? t('create.noAgent')
         : null
 
-  // An example fills the role and what it suggests; a name, avatar or computer already chosen stays.
+  // An example fills the role, suggested limits and any untouched name, handle or avatar.
   const applyExample = (id: BotExampleId | null) => {
     const spec = id ? BOT_EXAMPLES.find((e) => e.id === id) : undefined
-    if (spec && !name.trim()) {
-      setName(t(`examples.${spec.id}.name`))
-      setHandle(spec.defaultHandle)
-      setHandleEdited(true)
-    }
-    if (spec && !upload && sameAvatar(avatar, DEFAULT_AVATAR)) setAvatar(spec.avatar)
+    const nextIdentity = resolveExampleIdentity(
+      {
+        name,
+        handle,
+        avatar,
+        nameTouched,
+        handleTouched,
+        avatarTouched,
+        hasUpload: Boolean(upload),
+      },
+      spec
+        ? {
+            name: t(`examples.${spec.id}.name`),
+            defaultHandle: spec.defaultHandle,
+            avatar: spec.avatar,
+          }
+        : null,
+    )
+    setName(nextIdentity.name)
+    setHandle(nextIdentity.handle)
+    setAvatar(nextIdentity.avatar)
     setRole(spec ? t(`examples.${spec.id}.role`) : '')
     setLimits(spec?.limits ?? DEFAULT_BOT_LIMITS)
     setNewLevel(exampleLevel(spec?.id))
@@ -264,8 +279,14 @@ export default function NewBotPage({
                     value={avatar}
                     name={name}
                     pendingUpload={upload}
-                    onChange={setAvatar}
-                    onUploadReady={setUpload}
+                    onChange={(next) => {
+                      setAvatar(next)
+                      setAvatarTouched(true)
+                    }}
+                    onUploadReady={(next) => {
+                      setUpload(next)
+                      if (next) setAvatarTouched(true)
+                    }}
                   />
                 </div>
               </Popover>
@@ -280,22 +301,24 @@ export default function NewBotPage({
                 placeholder={t('create.namePlaceholder')}
                 aria-label={t('create.nameLabel')}
                 onChange={(e) => {
-                  setName(e.target.value)
-                  if (!handleEdited) setHandle(slugifyBotHandle(e.target.value))
+                  const next = e.target.value
+                  setName(next)
+                  setNameTouched(next.trim().length > 0)
+                  if (!handleTouched) setHandle(slugifyBotHandle(next))
                 }}
               />
               <div className="kbn-ident__meta">
                 <label className="kbn-ident__handle" data-bad={!handleOk || undefined}>
                   @
                   <input
-                    value={handleEdited ? handle : shownHandle}
+                    value={handleTouched ? handle : handle || shownHandle}
                     maxLength={32}
                     spellCheck={false}
                     autoComplete="off"
                     aria-label={t('create.handleLabel')}
                     onChange={(e) => {
                       setHandle(e.target.value.toLowerCase())
-                      setHandleEdited(true)
+                      setHandleTouched(true)
                     }}
                   />
                 </label>

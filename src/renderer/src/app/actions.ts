@@ -920,20 +920,31 @@ export function leaveSession(summary: SessionSummary | undefined): void {
 }
 
 /**
- * After the window points at one host: leaves the shown session when it is on another host, for
- * New session on that host; in a split its pane closes, as the main view follows the focus.
+ * 窗口切换主机筛选范围后，若当前展示的会话不属于新的可见主机范围，则离开该会话：
+ * - 分屏模式下关闭该会话所属分屏；
+ * - 单屏模式下回到新会话，并将新建会话默认主机设为目标主机（多主机集合默认回退到本机 `null`）。
+ *
+ * 参数兼容传入单台目标主机（`string | null`）或可见主机集合（`readonly (string | null)[]`）。
  */
-export function leaveSessionOffHost(hostId: string | null): void {
+export function leaveSessionOffHost(allowed: string | null | readonly (string | null)[]): void {
   const { main, layout } = useViewStore.getState()
   if (main.kind !== 'session') return
   const summary = useSessionsStore.getState().byId[main.sessionId]
-  if (!summary || hostOfSession(summary) === hostId) return
+  if (!summary) return
+  const sessionHost = hostOfSession(summary)
+  const inScope = Array.isArray(allowed) ? allowed.includes(sessionHost) : sessionHost === allowed
+  if (inScope) return
   if (isSplit(layout) && paneWithSession(layout, main.sessionId)) {
     closeLayoutSession(main.sessionId)
     return
   }
+  const fallbackHost = Array.isArray(allowed)
+    ? allowed.length === 1
+      ? allowed[0]!
+      : null
+    : allowed
   newSessionInPlace()
-  chooseNewSessionHost(hostId, null)
+  chooseNewSessionHost(fallbackHost, null)
 }
 
 /**

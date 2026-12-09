@@ -1,23 +1,28 @@
 // Builds the structured bots.sendMain payload from a PromptBox draft snapshot so text,
 // file/image attachments, attached artifacts, and plugin mentions are delivered on the first turn.
 
+import { serializeSessionMentionsPrompt } from '@shared/bot-session-mentions'
 import type { UserContent } from '@shared/thread'
 import { formatAttachedArtifactsPrompt } from '@renderer/features/session/composer/artifact-attachments'
 import { attachmentContent } from '@renderer/features/session/composer/attachments'
 import { mentionResolver, NO_SURFACES, pluginRefs } from '@renderer/features/session/composer/chips'
+import { serializeComposerQuotes } from '@renderer/features/session/composer/draft-quotes'
 import type { Taken } from '@renderer/features/session/composer/use-prompt-box'
 
 const BOT_SEND_TEXT_LIMIT = 4_096
 
 /**
  * Converts a taken PromptBox draft into the `bots.sendMain` payload:
- * full text, attachment refs, attached artifact refs, and plugin mentions live in `content`,
- * while `text` carries a bounded summary within the host RPC limit.
+ * full text, attachment refs, attached artifact refs, referenced project sessions, and plugin
+ * mentions live in `content`, while `text` carries a bounded summary within the host RPC limit.
  */
 export function buildBotFirstPromptContent(
-  taken: Pick<Taken, 'prompt' | 'held' | 'artifacts' | 'mentions'>,
+  taken: Pick<Taken, 'prompt' | 'held' | 'artifacts' | 'mentions'> &
+    Partial<Pick<Taken, 'quotes' | 'sessionMentions'>>,
 ): { text: string; content: UserContent[] } {
-  const formatted = formatAttachedArtifactsPrompt(taken.prompt, taken.artifacts)
+  const expandedQuotes = serializeComposerQuotes(taken.prompt, taken.quotes ?? [])
+  const withSessions = serializeSessionMentionsPrompt(expandedQuotes, taken.sessionMentions ?? [])
+  const formatted = formatAttachedArtifactsPrompt(withSessions, taken.artifacts)
   const trimmed = formatted.trim()
   const content: UserContent[] = [
     ...(trimmed ? [{ type: 'text' as const, text: formatted }] : []),

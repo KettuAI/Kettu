@@ -845,3 +845,38 @@ describe('syncBackend 与 remote.* 权限清单校验', () => {
     )
   })
 })
+
+describe('sh.kettu.category 字段白名单与可选非空字符串校验', () => {
+  it('省略 category 时解析为 null 且不产生告警', () => {
+    const parsed = read(kettu({}))
+    expect(parsed.kettu?.category).toBeNull()
+    expect(parsed.warnings).toEqual([])
+  })
+
+  it.each([
+    ['Marketplace v2 官方分类 development', 'development', 'development'],
+    ['Marketplace v2 官方分类 desktop-ui', 'desktop-ui', 'desktop-ui'],
+    ['Marketplace v2 官方分类 notifications', 'notifications', 'notifications'],
+    ['Marketplace v2 官方分类 bots', 'bots', 'bots'],
+    ['首尾含空白字符时自动裁剪', '  productivity  ', 'productivity'],
+  ])('合法识别 %s 且无未知字段警告', (_, rawCategory, expected) => {
+    const parsed = read(kettu({ category: rawCategory }))
+    expect(parsed.kettu?.category).toBe(expected)
+    expect(parsed.warnings).toEqual([])
+  })
+
+  it.each([
+    ['空字符串', ''],
+    ['纯空白字符串', '   '],
+    ['null', null],
+    ['数字', 123],
+    ['布尔值', true],
+    ['数组', ['development']],
+    ['对象', { en: 'development' }],
+    ['超长字符串', 'a'.repeat(2001)],
+  ])('拒绝非法 category：%s', (_, invalidCategory) => {
+    expect(() => read(kettu({ category: invalidCategory }))).toThrowError(
+      expect.objectContaining({ code: 'invalid_params' }),
+    )
+  })
+})

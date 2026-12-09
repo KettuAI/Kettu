@@ -15,17 +15,20 @@ import { usePane } from '@renderer/features/split/pane-context'
 import { useBackLayer } from '@renderer/stores/back-layers'
 import { QueueStack } from './queue-stack'
 import { SessionLiveDock } from './session-live-dock'
+import { SshForwardsBar } from './ssh-forwards-bar'
 import { TrayStateContext } from './tray-state-context'
 
-type TrayKind = 'state' | 'live' | 'queue'
+type TrayKind = 'state' | 'live' | 'ssh-forwards' | 'queue'
 
 type TrayProps = {
   /** The session's state row, the tray's topmost. */
   state?: ReactNode
 } & (
   | {
-      /** Only the state row, standing above a bar where the session takes no message. */
+      /** Only the state row (and optional active SSH forwards), standing above a non-composer bar. */
       alone: true
+      sessionId?: string
+      hostId?: string | null
     }
   | {
       alone?: false
@@ -77,6 +80,10 @@ export function ComposerTray(props: TrayProps) {
     [open],
   )
   const onLiveOpen = useCallback((next: boolean) => (next ? show('live') : close()), [show, close])
+  const onSshForwardsOpen = useCallback(
+    (next: boolean) => (next ? show('ssh-forwards') : close()),
+    [show, close],
+  )
   const onQueueOpen = useCallback(
     (next: boolean) => (next ? show('queue') : close()),
     [show, close],
@@ -142,6 +149,9 @@ export function ComposerTray(props: TrayProps) {
     return () => observer.disconnect()
   }, [open, restHeight])
 
+  const forwardsSessionId = props.alone ? (props.sessionId ?? null) : props.session.id
+  const forwardsHostId = props.alone ? (props.hostId ?? null) : props.hostId
+
   const tray = (
     <div
       ref={root}
@@ -154,6 +164,14 @@ export function ComposerTray(props: TrayProps) {
     >
       <div ref={stack} className="ks-tray__stack">
         {state && <TrayStateContext value={stateTray}>{state}</TrayStateContext>}
+        {forwardsSessionId && (
+          <SshForwardsBar
+            sessionId={forwardsSessionId}
+            hostId={forwardsHostId}
+            open={open === 'ssh-forwards'}
+            onOpenChange={onSshForwardsOpen}
+          />
+        )}
         {!props.alone && (
           <SessionLiveDock
             sessionId={props.session.id}

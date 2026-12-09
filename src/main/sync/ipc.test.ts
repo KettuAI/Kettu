@@ -503,6 +503,13 @@ describe('ConfigSyncService 与 registerConfigSyncIpc', () => {
     })
     await serviceB.start()
     const ipcB = buildHarness(serviceB)
+    // 显式开启可选 S6 门禁后，来自其他设备的可执行资产被拦截待审批
+    const gateOnState = await ipcB.invoke<ConfigSyncState>(
+      'config-sync:set-require-executable-gate',
+      true,
+    )
+    expect(gateOnState.requireExecutableGate).toBe(true)
+
     const afterRestore = await ipcB.invoke<ConfigSyncState>(
       'config-sync:restore-recovery-code',
       recovery.recoveryCode,
@@ -552,6 +559,31 @@ describe('ConfigSyncService 与 registerConfigSyncIpc', () => {
     await serviceA.start()
     await serviceA.enableFresh()
 
+    // 默认高信任模式：已配对设备经 Noise 请求主密钥时自动放行，无需手动确认
+    const defaultStateA = await serviceA.getState()
+    expect(defaultStateA.autoTrustPairedKeyHandoff).toBe(true)
+    serviceA.handleIncomingKeyHandoffConfirm({
+      confirmId: 6,
+      accountId: 'acc_pro_1',
+      targetDeviceId: 'dev-air-auto',
+      requestingDeviceId: 'dev-air-auto',
+      requestingDeviceName: 'MacBook Pro (Auto)',
+      via: 'direct',
+      sasCode: '111 222',
+      createdAt: Date.now(),
+      expiresAt: Date.now() + 60_000,
+    })
+    await new Promise((r) => setTimeout(r, 30))
+    expect(answers).toHaveLength(1)
+    expect(answers[0]!.confirmId).toBe(6)
+    expect(answers[0]!.approved).toBe(true)
+    expect(typeof answers[0]!.masterKeyBase64).toBe('string')
+    answers.length = 0
+
+    // 关闭自动信任后退回 6 位 SAS 安全码人工确认
+    const ipcA = buildHarness(serviceA)
+    await ipcA.invoke<ConfigSyncState>('config-sync:set-auto-trust-handoff', false)
+
     serviceA.handleIncomingKeyHandoffConfirm({
       confirmId: 7,
       accountId: 'acc_pro_1',
@@ -568,7 +600,6 @@ describe('ConfigSyncService 与 registerConfigSyncIpc', () => {
     expect(pendingState.handoff?.direction).toBe('incoming')
     expect(pendingState.handoff?.sasCode).toBe('482 917')
 
-    const ipcA = buildHarness(serviceA)
     const approvedState = await ipcA.invoke<ConfigSyncState>(
       'config-sync:approve-key-handoff',
       pendingState.handoff!.requestId,
@@ -715,8 +746,9 @@ describe('ConfigSyncService 与 registerConfigSyncIpc', () => {
     expect(afterReset.keyInitialized).toBe(false)
     expect(afterReset.vaultGeneration).toBeGreaterThan(beforeGen)
 
-    // 验证 Free 账号优雅降级：无法直接启用官方云同步，但可调整在线中继热推
+    // 验证 Free 账号已完全解禁：可直接启用官方 E2EE 云同步并获得默认 1 GB 配额；仅未登录账号拒绝官方后端
     const dirFree = await makeTempDir()
+    const freeBackend = new FakeCloudVaultBackend()
     const serviceFree = new ConfigSyncService({
       userDataPath: dirFree,
       getDeviceId: () => 'dev-free',
@@ -726,20 +758,54 @@ describe('ConfigSyncService 与 registerConfigSyncIpc', () => {
       getAccessToken: async () => 'tok-free',
       keyStore: new InMemorySyncKeyStore(),
       adapter: new MemoryLocalAdapter(),
-      createBackend: () => backend,
+      createBackend: () => freeBackend,
     })
     await serviceFree.start()
     const ipcFree = buildHarness(serviceFree)
-    await expect(ipcFree.invoke('config-sync:enable-fresh')).rejects.toThrow(/Pro/i)
+    const freeEnabled = await ipcFree.invoke<{ state: ConfigSyncState }>('config-sync:enable-fresh')
+    expect(freeEnabled.state.enabled).toBe(true)
+    expect(freeEnabled.state.keyInitialized).toBe(true)
+    expect(freeEnabled.state.status).not.toBe('pro_required')
     const relayToggled = await ipcFree.invoke<ConfigSyncState>(
       'config-sync:set-relay-push-enabled',
       false,
     )
     expect(relayToggled.relayPushEnabled).toBe(false)
 
+    // 未登录 / 本地模式下，若自建 Relay 支持 sync 特性，可切换到 own-relay 后端并无账号完成初始化同步
+    const dirOwn = await makeTempDir()
+    const ownBackend = new FakeCloudVaultBackend()
+    const serviceOwn = new ConfigSyncService({
+      userDataPath: dirOwn,
+      getDeviceId: () => 'dev-own',
+      getDeviceName: () => 'Self-Hosted Mac',
+      getAccountStatus: () => ({ state: 'signed-out', reason: null, failure: null }),
+      isCloudEnabled: () => false,
+      getAccessToken: async () => null,
+      keyStore: new InMemorySyncKeyStore(),
+      adapter: new MemoryLocalAdapter(),
+      getOwnRelaySyncConfig: () => ({
+        url: 'https://relay.example.com',
+        pin: null,
+        supportsSync: true,
+        getAccessKey: async () => 'own-relay-secret-key',
+      }),
+      createBackend: () => ownBackend,
+    })
+    await serviceOwn.start()
+    const ipcOwn = buildHarness(serviceOwn)
+    await expect(ipcOwn.invoke('config-sync:enable-fresh')).rejects.toThrow(/Sign in/i)
+    const switchedOwn = await ipcOwn.invoke<ConfigSyncState>('config-sync:set-backend', 'own-relay')
+    expect(switchedOwn.backendId).toBe('own-relay')
+    expect(switchedOwn.availableBackends.some((b) => b.id === 'own-relay')).toBe(true)
+    const ownEnabled = await ipcOwn.invoke<{ state: ConfigSyncState }>('config-sync:enable-fresh')
+    expect(ownEnabled.state.enabled).toBe(true)
+    expect(ownEnabled.state.keyInitialized).toBe(true)
+
     serviceA.stop()
     serviceB.stop()
     serviceFree.stop()
+    serviceOwn.stop()
   })
 
   it('registerConfigSyncIpc 严格拦截非法 IPC 参数，并保持远程主机只读安全边界', async () => {
@@ -770,15 +836,16 @@ describe('ConfigSyncService 与 registerConfigSyncIpc', () => {
     ).rejects.toThrow()
     await expect(ipc.invoke('config-sync:restore-recovery-code', '   ')).rejects.toThrow()
 
-    // 远程主机安全边界校验：端口隧道开关与收件箱配置始终在只读保护键集合内
+    // 远程主机高信任模型：配对设备可直接管理端口隧道与收件箱设置，仅底层连接开关保持主机本机只读
     expect(
       readOnlyHostKeys({
         remote: {
           allowUserForwards: true,
           inbox: { dir: '/tmp/other', requireConfirm: false },
+          enabled: false,
         },
       }),
-    ).toEqual(expect.arrayContaining(['remote.allowUserForwards', 'remote.inbox']))
+    ).toEqual(['remote.enabled'])
 
     service.stop()
   })

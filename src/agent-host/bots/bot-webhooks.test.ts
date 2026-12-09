@@ -675,12 +675,102 @@ describe('Bot webhook entries', () => {
     expect(kept.some((d) => d.id === 'wh_bad' || d.id === 'wh_gone')).toBe(false)
   })
 
-  it('reads an entry saved before it could be turned off or given a project as on, in the folder', () => {
+  it('reads an entry saved before it could be turned off, given a project or authMode as on, in the folder, signature', () => {
     const [entry] = normalizeBotWebhooks([
       { id: 'A'.repeat(24), name: 'CI', instruction: 'Check it.', maxLevel: 'read' },
     ])
     expect(entry?.enabled).toBe(true)
+    expect(entry?.authMode).toBe('signature')
+    expect(entry?.authHeader).toBeUndefined()
     expect(entry?.project).toBeUndefined()
+  })
+
+  it('accepts Yunxiao static token headers, URL query tokens, and address-only calls while forwarding params safely', async () => {
+    const bot = await manager.create({
+      name: 'Dev',
+      handle: 'dev',
+      agentId: 'claude-code',
+      grants: [{ kind: 'computer', hostId: null, level: 'commands' }],
+    })
+    const { webhookId, secret } = await manager.createWebhook(bot.id, {
+      name: 'Yunxiao Hook',
+      instruction: 'Review the incoming event.',
+      authMode: 'token',
+      authHeader: 'X-Custom-Gate',
+    })
+    expect((await manager.list()).bots.find((b) => b.id === bot.id)?.webhooks?.[0]).toMatchObject({
+      authMode: 'token',
+      authHeader: 'x-custom-gate',
+    })
+
+    // Yunxiao Codeup header + business query params + event header
+    const codeupCall: WebhookCall = {
+      deliveryId: 'wh_yunxiao_1',
+      entryId: webhookId,
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-codeup-token': secret,
+        'codeup-event': 'Merge Request Hook',
+        'x-env': 'prod',
+      },
+      query: 'project=web&branch=dev',
+      body: Buffer.from(JSON.stringify({ object_kind: 'merge_request', id: 77 })),
+      receivedAt: Date.now(),
+    }
+    expect(await manager.handleWebhookCall(codeupCall)).toEqual({ status: 'accepted' })
+    expect(sessions.created).toHaveLength(1)
+    const prompt0 = sessions.created[0]!.prompt
+    expect(prompt0).toContain('"project": "web"')
+    expect(prompt0).toContain('"branch": "dev"')
+    expect(prompt0).toContain('"codeup-event": "Merge Request Hook"')
+    expect(prompt0).toContain('"x-env": "prod"')
+    expect(prompt0).not.toContain(secret)
+
+    // Yunxiao Flow style URL query token + kettu_key session joining
+    const flowFirst: WebhookCall = {
+      deliveryId: 'wh_flow_1',
+      entryId: webhookId,
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      query: `token=${encodeURIComponent(secret)}&kettu_key=pipe-8&stage=build`,
+      body: Buffer.from(JSON.stringify({ status: 'failed' })),
+      receivedAt: Date.now(),
+    }
+    const flowSecond: WebhookCall = {
+      deliveryId: 'wh_flow_2',
+      entryId: webhookId,
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      query: `token=${encodeURIComponent(secret)}&kettu_key=pipe-8&stage=retry`,
+      body: Buffer.from(JSON.stringify({ status: 'retried' })),
+      receivedAt: Date.now(),
+    }
+    expect(await manager.handleWebhookCall(flowFirst)).toEqual({ status: 'accepted' })
+    expect(await manager.handleWebhookCall(flowSecond)).toEqual({ status: 'accepted' })
+    expect(sessions.created).toHaveLength(2)
+    expect(sessions.sent).toHaveLength(1)
+    expect(sessions.created[1]!.prompt).toContain('"stage": "build"')
+    expect(sessions.created[1]!.prompt).not.toContain(secret)
+    expect(sessions.sent[0]!.text).toContain('"stage": "retry"')
+    expect(sessions.sent[0]!.text).not.toContain(secret)
+
+    // Switch to address-only mode and clear secret: unsigned plain POST still works.
+    await manager.updateWebhook(bot.id, webhookId, { authMode: 'none', authHeader: null })
+    secrets.delete(webhookId)
+    const openCall: WebhookCall = {
+      deliveryId: 'wh_none_1',
+      entryId: webhookId,
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-source': 'flow' },
+      query: 'env=qa',
+      body: Buffer.from(JSON.stringify({ ok: false })),
+      receivedAt: Date.now(),
+    }
+    expect(await manager.handleWebhookCall(openCall)).toEqual({ status: 'accepted' })
+    expect(sessions.created).toHaveLength(3)
+    expect(sessions.created[2]!.prompt).toContain('"env": "qa"')
+    expect(sessions.created[2]!.prompt).toContain('"x-source": "flow"')
   })
 
   it('keeps notification switches and when the role last changed', async () => {

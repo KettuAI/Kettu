@@ -46,7 +46,13 @@ import { useSameList } from '@renderer/lib/use-same-list'
 import { useFleetSidebarSummary } from '@renderer/stores/fleet-updates'
 import { loadProjectRepositories } from '@renderer/stores/git'
 import { isMultiRepoProject, isProjectRepository } from '@renderer/stores/project-repos'
-import { isAway, shownHosts, useOtherHost, useOtherHosts } from '@renderer/stores/hosts'
+import {
+  isAway,
+  reorderHostOrder,
+  shownHosts,
+  useOtherHost,
+  useOtherHosts,
+} from '@renderer/stores/hosts'
 import { useInsecureState } from '@renderer/stores/insecure-notice'
 import {
   activeProjects,
@@ -340,9 +346,7 @@ function useHasNoProjectSessions(hostId: string | null): boolean {
 
 /** `hosts` with the one at `from` moved to `to`, kept as this window's order. */
 function moveHost(hosts: readonly (string | null)[], from: number, to: number): void {
-  const order = hosts.map((hostId) => hostId ?? THIS_COMPUTER)
-  const [moved] = order.splice(from, 1)
-  order.splice(to, 0, moved!)
+  const order = reorderHostOrder(useViewStore.getState().hostOrder, hosts, from, to)
   useViewStore.setState({ hostOrder: order })
 }
 

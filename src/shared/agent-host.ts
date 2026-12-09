@@ -22,7 +22,12 @@ import type {
 } from './autofix'
 import type { DeviceAccessDecision } from './device-agent'
 import type { ExternalMcpStatus } from './external-mcp'
-import type { SshAccessLease, SshLeaseDurationMinutes, SshTestResult } from './ssh-vault'
+import type {
+  SshAccessLease,
+  SshLeaseDurationMinutes,
+  SshPortForward,
+  SshTestResult,
+} from './ssh-vault'
 import type {
   AgentDefaultProviderChoice,
   AgentProviderBindingUpdateInput,
@@ -114,6 +119,9 @@ import type {
   FileSearch,
   FileWritten,
   FolderList,
+  HostFsListDirResult,
+  HostFsRootsResult,
+  HostFsStatResult,
 } from './files'
 import type { ArtifactContentFile, BackgroundWork } from './host-control'
 import type {
@@ -1253,6 +1261,11 @@ export interface SessionSummary {
   // What waits for the user in this session alone: its requests, and on newer hosts its workflow
   // suggestions that wait for an answer, until answered or the session's next turn starts
   permissionCount: number
+  /**
+   * Bot 工作会话（`bot_work`）中不经 Bot 接管或上报、须由用户直接就地处理的等待项数量
+   * （如浏览器站点授权、应用/设备/界面授权、控制交接、决策/GenUI 卡片或工作流建议）；仅在值大于 0 时提供。
+   */
+  directPermissionCount?: number
   createdAt: number
   updatedAt: number
   parentId: string | null
@@ -2118,6 +2131,7 @@ export interface HostContract {
       content?: UserContent[]
       sourceSessionId?: string
       sourceHostId?: string | null
+      start?: BotChatStart
     }
     result: { sessionId: string; bot: BotView }
   }
@@ -3084,7 +3098,10 @@ export interface HostContract {
     params: { owner: string; repo: string; query: string }
     result: RepositoryReferenceSearchResult
   }
-  'git.watchReferences': { params: { urls: string[]; boardUrls?: string[] }; result: void }
+  'git.watchReferences': {
+    params: { urls: string[]; boardUrls?: string[]; refresh?: boolean }
+    result: void
+  }
   // A chip's author; null when GitHub's avatar host has no picture for the login.
   'git.avatarUrl': { params: { login: string }; result: string | null }
   'git.currentPullRequest': { params: { projectPath: string }; result: PullRequest | null }
@@ -3183,9 +3200,28 @@ export interface HostContract {
     result: void
   }
   // The address at which the agent host serves an HTML file of the session's folder, read-only on
-  // the loopback address, for Kettu's browser on the same computer; `path` is relative to that
-  // folder. A paired device is refused it.
+  // the loopback address, for Kettu's browser (or a paired desktop client forwarding that port).
   'files.preview': { params: { sessionId: string; path: string }; result: string }
+  // Host-wide filesystem browsing and editing outside project roots (for local windows and paired
+  // owner devices). Paths may be absolute or `~`/`~/...`.
+  'fs.roots': { params: void; result: HostFsRootsResult }
+  'fs.listDir': {
+    params: { path: string; includeHidden?: boolean; limit?: number }
+    result: HostFsListDirResult
+  }
+  'fs.stat': { params: { path: string }; result: HostFsStatResult }
+  'fs.read': {
+    params: { path: string; asText?: boolean }
+    result: FileContent
+    deviceResult: DeviceFileContent
+  }
+  'fs.write': {
+    params: { path: string; text: string; version: string | null }
+    result: FileWritten
+  }
+  'fs.mkdir': { params: { path: string }; result: void }
+  'fs.rename': { params: { from: string; to: string }; result: void }
+  'fs.delete': { params: { paths: string[]; permanently?: boolean }; result: void }
   // `path` as the thread writes it: absolute, `~/`, a `file:` URI, or relative to `projectPath`,
   // the session's folder. `sessionId` lets a file outside it through when that thread names it.
   'media.open': {
@@ -3536,6 +3572,8 @@ export interface HostContract {
       projectPaths?: string[]
       /** A lower level than the card asked for; the card's level when absent. */
       level?: BotGrantLevel
+      /** When true with `allow_permanent` on an unregistered local folder, registers it as a sidebar project. */
+      registerProject?: boolean
     }
     result: void
   }
@@ -3601,6 +3639,36 @@ export interface HostContract {
     params: { sessionId: string; entryId: string }
     result: void
   }
+  // macOS file access cards: decline, single-file picker copy, live probe, reopen, and fallback actions.
+  'fileAccess.decline': {
+    params: { sessionId: string; entryId: string }
+    result: void
+  }
+  'fileAccess.pickFile': {
+    params: {
+      sessionId: string
+      entryId: string
+      path?: string
+      runningSend?: 'queue' | 'steer'
+    }
+    result: { cancelled: boolean; copiedPath?: string }
+  }
+  'fileAccess.probe': {
+    params: { sessionId?: string; entryId?: string }
+    result: { granted: boolean }
+  }
+  'fileAccess.reopen': {
+    params: { sessionId: string; entryId: string }
+    result: { ok: boolean }
+  }
+  'fileAccess.dismissFallback': {
+    params: { sessionId: string; entryId: string }
+    result: void
+  }
+  'fileAccess.completeFallback': {
+    params: { sessionId: string; entryId: string; runningSend?: 'queue' | 'steer' }
+    result: { sent: boolean }
+  }
   // Managed SSH Servers: session approval card answers, active leases, and live connection probes.
   'sessions.answerSshAccess': {
     params: {
@@ -3636,6 +3704,14 @@ export interface HostContract {
   'ssh.revokeLease': {
     params: { leaseId?: string; all?: boolean }
     result: { revoked: number }
+  }
+  'ssh.listForwards': {
+    params: { sessionId?: string } | void
+    result: SshPortForward[]
+  }
+  'ssh.stopForward': {
+    params: { id?: string; sessionId?: string; all?: boolean }
+    result: { stopped: number }
   }
   'ssh.probeServers': {
     params: { serverIds: string[] }
@@ -4163,6 +4239,14 @@ export const HOST_METHODS = [
   'files.upload',
   'files.delete',
   'files.preview',
+  'fs.roots',
+  'fs.listDir',
+  'fs.stat',
+  'fs.read',
+  'fs.write',
+  'fs.mkdir',
+  'fs.rename',
+  'fs.delete',
   'media.open',
   'media.authorize',
   'usage.summary',
@@ -4253,11 +4337,19 @@ export const HOST_METHODS = [
   'computer.handBack',
   'computer.show',
   'computer.declineSetup',
+  'fileAccess.decline',
+  'fileAccess.pickFile',
+  'fileAccess.probe',
+  'fileAccess.reopen',
+  'fileAccess.dismissFallback',
+  'fileAccess.completeFallback',
   'sessions.answerSshAccess',
   'sessions.answerSshExec',
   'sessions.answerSshRollout',
   'ssh.listLeases',
   'ssh.revokeLease',
+  'ssh.listForwards',
+  'ssh.stopForward',
   'ssh.probeServers',
   'providers.list',
   'providers.get',
@@ -4311,6 +4403,7 @@ export type HostEvent =
   | { type: 'agent.removed'; agentId: AgentId }
   | { type: 'agent.options'; options: AgentOptions }
   | { type: 'ssh.leases'; leases: SshAccessLease[] }
+  | { type: 'ssh.forwards'; forwards: SshPortForward[] }
   // To the port whose `agents.authenticate` runs: the agent's sign-in page, for its device to open.
   | { type: 'agents.signInLink'; agentId: AgentId; url: string }
   // `noProject` is absent from hosts that cannot pin No project.

@@ -29,8 +29,15 @@ import {
   stripLegacyBotContextFromEntry,
   type AgentId,
   type SessionUsage,
+  type SessionUsageCost,
   type ThreadEntry,
 } from '@shared/thread'
+import {
+  estimateSessionCostFromTurns,
+  hasValidSessionCost,
+  resolveSessionUsageCost,
+  type TurnCostSample,
+} from '@shared/turn-usage'
 import { titleWithoutAhead } from '../session-updates'
 import { digestEntry } from './digest'
 import {
@@ -796,6 +803,14 @@ function prepareAll(db: DatabaseSync) {
     lastTurnMs: sql(`
       SELECT json_extract(json, '$.durationMs') AS ms FROM entries
       WHERE session_id = ? AND kind = 'turn_end' ORDER BY pos DESC LIMIT 1`),
+    // 提取会话所有带 `usage` 的 `turn_end` 标量费用字段，供 `usages()` 在缺少协议费用时兜底汇总。
+    turnUsageCosts: sql(`
+      SELECT
+        json_extract(json, '$.usage.costUsd') AS cost_usd,
+        json_extract(json, '$.usage.partialCost') AS partial_cost
+      FROM entries INDEXED BY entries_by_kind
+      WHERE session_id = ? AND kind = 'turn_end'
+        AND json_type(json, '$.usage') = 'object'`),
     titles: sql('SELECT pos, title FROM outline_titles WHERE session_id = ?'),
     userAt: sql("SELECT 1 FROM entries WHERE session_id = ? AND pos = ? AND kind = 'user'"),
     putTitle: sql(`
@@ -847,6 +862,25 @@ function prepareAll(db: DatabaseSync) {
         WHERE json_extract(part.value, '$.type') = 'text'
           AND instr(json_extract(part.value, '$.text'), ?) > 0
       ))
+      OR (kind = 'tool'
+        AND json_extract(entries.json, '$.toolKind') IS NOT 'delete'
+        AND NOT EXISTS (
+          SELECT 1 FROM json_each(entries.json, '$.content') AS part
+          WHERE json_extract(part.value, '$.type') = 'ref'
+            AND json_extract(part.value, '$.ref.kind') = 'image'
+        )
+        AND (
+          EXISTS (
+            SELECT 1 FROM json_each(entries.json, '$.locations') AS loc
+            WHERE json_extract(loc.value, '$.path') = ?
+          )
+          OR EXISTS (
+            SELECT 1 FROM json_each(entries.json, '$.content') AS part
+            WHERE json_extract(part.value, '$.type') = 'diff'
+              AND json_extract(part.value, '$.path') = ?
+          )
+        )
+      )
     ) ORDER BY pos DESC LIMIT 1`),
     mentions: sql(`SELECT 1 FROM entries WHERE session_id = ? AND (
       (kind = 'agent' AND instr(json_extract(json, '$.markdown'), ?) > 0)
@@ -855,6 +889,25 @@ function prepareAll(db: DatabaseSync) {
         WHERE json_extract(part.value, '$.type') = 'text'
           AND instr(json_extract(part.value, '$.text'), ?) > 0
       ))
+      OR (kind = 'tool'
+        AND json_extract(entries.json, '$.toolKind') IS NOT 'delete'
+        AND NOT EXISTS (
+          SELECT 1 FROM json_each(entries.json, '$.content') AS part
+          WHERE json_extract(part.value, '$.type') = 'ref'
+            AND json_extract(part.value, '$.ref.kind') = 'image'
+        )
+        AND (
+          EXISTS (
+            SELECT 1 FROM json_each(entries.json, '$.locations') AS loc
+            WHERE json_extract(loc.value, '$.path') = ?
+          )
+          OR EXISTS (
+            SELECT 1 FROM json_each(entries.json, '$.content') AS part
+            WHERE json_extract(part.value, '$.type') = 'diff'
+              AND json_extract(part.value, '$.path') = ?
+          )
+        )
+      )
     ) ORDER BY pos DESC LIMIT 1`),
     artifact: sql(
       'SELECT id, project, title, head, session_id, created_at, updated_at, deleted_at, seen, owner_account_id FROM artifacts WHERE id = ?',
@@ -1472,13 +1525,37 @@ export class ThreadDb {
     }, null)
   }
 
-  /** The stored usage of each requested session, null when absent or unparseable. */
+  /** 按当前有效时间线内所有 `turn_end.usage.costUsd` 计算会话估算兜底费用（USD）。 */
+  private estimatedCostOf(sql: Statements, sessionId: string): SessionUsageCost | null {
+    const samples: TurnCostSample[] = []
+    for (const row of sql.turnUsageCosts.iterate(sessionId)) {
+      const rawCost = row.cost_usd
+      const costUsd = typeof rawCost === 'number' ? rawCost : rawCost === null ? null : undefined
+      if (costUsd === undefined) continue
+      const partialCost = row.partial_cost === 1
+      samples.push({ costUsd, partialCost })
+    }
+    return estimateSessionCostFromTurns(samples)
+  }
+
+  /** 批量读取会话存储用量：存在协议实报费用时标记 `reported`，缺失时按各轮 `turn_end.usage.costUsd` 估算兜底。 */
   usages(sessionIds: readonly string[]): Record<string, SessionUsage | null> {
     return this.guard((sql) => {
       const out: Record<string, SessionUsage | null> = {}
       for (const sessionId of sessionIds) {
         if (Object.hasOwn(out, sessionId)) continue
-        out[sessionId] = this.headOf(sql, sessionId)?.session.usage ?? null
+        const head = this.headOf(sql, sessionId)
+        if (!head) {
+          out[sessionId] = null
+          continue
+        }
+        const usage = head.session.usage
+        if (usage && hasValidSessionCost(usage.cost) && usage.cost.source !== 'estimated') {
+          out[sessionId] = resolveSessionUsageCost(usage, null)
+          continue
+        }
+        const estimated = this.estimatedCostOf(sql, sessionId)
+        out[sessionId] = resolveSessionUsageCost(usage, estimated)
       }
       return out
     }, {})
@@ -2130,16 +2207,16 @@ export class ThreadDb {
   }
 
   /**
-   * Whether the text of an agent reply or a user message of the session holds `text`, as the
-   * live thread tells it (`entryHolds`).
+   * Whether an agent reply, user message, or tool call location/diff of the session authorizes
+   * `text`, matching the live thread check (`entryHolds`).
    */
   mentions(sessionId: string, text: string): boolean {
     if (text === '') return false
     return this.guard(
       (sql) =>
         (isJsonLiteralSafe(text)
-          ? sql.mentionsFast.get(sessionId, text, text, text)
-          : sql.mentions.get(sessionId, text, text)) !== undefined,
+          ? sql.mentionsFast.get(sessionId, text, text, text, text, text)
+          : sql.mentions.get(sessionId, text, text, text, text)) !== undefined,
       false,
     )
   }

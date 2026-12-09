@@ -6,7 +6,11 @@ import type { SidebarPage } from '@shared/settings'
 import { newSession } from '@renderer/app/actions'
 import type { AppShellProps, ShellNavItem } from '@renderer/components/affect/app-shell'
 import { useOverviewBadge } from '@renderer/features/overview/use-overview'
-import { strongestSignal, signalText } from '@renderer/features/routines/model'
+import {
+  runningRoutinesCount,
+  strongestSignal,
+  signalText,
+} from '@renderer/features/routines/model'
 import { useShownRoutines } from '@renderer/features/routines/window-routines'
 import { usePendingSession } from '@renderer/stores/pending-sessions'
 import { useSessionsStore } from '@renderer/stores/sessions'
@@ -113,15 +117,23 @@ function useRoutineRunShown(): boolean {
   return useSessionsStore((s) => (id ? s.byId[id]?.origin === 'routine' : false))
 }
 
-/** The Routines row's end: the strongest signal of the shown hosts' routines, and its name. */
+/** 侧边栏「定时任务」导航行尾部标：聚合展示当前可见主机的运行态圆点/计数与最高优先级状态。 */
 function useRoutinesRow(): { end: ReactNode; name: string | undefined } {
   const { t: tr } = useTranslation('routines')
   const routines = useShownRoutines()
   const signal = strongestSignal(routines)
+  const runningCount = runningRoutinesCount(routines)
   if (!signal) return { end: undefined, name: undefined }
+  const detail =
+    runningCount > 0 && signal.kind !== 'running'
+      ? tr('signal.withRunning', {
+          signal: signalText(signal),
+          running: tr('signal.running', { count: runningCount }),
+        })
+      : signalText(signal)
   return {
-    end: <RoutineSignalMark signal={signal} />,
-    name: tr('signal.name', { signal: signalText(signal) }),
+    end: <RoutineSignalMark signal={signal} runningCount={runningCount} />,
+    name: tr('signal.name', { signal: detail }),
   }
 }
 

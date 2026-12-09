@@ -65,7 +65,13 @@ export function TimelineRow({ row, project }: { row: OverviewRow; project: boole
   const bars: TimelineBar[] =
     row.kind === 'task'
       ? taskBars(facts.steps ?? [], now)
-      : sessionBars(row.state, row.updatedAt, facts.read, facts.now, now)
+      : sessionBars(
+          row.state,
+          row.kind === 'routine' ? facts.since : row.updatedAt,
+          facts.read,
+          facts.now,
+          now,
+        )
   const shown = bars.filter((bar) => bar.to > start)
   const { fullText } = rowSubParts(facts, { project, separator: t('separator') })
   return (

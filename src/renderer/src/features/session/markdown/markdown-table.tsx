@@ -9,6 +9,7 @@ import {
   type ExtraProps,
 } from 'streamdown'
 import { BlockAction, BlockCopy } from './block-frame'
+import { isShellResizing, observeShellResize } from '@renderer/features/shell/shell-resize'
 import { downloadText } from './download'
 import { applyTableColumnMarks, numericColumns, tableColumnLayouts } from './table-columns'
 
@@ -16,6 +17,8 @@ type Overflow = { left: boolean; right: boolean }
 
 const tableMeasures = new Map<Element, () => void>()
 let sharedTableObserver: ResizeObserver | null = null
+const deferredTableMeasures = new Set<() => void>()
+let stopTableResizeWatch: (() => void) | null = null
 
 function observeTable(targets: Element[], onResize: () => void): () => void {
   sharedTableObserver ??= new ResizeObserver((entries) => {
@@ -24,6 +27,20 @@ function observeTable(targets: Element[], onResize: () => void): () => void {
       const cb = tableMeasures.get(entry.target)
       if (cb) callbacks.add(cb)
     }
+    if (callbacks.size === 0) return
+    if (isShellResizing()) {
+      for (const cb of callbacks) deferredTableMeasures.add(cb)
+      stopTableResizeWatch ??= observeShellResize(null, (resizing) => {
+        if (resizing) return
+        stopTableResizeWatch?.()
+        stopTableResizeWatch = null
+        if (deferredTableMeasures.size === 0) return
+        const batch = [...deferredTableMeasures]
+        deferredTableMeasures.clear()
+        for (const cb of batch) cb()
+      })
+      return
+    }
     for (const cb of callbacks) cb()
   })
   for (const target of targets) {
@@ -31,6 +48,7 @@ function observeTable(targets: Element[], onResize: () => void): () => void {
     sharedTableObserver.observe(target)
   }
   return () => {
+    deferredTableMeasures.delete(onResize)
     for (const target of targets) {
       sharedTableObserver?.unobserve(target)
       tableMeasures.delete(target)
@@ -38,6 +56,8 @@ function observeTable(targets: Element[], onResize: () => void): () => void {
     if (tableMeasures.size === 0 && sharedTableObserver) {
       sharedTableObserver.disconnect()
       sharedTableObserver = null
+      stopTableResizeWatch?.()
+      stopTableResizeWatch = null
     }
   }
 }

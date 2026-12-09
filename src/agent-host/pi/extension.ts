@@ -35,8 +35,16 @@ export const PERMISSION_GATE_VARIABLE = 'KETTU_PERMISSION_GATE'
 export const PERMISSION_NONCE_VARIABLE = 'KETTU_PERMISSION_NONCE'
 /** JSON list of exact tool names auto-allowed by the gate when invoked at top level. */
 export const PERMISSION_AUTO_ALLOW_VARIABLE = 'KETTU_PERMISSION_AUTO_ALLOW'
+/** Optional Kettu-authoritative project trust decision (`yes` | `no`) for Pi 1.8+. */
+export const PROJECT_TRUST_VARIABLE = 'KETTU_PROJECT_TRUST'
 /** Internal confirm dialog title reserved for Kettu's tool permission gate. */
 export const PERMISSION_TITLE = '__kettu_permission__'
+/** Internal confirm dialog title used in `before_agent_start` to check whether Plan mode is active. */
+export const PLAN_CHECK_TITLE = '__kettu_plan_mode__'
+/** Internal input dialog title used by `exit_plan_mode` to present Kettu's Plan approval card. */
+export const EXIT_PLAN_TITLE = '__kettu_exit_plan__'
+/** Extension-registered tool that submits a Markdown plan for user approval in Plan mode. */
+export const EXIT_PLAN_TOOL = 'exit_plan_mode'
 
 /** Provider tool names in Pi are limited to 64 characters of `[A-Za-z0-9_-]`. */
 const MAX_PI_MCP_TOOL_NAME_LENGTH = 64
@@ -178,6 +186,11 @@ export default function kettu(pi) {
     autoAllow: new Set(
       parse(env.${PERMISSION_AUTO_ALLOW_VARIABLE}).filter((name) => typeof name === 'string'),
     ),
+    projectTrust:
+      env.${PROJECT_TRUST_VARIABLE} === 'yes' || env.${PROJECT_TRUST_VARIABLE} === 'no'
+        ? env.${PROJECT_TRUST_VARIABLE}
+        : null,
+    planActive: false,
   }
   globalThis[HELD] = held
   delete env.${SERVERS_VARIABLE}
@@ -187,6 +200,10 @@ export default function kettu(pi) {
   delete env.${PERMISSION_GATE_VARIABLE}
   delete env.${PERMISSION_NONCE_VARIABLE}
   delete env.${PERMISSION_AUTO_ALLOW_VARIABLE}
+  delete env.${PROJECT_TRUST_VARIABLE}
+  if (held.projectTrust !== null && typeof pi.on === 'function') {
+    pi.on('project_trust', () => ({ trusted: held.projectTrust, remember: false }))
+  }
   if (Array.isArray(held.providers) && typeof pi.registerProvider === 'function') {
     for (const provider of held.providers) {
       if (!provider || typeof provider.providerKey !== 'string') continue
@@ -206,14 +223,160 @@ export default function kettu(pi) {
       }
     }
   }
+  if (held.permissionGate && typeof pi.registerTool === 'function') {
+    try {
+      pi.registerTool({
+        name: ${JSON.stringify(EXIT_PLAN_TOOL)},
+        label: 'Exit plan mode',
+        description:
+          'Submit your completed Markdown implementation plan for user review and approval to exit read-only Plan mode.',
+        parameters: {
+          type: 'object',
+          properties: {
+            plan: {
+              type: 'string',
+              description: 'Complete implementation plan in Markdown.',
+            },
+          },
+          required: ['plan'],
+          additionalProperties: false,
+        },
+        defaultActive: false,
+        executionMode: 'sequential',
+        execute: async (toolCallId, params, signal, _onUpdate, ctx) => {
+          const plan = typeof params?.plan === 'string' ? params.plan.trim() : ''
+          if (!plan) {
+            return {
+              content: [
+                {
+                  type: 'text',
+                  text: 'Plan markdown must not be empty. Pass your complete plan in the \`plan\` parameter and call exit_plan_mode again.',
+                },
+              ],
+              isError: true,
+            }
+          }
+          if (!held.permissionNonce || !ctx?.hasUI || typeof ctx?.ui?.input !== 'function') {
+            return {
+              content: [{ type: 'text', text: 'Plan approval is unavailable in this session.' }],
+              isError: true,
+            }
+          }
+          try {
+            const payload = JSON.stringify({
+              nonce: held.permissionNonce,
+              toolCallId: typeof toolCallId === 'string' ? toolCallId : '',
+              plan,
+            })
+            const raw = await ctx.ui.input(
+              ${JSON.stringify(EXIT_PLAN_TITLE)},
+              payload,
+              signal ? { signal } : undefined,
+            )
+            if (typeof raw !== 'string' || raw === '') {
+              return {
+                content: [{ type: 'text', text: 'Plan approval was cancelled by the user.' }],
+                isError: true,
+              }
+            }
+            let outcome = null
+            try {
+              outcome = JSON.parse(raw)
+            } catch {
+              outcome = null
+            }
+            if (outcome?.approved === true) {
+              held.planActive = false
+              if (
+                typeof pi.getActiveTools === 'function' &&
+                typeof pi.setActiveTools === 'function'
+              ) {
+                try {
+                  pi.setActiveTools(
+                    pi.getActiveTools().filter((name) => name !== ${JSON.stringify(EXIT_PLAN_TOOL)}),
+                  )
+                } catch {}
+              }
+              const nextMode =
+                typeof outcome.mode === 'string' && outcome.mode ? outcome.mode : 'auto'
+              return {
+                content: [
+                  {
+                    type: 'text',
+                    text:
+                      'Plan approved by the user. Switched to ' +
+                      nextMode +
+                      ' mode. Proceed to implement the approved plan.',
+                  },
+                ],
+              }
+            }
+            const note = typeof outcome?.note === 'string' ? outcome.note.trim() : ''
+            return {
+              content: [
+                {
+                  type: 'text',
+                  text: note
+                    ? 'The user wants you to keep planning and revise the plan. Their note: ' +
+                      note +
+                      '\\nStay in Plan mode, revise the plan, and call exit_plan_mode again when ready.'
+                    : 'The user wants to keep planning and will say what to change in the plan. Stay in Plan mode; stop and wait for their next message.',
+                },
+              ],
+            }
+          } catch {
+            return {
+              content: [{ type: 'text', text: 'Plan approval was cancelled by the user.' }],
+              isError: true,
+            }
+          }
+        },
+      })
+    } catch (error) {
+      console.error('Kettu could not register exit_plan_mode: ' + error)
+    }
+  }
   if (held.permissionGate && typeof pi.on === 'function') {
+    pi.on('before_agent_start', async (event, ctx) => {
+      let isPlan = false
+      if (held.permissionNonce && ctx?.hasUI && typeof ctx?.ui?.confirm === 'function') {
+        try {
+          isPlan =
+            (await ctx.ui.confirm(${JSON.stringify(PLAN_CHECK_TITLE)}, held.permissionNonce)) ===
+            true
+        } catch {
+          isPlan = false
+        }
+      }
+      held.planActive = isPlan
+      if (typeof pi.getActiveTools === 'function' && typeof pi.setActiveTools === 'function') {
+        try {
+          const active = pi.getActiveTools()
+          const hasTool = active.includes(${JSON.stringify(EXIT_PLAN_TOOL)})
+          if (isPlan && !hasTool) {
+            pi.setActiveTools([...active, ${JSON.stringify(EXIT_PLAN_TOOL)}])
+          } else if (!isPlan && hasTool) {
+            pi.setActiveTools(active.filter((name) => name !== ${JSON.stringify(EXIT_PLAN_TOOL)}))
+          }
+        } catch {}
+      }
+      if (!isPlan) return undefined
+      const guidance =
+        'You are currently in read-only Plan mode. Explore the codebase using read-only tools (read, grep, find, ls) and do not modify files or run shell commands. When your implementation plan is ready, call the \`exit_plan_mode\` tool with the full Markdown plan so the user can review and approve it before you make changes.'
+      const base = typeof event?.systemPrompt === 'string' ? event.systemPrompt : ''
+      return { systemPrompt: base ? base + '\\n\\n' + guidance : guidance }
+    })
     pi.on('tool_call', async (event, ctx) => {
       const toolName = typeof event?.toolName === 'string' ? event.toolName : ''
       const parentToolCallId =
         typeof event?.parentToolCallId === 'string' && event.parentToolCallId !== ''
           ? event.parentToolCallId
           : null
-      if (!parentToolCallId && toolName !== '' && held.autoAllow.has(toolName)) {
+      if (
+        !parentToolCallId &&
+        toolName !== '' &&
+        (toolName === ${JSON.stringify(EXIT_PLAN_TOOL)} || held.autoAllow.has(toolName))
+      ) {
         return undefined
       }
       if (!held.permissionNonce || !ctx?.hasUI || typeof ctx?.ui?.confirm !== 'function') {
@@ -229,7 +392,12 @@ export default function kettu(pi) {
         })
         const allowed = await ctx.ui.confirm(${JSON.stringify(PERMISSION_TITLE)}, payload)
         if (allowed === true) return undefined
-        return { block: true, reason: 'Tool call denied by Kettu permission policy' }
+        return {
+          block: true,
+          reason: held.planActive
+            ? 'Blocked in Plan mode (read-only): do not modify files or run commands. Use read-only tools and call exit_plan_mode with your Markdown plan when ready for approval.'
+            : 'Tool call denied by Kettu permission policy',
+        }
       } catch {
         return { block: true, reason: 'Tool call denied by Kettu permission policy' }
       }

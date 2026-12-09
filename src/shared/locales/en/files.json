@@ -469,5 +469,43 @@
       "slides": "slides",
       "sheet": "a sheet"
     }
+  },
+  "transfer": {
+    "download": "Download",
+    "downloadZip": "Download as ZIP",
+    "trayTitle": "File transfers",
+    "activeCount_one": "{{count}} active transfer",
+    "activeCount_other": "{{count}} active transfers",
+    "clearDone": "Clear done",
+    "starting": "Starting…",
+    "done": "Completed",
+    "doneWithSize": "Completed · {{size}}",
+    "cancelled": "Cancelled",
+    "error": "Transfer failed",
+    "failed": "Transfer failed: {{error}}",
+    "cancel": "Cancel",
+    "dismiss": "Dismiss",
+    "reveal": "Show in folder"
+  },
+  "hostBrowser": {
+    "title": "Files on {{host}}",
+    "roots": "Quick locations",
+    "up": "Parent folder",
+    "pathLabel": "Directory path",
+    "refresh": "Refresh",
+    "showHidden": "Show hidden files",
+    "hideHidden": "Hide hidden files",
+    "uploadHere": "Upload here",
+    "downloadFolder": "Download ZIP",
+    "newFolderPlaceholder": "New folder name…",
+    "create": "Create",
+    "filterPlaceholder": "Filter this folder…",
+    "loading": "Loading…",
+    "empty": "This folder is empty.",
+    "truncated": "Showing the first 2,000 items in this folder.",
+    "selectHint": "Select a file to inspect or edit it, or click a folder to open it.",
+    "saved": "File saved",
+    "copiedPath": "Path copied",
+    "confirmDelete": "Delete “{{name}}”?"
   }
 }

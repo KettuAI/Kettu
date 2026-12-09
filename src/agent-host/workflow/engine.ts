@@ -374,6 +374,8 @@ export interface TaskSessionHooks {
       byUser: boolean
       /** 该回合是否因手动或外部取消而结束（且非队列抢占续发）。 */
       cancelled?: boolean
+      /** 该回合是否因异常报错、进程崩溃或上下文溢出等真实错误中止。 */
+      error?: string | null
       limit?: StepLimit | null
       output?: string | null
       structuredReport?: boolean
@@ -755,6 +757,18 @@ export class TaskEngine implements TaskSessionHooks {
               }
             } else {
               // A step a plan limit holds goes on when its session carries on, or the user retries.
+              const interactiveWorking =
+                round.state === 'working' && isInteractiveStep(task, round.stepId)
+              if (interactiveWorking && round.awaitingUser === true) {
+                // 交互式步骤在重启前已处于等待用户自由回复态：保持存活静候用户输入，绝不误发催促续跑消息。
+                if (!this.deps.sessions.has(round.sessionId)) {
+                  this.bySession.delete(round.sessionId)
+                  round.sessionId = null
+                  this.stick(round, 'session_gone', null)
+                  changed = true
+                }
+                continue
+              }
               round.reminded = false
               const owed =
                 round.state === 'picking' && round.picks
@@ -764,7 +778,9 @@ export class TaskEngine implements TaskSessionHooks {
                 task.id,
                 round.id,
                 round.sessionId,
-                round.structuredReport ? structuredResumePrompt() : resumePrompt(owed),
+                round.structuredReport
+                  ? structuredResumePrompt(interactiveWorking)
+                  : resumePrompt(owed, interactiveWorking),
               )
             }
           }
@@ -1823,7 +1839,10 @@ export class TaskEngine implements TaskSessionHooks {
     for (const task of this.tasks.values()) {
       if (task.status !== 'running') continue
       for (const round of task.rounds) {
-        if (WORKING.has(round.state) || this.pendingDispatch.has(round.id)) {
+        if (
+          (WORKING.has(round.state) && !round.awaitingUser) ||
+          this.pendingDispatch.has(round.id)
+        ) {
           working++
           byTask.set(task.id, (byTask.get(task.id) ?? 0) + 1)
         } else if (round.state === 'queued') {
@@ -2227,9 +2246,15 @@ export class TaskEngine implements TaskSessionHooks {
       if (!found || found.task.status !== 'running') return
       const { task, round } = found
       if (this.resumeStuck(round, turn.byUser)) {
+        delete round.awaitingUser
         this.pausedByQuestion.delete(round.id)
         this.save(task)
         return
+      }
+      if (round.awaitingUser) {
+        // 新一轮对话开始，退出等待用户态并恢复运行态显示。
+        delete round.awaitingUser
+        this.save(task)
       }
       if (turn.byUser) return
       this.resumedFromStuck.delete(round.id)
@@ -2248,6 +2273,7 @@ export class TaskEngine implements TaskSessionHooks {
       round.stuck = null
       round.limited = null
       round.reminded = false
+      delete round.awaitingUser
       if (byUser) this.resumedFromStuck.set(round.id, { ...prev })
       else this.resumedFromStuck.delete(round.id)
       return true
@@ -2258,6 +2284,7 @@ export class TaskEngine implements TaskSessionHooks {
       round.stuck = null
       round.limited = null
       round.reminded = false
+      delete round.awaitingUser
       round.picks!.refusals = 0
       if (byUser) this.resumedFromStuck.set(round.id, { ...prev })
       else this.resumedFromStuck.delete(round.id)
@@ -2271,6 +2298,7 @@ export class TaskEngine implements TaskSessionHooks {
     turn: {
       byUser: boolean
       cancelled?: boolean
+      error?: string | null
       limit?: StepLimit | null
       output?: string | null
       structuredReport?: boolean
@@ -2310,6 +2338,42 @@ export class TaskEngine implements TaskSessionHooks {
           this.pump()
           return
         }
+        const interactiveWorking =
+          round.state === 'working' && isInteractiveStep(task, round.stepId)
+        if (interactiveWorking) {
+          if (turn.error) {
+            // 交互式步骤遇到异常报错/崩溃/溢出时绝不吞错，按原错误路径收敛为 stuck 供用户排查或重试。
+            this.pausedByQuestion.delete(round.id)
+            this.resumedFromStuck.delete(round.id)
+            this.stick(round, 'no_report', turn.error)
+            this.save(task)
+            this.pump()
+            return
+          }
+          if (round.asking) {
+            delete round.awaitingUser
+            this.resumedFromStuck.delete(round.id)
+            this.pausedByQuestion.add(round.id)
+            return
+          }
+          this.pausedByQuestion.delete(round.id)
+          this.resumedFromStuck.delete(round.id)
+          const structured = round.structuredReport === true || turn.structuredReport === true
+          if (structured) {
+            round.structuredReport = true
+            const parsed = parseRemoteStepReport(turn.output ?? '')
+            if (parsed.ok || parsed.reason !== 'missing') {
+              void this.settleLocalStructuredTurn(task.id, round.id, sessionId, turn.output ?? '')
+              return
+            }
+          }
+          // 交互式步骤正常结束用户对话回合：保持会话存活等待用户继续多轮交互，绝不催促或标 stuck。
+          round.awaitingUser = true
+          round.reminded = false
+          this.save(task)
+          this.pump()
+          return
+        }
         if (!prior) return
         if (round.asking) {
           this.pausedByQuestion.add(round.id)
@@ -2338,8 +2402,19 @@ export class TaskEngine implements TaskSessionHooks {
         this.pump()
         return
       }
+      const interactiveWorking = round.state === 'working' && isInteractiveStep(task, round.stepId)
+      if (interactiveWorking && turn.error) {
+        // 交互式步骤出现异常报错/崩溃时直接收敛为 stuck，保留错误详情且不误当正常等待用户态。
+        this.pausedByQuestion.delete(round.id)
+        this.resumedFromStuck.delete(round.id)
+        this.stick(round, 'no_report', turn.error)
+        this.save(task)
+        this.pump()
+        return
+      }
       if (round.asking) {
         // The step ended its turn to wait for the user's answer on a non-blocking question.
+        delete round.awaitingUser
         this.pausedByQuestion.add(round.id)
         return
       }
@@ -2347,7 +2422,25 @@ export class TaskEngine implements TaskSessionHooks {
       const structured = round.structuredReport === true || turn.structuredReport === true
       if (structured && round.state === 'working') {
         round.structuredReport = true
+        if (interactiveWorking) {
+          const parsed = parseRemoteStepReport(turn.output ?? '')
+          if (!parsed.ok && parsed.reason === 'missing') {
+            round.awaitingUser = true
+            round.reminded = false
+            this.save(task)
+            this.pump()
+            return
+          }
+        }
         void this.settleLocalStructuredTurn(task.id, round.id, sessionId, turn.output ?? '')
+        return
+      }
+      if (interactiveWorking) {
+        // 交互式步骤正常结束回合而未调 report_step：保持会话存活进入等待用户多轮对话态，不追促也不标 stuck。
+        round.awaitingUser = true
+        round.reminded = false
+        this.save(task)
+        this.pump()
         return
       }
       this.finishUnreportedTurn(task, round, sessionId)
@@ -2427,6 +2520,14 @@ export class TaskEngine implements TaskSessionHooks {
         }
       }
 
+      if (!parsed.ok && parsed.reason === 'missing' && step.interactive === true) {
+        // 防御性兜底：交互式结构化步骤未附汇报块时保持等待用户对话态，不追促也不标 stuck。
+        round.awaitingUser = true
+        round.reminded = false
+        this.save(task)
+        this.pump()
+        return
+      }
       if (!parsed.ok || documentError) {
         const failureText = documentError ?? (parsed.ok ? '' : parsed.detail)
         sendStructuredReminder(failureText ? [failureText] : [], failureText || null)
@@ -2509,6 +2610,7 @@ export class TaskEngine implements TaskSessionHooks {
     }
     // The turn after the limit owes its report anew, so a reminder still comes once.
     this.resumedFromStuck.delete(round.id)
+    delete round.awaitingUser
     round.reminded = false
     round.limited = { kind: 'limit', agentId: round.by.agentId, resetsAt: limit.continuesAt }
     return true
@@ -2522,6 +2624,7 @@ export class TaskEngine implements TaskSessionHooks {
       if (waiting && (task.status !== 'running' || !WORKING.has(round.state))) return
       if (round.asking === waiting) return
       round.asking = waiting
+      if (waiting) delete round.awaitingUser
       this.save(task)
       if (!waiting && this.pausedByQuestion.has(round.id)) {
         // settlePermission notifies waiting(false) synchronously before the async question handler's
@@ -2550,6 +2653,15 @@ export class TaskEngine implements TaskSessionHooks {
           round.limited ||
           this.roundOfSession(sessionId)?.round !== round
         ) {
+          return
+        }
+        if (round.state === 'working' && isInteractiveStep(task, round.stepId)) {
+          // 交互式步骤关闭/跳过非阻塞提问卡后回到等待用户自由对话态，不发送催促 report_step 消息。
+          this.resumedFromStuck.delete(round.id)
+          round.awaitingUser = true
+          round.reminded = false
+          this.save(task)
+          this.pump()
           return
         }
         const prior = this.resumedFromStuck.get(round.id)
@@ -2840,6 +2952,10 @@ export class TaskEngine implements TaskSessionHooks {
         const active = ACTIVE_DISPATCH_STATUSES.has(summary.status)
         if (active) {
           rt.sawActive = true
+          if (round.awaitingUser) {
+            delete round.awaitingUser
+            this.save(task)
+          }
           return
         }
         if (round.state !== 'working' || asking || rt.inspecting) return
@@ -3266,6 +3382,40 @@ export class TaskEngine implements TaskSessionHooks {
         return
       }
 
+      if (
+        step.interactive === true &&
+        (summary.status === 'failed' || summary.lastTurn?.reason === 'failed')
+      ) {
+        // 远端交互式步骤异常报错时不吞错，直接收敛为 stuck。
+        const detail = summary.lastTurn?.error ?? 'Remote step failed'
+        this.stick(round, 'no_report', detail)
+        this.save(task)
+        this.syncRemoteEvents()
+        this.pump()
+        return
+      }
+
+      if (step.interactive === true && !parsed.ok && parsed.reason === 'missing') {
+        // 远端交互式步骤正常结束回复且未附汇报块：保持存活等待用户多轮对话，不催促也不标 stuck。
+        round.awaitingUser = true
+        round.reminded = false
+        if (rt) {
+          rt.sawActive = false
+          rt.baseLastTurnAt = summary.lastTurn?.endedAt ?? rt.baseLastTurnAt
+        }
+        this.save(task)
+        this.pump()
+        return
+      }
+
+      if (!parsed.ok && parsed.reason === 'missing' && step.interactive === true) {
+        // 防御性兜底：交互式结构化步骤未附汇报块时保持等待用户对话态，不追促也不标 stuck。
+        round.awaitingUser = true
+        round.reminded = false
+        this.save(task)
+        this.pump()
+        return
+      }
       if (!parsed.ok || documentError) {
         const failureText = documentError ?? (parsed.ok ? '' : parsed.detail)
         if (!round.reminded) {
@@ -3825,6 +3975,7 @@ export class TaskEngine implements TaskSessionHooks {
     round.stuck = null
     round.limited = null
     round.reminded = false
+    delete round.awaitingUser
     round.outcome = outcome.name
     round.note = note
     round.document = document
@@ -4113,6 +4264,7 @@ export class TaskEngine implements TaskSessionHooks {
 
   private leaveWorking(round: RoundRecord): void {
     round.asking = false
+    delete round.awaitingUser
     this.pausedByQuestion.delete(round.id)
     this.resumedFromStuck.delete(round.id)
     this.pendingDispatch.delete(round.id)
@@ -4321,13 +4473,17 @@ export class TaskEngine implements TaskSessionHooks {
     const round = task.rounds.findLast((r) => r.stepId === stepId && r.state === 'stuck')
     if (held) {
       // It goes on in its session now; a limit still used up holds it again.
+      const interactive = held.state === 'working' && isInteractiveStep(task, held.stepId)
       held.limited = null
+      delete held.awaitingUser
       held.retryNote = text
       this.pausedByQuestion.delete(held.id)
       this.resumedFromStuck.delete(held.id)
       const message = [
         text,
-        held.structuredReport ? structuredCarryOnPrompt() : carryOnPrompt(held.state === 'picking'),
+        held.structuredReport
+          ? structuredCarryOnPrompt(interactive)
+          : carryOnPrompt(held.state === 'picking', interactive),
       ]
         .filter(Boolean)
         .join('\n\n')
@@ -4335,6 +4491,7 @@ export class TaskEngine implements TaskSessionHooks {
     } else if (round?.stuck) {
       const reason = round.stuck.reason
       round.stuck = null
+      delete round.awaitingUser
       round.retryNote = text
       this.resumedFromStuck.delete(round.id)
       this.interruptedRemoteOnBoot.delete(round.id)
@@ -4353,9 +4510,15 @@ export class TaskEngine implements TaskSessionHooks {
         round.state = round.picks ? 'picking' : 'working'
         round.reminded = false
         if (round.picks) round.picks.refusals = 0
+        const interactive = round.state === 'working' && isInteractiveStep(task, round.stepId)
         if (round.hostId && round.sessionId) {
           const step = stepOf(task.workflow, stepId)!
-          const message = [text, remoteReminderPrompt(step, [])].filter(Boolean).join('\n\n')
+          const message = [
+            text,
+            interactive ? structuredCarryOnPrompt(true) : remoteReminderPrompt(step, []),
+          ]
+            .filter(Boolean)
+            .join('\n\n')
           const rt = this.remoteRuntime.get(round.id)
           this.remoteRuntime.set(round.id, {
             sawActive: false,
@@ -4365,10 +4528,18 @@ export class TaskEngine implements TaskSessionHooks {
           void this.sendRemoteMessage(round.hostId, round.sessionId, message)
         } else if (round.structuredReport) {
           const step = stepOf(task.workflow, stepId)!
-          const message = [text, remoteReminderPrompt(step, [])].filter(Boolean).join('\n\n')
+          const message = [
+            text,
+            interactive ? structuredCarryOnPrompt(true) : remoteReminderPrompt(step, []),
+          ]
+            .filter(Boolean)
+            .join('\n\n')
           if (round.sessionId) void this.message(round.sessionId, message)
         } else {
-          const message = [text, reminderPrompt(round.state === 'picking')]
+          const message = [
+            text,
+            interactive ? carryOnPrompt(false, true) : reminderPrompt(round.state === 'picking'),
+          ]
             .filter(Boolean)
             .join('\n\n')
           if (round.sessionId) void this.message(round.sessionId, message)
@@ -4381,8 +4552,10 @@ export class TaskEngine implements TaskSessionHooks {
           !round.hostId && round.sessionId && this.deps.sessions.has(round.sessionId)
             ? round.sessionId
             : null
+        const cloned = structuredClone(round)
+        delete cloned.awaitingUser
         task.rounds.push({
-          ...structuredClone(round),
+          ...cloned,
           id: this.roundId(task),
           n: round.n + 1,
           state: 'queued',
@@ -4566,12 +4739,14 @@ export class TaskEngine implements TaskSessionHooks {
         this.deps.sessions.withdrawPending(round.sessionId)
       }
       round.asking = false
+      delete round.awaitingUser
       this.pausedByQuestion.delete(round.id)
       this.resumedFromStuck.delete(round.id)
       if (WORKING.has(round.state) && round.sessionId) {
+        const interactive = round.state === 'working' && isInteractiveStep(task, round.stepId)
         const msg = round.structuredReport
-          ? structuredCarryOnPrompt()
-          : carryOnPrompt(round.state === 'picking')
+          ? structuredCarryOnPrompt(interactive)
+          : carryOnPrompt(round.state === 'picking', interactive)
         if (round.hostId) void this.sendRemoteMessage(round.hostId, round.sessionId, msg)
         else void this.message(round.sessionId, msg)
       }
@@ -4594,13 +4769,15 @@ export class TaskEngine implements TaskSessionHooks {
         round.asking = false
         round.limited = null
         round.reminded = false
+        delete round.awaitingUser
         this.pausedByQuestion.delete(round.id)
         if (round.sessionId) {
+          const interactive = round.state === 'working' && isInteractiveStep(task, round.stepId)
           const msg = [
             text,
             round.structuredReport
-              ? structuredCarryOnPrompt()
-              : carryOnPrompt(round.state === 'picking'),
+              ? structuredCarryOnPrompt(interactive)
+              : carryOnPrompt(round.state === 'picking', interactive),
           ]
             .filter(Boolean)
             .join('\n\n')
@@ -4700,14 +4877,16 @@ export class TaskEngine implements TaskSessionHooks {
         if (!WORKING.has(round.state) || !round.limited) continue
         const stepNote = stepId === null || round.stepId === stepId ? text : null
         round.limited = null
+        delete round.awaitingUser
         if (stepNote) round.retryNote = stepNote
         this.pausedByQuestion.delete(round.id)
         this.resumedFromStuck.delete(round.id)
+        const interactive = round.state === 'working' && isInteractiveStep(task, round.stepId)
         const message = [
           stepNote,
           round.structuredReport
-            ? structuredCarryOnPrompt()
-            : carryOnPrompt(round.state === 'picking'),
+            ? structuredCarryOnPrompt(interactive)
+            : carryOnPrompt(round.state === 'picking', interactive),
         ]
           .filter(Boolean)
           .join('\n\n')
@@ -4905,6 +5084,11 @@ function samePick(a: StepPick | null, b: StepPick): boolean {
     (a.host ?? null) === (b.host ?? null) &&
     (a.project ?? null) === (b.project ?? null)
   )
+}
+
+/** 判断工作流步骤是否开启了多轮自由对话模式（缺省为 false）。 */
+function isInteractiveStep(task: TaskRecord, stepId: string): boolean {
+  return stepOf(task.workflow, stepId)?.interactive === true
 }
 
 function isReportStuck(round: RoundRecord): boolean {

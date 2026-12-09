@@ -1,15 +1,22 @@
 import type { ProxyConfig, WebContents } from 'electron'
 import { describe, expect, it, vi } from 'vitest'
-import { appliesCustomProxyToBrowser, type ProxySettings } from '@shared/settings'
+import {
+  appliesCustomProxyToBrowser,
+  resolveEffectiveBrowserProxy,
+  type BrowserProxySettings,
+  type ProxySettings,
+} from '@shared/settings'
 import {
   BROWSER_LOOPBACK_BYPASS_RULES,
   BrowserProxySync,
   CustomProxyAuthHandler,
   browserProxyBypassRules,
   browserSessionProxy,
+  detectUnsupportedSocksBrowserProxyAuth,
   detectUnsupportedSocksProxyAuth,
   matchesCustomProxyAuth,
   normalizeProxyHost,
+  parseBrowserProxyAuth,
   parseCustomProxyAuth,
   sessionProxy,
 } from './proxy'
@@ -928,5 +935,323 @@ describe('CustomProxyAuthHandler (#3622)', () => {
       expect(msg).not.toContain('https-user')
       expect(msg).not.toContain('https-pass')
     }
+  })
+})
+
+describe('内置浏览器独立三态代理 (#4579)', () => {
+  const makeEvent = () => ({ preventDefault: vi.fn() })
+  const makeWebContents = (sessionToken: object): WebContents =>
+    ({ session: sessionToken }) as unknown as WebContents
+
+  it('按 follow / direct / custom 三态正确解析生效策略并始终保留回环绕过规则', () => {
+    const globalCustomOn: ProxySettings = {
+      mode: 'custom',
+      url: 'http://global-user:global-pass@127.0.0.1:7890',
+      noProxy: '.global.local',
+      applyToBrowser: true,
+    }
+    const globalCustomOff: ProxySettings = {
+      mode: 'custom',
+      url: 'http://127.0.0.1:7890',
+      noProxy: '.global.local',
+      applyToBrowser: false,
+    }
+
+    // 1. follow（默认）：沿用全局 applyToBrowser 开关或回退系统代理
+    expect(resolveEffectiveBrowserProxy({ mode: 'environment' }, { mode: 'follow' })).toEqual({
+      kind: 'system',
+    })
+    expect(resolveEffectiveBrowserProxy(globalCustomOff, { mode: 'follow' })).toEqual({
+      kind: 'system',
+    })
+    expect(resolveEffectiveBrowserProxy(globalCustomOn, { mode: 'follow' })).toEqual({
+      kind: 'custom',
+      source: 'global',
+      url: 'http://global-user:global-pass@127.0.0.1:7890',
+      noProxy: '.global.local',
+    })
+    expect(browserSessionProxy(globalCustomOn, { mode: 'follow' })).toEqual({
+      mode: 'fixed_servers',
+      proxyRules: 'http://127.0.0.1:7890',
+      proxyBypassRules: '.global.local,localhost,*.localhost,127.0.0.1,[::1],*.test',
+    })
+
+    // 2. direct：无论全局代理是否开启 applyToBrowser，内置浏览器均直连
+    expect(resolveEffectiveBrowserProxy({ mode: 'environment' }, { mode: 'direct' })).toEqual({
+      kind: 'direct',
+    })
+    expect(resolveEffectiveBrowserProxy(globalCustomOn, { mode: 'direct' })).toEqual({
+      kind: 'direct',
+    })
+    expect(browserSessionProxy(globalCustomOn, { mode: 'direct' })).toEqual({ mode: 'direct' })
+
+    // 3. custom：仅按浏览器独立代理生效，覆盖全局设置，并强制保留回环/本地开发服务器绕过
+    const browserCustom: BrowserProxySettings = {
+      mode: 'custom',
+      url: 'http://alice:secret@127.0.0.1:8899/whistle?debug=1',
+      noProxy: '<-loopback>, -localhost:3000, -127.0.0.1, .corp.internal, ::1',
+    }
+    expect(resolveEffectiveBrowserProxy({ mode: 'environment' }, browserCustom)).toEqual({
+      kind: 'custom',
+      source: 'browser',
+      url: browserCustom.url,
+      noProxy: browserCustom.noProxy,
+    })
+    expect(browserSessionProxy(globalCustomOn, browserCustom)).toEqual({
+      mode: 'fixed_servers',
+      proxyRules: 'http://127.0.0.1:8899',
+      proxyBypassRules: '.corp.internal,[::1],localhost,*.localhost,127.0.0.1,*.test',
+    })
+  })
+
+  it('BrowserProxySync 支持三态即时动态切换、direct 切回 system 恢复、去重与并发合并', async () => {
+    const calls: ProxyConfig[] = []
+    const clearAuthCache = vi.fn(async () => {})
+    const sync = new BrowserProxySync({
+      setProxy: async (config) => {
+        calls.push(config)
+      },
+      clearAuthCache,
+    })
+
+    // 默认 follow + environment 维持系统代理，不触发冗余 setProxy
+    await sync.sync({ mode: 'environment' }, { mode: 'follow' })
+    expect(calls).toEqual([])
+
+    // 从默认直接切到 direct -> 立即生效并记录已覆写状态
+    await sync.sync({ mode: 'environment' }, { mode: 'direct' })
+    // 相同 direct 状态重复同步自动去重（即使全局代理变了也不影响）
+    await sync.sync(
+      { mode: 'custom', url: 'http://127.0.0.1:7890', noProxy: '', applyToBrowser: true },
+      { mode: 'direct' },
+    )
+    // 从 direct 切回 follow（全局未开启 applyToBrowser）-> 必须主动恢复 { mode: 'system' }
+    await sync.sync({ mode: 'environment' }, { mode: 'follow' })
+
+    // 切到独立抓包代理（如 whistle）
+    await sync.sync(
+      { mode: 'environment' },
+      { mode: 'custom', url: 'http://127.0.0.1:8899', noProxy: '.local' },
+    )
+    // 修改独立代理绕过列表 -> 即时更新
+    await sync.sync(
+      { mode: 'environment' },
+      { mode: 'custom', url: 'http://127.0.0.1:8899', noProxy: '.staging' },
+    )
+    // 切回 follow 且全局已启用 applyToBrowser -> 自动切到全局代理
+    await sync.sync(
+      { mode: 'custom', url: 'http://127.0.0.1:7890', noProxy: '', applyToBrowser: true },
+      { mode: 'follow' },
+    )
+    // 再次切回 direct
+    await sync.sync(
+      { mode: 'custom', url: 'http://127.0.0.1:7890', noProxy: '', applyToBrowser: true },
+      { mode: 'direct' },
+    )
+
+    expect(calls).toEqual([
+      { mode: 'direct' },
+      { mode: 'system' },
+      {
+        mode: 'fixed_servers',
+        proxyRules: 'http://127.0.0.1:8899',
+        proxyBypassRules: '.local,localhost,*.localhost,127.0.0.1,[::1],*.test',
+      },
+      {
+        mode: 'fixed_servers',
+        proxyRules: 'http://127.0.0.1:8899',
+        proxyBypassRules: '.staging,localhost,*.localhost,127.0.0.1,[::1],*.test',
+      },
+      {
+        mode: 'fixed_servers',
+        proxyRules: 'http://127.0.0.1:7890',
+        proxyBypassRules: 'localhost,*.localhost,127.0.0.1,[::1],*.test',
+      },
+      { mode: 'direct' },
+    ])
+    expect(clearAuthCache).toHaveBeenCalledTimes(calls.length)
+  })
+
+  it('严格隔离主进程与内置浏览器的 407 鉴权凭据，并对错误日志脱敏', () => {
+    const browserSessionToken = { id: 'browser-partition' }
+    const otherSessionToken = { id: 'main-window' }
+    const warnings: string[] = []
+
+    let globalProxy: ProxySettings = { mode: 'environment' }
+    let browserProxy: BrowserProxySettings = {
+      mode: 'custom',
+      url: 'http://browser-user:BrowserSecret!1@127.0.0.1:8899',
+      noProxy: '',
+    }
+
+    const handler = new CustomProxyAuthHandler({
+      getProxy: () => globalProxy,
+      getBrowserProxy: () => browserProxy,
+      isBrowserWebContents: (wc) =>
+        (wc as unknown as { session: object }).session === browserSessionToken,
+      onWarn: (msg) => warnings.push(msg),
+    })
+
+    // 1. 全局为 environment 时，内置浏览器独立带账密代理应正常响应 407
+    const browserCb = vi.fn()
+    expect(
+      handler.handleLogin(
+        makeEvent(),
+        makeWebContents(browserSessionToken),
+        { url: 'https://example.com', firstAuthAttempt: true },
+        { isProxy: true, host: '127.0.0.1', port: 8899 },
+        browserCb,
+      ),
+    ).toBe(true)
+    expect(browserCb).toHaveBeenCalledWith('browser-user', 'BrowserSecret!1')
+
+    // 2. 主进程请求（webContents = null）与其他窗口绝不能获得浏览器独立代理凭据
+    const mainCb = vi.fn()
+    expect(
+      handler.handleLogin(
+        makeEvent(),
+        null,
+        { url: 'https://www.kettu.sh/api/v1/me', firstAuthAttempt: true },
+        { isProxy: true, host: '127.0.0.1', port: 8899 },
+        mainCb,
+      ),
+    ).toBe(false)
+    expect(mainCb).not.toHaveBeenCalled()
+
+    const otherWindowCb = vi.fn()
+    expect(
+      handler.handleLogin(
+        makeEvent(),
+        makeWebContents(otherSessionToken),
+        { url: 'https://example.com', firstAuthAttempt: true },
+        { isProxy: true, host: '127.0.0.1', port: 8899 },
+        otherWindowCb,
+      ),
+    ).toBe(false)
+    expect(otherWindowCb).not.toHaveBeenCalled()
+
+    // 3. 浏览器独立代理 407 拒签告警应定位到 Settings > Browser > Proxy 且绝不泄露明文账密
+    const rejectedCb = vi.fn()
+    expect(
+      handler.handleLogin(
+        makeEvent(),
+        makeWebContents(browserSessionToken),
+        { url: 'https://example.com', firstAuthAttempt: false },
+        { isProxy: true, host: '127.0.0.1', port: 8899 },
+        rejectedCb,
+      ),
+    ).toBe(true)
+    expect(rejectedCb).toHaveBeenCalledWith()
+    expect(
+      warnings.some(
+        (w) =>
+          w.includes('Browser custom proxy') &&
+          w.includes('Settings > Browser > Proxy') &&
+          w.includes('http://127.0.0.1:8899'),
+      ),
+    ).toBe(true)
+    for (const msg of warnings) {
+      expect(msg).not.toContain('browser-user')
+      expect(msg).not.toContain('BrowserSecret!1')
+    }
+
+    // 4. 当全局也配了带账密代理并开启 applyToBrowser 时，双方凭据严格按来源分流
+    globalProxy = {
+      mode: 'custom',
+      url: 'http://global-user:GlobalSecret!2@corp-proxy.local:8080',
+      noProxy: '',
+      applyToBrowser: true,
+    }
+    handler.reset()
+
+    const mainGlobalCb = vi.fn()
+    expect(
+      handler.handleLogin(
+        makeEvent(),
+        null,
+        { url: 'https://www.kettu.sh/api', firstAuthAttempt: true },
+        { isProxy: true, host: 'corp-proxy.local', port: 8080 },
+        mainGlobalCb,
+      ),
+    ).toBe(true)
+    expect(mainGlobalCb).toHaveBeenCalledWith('global-user', 'GlobalSecret!2')
+
+    // 此时浏览器处于独立自定义代理，不应向全局代理端口下发全局凭据
+    const browserToGlobalCb = vi.fn()
+    expect(
+      handler.handleLogin(
+        makeEvent(),
+        makeWebContents(browserSessionToken),
+        { url: 'https://example.com', firstAuthAttempt: true },
+        { isProxy: true, host: 'corp-proxy.local', port: 8080 },
+        browserToGlobalCb,
+      ),
+    ).toBe(false)
+    expect(browserToGlobalCb).not.toHaveBeenCalled()
+
+    // 5. 浏览器设为 direct 时，即使全局开了 applyToBrowser 也绝不下发凭据
+    browserProxy = { mode: 'direct' }
+    expect(parseBrowserProxyAuth(globalProxy, browserProxy)).toBeNull()
+    const directCb = vi.fn()
+    expect(
+      handler.handleLogin(
+        makeEvent(),
+        makeWebContents(browserSessionToken),
+        { url: 'https://example.com', firstAuthAttempt: true },
+        { isProxy: true, host: 'corp-proxy.local', port: 8080 },
+        directCb,
+      ),
+    ).toBe(false)
+    expect(directCb).not.toHaveBeenCalled()
+
+    // 6. 浏览器切回 follow 时，重新沿用全局代理凭据
+    browserProxy = { mode: 'follow' }
+    expect(parseBrowserProxyAuth(globalProxy, browserProxy)).toMatchObject({
+      source: 'global',
+      username: 'global-user',
+      password: 'GlobalSecret!2',
+    })
+    const followCb = vi.fn()
+    expect(
+      handler.handleLogin(
+        makeEvent(),
+        makeWebContents(browserSessionToken),
+        { url: 'https://example.com', firstAuthAttempt: true },
+        { isProxy: true, host: 'corp-proxy.local', port: 8080 },
+        followCb,
+      ),
+    ).toBe(true)
+    expect(followCb).toHaveBeenCalledWith('global-user', 'GlobalSecret!2')
+  })
+
+  it('检测内置浏览器独立代理中的带账密 SOCKS 配置并脱敏输出', () => {
+    const detected = detectUnsupportedSocksBrowserProxyAuth({
+      mode: 'custom',
+      url: 'socks5h://bob:SuperSecret99@127.0.0.1:10808',
+      noProxy: '',
+    })
+    expect(detected).toEqual({
+      protocol: 'socks5:',
+      endpoint: 'socks5://127.0.0.1:10808',
+    })
+    expect(JSON.stringify(detected)).not.toContain('bob')
+    expect(JSON.stringify(detected)).not.toContain('SuperSecret99')
+
+    expect(detectUnsupportedSocksBrowserProxyAuth({ mode: 'follow' })).toBeNull()
+    expect(detectUnsupportedSocksBrowserProxyAuth({ mode: 'direct' })).toBeNull()
+    expect(
+      detectUnsupportedSocksBrowserProxyAuth({
+        mode: 'custom',
+        url: 'socks5://127.0.0.1:10808',
+        noProxy: '',
+      }),
+    ).toBeNull()
+    expect(
+      detectUnsupportedSocksBrowserProxyAuth({
+        mode: 'custom',
+        url: 'http://bob:SuperSecret99@127.0.0.1:8899',
+        noProxy: '',
+      }),
+    ).toBeNull()
   })
 })

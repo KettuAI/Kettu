@@ -377,6 +377,102 @@ export function windowPace(limit: PlanLimit, now: number): WindowPace | null {
   return { passed, projected, outAt: outAt !== null && outAt < limit.resetsAt ? outAt : null }
 }
 
+/** 卡片内默认逐行展示重置时间的窗口数上限；超过时仅对已用完或预计提前用完的窗口常驻次行。 */
+export const PLAN_CARD_DETAIL_WINDOW_LIMIT = 2
+
+/** 单个窗口在套餐限额卡片正面的展示规划，确保每个窗口的实际重置时间整卡只出现一次。 */
+export interface WindowResetSlot {
+  ring: CardRing
+  /** 主行右侧显示已用完状态还是百分比数值；已用完不再把倒计时塞入主行。 */
+  primaryKind: 'reached' | 'percent'
+  /** 窗口当前的消耗速率估算；已用完或不可估算时为 null。 */
+  pace: WindowPace | null
+  /** 按当前速率预计提前用完的时间戳；仅用于与实际重置分离展示预测提示。 */
+  projectedOutAt: number | null
+  /** 实际重置时间的展示归宿：常驻次行、仅宽卡行尾显示、或不显示（无未来重置）。 */
+  resetPlacement: 'below' | 'inline-wide' | 'none'
+}
+
+/** 套餐限额卡片底栏的重置摘要规划，只在最早重置窗口尚未于上方窗口行展示时才出现。 */
+export type FooterResetSlot =
+  { kind: 'none' } | { kind: 'not-started' } | { kind: 'compact-next'; ring: CardRing }
+
+/** 单张套餐限额卡片的窗口与底栏重置去重规划结果。 */
+export interface PlanCardResetPlan {
+  windows: WindowResetSlot[]
+  footerReset: FooterResetSlot
+}
+
+/** 判断两个未来重置时刻是否会格式化为同一个倒计时或重置时刻，用于避免同批次多模型窗口重复刷屏。 */
+function sameResetBucket(a: number, b: number, now: number): boolean {
+  if (a === b) return true
+  const leftA = a - now
+  const leftB = b - now
+  if (leftA < DAY && leftB < DAY) {
+    return Math.max(1, Math.floor(leftA / MINUTE)) === Math.max(1, Math.floor(leftB / MINUTE))
+  }
+  return Math.floor(a / MINUTE) === Math.floor(b / MINUTE)
+}
+
+/**
+ * 统一规划单张套餐限额卡片内各窗口与底栏的重置时间展示位置：
+ * - 单/双窗口：每个未来窗口只在各自次行展示 1 次重置时间，底栏不再重复最早重置；
+ * - 已用完窗口：主行显示“已用完”状态，次行展示唯一重置时间；
+ * - 预计提前用完窗口：次行分离展示“预计用完（预测）”与“实际重置时间”；
+ * - 多窗口（> 2）：普通未超速窗口在窄卡省略次行，仅当最早重置窗口尚未在上方行内展示时，
+ *   由底栏在窄卡下兜底展示 1 次，并在宽卡行尾展开时隐藏底栏以保持零重复。
+ */
+export function planCardResetPlan(rings: readonly CardRing[], now: number): PlanCardResetPlan {
+  const showAllBelow = rings.length <= PLAN_CARD_DETAIL_WINDOW_LIMIT
+  const windows: WindowResetSlot[] = rings.map((ring) => {
+    const resetsAt = ring.limit.resetsAt
+    const hasFutureReset = resetsAt !== null && resetsAt > now
+    const pace = ring.reached ? null : windowPace(ring.limit, now)
+    const projectedOutAt =
+      !ring.reached && hasFutureReset && pace?.outAt != null ? pace.outAt : null
+    const resetPlacement: WindowResetSlot['resetPlacement'] = !hasFutureReset
+      ? 'none'
+      : showAllBelow || ring.reached || projectedOutAt !== null
+        ? 'below'
+        : 'inline-wide'
+    return {
+      ring,
+      primaryKind: ring.reached && hasFutureReset ? 'reached' : 'percent',
+      pace,
+      projectedOutAt,
+      resetPlacement,
+    }
+  })
+
+  if (windows.length === 0) {
+    return { windows, footerReset: { kind: 'none' } }
+  }
+
+  const upcoming = windows
+    .filter((slot) => slot.ring.limit.resetsAt !== null && slot.ring.limit.resetsAt > now)
+    .sort((a, b) => a.ring.limit.resetsAt! - b.ring.limit.resetsAt!)
+
+  if (upcoming.length === 0) {
+    return { windows, footerReset: { kind: 'not-started' } }
+  }
+
+  const earliest = upcoming[0]!
+  const earliestAt = earliest.ring.limit.resetsAt!
+  const earliestAlreadyShownBelow = windows.some(
+    (slot) =>
+      slot.resetPlacement === 'below' &&
+      slot.ring.limit.resetsAt !== null &&
+      sameResetBucket(slot.ring.limit.resetsAt, earliestAt, now),
+  )
+
+  return {
+    windows,
+    footerReset: earliestAlreadyShownBelow
+      ? { kind: 'none' }
+      : { kind: 'compact-next', ring: earliest.ring },
+  }
+}
+
 /** A window of a card that resets soon, for the list after the cards. */
 export interface ResetAhead {
   key: string

@@ -38,6 +38,7 @@ import {
 } from '@renderer/features/board/floating-board-glide'
 import { usePhoneWindow } from '@renderer/features/shell/narrow'
 import { SHEET_INSIDE_RADIUS } from '@renderer/features/shell/sheet'
+import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { usePane } from '@renderer/features/split/pane-context'
 import { StepSentBack } from '@renderer/features/tasks/step-crumb'
 import { useScrollbarGutter } from '@renderer/hooks/use-scrollbar-gutter'
@@ -54,6 +55,7 @@ import {
   useProjectsStore,
 } from '@renderer/stores/projects'
 import { hostOfSession, sessionArchived, useSessionsStore } from '@renderer/stores/sessions'
+import { useHostSshState } from '@renderer/stores/ssh-vault'
 import { prefersReducedMotion } from '@renderer/stores/settings'
 import { focusSession, reloadSession, useThreadsStore } from '@renderer/stores/threads'
 import {
@@ -191,7 +193,8 @@ function SessionBody({
   )
   const lit = computer && session?.computer?.control !== 'you' && !paneShown
   // The Computer tab joins the side panel's row by itself once the session uses this computer.
-  const computerTab = computer && !isWeb && hostId === null
+  const isBotMain = summary.origin === 'bot_main'
+  const computerTab = computer && !isWeb && hostId === null && !isBotMain
   useEffect(() => {
     if (computerTab) addSideTab(sessionId, 'computer')
   }, [computerTab, sessionId])
@@ -227,7 +230,7 @@ function SessionBody({
   const isSubagent = summary.origin === 'subagent'
   const isBotWork = isBotWorkSession(summary)
   const swarmMember = session?.subagent?.swarmMember ?? null
-  const hasOwnSwarm = !isSubagent && Boolean(session?.swarm || summary.swarm)
+  const hasOwnSwarm = !isSubagent && !isBotMain && Boolean(session?.swarm || summary.swarm)
   const phone = usePhoneWindow()
   // 主会话首次激活 Swarm 时自动将 Swarm 标签加入侧栏；若用户未手动关闭且侧栏空闲则顺畅展开。
   useEffect(() => {
@@ -281,6 +284,9 @@ function SessionBody({
   // 仅当工作树元数据本身损坏不可读时保持只读；正常已删工作树与分支允许用户发下一条消息自动新建续聊。
   const unreadableWorktree =
     summary.worktree?.state === 'gone' && isWorktreeUnreadable(summary.worktree)
+
+  const { forwards: hostSshForwards } = useHostSshState(hostId)
+  const hasSessionSshForwards = hostSshForwards.some((item) => item.sessionId === sessionId)
 
   // Where the session takes a message, its state is the composer tray's top row.
   const takesMessages =
@@ -499,9 +505,16 @@ function SessionBody({
     }
     syncComposerHeight()
     if (typeof ResizeObserver === 'undefined') return
-    const observer = new ResizeObserver(syncComposerHeight)
+    const resizeDefer = createShellResizeDeferrer(composer, syncComposerHeight)
+    const observer = new ResizeObserver(() => {
+      if (resizeDefer.defer()) return
+      syncComposerHeight()
+    })
     observer.observe(composer)
-    return () => observer.disconnect()
+    return () => {
+      resizeDefer.dispose()
+      observer.disconnect()
+    }
   }, [mountFloatingBoard, sessionId])
 
   useLayoutEffect(() => {
@@ -520,9 +533,16 @@ function SessionBody({
     }
     check()
     if (typeof ResizeObserver === 'undefined') return
-    const observer = new ResizeObserver(check)
+    const resizeDefer = createShellResizeDeferrer(stage, check)
+    const observer = new ResizeObserver(() => {
+      if (resizeDefer.defer()) return
+      check()
+    })
     observer.observe(stage)
-    return () => observer.disconnect()
+    return () => {
+      resizeDefer.dispose()
+      observer.disconnect()
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- measureOverlayMetrics reads the pre-resize DOM snapshot before setPanelBoardNarrow commits
   }, [boardHost, sessionId])
 
@@ -816,8 +836,14 @@ function SessionBody({
             >
               <div className="px-8 pb-6">
                 <div className="mx-auto flex w-full max-w-(--thread-column) flex-col gap-2">
-                  {!takesMessages && stateRow && (
-                    <ComposerTray key={sessionId} alone state={stateRow} />
+                  {!takesMessages && (stateRow || hasSessionSshForwards) && (
+                    <ComposerTray
+                      key={sessionId}
+                      alone
+                      state={stateRow}
+                      sessionId={sessionId}
+                      hostId={hostId}
+                    />
                   )}
                   <ExtensionWidgets
                     sessionId={sessionId}

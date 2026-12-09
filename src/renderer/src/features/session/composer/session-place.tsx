@@ -6,6 +6,7 @@ import {
   botChatCeiling,
   botChatLevel,
   botChatOfSession,
+  isBotPlaceGrant,
   type BotGrant,
   type BotGrantLevel,
   type BotHostTarget,
@@ -118,7 +119,7 @@ function grantLevels(
   targets: readonly BotHostTarget[],
   t: TFunction<'bots'>,
 ): string | null {
-  const places = grants.filter((grant) => grant.kind !== 'ssh')
+  const places = grants.filter(isBotPlaceGrant)
   if (places.length === 0) return null
   const items = places.slice(0, NOTE_GRANTS).map((grant) => {
     const host = targets.find((target) => target.hostId === grant.hostId)?.name

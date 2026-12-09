@@ -1,13 +1,18 @@
 import { useMemo, type ReactNode } from 'react'
 import { useShallow } from 'zustand/react/shallow'
+import type { SessionSummary } from '@shared/agent-host'
+import { aggregateBotNeedsYou } from '@shared/bot-needs-you'
+import { collectBotWorkflowTasks } from '@shared/bot-sidebar-state'
 import { botChats, botRequestChatSession, type BotRequest, type BotView } from '@shared/bots'
-import { requestsOfBot, useBotsStore } from '@renderer/stores/bots'
-import { useTasksStore } from '@renderer/stores/tasks'
 import { useNow } from '@renderer/lib/use-now'
-import { botTaskLists } from './bot-tasks'
-import { GrantAskRow, PausedCallRow, WorkflowRow } from './bot-task-rows'
-import { useChannelWaits } from './channel-view'
+import { requestsOfBot, useBotsStore } from '@renderer/stores/bots'
+import { useSessionsStore } from '@renderer/stores/sessions'
+import { useTasksStore } from '@renderer/stores/tasks'
 import { handoffTaskRows } from './bot-handoff-tasks'
+import { useBotChannels } from './bot-page-model'
+import { GrantAskRow, PausedCallRow, WorkflowRow } from './bot-task-rows'
+import { botTaskLists } from './bot-tasks'
+import { useChannelWaits } from './channel-view'
 import { GroupRow, ReplyRow } from './channel-waits'
 
 /**
@@ -31,23 +36,21 @@ export interface BotTaskExtra {
 }
 
 /** 收集由该 Bot 的对话或工作会话发起、当前仍在运行的工作流任务。 */
-function useBotRunningWorkflowTasks(bot: BotView, requests: readonly BotRequest[]) {
-  const sessions = useMemo(() => {
-    const ids = new Set<string>()
-    for (const chat of botChats(bot)) if (chat.sessionId) ids.add(chat.sessionId)
-    for (const request of requests) if (request.sessionId) ids.add(request.sessionId)
-    return ids
-  }, [bot, requests])
-  return useTasksStore(
-    useShallow((s) =>
-      Object.values(s.summaries).filter(
-        (task) =>
-          task.status === 'running' &&
-          !task.archivedAt &&
-          !!task.from &&
-          sessions.has(task.from.sessionId),
-      ),
-    ),
+export function useBotRunningWorkflowTasks(bot: BotView, requests: readonly BotRequest[]) {
+  return useTasksStore(useShallow((s) => collectBotWorkflowTasks(bot, requests, s.summaries)))
+}
+
+/** Subscribes to live SessionSummary entries for all open non-archived chats of `bot`. */
+export function useBotOpenChatSummaries(bot: BotView): Record<string, SessionSummary | undefined> {
+  const openChats = useMemo(() => botChats(bot).filter((chat) => !chat.archived), [bot])
+  return useSessionsStore(
+    useShallow((s) => {
+      const map: Record<string, SessionSummary | undefined> = {}
+      for (const chat of openChats) {
+        if (chat.sessionId) map[chat.sessionId] = s.byId[chat.sessionId]
+      }
+      return map
+    }),
   )
 }
 
@@ -130,21 +133,27 @@ export interface BotColumnCounts {
 export function useBotColumnCounts(bot: BotView): BotColumnCounts {
   const requests = useBotsStore(useShallow((s) => requestsOfBot(s.requestsById, bot.id)))
   const proposals = useBotsStore((s) => s.memoryProposals[bot.id]?.length ?? 0)
-  const waits = useChannelWaits(bot)
+  const channels = useBotChannels(bot.id)
+  const chatSummaries = useBotOpenChatSummaries(bot)
   const tasks = useBotRunningWorkflowTasks(bot, requests)
   const now = useNow()
   return useMemo(() => {
     const lists = botTaskLists(requests, now)
-    let waitingExtraTasks =
-      (bot.grantAsks?.length ?? 0) + waits.replies.length + waits.asking.length
+    const needsYou = aggregateBotNeedsYou({
+      bot,
+      requests,
+      channels,
+      sessionsById: chatSummaries,
+      workflowTasks: tasks,
+      now,
+    })
     let runningExtras = (bot.handoffs ?? []).filter(
       (handoff) => handoff.toBotId !== bot.id && handoff.status === 'running',
     ).length
     for (const task of tasks) {
-      if (task.needsYou) waitingExtraTasks++
-      else runningExtras++
+      if (!task.needsYou) runningExtras++
     }
-    const waitingTasks = lists.you.length + waitingExtraTasks
+    const waitingTasks = needsYou.total
     const working = lists.running.length + runningExtras
     return {
       waitingTasks,
@@ -152,5 +161,5 @@ export function useBotColumnCounts(bot: BotView): BotColumnCounts {
       totalWaiting: waitingTasks + proposals,
       working,
     }
-  }, [bot, now, proposals, requests, tasks, waits])
+  }, [bot, channels, chatSummaries, now, proposals, requests, tasks])
 }

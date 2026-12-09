@@ -1,5 +1,5 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
+import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
@@ -14,17 +14,22 @@ import {
   checkCustomProxyUrl,
   CODE_SIZES,
   CONVERSATION_WIDTHS,
+  DEFAULT_BROWSER_PROXY,
   DEFAULT_INBOX_MIN_FREE_BYTES,
   DEFAULT_REMOTE_INBOX_SETTINGS,
   DEFAULT_SETTINGS,
+  hasUnsupportedSocksBrowserProxyCredentials,
   hasUnsupportedSocksProxyCredentials,
   INBOX_MIN_FREE_BYTES_MAX,
   stepZoom,
   TOKEN_UNITS,
 } from '@shared/settings'
-import { CATALOG } from '@shared/settings-catalog'
+import { CATALOG, mergePatches } from '@shared/settings-catalog'
+import { extractPortableSettings } from './sync/provider'
+import { setLocale } from './i18n'
 import { SettingsStore } from './settings'
 import {
+  assertSafeScratchRootOnDisk,
   changedSections,
   effectiveDirect,
   hostSettings,
@@ -505,6 +510,101 @@ describe('custom session title naming constraints setting (#3815)', () => {
     const olderPart = hostSettingsPart(DEFAULT_SETTINGS)
     delete olderPart.general.sessionTitleConstraints
     expect(withHostSettings(next, olderPart).general.sessionTitleConstraints).toBe('')
+  })
+})
+
+describe('custom scratch session root setting (#4565)', () => {
+  const validRoot = join(tmpdir(), 'kettu-custom-scratch')
+
+  afterEach(() => {
+    setLocale('en')
+  })
+
+  it('defaults to null, persists valid paths, and rejects unsafe paths with localized en/zh-CN errors', async () => {
+    expect(DEFAULT_SETTINGS.general.scratchRoot).toBeNull()
+    expect((await SettingsStore.load(dir)).get().general.scratchRoot).toBeNull()
+    expect(CATALOG['advanced.scratch-root']?.kind).toBe('path')
+    expect(CATALOG['advanced.scratch-root']?.section).toBe('advanced')
+
+    await save({ version: 1, general: { scratchRoot: validRoot } })
+    expect((await SettingsStore.load(dir)).get().general.scratchRoot).toBe(validRoot)
+    expect(
+      CATALOG['advanced.scratch-root']?.get?.((await SettingsStore.load(dir)).get(), null),
+    ).toBe(validRoot)
+
+    expect(validateSettingsPatch({ general: { scratchRoot: validRoot } })).toEqual({
+      general: { scratchRoot: validRoot },
+    })
+    expect(validateSettingsPatch({ general: { scratchRoot: null } })).toEqual({
+      general: { scratchRoot: null },
+    })
+
+    const platformRoot = process.platform === 'win32' ? 'C:\\' : '/'
+    const invalidCases: Array<{ input: unknown; en: RegExp; zh: RegExp }> = [
+      { input: platformRoot, en: /root directory/i, zh: /根目录/ },
+      { input: '~', en: /home directory/i, zh: /主目录/ },
+      { input: homedir(), en: /home directory/i, zh: /主目录/ },
+      { input: 'relative/scratch', en: /absolute path/i, zh: /绝对路径/ },
+      { input: `${validRoot}/../escape`, en: /\.\./, zh: /\.\.|穿越/ },
+      { input: `${validRoot}\0bad`, en: /control characters/i, zh: /控制字符/ },
+      { input: '', en: /absolute folder path/i, zh: /绝对路径/ },
+    ]
+
+    for (const item of invalidCases) {
+      await save({ version: 1, general: { scratchRoot: item.input } })
+      expect((await SettingsStore.load(dir)).get().general.scratchRoot).toBeNull()
+
+      setLocale('en')
+      expect(() => validateSettingsPatch({ general: { scratchRoot: item.input } })).toThrow(item.en)
+
+      setLocale('zh-CN')
+      expect(() => validateSettingsPatch({ general: { scratchRoot: item.input } })).toThrow(item.zh)
+    }
+  })
+
+  it('rejects regular files and symlinks pointing to home/root on disk', async () => {
+    const filePath = join(dir, 'plain-file')
+    await writeFile(filePath, 'x', 'utf8')
+    setLocale('en')
+    await expect(assertSafeScratchRootOnDisk(filePath)).rejects.toThrow(/not a folder/i)
+    setLocale('zh-CN')
+    await expect(assertSafeScratchRootOnDisk(filePath)).rejects.toThrow(/不是文件夹/)
+
+    if (process.platform !== 'win32') {
+      const homeLink = join(dir, 'link-to-home')
+      await symlink(homedir(), homeLink)
+      setLocale('zh-CN')
+      await expect(assertSafeScratchRootOnDisk(homeLink)).rejects.toThrow(/主目录/)
+
+      const rootLink = join(dir, 'link-to-root')
+      await symlink('/', rootLink)
+      setLocale('en')
+      await expect(assertSafeScratchRootOnDisk(rootLink)).rejects.toThrow(/system root/i)
+    }
+
+    const okDir = join(dir, 'valid-sub')
+    await mkdir(okDir, { recursive: true })
+    await expect(assertSafeScratchRootOnDisk(okDir)).resolves.toBeUndefined()
+    await expect(assertSafeScratchRootOnDisk(null)).resolves.toBeUndefined()
+  })
+
+  it('syncs as a host setting and falls back to null for older hosts', () => {
+    const patch = validateSettingsPatch({ general: { scratchRoot: validRoot } })
+    const next = mergeSettings(DEFAULT_SETTINGS, patch)
+    expect(next.general.scratchRoot).toBe(validRoot)
+    expect(splitSettingsPatch({ general: { scratchRoot: validRoot } })).toEqual({
+      host: { general: { scratchRoot: validRoot } },
+      client: null,
+    })
+    expect(hostSettings(next, 'zh-CN').scratchRoot).toBe(validRoot)
+
+    const part = hostSettingsPart(next)
+    expect(part.general.scratchRoot).toBe(validRoot)
+    expect(withHostSettings(DEFAULT_SETTINGS, part).general.scratchRoot).toBe(validRoot)
+
+    const olderPart = hostSettingsPart(DEFAULT_SETTINGS)
+    delete olderPart.general.scratchRoot
+    expect(withHostSettings(next, olderPart).general.scratchRoot).toBeNull()
   })
 })
 
@@ -2016,6 +2116,38 @@ describe('window always on top', () => {
   })
 })
 
+describe('tray icon visibility', () => {
+  it('defaults to true and keeps a stored boolean on load', async () => {
+    expect((await SettingsStore.load(dir)).get().general.trayIcon).toBe(true)
+    await save({ version: 1, general: { trayIcon: false } })
+    expect((await SettingsStore.load(dir)).get().general.trayIcon).toBe(false)
+    await save({ version: 1, general: { trayIcon: true } })
+    expect((await SettingsStore.load(dir)).get().general.trayIcon).toBe(true)
+    for (const bad of ['no', 0, null, {}]) {
+      await save({ version: 1, general: { trayIcon: bad } })
+      expect((await SettingsStore.load(dir)).get().general.trayIcon).toBe(true)
+    }
+  })
+
+  it('validates, merges, persists and keeps the setting on the client', async () => {
+    const patch = validateSettingsPatch({ general: { trayIcon: false } })
+    expect(patch).toEqual({ general: { trayIcon: false } })
+    const next = mergeSettings(DEFAULT_SETTINGS, patch)
+    expect(next.general.trayIcon).toBe(false)
+    expect(splitSettingsPatch(patch)).toEqual({ host: null, client: patch })
+    expect(withHostSettings(next, hostSettingsPart(DEFAULT_SETTINGS)).general.trayIcon).toBe(false)
+
+    const store = await SettingsStore.load(dir)
+    store.update(patch)
+    await store.flush()
+    expect((await SettingsStore.load(dir)).get().general.trayIcon).toBe(false)
+
+    for (const bad of ['false', 0, null, []]) {
+      expect(() => validateSettingsPatch({ general: { trayIcon: bad } })).toThrow()
+    }
+  })
+})
+
 describe('selectable desktop app icon', () => {
   it('defaults to kettu, accepts all six icons and legacy default alias, and falls back on invalid values', async () => {
     expect((await SettingsStore.load(dir)).get().appearance.appIcon).toBe('kettu')
@@ -2401,6 +2533,7 @@ describe('host remote read-only vs writable setting split', () => {
       discoverable: false,
       preventSleep: 'ac',
       allowUserForwards: true,
+      allowLanForwards: false,
       inbox: {
         dir: join(dir, 'drop'),
         requireConfirm: true,
@@ -2426,6 +2559,7 @@ describe('host remote read-only vs writable setting split', () => {
       discoverable: false,
       preventSleep: 'ac',
       allowUserForwards: true,
+      allowLanForwards: false,
       inbox: {
         dir: join(dir, 'drop'),
         requireConfirm: true,
@@ -2969,6 +3103,162 @@ describe('proxy.applyToBrowser setting (#3546)', () => {
   })
 })
 
+describe('browser.proxy 独立代理设置 (#4579)', () => {
+  it('默认跟随全局且向后兼容无 browser.proxy 字段的历史 settings.json', async () => {
+    const fresh = await SettingsStore.load(dir)
+    expect(fresh.get().browser.proxy).toEqual(DEFAULT_BROWSER_PROXY)
+
+    // 历史配置文件不包含 browser.proxy 时无报错自动回落 follow
+    await save({
+      version: 1,
+      browser: { defaultEngine: 'builtin', isolateTabs: true, idleDetach: '60s' },
+    })
+    const legacy = await SettingsStore.load(dir)
+    expect(legacy.get().browser.proxy).toEqual({ mode: 'follow' })
+
+    // 非法 browser.proxy 回落 follow
+    for (const bad of [
+      null,
+      'direct',
+      { mode: 'system' },
+      { mode: 'follow', url: 'http://127.0.0.1:8899' },
+      { mode: 'direct', noProxy: '' },
+      { mode: 'custom', url: 'not-a-url', noProxy: '' },
+    ]) {
+      await save({ version: 1, browser: { proxy: bad } })
+      expect((await SettingsStore.load(dir)).get().browser.proxy).toEqual({ mode: 'follow' })
+    }
+  })
+
+  it('校验、规范化并持久化三态配置，拦截新保存的带账密 SOCKS 代理并保持纯客户端边界', async () => {
+    // 1. 合法三态 patch 校验与 trim 规范化
+    const customPatch = validateSettingsPatch({
+      browser: {
+        proxy: {
+          mode: 'custom',
+          url: '  http://127.0.0.1:8899  ',
+          noProxy: '  .internal, 10.0.0.0/8  ',
+        },
+      },
+    })
+    const mergedCustom = mergeSettings(DEFAULT_SETTINGS, customPatch)
+    expect(mergedCustom.browser.proxy).toEqual({
+      mode: 'custom',
+      url: 'http://127.0.0.1:8899',
+      noProxy: '.internal, 10.0.0.0/8',
+    })
+
+    // 2. 持久化读写三态（custom -> direct -> follow）
+    const store = await SettingsStore.load(dir)
+    store.update(customPatch)
+    await store.flush()
+    expect((await SettingsStore.load(dir)).get().browser.proxy).toEqual({
+      mode: 'custom',
+      url: 'http://127.0.0.1:8899',
+      noProxy: '.internal, 10.0.0.0/8',
+    })
+
+    store.update(validateSettingsPatch({ browser: { proxy: { mode: 'direct' } } }))
+    await store.flush()
+    expect((await SettingsStore.load(dir)).get().browser.proxy).toEqual({ mode: 'direct' })
+
+    store.update(validateSettingsPatch({ browser: { proxy: { mode: 'follow' } } }))
+    await store.flush()
+    expect((await SettingsStore.load(dir)).get().browser.proxy).toEqual({ mode: 'follow' })
+
+    // 3. 拦截带账密 SOCKS 与多余字段 / 非法 URL
+    for (const badSocks of [
+      'socks5://user:pass@127.0.0.1:1080',
+      'socks://user:pass@127.0.0.1:1080',
+      'socks5h://user:pass@127.0.0.1:1080',
+      'socks4://user@127.0.0.1:1080',
+    ]) {
+      expect(
+        hasUnsupportedSocksBrowserProxyCredentials({
+          mode: 'custom',
+          url: badSocks,
+          noProxy: '',
+        }),
+      ).toBe(true)
+      expect(() =>
+        validateSettingsPatch({
+          browser: { proxy: { mode: 'custom', url: badSocks, noProxy: '' } },
+        }),
+      ).toThrow(/SOCKS credentials/i)
+    }
+
+    // 放行无账密 SOCKS5 与带账密 HTTP/HTTPS
+    for (const okUrl of [
+      'socks5://127.0.0.1:1080',
+      'http://alice:secret@127.0.0.1:8899',
+      'https://alice:secret@proxy.example.com:8443',
+    ]) {
+      expect(
+        validateSettingsPatch({
+          browser: { proxy: { mode: 'custom', url: okUrl, noProxy: '' } },
+        }).browser?.proxy,
+      ).toEqual({ mode: 'custom', url: okUrl, noProxy: '' })
+    }
+
+    expect(() =>
+      validateSettingsPatch({
+        browser: { proxy: { mode: 'follow', url: 'http://127.0.0.1:8899' } },
+      }),
+    ).toThrow()
+    expect(() =>
+      validateSettingsPatch({
+        browser: { proxy: { mode: 'direct', noProxy: '' } },
+      }),
+    ).toThrow()
+    expect(() =>
+      validateSettingsPatch({
+        browser: { proxy: { mode: 'custom', url: 'http://127.0.0.1:8899', noProxy: '', extra: 1 } },
+      }),
+    ).toThrow()
+
+    // 4. 宽容读取历史/手工写入磁盘的带账密 SOCKS5，且允许切换回 follow/direct 恢复
+    await save({
+      version: 1,
+      browser: {
+        proxy: { mode: 'custom', url: 'socks5://user:pass@127.0.0.1:1080', noProxy: '' },
+      },
+    })
+    const loadedSocks = await SettingsStore.load(dir)
+    expect(loadedSocks.get().browser.proxy).toEqual({
+      mode: 'custom',
+      url: 'socks5://user:pass@127.0.0.1:1080',
+      noProxy: '',
+    })
+    expect(hasUnsupportedSocksBrowserProxyCredentials(loadedSocks.get().browser.proxy)).toBe(true)
+
+    // 5. 纯客户端作用域与云同步隔离：不下发到远端主机，也不随 E2EE 便携设置外传
+    expect(splitSettingsPatch(customPatch)).toEqual({ host: null, client: customPatch })
+    expect(
+      withHostSettings(mergedCustom, hostSettingsPart(DEFAULT_SETTINGS)).browser.proxy,
+    ).toEqual(mergedCustom.browser.proxy)
+    const portable = extractPortableSettings(mergedCustom)
+    expect('browser.proxy' in portable).toBe(false)
+
+    // 6. mergePatches 合并不同模式 browser.proxy 时整体替换，不残留旧 url/noProxy
+    expect(
+      mergePatches([
+        {
+          browser: {
+            defaultEngine: 'builtin',
+            proxy: { mode: 'custom', url: 'http://127.0.0.1:8899', noProxy: '.local' },
+          },
+        },
+        { browser: { proxy: { mode: 'direct' } } },
+      ]),
+    ).toEqual({
+      browser: {
+        defaultEngine: 'builtin',
+        proxy: { mode: 'direct' },
+      },
+    })
+  })
+})
+
 describe('usage.tokenUnit setting (#3482)', () => {
   it('defaults to locale for fresh and legacy files, loads valid values, and sanitizes invalid ones', async () => {
     expect((await SettingsStore.load(dir)).get().usage.tokenUnit).toBe('locale')
@@ -3430,9 +3720,10 @@ describe('Kettu 内置 MCP 能力组与单工具裁剪配置校验与合并', ()
   })
 })
 
-describe('受控回环端口转发与主机文件收件箱设置 (remote.allowUserForwards / remote.inbox)', () => {
-  it('默认关闭 allowUserForwards 并提供安全的收件箱默认值，向下兼容缺失字段的旧配置文件', async () => {
-    expect(DEFAULT_SETTINGS.remote.allowUserForwards).toBe(false)
+describe('受控端口转发与主机文件收件箱设置 (remote.allowUserForwards / allowLanForwards / remote.inbox)', () => {
+  it('默认开启 allowUserForwards、关闭 allowLanForwards 并提供安全的收件箱默认值，向下兼容缺失字段的旧配置文件', async () => {
+    expect(DEFAULT_SETTINGS.remote.allowUserForwards).toBe(true)
+    expect(DEFAULT_SETTINGS.remote.allowLanForwards).toBe(false)
     expect(DEFAULT_SETTINGS.remote.inbox).toEqual({
       dir: null,
       requireConfirm: false,
@@ -3441,7 +3732,8 @@ describe('受控回环端口转发与主机文件收件箱设置 (remote.allowUs
     expect(DEFAULT_INBOX_MIN_FREE_BYTES).toBe(512 * 1024 * 1024)
 
     const fresh = (await SettingsStore.load(dir)).get().remote
-    expect(fresh.allowUserForwards).toBe(false)
+    expect(fresh.allowUserForwards).toBe(true)
+    expect(fresh.allowLanForwards).toBe(false)
     expect(fresh.inbox).toEqual(DEFAULT_REMOTE_INBOX_SETTINGS)
 
     // 模拟缺少新字段的旧版 settings.json，应无报错兼容加载并补齐默认值
@@ -3451,15 +3743,17 @@ describe('受控回环端口转发与主机文件收件箱设置 (remote.allowUs
     })
     const legacy = (await SettingsStore.load(dir)).get().remote
     expect(legacy.name).toBe('Legacy Host')
-    expect(legacy.allowUserForwards).toBe(false)
+    expect(legacy.allowUserForwards).toBe(true)
+    expect(legacy.allowLanForwards).toBe(false)
     expect(legacy.inbox).toEqual(DEFAULT_REMOTE_INBOX_SETTINGS)
   })
 
-  it('校验、合并与持久化合法的 allowUserForwards 与 inbox 更新，并支持局部合并', async () => {
+  it('校验、合并与持久化合法的 allowUserForwards、allowLanForwards 与 inbox 更新，并支持局部合并', async () => {
     const customDir = join(dir, 'custom-drop')
     const patch = validateSettingsPatch({
       remote: {
-        allowUserForwards: true,
+        allowUserForwards: false,
+        allowLanForwards: true,
         inbox: {
           dir: customDir,
           requireConfirm: true,
@@ -3468,7 +3762,8 @@ describe('受控回环端口转发与主机文件收件箱设置 (remote.allowUs
       },
     })
     const merged = mergeSettings(DEFAULT_SETTINGS, patch)
-    expect(merged.remote.allowUserForwards).toBe(true)
+    expect(merged.remote.allowUserForwards).toBe(false)
+    expect(merged.remote.allowLanForwards).toBe(true)
     expect(merged.remote.inbox).toEqual({
       dir: customDir,
       requireConfirm: true,
@@ -3490,7 +3785,8 @@ describe('受控回环端口转发与主机文件收件箱设置 (remote.allowUs
     const store = await SettingsStore.load(dir)
     store.update({
       remote: {
-        allowUserForwards: true,
+        allowUserForwards: false,
+        allowLanForwards: true,
         inbox: { dir: customDir, requireConfirm: true, minFreeBytes: 1024 * 1024 },
       },
     })
@@ -3498,7 +3794,8 @@ describe('受控回环端口转发与主机文件收件箱设置 (remote.allowUs
     await store.flush()
 
     const reloaded = (await SettingsStore.load(dir)).get().remote
-    expect(reloaded.allowUserForwards).toBe(true)
+    expect(reloaded.allowUserForwards).toBe(false)
+    expect(reloaded.allowLanForwards).toBe(true)
     expect(reloaded.inbox).toEqual({
       dir: null,
       requireConfirm: true,
@@ -3506,10 +3803,13 @@ describe('受控回环端口转发与主机文件收件箱设置 (remote.allowUs
     })
   })
 
-  it('严格拒绝非法的 allowUserForwards 与 inbox 补丁，并在磁盘损坏时回退安全默认值', async () => {
+  it('严格拒绝非法的 allowUserForwards、allowLanForwards 与 inbox 补丁，并在磁盘损坏时回退安全默认值', async () => {
     for (const badBool of ['true', 1, null, {}]) {
       expect(() =>
         validateSettingsPatch({ remote: { allowUserForwards: badBool as never } }),
+      ).toThrow()
+      expect(() =>
+        validateSettingsPatch({ remote: { allowLanForwards: badBool as never } }),
       ).toThrow()
       expect(() =>
         validateSettingsPatch({ remote: { inbox: { requireConfirm: badBool as never } } }),
@@ -3554,32 +3854,41 @@ describe('受控回环端口转发与主机文件收件箱设置 (remote.allowUs
       )
     }
 
-    await save({ version: 1, remote: { allowUserForwards: 'yes' } })
-    expect((await SettingsStore.load(dir)).get().remote.allowUserForwards).toBe(false)
+    await save({ version: 1, remote: { allowUserForwards: 'yes', allowLanForwards: 'yes' } })
+    const loaded = (await SettingsStore.load(dir)).get().remote
+    expect(loaded.allowUserForwards).toBe(true)
+    expect(loaded.allowLanForwards).toBe(false)
   })
 
-  it('将 allowUserForwards 与 inbox 划为主机只读设置，拒绝配对设备远程修改并兼容旧主机', () => {
-    expect(readOnlyHostKeys({ remote: { allowUserForwards: true } })).toEqual([
-      'remote.allowUserForwards',
-    ])
-    expect(readOnlyHostKeys({ remote: { inbox: { requireConfirm: false } } })).toEqual([
-      'remote.inbox',
-    ])
-    expect(splitSettingsPatch({ remote: { allowUserForwards: true } }).host).toBeNull()
-    expect(splitSettingsPatch({ remote: { inbox: { dir: null } } }).host).toBeNull()
+  it('放开已配对设备对 allowUserForwards、allowLanForwards 与 inbox 的远程管理并兼容旧主机', () => {
+    expect(readOnlyHostKeys({ remote: { allowUserForwards: false } })).toEqual([])
+    expect(readOnlyHostKeys({ remote: { allowLanForwards: true } })).toEqual([])
+    expect(readOnlyHostKeys({ remote: { inbox: { requireConfirm: false } } })).toEqual([])
+    expect(splitSettingsPatch({ remote: { allowUserForwards: false } }).host).toEqual({
+      remote: { allowUserForwards: false },
+    })
+    expect(splitSettingsPatch({ remote: { allowLanForwards: true } }).host).toEqual({
+      remote: { allowLanForwards: true },
+    })
+    expect(splitSettingsPatch({ remote: { inbox: { dir: null } } }).host).toEqual({
+      remote: { inbox: { dir: null } },
+    })
 
-    // 旧主机省略 allowUserForwards 与 inbox 时安全回落到默认值
+    // 旧主机省略 allowUserForwards / allowLanForwards / inbox 时安全回落到旧版保守值
     const olderPart = hostSettingsPart(DEFAULT_SETTINGS)
     delete olderPart.remote.allowUserForwards
+    delete olderPart.remote.allowLanForwards
     delete olderPart.remote.inbox
     const localChanged = mergeSettings(DEFAULT_SETTINGS, {
       remote: {
         allowUserForwards: true,
+        allowLanForwards: true,
         inbox: { dir: join(dir, 'drop'), requireConfirm: true, minFreeBytes: 1024 },
       },
     })
     const applied = withHostSettings(localChanged, olderPart)
     expect(applied.remote.allowUserForwards).toBe(false)
+    expect(applied.remote.allowLanForwards).toBe(false)
     expect(applied.remote.inbox).toEqual(DEFAULT_REMOTE_INBOX_SETTINGS)
   })
 })
@@ -3671,5 +3980,49 @@ describe('appearance.zoom 默认缩放与重置行为', () => {
 
     await save({ version: 1, appearance: { zoom: 99 } })
     expect((await SettingsStore.load(dir)).get().appearance.zoom).toBe(1)
+  })
+})
+
+describe('appearance.trayIconStyle and appearance.trayIconColor', () => {
+  it('defaults to null style (platform default) and fox orange color, validates patches and normalizes hex', async () => {
+    expect(DEFAULT_SETTINGS.appearance.trayIconStyle).toBeNull()
+    expect(DEFAULT_SETTINGS.appearance.trayIconColor).toBe('#FA5615')
+    const initial = (await SettingsStore.load(dir)).get().appearance
+    expect(initial.trayIconStyle).toBeNull()
+    expect(initial.trayIconColor).toBe('#FA5615')
+
+    const patch = validateSettingsPatch({
+      appearance: { trayIconStyle: 'color', trayIconColor: '#3c85e9' },
+    })
+    const next = mergeSettings(DEFAULT_SETTINGS, patch)
+    expect(next.appearance.trayIconStyle).toBe('color')
+    expect(next.appearance.trayIconColor).toBe('#3C85E9')
+
+    const shortHex = mergeSettings(
+      next,
+      validateSettingsPatch({ appearance: { trayIconColor: '#f50' } }),
+    )
+    expect(shortHex.appearance.trayIconColor).toBe('#FF5500')
+
+    expect(() =>
+      validateSettingsPatch({ appearance: { trayIconStyle: 'invalid' as never } }),
+    ).toThrow()
+    expect(() => validateSettingsPatch({ appearance: { trayIconColor: 'not-a-color' } })).toThrow()
+
+    await save({
+      version: 1,
+      appearance: { trayIconStyle: 'brand', trayIconColor: '#10b981' },
+    })
+    const loaded = (await SettingsStore.load(dir)).get().appearance
+    expect(loaded.trayIconStyle).toBe('brand')
+    expect(loaded.trayIconColor).toBe('#10B981')
+
+    await save({
+      version: 1,
+      appearance: { trayIconStyle: 'unknown', trayIconColor: 'bad' },
+    })
+    const recovered = (await SettingsStore.load(dir)).get().appearance
+    expect(recovered.trayIconStyle).toBeNull()
+    expect(recovered.trayIconColor).toBe('#FA5615')
   })
 })

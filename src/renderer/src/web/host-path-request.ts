@@ -7,7 +7,8 @@ import type { Platform } from '@shared/platform'
 import type { HostPathKind } from './host-path'
 
 /** What the picker is for, which names it and decides whether it takes folders or programs. */
-export type HostPathPurpose = 'project' | 'agentFolder' | 'shell' | 'agentProgram' | 'worktreeRoot'
+export type HostPathPurpose =
+  'project' | 'agentFolder' | 'shell' | 'agentProgram' | 'worktreeRoot' | 'scratchRoot'
 
 export const PATH_KINDS: Record<HostPathPurpose, HostPathKind> = {
   project: 'folder',
@@ -15,6 +16,7 @@ export const PATH_KINDS: Record<HostPathPurpose, HostPathKind> = {
   shell: 'program',
   agentProgram: 'program',
   worktreeRoot: 'folder',
+  scratchRoot: 'folder',
 }
 
 export interface HostPathRequest {

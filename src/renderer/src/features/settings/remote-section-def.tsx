@@ -3,7 +3,11 @@ import { useTranslation } from 'react-i18next'
 import { useHostContext, useHostHas } from '@renderer/lib/host-features'
 import { isWeb } from '@renderer/lib/platform'
 import { useHostScope } from '@renderer/stores/host-scope'
-import { useRemoteDataServicesStore } from '@renderer/stores/remote-data-services'
+import {
+  isRemoteDataReadOnly,
+  remoteDataScopeKey,
+  useRemoteDataServicesStore,
+} from '@renderer/stores/remote-data-services'
 import { openSettingsItem } from '@renderer/stores/view'
 import type { GroupDef, RowDef, SectionDef } from './model'
 import { DevicePage } from './remote-device'
@@ -14,6 +18,7 @@ import {
   InboxDirRow,
   InboxMinFreeRow,
   InboxRecentRow,
+  LanForwardsToggleRow,
   PortDiscoveryRow,
   RemoteDataReadOnlyNote,
   UserForwardsToggleRow,
@@ -48,11 +53,17 @@ export function useRemoteSection(): SectionDef {
   const onHost = useHostContext()
   const { hostId, useSettingsStore, useRemoteStore } = useHostScope()
   const readOnly = isWeb || hostId !== null
+  const remoteDataControl = useHostHas('remoteDataControl') === true
+  const dataReadOnly = isRemoteDataReadOnly(isWeb, hostId, remoteDataControl)
+  const dataScopeKey = remoteDataScopeKey(isWeb, hostId)
   const enabled = useSettingsStore((s) => s.settings.remote.enabled)
   const allowUserForwards = useSettingsStore((s) => s.settings.remote.allowUserForwards)
   const officialRelay = useSettingsStore((s) => s.settings.remote.relay)
   const ownRelayEnabled = useSettingsStore((s) => s.settings.remote.ownRelayEnabled)
-  const hasRecentInbox = useRemoteDataServicesStore((s) => (s.inbox?.recent.length ?? 0) > 0)
+  const hasRecentInbox = useRemoteDataServicesStore((s) => {
+    const scoped = s.byScope[dataScopeKey]?.inbox ?? (dataScopeKey === 'local' ? s.inbox : null)
+    return (scoped?.recent.length ?? 0) > 0
+  })
   const status = useRemoteStore((s) => s.status)
   const isDaemon = useHostHas('remoteSwitch') === false
   const remotePair = useHostHas('remotePair') === true
@@ -140,7 +151,7 @@ export function useRemoteSection(): SectionDef {
   })
   const inboxGroup = group('inbox', t('remote.inbox.group'), {
     description: t('remote.inbox.description'),
-    note: readOnly ? <RemoteDataReadOnlyNote /> : undefined,
+    note: dataReadOnly ? <RemoteDataReadOnlyNote /> : undefined,
   })
   const permissions = group('permissions', t('remote.groups.permissions'))
   const rows: RowDef[] = [
@@ -236,7 +247,18 @@ export function useRemoteSection(): SectionDef {
       layout: 'custom',
       render: () => <UserForwardsToggleRow />,
     },
-    ...(!readOnly && allowUserForwards
+    ...(allowUserForwards
+      ? [
+          {
+            id: 'allow-lan-forwards',
+            setting: 'remote.allow-lan-forwards',
+            group: tunnelsGroup,
+            layout: 'custom' as const,
+            render: () => <LanForwardsToggleRow />,
+          } satisfies RowDef,
+        ]
+      : []),
+    ...(!dataReadOnly && allowUserForwards
       ? [
           {
             id: 'user-forwards-active',
@@ -279,7 +301,7 @@ export function useRemoteSection(): SectionDef {
       layout: 'custom',
       render: () => <InboxMinFreeRow />,
     },
-    ...(!readOnly && hasRecentInbox
+    ...(!dataReadOnly && hasRecentInbox
       ? [
           {
             id: 'inbox-recent',

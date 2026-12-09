@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 import { leaveSessionOffHost } from '@renderer/app/actions'
-import { otherHosts, useHostsStore } from './hosts'
-import { THIS_COMPUTER, unpinMarketplaceHost, useViewStore } from './view'
+import { otherHosts, shownHosts, useHostsStore } from './hosts'
+import { ONLINE_HOSTS, THIS_COMPUTER, unpinMarketplaceHost, useViewStore } from './view'
 
 interface HostSwitchStore {
   /** The host the window just switched to, and the choice before it, while it connects. */
@@ -11,22 +11,27 @@ interface HostSwitchStore {
 export const useHostSwitchStore = create<HostSwitchStore>()(() => ({ switching: null }))
 
 /**
- * Points the window at one host, `THIS_COMPUTER` or another's id, or at every host with null. The
- * sidebar swaps to that host's projects and sessions at once. A session shown from another host
- * is left then, or, while the host chosen still connects, once it is online or stops trying, so
- * that cancelling the switch finds it still there; meanwhile a bar shows the host connecting.
+ * 切换窗口的主机筛选范围：单台主机（`THIS_COMPUTER` 或远端 hostId）、`ONLINE_HOSTS`（在线电脑）或 `null`（全部电脑）。
+ * 侧边栏会立即切换到目标范围；若当前展示的会话不在新的可见主机集合内，则离开该会话（远端尚在连接中时延后至握手结束再切换，
+ * 以便取消连接时仍可留在原会话）。
  */
 export function switchHost(choice: string | null, connecting: boolean): void {
   const from = useViewStore.getState().hostFilter
   if (choice === from) return
   useViewStore.setState({ hostFilter: choice })
   unpinMarketplaceHost()
-  if (connecting && choice !== null) {
+  if (connecting && choice !== null && choice !== THIS_COMPUTER && choice !== ONLINE_HOSTS) {
     useHostSwitchStore.setState({ switching: { hostId: choice, from } })
     return
   }
   useHostSwitchStore.setState({ switching: null })
-  if (choice !== null) leaveSessionOffHost(choice === THIS_COMPUTER ? null : choice)
+  if (choice === null) return
+  if (choice === ONLINE_HOSTS) {
+    // 仅当当前会话不在在线主机集合内时才离开，避免误跳出仍在展示范围内的本机或在线远端会话。
+    leaveSessionOffHost(shownHosts(otherHosts(useHostsStore.getState()), ONLINE_HOSTS))
+    return
+  }
+  leaveSessionOffHost(choice === THIS_COMPUTER ? null : choice)
 }
 
 /** Goes back to the choice before the switch, as Esc on the connecting bar does. */

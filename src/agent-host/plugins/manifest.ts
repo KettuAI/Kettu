@@ -82,6 +82,7 @@ const TOP_LEVEL = new Set([
 const KETTU_FIELDS = new Set([
   'format',
   'kettu',
+  'category',
   'title',
   'description',
   'settings',
@@ -132,6 +133,8 @@ const BOT_CONNECTION_FIELDS = new Set(['noun', 'help', 'fields', 'ownerIdentity'
 export interface KettuEntry {
   /** The Kettu versions it supports, as a semver range; null when it says none. */
   kettu: string | null
+  /** 可选的 Marketplace 场景分类标识；未声明时为 null。 */
+  category: string | null
   titles: PluginTexts
   descriptions: PluginTexts
   settings: PluginSetting[]
@@ -842,6 +845,14 @@ function kettuEntry(raw: Record<string, unknown>, appVersion: string, warnings: 
       throw refusal(t('plugins.kettuVersion', { range, version: appVersion }))
     }
   }
+  // 校验可选分类标识：提供时必须为非空字符串（裁剪首尾空白）。
+  const rawCategory = optionalText(raw, 'category', `${where}.category`)
+  let category: string | null = null
+  if (rawCategory !== null) {
+    const trimmed = rawCategory.trim()
+    if (trimmed === '') throw badField(`${where}.category`)
+    category = trimmed
+  }
   let script: string | null = null
   if (raw.script !== undefined) {
     script = packagePath(raw.script)
@@ -931,6 +942,7 @@ function kettuEntry(raw: Record<string, unknown>, appVersion: string, warnings: 
   }
   const entry: KettuEntry = {
     kettu: range,
+    category,
     titles: texts(raw.title, `${where}.title`),
     descriptions: texts(raw.description, `${where}.description`),
     settings: settings(raw.settings, `${where}.settings`, warnings),

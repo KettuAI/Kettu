@@ -13,6 +13,7 @@ import type {
   ComputerPermissionKind,
   ComputerUseStatus,
 } from '@shared/computer-use'
+import { probeFullDiskAccess } from '../agent-host/file-access/probe'
 
 const execFileAsync = promisify(execFile)
 
@@ -57,7 +58,8 @@ const MAC_WORKSPACE_ICON_JXA = [
   '}',
 ].join('\n')
 
-const PRIVACY_PANES: Record<ComputerPermissionKind, string> = {
+const PRIVACY_PANES: Record<ComputerPermissionKind | 'full-disk-access', string> = {
+  'full-disk-access': 'x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles',
   accessibility: 'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility',
   'screen-recording':
     'x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture',
@@ -93,14 +95,17 @@ function sessionType(): ComputerUseStatus['sessionType'] {
   return process.env.DISPLAY ? 'x11' : null
 }
 
-/** This computer as Settings › Computer use shows it. */
+/** This computer as Settings › Computer use and System permissions show it. */
 export async function computerUseStatus(): Promise<ComputerUseStatus> {
-  const driver = await access(computerDriverPath(), constants.X_OK).then(
-    () => true,
-    () => false,
-  )
   const mac = process.platform === 'darwin'
   const linux = process.platform === 'linux'
+  const [driver, fullDiskAccess] = await Promise.all([
+    access(computerDriverPath(), constants.X_OK).then(
+      () => true,
+      () => false,
+    ),
+    mac ? probeFullDiskAccess().catch(() => 'unknown' as const) : Promise.resolve(null),
+  ])
   return {
     driver,
     // Without a prompt the check cannot tell a refusal from no answer yet.
@@ -110,6 +115,7 @@ export async function computerUseStatus(): Promise<ComputerUseStatus> {
         : 'not-determined'
       : null,
     screenRecording: mac ? screenRecording() : null,
+    fullDiskAccess,
     sessionType: linux ? sessionType() : null,
     desktop: linux ? (process.env.XDG_CURRENT_DESKTOP ?? null) : null,
   }

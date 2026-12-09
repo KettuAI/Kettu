@@ -65,6 +65,11 @@ export interface BinaryInstalls {
   scriptHome?: string[]
   /** Where the Windows installer keeps the program, from the home directory, when different. */
   scriptHomeWin?: string[]
+  /**
+   * Additional home-relative folders that hold a standalone/script install (e.g. a direct binary
+   * placed in `~/.local/bin` or Claude Code's legacy `~/.claude/local`).
+   */
+  scriptExtraHomes?: string[][]
   /** The program's own update command, for a script install that has one, such as `claude update`. */
   selfUpdate?: string[]
   /** Official release version endpoint for standalone/script installs. */
@@ -350,7 +355,7 @@ export function routeFolder(
 export function installMethodOf(
   installs: BinaryInstalls,
   realPath: string,
-  ctx: { platform: Platform; home: string },
+  ctx: { platform: Platform; home: string; xdgDataHome?: string },
 ): ProgramMethod | null {
   const p = platformPath(ctx.platform)
   const file = ctx.platform === 'win32' ? realPath.toLowerCase().replaceAll('\\', '/') : realPath
@@ -358,16 +363,35 @@ export function installMethodOf(
     const base = ctx.platform === 'win32' ? folder.toLowerCase().replaceAll('\\', '/') : folder
     return file.startsWith(base.endsWith('/') ? base : `${base}/`)
   }
+  const global = installs.npm ? globalInstallOf(realPath, installs.npm, ctx.platform) : null
+  // A package manager's global store (or bun's global dir) always beats script folders, including
+  // a pnpm global store nested under ~/.local/bin. Non-global node_modules trees (manager: 'npm',
+  // dir: null, such as Claude Code's legacy ~/.claude/local/node_modules) yield to script folders.
+  if (global && (global.dir !== null || global.manager === 'bun')) return global.manager
   const scriptHome =
     ctx.platform === 'win32' ? (installs.scriptHomeWin ?? installs.scriptHome) : installs.scriptHome
   if (scriptHome && under(p.join(ctx.home, ...scriptHome))) return 'script'
-  const global = installs.npm ? globalInstallOf(realPath, installs.npm, ctx.platform) : null
-  if (global) return global.manager
+  // Official Unix installers using ~/.local/share/<app> follow XDG_DATA_HOME when set.
+  if (
+    ctx.platform !== 'win32' &&
+    ctx.xdgDataHome &&
+    installs.scriptHome &&
+    installs.scriptHome[0] === '.local' &&
+    installs.scriptHome[1] === 'share' &&
+    installs.scriptHome.length > 2 &&
+    under(p.join(ctx.xdgDataHome, ...installs.scriptHome.slice(2)))
+  ) {
+    return 'script'
+  }
   // A formula's keg is named for it, which tells OpenCode 2's formula from OpenCode 1's.
   const formula = installs.brew?.split('/').pop()
   if (formula && file.includes(`/Cellar/${formula}/`)) return 'brew'
   if (installs.brewCask && file.includes('/Caskroom/')) return 'brew'
   if (installs.winget && file.includes('/winget/')) return 'winget'
+  if (installs.scriptExtraHomes?.some((folder) => under(p.join(ctx.home, ...folder)))) {
+    return 'script'
+  }
+  if (global) return global.manager
   return null
 }
 

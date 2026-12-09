@@ -33,6 +33,24 @@ const HOW =
   `installer or a build sent to a store, pass it in \`deliverables\`, so the user finds it when ` +
   `the task ends.`
 
+/** 交互式步骤（interactive: true）的流程说明：允许与用户自由多轮对话，待用户确认后再上报。 */
+const HOW_INTERACTIVE =
+  `Kettu moves the task along the workflow; you never start, skip or end steps yourself. ` +
+  `This step is interactive and supports normal multi-turn conversation with the user in this ` +
+  `session. Reply normally and end your turn whenever you need the user's feedback, edits or ` +
+  `confirmation — Kettu keeps this step and session alive while waiting for the user, so do not ` +
+  `abuse blocking question cards just to keep the session open. Only after the user confirms this ` +
+  `step is complete and ready to move on, call \`${REPORT_TOOL}\` of the \`${SERVICE_NAME}\` MCP ` +
+  `server with one of the outcomes below and what the step hands in. Kettu checks the report and ` +
+  `refuses it with what to fix when something is missing; fix it and report again. When the step ` +
+  `made something for the user beyond its document, such as an installer or a build sent to a ` +
+  `store, pass it in \`deliverables\`, so the user finds it when the task ends.`
+
+/** 根据步骤是否开启 interactive 选择对应的步骤执行说明。 */
+function howText(step: WorkflowStep): string {
+  return step.interactive === true ? HOW_INTERACTIVE : HOW
+}
+
 function arrowText(task: TaskRecord, step: WorkflowStep, outcome: WorkflowOutcome): string {
   if (outcome.end === 'done') return 'ends the task as done'
   if (outcome.end === 'dropped') return 'ends the task without doing it'
@@ -131,7 +149,7 @@ export function stepPrompt(
   const step = stepOf(task.workflow, round.stepId)!
   const n = stepIndex(task.workflow, step.id) + 1
   const sections: string[] = [
-    `You are doing one step of a task that Kettu runs through the workflow "${task.workflow.name}". ${HOW}`,
+    `You are doing one step of a task that Kettu runs through the workflow "${task.workflow.name}". ${howText(step)}`,
     `## The task\n\n${task.text}`,
     `## Your step: ${step.name} (step ${n} of ${task.workflow.steps.length})\n\n${step.prompt.trim()}`,
     `## What you hand in\n\n${handInText(step)}`,
@@ -167,7 +185,7 @@ export function againPrompt(
 ): string {
   const step = stepOf(task.workflow, round.stepId)!
   const parts = [
-    `The step "${step.name}" starts again (round ${round.n}). ${HOW}`,
+    `The step "${step.name}" starts again (round ${round.n}). ${howText(step)}`,
     sentBackText(task, round) ?? '',
     round.retryNote ? `From the user:\n\n${round.retryNote}` : '',
     whereText(round, where.folder, where.branch),
@@ -183,9 +201,10 @@ export function reminderPrompt(picking: boolean): string {
 }
 
 /** Sent when the user retries a step whose turn a used-up plan limit stopped. */
-export function carryOnPrompt(picking: boolean): string {
-  return picking
-    ? reminderPrompt(true)
+export function carryOnPrompt(picking: boolean, interactive = false): string {
+  if (picking) return reminderPrompt(true)
+  return interactive
+    ? `Carry on with this interactive step from where you stopped and continue collaborating with the user; call \`${REPORT_TOOL}\` only after the user confirms this step is done.`
     : `Carry on with the step from where you stopped, then call \`${REPORT_TOOL}\`.`
 }
 
@@ -193,12 +212,19 @@ export function carryOnPrompt(picking: boolean): string {
  * Sent to a step that was working when the host restarted; `owed` are the steps it still picks
  * for, when its report was accepted already.
  */
-export function resumePrompt(owed: readonly string[] | null): string {
+export function resumePrompt(owed: readonly string[] | null, interactive = false): string {
   if (owed) {
     return (
       `Kettu restarted after it accepted your report, before you picked who does the next steps. ` +
       `Call \`${PICK_TOOL}\` with a pick for each of these steps: ` +
       `${owed.map((id) => `"${id}"`).join(', ')}. Do not report the step again.`
+    )
+  }
+  if (interactive) {
+    return (
+      `Kettu restarted while you worked on this interactive step. Check where you stopped and ` +
+      `continue your reply or discussion with the user. Do not call \`${REPORT_TOOL}\` until the ` +
+      `user confirms this step is done.`
     )
   }
   return (
@@ -219,9 +245,16 @@ function remoteHowText(step: WorkflowStep, coordinatorName: string): string {
     step.handIn === 'document'
       ? `,\n  "document": { "title": "Short document title", "content": "Full markdown document" }`
       : ''
+  const interactiveGuidance =
+    step.interactive === true
+      ? ` This step is interactive and supports normal multi-turn conversation with the user in this ` +
+        `session: reply normally and end your turn whenever you need feedback or confirmation ` +
+        `(do not abuse blocking question cards just to keep the session open), and only include ` +
+        `the \`${REMOTE_REPORT_FENCE}\` block after the user confirms this step is done.`
+      : ''
   return (
     `This workflow is coordinated by Kettu on "${coordinatorName}"; do not call \`${REPORT_TOOL}\` ` +
-    `on this host. When your step is done, end your reply with a fenced \`${REMOTE_REPORT_FENCE}\` ` +
+    `on this host.${interactiveGuidance} When your step is done, end your reply with a fenced \`${REMOTE_REPORT_FENCE}\` ` +
     `JSON block so the coordinator can verify and advance the workflow:\n\n` +
     '```' +
     REMOTE_REPORT_FENCE +
@@ -316,9 +349,17 @@ function localStructuredHowText(step: WorkflowStep): string {
     step.handIn === 'document'
       ? `,\n  "document": { "title": "Short document title", "content": "Full markdown document" }`
       : ''
+  const interactiveGuidance =
+    step.interactive === true
+      ? ` This step is interactive and supports normal multi-turn conversation with the user in this ` +
+        `session: reply normally and end your turn whenever you need feedback or confirmation ` +
+        `(do not abuse blocking question cards just to keep the session open), and only include ` +
+        `the \`${REMOTE_REPORT_FENCE}\` block after the user confirms this step is done.`
+      : ''
   return (
     `Kettu moves the task along the workflow; you never start, skip or end steps yourself. ` +
-    `Kettu's MCP server is not attached to this session, so do not call \`${REPORT_TOOL}\`. ` +
+    `Kettu's MCP server is not attached to this session, so do not call \`${REPORT_TOOL}\`.` +
+    `${interactiveGuidance} ` +
     `When your step is done, end your reply with a fenced \`${REMOTE_REPORT_FENCE}\` JSON block ` +
     `so Kettu can verify and advance the workflow:\n\n` +
     '```' +
@@ -388,12 +429,21 @@ export function localStructuredAgainPrompt(
 }
 
 /** Carry-on prompt after a plan-limit pause for a local structured-report step session. */
-export function structuredCarryOnPrompt(): string {
-  return `Carry on with the step from where you stopped, then end your reply with a fenced \`${REMOTE_REPORT_FENCE}\` JSON block.`
+export function structuredCarryOnPrompt(interactive = false): string {
+  return interactive
+    ? `Carry on with this interactive step from where you stopped and continue collaborating with the user; end your reply with a fenced \`${REMOTE_REPORT_FENCE}\` JSON block only after the user confirms this step is done.`
+    : `Carry on with the step from where you stopped, then end your reply with a fenced \`${REMOTE_REPORT_FENCE}\` JSON block.`
 }
 
 /** Resume prompt after a host restart for a local structured-report step session. */
-export function structuredResumePrompt(): string {
+export function structuredResumePrompt(interactive = false): string {
+  if (interactive) {
+    return (
+      `Kettu restarted while you worked on this interactive step. Check where you stopped and ` +
+      `continue your reply or discussion with the user. Only end your reply with a fenced ` +
+      `\`${REMOTE_REPORT_FENCE}\` JSON block once the user confirms this step is done.`
+    )
+  }
   return (
     `Kettu restarted while you worked on this step. Check where you stopped, finish the step ` +
     `and end your reply with a fenced \`${REMOTE_REPORT_FENCE}\` JSON block.`

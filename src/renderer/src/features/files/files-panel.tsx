@@ -37,6 +37,7 @@ import type { FileSearch } from '@shared/files'
 import type { ChangeStatus } from '@shared/git'
 import type { ThreadState } from '@shared/thread'
 import { onAppEvent } from '@renderer/app/events'
+import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import {
   DropdownMenu,
@@ -261,9 +262,16 @@ function FilesWorkspace({ projectPath, panel }: FilesPanelProps) {
       syncWidth(el.clientWidth >= WIDE_WORKSPACE_PX)
     }
     check()
-    const observer = new ResizeObserver(check)
+    const resizeDefer = createShellResizeDeferrer(el, check)
+    const observer = new ResizeObserver(() => {
+      if (resizeDefer.defer()) return
+      check()
+    })
     observer.observe(el)
-    return () => observer.disconnect()
+    return () => {
+      resizeDefer.dispose()
+      observer.disconnect()
+    }
   }, [])
 
   const railOpen = wide ? (railPref ?? !hasOpenFiles) : drawerOpen

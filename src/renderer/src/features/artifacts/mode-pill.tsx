@@ -29,6 +29,7 @@ export function ModePill({
   comments,
   off,
   editOff,
+  size = 'md',
 }: {
   kind: ArtifactKind | null
   mode: ViewerMode
@@ -39,9 +40,12 @@ export function ModePill({
   off: string | null
   /** Why Edit alone is paused, as while the artifact's computer is offline. */
   editOff: string | null
+  /** `sm`: 24 px tall for the side panel's context bar; `md`: 28 px for the main area. */
+  size?: 'md' | 'sm'
 }) {
   const { t } = useTranslation('artifacts')
   const current = shownMode(kind, mode)
+  const compact = size === 'sm'
   const note = (value: ViewerMode) => t(`viewer.pill.notes.${kind ?? 'canvas'}.${value}`)
   const items: MenuItem[] = modesOf(kind).map((value) => {
     const why = value === 'view' ? null : (off ?? (value === 'edit' ? editOff : null))
@@ -67,6 +71,7 @@ export function ModePill({
         <button
           type="button"
           className="avs-mode"
+          data-size={compact ? 'sm' : undefined}
           data-mode={current}
           data-open={open || undefined}
           aria-haspopup="menu"
@@ -74,9 +79,12 @@ export function ModePill({
           aria-label={`${t('viewer.modes.label')}: ${t(`viewer.pill.${current}`)}`}
           onClick={toggle}
         >
-          <Icon icon={ICONS[current]} size={14} />
+          <Icon icon={ICONS[current]} size={compact ? 13 : 14} />
           <span>{t(`viewer.pill.${current}`)}</span>
-          <Icon icon={ArrowDown01Icon} size={12} />
+          {compact && current === 'comment' && comments > 0 && (
+            <span className="avs-mode__n">{comments}</span>
+          )}
+          <Icon icon={ArrowDown01Icon} size={compact ? 11 : 12} />
         </button>
       )}
     />

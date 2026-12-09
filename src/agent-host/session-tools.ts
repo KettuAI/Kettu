@@ -29,6 +29,7 @@ import type {
   RemoteAgentCatalogEntry,
   RemoteHistoryTurn,
   RemoteToolMarkReadResult,
+  RemoteToolUnarchiveResult,
 } from '@shared/host-dispatch'
 import type { Platform } from '@shared/platform'
 import { DEFAULT_UNARCHIVED_CHILD_LIMIT, type StartedSessionLimits } from '@shared/started-sessions'
@@ -164,6 +165,8 @@ export interface SessionToolsDeps {
   archiveAfterTurn(sessionId: string, agentName: string): void
   /** Archives a session, not working, at once; its waiting reports go too. */
   archiveNow(sessionId: string, agentName: string): Promise<void>
+  /** Restores an archived session back to the active session list (idempotent when unarchived). */
+  unarchive(sessionId: string): Promise<void>
   /** 受控清除目标会话的未读标记（仅清未读，不清除待审批或错误状态）。 */
   markRead(sessionId: string, options?: { deferIfRunning?: boolean }): ToolMarkReadResult
   /** Starts a local session (same-project or cross-project) with its first prompt; returns its id. */
@@ -1015,6 +1018,23 @@ export const SESSION_TOOLS: Tool[] = [
     annotations: { destructiveHint: false, openWorldHint: false },
   },
   {
+    name: 'unarchive_session',
+    title: 'Unarchive session',
+    description:
+      'Restores an archived session (local or on a paired remote host) back to the active ' +
+      'session list. Idempotent when the session is already unarchived.',
+    inputSchema: object({ id: ID, host: HOST }, ['id']),
+    outputSchema: {
+      type: 'object',
+      anyOf: [
+        object({ id: ID, unarchived: { type: 'boolean' } }, ['id', 'unarchived']),
+        UNARCHIVED_LIMIT_ERROR,
+        ERROR,
+      ],
+    },
+    annotations: { destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
     name: 'mark_session_read',
     title: 'Mark session read',
     description:
@@ -1749,6 +1769,8 @@ export class SessionTools {
         return this.rename(caller, args(input, ['title', 'id', 'host']))
       case 'archive_session':
         return this.archive(caller, args(input, ['id', 'host']))
+      case 'unarchive_session':
+        return this.unarchive(caller, args(input, ['id', 'host']))
       case 'mark_session_read':
         return this.markRead(caller, args(input, ['id', 'host']))
       case 'start_session':
@@ -1934,7 +1956,7 @@ export class SessionTools {
     }
     if (action === 'manage') {
       throw notAllowed(
-        "A Bot can read the user's sessions and send them messages, but cannot stop, archive or rename them.",
+        "A Bot can read the user's sessions and send them messages, but cannot stop, archive, unarchive or rename them.",
       )
     }
     const level = this.botLevelFor(caller, session, remoteHost)
@@ -2773,6 +2795,149 @@ export class SessionTools {
     })
   }
 
+  /** 返回指定发起会话下属的本地非 subagent 子会话列表，用于未归档子会话数上限校验。 */
+  private localStartedChildren(starterId: string): ToolSession[] {
+    return (this.deps.started?.(starterId) ?? []).filter(
+      (item) => item.startedBy === starterId && item.origin !== 'subagent',
+    )
+  }
+
+  /** 检查目标会话是否位于已归档的 Bot 主对话子树下，防止经子会话间接解除 Bot 主对话归档。 */
+  private hasArchivedBotMainAncestor(session: ToolSession): boolean {
+    let cursor: ToolSession | null = session
+    const seen = new Set<string>([session.id])
+    while (cursor.parentId && !seen.has(cursor.parentId)) {
+      seen.add(cursor.parentId)
+      const parent = this.deps.info(cursor.parentId)
+      if (!parent) break
+      if (parent.origin === 'bot_main' && parent.archived) return true
+      cursor = parent
+    }
+    return false
+  }
+
+  /** 探测已配对远端目标会话的精简视图（用于权限与归档态判断）。 */
+  private async inspectRemoteSessionInfo(
+    remoteHost: HostBridgeTarget,
+    targetId: string,
+    ownerId: string,
+  ): Promise<ToolSession> {
+    try {
+      const inspected = await this.deps.dispatcher!.inspectRemoteSession(
+        remoteHost.hostId!,
+        targetId,
+      )
+      return summaryToToolSession(
+        inspected.summary,
+        this.deps.dispatcher!.isRemoteStartedBy(ownerId, remoteHost.hostId!, targetId),
+        ownerId,
+      )
+    } catch (error) {
+      mapHostError(error)
+    }
+  }
+
+  /** 取消归档指定会话（支持本机与已配对远端主机，幂等，权限与未归档子会话上限对齐 archive_session）。 */
+  private async unarchive(caller: Caller, o: Args): Promise<CallToolResult> {
+    const ownerId = this.ownerId(caller)
+    const callerInfo = this.deps.info(caller.sessionId)
+    // 派生叶节点子会话不允许取消归档会话，仅由顶层编排会话、Bot 或外部 MCP 受控调用。
+    if (
+      callerInfo &&
+      callerInfo.startedBy !== null &&
+      callerInfo.origin !== 'bot_work' &&
+      callerInfo.origin !== 'bot_main'
+    ) {
+      throw notAllowed('A session started by another session cannot unarchive sessions.')
+    }
+    const targetId = id(o, true)!
+    const remoteHost = await this.resolveRemoteHost(hostArg(o))
+    const botId = this.callerBot(caller)
+    if (remoteHost && remoteHost.hostId) {
+      this.ensureExternalRemoteOwnership(caller, remoteHost.hostId, targetId, 'unarchive')
+      let inspectedSession: ToolSession | null = null
+      if (botId) {
+        const { session } = await this.inspectForBot(remoteHost, targetId, caller)
+        inspectedSession = session
+        if (session.origin === 'bot_main') {
+          throw notAllowed('You cannot unarchive a Bot main conversation.')
+        }
+        await this.guardBot(caller, botId, session, remoteHost, 'manage')
+      }
+      if (this.deps.dispatcher!.isRemoteStartedBy(ownerId, remoteHost.hostId, targetId)) {
+        const localStarted = this.localStartedChildren(ownerId)
+        const unarchivedCount = localStarted.filter((item) => !item.archived).length
+        if (unarchivedCount >= DEFAULT_UNARCHIVED_CHILD_LIMIT) {
+          const remoteSession =
+            inspectedSession ?? (await this.inspectRemoteSessionInfo(remoteHost, targetId, ownerId))
+          if (remoteSession.archived) {
+            throw await this.unarchivedLimitError(
+              localStarted,
+              {
+                kind: 'unarchived',
+                limit: DEFAULT_UNARCHIVED_CHILD_LIMIT,
+                count: unarchivedCount,
+              },
+              { action: 'unarchive', ownerIsSelf: true },
+            )
+          }
+        }
+      }
+      let outcome: RemoteToolUnarchiveResult
+      try {
+        outcome = await this.deps.dispatcher!.unarchiveRemoteSession(remoteHost.hostId, targetId)
+      } catch (error) {
+        mapHostError(error)
+      }
+      const message = outcome.unarchived
+        ? `Unarchived session ${targetId} on "${remoteHost.name}".`
+        : `Session ${targetId} on "${remoteHost.name}" is already unarchived.`
+      return result(message, { id: targetId, unarchived: outcome.unarchived })
+    }
+
+    const session = this.localTarget(caller, targetId)
+    this.ensureExternalOwnership(caller, session, 'unarchive')
+    if (session.origin === 'bot_main' || this.hasArchivedBotMainAncestor(session)) {
+      throw notAllowed('You cannot unarchive a Bot main conversation.')
+    }
+    if (botId) await this.guardBot(caller, botId, session, null, 'manage')
+    if (isAncestorOf(caller.sessionId, session.id, (sid) => this.deps.info(sid))) {
+      throw notAllowed('You cannot unarchive an ancestor session.')
+    }
+    if (!session.archived) {
+      return result(`"${titleOf(session)}" (id: ${session.id}) is already unarchived.`, {
+        id: session.id,
+        unarchived: false,
+      })
+    }
+    if (session.startedBy !== null && session.origin !== 'subagent') {
+      const starterId = session.startedBy
+      const localStarted = this.localStartedChildren(starterId)
+      const unarchivedCount = localStarted.filter((item) => !item.archived).length
+      if (unarchivedCount >= DEFAULT_UNARCHIVED_CHILD_LIMIT) {
+        throw await this.unarchivedLimitError(
+          localStarted,
+          {
+            kind: 'unarchived',
+            limit: DEFAULT_UNARCHIVED_CHILD_LIMIT,
+            count: unarchivedCount,
+          },
+          { action: 'unarchive', ownerIsSelf: starterId === ownerId, parentId: starterId },
+        )
+      }
+    }
+    try {
+      await this.deps.unarchive(session.id)
+    } catch (error) {
+      mapHostError(error)
+    }
+    const updated = this.deps.info(session.id) ?? session
+    return result(`Unarchived "${titleOf(updated)}" (id: ${updated.id}).`, {
+      id: updated.id,
+      unarchived: true,
+    })
+  }
+
   /** 受控清除目标会话的未读状态（支持本机与已配对远端主机，严禁清除待审批或报错状态）。 */
   private async markRead(caller: Caller, o: Args): Promise<CallToolResult> {
     const callerInfo = this.deps.info(caller.sessionId)
@@ -3129,7 +3294,14 @@ export class SessionTools {
   private async unarchivedLimitError(
     localStarted: readonly ToolSession[],
     limit: Extract<StartLimitInfo, { kind: 'unarchived' }>,
+    options?: { action?: 'start' | 'unarchive'; ownerIsSelf?: boolean; parentId?: string },
   ): Promise<SessionToolError> {
+    const action = options?.action ?? 'start'
+    const ownerIsSelf = options?.ownerIsSelf ?? true
+    const callAgain = action === 'unarchive' ? 'unarchive_session' : 'start_session'
+    const subject = ownerIsSelf
+      ? 'You already have'
+      : `Parent session ${options?.parentId ?? ''} already has`
     const idleAll = localStarted
       .filter((session) => !session.archived && !WORKING.has(session.status))
       .sort(
@@ -3152,15 +3324,15 @@ export class SessionTools {
     }))
     const message =
       idleChildren.length === 0
-        ? `You already have ${count(limit.count, 'unarchived child session', 'unarchived child sessions')} ` +
+        ? `${subject} ${count(limit.count, 'unarchived child session', 'unarchived child sessions')} ` +
           `(limit: ${limit.limit} per parent session), and all of them are currently working. ` +
           'Wait for one to finish (or stop one with stop_session), then reuse it with send_message ' +
-          'or archive it with archive_session before calling start_session again.'
+          `or archive it with archive_session before calling ${callAgain} again.`
         : [
-            `You already have ${count(limit.count, 'unarchived child session', 'unarchived child sessions')} ` +
+            `${subject} ${count(limit.count, 'unarchived child session', 'unarchived child sessions')} ` +
               `(limit: ${limit.limit} per parent session). ` +
               'Reuse an idle child with send_message (same task, same agent/config, manageable context) ' +
-              'or archive finished children with archive_session before calling start_session again ' +
+              `or archive finished children with archive_session before calling ${callAgain} again ` +
               '(independent task, fresh review perspective, heavy/drifted context, or different model/worktree).',
             '',
             'Idle child sessions (newest first):',

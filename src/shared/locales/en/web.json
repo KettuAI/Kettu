@@ -137,6 +137,10 @@
       "title": "Choose worktree location",
       "description": "Type the path of the folder on {{host}} where new worktrees go."
     },
+    "scratchRoot": {
+      "title": "Choose no-project session folder",
+      "description": "Type the path of the folder on {{host}} where new no-project sessions create their working directories."
+    },
     "label": "Path on {{host}}",
     "start": "Type a full path, or start with ~ for your home folder.",
     "keys": "Tab completes a name; ↑ and ↓ move through the list, and Enter takes the one picked.",

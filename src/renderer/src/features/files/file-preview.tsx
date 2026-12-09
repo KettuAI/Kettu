@@ -17,6 +17,7 @@ import {
   Cancel01Icon,
   CodeIcon,
   Comment01Icon,
+  Download01Icon,
   FileNotFoundIcon,
   FloppyDiskIcon,
   FolderOpenIcon,
@@ -57,7 +58,14 @@ import {
   PaneIcon,
   PanelButton,
 } from '@renderer/features/shell/panel-button'
+import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { useHostsStore } from '@renderer/stores/hosts'
+import {
+  canDownloadFromProject,
+  downloadHostFile,
+  downloadProjectFile,
+  transferHostIdOf,
+} from '@renderer/stores/transfers'
 import { openSettings, openSettingsItem, panelSession } from '@renderer/stores/view'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { bytes, clock } from '@renderer/lib/format'
@@ -171,6 +179,16 @@ export function FilePreview({
   const markdown = isMarkdown(relPath) && file.content?.kind === 'text'
   const office = officeFormatOf(relPath)
   const local = isLocalProject(fileRoot)
+  const remoteDownloadable = canDownloadFromProject(fileRoot)
+  const triggerDownload = (): void => {
+    if (!remoteDownloadable) return
+    if (file.agent) {
+      const hostId = transferHostIdOf(fileRoot)
+      if (hostId) void downloadHostFile(hostId, relPath)
+      return
+    }
+    void downloadProjectFile(fileRoot, relPath)
+  }
   const sessionId = panelSession(panel)
   const composerTarget = useComposerTarget(panel)
   const floatingChat = usePreviewFloatingChat()
@@ -491,6 +509,11 @@ export function FilePreview({
                 <PaneIcon icon={CodeIcon} />
               </PanelButton>
             )}
+            {remoteDownloadable && (
+              <PanelButton label={t('transfer.download')} onClick={triggerDownload}>
+                <PaneIcon icon={Download01Icon} />
+              </PanelButton>
+            )}
             <DropdownMenu>
               <Tooltip>
                 <TooltipTrigger
@@ -511,6 +534,12 @@ export function FilePreview({
                 <TooltipContent>{t('panel.more')}</TooltipContent>
               </Tooltip>
               <DropdownMenuContent align="end" className="w-56">
+                {remoteDownloadable && (
+                  <DropdownMenuItem onClick={triggerDownload}>
+                    <PaneIcon icon={Download01Icon} size={16} />
+                    {t('transfer.download')}
+                  </DropdownMenuItem>
+                )}
                 <DropdownMenuItem onClick={() => copyPaths(fileRoot, [relPath], false)}>
                   <PaneIcon icon={Link01Icon} size={16} />
                   {t('tree.copyPath')}
@@ -886,6 +915,15 @@ function Body({
   const fileRoot = file.root ?? projectPath
   const relPath = file.relativePath ?? file.path
   const local = isLocalProject(fileRoot)
+  const downloadable = canDownloadFromProject(fileRoot)
+  const onDownload = () => {
+    if (file.agent) {
+      const hostId = transferHostIdOf(fileRoot)
+      if (hostId) void downloadHostFile(hostId, relPath)
+    } else {
+      void downloadProjectFile(fileRoot, relPath)
+    }
+  }
   if (error && !content) {
     return (
       <Notice title={t('preview.openFailed')} description={error}>
@@ -913,6 +951,11 @@ function Body({
             onClick={() => openOutside(openInEditor, fileRoot, relPath)}
           >
             {t('panel.openInEditor')}
+          </button>
+        )}
+        {downloadable && (
+          <button type="button" className="kp-btn" onClick={onDownload}>
+            {t('transfer.download')}
           </button>
         )}
       </Notice>
@@ -1037,6 +1080,22 @@ function BinaryFile({
           onClick={() => openOutside(window.kettu.shell.showItem, projectPath, relPath)}
         >
           {t('preview.showIn', { name: fileManagerName() })}
+        </button>
+      )}
+      {canDownloadFromProject(projectPath) && (
+        <button
+          type="button"
+          className="kp-btn"
+          onClick={() => {
+            if (file.agent) {
+              const hostId = transferHostIdOf(projectPath)
+              if (hostId) void downloadHostFile(hostId, relPath)
+            } else {
+              void downloadProjectFile(projectPath, relPath)
+            }
+          }}
+        >
+          {t('transfer.download')}
         </button>
       )}
     </Notice>
@@ -1217,6 +1276,15 @@ function FileDocument({
         text={text}
       >
         <span className="mt-3 flex flex-wrap justify-center gap-1.5">
+          {canDownloadFromProject(projectPath) && (
+            <button
+              type="button"
+              className="kp-btn"
+              onClick={() => void downloadProjectFile(projectPath, path)}
+            >
+              {t('transfer.download')}
+            </button>
+          )}
           <PlayElsewhere url={grant.url} projectPath={projectPath} onError={setError} />
         </span>
         {error && <span className="text-xs text-danger">{error}</span>}
@@ -1348,6 +1416,15 @@ function FileMedia({
         text={failure?.message ?? bytes(grant.size)}
       >
         <span className="mt-3 flex flex-wrap justify-center gap-1.5">
+          {canDownloadFromProject(projectPath) && (
+            <button
+              type="button"
+              className="kp-btn"
+              onClick={() => void downloadProjectFile(projectPath, path)}
+            >
+              {t('transfer.download')}
+            </button>
+          )}
           <PlayElsewhere url={grant.url} projectPath={projectPath} onError={setError} />
         </span>
         {error && <span className="text-xs text-danger">{error}</span>}
@@ -1372,7 +1449,6 @@ function FileMedia({
         <audio
           src={grant.url}
           controls
-          controlsList="nodownload"
           preload="metadata"
           aria-label={name}
           onLoadedMetadata={(event) => setSeconds(event.currentTarget.duration)}
@@ -1390,7 +1466,6 @@ function FileMedia({
           <video
             src={grant.url}
             controls
-            controlsList="nodownload"
             preload="metadata"
             aria-label={name}
             onLoadedMetadata={(event) => {
@@ -1455,11 +1530,17 @@ function PictureStage({
 
   useEffect(() => {
     if (!element) return
+    const syncStage = () => setStage({ width: element.clientWidth, height: element.clientHeight })
+    const resizeDefer = createShellResizeDeferrer(element, syncStage)
     const observer = new ResizeObserver(([entry]) => {
+      if (resizeDefer.defer()) return
       if (entry) setStage({ width: entry.contentRect.width, height: entry.contentRect.height })
     })
     observer.observe(element)
-    return () => observer.disconnect()
+    return () => {
+      resizeDefer.dispose()
+      observer.disconnect()
+    }
   }, [element])
 
   useEffect(() => {

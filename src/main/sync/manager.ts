@@ -47,6 +47,7 @@ import {
 } from './merge'
 import {
   assertNoSensitiveLeak,
+  assertSafeSecretsVaultItem,
   exportPortableWorkspace,
   prepareRoutineForApply,
   sanitizeThemeItem,
@@ -148,6 +149,8 @@ export interface ConfigSyncManagerOptions {
   peerNotifier?: SyncPeerNotifier
   enabledDomains?: readonly ConfigSyncDomain[]
   optionalDomains?: Partial<SyncOptionalDomains>
+  /** 是否对来自其他设备的可执行资产启用 S6 逐项确认门禁（引擎默认 true 兼容旧单测；主服务默认 false 高信任）。 */
+  requireExecutableGate?: boolean
   providerOptions?: Omit<SyncProviderOptions, 'optionalDomains'>
   maxConflictRetries?: number
   maxBackups?: number
@@ -192,7 +195,7 @@ function optionalDomainKeyOf(itemId: string, value?: unknown): keyof SyncOptiona
   return null
 }
 
-/** 判断某集合条目所属托管子域当前是否不可用（如 agent-host 暂未就绪或单模块读盘失败）。 */
+/** 判断某集合条目所属托管子域当前是否不可用（如 agent-host 暂未就绪或钥匙串不可读）。 */
 function isScopeUnavailable(
   domain: Exclude<ConfigSyncDomain, 'settings'>,
   itemId: string,
@@ -202,6 +205,22 @@ function isScopeUnavailable(
   if (domain === 'plugins') return unavailableScopes.has('plugins')
   if (domain === 'skills' && itemId.startsWith('custom:')) {
     return unavailableScopes.has('skills.custom')
+  }
+  if (domain === 'memory') return unavailableScopes.has('memory')
+  if (domain === 'tasks-board') return unavailableScopes.has('tasksBoard')
+  if (domain === 'secrets') {
+    if (itemId.startsWith('ssh-secret:')) return unavailableScopes.has('secrets.ssh')
+    if (
+      itemId.startsWith('provider-key:') ||
+      itemId.startsWith('mcp-values:') ||
+      itemId.startsWith('mcp-oauth:') ||
+      itemId.startsWith('agent-env:') ||
+      itemId.startsWith('plugin-secret:') ||
+      itemId.startsWith('bot-webhook-secret:') ||
+      itemId.startsWith('bot-channel-secret:')
+    ) {
+      return unavailableScopes.has('secrets.marketKeys')
+    }
   }
   if (domain === 'optional') {
     const optKey = optionalDomainKeyOf(itemId)
@@ -245,6 +264,7 @@ export class ConfigSyncManager {
   private readonly enabledDomains: Set<ConfigSyncDomain>
   private readonly optionalDomains: SyncOptionalDomains
   private readonly providerOptions: SyncProviderOptions
+  private requireExecutableGate: boolean
   private state: PersistedSyncState = emptyPersistedState()
   private loaded = false
   /** 当用户新开启了此前关闭的同步域或可选扩展开关时，需重置游标以拉回历史远端条目。 */
@@ -264,6 +284,7 @@ export class ConfigSyncManager {
       options.maxBackups ?? SYNC_MAX_BACKUPS,
     )
     this.enabledDomains = new Set(options.enabledDomains ?? CONFIG_SYNC_DOMAINS)
+    this.requireExecutableGate = options.requireExecutableGate !== false
     this.optionalDomains = {
       ...DEFAULT_SYNC_OPTIONAL_DOMAINS,
       ...options.optionalDomains,
@@ -427,6 +448,11 @@ export class ConfigSyncManager {
         void this.saveState().catch(() => {})
       }
     }
+  }
+
+  /** 动态切换是否对远端可执行资产启用 S6 审批门禁（默认关闭，高信任模式直接放行）。 */
+  setRequireExecutableGate(enabled: boolean): void {
+    this.requireExecutableGate = enabled
   }
 
   /** 统计本地已追踪的非删除同步对象总数与涉及的活跃同步域数。 */
@@ -941,7 +967,7 @@ export class ConfigSyncManager {
             existingState.record.checksum !== mergeRes.record.checksum
 
           const candidate =
-            decrypted.deviceId !== this.options.deviceId
+            this.requireExecutableGate && decrypted.deviceId !== this.options.deviceId
               ? inspectExecutableCandidate(
                   meta.domain,
                   meta.itemId,
@@ -1427,6 +1453,11 @@ export class ConfigSyncManager {
       }
     }
 
+    if (domain === 'secrets') {
+      assertSafeSecretsVaultItem(value, `incoming sync item ${domain}`)
+      return value
+    }
+
     assertNoSensitiveLeak(value, `incoming sync item ${domain}`)
     return value
   }
@@ -1551,7 +1582,11 @@ export class ConfigSyncManager {
         deviceId: this.options.deviceId,
         baseChecksum: entry.record.baseChecksum,
       }
-      assertNoSensitiveLeak(payload, `${domain}/${itemId}`)
+      if (domain === 'secrets') {
+        assertSafeSecretsVaultItem(payload.value, `${domain}/${itemId}`)
+      } else {
+        assertNoSensitiveLeak(payload, `${domain}/${itemId}`)
+      }
       const encrypted = encryptSyncJson({
         masterKey,
         accountId: this.options.accountId,

@@ -11,6 +11,7 @@ import { useDebugStore } from '@renderer/stores/debug'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { useViewStore } from '@renderer/stores/view'
 import { useNarrowWindow } from './narrow'
+import { createShellResizeDeferrer, isShellResizing } from './shell-resize'
 import { useToolbarStore, visibleToolbarItems } from './toolbar-model'
 
 type MeasureSource = 'layout' | 'side' | 'tools'
@@ -109,6 +110,10 @@ export function useToolbarLayout(frame: RefObject<HTMLDivElement | null>): void 
     }
 
     const measure = (source: MeasureSource, sideInlineSize?: number): void => {
+      if (isShellResizing(app)) {
+        cancelDeferredFold()
+        return
+      }
       if (source !== 'tools') cancelDeferredFold()
       const head = side.querySelector<HTMLElement>(':scope > .ui-as-side__head')
       const acts = head?.querySelector<HTMLElement>('.kettu-side-head-actions') ?? null
@@ -264,20 +269,29 @@ export function useToolbarLayout(frame: RefObject<HTMLDivElement | null>): void 
   useLayoutEffect(() => {
     const root = frame.current
     if (!root) return
+    const app = root.querySelector<HTMLElement>('.ui-as-app')
     const side = root.querySelector<HTMLElement>('.ui-as-app > .ui-as-side')
     const tools = root.querySelector<HTMLElement>('.ui-as-corner__tools')
-    if (!side || !tools) return
+    if (!app || !side || !tools) return
 
+    const resizeDefer = createShellResizeDeferrer(app, () => {
+      measureRef.current('layout')
+    })
     const sideObserver = new ResizeObserver(([entry]) => {
+      if (resizeDefer.defer()) return
       const size = entry?.borderBoxSize?.[0]?.inlineSize
       measureRef.current('side', size)
     })
     const toolsObserver = new ResizeObserver(() => {
+      if (resizeDefer.defer()) return
       measureRef.current('tools')
     })
     sideObserver.observe(side)
     toolsObserver.observe(tools)
-    const onResize = (): void => measureRef.current('layout')
+    const onResize = (): void => {
+      if (resizeDefer.defer()) return
+      measureRef.current('layout')
+    }
     window.addEventListener('resize', onResize)
 
     return () => {
@@ -285,6 +299,7 @@ export function useToolbarLayout(frame: RefObject<HTMLDivElement | null>): void 
         cancelAnimationFrame(deferredFoldFrameRef.current)
         deferredFoldFrameRef.current = 0
       }
+      resizeDefer.dispose()
       sideObserver.disconnect()
       toolsObserver.disconnect()
       window.removeEventListener('resize', onResize)

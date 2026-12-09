@@ -55,7 +55,7 @@ import {
 import { isAgyTokenRefreshFailure } from '../../antigravity-token'
 import type { AgentTransport } from '../../driver'
 import { t } from '../../i18n'
-import { addTokenTotals, isStopReason } from '../../session-updates'
+import { addTokenTotals, isStopReason, mergeConfig } from '../../session-updates'
 import { AcpMetrics } from '../acp-metrics'
 import type { Platform } from '@shared/platform'
 import { HELD_MODE, offersFullAccess, SESSION_FLAG_META } from '../agy-access'
@@ -79,6 +79,12 @@ import {
   resolveAgyAppDataDir,
   SESSION_ARGS_META,
 } from '../agy-store'
+import {
+  CURSOR_PARAMETERIZED_MODEL_PICKER_META,
+  encodeCursorConfigValue,
+  normalizeCursorConfig,
+  type CursorBooleanSelectEncoding,
+} from '../cursor-config'
 import { forkPointMeta, forksAtMessage } from '../fork-point'
 import { resolveHiddenPermission } from '../hidden-permission'
 import {
@@ -126,6 +132,22 @@ const V2_CLIENT_CAPABILITIES = {
 const V2_GOOSE_CLIENT_CAPABILITIES = {
   ...V2_CLIENT_CAPABILITIES,
   _meta: { ...V2_CLIENT_CAPABILITIES._meta, goose: { customNotifications: true } },
+}
+
+const V2_CURSOR_CLIENT_CAPABILITIES = {
+  ...V2_CLIENT_CAPABILITIES,
+  _meta: {
+    ...V2_CLIENT_CAPABILITIES._meta,
+    [CURSOR_PARAMETERIZED_MODEL_PICKER_META]: true,
+  },
+}
+
+/** Client capabilities advertised during an ACP v2 `initialize` handshake for `agentId`. */
+export function v2ClientCapabilities(agentId?: AgentId): Record<string, unknown> {
+  const harness = agentId ? harnessOf(agentId) : undefined
+  if (harness === 'goose') return V2_GOOSE_CLIENT_CAPABILITIES
+  if (harness === 'cursor') return V2_CURSOR_CLIENT_CAPABILITIES
+  return V2_CLIENT_CAPABILITIES
 }
 
 type IdleOutcome =
@@ -308,6 +330,7 @@ export class AcpV2Connection implements AgentConnection {
   private readonly unprompted = new Set<string>()
   private readonly agyHidden = new Set<string>()
   private readonly agyDirtyHidden = new Set<string>()
+  private readonly cursorBooleanSelects = new Map<string, CursorBooleanSelectEncoding>()
   private readonly agyCleaner: AgySessionCleaner | null = null
   private readonly agyAppDataDirs = new Map<string, string>()
   private readonly agyModes = new Map<string, ConfigOption>()
@@ -467,7 +490,45 @@ export class AcpV2Connection implements AgentConnection {
   }
 
   private get goose(): boolean {
-    return this.hooks.agentId === 'goose'
+    return this.hooks.agentId !== undefined && harnessOf(this.hooks.agentId) === 'goose'
+  }
+
+  private get cursor(): boolean {
+    return this.hooks.agentId !== undefined && harnessOf(this.hooks.agentId) === 'cursor'
+  }
+
+  private mapConfig(options: Parameters<typeof mapV2Config>[0]): ConfigOption[] {
+    const mapped = mapV2Config(options)
+    return this.cursor ? normalizeCursorConfig(mapped, this.cursorBooleanSelects) : mapped
+  }
+
+  private mapUpdate(
+    sessionId: string,
+    update: SessionUpdate,
+    target: SessionTarget,
+    run: SessionRunState,
+  ) {
+    if (this.cursor && SessionUpdate.isConfigOptionUpdate(update)) {
+      return {
+        patches: [
+          {
+            op: 'session.update' as const,
+            changes: {
+              config: mergeConfig(
+                target.context().thread.session.config,
+                this.mapConfig(update.configOptions),
+              ),
+            },
+          },
+        ],
+        effects: [],
+      }
+    }
+    return mapV2SessionUpdate(update, target.context(), {
+      sessionId,
+      terminals: this.terminals,
+      echoedUserMessages: run.echoedUserMessages,
+    })
   }
 
   private tap(stream: Stream): Stream {
@@ -592,11 +653,7 @@ export class AcpV2Connection implements AgentConnection {
     const target = this.targets.get(sessionId)
     if (target) {
       const replaying = target.context().replaying
-      const out = mapV2SessionUpdate(update, target.context(), {
-        sessionId,
-        terminals: this.terminals,
-        echoedUserMessages: run.echoedUserMessages,
-      })
+      const out = this.mapUpdate(sessionId, update, target, run)
       if (out.patches.length > 0 || out.effects.length > 0) target.apply(out)
       if (!replaying) {
         if (
@@ -823,11 +880,7 @@ export class AcpV2Connection implements AgentConnection {
     this.cancelTraces.delete(sessionId)
     this.acpMetrics.forget(sessionId)
     for (const update of early.updates) {
-      const out = mapV2SessionUpdate(update, target.context(), {
-        sessionId,
-        terminals: this.terminals,
-        echoedUserMessages: run.echoedUserMessages,
-      })
+      const out = this.mapUpdate(sessionId, update, target, run)
       if (out.patches.length > 0 || out.effects.length > 0) target.apply(out)
     }
   }
@@ -871,6 +924,7 @@ export class AcpV2Connection implements AgentConnection {
 
   close(): void {
     this.cancelTraces.clear()
+    this.cursorBooleanSelects.clear()
     this.acpMetrics.stop()
     this.terminals.clearAll()
     this.connection.close()
@@ -943,7 +997,7 @@ export class AcpV2Connection implements AgentConnection {
         {
           protocolVersion: PROTOCOL_VERSION,
           info: { name: 'Kettu', title: 'Kettu', version: appVersion },
-          capabilities: this.goose ? V2_GOOSE_CLIENT_CAPABILITIES : V2_CLIENT_CAPABILITIES,
+          capabilities: v2ClientCapabilities(this.hooks.agentId),
         },
         signal ? { cancellationSignal: signal } : undefined,
       ),
@@ -1114,7 +1168,7 @@ export class AcpV2Connection implements AgentConnection {
     }
     // In v2, setup responses carry the authoritative `availableCommands` (omitted means none).
     this.applySetupCommands(response.sessionId, mapV2Commands(response.availableCommands))
-    const config = mapV2Config(response.configOptions)
+    const config = this.mapConfig(response.configOptions)
     if (!options.hidden) this.rememberAgyMode(response.sessionId, config)
     return {
       sessionId: response.sessionId,
@@ -1157,7 +1211,7 @@ export class AcpV2Connection implements AgentConnection {
       }
     }
     this.applySetupCommands(sessionId, mapV2Commands(response.availableCommands))
-    const config = mapV2Config(response.configOptions)
+    const config = this.mapConfig(response.configOptions)
     if (!options.hidden) this.rememberAgyMode(sessionId, config)
     return { config }
   }
@@ -1182,7 +1236,7 @@ export class AcpV2Connection implements AgentConnection {
       }),
     )
     this.applySetupCommands(sessionId, mapV2Commands(response.availableCommands))
-    const config = mapV2Config(response.configOptions)
+    const config = this.mapConfig(response.configOptions)
     if (!options.hidden) this.rememberAgyMode(sessionId, config)
     return { config }
   }
@@ -1264,7 +1318,7 @@ export class AcpV2Connection implements AgentConnection {
       }
     }
     this.applySetupCommands(response.sessionId, mapV2Commands(response.availableCommands))
-    let config = mapV2Config(response.configOptions)
+    let config = this.mapConfig(response.configOptions)
     if (
       this.agy &&
       !options.hidden &&
@@ -1589,15 +1643,18 @@ export class AcpV2Connection implements AgentConnection {
     optionId: string,
     value: string | boolean,
   ): Promise<ConfigOption[]> {
+    const wireValue = this.cursor
+      ? encodeCursorConfigValue(optionId, value, this.cursorBooleanSelects)
+      : value
     const response = await this.call(() =>
       this.connection.agent.request(
         methods.agent.session.setConfigOption,
-        typeof value === 'boolean'
-          ? { sessionId, configId: optionId, type: 'boolean' as const, value }
-          : { sessionId, configId: optionId, type: 'id' as const, value },
+        typeof wireValue === 'boolean'
+          ? { sessionId, configId: optionId, type: 'boolean' as const, value: wireValue }
+          : { sessionId, configId: optionId, type: 'id' as const, value: wireValue },
       ),
     )
-    return mapV2Config(response.configOptions)
+    return this.mapConfig(response.configOptions)
   }
 
   async authenticate(methodId: string, client?: SignInClient): Promise<void> {

@@ -6,6 +6,7 @@ import {
   ResizablePanelGroup,
 } from '@renderer/components/ui/resizable'
 import { SHEET_PANEL } from '@renderer/features/shell/sheet'
+import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import { setSplitShares, setVisiblePanes, useViewStore } from '@renderer/stores/view'
 import {
@@ -68,12 +69,19 @@ export function SplitView() {
       const rect = element.getBoundingClientRect()
       apply(rect.width, rect.height)
     }
+    const resizeDefer = createShellResizeDeferrer(element, () => {
+      apply(element.clientWidth, element.clientHeight)
+    })
     const observer = new ResizeObserver(([entry]) => {
+      if (resizeDefer.defer()) return
       const rect = entry?.contentRect
       if (rect) apply(rect.width, rect.height)
     })
     observer.observe(element)
-    return () => observer.disconnect()
+    return () => {
+      resizeDefer.dispose()
+      observer.disconnect()
+    }
   }, [])
 
   // 单窗格缩放期间跳过 setSize 重渲；当布局切换或扩展为多分屏时，同步最新的容器实测尺寸。

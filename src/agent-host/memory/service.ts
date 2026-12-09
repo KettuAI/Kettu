@@ -532,6 +532,62 @@ export class MemoryService {
     })
   }
 
+  /** Upserts an E2EE synced memory entry preserving its stable ID and timestamp. */
+  async syncUpsert(
+    scope: MemoryScope,
+    input: {
+      id: string
+      title: string
+      description: string
+      body: string
+      source: MemorySource
+      updatedAt: number
+    },
+  ): Promise<void> {
+    if (!MEMORY_ID.test(input.id)) return
+    const layer = this.layer(scope)
+    const clean = this.clean({
+      title: input.title,
+      description: input.description,
+      body: input.body,
+    })
+    await this.exclusive(async () => {
+      const entries = await this.readLayer(layer)
+      const existing = entries.find((other) => other.id === input.id)
+      if (!existing && entries.length >= MEMORY_ENTRIES_PER_LAYER) return
+      const entry: MemoryEntry = {
+        id: input.id,
+        ...clean,
+        createdAt: existing?.createdAt ?? input.updatedAt,
+        updatedAt: input.updatedAt,
+        source: {
+          agentId: input.source?.agentId ?? null,
+          sessionId: input.source?.sessionId ?? null,
+        },
+      }
+      const file = path.join(layer.dir, `${entry.id}.md`)
+      await this.prepare(layer)
+      await writeFileAtomic(file, formatEntry(entry))
+      await this.writeIndex(layer, [...entries.filter((other) => other.id !== entry.id), entry])
+      this.changed(scope)
+    })
+  }
+
+  /** Removes a synced memory entry if it exists (idempotent on missing files). */
+  async syncDelete(scope: MemoryScope, id: string): Promise<void> {
+    if (!MEMORY_ID.test(id)) return
+    const layer = this.layer(scope)
+    await this.exclusive(async () => {
+      const file = path.join(layer.dir, `${id}.md`)
+      const existing = await this.readEntry(layer, id)
+      if (!existing) return
+      await rm(file, { force: true })
+      const entries = await this.readLayer(layer)
+      await this.writeIndex(layer, entries)
+      this.changed(scope)
+    })
+  }
+
   /** Moves a project's entry to global memory, under its id there if that is free. */
   async moveToGlobal(project: string, id: string): Promise<MemoryEntry> {
     const from = this.layer({ layer: 'project', project })

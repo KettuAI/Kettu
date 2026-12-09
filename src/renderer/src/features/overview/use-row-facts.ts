@@ -3,28 +3,39 @@
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { SessionOutputs } from '@shared/agent-host'
+import { botChatOfSession, botSessionTitle } from '@shared/bots'
+import { toast } from '@renderer/components/ui/toast'
 import { openBotChat } from '@renderer/features/bots/open-bot-chat'
+import { openActiveRun } from '@renderer/features/routines/actions'
 import { backgroundText, hasNamedBackground } from '@renderer/features/sidebar/row-status'
 import { sessionPullRequests } from '@renderer/features/sidebar/session-prs'
 import { useOutputs } from '@renderer/features/sidebar/use-outputs'
 import { stepTitle, stepWord, workflowTitle } from '@renderer/features/tasks/model'
 import { basename } from '@renderer/lib/format'
+import { errorMessage } from '@renderer/lib/host'
 import { hostPath } from '@renderer/lib/host-paths'
 import { agentName } from '@renderer/stores/agents'
 import { useBotsStore } from '@renderer/stores/bots'
+import { useRoutinesStore } from '@renderer/stores/routines'
 import { sessionTitle } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
-import { openSession, openTask } from '@renderer/stores/view'
+import { openRoutine, openSession, openTask } from '@renderer/stores/view'
 import { useHostName, useNamesHosts } from '@renderer/stores/window-host'
 import {
+  formatOverviewSourceLabel,
   frontStep,
+  overviewRowSource,
   planSteps,
   replyLine,
+  resolveOverviewRowOpenAction,
   sessionBackground,
   taskSteps,
   type OverviewRow,
+  type OverviewRowSource,
   type OverviewStep,
 } from './model'
+
+export { formatOverviewSourceLabel }
 
 export type RowOutput =
   | { kind: 'artifact'; id: string; title: string }
@@ -32,6 +43,10 @@ export type RowOutput =
 
 export interface RowFacts {
   title: string
+  /** 来源标识（定时任务或 Bot），普通会话与工作流任务为 null。 */
+  source: OverviewRowSource | null
+  /** 面向 UI 展示的来源文案（例如「定时任务 · 每日巡检」或「Bot · 评审助手」）。 */
+  sourceText: string | null
   /** The project's folder name, or "No project". */
   project: string
   /** The workflow's name, or the agent's. */
@@ -53,14 +68,54 @@ const NO_SUMMARY = {
   updatedAt: 0,
 } as Parameters<typeof useOutputs>[0]
 
+/** 统一执行某条总览行的打开动作：支持任务、普通会话、定时任务实时运行会话与 Bot 会话一键直达。 */
+export function openOverviewRow(row: OverviewRow): void {
+  const action = resolveOverviewRowOpenAction(row, {
+    requestsById: useBotsStore.getState().requestsById,
+  })
+  switch (action.kind) {
+    case 'task':
+      openTask(action.taskId)
+      return
+    case 'session':
+      openSession(action.sessionId, action.projectPath)
+      return
+    case 'bot_chat':
+      openBotChat(action.botId, action.sessionId, action.entryId)
+      return
+    case 'routine_active_run':
+      void openActiveRun(action.routine).catch((error: unknown) => toast(errorMessage(error)))
+      return
+    case 'routine':
+      openRoutine(action.routineId)
+      return
+  }
+}
+
 /** A row's facts; a session's plan and what it made are read from its host. */
 export function useRowFacts(row: OverviewRow): RowFacts {
   const { t } = useTranslation('overview')
   const { t: tt } = useTranslation('tasks')
   const { t: ts } = useTranslation('sidebar')
+  const { t: tb } = useTranslation('bots')
+  const { t: tr } = useTranslation('routines')
   const namesHosts = useNamesHosts()
   const hostName = useHostName()
   const view = useTasksStore((s) => (row.kind === 'task' ? s.views[row.task.id] : undefined))
+  const botId =
+    row.kind === 'session'
+      ? (row.node.summary.bot?.botId ?? null)
+      : row.kind === 'routine'
+        ? (row.routine.botId ?? row.node?.summary.bot?.botId ?? null)
+        : null
+  const bot = useBotsStore((s) => (botId ? s.byId[botId] : undefined))
+  const fallbackRoutineId =
+    row.kind === 'session' && row.node.summary.origin === 'routine'
+      ? (row.node.summary.routine?.routineId ?? null)
+      : null
+  const fallbackRoutine = useRoutinesStore((s) =>
+    fallbackRoutineId ? s.byId[fallbackRoutineId] : undefined,
+  )
   const read = useSessionOutputs(row)
   return useMemo(() => {
     const host = namesHosts ? hostName(row.hostId) : null
@@ -82,6 +137,8 @@ export function useRowFacts(row: OverviewRow): RowFacts {
       }
       return {
         title: task.title,
+        source: null,
+        sourceText: null,
         project: basename(hostPath(task.projectPath)),
         by: workflowTitle(task, view),
         host,
@@ -95,9 +152,61 @@ export function useRowFacts(row: OverviewRow): RowFacts {
         outputs: [...documents.values()].reverse(),
         since: front?.startedAt ?? task.updatedAt,
         read: null,
-        open: () => openTask(task.id),
+        open: () => openOverviewRow(row),
       }
     }
+
+    if (row.kind === 'routine') {
+      const summary = row.node?.summary ?? null
+      const steps = planSteps(read, row.state)
+      const front = frontStep(steps)
+      const outputs: RowOutput[] = [
+        ...(summary
+          ? sessionPullRequests(summary).map((pr): RowOutput => ({
+              kind: 'pr',
+              url: pr.url,
+              number: pr.number,
+              sessionId: summary.id,
+            }))
+          : []),
+        ...(read?.artifacts ?? []).map((artifact): RowOutput => ({
+          kind: 'artifact',
+          id: artifact.id,
+          title: artifact.title,
+        })),
+      ]
+      const routineName = row.routine.name.trim() || tr('routine.untitled')
+      const sessionCustomTitle = summary?.title?.trim() || ''
+      const title = sessionCustomTitle || routineName
+      const source = overviewRowSource(row, {
+        ...(bot && botId ? { bots: { [botId]: bot } } : {}),
+      })
+      const sourceText = formatOverviewSourceLabel(source, title, (key, params) => t(key, params))
+      const project = summary
+        ? summary.scratch
+          ? ts('project.noProject')
+          : basename(hostPath(summary.projectPath))
+        : row.routine.projectPath
+          ? basename(hostPath(row.routine.projectPath))
+          : tr('routine.noProject')
+      const now =
+        row.run.status === 'starting' ? tr('state.starting') : (front?.name ?? t('now.working'))
+      return {
+        title,
+        source,
+        sourceText,
+        project,
+        by: agentName(summary?.agentId ?? row.routine.agentId, row.hostId),
+        host,
+        steps,
+        now,
+        outputs,
+        since: read?.turnStartedAt ?? row.run.startedAt ?? row.updatedAt,
+        read,
+        open: () => openOverviewRow(row),
+      }
+    }
+
     const { summary } = row.node
     const steps = planSteps(read, row.state)
     const front = frontStep(steps)
@@ -115,9 +224,13 @@ export function useRowFacts(row: OverviewRow): RowFacts {
       })),
     ]
     const background = row.state === 'waiting' ? sessionBackground(row.node) : null
+    const waitingCount =
+      summary.origin === 'bot_work' && (summary.directPermissionCount ?? 0) > 0
+        ? summary.directPermissionCount!
+        : Math.max(1, row.node.permissionCount)
     const now =
       row.state === 'you'
-        ? t('now.requests', { count: row.node.permissionCount })
+        ? t('now.requests', { count: waitingCount })
         : row.state === 'stopped'
           ? t('now.failed')
           : row.state === 'running'
@@ -127,9 +240,32 @@ export function useRowFacts(row: OverviewRow): RowFacts {
                 ? t('now.waiting', { work: backgroundText(ts, background) })
                 : t('now.waitingBackground')
               : (replyLine(read?.reply) ?? t('now.finished'))
+    const isBotMain = summary.origin === 'bot_main'
+    const isRoutine = summary.origin === 'routine'
+    const chat = isBotMain && bot ? botChatOfSession(bot, summary.id) : null
+    const rawBotTitle =
+      chat?.title || (chat?.kind === 'main' ? tb('chats.main') : sessionTitle(summary))
+    const title = isBotMain
+      ? botSessionTitle(summary.bot, rawBotTitle, bot?.name)
+      : isRoutine && !summary.title?.trim() && fallbackRoutine?.name?.trim()
+        ? fallbackRoutine.name.trim()
+        : sessionTitle(summary)
+    const source = overviewRowSource(row, {
+      ...(bot && botId ? { bots: { [botId]: bot } } : {}),
+      ...(fallbackRoutine && fallbackRoutineId
+        ? { routines: { [fallbackRoutineId]: fallbackRoutine } }
+        : {}),
+    })
+    const sourceText = formatOverviewSourceLabel(source, title, (key, params) => t(key, params))
     return {
-      title: sessionTitle(summary),
-      project: summary.scratch ? ts('project.noProject') : basename(hostPath(summary.projectPath)),
+      title,
+      source,
+      sourceText,
+      project: isBotMain
+        ? ''
+        : summary.scratch
+          ? ts('project.noProject')
+          : basename(hostPath(summary.projectPath)),
       by: agentName(summary.agentId, row.hostId),
       host,
       steps,
@@ -137,26 +273,33 @@ export function useRowFacts(row: OverviewRow): RowFacts {
       outputs,
       since: read?.turnStartedAt ?? summary.updatedAt,
       read,
-      open: () => {
-        if (summary.origin === 'bot_work' && row.state === 'you' && summary.bot?.botId) {
-          const botId = summary.bot.botId
-          const botsState = useBotsStore.getState()
-          const bot = botsState.byId[botId]
-          const req = Object.values(botsState.requestsById).find((r) => r.sessionId === summary.id)
-          openBotChat(
-            botId,
-            req?.escalatedSessionId ?? bot?.mainSessionId ?? null,
-            req?.escalatedEntryId ?? null,
-          )
-          return
-        }
-        openSession(summary.id, summary.projectPath)
-      },
+      open: () => openOverviewRow(row),
     }
-  }, [row, view, read, namesHosts, hostName, t, tt, ts])
+  }, [
+    row,
+    view,
+    bot,
+    botId,
+    fallbackRoutine,
+    fallbackRoutineId,
+    read,
+    namesHosts,
+    hostName,
+    t,
+    tt,
+    ts,
+    tb,
+    tr,
+  ])
 }
 
 function useSessionOutputs(row: OverviewRow): SessionOutputs | null {
-  const outputs = useOutputs(row.kind === 'session' ? row.node.summary : NO_SUMMARY)
-  return row.kind === 'session' ? outputs : null
+  const summary =
+    row.kind === 'session'
+      ? row.node.summary
+      : row.kind === 'routine' && row.node
+        ? row.node.summary
+        : NO_SUMMARY
+  const outputs = useOutputs(summary)
+  return summary === NO_SUMMARY ? null : outputs
 }

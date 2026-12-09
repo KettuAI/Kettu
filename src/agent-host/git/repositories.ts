@@ -71,12 +71,18 @@ export async function readRepositorySummary(exec: Exec, root: string): Promise<G
   }
 }
 
+export interface RepositorySummaryReader {
+  (targets: readonly RepositoryTarget[]): Promise<RepositorySummary[]>
+  /** 清除指定仓库根路径的摘要缓存，确保显式刷新或写操作后立即可读到最新状态。 */
+  invalidate: (root: string) => void
+}
+
 /** Summaries of the targets, in their order, each read again once it is a few seconds old. */
 export function createRepositorySummaries(
   exec: Exec,
   now: () => number,
   keyOf: (root: string) => string,
-): (targets: readonly RepositoryTarget[]) => Promise<RepositorySummary[]> {
+): RepositorySummaryReader {
   const cache = new Map<string, { at: number; value: GitPart }>()
   const loads = new Map<string, Promise<GitPart>>()
 
@@ -103,11 +109,17 @@ export function createRepositorySummaries(
     return load
   }
 
-  return (targets) =>
+  const summarize = ((targets: readonly RepositoryTarget[]) =>
     mapLimit(targets, SUMMARY_CONCURRENCY, async (target) => ({
       root: target.root,
       name: target.name,
       source: target.source,
       ...(await read(target.root)),
-    }))
+    }))) as RepositorySummaryReader
+
+  summarize.invalidate = (root: string) => {
+    cache.delete(keyOf(root))
+  }
+
+  return summarize
 }

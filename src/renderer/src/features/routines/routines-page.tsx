@@ -48,7 +48,7 @@ import { agentName } from '@renderer/stores/agents'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { clearNewRoutineDraft, useRoutinesStore } from '@renderer/stores/routines'
-import { openRoutine, returnedTo, useViewStore } from '@renderer/stores/view'
+import { ONLINE_HOSTS, openRoutine, returnedTo, useViewStore } from '@renderer/stores/view'
 import { useHostName, useNamesHosts } from '@renderer/stores/window-host'
 import { duplicateRoutine, openActiveRun } from './actions'
 import { DeleteRoutineDialog } from './delete-routine-dialog'
@@ -80,6 +80,7 @@ let listScrollTop = 0
 export default function RoutinesPage() {
   const { t } = useTranslation('routines')
   const { routines, read, hostId, away } = useWindowRoutines()
+  const hostFilter = useViewStore((s) => s.hostFilter)
   const namesHosts = useNamesHosts()
   const hostName = useHostName()
   const resetSeq = useViewStore((s) => s.sidebarResetSeq.routines)
@@ -229,7 +230,11 @@ export default function RoutinesPage() {
               {!namesHosts
                 ? t('page.description')
                 : hostId === undefined
-                  ? t('page.descriptionAll')
+                  ? t(
+                      hostFilter === ONLINE_HOSTS
+                        ? 'page.descriptionOnline'
+                        : 'page.descriptionAll',
+                    )
                   : hostId === null
                     ? t(isMac ? 'page.descriptionThisMac' : 'page.descriptionThisComputer')
                     : t('page.descriptionOn', { host: hostName(hostId) })}

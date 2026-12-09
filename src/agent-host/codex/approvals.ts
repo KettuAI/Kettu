@@ -620,8 +620,28 @@ export function elicitationApproval(
     { id: 'decline', name: t('codex.approval.decline'), kind: 'reject_once' },
     { id: 'dismiss', name: t('codex.approval.dismiss'), kind: 'reject_once' },
   ])
+  const mcpRawInput =
+    meta && 'tool_arguments' in meta
+      ? meta.tool_arguments
+      : meta && 'arguments' in meta
+        ? meta.arguments
+        : undefined
   return {
-    request: { toolCallId, toolEntryId: entryId, output: out, options },
+    request: {
+      toolCallId,
+      toolEntryId: entryId,
+      output: out,
+      options,
+      ...(mcpToolApproval && toolName
+        ? {
+            mcpTool: {
+              server,
+              tool: toolName,
+              ...(mcpRawInput !== undefined ? { rawInput: mcpRawInput } : {}),
+            },
+          }
+        : {}),
+    },
     respond: (answer) => {
       if (answer === 'cancelled') {
         return {

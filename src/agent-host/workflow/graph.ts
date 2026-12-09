@@ -51,6 +51,7 @@ export function sameFlow(a: Workflow, b: Workflow): boolean {
         step.by,
         step.handIn,
         step.youReview,
+        Boolean(step.interactive),
         step.reviewOf,
         step.outcomes.map((o) => [o.name, o.to, o.end, o.limit]),
       ]),

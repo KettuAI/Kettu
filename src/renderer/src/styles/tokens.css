@@ -69,7 +69,7 @@
     0 0 0 0.5px rgb(0 0 0 / 6%), 0 1px 1px -1px rgb(0 0 0 / 10%), 0 1px 2px 0 rgb(0 0 0 / 5%);
   --thread-float-shadow: 0 0 0 0.5px rgb(0 0 0 / 10%), 0 6px 16px -6px rgb(0 0 0 / 20%);
   --thread-pill-shadow: 0 6px 16px -6px rgb(0 0 0 / 30%);
-  /* The first Cmd+Q's HUD: dark glass in every mode, its countdown the dark mode's control blue. */
+  /* The first Mod+Q's HUD: dark glass in every mode, its countdown the dark mode's control blue. */
   --hud-bg: rgb(30 30 32 / 78%);
   --hud-edge: transparent;
   --hud-shadow: inset 0 0 0 0.5px var(--hud-edge), 0 12px 32px -8px rgb(0 0 0 / 35%);
@@ -176,8 +176,8 @@
   --bot-avatar-plum-bg: #f5effa;
   --bot-avatar-plum-fg: #6b3d96;
   /* Bot Tasks bottom not-done dock surface, scrim and upward sheet shadow. */
-  --bot-dock-bg: #fafafa;
-  --bot-dock-bg-hover: #f3f3f5;
+  --bot-dock-bg: color-mix(in srgb, var(--bg-subtle) 45%, var(--bg-app));
+  --bot-dock-bg-hover: color-mix(in srgb, var(--bg-subtle) 92%, var(--bg-app));
   --bot-dock-scrim: rgb(0 0 0 / 5%);
   --bot-dock-shadow: 0 -8px 22px rgb(0 0 0 / 7%), 0 -1px 0 var(--border-default);
   /* The paper each origami Bot avatar is folded from, one per palette, and the fixed paints its
@@ -1044,8 +1044,8 @@
     --bot-avatar-cyan-fg: #72cfe0;
     --bot-avatar-plum-bg: #2c2136;
     --bot-avatar-plum-fg: #cca2f0;
-    --bot-dock-bg: #19191c;
-    --bot-dock-bg-hover: #202024;
+    --bot-dock-bg: color-mix(in srgb, var(--bg-surface) 38%, var(--bg-app));
+    --bot-dock-bg-hover: color-mix(in srgb, var(--bg-surface) 92%, var(--bg-app));
     --bot-dock-scrim: rgb(0 0 0 / 32%);
     --bot-dock-shadow: 0 -10px 28px rgb(0 0 0 / 48%), 0 -1px 0 var(--border-default);
     --brand-kettu-tile: linear-gradient(180deg, #ff7a3d, #e8540f);
@@ -1607,8 +1607,8 @@
   --bot-avatar-cyan-fg: #72cfe0;
   --bot-avatar-plum-bg: #2c2136;
   --bot-avatar-plum-fg: #cca2f0;
-  --bot-dock-bg: #19191c;
-  --bot-dock-bg-hover: #202024;
+  --bot-dock-bg: color-mix(in srgb, var(--bg-surface) 38%, var(--bg-app));
+  --bot-dock-bg-hover: color-mix(in srgb, var(--bg-surface) 92%, var(--bg-app));
   --bot-dock-scrim: rgb(0 0 0 / 32%);
   --bot-dock-shadow: 0 -10px 28px rgb(0 0 0 / 48%), 0 -1px 0 var(--border-default);
   --brand-kettu-tile: linear-gradient(180deg, #ff7a3d, #e8540f);
@@ -2192,6 +2192,21 @@
   --segment-icon: var(--icon-default);
   --segment-wash: var(--bg-hover);
   --segment-fill: var(--bg-selected);
+
+  --bot-dock-bg: light-dark(
+    color-mix(in srgb, var(--bg-subtle) 48%, var(--bg-app)),
+    color-mix(in srgb, var(--bg-surface) 45%, var(--bg-app))
+  );
+  --bot-dock-bg-hover: light-dark(
+    var(--bg-subtle),
+    color-mix(in srgb, var(--bg-surface) 92%, var(--bg-app))
+  );
+  --bot-dock-scrim: light-dark(
+    color-mix(in srgb, var(--scrim) 24%, transparent),
+    color-mix(in srgb, var(--scrim) 64%, transparent)
+  );
+  --bot-dock-shadow:
+    0 -8px 22px light-dark(rgb(0 0 0 / 7%), rgb(0 0 0 / 48%)), 0 -1px 0 var(--border-default);
 }
 
 /* Roles built from the tokens above. They sit on every theme scope, so a subtree with a theme of
@@ -2434,4 +2449,35 @@
   --elevation-sm: var(--elevation-card);
   --elevation-md: var(--elevation-popover);
   --elevation-lg: var(--elevation-popover);
+
+  /* Simulated OS system bar backgrounds for Settings › Appearance tray/menu bar icon preview. */
+  --tray-bar-win-navy: linear-gradient(180deg, #0f3c86 0%, #0b2f6c 100%);
+  --tray-bar-win-light: linear-gradient(180deg, #f3f6fb 0%, #eaeff7 100%);
+  --tray-bar-win-dark: linear-gradient(180deg, #202124 0%, #1a1b1e 100%);
+  --tray-bar-win-mica: linear-gradient(90deg, #1a3356 0%, #265573 45%, #3c4f76 75%, #1d3452 100%);
+  --tray-bar-mac-light: linear-gradient(90deg, #dfe8f2 0%, #eaeef5 50%, #e6e2ec 100%);
+  --tray-bar-mac-dark: linear-gradient(90deg, #1f232b 0%, #262932 50%, #21232b 100%);
+  --tray-bar-mac-color: linear-gradient(90deg, #12354a 0%, #1a5968 48%, #2b6f6a 82%, #1b4757 100%);
+  --tray-bar-mac-notch: #080809;
+  --tray-bar-lin-gnome: #141416;
+  --tray-bar-lin-kde: #eff0f1;
+  --tray-bar-ink-dark: rgb(255 255 255 / 92%);
+  --tray-bar-ink-dark-muted: rgb(255 255 255 / 72%);
+  --tray-bar-ink-light: rgb(20 20 22 / 88%);
+  --tray-bar-ink-light-muted: rgb(20 20 22 / 60%);
+  --tray-bar-line-dark: rgb(255 255 255 / 12%);
+  --tray-bar-line-light: rgb(0 0 0 / 12%);
+  --tray-bar-focus-dark: rgb(255 255 255 / 15%);
+  --tray-bar-focus-dark-ring: rgb(255 255 255 / 24%);
+  --tray-bar-focus-light: rgb(0 0 0 / 8%);
+  --tray-bar-focus-light-ring: rgb(0 0 0 / 15%);
+  --tray-stage-light: #eef2f6;
+  --tray-stage-dark: #182338;
+  --tray-edge-light: rgb(255 255 255 / 38%);
+  --tray-edge-dark: rgb(0 0 0 / 20%);
+  --tray-swatch-ring: rgb(0 0 0 / 15%);
+  --tray-notch-bg: #000000;
+  --tray-notch-cam: #1a2433;
+  --tray-sibling-ok: #2bb656;
+  --tray-sibling-ok-inner: #e8f9ee;
 }

@@ -601,6 +601,7 @@
 /* The Pages card. */
 .k-pages {
   display: flex;
+  flex: 1;
   flex-direction: column;
   min-height: 0;
   height: 100%;
@@ -630,6 +631,31 @@
   padding: 0 6px 30px;
   /* The list fades out at its foot, where more rows wait; the last row clears it at the end. */
   mask-image: linear-gradient(var(--text-primary) calc(100% - 36px), transparent);
+}
+.k-pages:has(> .k-pages__foot) .k-pages__tree {
+  padding-bottom: 18px;
+}
+.k-pages__foot {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  height: 34px;
+  padding: 0 11px;
+  border-top: var(--hairline) solid var(--border-subtle);
+  font-size: 11.5px;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+.k-pages__foot kbd {
+  padding: 0 4px;
+  border-radius: 4px;
+  background: var(--bg-subtle);
+  font: 500 11px/16px var(--font-sans);
+  color: var(--text-secondary);
+}
+.k-pages__foot-sp {
+  flex: 1;
 }
 .k-pages__tree .ui-tvc {
   --ui-tvc-h: 30px;

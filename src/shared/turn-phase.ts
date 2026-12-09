@@ -89,7 +89,22 @@ export function turnPhase(state: ThreadState | null | undefined): TurnPhase {
     if (entry.kind === 'decision' && entry.blocking && entry.status === 'waiting' && !tools) {
       return WORKING
     }
-    if (QUIET.has(entry.kind) || entry.kind === 'genui' || entry.kind === 'decision') continue
+    if (
+      entry.kind === 'file_access' &&
+      entry.source === 'tool' &&
+      entry.outcome === null &&
+      !tools
+    ) {
+      return WORKING
+    }
+    if (
+      QUIET.has(entry.kind) ||
+      entry.kind === 'genui' ||
+      entry.kind === 'decision' ||
+      entry.kind === 'file_access'
+    ) {
+      continue
+    }
     if (tools) break
     if (entry.kind === 'thought') return entry.streaming ? { phase: 'thinking', count: 1 } : WORKING
     if (entry.kind === 'agent') return entry.streaming ? { phase: 'writing', count: 1 } : WORKING
@@ -123,7 +138,17 @@ export function writingEntryId(state: ThreadState | null | undefined): string | 
     // A blocking GenUI card waits for the user, so TurnStatus owns the indicator.
     if (entry.kind === 'genui' && entry.status === 'waiting') return null
     if (entry.kind === 'decision' && entry.blocking && entry.status === 'waiting') return null
-    if (QUIET.has(entry.kind) || entry.kind === 'genui' || entry.kind === 'decision') continue
+    if (entry.kind === 'file_access' && entry.source === 'tool' && entry.outcome === null) {
+      return null
+    }
+    if (
+      QUIET.has(entry.kind) ||
+      entry.kind === 'genui' ||
+      entry.kind === 'decision' ||
+      entry.kind === 'file_access'
+    ) {
+      continue
+    }
     return entry.kind === 'agent' && entry.streaming ? entry.id : null
   }
   return null

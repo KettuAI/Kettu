@@ -1,10 +1,13 @@
 // Pure display helpers for sidebar persistent Bot rows.
 
 import type { TFunction } from 'i18next'
+import { isActivelyRunning, type SessionSummary } from '@shared/agent-host'
 import {
   botChannelConnection,
+  botChatOfSession,
   channelModeOf,
   type BotChannelView,
+  type BotRequest,
   type BotView,
 } from '@shared/bots'
 import {
@@ -12,6 +15,7 @@ import {
   isBotBoundToChannel,
   type BotChannelGraceMap,
 } from '@renderer/stores/bots'
+import { botsGroupKey } from '@renderer/stores/view'
 
 export interface BotSidebarSubtitle {
   text: string
@@ -145,4 +149,134 @@ export function botSidebarSubtitle(
     text: `${t('sidebar.subReady')} · @${bot.handle}`,
     tone: 'muted',
   }
+}
+
+/** 多机「全部电脑」视图下某台主机顶部 Bot 分区的展示状态。 */
+export interface HostBotsSectionState {
+  /** 是否显示该主机的 Bot 分区（至少存在 1 个 Bot 时显示）。 */
+  visible: boolean
+  /** 该主机上的 Bot 总数。 */
+  count: number
+  /** 复用的按主机隔离折叠持久化键。 */
+  foldKey: string
+  /** 当前分组标题是否展开。 */
+  open: boolean
+  /** 分组标题文本（如中文 `Bot (2)`、英文 `Bots (2)`）。 */
+  title: string
+  /** 是否展示下方 Bot 卡片列表及分隔间距。 */
+  showList: boolean
+}
+
+/**
+ * 解析多机「全部电脑」视图下指定主机顶部 Bot 分区的显示状态：
+ * 无 Bot 时不渲染；有 Bot 时渲染「Bot (N)」可折叠标题，收起后仅保留单行释放项目与会话空间。
+ */
+export function resolveHostBotsSection(params: {
+  hostId: string | null
+  botCount: number
+  open: boolean
+  formatTitle: (count: number) => string
+}): HostBotsSectionState {
+  const count = Math.max(0, params.botCount)
+  const visible = count > 0
+  return {
+    visible,
+    count,
+    foldKey: botsGroupKey(params.hostId),
+    open: params.open,
+    title: visible ? params.formatTitle(count) : '',
+    showList: visible && params.open,
+  }
+}
+
+/** 单个主机下 Bot 分区的实时运行统计结果。 */
+export interface HostBotsRunningSummary {
+  /** 当前正在运行中的 Bot 会话/任务总数（按会话 ID 去重，不含排队与等待审批）。 */
+  runningSessions: number
+  /** 当前至少有一个运行中会话/任务的 Bot 数量。 */
+  runningBots: number
+}
+
+/** 判断某条会话摘要是否正在主动执行（不含归档与审批等待态）。 */
+function isSessionActivelyExecuting(summary: SessionSummary): boolean {
+  if (summary.archivedAt !== null) return false
+  if (summary.status === 'awaiting_permission') return false
+  if (summary.origin === 'bot_work' && (summary.directPermissionCount ?? 0) > 0) return false
+  if (summary.origin !== 'bot_work' && summary.permissionCount > 0) return false
+  return isActivelyRunning(summary) || summary.status === 'starting'
+}
+
+/**
+ * 收集单个 Bot 当前真正运行中的去重键集合（覆盖 `bot_work`、未归档开放 `bot_main`、
+ * 绑定该 Bot 的运行中 `routine` 会话以及尚未产出会话摘要的 `running`/`received` 请求）。
+ */
+function collectBotRunningKeys(
+  bot: BotView,
+  sessionsById: Record<string, SessionSummary>,
+  requests: readonly BotRequest[],
+): Set<string> {
+  const keys = new Set<string>()
+  for (const summary of Object.values(sessionsById)) {
+    if (summary.bot?.botId !== bot.id) continue
+    if (!isSessionActivelyExecuting(summary)) continue
+    if (summary.origin === 'bot_main') {
+      const chat = botChatOfSession(bot, summary.id)
+      if (chat?.archived) continue
+    } else if (summary.origin !== 'bot_work' && summary.origin !== 'routine') {
+      continue
+    }
+    keys.add(`session:${summary.id}`)
+  }
+
+  for (const req of requests) {
+    if (req.botId !== bot.id || req.archivedAt !== null || req.supersededBy) continue
+    if (req.status !== 'running' && req.status !== 'received') continue
+    if (req.sessionId) {
+      const summary = sessionsById[req.sessionId]
+      // 若实时会话已同步到本地且已退出运行或转为等待审批，以会话权威状态为准，避免残留虚高计数。
+      if (summary && !isSessionActivelyExecuting(summary)) continue
+      keys.add(`session:${req.sessionId}`)
+    } else {
+      keys.add(`request:${req.id}`)
+    }
+  }
+
+  if (keys.size === 0 && !bot.paused && bot.status === 'running') {
+    keys.add(`bot:${bot.id}`)
+  }
+  return keys
+}
+
+/** 计算单个 Bot 当前正在运行中的对话与工作会话数量（主机离线时归零）。 */
+export function countBotRunningSessions(
+  bot: BotView,
+  sessionsById: Record<string, SessionSummary>,
+  requests: readonly BotRequest[],
+  away = false,
+): number {
+  if (away) return 0
+  return collectBotRunningKeys(bot, sessionsById, requests).size
+}
+
+/** 汇总某台主机（单机或远端）下全部 Bot 的实时运行会话数与活跃 Bot 数，跨 Bot 按会话 ID 去重。 */
+export function countHostRunningBots(params: {
+  bots: readonly BotView[]
+  sessionsById: Record<string, SessionSummary>
+  requestsById: Record<string, BotRequest>
+  away?: boolean
+}): HostBotsRunningSummary {
+  if (params.away || params.bots.length === 0) {
+    return { runningSessions: 0, runningBots: 0 }
+  }
+  const allRequests = Object.values(params.requestsById)
+  const uniqueKeys = new Set<string>()
+  let runningBots = 0
+  for (const bot of params.bots) {
+    const keys = collectBotRunningKeys(bot, params.sessionsById, allRequests)
+    if (keys.size > 0) {
+      runningBots++
+      for (const key of keys) uniqueKeys.add(key)
+    }
+  }
+  return { runningSessions: uniqueKeys.size, runningBots }
 }

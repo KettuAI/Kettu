@@ -65,7 +65,8 @@
     "chooseMcpbFile": "选择本地 MCP 包（.mcpb）",
     "chooseEditor": "选择编辑器",
     "chooseSshKey": "选择 SSH 密钥文件",
-    "chooseInboxDir": "选择文件收件箱接收目录"
+    "chooseInboxDir": "选择文件收件箱接收目录",
+    "chooseScratchRoot": "选择无项目会话根目录"
   },
   "quit": {
     "titleQuit": "退出 {{name}}？",
@@ -332,7 +333,17 @@
     "repeatedSkill": "已经有一个叫“{{name}}”的 Skill",
     "pluginItem": "“{{name}}”是随插件装上的，只能随插件一起移除。请移除这个插件。",
     "pluginItemAdded": "“{{name}}”只能由插件添加",
-    "agentName": "智能体的名字要在 1 到 {{max}} 个字符之间"
+    "agentName": "智能体的名字要在 1 到 {{max}} 个字符之间",
+    "scratchRoot": {
+      "empty": "无项目会话默认目录必须是有效的绝对路径。",
+      "control": "无项目会话默认目录路径不能包含控制字符。",
+      "relative": "无项目会话默认目录必须使用绝对路径。",
+      "traversal": "无项目会话默认目录不能包含“..”相对穿越路径。",
+      "systemRoot": "不能将系统根目录（/）设为无项目会话默认目录，请选择专用子目录。",
+      "driveRoot": "不能将磁盘或共享根目录（如 C:\\）设为无项目会话默认目录，请选择专用子目录。",
+      "homeRoot": "不能将用户主目录根路径设为无项目会话默认目录，请选择其下的子目录。",
+      "notDirectory": "所选路径不是文件夹，请选择有效的目录路径。"
+    }
   },
   "signIns": {
     "tookTooLong": "读取浏览器花的时间太长了",
@@ -343,5 +354,9 @@
     "noTrash": "这台电脑没有 Kettu 能用的回收站。",
     "noAccount": "后台服务用不了 Kettu 账号。",
     "notSignedIn": "后台服务没有登录 Kettu 账号。"
+  },
+  "fileAccess": {
+    "openTitle": "允许 Kettu 读取这个文件",
+    "openButton": "允许"
   }
 }

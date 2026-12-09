@@ -2,14 +2,16 @@ import { useEffect, useId, type ReactNode } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import { springs } from '@renderer/lib/motion'
+import { platform } from '@renderer/lib/platform'
 import { useOverlayStore } from '@renderer/stores/overlays'
-import { useQuitHintStore, type QuitHintShown } from '@renderer/stores/quit-hint'
+import { quitHintKeys, useQuitHintStore, type QuitHintShown } from '@renderer/stores/quit-hint'
 
-/** The first Cmd+Q's hint in the middle of the window, its Q key running out with the time left. */
+/** The first Mod+Q's hint in the middle of the window, its Q key running out with the time left. */
 export function QuitHint() {
   const { t } = useTranslation('updates')
   const shown = useQuitHintStore((s) => s.shown)
   const id = useId()
+  const { caps, label } = quitHintKeys(platform)
   // It can cover the browser pane's native view, as a toast can, without holding sidebar peek.
   useEffect(() => {
     useOverlayStore.getState().set(id, shown !== null, { passive: true })
@@ -28,10 +30,17 @@ export function QuitHint() {
             transition={springs.card}
             className="grid justify-items-center gap-2.5 rounded-2xl bg-hud px-6 pt-4.5 pb-3.5 shadow-hud backdrop-blur-xl backdrop-saturate-150"
           >
-            <span className="sr-only">{t('quit.pressAgain')}</span>
+            <span className="sr-only">{t('quit.pressAgain', { shortcut: label })}</span>
             <span aria-hidden className="flex gap-1.5">
-              <Key>⌘</Key>
-              <Key countdown={shown}>Q</Key>
+              {caps.map((cap, index) => (
+                <Key
+                  key={cap}
+                  wide={cap.length > 1}
+                  countdown={index === caps.length - 1 ? shown : undefined}
+                >
+                  {cap}
+                </Key>
+              ))}
             </span>
             <span aria-hidden className="text-label font-medium text-hud-text">
               {t('quit.again')}
@@ -43,9 +52,19 @@ export function QuitHint() {
   )
 }
 
-function Key({ children, countdown }: { children: ReactNode; countdown?: QuitHintShown }) {
+function Key({
+  children,
+  countdown,
+  wide = false,
+}: {
+  children: ReactNode
+  countdown?: QuitHintShown
+  wide?: boolean
+}) {
   return (
-    <kbd className="relative isolate grid h-9.5 min-w-9.5 place-items-center overflow-hidden rounded-xl bg-hud-key px-2.5 font-sans text-lg font-medium text-hud-ink shadow-hud-key">
+    <kbd
+      className={`relative isolate grid h-9.5 min-w-9.5 place-items-center overflow-hidden rounded-xl bg-hud-key font-sans font-medium text-hud-ink shadow-hud-key ${wide ? 'px-3 text-base' : 'px-2.5 text-lg'}`}
+    >
       {countdown && (
         <span
           className="absolute inset-0 -z-10 origin-right animate-run-out bg-hud-countdown motion-reduce:[animation-timing-function:step-end]"

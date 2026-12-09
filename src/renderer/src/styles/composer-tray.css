@@ -225,6 +225,35 @@ button.ks-row:focus-visible {
 .ks-tray-btn--danger:hover {
   background: color-mix(in srgb, var(--danger) 16%, transparent);
 }
+.ks-tray-btn--ssh-open {
+  background: color-mix(in srgb, var(--switch-on) 12%, transparent);
+  color: var(--switch-on);
+}
+.ks-tray-btn--ssh-open:hover {
+  background: color-mix(in srgb, var(--switch-on) 20%, transparent);
+}
+.ks-row__mark--ssh-forward {
+  color: var(--switch-on);
+}
+.ks-ssh-fwd__map {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ui-ccc-muted);
+}
+.ks-ssh-fwd__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--switch-on);
+}
+.ks-ssh-forwards-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 220px;
+  overflow-y: auto;
+}
 .ks-ibtn {
   display: grid;
   place-items: center;

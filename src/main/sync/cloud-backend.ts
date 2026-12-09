@@ -46,13 +46,17 @@ export class SyncBackendError extends Error {
 }
 
 export interface KettuCloudSyncBackendOptions {
+  /** 可选自定义后端 ID（默认 `'kettu-cloud'`；自建 Relay 使用 `'own-relay'`）。 */
+  id?: string
   /** 账号服务基地址，默认 `https://www.kettu.sh`。 */
   accountUrl?: string
-  /** 动态获取当前有效的 OAuth Bearer access token。 */
+  /** 可选直接指定同步 API 基地址（如自建 Relay 的 `${ownRelayUrl}/v1/sync`），覆盖 `accountUrl`。 */
+  syncBaseUrl?: string
+  /** 动态获取当前有效的 Bearer Token（官方云 OAuth Access Token 或自建 Relay Access Key）。 */
   getAccessToken: () => Promise<string | null>
   /** 当前安装设备的稳定标识，随写请求透传至 `X-Sync-Device-Id`。 */
   deviceId?: string
-  /** 可注入自定义 fetch 以便测试与代理适配。 */
+  /** 可注入自定义 fetch 以便测试、代理或自签证书 TLS Pin 校验适配。 */
   fetch?: typeof fetch
   timeoutMs?: number
 }
@@ -109,14 +113,19 @@ function toFetchBody(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
 }
 
 export class KettuCloudSyncBackend implements SyncStorageBackend {
-  readonly id = 'kettu-cloud'
+  readonly id: string
   private readonly syncBaseUrl: string
   private readonly fetchImpl: typeof fetch
   private readonly timeoutMs: number
 
   constructor(private readonly options: KettuCloudSyncBackendOptions) {
-    const base = (options.accountUrl ?? ACCOUNT_URL).replace(/\/+$/, '')
-    this.syncBaseUrl = `${base}/api/v1/sync`
+    this.id = options.id ?? 'kettu-cloud'
+    if (options.syncBaseUrl) {
+      this.syncBaseUrl = options.syncBaseUrl.replace(/\/+$/, '')
+    } else {
+      const base = (options.accountUrl ?? ACCOUNT_URL).replace(/\/+$/, '')
+      this.syncBaseUrl = `${base}/api/v1/sync`
+    }
     this.fetchImpl = options.fetch ?? fetch
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
   }

@@ -4,7 +4,10 @@
 
 import type { AgentId, HarnessId } from './agents'
 import type { Bot, BotAvatar } from './bots'
+import type { MemorySource } from './memory'
 import type { InstalledKettuPlugin, PluginSettingValue } from './plugins'
+import type { ProjectIcon } from './project-icon'
+import type { ProjectScript } from './project-scripts'
 import type {
   ModelPrice,
   ModelProvider,
@@ -30,6 +33,10 @@ export type SyncUnavailableScope =
   | 'optional.botPersonas'
   | 'optional.routines'
   | 'optional.modelProviders'
+  | 'memory'
+  | 'tasksBoard'
+  | 'secrets.marketKeys'
+  | 'secrets.ssh'
 
 /** 自建纯文本 Skill 目录中的单个文件读取输入。 */
 export interface HostSyncCustomSkillFile {
@@ -162,19 +169,45 @@ export interface HostSyncModelProviderItem {
   needsCredentials: boolean
 }
 
-/** agent-host 返回给主进程的 5 域真实状态快照。 */
+/** 跨机可移植记忆条目（Global / Project / Bot 三层，项目层以仓库或目录名索引，不含本机绝对路径）。 */
+export interface HostSyncMemoryEntry {
+  kind: 'memory'
+  layer: 'global' | 'project' | 'bot'
+  id: string
+  projectKey?: string | null
+  botId?: string | null
+  title: string
+  description: string
+  body: string
+  source: MemorySource
+  updatedAt: number
+}
+
+/** 跨机可移植项目元数据与看板排序摘要（不含本机绝对路径）。 */
+export interface HostSyncProjectMetaItem {
+  kind: 'project_meta'
+  key: string
+  name: string
+  icon?: ProjectIcon | null
+  scripts?: ProjectScript[]
+  pinnedAt?: number | null
+}
+
+/** agent-host 返回给主进程的真实状态快照。 */
 export interface HostSyncSnapshot {
   plugins: HostSyncInstalledPlugin[]
   customSkills: HostSyncCustomSkillInput[]
   botPersonas: HostSyncBotPersonaSnapshot[]
   routines: Routine[]
   modelProviders: ModelProvider[]
+  memories?: HostSyncMemoryEntry[]
+  projectMetas?: HostSyncProjectMetaItem[]
   /** 单模块读取失败导致暂时不可用的子域列表，避免被误判为本机已删除。 */
   unavailableScopes: SyncUnavailableScope[]
   warnings: string[]
 }
 
-/** 主进程下发给 agent-host 执行的 5 域同步应用请求。 */
+/** 主进程下发给 agent-host 执行的同步应用请求。 */
 export interface HostSyncApplyRequest {
   customSkillUpserts?: HostSyncCustomSkillItem[]
   customSkillDeletes?: string[]
@@ -188,6 +221,14 @@ export interface HostSyncApplyRequest {
   routineDeletes?: string[]
   providerUpserts?: HostSyncModelProviderItem[]
   providerDeletes?: string[]
+  memoryUpserts?: HostSyncMemoryEntry[]
+  memoryDeletes?: Array<{
+    layer: 'global' | 'project' | 'bot'
+    id: string
+    projectKey?: string | null
+    botId?: string | null
+  }>
+  projectMetaUpserts?: HostSyncProjectMetaItem[]
 }
 
 /** 自建纯文本 Skill 成功落盘到本机托管目录后的元数据回执。 */

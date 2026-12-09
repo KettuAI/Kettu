@@ -558,6 +558,8 @@
   },
   "hosts": {
     "all": "全部电脑",
+    "online": "在线电脑",
+    "onlineCount": "在线电脑 ({{count}})",
     "thisComputer": "本机",
     "unknown": "另一台电脑",
     "empty": "这台电脑上还没有会话。",
@@ -580,6 +582,8 @@
     "hostLine_one": "{{route}} · {{count}} 个会话",
     "hostLine_other": "{{route}} · {{count}} 个会话",
     "allHostsLine": "同时显示 {{count}} 台电脑",
+    "onlineHostsLine": "自动过滤离线电脑",
+    "onlineHostsTooltip": "{{label}}：{{names}}",
     "addHost": "添加电脑…",
     "limits": "套餐限额",
     "limitUsed": "{{window}}：已用 {{percent}}%",

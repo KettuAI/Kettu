@@ -1,5 +1,5 @@
 // A Bot's grants as rows of a settings card, and the popover that adds more: shared by New Bot
-// and the Grants page of Manage.
+// and the Access section of Bot Settings.
 
 import { useMemo, useRef, useState, type ReactNode } from 'react'
 import {
@@ -9,6 +9,7 @@ import {
   ComputerIcon,
   Folder01Icon,
   FolderAddIcon,
+  LaptopIcon,
   Search01Icon,
   ServerStack02Icon,
   Tick02Icon,
@@ -28,12 +29,16 @@ import type { Platform } from '@shared/platform'
 import type { ManagedSshServer } from '@shared/ssh-vault'
 import { Dropdown, Icon, Popover } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
+import { toast } from '@renderer/components/ui/toast'
+import { HostFolderDialog } from '@renderer/features/session/new-session/host-folder-dialog'
 import { Pill, Segmented } from '@renderer/features/settings/controls'
 import { openHostSettingsItem } from '@renderer/features/settings/host-sections'
 import { errorMessage } from '@renderer/lib/host'
+import { hostPath } from '@renderer/lib/host-paths'
 import { isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { useBotsStore } from '@renderer/stores/bots'
+import { otherHosts, useHostsStore } from '@renderer/stores/hosts'
 import { platformName, useLevelWords } from './bot-page-model'
 
 function hostOf(targets: readonly BotHostTarget[], hostId: string | null) {
@@ -50,6 +55,14 @@ function hostNameOf(
 
 /** Whether `grant` names the same resource as `other`. */
 function sameResource(grant: BotGrant, other: BotGrant, platform: Platform): boolean {
+  if (grant.kind === 'mcp_tool' || other.kind === 'mcp_tool') {
+    return (
+      grant.kind === 'mcp_tool' &&
+      other.kind === 'mcp_tool' &&
+      grant.server === other.server &&
+      grant.tool === other.tool
+    )
+  }
   if (grant.kind === 'ssh' || other.kind === 'ssh') {
     return grant.kind === 'ssh' && other.kind === 'ssh' && grant.serverId === other.serverId
   }
@@ -136,6 +149,7 @@ export function GrantRow({
 }) {
   const { t } = useTranslation('bots')
   const words = useLevelWords()
+  if (grant.kind === 'mcp_tool') return null
   let icon = Folder01Icon
   let name: string
   let line: string
@@ -220,9 +234,16 @@ export function GrantRow({
 
 type Tab = 'projects' | 'ssh'
 
+interface RemoteFolderBrowseTarget {
+  hostId: string
+  hostName: string
+  platform: Platform
+  level: BotGrantLevel
+}
+
 /**
  * The last row of a grants card, which opens a popover upward to add projects, whole computers,
- * a folder or SSH servers. `tabs` limits what it offers; `level` is what a project starts at.
+ * a folder (on the home computer or any online paired computer) or SSH servers.
  */
 export function AddGrantRow({
   home,
@@ -243,8 +264,46 @@ export function AddGrantRow({
   label: string
   onAdd: (grants: BotGrant[]) => void
 }) {
+  const { t } = useTranslation('bots')
+  const checkFolder = useBotsStore((s) => s.checkFolder)
   const [open, setOpen] = useState(false)
+  const [browseTarget, setBrowseTarget] = useState<RemoteFolderBrowseTarget | null>(null)
   const button = useRef<HTMLButtonElement>(null)
+
+  const handleRemoteFolderPicked = async (qualifiedPath: string) => {
+    const target = browseTarget
+    if (!target) return
+    const rawPath = hostPath(qualifiedPath)
+    try {
+      const checked = await checkFolder(target.hostId, rawPath, home)
+      if (!checked.ok) {
+        toast(
+          t(`editor.extraFoldersErrors.${checked.code}`, { reason: checked.reason }),
+          undefined,
+          {
+            tone: 'warning',
+          },
+        )
+        return
+      }
+      const candidate: BotGrant = {
+        kind: 'folder',
+        hostId: target.hostId,
+        hostName: target.hostName,
+        path: checked.path,
+        name: checked.name || botProjectBasename(checked.path, target.platform),
+        level: target.level,
+      }
+      setBrowseTarget(null)
+      if (!grants.some((g) => sameResource(g, candidate, target.platform))) {
+        onAdd([candidate])
+      }
+      button.current?.focus()
+    } catch (caught) {
+      toast(errorMessage(caught), undefined, { tone: 'warning' })
+    }
+  }
+
   return (
     <div className="k-row kbg-add">
       <span className="ui-as-anchor kbg-add__anchor">
@@ -274,6 +333,10 @@ export function AddGrantRow({
               servers={servers}
               tabs={tabs}
               level={level}
+              onBrowseRemote={(target) => {
+                setOpen(false)
+                setBrowseTarget(target)
+              }}
               onAdd={(added) => {
                 onAdd(added)
                 setOpen(false)
@@ -283,6 +346,15 @@ export function AddGrantRow({
           )}
         </Popover>
       </span>
+      <HostFolderDialog
+        hostId={browseTarget?.hostId ?? null}
+        open={browseTarget !== null}
+        onOpenChange={(next) => {
+          if (!next) setBrowseTarget(null)
+        }}
+        pickOnly
+        onOpened={(pickedPath) => void handleRemoteFolderPicked(pickedPath)}
+      />
     </div>
   )
 }
@@ -306,6 +378,7 @@ function AddGrantPanel({
   servers,
   tabs,
   level: startLevel,
+  onBrowseRemote,
   onAdd,
 }: {
   home: string | null
@@ -314,6 +387,7 @@ function AddGrantPanel({
   servers: readonly ManagedSshServer[]
   tabs: readonly Tab[]
   level: BotGrantLevel
+  onBrowseRemote: (target: RemoteFolderBrowseTarget) => void
   onAdd: (grants: BotGrant[]) => void
 }) {
   const { t } = useTranslation('bots')
@@ -474,9 +548,11 @@ function AddGrantPanel({
             {targets.length === 0 && <p className="kbg-pop__empty">{t('grants.loading')}</p>}
             <FolderPicker
               home={home}
-              targets={targets}
+              hosts={hosts}
+              level={level}
               open={folderOpen}
               onOpen={() => setFolderOpen(true)}
+              onBrowseRemote={onBrowseRemote}
               onPicked={(grant) => {
                 const platform = hostOf(targets, grant.hostId)?.platform ?? 'linux'
                 if (!isGranted(grant, platform)) onAdd([{ ...grant, level }])
@@ -639,30 +715,50 @@ function SshList({
 }
 
 /**
- * A folder that is no project, on the Bot's home computer: the system's folder dialog when that
- * is this computer, otherwise its path typed in. The home host checks it before it is added.
+ * A folder that is no project, on the Bot's home computer or any online paired computer (#3724):
+ * uses the native dialog for this desktop computer, the remote HostFolderDialog when browsing a
+ * directly paired online computer, and always supports verified path entry.
  */
 function FolderPicker({
   home,
-  targets,
+  hosts,
+  level,
   open,
   onOpen,
+  onBrowseRemote,
   onPicked,
 }: {
   home: string | null
-  targets: readonly BotHostTarget[]
+  hosts: readonly BotHostTarget[]
+  level: BotGrantLevel
   open: boolean
   onOpen: () => void
+  onBrowseRemote: (target: RemoteFolderBrowseTarget) => void
   onPicked: (grant: Extract<BotGrant, { path: string }>) => void
 }) {
   const { t } = useTranslation('bots')
   const checkFolder = useBotsStore((s) => s.checkFolder)
+  const pairedPeers = useHostsStore(otherHosts)
+  const [selectedHostId, setSelectedHostId] = useState<string | null>(null)
   const [path, setPath] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const homeHost = hostOf(targets, null)
-  const platform = homeHost?.platform ?? 'linux'
-  const native = home === null && !isWeb
+
+  const selectedHost =
+    hosts.find((h) => h.hostId === selectedHostId) ??
+    hosts.find((h) => h.hostId === null) ??
+    hosts[0]
+  const targetHostId = selectedHost?.hostId ?? null
+  const targetName = selectedHost?.name ?? ''
+  const platform = selectedHost?.platform ?? 'linux'
+  const hasMultipleHosts = hosts.length > 1
+  const canNativeBrowse = home === null && targetHostId === null && !isWeb
+  const canRemoteBrowse =
+    home === null &&
+    targetHostId !== null &&
+    Boolean(selectedHost?.online) &&
+    pairedPeers.some((peer) => peer.id === targetHostId && peer.connection.state === 'online')
+  const canBrowse = canNativeBrowse || canRemoteBrowse
 
   const check = async (raw: string) => {
     const trimmed = raw.trim()
@@ -670,15 +766,15 @@ function FolderPicker({
     setBusy(true)
     setError(null)
     try {
-      const checked = await checkFolder(null, trimmed, home)
+      const checked = await checkFolder(targetHostId, trimmed, home)
       if (!checked.ok) {
         setError(t(`editor.extraFoldersErrors.${checked.code}`, { reason: checked.reason }))
         return
       }
       onPicked({
         kind: 'folder',
-        hostId: null,
-        ...(homeHost ? { hostName: homeHost.name } : {}),
+        hostId: targetHostId,
+        ...(selectedHost ? { hostName: selectedHost.name } : {}),
         path: checked.path,
         name: checked.name || botProjectBasename(checked.path, platform),
         level: 'read',
@@ -691,47 +787,113 @@ function FolderPicker({
     }
   }
 
-  const choose = async () => {
-    if (!native) {
-      onOpen()
+  const browse = async () => {
+    if (canNativeBrowse) {
+      try {
+        const picked = await window.kettu.dialogs.openProject()
+        if (picked) await check(picked)
+      } catch (caught) {
+        setError(errorMessage(caught))
+      }
       return
     }
-    try {
-      const picked = await window.kettu.dialogs.openProject()
-      if (picked) await check(picked)
-    } catch (caught) {
-      setError(errorMessage(caught))
+    if (canRemoteBrowse && targetHostId !== null && selectedHost) {
+      onBrowseRemote({
+        hostId: targetHostId,
+        hostName: selectedHost.name,
+        platform: selectedHost.platform,
+        level,
+      })
     }
+  }
+
+  const choose = async () => {
+    if (!hasMultipleHosts && canNativeBrowse) {
+      await browse()
+      return
+    }
+    onOpen()
   }
 
   return (
     <div className="kbg-folder">
-      {open && !native ? (
-        <form
-          className="kbg-folder__form"
-          onSubmit={(e) => {
-            e.preventDefault()
-            void check(path)
-          }}
-        >
-          <input
-            autoFocus
-            value={path}
-            spellCheck={false}
-            placeholder={t('grants.folderPath', { host: homeHost?.name ?? '' })}
-            aria-label={t('grants.folderPath', { host: homeHost?.name ?? '' })}
-            onChange={(e) => setPath(e.target.value)}
-          />
-          <Button
-            size="sm"
-            variant="secondary"
-            type="submit"
-            loading={busy}
-            disabled={!path.trim()}
+      {open ? (
+        <div className="kbg-folder__panel">
+          {hasMultipleHosts && (
+            <div className="kbg-folder__bar">
+              <span className="kbg-folder__label">{t('grants.folderComputer')}</span>
+              <Dropdown
+                align="start"
+                side="top"
+                title={t('grants.folderComputer')}
+                items={hosts.map((host) => ({
+                  label: host.name,
+                  description: host.online
+                    ? host.self && home === null
+                      ? t('grants.thisComputer')
+                      : platformName(host.platform)
+                    : t('grants.offline'),
+                  checked: host.hostId === targetHostId,
+                  disabled: !host.online,
+                  onSelect: () => {
+                    setSelectedHostId(host.hostId)
+                    setError(null)
+                  },
+                }))}
+                trigger={({ open: menuOpen, toggle }) => (
+                  <button
+                    type="button"
+                    className="kbg-folder__host"
+                    aria-haspopup="menu"
+                    aria-expanded={menuOpen}
+                    onClick={toggle}
+                  >
+                    <Icon icon={LaptopIcon} size={13} />
+                    <span className="truncate">{targetName}</span>
+                    <Icon icon={ArrowDown01Icon} size={12} />
+                  </button>
+                )}
+              />
+              {canBrowse && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void browse()}
+                >
+                  {t('grants.folderBrowse')}
+                </Button>
+              )}
+            </div>
+          )}
+          <form
+            className="kbg-folder__form"
+            onSubmit={(e) => {
+              e.preventDefault()
+              void check(path)
+            }}
           >
-            {t('grants.folderAdd')}
-          </Button>
-        </form>
+            <input
+              autoFocus
+              value={path}
+              spellCheck={false}
+              disabled={selectedHost?.online === false}
+              placeholder={t('grants.folderPath', { host: targetName })}
+              aria-label={t('grants.folderPath', { host: targetName })}
+              onChange={(e) => setPath(e.target.value)}
+            />
+            <Button
+              size="sm"
+              variant="secondary"
+              type="submit"
+              loading={busy}
+              disabled={!path.trim() || selectedHost?.online === false}
+            >
+              {t('grants.folderAdd')}
+            </Button>
+          </form>
+        </div>
       ) : (
         <button
           type="button"

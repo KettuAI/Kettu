@@ -114,11 +114,13 @@
     "get_session": "查看会话",
     "rename_session": "重命名会话",
     "archive_session": "归档会话",
+    "unarchive_session": "取消归档会话",
     "start_session": "开始新会话",
     "read_session_history": "读取会话历史",
     "send_message": "发送消息",
     "stop_session": "停止会话",
     "request_decision": "请你选方案",
+    "request_file_access": "请求文件访问权限",
     "set_plan": "更新计划",
     "report_problem": "起草问题报告",
     "browser_navigate": "打开网页",
@@ -206,7 +208,11 @@
     "ssh_list_servers": "列出托管 SSH 服务器",
     "ssh_request_access": "申请 SSH 访问授权",
     "ssh_read_file": "读取远程 SSH 文件",
-    "ssh_exec": "执行 SSH 命令"
+    "ssh_exec": "执行 SSH 命令",
+    "ssh_list_ports": "探测远程 SSH 端口",
+    "ssh_forward_port": "转发远程 SSH 端口",
+    "ssh_stop_forward": "管理 SSH 端口转发",
+    "register_project": "将文件夹添加为项目"
   },
   "agyTool": {
     "invoke_subagent": "启动子智能体",
@@ -244,6 +250,7 @@
       "allowOnce": "已允许一次",
       "allowAlways": "已始终允许",
       "allowSession": "本会话已始终允许",
+      "allowBotMcp": "已对此 Bot 始终允许",
       "rejectOnce": "已拒绝",
       "rejectAlways": "已始终拒绝",
       "allowedByRoutine": "由定时任务允许",
@@ -278,6 +285,7 @@
       "allowOnce": "允许一次",
       "allowAlways": "始终允许",
       "allowSession": "本会话始终允许",
+      "allowBotMcp": "对此 Bot 始终允许",
       "deny": "拒绝",
       "touches": "涉及的内容",
       "more": "还有 {{count}} 项",
@@ -286,6 +294,7 @@
         "allowOnce": "仅此一次，不会延续到下次",
         "allowAlways": "{{agent}} 不会再为此询问",
         "allowSession": "{{agent}} 在本会话中将不再询问",
+        "allowBotMcp": "已在本 Bot 的所有会话中始终允许，可在 Bot 设置中随时撤销",
         "rejectOnce": "已告知 {{agent}}，它不会执行",
         "rejectAlways": "{{agent}} 不会再为此询问",
         "cancelled": "回合在回答前已结束",
@@ -558,6 +567,82 @@
     },
     "declinedNote": "不用了"
   },
+  "fileAccess": {
+    "waitingTag": "等你处理",
+    "thisMac": "这台 Mac",
+    "away": "请在 {{host}} 上完成：macOS 会在那边弹窗询问。",
+    "title": {
+      "readFile": "{{agent}} 需要读取 macOS 保护的文件",
+      "readFiles": "{{agent}} 需要读取 macOS 保护的文件",
+      "readFolder": "{{agent}} 需要读取 macOS 保护的文件夹",
+      "editFile": "{{agent}} 需要修改 macOS 保护的文件",
+      "editFiles": "{{agent}} 需要修改 macOS 保护的文件",
+      "editFolder": "{{agent}} 需要修改 macOS 保护的文件夹"
+    },
+    "location": {
+      "appData": "{{app}} 的数据"
+    },
+    "category": {
+      "otherApp": "其他应用的数据",
+      "desktop": "桌面",
+      "documents": "文稿",
+      "downloads": "下载",
+      "icloud": "iCloud 云盘",
+      "volumes": "外置与网络宗卷",
+      "mail": "邮件",
+      "messages": "信息",
+      "safari": "Safari 浏览器",
+      "protected": "macOS 受保护位置"
+    },
+    "morePaths_other": "以及另外 {{count}} 个",
+    "whyWithMode": "这是 macOS 系统隐私保护，和 {{agent}} 的权限模式无关：<b>{{mode}}</b> 决定 Kettu 允许 {{agent}} 做什么；macOS 决定 Kettu 能打开哪些文件。",
+    "whyGeneric": "这是 macOS 系统隐私保护，和 {{agent}} 的权限模式无关：macOS 决定 Kettu 能打开哪些文件。",
+    "option": {
+      "fdaTitle": "开启完全磁盘访问权限",
+      "recommended": "推荐",
+      "fdaSummary": "在系统设置里开启一次，之后 Kettu 里的所有智能体和终端都能直接访问这类文件。",
+      "singleTitle": "仅允许这一个文件",
+      "singleSummary": "在访达中选中它。Kettu 会把它复制到本次会话供 {{agent}} 读取，修改不会写回原文件。"
+    },
+    "fdaRequiredNote": "写入文件或读取文件夹需要开启“完全磁盘访问权限”。",
+    "step1": {
+      "pane": "完全磁盘访问权限",
+      "waitingInSettings": "正在等待你在系统设置中开启",
+      "title": "在完全磁盘访问权限里打开 Kettu",
+      "body": "系统设置会打开 <b>隐私与安全性 › 完全磁盘访问权限</b>，请打开 Kettu 旁的开关。不在列表里？把下方图标拖进去。",
+      "pickLaterNote": "如果 macOS 弹窗询问是否退出并重新打开，请先选“以后”——Kettu 会自动检测。",
+      "dragIntoList": "拖进列表",
+      "dragTitle": "拖动 Kettu 图标到“完全磁盘访问权限”列表中"
+    },
+    "step2": {
+      "title": "已打开 Kettu？重新打开 Kettu 以完成",
+      "body": "重新打开 Kettu 后，macOS 会生效完全磁盘访问权限。这个任务会接着刚才的位置继续。",
+      "bodyWithOther_other": "重新打开 Kettu 后，macOS 会生效完全磁盘访问权限。这个任务会接着刚才的位置继续，另外 {{count}} 个正在运行的会话也会恢复。"
+    },
+    "actions": {
+      "continue": "继续",
+      "openSettings": "打开系统设置",
+      "openAgain": "再打开一次",
+      "reopen": "重新打开 Kettu",
+      "notNow": "暂不",
+      "later": "稍后"
+    },
+    "done": {
+      "fdaOn": "已开启完全磁盘访问权限",
+      "fdaReopened": "已开启完全磁盘访问权限 · 已重新打开 Kettu",
+      "copied": "已复制 {{name}} · 只读副本",
+      "fileFallback": "文件",
+      "declined": "未允许",
+      "notApplicable": "此处无需授权"
+    },
+    "fallback": {
+      "titleRead": "macOS 阻止了 {{agent}} 读取 {{file}}",
+      "titleWrite": "macOS 阻止了 {{agent}} 修改 {{file}}",
+      "moreFiles_other": "{{file}} 等 {{count}} 个文件",
+      "body": "允许后，{{agent}} 会接着刚才的任务继续。",
+      "dismiss": "关闭"
+    }
+  },
   "subagent": {
     "fallbackTitle": "子智能体",
     "tools_other": "{{count}} 个工具"
@@ -617,12 +702,19 @@
       "totalCost": "同组费用",
       "ioSummary": "输入 {{input}} · 输出 {{output}}",
       "partial": "部分汇总",
+      "estimatedTag": "含估算",
+      "costSourceMixed": "实报 {{reported}} · 估算 {{estimated}}",
+      "costSourceEstimatedOnly": "按价目表估算",
+      "estimatedNote": "含按内置价目表估算的会话费用。",
+      "partialEstimatedNote_other": "其中 {{count}} 个会话含无定价的轮次或模型，估算值未计入该部分。",
       "unavailable": "无数据",
       "unavailableShort": "无数据",
       "noTokensShort": "无 Token",
       "noCostShort": "无费用",
       "tokensUnavailable": "缺失 Token 数据",
       "costUnavailable": "缺失费用数据",
+      "rowCostEstimated": "{{cost}}（按内置价目表估算）",
+      "rowCostEstimatedPartial": "{{cost}}（按内置价目表估算，不含无定价轮次）",
       "rowUnavailable": "该会话暂无可用用量数据",
       "rowLoadFailed": "无法加载该会话的用量数据",
       "loadingRow": "正在加载用量数据…",
@@ -710,7 +802,9 @@
       "none": "都没选",
       "noneWithNote": "都没选：{{note}}"
     },
-    "decisionUndo": "撤回了上一次选择"
+    "decisionUndo": "撤回了上一次选择",
+    "fileAccessReopened": "Kettu 已获得完全磁盘访问权限并重新打开 · 接着刚才的任务",
+    "fileAccessAllowed": "已允许读取 {{label}}，接着刚才的任务"
   },
   "sessionReport": {
     "agent": "该会话",
@@ -2672,6 +2766,19 @@
       "unverifiedTitle": "已阻断：未验证的 SSH 主机 {{alias}}",
       "unverifiedBody": "请先在「设置 › SSH 服务器」中测试并信任 {{host}} 的主机指纹，智能体才能发起连接。",
       "openSettings": "打开设置"
+    },
+    "forwards": {
+      "regionLabel": "活跃 SSH 端口转发隧道",
+      "countLabel_other": "{{count}} 条 SSH 隧道",
+      "open": "预览",
+      "copyUrl": "复制地址",
+      "disconnect": "断开",
+      "disconnectAll": "全部断开",
+      "showAll": "展开",
+      "hide": "收起",
+      "copiedToast": "已复制 {{url}}",
+      "remoteHostHint": "监听在 {{host}} 的 127.0.0.1",
+      "localLoopbackOnly": "仅监听于主机 127.0.0.1"
     }
   },
   "stateRow": {

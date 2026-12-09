@@ -4,6 +4,7 @@
 // event-driven merged reports, and @Bot handoff flows.
 
 import { randomBytes, randomUUID } from 'node:crypto'
+import { realpathSync } from 'node:fs'
 import { readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -56,6 +57,7 @@ import {
   isBotGrantLevel,
   isBotOutsideChat,
   checkBotExtraFolderSafety,
+  cleanBotWebhookAuthHeader,
   cleanBotWebhookUrl,
   computeBotStatus,
   defaultBotAuthorizedHosts,
@@ -63,9 +65,11 @@ import {
   filterAuthorizedTargets,
   inferBotFolderPlatform,
   isBotAuthorizedHost,
+  isBotWebhookAuthMode,
   normalizeBotAvatar,
   isBotGrant,
   isBotHandle,
+  isBotPlaceGrant,
   isHomeRelativeBotFolderPath,
   listUnassignedHosts,
   normalizeBotChannels,
@@ -76,6 +80,7 @@ import {
   isDefaultBotCollab,
   isBotPrivate,
   botHandoffTitle,
+  isBotPathEqualOrInside,
   normalizeBotProjectPath,
   parseBotChannelProject,
   resolveAuthorizedTarget,
@@ -145,6 +150,7 @@ import {
 } from '@shared/bots'
 import {
   BOT_WORKSPACE_LEVEL,
+  addBotMcpToolGrant,
   authorizedHostsFromGrants,
   botWorktreeForLevel,
   callerLevelOfRank,
@@ -153,10 +159,12 @@ import {
   grantLevelOfScope,
   grantLevelRank,
   grantsFromAuthorizedHosts,
+  hasBotMcpToolGrant,
   highestGrantLevel,
   isOwnerBotSource,
   minGrantLevel,
   normalizeBotGrants,
+  removeBotMcpToolGrant,
   scopeLevelOf,
   scopeOfLevel,
   sshGrantsAt,
@@ -164,6 +172,7 @@ import {
   type BotEntry,
   type BotGrantTarget,
 } from '@shared/bot-grants'
+import { resolveBotMcpToolTarget } from '@shared/bot-mcp-grants'
 import {
   botDeliveryMerged,
   botDeliveryStuck,
@@ -172,7 +181,11 @@ import {
   type BotDeliveryAction,
 } from '@shared/bot-delivery'
 import type { BotChannelReplyLength, BotChannelReplySend } from '@shared/plugin-bot-channels'
-import { FULL_ACCESS_RANK, type ModeRank } from '@shared/permission-modes'
+import {
+  FULL_ACCESS_RANK,
+  KETTU_ALLOW_BOT_MCP_OPTION_ID,
+  type ModeRank,
+} from '@shared/permission-modes'
 import { holdingLimit, modelOptionForValue } from '@shared/plan-limits'
 import type { Platform } from '@shared/platform'
 import {
@@ -258,7 +271,7 @@ import {
   type BotTemporarySshGrant,
 } from './storage'
 import {
-  checkWebhookSignature,
+  checkWebhookAuth,
   newWebhookId,
   newWebhookSecret,
   signWebhookBody,
@@ -639,8 +652,12 @@ export interface BotWebhookDeps {
   secret(entryId: string): string | null
   /** Keeps or, with null, clears an entry's secret; settles once the key store holds it. */
   setSecret(entryId: string, secret: string | null): Promise<void>
-  /** What an entry's address starts with; null while no Kettu account is signed in. */
+  /** What an entry's address starts with; null when neither official account nor capable own relay is active. */
   baseUrl(): string | null
+  /** Which relay carries webhooks (`official` or `own-relay`), or null when unavailable. */
+  source?(): 'official' | 'own-relay' | null
+  /** Optional reason webhooks are unavailable (e.g. own relay lacks `webhooks` support). */
+  unavailable?(): 'own_relay_upgrade_required' | null
   /** The set of entries changed, so the connector registers it again. */
   changed(): void
   /** Posts a result to a callback address. */
@@ -658,6 +675,8 @@ export interface BotManagerDeps {
   locale?(): string
   settings(): HostSettings
   projects(): readonly Project[]
+  /** Registers an existing local directory as a sidebar project after explicit user confirmation. */
+  addProject?(folderPath: string): Promise<Project>
   agents(): readonly AgentStatus[]
   agentOptions?(agentId: AgentId): AgentOptions | null
   /** 触发无人值守配额保护前按需刷新本地 Agent 最新套餐额度，避免官方提前重置后仍被旧缓存误拦。 */
@@ -811,6 +830,7 @@ export type BotTargetAccessCardDraft = Pick<
   | 'requestedProjectPath'
   | 'requestedProjectName'
   | 'requestedFolder'
+  | 'registerProjectOnly'
   | 'availableProjects'
   | 'existingProjects'
   | 'reason'
@@ -939,6 +959,9 @@ function describeGrants(grants: readonly BotGrant[]): string {
       if (grant.kind === 'ssh') {
         return `- SSH server ${grant.name ?? grant.serverId} [${grant.serverId}]: ${grant.level === 'exec' ? 'exec' : 'read-only'}`
       }
+      if (grant.kind === 'mcp_tool') {
+        return `- MCP tool ${grant.server} · ${grant.tool}: always allow`
+      }
       const host = grant.hostId === null ? 'this computer' : (grant.hostName ?? grant.hostId)
       const what =
         grant.kind === 'computer'
@@ -960,7 +983,7 @@ function botAuthorizesRemoteHost(
   temporary: readonly BotTemporaryGrant[],
 ): boolean {
   for (const grant of bot.grants) {
-    if (grant.kind !== 'ssh' && grant.hostId !== null) return true
+    if (isBotPlaceGrant(grant) && grant.hostId !== null) return true
   }
   for (const grant of temporary) {
     if (grant.hostId !== null) return true
@@ -1144,6 +1167,11 @@ function headerToken(value: string | undefined): string | null {
   return text.length > 0 && text.length <= 200 ? text : null
 }
 
+function queryToken(query: string | undefined, name: string): string | null {
+  if (!query) return null
+  return headerToken(new URLSearchParams(query).get(name) ?? undefined)
+}
+
 /** Whether an error is a Bot's full line turning work down. */
 function isQueueFull(error: unknown): error is HostError {
   return (
@@ -1200,24 +1228,40 @@ function webhookFields(input: Partial<BotWebhookInput>, current: BotWebhook | nu
     project = input.project === null ? null : parseBotChannelProject(input.project)
     if (input.project !== null && !project) throw invalidParams('The project is not valid.')
   }
+  const authMode = input.authMode ?? current?.authMode ?? 'signature'
+  if (!isBotWebhookAuthMode(authMode)) {
+    throw invalidParams('Webhook authMode must be signature, token or none.')
+  }
+  let authHeader = current?.authHeader ?? null
+  if (input.authHeader !== undefined) {
+    const text = input.authHeader?.trim() ?? ''
+    authHeader = text ? cleanBotWebhookAuthHeader(text) : null
+    if (text && !authHeader) {
+      throw invalidParams(
+        'The custom auth header name may only contain letters, digits and hyphens.',
+      )
+    }
+  }
   const enabled = input.enabled ?? current?.enabled ?? true
-  return { name, instruction, maxLevel, callbackUrl, enabled, project }
+  return { name, instruction, maxLevel, callbackUrl, enabled, authMode, authHeader, project }
 }
 
 type WebhookFields = Pick<
   BotWebhook,
-  'name' | 'instruction' | 'maxLevel' | 'callbackUrl' | 'enabled'
-> & { project: BotWebhook['project'] | null }
+  'name' | 'instruction' | 'maxLevel' | 'callbackUrl' | 'enabled' | 'authMode'
+> & { project: BotWebhook['project'] | null; authHeader: string | null }
 
 /** An entry with checked fields put over it; a null project goes back to the Bot's own folder. */
 function withWebhookFields(
   hook: Pick<BotWebhook, 'id' | 'createdAt' | 'secretAt'> & Partial<BotWebhook>,
   fields: WebhookFields,
 ): BotWebhook {
-  const { project, ...rest } = fields
+  const { project, authHeader, ...rest } = fields
   const next: BotWebhook = { ...hook, ...rest }
   if (project) next.project = project
   else delete next.project
+  if (authHeader) next.authHeader = authHeader
+  else delete next.authHeader
   return next
 }
 
@@ -2375,6 +2419,7 @@ export class BotManager {
       hostById.get(hostId)?.platform ?? (hostId === null ? this.deps.platform : 'linux')
 
     const grants: BotGrant[] = params.grants.map((grant) => {
+      if (grant.kind === 'mcp_tool') return { ...grant }
       if (grant.kind === 'ssh') {
         const alias = grant.name ?? params.sshServerName?.(grant.serverId)
         return alias ? { ...grant, name: alias } : { ...grant }
@@ -2457,6 +2502,23 @@ export class BotManager {
       // A job another session handed over answers that session, not a chat.
       if (req.source.kind === 'handoff') continue
       if (BOT_WORKING_STATUSES.has(req.status) && ofChat(req)) return true
+    }
+    return false
+  }
+
+  /**
+   * Whether `sessionId` is a local `bot_work` session owned by an active unfinished `BotRequest`
+   * (`received`, `running`, or `waiting_user`), used by SessionManager to prevent premature
+   * `out of view` idle release before the work finishes or transitions to a terminal state.
+   */
+  hasActiveRequestForWorkSession(sessionId: string): boolean {
+    for (const req of this.requests.values()) {
+      if (req.targetHostId !== null || req.sessionId !== sessionId || req.archivedAt !== null) {
+        continue
+      }
+      if (req.status === 'received' || req.status === 'running' || req.status === 'waiting_user') {
+        return true
+      }
     }
     return false
   }
@@ -2584,6 +2646,23 @@ export class BotManager {
     return minGrantLevel(level, ceiling)
   }
 
+  /** Expands local root paths with their resolved realpaths so symlinked grants match cleanly. */
+  private expandLocalRootPaths(rawPaths: Iterable<string>): string[] {
+    const out = new Set<string>()
+    for (const raw of rawPaths) {
+      const trimmed = raw.trim()
+      if (!trimmed) continue
+      out.add(trimmed)
+      try {
+        const resolved = realpathSync(trimmed)
+        if (resolved) out.add(resolved)
+      } catch {
+        // Keep the configured path even if the folder is temporarily unavailable.
+      }
+    }
+    return [...out]
+  }
+
   /**
    * Folders on this computer a Bot session may read outside its own folder: every granted local
    * project and folder, and what the user allowed once in that session.
@@ -2598,7 +2677,7 @@ export class BotManager {
         .filter((p) => !p.missing)
         .map((p) => p.path)
     for (const grant of bot.grants) {
-      if (grant.kind === 'ssh' || grant.hostId !== null) continue
+      if (!isBotPlaceGrant(grant) || grant.hostId !== null) continue
       if (grant.kind === 'computer') roots.push(...localProjects())
       else roots.push(grant.path)
     }
@@ -2606,8 +2685,32 @@ export class BotManager {
       if (once.hostId !== null) continue
       if (once.projectMode === 'all_projects') roots.push(...localProjects())
       else roots.push(...once.projectPaths)
+      if (once.folderPaths?.length) roots.push(...once.folderPaths)
     }
-    return [...new Set(roots)]
+    return this.expandLocalRootPaths(roots)
+  }
+
+  /**
+   * Local extra folders explicitly granted write/commands/full access to this Bot (never
+   * registered Git projects, which still route edits through isolated worktree sessions).
+   */
+  writeRoots(botId: string, sessionId: string): string[] {
+    const bot = this.bots.get(botId)
+    if (!bot) return []
+    const roots: string[] = []
+    for (const grant of bot.grants) {
+      if (grant.kind !== 'folder' || grant.hostId !== null) continue
+      if (grantLevelRank(grant.level) >= grantLevelRank('write')) {
+        roots.push(grant.path)
+      }
+    }
+    for (const once of this.getTemporaryGrants(botId, sessionId)) {
+      if (once.hostId !== null || !once.folderPaths?.length) continue
+      if (grantLevelRank(once.level ?? 'read') >= grantLevelRank('write')) {
+        roots.push(...once.folderPaths)
+      }
+    }
+    return this.expandLocalRootPaths(roots)
   }
 
   /** Whether `canonical` is the workspace directory of any Bot on this host. */
@@ -3128,6 +3231,8 @@ export class BotManager {
       memoryCount,
       lastActivityAt,
       webhookBaseUrl: this.deps.webhooks?.baseUrl() ?? null,
+      webhookSource: this.deps.webhooks?.source?.() ?? null,
+      webhookUnavailable: this.deps.webhooks?.unavailable?.() ?? null,
       webhookDeliveries: this.webhookDeliveries.get(currentBot.id) ?? [],
       handoffs: this.handoffViewsFor(currentBot.id),
       pausedCalls: (this.pausedCalls.get(currentBot.id) ?? []).filter(
@@ -3437,7 +3542,7 @@ export class BotManager {
         input.ownerPermissionMode === 'full-access' ? 'full' : grantLevelOfScope(scopeLevel)
       grants = normalizeBotGrants([
         ...grantsFromAuthorizedHosts(hosts, level),
-        ...current.filter((grant) => grant.kind === 'ssh'),
+        ...current.filter((grant) => grant.kind === 'ssh' || grant.kind === 'mcp_tool'),
       ])
     } else {
       return null
@@ -4313,7 +4418,9 @@ export class BotManager {
     const hostOf = (hostId: string | null): string | null =>
       hostId === bundle.toHostId ? null : hostId === null ? fromHostId : hostId
     const grants = parsed.grants.map((grant) =>
-      grant.kind === 'ssh' ? grant : { ...grant, hostId: hostOf(grant.hostId) },
+      grant.kind === 'ssh' || grant.kind === 'mcp_tool'
+        ? grant
+        : { ...grant, hostId: hostOf(grant.hostId) },
     )
     const bot: Bot = {
       ...parsed,
@@ -4458,6 +4565,40 @@ export class BotManager {
       waitingTitle: null,
       wakeDispatched: false,
     }
+
+    // Check live Bot MCP tool grants for remote (or uncached) work sessions before waking or escalating.
+    const mcpTarget =
+      !snapshot.permission.elicitation &&
+      !snapshot.permission.questions &&
+      snapshot.permission.plan === undefined &&
+      snapshot.permission.risk !== 'destructive'
+        ? (snapshot.mcpTool ??
+          resolveBotMcpToolTarget({
+            title: snapshot.toolTitle,
+            toolKind: snapshot.toolKind,
+            rawInput: snapshot.rawInput,
+          }))
+        : null
+    if (mcpTarget && hasBotMcpToolGrant(bot.grants, mcpTarget.server, mcpTarget.tool)) {
+      const allowOnce = snapshot.permission.options.find((o) => o.kind === 'allow_once')
+      if (allowOnce) {
+        this.workPermissions.set(key, tracked)
+        try {
+          const result = await this.forwardWorkPermissionAnswer(tracked, {
+            optionId: allowOnce.id,
+          })
+          await this.onWorkPermissionSettled(snapshot.workSessionId, snapshot.requestId, result)
+          return
+        } catch (error) {
+          this.workPermissions.delete(key)
+          this.deps.log(
+            'warn',
+            `Could not auto-approve granted MCP tool ${mcpTarget.server} · ${mcpTarget.tool} for Bot ${bot.id}: ${String(error)}`,
+          )
+        }
+      }
+    }
+
     this.workPermissions.set(key, tracked)
 
     const rounds = this.unattendedRounds.get(bot.id) ?? 0
@@ -4541,6 +4682,9 @@ export class BotManager {
       const { permission } = tracked.snapshot
       const { answer } = params
       if ('optionId' in answer) {
+        if (answer.optionId === KETTU_ALLOW_BOT_MCP_OPTION_ID) {
+          throw new HostError('restricted', t('session.botWork.cannotSelfApprove'))
+        }
         const option = permission.options.find((o) => o.id === answer.optionId)
         if (!option) {
           throw invalidParams(
@@ -4635,6 +4779,9 @@ export class BotManager {
         if (!opt) {
           throw invalidParams(`${answer.optionId} is not an option of request ${requestId}`)
         }
+        if (answer.optionId === KETTU_ALLOW_BOT_MCP_OPTION_ID) {
+          await this.persistBotMcpGrantFromWorkSnapshot(tracked)
+        }
         const result: NonNullable<ToolEntry['permissionResult']> = {
           optionId: answer.optionId,
           kind: opt.kind,
@@ -4658,6 +4805,13 @@ export class BotManager {
       req.updatedAt = this.now()
       await this.persistRequests()
       this.emitRequest(req)
+    }
+    if (
+      'optionId' in answer &&
+      answer.optionId === KETTU_ALLOW_BOT_MCP_OPTION_ID &&
+      tracked.targetHostId !== null
+    ) {
+      await this.persistBotMcpGrantFromWorkSnapshot(tracked)
     }
     const result = await this.forwardWorkPermissionAnswer(tracked, answer, device)
     await this.onWorkPermissionSettled(tracked.workSessionId, requestId, result)
@@ -5271,6 +5425,84 @@ export class BotManager {
     await this.emitBotChanged(next)
   }
 
+  /** Checks synchronously whether this Bot currently holds a persistent MCP tool grant. */
+  hasMcpToolGrant(botId: string, server: string, tool: string): boolean {
+    const bot = this.bots.get(botId)
+    if (!bot) return false
+    return hasBotMcpToolGrant(bot.grants, server, tool)
+  }
+
+  /** Persists a concrete Bot-scoped MCP tool grant after explicit user approval. */
+  async grantMcpTool(botId: string, server: string, tool: string): Promise<boolean> {
+    await this.load()
+    const bot = this.bots.get(botId)
+    if (!bot) return false
+    const cleanServer = server.trim()
+    const cleanTool = tool.trim()
+    if (!cleanServer || !cleanTool) {
+      throw invalidParams('MCP server and tool name are required.')
+    }
+    if (hasBotMcpToolGrant(bot.grants, cleanServer, cleanTool)) return true
+    const nextGrants = addBotMcpToolGrant(bot.grants, {
+      server: cleanServer,
+      tool: cleanTool,
+      grantedAt: this.now(),
+    })
+    if (nextGrants.length > BOT_MAX_GRANTS) {
+      throw invalidParams(`A Bot can hold at most ${BOT_MAX_GRANTS} grants.`)
+    }
+    const next: Bot = {
+      ...bot,
+      grants: nextGrants,
+      updatedAt: this.now(),
+    }
+    await this.writeBot(bot.id, () => this.storage.saveBotConfig(next))
+    this.bots.set(bot.id, next)
+    for (const chatSession of this.openChatSessions(next)) {
+      this.deps.sessions.markBotContextDirty?.(chatSession)
+    }
+    await this.emitBotChanged(next)
+    return true
+  }
+
+  /** Revokes a persisted Bot-scoped MCP tool grant immediately across open and future sessions. */
+  async revokeMcpToolGrant(botId: string, server: string, tool: string): Promise<boolean> {
+    await this.load()
+    const bot = this.bots.get(botId)
+    if (!bot) throw notFound(`Bot ${botId} not found`)
+    if (!hasBotMcpToolGrant(bot.grants, server, tool)) return false
+    const next: Bot = {
+      ...bot,
+      grants: removeBotMcpToolGrant(bot.grants, server, tool),
+      updatedAt: this.now(),
+    }
+    await this.writeBot(bot.id, () => this.storage.saveBotConfig(next))
+    this.bots.set(bot.id, next)
+    for (const chatSession of this.openChatSessions(next)) {
+      this.deps.sessions.markBotContextDirty?.(chatSession)
+    }
+    await this.emitBotChanged(next)
+    return true
+  }
+
+  /** Persists a Bot MCP tool grant identified on an escalated work permission snapshot. */
+  private async persistBotMcpGrantFromWorkSnapshot(tracked: TrackedWorkPermission): Promise<void> {
+    const target =
+      tracked.snapshot.mcpTool ??
+      resolveBotMcpToolTarget({
+        title: tracked.snapshot.toolTitle,
+        toolKind: tracked.snapshot.toolKind,
+        rawInput: tracked.snapshot.rawInput,
+      })
+    if (!target) return
+    await this.grantMcpTool(tracked.botId, target.server, target.tool).catch((error: unknown) => {
+      this.deps.log(
+        'warn',
+        `Could not persist Bot MCP tool grant ${target.server} · ${target.tool} for Bot ${tracked.botId}: ${String(error)}`,
+      )
+    })
+  }
+
   private applyRemoteTargets(rawRemotes: BotHostTarget[], markFresh = true): BotHostTarget[] {
     const prevById = new Map(this.remoteTargetsCache.map((t) => [t.hostId, t]))
     const remotes = rawRemotes.map((remote) => {
@@ -5468,15 +5700,38 @@ export class BotManager {
       grants,
     )
     if (verdict.ok) return verdict
-    for (const path of rest) {
+    for (const candidate of rest) {
       const typed = resolveAuthorizedTarget(
         targetPolicy(bot),
         targetHostId,
-        path,
+        candidate,
         allTargets,
         grants,
       )
-      if (typed.ok) return typed
+      if (!typed.ok) continue
+      if (typed.source === 'extra_folder' && targetHostId === null) {
+        // Prevent symlink escapes out of a granted folder while still allowing legitimate
+        // symlinked granted folders and their subdirectories.
+        const grantedFolders: string[] = []
+        for (const grant of bot.grants) {
+          if (grant.kind === 'folder' && grant.hostId === null) grantedFolders.push(grant.path)
+        }
+        for (const once of grants ?? []) {
+          if (once.hostId === null && once.folderPaths?.length) {
+            grantedFolders.push(...once.folderPaths)
+          }
+        }
+        let contained = false
+        for (const root of grantedFolders) {
+          const canonicalRoot = await this.canonicalTarget(null, root)
+          if (isBotPathEqualOrInside(first!, canonicalRoot, typed.host.platform)) {
+            contained = true
+            break
+          }
+        }
+        if (!contained) continue
+      }
+      return typed
     }
     return verdict
   }
@@ -5629,6 +5884,13 @@ export class BotManager {
               ),
             )
             .find((item) => item !== undefined) ??
+          wantKeys
+            .map((key) =>
+              folderCandidates.find((item) =>
+                isBotPathEqualOrInside(key, item.path, host.platform),
+              ),
+            )
+            .find((item) => item !== undefined) ??
           folderCandidates.find(
             (item) =>
               item.name.toLowerCase() === cleanReq.toLowerCase() ||
@@ -5764,6 +6026,96 @@ export class BotManager {
     }
   }
 
+  /**
+   * Validates a local folder path for explicit user-confirmed sidebar project registration
+   * (`register_project`). Never auto-registers or skips confirmation even in Full access mode.
+   */
+  async inspectRegisterProject(params: {
+    botId: string
+    path: string
+    reason: string
+    level?: BotGrantLevel
+  }): Promise<
+    | { kind: 'denied'; reason: string }
+    | { kind: 'already_registered'; project: Project }
+    | { kind: 'ask'; card: BotTargetAccessCardDraft }
+  > {
+    await this.load()
+    const bot = this.bots.get(params.botId)
+    if (!bot) throw notFound(`Bot ${params.botId} not found`)
+    const raw = params.path.trim()
+    if (!raw || raw.includes('\0')) {
+      return { kind: 'denied', reason: 'A valid absolute local folder path is required.' }
+    }
+    if (raw.split(/[/\\]+/).some((segment) => segment === '..')) {
+      return {
+        kind: 'denied',
+        reason: 'Path traversal segments ("..") are not allowed when registering a project.',
+      }
+    }
+    const platform = this.deps.platform
+    const isAbs =
+      platform === 'win32'
+        ? /^[a-zA-Z]:[\\/]/.test(raw) || /^\\\\[^\\]+\\[^\\]+/.test(raw)
+        : raw.startsWith('/')
+    if (!isAbs && !isHomeRelativeBotFolderPath(raw, platform)) {
+      return {
+        kind: 'denied',
+        reason: 'An absolute local folder path (or ~/... path) is required to register a project.',
+      }
+    }
+
+    const folderCheck = await this.checkFolder({ hostId: null, path: raw })
+    if (!folderCheck.ok) {
+      return { kind: 'denied', reason: folderCheck.reason }
+    }
+
+    const wantKey = normalizeBotProjectPath(folderCheck.path, platform)
+    for (const proj of this.deps.projects()) {
+      if (normalizeBotProjectPath(proj.path, platform) === wantKey) {
+        return { kind: 'already_registered', project: proj }
+      }
+      const canonicalProj = await realpath(proj.path).catch(() => null)
+      if (canonicalProj && normalizeBotProjectPath(canonicalProj, platform) === wantKey) {
+        return { kind: 'already_registered', project: proj }
+      }
+    }
+
+    const localHost = (await this.discoverAllTargets({ allowCached: true })).find(
+      (target) => target.hostId === null,
+    )
+    const hostName = localHost?.name ?? (this.deps.hostName().trim() || os.hostname())
+    const computerGrant = bot.grants.find(
+      (grant): grant is Extract<BotGrant, { kind: 'computer' }> =>
+        grant.kind === 'computer' && grant.hostId === null,
+    )
+    const existingPermanent =
+      targetPolicy(bot).authorizedHosts?.some((h) => h.hostId === null) ?? false
+    const wanted = params.level ?? computerGrant?.level ?? 'read'
+
+    return {
+      kind: 'ask',
+      card: {
+        botId: bot.id,
+        botName: bot.name,
+        botHandle: bot.handle,
+        hostId: null,
+        hostName,
+        platform,
+        online: true,
+        alreadyAuthorizedHost: existingPermanent,
+        requestedProjectPath: folderCheck.path,
+        requestedProjectName: folderCheck.name,
+        requestedFolder: true,
+        registerProjectOnly: true,
+        availableProjects: [],
+        existingProjects: [],
+        reason: params.reason.trim().slice(0, 500),
+        level: wanted,
+      },
+    }
+  }
+
   /** Applies an approved "allow_once" (ephemeral) or "allow_permanent" (persisted) target grant. */
   async applyTargetAccessGrant(params: {
     botId: string
@@ -5778,11 +6130,14 @@ export class BotManager {
     oneDispatch?: boolean
     /** The plain folder the card asked for; the grant is that folder alone. */
     folder?: { path: string; name: string }
+    /** True when the user explicitly chose "Add as project & allow" on an unregistered local folder. */
+    registerProject?: boolean
   }): Promise<{
     host: BotHostTarget
     projectMode: BotHostProjectMode
     unlockedProjects: { path: string; name: string }[]
     level: BotGrantLevel
+    promotedProject?: boolean
   }> {
     const level = params.level ?? 'read'
     const allTargets = await this.discoverAllTargets()
@@ -5797,6 +6152,12 @@ export class BotManager {
       )
     }
     if (params.folder) {
+      if (params.registerProject) {
+        if (params.decision !== 'allow_permanent' || host.hostId !== null) {
+          throw invalidParams('Only an unregistered local folder can be added as a project.')
+        }
+        return this.promoteFolderToProjectAndGrant(bot, host, params.folder, level)
+      }
       await this.applyFolderGrant(bot, host, params.folder, level, params)
       return {
         host,
@@ -5804,6 +6165,9 @@ export class BotManager {
         unlockedProjects: [params.folder],
         level,
       }
+    }
+    if (params.registerProject) {
+      throw invalidParams('Only an unregistered local folder can be added as a project.')
     }
 
     let unlockedProjects: { path: string; name: string }[]
@@ -5844,7 +6208,7 @@ export class BotManager {
       const raised = added.map((grant) => {
         const matchedOld = bot.grants.filter(
           (g) =>
-            g.kind !== 'ssh' &&
+            isBotPlaceGrant(g) &&
             g.kind === grant.kind &&
             g.hostId === host.hostId &&
             (grant.kind !== 'project' ||
@@ -5855,7 +6219,7 @@ export class BotManager {
         let highest = level
         for (const old of matchedOld) {
           replaced.add(old)
-          if (old.kind !== 'ssh' && grantLevelRank(old.level) > grantLevelRank(highest)) {
+          if (isBotPlaceGrant(old) && grantLevelRank(old.level) > grantLevelRank(highest)) {
             highest = old.level
           }
         }
@@ -5896,6 +6260,122 @@ export class BotManager {
     }
   }
 
+  /**
+   * Registers an explicitly user-confirmed local folder as a sidebar project and either inherits
+   * an existing local `computer` grant or upserts a `project` grant (never lowering an existing
+   * grant's level and removing any redundant `folder` grant for the promoted path).
+   */
+  private async promoteFolderToProjectAndGrant(
+    bot: Bot,
+    host: BotHostTarget,
+    folder: { path: string; name: string },
+    level: BotGrantLevel,
+  ): Promise<{
+    host: BotHostTarget
+    projectMode: BotHostProjectMode
+    unlockedProjects: { path: string; name: string }[]
+    level: BotGrantLevel
+    promotedProject: true
+  }> {
+    if (!this.deps.addProject) {
+      throw new HostError(
+        'unavailable',
+        'Registering sidebar projects is unavailable on this host.',
+      )
+    }
+    const checked = await this.checkFolder({ hostId: null, path: folder.path })
+    if (!checked.ok) {
+      throw invalidParams(checked.reason)
+    }
+    const project = await this.deps.addProject(checked.path)
+    const current = this.bots.get(bot.id) ?? bot
+    const same = (p: string) =>
+      normalizeBotProjectPath(p, host.platform) ===
+        normalizeBotProjectPath(project.path, host.platform) ||
+      normalizeBotProjectPath(p, host.platform) ===
+        normalizeBotProjectPath(checked.path, host.platform)
+
+    const oldFolders = current.grants.filter(
+      (g): g is Extract<BotGrant, { kind: 'project' | 'folder' }> =>
+        g.kind === 'folder' && g.hostId === null && same(g.path),
+    )
+    const oldProjects = current.grants.filter(
+      (g): g is Extract<BotGrant, { kind: 'project' | 'folder' }> =>
+        g.kind === 'project' && g.hostId === null && same(g.path),
+    )
+    let effectiveLevel: BotGrantLevel = level
+    for (const old of [...oldFolders, ...oldProjects]) {
+      if (grantLevelRank(old.level) > grantLevelRank(effectiveLevel)) {
+        effectiveLevel = old.level
+      }
+    }
+    const computerGrant = current.grants.find(
+      (g): g is Extract<BotGrant, { kind: 'computer' }> =>
+        g.kind === 'computer' && g.hostId === null,
+    )
+    const inheritedByComputer =
+      computerGrant !== undefined &&
+      grantLevelRank(computerGrant.level) >= grantLevelRank(effectiveLevel)
+
+    const removed = new Set<BotGrant>([...oldFolders, ...oldProjects])
+    let nextGrants: BotGrant[]
+    let grantsChanged = false
+    if (inheritedByComputer) {
+      // Host-level computer grant already covers this newly registered project; only drop stale folder grants.
+      const onlyFolders = new Set<BotGrant>(oldFolders)
+      if (onlyFolders.size > 0) {
+        nextGrants = normalizeBotGrants(current.grants.filter((g) => !onlyFolders.has(g)))
+        grantsChanged = true
+      } else {
+        nextGrants = current.grants
+      }
+      effectiveLevel = computerGrant.level
+    } else {
+      const projectGrant: BotGrant = {
+        kind: 'project',
+        hostId: null,
+        hostName: host.name,
+        path: project.path,
+        name: project.name,
+        level: effectiveLevel,
+      }
+      nextGrants = normalizeBotGrants([
+        ...current.grants.filter((g) => !removed.has(g)),
+        projectGrant,
+      ])
+      grantsChanged = true
+    }
+
+    let nextBot = current
+    if (grantsChanged) {
+      nextBot = { ...current, grants: nextGrants, updatedAt: this.now() }
+      await this.writeBot(current.id, () => this.storage.saveBotConfig(nextBot))
+      this.bots.set(current.id, nextBot)
+    }
+    for (const sessionId of this.openChatSessions(nextBot)) {
+      this.deps.sessions.markBotContextDirty?.(sessionId)
+    }
+    await this.emitBotChanged(nextBot)
+
+    const updatedHost: BotHostTarget = {
+      ...host,
+      projects: host.projects.some(
+        (p) =>
+          normalizeBotProjectPath(p.path, host.platform) ===
+          normalizeBotProjectPath(project.path, host.platform),
+      )
+        ? host.projects
+        : [...host.projects, { path: project.path, name: project.name }],
+    }
+    return {
+      host: updatedHost,
+      projectMode: 'selected_projects',
+      unlockedProjects: [{ path: project.path, name: project.name }],
+      level: effectiveLevel,
+      promotedProject: true,
+    }
+  }
+
   /** Adds a plain folder to the grants, or allows it for the session, never lowering a grant. */
   private async applyFolderGrant(
     bot: Bot,
@@ -5922,7 +6402,7 @@ export class BotManager {
         path: folder.path,
         name: folder.name,
         level:
-          had && had.kind !== 'ssh' && grantLevelRank(had.level) > grantLevelRank(level)
+          had && isBotPlaceGrant(had) && grantLevelRank(had.level) > grantLevelRank(level)
             ? had.level
             : level,
       }
@@ -7065,8 +7545,12 @@ export class BotManager {
     content?: UserContent[]
     sourceSessionId?: string
     sourceHostId?: string | null
+    start?: BotChatStart
   }): Promise<{ sessionId: string; bot: BotView }> {
-    return this.sendMainInternal(params, { trackAsOther: true })
+    return this.sendMainInternal(params, {
+      trackAsOther: true,
+      ...(params.start ? { start: params.start } : {}),
+    })
   }
 
   private async sendMainInternal(
@@ -8695,6 +9179,7 @@ export class BotManager {
         request.error = null
         request.summary = null
         this.noteWaitOver(bot, request)
+        this.deps.sessions.refreshRelease?.(created.sessionId)
       } else {
         const remoteRes = await this.callRemote({
           kind: 'dispatch_session',
@@ -9480,6 +9965,7 @@ export class BotManager {
     }
 
     const snapshot = this.applyReworkRearm(request, { clearArchived: true })
+    if (targetHostId === null) this.deps.sessions.refreshRelease?.(sessionId)
     await this.persistRequests()
     let titleRollback: BotChatTitleRollback | undefined
     if (!this.disposed) {
@@ -9502,6 +9988,7 @@ export class BotManager {
         rolledBack = true
         if (!this.canRollbackReworkRearm(request, snapshot, { clearArchived: true })) return
         this.restoreReworkRearm(request, snapshot)
+        if (targetHostId === null) this.deps.sessions.refreshRelease?.(sessionId)
         await this.persistRequests()
         const restoredBot = await this.restoreChatTitleFromTask(titleRollback)
         if (this.disposed) return
@@ -10095,13 +10582,20 @@ export class BotManager {
     return store
   }
 
-  /** What new addresses start with; webhook entries reach a computer only through an account. */
+  /** What new addresses start with; requires either a Kettu account or a webhook-capable self-hosted relay. */
   private webhookBase(): string {
-    const base = this.webhookStore().baseUrl()
+    const store = this.webhookStore()
+    const base = store.baseUrl()
     if (!base) {
+      if (store.unavailable?.() === 'own_relay_upgrade_required') {
+        throw new HostError(
+          'unavailable',
+          'Your self-hosted relay does not enable webhooks. Upgrade kettu-relay to 0.2.0 or later with HTTPS domain mode (or KETTU_RELAY_WEBHOOKS=on).',
+        )
+      }
       throw new HostError(
         'unavailable',
-        'Sign in to a Kettu account on this computer to use webhook entries.',
+        'Sign in to a Kettu account or enable a webhook-capable self-hosted relay to use webhook entries.',
       )
     }
     return base
@@ -10290,11 +10784,19 @@ export class BotManager {
     const refuse = (cause: BotWebhookCause, reason: string): WebhookAnswer =>
       answerNow({ status: 'rejected', reason }, { answer: { status: 'rejected', reason }, cause })
     const secret = this.deps.webhooks?.secret(hook.id) ?? null
-    if (!secret) return refuse('no_secret', 'This entry has no secret; make a new one in Kettu.')
+    if (hook.authMode !== 'none' && !secret) {
+      return refuse('no_secret', 'This entry has no secret; make a new one in Kettu.')
+    }
     const now = this.now()
-    const signed = checkWebhookSignature(call.headers, call.body, secret, now)
-    if (!signed) {
-      this.deps.log('warn', `Webhook ${hook.id}: call ${call.deliveryId} has no valid signature`)
+    const auth = checkWebhookAuth(call, secret, now, {
+      authMode: hook.authMode,
+      authHeader: hook.authHeader,
+    })
+    if (!auth) {
+      this.deps.log(
+        'warn',
+        `Webhook ${hook.id}: call ${call.deliveryId} failed ${hook.authMode} auth`,
+      )
       return answerNow({ status: 'invalid_signature' })
     }
     if (!hook.enabled) return refuse('off', `${hook.name} is off.`)
@@ -10314,7 +10816,7 @@ export class BotManager {
       return refuse('grant_gone', `${bot.name} no longer has a grant for ${hook.project.name}.`)
     }
     let signature: string | null = null
-    if (signed === 'kettu') {
+    if (auth.kind === 'kettu') {
       for (const [seen, until] of this.seenSignatures) {
         if (until <= now) this.seenSignatures.delete(seen)
       }
@@ -10329,7 +10831,7 @@ export class BotManager {
       this.seenSignatures.set(signature, now + WEBHOOK_SEEN_MS)
     }
     this.deps.log('info', `Webhook ${hook.id}: call ${call.deliveryId} for bot ${bot.id}`)
-    const outcome = this.routeWebhookCall(bot, hook, call)
+    const outcome = this.routeWebhookCall(bot, hook, call, secret)
       .catch((error: unknown): RoutedWebhookCall => {
         if (isQueueFull(error)) {
           return { answer: { status: 'rejected', reason: error.message }, cause: 'queue_full' }
@@ -10403,11 +10905,14 @@ export class BotManager {
     bot: Bot,
     hook: BotWebhook,
     call: WebhookCall,
+    redactSecret: string | null,
   ): Promise<RoutedWebhookCall> {
-    const key = headerToken(call.headers['x-kettu-key'])
-    const githubDelivery = headerToken(call.headers['x-github-delivery'])
-    // GitHub sends a delivery again with the same id.
-    const dedupKey = githubDelivery ? `webhook:${hook.id}:${githubDelivery}` : null
+    const key = headerToken(call.headers['x-kettu-key']) ?? queryToken(call.query, 'kettu_key')
+    const deliveryKey =
+      headerToken(call.headers['x-github-delivery']) ??
+      headerToken(call.headers['x-kettu-delivery'])
+    // GitHub (and callers passing X-Kettu-Delivery) reuse the delivery id across retries.
+    const dedupKey = deliveryKey ? `webhook:${hook.id}:${deliveryKey}` : null
     const delivered = dedupKey
       ? [...this.requests.values()].find((r) => r.dedupKey === dedupKey && r.status === 'delivered')
       : undefined
@@ -10419,7 +10924,7 @@ export class BotManager {
     if (starting) await starting
     const open = key ? this.openWebhookWork(bot.id, hook.id, key) : undefined
     if (open) {
-      await this.joinWebhookWork(open, call, key)
+      await this.joinWebhookWork(open, hook, call, key, redactSecret)
       return { answer: { status: 'accepted' }, outcome: 'joined', requestId: open.id }
     }
     const started = this.dispatch({
@@ -10434,6 +10939,7 @@ export class BotManager {
         hook,
         call,
         key,
+        redactSecret,
       }),
       ...(dedupKey ? { dedupKey } : {}),
       source: {
@@ -10472,10 +10978,12 @@ export class BotManager {
   /** Hands a call with the same key to the open work as data, or adds it to work yet to start. */
   private async joinWebhookWork(
     request: BotRequest,
+    hook: BotWebhook,
     call: WebhookCall,
     key: string | null,
+    redactSecret: string | null,
   ): Promise<void> {
-    const data = `Another call to this webhook entry arrived.\n\n${webhookData(call, key)}`
+    const data = `Another call to this webhook entry arrived.\n\n${webhookData(call, key, { authHeader: hook.authHeader, redactSecret })}`
     if (request.sessionId) {
       await this.sendToWorkSession(request.id, data)
       return
@@ -11159,6 +11667,7 @@ export class BotManager {
     sessionId: string
     status: string
     permissionCount: number
+    directPermissionCount?: number
     error?: string | null
     branch?: string | null
     archivedAt?: number | null
@@ -12772,6 +13281,7 @@ export class BotManager {
     update: {
       status: string
       permissionCount: number
+      directPermissionCount?: number
       error?: string | null
       branch?: string | null
       archivedAt?: number | null
@@ -12848,7 +13358,10 @@ export class BotManager {
           update.lastTurnEndedAt === null)
       if (!interruptedIdle) {
         if (update.status === 'awaiting_permission' || update.permissionCount > 0) {
-          if (this.hasEscalatedWorkPermission(request.sessionId)) {
+          if (
+            (update.directPermissionCount ?? 0) > 0 ||
+            this.hasEscalatedWorkPermission(request.sessionId)
+          ) {
             request.status = 'waiting_user'
           } else if (this.hasHandlingWorkPermission(request.sessionId)) {
             request.status = 'running'
@@ -12976,6 +13489,9 @@ export class BotManager {
       this.emitRequest(request)
       await this.emitBotChanged(this.bots.get(request.botId) ?? bot)
       await this.reconcileHandoffsForRequest(request, { allowSettle: true })
+      if (request.sessionId && request.targetHostId === null) {
+        this.deps.sessions.refreshRelease?.(request.sessionId)
+      }
       if (bot.mainSessionId) this.deps.sessions.refreshRelease?.(bot.mainSessionId)
       this.drainAfter(request)
       return
@@ -13028,6 +13544,9 @@ export class BotManager {
     void this.deliverExternalOutcome(bot, request)
     const scheduled = request.parentRequestId ? false : this.scheduleMainReport(bot, request)
     await this.reconcileHandoffsForRequest(request, { allowSettle: !scheduled })
+    if (request.sessionId && request.targetHostId === null) {
+      this.deps.sessions.refreshRelease?.(request.sessionId)
+    }
     this.drainAfter(request)
     if (this.isTriggered(request)) {
       void this.trimTriggered(this.bots.get(bot.id) ?? bot).catch((error: unknown) => {

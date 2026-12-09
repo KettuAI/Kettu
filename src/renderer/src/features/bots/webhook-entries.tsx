@@ -14,6 +14,8 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import {
+  BOT_WEBHOOK_AUTH_HEADER_CHARS,
+  BOT_WEBHOOK_AUTH_MODES,
   BOT_WEBHOOK_DELIVERIES_KEPT,
   BOT_WEBHOOK_HTTP_STATUS,
   BOT_WEBHOOK_INSTRUCTION_CHARS,
@@ -23,6 +25,7 @@ import {
   type BotChannelProject,
   type BotView,
   type BotWebhook,
+  type BotWebhookAuthMode,
   type BotWebhookDelivery,
 } from '@shared/bots'
 import { Icon, Popover } from '@renderer/components/affect/app-shell'
@@ -68,10 +71,12 @@ import { grantedProjects, projectKey } from './channel-view'
 const LEVELS = ['read', 'write', 'commands', 'full'] as const
 type Level = (typeof LEVELS)[number]
 
-/** A secret just made, with the address it signs calls to. */
+/** A secret just made, with the address and verification mode it belongs to. */
 export interface MadeSecret {
   url: string
   secret: string
+  authMode: BotWebhookAuthMode
+  authHeader?: string
 }
 
 function warn(error: unknown): void {
@@ -142,6 +147,16 @@ export function WebhookRows({
             <Icon icon={Add01Icon} size={15} />
             {t('manage.webhookAdd')}
           </button>
+          {bot.webhookSource === 'own-relay' ? (
+            <Pill tone="primary">{t('manage.webhookSelfHostedRelay')}</Pill>
+          ) : null}
+        </div>
+      ) : bot.webhookUnavailable === 'own_relay_upgrade_required' ? (
+        <div className="k-row">
+          <EmptyRow
+            title={t('manage.webhookRelayUpgrade')}
+            hint={t('manage.webhookRelayUpgradeHint')}
+          />
         </div>
       ) : (
         <div className="k-row">
@@ -223,6 +238,28 @@ function LevelSelect({ value, onChange }: { value: Level; onChange: (level: Leve
   )
 }
 
+function AuthModeSelect({
+  value,
+  onChange,
+}: {
+  value: BotWebhookAuthMode
+  onChange: (mode: BotWebhookAuthMode) => void
+}) {
+  const { t } = useTranslation('bots')
+  return (
+    <SettingSelect
+      label={t('manage.webhookAuthMode')}
+      value={value}
+      className="kbm-select"
+      options={BOT_WEBHOOK_AUTH_MODES.map((mode) => ({
+        value: mode,
+        label: t(`manage.webhookAuthModes.${mode}`),
+      }))}
+      onChange={onChange}
+    />
+  )
+}
+
 /** One webhook's page under Entries. */
 export function WebhookPage({
   bot,
@@ -246,6 +283,7 @@ export function WebhookPage({
   const callTime = useCallTime()
   const [name, setName] = useState(hook?.name ?? '')
   const [instruction, setInstruction] = useState(hook?.instruction ?? '')
+  const [authHeader, setAuthHeader] = useState<string | null>(null)
   const [callback, setCallback] = useState<string | null>(null)
   const [confirm, setConfirm] = useState<'rotate' | 'remove' | null>(null)
   const [busy, setBusy] = useState(false)
@@ -290,13 +328,23 @@ export function WebhookPage({
     if (next === (hook.callbackUrl ?? '')) return setCallback(null)
     void save({ callbackUrl: next || null }).then((ok) => ok && setCallback(null))
   }
+  const saveAuthHeader = () => {
+    if (authHeader === null) return
+    const next = authHeader.trim().toLowerCase()
+    if (next === (hook.authHeader ?? '')) return setAuthHeader(null)
+    void save({ authHeader: next || null }).then((ok) => ok && setAuthHeader(null))
+  }
   const act = async () => {
     setBusy(true)
     try {
       if (confirm === 'rotate') {
         const made = await rotateWebhook(bot.id, hook.id)
         setConfirm(null)
-        onSecret(made)
+        onSecret({
+          ...made,
+          authMode: hook.authMode,
+          ...(hook.authHeader ? { authHeader: hook.authHeader } : {}),
+        })
       } else if (confirm === 'remove') {
         await removeWebhook(bot.id, hook.id)
         setConfirm(null)
@@ -356,8 +404,69 @@ export function WebhookPage({
             {url && <CopyButton value={url} />}
           </PlainRow>
           <PlainRow
+            name={t('manage.webhookAuthMode')}
+            line={t(`manage.webhookAuthModeDesc.${hook.authMode}`)}
+          >
+            <AuthModeSelect
+              value={hook.authMode}
+              onChange={(authMode) => void save({ authMode })}
+            />
+          </PlainRow>
+          {hook.authMode === 'token' &&
+            (authHeader === null ? (
+              <PlainRow
+                name={t('manage.webhookAuthHeader')}
+                line={
+                  hook.authHeader ? (
+                    <span className="kbh-mono">{hook.authHeader}</span>
+                  ) : (
+                    t('manage.webhookAuthHeaderAuto')
+                  )
+                }
+              >
+                <SetButton onClick={() => setAuthHeader(hook.authHeader ?? '')}>
+                  {hook.authHeader
+                    ? t('manage.webhookCallbackChange')
+                    : t('manage.webhookCallbackSet')}
+                </SetButton>
+              </PlainRow>
+            ) : (
+              <div className="k-row">
+                <div className="ui-sg-row kettu-sd">
+                  <input
+                    className={`${DIALOG_MONO_FIELD} kbh-callback`}
+                    value={authHeader}
+                    maxLength={BOT_WEBHOOK_AUTH_HEADER_CHARS}
+                    placeholder={t('manage.webhookAuthHeaderPlaceholder')}
+                    aria-label={t('manage.webhookAuthHeader')}
+                    autoFocus
+                    onChange={(e) => setAuthHeader(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape') {
+                        e.preventDefault()
+                        e.stopPropagation()
+                        setAuthHeader(null)
+                      } else if (e.key === 'Enter' && !e.nativeEvent.isComposing) saveAuthHeader()
+                    }}
+                  />
+                  <span className="ui-sg-control">
+                    <SetButton variant="ghost" onClick={() => setAuthHeader(null)}>
+                      {t('manage.webhookCancel')}
+                    </SetButton>
+                    <SetButton variant="primary" onClick={saveAuthHeader}>
+                      {t('manage.webhookSave')}
+                    </SetButton>
+                  </span>
+                </div>
+              </div>
+            ))}
+          <PlainRow
             name={t('manage.webhookSecret')}
-            line={t('manage.webhookSecretMade', { date: monthDay(hook.secretAt) })}
+            line={
+              hook.authMode === 'none'
+                ? t('manage.webhookSecretNoneMode', { date: monthDay(hook.secretAt) })
+                : t('manage.webhookSecretMade', { date: monthDay(hook.secretAt) })
+            }
           >
             <SetButton
               icon={<Icon icon={RefreshIcon} size={14} />}
@@ -367,8 +476,19 @@ export function WebhookPage({
               {t('manage.webhookRotateShort')}
             </SetButton>
           </PlainRow>
-          <PlainRow name={t('manage.webhookHowToSign')} line={t('manage.webhookHowToSignLine')}>
-            <SigningExample url={url ?? 'https://…'} />
+          <PlainRow
+            name={t('manage.webhookHowToSign')}
+            line={
+              hook.authMode === 'token' && hook.authHeader
+                ? t('manage.webhookHowToCallTokenCustom', { header: hook.authHeader })
+                : t(`manage.webhookHowToCall.${hook.authMode}`)
+            }
+          >
+            <SigningExample
+              url={url ?? 'https://…'}
+              authMode={hook.authMode}
+              authHeader={hook.authHeader}
+            />
           </PlainRow>
         </Section>
 
@@ -582,21 +702,52 @@ function DeliveryRow({ delivery, when }: { delivery: BotWebhookDelivery; when: s
   )
 }
 
-/** How to sign a call, as a shell example in a popover. */
-function SigningExample({ url }: { url: string }) {
+/** How to call the webhook, as a shell example in a popover adapted to its auth mode. */
+function SigningExample({
+  url,
+  authMode,
+  authHeader,
+}: {
+  url: string
+  authMode: BotWebhookAuthMode
+  authHeader?: string
+}) {
   const { t } = useTranslation('bots')
   const [open, setOpen] = useState(false)
-  const example = [
-    'ts=$(date +%s)',
-    `body='{"event":"deploy_failed"}'`,
-    `sig=$(printf '%s.%s' "$ts" "$body" | openssl dgst -sha256 -hmac "$SECRET" | sed 's/^.* //')`,
-    `curl -X POST '${url}' \\`,
-    `  -H "X-Kettu-Timestamp: $ts" \\`,
-    `  -H "X-Kettu-Signature: sha256=$sig" \\`,
-    `  -H "X-Kettu-Key: deploy-42" \\`,
-    `  -H "Content-Type: application/json" \\`,
-    `  -d "$body"`,
-  ].join('\n')
+  let example: string
+  if (authMode === 'token') {
+    const header = authHeader || 'X-Codeup-Token'
+    example = [
+      `# Header`,
+      `curl -X POST '${url}?env=prod' \\`,
+      `  -H "${header}: $SECRET" \\`,
+      `  -H "Content-Type: application/json" \\`,
+      `  -d '{"event":"deploy_failed"}'`,
+      ``,
+      `# Or URL query (when custom headers are unavailable)`,
+      `curl -X POST "${url}?token=$SECRET&env=prod" \\`,
+      `  -H "Content-Type: application/json" \\`,
+      `  -d '{"event":"deploy_failed"}'`,
+    ].join('\n')
+  } else if (authMode === 'none') {
+    example = [
+      `curl -X POST '${url}?env=prod' \\`,
+      `  -H "Content-Type: application/json" \\`,
+      `  -d '{"event":"deploy_failed"}'`,
+    ].join('\n')
+  } else {
+    example = [
+      'ts=$(date +%s)',
+      `body='{"event":"deploy_failed"}'`,
+      `sig=$(printf '%s.%s' "$ts" "$body" | openssl dgst -sha256 -hmac "$SECRET" | sed 's/^.* //')`,
+      `curl -X POST '${url}' \\`,
+      `  -H "X-Kettu-Timestamp: $ts" \\`,
+      `  -H "X-Kettu-Signature: sha256=$sig" \\`,
+      `  -H "X-Kettu-Key: deploy-42" \\`,
+      `  -H "Content-Type: application/json" \\`,
+      `  -d "$body"`,
+    ].join('\n')
+  }
   return (
     <span className="ui-as-anchor">
       <SetButton aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
@@ -616,7 +767,11 @@ function SigningExample({ url }: { url: string }) {
           <pre className="kbh-example__code" data-selectable="">
             {example}
           </pre>
-          <p className="kbh-example__note">{t('manage.webhookExampleNote')}</p>
+          <p className="kbh-example__note">
+            {authMode === 'none'
+              ? t('manage.webhookExampleNoteNone')
+              : t('manage.webhookExampleNote')}
+          </p>
         </div>
       </Popover>
     </span>
@@ -637,11 +792,13 @@ export function NewWebhookPage({
 }) {
   const { t } = useTranslation('bots')
   const createWebhook = useBotsStore((s) => s.createWebhook)
-  const ids = { name: useId(), instruction: useId(), callback: useId() }
+  const ids = { name: useId(), instruction: useId(), authHeader: useId(), callback: useId() }
   const [name, setName] = useState('')
   const [instruction, setInstruction] = useState('')
   const [project, setProject] = useState<BotChannelProject | null>(null)
   const [level, setLevel] = useState<Level>('read')
+  const [authMode, setAuthMode] = useState<BotWebhookAuthMode>('signature')
+  const [authHeader, setAuthHeader] = useState('')
   const [callback, setCallback] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -652,14 +809,22 @@ export function NewWebhookPage({
     setBusy(true)
     setError(null)
     try {
+      const customHeader = authMode === 'token' ? authHeader.trim().toLowerCase() : ''
       const res = await createWebhook(bot.id, {
         name: name.trim(),
         instruction: instruction.trim(),
         maxLevel: level,
+        authMode,
+        ...(customHeader ? { authHeader: customHeader } : {}),
         callbackUrl: callback.trim() || null,
         ...(project ? { project } : {}),
       })
-      onCreated({ url: res.url, secret: res.secret })
+      onCreated({
+        url: res.url,
+        secret: res.secret,
+        authMode,
+        ...(customHeader ? { authHeader: customHeader } : {}),
+      })
     } catch (e) {
       setError(errorMessage(e))
     } finally {
@@ -716,6 +881,30 @@ export function NewWebhookPage({
                 </span>
               </SettingsField>
               <SettingsField
+                label={t('manage.webhookAuthMode')}
+                hint={t(`manage.webhookAuthModeDesc.${authMode}`)}
+              >
+                <span className="kbh-form__control">
+                  <AuthModeSelect value={authMode} onChange={setAuthMode} />
+                </span>
+              </SettingsField>
+              {authMode === 'token' && (
+                <SettingsField
+                  label={t('manage.webhookAuthHeaderOptional')}
+                  htmlFor={ids.authHeader}
+                  hint={t('manage.webhookAuthHeaderHint')}
+                >
+                  <input
+                    id={ids.authHeader}
+                    className={DIALOG_MONO_FIELD}
+                    value={authHeader}
+                    maxLength={BOT_WEBHOOK_AUTH_HEADER_CHARS}
+                    placeholder={t('manage.webhookAuthHeaderPlaceholder')}
+                    onChange={(e) => setAuthHeader(e.target.value)}
+                  />
+                </SettingsField>
+              )}
+              <SettingsField
                 label={t('manage.webhookCallbackOptional')}
                 htmlFor={ids.callback}
                 hint={t('manage.webhookCallbackHint')}
@@ -764,18 +953,45 @@ export function WebhookSecretDialog({
   onClose: () => void
 }) {
   const { t } = useTranslation('bots')
+  const tokenUrl =
+    made?.authMode === 'token' ? `${made.url}?token=${encodeURIComponent(made.secret)}` : null
+  const secretHint = !made
+    ? ''
+    : made.authMode === 'token'
+      ? made.authHeader
+        ? t('manage.webhookSigningTokenCustom', { header: made.authHeader })
+        : t('manage.webhookSigningToken')
+      : made.authMode === 'none'
+        ? t('manage.webhookSigningNone')
+        : t('manage.webhookSigning')
   return (
     <Dialog open={made !== null} onOpenChange={(open) => !open && onClose()}>
       {made && (
         <SettingsDialogContent>
-          <SettingsDialogHeader title={t('manage.webhookSecretTitle')}>
-            {t('manage.webhookSecretSub')}
+          <SettingsDialogHeader
+            title={
+              made.authMode === 'none'
+                ? t('manage.webhookAddressReadyTitle')
+                : t('manage.webhookSecretTitle')
+            }
+          >
+            {made.authMode === 'none'
+              ? t('manage.webhookAddressReadySub')
+              : t('manage.webhookSecretSub')}
           </SettingsDialogHeader>
           <SettingsDialogBody>
             <SettingsField label={t('manage.webhookAddress')}>
               <CopyField value={made.url} />
             </SettingsField>
-            <SettingsField label={t('manage.webhookSecret')} hint={t('manage.webhookSigning')}>
+            {tokenUrl && (
+              <SettingsField
+                label={t('manage.webhookTokenAddress')}
+                hint={t('manage.webhookTokenAddressHint')}
+              >
+                <CopyField value={tokenUrl} />
+              </SettingsField>
+            )}
+            <SettingsField label={t('manage.webhookSecret')} hint={secretHint}>
               <CopyField value={made.secret} />
             </SettingsField>
           </SettingsDialogBody>

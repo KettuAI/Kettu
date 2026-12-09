@@ -8,11 +8,16 @@ import type {
   HostSyncAppliedCustomSkill,
   HostSyncApplyRequest,
   HostSyncApplyResult,
+  HostSyncMemoryEntry,
+  HostSyncProjectMetaItem,
   HostSyncSnapshot,
   SyncUnavailableScope,
 } from '@shared/config-sync-bridge'
+import type { ProjectIcon } from '@shared/project-icon'
+import type { ProjectScript } from '@shared/project-scripts'
 import type { BotManager } from './bots/manager'
 import type { MarketSkillsService } from './marketplace/skills'
+import type { MemoryService } from './memory/service'
 import { folderName } from './paths'
 import type { PluginsService } from './plugins/service'
 import type { ProviderLibrary } from './providers/library'
@@ -27,8 +32,23 @@ export interface AgentHostSyncBridgeDeps {
   bots: Pick<BotManager, 'exportPersonasForSync' | 'syncUpsertPersona' | 'syncDeletePersona'>
   routines: Pick<RoutinesManager, 'listRawForSync' | 'syncUpsertTemplate' | 'syncDeleteTemplate'>
   providers: Pick<ProviderLibrary, 'list' | 'syncUpsertStructure' | 'syncRemoveStructure'>
-  /** 返回当前本机已打开/登记的项目列表，用于 Routine 同步时按项目名自动关联。 */
-  listProjects: () => readonly Pick<Project, 'path' | 'name' | 'archivedAt'>[]
+  /** 可选：记忆服务（Layer 1 Global / Layer 2 Project / Layer 3 Bot 三层全量同步）。 */
+  memory?: Pick<MemoryService, 'list' | 'syncUpsert' | 'syncDelete'>
+  /** 返回当前本机已打开/登记的项目列表，用于 Routine、Memory 与项目元数据按项目名自动关联。 */
+  listProjects: () => readonly Pick<
+    Project,
+    'path' | 'name' | 'archivedAt' | 'icon' | 'scripts' | 'pinnedAt'
+  >[]
+  /** 可选：将跨机同步的项目元数据（图标、脚本、置顶状态）应用到本机已匹配项目。 */
+  applyProjectMeta?: (
+    projectPath: string,
+    patch: {
+      name?: string | null
+      icon?: ProjectIcon | null
+      scripts?: ProjectScript[]
+      pinnedAt?: number | null
+    },
+  ) => Promise<void> | void
   /** 自建 Skill 变更后触发终端软链同步、事件广播与会话技能库刷新。 */
   onCustomSkillsChanged?: () => Promise<void> | void
   /** 插件变更后等待脚本宿主就绪，确保界面状态实时一致。 */
@@ -91,12 +111,104 @@ export class AgentHostSyncBridge {
         }),
     ])
 
+    // 6. 读取三层记忆（Global / Project / Bot）
+    const memories: HostSyncMemoryEntry[] = []
+    if (this.deps.memory) {
+      try {
+        const globalEntries = await this.deps.memory.list({ layer: 'global' })
+        for (const entry of globalEntries) {
+          memories.push({
+            kind: 'memory',
+            layer: 'global',
+            id: entry.id,
+            title: entry.title,
+            description: entry.description,
+            body: entry.body,
+            source: entry.source,
+            updatedAt: entry.updatedAt,
+          })
+        }
+        const openProjects = this.deps.listProjects().filter((p) => p.archivedAt == null)
+        for (const project of openProjects) {
+          const projectKey = this.portableProjectKey(project)
+          const projEntries = await this.deps.memory.list({
+            layer: 'project',
+            project: project.path,
+          })
+          for (const entry of projEntries) {
+            memories.push({
+              kind: 'memory',
+              layer: 'project',
+              id: entry.id,
+              projectKey,
+              title: entry.title,
+              description: entry.description,
+              body: entry.body,
+              source: entry.source,
+              updatedAt: entry.updatedAt,
+            })
+          }
+        }
+        for (const persona of botPersonas) {
+          const botEntries = await this.deps.memory.list({
+            layer: 'bot',
+            botId: persona.bot.id,
+          })
+          for (const entry of botEntries) {
+            memories.push({
+              kind: 'memory',
+              layer: 'bot',
+              id: entry.id,
+              botId: persona.bot.id,
+              title: entry.title,
+              description: entry.description,
+              body: entry.body,
+              source: entry.source,
+              updatedAt: entry.updatedAt,
+            })
+          }
+        }
+      } catch (error: unknown) {
+        unavailableScopes.push('memory')
+        const msg = `Failed to read memories for sync: ${errorMessage(error)}`
+        warnings.push(msg)
+        this.deps.log?.('warn', msg)
+      }
+    }
+
+    // 7. 读取跨机可移植项目元数据（图标、脚本、置顶顺序，不含本机绝对路径）
+    const projectMetas: HostSyncProjectMetaItem[] = []
+    try {
+      const seenKeys = new Set<string>()
+      for (const project of this.deps.listProjects()) {
+        if (project.archivedAt != null) continue
+        const key = this.portableProjectKey(project)
+        if (!key || seenKeys.has(key)) continue
+        seenKeys.add(key)
+        projectMetas.push({
+          kind: 'project_meta',
+          key,
+          name: project.name,
+          ...(project.icon !== undefined ? { icon: project.icon } : {}),
+          ...(project.scripts && project.scripts.length > 0 ? { scripts: project.scripts } : {}),
+          ...(project.pinnedAt !== undefined ? { pinnedAt: project.pinnedAt } : {}),
+        })
+      }
+    } catch (error: unknown) {
+      unavailableScopes.push('tasksBoard')
+      const msg = `Failed to read project metadata for sync: ${errorMessage(error)}`
+      warnings.push(msg)
+      this.deps.log?.('warn', msg)
+    }
+
     return {
       plugins,
       customSkills,
       botPersonas,
       routines,
       modelProviders,
+      memories,
+      projectMetas,
       unavailableScopes,
       warnings,
     }
@@ -246,7 +358,84 @@ export class AgentHostSyncBridge {
       }
     }
 
+    // 6. 记忆条目（Global / Project / Bot）同步写入与删除
+    if (this.deps.memory) {
+      for (const entry of request.memoryUpserts ?? []) {
+        try {
+          const scope = this.resolveMemoryScope(entry)
+          if (!scope) continue
+          await this.deps.memory.syncUpsert(scope, {
+            id: entry.id,
+            title: entry.title,
+            description: entry.description,
+            body: entry.body,
+            source: entry.source,
+            updatedAt: entry.updatedAt,
+          })
+        } catch (error) {
+          const msg = `Failed to apply synced memory "${entry.id}": ${errorMessage(error)}`
+          warnings.push(msg)
+          this.deps.log?.('warn', msg)
+        }
+      }
+      for (const del of request.memoryDeletes ?? []) {
+        try {
+          const scope = this.resolveMemoryScope(del)
+          if (!scope) continue
+          await this.deps.memory.syncDelete(scope, del.id)
+        } catch (error) {
+          const msg = `Failed to delete synced memory "${del.id}": ${errorMessage(error)}`
+          warnings.push(msg)
+          this.deps.log?.('warn', msg)
+        }
+      }
+    }
+
+    // 7. 跨机项目元数据（名称/图标/脚本/置顶）应用到本机同名项目
+    if (this.deps.applyProjectMeta) {
+      for (const meta of request.projectMetaUpserts ?? []) {
+        const matchedPath =
+          this.matchLocalProjectByName(meta.key) ?? this.matchLocalProjectByName(meta.name)
+        if (!matchedPath) continue
+        try {
+          await this.deps.applyProjectMeta(matchedPath, {
+            name: meta.name,
+            ...(meta.icon !== undefined ? { icon: meta.icon } : {}),
+            ...(meta.scripts !== undefined ? { scripts: meta.scripts } : {}),
+            ...(meta.pinnedAt !== undefined ? { pinnedAt: meta.pinnedAt } : {}),
+          })
+        } catch (error) {
+          const msg = `Failed to apply synced project metadata "${meta.key}": ${errorMessage(error)}`
+          warnings.push(msg)
+          this.deps.log?.('warn', msg)
+        }
+      }
+    }
+
     return { appliedCustomSkills, warnings }
+  }
+
+  private portableProjectKey(project: Pick<Project, 'path' | 'name'>): string {
+    const base = folderName(project.path, process.platform).trim() || project.name.trim()
+    return base.toLowerCase().replace(/[^a-z0-9._-]+/g, '-')
+  }
+
+  private resolveMemoryScope(ref: {
+    layer: 'global' | 'project' | 'bot'
+    projectKey?: string | null
+    botId?: string | null
+  }):
+    | { layer: 'global' }
+    | { layer: 'project'; project: string }
+    | { layer: 'bot'; botId: string }
+    | null {
+    if (ref.layer === 'global') return { layer: 'global' }
+    if (ref.layer === 'bot') {
+      return ref.botId ? { layer: 'bot', botId: ref.botId } : null
+    }
+    if (!ref.projectKey) return null
+    const matchedPath = this.matchLocalProjectByName(ref.projectKey)
+    return matchedPath ? { layer: 'project', project: matchedPath } : null
   }
 
   /** 根据跨机项目名匹配本机已打开的同名未归档项目路径；若未命中则返回 null 留空待本机绑定。 */

@@ -1,4 +1,6 @@
 import { useEffect, useEffectEvent, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Cancel01Icon } from '@hugeicons/core-free-icons'
+import { HugeiconsIcon } from '@hugeicons/react'
 import { AnimatePresence } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import { harnessOf, isFullAccessMode } from '@shared/agents'
@@ -9,6 +11,7 @@ import {
   type PendingProviderSwitch,
   type ProviderDownNoticeState,
 } from '@shared/agent-providers'
+import { serializeSessionMentionsPrompt } from '@shared/bot-session-mentions'
 import {
   botChatCeiling,
   botChatOfSession,
@@ -16,6 +19,7 @@ import {
   isBotOutsideChat,
   parseLeadingBotMention,
 } from '@shared/bots'
+import { formatBotHandoffResources, stripLeadingBotMention } from '@shared/mention-menu'
 import { botModeAllowedByCeiling } from '@shared/permission-modes'
 import { cacheExpiry, knownExpiry, shouldShowCacheDropNotice } from '@shared/prompt-cache'
 import { DEFAULT_SETTINGS } from '@shared/settings'
@@ -33,11 +37,12 @@ import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { useCachePhase } from '@renderer/features/prompt-cache/cache-phase'
 import { BranchTrayLink } from '@renderer/features/git/git-status'
-import { limitPhrase, resetTime } from '@renderer/lib/format'
+import { fileUrlPath, limitPhrase, relativePath, resetTime } from '@renderer/lib/format'
 import { emitAppEvent, onAppEvent } from '@renderer/app/events'
 import { errorMessage, host, hostAt } from '@renderer/lib/host'
+import { hostPath } from '@renderer/lib/host-paths'
 import { newestLimits } from '@renderer/lib/plan-readings'
-import { isMac, isMod, isWeb } from '@renderer/lib/platform'
+import { hostPlatform, isMac, isMod, isWeb } from '@renderer/lib/platform'
 import { selectionPrompt } from '@renderer/features/artifacts/anchors'
 import { SelectionChip } from '@renderer/features/artifacts/selection-chip'
 import { usePane } from '@renderer/features/split/pane-context'
@@ -63,7 +68,13 @@ import { runningWorkOf, workItems, type WorkItem } from '@renderer/features/side
 import { setPaneSelection, useArtifactsStore } from '@renderer/stores/artifacts'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { showSending, suppressSuggestion, useThreadsStore } from '@renderer/stores/threads'
-import { artifactShown, openBotManage, toggleSidePane, useViewStore } from '@renderer/stores/view'
+import {
+  artifactShown,
+  isBotBoardPanel,
+  openBotManage,
+  toggleSidePane,
+  useViewStore,
+} from '@renderer/stores/view'
 import { isSwarmBoardCommand } from '@renderer/features/swarm/swarm-model'
 import { useSwarmContext } from '@renderer/features/swarm/use-swarm'
 import { askSide, openSideChat, sideQuestionOf } from '@renderer/stores/side-chat'
@@ -424,8 +435,8 @@ export function Composer({
     isBotMain ? null : (parseLeadingBotMention(text)?.handle ?? null),
   )
   const mentionedBot = useMemo(
-    () => (leadingBotHandle ? botByHandle(botsById, leadingBotHandle) : null),
-    [leadingBotHandle, botsById],
+    () => (!activeDelegate && leadingBotHandle ? botByHandle(botsById, leadingBotHandle) : null),
+    [activeDelegate, leadingBotHandle, botsById],
   )
   const { canDelegateSend, canSend, canQueue } = can(holdsMessage, blocked)
   // Starting a message, not opening the session with a draft in it, attaches a closed session.
@@ -463,17 +474,21 @@ export function Composer({
   const secondaryKey = sendKey === 'enter' ? 'Mod+Enter' : 'Mod+Shift+Enter'
   const queueKey = steerDefault ? secondaryKey : primaryKey
   const steerKey = steerDefault ? primaryKey : secondaryKey
-  // `/btw` is Kettu's own: what follows it is asked in the side chat, beside the turn, never queued.
-  const sideOn = session.sideChat !== undefined
+  // `/btw` and Swarm side panels only exist where SidePanelArea is mounted (not Bot chats).
+  const sidePanelAvailable = useViewStore(
+    (s) => !isBotMain && s.main.kind !== 'bot' && !isBotBoardPanel(s, sessionId),
+  )
+  const sideOn = sidePanelAvailable && session.sideChat !== undefined
   const swarm = useSwarmContext(sessionId)
   const isSwarmBoardDraft = useBoxText(box, isSwarmBoardCommand)
   const builtin = useMemo(
-    () => builtinCommands(sideOn, t, { hasSwarm: swarm.hasSwarm }),
-    [sideOn, t, swarm.hasSwarm],
+    () => builtinCommands(sideOn, t, { hasSwarm: sidePanelAvailable && swarm.hasSwarm }),
+    [sideOn, t, sidePanelAvailable, swarm.hasSwarm],
   )
   const commands = useSlashCommands(hostId, builtin, session.commands)
   // 本地拦截精确输入的 `/swarm board`：直接打开右侧 Swarm 面板并清空输入框，绝不调用 sessions.send 发给模型。
   const openSwarmBoardLocally = (): boolean => {
+    if (!sidePanelAvailable) return false
     const raw = box.editor.current?.text() ?? box.source.text
     if (!isSwarmBoardCommand(raw)) return false
     if (!swarm.hasSwarm) {
@@ -643,21 +658,39 @@ export function Composer({
     }
   }, [editingNonce, box.editor])
 
-  // Hand off messages starting with @handle in a normal session directly to the matching Bot.
+  // Hand off messages starting with @handle in a normal session directly to the matching Bot,
+  // carrying any workspace file/folder references, browser annotations, and artifacts attached to
+  // the same message.
   const handoffToBot = (): boolean => {
     if (isBotMain) return false
     const raw = box.editor.current?.text() ?? box.source.text
     const parsed = parseLeadingBotMention(serializeComposerQuotes(raw, draftQuotes(sessionId)))
-    if (!parsed || !parsed.body) return false
+    if (!parsed) return false
     const target = botByHandle(useBotsStore.getState().byId, parsed.handle)
     if (!target) return false
+    const hasResources =
+      attachments.length > 0 || artifacts.length > 0 || browserAnnotations.length > 0
+    if (!parsed.body && !hasResources) return false
     const taken = box.take()
+    const resources = taken.held.flatMap((item) => {
+      const att = item.attachment
+      if (!att || (att.type !== 'file' && att.type !== 'folder')) return []
+      const rawFilePath = att.uri ? fileUrlPath(att.uri, hostPlatform()) : null
+      const displayPath =
+        rawFilePath && folder
+          ? relativePath(rawFilePath, hostPath(folder)).replace(/\\/g, '/')
+          : rawFilePath || item.name
+      return [{ path: displayPath, folder: att.type === 'folder' }]
+    })
+    const withResources = formatBotHandoffResources(parsed.body, resources)
+    const withBrowser = formatBrowserAnnotationsPrompt(withResources, taken.browserAnnotations)
+    const handoffText = formatAttachedArtifactsPrompt(withBrowser, taken.artifacts)
     useBotsStore
       .getState()
       .handoff({
         botId: target.id,
         sessionId,
-        text: parsed.body,
+        text: handoffText,
         ...(session.title ? { contextSummary: session.title } : {}),
       })
       .then(() => {
@@ -700,9 +733,10 @@ export function Composer({
   const takeContent = () => {
     const taken = box.take()
     const expandedPrompt = serializeComposerQuotes(taken.prompt, taken.quotes)
+    const withSessions = serializeSessionMentionsPrompt(expandedPrompt, taken.sessionMentions)
     const comments = commentsOf(sessionId)
     keepComments(sessionId)
-    const withBrowser = formatBrowserAnnotationsPrompt(expandedPrompt, taken.browserAnnotations)
+    const withBrowser = formatBrowserAnnotationsPrompt(withSessions, taken.browserAnnotations)
     const withArtifacts = formatAttachedArtifactsPrompt(withBrowser, taken.artifacts)
     const sent = selection && expandedPrompt.trim() ? selection : null
     const prompt = sent ? selectionPrompt(withArtifacts, sent) : withArtifacts
@@ -1464,6 +1498,7 @@ export function Composer({
             suggestion={suggestion}
             label={t('prompt.label', { agent: agentName })}
             size={COMPOSER_EDITOR_SIZE}
+            botId={ownBot?.id ?? null}
             canDelegate={canDelegate}
             showBotDirectHint={!isBotMain}
             onDelegateSelect={() => setPendingSwitch(sessionId, null)}
@@ -1540,7 +1575,7 @@ export function Composer({
                   <SelectionChip selection={selection} onRemove={() => setPaneSelection(null)} />
                 )}
                 {mentionedBot && (
-                  <div className="mb-1.5 flex items-center gap-2 rounded-md border border-border bg-muted/60 px-2.5 py-1.5 text-xs text-foreground">
+                  <div className="mb-1.5 flex items-center gap-2 rounded-md border border-border bg-muted/60 py-1 pr-1.5 pl-2.5 text-xs text-foreground">
                     <BotAvatar
                       botId={mentionedBot.id}
                       avatar={mentionedBot.avatar}
@@ -1548,12 +1583,29 @@ export function Composer({
                       size={20}
                       status={mentionedBot.status}
                     />
-                    <span className="min-w-0 truncate">
+                    <span className="min-w-0 flex-1 truncate">
                       {tBots('handoff.banner', {
                         name: mentionedBot.name,
                         handle: mentionedBot.handle,
                       })}
                     </span>
+                    <button
+                      type="button"
+                      aria-label={t('mentions.removeBotHandoff', { name: mentionedBot.name })}
+                      onClick={() => {
+                        const current = box.editor.current?.text() ?? box.source.text
+                        box.update(stripLeadingBotMention(current, mentionedBot.handle), 0)
+                        box.focus()
+                      }}
+                      className="flex size-5 shrink-0 items-center justify-center rounded-md text-tertiary outline-none transition-colors duration-(--duration-fast) hover:bg-hover hover:text-secondary focus-ring"
+                    >
+                      <HugeiconsIcon
+                        aria-hidden
+                        icon={Cancel01Icon}
+                        strokeWidth={1.9}
+                        className="size-3.5"
+                      />
+                    </button>
                   </div>
                 )}
               </>

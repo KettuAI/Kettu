@@ -32,8 +32,14 @@ import { BackgroundDots, TurnDots } from './turn-dots'
 import {
   FINISHED_FILTER_THRESHOLD,
   FINISHED_PAGE_SIZE,
+  familyCostRollupSubtitle,
+  familyEstimatedCostNotes,
+  familyRollupNotice,
   fetchFamilyUsages,
   filterFinishedSubagents,
+  formatFamilyCostTotals,
+  formatMemberCost,
+  formatMemberUsageTooltip,
   hasKnownCost,
   hasKnownTokens,
   isFinishedSubagent,
@@ -42,13 +48,10 @@ import {
   partitionFamilyMembers,
   rollupFamilyUsage,
   selectFamilyMember,
-  sessionTotalInput,
   summarizeFamilyTrigger,
-  type CurrencyAmount,
   type FamilyActivity,
   type FamilyMemberStatus,
   type FamilyTriggerSummary,
-  type FamilyUsageRollup,
   type MemberUsageState,
   type SessionFamily,
   type SessionFamilyMember,
@@ -56,44 +59,6 @@ import {
 
 /** Max visual nesting depth for indentation inside the family list. */
 const MAX_INDENT_DEPTH = 3
-
-/** Formats one or more currency sums ("≈ $0.85" or "≈ $0.85 + ¥2.00"). */
-function formatCostTotals(totals: readonly CurrencyAmount[]): string {
-  return totals.map((item) => `\u2248 ${money(item.amount, item.currency)}`).join(' + ')
-}
-
-/** Builds a concise, accurate explanation when any family member lacks usage data or is loading. */
-function rollupNotice(t: TFunction<'session'>, rollup: FamilyUsageRollup): string | null {
-  if (rollup.loadingCount > 0) {
-    return t('sessionFamily.usage.loading', { count: rollup.loadingCount })
-  }
-  const tokensMissing = rollup.tokens.missingCount
-  const costMissing = rollup.cost.missingCount
-  if (tokensMissing === 0 && costMissing === 0) return null
-
-  const noTokensAtAll = rollup.tokens.knownCount === 0
-  const noCostAtAll = rollup.cost.knownCount === 0
-  if (noTokensAtAll && noCostAtAll) {
-    if (rollup.errorCount === rollup.memberCount) {
-      return t('sessionFamily.usage.loadFailed')
-    }
-    return t('sessionFamily.usage.allUnavailable')
-  }
-
-  if (rollup.sameMissingSet && tokensMissing > 0) {
-    return t('sessionFamily.usage.missingBoth', { count: tokensMissing })
-  }
-  if (tokensMissing > 0 && costMissing === 0) {
-    return t('sessionFamily.usage.missingTokens', { count: tokensMissing })
-  }
-  if (costMissing > 0 && tokensMissing === 0) {
-    return t('sessionFamily.usage.missingCost', { count: costMissing })
-  }
-  return t('sessionFamily.usage.missingMixed', {
-    tokensCount: tokensMissing,
-    costCount: costMissing,
-  })
-}
 
 /** Small live indicator shown on the header trigger button when any member needs attention or runs. */
 function TriggerActivityDot({ activity }: { activity: FamilyActivity }) {
@@ -351,7 +316,9 @@ export function SessionFamilyPopoverContent({
     () => rollupFamilyUsage(family.members, usageById),
     [family.members, usageById],
   )
-  const notice = rollupNotice(t, rollup)
+  const notice = familyRollupNotice(t, rollup)
+  const costSubtitle = familyCostRollupSubtitle(t, rollup.cost)
+  const estimatedNotes = familyEstimatedCostNotes(t, rollup.cost)
 
   return (
     <div className="ks-family" data-testid="session-family-popover">
@@ -402,9 +369,11 @@ export function SessionFamilyPopoverContent({
           <div className="ks-family__metric">
             <div className="ks-family__metric-head">
               <span className="ks-family__metric-label">{t('sessionFamily.usage.totalCost')}</span>
-              {rollup.cost.partial && (
+              {rollup.cost.partial ? (
                 <span className="ks-family__tag">{t('sessionFamily.usage.partial')}</span>
-              )}
+              ) : rollup.cost.estimatedCount > 0 ? (
+                <span className="ks-family__tag">{t('sessionFamily.usage.estimatedTag')}</span>
+              ) : null}
             </div>
             <div className="ks-family__metric-value tabular" data-testid="family-total-cost">
               {rollup.loadingCount > 0 && rollup.cost.totals.length === 0 ? (
@@ -412,13 +381,18 @@ export function SessionFamilyPopoverContent({
                   <Spinner className="size-3" />
                 </span>
               ) : rollup.cost.totals.length > 0 ? (
-                formatCostTotals(rollup.cost.totals)
+                formatFamilyCostTotals(rollup.cost.totals, money)
               ) : (
                 <span className="ks-family__unavailable">
                   {t('sessionFamily.usage.unavailable')}
                 </span>
               )}
             </div>
+            {costSubtitle && (
+              <div className="ks-family__metric-sub tabular" data-testid="family-cost-source">
+                {costSubtitle}
+              </div>
+            )}
           </div>
         </div>
         {notice && (
@@ -547,6 +521,20 @@ export function SessionFamilyPopoverContent({
           </div>
         )}
       </div>
+      {estimatedNotes.estimated && (
+        <div className="ks-family__foot" role="note" data-testid="family-estimated-cost-foot">
+          <p className="ks-family__foot-note" data-testid="family-estimated-cost-note">
+            <Icon icon={InformationCircleIcon} size={13} />
+            <span>{estimatedNotes.estimated}</span>
+          </p>
+          {estimatedNotes.partialEstimated && (
+            <p className="ks-family__foot-note" data-testid="family-partial-estimated-cost-note">
+              <Icon icon={InformationCircleIcon} size={13} />
+              <span>{estimatedNotes.partialEstimated}</span>
+            </p>
+          )}
+        </div>
+      )}
     </div>
   )
 }
@@ -658,38 +646,6 @@ function MemberStatusMark({
   }
 }
 
-function memberUsageTooltip(
-  t: TFunction<'session'>,
-  usageState: MemberUsageState,
-): string | undefined {
-  if (usageState.loadState === 'loading') return t('sessionFamily.usage.loadingRow')
-  if (usageState.loadState === 'error') return t('sessionFamily.usage.rowLoadFailed')
-  const usage = usageState.usage
-  const tokOk = hasKnownTokens(usage)
-  const costOk = hasKnownCost(usage)
-  if (!tokOk && !costOk) return t('sessionFamily.usage.rowUnavailable')
-
-  const parts: string[] = []
-  if (tokOk && usage?.tokens) {
-    const input = sessionTotalInput(usage) ?? usage.tokens.input
-    parts.push(
-      t('sessionFamily.usage.rowTokensDetail', {
-        total: exactCount(usage.tokens.total),
-        input: exactCount(input),
-        output: exactCount(usage.tokens.output),
-      }),
-    )
-  } else {
-    parts.push(t('sessionFamily.usage.tokensUnavailable'))
-  }
-  if (costOk && usage?.cost) {
-    parts.push(`\u2248 ${money(usage.cost.amount, usage.cost.currency)}`)
-  } else {
-    parts.push(t('sessionFamily.usage.costUnavailable'))
-  }
-  return parts.join(' \u00b7 ')
-}
-
 function FamilyMemberRow({
   member,
   usageState,
@@ -726,7 +682,7 @@ function FamilyMemberRow({
 
   const tokOk = usageState.loadState === 'ready' && hasKnownTokens(usageState.usage)
   const costOk = usageState.loadState === 'ready' && hasKnownCost(usageState.usage)
-  const usageTitle = memberUsageTooltip(t, usageState)
+  const usageTitle = formatMemberUsageTooltip(t, usageState, { exactCount, money })
   // Omit repetitive "No data" labels on finished sub-agents so long histories stay scannable
   // while keeping group-level token and cost rollups accurate across every member.
   const hideMissingUsage = finishedSubagent && usageState.loadState === 'ready' && !tokOk && !costOk
@@ -812,7 +768,7 @@ function FamilyMemberRow({
                 </span>
                 <span className="ks-family__usage-secondary">
                   {costOk && usageState.usage?.cost ? (
-                    `\u2248 ${money(usageState.usage.cost.amount, usageState.usage.cost.currency)}`
+                    formatMemberCost(usageState.usage.cost, money)
                   ) : (
                     <span className="ks-family__usage-missing">
                       {t('sessionFamily.usage.noCostShort')}

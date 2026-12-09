@@ -47,6 +47,7 @@ import { RUNTIME_VERSION } from '@shared/artifact-runtime/page-messages'
 import { Dropdown, Icon, type MenuItem } from '@renderer/components/affect/app-shell'
 import { Kbd } from '@renderer/components/ui/kbd'
 import { toast } from '@renderer/components/ui/toast'
+import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { ArtifactIframe } from './artifact-iframe'
 import { jsonWords, jsonWordsSoFar, useFollowScroll, type AgentFollow } from './agent-follow-model'
 import {
@@ -231,9 +232,10 @@ export function DeckSheet({
   follow?: AgentFollow | null
 }) {
   const { t } = useTranslation('artifacts')
-  const { tier, insets: shellInsets } = useShell()
+  const { tier, insets: shellInsets, leftCard } = useShell()
   const narrow = tier === 'narrow'
-  const railW = narrow ? 0 : RAIL_W
+  const panel = where === 'panel'
+  const railW = panel || narrow ? 0 : RAIL_W
   const insets = useMemo(
     () => ({ left: shellInsets.left + railW, right: shellInsets.right }),
     [shellInsets.left, shellInsets.right, railW],
@@ -273,7 +275,14 @@ export function DeckSheet({
   useLayoutEffect(() => {
     const el = root.current
     if (!el) return
+    const resizeDefer = createShellResizeDeferrer(el, () => {
+      setRoom({
+        width: Math.round(el.clientWidth),
+        height: Math.round(el.clientHeight),
+      })
+    })
     const observer = new ResizeObserver(([entry]) => {
+      if (resizeDefer.defer()) return
       if (entry) {
         setRoom({
           width: Math.round(entry.contentRect.width),
@@ -282,7 +291,10 @@ export function DeckSheet({
       }
     })
     observer.observe(el)
-    return () => observer.disconnect()
+    return () => {
+      resizeDefer.dispose()
+      observer.disconnect()
+    }
   }, [])
 
   // What changed, marked on the slides that changed.
@@ -721,7 +733,7 @@ export function DeckSheet({
   const ready = room.width > 0 && !!deck && !!slide
   const top = band ? BAND : TOP
   const notesRoom = notesOn ? NOTES_GAP + NOTES_H : 0
-  const stripRoom = narrow ? STRIP_GAP + STRIP_H : 0
+  const stripRoom = !panel && narrow ? STRIP_GAP + STRIP_H : 0
   const place = ready
     ? slidePlace(deck, room, insets, fit, narrow, top, notesRoom + stripRoom)
     : { x: 0, y: 0, z: 1 }
@@ -769,7 +781,7 @@ export function DeckSheet({
         tabIndex={-1}
         data-grid={grid || undefined}
       >
-        {deck && !narrow && (
+        {deck && !panel && !narrow && (
           <SlidesRail
             artifactId={id}
             deck={deck}
@@ -925,7 +937,7 @@ export function DeckSheet({
                 }}
               />
             )}
-            {ready && narrow && (
+            {ready && !panel && narrow && (
               <SlidesRail
                 artifactId={id}
                 deck={deck}
@@ -988,6 +1000,33 @@ export function DeckSheet({
           }}
         />
       </div>
+      {panel && deck && (
+        <ViewerSlot slot="left">
+          <div className="k-pages">
+            <div className="adk-card-rail">
+              <SlidesRail
+                artifactId={id}
+                deck={deck}
+                current={current}
+                changed={changed}
+                layout="rail"
+                onPick={(slideNumber) => {
+                  openSlide(slideNumber)
+                  if (leftCard?.popped) leftCard.setShown(false)
+                }}
+                writing={railWriting}
+                editing={railEditing}
+              />
+            </div>
+            {leftCard?.popped && (
+              <div className="k-pages__foot">
+                <span className="k-pages__foot-sp" />
+                <span>{t('pages.closesOnPick')}</span>
+              </div>
+            )}
+          </div>
+        </ViewerSlot>
+      )}
       {deck && (
         <DeckDock
           count={count}

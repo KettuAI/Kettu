@@ -23,6 +23,8 @@ const ACTION_FILTERS: readonly ('all' | SshAuditAction)[] = [
   'all',
   'exec',
   'read_file',
+  'list_ports',
+  'port_forward',
   'grant',
   'revoke',
   'blocked',
