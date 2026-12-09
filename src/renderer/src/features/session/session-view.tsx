@@ -427,6 +427,7 @@ function SessionBody({
           commenting={
             !!session && !away && !archived && summary.origin !== 'subagent' && !unreadableWorktree
           }
+          locked={Boolean(lockedBar)}
         />
         <ThreadWidthGrips gutter={gutter} />
       </>
