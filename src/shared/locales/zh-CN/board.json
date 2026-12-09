@@ -257,6 +257,24 @@
     "diffCount_other": "Diff · {{count}}",
     "viewLog": "查看日志",
     "rollupClean": "已同步",
-    "rollupChanges_other": "{{count}} 改动"
+    "rollupChanges_other": "{{count}} 改动",
+    "refreshAll": "刷新全部",
+    "refreshingAll": "刷新中",
+    "refreshAllHint_other": "刷新当前项目下的全部 {{count}} 个仓库并检查远端更新",
+    "refreshingAllHint_other": "正在刷新全部 {{count}} 个仓库…",
+    "cleanReposMore": "无改动仓库",
+    "allReposClean_other": "全部 {{count}} 个仓库均无改动",
+    "loadingRepos": "正在加载仓库状态…",
+    "openRepoHint": "打开 {{name}} 的 Git 详情",
+    "sessionRepoTag": "当前",
+    "repoUnreadable": "无法读取仓库",
+    "repoFetchFailed": "刷新失败",
+    "multiRollupDirty_other": "{{changed}}/{{total}} 仓 · {{count}} 改动",
+    "multiRollupCount": "{{changed}}/{{total}} 仓",
+    "multiRollupAttention": "{{changed}}/{{total}} 仓待处理",
+    "multiRollupClean_other": "{{count}} 仓 · 已同步",
+    "refreshedAll_other": "已刷新全部 {{count}} 个仓库",
+    "refreshedAllBehind_other": "已刷新全部 {{total}} 个仓库 · {{count}} 个有新提交可拉取",
+    "refreshedAllFailed_other": "已刷新 {{total}} 个仓库，{{count}} 个失败"
   }
 }

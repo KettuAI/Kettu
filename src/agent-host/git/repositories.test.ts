@@ -128,10 +128,20 @@ describe('readRepositorySummary and createRepositorySummaries', () => {
     await summarize(targets)
     expect(statusCalls).toBe(8)
 
-    // After 5s: refreshed again.
+    // Invalidating a single repository refreshes only that repository within the cache window.
+    summarize.invalidate('/repos/r0')
+    await summarize(targets)
+    expect(statusCalls).toBe(9)
+
+    // After 5s from initial read: r1..r7 expire (+7), while r0 refreshed at t=3000 stays cached.
     time += 4_000
     await summarize(targets)
     expect(statusCalls).toBe(16)
+
+    // Once 5s pass since r0's invalidation refresh, r0 refreshes again (+1).
+    time += 1_000
+    await summarize(targets)
+    expect(statusCalls).toBe(17)
   })
 })
 

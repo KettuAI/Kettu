@@ -816,4 +816,230 @@ describe('host-scoped GitHub gh routing in git store (#2699)', () => {
     expect(git.referenceErrorKindOf(s2, null, missingRef.url)).toBe('not-found')
     expect(git.referenceErrorKindOf(s2, null, networkRef.url)).toBe('network')
   })
+
+  it('refreshAllProjectRepositories 并发刷新全部仓库、防重入、保留新鲜状态且不污染未监听仓库 (#4601)', async () => {
+    const { env, git } = await setupGitOnly()
+    const summaryKey = '/workspace'
+    const repoWatched = '/workspace/kettu'
+    const repoUnwatched = '/workspace/relay'
+    const repoNoRemote = '/workspace/local-only'
+    const repoBusy = '/workspace/busy-repo'
+    const repoFail = '/workspace/broken'
+
+    // 预置 watched 仓库已有 status、busy 仓库正在执行 pull、local-only 仓库无 remote。
+    git.useGitStore.setState({
+      status: {
+        [repoWatched]: {
+          ...makeStatus(repoWatched),
+          remote: {
+            name: 'origin',
+            url: 'https://github.com/acme/kettu.git',
+            github: { owner: 'acme', repo: 'kettu' },
+          },
+        },
+        [repoNoRemote]: makeStatus(repoNoRemote),
+      },
+      running: {
+        [repoBusy]: { kind: 'pull', startedAt: 100 },
+      },
+      repositories: {
+        [summaryKey]: [
+          {
+            root: repoWatched,
+            name: 'kettu',
+            source: 'discovered',
+            branch: 'dev',
+            upstream: 'origin/dev',
+            ahead: 0,
+            behind: 0,
+            changed: 0,
+            github: { owner: 'acme', repo: 'kettu' },
+          },
+          {
+            root: repoUnwatched,
+            name: 'relay',
+            source: 'discovered',
+            branch: 'main',
+            upstream: 'origin/main',
+            ahead: 0,
+            behind: 0,
+            changed: 0,
+            github: { owner: 'acme', repo: 'relay' },
+          },
+        ],
+      },
+    })
+
+    let releaseUnwatchedFetch!: () => void
+    const unwatchedGate = new Promise<void>((resolve) => {
+      releaseUnwatchedFetch = resolve
+    })
+    const fetchOrder: string[] = []
+
+    env.localRequest.mockImplementation(async (method: string, params?: unknown) => {
+      if (method === 'git.fetch') {
+        const projectPath = (params as { projectPath: string }).projectPath
+        fetchOrder.push(projectPath)
+        if (projectPath === repoWatched) {
+          return {
+            log: '',
+            status: {
+              ...makeStatus(repoWatched),
+              head: { branch: 'dev', oid: 'aaaaaaa', detached: false },
+              upstream: { name: 'origin/dev', ahead: 1, behind: 2 },
+              remote: {
+                name: 'origin',
+                url: 'https://github.com/acme/kettu.git',
+                github: { owner: 'acme', repo: 'kettu' },
+              },
+              changes: {
+                staged: 1,
+                unstaged: 0,
+                untracked: 0,
+                conflicted: 0,
+                insertions: 3,
+                deletions: 1,
+              },
+            },
+          }
+        }
+        if (projectPath === repoUnwatched) {
+          await unwatchedGate
+          return {
+            log: '',
+            status: {
+              ...makeStatus(repoUnwatched),
+              head: { branch: 'main', oid: 'bbbbbbb', detached: false },
+              upstream: { name: 'origin/main', ahead: 0, behind: 3 },
+              remote: {
+                name: 'origin',
+                url: 'https://github.com/acme/relay.git',
+                github: { owner: 'acme', repo: 'relay' },
+              },
+            },
+          }
+        }
+        if (projectPath === repoFail) {
+          throw new Error('fatal: unable to access remote')
+        }
+      }
+      if (method === 'git.repositories') {
+        // 故意模拟旧版远端主机 5 秒缓存返回陈旧 behind: 0，验证前端仍以新鲜 fetch 结果兜底覆盖。
+        return [
+          {
+            root: repoWatched,
+            name: 'kettu',
+            source: 'discovered',
+            branch: 'dev',
+            upstream: 'origin/dev',
+            ahead: 0,
+            behind: 0,
+            changed: 0,
+            github: { owner: 'acme', repo: 'kettu' },
+          },
+          {
+            root: repoUnwatched,
+            name: 'relay',
+            source: 'discovered',
+            branch: 'main',
+            upstream: 'origin/main',
+            ahead: 0,
+            behind: 0,
+            changed: 0,
+            github: { owner: 'acme', repo: 'relay' },
+          },
+        ]
+      }
+      return undefined
+    })
+
+    // 同时发起两次刷新（包含重复路径）：应去重并复用同一轮 in-flight Promise。
+    const p1 = git.refreshAllProjectRepositories(summaryKey, [
+      repoWatched,
+      repoUnwatched,
+      repoWatched,
+      repoNoRemote,
+      repoBusy,
+      repoFail,
+    ])
+    const p2 = git.refreshAllProjectRepositories(summaryKey, [repoWatched, repoUnwatched])
+    expect(p2).toBe(p1)
+    expect(git.useGitStore.getState().refreshingAllRepos[summaryKey]).toBe(true)
+
+    await flushAsync()
+    expect(git.useGitStore.getState().running[repoUnwatched]?.kind).toBe('fetch')
+
+    releaseUnwatchedFetch()
+    const result = await p1
+
+    expect(result).toEqual({
+      total: 5,
+      fetched: 2,
+      skipped: 2,
+      failed: 1,
+      behindRepos: 2,
+      behindCommits: 5,
+    })
+    // 无 remote 与 busy 仓库均未发起无效 git.fetch
+    expect(fetchOrder.sort()).toEqual([repoFail, repoUnwatched, repoWatched].sort())
+
+    const after = git.useGitStore.getState()
+    expect(after.refreshingAllRepos[summaryKey]).toBeUndefined()
+    expect(after.running[repoWatched]).toBeUndefined()
+    expect(after.running[repoUnwatched]).toBeUndefined()
+    // busy 仓库的原有 pull 状态不受干扰
+    expect(after.running[repoBusy]?.kind).toBe('pull')
+    // 失败仓库记录了错误，供用户查看日志
+    expect(after.failed[repoFail]).toMatchObject({
+      kind: 'fetch',
+      log: 'fatal: unable to access remote',
+    })
+    // 已存在的 watched 仓库同步更新了 live status
+    expect(after.status[repoWatched]?.upstream?.behind).toBe(2)
+    // 未 watch 的子仓库不写入孤儿 status，仅通过 repositories 摘要反映最新 behind: 3
+    expect(after.status[repoUnwatched]).toBeUndefined()
+    expect(after.repositories[summaryKey]).toEqual([
+      expect.objectContaining({ root: repoWatched, ahead: 1, behind: 2, changed: 1 }),
+      expect.objectContaining({ root: repoUnwatched, ahead: 0, behind: 3, changed: 0 }),
+    ])
+  })
+
+  it('refreshAllProjectRepositories 遇到无 remote 报错时静默跳过而不污染 failed', async () => {
+    const { env, git } = await setupGitOnly()
+    const summaryKey = '/workspace'
+    const repoLocal = '/workspace/no-remote'
+
+    env.localRequest.mockImplementation(async (method: string) => {
+      if (method === 'git.fetch') {
+        throw new Error('fatal: No remote repository specified.')
+      }
+      if (method === 'git.repositories') {
+        return [
+          {
+            root: repoLocal,
+            name: 'no-remote',
+            source: 'discovered',
+            branch: 'main',
+            upstream: null,
+            ahead: 0,
+            behind: 0,
+            changed: 0,
+            github: null,
+          },
+        ]
+      }
+      return undefined
+    })
+
+    const result = await git.refreshAllProjectRepositories(summaryKey, [repoLocal])
+    expect(result).toEqual({
+      total: 1,
+      fetched: 0,
+      skipped: 1,
+      failed: 0,
+      behindRepos: 0,
+      behindCommits: 0,
+    })
+    expect(git.useGitStore.getState().failed[repoLocal]).toBeUndefined()
+  })
 })
