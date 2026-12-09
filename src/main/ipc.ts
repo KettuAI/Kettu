@@ -1,5 +1,6 @@
+import { randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
-import { isAbsolute, join } from 'node:path'
+import { basename, isAbsolute, join } from 'node:path'
 import {
   app,
   BrowserWindow,
@@ -1266,6 +1267,144 @@ export function registerIpcHandlers({
   handle('remote:inbox-status', 0, () => inboxStatus())
   handle('remote:inbox-choose-dir', 0, ({ window }) => chooseInboxDir(window))
   handle('remote:inbox-open-dir', 0, () => openInboxDir())
+  handle('remote:list-host-ports', 0, () => remoteHost.listListeningPorts())
+  handle('remote:download-file', 1, async ({ window }, raw) => {
+    if (typeof raw !== 'object' || raw === null) throw new Error('Invalid download params')
+    const { hostId, path: remotePath, projectPath, suggestedName } = raw as Record<string, unknown>
+    if (typeof hostId !== 'string' || !hostId || typeof remotePath !== 'string' || !remotePath) {
+      throw new Error('hostId and path are required')
+    }
+    const defaultName =
+      typeof suggestedName === 'string' && suggestedName.trim()
+        ? suggestedName.trim()
+        : basename(remotePath.replace(/[\\/]+$/, '')) || 'download'
+    const saveOpts: Electron.SaveDialogOptions = {
+      defaultPath: join(app.getPath('downloads'), defaultName),
+    }
+    const picked = window
+      ? await dialog.showSaveDialog(window, saveOpts)
+      : await dialog.showSaveDialog(saveOpts)
+    if (picked.canceled || !picked.filePath) return null
+    const transferId = `dl-${randomUUID()}`
+    const ok = remoteHost.startFileTransfer({
+      transferId,
+      hostId,
+      op: {
+        kind: 'pull-file',
+        path: remotePath,
+        ...(typeof projectPath === 'string' && projectPath ? { projectPath } : {}),
+        destPath: picked.filePath,
+        name: basename(picked.filePath),
+      },
+    })
+    if (!ok) throw new Error('Remote host is not running')
+    return { transferId }
+  })
+  handle('remote:download-archive', 1, async ({ window }, raw) => {
+    if (typeof raw !== 'object' || raw === null) throw new Error('Invalid archive params')
+    const { hostId, paths, projectPath, archiveName } = raw as Record<string, unknown>
+    if (
+      typeof hostId !== 'string' ||
+      !hostId ||
+      !Array.isArray(paths) ||
+      paths.length === 0 ||
+      !paths.every((p) => typeof p === 'string' && p.length > 0)
+    ) {
+      throw new Error('hostId and non-empty paths are required')
+    }
+    const rawName =
+      typeof archiveName === 'string' && archiveName.trim()
+        ? archiveName.trim()
+        : paths.length === 1
+          ? `${basename((paths[0] as string).replace(/[\\/]+$/, '')) || 'archive'}.zip`
+          : 'kettu-archive.zip'
+    const defaultName = rawName.toLowerCase().endsWith('.zip') ? rawName : `${rawName}.zip`
+    const saveOpts: Electron.SaveDialogOptions = {
+      defaultPath: join(app.getPath('downloads'), defaultName),
+      filters: [{ name: 'ZIP Archive', extensions: ['zip'] }],
+    }
+    const picked = window
+      ? await dialog.showSaveDialog(window, saveOpts)
+      : await dialog.showSaveDialog(saveOpts)
+    if (picked.canceled || !picked.filePath) return null
+    const transferId = `dl-${randomUUID()}`
+    const ok = remoteHost.startFileTransfer({
+      transferId,
+      hostId,
+      op: {
+        kind: 'pull-archive',
+        paths: paths as string[],
+        ...(typeof projectPath === 'string' && projectPath ? { projectPath } : {}),
+        archiveName: basename(picked.filePath),
+        destPath: picked.filePath,
+        name: basename(picked.filePath),
+      },
+    })
+    if (!ok) throw new Error('Remote host is not running')
+    return { transferId }
+  })
+  handle('remote:upload-file', 1, async ({ window }, raw) => {
+    if (typeof raw !== 'object' || raw === null) throw new Error('Invalid upload params')
+    const { hostId, targetDir, projectPath, overwrite } = raw as Record<string, unknown>
+    if (typeof hostId !== 'string' || !hostId) throw new Error('hostId is required')
+    const openOpts: Electron.OpenDialogOptions = {
+      properties: ['openFile', 'multiSelections'],
+    }
+    const picked = window
+      ? await dialog.showOpenDialog(window, openOpts)
+      : await dialog.showOpenDialog(openOpts)
+    if (picked.canceled || picked.filePaths.length === 0) return null
+    const transferIds: string[] = []
+    for (const localPath of picked.filePaths) {
+      const transferId = `ul-${randomUUID()}`
+      const ok = remoteHost.startFileTransfer({
+        transferId,
+        hostId,
+        op: {
+          kind: 'push-file',
+          localPath,
+          filename: basename(localPath),
+          ...(typeof targetDir === 'string' && targetDir ? { targetDir } : {}),
+          ...(typeof projectPath === 'string' && projectPath ? { projectPath } : {}),
+          ...(overwrite === 'replace' || overwrite === 'rename' ? { overwrite } : {}),
+          name: basename(localPath),
+        },
+      })
+      if (!ok) throw new Error('Remote host is not running')
+      transferIds.push(transferId)
+    }
+    return { transferIds }
+  })
+  handle('remote:cancel-transfer', 1, (_, transferId) => {
+    if (typeof transferId !== 'string' || !transferId) return
+    remoteHost.cancelFileTransfer(transferId)
+  })
+  handle('remote:open-tunnel', 1, (_, raw) => {
+    if (typeof raw !== 'object' || raw === null) throw new Error('Invalid tunnel params')
+    const { hostId, remoteHost: targetHost, remotePort, localPort } = raw as Record<string, unknown>
+    if (typeof hostId !== 'string' || !hostId || typeof remotePort !== 'number') {
+      throw new Error('hostId and remotePort are required')
+    }
+    return remoteHost.openClientTunnel({
+      hostId,
+      ...(typeof targetHost === 'string' && targetHost.trim()
+        ? { remoteHost: targetHost.trim() }
+        : {}),
+      remotePort,
+      ...(typeof localPort === 'number' ? { localPort } : {}),
+    })
+  })
+  handle('remote:close-tunnel', 1, (_, tunnelId) => {
+    if (typeof tunnelId !== 'string' || !tunnelId) throw new Error('tunnelId is required')
+    return remoteHost.closeClientTunnel(tunnelId)
+  })
+  handle('remote:list-tunnels', 1, (_, hostId) =>
+    remoteHost.listClientTunnels(typeof hostId === 'string' && hostId ? hostId : undefined),
+  )
+  handle('remote:discover-ports', 1, (_, hostId) => {
+    if (typeof hostId !== 'string' || !hostId) throw new Error('hostId is required')
+    return remoteHost.discoverClientPorts(hostId)
+  })
   registerConfigSyncIpc(handle, configSync)
 
   handle('hosts:status', 0, () => hostsStatus())

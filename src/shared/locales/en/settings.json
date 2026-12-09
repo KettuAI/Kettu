@@ -1001,12 +1001,16 @@
       "stateOff": "Off",
       "toggle": {
         "name": "Allow paired devices to open port tunnels",
-        "description": "Off by default. Traffic runs on the isolated encrypted Data Lane without blocking streaming replies or heartbeats.",
+        "description": "On by default for paired devices. Traffic runs on the isolated encrypted Data Lane without blocking streaming replies or heartbeats.",
         "activeDescription": "Traffic runs on the isolated encrypted Data Lane without blocking streaming replies or heartbeats."
+      },
+      "lan": {
+        "name": "Allow forwarding LAN addresses",
+        "description": "Off by default. When enabled, paired devices can also forward non-loopback LAN hosts reachable by this computer."
       },
       "readOnlyHostLine": "Controlled locally on {{host}}. Current status: {{state}}",
       "readOnlyGenericLine": "Controlled locally on that host. Current status: {{state}}",
-      "readOnlyBanner": "Port tunnel switches and file inbox paths are host security boundaries and can only be changed on that computer or via its local CLI.",
+      "readOnlyBanner": "Update Kettu on that host to manage port tunnels and the file inbox remotely.",
       "active": {
         "name": "Active tunnels",
         "empty": "No active port tunnels",
@@ -1016,19 +1020,37 @@
         "disconnectAll": "Disconnect all"
       },
       "discovery": {
-        "name": "Read-only listening port discovery",
-        "description": "Allows authorized plugins to list loopback ports and short process names listening on this computer without exposing command arguments or environment variables.",
-        "autoEnabled": "Enabled with tunnels"
+        "name": "Listening ports & local tunnels",
+        "description": "Discovers loopback ports listening on this host and lets paired desktop clients forward them to 127.0.0.1.",
+        "autoEnabled": "Enabled with tunnels",
+        "refresh": "Refresh",
+        "empty": "No listening loopback ports detected right now."
+      },
+      "client": {
+        "forward": "Forward",
+        "open": "Forward port",
+        "customPlaceholder": "Port (e.g. 3000)",
+        "customPlaceholderLan": "Port or host:port",
+        "invalidTargetLoopback": "Enter a valid port (1–65535) or 127.0.0.1:port.",
+        "invalidTargetLan": "Enter a valid port (1–65535) or host:port.",
+        "openedToast": "Forwarding {{local}} → {{remote}}",
+        "copied": "Copied {{url}}",
+        "copyUrl": "Copy local URL",
+        "openBrowser": "Open in browser",
+        "close": "Close tunnel"
       }
     },
     "inbox": {
       "group": "File inbox",
       "description": "Streams multi-GB files into .part staging files and commits atomically after full SHA-256 verification.",
       "keywords": "file inbox drop transfer folder disk space receive",
+      "sendFile": "Send files",
       "dir": {
         "name": "Receive folder",
         "freeSpace": "{{size}} free",
         "change": "Change…",
+        "save": "Save",
+        "cancel": "Cancel",
         "openInManager": "Open in {{manager}}"
       },
       "confirm": {
@@ -2553,6 +2575,12 @@
         "name": "Connect phone or device",
         "description": "Show a QR code or pairing link for {{name}} directly from this computer."
       },
+      "files": {
+        "name": "{{name}}’s files",
+        "description": "Browse, inspect, edit, upload or download any folder on {{name}} over the encrypted channel.",
+        "browse": "Browse files",
+        "send": "Send files"
+      },
       "settings": {
         "name": "{{name}}’s settings",
         "description": "Agents, harnesses, usage, the terminal, remote access and the rest belong to {{name}}: choose it under Host settings at the left of Settings. Only its owner can change them.",
@@ -2811,12 +2839,16 @@
       "stateOff": "Off",
       "toggle": {
         "name": "Allow paired devices to open port tunnels",
-        "description": "Off by default. Traffic runs on the isolated encrypted Data Lane without blocking streaming replies or heartbeats.",
+        "description": "On by default for paired devices. Traffic runs on the isolated encrypted Data Lane without blocking streaming replies or heartbeats.",
         "activeDescription": "Traffic runs on the isolated encrypted Data Lane without blocking streaming replies or heartbeats."
+      },
+      "lan": {
+        "name": "Allow forwarding LAN addresses",
+        "description": "Off by default. When enabled, paired devices can also forward non-loopback LAN hosts reachable by this computer."
       },
       "readOnlyHostLine": "Controlled locally on {{host}}. Current status: {{state}}",
       "readOnlyGenericLine": "Controlled locally on that host. Current status: {{state}}",
-      "readOnlyBanner": "Port tunnel switches and file inbox paths are host security boundaries and can only be changed on that computer or via its local CLI.",
+      "readOnlyBanner": "Update Kettu on that host to manage port tunnels and the file inbox remotely.",
       "active": {
         "name": "Active tunnels",
         "empty": "No active port tunnels",
@@ -2826,19 +2858,37 @@
         "disconnectAll": "Disconnect all"
       },
       "discovery": {
-        "name": "Read-only listening port discovery",
-        "description": "Allows authorized plugins to list loopback ports and short process names listening on this computer without exposing command arguments or environment variables.",
-        "autoEnabled": "Enabled with tunnels"
+        "name": "Listening ports & local tunnels",
+        "description": "Discovers loopback ports listening on this host and lets paired desktop clients forward them to 127.0.0.1.",
+        "autoEnabled": "Enabled with tunnels",
+        "refresh": "Refresh",
+        "empty": "No listening loopback ports detected right now."
+      },
+      "client": {
+        "forward": "Forward",
+        "open": "Forward port",
+        "customPlaceholder": "Port (e.g. 3000)",
+        "customPlaceholderLan": "Port or host:port",
+        "invalidTargetLoopback": "Enter a valid port (1–65535) or 127.0.0.1:port.",
+        "invalidTargetLan": "Enter a valid port (1–65535) or host:port.",
+        "openedToast": "Forwarding {{local}} → {{remote}}",
+        "copied": "Copied {{url}}",
+        "copyUrl": "Copy local URL",
+        "openBrowser": "Open in browser",
+        "close": "Close tunnel"
       }
     },
     "inbox": {
       "group": "File inbox",
       "description": "Streams multi-GB files into .part staging files and commits atomically after full SHA-256 verification.",
       "keywords": "file inbox drop transfer folder disk space receive",
+      "sendFile": "Send files",
       "dir": {
         "name": "Receive folder",
         "freeSpace": "{{size}} free",
         "change": "Change…",
+        "save": "Save",
+        "cancel": "Cancel",
         "openInManager": "Open in {{manager}}"
       },
       "confirm": {

@@ -999,12 +999,16 @@
       "stateOff": "已关闭",
       "toggle": {
         "name": "允许已配对设备建立端口隧道",
-        "description": "默认关闭。开启后流量独立运行在加密数据面（Data Lane），不阻塞对话流式输出与心跳。",
+        "description": "已配对设备默认开启。流量独立运行在加密数据面（Data Lane），不阻塞对话流式输出与心跳。",
         "activeDescription": "流量独立运行在加密数据面（Data Lane），不阻塞对话流式输出与心跳。"
+      },
+      "lan": {
+        "name": "允许转发局域网地址",
+        "description": "默认关闭。开启后，已配对设备也可经由该主机转发局域网内其他可达地址的端口。"
       },
       "readOnlyHostLine": "由主机 {{host}} 本机控制，当前状态：{{state}}",
       "readOnlyGenericLine": "由对应主机本机控制，当前状态：{{state}}",
-      "readOnlyBanner": "端口隧道开关与文件收件箱目录属于主机安全边界，只能在对应电脑本机或通过本机 CLI 修改。",
+      "readOnlyBanner": "更新该主机上的 Kettu 后，即可在此直接远程管理端口隧道与文件收件箱。",
       "active": {
         "name": "当前活跃隧道",
         "empty": "当前无活跃端口隧道",
@@ -1014,19 +1018,37 @@
         "disconnectAll": "断开全部"
       },
       "discovery": {
-        "name": "只读监听端口发现",
-        "description": "允许已授权插件列出这台电脑正在监听的回环端口号与进程短名，绝不暴露命令行参数与环境变量。",
-        "autoEnabled": "随隧道开启自动启用"
+        "name": "监听端口与本机隧道",
+        "description": "发现这台主机正在监听的回环端口，并支持桌面端一键转发到本地 127.0.0.1 访问。",
+        "autoEnabled": "随隧道开启自动启用",
+        "refresh": "刷新",
+        "empty": "当前未检测到监听中的回环端口。"
+      },
+      "client": {
+        "forward": "转发",
+        "open": "建立转发",
+        "customPlaceholder": "端口号（如 3000）",
+        "customPlaceholderLan": "端口号或 主机:端口",
+        "invalidTargetLoopback": "请输入有效端口（1–65535）或 127.0.0.1:端口。",
+        "invalidTargetLan": "请输入有效端口（1–65535）或 主机:端口。",
+        "openedToast": "已建立转发 {{local}} → {{remote}}",
+        "copied": "已复制 {{url}}",
+        "copyUrl": "复制本地地址",
+        "openBrowser": "在浏览器中打开",
+        "close": "关闭隧道"
       }
     },
     "inbox": {
       "group": "文件收件箱",
       "description": "支持多 GB 文件流式写入 .part 临时文件，全量 SHA-256 校验通过后原子落盘。",
       "keywords": "文件 收件箱 传输 快传 落盘 磁盘 目录 inbox drop file transfer",
+      "sendFile": "发送文件",
       "dir": {
         "name": "接收目录",
         "freeSpace": "剩余可用 {{size}}",
         "change": "更改…",
+        "save": "保存",
+        "cancel": "取消",
         "openInManager": "在{{manager}}中打开"
       },
       "confirm": {
@@ -2532,6 +2554,12 @@
         "name": "连接手机或其他设备",
         "description": "直接在这台电脑上展示 {{name}} 的二维码或配对链接，用手机扫码即可连接。"
       },
+      "files": {
+        "name": "{{name}} 的文件",
+        "description": "经加密通道直接浏览、查看、编辑、上传或下载 {{name}} 上的任意目录与文件。",
+        "browse": "浏览文件",
+        "send": "发送文件"
+      },
       "settings": {
         "name": "{{name}} 的设置",
         "description": "智能体、Harness、用量、终端、远程访问这些属于 {{name}}，在设置左边的“电脑的设置”里选它；只有主人能改。",
@@ -2787,12 +2815,16 @@
       "stateOff": "已关闭",
       "toggle": {
         "name": "允许已配对设备建立端口隧道",
-        "description": "默认关闭。开启后流量独立运行在加密数据面（Data Lane），不阻塞对话流式输出与心跳。",
+        "description": "已配对设备默认开启。流量独立运行在加密数据面（Data Lane），不阻塞对话流式输出与心跳。",
         "activeDescription": "流量独立运行在加密数据面（Data Lane），不阻塞对话流式输出与心跳。"
+      },
+      "lan": {
+        "name": "允许转发局域网地址",
+        "description": "默认关闭。开启后，已配对设备也可经由该主机转发局域网内其他可达地址的端口。"
       },
       "readOnlyHostLine": "由主机 {{host}} 本机控制，当前状态：{{state}}",
       "readOnlyGenericLine": "由对应主机本机控制，当前状态：{{state}}",
-      "readOnlyBanner": "端口隧道开关与文件收件箱目录属于主机安全边界，只能在对应电脑本机或通过本机 CLI 修改。",
+      "readOnlyBanner": "更新该主机上的 Kettu 后，即可在此直接远程管理端口隧道与文件收件箱。",
       "active": {
         "name": "当前活跃隧道",
         "empty": "当前无活跃端口隧道",
@@ -2802,19 +2834,37 @@
         "disconnectAll": "断开全部"
       },
       "discovery": {
-        "name": "只读监听端口发现",
-        "description": "允许已授权插件列出这台电脑正在监听的回环端口号与进程短名，绝不暴露命令行参数与环境变量。",
-        "autoEnabled": "随隧道开启自动启用"
+        "name": "监听端口与本机隧道",
+        "description": "发现这台主机正在监听的回环端口，并支持桌面端一键转发到本地 127.0.0.1 访问。",
+        "autoEnabled": "随隧道开启自动启用",
+        "refresh": "刷新",
+        "empty": "当前未检测到监听中的回环端口。"
+      },
+      "client": {
+        "forward": "转发",
+        "open": "建立转发",
+        "customPlaceholder": "端口号（如 3000）",
+        "customPlaceholderLan": "端口号或 主机:端口",
+        "invalidTargetLoopback": "请输入有效端口（1–65535）或 127.0.0.1:端口。",
+        "invalidTargetLan": "请输入有效端口（1–65535）或 主机:端口。",
+        "openedToast": "已建立转发 {{local}} → {{remote}}",
+        "copied": "已复制 {{url}}",
+        "copyUrl": "复制本地地址",
+        "openBrowser": "在浏览器中打开",
+        "close": "关闭隧道"
       }
     },
     "inbox": {
       "group": "文件收件箱",
       "description": "支持多 GB 文件流式写入 .part 临时文件，全量 SHA-256 校验通过后原子落盘。",
       "keywords": "文件 收件箱 传输 快传 落盘 磁盘 目录 inbox drop file transfer",
+      "sendFile": "发送文件",
       "dir": {
         "name": "接收目录",
         "freeSpace": "剩余可用 {{size}}",
         "change": "更改…",
+        "save": "保存",
+        "cancel": "取消",
         "openInManager": "在{{manager}}中打开"
       },
       "confirm": {

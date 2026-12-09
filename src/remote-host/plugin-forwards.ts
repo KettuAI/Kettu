@@ -9,7 +9,9 @@ import type { PluginRemoteForwardTunnel } from '@shared/plugin-remote'
 import { PortRequestError } from '@shared/port-rpc'
 import type { LaneTarget } from '@shared/remote/data-lane'
 import type { MuxStream } from '@shared/remote/stream-mux'
+import type { ClientForwardTunnel } from '@shared/remote/transfers'
 import {
+  isValidForwardHost,
   isValidForwardPort,
   MAX_USER_FORWARDS_PER_DEVICE,
   type ActiveUserForwardTunnel,
@@ -47,6 +49,7 @@ interface ManagedPluginTunnel {
   readonly hostId: string
   readonly localHost: '127.0.0.1'
   readonly localPort: number
+  readonly remoteHost: string
   readonly remotePort: number
   readonly createdAt: number
   readonly via: 'direct' | 'relay'
@@ -233,10 +236,17 @@ export class PluginForwardsManager {
    */
   async open(
     pluginId: string,
-    params: { hostId: string; remotePort: number; localPort?: number },
+    params: { hostId: string; remoteHost?: string; remotePort: number; localPort?: number },
   ): Promise<PluginRemoteForwardTunnel> {
     if (!params.hostId || typeof params.hostId !== 'string') {
       throw new PortRequestError({ code: 'invalid_params', message: 'hostId must be non-empty' })
+    }
+    const remoteHost = params.remoteHost?.trim() || LOOPBACK_V4
+    if (!isValidForwardHost(remoteHost)) {
+      throw new PortRequestError({
+        code: 'invalid_params',
+        message: 'remoteHost must be a valid loopback or LAN host address',
+      })
     }
     if (!isValidForwardPort(params.remotePort)) {
       throw new PortRequestError({
@@ -271,11 +281,11 @@ export class PluginForwardsManager {
       })
     }
 
-    // 预检目标主机策略与目标回环端口可达性：若目标主机未开启「端口隧道」，直接透传 `forbidden` 错误。
+    // 预检目标主机策略与目标端口可达性：若目标主机未开启「端口隧道」，直接透传 `forbidden` 错误。
     const probeStream = await this.options.openDataStream(
       params.hostId,
       { kind: 'core', service: 'forward' },
-      { host: LOOPBACK_V4, port: params.remotePort },
+      { host: remoteHost, port: params.remotePort },
     )
     // 预检通过后立即释放探测流，避免空占目标主机连接槽位。
     void probeStream
@@ -300,7 +310,7 @@ export class PluginForwardsManager {
         .openDataStream(
           tunnelRef.hostId,
           { kind: 'core', service: 'forward' },
-          { host: LOOPBACK_V4, port: tunnelRef.remotePort },
+          { host: tunnelRef.remoteHost, port: tunnelRef.remotePort },
         )
         .then(
           (stream) => {
@@ -336,6 +346,7 @@ export class PluginForwardsManager {
       hostId: params.hostId,
       localHost: LOOPBACK_V4,
       localPort: bound.port,
+      remoteHost,
       remotePort: params.remotePort,
       createdAt,
       via,
@@ -420,6 +431,27 @@ export class PluginForwardsManager {
       })
     }
     out.sort((a, b) => a.openedAt - b.openedAt || a.port - b.port)
+    return out
+  }
+
+  /** Returns client-facing tunnel records (including `remoteHost` & `via`) for built-in UI. */
+  listClientTunnels(pluginId: string, hostId?: string): ClientForwardTunnel[] {
+    const out: ClientForwardTunnel[] = []
+    for (const tunnel of this.tunnels.values()) {
+      if (tunnel.pluginId !== pluginId) continue
+      if (hostId && tunnel.hostId !== hostId) continue
+      out.push({
+        id: tunnel.id,
+        hostId: tunnel.hostId,
+        localHost: tunnel.localHost,
+        localPort: tunnel.localPort,
+        remoteHost: tunnel.remoteHost,
+        remotePort: tunnel.remotePort,
+        via: tunnel.via,
+        createdAt: tunnel.createdAt,
+      })
+    }
+    out.sort((a, b) => a.createdAt - b.createdAt || a.localPort - b.localPort)
     return out
   }
 

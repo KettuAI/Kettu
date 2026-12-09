@@ -431,5 +431,42 @@
       "slides": "幻灯片",
       "sheet": "表格"
     }
+  },
+  "transfer": {
+    "download": "下载",
+    "downloadZip": "打包下载 (ZIP)",
+    "trayTitle": "文件传输",
+    "activeCount_other": "正在传输 {{count}} 项",
+    "clearDone": "清除已完成",
+    "starting": "正在准备…",
+    "done": "已完成",
+    "doneWithSize": "已完成 · {{size}}",
+    "cancelled": "已取消",
+    "error": "传输失败",
+    "failed": "文件传输失败：{{error}}",
+    "cancel": "取消",
+    "dismiss": "关闭",
+    "reveal": "在文件夹中显示"
+  },
+  "hostBrowser": {
+    "title": "{{host}} 的文件",
+    "roots": "常用位置",
+    "up": "返回上一级",
+    "pathLabel": "当前目录路径",
+    "refresh": "刷新",
+    "showHidden": "显示隐藏文件",
+    "hideHidden": "隐藏点文件",
+    "uploadHere": "上传到此目录",
+    "downloadFolder": "打包下载",
+    "newFolderPlaceholder": "输入新文件夹名称…",
+    "create": "创建",
+    "filterPlaceholder": "筛选当前目录…",
+    "loading": "正在加载…",
+    "empty": "此目录为空。",
+    "truncated": "当前目录条目较多，仅展示前 2,000 项。",
+    "selectHint": "点击左侧文件查看或编辑内容，点击文件夹进入下级目录。",
+    "saved": "已保存文件",
+    "copiedPath": "已复制路径",
+    "confirmDelete": "确定要删除“{{name}}”吗？"
   }
 }

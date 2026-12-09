@@ -1970,6 +1970,10 @@ export class Hosts {
       case 'remote-host:sync-peer-notify':
       case 'remote-host:sync-handoff-confirm':
       case 'remote-host:sync-handoff-result':
+      case 'remote-host:client-tunnel-result':
+      case 'remote-host:client-tunnels-list':
+      case 'remote-host:client-ports-result':
+      case 'remote-host:file-transfer-event':
         break
       case 'remote-host:admin-call':
         void this.answerAdmin(message)

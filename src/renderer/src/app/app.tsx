@@ -10,6 +10,7 @@ import { ArtifactConsentDialog } from '@renderer/features/artifacts/consent-dial
 import { GitDialogsHost } from '@renderer/features/git/git-dialogs'
 import { BoardDragOverlay } from '@renderer/features/board/drag-overlay'
 import { FileDragOverlay } from '@renderer/features/files/file-drag-overlay'
+import { TransferTray } from '@renderer/features/files/transfer-tray'
 import { LinkConfirmHost } from '@renderer/features/session/link-confirm'
 import { MediaViewer } from '@renderer/features/session/media/media-viewer'
 import { HostBanner } from '@renderer/features/shell/host-banner'
@@ -178,6 +179,7 @@ export function App() {
         <LinkConfirmHost />
         <BoardDragOverlay />
         <FileDragOverlay />
+        <TransferTray />
         <Toaster />
         <QuitHint />
       </div>

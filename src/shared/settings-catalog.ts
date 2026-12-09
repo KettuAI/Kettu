@@ -2714,6 +2714,17 @@ const ENTRIES = {
     kind: 'switch',
     get: (file) => file.remote.allowUserForwards,
   },
+  'remote.allow-lan-forwards': {
+    section: 'remote',
+    row: 'allow-lan-forwards',
+    group: 'remote.tunnels.group',
+    name: 'remote.tunnels.lan.name',
+    description: 'remote.tunnels.lan.description',
+    keywords: 'remote.tunnels.keywords',
+    part: 'host',
+    kind: 'switch',
+    get: (file) => file.remote.allowLanForwards,
+  },
   'remote.user-forwards-active': {
     section: 'remote',
     row: 'user-forwards-active',

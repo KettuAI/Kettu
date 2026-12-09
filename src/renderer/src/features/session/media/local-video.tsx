@@ -96,7 +96,6 @@ export function LocalVideo({
           ref={video}
           src={src}
           controls={started}
-          controlsList="nodownload"
           preload="metadata"
           muted
           playsInline
