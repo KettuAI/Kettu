@@ -39,7 +39,7 @@ import type { LastRequest, OutsideReader } from './outside-sessions'
 import { preparedFile, PreparedRecords, type PreparedFile } from './prepared'
 import { ProjectHooksAnswers } from './project-hooks'
 import { ProjectMcpAnswers } from './project-mcp'
-import { folderSettings } from './project-settings'
+import { folderServers, folderSettings } from './project-settings'
 import { Projects } from './projects'
 import { ScratchFolders } from './scratch'
 import { HostError } from './errors'
@@ -17388,6 +17388,62 @@ describe('OpenCode 项目级 skill 授权与实例切换', () => {
     } finally {
       sessions.shutdown()
       openCode.close()
+    }
+  })
+
+  it('inspects project .mcp.json servers without secrets and tracks #4367 consent state (#4418)', async () => {
+    const repo = path.join(dir, 'mcp-project')
+    await mkdir(repo, { recursive: true })
+    await writeFile(
+      path.join(repo, '.mcp.json'),
+      JSON.stringify({
+        mcpServers: {
+          'playwright-local': {
+            command: 'npx',
+            args: ['-y', '@playwright/mcp'],
+            env: { API_TOKEN: 'sk-top-secret-value' },
+          },
+        },
+      }),
+    )
+
+    const projectMcp = new ProjectMcpAnswers(projectMcpFile(dir, log))
+    const projectHooks = new ProjectHooksAnswers(projectHooksFile(dir, log))
+    const { sessions } = manager({}, { projectMcp, projectHooks })
+
+    try {
+      await sessions.load()
+      const pending = await sessions.inspectProjectMcp(repo)
+      expect(pending.consentStatus).toBeNull()
+      expect(pending.declared).toHaveLength(1)
+      expect(pending.declared[0]).toEqual({
+        name: 'playwright-local',
+        target: 'npx -y @playwright/mcp',
+        files: ['.mcp.json'],
+        filePath: path.join(path.resolve(repo), '.mcp.json'),
+        consent: 'pending',
+      })
+      // Secret values from `.mcp.json` must never leak into the inspect result.
+      expect(JSON.stringify(pending)).not.toContain('sk-top-secret-value')
+
+      // Mark the server skipped, then flip via `#4367` allowProjectConfigFolder, then reset.
+      const scanned = await folderServers(repo, process.platform === 'win32' ? 'win32' : 'darwin')
+      projectMcp.answer(pending.folder, scanned, 'skip')
+      const skipped = await sessions.inspectProjectMcp(repo)
+      expect(skipped.consentStatus).toBe('skipped')
+      expect(skipped.declared[0]?.consent).toBe('skipped')
+
+      sessions.allowProjectConfigFolder(pending.folder)
+      const allowed = await sessions.inspectProjectMcp(repo)
+      expect(allowed.consentStatus).toBe('allowed')
+      expect(allowed.declared[0]?.consent).toBe('allowed')
+
+      sessions.resetProjectConfigFolder(pending.folder)
+      const reset = await sessions.inspectProjectMcp(repo)
+      expect(reset.consentStatus).toBeNull()
+      expect(reset.declared[0]?.consent).toBe('pending')
+    } finally {
+      sessions.shutdown()
     }
   })
 })

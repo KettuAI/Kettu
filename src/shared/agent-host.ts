@@ -271,6 +271,12 @@ export type {
   ProjectConfigConsentStatus,
   ProjectConfigSkippedView,
 } from './project-config-consent'
+import type { ProjectMcpOverview } from './project-mcp-view'
+export type {
+  ProjectDeclaredMcpConsent,
+  ProjectDeclaredMcpServer,
+  ProjectMcpOverview,
+} from './project-mcp-view'
 import type { TurnPhase } from './turn-phase'
 import type { TurnUndoFileDigest, TurnUndoPreview, TurnUndoResult } from './turn-undo'
 import type {
@@ -2075,6 +2081,8 @@ export interface HostContract {
     params: { path: string; settings: ProjectWorktreeSettings }
     result: void
   }
+  // Read-only overview of project-declared MCP servers (`.mcp.json`, etc.) and folder consent status.
+  'projects.mcp': { params: { path: string }; result: ProjectMcpOverview }
   // The entries of a folder on the host that start as `path`'s last part does, for a path being
   // typed: absolute, or `~` for the home folder. It only reads; a folder it cannot read lists none.
   'paths.complete': { params: { path: string }; result: PathCompletion }
@@ -4045,6 +4053,7 @@ export const HOST_METHODS = [
   'projects.noProject',
   'projects.worktreeSettings',
   'projects.setWorktreeSettings',
+  'projects.mcp',
   'paths.complete',
   'paths.drives',
   'paths.mkdir',

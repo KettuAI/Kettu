@@ -56,6 +56,7 @@ const READS = new Set([
   'list',
   'listAll',
   'listSessions',
+  'mcp',
   'options',
   'outline',
   'outlineTitles',

@@ -306,4 +306,34 @@ describe("a folder's own MCP servers", () => {
     expect(reloaded.allowed('/repo', db)).toBeNull()
     expect(reloaded.snapshot()['/repo']).toBeUndefined()
   })
+
+  it('evaluates stored and legacy decisions read-only in peekAllowed without mutating disk', async () => {
+    await mkdir(path.join(dir, 'state'))
+    const original = {
+      version: 1,
+      folders: { '/repo': { use: ['db'], skip: ['web'] }, '/all': { all: true } },
+    }
+    await writeFile(path.join(dir, 'state', 'project-mcp.json'), JSON.stringify(original))
+
+    const store = await answers()
+    await store.flush()
+    const afterLoad = JSON.parse(
+      await readFile(path.join(dir, 'state', 'project-mcp.json'), 'utf8'),
+    )
+
+    expect(store.peekAllowed('/repo', db)).toBe(true)
+    expect(store.peekAllowed('/repo', web)).toBe(false)
+    expect(store.peekAllowed('/repo', command('other', ['x']))).toBeNull()
+    expect(store.peekAllowed('/all', db)).toBe(true)
+    expect(store.peekAllowed('__proto__', db)).toBeNull()
+
+    // Legacy `named` entries remain untouched in memory and on disk (unlike `allowed()` takeOver).
+    expect(store.snapshot()['/repo']).toEqual({
+      servers: {},
+      named: { use: ['db'], skip: ['web'] },
+    })
+    await store.flush()
+    const onDisk = JSON.parse(await readFile(path.join(dir, 'state', 'project-mcp.json'), 'utf8'))
+    expect(onDisk).toEqual(afterLoad)
+  })
 })

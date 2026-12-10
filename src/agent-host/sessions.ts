@@ -492,10 +492,12 @@ import {
   type ProjectConfigConsentRow,
   type ProjectConfigSkippedView,
 } from '@shared/project-config-consent'
+import type { ProjectDeclaredMcpServer, ProjectMcpOverview } from '@shared/project-mcp-view'
 import type { ProjectHooksAnswers } from './project-hooks'
 import type { AnsweredServer, ProjectMcpAnswers } from './project-mcp'
 import {
   folderHandOff,
+  folderServers,
   type FolderDeclared,
   type FolderNotice,
   type FolderServer,
@@ -12596,6 +12598,49 @@ export class SessionManager {
       })
     }
     return sortProjectConfigConsents(rows)
+  }
+
+  /**
+   * Reads the MCP servers declared by `projectPath`'s own config files (`.mcp.json`, etc.) along
+   * with their recorded `#4367` authorization decisions. Secret values are stripped before returning.
+   */
+  async inspectProjectMcp(projectPath: string): Promise<ProjectMcpOverview> {
+    const platform = this.deps.platform
+    const pathApi = platform === 'win32' ? path.win32 : path.posix
+    const folder = await this.folderKey(projectPath)
+    const root = pathApi.resolve(projectPath)
+    let servers: FolderServer[] = []
+    try {
+      servers = await folderServers(root, platform)
+    } catch (error) {
+      this.deps.diagnostics.log(
+        'warn',
+        `Could not read project MCP files in ${root}: ${(error as Error).message}`,
+      )
+    }
+    const answers = this.deps.projectMcp
+    const declared: ProjectDeclaredMcpServer[] = servers.map((server) => {
+      const decision = answers?.peekAllowed(folder, server) ?? null
+      const primaryFile = server.files[0] ?? '.mcp.json'
+      return {
+        name: server.name,
+        target: server.target,
+        files: [...server.files],
+        filePath: pathApi.resolve(root, primaryFile),
+        consent: decision === true ? 'allowed' : decision === false ? 'skipped' : 'pending',
+      }
+    })
+    const mcpFolders = answers?.snapshot() ?? {}
+    const hooksFolders = this.deps.projectHooks?.snapshot() ?? {}
+    const summary = summarizeFolderConsent(
+      Object.hasOwn(mcpFolders, folder) ? mcpFolders[folder] : undefined,
+      Object.hasOwn(hooksFolders, folder) ? hooksFolders[folder] : undefined,
+    )
+    return {
+      folder,
+      declared,
+      consentStatus: summary?.status ?? null,
+    }
   }
 
   /** Switches previously skipped project config decisions in `folder` to allowed and reattaches. */
