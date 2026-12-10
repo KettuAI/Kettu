@@ -6,7 +6,12 @@ import {
 import type { McpConfigSource } from '@shared/mcp-discovery'
 // Pure validation and merging of settings.json and of the renderer's patches.
 
-import { isStartMode, START_MODE_CHARS, takesStartMode } from '@shared/agents'
+import {
+  isStartMode,
+  START_MODE_CHARS,
+  takesOptionalPermissionModes,
+  takesStartMode,
+} from '@shared/agents'
 import {
   DEFAULT_EXTERNAL_MCP_SETTINGS,
   EXTERNAL_MCP_PORT_MAX,
@@ -806,6 +811,7 @@ const AGENT_KEYS: readonly string[] = [
   'enabled',
   'uninstalled',
   'autoUpdate',
+  'permissionModes',
 ]
 
 /** A list of agents, as the MCP switches and the turned-off agents are: each an id, once. */
@@ -1890,7 +1896,7 @@ export function validateSettingsPatch(raw: unknown): SettingsPatch {
           Object.keys(entry).some((key) => !AGENT_KEYS.includes(key))
         ) {
           problems.push(
-            `"agents.${harnessId}" accepts only "binaryPath", "configDir", "hidden", "enabled", "uninstalled" and "autoUpdate"`,
+            `"agents.${harnessId}" accepts only "binaryPath", "configDir", "hidden", "enabled", "uninstalled", "autoUpdate" and "permissionModes"`,
           )
         } else {
           if ('binaryPath' in entry && entry.binaryPath !== null) {
@@ -1901,7 +1907,11 @@ export function validateSettingsPatch(raw: unknown): SettingsPatch {
           if ('configDir' in entry && entry.configDir !== null) {
             problems.push(`"agents.${harnessId}.configDir" can only be cleared with null`)
           }
-          for (const key of ['hidden', 'enabled', 'uninstalled', 'autoUpdate']) {
+          if ('permissionModes' in entry && !takesOptionalPermissionModes(harnessId)) {
+            problems.push(`"agents.${harnessId}" has no optional permission modes`)
+          }
+          for (const key of ['hidden', 'enabled', 'uninstalled', 'autoUpdate', 'permissionModes']) {
+            if (key === 'permissionModes' && !takesOptionalPermissionModes(harnessId)) continue
             const problem =
               key in entry ? isBoolean(entry[key], `agents.${harnessId}.${key}`) : null
             if (problem) problems.push(problem)
@@ -2161,6 +2171,8 @@ export function mergeSettings(
       if (change?.hidden === false) delete entry.hidden
       if (change?.autoUpdate === false) entry.autoUpdate = false
       if (change?.autoUpdate === true) delete entry.autoUpdate
+      if (change?.permissionModes === true) entry.permissionModes = true
+      if (change?.permissionModes === false) delete entry.permissionModes
       if (Object.keys(entry).length > 0) next.agents[harnessId] = entry
       else delete next.agents[harnessId]
     }
@@ -2600,6 +2612,13 @@ export function parseSettingsFile(raw: unknown): LoadedSettings {
           const problem = isBoolean(entry.autoUpdate, `agents.${harnessId}.autoUpdate`)
           if (problem) problems.push(problem)
           else if (entry.autoUpdate === false) stored.autoUpdate = false
+        }
+        if (entry.permissionModes !== undefined) {
+          const problem = !takesOptionalPermissionModes(harnessId)
+            ? `"agents.${harnessId}" has no optional permission modes`
+            : isBoolean(entry.permissionModes, `agents.${harnessId}.permissionModes`)
+          if (problem) problems.push(problem)
+          else if (entry.permissionModes === true) stored.permissionModes = true
         }
         if (Object.keys(stored).length > 0) settings.agents[harnessId] = stored
       }

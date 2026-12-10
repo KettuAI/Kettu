@@ -101,7 +101,12 @@ import { signsInWithKeyOnly } from '@shared/agents'
 import { takesAutoCompact } from '@shared/auto-compact'
 import type { AgentProcess, NodeRuntime } from '@shared/host-control'
 import type { Platform } from '@shared/platform'
-import { agentColor, type AddedAgent, type HostSettings } from '@shared/settings'
+import {
+  agentColor,
+  piPermissionModesEnabled,
+  type AddedAgent,
+  type HostSettings,
+} from '@shared/settings'
 import {
   AUTO_AGENT_HARNESSES,
   harnessOf,
@@ -2241,7 +2246,16 @@ export class AgentManager {
     // stored threads remain readable without throwing Unknown agent.
     const slot = this.slots.get(agentId) ?? this.slots.get(harnessOf(agentId))
     if (!slot) return [...config]
-    return this.driver(slot).restoreConfig?.(config, legacy, agentId) ?? [...config]
+    const restored = this.driver(slot).restoreConfig?.(config, legacy, agentId) ?? [...config]
+    if (slot.def.id === 'pi' && !piPermissionModesEnabled(this.deps.settings())) {
+      const origin =
+        typeof legacy === 'object' && legacy !== null && 'origin' in legacy
+          ? (legacy as { origin?: unknown }).origin
+          : undefined
+      const enforced = origin === 'routine' || origin === 'task' || origin === 'bot_work'
+      if (!enforced) return restored.filter((option) => option.category !== 'mode')
+    }
+    return restored
   }
 
   private driver(slot: Slot): AgentDriver {
@@ -2357,6 +2371,7 @@ export class AgentManager {
         clineHostPath: this.deps.clineHostPath ?? null,
         ...(this.deps.claudeSettingsDir ? { claudeSettingsDir: this.deps.claudeSettingsDir } : {}),
         ...(folderConfigOff ? { folderConfigOff } : {}),
+        piPermissionModes: () => piPermissionModesEnabled(this.deps.settings()),
       })
     } catch (error) {
       slot.launched = null
@@ -9517,6 +9532,7 @@ export class AgentManager {
   async defaultMode(agentId: AgentId, cwd: string | null): Promise<string | null> {
     const harness = harnessOf(agentId)
     if (!isRanked(harness)) return null
+    if (harness === 'pi' && !piPermissionModesEnabled(this.deps.settings())) return null
     if (harness !== 'claude-code') return harnessDefaultMode(harness)
     const slot = this.slots.get(agentId)
     if (!slot) return harnessDefaultMode(harness)

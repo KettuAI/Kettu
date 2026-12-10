@@ -547,6 +547,7 @@ function starting(
     starterRank?: ModeRank | null
     inheritanceScope?: StartedScope
     offersFullAccess?: boolean | Record<string, boolean>
+    piPermissionModes?: boolean
     mode?: ToolMode
     roles?: KettuRole[]
     others?: { id: string; name: string }[]
@@ -625,6 +626,9 @@ function starting(
               ? (opts.offersFullAccess[agentId] ?? true)
               : opts.offersFullAccess!,
         }
+      : {}),
+    ...(opts.piPermissionModes !== undefined
+      ? { piPermissionModes: () => opts.piPermissionModes === true }
       : {}),
     carried: () => ({ ...(opts.carried ?? {}) }),
     agentOptions: () => cache,
@@ -1262,7 +1266,7 @@ describe('start_session mode', () => {
     )
   })
 
-  it('refuses explicit mode on unranked harnesses like OpenCode, Gemini, and Cursor while accepting ranked Pi modes', async () => {
+  it('refuses explicit mode on unranked harnesses and native Pi by default, while accepting ranked Pi modes when opted in', async () => {
     const { tools: t, start } = starting({
       agent: { id: 'codex', name: 'Codex' },
       others: [
@@ -1272,7 +1276,7 @@ describe('start_session mode', () => {
         { id: 'cursor', name: 'Cursor' },
       ],
     })
-    for (const agentId of ['opencode', 'gemini', 'cursor']) {
+    for (const agentId of ['opencode', 'pi', 'gemini', 'cursor']) {
       const out = await t.call(caller, 'start_session', {
         prompt: 'x',
         agent: agentId,
@@ -1283,13 +1287,23 @@ describe('start_session mode', () => {
     }
     expect(start).not.toHaveBeenCalled()
 
-    const piStarted = await t.call(caller, 'start_session', {
+    const listedDefault = await t.call(caller, 'list_agents', { agent: 'pi' })
+    expect(
+      (listedDefault.structuredContent as { agents: { modes: unknown[] }[] }).agents[0]!.modes,
+    ).toEqual([])
+
+    const optedIn = starting({
+      agent: { id: 'codex', name: 'Codex' },
+      others: [{ id: 'pi', name: 'Pi' }],
+      piPermissionModes: true,
+    })
+    const piStarted = await optedIn.tools.call(caller, 'start_session', {
       prompt: 'x',
       agent: 'pi',
       mode: 'accept-edits',
     })
     expect(piStarted.isError).toBeUndefined()
-    expect(start).toHaveBeenCalledWith(
+    expect(optedIn.start).toHaveBeenCalledWith(
       'starter',
       expect.objectContaining({ agentId: 'pi', mode: 'accept-edits' }),
     )

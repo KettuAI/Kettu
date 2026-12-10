@@ -1,9 +1,11 @@
 // Pi through its RPC mode: one `pi --mode rpc` process per open session, the user's own pi, spoken
 // to over JSON lines on its stdio. A process holds one session, so a session that is closed loses
 // its process and the next use starts another on the session's file; a fork starts one from a copy
-// pi makes. On Pi >= 1.0.0, Kettu's extension intercepts every `tool_call` and routes it through
-// Kettu's managed permission modes (`default`, `accept-edits`, `auto`, `plan`, `full-access`) or outer
-// Routine/workflow/Bot scopes without restarting the Pi process.
+// pi makes. By default interactive sessions keep Pi native without injecting permission modes or
+// tool interception. When the user opts in via Settings > Agents > Pi (on Pi >= 1.0.0), or when
+// `SessionOptions.enforcePermissions` is set for Routine/workflow/Bot scopes, Kettu's extension
+// intercepts every `tool_call` and routes it through Kettu's managed permission modes (`default`,
+// `accept-edits`, `auto`, `plan`, `full-access`) without restarting the Pi process.
 
 import type { ChildProcess } from 'node:child_process'
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
@@ -454,6 +456,11 @@ export class PiConnection implements AgentConnection {
     return this.extension !== null
   }
 
+  /** Whether Kettu-managed permission modes are enabled for interactive Pi sessions (off by default). */
+  private permissionModesEnabled(): boolean {
+    return this.context.piPermissionModes?.() === true
+  }
+
   /** Kettu manages Pi's Full access mode via its extension gate whenever Pi >= 1.0.0. */
   offersFullAccess(): boolean {
     return this.extension !== null
@@ -552,8 +559,11 @@ export class PiConnection implements AgentConnection {
 
   private initialMode(options: SessionOptions, remembered?: PiMode): PiMode | null {
     if (!this.extension || !this.since(EXTENSION_SINCE)) return null
+    if (options.enforcePermissions) {
+      return options.fullAccess ? 'full-access' : 'default'
+    }
+    if (options.hidden === 'side' || !this.permissionModesEnabled()) return null
     if (options.fullAccess) return 'full-access'
-    if (options.enforcePermissions) return 'default'
     return remembered ?? DEFAULT_PI_MODE
   }
 
@@ -1216,7 +1226,7 @@ export class PiConnection implements AgentConnection {
         args.push('-e', this.extension)
         extra[SCOPE_VARIABLE] = '1'
         extra[NAVIGATE_VARIABLE] = '1'
-        if (!session.hidden && this.since(EXTENSION_SINCE)) {
+        if (!session.hidden && session.mode !== null && this.since(EXTENSION_SINCE)) {
           const nonce = randomBytes(32).toString('hex')
           session.permissionNonce = nonce
           extra[PERMISSION_GATE_VARIABLE] = '1'
@@ -1644,7 +1654,9 @@ export class PiConnection implements AgentConnection {
       if (session.mode === null) {
         throw new AgentRequestError(
           'agent_error',
-          t('pi.permissions.requiresExtension', { version: EXTENSION_SINCE }),
+          !this.extension || !this.since(EXTENSION_SINCE)
+            ? t('pi.permissions.requiresExtension', { version: EXTENSION_SINCE })
+            : t('pi.permissions.disabled'),
         )
       }
       if (!isPiMode(value)) {

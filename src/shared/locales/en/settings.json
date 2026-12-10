@@ -1486,6 +1486,11 @@
       "full": "Up to {{count}} favorite models. Turn one off to choose another.",
       "move": "Move {{name}}"
     },
+    "piPermissionModes": {
+      "name": "Permission modes",
+      "description": "Off by default to keep Pi native without injecting permission modes or tool interception. Turn on to enable Kettu’s permission modes (Default, Accept edits, Auto, Plan, Full access) for interactive sessions.",
+      "keywords": "pi permission mode native pure inject plan tool gate"
+    },
     "startMode": {
       "name": "Mode for new sessions",
       "description": "The permission mode a new session starts in, whatever a project’s own settings say. Sessions an agent starts never get Full access.",
@@ -1494,7 +1499,8 @@
         "codex": "Follow Codex (Auto review)",
         "deepseek": "Follow DeepSeek Harness",
         "antigravity": "Follow Antigravity (Default)",
-        "grok": "Follow Grok (Ask before edits)"
+        "grok": "Follow Grok (Ask before edits)",
+        "pi": "Follow Pi (Auto)"
       },
       "unused": "Available once this agent has been used.",
       "unoffered": "{{mode}} (no longer offered)",
@@ -3941,6 +3947,7 @@
       "passwords": "Agents will be able to type passwords and codes into terminals, pages and devices.",
       "agentOff": "A turned-off agent stops its running turns and starts no more sessions.",
       "startMode": "New sessions of this agent will start in this mode without asking.",
+      "piPermissionModes": "Changes whether Kettu injects its permission modes and tool gate into Pi’s interactive sessions.",
       "kettuMcp": "Without it, this agent loses Kettu’s tools and the guide that comes with them.",
       "remote": "Paired devices will be able to connect to this computer and use its sessions.",
       "direct": "Devices on the same network, a VPN or a forwarded port will reach this computer directly.",

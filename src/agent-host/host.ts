@@ -62,7 +62,12 @@ import { pluginText, type InstalledKettuPlugin } from '@shared/plugins'
 import { toolId, type CatalogPlugin } from '@shared/settings-catalog'
 import { writeReport } from '@shared/log/report-bundle'
 import { parseReportRequest } from '@shared/report'
-import { harnessOf, takesStartMode, type HarnessId } from '@shared/agents'
+import {
+  harnessOf,
+  takesOptionalPermissionModes,
+  takesStartMode,
+  type HarnessId,
+} from '@shared/agents'
 import type { RuntimeAnswer } from '@shared/artifact-capabilities'
 import { ARTIFACT_ENTRY, artifactFileType, DISK_FILE_BYTES } from '@shared/artifact-files'
 import { type ArtifactImportResult, NO_SESSION } from '@shared/artifacts'
@@ -117,7 +122,7 @@ import type { PortChannel } from '@shared/port-channel'
 import type { FromPort, PortErrorCode } from '@shared/port-rpc'
 import type { PortDevice } from '@shared/remote/device'
 import type { MemorySource } from '@shared/memory'
-import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
+import { DEFAULT_SETTINGS, piPermissionModesEnabled, type HostSettings } from '@shared/settings'
 import {
   runOf,
   serverFor,
@@ -2332,6 +2337,7 @@ export class AgentHost {
           this.sessions.has(sessionId) ? this.sessions.starterRank(sessionId) : null,
         inheritanceScope: (callerId, target) => this.sessions.inheritanceScope(callerId, target),
         offersFullAccess: (agentId) => this.agents.offersFullAccess(agentId),
+        piPermissionModes: () => piPermissionModesEnabled(this.settings),
         startMode: (agentId) => startModeIn(this.settings, agentId),
         defaultMode: (agentId, callerId) =>
           this.agents.defaultMode(agentId, this.sessions.workFolder(callerId)),
@@ -3995,6 +4001,10 @@ export class AgentHost {
       host.agentProvidersStore.load(),
     ])
     host.agentProvidersData = loadedAgentProviders
+    // Strip any stale cached Pi permission mode from agent-options.json when the opt-in toggle is off.
+    if (!piPermissionModesEnabled(host.settings)) {
+      host.agentOptions.dropModeOption('pi')
+    }
     // Mark sessions interrupted by the preceding update, restart, or crash before `host:ready`
     // so every client sees them immediately without auto-rerunning any turn.
     const interruptedIds = await host.sessions
@@ -4585,6 +4595,9 @@ export class AgentHost {
       void this.usage.refreshEnvs(['antigravity'])
     }
     this.startModesChanged(previous, next)
+    if (piPermissionModesEnabled(previous) !== piPermissionModesEnabled(next)) {
+      this.piPermissionModesChanged(piPermissionModesEnabled(next))
+    }
     if (JSON.stringify(previous.idleSessions) !== JSON.stringify(next.idleSessions)) {
       this.idleRelease.notify()
     }
@@ -5211,7 +5224,10 @@ export class AgentHost {
           : null
       // Only whether a key is set; its value stays where Kettu keeps it.
       facts[`agents.api-key:${status.id}`] = status.apiKey ? status.apiKey.set : null
-      if (takesStartMode(status.id)) {
+      if (
+        takesStartMode(status.id) &&
+        (!takesOptionalPermissionModes(status.id) || piPermissionModesEnabled(this.settings))
+      ) {
         const option = this.agentOptions
           .get(status.id)
           ?.config.find((o) => o.category === 'mode' && o.type === 'select' && !!o.choices?.length)
@@ -6310,6 +6326,38 @@ export class AgentHost {
       const entry = this.agentOptions.get(agentId)
       if (entry && !forgot) {
         this.hub.broadcast({ type: 'agent.options', options: this.withStartMode(entry) })
+      }
+    }
+  }
+
+  /**
+   * Pi's optional Kettu-managed permission modes toggled on or off: recycle prepared and idle
+   * interactive Pi sessions and keep cached options aligned with the new setting.
+   */
+  private piPermissionModesChanged(enabled: boolean): void {
+    this.sessions.piPermissionModesChanged(enabled)
+    if (!enabled) {
+      const dropped = this.agentOptions.dropModeOption('pi')
+      const entry = this.agentOptions.get('pi')
+      if (entry && !dropped) {
+        this.hub.broadcast({ type: 'agent.options', options: this.withStartMode(entry) })
+      }
+      return
+    }
+    const forgot = this.agentOptions.forgetMode('pi')
+    const entry = this.agentOptions.get('pi')
+    if (entry && !forgot) {
+      this.hub.broadcast({ type: 'agent.options', options: this.withStartMode(entry) })
+    }
+    if (this.agents.has('pi') && !this.agents.isDisabled('pi')) {
+      const status = this.agents.status('pi')
+      if (
+        status.registered !== false &&
+        status.uninstalled !== true &&
+        status.signIn !== 'required' &&
+        (status.state === 'available' || status.state === 'ready')
+      ) {
+        void this.agents.readFirstOptions('pi').catch(() => {})
       }
     }
   }
@@ -8673,6 +8721,9 @@ export class AgentHost {
             harnessName: status.harnessName,
             status: state,
             offersFullAccess: this.agents.offersFullAccess(status.id),
+            ...(status.harnessId === 'pi'
+              ? { permissionModes: piPermissionModesEnabled(this.settings) }
+              : {}),
             ...(startModeIn(this.settings, status.id) !== undefined
               ? { startMode: startModeIn(this.settings, status.id) }
               : {}),

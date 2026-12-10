@@ -12,6 +12,7 @@ import { KIMI } from './agents/kimi'
 import { MINIMAX } from './agents/minimax'
 import { OMP } from './agents/omp'
 import { OPENCODE } from './agents/opencode'
+import { PI } from './agents/pi'
 import type { AgentDefinition, Detection } from './catalog'
 import { Diagnostics } from './diagnostics'
 import type { CliVersion } from './installed-cli'
@@ -424,6 +425,61 @@ describe('AgentManager 能力缓存防闪烁与跨目录降级持久化 (#4778)'
       expect(agents.restoreConfig('minimax', legacyOmpConfig)).toEqual(legacyOmpConfig)
     } finally {
       setLocale('en')
+      await agents.stopAll()
+    }
+  })
+
+  it('strips stored Pi permission mode on interactive sessions while opt-in toggle is off, and restores it when enabled', async () => {
+    let piModes = false
+    const { agents, program } = await createManager({
+      catalog: [PI],
+      settings: () =>
+        makeSettings({
+          agents: piModes
+            ? { pi: { enabled: true, permissionModes: true } }
+            : { pi: { enabled: true } },
+        }),
+      detect: async () => availableBinaryDetection(program),
+    })
+
+    const storedPiConfig: ConfigOption[] = [
+      {
+        id: 'mode',
+        name: 'Permission mode',
+        category: 'mode',
+        type: 'select',
+        value: 'auto',
+        choices: [
+          { value: 'default', name: 'Default' },
+          { value: 'auto', name: 'Auto' },
+        ],
+      },
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: 'anthropic/claude-sonnet-4-5',
+        choices: [{ value: 'anthropic/claude-sonnet-4-5', name: 'Claude Sonnet 4.5' }],
+      },
+    ]
+
+    try {
+      // Off by default: interactive Pi sessions drop stored mode, enforced sessions keep it.
+      expect(agents.restoreConfig('pi', storedPiConfig, { origin: 'user' })).toEqual([
+        storedPiConfig[1],
+      ])
+      expect(agents.restoreConfig('pi', storedPiConfig, { origin: 'routine' })).toEqual(
+        storedPiConfig,
+      )
+      expect(agents.restoreConfig('pi', storedPiConfig, { origin: 'task' })).toEqual(storedPiConfig)
+      expect(await agents.defaultMode('pi', path.dirname(program))).toBeNull()
+
+      // Opted in: interactive Pi sessions retain mode and defaultMode resolves to auto.
+      piModes = true
+      expect(agents.restoreConfig('pi', storedPiConfig, { origin: 'user' })).toEqual(storedPiConfig)
+      expect(await agents.defaultMode('pi', path.dirname(program))).toBe('auto')
+    } finally {
       await agents.stopAll()
     }
   })
