@@ -1508,6 +1508,28 @@ export function shownLayoutSessions(state: ViewStore): string[] {
   )
 }
 
+export const EMPTY_OPEN_SESSIONS: string[] = []
+
+/** Session IDs currently shown in visible split panes beside `main`. */
+export function openSplitSessionIds(
+  state: Pick<ViewStore, 'main' | 'layout' | 'visiblePanes'>,
+): string[] {
+  if (!sessionsShown(state.main) || state.visiblePanes.length <= 1) return EMPTY_OPEN_SESSIONS
+  const primary = state.main.kind === 'session' ? state.main.sessionId : null
+  const ids: string[] = []
+  for (const pane of allPanes(state.layout)) {
+    if (
+      state.visiblePanes.includes(pane.id) &&
+      pane.view.kind === 'session' &&
+      pane.view.sessionId &&
+      pane.view.sessionId !== primary
+    ) {
+      ids.push(pane.view.sessionId)
+    }
+  }
+  return ids.length === 0 ? EMPTY_OPEN_SESSIONS : ids
+}
+
 /** The Bot whose workbench is currently shown in front, or null when viewing another page. */
 export function shownBotId(state: Pick<ViewStore, 'main' | 'settings'>): string | null {
   if (state.settings.open) return null

@@ -31,6 +31,7 @@ import {
   focusPaneAt,
   openSession,
   openSettings,
+  openSplitSessionIds,
   openTask,
   hasPanelProject,
   panelOf,
@@ -810,7 +811,12 @@ function stepSession(delta: -1 | 1): void {
   const tasks = useTasksStore.getState().summaries
   const projectsState = useProjectsStore.getState()
   const order = visibleOrder(
-    { ...view, hosts: sidebarHosts(), away: awayHosts() },
+    {
+      ...view,
+      openSessionIds: openSplitSessionIds(view),
+      hosts: sidebarHosts(),
+      away: awayHosts(),
+    },
     byId,
     projectsState.projects,
     tasks,
