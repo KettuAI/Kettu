@@ -1533,6 +1533,28 @@
       "unoffered": "{{mode}} (no longer offered)",
       "readFailed": "Couldn’t read this agent’s modes."
     },
+    "proxy": {
+      "name": "Proxy",
+      "description": "Applies only to this agent. Does not affect Kettu, other agents, npx, or updates.",
+      "catalogDescription": "Override the proxy for this agent without affecting Kettu, other agents, npx, or updates. Set \"follow\" (follow global), \"direct\" (no proxy), or a custom proxy URL such as http://proxy.example.com:8080.",
+      "keywords": "proxy network http https socks5 direct bypass agent no proxy",
+      "follow": "Follow global",
+      "direct": "No proxy",
+      "custom": "Custom",
+      "url": "URL",
+      "noProxyFor": "No proxy for",
+      "invalid": "Enter a URL such as http://proxy.example.com:8080",
+      "socksCredentials": "SOCKS proxies with a username or password are not supported. Use an HTTP/HTTPS proxy, Follow global / No proxy, or a local unauthenticated SOCKS bridge instead.",
+      "draftNote": "Enter a valid proxy URL to save. Takes effect on this agent’s next start.",
+      "customActiveNote": "Applies only to this agent and takes effect on its next start. Localhost addresses stay direct.",
+      "directNote": "This agent connects directly, ignoring both global and environment proxy variables. Takes effect on its next start.",
+      "followGlobalCustomNote": "Following the global custom proxy ({{url}}). <link>Open Advanced › Proxy</link>",
+      "followEnvironmentNote": "Following the global proxy setting (environment & system). <link>Open Advanced › Proxy</link>",
+      "addFollowCustomHint": "Follows Advanced › Proxy ({{url}}).",
+      "addFollowEnvironmentHint": "Follows Advanced › Proxy (environment & system).",
+      "addDirectHint": "Connects directly, ignoring both global and environment proxy variables.",
+      "addCustomHint": "Applies only to this agent. Localhost addresses stay direct."
+    },
     "claudeSettings": {
       "auto": "Auto",
       "compact": {
@@ -3987,6 +4009,7 @@
       "discoverable": "Devices signed in to your Kettu account will be able to find this computer and ask to be added.",
       "relay": "Changes which relay your devices reach this computer through from other networks.",
       "proxy": "Agents, npx and updates will go through this proxy.",
+      "agentProxy": "This agent’s network traffic will be routed using this proxy setting.",
       "browserProxy": "Kettu’s built-in browser traffic will be routed using this proxy setting.",
       "source": "Changes where Kettu downloads its updates from.",
       "startedLimits": "Agents will be able to start more sessions and use more of your plan."

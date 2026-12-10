@@ -1235,6 +1235,7 @@ export class AgentHost {
     const catalog = buildCatalog(options.fakeAgentPath)
     this.catalog = catalog
     this.env.setProxy(options.settings.proxy)
+    this.env.setAgentProxies(options.settings.agentProxies ?? {})
     this.env.setConfigFolders(configFolders(catalog, options.settings))
     // 只查文件，在 shell 环境就绪后探测一次：没有设备工具的主机不必向 agent 列出 device_* 工具。
     void this.env
@@ -4578,6 +4579,9 @@ export class AgentHost {
       this.env.setProxy(next.proxy)
       this.git?.setEnvironment(this.env.agentEnv() as NodeJS.ProcessEnv)
       void this.bots.reconnectChannels()
+    }
+    if (JSON.stringify(previous.agentProxies ?? {}) !== JSON.stringify(next.agentProxies ?? {})) {
+      this.env.setAgentProxies(next.agentProxies ?? {})
     }
     if ((previous.scratchRoot ?? null) !== (next.scratchRoot ?? null)) {
       await this.scratch.setCustomRoot(next.scratchRoot ?? null)
