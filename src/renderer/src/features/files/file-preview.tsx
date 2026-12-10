@@ -31,7 +31,12 @@ import {
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import { officeFormatOf } from '@shared/artifact-office-file'
-import { isLargeHtmlPreview } from '@shared/files'
+import {
+  filePreviewHeaderNoteState,
+  isLargeHtmlPreview,
+  isMarkdownPath,
+  isMarkdownRendered,
+} from '@shared/files'
 import type { ChangeStatus } from '@shared/git'
 import { selectMarkdownFileTarget, type ResolvedMarkdownFileLink } from '@shared/markdown-file-link'
 import type { MarkdownModeAnchor } from '@shared/markdown-scroll-anchor'
@@ -187,7 +192,7 @@ export function FilePreview({
   const fileRoot = file.root ?? projectPath
   const relPath = file.relativePath ?? file.path
   const displayPath = displayPathOf(file)
-  const markdown = isMarkdown(relPath) && file.content?.kind === 'text'
+  const markdown = isMarkdownPath(relPath) && file.content?.kind === 'text'
   const office = officeFormatOf(relPath)
   const local = isLocalProject(fileRoot)
   const remoteDownloadable = canDownloadFromProject(fileRoot)
@@ -469,6 +474,12 @@ export function FilePreview({
         : selected[0] === selected[1]
           ? t('preview.quoteLine', { line: selected[0] })
           : t('preview.quoteLines', { start: selected[0], end: selected[1] })
+  const headerNote = filePreviewHeaderNoteState({
+    rendered: rendered(file, source),
+    isAgentFile: Boolean(file.agent),
+    contentKind: file.content?.kind,
+    selected,
+  })
   return (
     <div
       ref={root}
@@ -552,8 +563,14 @@ export function FilePreview({
                 <PaneIcon icon={GitCompareIcon} />
               </PanelButton>
             )}
-            {selected !== null && !file.agent && file.content?.kind === 'text' && (
-              <PanelButton label={t('preview.addNote')} onClick={openSelectionReview}>
+            {headerNote.mounted && (
+              <PanelButton
+                label={
+                  headerNote.unavailable ? t('preview.addNoteSelectHint') : t('preview.addNote')
+                }
+                unavailable={headerNote.unavailable}
+                onClick={openSelectionReview}
+              >
                 <PaneIcon icon={Comment01Icon} />
               </PanelButton>
             )}
@@ -712,8 +729,6 @@ function displayPathOf(file: OpenFile): string {
     : relPath
 }
 
-const isMarkdown = (path: string) => /\.(md|markdown|mdx)$/i.test(path)
-
 /**
  * The passage selected in the file as it shows: in the editor, by its main selection, or in the
  * rendered Markdown inside `root`. Null without one, or for a selection of the whole file.
@@ -829,7 +844,7 @@ function useSelectedLines(
 
 /** Markdown shows rendered unless the source was chosen or a reference asks for a line. */
 const rendered = (file: OpenFile, source: boolean) =>
-  isMarkdown(file.relativePath ?? file.path) && !source && file.line === null
+  isMarkdownRendered(file.relativePath ?? file.path, source, file.line)
 
 /** The text with its unsaved edits, when it has any. */
 function editedText(projectPath: string, file: OpenFile): string | null {

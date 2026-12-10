@@ -86,6 +86,7 @@
     "quoteLines": "在对话中引用第 {{start}}–{{end}} 行",
     "quoteSelection": "在对话中引用选中的内容",
     "addNote": "写备注",
+    "addNoteSelectHint": "先选中代码行再写备注",
     "quoteShort": "引用",
     "openFailed": "无法打开此文件",
     "missing": "这个文件已不在磁盘上。",

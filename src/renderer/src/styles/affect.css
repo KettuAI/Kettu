@@ -2948,7 +2948,7 @@ button.kettu-host-sub__btn:hover {
   width: 16px;
   height: 16px;
 }
-.kp-head--tabs :is(.kp-head__main, .kp-head__tools) > .kp-tool:hover {
+.kp-head--tabs :is(.kp-head__main, .kp-head__tools) > .kp-tool:hover:not([aria-disabled='true']) {
   background: var(--pane-tab-tool-hover);
   color: var(--pane-tab-ink-active);
 }
@@ -3075,7 +3075,7 @@ button.kettu-host-sub__btn:hover {
   line-height: 1;
   font-variant-numeric: tabular-nums;
 }
-.kp-tool:hover {
+.kp-tool:hover:not([aria-disabled='true']) {
   background: color-mix(in srgb, var(--bg-hover) 75%, transparent);
   color: var(--text-primary);
 }
@@ -3137,11 +3137,11 @@ button.kettu-host-sub__btn:hover {
     box-shadow var(--duration-fast) var(--ease-standard),
     transform var(--duration-instant) var(--ease-standard);
 }
-[data-media-viewer] .kp-tool:hover {
+[data-media-viewer] .kp-tool:hover:not([aria-disabled='true']) {
   background: var(--bg-selected);
   color: var(--text-primary);
 }
-[data-media-viewer] .kp-tool:active {
+[data-media-viewer] .kp-tool:active:not([aria-disabled='true']) {
   background: color-mix(in srgb, var(--text-primary) 14%, transparent);
   color: var(--text-primary);
   transform: scale(0.92);
@@ -3177,10 +3177,14 @@ button.kettu-host-sub__btn:hover {
   transform: none;
   transition: none;
 }
-.kp-tool:disabled,
-.kp-tool[aria-disabled='true'] {
+.kp-tool:disabled {
   opacity: 0.4;
   pointer-events: none;
+}
+/* Keep pointer events on aria-disabled tools so hover tooltips stay reachable. */
+.kp-tool[aria-disabled='true'] {
+  opacity: 0.4;
+  cursor: default;
 }
 .kp-tool:focus-visible,
 .kp-btn:focus-visible,
