@@ -326,6 +326,7 @@ function SessionBody({
       <SignInRow
         agent={name}
         providerManaged={usesModelProviders(agentStatus)}
+        credentialExpired={agentStatus?.credentialExpired === true}
         error={actionError}
         onRetry={isSubagent || isBotWork ? undefined : retry}
         onSignIn={() => openAgents(summary.agentId)}

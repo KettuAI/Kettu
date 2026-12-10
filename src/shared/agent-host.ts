@@ -738,6 +738,17 @@ export interface AgentStatus {
   // nothing is installed, and absent on older hosts.
   release?: { version: string; registry: boolean } | null
   signIn: 'unknown' | 'signed-in' | 'required'
+  /**
+   * True once a live request (such as `session/prompt`) failed with 401/`auth_required`,
+   * blocking local-only probes like `session/new` or cached user info from flipping `signIn`
+   * back to `'signed-in'` until real authentication or a prompt succeeds.
+   */
+  credentialExpired?: boolean
+  /**
+   * True when `credentialExpired` is active and the host supports safely removing the agent's
+   * local credential file on explicit user action.
+   */
+  canClearCredentials?: boolean
   authMethods: AgentAuthMethod[]
   canLogout: boolean
   account: AgentAccount | null // what the agent reports through `_auth/status_update`
@@ -1668,6 +1679,8 @@ export interface HostContract {
   // Probes an existing folder for Antigravity tokens, config and sessions before adding it.
   'agents.probeAgyFolder': { params: { folder: string }; result: AgyFolderProbe }
   'agents.logout': { params: { agentId: AgentId }; result: void }
+  /** Removes expired local credentials for an agent that supports explicit recovery cleanup. */
+  'agents.clearCredentials': { params: { agentId: AgentId }; result: void }
   'agents.providerAction': { params: AgentProviderAction; result: void }
   'agents.retry': { params: { agentId: AgentId }; result: void }
   'agents.reinstall': { params: { agentId: AgentId }; result: void }
@@ -3847,6 +3860,7 @@ export const HOST_METHODS = [
   'agents.cancelAgyLogin',
   'agents.probeAgyFolder',
   'agents.logout',
+  'agents.clearCredentials',
   'agents.providerAction',
   'agents.retry',
   'agents.reinstall',

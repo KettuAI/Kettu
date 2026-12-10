@@ -47,6 +47,10 @@ describe('createValidators', () => {
     rejects(() => posix['sessions.open']('s'))
     rejects(() => posix['sessions.open']([]))
     rejects(() => posix['agents.logout']({ agentId: 'unknown-agent' }))
+    expect(posix['agents.clearCredentials']({ agentId: 'codebuddy' })).toEqual({
+      agentId: 'codebuddy',
+    })
+    rejects(() => posix['agents.clearCredentials']({ agentId: 'unknown-agent' }))
   })
 
   it('opens only an Office file inside the project, and saves back by id and version', () => {

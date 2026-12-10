@@ -201,6 +201,7 @@ import {
   type ListedModel,
 } from './claude/user-settings'
 import { defaultMode as harnessDefaultMode, isRanked } from './started-mode'
+import { clearCodebuddyLocalCredentials } from './codebuddy/credentials'
 import {
   parseCodebuddyUserInfo,
   readCodebuddySite,
@@ -692,6 +693,11 @@ class Slot {
   intentionalStop = false
   failures: number[] = []
   signIn: AgentStatus['signIn'] = 'unknown'
+  /**
+   * True after a live request (such as `session/prompt`) failed with 401/`auth_required`,
+   * preventing local-only probes from falsely flipping `signIn` back to `'signed-in'`.
+   */
+  credentialExpired = false
   account: AgentAccount | null = null
   providers: AgentProvider[] = []
   providersError: string | null = null
@@ -4984,9 +4990,13 @@ export class AgentManager {
       },
       authState: (state) => {
         const before = accountSnapshot(slot)
-        if (state === 'authenticated') slot.signIn = 'signed-in'
-        else if (state === 'not_required') slot.signIn = 'signed-in'
-        else if (state === 'unauthenticated') {
+        if (state === 'authenticated') {
+          slot.signIn = 'signed-in'
+          slot.credentialExpired = false
+        } else if (state === 'not_required') {
+          slot.signIn = 'signed-in'
+          slot.credentialExpired = false
+        } else if (state === 'unauthenticated') {
           slot.signIn = 'required'
           slot.account = null
         }
@@ -5062,8 +5072,10 @@ export class AgentManager {
     }
     if (named.kind === 'none') {
       slot.balances = []
+      slot.signIn = 'required'
+    } else if (!slot.credentialExpired) {
+      slot.signIn = 'signed-in'
     }
-    slot.signIn = named.kind === 'none' ? 'required' : 'signed-in'
     const identityChanged = accountIdentityChanged(beforeSnapshot, accountSnapshot(slot))
     if (before?.kind !== slot.account?.kind || identityChanged) {
       this.resetLimitsBackoff(slot)
@@ -6690,10 +6702,18 @@ export class AgentManager {
     }
     const account = parseCodebuddyUserInfo(reply)
     if (account) {
+      // `_codebuddy.ai/getUserInfo` reads cached local session metadata without validating the
+      // cloud token; while 401 credential expiry is active, never flip back to `'signed-in'`.
+      if (slot.credentialExpired) return
       this.setAccount(slot, account)
       if (slot.signIn !== 'signed-in') this.signedIn(slot.id)
     } else if (!slot.apiKey && slot.account?.kind === 'account') {
-      // 此前为订阅登录态且未配置 API Key，现 `_codebuddy.ai/getUserInfo` 无用户信息，说明已在外部登出。
+      if (slot.credentialExpired) {
+        slot.account = null
+        this.emit(slot)
+        return
+      }
+      // Previously signed in via subscription with no API key, and getUserInfo is now empty.
       this.signedOut(slot)
     }
   }
@@ -7011,6 +7031,7 @@ export class AgentManager {
   private signedOut(slot: Slot): void {
     const before = accountSnapshot(slot)
     slot.signIn = 'required'
+    slot.credentialExpired = false
     slot.account = null
     slot.grokIdentityCache = null
     slot.limits.clear()
@@ -7046,6 +7067,7 @@ export class AgentManager {
     }
     // 成功读到厂商配额即证明当前凭据有效，需同步翻转登录态避免卡在「需要登录」。
     slot.signIn = 'signed-in'
+    slot.credentialExpired = false
     slot.accountRefused = false
     slot.limitsReadAt = now
     slot.limitsError = null
@@ -8730,17 +8752,23 @@ export class AgentManager {
     return slot.providerActionRun
   }
 
-  authRequired(agentId: AgentId): void {
+  authRequired(agentId: AgentId, options?: { credentialExpired?: boolean }): void {
     const slot = this.slots.get(agentId)
     if (!slot || slot.signInCheck) return
+    const expired =
+      options?.credentialExpired === true ||
+      slot.signIn === 'signed-in' ||
+      (slot.account !== null && slot.account.kind !== 'none')
     if (this.checksSavedSignIn(slot)) {
-      slot.signInCheck = this.checkSavedSignIn(slot).finally(() => {
+      slot.signInCheck = this.checkSavedSignIn(slot, expired).finally(() => {
         slot.signInCheck = null
       })
       return
     }
-    if (slot.signIn === 'required') return
+    const nextExpired = slot.credentialExpired || expired
+    if (slot.signIn === 'required' && slot.credentialExpired === nextExpired) return
     slot.signIn = 'required'
+    slot.credentialExpired = nextExpired
     slot.limitsDeferred = false
     this.emit(slot)
   }
@@ -8766,7 +8794,7 @@ export class AgentManager {
    * shows that sign-in, the running one is signed in with it, which opens no browser; otherwise
    * the agent must sign in.
    */
-  private async checkSavedSignIn(slot: Slot): Promise<void> {
+  private async checkSavedSignIn(slot: Slot, expired = false): Promise<void> {
     const { runtime, launched } = slot
     slot.signInChecked = launched
     const log = (level: 'info' | 'warn', message: string): void =>
@@ -8792,6 +8820,7 @@ export class AgentManager {
         }
         log('info', `signed in again with the Google sign-in agy holds (${method})`)
         slot.signIn = 'signed-in'
+        slot.credentialExpired = false
         slot.accountRefused = false
         await this.syncAntigravityIdentity(slot)
         this.emit(slot)
@@ -8808,8 +8837,10 @@ export class AgentManager {
     } catch (error) {
       log('warn', `could not sign in again with its Google sign-in: ${agentError(error).message}`)
     }
-    if (slot.signIn === 'required') return
+    const nextExpired = slot.credentialExpired || expired
+    if (slot.signIn === 'required' && slot.credentialExpired === nextExpired) return
     slot.signIn = 'required'
+    slot.credentialExpired = nextExpired
     slot.limitsDeferred = false
     this.emit(slot)
   }
@@ -8833,16 +8864,32 @@ export class AgentManager {
     return this.deps.launcher.launch(slot.def, spec, env, { stderr: () => {}, event: () => {} })
   }
 
-  /** A session request succeeded, so the agent is signed in. */
-  signedIn(agentId: AgentId): void {
+  /**
+   * Marks the agent as signed in after a session request succeeded.
+   * When `slot.credentialExpired` is set (after a 401/`auth_required`), unverified local setup
+   * calls such as `session/new` or prepared sessions are ignored so they cannot falsely restore
+   * `'signed-in'`; only real authentication or a verified prompt completion clears expiry.
+   */
+  signedIn(agentId: AgentId, options?: { verified?: boolean }): void {
     const slot = this.slots.get(agentId)
     if (!slot) return
+    if (slot.credentialExpired && options?.verified !== true) return
     const staleNone = slot.account?.kind === 'none'
-    if (slot.signIn === 'signed-in' && !slot.accountRefused && !staleNone) return
+    if (
+      slot.signIn === 'signed-in' &&
+      !slot.accountRefused &&
+      !staleNone &&
+      !slot.credentialExpired
+    ) {
+      return
+    }
+    const wasRequired = slot.signIn === 'required'
     slot.signIn = 'signed-in'
+    slot.credentialExpired = false
     slot.accountRefused = false
     if (staleNone) slot.account = null
     this.emit(slot)
+    if (wasRequired && options?.verified === true) this.hooks.signedIn(slot.id)
     if (slot.def.id === 'claude-code' && slot.account === null) {
       void this.syncClaudeConfiguredAccount(slot)
     }
@@ -8921,6 +8968,7 @@ export class AgentManager {
     }
     if (slot.account?.kind === 'none') slot.account = null
     slot.signIn = 'signed-in'
+    slot.credentialExpired = false
     slot.accountRefused = false
     await this.syncAntigravityIdentity(slot)
     if (runtime.init.capabilities.authStatus && runtime.connection.readAuthStatus) {
@@ -8989,6 +9037,7 @@ export class AgentManager {
         await this.stopProcess(slot)
       }
       slot.signIn = 'required'
+      slot.credentialExpired = false
       slot.account = null
       slot.agyStateEpoch++
       slot.agyTokenPresent = false
@@ -9013,6 +9062,7 @@ export class AgentManager {
       throw agentError(error)
     }
     slot.signIn = 'required'
+    slot.credentialExpired = false
     slot.account = null
     slot.grokIdentityCache = null
     slot.limits.clear()
@@ -9027,6 +9077,52 @@ export class AgentManager {
     }
     this.emit(slot)
     await this.hooks.accountChanged(agentId)
+  }
+
+  /** Whether Kettu supports explicit local credential cleanup for this slot right now. */
+  private canClearCredentials(slot: Slot): boolean {
+    return slot.credentialExpired && slot.def.id === 'codebuddy' && !signsInWithKeyOnly(slot.id)
+  }
+
+  /**
+   * Explicitly removes expired local credential files for an agent (currently default Codebuddy
+   * Code) after a 401 failure so the user can sign in cleanly without stale cached credentials.
+   */
+  async clearCredentials(agentId: AgentId): Promise<void> {
+    const slot = this.registeredSlot(agentId)
+    if (slot.def.id !== 'codebuddy' || signsInWithKeyOnly(agentId)) {
+      throw invalidParams(t('agent.noClearCredentials', { agent: slot.name }))
+    }
+    if (!slot.credentialExpired) {
+      throw invalidParams(t('agent.credentialsNotExpired', { agent: slot.name }))
+    }
+    slot.signInAbort?.abort()
+    await this.hooks.accountChanged(agentId)
+    if (slot.runtime && this.hooks.liveSessions(agentId) === 0) {
+      await this.stopProcess(slot)
+    }
+    const env = this.deps.env.agentEnv(agentId)
+    const home = this.openCodeHome(env)
+    const { removed } = await clearCodebuddyLocalCredentials({
+      env,
+      home,
+      platform: this.deps.platform,
+    })
+    this.deps.diagnostics.event(
+      agentId,
+      'credentials cleared',
+      removed.length > 0 ? `${removed.length} file(s)` : 'already absent',
+    )
+    slot.signIn = 'required'
+    slot.credentialExpired = false
+    slot.account = null
+    slot.accountRefused = false
+    slot.limits.clear()
+    slot.limitsReadAt = 0
+    slot.limitsDeferred = false
+    slot.answeredSignIn = null
+    slot.signInAnswered = false
+    this.emit(slot)
   }
 
   /** Starts an in-app `agy acp --login` flow for an Antigravity agent and returns its Google OAuth URL. */
@@ -9115,6 +9211,7 @@ export class AgentManager {
   /** Clears cached Antigravity account/plan/limits fields before re-reading fresh sign-in state. */
   private resetAntigravityAccountCache(slot: Slot, signIn?: AgentStatus['signIn']): void {
     slot.accountRefused = false
+    slot.credentialExpired = false
     if (signIn !== undefined) slot.signIn = signIn
     slot.agyStateEpoch++
     slot.account = null
@@ -9371,6 +9468,7 @@ export class AgentManager {
         signal: AbortSignal.timeout(this.timings.initializeMs),
       })
       slot.signIn = 'signed-in'
+      slot.credentialExpired = false
     } catch (error) {
       this.deps.diagnostics.log(
         'warn',
@@ -9584,6 +9682,7 @@ export class AgentManager {
     slot.resetsError = null
     slot.resetsReadAt = 0
     slot.signIn = 'unknown'
+    slot.credentialExpired = false
     await this.hooks.accountChanged(slot.id)
     if (slot.runtime && this.hooks.liveSessions(slot.id) === 0) await this.stopProcess(slot)
     this.emit(slot)
@@ -9991,6 +10090,8 @@ export class AgentManager {
         ? { version: installed.version, registry: this.release(h) !== null }
         : null,
       signIn: slot.signIn,
+      ...(slot.credentialExpired ? { credentialExpired: true } : {}),
+      ...(this.canClearCredentials(slot) ? { canClearCredentials: true } : {}),
       authMethods,
       canLogout:
         (capabilities?.logout ?? false) ||
