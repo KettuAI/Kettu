@@ -18,6 +18,17 @@ import {
   type SuggestedFolder,
 } from '@shared/agent-host'
 import {
+  isValidProjectGroupId,
+  MAX_PROJECT_GROUP_NAME,
+  MAX_PROJECT_GROUPS,
+  normalizeProjectGroupNameKey,
+  normalizeReorderedGroups,
+  parseProjectGroups,
+  sanitizeProjectGroupId,
+  validateProjectGroupName,
+  type ProjectGroup,
+} from '@shared/project-groups'
+import {
   stripProjectIconDataUrl,
   validateProjectIcon,
   type DetectedProjectIcon,
@@ -71,6 +82,7 @@ export interface ProjectUpdate {
   icon?: ProjectIcon | null
   ignoreRepositories?: string[]
   scripts?: ProjectScript[]
+  groupId?: string | null
 }
 
 /** How long a list waits for the projects' first scans before it goes without them. */
@@ -86,6 +98,7 @@ async function isDirectory(value: string): Promise<boolean> {
 
 export class Projects {
   private records: ProjectRecord[] = []
+  private groups: ProjectGroup[] = []
   private noProjectPinnedAt: number | undefined
   private noProjectSessionSort: SessionSortMode | undefined
   private noProjectSessionOrder: string[] | undefined
@@ -93,7 +106,9 @@ export class Projects {
   private pinnedSessionOrder: string[] | undefined
   private pinnedProjectOrder: string[] | undefined
   private missing = new Map<string, boolean>()
-  private listeners = new Set<(projects: Project[], noProject: NoProject) => void>()
+  private listeners = new Set<
+    (projects: Project[], noProject: NoProject, projectGroups: ProjectGroup[]) => void
+  >()
   private readonly now: () => number
   private readonly realpath: (value: string) => Promise<string>
   private readonly isDirectory: (value: string) => Promise<boolean>
@@ -133,6 +148,8 @@ export class Projects {
 
   async load(): Promise<void> {
     const file = await this.deps.file.load()
+    this.groups = parseProjectGroups(file.projectGroups)
+    const validGroupIds = new Set(this.groups.map((group) => group.id))
     this.records = file.projects.map((record) => {
       const seen = new Set<string>([this.key(record.path)])
       const folders = (record.folders ?? []).filter((folder) => {
@@ -174,12 +191,16 @@ export class Projects {
           return []
         })
         .slice(0, MAX_REMEMBERED_REPOSITORIES)
-      return {
+      const groupId = sanitizeProjectGroupId(record.groupId, validGroupIds)
+      const nextRecord: ProjectRecord = {
         ...record,
         ...(folders.length > 0 ? { folders } : {}),
         ...(ignoreRepositories.length > 0 ? { ignoreRepositories } : {}),
         ...(rememberedRepositories.length > 0 ? { rememberedRepositories } : {}),
       }
+      if (groupId) nextRecord.groupId = groupId
+      else delete nextRecord.groupId
+      return nextRecord
     })
     for (const record of this.records) {
       if (record.folders && record.folders.length === 0) delete record.folders
@@ -266,6 +287,7 @@ export class Projects {
       pinnedAt: record.pinnedAt ?? null,
       archivedAt: record.archivedAt ?? null,
       order: record.order ?? null,
+      ...(record.groupId ? { groupId: record.groupId } : {}),
       sessionSort: record.sessionSort ?? 'activity',
       ...(record.sessionOrder && record.sessionOrder.length > 0
         ? { sessionOrder: [...record.sessionOrder] }
@@ -1056,6 +1078,21 @@ export class Projects {
       nextScripts = checked.scripts
     }
 
+    let nextGroupId: string | null | undefined
+    if (changes.groupId !== undefined) {
+      if (changes.groupId === null) {
+        nextGroupId = null
+      } else {
+        if (!isValidProjectGroupId(changes.groupId)) {
+          throw invalidParams('groupId is invalid')
+        }
+        if (!this.groups.some((group) => group.id === changes.groupId)) {
+          throw notFound(t('project.noGroup'))
+        }
+        nextGroupId = changes.groupId
+      }
+    }
+
     let trimmedName: string | undefined
     if (changes.name !== undefined) {
       trimmedName = changes.name === null ? '' : changes.name.trim()
@@ -1130,6 +1167,11 @@ export class Projects {
     if (nextScripts !== undefined) {
       if (nextScripts.length > 0) record.scripts = nextScripts.map((script) => ({ ...script }))
       else delete record.scripts
+    }
+
+    if (nextGroupId !== undefined) {
+      if (nextGroupId === null) delete record.groupId
+      else record.groupId = nextGroupId
     }
 
     await this.scan([record])
@@ -1225,13 +1267,106 @@ export class Projects {
     this.changed()
   }
 
-  /** Puts a project just before `before`, or last with null; every project then has a place. */
-  move(record: ProjectRecord, before: ProjectRecord | null): void {
+  /**
+   * Puts a project just before `before`, or last with null; every project then has a place.
+   * When `groupId` is provided, atomically assigns (string) or clears (null) the project's group.
+   */
+  move(record: ProjectRecord, before: ProjectRecord | null, groupId?: string | null): void {
     if (before === record) throw invalidParams(t('project.moveBeforeItself'))
+    if (groupId !== undefined && groupId !== null) {
+      if (!isValidProjectGroupId(groupId)) throw invalidParams('groupId is invalid')
+      if (!this.groups.some((group) => group.id === groupId)) {
+        throw notFound(t('project.noGroup'))
+      }
+    }
+    if (groupId === null) delete record.groupId
+    else if (groupId !== undefined) record.groupId = groupId
     const ordered = this.ordered().filter((item) => item !== record)
     ordered.splice(before ? ordered.indexOf(before) : ordered.length, 0, record)
     for (const [index, item] of ordered.entries()) item.order = index
     this.changed()
+  }
+
+  /** Named sidebar project groups on this host, ordered by display position. */
+  listGroups(): ProjectGroup[] {
+    return this.groups.map((group) => ({ ...group }))
+  }
+
+  private validateGroupNameOrThrow(raw: string): string {
+    const checked = validateProjectGroupName(raw)
+    if (!checked.ok) {
+      if (checked.reason === 'too_long') {
+        throw invalidParams(t('project.groupNameTooLong', { max: MAX_PROJECT_GROUP_NAME }))
+      }
+      throw invalidParams(t('project.groupNameEmpty'))
+    }
+    return checked.name
+  }
+
+  /** Creates a new named project group appended at the end of the host's group list. */
+  createGroup(rawName: string): ProjectGroup {
+    const name = this.validateGroupNameOrThrow(rawName)
+    if (this.groups.length >= MAX_PROJECT_GROUPS) {
+      throw invalidParams(t('project.tooManyGroups', { max: MAX_PROJECT_GROUPS }))
+    }
+    const created: ProjectGroup = {
+      id: randomUUID(),
+      name,
+      order: this.groups.length,
+    }
+    this.groups.push(created)
+    this.changed()
+    return { ...created }
+  }
+
+  /** Finds a group matching `rawName` (NFC, trimmed, case-insensitive) or creates it. */
+  ensureGroupByName(rawName: string): ProjectGroup {
+    const name = this.validateGroupNameOrThrow(rawName)
+    const key = normalizeProjectGroupNameKey(name)
+    const existing = this.groups.find((group) => normalizeProjectGroupNameKey(group.name) === key)
+    if (existing) return { ...existing }
+    return this.createGroup(name)
+  }
+
+  /** Renames an existing project group. */
+  renameGroup(id: string, rawName: string): ProjectGroup {
+    const target = this.groups.find((group) => group.id === id)
+    if (!target) throw notFound(t('project.noGroup'))
+    const name = this.validateGroupNameOrThrow(rawName)
+    if (target.name !== name) {
+      target.name = name
+      this.changed()
+    }
+    return { ...target }
+  }
+
+  /**
+   * Dissolves an existing project group without deleting or archiving any project inside it:
+   * every member project returns cleanly to top-level (ungrouped).
+   */
+  deleteGroup(id: string): void {
+    const exists = this.groups.some((group) => group.id === id)
+    if (!exists) throw notFound(t('project.noGroup'))
+    this.groups = this.groups
+      .filter((group) => group.id !== id)
+      .map((group, index) => ({ ...group, order: index }))
+    for (const record of this.records) {
+      if (record.groupId === id) delete record.groupId
+    }
+    this.changed()
+  }
+
+  /** Saves a new display order for the host's project groups. */
+  reorderGroups(ids: readonly string[]): ProjectGroup[] {
+    const next = normalizeReorderedGroups(this.groups, ids)
+    const changed =
+      next.length !== this.groups.length ||
+      next.some((group, index) => group.id !== this.groups[index]?.id || group.order !== index)
+    if (changed) {
+      this.groups = next
+      this.changed()
+    }
+    return this.listGroups()
   }
 
   pinNoProject(pinned: boolean): void {
@@ -1353,7 +1488,9 @@ export class Projects {
     if (changed && notify) this.notify()
   }
 
-  onChange(listener: (projects: Project[], noProject: NoProject) => void): () => void {
+  onChange(
+    listener: (projects: Project[], noProject: NoProject, projectGroups: ProjectGroup[]) => void,
+  ): () => void {
     this.listeners.add(listener)
     return () => this.listeners.delete(listener)
   }
@@ -1376,6 +1513,9 @@ export class Projects {
           ? { scripts: record.scripts.map((script) => ({ ...script })) }
           : {}),
       })),
+      ...(this.groups.length > 0
+        ? { projectGroups: this.groups.map((group) => ({ ...group })) }
+        : {}),
       ...(this.noProjectPinnedAt === undefined
         ? {}
         : { noProjectPinnedAt: this.noProjectPinnedAt }),
@@ -1401,7 +1541,8 @@ export class Projects {
   private notify(): void {
     const projects = this.list()
     const noProject = this.noProject()
-    for (const listener of this.listeners) listener(projects, noProject)
+    const projectGroups = this.listGroups()
+    for (const listener of this.listeners) listener(projects, noProject, projectGroups)
   }
 
   flush(): Promise<void> {

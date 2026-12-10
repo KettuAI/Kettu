@@ -156,6 +156,12 @@ import {
   type WorktreeRepositoryInspection,
 } from '@shared/git'
 import type { Platform } from '@shared/platform'
+import {
+  isValidProjectGroupId,
+  MAX_PROJECT_GROUP_NAME,
+  MAX_PROJECT_GROUPS,
+  validateProjectGroupName,
+} from '@shared/project-groups'
 import { REPORT_ERROR_MAX, REPORT_ORIGINS, type ReportOrigin } from '@shared/report'
 import {
   MAX_WORKFLOW_DURATION_MINUTES,
@@ -3360,6 +3366,16 @@ export function createValidators(platform: Platform): Validators {
         if (!checked.ok) throw invalidParams(checked.reason)
         scripts = checked.scripts
       }
+      let groupId: string | null | undefined
+      if (o.groupId !== undefined) {
+        if (o.groupId === null) {
+          groupId = null
+        } else if (isValidProjectGroupId(o.groupId)) {
+          groupId = o.groupId
+        } else {
+          throw invalidParams('groupId must be a valid project group id or null')
+        }
+      }
       return {
         path,
         ...(name !== undefined ? { name } : {}),
@@ -3367,6 +3383,7 @@ export function createValidators(platform: Platform): Validators {
         ...(icon !== undefined ? { icon } : {}),
         ...(ignoreRepositories !== undefined ? { ignoreRepositories } : {}),
         ...(scripts !== undefined ? { scripts } : {}),
+        ...(groupId !== undefined ? { groupId } : {}),
       }
     },
     'projects.rescan': folder,
@@ -3409,10 +3426,72 @@ export function createValidators(platform: Platform): Validators {
     },
     'projects.move': (params) => {
       const o = fields(params)
+      let groupId: string | null | undefined
+      if (o.groupId !== undefined) {
+        if (o.groupId === null) {
+          groupId = null
+        } else if (isValidProjectGroupId(o.groupId)) {
+          groupId = o.groupId
+        } else {
+          throw invalidParams('groupId must be a valid project group id or null')
+        }
+      }
       return {
         path: absolutePath(o, 'path', platform),
         before: o.before === null ? null : absolutePath(o, 'before', platform),
+        ...(groupId !== undefined ? { groupId } : {}),
       }
+    },
+    'projects.groups': none,
+    'projects.createGroup': (params) => {
+      const o = fields(params)
+      const checked = validateProjectGroupName(o.name)
+      if (!checked.ok) {
+        if (checked.reason === 'too_long') {
+          throw invalidParams(t('project.groupNameTooLong', { max: MAX_PROJECT_GROUP_NAME }))
+        }
+        throw invalidParams(t('project.groupNameEmpty'))
+      }
+      return { name: checked.name }
+    },
+    'projects.renameGroup': (params) => {
+      const o = fields(params)
+      if (!isValidProjectGroupId(o.id)) {
+        throw invalidParams('id must be a valid project group id')
+      }
+      const checked = validateProjectGroupName(o.name)
+      if (!checked.ok) {
+        if (checked.reason === 'too_long') {
+          throw invalidParams(t('project.groupNameTooLong', { max: MAX_PROJECT_GROUP_NAME }))
+        }
+        throw invalidParams(t('project.groupNameEmpty'))
+      }
+      return { id: o.id, name: checked.name }
+    },
+    'projects.deleteGroup': (params) => {
+      const o = fields(params)
+      if (!isValidProjectGroupId(o.id)) {
+        throw invalidParams('id must be a valid project group id')
+      }
+      return { id: o.id }
+    },
+    'projects.reorderGroups': (params) => {
+      const o = fields(params)
+      if (!Array.isArray(o.ids) || o.ids.length > MAX_PROJECT_GROUPS) {
+        throw invalidParams(`ids must be an array of at most ${MAX_PROJECT_GROUPS} group ids`)
+      }
+      const seen = new Set<string>()
+      const ids: string[] = []
+      for (const entry of o.ids) {
+        if (!isValidProjectGroupId(entry)) {
+          throw invalidParams('each ids entry must be a valid project group id')
+        }
+        if (!seen.has(entry)) {
+          seen.add(entry)
+          ids.push(entry)
+        }
+      }
+      return { ids }
     },
     'projects.setPinnedOrder': (params) => {
       const o = fields(params)

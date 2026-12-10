@@ -138,6 +138,13 @@ import type {
 import type { HostLoad, HostLoadWatch } from './host-load'
 import type { IdleReleaseState } from './idle-release'
 import type { WorkflowPermissionMode } from './permission-modes'
+import type { ProjectGroup } from './project-groups'
+export {
+  MAX_PROJECT_GROUP_ID,
+  MAX_PROJECT_GROUP_NAME,
+  MAX_PROJECT_GROUPS,
+  type ProjectGroup,
+} from './project-groups'
 import type { DetectedProjectIcon, ProjectIcon } from './project-icon'
 export type {
   DetectedProjectIcon,
@@ -1162,6 +1169,8 @@ export interface Project {
   // Its place in the host's order: null until the user moves a project there, absent on hosts
   // that cannot reorder projects. `projects.list` already gives them in this order.
   order?: number | null
+  /** Optional sidebar project group ID on this host (omitted when ungrouped). */
+  groupId?: string
   /** How this project's sessions and tasks are ordered; absent on hosts that lack session sorting. */
   sessionSort?: SessionSortMode
   /** Ordered row IDs (sessions and tasks) kept for `custom` sort (absent until custom-ordered). */
@@ -2058,6 +2067,8 @@ export interface HostContract {
       ignoreRepositories?: string[]
       // 项目级自定义一键脚本列表；传空数组表示清空全部自定义脚本。
       scripts?: ProjectScript[]
+      // Optional sidebar project group ID on this host; null ungroups the project.
+      groupId?: string | null
     }
     result: Project
   }
@@ -2084,8 +2095,19 @@ export interface HostContract {
   'projects.touch': { params: { path: string }; result: void }
   // A null path pins the No project group.
   'projects.pin': { params: { path: string | null; pinned: boolean }; result: void }
-  // Puts a project just before another of the same host, or last with a null `before`.
-  'projects.move': { params: { path: string; before: string | null }; result: void }
+  // Puts a project just before another of the same host, or last with a null `before`,
+  // optionally assigning or clearing its sidebar project group atomically.
+  'projects.move': {
+    params: { path: string; before: string | null; groupId?: string | null }
+    result: void
+  }
+  // Named sidebar project groups on this host, ordered by display position.
+  'projects.groups': { params: void; result: ProjectGroup[] }
+  'projects.createGroup': { params: { name: string }; result: ProjectGroup }
+  'projects.renameGroup': { params: { id: string; name: string }; result: ProjectGroup }
+  // Dissolves a group without deleting or archiving any projects inside it.
+  'projects.deleteGroup': { params: { id: string }; result: void }
+  'projects.reorderGroups': { params: { ids: string[] }; result: ProjectGroup[] }
   // Saves the custom order of pinned projects and No project groups in the sidebar's Pinned group.
   'projects.setPinnedOrder': { params: { order: string[] }; result: void }
   // Updates how a project, No project (`path: null`), or the Pinned group (`pinned: true`)
@@ -4084,6 +4106,11 @@ export const HOST_METHODS = [
   'projects.touch',
   'projects.pin',
   'projects.move',
+  'projects.groups',
+  'projects.createGroup',
+  'projects.renameGroup',
+  'projects.deleteGroup',
+  'projects.reorderGroups',
   'projects.setPinnedOrder',
   'projects.setSessionSort',
   'projects.noProject',
@@ -4555,8 +4582,14 @@ export type HostEvent =
   | { type: 'ssh.forwards'; forwards: SshPortForward[] }
   // To the port whose `agents.authenticate` runs: the agent's sign-in page, for its device to open.
   | { type: 'agents.signInLink'; agentId: AgentId; url: string }
-  // `noProject` is absent from hosts that cannot pin No project.
-  | { type: 'projects.changed'; projects: Project[]; noProject?: NoProject }
+  // `noProject` is absent from hosts that cannot pin No project; `projectGroups` is absent from
+  // older hosts that do not support named project groups.
+  | {
+      type: 'projects.changed'
+      projects: Project[]
+      noProject?: NoProject
+      projectGroups?: ProjectGroup[]
+    }
   | { type: 'projects.deepScanProgress'; progress: ProjectDeepScanProgress }
   | { type: 'environment.changed'; info: EnvironmentInfo }
   | { type: 'git.changed'; status: GitStatus }

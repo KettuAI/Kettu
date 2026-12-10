@@ -3857,8 +3857,8 @@ export class AgentHost {
       closed: (portId) => this.portClosed(portId),
       log,
     })
-    this.projects.onChange((projects, noProject) => {
-      this.broadcast({ type: 'projects.changed', projects, noProject })
+    this.projects.onChange((projects, noProject, projectGroups) => {
+      this.broadcast({ type: 'projects.changed', projects, noProject, projectGroups })
       this.sendFolders()
       this.system.forgetMounts()
     })
@@ -3892,12 +3892,22 @@ export class AgentHost {
       providers: this.providerLibrary,
       memory: this.memory,
       listProjects: () => this.projects.list(),
+      listProjectGroups: () => this.projects.listGroups(),
       applyProjectMeta: async (projectPath, patch) => {
         const record = this.projects.match(projectPath)
+        let groupId: string | null | undefined
+        if (patch.groupName !== undefined) {
+          if (patch.groupName === null || patch.groupName.trim() === '') {
+            groupId = null
+          } else {
+            groupId = this.projects.ensureGroupByName(patch.groupName).id
+          }
+        }
         await this.projects.update(record, {
           ...(patch.name !== undefined ? { name: patch.name } : {}),
           ...(patch.icon !== undefined ? { icon: patch.icon } : {}),
           ...(patch.scripts !== undefined ? { scripts: patch.scripts } : {}),
+          ...(groupId !== undefined ? { groupId } : {}),
         })
         if (patch.pinnedAt !== undefined) {
           this.projects.pin(record, patch.pinnedAt !== null)
@@ -8332,13 +8342,14 @@ export class AgentHost {
         return projects.listScanned()
       },
       'projects.add': ({ path }) => projects.add(path),
-      'projects.update': ({ path, name, folders, icon, ignoreRepositories, scripts }) =>
+      'projects.update': ({ path, name, folders, icon, ignoreRepositories, scripts, groupId }) =>
         projects.update(projects.matchPrimary(path), {
           ...(name !== undefined ? { name } : {}),
           ...(folders !== undefined ? { folders } : {}),
           ...(icon !== undefined ? { icon } : {}),
           ...(ignoreRepositories !== undefined ? { ignoreRepositories } : {}),
           ...(scripts !== undefined ? { scripts } : {}),
+          ...(groupId !== undefined ? { groupId } : {}),
         }),
       'projects.rescan': ({ path }) => projects.rescan(projects.matchPrimary(path)),
       'projects.detectIcons': ({ path }) => projects.detectIcons(projects.matchPrimary(path)),
@@ -8369,11 +8380,17 @@ export class AgentHost {
         path === null
           ? projects.pinNoProject(pinned)
           : projects.pin(projects.matchPrimary(path), pinned),
-      'projects.move': ({ path, before }) =>
+      'projects.move': ({ path, before, groupId }) =>
         projects.move(
           projects.matchPrimary(path),
           before === null ? null : projects.matchPrimary(before),
+          groupId,
         ),
+      'projects.groups': () => projects.listGroups(),
+      'projects.createGroup': ({ name }) => projects.createGroup(name),
+      'projects.renameGroup': ({ id, name }) => projects.renameGroup(id, name),
+      'projects.deleteGroup': ({ id }) => projects.deleteGroup(id),
+      'projects.reorderGroups': ({ ids }) => projects.reorderGroups(ids),
       'projects.setPinnedOrder': ({ order }) => projects.setPinnedProjectOrder(order),
       'projects.setSessionSort': ({ path, pinned, sort, order }) => {
         if (pinned) {

@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Add01Icon, FolderAddIcon } from '@hugeicons/core-free-icons'
+import { Add01Icon, FolderAddIcon, Layers01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { newSession, openProjectDialog } from '@renderer/app/actions'
 import {
@@ -45,7 +45,15 @@ export function AddProjectButton({ hostId = null }: { hostId?: string | null }) 
  * The + at the end of a host's title while every host is shown: a menu that opens a project on
  * the host or makes a new Bot living there.
  */
-export function HostAddButton({ hostId, hostName }: { hostId: string | null; hostName: string }) {
+export function HostAddButton({
+  hostId,
+  hostName,
+  onCreateGroup,
+}: {
+  hostId: string | null
+  hostName: string
+  onCreateGroup?: () => void
+}) {
   const { t } = useTranslation(['sidebar', 'bots'])
   const [open, setOpen] = useState(false)
   const [browsing, setBrowsing] = useState<boolean | null>(null)
@@ -74,6 +82,12 @@ export function HostAddButton({ hostId, hostName }: { hostId: string | null; hos
               <Glyph icon={FolderAddIcon} size={15} />
               {t('sidebar:nav.openProject')}
             </DropdownMenuItem>
+            {onCreateGroup && (
+              <DropdownMenuItem onClick={onCreateGroup}>
+                <Glyph icon={Layers01Icon} size={15} />
+                {t('sidebar:projectGroup.menu.newGroup')}
+              </DropdownMenuItem>
+            )}
             <DropdownMenuItem onClick={() => openBotEditor(null, { hostId })}>
               <Glyph icon={Add01Icon} size={15} />
               {t('bots:sidebar.newOn')}

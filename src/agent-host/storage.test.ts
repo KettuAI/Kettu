@@ -1862,6 +1862,119 @@ describe('the host files', () => {
     })
   })
 
+  it('persists named project groups, moves projects atomically, dissolves groups without deleting projects, and stays backward compatible with zero groups', async () => {
+    const at = (name: string) => ({ path: `/work/${name}`, name, addedAt: 1, lastOpenedAt: 2 })
+    const file = projectsFile(dir, log)
+    file.save({ version: 1, projects: [at('alpha'), at('beta'), at('gamma')] })
+    await file.flush()
+
+    const makeRegistry = () =>
+      new Projects({
+        file: projectsFile(dir, log),
+        platform: 'linux',
+        now: () => 10,
+        realpath: async (value) => value,
+        isDirectory: async () => true,
+      })
+
+    const first = makeRegistry()
+    await first.load()
+    // Zero groups: backward compatible empty list and no groupId on projects.
+    expect(first.listGroups()).toEqual([])
+    expect(first.list().every((p) => p.groupId === undefined)).toBe(true)
+
+    const ai = first.createGroup('  AI Tools  ')
+    const games = first.createGroup('Games')
+    expect(ai.name).toBe('AI Tools')
+    expect(ai.order).toBe(0)
+    expect(games.order).toBe(1)
+
+    // ensureGroupByName reuses case-insensitively and creates when missing.
+    expect(first.ensureGroupByName('ai tools').id).toBe(ai.id)
+    const seo = first.ensureGroupByName('SEO')
+    expect(seo.order).toBe(2)
+
+    // Rename and reorder groups.
+    const renamed = first.renameGroup(games.id, 'Game Dev')
+    expect(renamed.name).toBe('Game Dev')
+    expect(first.reorderGroups([seo.id, ai.id, games.id]).map((g) => g.name)).toEqual([
+      'SEO',
+      'AI Tools',
+      'Game Dev',
+    ])
+
+    // Assign via update and atomically move into/across groups via move().
+    await first.update(first.matchPrimary('/work/alpha'), { groupId: ai.id })
+    first.pin(first.matchPrimary('/work/beta'), true)
+    await first.update(first.matchPrimary('/work/beta'), { groupId: ai.id })
+    first.move(first.matchPrimary('/work/gamma'), first.matchPrimary('/work/alpha'), ai.id)
+    expect(first.list().map((p) => [p.path, p.groupId])).toEqual([
+      ['/work/gamma', ai.id],
+      ['/work/alpha', ai.id],
+      ['/work/beta', ai.id],
+    ])
+    await first.flush()
+
+    // Reload from disk preserves groups, order, and memberships.
+    const second = makeRegistry()
+    await second.load()
+    expect(second.listGroups().map((g) => [g.id, g.name, g.order])).toEqual([
+      [seo.id, 'SEO', 0],
+      [ai.id, 'AI Tools', 1],
+      [games.id, 'Game Dev', 2],
+    ])
+    expect(second.list().map((p) => [p.path, p.groupId])).toEqual([
+      ['/work/gamma', ai.id],
+      ['/work/alpha', ai.id],
+      ['/work/beta', ai.id],
+    ])
+
+    // Dissolving a group ONLY ungroups its projects — never deletes or unpins any project.
+    second.deleteGroup(ai.id)
+    expect(second.listGroups().map((g) => [g.id, g.order])).toEqual([
+      [seo.id, 0],
+      [games.id, 1],
+    ])
+    expect(second.list().map((p) => [p.path, p.groupId, p.pinnedAt !== null])).toEqual([
+      ['/work/gamma', undefined, false],
+      ['/work/alpha', undefined, false],
+      ['/work/beta', undefined, true],
+    ])
+
+    // Dissolving all remaining groups removes `projectGroups` from projects.json cleanly.
+    second.deleteGroup(seo.id)
+    second.deleteGroup(games.id)
+    await second.flush()
+    const rawDisk = await projectsFile(dir, log).load()
+    expect(rawDisk.projectGroups).toBeUndefined()
+    expect(rawDisk.projects.every((p) => p.groupId === undefined)).toBe(true)
+
+    // Validation errors on invalid names or unknown group IDs.
+    expect(() => second.createGroup('   ')).toThrow()
+    expect(() => second.renameGroup('missing-group', 'New')).toThrow()
+    expect(() => second.deleteGroup('missing-group')).toThrow()
+    expect(() => second.move(second.matchPrimary('/work/alpha'), null, 'missing-group')).toThrow()
+
+    // Lenient parsing drops malformed projectGroups and dangling project.groupId references.
+    expect(
+      parseProjectsFile({
+        projectGroups: [
+          { id: 'g-ok', name: '  Valid  ', order: 2 },
+          { id: '', name: 'No id', order: 0 },
+          { id: 'g-empty', name: '   ', order: 1 },
+        ],
+        projects: [
+          { ...at('keep'), groupId: 'g-ok' },
+          { ...at('orphan'), groupId: 'deleted-group' },
+        ],
+      }),
+    ).toEqual({
+      version: 1,
+      projectGroups: [{ id: 'g-ok', name: 'Valid', order: 0 }],
+      projects: [{ ...at('keep'), groupId: 'g-ok' }, at('orphan')],
+    })
+  })
+
   it('keeps what each agent reported and drops what does not parse, entry by entry', () => {
     const account = { kind: 'account', label: 'Claude Max', email: 'me@example.com' }
     const limit = {

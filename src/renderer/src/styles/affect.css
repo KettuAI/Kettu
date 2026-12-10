@@ -1076,7 +1076,11 @@
   .kettu-bot-section-running,
   .kettu-bot-size-tool,
   .kettu-project-pin-mark,
-  .kettu-side-label__arrow {
+  .kettu-side-label__arrow,
+  .kettu-pg-head,
+  .kettu-pg-head__arrow,
+  .kettu-pg-head__status,
+  .kettu-pg-head__tools {
     transition: none !important;
   }
 }
@@ -1095,7 +1099,11 @@
     .kettu-bot-section-running,
     .kettu-bot-size-tool,
     .kettu-project-pin-mark,
-    .kettu-side-label__arrow
+    .kettu-side-label__arrow,
+    .kettu-pg-head,
+    .kettu-pg-head__arrow,
+    .kettu-pg-head__status,
+    .kettu-pg-head__tools
   ) {
   transition: none !important;
 }
@@ -1274,8 +1282,18 @@ li[data-row-exit='dust'] > * {
 .ui-as-app[data-collapsed] .kettu-bot-section-running,
 .ui-as-app[data-collapsed] .kettu-host-bots__head,
 .ui-as-app[data-collapsed] .kettu-bot-row__expand,
-.ui-as-app[data-collapsed] .kettu-bot-subchats {
+.ui-as-app[data-collapsed] .kettu-bot-subchats,
+.ui-as-app[data-collapsed] .kettu-pg-head-row,
+.ui-as-app[data-collapsed] .kettu-pg-empty,
+.ui-as-app[data-collapsed] .kettu-pg-ungroup-drop {
   display: none;
+}
+.ui-as-app[data-collapsed] .kettu-pg-body {
+  padding-left: 0;
+}
+.ui-as-app[data-collapsed] .kettu-pg-section + .kettu-pg-section,
+.ui-as-app[data-collapsed] .kettu-pg-ungrouped {
+  margin-top: 0;
 }
 /* Bots 分区标题栏右侧的行尺寸切换按钮，交互与 Pinned 排序按钮一致：平时隐身，悬停或开菜单时浮现。 */
 .kettu-bots-head {
@@ -13182,6 +13200,230 @@ body[data-sidebar-sorting] .ui-as-chat-folder-row > .ui-as-chat-row__tools {
 body[data-sidebar-sorting] .ui-as-chat-row .kettu-row-body,
 body[data-sidebar-sorting] .kettu-bot-row :is(.kettu-bot-row__head, .kettu-bot-row__sub) {
   mask-image: none !important;
+}
+
+/* 侧栏可选单层项目分组（方案 A：无彩色竖条的克制层级，折叠态聚合透出运行/待审批圆点）。 */
+.kettu-pg-list {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+}
+.kettu-pg-list[data-pg-dragging] .ui-as-chat-row__tools {
+  opacity: 0 !important;
+  pointer-events: none;
+}
+.kettu-pg-section {
+  position: relative;
+  display: flex;
+  flex: none;
+  flex-direction: column;
+}
+.kettu-pg-section + .kettu-pg-section {
+  margin-top: 4px;
+}
+.kettu-pg-section[data-dragging] {
+  opacity: 0.45;
+}
+.kettu-pg-head-row {
+  position: relative;
+  display: flex;
+  flex: none;
+  align-items: center;
+}
+.kettu-pg-head {
+  display: flex;
+  flex: 1 1 0;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  height: 26px;
+  padding: 0 6px;
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  text-align: left;
+  color: var(--muted);
+  transition:
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+.kettu-pg-head-row:is(:hover, :has(:focus-visible), [data-menu]) > .kettu-pg-head {
+  background: var(--hover);
+  color: var(--ink);
+}
+.kettu-pg-head-row[data-drop='into'] > .kettu-pg-head {
+  background: var(--hover);
+  box-shadow: inset 0 0 0 1px var(--shell-accent);
+  color: var(--ink);
+}
+.kettu-pg-head__arrow {
+  display: grid;
+  flex: none;
+  place-items: center;
+  color: var(--faint);
+  transition:
+    color var(--duration-fast) ease,
+    transform 200ms var(--ease);
+}
+.kettu-pg-head[aria-expanded='true'] .kettu-pg-head__arrow {
+  transform: rotate(90deg);
+}
+.kettu-pg-head-row:is(:hover, :has(:focus-visible), [data-menu]) .kettu-pg-head__arrow {
+  color: var(--muted);
+}
+.kettu-pg-head__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kettu-pg-head__count {
+  flex: none;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--faint);
+}
+.kettu-pg-head__status {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  margin-left: auto;
+  padding-left: 4px;
+  transition: opacity var(--duration-fast) ease;
+}
+.kettu-pg-head__tools {
+  opacity: 0;
+  transition: opacity var(--duration-fast) ease;
+}
+.kettu-pg-head-row:is(:hover, :has(:focus-visible), [data-menu]) .kettu-pg-head__tools {
+  opacity: 1;
+}
+@media (hover: hover) and (pointer: fine) and (min-width: 720px) {
+  .kettu-pg-head-row:is(:hover, :has(:focus-visible), [data-menu]) .kettu-pg-head__status {
+    opacity: 0;
+    transition: none;
+  }
+}
+@media (hover: none), (pointer: coarse), (max-width: 719px) {
+  .kettu-pg-head__tools {
+    opacity: 1;
+  }
+  .kettu-pg-head {
+    padding-right: 30px;
+  }
+}
+.kettu-pg-rename {
+  display: flex;
+  flex: 1 1 0;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  height: 26px;
+  padding: 0 6px;
+  border-radius: var(--radius-sm);
+  background: var(--hover);
+  box-shadow: inset 0 0 0 1px var(--shell-accent);
+}
+.kettu-pg-rename__input {
+  flex: 1 1 0;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink);
+  outline: none;
+}
+.kettu-pg-body {
+  display: flex;
+  flex-direction: column;
+  padding-left: 10px;
+}
+.kettu-pg-empty {
+  display: flex;
+  align-items: center;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  color: var(--faint);
+}
+.kettu-pg-empty[data-drop='into'] {
+  background: var(--hover);
+  box-shadow: inset 0 0 0 1px var(--shell-accent);
+  color: var(--ink);
+}
+.kettu-pg-ungrouped {
+  display: flex;
+  flex-direction: column;
+  margin-top: 6px;
+}
+.kettu-pg-ungroup-drop {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  margin-top: 6px;
+  padding: 0 8px;
+  border: 1px dashed var(--line);
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  color: var(--faint);
+}
+.kettu-pg-ungroup-drop[data-drop='into'] {
+  border-color: var(--shell-accent);
+  background: var(--hover);
+  color: var(--ink);
+}
+.kettu-pg-project-slot {
+  position: relative;
+  display: flex;
+  flex: none;
+  flex-direction: column;
+}
+.kettu-pg-project-slot[data-dragging] {
+  opacity: 0.45;
+}
+.kettu-pg-section[data-drop]::after,
+.kettu-pg-project-slot[data-drop]::after {
+  content: '';
+  position: absolute;
+  right: 6px;
+  left: 8px;
+  z-index: 10;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--shell-accent);
+  pointer-events: none;
+}
+.kettu-pg-section[data-drop]::before,
+.kettu-pg-project-slot[data-drop]::before {
+  content: '';
+  position: absolute;
+  left: 4px;
+  z-index: 11;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--shell-accent);
+  pointer-events: none;
+}
+.kettu-pg-section[data-drop='before']::after,
+.kettu-pg-project-slot[data-drop='before']::after {
+  top: -1px;
+}
+.kettu-pg-section[data-drop='before']::before,
+.kettu-pg-project-slot[data-drop='before']::before {
+  top: -3px;
+}
+.kettu-pg-section[data-drop='after']::after,
+.kettu-pg-project-slot[data-drop='after']::after {
+  bottom: -1px;
+}
+.kettu-pg-section[data-drop='after']::before,
+.kettu-pg-project-slot[data-drop='after']::before {
+  bottom: -3px;
 }
 
 /* Settings › Computers: CPU and memory at a row's end, lined up as the agents' plan usage. */

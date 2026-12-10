@@ -37,6 +37,11 @@ import type {
   AgentProviderTerminalConfig,
 } from '@shared/agent-providers'
 import { isProviderProtocol } from '@shared/providers'
+import {
+  parseProjectGroups,
+  sanitizeProjectGroupId,
+  type ProjectGroup,
+} from '@shared/project-groups'
 import { parseProjectIcon, type ProjectIcon } from '@shared/project-icon'
 import { parseProjectScripts, type ProjectScript } from '@shared/project-scripts'
 import type { SessionTaskRef } from '@shared/workflow'
@@ -431,6 +436,8 @@ export interface ProjectRecord {
   pinnedAt?: number
   archivedAt?: number // when the user archived it; hidden from the sidebar while set
   order?: number // its place once the user moved a project on this host; earlier ones come first
+  /** Optional sidebar project group ID on this host (omitted when ungrouped). */
+  groupId?: string
   sessionSort?: SessionSortMode
   sessionOrder?: string[]
   worktree?: Partial<ProjectWorktreeSettings> // only what differs from the defaults
@@ -458,6 +465,7 @@ export interface WorktreeRecord {
 export interface ProjectsFile {
   version: 1
   projects: ProjectRecord[]
+  projectGroups?: ProjectGroup[]
   noProjectPinnedAt?: number // when the user pinned the No project group
   noProjectSessionSort?: SessionSortMode
   noProjectSessionOrder?: string[]
@@ -1046,6 +1054,8 @@ const isNullable =
 
 export function parseProjectsFile(data: Record<string, unknown>): ProjectsFile | string {
   if (!Array.isArray(data.projects)) return 'projects is not a list'
+  const projectGroups = parseProjectGroups(data.projectGroups)
+  const validGroupIds = new Set(projectGroups.map((group) => group.id))
   const projects: ProjectRecord[] = []
   for (const [index, item] of data.projects.entries()) {
     if (
@@ -1088,6 +1098,7 @@ export function parseProjectsFile(data: Record<string, unknown>): ProjectsFile |
     const icon = parseProjectIcon(item.icon)
     const scripts = parseProjectScripts(item.scripts)
     const sessionOrder = parseSessionOrder(item.sessionOrder)
+    const groupId = sanitizeProjectGroupId(item.groupId, validGroupIds)
     projects.push({
       path: item.path,
       name: item.name,
@@ -1104,6 +1115,7 @@ export function parseProjectsFile(data: Record<string, unknown>): ProjectsFile |
       ...(Number.isSafeInteger(item.order) && (item.order as number) >= 0
         ? { order: item.order as number }
         : {}),
+      ...(groupId ? { groupId } : {}),
       ...(isSessionSortMode(item.sessionSort) && item.sessionSort !== 'activity'
         ? { sessionSort: item.sessionSort }
         : {}),
@@ -1117,6 +1129,7 @@ export function parseProjectsFile(data: Record<string, unknown>): ProjectsFile |
   return {
     version: 1,
     projects,
+    ...(projectGroups.length > 0 ? { projectGroups } : {}),
     ...(isTime(data.noProjectPinnedAt) ? { noProjectPinnedAt: data.noProjectPinnedAt } : {}),
     ...(isSessionSortMode(data.noProjectSessionSort) && data.noProjectSessionSort !== 'activity'
       ? { noProjectSessionSort: data.noProjectSessionSort }

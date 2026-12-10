@@ -36,6 +36,7 @@ export type ProjectMenuItem =
   | 'newSession'
   | 'edit'
   | 'pin'
+  | 'group'
   | 'sortBy'
   | 'importSessions'
   | 'openInTerminal'
@@ -56,6 +57,8 @@ export interface ProjectMenuContext {
   worktreeSettings: boolean
   /** Whether the project's host supports pinning projects. */
   canPin: boolean
+  /** Whether the project's host supports named sidebar project groups. */
+  canGroup?: boolean
   /** Whether the project's host supports per-project session sorting. */
   canSort?: boolean
   /** Whether the project's host supports archiving projects. */
@@ -72,7 +75,12 @@ export interface ProjectMenuContext {
  */
 export function projectMenuGroups(ctx: ProjectMenuContext): ProjectMenuItem[][] {
   const groups: ProjectMenuItem[][] = [
-    ['newSession', 'edit', ...(ctx.canPin ? (['pin'] as const) : [])],
+    [
+      'newSession',
+      'edit',
+      ...(ctx.canPin ? (['pin'] as const) : []),
+      ...(ctx.canGroup ? (['group'] as const) : []),
+    ],
     ...(ctx.canSort ? [['sortBy' as const]] : []),
     [
       'importSessions',
@@ -104,6 +112,7 @@ export function isProjectMenuItemDisabled(
       return ctx.gone || ctx.away
     case 'edit':
     case 'pin':
+    case 'group':
     case 'sortBy':
     case 'showArchived':
     case 'archive':

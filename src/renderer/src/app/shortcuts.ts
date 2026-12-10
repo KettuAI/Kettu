@@ -807,12 +807,14 @@ function stepSession(delta: -1 | 1): void {
   const view = useViewStore.getState()
   const { byId } = useSessionsStore.getState()
   const tasks = useTasksStore.getState().summaries
+  const projectsState = useProjectsStore.getState()
   const order = visibleOrder(
     { ...view, hosts: sidebarHosts(), away: awayHosts() },
     byId,
-    useProjectsStore.getState().projects,
+    projectsState.projects,
     tasks,
-    useProjectsStore.getState().noProjects,
+    projectsState.noProjects,
+    projectsState.projectGroups,
   )
   if (!order.length) return
   const currentId =
