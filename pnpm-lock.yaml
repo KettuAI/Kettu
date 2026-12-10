@@ -23,6 +23,9 @@ patchedDependencies:
   agent-device@0.21.36:
     hash: 90244b2046e805d815ead97f787be58374595e2f7cf0d68ea62d8aac8295d16c
     path: patches/agent-device@0.21.36.patch
+  app-builder-lib@26.18.0:
+    hash: 44381aff4bfa7e04051e5fd2ccd78c2a30ce265378dff16a22da841b510bfd0d
+    path: patches/app-builder-lib@26.18.0.patch
   pdfjs-dist@6.5.438:
     hash: 1d56cfe7b75eafe26334d16367c8953e078180feeaa523eaf5f6b137e1b56093
     path: patches/pdfjs-dist@6.5.438.patch
@@ -9208,7 +9211,7 @@ snapshots:
     dependencies:
       color-convert: 2.0.1
 
-  app-builder-lib@26.18.0(dmg-builder@26.18.0)(electron-builder-squirrel-windows@26.18.0):
+  app-builder-lib@26.18.0(patch_hash=44381aff4bfa7e04051e5fd2ccd78c2a30ce265378dff16a22da841b510bfd0d)(dmg-builder@26.18.0)(electron-builder-squirrel-windows@26.18.0):
     dependencies:
       '@electron/asar': 3.4.1
       '@electron/fuses': 1.8.0
@@ -10055,7 +10058,7 @@ snapshots:
 
   dmg-builder@26.18.0(electron-builder-squirrel-windows@26.18.0):
     dependencies:
-      app-builder-lib: 26.18.0(dmg-builder@26.18.0)(electron-builder-squirrel-windows@26.18.0)
+      app-builder-lib: 26.18.0(patch_hash=44381aff4bfa7e04051e5fd2ccd78c2a30ce265378dff16a22da841b510bfd0d)(dmg-builder@26.18.0)(electron-builder-squirrel-windows@26.18.0)
       builder-util: 26.16.0
       fs-extra: 10.1.0
       js-yaml: 4.3.2
@@ -10111,7 +10114,7 @@ snapshots:
 
   electron-builder-squirrel-windows@26.18.0(dmg-builder@26.18.0):
     dependencies:
-      app-builder-lib: 26.18.0(dmg-builder@26.18.0)(electron-builder-squirrel-windows@26.18.0)
+      app-builder-lib: 26.18.0(patch_hash=44381aff4bfa7e04051e5fd2ccd78c2a30ce265378dff16a22da841b510bfd0d)(dmg-builder@26.18.0)(electron-builder-squirrel-windows@26.18.0)
       builder-util: 26.16.0
       electron-winstaller: 5.4.0
     transitivePeerDependencies:
@@ -10120,7 +10123,7 @@ snapshots:
 
   electron-builder@26.18.0(electron-builder-squirrel-windows@26.18.0):
     dependencies:
-      app-builder-lib: 26.18.0(dmg-builder@26.18.0)(electron-builder-squirrel-windows@26.18.0)
+      app-builder-lib: 26.18.0(patch_hash=44381aff4bfa7e04051e5fd2ccd78c2a30ce265378dff16a22da841b510bfd0d)(dmg-builder@26.18.0)(electron-builder-squirrel-windows@26.18.0)
       builder-util: 26.16.0
       builder-util-runtime: 9.7.0
       chalk: 4.1.2

@@ -1,0 +1,233 @@
+diff --git a/templates/nsis/assistedInstaller.nsh b/templates/nsis/assistedInstaller.nsh
+index b7f4752..1a59bb7 100644
+--- a/templates/nsis/assistedInstaller.nsh
++++ b/templates/nsis/assistedInstaller.nsh
+@@ -31,6 +31,14 @@
+ 
+     # sanitize the MUI_PAGE_DIRECTORY result to make sure it has a application name sub-folder
+     Function instFilesPre
++      # strip trailing backslashes so appending \${APP_FILENAME} never produces double backslashes
++      ${Do}
++        StrCpy $0 $INSTDIR 1 -1
++        ${If} $0 != "\"
++          ${Break}
++        ${EndIf}
++        StrCpy $INSTDIR $INSTDIR -1
++      ${Loop}
+       ${StrContains} $0 "${APP_FILENAME}" $INSTDIR
+       ${If} $0 == ""
+         StrCpy $INSTDIR "$INSTDIR\${APP_FILENAME}"
+diff --git a/templates/nsis/include/extractAppPackage.nsh b/templates/nsis/include/extractAppPackage.nsh
+index f5470bf..d767d78 100644
+--- a/templates/nsis/include/extractAppPackage.nsh
++++ b/templates/nsis/include/extractAppPackage.nsh
+@@ -66,34 +66,58 @@
+ !macroend
+ 
+ !macro arm64_app_files
+-  File /oname=$PLUGINSDIR\app-arm64.${COMPRESSION_METHOD} "${APP_ARM64}"
++  ClearErrors
++  File /oname=$INSTDIR\._app-arm64.${COMPRESSION_METHOD} "${APP_ARM64}"
++  ${if} ${Errors}
++    Delete "$INSTDIR\._app-arm64.${COMPRESSION_METHOD}"
++    MessageBox MB_OK|MB_ICONEXCLAMATION "$(decompressionFailed)" /SD IDOK
++    SetErrorLevel 2
++    Quit
++  ${endIf}
+ !macroend
+ 
+ !macro x64_app_files
+-  File /oname=$PLUGINSDIR\app-64.${COMPRESSION_METHOD} "${APP_64}"
++  ClearErrors
++  File /oname=$INSTDIR\._app-64.${COMPRESSION_METHOD} "${APP_64}"
++  ${if} ${Errors}
++    Delete "$INSTDIR\._app-64.${COMPRESSION_METHOD}"
++    MessageBox MB_OK|MB_ICONEXCLAMATION "$(decompressionFailed)" /SD IDOK
++    SetErrorLevel 2
++    Quit
++  ${endIf}
+ !macroend
+ 
+ !macro ia32_app_files
+-  File /oname=$PLUGINSDIR\app-32.${COMPRESSION_METHOD} "${APP_32}"
++  ClearErrors
++  File /oname=$INSTDIR\._app-32.${COMPRESSION_METHOD} "${APP_32}"
++  ${if} ${Errors}
++    Delete "$INSTDIR\._app-32.${COMPRESSION_METHOD}"
++    MessageBox MB_OK|MB_ICONEXCLAMATION "$(decompressionFailed)" /SD IDOK
++    SetErrorLevel 2
++    Quit
++  ${endIf}
+ !macroend
+ 
+ !macro decompress
+   !ifdef ZIP_COMPRESSION
+-    nsisunz::Unzip "$PLUGINSDIR\app-$packageArch.zip" "$INSTDIR"
++    nsisunz::Unzip "$INSTDIR\._app-$packageArch.zip" "$INSTDIR"
+     Pop $R0
++    Delete "$INSTDIR\._app-$packageArch.zip"
+     StrCmp $R0 "success" +3
+       MessageBox MB_OK|MB_ICONEXCLAMATION "$(decompressionFailed)$\n$R0"
+       Quit
+   !else
+-    !insertmacro extractUsing7za "$PLUGINSDIR\app-$packageArch.7z"
++    !insertmacro extractUsing7za "$INSTDIR\._app-$packageArch.7z"
++    Delete "$INSTDIR\._app-$packageArch.7z"
+   !endif
+ !macroend
+ 
+ !macro extractUsing7za FILE
+   Push $OUTDIR
+-  CreateDirectory "$PLUGINSDIR\7z-out"
++  RMDir /r "$OUTDIR\._7z"
++  CreateDirectory "$OUTDIR\._7z"
+   ClearErrors
+-  SetOutPath "$PLUGINSDIR\7z-out"
++  SetOutPath "$OUTDIR\._7z"
+   Nsis7z::Extract "${FILE}"
+   Pop $R0
+   SetOutPath $R0
+@@ -104,13 +128,28 @@
+   LoopExtract7za:
+     IntOp $R1 $R1 + 1
+ 
+-    # Attempt to copy files in atomic way
+-    CopyFiles /SILENT "$PLUGINSDIR\7z-out\*" $OUTDIR
+-    IfErrors 0 DoneExtract7za
++    # Move or copy extracted files on the target volume (avoids C: %TEMP% bloat and cross-drive copies)
++    !ifdef _EB_HAS_MOVE_EXTRACTED_DIR
++      Push "$OUTDIR"
++      Push ""
++      Call _ebMoveExtractedDir
++      Pop $R2
++      ${if} $R2 == 0
++        RMDir /r "$OUTDIR\._7z"
++        Goto DoneExtract7za
++      ${endIf}
++    !else
++      ClearErrors
++      CopyFiles /SILENT "$OUTDIR\._7z\*" $OUTDIR
++      ${ifNot} ${Errors}
++        RMDir /r "$OUTDIR\._7z"
++        Goto DoneExtract7za
++      ${endIf}
++    !endif
+ 
+     DetailPrint `Can't modify "${PRODUCT_NAME}"'s files.`
+     ${if} $R1 < 5
+-      # Try copying a few times before asking for a user action.
++      # Try moving/copying a few times before asking for a user action.
+       Goto RetryExtract7za
+     ${else}
+       MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(appCannotBeClosed)" /SD IDRETRY IDCANCEL AbortExtract7za
+@@ -122,12 +161,19 @@
+ 
+     # Clear the temporary folder first to make sure we don't use twice as
+     # much disk space.
+-    RMDir /r "$PLUGINSDIR\7z-out"
++    RMDir /r "$OUTDIR\._7z"
+ 
+     Nsis7z::Extract "${FILE}"
+     Goto DoneExtract7za
+ 
+   AbortExtract7za:
++    RMDir /r "$OUTDIR\._7z"
++    !ifdef COMPRESSION_METHOD
++      Delete "$INSTDIR\._app-arm64.${COMPRESSION_METHOD}"
++      Delete "$INSTDIR\._app-64.${COMPRESSION_METHOD}"
++      Delete "$INSTDIR\._app-32.${COMPRESSION_METHOD}"
++    !endif
++    SetErrorLevel 2
+     Quit
+ 
+   RetryExtract7za:
+diff --git a/templates/nsis/include/installUtil.nsh b/templates/nsis/include/installUtil.nsh
+index 4736774..88e2df7 100644
+--- a/templates/nsis/include/installUtil.nsh
++++ b/templates/nsis/include/installUtil.nsh
+@@ -246,3 +246,85 @@ FunctionEnd
+   Push "${ROOT_KEY}"
+   Call uninstallOldVersion
+ !macroend
++
++!ifndef ZIP_COMPRESSION
++  !ifndef APP_BUILD_DIR
++    !define _EB_HAS_MOVE_EXTRACTED_DIR
++
++    # Moves extracted files from $R8\._7z$R0 into $R8$R0 on the same volume, avoiding C: %TEMP%
++    # disk bloat and cross-drive CopyFiles overhead when installing to another drive.
++    # Stack input: targetRoot ($R8), relativeSubpath ($R0). Stack output: 0 on success, 1 on busy/error.
++    Function _ebMoveExtractedDir
++      Exch $R0
++      Exch 1
++      Exch $R8
++      Push $R1
++      Push $R2
++      Push $R3
++
++      StrCpy $R3 "$R8\._7z$R0\*.*"
++      FindFirst $R1 $R2 $R3
++
++      loop:
++        StrCmp $R2 "" break
++        StrCmp $R2 "." continue
++        StrCmp $R2 ".." continue
++
++        IfFileExists "$R8\._7z$R0\$R2\*.*" isDir isNotDir
++
++        isDir:
++          # Fast path: if destination directory does not exist yet, rename the whole subtree in O(1).
++          IfFileExists "$R8$R0\$R2\*.*" dirExists 0
++            ClearErrors
++            Rename "$R8\._7z$R0\$R2" "$R8$R0\$R2"
++            ${ifNot} ${Errors}
++              Goto continue
++            ${endIf}
++
++          dirExists:
++            CreateDirectory "$R8$R0\$R2"
++            Push "$R8"
++            Push "$R0\$R2"
++            Call _ebMoveExtractedDir
++            Pop $R3
++            ${if} $R3 != 0
++              Goto done
++            ${endIf}
++            RMDir "$R8\._7z$R0\$R2"
++            Goto continue
++
++        isNotDir:
++          ${if} ${FileExists} "$R8$R0\$R2"
++            ClearErrors
++            Delete "$R8$R0\$R2"
++            ${if} ${Errors}
++              StrCpy $R3 1
++              Goto done
++            ${endIf}
++          ${endIf}
++
++          ClearErrors
++          Rename "$R8\._7z$R0\$R2" "$R8$R0\$R2"
++          ${if} ${Errors}
++            StrCpy $R3 1
++            Goto done
++          ${endIf}
++
++        continue:
++          FindNext $R1 $R2
++          Goto loop
++
++      break:
++        StrCpy $R3 0
++
++      done:
++        FindClose $R1
++        StrCpy $R0 $R3
++        Pop $R3
++        Pop $R2
++        Pop $R1
++        Pop $R8
++        Exch $R0
++    FunctionEnd
++  !endif
++!endif
