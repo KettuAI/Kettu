@@ -76,8 +76,9 @@ export const SANDBOX_FRAME_PATHS: Readonly<Record<SandboxFrameMode, string>> = {
 /** Static asset path prefix for built-in typed viewers (document and slides). */
 export const SANDBOX_VIEWER_PREFIX = '/_kettu/viewer/'
 
-const SANDBOX_DIRECTIVE =
-  'sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox allow-forms allow-modals'
+/** Sandbox directive shared by direct and virtual web artifact frames (opaque origin + downloads). */
+export const SANDBOX_DIRECTIVE =
+  'sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox allow-forms allow-modals allow-downloads'
 
 /**
  * Isolated HTTP Content-Security-Policy for sandbox shell pages in hosted/relay web clients.

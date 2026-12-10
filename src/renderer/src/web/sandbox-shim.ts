@@ -25,6 +25,8 @@ interface CachedFile {
 }
 
 const MAX_DATA_URL_BYTES = 4 * 1024 * 1024
+/** Delay before revoking temporary download Blob URLs so browsers finish starting the download. */
+export const DOWNLOAD_URL_REVOKE_MS = 60_000
 
 /** Starts VFS interception and reports lifecycle milestones to the parent frame. */
 export function start(config: SandboxShimConfig): void {
@@ -40,6 +42,7 @@ export function start(config: SandboxShimConfig): void {
   const NativeBlob = window.Blob
   const NativeXHR = window.XMLHttpRequest
   const createObjectUrl = URL.createObjectURL.bind(URL)
+  const revokeObjectUrl = URL.revokeObjectURL.bind(URL)
   const parentWin = window.parent
   const encoder = new TextEncoder()
   const decoder = new TextDecoder()
@@ -323,20 +326,62 @@ export function start(config: SandboxShimConfig): void {
     startObserver()
   }
 
-  // 4. Intercept clicks on relative HTML links within the same artifact and ask parent to navigate.
+  /** Extracts the filename segment from a normalized VFS path. */
+  function fileNameOf(path: string): string {
+    const slash = path.lastIndexOf('/')
+    return slash >= 0 ? path.slice(slash + 1) : path
+  }
+
+  /** Reads a VFS file into a temporary Blob URL, triggers a download, and revokes the URL afterward. */
+  function downloadVirtualFile(path: string, downloadName: string): void {
+    void readFile(path)
+      .then((file) => {
+        if (!file) return
+        const url = createObjectUrl(new NativeBlob([file.bytes], { type: file.type }))
+        const link = document.createElement('a')
+        link.href = url
+        link.download = downloadName || fileNameOf(path)
+        link.rel = 'noopener'
+        if (link.style) link.style.display = 'none'
+        ;(document.body ?? document.documentElement)?.append(link)
+        try {
+          link.click()
+        } finally {
+          link.remove()
+          setTimeout(() => revokeObjectUrl(url), DOWNLOAD_URL_REVOKE_MS)
+        }
+      })
+      .catch(() => {})
+  }
+
+  // 4. Intercept clicks on VFS download links (turning them into temporary Blob URL downloads so
+  //    the opaque sandbox frame never navigates away) and on relative HTML links within the same
+  //    artifact (asking the parent to navigate).
   document.addEventListener(
     'click',
     (event) => {
       if (event.defaultPrevented || event.button !== 0) return
       if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
-      const anchor = (event.target as Element | null)?.closest?.('a[href]')
+      const target = event.target as {
+        closest?: Element['closest']
+        parentElement?: Element | null
+      } | null
+      const anchor =
+        target?.closest?.('a[href]') ?? target?.parentElement?.closest?.('a[href]') ?? null
       if (!anchor) return
-      const targetAttr = anchor.getAttribute('target')
-      if (targetAttr && targetAttr !== '_self') return
       const href = anchor.getAttribute('href')
       if (!href || href.startsWith('#')) return
       const resolved = resolveVirtual(href)
-      if (!resolved || !/\.html?$/i.test(resolved)) return
+      if (!resolved) return
+      if (anchor.hasAttribute('download')) {
+        event.preventDefault()
+        const downloadName = anchor.getAttribute('download')?.trim() ?? ''
+        downloadVirtualFile(resolved, downloadName)
+        return
+      }
+      const targetAttr = anchor.getAttribute('target')
+      if (targetAttr && targetAttr !== '_self') return
+      if (!/\.html?$/i.test(resolved)) return
       event.preventDefault()
       const qIdx = href.indexOf('?')
       const hIdx = href.indexOf('#')
