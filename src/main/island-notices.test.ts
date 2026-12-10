@@ -1,7 +1,12 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import type { AgentOptions, AgentStatus, PlanLimit, SessionSummary } from '@shared/agent-host'
+import type { LimitView } from '@shared/plan-limits'
+import type { HostAttention } from '@shared/remote/host-admin'
+import { limitNoticeText } from '../agent-host/limit-notices'
 import { setLocale } from './i18n'
+import { IslandBridge, type HelperProcess } from './island/bridge'
 import { buildNotices } from './island/notices'
+import { ISLAND_PROTOCOL, type MainToIsland } from './island/protocol'
 import { buildView, type HostState } from './island/view'
 
 const NOW = Date.UTC(2026, 11, 9, 12, 0, 0)
@@ -149,7 +154,7 @@ describe('Dynamic Island limit notices for Antigravity model pools', () => {
     expect(notice.meter).toEqual({
       percent: 82,
       reached: false,
-      text: '82%',
+      text: '剩 82%',
       level: 'ok',
     })
     expect(notice.trailing).toBe('Claude and GPT 每周已用完')
@@ -186,7 +191,7 @@ describe('Dynamic Island limit notices for Antigravity model pools', () => {
     expect(built.notices[0]?.meter).toEqual({
       percent: 70,
       reached: false,
-      text: '70%',
+      text: '剩 70%',
       level: 'ok',
     })
     expect(built.notices[0]?.trailing).toBe('Claude and GPT 每周已用完')
@@ -352,5 +357,184 @@ describe('Dynamic Island limit notices for Antigravity model pools', () => {
     expect(geminiRow?.limit).toBeNull()
     expect(claudeRow?.status).toBe('limited')
     expect(claudeRow?.limit?.label).toBe('Weekly · Claude and GPT models')
+  })
+})
+
+class FakeHelper implements HelperProcess {
+  readonly sent: MainToIsland[] = []
+  private out: ((chunk: Uint8Array) => void) | null = null
+  private exit: ((code: number | null, signal: string | null) => void) | null = null
+
+  write(line: string): void {
+    const msg = JSON.parse(line) as MainToIsland
+    this.sent.push(msg)
+    if (msg.type === 'quit') {
+      queueMicrotask(() => this.exit?.(0, null))
+    }
+  }
+  unread(): number {
+    return 0
+  }
+  onStdout(listener: (chunk: Uint8Array) => void): void {
+    this.out = listener
+  }
+  onStderr(): void {}
+  onExit(listener: (code: number | null, signal: string | null) => void): void {
+    this.exit = listener
+  }
+  kill(): void {
+    this.exit?.(null, 'SIGKILL')
+  }
+  sayReady(): void {
+    this.out?.(
+      Buffer.from(
+        `${JSON.stringify({ type: 'ready', protocol: ISLAND_PROTOCOL, version: '0.1.60' })}\n`,
+        'utf8',
+      ),
+    )
+  }
+}
+
+describe('Dynamic Island quota alerts in remaining mode', () => {
+  const claudeNear = makeAgent({
+    id: 'claude-code',
+    harnessId: 'claude-code',
+    name: 'Claude Code',
+    account: { kind: 'account', label: 'Claude Max', email: 'dev@example.com' },
+    limits: [
+      makeLimit({
+        window: 'five_hour',
+        label: '5-hour',
+        usedPercent: 94,
+        resetsAt: NOW + HOUR,
+        state: 'warning',
+      }),
+    ],
+  })
+
+  it('formats expanded notice meter text in remaining mode for both en and zh-CN', () => {
+    setLocale('en')
+    const enNotice = buildNotices(null, [makeHost([claudeNear])], NOW, 'left').notices[0]
+    expect(enNotice?.meter).toEqual({
+      percent: 6,
+      reached: false,
+      text: '6% left',
+      level: 'bad',
+    })
+
+    setLocale('zh-CN')
+    const zhNotice = buildNotices(null, [makeHost([claudeNear])], NOW, 'left').notices[0]
+    expect(zhNotice?.meter).toEqual({
+      percent: 6,
+      reached: false,
+      text: '剩 6%',
+      level: 'bad',
+    })
+  })
+
+  it('formats limitNoticeText in used vs remaining mode for both en and zh-CN', () => {
+    const notice = {
+      agentId: 'claude-code' as const,
+      level: 'near' as const,
+      key: 'claude-code:dev@example.com:five_hour',
+      limit: claudeNear.limits[0]!,
+      account: 'Claude Max',
+    }
+
+    setLocale('en')
+    expect(limitNoticeText(notice, null, NOW, 'used').title).toBe('5-hour limit 94% used')
+    expect(limitNoticeText(notice, null, NOW, 'left').title).toBe('5-hour limit 6% left')
+
+    setLocale('zh-CN')
+    expect(limitNoticeText(notice, null, NOW, 'used').title).toBe('5 小时限额已用 94%')
+    expect(limitNoticeText(notice, null, NOW, 'left').title).toBe('5 小时限额剩余 6%')
+  })
+
+  it('converts plan-limit pop percent and title in IslandBridge when switched to remaining mode', async () => {
+    let currentLimitView: LimitView = 'used'
+    let currentLang: 'en' | 'zh-CN' = 'zh-CN'
+    setLocale(currentLang)
+    const helper = new FakeHelper()
+
+    const bridge = new IslandBridge({
+      enabled: () => true,
+      allowed: () => true,
+      windowFocused: () => false,
+      colorMode: () => 'dark',
+      version: '0.1.60',
+      locale: () => currentLang,
+      limitView: () => currentLimitView,
+      strings: () => ({}),
+      spawn: async () => helper,
+      connectLocal: () => ({
+        request: async (method) => (method === 'agents.list' ? [claudeNear] : []) as never,
+        close: () => {},
+      }),
+      callRemote: async () => [],
+      openRemotes: () => [],
+      open: () => {},
+      updateStatus: () => null,
+      noticeAction: () => {},
+      status: () => {},
+      log: { info: () => {}, warn: () => {}, error: () => {} },
+      now: () => NOW,
+    })
+
+    bridge.firstWindowShown()
+    await Promise.resolve()
+    await Promise.resolve()
+    helper.sayReady()
+    await new Promise((resolve) => setTimeout(resolve, 10))
+
+    // Simulate a plan-limit near attention arriving with "used" wording (e.g. from another host).
+    const nearAttention: HostAttention = {
+      kind: 'plan-limit',
+      agentId: 'claude-code',
+      level: 'near',
+      key: 'claude-code:dev@example.com:five_hour',
+      usedPercent: 94,
+      title: '5 小时限额已用 94%',
+      body: 'Claude Max · 13:00 重置',
+    }
+
+    currentLimitView = 'left'
+    bridge.settingsChanged()
+    bridge.attention(nearAttention)
+
+    const zhPop = helper.sent.findLast((msg) => msg.type === 'pop')
+    expect(zhPop).toMatchObject({
+      type: 'pop',
+      kind: 'limit-near',
+      title: '5 小时限额剩余 6%',
+      body: 'Claude Max · 13:00 重置',
+      percent: 6,
+    })
+
+    currentLang = 'en'
+    setLocale('en')
+    bridge.settingsChanged()
+    bridge.attention(nearAttention)
+
+    const enPop = helper.sent.findLast((msg) => msg.type === 'pop')
+    expect(enPop).toMatchObject({
+      type: 'pop',
+      kind: 'limit-near',
+      title: '5-hour limit 6% left',
+      percent: 6,
+    })
+
+    currentLimitView = 'used'
+    bridge.settingsChanged()
+    bridge.attention(nearAttention)
+
+    const usedPop = helper.sent.findLast((msg) => msg.type === 'pop')
+    expect(usedPop).toMatchObject({
+      type: 'pop',
+      kind: 'limit-near',
+      title: '5-hour limit 94% used',
+      percent: 94,
+    })
+
+    await bridge.stopAndWait()
   })
 })

@@ -2822,7 +2822,15 @@ describe('legacy Antigravity plan limits off-list setting', () => {
     })
     expect('antigravityLimitsOff' in loaded.get().usage).toBe(false)
     expect('antigravityLimitsOff' in hostSettings(loaded.get(), 'en').usage).toBe(false)
+    expect(hostSettings(loaded.get(), 'en').usage.limits).toBe('used')
+    expect(
+      hostSettings(
+        { ...DEFAULT_SETTINGS, usage: { ...DEFAULT_SETTINGS.usage, limits: 'left' } },
+        'en',
+      ).usage.limits,
+    ).toBe('left')
     expect('antigravityLimitsOff' in hostSettingsPart(loaded.get()).usage).toBe(false)
+    expect('limits' in hostSettingsPart(loaded.get()).usage).toBe(false)
 
     // Older hosts that still send `antigravityLimitsOff` do not pollute the client's usage settings.
     const legacyPart = {

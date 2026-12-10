@@ -421,12 +421,15 @@
     "modeFailed": "{{agent}} would not set the mode for this routine's permissions",
     "pausedTitle": "Routines paused for {{agent}}",
     "pausedUsed": "{{limit}} limit {{percent}}% used · resets {{time}}",
+    "pausedLeft": "{{limit}} limit {{percent}}% left · resets {{time}}",
     "pausedReached": "{{limit}} limit reached · resets {{time}}",
     "pausedUsedNoReset": "{{limit}} limit {{percent}}% used",
+    "pausedLeftNoReset": "{{limit}} limit {{percent}}% left",
     "pausedReachedNoReset": "{{limit}} limit reached"
   },
   "planLimitNotice": {
     "near": "{{limit}} limit {{percent}}% used",
+    "nearLeft": "{{limit}} limit {{percent}}% left",
     "reached": "{{limit}} limit reached",
     "reset": "{{limit}} limit reset",
     "resets": "{{account}} · resets {{time}}",

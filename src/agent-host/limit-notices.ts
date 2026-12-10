@@ -3,7 +3,12 @@
 // account say it once, and every host words the key alike, so main can drop another host's copy.
 
 import type { AgentStatus, PlanLimit } from '@shared/agent-host'
-import { limitLevel, type PlanLimitNoticeLevel } from '@shared/plan-limits'
+import {
+  limitLevel,
+  shownPercent,
+  type LimitView,
+  type PlanLimitNoticeLevel,
+} from '@shared/plan-limits'
 import { harnessOf, type AgentId } from '@shared/thread'
 import { t } from './i18n'
 import { resetTime, windowName } from './routines/manager'
@@ -93,11 +98,13 @@ export function limitNoticeText(
   notice: LimitNotice,
   sessionTitle: string | null,
   now: number,
+  limitView: LimitView = 'used',
 ): { title: string; body: string } {
   const { limit, account } = notice
+  const used = Math.min(100, Math.max(0, Math.round(limit.usedPercent ?? 100)))
   const params = {
     limit: windowName(limit),
-    percent: String(Math.round(limit.usedPercent ?? 100)),
+    percent: String(shownPercent(used, limitView)),
     account,
     time: limit.resetsAt !== null ? resetTime(limit.resetsAt, now) : '',
   }
@@ -116,7 +123,7 @@ export function limitNoticeText(
   }
   const title =
     notice.level === 'near'
-      ? t('planLimitNotice.near', params)
+      ? t(limitView === 'left' ? 'planLimitNotice.nearLeft' : 'planLimitNotice.near', params)
       : notice.level === 'reached'
         ? t('planLimitNotice.reached', params)
         : t('planLimitNotice.reset', params)

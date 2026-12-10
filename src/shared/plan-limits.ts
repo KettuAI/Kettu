@@ -445,6 +445,14 @@ export type PlanLimitNoticeLevel = 'near' | 'reached' | 'reset'
 /** How full a plan limit is: under 70% used, 70 to 89%, or 90% and over. */
 export type LimitLevel = 'ok' | 'warn' | 'bad'
 
+/** Whether plan limits show the share used or the share left. */
+export type LimitView = 'used' | 'left'
+
+/** The percentage a window shows, from its whole percentage used; used and left add up to 100. */
+export function shownPercent(used: number, view: LimitView): number {
+  return view === 'left' ? Math.max(0, 100 - used) : used
+}
+
 /**
  * A plan limit's level, which colors its bar wherever one is shown. It goes by the whole
  * percentage the bar shows beside it, so "90%" never sits next to a yellow bar.

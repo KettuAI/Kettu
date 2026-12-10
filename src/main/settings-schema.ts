@@ -3007,6 +3007,7 @@ export function hostSettings(settings: SettingsFile, systemLocale: Locale): Host
     bots: { ...(settings.bots ?? DEFAULT_BOT_GLOBAL_SETTINGS) },
     usage: {
       fromComputer: settings.usage.fromComputer,
+      limits: settings.usage.limits,
     },
     sessionTitles: settings.general.sessionTitles,
     promptSuggestions: settings.general.promptSuggestions,
