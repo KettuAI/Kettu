@@ -1270,6 +1270,23 @@
       "account": "DeepSeek account",
       "accountDescription": "Run `dsh web` and sign in to DeepSeek in its page"
     },
+    "command": {
+      "compact": {
+        "description": "Compact older conversation history"
+      },
+      "plan": {
+        "description": "Enter or leave plan mode",
+        "hint": "[off|message]"
+      },
+      "goal": {
+        "description": "Set or view the goal for a long-running task",
+        "hint": "[<objective>|clear|edit <objective>|pause|resume]"
+      },
+      "permission": {
+        "description": "Switch the permission preset",
+        "hint": "<read-only|workspace-write|danger-full-access>"
+      }
+    },
     "account": {
       "account": "DeepSeek account",
       "apiKey": "DeepSeek API key",

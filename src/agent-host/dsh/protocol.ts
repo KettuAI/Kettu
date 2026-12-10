@@ -41,13 +41,33 @@ export type ContentBlock =
 export type PromptContent =
   { type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string; name?: string }
 
+export type CommandResult =
+  { kind: 'success'; text?: string; sourceEventSeq?: number } | { kind: 'error'; text: string }
+
+export interface CommandExecution {
+  commandId: string
+  result: CommandResult
+}
+
 export type QueryResult =
-  { kind: 'prompt'; messageId: string } | { kind: 'command'; execution: unknown }
+  { kind: 'prompt'; messageId: string } | { kind: 'command'; execution: CommandExecution }
+
+export interface SkillCatalogEntry {
+  name: string
+  description: string
+}
 
 export type MessageSource =
   | { kind: 'user' }
   | { kind: 'model'; provider: string; model: string }
   | { kind: 'tool'; callId: string }
+  | {
+      kind: 'skill-catalog'
+      form?: string
+      update?: true
+      incomplete?: true
+      entries?: readonly SkillCatalogEntry[]
+    }
   | { kind: string; [key: string]: unknown }
 
 export interface WireMessage {
@@ -136,6 +156,13 @@ export interface SessionEventNotification {
 export interface SessionStatusNotification {
   sessionId: string
   status: 'idle' | 'running'
+}
+
+export interface SessionQueryCompletedNotification {
+  sessionId: string
+  commandId: string
+  finishReason: string
+  finalResponse: string
 }
 
 export interface SubagentStartedNotification {

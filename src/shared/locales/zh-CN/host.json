@@ -1260,6 +1260,23 @@
       "account": "DeepSeek 账号",
       "accountDescription": "运行 `dsh web`，在它的网页里登录 DeepSeek"
     },
+    "command": {
+      "compact": {
+        "description": "压缩较早的对话历史"
+      },
+      "plan": {
+        "description": "进入或退出计划模式",
+        "hint": "[off|消息]"
+      },
+      "goal": {
+        "description": "设定或查看长任务的目标",
+        "hint": "[<目标>|clear|edit <目标>|pause|resume]"
+      },
+      "permission": {
+        "description": "切换权限预设",
+        "hint": "<read-only|workspace-write|danger-full-access>"
+      }
+    },
     "account": {
       "account": "DeepSeek 账号",
       "apiKey": "DeepSeek API key",

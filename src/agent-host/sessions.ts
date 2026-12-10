@@ -12173,6 +12173,26 @@ export class SessionManager {
     ) {
       this.update(live, { background: [] })
     }
+    // Seed Kettu's read_skill skills even when an agent has not emitted a commands update yet.
+    if (this.deps.toolSkills && live.record.origin !== 'subagent') {
+      const current = live.thread.session.commands
+      const base = current.filter(
+        (command) => !(command.kind === 'skill' && command.source?.kind === 'kettu'),
+      )
+      const next = this.withToolSkills(live, base)
+      if (
+        next.length !== current.length ||
+        next.some(
+          (command, index) =>
+            command.name !== current[index]!.name ||
+            command.description !== current[index]!.description ||
+            command.kind !== current[index]!.kind ||
+            command.source?.kind !== current[index]!.source?.kind,
+        )
+      ) {
+        this.update(live, { commands: next })
+      }
+    }
   }
 
   /**
