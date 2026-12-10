@@ -71,32 +71,51 @@ export function resolveEmptyBackspaceAttachment<T extends KeyedAttachment>({
 const HOST_PATH_PREFIX = 'kettu-host:'
 const HOST_PATH_QUALIFIED = /^kettu-host:([0-9a-f]{32}):([\s\S]+)$/
 
-export type RemoteFolderPathResult =
+export type RemoteHostPathResult =
   { ok: true; path: string } | { ok: false; reason: 'empty' | 'host_mismatch' }
 
+export type RemoteFolderPathResult = RemoteHostPathResult
+
 /**
- * Enforces the cross-host folder boundary before attaching a remote (or web-connected) host folder:
- * - When `targetHostId` is a remote host id (desktop controlling a paired host), `folderPath` MUST
+ * Enforces the cross-host path boundary before attaching an existing file or folder on a remote
+ * (or web-connected) host:
+ * - When `targetHostId` is a remote host id (desktop controlling a paired host), `rawPath` MUST
  *   carry that exact `kettu-host:<hostId>:` qualifier; local unqualified paths and other hosts'
  *   paths are rejected so controlling-device paths can never leak to a remote session.
- * - When `targetHostId` is null (web client talking to its connected host), `folderPath` MUST be
+ * - When `targetHostId` is null (web client talking to its connected host), `rawPath` MUST be
  *   an unqualified non-empty host path.
  */
+export function resolveRemoteHostAttachmentPath(
+  rawPath: string,
+  targetHostId: string | null,
+): RemoteHostPathResult {
+  if (rawPath.trim().length === 0) return { ok: false, reason: 'empty' }
+  if (rawPath.startsWith(HOST_PATH_PREFIX)) {
+    const match = HOST_PATH_QUALIFIED.exec(rawPath)
+    if (!match) return { ok: false, reason: 'host_mismatch' }
+    const [, pathHostId, unqualified] = match
+    if (targetHostId === null || pathHostId !== targetHostId) {
+      return { ok: false, reason: 'host_mismatch' }
+    }
+    if (unqualified!.trim().length === 0) return { ok: false, reason: 'empty' }
+    return { ok: true, path: unqualified! }
+  }
+  if (targetHostId !== null) return { ok: false, reason: 'host_mismatch' }
+  return { ok: true, path: rawPath }
+}
+
+/** Enforces the cross-host folder boundary before attaching a remote (or web-connected) host folder. */
 export function resolveRemoteFolderAttachmentPath(
   folderPath: string,
   targetHostId: string | null,
 ): RemoteFolderPathResult {
-  if (folderPath.trim().length === 0) return { ok: false, reason: 'empty' }
-  if (folderPath.startsWith(HOST_PATH_PREFIX)) {
-    const match = HOST_PATH_QUALIFIED.exec(folderPath)
-    if (!match) return { ok: false, reason: 'host_mismatch' }
-    const [, pathHostId, rawPath] = match
-    if (targetHostId === null || pathHostId !== targetHostId) {
-      return { ok: false, reason: 'host_mismatch' }
-    }
-    if (rawPath!.trim().length === 0) return { ok: false, reason: 'empty' }
-    return { ok: true, path: rawPath! }
-  }
-  if (targetHostId !== null) return { ok: false, reason: 'host_mismatch' }
-  return { ok: true, path: folderPath }
+  return resolveRemoteHostAttachmentPath(folderPath, targetHostId)
+}
+
+/** Enforces the cross-host file boundary before attaching a remote (or web-connected) host file. */
+export function resolveRemoteFileAttachmentPath(
+  filePath: string,
+  targetHostId: string | null,
+): RemoteHostPathResult {
+  return resolveRemoteHostAttachmentPath(filePath, targetHostId)
 }

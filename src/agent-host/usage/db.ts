@@ -834,6 +834,8 @@ export class UsageDb {
     const project = row.project ?? ''
     const cost = rowCost(row.cost)
     const reported = cost === null ? 0 : 1
+    // Avoid -0, which node:sqlite binds as REAL and STRICT INTEGER columns reject.
+    const delta = (value: number): number => (value === 0 ? 0 : sign * value)
     sql.addBucket.run(
       quarter,
       row.source,
@@ -842,14 +844,14 @@ export class UsageDb {
       project,
       reported,
       sign,
-      sign * row.input,
-      sign * row.output,
-      sign * (row.reasoning ?? 0),
-      sign * row.cacheRead,
-      sign * row.cacheWrite,
-      sign * row.cacheWrite1h,
-      sign * row.turn,
-      sign * (cost ?? 0),
+      delta(row.input),
+      delta(row.output),
+      delta(row.reasoning ?? 0),
+      delta(row.cacheRead),
+      delta(row.cacheWrite),
+      delta(row.cacheWrite1h),
+      delta(row.turn),
+      delta(cost ?? 0),
     )
     if (sign < 0) {
       sql.dropEmptyBucket.run(quarter, row.source, row.agentId, row.model, project, reported)
@@ -1168,14 +1170,14 @@ export class UsageDb {
   }
 
   /** Forgets an agent's imported rows and cursors, so the next scan reads its logs afresh. */
-  removeLogs(agentId: AgentId): void {
+  removeLogs(agentId: AgentId, includeAdded = !agentId.includes('~')): void {
     this.guard((sql, db) => {
       this.transaction(db, () => {
         sql.deleteRows.run('log', agentId)
         sql.deleteBuckets.run('log', agentId)
         sql.deleteCursors.run(agentId)
-        // 主 reader（如 antigravity）一并清理其附加账号（antigravity~*）的日志与游标。
-        if (!agentId.includes('~')) {
+        // Shared base readers (e.g. antigravity) also clear their added instances' rows and cursors.
+        if (includeAdded && !agentId.includes('~')) {
           const prefix = `${agentId}~%`
           sql.deleteRowsLike.run('log', prefix)
           sql.deleteBucketsLike.run('log', prefix)

@@ -12,7 +12,7 @@ import {
   Tick02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type { AgentStatus, AgentTask, PlanLimit } from '@shared/agent-host'
+import type { AgentStatus, AgentTask, LimitsErrorAction, PlanLimit } from '@shared/agent-host'
 import { signsInWithKeyOnly } from '@shared/agents'
 import { summarizeAgentPlanLimits } from '@shared/plan-limits'
 import { resolveSignInRecovery } from '@shared/sign-in-recovery'
@@ -474,6 +474,95 @@ export function LogCopyButton({ task }: { task: AgentTask }) {
   )
 }
 
+const GOOGLE_VERIFY_LEARN_MORE_URL = 'https://support.google.com/accounts?p=al_alert'
+const VERIFY_ACCOUNT_ERROR_RE = /\bVALIDATION_REQUIRED\b|verify\s+your\s+account/i
+
+function safeHttpsUrl(url: string | undefined): string | null {
+  if (!url) return null
+  try {
+    const parsed = new URL(url)
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return null
+    return parsed.href
+  } catch {
+    return null
+  }
+}
+
+function resolveLimitsErrorAction(
+  status: AgentStatus,
+  readError: string | null,
+  localError: string | null,
+): LimitsErrorAction | null {
+  if (!readError) return null
+  if (status.limitsErrorAction && (!localError || status.limitsError === localError)) {
+    return status.limitsErrorAction
+  }
+  if (VERIFY_ACCOUNT_ERROR_RE.test(readError)) {
+    return {
+      kind: 'verify-account',
+      ...(status.harnessId === 'antigravity' ? { learnMoreUrl: GOOGLE_VERIFY_LEARN_MORE_URL } : {}),
+    }
+  }
+  return null
+}
+
+function LimitsVerifyNotice({
+  status,
+  action,
+  error,
+}: {
+  status: AgentStatus
+  action: LimitsErrorAction
+  error: string
+}) {
+  const { t } = useTranslation('settings')
+  const isAntigravity = status.harnessId === 'antigravity'
+  const verifyUrl = safeHttpsUrl(action.url)
+  const learnMoreUrl = safeHttpsUrl(action.learnMoreUrl)
+  return (
+    <Notice
+      variant="warning"
+      title={t(
+        isAntigravity ? 'agents.verifyAccount.antigravityTitle' : 'agents.verifyAccount.title',
+      )}
+      action={
+        verifyUrl ? (
+          <LinkButton
+            href={verifyUrl}
+            variant="primary"
+            icon={<Icon icon={ArrowUpRight01Icon} size={14} />}
+          >
+            {t('agents.verifyAccount.verify')}
+          </LinkButton>
+        ) : learnMoreUrl ? (
+          <LinkButton
+            href={learnMoreUrl}
+            variant="secondary"
+            icon={<Icon icon={ArrowUpRight01Icon} size={14} />}
+          >
+            {t('agents.verifyAccount.learnMore')}
+          </LinkButton>
+        ) : undefined
+      }
+      more={
+        <p role="alert" className="k-error" data-wrap="" data-selectable="">
+          {error}
+        </p>
+      }
+    >
+      {t(isAntigravity ? 'agents.verifyAccount.antigravityBody' : 'agents.verifyAccount.body')}
+      {verifyUrl && learnMoreUrl && (
+        <>
+          {' '}
+          <a href={learnMoreUrl} target="_blank" rel="noreferrer" className="k-link">
+            {t('agents.verifyAccount.learnMore')}
+          </a>
+        </>
+      )}
+    </Notice>
+  )
+}
+
 /** Plan usage, one row per window, read afresh while the page shows. */
 export function UsageGroup({
   status,
@@ -488,10 +577,19 @@ export function UsageGroup({
   const { t } = useTranslation(['settings', 'composer'])
   const view = useLimitView()
   const now = useNow()
-  const [act, busy, error] = useAction()
+  const [checkingFor, setCheckingFor] = useState<string | null>(null)
+  const [actionFailure, setActionFailure] = useState<{
+    agentId: string
+    error: string
+    observed: number | null
+  } | null>(null)
   const [expiredRefreshing, setExpiredRefreshing] = useState(false)
   const refresh = useRefresh({ busy: reading || expiredRefreshing })
-  const [refreshError, setRefreshError] = useState<string | null>(null)
+  const [refreshFailure, setRefreshFailure] = useState<{
+    agentId: string
+    error: string
+    observed: number | null
+  } | null>(null)
   const readings = usePlanReadings()
   // The account's newest reading, which may be another host's.
   const limits = newestLimits(readings, status)
@@ -514,9 +612,17 @@ export function UsageGroup({
     lastExpiredRef.current = key
     let active = true
     setExpiredRefreshing(true)
-    void request('agents.refreshLimits', { agentId: status.id })
+    const targetId = status.id
+    const snapshotObserved = observed
+    void request('agents.refreshLimits', { agentId: targetId })
       .catch((e: unknown) => {
-        if (active) setRefreshError(errorMessage(e))
+        if (active) {
+          setRefreshFailure({
+            agentId: targetId,
+            error: errorMessage(e),
+            observed: snapshotObserved,
+          })
+        }
       })
       .finally(() => {
         if (active) setExpiredRefreshing(false)
@@ -524,12 +630,27 @@ export function UsageGroup({
     return () => {
       active = false
     }
-  }, [expiredKey, readable, reading, request, status.id])
+  }, [expiredKey, observed, readable, reading, request, status.id])
   const limitsReason = status.limitsReason
     ? t(`agents.usageReasons.${status.limitsReason}` as 'agents.usageReasons.vendor-disallows')
     : null
+  const busy = checkingFor === status.id
+  const actionError =
+    actionFailure &&
+    actionFailure.agentId === status.id &&
+    (status.limitsError || observed === actionFailure.observed)
+      ? actionFailure.error
+      : null
+  const refreshError =
+    refreshFailure &&
+    refreshFailure.agentId === status.id &&
+    (status.limitsError || observed === refreshFailure.observed)
+      ? refreshFailure.error
+      : null
+  const localError = actionError ?? refreshError
   // A read this page asked for, else the host's record of the last read, whoever asked for it.
-  const readError = error ?? refreshError ?? status.limitsError ?? null
+  const readError = localError ?? status.limitsError ?? null
+  const verifyAction = resolveLimitsErrorAction(status, readError, localError)
   const actions =
     limits.length > 0 && readable ? (
       <>
@@ -543,10 +664,19 @@ export function UsageGroup({
           icon={RefreshIcon}
           busy={refresh.phase === 'turning'}
           onClick={() => {
-            setRefreshError(null)
+            const targetId = status.id
+            const snapshotObserved = observed
+            setActionFailure(null)
+            setRefreshFailure(null)
             void refresh
-              .run(() => request('agents.refreshLimits', { agentId: status.id, force: true }))
-              .catch((e: unknown) => setRefreshError(errorMessage(e)))
+              .run(() => request('agents.refreshLimits', { agentId: targetId, force: true }))
+              .catch((e: unknown) =>
+                setRefreshFailure({
+                  agentId: targetId,
+                  error: errorMessage(e),
+                  observed: snapshotObserved,
+                }),
+              )
           }}
         />
       </>
@@ -579,17 +709,38 @@ export function UsageGroup({
 
   const checkRow = (
     <RowFrame text={<RowText name={t('agents.planLimits')} />}>
-      <ControlError error={readError} />
       <SetButton
         loading={busy}
-        onClick={() =>
-          act(() => request('agents.refreshLimits', { agentId: status.id, force: true }))
-        }
+        onClick={() => {
+          const targetId = status.id
+          const snapshotObserved = observed
+          setCheckingFor(targetId)
+          setActionFailure(null)
+          setRefreshFailure(null)
+          void request('agents.refreshLimits', { agentId: targetId, force: true })
+            .catch((e: unknown) =>
+              setActionFailure({
+                agentId: targetId,
+                error: errorMessage(e),
+                observed: snapshotObserved,
+              }),
+            )
+            .finally(() => setCheckingFor((current) => (current === targetId ? null : current)))
+        }}
       >
         {t('agents.checkLimits')}
       </SetButton>
     </RowFrame>
   )
+
+  const showCheckRow =
+    limits.length === 0 &&
+    !limitsReason &&
+    !(reading && status.capabilities.reports) &&
+    !(status.signIn === 'required' && status.capabilities.reports) &&
+    limitsReadable(status) &&
+    (!running || Boolean(readError))
+  const showReadError = Boolean(readError) && (limits.length > 0 || showCheckRow)
 
   return (
     <section className="k-group" aria-label={t('agents.usage')}>
@@ -607,16 +758,20 @@ export function UsageGroup({
         </p>
       ) : status.signIn === 'required' && status.capabilities.reports ? (
         <p className="k-reading">{t('agents.usageAfterSignIn', { name: status.name })}</p>
-      ) : limitsReadable(status) && (!running || readError) ? (
+      ) : showCheckRow ? (
         <RowGroup>{checkRow}</RowGroup>
       ) : (
         <p className="k-reading">{t('agents.usageNotReported', { name: status.name })}</p>
       )}
-      {readError && limits.length > 0 && (
-        <p className="ui-sg-hint k-error" data-wrap="">
-          {readError}
-        </p>
-      )}
+      {showReadError &&
+        readError &&
+        (verifyAction ? (
+          <LimitsVerifyNotice status={status} action={verifyAction} error={readError} />
+        ) : (
+          <p role="alert" className="ui-sg-hint k-error" data-wrap="" data-selectable="">
+            {readError}
+          </p>
+        ))}
     </section>
   )
 }

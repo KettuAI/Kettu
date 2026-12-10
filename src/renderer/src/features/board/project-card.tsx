@@ -18,7 +18,12 @@ import { sessionFolder } from '@renderer/lib/session-folder'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useGitStore } from '@renderer/stores/git'
 import { useTerminalAllowed } from '@renderer/stores/hosts'
-import { findProjectForSession, projectFolders, useProjectsStore } from '@renderer/stores/projects'
+import {
+  findProjectForPath,
+  findProjectForSession,
+  projectFolders,
+  useProjectsStore,
+} from '@renderer/stores/projects'
 import { isProjectRepository } from '@renderer/stores/project-repos'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { toggleTerminal } from '@renderer/stores/view'
@@ -38,9 +43,11 @@ function shortenDisplayPath(raw: string): string {
 export function ProjectCard({
   sessionId,
   summary,
+  projectPath = null,
 }: {
   sessionId: string
-  summary: SessionSummary
+  summary?: SessionSummary
+  projectPath?: string | null
 }) {
   const { t } = useTranslation(['board', 'bots'])
   const tokenUnit = useTokenUnit()
@@ -64,34 +71,49 @@ export function ProjectCard({
     return () => clearTimeout(timer)
   }, [copied])
 
-  const isBotMain = summary.origin === 'bot_main'
-  const botRef = summary.bot
+  const isBotMain = summary?.origin === 'bot_main'
+  const botRef = summary?.bot
   const botName = useBotsStore((s) =>
     isBotMain && botRef ? s.byId[botRef.botId]?.name : undefined,
   )
   const resolvedBotName = (botName ?? botRef?.botName ?? '').trim()
-  const project = useProjectsStore((s) => findProjectForSession(s.projects, summary))
-  const workFolder = sessionFolder(summary)
-  const hostId = hostOfPath(workFolder)
+  const project = useProjectsStore((s) =>
+    summary
+      ? findProjectForSession(s.projects, summary)
+      : projectPath
+        ? findProjectForPath(s.projects, projectPath)
+        : undefined,
+  )
+  const workFolder = summary ? sessionFolder(summary) : (projectPath ?? '')
+  const baseProjectPath = summary?.projectPath ?? workFolder
+  const hostId = workFolder ? hostOfPath(workFolder) : null
   const hostInfo = useHostInfo(hostId)
-  const terminalAllowed = useTerminalAllowed(workFolder)
-  const gitStatus = useGitStore((s) => s.status[workFolder] ?? s.status[summary.projectPath])
-  const usage = useThreadsStore((s) => s.replicas[sessionId]?.state?.session.usage ?? null)
-  const context = useThreadsStore((s) => s.replicas[sessionId]?.state?.session.context ?? null)
+  const terminalAllowed = useTerminalAllowed(workFolder || null)
+  const gitStatus = useGitStore(
+    (s) =>
+      (workFolder ? s.status[workFolder] : undefined) ??
+      (summary ? s.status[summary.projectPath] : undefined),
+  )
+  const usage = useThreadsStore((s) =>
+    summary ? (s.replicas[sessionId]?.state?.session.usage ?? null) : null,
+  )
+  const context = useThreadsStore((s) =>
+    summary ? (s.replicas[sessionId]?.state?.session.context ?? null) : null,
+  )
 
   const rawPath = hostPath(workFolder)
   const shortPath = shortenDisplayPath(rawPath)
   const folderName = basename(rawPath)
   const showFolder =
-    !summary.scratch &&
+    !summary?.scratch &&
     !!project &&
-    (projectFolders(project).length > 1 || project.path !== summary.projectPath)
+    (projectFolders(project).length > 1 || project.path !== baseProjectPath)
 
   const projectName = isBotMain
     ? resolvedBotName
       ? t('bots:workbench.spaceNamed', { name: resolvedBotName })
       : t('project.isolatedWorkspace')
-    : summary.scratch
+    : summary?.scratch
       ? t('project.noProject')
       : project
         ? showFolder && folderName !== project.name
@@ -102,14 +124,14 @@ export function ProjectCard({
   const hostScope = hostId === null ? t('project.local') : hostInfo.name || hostId
   const workspaceKind = isBotMain
     ? t('project.botSpace')
-    : summary.worktree
+    : summary?.worktree
       ? t('project.worktree')
       : t('project.mainWorkspace')
   // Bot 主对话不是 Git 仓库，收起态仅展示主机标签，避免误标为「主工作区」。
   const scopeText = isBotMain ? hostScope : `${hostScope} · ${workspaceKind}`
   const workspaceDetail = `${hostScope} · ${workspaceKind}`
 
-  const branch = gitStatus?.head.branch ?? summary.worktree?.branch ?? summary.branch
+  const branch = gitStatus?.head.branch ?? summary?.worktree?.branch ?? summary?.branch ?? null
   const ahead = gitStatus?.upstream?.ahead ?? gitStatus?.base?.ahead ?? 0
   const behind = gitStatus?.upstream?.behind ?? gitStatus?.base?.behind ?? 0
   const changes = gitStatus
@@ -209,9 +231,9 @@ export function ProjectCard({
       >
         <div ref={row1Ref} className="kb-proj-row1">
           <span ref={markRef} className="kb-proj__mark">
-            {summary.worktree ? (
+            {summary?.worktree ? (
               <PaneIcon icon={WORKTREE_ICON} size={13} />
-            ) : summary.scratch ? (
+            ) : summary?.scratch ? (
               <PaneIcon icon={NO_PROJECT_ICON} size={13} />
             ) : (
               <ProjectMark

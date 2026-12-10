@@ -144,9 +144,12 @@ import {
   GITHUB_LOGIN,
   GITHUB_PULL_REQUEST_URL,
   githubReferenceOf,
+  isProjectNewSessionWorkspace,
   isRepositoryName,
+  isValidStashRef,
   isValidTagName,
   MAX_PUSH_TAGS,
+  MAX_STASH_MESSAGE_LENGTH,
   type CheckRun,
   type ProjectWorktreeSettings,
   type PullRequest,
@@ -164,6 +167,8 @@ import {
 } from '@shared/project-groups'
 import { REPORT_ERROR_MAX, REPORT_ORIGINS, type ReportOrigin } from '@shared/report'
 import {
+  AUTO_MODEL_ID_CHARS,
+  MAX_AUTO_MODEL_POOL,
   MAX_WORKFLOW_DURATION_MINUTES,
   MAX_WORKFLOW_ROUNDS,
   MAX_WORKFLOW_STEPS,
@@ -175,6 +180,8 @@ import {
   TASK_TITLE_CHARS,
   isPace,
   isStepPick,
+  normalizeAutoModelPool,
+  type AutoModelCandidate,
   type StepPick,
   type TaskStepModelPolicy,
 } from '@shared/workflow'
@@ -779,6 +786,14 @@ function refName(o: Fields, key: string): string {
   return value
 }
 
+function stashRef(o: Fields, key: string): string {
+  const value = string(o, key, 32)
+  if (!isValidStashRef(value)) {
+    throw invalidParams(`${key} must be a valid stash ref such as stash@{0}`)
+  }
+  return value
+}
+
 function optionalTagNames(o: Fields, key: string): string[] | undefined {
   if (o[key] === undefined) return undefined
   if (!Array.isArray(o[key])) throw invalidParams(`${key} must be an array`)
@@ -889,6 +904,7 @@ function stepPickOf(value: unknown): StepPick | null {
     effort: value.effort,
     ...(host !== undefined ? { host } : {}),
     ...(project !== undefined ? { project } : {}),
+    ...(value.permissionMode !== undefined ? { permissionMode: value.permissionMode } : {}),
   }
 }
 
@@ -913,11 +929,33 @@ function optionalWorkflowPermissionMode(o: Fields): WorkflowPermissionMode | 'in
   throw invalidParams('permissionMode must be inherit, ask, accept-edits, auto or full-access')
 }
 
+function autoModelPoolOf(value: unknown, fieldName: string): AutoModelCandidate[] | null {
+  if (value === null) return null
+  if (!Array.isArray(value)) {
+    throw invalidParams(`${fieldName} must be an array of { agentId, model } or null`)
+  }
+  if (value.length > MAX_AUTO_MODEL_POOL) {
+    throw invalidParams(`${fieldName} holds more than ${MAX_AUTO_MODEL_POOL} candidates`)
+  }
+  const raw: AutoModelCandidate[] = value.map((item) => {
+    const entry = fields(item)
+    const id = agentId(entry)
+    const model = string(entry, 'model', AUTO_MODEL_ID_CHARS).trim()
+    if (!model) throw invalidParams(`${fieldName} model must not be empty`)
+    return { agentId: id, model }
+  })
+  return normalizeAutoModelPool(raw) ?? []
+}
+
 function optionalTaskStepModelPolicy(o: Fields): TaskStepModelPolicy | undefined {
   const value = o.stepModel
   if (value === undefined) return undefined
   const policy = fields(value)
-  if (policy.mode === 'auto') return { mode: 'auto' }
+  if (policy.mode === 'auto') {
+    const pool =
+      policy.pool === undefined ? undefined : autoModelPoolOf(policy.pool, 'stepModel.pool')
+    return pool === undefined ? { mode: 'auto' } : { mode: 'auto', pool }
+  }
   if (policy.mode === 'locked') {
     const pick = stepPickOf(policy.pick)
     if (!pick) throw invalidParams('stepModel.pick must name an agent, model and effort')
@@ -933,7 +971,7 @@ function optionalTaskStepModelPolicy(o: Fields): TaskStepModelPolicy | undefined
       },
     }
   }
-  throw invalidParams('stepModel must be { mode: "auto" } or { mode: "locked", pick }')
+  throw invalidParams('stepModel must be { mode: "auto", pool? } or { mode: "locked", pick }')
 }
 
 function optionalCircuitCap(o: Fields, key: string, max: number): number | null | undefined {
@@ -1082,7 +1120,13 @@ function workflowSettingsChange(value: unknown): HostParams<'workflows.setSettin
       autoPick[id] = allowed
     }
   }
-  return { ...(suggest === undefined ? {} : { suggest }), ...(autoPick ? { autoPick } : {}) }
+  const autoModelPool =
+    o.autoModelPool === undefined ? undefined : autoModelPoolOf(o.autoModelPool, 'autoModelPool')
+  return {
+    ...(suggest === undefined ? {} : { suggest }),
+    ...(autoPick ? { autoPick } : {}),
+    ...(autoModelPool === undefined ? {} : { autoModelPool }),
+  }
 }
 
 function count(o: Fields, key: string): number {
@@ -1176,12 +1220,20 @@ function worktreeSettings(value: unknown, platform: Platform): ProjectWorktreeSe
       repositories = repositoryPaths(o, 'repositories', platform, true)
     }
   }
+  let defaultWorkspace: ProjectWorktreeSettings['defaultWorkspace']
+  if (o.defaultWorkspace !== undefined) {
+    if (!isProjectNewSessionWorkspace(o.defaultWorkspace)) {
+      throw invalidParams(t('validate.defaultWorkspace'), { field: 'defaultWorkspace' })
+    }
+    defaultWorkspace = o.defaultWorkspace
+  }
   return {
     branchTemplate: template,
     copy: [...new Set(copy)],
     setup,
     waitForSetup: flag(o, 'waitForSetup'),
     ...(repositories === undefined ? {} : { repositories }),
+    ...(defaultWorkspace === undefined ? {} : { defaultWorkspace }),
   }
 }
 
@@ -3769,7 +3821,14 @@ export function createValidators(platform: Platform): Validators {
       const full = optionalFlag(o, 'full')
       return { sessionId: sessionId(o), raw, ...(full === undefined ? {} : { full }) }
     },
-    'sessions.search': (params) => ({ query: string(fields(params), 'query', SEARCH_QUERY_CHARS) }),
+    'sessions.search': (params) => {
+      const o = fields(params)
+      const includeArchived = optionalFlag(o, 'includeArchived')
+      return {
+        query: string(o, 'query', SEARCH_QUERY_CHARS),
+        ...(includeArchived === undefined ? {} : { includeArchived }),
+      }
+    },
     'sessions.find': (params) => {
       const o = fields(params)
       return { sessionId: sessionId(o), query: string(o, 'query', SEARCH_QUERY_CHARS) }
@@ -3967,6 +4026,18 @@ export function createValidators(platform: Platform): Validators {
       const { images, bytes: imageBytes } = sideImages(o.images)
       if (question.trim() === '' && !images) throw invalidParams('question must not be blank')
       const quote = optionalString(o, 'quote', SIDE_QUOTE_CHARS)
+      const model = optionalString(o, 'model', ID_CHARS)
+      if (model !== undefined && model.trim() === '') {
+        throw invalidParams('model must not be blank')
+      }
+      const effort = optionalString(o, 'effort', 200)
+      if (effort !== undefined && effort.trim() === '') {
+        throw invalidParams('effort must not be blank')
+      }
+      const fast = o.fast
+      if (fast !== undefined && typeof fast !== 'boolean') {
+        throw invalidParams('fast must be a boolean')
+      }
       const mode = o.mode
       if (mode !== undefined && mode !== 'queue' && mode !== 'steer') {
         throw invalidParams('mode must be "queue" or "steer"')
@@ -3981,6 +4052,9 @@ export function createValidators(platform: Platform): Validators {
         question,
         ...(quote === undefined ? {} : { quote }),
         ...(o.agentId === undefined ? {} : { agentId: agentId(o) }),
+        ...(model === undefined ? {} : { model }),
+        ...(effort === undefined ? {} : { effort }),
+        ...(fast === undefined ? {} : { fast }),
         ...(mode === undefined ? {} : { mode }),
         ...(images === undefined ? {} : { images }),
       }
@@ -5103,6 +5177,14 @@ export function createValidators(platform: Platform): Validators {
         ...(note === undefined ? {} : { note }),
       }
     },
+    'tasks.setAutoPool': (params) => {
+      const o = fields(params)
+      return { taskId: taskId(o), pool: autoModelPoolOf(o.pool, 'pool') }
+    },
+    'tasks.allowSharedReview': (params) => {
+      const o = fields(params)
+      return { taskId: taskId(o), stepId: stepId(o) }
+    },
     'tasks.cancel': (params) => ({ taskId: taskId(fields(params)) }),
     'tasks.delete': (params) => ({ taskId: taskId(fields(params)) }),
     'tasks.note': (params) => {
@@ -5121,12 +5203,20 @@ export function createValidators(platform: Platform): Validators {
       const pinned = optionalFlag(o, 'pinned')
       const archived = optionalFlag(o, 'archived')
       const unread = optionalFlag(o, 'unread')
+      let permissionMode: WorkflowPermissionMode | undefined
+      if (o.permissionMode !== undefined) {
+        if (!isWorkflowPermissionMode(o.permissionMode)) {
+          throw invalidParams('permissionMode must be ask, accept-edits, auto or full-access')
+        }
+        permissionMode = o.permissionMode
+      }
       return {
         taskId: taskId(o),
         ...(title === undefined ? {} : { title }),
         ...(pinned === undefined ? {} : { pinned }),
         ...(archived === undefined ? {} : { archived }),
         ...(unread === undefined ? {} : { unread }),
+        ...(permissionMode === undefined ? {} : { permissionMode }),
       }
     },
     'permissions.respond': (params) => permissionResponseParams(params),
@@ -5278,6 +5368,46 @@ export function createValidators(platform: Platform): Validators {
       const o = fields(params)
       return { projectPath: absolutePath(o, 'projectPath', platform), paths: gitPaths(o, 'paths') }
     },
+    'git.stashes': project,
+    'git.stashPush': (params) => {
+      const o = fields(params)
+      let message: string | undefined
+      if (o.message !== undefined) {
+        const raw = o.message === '' ? '' : string(o, 'message', MAX_STASH_MESSAGE_LENGTH)
+        if (raw.includes('\0') || raw.includes('\r') || raw.includes('\n')) {
+          throw invalidParams('message must not contain NUL or newline characters')
+        }
+        const trimmed = raw.trim()
+        if (trimmed !== '') message = trimmed
+      }
+      const includeUntracked = optionalFlag(o, 'includeUntracked')
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        ...(message === undefined ? {} : { message }),
+        ...(includeUntracked === undefined ? {} : { includeUntracked }),
+      }
+    },
+    'git.stashApply': (params) => {
+      const o = fields(params)
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        ref: stashRef(o, 'ref'),
+      }
+    },
+    'git.stashPop': (params) => {
+      const o = fields(params)
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        ref: stashRef(o, 'ref'),
+      }
+    },
+    'git.stashDrop': (params) => {
+      const o = fields(params)
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        ref: stashRef(o, 'ref'),
+      }
+    },
     'git.pullRequest': (params) => {
       const o = fields(params)
       const url = string(o, 'url', URL_CHARS)
@@ -5428,11 +5558,13 @@ export function createValidators(platform: Platform): Validators {
                 }
               : source.folderPath !== undefined
                 ? { folderPath: absolutePath(source, 'folderPath', platform) }
-                : {
-                    bytes: bytes(source, 'bytes', ATTACHMENT_BYTES),
-                    mimeType: string(source, 'mimeType', ID_CHARS),
-                    name: string(source, 'name', TEXT_CHARS),
-                  },
+                : source.filePath !== undefined
+                  ? { filePath: absolutePath(source, 'filePath', platform) }
+                  : {
+                      bytes: bytes(source, 'bytes', ATTACHMENT_BYTES),
+                      mimeType: string(source, 'mimeType', ID_CHARS),
+                      name: string(source, 'name', TEXT_CHARS),
+                    },
         thumb: thumbnail(o),
       }
     },

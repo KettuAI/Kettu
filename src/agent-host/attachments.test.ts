@@ -206,3 +206,264 @@ describe('Attachments.addFolder', () => {
     await store.flush()
   })
 })
+
+describe('Attachments.addFile', () => {
+  const dirs: string[] = []
+  // Minimal 1x1 transparent PNG signature + payload so modelImageType recognizes it.
+  const PNG_BYTES = Buffer.from([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+  ])
+
+  afterEach(async () => {
+    await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
+  })
+
+  async function makeStore() {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'kettu-attachments-file-'))
+    dirs.push(root)
+    const store = new Attachments({
+      userDataPath: path.join(root, 'user-data'),
+      log: () => {},
+    })
+    await store.load()
+    return { root, store }
+  }
+
+  it('attaches a readable outside text file, canonicalizes its path, embeds when supported, and releases cleanly', async () => {
+    const { root, store } = await makeStore()
+    const folder = path.join(root, 'outside-docs')
+    await mkdir(folder, { recursive: true })
+    const file = path.join(folder, 'notes.md')
+    await writeFile(file, '# Remote Notes\nhello world\n', 'utf8')
+    const nonCanonical = path.join(root, 'outside-docs', '..', 'outside-docs', 'notes.md')
+
+    const attachment = await store.addFile(nonCanonical, process.platform, null)
+    expect(attachment.type).toBe('file')
+    expect(attachment.name).toBe('notes.md')
+    expect(attachment.mimeType).toBe('text/markdown')
+    expect(attachment.size).toBe(Buffer.byteLength('# Remote Notes\nhello world\n', 'utf8'))
+    expect(attachment.uri).toMatch(/^file:\/\/.*\/outside-docs\/notes\.md$/)
+    expect(attachment.thumb).toBeNull()
+    expect(attachment.sent).toBeNull()
+
+    const record = store.get(attachment.id)
+    expect(record.hash).toBeNull()
+    expect(record.path).toBe((await store.resolve(record)).real)
+
+    const embedded = await sendAttachment(store, record, {
+      image: false,
+      audio: false,
+      embeddedContext: true,
+    })
+    expect(embedded.block).toEqual({
+      type: 'resource',
+      resource: {
+        uri: attachment.uri,
+        mimeType: 'text/markdown',
+        text: '# Remote Notes\nhello world\n',
+      },
+    })
+    expect(embedded.changes.sent).toBe('embedded')
+
+    const linked = await sendAttachment(store, record, null)
+    expect(linked.block).toEqual({
+      type: 'resource_link',
+      uri: attachment.uri,
+      name: 'notes.md',
+      mimeType: 'text/markdown',
+      size: attachment.size,
+    })
+    expect(linked.changes.sent).toBe('linked')
+
+    await store.release([attachment.id])
+    expect(() => store.get(attachment.id)).toThrow()
+    await store.flush()
+  })
+
+  it('attaches large files without reading their contents into memory and sends a resource_link', async () => {
+    const { root, store } = await makeStore()
+    const bigLog = path.join(root, 'server.log')
+    const payload = 'x'.repeat(300 * 1024)
+    await writeFile(bigLog, payload, 'utf8')
+
+    let readCalled = false
+    const attachment = await store.addFile(bigLog, process.platform, null, {
+      readFile: async () => {
+        readCalled = true
+        return Buffer.from(payload)
+      },
+    })
+    expect(readCalled).toBe(false)
+    expect(attachment.type).toBe('file')
+    expect(attachment.name).toBe('server.log')
+    expect(attachment.mimeType).toBe('text/plain')
+    expect(attachment.size).toBe(payload.length)
+
+    const sent = await sendAttachment(store, store.get(attachment.id), {
+      image: true,
+      audio: false,
+      embeddedContext: true,
+    })
+    expect(sent.block).toEqual({
+      type: 'resource_link',
+      uri: attachment.uri,
+      name: 'server.log',
+      mimeType: 'text/plain',
+      size: payload.length,
+    })
+    expect(sent.changes.sent).toBe('linked')
+    await store.flush()
+  })
+
+  it('attaches model images through the existing saved-bytes and thumbnail update pipeline', async () => {
+    const { root, store } = await makeStore()
+    const imgPath = path.join(root, 'screenshot.png')
+    await writeFile(imgPath, PNG_BYTES)
+
+    const initial = await store.addFile(imgPath, process.platform, null)
+    expect(initial.type).toBe('image')
+    expect(initial.name).toBe('screenshot.png')
+    expect(initial.mimeType).toBe('image/png')
+    expect(initial.size).toBe(PNG_BYTES.byteLength)
+    expect(initial.uri).toMatch(/^file:\/\/.*\/screenshot\.png$/)
+    expect(initial.thumb).toBeNull()
+
+    // Renderer reads the saved bytes to build a thumbnail and hands it back via attachments.update.
+    const readBack = await store.read(initial.id)
+    expect(readBack.mimeType).toBe('image/png')
+    expect(Buffer.from(readBack.bytes)).toEqual(PNG_BYTES)
+
+    const thumb = 'data:image/webp;base64,AAAA'
+    const updated = await store.update(initial.id, thumb, null)
+    expect(updated.thumb).toBe(thumb)
+    expect(updated.uri).toBe(initial.uri)
+
+    const sentImage = await sendAttachment(store, store.get(initial.id), {
+      image: true,
+      audio: false,
+      embeddedContext: true,
+    })
+    expect(sentImage.block).toEqual({
+      type: 'image',
+      mimeType: 'image/png',
+      data: PNG_BYTES.toString('base64'),
+      uri: initial.uri,
+    })
+    expect(sentImage.changes.sent).toBe('image')
+
+    // Non-image agents receive a link pointing to the original remote file URI.
+    const sentLink = await sendAttachment(store, store.get(initial.id), {
+      image: false,
+      audio: false,
+      embeddedContext: true,
+    })
+    expect(sentLink.block).toMatchObject({
+      type: 'resource_link',
+      uri: initial.uri,
+      name: 'screenshot.png',
+      mimeType: 'image/png',
+    })
+    await store.flush()
+  })
+
+  it('resolves symlinked files to their canonical target and falls back to file for mismatched image extensions', async () => {
+    const { root, store } = await makeStore()
+    const realFile = path.join(root, 'real-report.txt')
+    const linkFile = path.join(root, 'report-link.txt')
+    await writeFile(realFile, 'report body', 'utf8')
+    await symlink(realFile, linkFile)
+
+    const linked = await store.addFile(linkFile, process.platform, null)
+    expect(linked.type).toBe('file')
+    expect(linked.name).toBe('real-report.txt')
+    expect(linked.uri).toMatch(/\/real-report\.txt$/)
+
+    // A .png extension whose bytes are plain text does not get misclassified as an image.
+    const fakePng = path.join(root, 'not-really.png')
+    await writeFile(fakePng, 'plain text content', 'utf8')
+    const nonImage = await store.addFile(fakePng, process.platform, 'data:image/webp;base64,AAAA')
+    expect(nonImage.type).toBe('file')
+    expect(nonImage.mimeType).toBe('text/plain')
+    expect(nonImage.thumb).toBeNull()
+    await store.flush()
+  })
+
+  it('rejects relative paths, NUL bytes, missing files, broken symlinks, directories, and non-regular files', async () => {
+    const { root, store } = await makeStore()
+    const subdir = path.join(root, 'folder')
+    const dirLink = path.join(root, 'folder-link')
+    const brokenLink = path.join(root, 'broken-link')
+    const regular = path.join(root, 'ok.txt')
+    await mkdir(subdir, { recursive: true })
+    await symlink(subdir, dirLink)
+    await symlink(path.join(root, 'never-existed'), brokenLink)
+    await writeFile(regular, 'ok', 'utf8')
+
+    await expect(store.addFile('relative/notes.txt', process.platform, null)).rejects.toMatchObject(
+      { code: 'invalid_params' },
+    )
+    await expect(
+      store.addFile(path.join(root, 'bad\0file.txt'), process.platform, null),
+    ).rejects.toMatchObject({ code: 'invalid_params' })
+    await expect(
+      store.addFile(path.join(root, 'missing.txt'), process.platform, null),
+    ).rejects.toMatchObject({ code: 'not_found' })
+    await expect(store.addFile(brokenLink, process.platform, null)).rejects.toMatchObject({
+      code: 'not_found',
+    })
+    await expect(store.addFile(subdir, process.platform, null)).rejects.toMatchObject({
+      code: 'invalid_params',
+    })
+    await expect(store.addFile(dirLink, process.platform, null)).rejects.toMatchObject({
+      code: 'invalid_params',
+    })
+    await expect(
+      store.addFile(regular, process.platform, null, {
+        stat: async () => ({ isDirectory: () => false, isFile: () => false, size: 0 }),
+      }),
+    ).rejects.toMatchObject({ code: 'invalid_params' })
+    await store.flush()
+  })
+
+  it('surfaces permission errors as restricted when realpath, stat, open, or readFile fails with EACCES/EPERM', async () => {
+    const { root, store } = await makeStore()
+    const file = path.join(root, 'secret.txt')
+    await writeFile(file, 'top secret', 'utf8')
+
+    for (const errCode of ['EACCES', 'EPERM'] as const) {
+      const denied = Object.assign(new Error(`${errCode}: permission denied`), { code: errCode })
+      await expect(
+        store.addFile(file, process.platform, null, {
+          realpath: async () => {
+            throw denied
+          },
+        }),
+      ).rejects.toMatchObject({ code: 'restricted' })
+
+      await expect(
+        store.addFile(file, process.platform, null, {
+          stat: async () => {
+            throw denied
+          },
+        }),
+      ).rejects.toMatchObject({ code: 'restricted' })
+
+      await expect(
+        store.addFile(file, process.platform, null, {
+          open: async () => {
+            throw denied
+          },
+        }),
+      ).rejects.toMatchObject({ code: 'restricted' })
+
+      await expect(
+        store.addFile(file, process.platform, null, {
+          readFile: async () => {
+            throw denied
+          },
+        }),
+      ).rejects.toMatchObject({ code: 'restricted' })
+    }
+    await store.flush()
+  })
+})

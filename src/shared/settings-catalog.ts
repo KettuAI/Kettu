@@ -32,12 +32,14 @@ import {
   normalizeTrayIconColor,
   type UserFontRole,
   NEW_SESSION_LISTS,
+  NEW_SESSION_WORKSPACES,
   REMOTE_PREVENT_SLEEP_MODES,
   RUNNING_SENDS,
   THOUGHT_EXPAND_MODES,
   TOKEN_UNITS,
   TRAY_ICON_STYLES,
   ZOOM_LEVELS,
+  type AgentProxySettings,
   type SidebarPage,
   type ToolbarHideableItem,
   type SettingsFile,
@@ -857,6 +859,43 @@ const ENTRIES = {
     access: 'change',
     ...flag('thread', 'guidedQuestions', (file) => file.thread.guidedQuestions),
   },
+  'conversation.restore-prompt-on-cancel': {
+    section: 'conversation',
+    row: 'restore-prompt-on-cancel',
+    group: 'conversation.groups.composer',
+    name: 'conversation.restorePromptOnCancel.name',
+    description: 'conversation.restorePromptOnCancel.description',
+    keywords: 'conversation.restorePromptOnCancel.keywords',
+    part: 'desktop',
+    access: 'change',
+    ...flag('thread', 'restorePromptOnCancel', (file) => file.thread.restorePromptOnCancel),
+  },
+  'conversation.restore-attachments-on-cancel': {
+    section: 'conversation',
+    row: 'restore-attachments-on-cancel',
+    group: 'conversation.groups.composer',
+    name: 'conversation.restoreAttachmentsOnCancel.name',
+    description: 'conversation.restoreAttachmentsOnCancel.description',
+    keywords: 'conversation.restoreAttachmentsOnCancel.keywords',
+    part: 'desktop',
+    access: 'change',
+    ...flag(
+      'thread',
+      'restoreAttachmentsOnCancel',
+      (file) => file.thread.restoreAttachmentsOnCancel,
+    ),
+  },
+  'conversation.prompt-cache-expiry-notice': {
+    section: 'conversation',
+    row: 'prompt-cache-expiry-notice',
+    group: 'conversation.groups.composer',
+    name: 'conversation.promptCacheExpiryNotice.name',
+    description: 'conversation.promptCacheExpiryNotice.description',
+    keywords: 'conversation.promptCacheExpiryNotice.keywords',
+    part: 'desktop',
+    access: 'change',
+    ...flag('thread', 'promptCacheExpiryNotice', (file) => file.thread.promptCacheExpiryNotice),
+  },
   'conversation.auto-switch-account-on-limit': {
     section: 'conversation',
     row: 'auto-switch-account-on-limit',
@@ -1132,6 +1171,17 @@ const ENTRIES = {
     part: 'desktop',
     access: 'change',
     ...flag('appearance', 'sidebarHover', (file) => file.appearance.sidebarHover),
+  },
+  'appearance.sidebar-auto-follow': {
+    section: 'appearance',
+    row: 'sidebar-auto-follow',
+    group: 'appearance.groups.sidebar',
+    name: 'appearance.sidebarAutoFollow.name',
+    description: 'appearance.sidebarAutoFollow.description',
+    keywords: 'appearance.sidebarAutoFollow.keywords',
+    part: 'desktop',
+    access: 'change',
+    ...flag('appearance', 'sidebarAutoFollow', (file) => file.appearance.sidebarAutoFollow),
   },
   'appearance.close-side-panel-with-last-tab': {
     section: 'appearance',
@@ -2215,6 +2265,57 @@ const ENTRIES = {
     get: (file, item) => file.startModes[item as AgentId] ?? null,
     patch: (value, _, item) => ({ startModes: { [item as AgentId]: value as string | null } }),
   },
+  'agents.proxy': {
+    section: 'agents',
+    row: 'proxy',
+    name: 'agents.proxy.name',
+    description: 'agents.proxy.catalogDescription',
+    keywords: 'agents.proxy.keywords',
+    part: 'host',
+    access: 'ask',
+    warning: 'agentSettings.warning.agentProxy',
+    item: 'agent',
+    on: isAgent,
+    kind: 'text',
+    chars: 2048,
+    normalize: normalizeBrowserProxyCatalogValue,
+    check: (value) =>
+      value === 'follow' ||
+      value === 'direct' ||
+      (!hasCredentials(value) && checkCustomProxyUrl(value) === null),
+    valueLabel: (value) =>
+      value === 'follow'
+        ? 'agents.proxy.follow'
+        : value === 'direct'
+          ? 'agents.proxy.direct'
+          : null,
+    get: (file, item) => {
+      const proxy = item ? file.agentProxies?.[item as AgentId] : undefined
+      if (proxy?.mode === 'direct') return 'direct'
+      if (proxy?.mode === 'custom') return redactProxyCredentials(proxy.url)
+      return 'follow'
+    },
+    patch: (value, file, item): SettingsPatch => {
+      const agentId = item as AgentId
+      const normalized = normalizeBrowserProxyCatalogValue(typeof value === 'string' ? value : '')
+      if (normalized === 'follow') {
+        const next: AgentProxySettings = { mode: 'follow' }
+        return { agentProxies: { [agentId]: next } }
+      }
+      if (normalized === 'direct') {
+        const next: AgentProxySettings = { mode: 'direct' }
+        return { agentProxies: { [agentId]: next } }
+      }
+      const existing = file.agentProxies?.[agentId]
+      const noProxy = existing?.mode === 'custom' ? existing.noProxy : ''
+      const next: AgentProxySettings = {
+        mode: 'custom',
+        url: normalized,
+        noProxy,
+      }
+      return { agentProxies: { [agentId]: next } }
+    },
+  },
   'agents.kettu-mcp': {
     section: 'agents',
     row: 'mcp-servers',
@@ -2655,6 +2756,22 @@ const ENTRIES = {
     part: 'host',
     access: 'change',
     ...flag('git', 'backgroundFetch', (file) => file.git.backgroundFetch),
+  },
+  'git.new-session-workspace': {
+    section: 'git',
+    row: 'new-session-workspace',
+    group: 'git.groups.worktrees',
+    name: 'git.newSessionWorkspace.name',
+    description: 'git.newSessionWorkspace.description',
+    keywords: 'git.newSessionWorkspace.keywords',
+    part: 'host',
+    access: 'change',
+    ...pick(
+      'git',
+      'newSessionWorkspace',
+      (file) => file.git.newSessionWorkspace,
+      choices(NEW_SESSION_WORKSPACES, (mode) => `git.newSessionWorkspace.${mode}`),
+    ),
   },
   'git.worktree-root': {
     section: 'git',
@@ -3387,6 +3504,18 @@ const ENTRIES = {
     kind: 'list',
     access: 'read',
   },
+  'shortcuts.toggleWindow': {
+    section: 'shortcuts',
+    row: 'shortcut-toggleWindow',
+    group: 'shortcuts.groups.global',
+    name: 'shortcuts.items.toggleWindow.name',
+    description: 'shortcuts.items.toggleWindow.description',
+    keywords: 'shortcuts.items.toggleWindow.keywords',
+    part: 'desktop',
+    kind: 'info',
+    on: (ctx) => ctx.desktop,
+    get: (file) => file.shortcuts?.toggleWindow || null,
+  },
   'shortcuts.newSession': customShortcut('newSession'),
   'shortcuts.newSessionNoProject': customShortcut('newSessionNoProject'),
   'shortcuts.searchSessions': customShortcut('searchSessions'),
@@ -3647,12 +3776,16 @@ export function redactProxyCredentials(url: string): string {
 }
 
 /** 判断某条设置当前是否因包含凭据而被锁定（智能体不可直接改写）。 */
-export function lockedNow(id: SettingId, file: SettingsFile): boolean {
+export function lockedNow(id: SettingId, file: SettingsFile, item?: string | null): boolean {
   if (id === 'advanced.proxy') {
     return file.proxy.mode === 'custom' && hasCredentials(file.proxy.url)
   }
   if (id === 'browser.proxy') {
     return file.browser.proxy.mode === 'custom' && hasCredentials(file.browser.proxy.url)
+  }
+  if (id === 'agents.proxy' && item) {
+    const proxy = file.agentProxies?.[item as AgentId]
+    return proxy?.mode === 'custom' && hasCredentials(proxy.url)
   }
   return false
 }
@@ -3669,8 +3802,9 @@ function deepMerge(
   const out: Record<string, unknown> = { ...a }
   for (const [key, value] of Object.entries(b)) {
     const held = out[key]
-    // `browser.proxy` 是判别联合对象，切换模式时必须整体替换，禁止残留旧模式的 `url`/`noProxy`。
-    const replaceWhole = parentKey === 'browser' && key === 'proxy'
+    // Discriminated union proxy configs must replace whole so switching modes leaves no stale fields.
+    const replaceWhole =
+      (parentKey === 'browser' && key === 'proxy') || parentKey === 'agentProxies'
     out[key] =
       !replaceWhole && isRecord(held) && isRecord(value) ? deepMerge(held, value, key) : value
   }

@@ -7,6 +7,8 @@
 
 import { RUNTIME_VERSION } from '../artifact-capabilities'
 import type { ChangedPassage } from '../artifact-changes'
+import { imagePathOf, isImagePath } from '../artifact-document'
+import { artifactPathProblem } from '../artifact-files'
 
 /**
  * The most headings a layout report carries, and the most tracked blocks; the viewer drops the
@@ -25,6 +27,8 @@ export const DOC_KEPT_CHARS = 8000
 
 /** The most characters of code a copy carries; the message's own byte cap still applies. */
 export const DOC_COPY_CHARS = 60_000
+/** The most characters of Mermaid source a diagram preview report carries. */
+export const DOC_DIAGRAM_CHARS = 50_000
 /** The highest number a copy is told apart by. */
 const MAX_COPY_ID = 1_000_000_000
 
@@ -156,6 +160,10 @@ export type DocReport =
     }
   /** Code the viewer asks the window to put on the clipboard, which it cannot write itself. */
   | { t: 'copy'; id: number; text: string }
+  /** A Mermaid diagram the user asked to open larger in the window's viewer. */
+  | { t: 'diagram'; code: string }
+  /** An embedded document image under `images/` the user asked to open larger. */
+  | { t: 'image'; src: string; alt: string }
 
 /**
  * An agent writing the document: the section it holds, by its slug, or null for all of it, the
@@ -441,6 +449,21 @@ export function parseDocReport(value: unknown): DocReport | null {
       if (!isCopyId(value.id)) return null
       if (typeof value.text !== 'string' || value.text.length > DOC_COPY_CHARS) return null
       return { t: 'copy', id: value.id, text: value.text }
+    }
+    case 'diagram': {
+      if (typeof value.code !== 'string') return null
+      if (value.code.trim().length === 0 || value.code.length > DOC_DIAGRAM_CHARS) return null
+      return { t: 'diagram', code: value.code }
+    }
+    case 'image': {
+      if (typeof value.src !== 'string') return null
+      const normalized = imagePathOf(value.src)
+      if (!normalized || artifactPathProblem(normalized) !== null || !isImagePath(normalized)) {
+        return null
+      }
+      const alt = value.alt === undefined ? '' : text(value.alt, DOC_TEXT_CHARS)
+      if (alt === null) return null
+      return { t: 'image', src: normalized, alt }
     }
     default:
       return null

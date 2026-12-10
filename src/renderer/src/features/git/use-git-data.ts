@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { ChangedFile, CommitDetails, FileDiff } from '@shared/git'
+import type { ChangedFile, CommitDetails, FileDiff, StashEntry } from '@shared/git'
 import { BoundedMap } from '@renderer/lib/bounded-map'
 import { errorMessage, host } from '@renderer/lib/host'
 import { diffId, diffKey, useFilesStore } from '@renderer/stores/files'
@@ -203,6 +203,47 @@ export function useChanges(projectPath: string, enabled: boolean): Loaded<Change
     (updatedAt) => loadChanges(projectPath, updatedAt),
     projectPath,
   )
+}
+
+export interface StashListState extends Loaded<StashEntry[]> {
+  refresh: () => void
+}
+
+/** Loads the repository's stash stack while `enabled`, refreshing on status or stash writes. */
+export function useStashes(projectPath: string, enabled: boolean): StashListState {
+  const updatedAt = useGitStore((s) => s.status[projectPath]?.updatedAt ?? 0)
+  const stashRevision = useGitStore((s) => s.stashRevision[projectPath] ?? 0)
+  const [manualTick, setManualTick] = useState(0)
+  const [state, setState] = useState<Loaded<StashEntry[]> & { key: string }>({
+    data: null,
+    error: null,
+    key: projectPath,
+  })
+
+  useEffect(() => {
+    if (!enabled) return
+    let live = true
+    host('git.stashes', { projectPath }).then(
+      (data) => live && setState({ data, error: null, key: projectPath }),
+      (error: unknown) =>
+        live &&
+        setState((prev) => ({
+          data: prev.key === projectPath ? prev.data : null,
+          error: errorMessage(error),
+          key: projectPath,
+        })),
+    )
+    return () => {
+      live = false
+    }
+  }, [enabled, projectPath, updatedAt, stashRevision, manualTick])
+
+  const refresh = useCallback(() => {
+    setManualTick((n) => n + 1)
+  }, [])
+
+  if (state.key !== projectPath) return { data: null, error: null, refresh }
+  return { data: state.data, error: state.error, refresh }
 }
 
 const NO_DELETED: ReadonlySet<string> = new Set()

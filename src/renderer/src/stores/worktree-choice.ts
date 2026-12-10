@@ -1,16 +1,20 @@
 import { create } from 'zustand'
 import { branchProblem, fillBranchTemplate } from '@shared/branch-name'
+import type { WorkspaceWhere } from '@shared/worktree-workspace'
 
-// Whether New session starts the next session of a project in a new worktree, remembered per
-// project in localStorage under `worktree-choice`, with the base and branch name being picked.
+// New session's workspace choice (Local vs New worktree), branch base, and custom branch slug.
+// Per-project remembered choices stay in localStorage under `worktree-choice` for the `remember`
+// global policy; one-off composer switches live in `manual` until that draft sends.
 
 const KEY = 'worktree-choice'
 
-type Where = 'local' | 'worktree'
+type Where = WorkspaceWhere
 
 interface WorktreeChoiceStore {
-  /** Each project's last choice; a project not listed starts Local. */
-  where: Record<string, Where>
+  /** Each project's remembered choice in localStorage (used when global policy is 'remember'). */
+  remembered: Record<string, Where>
+  /** Explicit per-draft selection in the composer (highest precedence; cleared on submit). */
+  manual: Record<string, Where>
   /** The base picked for each project's next worktree; none means its current branch. */
   base: Record<string, string>
   /** What the user wrote for the next worktree's `{slug}`; null lets Kettu name it. */
@@ -40,7 +44,8 @@ function load(): Record<string, Where> {
 }
 
 export const useWorktreeChoice = create<WorktreeChoiceStore>(() => ({
-  where: load(),
+  remembered: load(),
+  manual: {},
   base: {},
   slug: null,
   template: {},
@@ -49,13 +54,63 @@ export const useWorktreeChoice = create<WorktreeChoiceStore>(() => ({
   defaultRepositories: {},
 }))
 
-export function chooseWhere(projectPath: string, where: Where): void {
-  useWorktreeChoice.setState((s) => ({ where: { ...s.where, [projectPath]: where } }))
-  try {
-    localStorage.setItem(KEY, JSON.stringify(useWorktreeChoice.getState().where))
-  } catch {
-    // Kept in memory for this window.
+/**
+ * Records an explicit manual workspace switch for the current draft. Persists into per-project
+ * localStorage only when `remember` is true (global policy is 'remember' and project follows it).
+ */
+export function chooseWhere(
+  projectPath: string,
+  where: Where,
+  options?: { remember?: boolean },
+): void {
+  const persist = options?.remember === true
+  useWorktreeChoice.setState((s) => ({
+    manual: { ...s.manual, [projectPath]: where },
+    ...(persist ? { remembered: { ...s.remembered, [projectPath]: where } } : {}),
+  }))
+  if (persist) {
+    try {
+      localStorage.setItem(KEY, JSON.stringify(useWorktreeChoice.getState().remembered))
+    } catch {
+      // Kept in memory for this window.
+    }
   }
+}
+
+/** Restores an explicit manual workspace choice (e.g. after a failed session start). */
+export function setManualWhere(projectPath: string, where: Where): void {
+  useWorktreeChoice.setState((s) => ({ manual: { ...s.manual, [projectPath]: where } }))
+}
+
+/**
+ * Clears the temporary per-draft manual workspace choice for `projectPath`. When `expected` is
+ * given, clears only if the stored value still matches it so concurrent edits are preserved.
+ */
+export function clearManualWhere(projectPath: string, expected?: Where | null): void {
+  useWorktreeChoice.setState((s) => {
+    const current = s.manual[projectPath]
+    if (current === undefined) return s
+    if (expected !== undefined && current !== expected) return s
+    const next = { ...s.manual }
+    delete next[projectPath]
+    return { manual: next }
+  })
+}
+
+/** Clears temporary manual workspace choices across a project's primary and secondary folders. */
+export function clearManualWhereForProject(projectPath: string, folders?: readonly string[]): void {
+  const targets = new Set<string>([projectPath, ...(folders ?? [])])
+  useWorktreeChoice.setState((s) => {
+    let changed = false
+    const next = { ...s.manual }
+    for (const target of targets) {
+      if (target in next) {
+        delete next[target]
+        changed = true
+      }
+    }
+    return changed ? { manual: next } : s
+  })
 }
 
 export function chooseBase(projectPath: string, base: string | null): void {
@@ -142,12 +197,13 @@ export function branchHold(
 /** What New session asks for a project: null to work in its folder. */
 export function worktreeRequest(
   projectPath: string,
+  where: Where,
   currentBranch: string | null,
   repositories?: readonly string[],
   baseRepoPath?: string | null,
 ): { base: string; branch?: string; repositories?: string[] } | null {
+  if (where !== 'worktree') return null
   const state = useWorktreeChoice.getState()
-  if (state.where[projectPath] !== 'worktree') return null
   // Before the project's status is read, its checked-out commit: a chosen worktree never quietly
   // becomes the project's folder.
   const baseKey = baseRepoPath ?? projectPath

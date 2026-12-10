@@ -104,9 +104,7 @@ function hasSessionTarget(sessionId: string | null): boolean {
     const projects = useProjectsStore.getState().projects
     return allPanes(view.layout).some(
       (pane) =>
-        pane.view.kind === 'new' &&
-        !pane.view.noProject &&
-        panelOf(pane.view, view.projectPath, projects) === sessionId,
+        pane.view.kind === 'new' && panelOf(pane.view, view.projectPath, projects) === sessionId,
     )
   }
   const summary = useSessionsStore.getState().byId[sessionId]

@@ -1,4 +1,6 @@
 import { useEffect, useLayoutEffect, useRef } from 'react'
+import { Cursor02Icon } from '@hugeicons/core-free-icons'
+import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import type { ControlPoint } from '@shared/control'
 import { Button } from '@renderer/components/ui/button'
@@ -8,6 +10,8 @@ import { attachHeldBubbleDismiss, type HeldBubbleEventHost } from './use-held-bu
 const EDGE = 8
 /** The bubble's gap from the click, for its tip. */
 const GAP = 14
+/** Minimum inset so the rotated caret never overlaps the bubble's rounded corners. */
+const TIP_INSET = 18
 
 /**
  * Where the user clicked while the agent used the surface: the click was held back, and Take over
@@ -53,9 +57,11 @@ export function HeldBubble({
     const half = element.offsetWidth / 2
     const room = surface.clientWidth
     const x = Math.min(Math.max(at.x, half + EDGE), Math.max(half + EDGE, room - half - EDGE))
+    const maxTip = Math.max(0, half - TIP_INSET)
+    const tip = Math.min(maxTip, Math.max(-maxTip, at.x - x))
     element.style.left = `${x}px`
     element.style.top = `${at.y}px`
-    element.style.setProperty('--ctl-bubble-tip', `${at.x - x}px`)
+    element.style.setProperty('--ctl-bubble-tip', `${tip}px`)
     element.toggleAttribute('data-below', at.y < element.offsetHeight + GAP + EDGE)
   }, [at.x, at.y])
 
@@ -71,13 +77,25 @@ export function HeldBubble({
   }, [canDismiss])
 
   return (
-    <span ref={bubble} role="status" className="ctl-bubble" data-leaving={leaving ? '' : undefined}>
+    <span
+      ref={bubble}
+      role="status"
+      className="ctl-bubble"
+      data-leaving={leaving ? '' : undefined}
+      data-readonly={readOnly ? '' : undefined}
+    >
       <span className="ctl-bubble__text">
         <b>{t('bubble.title', { agent: agentName, scope })}</b>
         <span>{readOnly ? t('bubble.hintReadOnly') : (hint ?? t('bubble.hint'))}</span>
       </span>
       {!readOnly && (
-        <Button size="dialog" onClick={onTakeOver}>
+        <Button
+          variant="ghost"
+          size="dialog"
+          className="ctl-action ctl-action--ink"
+          onClick={onTakeOver}
+        >
+          <HugeiconsIcon icon={Cursor02Icon} strokeWidth={1.9} aria-hidden className="size-3.5" />
           {t('actions.takeOver')}
         </Button>
       )}

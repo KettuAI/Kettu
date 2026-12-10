@@ -350,6 +350,10 @@ export function viewOf(task: TaskRecord, pullRequests: readonly string[] = []): 
     ...(task.stepModel !== undefined
       ? { stepModel: task.stepModel ? structuredClone(task.stepModel) : null }
       : {}),
+    ...(task.autoPool !== undefined
+      ? { autoPool: task.autoPool ? task.autoPool.map((c) => ({ ...c })) : null }
+      : {}),
+    ...(task.autoPoolSource !== undefined ? { autoPoolSource: task.autoPoolSource } : {}),
     ...(task.ignorePlanLimits !== undefined ? { ignorePlanLimits: task.ignorePlanLimits } : {}),
     ...(task.circuitBreaker !== undefined
       ? { circuitBreaker: task.circuitBreaker ? structuredClone(task.circuitBreaker) : null }

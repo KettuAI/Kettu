@@ -17,7 +17,9 @@ import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { bytes, runningFor } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
+import { isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
+import { openBotSpaceFile } from '@renderer/stores/bot-panel'
 import { useBotsStore } from '@renderer/stores/bots'
 import { openBot } from '@renderer/stores/view'
 import { Markdown } from '../markdown'
@@ -103,10 +105,17 @@ export function HandoffResultCard({
   const sender = useBotsStore(
     (s) => Object.values(s.byId).find((item) => botChatOfSession(item, sessionId) !== null)?.name,
   )
+  const home = useBotsStore((s) => s.homes?.[handoff.botId] ?? null)
   const revealWorkspace = useBotsStore((s) => s.revealWorkspace)
+  const canReveal = !isWeb && home === null
   const name = bot?.name ?? handoff.name
   const failed = handoff.status === 'failed'
-  const reveal = (file: FromHandoffFile) => {
+  const openHandoffFile = (file: FromHandoffFile) => {
+    if (!canReveal) {
+      openBot(handoff.botId)
+      openBotSpaceFile(handoff.botId, file.path)
+      return
+    }
     revealWorkspace(handoff.botId, file.path)
       .then((done) => {
         if (!done.ok) toast(t('handoff.revealFailed'), undefined, { tone: 'warning' })
@@ -152,8 +161,8 @@ export function HandoffResultCard({
               key={file.path}
               type="button"
               className="ks-botfile"
-              title={t('handoff.revealFile', { name: file.name })}
-              onClick={() => reveal(file)}
+              title={canReveal ? t('handoff.revealFile', { name: file.name }) : file.name}
+              onClick={() => openHandoffFile(file)}
             >
               <span className="ks-botfile__ic" aria-hidden>
                 <Glyph icon={IMAGE.test(file.name) ? Image01Icon : File02Icon} size={13} />

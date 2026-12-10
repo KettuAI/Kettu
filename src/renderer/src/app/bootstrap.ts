@@ -140,7 +140,13 @@ import {
   fleetHostOpened,
   initFleetUpdates,
 } from '@renderer/stores/fleet-updates'
-import { initHosts, loadHosts, otherHosts, useHostsStore } from '@renderer/stores/hosts'
+import {
+  initHosts,
+  loadHosts,
+  otherHosts,
+  resolveHostLabel,
+  useHostsStore,
+} from '@renderer/stores/hosts'
 import { receiveProvidersChanged } from '@renderer/stores/providers'
 import { initRemote } from '@renderer/stores/remote'
 import { initRemoteDataServices } from '@renderer/stores/remote-data-services'
@@ -815,21 +821,27 @@ export function bootstrap(): Promise<unknown> {
       if (waitingSessions.size > 0 && state.status !== previous.status) {
         closeUnlistedPanes(waitingSessions)
       }
-      if (state.status !== null && previous.status !== null) {
-        const selfNameChanged = state.status.self.name !== previous.status.self.name
+      if (state.status !== null) {
+        const selfNameChanged =
+          previous.status === null || state.status.self.name !== previous.status.self.name
         const remoteNamesChanged =
+          previous.status !== null &&
           remoteHostNamesKey(state.status.hosts) !== remoteHostNamesKey(previous.status.hosts)
-        if (selfNameChanged || remoteNamesChanged) {
+        const initialHostsLoaded = previous.status === null && (state.status.hosts?.length ?? 0) > 0
+        if (selfNameChanged || remoteNamesChanged || initialHostsLoaded) {
           const bots = useBotsStore.getState()
-          if (bots.targets.length > 0 && bots.targetsHome === null) {
+          if (bots.targets.length > 0) {
+            const home = bots.targetsHome
             const names = new Map<string | null, string>()
-            const selfName = state.status.self.name.trim()
-            if (selfName) names.set(null, selfName)
-            for (const known of state.status.hosts ?? []) {
-              names.set(known.id, hostDisplayName(known))
+            for (const target of bots.targets) {
+              const resolved = resolveHostLabel(target.hostId, target.name, {
+                homeHostId: home,
+                state,
+              })
+              if (resolved) names.set(target.hostId, resolved)
             }
-            bots.syncTargetNames(null, names)
-            if (remoteNamesChanged) void bots.refreshTargets(null)
+            bots.syncTargetNames(home, names)
+            if (remoteNamesChanged && home === null) void bots.refreshTargets(null)
           }
         }
       }

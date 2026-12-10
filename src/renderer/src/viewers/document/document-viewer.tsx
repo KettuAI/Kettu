@@ -22,13 +22,16 @@ import {
 import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { blockTag, blockWords, plainWords } from '@shared/artifact-document-anchors'
+import { imagePathOf, isImagePath } from '@shared/artifact-document'
 import { documentSections } from '@shared/artifact-changes'
 import { MESSAGE_BYTES } from '@shared/artifact-runtime/page-messages'
 import {
+  DOC_DIAGRAM_CHARS,
   DOC_HEADINGS,
   DOC_KEPT_CHARS,
   DOC_PLACES,
   DOC_QUOTE_CHARS,
+  DOC_TEXT_CHARS,
   type DocAsk,
   type DocHeading,
   type DocKept,
@@ -155,6 +158,7 @@ function drawDiagram(code: string, into: HTMLElement): void {
       const picture = document.createElement('img')
       picture.src = result.url
       picture.alt = ''
+      picture.draggable = false
       picture.style.maxWidth = `${result.width}px`
       into.replaceChildren(picture)
       into.dataset.state = 'drawn'
@@ -277,6 +281,8 @@ interface Run {
 // outside React, set by the viewer's effects.
 const live: {
   editor: Editor | null
+  driven: boolean
+  mode: 'view' | 'comment' | 'edit'
   typable: boolean
   base: Base | null
   typed: () => void
@@ -284,6 +290,8 @@ const live: {
   field: (field: Field | null) => void
 } = {
   editor: null,
+  driven: false,
+  mode: 'view',
   typable: false,
   base: null,
   typed: () => {},
@@ -378,9 +386,12 @@ export function DocumentViewer({ config, view }: { config: ViewerConfig; view: V
   const [tick, setTick] = useState(0)
 
   const label = useCallback((command: BlockCommand) => t(`document.blocks.${command}`), [t])
+  const driven = state !== null
   useEffect(() => {
+    live.driven = driven
+    live.mode = mode
     live.typable = typable
-  }, [typable])
+  }, [driven, mode, typable])
   useEffect(() => {
     live.field = setField
   }, [])
@@ -422,7 +433,36 @@ export function DocumentViewer({ config, view }: { config: ViewerConfig; view: V
         copiedLabel: t('document.code.copied'),
         write: copyThroughWindow,
       }),
-      pictures(drawDiagram, () => document.documentElement.dataset.theme ?? 'light'),
+      pictures(drawDiagram, () => document.documentElement.dataset.theme ?? 'light', {
+        openDiagram: {
+          label: t('document.diagram.openLarger'),
+          editLabel: t('document.diagram.editSource'),
+          canClick: () => live.driven && live.mode !== 'comment',
+          onOpen: (code) => {
+            if (!live.driven) return
+            const trimmed = code.trim()
+            if (!trimmed || code.length > DOC_DIAGRAM_CHARS) return
+            const doc: DocReport = { t: 'diagram', code }
+            if (new TextEncoder().encode(JSON.stringify(doc)).length > REPORT_BYTES) return
+            report(doc)
+          },
+        },
+        openImage: {
+          label: t('document.diagram.openLarger'),
+          canSingleClick: () => live.driven && live.mode === 'view',
+          canDoubleClick: () => live.driven && live.mode !== 'comment',
+          onOpen: (src, alt) => {
+            if (!live.driven) return
+            const normalized = imagePathOf(src)
+            if (!normalized || !isImagePath(normalized)) return
+            report({
+              t: 'image',
+              src: normalized,
+              alt: Array.from(alt).slice(0, DOC_TEXT_CHARS).join(''),
+            })
+          },
+        },
+      }),
       slashMenu(ui, label),
       Extension.create({
         name: 'kdKeys',
@@ -624,6 +664,17 @@ export function DocumentViewer({ config, view }: { config: ViewerConfig; view: V
   }, [theme, editor])
   useLayoutEffect(() => {
     document.documentElement.toggleAttribute('data-embed', embed)
+  }, [embed])
+  useEffect(() => {
+    if (!embed) return
+    // Embedded sheets are scrolled by the host window; keep the frame's own viewport pinned at 0,0
+    // in case drag-selection tries to scroll it internally.
+    const pin = () => {
+      if (window.scrollX !== 0 || window.scrollY !== 0) window.scrollTo(0, 0)
+    }
+    pin()
+    window.addEventListener('scroll', pin, { passive: true })
+    return () => window.removeEventListener('scroll', pin)
   }, [embed])
   useLayoutEffect(() => {
     document.documentElement.toggleAttribute('data-print', view === 'print')
@@ -888,7 +939,24 @@ export function DocumentViewer({ config, view }: { config: ViewerConfig; view: V
     const { from, to, empty } = editor.state.selection
     if (typable) {
       const block = blockAt(topIndex(editor, from))
-      const coords = editor.view.coordsAtPos(editor.state.selection.head)
+      let caretBox: ReturnType<typeof docBox> | null = null
+      // Report caret coordinates only for a collapsed caret; non-empty drag selections must not
+      // trigger host caret-following scroll jumps, and hidden nodes can throw or yield a 0x0 box.
+      if (empty && block) {
+        try {
+          const coords = editor.view.coordsAtPos(editor.state.selection.head)
+          if (coords.bottom > coords.top || coords.left > 0 || coords.top > 0) {
+            caretBox = docBox({
+              left: coords.left,
+              top: coords.top,
+              width: 1,
+              height: Math.max(1, coords.bottom - coords.top),
+            })
+          }
+        } catch {
+          caretBox = null
+        }
+      }
       const format: DocReport = {
         t: 'format',
         block: caretBlock(editor),
@@ -896,17 +964,7 @@ export function DocumentViewer({ config, view }: { config: ViewerConfig; view: V
         table: editor.isActive('table'),
         undo: editor.can().undo(),
         redo: editor.can().redo(),
-        caret: block
-          ? {
-              ...block,
-              box: docBox({
-                left: coords.left,
-                top: coords.top,
-                width: 1,
-                height: coords.bottom - coords.top,
-              }),
-            }
-          : null,
+        caret: block && caretBox ? { ...block, box: caretBox } : null,
       }
       const json = JSON.stringify(format)
       if (json !== lastFormat.current) {
@@ -919,7 +977,14 @@ export function DocumentViewer({ config, view }: { config: ViewerConfig; view: V
       : editor.state.doc.textBetween(from, to, ' ').replace(/\s+/g, ' ').trim()
     const range = window.getSelection()?.rangeCount ? window.getSelection()!.getRangeAt(0) : null
     const block = quote ? blockAt(topIndex(editor, from)) : null
-    if (!quote || !range || !block) {
+    const rawRect = range ? range.getBoundingClientRect() : null
+    const rect =
+      rawRect && (rawRect.width > 0 || rawRect.height > 0)
+        ? rawRect
+        : ((range
+            ? Array.from(range.getClientRects()).find((r) => r.width > 0 || r.height > 0)
+            : null) ?? null)
+    if (!quote || !rect || !block) {
       if (selected.current) report({ t: 'select', at: null })
       selected.current = false
       return
@@ -929,7 +994,7 @@ export function DocumentViewer({ config, view }: { config: ViewerConfig; view: V
       t: 'select',
       ...block,
       quote: Array.from(quote).slice(0, DOC_QUOTE_CHARS).join(''),
-      box: docBox(range.getBoundingClientRect()),
+      box: docBox(rect),
     })
   }, [state, editor, typable, blockAt])
   const readRef = useRef(readSelection)
@@ -970,8 +1035,8 @@ export function DocumentViewer({ config, view }: { config: ViewerConfig; view: V
   const onClick = (event: React.MouseEvent): void => {
     if (!state || mode !== 'comment' || !editor) return
     const target = event.target as Element
-    // A code block's copy button copies; it does not pick the block.
-    if (target.closest('.kd-code-copy')) return
+    // A code block's copy button and diagram actions handle their own clicks; they do not pick the block.
+    if (target.closest('.kd-code-copy, .kd-diagram-btn')) return
     if (target.closest('a')) event.preventDefault()
     let index: number
     try {

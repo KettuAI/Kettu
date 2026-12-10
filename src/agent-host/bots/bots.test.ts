@@ -1341,12 +1341,21 @@ describe('BotManager & BotTools', () => {
     )
     expect(await readFile(path.join(outsideDir, 'secret.txt'), 'utf8')).toBe('TOP_SECRET')
 
-    // 4. workspaceReveal: folders and files told apart; { ok: false } without a callback.
+    // 4. workspaceReveal: folders and files told apart; { ok: false } without a callback or for remote callers.
     expect(await manager.revealWorkspace(bot.id)).toEqual({ ok: true })
     expect(revealed.at(-1)?.isDirectory).toBe(true)
     expect(await manager.revealWorkspace(bot.id, 'notes.md')).toEqual({ ok: true })
     expect(revealed.at(-1)?.isDirectory).toBe(false)
     expect(revealed.at(-1)?.targetPath).toMatch(/notes\.md$/)
+
+    const beforeRemoteCount = revealed.length
+    expect(await manager.revealWorkspace(bot.id, 'notes.md', { remote: true })).toEqual({
+      ok: false,
+    })
+    expect(revealed).toHaveLength(beforeRemoteCount)
+    await expect(manager.revealWorkspace(bot.id, '../bot.json', { remote: true })).rejects.toThrow(
+      /workspace|"\.\."/i,
+    )
 
     const headlessManager = new BotManager({
       userDataPath: tmpDir,
@@ -1363,6 +1372,107 @@ describe('BotManager & BotTools', () => {
       expect(await headlessManager.revealWorkspace(bot.id)).toEqual({ ok: false })
     } finally {
       await headlessManager.dispose()
+    }
+
+    // 4b. workspaceRead media grants (local) vs mediaFile descriptors (paired remote device).
+    const { MediaService } = await import('../media')
+    const grantedRecords: { token: string; path: string; mimeType: string }[] = []
+    const mediaService = new MediaService({
+      platform: 'darwin',
+      homeDir: tmpDir,
+      names: async () => false,
+      grant: (record) => grantedRecords.push(record),
+    })
+    const validPng = Buffer.from([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
+      0x52, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x03,
+    ])
+    const validSvg = '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"></svg>'
+    const validPdf = '%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF\n'
+    await writeFile(path.join(workspaceRoot, 'inbox', 'real.png'), validPng)
+    await writeFile(path.join(workspaceRoot, 'notes', 'diagram.svg'), validSvg, 'utf8')
+    await writeFile(path.join(workspaceRoot, 'notes', 'report.pdf'), validPdf, 'latin1')
+
+    const mediaManager = new BotManager({
+      userDataPath: tmpDir,
+      platform: 'darwin',
+      hostName: () => 'MediaHost',
+      settings: () => settings,
+      projects: () => [],
+      agents: () => [],
+      sessions: sessions.bridge,
+      media: (real, info) => mediaService.grantFile(real, info, null, true),
+      describeMedia: (real, info) => mediaService.describe(real, info, true),
+      emit: () => {},
+      log: () => {},
+    })
+    try {
+      const localPng = await mediaManager.readWorkspaceFile(bot.id, 'inbox/real.png', false)
+      expect(localPng).toMatchObject({
+        path: 'inbox/real.png',
+        content: '',
+        binary: true,
+        truncated: false,
+        workspacePath: canonicalWorkspace,
+        media: {
+          kind: 'image',
+          mimeType: 'image/png',
+          width: 2,
+          height: 3,
+          size: validPng.length,
+        },
+      })
+      expect('media' in localPng && localPng.media?.url).toMatch(
+        /^kettu-media:\/\/[a-z2-7]{26}\/real\.png\?v=\d+$/,
+      )
+      expect(grantedRecords).toHaveLength(1)
+
+      const localSvg = await mediaManager.readWorkspaceFile(bot.id, 'notes/diagram.svg', false)
+      expect(localSvg).toMatchObject({
+        path: 'notes/diagram.svg',
+        binary: true,
+        workspacePath: canonicalWorkspace,
+        media: { kind: 'image', mimeType: 'image/svg+xml' },
+      })
+
+      const localPdf = await mediaManager.readWorkspaceFile(bot.id, 'notes/report.pdf', false)
+      expect(localPdf).toMatchObject({
+        path: 'notes/report.pdf',
+        binary: true,
+        workspacePath: canonicalWorkspace,
+        media: { kind: 'document', mimeType: 'application/pdf' },
+      })
+
+      // Paired remote device gets `mediaFile` descriptor without registering any local main grant.
+      const grantsBeforeRemote = grantedRecords.length
+      const remotePng = await mediaManager.readWorkspaceFile(bot.id, 'inbox/real.png', true)
+      expect(remotePng).toMatchObject({
+        path: 'inbox/real.png',
+        content: '',
+        binary: true,
+        truncated: false,
+        workspacePath: canonicalWorkspace,
+        mediaFile: {
+          name: 'real.png',
+          kind: 'image',
+          mimeType: 'image/png',
+          width: 2,
+          height: 3,
+        },
+      })
+      expect('media' in remotePng).toBe(false)
+      expect(grantedRecords).toHaveLength(grantsBeforeRemote)
+
+      // Fake 4-byte PNG still falls back to binary without media grant.
+      const fakePng = await mediaManager.readWorkspaceFile(bot.id, 'photo.png', false)
+      expect(fakePng).toMatchObject({
+        path: 'photo.png',
+        binary: true,
+        workspacePath: canonicalWorkspace,
+      })
+      expect('media' in fakePng).toBe(false)
+    } finally {
+      await mediaManager.dispose()
     }
 
     // 5. workspaceClean: removing a link leaves its target alone; removing a file or emptying the
@@ -3134,6 +3244,131 @@ describe('BotManager & BotTools', () => {
       expect(await start(path.join(base, 'missing'))).toMatchObject({ ok: false })
       expect(await start('/etc')).toMatchObject({ ok: false })
       expect(cards.length).toBe(asked)
+    } finally {
+      await mgr.dispose()
+    }
+  })
+
+  it('dispatches workspace and own-workspace-path ops requests into Bot space without attaching to unrelated sidebar projects (#5016)', async () => {
+    const base = await realpath(tmpDir)
+    const userDataPath = path.join(base, 'ops-data')
+    const firstProject = path.join(base, 'first-sidebar-project')
+    const secondProject = path.join(base, 'second-project')
+    await mkdir(firstProject, { recursive: true })
+    await mkdir(secondProject, { recursive: true })
+    const projects: Project[] = [
+      { path: firstProject, name: 'first-sidebar-project', missing: false, lastOpenedAt: 2 },
+      { path: secondProject, name: 'second-project', missing: false, lastOpenedAt: 1 },
+    ]
+    const mgr = new BotManager({
+      userDataPath,
+      platform: 'darwin',
+      hostName: () => 'Test Mac',
+      settings: () => settings,
+      projects: () => projects,
+      agents: () => [fakeAgent('claude-code', 'Claude Code', true)],
+      sessions: sessions.bridge,
+      remote: async (): Promise<BotRemoteAnswer> => ({ ok: true, data: [] }),
+      emit: (event) => events.push(event),
+      log: () => {},
+      reportDebounceMs: 10,
+    })
+    try {
+      await mgr.load()
+      const bot = await mgr.create({
+        name: 'Ops Assistant',
+        handle: 'ops',
+        agentId: 'claude-code',
+        grants: [
+          { kind: 'project', hostId: null, path: firstProject, level: 'commands' },
+          { kind: 'project', hostId: null, path: secondProject, level: 'commands' },
+        ],
+      })
+      const peerBot = await mgr.create({
+        name: 'Peer Bot',
+        handle: 'peer',
+        agentId: 'claude-code',
+        grants: [],
+      })
+      const sent = await mgr.sendMain({ botId: bot.id, text: 'Check docker containers on prod' })
+      const mainSessionId = sent.sessionId
+      const ownWorkspace = path.join(userDataPath, 'bots', bot.id, 'workspace')
+      const peerWorkspace = path.join(userDataPath, 'bots', peerBot.id, 'workspace')
+      await mkdir(peerWorkspace, { recursive: true })
+      const ask = vi.fn(async () => ({
+        kind: 'not_granted' as const,
+        message: 'should not prompt for Bot workspace',
+        waiting: false,
+      }))
+
+      // 1. Explicit workspace: true runs in Bot workspace with registerProject: false and no grant card.
+      const viaWorkspaceFlag = await mgr.dispatchAsking(
+        {
+          botId: bot.id,
+          targetHostId: null,
+          projectPath: '',
+          workspace: true,
+          title: 'Docker health check',
+          prompt: 'Inspect Docker containers via SSH',
+          source: { kind: 'main', sessionId: mainSessionId, hostId: null },
+        },
+        mainSessionId,
+        ask,
+      )
+      expect(viaWorkspaceFlag.ok).toBe(true)
+      if (viaWorkspaceFlag.ok) {
+        expect(viaWorkspaceFlag.request.workspace).toBe(true)
+        expect(viaWorkspaceFlag.request.projectPath).toBe(ownWorkspace)
+        expect(viaWorkspaceFlag.request.projectPath).not.toBe(firstProject)
+        expect(viaWorkspaceFlag.request.worktree).toBe(false)
+      }
+      expect(ask).not.toHaveBeenCalled()
+      expect(sessions.bridge.createWorkSession).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          projectPath: ownWorkspace,
+          registerProject: false,
+        }),
+      )
+
+      // 2. Passing the Bot's own workspace directory path as projectPath also routes to workspace without prompting.
+      const viaOwnPath = await mgr.dispatchAsking(
+        {
+          botId: bot.id,
+          targetHostId: null,
+          projectPath: ownWorkspace,
+          title: 'SSH log sweep',
+          prompt: 'Collect container logs via SSH',
+          source: { kind: 'main', sessionId: mainSessionId, hostId: null },
+        },
+        mainSessionId,
+        ask,
+      )
+      expect(viaOwnPath.ok).toBe(true)
+      if (viaOwnPath.ok) {
+        expect(viaOwnPath.request.workspace).toBe(true)
+        expect(viaOwnPath.request.projectPath).toBe(ownWorkspace)
+      }
+      expect(ask).not.toHaveBeenCalled()
+
+      // 3. Passing another Bot's workspace path stays refused (preserves Bot isolation).
+      const viaPeerPath = await mgr.dispatchAsking(
+        {
+          botId: bot.id,
+          targetHostId: null,
+          projectPath: peerWorkspace,
+          title: 'Cross-bot probe',
+          prompt: 'Should fail',
+          source: { kind: 'main', sessionId: mainSessionId, hostId: null },
+        },
+        mainSessionId,
+        ask,
+      )
+      expect(viaPeerPath.ok).toBe(false)
+
+      // 4. Main context preamble explicitly guides non-project tasks to omit project / pass null.
+      const preamble = (await mgr.mainContextPreamble(bot.id, mainSessionId)) ?? ''
+      expect(preamble).toContain('project: null')
+      expect(preamble).toMatch(/unrelated project/i)
     } finally {
       await mgr.dispose()
     }
@@ -9978,6 +10213,382 @@ describe('Bot 半失效任务自愈、中断恢复、原会话丢失与重试状
     } finally {
       await manager.dispose()
       await rm(dir, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('Bot cross-agent model fallback guard (#5092)', () => {
+  it('guards bot.model fallback on cross-agent project, remote, workspace, and chat starts', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-bot-model-guard-'))
+    const userDataDir = path.join(dir, 'user-data')
+    const homeDir = path.join(dir, 'home')
+    await mkdir(userDataDir, { recursive: true })
+    await mkdir(homeDir, { recursive: true })
+
+    const sessions = makeFakeSessionBridge()
+    const remoteCalls: BotRemoteCall[] = []
+    let remoteSeq = 1
+    const manager = new BotManager({
+      userDataPath: userDataDir,
+      platform: 'darwin',
+      homeDir,
+      hostName: () => 'My Mac',
+      settings: () => makeHostSettings({ bots: { maxConcurrent: 20, allowAgentHandoff: true } }),
+      sessions: sessions.bridge,
+      agents: () => [
+        fakeAgent('claude-code', 'Claude Code', true),
+        fakeAgent('codex', 'Codex', true),
+      ],
+      projects: () => [{ path: '/Users/dev/app', name: 'app', missing: false, lastOpenedAt: 0 }],
+      remote: async (call) => {
+        remoteCalls.push(call)
+        if (call.kind === 'list_targets') {
+          return {
+            ok: true,
+            data: [
+              {
+                hostId: 'host-linux',
+                name: 'Linux Box',
+                platform: 'linux',
+                online: true,
+                self: false,
+                projects: [{ path: '/srv/api', name: 'api' }],
+                agents: [
+                  { id: 'claude-code', name: 'Claude Code', ready: true, mcp: true },
+                  { id: 'codex', name: 'Codex', ready: true, mcp: true },
+                ],
+                load: { cpuPct: null, memPct: null, workingSessions: 0 },
+              },
+            ] satisfies BotHostTarget[],
+          }
+        }
+        if (call.kind === 'dispatch_session') {
+          return { ok: true, data: { sessionId: `remote-work-${remoteSeq++}`, branch: 'feat/r' } }
+        }
+        return { ok: true, data: null }
+      },
+      emit: () => {},
+      log: () => {},
+    })
+    try {
+      await manager.load()
+      const bot = await manager.create({
+        name: 'ClaudeBot',
+        handle: 'claudebot',
+        agentId: 'claude-code',
+        model: 'claude-opus-4-6',
+        effort: 'high',
+        grants: [
+          { kind: 'project', hostId: null, path: '/Users/dev/app', level: 'commands' },
+          { kind: 'project', hostId: 'host-linux', path: '/srv/api', level: 'commands' },
+        ],
+      })
+
+      // 1. Project-bound cross-agent dispatch with omitted model/effort does not leak bot.model/bot.effort.
+      const crossProject = await manager.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '/Users/dev/app',
+        title: 'Cross-agent project',
+        prompt: 'Inspect project with Codex',
+        agentId: 'codex',
+      })
+      expect(crossProject.agentId).toBe('codex')
+      expect(crossProject.model).toBeNull()
+      expect(crossProject.effort).toBeUndefined()
+      const crossProjectCall = vi.mocked(sessions.bridge.createWorkSession).mock.calls.at(-1)?.[0]
+      expect(crossProjectCall).toMatchObject({ agentId: 'codex', model: null })
+      expect(crossProjectCall?.effort).toBeUndefined()
+
+      // 2. Remote project-bound cross-agent dispatch also guards bot.model/bot.effort.
+      const crossRemote = await manager.dispatch({
+        botId: bot.id,
+        targetHostId: 'host-linux',
+        projectPath: '/srv/api',
+        title: 'Cross-agent remote',
+        prompt: 'Inspect remote repo with Codex',
+        agentId: 'codex',
+      })
+      expect(crossRemote.agentId).toBe('codex')
+      expect(crossRemote.model).toBeNull()
+      expect(crossRemote.effort).toBeUndefined()
+      const crossRemoteCall = remoteCalls.find(
+        (c): c is Extract<BotRemoteCall, { kind: 'dispatch_session' }> =>
+          c.kind === 'dispatch_session' && c.title === 'Cross-agent remote',
+      )
+      expect(crossRemoteCall).toMatchObject({ agentId: 'codex', model: null })
+      expect(crossRemoteCall?.effort).toBeUndefined()
+
+      // 3. Project-bound cross-agent dispatch honors explicit model and effort.
+      const crossProjectExplicit = await manager.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '/Users/dev/app',
+        title: 'Cross-agent explicit',
+        prompt: 'Inspect with explicit model',
+        agentId: 'codex',
+        model: '  gpt-5.4  ',
+        effort: 'xhigh',
+      })
+      expect(crossProjectExplicit.model).toBe('gpt-5.4')
+      expect(crossProjectExplicit.effort).toBe('xhigh')
+      expect(vi.mocked(sessions.bridge.createWorkSession).mock.calls.at(-1)?.[0]).toMatchObject({
+        agentId: 'codex',
+        model: 'gpt-5.4',
+        effort: 'xhigh',
+      })
+
+      // 4. Project-bound same-agent dispatch preserves bot.model/bot.effort when omitted,
+      //    and respects explicit null or blank string without falling back.
+      const sameProject = await manager.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '/Users/dev/app',
+        title: 'Same-agent default',
+        prompt: 'Inspect with default agent',
+      })
+      expect(sameProject.agentId).toBe('claude-code')
+      expect(sameProject.model).toBe('claude-opus-4-6')
+      expect(sameProject.effort).toBe('high')
+      expect(vi.mocked(sessions.bridge.createWorkSession).mock.calls.at(-1)?.[0]).toMatchObject({
+        agentId: 'claude-code',
+        model: 'claude-opus-4-6',
+        effort: 'high',
+      })
+
+      const sameProjectNull = await manager.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '/Users/dev/app',
+        title: 'Same-agent explicit null',
+        prompt: 'Use harness default model',
+        agentId: 'claude-code',
+        model: null,
+        effort: null,
+      })
+      expect(sameProjectNull.model).toBeNull()
+      expect(sameProjectNull.effort).toBeUndefined()
+      expect(vi.mocked(sessions.bridge.createWorkSession).mock.calls.at(-1)?.[0]).toMatchObject({
+        agentId: 'claude-code',
+        model: null,
+      })
+
+      const sameProjectBlank = await manager.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '/Users/dev/app',
+        title: 'Same-agent blank model',
+        prompt: 'Blank model string clears fallback',
+        model: '   ',
+        effort: '   ',
+      })
+      expect(sameProjectBlank.model).toBeNull()
+      expect(sameProjectBlank.effort).toBeUndefined()
+      expect(vi.mocked(sessions.bridge.createWorkSession).mock.calls.at(-1)?.[0]).toMatchObject({
+        agentId: 'claude-code',
+        model: null,
+      })
+
+      // 5. Workspace cross-agent dispatch with omitted model/effort does not leak bot.model/bot.effort.
+      const crossWorkspace = await manager.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '',
+        workspace: true,
+        title: 'Cross-agent workspace',
+        prompt: 'Work in Bot folder with Codex',
+        agentId: 'codex',
+      })
+      expect(crossWorkspace.agentId).toBe('codex')
+      expect(crossWorkspace.model).toBeNull()
+      expect(crossWorkspace.effort).toBeUndefined()
+      const crossWorkspaceCall = vi.mocked(sessions.bridge.createWorkSession).mock.calls.at(-1)?.[0]
+      expect(crossWorkspaceCall).toMatchObject({ agentId: 'codex', model: null })
+      expect(crossWorkspaceCall?.effort).toBeUndefined()
+
+      // 6. Workspace cross-agent dispatch honors explicit model and effort.
+      const crossWorkspaceExplicit = await manager.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '',
+        workspace: true,
+        title: 'Cross-agent workspace explicit',
+        prompt: 'Work in Bot folder with explicit Codex model',
+        agentId: 'codex',
+        model: 'gpt-5.4',
+        effort: 'medium',
+      })
+      expect(crossWorkspaceExplicit.model).toBe('gpt-5.4')
+      expect(crossWorkspaceExplicit.effort).toBe('medium')
+      expect(vi.mocked(sessions.bridge.createWorkSession).mock.calls.at(-1)?.[0]).toMatchObject({
+        agentId: 'codex',
+        model: 'gpt-5.4',
+        effort: 'medium',
+      })
+
+      // 7. Workspace same-agent dispatch preserves bot.model/bot.effort when omitted, and
+      //    normalizes explicit null/blank string to null.
+      const sameWorkspace = await manager.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '',
+        workspace: true,
+        title: 'Same-agent workspace',
+        prompt: 'Work in Bot folder with default agent',
+      })
+      expect(sameWorkspace.agentId).toBe('claude-code')
+      expect(sameWorkspace.model).toBe('claude-opus-4-6')
+      expect(sameWorkspace.effort).toBe('high')
+      expect(vi.mocked(sessions.bridge.createWorkSession).mock.calls.at(-1)?.[0]).toMatchObject({
+        agentId: 'claude-code',
+        model: 'claude-opus-4-6',
+        effort: 'high',
+      })
+
+      const sameWorkspaceBlank = await manager.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '',
+        workspace: true,
+        title: 'Same-agent workspace blank',
+        prompt: 'Blank model clears fallback',
+        model: '  ',
+      })
+      expect(sameWorkspaceBlank.model).toBeNull()
+      expect(vi.mocked(sessions.bridge.createWorkSession).mock.calls.at(-1)?.[0]).toMatchObject({
+        agentId: 'claude-code',
+        model: null,
+      })
+
+      // 8. Main/extra chat start via chatStartBot guards cross-agent fallback and normalizes blank strings.
+      await manager.sendMain({
+        botId: bot.id,
+        text: 'Start main chat on Codex without explicit model',
+        start: { agentId: 'codex' },
+      })
+      expect(
+        vi.mocked(sessions.bridge.createMainSession).mock.calls.at(-1)?.[0]?.bot,
+      ).toMatchObject({
+        agentId: 'codex',
+        model: null,
+        effort: null,
+      })
+
+      const { chatId } = await manager.newChat(bot.id)
+      await manager.sendChat({
+        botId: bot.id,
+        chatId,
+        text: 'Start extra chat with blank model string',
+        start: { model: '   ', effort: '   ' },
+      })
+      expect(
+        vi.mocked(sessions.bridge.createMainSession).mock.calls.at(-1)?.[0]?.bot,
+      ).toMatchObject({
+        agentId: 'claude-code',
+        model: null,
+        effort: null,
+      })
+    } finally {
+      await manager.dispose()
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('invalidates remoteTargetsCache, dirties open Bot chats, and emits bot.targetsChanged on host_renamed (#5101)', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'kettu-bots-5101-'))
+    const localSessions = makeFakeSessionBridge()
+    let listTargetsCalls = 0
+    let nowMs = 20_000
+    let remoteMode: 'fast' | 'hang' = 'fast'
+    let remoteHostName = 'mac'
+    const localEvents: HostEvent[] = []
+    const mgr = new BotManager({
+      userDataPath: tmp,
+      platform: 'darwin',
+      hostName: () => 'MacBook',
+      settings: () => makeHostSettings(),
+      projects: () => [{ path: '/Users/dev/app', name: 'app', missing: false, lastOpenedAt: 1000 }],
+      agents: () => [fakeAgent('claude-code', 'Claude Code', true)],
+      sessions: localSessions.bridge,
+      remote: async (call) => {
+        if (call.kind === 'list_targets') {
+          listTargetsCalls += 1
+          if (remoteMode === 'hang') {
+            return new Promise<BotRemoteAnswer>(() => {})
+          }
+          return {
+            ok: true,
+            data: [
+              {
+                hostId: 'remote-1',
+                name: remoteHostName,
+                platform: 'linux',
+                online: true,
+                self: false,
+                projects: [{ path: '/srv/app', name: 'app' }],
+                agents: [{ id: 'claude-code', name: 'Claude Code', ready: true, mcp: true }],
+                load: null,
+              } satisfies BotHostTarget,
+            ],
+          }
+        }
+        return { ok: true, data: null }
+      },
+      emit: (event) => {
+        localEvents.push(event)
+      },
+      log: () => {},
+      now: () => nowMs,
+      preambleRemoteTimeoutMs: 40,
+    })
+
+    try {
+      const bot = await mgr.create({
+        name: 'Ops Bot',
+        handle: 'opsbot',
+        agentId: 'claude-code',
+        grants: [
+          { kind: 'computer', hostId: null, level: 'write' },
+          { kind: 'computer', hostId: 'remote-1', level: 'write' },
+        ],
+      })
+      const mainSessionId = await mgr.ensureMainSession(bot.id, 'Hello')
+
+      // 1. Warm remoteTargetsCache with the initial name `mac`.
+      const initialPreamble = await mgr.mainContextPreamble(bot.id)
+      expect(initialPreamble).toContain('mac')
+      expect(listTargetsCalls).toBe(1)
+
+      // Within the 30s TTL, cache is reused without hitting remote list_targets.
+      nowMs += 5_000
+      const cachedPreamble = await mgr.mainContextPreamble(bot.id)
+      expect(cachedPreamble).toContain('mac')
+      expect(listTargetsCalls).toBe(1)
+
+      // 2. Rename the remote host to `wcc-dev` while still within the TTL.
+      localEvents.length = 0
+      localSessions.dirtyMainSessions.length = 0
+      remoteHostName = 'wcc-dev'
+      await mgr.onRemoteEvent({ kind: 'host_renamed', hostId: 'remote-1', hostName: 'wcc-dev' })
+
+      expect(localEvents).toContainEqual({ type: 'bot.targetsChanged' })
+      expect(localSessions.dirtyMainSessions).toContain(mainSessionId)
+
+      // 3. Even if the remote probe times out right after rename, cached fallback already holds `wcc-dev`.
+      remoteMode = 'hang'
+      const fallbackPreamble = await mgr.mainContextPreamble(bot.id)
+      expect(listTargetsCalls).toBe(2)
+      expect(fallbackPreamble).toContain('wcc-dev')
+      expect(fallbackPreamble).not.toContain('- mac (linux')
+
+      // 4. When the remote probe succeeds, the invalidated cache refreshes cleanly with the new name.
+      remoteMode = 'fast'
+      const refreshedPreamble = await mgr.mainContextPreamble(bot.id)
+      expect(listTargetsCalls).toBe(3)
+      expect(refreshedPreamble).toContain('wcc-dev')
+    } finally {
+      await mgr.dispose()
+      await rm(tmp, { recursive: true, force: true })
     }
   })
 })

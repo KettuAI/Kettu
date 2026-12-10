@@ -4,22 +4,25 @@
 
 import type * as acp from '@agentclientprotocol/sdk/unstable'
 import type { AgentAccount } from '@shared/agent-host'
+import { compactDiffItem } from '@shared/diff-hunks'
 import { WORKFLOW_CARD_TOOLS, workflowToolOfCall } from '@shared/mcp-call'
-import type {
-  ConfigOption,
-  ContentRef,
-  EntryChanges,
-  Patch,
-  PendingPermission,
-  PermissionKind,
-  PlanItem,
-  SlashCommand,
-  ThreadEntry,
-  TokenTotals,
-  ToolContent,
-  ToolEntry,
-  ToolKind,
-  UserContent,
+import {
+  isToolContent,
+  type ConfigOption,
+  type ContentRef,
+  type DiffContent,
+  type EntryChanges,
+  type Patch,
+  type PendingPermission,
+  type PermissionKind,
+  type PlanItem,
+  type SlashCommand,
+  type ThreadEntry,
+  type TokenTotals,
+  type ToolContent,
+  type ToolEntry,
+  type ToolKind,
+  type UserContent,
 } from '@shared/thread'
 import type { ModelTokens } from '../connection'
 import { currentLocale, t } from '../i18n'
@@ -241,13 +244,42 @@ export function toolContent(item: acp.ToolCallContent): ToolContent {
       return item.content.type === 'text'
         ? { type: 'markdown', markdown: toLf(item.content.text) }
         : { type: 'ref', ref: contentRef(item.content) }
-    case 'diff':
-      return {
-        type: 'diff',
-        path: item.path,
-        oldText: item.oldText == null ? null : toLf(item.oldText),
-        newText: toLf(item.newText),
+    case 'diff': {
+      const raw = item as acp.ToolCallContent & Partial<DiffContent>
+      const oldText = raw.oldText == null ? null : toLf(raw.oldText)
+      const newText = toLf(raw.newText)
+      const plain: DiffContent = { type: 'diff', path: raw.path, oldText, newText }
+      const hasStructured =
+        raw.oldStart !== undefined ||
+        raw.newStart !== undefined ||
+        raw.atStart !== undefined ||
+        raw.atEnd !== undefined ||
+        raw.hunks !== undefined ||
+        raw.oldLineCount !== undefined ||
+        raw.newLineCount !== undefined
+      if (!hasStructured) return plain
+      const hunks = Array.isArray(raw.hunks)
+        ? raw.hunks.map((hunk) =>
+            typeof hunk === 'object' &&
+            hunk !== null &&
+            typeof hunk.oldText === 'string' &&
+            typeof hunk.newText === 'string'
+              ? { ...hunk, oldText: toLf(hunk.oldText), newText: toLf(hunk.newText) }
+              : hunk,
+          )
+        : raw.hunks
+      const candidate: Record<string, unknown> = {
+        ...plain,
+        ...(raw.oldStart !== undefined ? { oldStart: raw.oldStart } : {}),
+        ...(raw.newStart !== undefined ? { newStart: raw.newStart } : {}),
+        ...(raw.atStart !== undefined ? { atStart: raw.atStart } : {}),
+        ...(raw.atEnd !== undefined ? { atEnd: raw.atEnd } : {}),
+        ...(hunks !== undefined ? { hunks } : {}),
+        ...(raw.oldLineCount !== undefined ? { oldLineCount: raw.oldLineCount } : {}),
+        ...(raw.newLineCount !== undefined ? { newLineCount: raw.newLineCount } : {}),
       }
+      return isToolContent(candidate) ? candidate : plain
+    }
     case 'terminal':
       // Cannot occur while the terminal capability is off; shown rather than dropped.
       return {
@@ -533,7 +565,16 @@ function mapToolCall(
   if (update.title != null) changes.title = update.title
   if (update.kind != null) changes.toolKind = toolKind(update.kind)
   if (update.status != null) changes.status = update.status
-  if (update.content != null) changes.content = update.content.map(toolContent)
+  if (update.content != null) {
+    const effectiveToolKind =
+      changes.toolKind ?? (existing?.kind === 'tool' ? existing.toolKind : undefined)
+    changes.content = update.content.map((item) => {
+      const mapped = toolContent(item)
+      return mapped.type === 'diff'
+        ? compactDiffItem(mapped, { toolKind: effectiveToolKind })
+        : mapped
+    })
+  }
   if (update.locations != null) changes.locations = toolLocations(update.locations)
   const raw = rawInputText(update.rawInput)
   if (raw !== undefined) changes.rawInput = raw

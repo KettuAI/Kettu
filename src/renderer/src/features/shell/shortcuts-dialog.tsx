@@ -17,16 +17,17 @@ export function ShortcutsDialog() {
   const sendKey = useSettingsStore((s) => s.settings.general.sendKey)
   const runningSend = useSettingsStore((s) => s.settings.general.runningSend)
   const overrides = useSettingsStore((s) => s.settings.shortcuts?.overrides)
+  const toggleWindow = useSettingsStore((s) => s.settings.shortcuts?.toggleWindow ?? '')
   const [query, setQuery] = useState('')
   const rows = useMemo(() => {
     const needle = query.trim().toLowerCase()
-    return shortcutList(sendKey, runningSend, !isWeb, overrides).filter(
+    return shortcutList(sendKey, runningSend, !isWeb, overrides, toggleWindow).filter(
       (row) =>
         needle === '' ||
         t(`shortcuts.${row.action}`).toLowerCase().includes(needle) ||
         keyCaps(row.keys).join(' ').toLowerCase().includes(needle),
     )
-  }, [overrides, query, runningSend, sendKey, t])
+  }, [overrides, query, runningSend, sendKey, t, toggleWindow])
 
   return (
     <Dialog

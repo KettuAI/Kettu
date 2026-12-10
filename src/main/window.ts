@@ -195,10 +195,11 @@ export function isOverlay(contents: WebContents): boolean {
   return overlays.has(contents)
 }
 
-/** The app's own windows, without the menu bar panel. */
+/** The app's own windows, without the menu bar panel or offscreen renderers. */
 export function appWindows(): BrowserWindow[] {
   return BrowserWindow.getAllWindows().filter(
-    (window) => !window.isDestroyed() && !panels.has(window),
+    (window) =>
+      !window.isDestroyed() && !panels.has(window) && !window.webContents?.isOffscreen?.(),
   )
 }
 
@@ -387,7 +388,8 @@ export class WindowStateStore {
     window.on('move', save)
     window.on('maximize', save)
     window.on('unmaximize', save)
-    window.on('close', save)
+    // Capture visible bounds before QuitFlow's close listener hides the window on exit.
+    window.prependListener('close', save)
   }
 
   flush(): Promise<void> {

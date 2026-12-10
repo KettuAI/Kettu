@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -28,6 +29,7 @@ import { useTranslation } from 'react-i18next'
 import { PROMPT_BYTES, SIDE_IMAGE_LIMIT, sentBytes } from '@shared/attachments'
 import type {
   AgentId,
+  ConfigOption,
   SideChatEntry,
   SideChatImage,
   SideChatQueuedItem,
@@ -61,12 +63,20 @@ import { bytes } from '@renderer/lib/format'
 import { errorMessage, host } from '@renderer/lib/host'
 import { formatShortcut, isMac, isMod } from '@renderer/lib/platform'
 import { useFormattedShortcut } from '@renderer/lib/shortcuts'
+import {
+  loadAgentOptions,
+  optionsLoaded,
+  optionsOn,
+  readHostAgentOptions,
+  useAgentOptionsStore,
+} from '@renderer/stores/agent-options'
 import { agentName, agentsOn, useAgentsStore } from '@renderer/stores/agents'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
 import {
   askSide,
   attachSideImages,
+  FOLLOW_SESSION_OVERRIDE,
   removeSideImage,
   restoreSideImages,
   setSideDraft,
@@ -80,9 +90,12 @@ import {
 } from '@renderer/stores/side-chat'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { openViewer } from '@renderer/stores/viewer'
+import { SideChatControls } from './side-chat-controls'
+import { sideModelLabel, sideOverridesDifferFromSession } from './side-chat-options'
 import './side-chat.css'
 
 const NO_DRAFT: SideDraft = { text: '', quote: null, images: [] }
+const NO_CONFIG: readonly ConfigOption[] = []
 // An answer this close to the bottom keeps the column following it as it grows.
 const FOLLOW_PX = 80
 const carriesFiles = (event: DragEvent) => event.dataTransfer.types.includes('Files')
@@ -116,7 +129,11 @@ function SideChat({ sessionId, agentId, hostId, projectPath }: Props) {
   const { t } = useTranslation('session')
   const { t: tComposer } = useTranslation('composer')
   const side = useThreadsStore((s) => s.replicas[sessionId]?.state?.session.sideChat ?? null)
+  const sessionConfig = useThreadsStore(
+    (s) => s.replicas[sessionId]?.state?.session.config ?? NO_CONFIG,
+  )
   const draft = useSideChatStore((s) => s.drafts[sessionId] ?? NO_DRAFT)
+  const override = useSideChatStore((s) => s.overrides[sessionId] ?? FOLLOW_SESSION_OVERRIDE)
   const focusAsked = useSideChatStore((s) => s.focus[sessionId] ?? 0)
   const sendKey = useSettingsStore((s) => s.settings.general.sendKey)
   const runningSend = useSettingsStore((s) => s.settings.general.runningSend)
@@ -132,6 +149,37 @@ function SideChat({ sessionId, agentId, hostId, projectPath }: Props) {
   // For a session whose agent cannot answer: the one picked here, before the first question.
   const [picked, setPicked] = useState<AgentId | null>(null)
   const [picking, setPicking] = useState(false)
+  const [otherAgents, setOtherAgents] = useState<SideChatAgent[]>([])
+
+  const refreshOtherAgents = useCallback(() => {
+    void host('sessions.sideAgents', { sessionId })
+      .then(({ agents }) => setOtherAgents(agents))
+      .catch(() => {})
+    const state = useAgentOptionsStore.getState()
+    if (!optionsLoaded(state, hostId)) {
+      if (hostId === null) void loadAgentOptions().catch(() => {})
+      else void readHostAgentOptions(hostId).catch(() => {})
+    }
+  }, [sessionId, hostId])
+
+  useEffect(() => {
+    let live = true
+    void host('sessions.sideAgents', { sessionId })
+      .then(({ agents }) => {
+        if (live) setOtherAgents(agents)
+      })
+      .catch(() => {
+        if (live) setOtherAgents([])
+      })
+    const state = useAgentOptionsStore.getState()
+    if (!optionsLoaded(state, hostId)) {
+      if (hostId === null) void loadAgentOptions().catch(() => {})
+      else void readHostAgentOptions(hostId).catch(() => {})
+    }
+    return () => {
+      live = false
+    }
+  }, [sessionId, hostId])
 
   const entries = side?.entries ?? []
   const queue = side?.queue ?? []
@@ -144,9 +192,10 @@ function SideChat({ sessionId, agentId, hostId, projectPath }: Props) {
   const steerKey = steerDefault ? primaryKey : secondaryKey
   const route = side?.route ?? 'none'
   const answerAgent = route === 'none' ? (picked ?? side?.answerAgent ?? null) : null
-  const needsPick = route === 'none' && (side?.answerAgent === null || picking)
+  const needsPick =
+    route === 'none' && (side?.answerAgent === null || picking) && override.agentId === null
   const name = agentName(agentId, hostId)
-  const targetAgent = route === 'none' ? answerAgent : agentId
+  const targetAgent = override.agentId ?? (route === 'none' ? answerAgent : agentId)
   const targetAgentName = targetAgent ? agentName(targetAgent, hostId) : name
   const takesImages = useAgentsStore((s) =>
     targetAgent
@@ -218,15 +267,26 @@ function SideChat({ sessionId, agentId, hostId, projectPath }: Props) {
       return
     }
     const runningNow = answering
+    const effectiveAgentId =
+      override.agentId ?? (route === 'none' ? (answerAgent ?? undefined) : undefined)
+    const askOverrides =
+      override.model !== null || override.effort !== null || override.fast !== null
+        ? {
+            ...(override.model !== null ? { model: override.model } : {}),
+            ...(override.effort !== null ? { effort: override.effort } : {}),
+            ...(override.fast !== null ? { fast: override.fast } : {}),
+          }
+        : undefined
     setSending(true)
     setError(null)
     askSide(
       sessionId,
       trimmed,
       quote,
-      route === 'none' ? (answerAgent ?? undefined) : undefined,
+      effectiveAgentId,
       runningNow ? mode : undefined,
       images,
+      askOverrides,
     )
       .then((result) => {
         if (fromDraft) {
@@ -363,6 +423,14 @@ function SideChat({ sessionId, agentId, hostId, projectPath }: Props) {
               useThreadsStore.getState().replicas[sessionId]?.state?.session.sideChat
             const stillAnswering = latestSide?.entries.some((entry) => entry.status === 'answering')
             if (stillAnswering) {
+              const itemOverrides =
+                item.model || item.effort || typeof item.fast === 'boolean'
+                  ? {
+                      ...(item.model ? { model: item.model } : {}),
+                      ...(item.effort ? { effort: item.effort } : {}),
+                      ...(typeof item.fast === 'boolean' ? { fast: item.fast } : {}),
+                    }
+                  : undefined
               void askSide(
                 sessionId,
                 item.question,
@@ -370,6 +438,7 @@ function SideChat({ sessionId, agentId, hostId, projectPath }: Props) {
                 item.agentId ?? undefined,
                 'queue',
                 storedImageInputs(item.images),
+                itemOverrides,
               ).catch((reason: unknown) => setError(errorMessage(reason)))
             } else {
               const current = useSideChatStore.getState().drafts[sessionId] ?? NO_DRAFT
@@ -446,12 +515,18 @@ function SideChat({ sessionId, agentId, hostId, projectPath }: Props) {
       .catch((reason: unknown) => setError(errorMessage(reason)))
   }
 
-  const note =
-    route === 'none'
-      ? side?.answerAgent
-        ? t('sideChat.note.other', { agent: agentName(side.answerAgent, hostId) })
+  const isCrossAgent = override.agentId !== null && override.agentId !== agentId
+  const claudeForked =
+    !isCrossAgent && route === 'claude' && sideOverridesDifferFromSession(sessionConfig, override)
+  const note = isCrossAgent
+    ? t('sideChat.note.other', { agent: agentName(override.agentId!, hostId) })
+    : route === 'none'
+      ? targetAgent
+        ? t('sideChat.note.other', { agent: agentName(targetAgent, hostId) })
         : ''
-      : t(`sideChat.note.${route}`)
+      : claudeForked
+        ? t('sideChat.note.fork')
+        : t(`sideChat.note.${route}`)
 
   const attachLabel =
     takesImages === false
@@ -505,6 +580,7 @@ function SideChat({ sessionId, agentId, hostId, projectPath }: Props) {
                 entry={entry}
                 hostId={hostId}
                 ownAgent={agentId}
+                sessionConfig={sessionConfig}
                 onRetry={() =>
                   ask(entry.question, entry.quote, 'queue', storedImageInputs(entry.images), false)
                 }
@@ -567,7 +643,28 @@ function SideChat({ sessionId, agentId, hostId, projectPath }: Props) {
             hidden
             onChange={onPickFiles}
           />
-          <div className="kc-box__row">
+          <Textarea
+            ref={input}
+            rows={1}
+            value={draft.text}
+            placeholder={
+              answering
+                ? t(
+                    steerDefault
+                      ? 'sideChat.placeholder.runningSteer'
+                      : 'sideChat.placeholder.runningQueue',
+                  )
+                : entries.length > 0
+                  ? t('sideChat.placeholder.more')
+                  : t('sideChat.placeholder.first')
+            }
+            aria-label={t('sideChat.title')}
+            onChange={(event) => setSideDraft(sessionId, { text: event.target.value })}
+            onKeyDown={onKeyDown}
+            onPaste={onPaste}
+            className="kc-box__input"
+          />
+          <div className="kc-box__bar">
             <Tooltip>
               <TooltipTrigger
                 render={
@@ -584,50 +681,43 @@ function SideChat({ sessionId, agentId, hostId, projectPath }: Props) {
               </TooltipTrigger>
               <TooltipContent>{attachLabel}</TooltipContent>
             </Tooltip>
-            <Textarea
-              ref={input}
-              rows={1}
-              value={draft.text}
-              placeholder={
-                answering
-                  ? t(
-                      steerDefault
-                        ? 'sideChat.placeholder.runningSteer'
-                        : 'sideChat.placeholder.runningQueue',
-                    )
-                  : entries.length > 0
-                    ? t('sideChat.placeholder.more')
-                    : t('sideChat.placeholder.first')
-              }
-              aria-label={t('sideChat.title')}
-              onChange={(event) => setSideDraft(sessionId, { text: event.target.value })}
-              onKeyDown={onKeyDown}
-              onPaste={onPaste}
-              className="kc-box__input"
+            <SideChatControls
+              sessionId={sessionId}
+              sessionAgentId={agentId}
+              hostId={hostId}
+              route={route}
+              fallbackAgent={answerAgent}
+              sessionConfig={sessionConfig}
+              override={override}
+              otherAgents={otherAgents}
+              disabled={sending}
+              onOpenModels={refreshOtherAgents}
             />
-            {answering && canSubmitDraft ? (
-              <QueueButton
-                steering={canSteer}
-                steerDefault={steerDefault}
-                queueKey={queueKey}
-                steerKey={steerKey}
-                onQueue={() => askFromDraft('queue')}
-                onSteer={() => askFromDraft('steer')}
-              />
-            ) : (
-              <SendButton
-                disabled={!canSubmitDraft}
-                busy={sending}
-                label={
-                  addingImages
-                    ? tComposer('attachments.adding')
-                    : needsPick && answerAgent
-                      ? t('sideChat.pick.ask', { agent: agentName(answerAgent, hostId) })
-                      : t('sideChat.send')
-                }
-                onClick={() => askFromDraft(answering && steerDefault ? 'steer' : 'queue')}
-              />
-            )}
+            <div className="kc-box__send">
+              {answering && canSubmitDraft ? (
+                <QueueButton
+                  steering={canSteer}
+                  steerDefault={steerDefault}
+                  queueKey={queueKey}
+                  steerKey={steerKey}
+                  onQueue={() => askFromDraft('queue')}
+                  onSteer={() => askFromDraft('steer')}
+                />
+              ) : (
+                <SendButton
+                  disabled={!canSubmitDraft}
+                  busy={sending}
+                  label={
+                    addingImages
+                      ? tComposer('attachments.adding')
+                      : needsPick && answerAgent
+                        ? t('sideChat.pick.ask', { agent: agentName(answerAgent, hostId) })
+                        : t('sideChat.send')
+                  }
+                  onClick={() => askFromDraft(answering && steerDefault ? 'steer' : 'queue')}
+                />
+              )}
+            </div>
           </div>
         </div>
         {error ? (
@@ -814,6 +904,7 @@ function SideEntry({
   entry,
   hostId,
   ownAgent,
+  sessionConfig,
   onRetry,
   canRetry,
 }: {
@@ -822,16 +913,30 @@ function SideEntry({
   entry: SideChatEntry
   hostId: string | null
   ownAgent: AgentId
+  sessionConfig: readonly ConfigOption[]
   onRetry: () => void
   canRetry: boolean
 }) {
   const { t } = useTranslation('session')
+  const allOptions = useAgentOptionsStore((s) => optionsOn(s, hostId))
   const [copied, setCopied] = useState(false)
   const waiting = entry.status === 'answering'
   const seconds =
     entry.answeredAt !== null ? Math.max(0.1, (entry.answeredAt - entry.askedAt) / 1000) : null
   const step = entry.steps[0]
   const saw = entry.saw
+  const overrideParts = [
+    entry.model
+      ? sideModelLabel(entry.agentId, entry.model, ownAgent, sessionConfig, allOptions)
+      : null,
+    entry.effort ?? null,
+    entry.fast === true
+      ? t('sideChat.controls.fast')
+      : entry.fast === false
+        ? t('sideChat.controls.fastOffBadge')
+        : null,
+  ].filter(Boolean)
+  const overrideLine = overrideParts.join(' · ')
   const sawLabel = (seen: SideChatSaw): string => {
     const compacted = seen.compacted > 0
     if (seen.source === 'agent') {
@@ -884,10 +989,16 @@ function SideEntry({
         )}
         {entry.question !== '' && <p className="kc-q__text">{entry.question}</p>}
       </div>
-      {entry.agentId !== ownAgent && (
+      {(entry.agentId !== ownAgent || overrideLine !== '') && (
         <p className="kc-meta">
           <AgentMark agent={entry.agentId} hostId={hostId} size={12} />
-          {t('sideChat.by', { agent: agentName(entry.agentId, hostId) })}
+          <span className="truncate">
+            {entry.agentId !== ownAgent
+              ? overrideLine !== ''
+                ? `${t('sideChat.by', { agent: agentName(entry.agentId, hostId) })} · ${overrideLine}`
+                : t('sideChat.by', { agent: agentName(entry.agentId, hostId) })
+              : overrideLine}
+          </span>
         </p>
       )}
       {step && (

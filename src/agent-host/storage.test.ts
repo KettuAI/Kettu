@@ -2322,4 +2322,57 @@ describe('the host files', () => {
 
     expect(parseRunningSessionsFile({ sessions: null })).toBe('sessions is not a list')
   })
+
+  it('persists project worktree defaultWorkspace overrides and exposes worktreeDefault on Project', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'kettu-wt-default-'))
+    const log = () => {}
+    const makeRegistry = () =>
+      new Projects({
+        file: projectsFile(dir, log),
+        platform: 'linux',
+        now: () => 10,
+        realpath: async (value) => value,
+        isDirectory: async () => true,
+      })
+
+    try {
+      const first = makeRegistry()
+      await first.load()
+      await first.add('/work/app')
+      expect(first.list()[0]?.worktreeDefault).toBeUndefined()
+      expect(first.worktreeSettings('/work/app').defaultWorkspace).toBeUndefined()
+
+      first.setWorktreeSettings('/work/app', {
+        branchTemplate: 'kettu/{slug}',
+        copy: [],
+        setup: null,
+        waitForSetup: true,
+        defaultWorkspace: 'worktree',
+      })
+      expect(first.list()[0]?.worktreeDefault).toBe('worktree')
+      expect(first.worktreeSettings('/work/app').defaultWorkspace).toBe('worktree')
+      await first.flush()
+
+      const reloaded = makeRegistry()
+      await reloaded.load()
+      expect(reloaded.list()[0]?.worktreeDefault).toBe('worktree')
+      expect(reloaded.worktreeSettings('/work/app').defaultWorkspace).toBe('worktree')
+
+      // Resetting back to 'inherit' removes the stored override and omits worktreeDefault.
+      reloaded.setWorktreeSettings('/work/app', {
+        branchTemplate: 'kettu/{slug}',
+        copy: [],
+        setup: null,
+        waitForSetup: true,
+        defaultWorkspace: 'inherit',
+      })
+      expect(reloaded.list()[0]?.worktreeDefault).toBeUndefined()
+      expect(reloaded.worktreeSettings('/work/app').defaultWorkspace).toBeUndefined()
+      await reloaded.flush()
+      const raw = await projectsFile(dir, log).load()
+      expect(raw.projects[0]?.worktree).toBeUndefined()
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
 })

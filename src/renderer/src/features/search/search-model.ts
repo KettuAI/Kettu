@@ -1,23 +1,29 @@
 // What Search can find and how a query narrows it: entries, matching, groups and limits.
 
-import { fold, foldText, queryWords } from '@shared/search-fold'
 import type { ProjectIcon } from '@shared/agent-host'
+import type { BotAvatar, BotStatus } from '@shared/bots'
+import {
+  filterSearchEntries,
+  GLOBAL_GROUP_ORDER,
+  GLOBAL_RECENT_KINDS,
+  GLOBAL_SCOPE_KIND,
+  GLOBAL_SEARCH_SCOPES,
+  haystackOf,
+  markParts,
+  scopeSupportsArchivedFilter,
+  sortSearchEntries,
+  type GlobalSearchKind,
+  type GlobalSearchScope,
+} from '@shared/global-search'
 import type { PluginViewIcon } from '@shared/plugin-views'
+import { queryWords } from '@shared/search-fold'
 import type { AgentId } from '@shared/thread'
 import type { ArtifactKind } from '@renderer/features/artifacts/model'
 import type { SettingsSection } from '@renderer/stores/view'
 
-export type SearchKind =
-  | 'session'
-  | 'task'
-  | 'workflow'
-  | 'conversation'
-  | 'artifact'
-  | 'routine'
-  | 'project'
-  | 'section'
-  | 'action'
-  | 'pluginAction'
+export { haystackOf, markParts, scopeSupportsArchivedFilter }
+
+export type SearchKind = GlobalSearchKind
 
 export type SearchAction =
   | 'newSession'
@@ -50,56 +56,9 @@ export const SEARCH_ACTIONS: readonly SearchAction[] = [
   'starKettu',
 ]
 
-export type SearchScope =
-  | 'all'
-  | 'sessions'
-  | 'tasks'
-  | 'workflows'
-  | 'conversations'
-  | 'artifacts'
-  | 'routines'
-  | 'projects'
-  | 'settings'
+export type SearchScope = GlobalSearchScope
 
-export const SCOPES: readonly SearchScope[] = [
-  'all',
-  'sessions',
-  'tasks',
-  'workflows',
-  'conversations',
-  'artifacts',
-  'routines',
-  'projects',
-  'settings',
-]
-
-const SCOPE_KIND: Record<Exclude<SearchScope, 'all'>, SearchKind> = {
-  sessions: 'session',
-  tasks: 'task',
-  workflows: 'workflow',
-  conversations: 'conversation',
-  artifacts: 'artifact',
-  routines: 'routine',
-  projects: 'project',
-  settings: 'section',
-}
-
-/** The order of the groups while All shows matches. */
-const GROUP_ORDER: readonly SearchKind[] = [
-  'session',
-  'task',
-  'workflow',
-  'conversation',
-  'artifact',
-  'routine',
-  'project',
-  'action',
-  'pluginAction',
-  'section',
-]
-
-/** The kinds the empty All view lists as Recent; the rest have no recency worth ranking. */
-const RECENT_KINDS: ReadonlySet<SearchKind> = new Set(['session', 'task', 'artifact', 'routine'])
+export const SCOPES: readonly SearchScope[] = GLOBAL_SEARCH_SCOPES
 
 /** Rows of Recent, the empty All view. */
 export const RECENT_LIMIT = 6
@@ -119,6 +78,10 @@ interface EntryBase {
   trailing: string | null
   /** Folded text the query is matched against. */
   haystack: string
+  /** Optional folded primary text (title, @handle) ranked above metadata-only matches. */
+  primary?: string
+  /** Optional folded exact keys (title, @handle, handle) ranked highest on exact query match. */
+  exactTerms?: readonly string[]
   /** Recency for ranking; entries with none keep their given order. */
   at: number
 }
@@ -130,6 +93,15 @@ export type SearchEntry = EntryBase &
         sessionId: string
         projectPath: string
         agentId: AgentId
+        hostId: string | null
+        archived?: boolean
+      }
+    | {
+        kind: 'bot'
+        botId: string
+        handle: string
+        avatar: BotAvatar
+        status: BotStatus
         hostId: string | null
       }
     | {
@@ -156,6 +128,7 @@ export type SearchEntry = EntryBase &
         entryId: string
         pos: number
         snippet: string
+        archived?: boolean
       }
     | { kind: 'artifact'; artifactId: string; artifactKind: ArtifactKind }
     | { kind: 'routine'; routineId: string }
@@ -241,41 +214,16 @@ export interface SearchResults {
 
 const NO_GROUPS: ReadonlySet<string> = new Set()
 
-/** The text that matching reads for an entry: its title, meta and anything else it is found by. */
-export function haystackOf(...parts: readonly (string | null | undefined)[]): string {
-  return foldText(parts.filter(Boolean).join('\n'))
-}
-
-/** The text cut around the words, each run flagged as a match or not. */
-export function markParts(
-  text: string,
-  words: readonly string[],
-): { text: string; match: boolean }[] {
-  if (words.length === 0) return [{ text, match: false }]
-  const folded = fold(text)
-  const marked = new Array<boolean>(text.length).fill(false)
-  for (const word of words) {
-    for (let at = folded.text.indexOf(word); at >= 0; at = folded.text.indexOf(word, at + 1)) {
-      marked.fill(true, folded.from[at]!, folded.from[at + word.length]!)
-    }
-  }
-  const parts: { text: string; match: boolean }[] = []
-  for (let i = 0; i < text.length; i++) {
-    const last = parts.at(-1)
-    if (last && last.match === marked[i]) last.text += text[i]
-    else parts.push({ text: text[i]!, match: marked[i]! })
-  }
-  return parts
-}
-
 function byRecency(a: SearchEntry, b: SearchEntry): number {
   return b.at - a.at
 }
 
 /**
  * What Search shows for a query in a scope. Every word must match, ignoring case and accents,
- * except for conversations, which the host has matched already. Matches come most recent first. An empty query lists Recent and the actions in All, and the
- * latest few of a scope; All groups a query's matches by kind, a few each, and a scope lists more.
+ * except for conversations, which the host has matched already. Matches rank by relevance tier
+ * first (exact title/handle, primary text, then metadata) and recency within a tier. An empty
+ * query lists Recent and the actions in All, and the latest few of a scope; All groups a query's
+ * matches by kind, a few each, and a scope lists more.
  */
 export function runSearch(
   entries: readonly SearchEntry[],
@@ -284,13 +232,7 @@ export function runSearch(
   expanded: ReadonlySet<string> = NO_GROUPS,
 ): SearchResults {
   const words = queryWords(query)
-  const found =
-    words.length === 0
-      ? entries
-      : entries.filter(
-          (entry) =>
-            entry.kind === 'conversation' || words.every((word) => entry.haystack.includes(word)),
-        )
+  const found = filterSearchEntries(entries, words)
 
   const byKind = new Map<SearchKind, SearchEntry[]>()
   for (const entry of found) {
@@ -298,11 +240,12 @@ export function runSearch(
     if (list) list.push(entry)
     else byKind.set(entry.kind, [entry])
   }
-  for (const list of byKind.values()) list.sort(byRecency)
+  for (const list of byKind.values()) sortSearchEntries(list, query, words)
 
   const counts: Record<SearchScope, number> = {
     all: found.length,
     sessions: byKind.get('session')?.length ?? 0,
+    bots: byKind.get('bot')?.length ?? 0,
     tasks: byKind.get('task')?.length ?? 0,
     workflows: byKind.get('workflow')?.length ?? 0,
     conversations: byKind.get('conversation')?.length ?? 0,
@@ -314,14 +257,14 @@ export function runSearch(
 
   const groups: ResultGroup[] = []
   if (scope !== 'all') {
-    const kind = SCOPE_KIND[scope]
+    const kind = GLOBAL_SCOPE_KIND[scope]
     const items = byKind.get(kind) ?? []
     if (items.length > 0) {
       const limit = words.length === 0 ? SCOPE_EMPTY_LIMIT : SCOPE_LIMIT
       groups.push({ key: kind, items: items.slice(0, limit), total: items.length })
     }
   } else if (words.length === 0) {
-    const recent = found.filter((entry) => RECENT_KINDS.has(entry.kind)).sort(byRecency)
+    const recent = found.filter((entry) => GLOBAL_RECENT_KINDS.has(entry.kind)).sort(byRecency)
     if (recent.length > 0) {
       const items = recent.slice(0, RECENT_LIMIT)
       groups.push({ key: 'recent', items, total: items.length })
@@ -332,7 +275,7 @@ export function runSearch(
       ...groupsOf('pluginAction', byKind.get('pluginAction') ?? [], ALL_GROUP_LIMIT, expanded),
     )
   } else {
-    for (const kind of GROUP_ORDER) {
+    for (const kind of GLOBAL_GROUP_ORDER) {
       groups.push(...groupsOf(kind, byKind.get(kind) ?? [], ALL_GROUP_LIMIT, expanded))
     }
   }

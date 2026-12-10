@@ -55,7 +55,8 @@ import { useSessionDragSource } from '@renderer/features/split/session-drag-mode
 import { useSidebarRowSortState } from '@renderer/features/split/sidebar-reorder'
 import { allPanes, paneWithSession } from '@renderer/features/split/layout'
 import { useBotsStore } from '@renderer/stores/bots'
-import { openSession, useViewStore } from '@renderer/stores/view'
+import { openSession, openSplitSessionIds, useViewStore } from '@renderer/stores/view'
+import { useDraftedSelector } from '@renderer/features/session/composer/drafts'
 import { firstWaiting } from '@renderer/features/session/waiting-card'
 import { shownBotChatSessionId } from './activity-sessions'
 import { RemoteHostPill } from './host-pill'
@@ -321,7 +322,17 @@ export const SessionRow = memo(function SessionRow({
   const projectPinned = pinScope === 'project'
   const projectPinnable = supportsProjectPin(summary)
   const showProjectPinMark = Boolean(indent) && !context && !branch && projectPinned
+  const hasDraft = useDraftedSelector(
+    (ids) =>
+      summary.archivedAt == null &&
+      (ids.has(summary.id) ||
+        (hasChildren &&
+          !expanded &&
+          children.some((child) => child.summary.archivedAt == null && ids.has(child.summary.id)))),
+    false,
+  )
   const hasEndContent =
+    hasDraft ||
     Boolean(botBadgeLabel) ||
     Boolean(dirTag) ||
     Boolean(remoteHostPill) ||
@@ -341,7 +352,12 @@ export const SessionRow = memo(function SessionRow({
       const view = useViewStore.getState()
       const projectsState = useProjectsStore.getState()
       const order = visibleOrder(
-        { ...view, hosts: sidebarHosts(), away: awayHosts() },
+        {
+          ...view,
+          openSessionIds: openSplitSessionIds(view),
+          hosts: sidebarHosts(),
+          away: awayHosts(),
+        },
         useSessionsStore.getState().byId,
         projectsState.projects,
         {},
@@ -506,6 +522,18 @@ export const SessionRow = memo(function SessionRow({
             <span className="truncate">{dirTag.label}</span>
           </span>
         )}
+        {hasDraft && (
+          <span
+            data-session-draft-tag=""
+            title={t('row.draftTooltip')}
+            className={cn(
+              'kettu-draft-tag inline-flex h-4.25 shrink-0 items-center rounded px-1.25 text-caption leading-none text-tertiary',
+              current ? 'bg-surface' : 'bg-subtle',
+            )}
+          >
+            {t('row.draft')}
+          </span>
+        )}
         {remoteHostPill && <RemoteHostPill host={remoteHostPill} />}
         {showProjectPinMark && (
           <span
@@ -523,6 +551,7 @@ export const SessionRow = memo(function SessionRow({
             status={status}
             expiring={expiring}
             collapseEmpty={
+              hasDraft ||
               Boolean(botBadgeLabel) ||
               Boolean(remoteHostPill) ||
               Boolean(dirTag) ||

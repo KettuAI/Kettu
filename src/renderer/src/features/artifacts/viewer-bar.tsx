@@ -4,6 +4,7 @@ import {
   ArrowDown01Icon,
   ArrowReloadHorizontalIcon,
   BrowserIcon,
+  LeftToRightListDashIcon,
   LinkSquare02Icon,
   Message01Icon,
   MoreHorizontalIcon,
@@ -366,8 +367,8 @@ function PanelBar(props: BarProps) {
           <>
             {!tight && leftCard && (
               <CtxIconButton
-                icon={SidebarLeftIcon}
-                label={t('outline.title')}
+                icon={LeftToRightListDashIcon}
+                label={open ? t('common:toc.hide') : t('common:toc.show')}
                 pressed={open}
                 className="avs-ctx__nav"
                 onClick={toggle}

@@ -69,7 +69,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { basename, clockTime, monthDay, shortAgo, shortDuration } from '@renderer/lib/format'
-import { errorMessage } from '@renderer/lib/host'
+import { botHost, errorMessage } from '@renderer/lib/host'
 import { hostOfPath, onHost } from '@renderer/lib/host-paths'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
@@ -79,6 +79,7 @@ import {
   setBotPanelView,
   setBotRecord,
   takeBotFileFocus,
+  takeBotFolderFocus,
   takeBotTaskFocus,
   useBotPanelStore,
   type BotPanelView,
@@ -86,6 +87,7 @@ import {
   type BotTaskFocus,
 } from '@renderer/stores/bot-panel'
 import { requestsOfBot, useBotsStore } from '@renderer/stores/bots'
+import { useResolvedHostLabel, useResolveHostLabel } from '@renderer/stores/hosts'
 import { useRoutinesStore } from '@renderer/stores/routines'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
@@ -223,18 +225,34 @@ export function BotProfileColumn({
   }, [focus])
 
   const fileFocus = useBotPanelStore((s) => (s.fileFocus?.botId === bot.id ? s.fileFocus : null))
+  const folderFocus = useBotPanelStore((s) =>
+    s.folderFocus?.botId === bot.id ? s.folderFocus : null,
+  )
+  const [spaceFolder, setSpaceFolder] = useState<string | null>(() => folderFocus?.path ?? null)
+  const [spaceRefreshSeq, setSpaceRefreshSeq] = useState(0)
   const [previewFile, setPreviewFile] = useState<BotWorkspaceEntry | null>(() =>
     focusSpaceEntry(bot.id, fileFocus),
   )
   const [seenFileFocus, setSeenFileFocus] = useState(fileFocus)
+  const [seenFolderFocus, setSeenFolderFocus] = useState(folderFocus)
   if (fileFocus !== seenFileFocus) {
     setSeenFileFocus(fileFocus)
     const next = focusSpaceEntry(bot.id, fileFocus)
     if (next) setPreviewFile(next)
   }
+  if (folderFocus !== seenFolderFocus) {
+    setSeenFolderFocus(folderFocus)
+    if (folderFocus) {
+      setSpaceFolder(folderFocus.path)
+      setPreviewFile(null)
+    }
+  }
   useEffect(() => {
     if (fileFocus) takeBotFileFocus()
   }, [fileFocus])
+  useEffect(() => {
+    if (folderFocus) takeBotFolderFocus()
+  }, [folderFocus])
   const [scrolled, setScrolled] = useState(false)
   const [dragOver, setDragOver] = useState(false)
   const [copy, setCopy] = useState<BotRequest | null>(null)
@@ -313,7 +331,10 @@ export function BotProfileColumn({
   const handleViewChange = (next: BotPanelView) => {
     setBotPanelView(bot.id, next)
     if (next === 'tasks') setTasksPage({ kind: 'list' })
-    if (next !== 'space') setPreviewFile(null)
+    if (next !== 'space') {
+      setPreviewFile(null)
+      setSpaceFolder(null)
+    }
     if (scrollRef.current) scrollRef.current.scrollTop = 0
     setScrolled(false)
   }
@@ -345,6 +366,7 @@ export function BotProfileColumn({
     }
     if (added > 0) {
       toast(t('space.added', { count: added, name: bot.name }), undefined, { tone: 'success' })
+      setSpaceRefreshSeq((n) => n + 1)
       await refreshSpace(bot.id, { force: true }).catch(() => {})
     }
   }
@@ -529,8 +551,13 @@ export function BotProfileColumn({
         </div>
       ) : view === 'space' && previewFile !== null ? (
         <div className="kbp-body">
-          <BotSpacePreview bot={bot} entry={previewFile} onBack={() => setPreviewFile(null)} />
-          <BotSpaceFooter botId={bot.id} />
+          <BotSpacePreview
+            bot={bot}
+            entry={previewFile}
+            currentFolder={spaceFolder}
+            onBack={() => setPreviewFile(null)}
+          />
+          <BotSpaceFooter botId={bot.id} currentFolder={spaceFolder} />
         </div>
       ) : (
         <div className="kbp-body" data-sheet={sheetOpen ? 'open' : 'closed'}>
@@ -621,7 +648,13 @@ export function BotProfileColumn({
                 ) : view === 'memory' ? (
                   <BotMemorySection bot={bot} proposals={proposals ?? []} />
                 ) : (
-                  <BotSpaceSection bot={bot} onSelectFile={setPreviewFile} />
+                  <BotSpaceSection
+                    bot={bot}
+                    currentFolder={spaceFolder}
+                    refreshKey={spaceRefreshSeq}
+                    onOpenFolder={setSpaceFolder}
+                    onSelectFile={setPreviewFile}
+                  />
                 )}
               </div>
             </div>
@@ -660,7 +693,7 @@ export function BotProfileColumn({
           ) : view === 'memory' ? (
             <BotMemoryFooter botName={bot.name} count={bot.memoryCount} />
           ) : (
-            <BotSpaceFooter botId={bot.id} />
+            <BotSpaceFooter botId={bot.id} currentFolder={spaceFolder} />
           )}
         </div>
       )}
@@ -747,6 +780,8 @@ function useTaskActions(
   const deliveryAction = useBotsStore((s) => s.deliveryAction)
   const showChat = useBotsStore((s) => s.showChat)
   const targets = useBotsStore((s) => s.targets)
+  const botHome = useBotsStore((s) => s.homes[bot.id] ?? null) ?? botHost(bot.id)
+  const resolveTargetName = useResolveHostLabel(botHome)
   const [busy, setBusy] = useState<string | null>(null)
   const act = (id: string, run: () => Promise<unknown>) => {
     setBusy(id)
@@ -777,7 +812,9 @@ function useTaskActions(
     moveToFront: (request) => act(request.id, () => moveToFront(request.id)),
     move: (request, hostId) => act(request.id, () => moveRequest(request.id, hostId)),
     moveTargets: (request) =>
-      targets.filter((target) => target.online && target.hostId !== request.targetHostId),
+      targets
+        .filter((target) => target.online && target.hostId !== request.targetHostId)
+        .map((target) => ({ ...target, name: resolveTargetName(target.hostId, target.name) })),
     archive: (items, kind) => {
       const ids = items.filter(canArchiveBotRequest).map((item) => item.id)
       if (ids.length === 0) return
@@ -1645,6 +1682,8 @@ function TaskRow({
 }) {
   const { t } = useTranslation('bots')
   const syncedAt = useBotLastSync(bot.id).at
+  const botHome = useBotsStore((s) => s.homes[bot.id] ?? null) ?? botHost(bot.id)
+  const targetHostName = useResolvedHostLabel(request.targetHostId, request.targetHostName, botHome)
   const status = request.status
   const busy = actions.busy === request.id
   const outcome = status === 'delivered' ? botDeliveryOutcome(request.delivery) : null
@@ -1854,7 +1893,7 @@ function TaskRow({
     tile = <Glyph icon={LaptopIcon} size={16} />
     const targets = actions.moveTargets(request)
     const hours = expiryHoursLeft(request, now)
-    desc = t('tasks.hostOffline', { host: request.targetHostName })
+    desc = t('tasks.hostOffline', { host: targetHostName })
     meta = (
       <>
         <TaskOrigin bot={bot} request={request} />
@@ -2151,6 +2190,8 @@ function TaskDetail({
   actions: TaskActions
 }) {
   const { t } = useTranslation('bots')
+  const botHome = useBotsStore((s) => s.homes[bot.id] ?? null) ?? botHost(bot.id)
+  const targetHostName = useResolvedHostLabel(request.targetHostId, request.targetHostName, botHome)
   const [confirmKey, setConfirmKey] = useState<string | null>(null)
   const currentConfirmKey = `${request.id}:${request.status}`
   const confirmCleanup = confirmKey === currentConfirmKey
@@ -2251,7 +2292,7 @@ function TaskDetail({
     steps.push({
       state: started ? 'done' : 'todo',
       title: t('tasks.steps.worktree'),
-      detail: [request.branch, request.targetHostName].filter(Boolean).join(' · '),
+      detail: [request.branch, targetHostName].filter(Boolean).join(' · '),
     })
   }
   const workingState: TimelineStep['state'] = !started
@@ -2557,7 +2598,7 @@ function TaskDetail({
               <span className="kbp-fact-row__k">{t('tasks.detail.where')}</span>
               <span className="kbp-fact-row__v">
                 {request.workspace ? t('tasks.space', { name: bot.name }) : request.projectName} ·{' '}
-                {request.targetHostName}
+                {targetHostName}
               </span>
             </div>
             {request.worktree && (

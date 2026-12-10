@@ -88,6 +88,8 @@ export type BoardGitContext =
 
 export interface ResolveBoardGitInput {
   summary: SessionSummary | undefined
+  /** Fallback working folder when rendering Board on New session before a session exists. */
+  projectPath?: string | null
   projects: readonly Project[]
   repositories: Readonly<Record<string, RepositorySummary[]>>
   statusMap: Readonly<Record<string, GitStatus>>
@@ -237,6 +239,7 @@ function buildMultiContext({
  */
 export function resolveBoardGitContext({
   summary,
+  projectPath,
   projects,
   repositories,
   statusMap,
@@ -245,11 +248,12 @@ export function resolveBoardGitContext({
   runningMap,
   failedMap,
 }: ResolveBoardGitInput): BoardGitContext {
-  if (!summary) return { mode: 'none' }
+  const workFolder = summary ? sessionFolder(summary) : (projectPath ?? null)
+  if (!workFolder) return { mode: 'none' }
 
-  const workFolder = sessionFolder(summary)
+  const baseProjectPath = summary?.projectPath ?? workFolder
   const taskWorktree =
-    summary.worktree &&
+    summary?.worktree &&
     summary.worktree.repositories &&
     summary.worktree.repositories.length > 0 &&
     summary.worktree.state !== 'removed' &&
@@ -259,7 +263,7 @@ export function resolveBoardGitContext({
 
   const ownerProject = findProjectForRepoPath(
     projects,
-    taskWorktree ? (summary.projectOwner ?? summary.projectPath) : workFolder,
+    taskWorktree ? (summary?.projectOwner ?? baseProjectPath) : workFolder,
   )
 
   const statusByKey = buildLookupMap(statusMap)
@@ -277,14 +281,13 @@ export function resolveBoardGitContext({
     const worktreeRepos = taskWorktree.repositories
     if (worktreeRepos.length === 1) {
       const onlyRoot = worktreeRepos[0]!.path
-      const status =
-        findStatus(onlyRoot) ?? findStatus(workFolder) ?? findStatus(summary.projectPath)
+      const status = findStatus(onlyRoot) ?? findStatus(workFolder) ?? findStatus(baseProjectPath)
       if (!status?.repo) return { mode: 'none' }
       return {
         mode: 'single',
         repoRoot: status.projectPath,
         status,
-        branchPr: findPr(onlyRoot) ?? findPr(workFolder) ?? findPr(summary.projectPath),
+        branchPr: findPr(onlyRoot) ?? findPr(workFolder) ?? findPr(baseProjectPath),
         summaryKey: taskWorktree.path,
         shouldLoadSummaries: false,
       }
@@ -453,27 +456,26 @@ export function resolveBoardGitContext({
     const singleRoot = isSingleWorktreeSession
       ? workFolder
       : (merged[0]?.root ?? activeRepoRoot ?? workFolder)
-    const status =
-      findStatus(singleRoot) ?? findStatus(workFolder) ?? findStatus(summary.projectPath)
+    const status = findStatus(singleRoot) ?? findStatus(workFolder) ?? findStatus(baseProjectPath)
     if (!status?.repo) return { mode: 'none' }
     return {
       mode: 'single',
       repoRoot: status.projectPath,
       status,
-      branchPr: findPr(singleRoot) ?? findPr(workFolder) ?? findPr(summary.projectPath),
+      branchPr: findPr(singleRoot) ?? findPr(workFolder) ?? findPr(baseProjectPath),
       summaryKey: isSingleWorktreeSession ? null : summaryKey,
       shouldLoadSummaries: !isSingleWorktreeSession && needsRepositorySummaries(ownerProject),
     }
   }
 
   // 3. 经典单根项目或旧主机（无 project.repositories）：100% 沿用原有单仓行为
-  const status = findStatus(workFolder) ?? findStatus(summary.projectPath)
+  const status = findStatus(workFolder) ?? findStatus(baseProjectPath)
   if (!status?.repo) return { mode: 'none' }
   return {
     mode: 'single',
     repoRoot: status.projectPath,
     status,
-    branchPr: findPr(workFolder) ?? findPr(summary.projectPath),
+    branchPr: findPr(workFolder) ?? findPr(baseProjectPath),
     summaryKey: null,
     shouldLoadSummaries: false,
   }
@@ -497,6 +499,7 @@ export function patchRepositorySummaryFromStatus(
     behind: status.upstream?.behind ?? 0,
     changed: statusChangedCount(status),
     github: status.remote?.github ?? null,
+    gitlab: status.remote?.gitlab ?? null,
   }
   if (unborn) next.unborn = true
   return next

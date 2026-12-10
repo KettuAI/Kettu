@@ -3,7 +3,13 @@
 
 import { harnessOf } from '@shared/agents'
 import type { Platform } from '@shared/platform'
-import { sortAgentIds, type AgentId, type TokenTotals, type TurnUsage } from '@shared/thread'
+import {
+  sortAgentIds,
+  type AgentId,
+  type HarnessId,
+  type TokenTotals,
+  type TurnUsage,
+} from '@shared/thread'
 import {
   partsTotal,
   type ClockRequest,
@@ -22,6 +28,7 @@ import {
   type AntigravitySubagentUsageTarget,
 } from './antigravity-subagents'
 import type { DbSummaryFilter, SourceMap, SourceStats, UsageDbStatus } from './db'
+import { deduplicateReaderLocations, type RealpathFn } from './locations'
 import { PRICES, type LogReader, type UsageRow } from './model'
 import type { ScanResult } from './protocol'
 import type { UsageStore } from './store'
@@ -39,9 +46,13 @@ const unusable = (status: UsageDbStatus) => status === 'unavailable' || status =
 export interface UsageManagerDeps {
   store: UsageStore | null
   readers: readonly LogReader[]
+  /** Added agent ids currently configured in settings, for dynamic per-instance log readers. */
+  addedAgents?: readonly AgentId[]
   fromComputer: boolean
   platform: Platform
   home: string
+  /** Optional realpath override for canonical path deduplication (defaults to fs/promises realpath). */
+  realpath?: RealpathFn
   /** The agent's own resolved environment, once it is ready. */
   env(agentId: AgentId): Promise<Record<string, string | undefined>>
   /** Whether a folder is one of Kettu's No project folders. */
@@ -61,11 +72,29 @@ interface LogState {
   error: string | null
 }
 
+interface DedupeDiff {
+  changedLocations: AgentId[]
+  unshared: AgentId[]
+  sharedChanged: boolean
+}
+
+function sameStringList(a: readonly string[] | undefined, b: readonly string[]): boolean {
+  return a !== undefined && a.length === b.length && a.every((item, i) => item === b[i])
+}
+
+function sameAgentMap(a: ReadonlyMap<AgentId, AgentId>, b: ReadonlyMap<AgentId, AgentId>): boolean {
+  if (a.size !== b.size) return false
+  for (const [key, value] of a) if (b.get(key) !== value) return false
+  return true
+}
+
 export class UsageManager {
   private fromComputer: boolean
   private readonly timings: UsageTimings
   private readonly now: () => number
   private progress: ScanProgress | null = null
+  private activeReaders: LogReader[] = []
+  private readonly readerById = new Map<AgentId, LogReader>()
   private readonly logs = new Map<AgentId, LogState>()
   private stats: SourceStats[] = []
   private unavailable = false
@@ -78,16 +107,20 @@ export class UsageManager {
   private stopped = false
   /** The environments the locations are shown with, by agent; the readers see the same ones. */
   private envs: Partial<Record<AgentId, Record<string, string | undefined>>> = {}
-  /** Antigravity 子代理落盘用量采集器（补齐 `source = 'kettu'` 的子代理消耗并幂等去重）。 */
+  /** Deduplicated instances mapped to the earlier instance of the same harness that scans their folder. */
+  private sharedWith = new Map<AgentId, AgentId>()
+  /** Last canonical location keys per active reader, used to detect folder moves. */
+  private canonicalKeys = new Map<AgentId, string[]>()
+  /** Monotonic guard so an older async deduplication never overwrites a newer one. */
+  private dedupeGen = 0
+  /** Antigravity subagent usage collector (records `source = 'kettu'` rows idempotently). */
   private readonly agySubagents: AntigravitySubagentUsageCollector
 
   constructor(private readonly deps: UsageManagerDeps) {
     this.fromComputer = deps.fromComputer
     this.timings = { ...TIMINGS, ...deps.timings }
     this.now = deps.now ?? Date.now
-    for (const reader of deps.readers) {
-      this.logs.set(reader.agentId, { found: null, syncedAt: null, error: null })
-    }
+    this.rebuildReaders(deps.addedAgents ?? [])
     this.agySubagents = new AntigravitySubagentUsageCollector({
       home: deps.home,
       platform: deps.platform,
@@ -97,6 +130,54 @@ export class UsageManager {
       },
       log: deps.log,
     })
+  }
+
+  private rebuildReaders(addedAgents: readonly AgentId[]): {
+    added: AgentId[]
+    removed: AgentId[]
+  } {
+    const nextReaders: LogReader[] = []
+    const nextById = new Map<AgentId, LogReader>()
+    const seen = new Set<AgentId>()
+    for (const base of this.deps.readers) {
+      if (!seen.has(base.agentId)) {
+        seen.add(base.agentId)
+        nextReaders.push(base)
+        nextById.set(base.agentId, base)
+      }
+      if (!base.forAgent) continue
+      for (const id of addedAgents) {
+        if (id === base.agentId || harnessOf(id) !== base.agentId || seen.has(id)) continue
+        seen.add(id)
+        const reader = this.readerById.get(id) ?? base.forAgent(id)
+        nextReaders.push(reader)
+        nextById.set(id, reader)
+      }
+    }
+
+    const added: AgentId[] = []
+    const removed: AgentId[] = []
+    for (const id of nextById.keys()) {
+      if (!this.readerById.has(id)) added.push(id)
+    }
+    for (const id of this.readerById.keys()) {
+      if (!nextById.has(id)) removed.push(id)
+    }
+
+    this.activeReaders = nextReaders
+    this.readerById.clear()
+    for (const [id, reader] of nextById) this.readerById.set(id, reader)
+
+    for (const id of added) {
+      this.logs.set(id, { found: null, syncedAt: null, error: null })
+    }
+    for (const id of removed) {
+      this.logs.delete(id)
+      delete this.envs[id]
+      this.sharedWith.delete(id)
+      this.canonicalKeys.delete(id)
+    }
+    return { added, removed }
   }
 
   /** Reads the stored figures, then scans once startup has settled and every interval after. */
@@ -110,7 +191,7 @@ export class UsageManager {
       this.unavailable = unusable(status)
       void this.refreshStats()
     })
-    void this.readEnvs(this.deps.readers.map((r) => r.agentId)).then(() => this.publish())
+    void this.readEnvs(this.activeReaders.map((r) => r.agentId)).then(() => this.publish())
     this.firstTimer = setTimeout(() => {
       this.firstTimer = null
       void this.scan()
@@ -209,15 +290,16 @@ export class UsageManager {
 
   /** Reads what is new in these agents' logs, after any scan that runs; a failure is logged. */
   async syncAgents(agentIds: AgentId[]): Promise<void> {
-    // 附加账号（如 antigravity~*）由主 harness reader 扫描，去重映射到对应 reader。
     const seen = new Set<AgentId>()
     const agents: AgentId[] = []
     for (const id of agentIds) {
-      const target = this.deps.readers.some((r) => r.agentId === id)
-        ? id
-        : this.deps.readers.some((r) => r.agentId === harnessOf(id))
-          ? harnessOf(id)
-          : null
+      let target: AgentId | null = null
+      if (this.readerById.has(id)) {
+        target = this.sharedWith.get(id) ?? id
+      } else {
+        const base = harnessOf(id)
+        if (this.readerById.has(base)) target = this.sharedWith.get(base) ?? base
+      }
       if (target && !seen.has(target)) {
         seen.add(target)
         agents.push(target)
@@ -226,15 +308,51 @@ export class UsageManager {
     if (agents.length > 0) await this.scan(agents)
   }
 
-  /** Re-reads cached reader environments (e.g. after added agent folders change) and publishes status. */
+  /** Updates dynamic per-instance readers when added agents or config folders change. */
+  async syncAddedAgents(
+    addedAgents: readonly AgentId[],
+    refreshAgentIds: readonly AgentId[] = [],
+  ): Promise<void> {
+    const { added, removed } = this.rebuildReaders(addedAgents)
+    const toRead = new Set<AgentId>(added)
+    for (const id of refreshAgentIds) {
+      if (this.readerById.has(id)) toRead.add(id)
+    }
+    if (toRead.size > 0 || removed.length > 0) {
+      const affectedHarnesses = new Set<HarnessId>([
+        ...[...toRead, ...removed].map((id) => harnessOf(id)),
+      ])
+      for (const reader of this.activeReaders) {
+        if (affectedHarnesses.has(harnessOf(reader.agentId))) toRead.add(reader.agentId)
+      }
+    }
+    const diff =
+      toRead.size > 0 ? await this.readEnvs([...toRead]) : await this.recomputeDeduplication()
+    this.publish()
+    if (added.length > 0 || removed.length > 0 || diff.sharedChanged) {
+      this.deps.changed()
+    }
+    const toScan = new Set<AgentId>()
+    for (const id of [...added, ...refreshAgentIds, ...diff.changedLocations, ...diff.unshared]) {
+      if (this.readerById.has(id) && !this.sharedWith.has(id)) toScan.add(id)
+    }
+    if (this.fromComputer && toScan.size > 0) await this.scan([...toScan])
+  }
+
+  /** Re-reads cached reader environments (e.g. after shell env recovery) and publishes status. */
   async refreshEnvs(agentIds?: AgentId[]): Promise<void> {
-    const targets = (agentIds ?? this.deps.readers.map((r) => r.agentId)).filter((id) =>
-      this.deps.readers.some((r) => r.agentId === id),
+    const targets = (agentIds ?? this.activeReaders.map((r) => r.agentId)).filter((id) =>
+      this.readerById.has(id),
     )
     if (targets.length === 0) return
-    await this.readEnvs(targets)
+    const diff = await this.readEnvs(targets)
     this.publish()
-    if (this.fromComputer) void this.scan(targets)
+    if (diff.sharedChanged) this.deps.changed()
+    const scannable = new Set<AgentId>()
+    for (const id of [...targets, ...diff.changedLocations, ...diff.unshared]) {
+      if (this.readerById.has(id) && !this.sharedWith.has(id)) scannable.add(id)
+    }
+    if (this.fromComputer && scannable.size > 0) void this.scan([...scannable])
   }
 
   /** A failure is logged, and the promise resolves with it for the callers that report it. */
@@ -250,8 +368,22 @@ export class UsageManager {
       .then(async () => {
         // The setting may have been turned off while this scan waited for the one before.
         if (!this.fromComputer || this.stopped) return null
-        const scanned = agents ?? this.deps.readers.map((r) => r.agentId)
-        const envs = await this.readEnvs(scanned)
+        const requested = agents
+          ? agents.filter((id) => this.readerById.has(id))
+          : this.activeReaders.map((r) => r.agentId)
+        if (requested.length === 0) return null
+        const diff = await this.readEnvs(requested)
+        if (!this.fromComputer || this.stopped) return null
+        if (diff.sharedChanged) this.deps.changed()
+        const scanned = requested.filter(
+          (id) => this.readerById.has(id) && !this.sharedWith.has(id),
+        )
+        if (scanned.length === 0) {
+          this.publish()
+          return null
+        }
+        const envs: Partial<Record<AgentId, Record<string, string | undefined>>> = {}
+        for (const id of scanned) envs[id] = this.envs[id] ?? {}
         const outcome = await store.scan({
           agents: scanned,
           envs,
@@ -275,20 +407,76 @@ export class UsageManager {
     return tracked
   }
 
-  private async readEnvs(
-    agents: AgentId[],
-  ): Promise<Partial<Record<AgentId, Record<string, string | undefined>>>> {
-    const read = await Promise.all(agents.map(async (id) => [id, await this.deps.env(id)] as const))
-    const envs = Object.fromEntries(read) as Partial<
-      Record<AgentId, Record<string, string | undefined>>
-    >
-    Object.assign(this.envs, envs)
-    return envs
+  private async readEnvs(agents: AgentId[]): Promise<DedupeDiff> {
+    // Include unread siblings of the same harness so deduplication compares resolved folders.
+    const toFetch = new Set<AgentId>()
+    const harnesses = new Set<HarnessId>()
+    for (const id of agents) {
+      if (!this.readerById.has(id)) continue
+      toFetch.add(id)
+      harnesses.add(harnessOf(id))
+    }
+    for (const reader of this.activeReaders) {
+      if (harnesses.has(harnessOf(reader.agentId)) && !(reader.agentId in this.envs)) {
+        toFetch.add(reader.agentId)
+      }
+    }
+    const read = await Promise.all(
+      [...toFetch].map(async (id) => [id, await this.deps.env(id)] as const),
+    )
+    for (const [id, env] of read) {
+      if (this.readerById.has(id)) this.envs[id] = env
+    }
+    return this.recomputeDeduplication()
+  }
+
+  private async recomputeDeduplication(): Promise<DedupeDiff> {
+    const gen = ++this.dedupeGen
+    const entries = this.activeReaders.map((reader) => ({
+      agentId: reader.agentId,
+      locations: reader.locations(
+        this.envs[reader.agentId] ?? {},
+        this.deps.home,
+        this.deps.platform,
+      ),
+    }))
+    const result = await deduplicateReaderLocations(
+      entries,
+      this.deps.home,
+      this.deps.platform,
+      this.deps.realpath,
+    )
+    if (gen !== this.dedupeGen) {
+      return { changedLocations: [], unshared: [], sharedChanged: false }
+    }
+
+    const changedLocations: AgentId[] = []
+    const unshared: AgentId[] = []
+    for (const reader of this.activeReaders) {
+      const id = reader.agentId
+      const prevKeys = this.canonicalKeys.get(id)
+      const nextKeys = result.canonicalKeys.get(id) ?? []
+      const wasShared = this.sharedWith.has(id)
+      const isShared = result.sharedWith.has(id)
+      if (wasShared && !isShared) unshared.push(id)
+      else if (!isShared && prevKeys !== undefined && !sameStringList(prevKeys, nextKeys)) {
+        changedLocations.push(id)
+      }
+    }
+    const sharedChanged = !sameAgentMap(this.sharedWith, result.sharedWith)
+    this.sharedWith = result.sharedWith
+    this.canonicalKeys = result.canonicalKeys
+
+    for (const id of [...result.sharedWith.keys(), ...changedLocations, ...unshared]) {
+      if (this.logs.has(id)) this.logs.set(id, { found: null, syncedAt: null, error: null })
+    }
+    return { changedLocations, unshared, sharedChanged }
   }
 
   private applyResults(results: ScanResult[]): void {
     const at = this.now()
     for (const result of results) {
+      if (!this.logs.has(result.agentId) || this.sharedWith.has(result.agentId)) continue
       this.logs.set(result.agentId, { found: result.found, syncedAt: at, error: result.error })
     }
   }
@@ -296,8 +484,13 @@ export class UsageManager {
   /** Forgets an agent's imported history and reads its logs again. */
   async reimport(agentId: AgentId): Promise<void> {
     const { store } = this.deps
-    if (!store || !this.deps.readers.some((r) => r.agentId === agentId)) return
-    await store.removeLogs(agentId)
+    const reader = this.readerById.get(agentId)
+    if (!store || !reader || this.sharedWith.has(agentId)) return
+    // Harnesses without per-instance readers (e.g. antigravity) scan added instances in the base
+    // reader, so reimporting the base reader also clears its added instances' logs.
+    const includeAdded = !agentId.includes('~') && !reader.forAgent
+    await store.removeLogs(agentId, includeAdded)
+    if (!this.logs.has(agentId)) return
     this.logs.set(agentId, { found: null, syncedAt: null, error: null })
     await this.refreshStats()
     this.deps.changed()
@@ -347,7 +540,10 @@ export class UsageManager {
   sources(scope: UsageScope): SourceMap {
     const map: SourceMap = {}
     // Every agent with usage, removed and added ones too, and those whose logs are read.
-    const agentIds = new Set<AgentId>([...this.stats.map((s) => s.agentId), ...this.logs.keys()])
+    const agentIds = new Set<AgentId>([
+      ...this.stats.map((s) => s.agentId),
+      ...[...this.logs.keys()].filter((id) => !this.sharedWith.has(id)),
+    ])
     for (const agentId of agentIds) {
       map[agentId] = scope === 'computer' && this.countsLogs(agentId) ? 'log' : 'kettu'
     }
@@ -356,6 +552,10 @@ export class UsageManager {
 
   private countsLogs(agentId: AgentId): boolean {
     if (!this.fromComputer) return false
+    // Deduplicated instances follow their folder owner so Kettu turns are not double-counted.
+    const owner = this.sharedWith.get(agentId)
+    if (owner) return this.countsLogs(owner)
+
     const state = this.logs.get(agentId)
     if (state) {
       // Before this run's first scan, logs imported earlier still count.
@@ -364,10 +564,15 @@ export class UsageManager {
       }
       return state.found
     }
-    // 附加账号（如 antigravity~*）复用主 reader 的本地日志扫描；一旦存在对应 log 记录且主 reader 未失效，
-    // 即选用 log 源以避免与 kettu 实时记录重叠统计。
     const base = harnessOf(agentId)
     if (base === agentId) return false
+    const baseReader = this.readerById.get(base)
+    if (!baseReader) return false
+    // Removed dynamic instances keep counting previously imported logs regardless of default logs.
+    if (baseReader.forAgent) {
+      return this.stats.some((s) => s.agentId === agentId && s.source === 'log')
+    }
+    // Shared-reader added accounts (e.g. antigravity~*) count from logs while the base reader is active.
     const baseState = this.logs.get(base)
     if (!baseState || baseState.found === false) return false
     return this.stats.some((s) => s.agentId === agentId && s.source === 'log')
@@ -479,18 +684,27 @@ export class UsageManager {
 
   status(): UsageStatus {
     const record = this.stats.filter((s) => s.source === 'kettu')
-    const logs: UsageLogStatus[] = this.deps.readers.map((reader) => {
-      const state = this.logs.get(reader.agentId)
-      const stats = this.stats.find((s) => s.agentId === reader.agentId && s.source === 'log')
+    const logs: UsageLogStatus[] = this.activeReaders.map((reader) => {
+      const sharedWith = this.sharedWith.get(reader.agentId)
+      const state = sharedWith ? undefined : this.logs.get(reader.agentId)
+      const stats = sharedWith
+        ? undefined
+        : this.stats.find((s) => s.agentId === reader.agentId && s.source === 'log')
+      const hasEnv = reader.agentId in this.envs
+      const locations =
+        !hasEnv && reader.agentId.includes('~')
+          ? []
+          : reader.locations(this.envs[reader.agentId] ?? {}, this.deps.home, this.deps.platform)
       return {
         agentId: reader.agentId,
-        locations: reader.locations(this.envs[reader.agentId] ?? {}, this.deps.home),
+        locations,
         found: state?.found ?? null,
         rows: stats?.rows ?? 0,
         first: stats?.first ?? null,
         last: stats?.last ?? null,
         syncedAt: state?.syncedAt ?? null,
         error: state?.error ?? null,
+        ...(sharedWith ? { sharedWith } : {}),
       }
     })
     return {

@@ -736,8 +736,15 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
     const seq = ++targetsSeq
     try {
       const res = await hostAt(home, 'bots.listTargets', undefined)
-      if (seq === targetsSeq) set({ targets: res.targets, targetsHome: home })
-      return res.targets
+      // Lazy-load `./hosts` so importing `stores/bots` in Node unit tests does not pull in
+      // `@renderer/lib/platform` (which reads `window.kettu.platform` at module load).
+      const { resolveHostLabel } = await import('./hosts')
+      const targets = res.targets.map((target) => ({
+        ...target,
+        name: resolveHostLabel(target.hostId, target.name, { homeHostId: home }),
+      }))
+      if (seq === targetsSeq) set({ targets, targetsHome: home })
+      return targets
     } catch {
       return get().targets
     }

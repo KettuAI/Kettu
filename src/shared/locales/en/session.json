@@ -1202,6 +1202,25 @@
     "commentsTag_one": "{{count}} comment",
     "commentsTag_other": "{{count}} comments"
   },
+  "interSessionQueue": {
+    "label": "Waiting tasks: {{count}}",
+    "header": "Waiting to run ({{count}})",
+    "headerRunningNote": "Runs in order after the current task finishes",
+    "headerIdleNote": "Queued in order from another session",
+    "runningNow": "Running now",
+    "runningFallback": "Current task in progress",
+    "next": "Next",
+    "queued": "Queued",
+    "fromSource": "From {{source}}",
+    "emptySummary": "Untitled task",
+    "details": "Details",
+    "showAll": "Show all",
+    "hide": "Hide",
+    "above_one": "{{count}} more above",
+    "above_other": "{{count}} more above",
+    "below_one": "{{count}} more below",
+    "below_other": "{{count}} more below"
+  },
   "agentStart": {
     "installing": "Installing {{agent}}…",
     "installingSdk": "Installing Claude Agent SDK…",
@@ -1544,6 +1563,8 @@
       "stepPinOption": "Pin specific",
       "stepFollowCurrentLabel": "Follows the current task model:",
       "runOnHostLabel": "Run on computer:",
+      "stepPermissionLabel": "Permission mode:",
+      "stepPermissionFollow": "Follow workflow",
       "stepHintHeading": "Step note",
       "zoomIn": "Zoom in",
       "zoomOut": "Zoom out",
@@ -2066,6 +2087,7 @@
     },
     "copy": "Copy {{what}}",
     "copied": "Copied",
+    "collapse": "Collapse",
     "section": {
       "command": "Command",
       "output": "Output",
@@ -2192,7 +2214,7 @@
       "modes": {
         "ask": {
           "name": "Ask",
-          "description": "Ask before changes outside the workspace"
+          "description": "Ask before edits and shell commands"
         },
         "accept-edits": {
           "name": "Accept edits",
@@ -2209,6 +2231,41 @@
       }
     },
     "hint": "“{{hint}}”",
+    "autoPool": {
+      "popoverTitle": "Auto candidate pool",
+      "taskStrategyLabel": "Task step model strategy",
+      "strategyDefault": "Follow default",
+      "strategyAuto": "Auto (this task)",
+      "defaultModeHint": "Steps follow your default workflow setting. Switch to Auto to pick models dynamically from your candidate pool for this task.",
+      "triggerDefault": "Auto pool",
+      "triggerAll": "Auto · All models",
+      "triggerSettingsCount": "Auto · Settings ({{count}})",
+      "triggerOverrideAll": "Auto · All (override)",
+      "triggerOverrideCount": "Auto · Override ({{count}})",
+      "inheritBadge": "Following settings default",
+      "overrideBadge": "Overridden for this task only",
+      "resetToSettings": "Follow settings",
+      "modeLabel": "Auto candidate scope",
+      "modeAll": "All allowed models",
+      "modePool": "Selected models",
+      "modePoolCount": "Selected ({{count}})",
+      "allHint": "Auto may pick any model from agents allowed in Settings › Agents.",
+      "removeCandidate": "Remove {{agent}} · {{model}}",
+      "emptyWarning": "No models selected. Auto steps will pause until at least one candidate is added or you switch back to all allowed models.",
+      "noneUsableWarning": "None of the selected candidates are currently usable. Enable an agent or allow Auto in Settings, or adjust this pool.",
+      "pinConflictWarning": "Pinned step(s) outside this pool: {{steps}}. Execution will pause for adjustment rather than bypassing the pool.",
+      "reviewConflictWarning": "This workflow includes cross-review steps that need at least 2 distinct models. With fewer than 2 usable models in the pool, review steps will pause for confirmation.",
+      "noAgents": "No enabled step agents are available on this host.",
+      "readingModels": "Loading models…",
+      "noModelsForAgent": "No models discovered yet.",
+      "customBadge": "Custom",
+      "issue": {
+        "disabled": "Agent disabled",
+        "removed": "Agent removed",
+        "notAllowed": "Auto off",
+        "modelMissing": "Model unavailable"
+      }
+    },
     "pinEveryTask": "Pin steps for every task",
     "suggest": {
       "steps_one": "{{count}} step",
@@ -2695,7 +2752,33 @@
       "count_other": "{{count}} images"
     },
     "seconds": "{{n}} s",
-    "by": "Answered by {{agent}}"
+    "by": "Answered by {{agent}}",
+    "controls": {
+      "followSession": "Follow current session",
+      "followSessionShort": "Follow session",
+      "followSessionValue": "Follow session ({{value}})",
+      "agentDefault": "Agent default",
+      "model": "Model",
+      "modelAria": "Side chat model: {{value}}",
+      "modelFollowTip": "Model: {{model}} (following current session)",
+      "modelOverrideTip": "Model: {{agent}} · {{model}}",
+      "modelCrossAgentTip": "{{agent}} · {{model}} (temporary session)",
+      "moreModels": "More models",
+      "otherAgents": "Other agents",
+      "otherAgentsNote": "Temporary session",
+      "effort": "Reasoning effort",
+      "effortAria": "Reasoning effort: {{value}}",
+      "effortAuto": "Auto",
+      "effortFollowTip": "Reasoning effort: {{value}} (following current session)",
+      "effortOverrideTip": "Reasoning effort: {{value}}",
+      "fast": "Fast",
+      "fastOffBadge": "Standard",
+      "fastAria": "Fast mode",
+      "fastOnTip": "Fast mode: On",
+      "fastOffTip": "Fast mode: Off",
+      "fastFollowOnTip": "Fast mode: On (following current session)",
+      "fastFollowOffTip": "Fast mode: Off (following current session)"
+    }
   },
   "genui": {
     "waiting": "Awaiting confirmation",
@@ -2923,6 +3006,7 @@
     "translation": "Translation",
     "translated": "Translated",
     "translatedBy": "by {{agent}}",
+    "translatedByFallback": "by {{agent}} (fallback from {{from}})",
     "switchLabel": "Thinking summary language view",
     "failed": "Translation failed",
     "empty": "No translation was returned."

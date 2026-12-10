@@ -50,6 +50,8 @@ export type CommandMenuProps = {
   scopes?: CommandScope[];
   scope?: string;
   onScopeChange?: (id: string) => void;
+  /** Optional control pinned at the trailing end of the scopes row */
+  scopesEnd?: ReactNode;
   /** Starting text for the search field */
   initialQuery?: string;
   /** Called as the search text changes */
@@ -406,6 +408,7 @@ export function CommandMenu({
   scopes,
   scope,
   onScopeChange,
+  scopesEnd,
   initialQuery = "",
   onQueryChange,
   filter = true,
@@ -418,6 +421,7 @@ export function CommandMenu({
 }: CommandMenuProps) {
   const id = "ui-cmc" + useId().replace(/[^a-zA-Z0-9_-]/g, "");
   const input = useRef<HTMLInputElement>(null);
+  const scopesRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const innerRef = useRef<HTMLDivElement>(null);
   const [listHeight, setListHeight] = useState(0);
@@ -520,6 +524,12 @@ export function CommandMenu({
     if (autoFocus) input.current?.focus();
   }, [autoFocus]);
 
+  useEffect(() => {
+    scopesRef.current
+      ?.querySelector<HTMLElement>('[aria-selected="true"]')
+      ?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [scope]);
+
   // A short confirmation in the last row after running a command
   useEffect(() => {
     if (!ran) return;
@@ -559,7 +569,7 @@ export function CommandMenu({
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
       move(e.key === "ArrowDown" ? 1 : -1);
-    } else if (e.key === "Enter" && current) {
+    } else if (e.key === "Enter" && current && !e.nativeEvent.isComposing && e.keyCode !== 229) {
       e.preventDefault();
       run(current);
     } else if (e.key === "Tab" && scopes?.length) {
@@ -578,8 +588,11 @@ export function CommandMenu({
       setLit(true);
       setActive(shown[next].commands[0].key);
     } else if (e.key === "Escape") {
-      if (query) setQuery("");
-      else onClose?.();
+      if (query) {
+        setQuery("");
+        setActive(null);
+        onQueryChange?.("");
+      } else onClose?.();
     } else if ((e.metaKey || e.ctrlKey) && /^[1-5]$/.test(e.key)) {
       const cmd = suggestions[Number(e.key) - 1];
       if (cmd) {
@@ -626,28 +639,36 @@ export function CommandMenu({
           </kbd>
         </label>
 
-        {scopes?.length ? (
-          <div className="ui-cmc__scopes" role="tablist" aria-label={labels?.scopes ?? "Search in"}>
-            {scopes.map((s) => (
-              <button
-                key={s.id}
-                type="button"
-                role="tab"
-                tabIndex={-1}
-                aria-selected={s.id === scope}
-                className="ui-cmc__scope"
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => {
-                  setActive(null);
-                  onScopeChange?.(s.id);
-                }}
-              >
-                {s.label}
-                {s.count != null && <span className="ui-cmc__scope-count">{s.count}</span>}
-              </button>
-            ))}
-          </div>
-        ) : null}
+        {scopes?.length ? (() => {
+          const tabs = (
+            <div ref={scopesRef} className="ui-cmc__scopes" role="tablist" aria-label={labels?.scopes ?? "Search in"}>
+              {scopes.map((s) => (
+                <button
+                  key={s.id}
+                  type="button"
+                  role="tab"
+                  tabIndex={-1}
+                  aria-selected={s.id === scope}
+                  className="ui-cmc__scope"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    setActive(null);
+                    onScopeChange?.(s.id);
+                  }}
+                >
+                  {s.label}
+                  {s.count != null && <span className="ui-cmc__scope-count">{s.count}</span>}
+                </button>
+              ))}
+            </div>
+          );
+          return scopesEnd ? (
+            <div className="ui-cmc__scopes-bar">
+              {tabs}
+              <div className="ui-cmc__scopes-end">{scopesEnd}</div>
+            </div>
+          ) : tabs;
+        })() : null}
 
         <div
           ref={listRef}

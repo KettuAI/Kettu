@@ -421,13 +421,20 @@ describe('commands', () => {
 })
 
 describe('diffs', () => {
-  it('reads each hunk of a unified diff as its old and new text', () => {
+  it('reads each hunk of a unified diff as its old and new text with 1-based line starts', () => {
     expect(
       diffHunks('@@ -1,2 +1,2 @@\n a\n-b\n+c\n@@ -9 +9 @@\n-x\n+y\n\\ No newline at end of file\n'),
     ).toEqual([
-      { oldText: 'a\nb', newText: 'a\nc' },
-      { oldText: 'x', newText: 'y' },
+      { oldStart: 1, newStart: 1, oldText: 'a\nb', newText: 'a\nc' },
+      { oldStart: 9, newStart: 9, oldText: 'x', newText: 'y' },
     ])
+    // Zero-count insertion/deletion headers map to 1-based anchor positions and trailing blank lines stay intact.
+    expect(diffHunks('@@ -0,0 +1,2 @@\n+first\n+\n@@ -10,2 +12,0 @@\n-gone1\n-gone2\n')).toEqual([
+      { oldStart: 1, newStart: 1, oldText: '', newText: 'first\n\n' },
+      { oldStart: 10, newStart: 13, oldText: 'gone1\ngone2', newText: '' },
+    ])
+    // Malformed @@ headers fall back to plain oldText/newText without invalid line starts.
+    expect(diffHunks('@@ custom @@\n-a\n+b\n')).toEqual([{ oldText: 'a', newText: 'b' }])
     expect(diffHunks('not a diff')).toBeNull()
   })
 
@@ -450,7 +457,7 @@ describe('diffs', () => {
     expect(entries[0]).toMatchObject({
       locations: [{ path: '/p/b' }, { path: '/p/c' }],
       content: [
-        { type: 'diff', path: '/p/b', oldText: '1', newText: '2' },
+        { type: 'diff', path: '/p/b', oldStart: 1, newStart: 1, oldText: '1', newText: '2' },
         { type: 'diff', path: '/p/c', oldText: 'gone\n', newText: '' },
       ],
     })

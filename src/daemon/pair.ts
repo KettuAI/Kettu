@@ -474,7 +474,11 @@ export function pairDevice(
       }
     }
 
-    const handleDiscovery = (event: DiscoveryRequestEvent, alreadyAdded = false): void => {
+    const handleDiscovery = (
+      event: DiscoveryRequestEvent,
+      alreadyAdded = false,
+      addedName?: string,
+    ): void => {
       if (settled) return
       if (event.request.state === 'closed') {
         closedDiscovery.add(event.requestId)
@@ -495,7 +499,10 @@ export function pairDevice(
       }
       if (alreadyAdded) {
         seenDiscovery.add(event.requestId)
-        approvedDiscovery = { requestId: event.requestId, name: event.request.device.name }
+        approvedDiscovery = {
+          requestId: event.requestId,
+          name: addedName ?? event.request.device.name,
+        }
         return
       }
       if (activePrompt !== 'none' || seenDiscovery.has(event.requestId)) return
@@ -537,7 +544,7 @@ export function pairDevice(
       client
         .call('requests.subscribe', undefined)
         .then((pending) => {
-          if (pending) handleDiscovery(pending.event, pending.added)
+          if (pending) handleDiscovery(pending.event, pending.added, pending.addedName)
         })
         .catch(() => undefined)
     }

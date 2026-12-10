@@ -145,6 +145,7 @@ import type {
   SshImportCandidate,
   SshServerUpsertInput,
 } from '@shared/ssh-vault'
+import type { ToggleWindowShortcutStatus } from '@shared/shortcuts'
 import type { MarketKeys } from './market-keys'
 import { computerAppIcon, computerUseStatus, requestComputerPermission } from './computer-use'
 import { fullDiskAccessStatus, openFullDiskAccessSettings, startKettuAppDrag } from './file-access'
@@ -156,7 +157,7 @@ import type { DeviceHost } from './device-host'
 import { exportThemeFile, installThemeFile, revealThemeFile } from './theme-dialogs'
 import { exportConversationFile } from './conversation-export'
 import { exportUsageFile } from './usage-export'
-import { exportBotFile } from './bot-export'
+import { exportBotFile, saveBotWorkspaceFile } from './bot-export'
 import type { ThemeStore } from './themes'
 import type { Updater } from './updater'
 import {
@@ -218,6 +219,10 @@ export interface IpcDeps {
   storage: AdminStorage
   island: Pick<IslandBridge, 'state' | 'retry'>
   nativePlugins: NativePluginIpcHost
+  globalShortcut: {
+    status(): ToggleWindowShortcutStatus
+    retry(): ToggleWindowShortcutStatus
+  }
   onPageVisibility?: (windowId: number, hidden: boolean) => void
   /** 远程访问页点击重试中继时同步清除账号刷新冷却并触发中继凭证重刷。 */
   onRetryRelay?: () => void
@@ -765,6 +770,7 @@ export function registerIpcHandlers({
   storage,
   island,
   nativePlugins,
+  globalShortcut,
   onPageVisibility,
   onRetryRelay,
 }: IpcDeps): void {
@@ -932,6 +938,9 @@ export function registerIpcHandlers({
   )
 
   handle('dialog:export-bot', 2, ({ window }, name, zip) => exportBotFile(window, name, zip))
+  handle('dialog:save-bot-file', 2, ({ window }, botId, relPath) =>
+    saveBotWorkspaceFile(window, botId, relPath),
+  )
 
   handle('dialog:add-attachments', 2, async ({ window }, kind, defaultPath) => {
     if (kind !== 'files' && kind !== 'folder') throw new Error('kind must be files or folder')
@@ -1713,6 +1722,8 @@ export function registerIpcHandlers({
     browserViews.answerOrigin(page, originRequestId(requestId), originDecision(decision))
   })
   handle('computer:status', 0, () => computerUseStatus())
+  handle('shortcuts:global-status', 0, () => globalShortcut.status())
+  handle('shortcuts:retry-global', 0, () => globalShortcut.retry())
   handle('computer:request-permission', 1, (_, kind) => {
     if (!isComputerPermissionKind(kind)) {
       throw new Error('The permission must be accessibility or screen-recording')

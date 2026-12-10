@@ -4,6 +4,7 @@
 // asks for, each part read here over the channel. Elsewhere, as over plain http, the page reads a
 // file whole into a blob, and offers a larger one than it can hold for saving instead.
 
+import type { BotWorkspaceFileContent, DeviceBotWorkspaceFileContent } from '@shared/bots'
 import type { DeviceFileContent, FileContent } from '@shared/files'
 import type { MediaGrant, MediaOpenResult } from '@shared/media'
 import type {
@@ -301,6 +302,24 @@ export function mediaRequest(
   params: unknown,
 ): Promise<unknown> | null {
   if (method === 'media.open') return grant(link, params as MediaReadParams)
+  if (method === 'bots.workspaceRead') {
+    return link.request(method, params).then(async (result) => {
+      if (typeof result !== 'object' || result === null) return result
+      const content = result as DeviceBotWorkspaceFileContent
+      if (!content.mediaFile || !content.workspacePath) return content
+      const rest: BotWorkspaceFileContent = {
+        path: content.path,
+        content: content.content,
+        truncated: content.truncated,
+        size: content.size,
+        binary: content.binary,
+        workspacePath: content.workspacePath,
+      }
+      const opened = await grant(link, { projectPath: content.workspacePath, path: content.path })
+      if (opened.kind !== 'granted') return rest
+      return { ...rest, media: opened.grant } satisfies BotWorkspaceFileContent
+    })
+  }
   if (method !== 'files.read') return null
   const { projectPath } = params as { projectPath: string }
   return link.request(method, params).then(async (result) => {

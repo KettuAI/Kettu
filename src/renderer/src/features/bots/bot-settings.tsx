@@ -83,13 +83,14 @@ import { DangerButton, Pill, SetButton, SettingSwitch } from '@renderer/features
 import { EmptyRow, GroupLabel, GroupNote, RowGroup } from '@renderer/features/settings/rows'
 import { ensureBotHostRoute } from '@renderer/lib/bot-ui-state'
 import { mediumAgo, storageBytes } from '@renderer/lib/format'
-import { errorMessage, host } from '@renderer/lib/host'
+import { botHost, errorMessage, host } from '@renderer/lib/host'
 import { onHost } from '@renderer/lib/host-paths'
 import { fileManagerName, isWeb } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import { useBackLayersStore } from '@renderer/stores/back-layers'
 import { openBotColumn } from '@renderer/stores/bot-panel'
 import { useBotsStore } from '@renderer/stores/bots'
+import { useResolvedHostLabel, useResolveHostLabel } from '@renderer/stores/hosts'
 import { useOverlayStore } from '@renderer/stores/overlays'
 import { useRoutinesStore } from '@renderer/stores/routines'
 import {
@@ -515,10 +516,10 @@ function useSave(botId: string) {
 
 function useHomeName(botId: string): string {
   const { t } = useTranslation('bots')
-  const home = useBotsStore((s) => s.homes[botId] ?? null)
+  const home = useBotsStore((s) => s.homes[botId] ?? null) ?? botHost(botId)
   const targets = useBotsStore((s) => ((s.targetsHome ?? null) === home ? s.targets : null))
   const local = targets?.find((h) => h.hostId === null)?.name
-  return local ?? (home === null ? t('thisComputer') : '')
+  return useResolvedHostLabel(null, local ?? (home === null ? t('thisComputer') : ''), home)
 }
 
 /** 归属于当前 Bot 的定时任务列表。 */
@@ -954,8 +955,15 @@ function PendingGrantAskRow({ bot, ask }: { bot: BotView; ask: BotGrantAsk }) {
   const targetEntry = useEntry(ask.sessionId, ask.entryId, 'bot_target_access')
   const [busy, setBusy] = useState(false)
 
+  const botHome = useBotsStore((s) => s.homes[bot.id] ?? null) ?? botHost(bot.id)
+  const askHostId = ask.ssh
+    ? undefined
+    : ask.hostId !== undefined
+      ? ask.hostId
+      : targetEntry?.hostId
+  const hostName = useResolvedHostLabel(askHostId, ask.hostName, botHome)
   const chat = botChats(bot).find((item) => item.sessionId === ask.sessionId)
-  const name = ask.ssh?.alias ?? ask.projectName ?? ask.hostName
+  const name = ask.ssh?.alias ?? ask.projectName ?? hostName
   const minutesLeft = Math.max(0, Math.ceil((ask.expiresAt - now) / 60_000))
   const requestedPath = targetEntry?.requestedProjectPath ?? null
   const canAnswerSsh = Boolean(ask.ssh)
@@ -1022,7 +1030,7 @@ function PendingGrantAskRow({ bot, ask }: { bot: BotView; ask: BotGrantAsk }) {
       ? t('targetAccess.askRowRegisterProject', { name })
       : t('targetAccess.askRow', { what, name })
   const meta = [
-    ask.hostName,
+    hostName,
     ...(minutesLeft > 0 ? [t('profile.expiresIn', { count: minutesLeft })] : []),
   ]
     .filter(Boolean)
@@ -1135,6 +1143,7 @@ function AccessSection({
   const row = ({ grant, index }: { grant: BotGrant; index: number }) => (
     <GrantRow
       key={index}
+      home={home}
       grant={grant}
       targets={targets}
       servers={servers}
@@ -1239,9 +1248,13 @@ function AccessSection({
               <SetButton
                 variant="ghost"
                 onClick={() =>
-                  void revealWorkspace(bot.id).catch((error: unknown) =>
-                    toast(errorMessage(error), undefined, { tone: 'warning' }),
-                  )
+                  void revealWorkspace(bot.id)
+                    .then((res) => {
+                      if (!res.ok) toast(t('space.revealFailed'), undefined, { tone: 'warning' })
+                    })
+                    .catch((error: unknown) =>
+                      toast(errorMessage(error), undefined, { tone: 'warning' }),
+                    )
                 }
               >
                 {t('manage.showIn', { name: fileManagerName() })}
@@ -1710,11 +1723,19 @@ function ComputerSection({
   const moveHome = useBotsStore((s) => s.moveHome)
   const refreshTargets = useBotsStore((s) => s.refreshTargets)
   const targets = useBotsStore((s) => s.targets)
+  const resolveTargetName = useResolveHostLabel(home)
   const target = targets.find((h) => h.hostId === null)
-  const homes = useMemo(() => targets.filter((h) => h.hostId !== null && h.online), [targets])
+  const homes = useMemo(
+    () =>
+      targets
+        .filter((h) => h.hostId !== null && h.online)
+        .map((h) => ({ ...h, name: resolveTargetName(h.hostId, h.name) })),
+    [targets, resolveTargetName],
+  )
   const requestsById = useBotsStore((s) => s.requestsById)
   const [moveTo, setMoveTo] = useState<BotHostTarget | null>(null)
   const [moving, setMoving] = useState(false)
+  const moveToName = moveTo ? resolveTargetName(moveTo.hostId, moveTo.name) : ''
 
   useEffect(() => {
     void refreshTargets(home)
@@ -1732,7 +1753,7 @@ function ComputerSection({
       setMoveTo(null)
       closeBotManage()
       openNewSession(null, null)
-      toast(t('manage.movedToast', { name: bot.name, host: moveTo.name }), undefined, {
+      toast(t('manage.movedToast', { name: bot.name, host: moveToName }), undefined, {
         tone: 'success',
       })
     } catch (error) {
@@ -1774,7 +1795,7 @@ function ComputerSection({
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
-              {t('manage.moveConfirmTitle', { name: bot.name, host: moveTo?.name ?? '' })}
+              {t('manage.moveConfirmTitle', { name: bot.name, host: moveToName })}
             </AlertDialogTitle>
             <AlertDialogDescription>{t('manage.moveConfirmBody')}</AlertDialogDescription>
           </AlertDialogHeader>

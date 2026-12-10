@@ -1,3 +1,4 @@
+import { useSyncExternalStore } from 'react'
 import {
   isSessionMentionRef,
   SESSION_MENTION_LIMIT,
@@ -10,8 +11,14 @@ import {
   type BrowserElementAnnotation,
 } from '@shared/browser'
 import { PLUGIN_REF_LIMITS, type PluginMentionRef } from '@shared/plugin-refs'
+import {
+  BOT_DRAFT_PREFIX,
+  createDebouncedDraftStore,
+  isNewSessionDraft,
+  NEW_SESSION_DRAFT,
+  NEW_SESSION_DRAFT_PREFIX,
+} from '@shared/sidebar-drafts'
 import { isAgentId, isAttachment, type AgentId, type Attachment } from '@shared/thread'
-import { removeKey } from '@renderer/lib/storage'
 import { normalizeLineBreaks } from './editor-selection'
 
 // Unsent composer text, attachments, attached artifact references, browser element references,
@@ -20,11 +27,7 @@ import { normalizeLineBreaks } from './editor-selection'
 // One stored as plain text, before drafts had attachments, reads as text alone, and older drafts
 // default missing fields to empty/null. A draft that is too large or fails to save stays in memory.
 
-/** The legacy/fallback New session draft key when no project, scratch host, or parent is chosen. */
-export const NEW_SESSION_DRAFT = 'new'
-
-/** Prefix for scoped New session drafts (per project, per host No-project, or per sub-session). */
-export const NEW_SESSION_DRAFT_PREFIX = 'new:'
+export { BOT_DRAFT_PREFIX, isNewSessionDraft, NEW_SESSION_DRAFT, NEW_SESSION_DRAFT_PREFIX }
 
 /** Target identity for scoping a New session screen's composer draft. */
 export interface NewSessionDraftTarget {
@@ -46,14 +49,6 @@ export function newSessionDraftId(target?: NewSessionDraftTarget): string {
   if (target.projectPath) return `${NEW_SESSION_DRAFT_PREFIX}project:${target.projectPath}`
   return NEW_SESSION_DRAFT
 }
-
-/** Whether `id` is any New session draft key (scoped or fallback). */
-export function isNewSessionDraft(id: string): boolean {
-  return id === NEW_SESSION_DRAFT || id.startsWith(NEW_SESSION_DRAFT_PREFIX)
-}
-
-/** Prefix for a Bot's initial empty main-conversation draft before its first turn starts. */
-export const BOT_DRAFT_PREFIX = 'bot:'
 
 /** Draft key for a Bot's empty composer before its first turn creates a main session. */
 export function botDraftId(botId: string): string {
@@ -146,12 +141,7 @@ interface Draft {
 
 const WRITE_DELAY_MS = 300
 const MAX_DRAFT_BYTES = 1024 * 1024
-
-const memory = new Map<string, Draft>()
-const timers = new Map<string, ReturnType<typeof setTimeout>>()
-
 const PREFIX = 'draft:'
-const key = (sessionId: string) => `${PREFIX}${sessionId}`
 const EMPTY: Draft = {
   text: '',
   attachments: [],
@@ -342,15 +332,48 @@ export function parseDraft(raw: string): Draft {
   }
 }
 
+const store = createDebouncedDraftStore<Draft>({
+  empty: EMPTY,
+  parse: parseDraft,
+  isEmptyForPersistence: (draft) =>
+    !draft.text &&
+    draft.attachments.length === 0 &&
+    draft.comments.length === 0 &&
+    draft.artifacts.length === 0 &&
+    draft.browserAnnotations.length === 0 &&
+    draft.delegateTarget === null,
+  prepareForPersistence: (draft) => {
+    let persisted = draft
+    if (persisted.quotes.length > 0) {
+      persisted = {
+        ...persisted,
+        quotes: persisted.quotes.filter((quote) =>
+          persisted.text.includes(`[[quote:${quote.id}]]`),
+        ),
+      }
+    }
+    if (persisted.sessionMentions.length > 0) {
+      persisted = {
+        ...persisted,
+        sessionMentions: persisted.sessionMentions.filter((item) =>
+          persisted.text.includes(`[[session:${item.id}]]`),
+        ),
+      }
+    }
+    return persisted
+  },
+  prefix: PREFIX,
+  writeDelayMs: WRITE_DELAY_MS,
+  maxDraftBytes: MAX_DRAFT_BYTES,
+  getStorage: () => (typeof localStorage !== 'undefined' ? localStorage : null),
+  onWarn: (message, error) => {
+    if (error !== undefined) console.warn(message, error)
+    else console.warn(message)
+  },
+})
+
 function read(sessionId: string): Draft {
-  const kept = memory.get(sessionId)
-  if (kept) return kept
-  try {
-    const raw = localStorage.getItem(key(sessionId))
-    return raw === null ? EMPTY : parseDraft(raw)
-  } catch {
-    return EMPTY
-  }
+  return store.read(sessionId)
 }
 
 export function readDraft(sessionId: string): string {
@@ -408,13 +431,7 @@ export function hasMessage(
 }
 
 function write(sessionId: string, draft: Draft): void {
-  memory.set(sessionId, draft)
-  const timer = timers.get(sessionId)
-  if (timer) clearTimeout(timer)
-  timers.set(
-    sessionId,
-    setTimeout(() => flushDraft(sessionId), WRITE_DELAY_MS),
-  )
+  store.write(sessionId, draft)
 }
 
 export function writeDraft(sessionId: string, text: string): void {
@@ -464,63 +481,12 @@ export function writeDraftDelegateTarget(
 
 /** Writes a pending draft now, for example when the composer unmounts. */
 export function flushDraft(sessionId: string): void {
-  const timer = timers.get(sessionId)
-  if (timer) clearTimeout(timer)
-  timers.delete(sessionId)
-  const draft = memory.get(sessionId)
-  if (draft === undefined) return
-  if (
-    !draft.text &&
-    draft.attachments.length === 0 &&
-    draft.comments.length === 0 &&
-    draft.artifacts.length === 0 &&
-    draft.browserAnnotations.length === 0 &&
-    draft.delegateTarget === null
-  ) {
-    removeKey(key(sessionId))
-    memory.delete(sessionId)
-    return
-  }
-  let persisted: Draft = draft
-  if (persisted.quotes.length > 0) {
-    persisted = {
-      ...persisted,
-      quotes: persisted.quotes.filter((quote) => persisted.text.includes(`[[quote:${quote.id}]]`)),
-    }
-  }
-  if (persisted.sessionMentions.length > 0) {
-    persisted = {
-      ...persisted,
-      sessionMentions: persisted.sessionMentions.filter((item) =>
-        persisted.text.includes(`[[session:${item.id}]]`),
-      ),
-    }
-  }
-  const value = JSON.stringify(persisted)
-  if (value.length * 2 > MAX_DRAFT_BYTES) {
-    console.warn(`Draft for ${sessionId} is over 1 MB; keeping it in memory only`)
-    return
-  }
-  try {
-    localStorage.setItem(key(sessionId), value)
-    memory.delete(sessionId)
-  } catch (error) {
-    console.warn(`Could not save the draft for ${sessionId}; keeping it in memory`, error)
-  }
+  store.flush(sessionId)
 }
 
 /** Every draft, saved or in memory, New session's included. */
 export function draftIds(): string[] {
-  const ids = new Set(memory.keys())
-  try {
-    for (let i = 0; i < localStorage.length; i++) {
-      const name = localStorage.key(i)
-      if (name?.startsWith(PREFIX)) ids.add(name.slice(PREFIX.length))
-    }
-  } catch {
-    // Without storage only the drafts in memory count.
-  }
-  return [...ids].sort()
+  return store.draftIds()
 }
 
 /**
@@ -528,23 +494,67 @@ export function draftIds(): string[] {
  * or a browser element reference.
  */
 export function draftedSessions(): string[] {
-  return draftIds().filter((id) => {
-    if (isNewSessionDraft(id) || id.startsWith(BOT_DRAFT_PREFIX)) return false
-    const draft = read(id)
-    return (
-      draft.text.trim() !== '' ||
-      draft.attachments.length > 0 ||
-      draft.comments.length > 0 ||
-      draft.artifacts.length > 0 ||
-      draft.browserAnnotations.length > 0
-    )
-  })
+  return store.draftedSessions()
 }
 
 export function clearDraft(sessionId: string): void {
-  const timer = timers.get(sessionId)
-  if (timer) clearTimeout(timer)
-  timers.delete(sessionId)
-  memory.delete(sessionId)
-  removeKey(key(sessionId))
+  store.clear(sessionId)
+}
+
+/**
+ * Reactive immutable snapshot of session IDs currently holding an unsent draft (excluding `new`,
+ * `new:*`, and `bot:*`), updated synchronously on `write()`, `clearDraft()`, and `flushDraft()`.
+ */
+export function draftedIds(): ReadonlySet<string> {
+  return store.draftedIds()
+}
+
+let listeningStorage = false
+
+function onStorageEvent(event: StorageEvent): void {
+  store.handleStorageChange(event.key, event.newValue)
+}
+
+/** Subscribes to synchronous membership changes in `draftedIds()`, including cross-window storage updates. */
+export function subscribeDraftedIds(listener: () => void): () => void {
+  const unsubscribe = store.subscribeDraftedIds(listener)
+  if (
+    !listeningStorage &&
+    typeof window !== 'undefined' &&
+    typeof window.addEventListener === 'function'
+  ) {
+    window.addEventListener('storage', onStorageEvent)
+    listeningStorage = true
+  }
+  return () => {
+    unsubscribe()
+    if (
+      listeningStorage &&
+      store.listenerCount() === 0 &&
+      typeof window !== 'undefined' &&
+      typeof window.removeEventListener === 'function'
+    ) {
+      window.removeEventListener('storage', onStorageEvent)
+      listeningStorage = false
+    }
+  }
+}
+
+/** React hook returning the live `ReadonlySet<string>` of drafted session IDs. */
+export function useDraftedIds(): ReadonlySet<string> {
+  return useSyncExternalStore(subscribeDraftedIds, draftedIds, draftedIds)
+}
+
+/** Narrow React subscription deriving a stable primitive value from `draftedIds()`. */
+export function useDraftedSelector<T>(selector: (ids: ReadonlySet<string>) => T, fallback: T): T {
+  return useSyncExternalStore(
+    subscribeDraftedIds,
+    () => selector(draftedIds()),
+    () => fallback,
+  )
+}
+
+/** Narrow React hook reporting whether a single session currently holds an unsent composer draft. */
+export function useHasSessionDraft(sessionId: string): boolean {
+  return useDraftedSelector((ids) => ids.has(sessionId), false)
 }

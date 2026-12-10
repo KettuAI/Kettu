@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
+import { unionRects } from '@shared/artifact-pop-place'
 import {
   RUNTIME_VERSION,
   type PageBox,
@@ -9,7 +10,6 @@ import {
   type PreviewStyle,
 } from '@shared/artifact-runtime/page-messages'
 import { FrameLink } from './frame-link'
-import { unionRects } from './pop-place-layout'
 
 /** How long a page has to say where an element lies. */
 const LOCATE_WAIT_MS = 2000

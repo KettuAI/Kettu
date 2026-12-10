@@ -8,13 +8,15 @@ import { describe, expect, it } from 'vitest'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import { AgentManager } from '../agents'
 import { ANTIGRAVITY } from '../agents/antigravity'
-import { antigravityTokenFile } from '../antigravity-token'
+import { antigravityTokenFile, antigravityUsageProbeHome } from '../antigravity-token'
+import type { ProgramOptions, ProgramRun } from '../adapter-install'
 import type { LaunchSpec } from '../catalog'
 import type { AgentConnection } from '../connection'
 import { Diagnostics } from '../diagnostics'
 import type { ProcessDriver } from '../driver'
 import type { Env } from '../find-command'
 import { EnvironmentService } from '../shell-env'
+import { TextRing } from '../ring'
 import { tempFolder } from '../testing/temp'
 
 const FILE_TOKEN = 'AGY_CLI_FORCE_FILE_TOKEN_STORAGE'
@@ -33,6 +35,7 @@ async function manager(
     version?: string
     baseEnv?: Env
     envKeyIsSet?: (agentId: string, variable: string) => boolean
+    runProgram?: (options: ProgramOptions) => Promise<ProgramRun>
   } = {},
 ) {
   const root = await tempFolder('kettu-agy-agents-')
@@ -94,6 +97,7 @@ async function manager(
     },
     settings: () => settings,
     ...(options.envKeyIsSet ? { envKeyIsSet: options.envKeyIsSet } : {}),
+    ...(options.runProgram ? { runProgram: options.runProgram } : {}),
     reportsDir: path.join(root, 'reports'),
     adaptersDir: root,
     ...(options.sessionRouterPath !== undefined
@@ -294,5 +298,130 @@ describe('an added Google Antigravity agent', () => {
       expect(status.capabilities.forkAtMessageFallback).toBe(true)
       expect(status.capabilities.rewind).toBeUndefined()
     }
+  })
+
+  it('surfaces limitsErrorAction when Google account verification is required and clears it on success', async () => {
+    const dir = await tempFolder('kettu-agy-verify-status-')
+    const program = path.join(dir, process.platform === 'win32' ? 'agy.cmd' : 'agy')
+    await writeFile(program, '')
+    await chmod(program, 0o755)
+    const folder = path.join(dir, 'agents', 'antigravity~work')
+    const tokenFile = antigravityTokenFile(folder)
+    await mkdir(path.dirname(tokenFile), { recursive: true })
+    await writeFile(
+      tokenFile,
+      JSON.stringify({
+        token: {
+          access_token: 'ya29.test',
+          refresh_token: '1//test',
+          expiry: '2099-01-01T00:00:00Z',
+        },
+        auth_method: 'oauth-personal',
+        id_token_email: 'verify@example.com',
+      }),
+      'utf8',
+    )
+
+    const verifyUrl =
+      'https://accounts.google.com/v3/signin/continue?plt=test&continue=https://developers.google.com/gemini-code-assist/auth/auth_success_gemini'
+    const learnMoreUrl = 'https://support.google.com/accounts?p=al_alert'
+    let failVerification = true
+    const { agents } = await manager(program, folder, {
+      version: '1.5.28',
+      runProgram: async () => {
+        if (failVerification) {
+          const probeLogDir = path.join(
+            antigravityUsageProbeHome(folder),
+            '.gemini',
+            'antigravity-cli',
+            'log',
+          )
+          await mkdir(probeLogDir, { recursive: true })
+          await writeFile(
+            path.join(probeLogDir, 'cli-20261211_015500.log'),
+            JSON.stringify({
+              error: {
+                code: 403,
+                status: 'PERMISSION_DENIED',
+                details: [
+                  {
+                    reason: 'VALIDATION_REQUIRED',
+                    metadata: {
+                      validation_url: verifyUrl,
+                      validation_learn_more_url: learnMoreUrl,
+                    },
+                  },
+                ],
+              },
+            }),
+            'utf8',
+          )
+          const stderr =
+            'Error: Eligibility check failed: Your current account is not eligible for Antigravity. Verify your account to continue.\n'
+          const output = new TextRing(16 * 1024)
+          output.push(stderr)
+          return {
+            stdout: '',
+            output,
+            code: 1,
+            signal: null,
+            timedOut: false,
+            aborted: false,
+          }
+        }
+        const stdout = JSON.stringify({
+          status: 'SUCCESS',
+          command: {
+            name: 'usage',
+            data: {
+              groups: [
+                {
+                  name: 'Gemini',
+                  description: 'Models within this group: Gemini 4 Hydrogen',
+                  buckets: [
+                    {
+                      window: '5h',
+                      remaining_fraction: 0.75,
+                      reset_time: '2099-01-01T05:00:00Z',
+                    },
+                  ],
+                },
+              ],
+            },
+          },
+        })
+        const output = new TextRing(16 * 1024)
+        output.push(stdout)
+        return {
+          stdout,
+          output,
+          code: 0,
+          signal: null,
+          timedOut: false,
+          aborted: false,
+        }
+      },
+    })
+
+    await expect(
+      agents.refreshLimits('antigravity~work', { force: true, probePlan: false }),
+    ).rejects.toThrow(/Verify your account to continue/)
+
+    const failedStatus = agents.status('antigravity~work')
+    expect(failedStatus.signIn).not.toBe('required')
+    expect(failedStatus.limitsError).toContain('Verify your account to continue.')
+    expect(failedStatus.limitsErrorAction).toEqual({
+      kind: 'verify-account',
+      url: verifyUrl,
+      learnMoreUrl,
+    })
+
+    failVerification = false
+    await agents.refreshLimits('antigravity~work', { force: true, probePlan: false })
+
+    const okStatus = agents.status('antigravity~work')
+    expect(okStatus.limitsError).toBeUndefined()
+    expect(okStatus.limitsErrorAction).toBeUndefined()
+    expect(okStatus.limits).toHaveLength(1)
   })
 })

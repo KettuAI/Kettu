@@ -68,13 +68,25 @@ class Child {
   killTimer: ReturnType<typeof setTimeout> | null = null
   readonly outgoing = new Map<JsonRpcId, Deferred>()
   readonly proc: ChildProcess
-  /** 记录子进程启动时间戳，用于宿主精确核验当前会话进程树边界。 */
+  /** Record child start timestamp so the host can bound per-session process trees. */
   readonly startedAt: number
+  /** Non-null when this child serves a scoped control slot (e.g. per-store `session/list`). */
+  readonly scopedControlKey: string | null
 
-  constructor(proc: ChildProcess, startedAt = Date.now()) {
+  constructor(proc: ChildProcess, startedAt = Date.now(), scopedControlKey: string | null = null) {
     this.proc = proc
     this.startedAt = startedAt
+    this.scopedControlKey = scopedControlKey
   }
+}
+
+interface ControlSlot {
+  readonly key: string
+  readonly extra: readonly string[]
+  child: Child | null
+  starting: Promise<Child> | null
+  active: number
+  idleTimer: ReturnType<typeof setTimeout> | null
 }
 
 /** JSON-RPC error codes the router reports. */
@@ -113,8 +125,9 @@ const CONTROL_IDLE_FLAG = '--control-idle-ms='
 // Where `initialize`'s answer names the session flag the program lists, and where `session/new`,
 // `session/load` and `session/resume` ask for it, as `SESSION_FLAG_META` in the host's connection.
 const SESSION_FLAG_META = 'sh.kettu/session-flag'
-// Where `initialize`'s answer lists supported value flags, and where `session/new`, `session/load`
-// and `session/resume` pass per-session flag values (e.g. `{ '--app-data-dir': 'antigravity' }`).
+// Where `initialize`'s answer lists supported value flags, and where `session/new`, `session/load`,
+// `session/resume`, `session/fork`, or control requests like `session/list` pass per-request flag
+// values (e.g. `{ '--app-data-dir': 'antigravity' }`).
 const SESSION_ARGS_META = 'sh.kettu/session-args'
 // Where `session/load` and `session/resume` name the session whose process runs the one they open,
 // as `PARENT_SESSION_META` in the host's agy sub-agents.
@@ -346,6 +359,8 @@ export class SessionRouter {
   private controlStarting: Promise<Child> | null = null
   private controlActive = 0
   private controlIdleTimer: ReturnType<typeof setTimeout> | null = null
+  /** Idle-retired auxiliary control children keyed by validated per-request CLI args. */
+  private readonly scopedControls = new Map<string, ControlSlot>()
   private initializeParams: unknown = null
   private protocolVersion = 1
   private nextId = 1
@@ -513,14 +528,125 @@ export class SessionRouter {
   }
 
   private async requestControl(method: string, params: unknown): Promise<RpcMessage> {
+    const sessionArgs = takeSessionArgs(params)
+    if (sessionArgs.invalid || sessionArgs.args !== null) {
+      const extra = await this.argsFor(sessionArgs)
+      if (extra.length > 0) {
+        return await this.requestScopedControl(extra, method, sessionArgs.params)
+      }
+    }
     this.controlActive += 1
     this.clearControlIdle()
     try {
       const control = await this.ensureControl()
-      return await this.request(control, method, params)
+      return await this.request(control, method, sessionArgs.params)
     } finally {
       this.controlActive -= 1
       this.scheduleControlIdle()
+    }
+  }
+
+  private async requestScopedControl(
+    extra: readonly string[],
+    method: string,
+    params: unknown,
+  ): Promise<RpcMessage> {
+    const key = JSON.stringify(extra)
+    let slot = this.scopedControls.get(key)
+    if (!slot) {
+      slot = { key, extra, child: null, starting: null, active: 0, idleTimer: null }
+      this.scopedControls.set(key, slot)
+    }
+    slot.active += 1
+    this.clearScopedControlIdle(slot)
+    try {
+      const child = await this.ensureScopedControl(slot)
+      return await this.request(child, method, params)
+    } finally {
+      slot.active -= 1
+      this.scheduleScopedControlIdle(slot)
+      this.pruneScopedControl(slot)
+    }
+  }
+
+  /**
+   * Returns a live auxiliary control child for `slot.extra`, starting and initializing one on
+   * demand. Concurrent requests targeting the same CLI args share one startup.
+   */
+  private ensureScopedControl(slot: ControlSlot): Promise<Child> {
+    if (slot.child && !slot.child.ending && !slot.child.gone) {
+      return Promise.resolve(slot.child)
+    }
+    if (slot.starting) return slot.starting
+    if (this.initializeParams === null) {
+      return Promise.reject(new Error('The router is not initialized'))
+    }
+    const initParams = this.initializeParams
+    const starting = (async (): Promise<Child> => {
+      const child = this.spawnChild(undefined, [...slot.extra], slot.key)
+      try {
+        const answer = await this.request(child, 'initialize', initParams)
+        if (answer.error) {
+          this.retireChild(child)
+          throw new Error(answer.error.message)
+        }
+        if (this.stopping || this.stopped || child.ending || child.gone) {
+          this.retireChild(child)
+          throw new Error('The router is stopping')
+        }
+        slot.child = child
+        return child
+      } catch (error) {
+        if (!child.ending && !child.gone) this.retireChild(child)
+        throw error
+      }
+    })().finally(() => {
+      if (slot.starting === starting) slot.starting = null
+      this.pruneScopedControl(slot)
+    })
+    slot.starting = starting
+    return starting
+  }
+
+  private clearScopedControlIdle(slot: ControlSlot): void {
+    if (!slot.idleTimer) return
+    clearTimeout(slot.idleTimer)
+    slot.idleTimer = null
+  }
+
+  private scheduleScopedControlIdle(slot: ControlSlot): void {
+    this.clearScopedControlIdle(slot)
+    if (this.stopping || this.stopped) return
+    const child = slot.child
+    if (!child || child.ending || child.gone) return
+    if (slot.active > 0 || slot.starting !== null) return
+    if (child.outgoing.size > 0 || child.pendingHostRequests > 0) return
+    slot.idleTimer = setTimeout(() => {
+      slot.idleTimer = null
+      this.retireScopedControl(slot)
+    }, this.controlIdleMs)
+    slot.idleTimer.unref?.()
+  }
+
+  private retireScopedControl(slot: ControlSlot): void {
+    const child = slot.child
+    if (!child || child.ending || child.gone) return
+    if (slot.active > 0 || slot.starting !== null) return
+    if (child.outgoing.size > 0 || child.pendingHostRequests > 0) return
+    slot.child = null
+    this.pruneScopedControl(slot)
+    this.retireChild(child)
+  }
+
+  private pruneScopedControl(slot: ControlSlot): void {
+    if (
+      slot.active === 0 &&
+      slot.child === null &&
+      slot.starting === null &&
+      this.scopedControls.get(slot.key) === slot
+    ) {
+      this.clearScopedControlIdle(slot)
+      this.scopedControls.delete(slot.key)
     }
   }
 
@@ -623,6 +749,10 @@ export class SessionRouter {
     entry.child.pendingHostRequests = Math.max(0, entry.child.pendingHostRequests - 1)
     entry.deferred.resolve(message)
     if (entry.child === this.control) this.scheduleControlIdle()
+    else if (entry.child.scopedControlKey !== null) {
+      const slot = this.scopedControls.get(entry.child.scopedControlKey)
+      if (slot) this.scheduleScopedControlIdle(slot)
+    }
   }
 
   // Sessions.
@@ -983,7 +1113,11 @@ export class SessionRouter {
     return base
   }
 
-  private spawnChild(cwd = process.cwd(), extra: string[] = []): Child {
+  private spawnChild(
+    cwd = process.cwd(),
+    extra: string[] = [],
+    scopedControlKey: string | null = null,
+  ): Child {
     const { command, args } = this.spawnWords(this.childCommand, [...this.childArgs, ...extra])
     const startedAt = Date.now()
     const proc = spawn(command, args, {
@@ -993,7 +1127,7 @@ export class SessionRouter {
       shell: this.childShell,
       windowsHide: true,
     })
-    const child = new Child(proc, startedAt)
+    const child = new Child(proc, startedAt, scopedControlKey)
     this.children.add(child)
     if (proc.stdout) {
       proc.stdout.on('error', () => {})
@@ -1056,6 +1190,10 @@ export class SessionRouter {
     const id = this.nextId++
     child.pendingHostRequests += 1
     if (child === this.control) this.clearControlIdle()
+    else if (child.scopedControlKey !== null) {
+      const slot = this.scopedControls.get(child.scopedControlKey)
+      if (slot) this.clearScopedControlIdle(slot)
+    }
     this.hostRequests.set(id, {
       child,
       deferred: {
@@ -1199,6 +1337,17 @@ export class SessionRouter {
       this.control = null
       this.clearControlIdle()
     }
+    if (child.scopedControlKey !== null) {
+      const slot = this.scopedControls.get(child.scopedControlKey)
+      if (slot && slot.child === child) {
+        slot.child = null
+        this.clearScopedControlIdle(slot)
+        this.pruneScopedControl(slot)
+      }
+      // Auxiliary scoped control children are isolated so a failing store probe never tears down live sessions.
+      if (this.stopping && this.children.size === 0) this.finish(0)
+      return
+    }
     if (child.ending) {
       if (this.stopping && this.children.size === 0) this.finish(0)
       return
@@ -1225,6 +1374,8 @@ export class SessionRouter {
     this.stopping = true
     this.hostInput?.close()
     this.clearControlIdle()
+    for (const slot of this.scopedControls.values()) this.clearScopedControlIdle(slot)
+    this.scopedControls.clear()
     if (this.children.size === 0) {
       this.finish(0)
       return

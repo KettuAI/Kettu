@@ -1,10 +1,11 @@
 import type { PlanLimit } from '@shared/agent-host'
-import { resetTime } from '@renderer/lib/format'
+import {
+  formatCountdown,
+  formatPlanReset,
+  formatPlanResetShort,
+  type CountdownTextCatalog,
+} from '@shared/plan-limits'
 import { i18n } from '@renderer/lib/i18n'
-
-const MINUTE = 60_000
-const HOUR = 60 * MINUTE
-const DAY = 24 * HOUR
 
 export type UsageTone = 'low' | 'medium' | 'high' | 'critical'
 
@@ -29,41 +30,29 @@ export const USAGE_TONE_TEXT: Record<UsageTone, string> = {
   critical: 'text-danger',
 }
 
-/** Time left in its two largest units: "42m", "5h 12m", "1d 5h"; null once it has passed. */
+const COUNTDOWN_CATALOG: CountdownTextCatalog & { resetsIn: (time: string) => string } = {
+  minutes: (count) => i18n.t('sidebar:countdown.minutes', { count }),
+  hours: (count) => i18n.t('sidebar:countdown.hours', { count }),
+  hoursMinutes: (hours, minutes) => i18n.t('sidebar:countdown.hoursMinutes', { hours, minutes }),
+  days: (count) => i18n.t('sidebar:countdown.days', { count }),
+  daysHours: (days, hours) => i18n.t('sidebar:countdown.daysHours', { days, hours }),
+  resetsIn: (time) => i18n.t('planReset.in', { time }),
+}
+
+/** Time left in its two largest units: "42m", "4h 46m", "5d 19h"; null once it has passed. */
 export function countdown(ms: number): string | null {
-  if (ms <= 0) return null
-  if (ms < HOUR) {
-    return i18n.t('sidebar:countdown.minutes', { count: Math.max(1, Math.floor(ms / MINUTE)) })
-  }
-  if (ms < DAY) {
-    const hours = Math.floor(ms / HOUR)
-    const minutes = Math.floor((ms % HOUR) / MINUTE)
-    return minutes
-      ? i18n.t('sidebar:countdown.hoursMinutes', { hours, minutes })
-      : i18n.t('sidebar:countdown.hours', { count: hours })
-  }
-  const days = Math.floor(ms / DAY)
-  const hours = Math.floor((ms % DAY) / HOUR)
-  return hours
-    ? i18n.t('sidebar:countdown.daysHours', { days, hours })
-    : i18n.t('sidebar:countdown.days', { count: days })
+  return formatCountdown(ms, COUNTDOWN_CATALOG)
 }
 
 /**
- * 格式化配额窗口的重置时间：24 小时内显示剩余倒计时（如 "Resets in 3h 26m"），
- * 超过 24 小时显示具体重置时刻（如 "Resets Sat 5:00 AM"）；重置时间已过时返回 null，避免误显过去的时刻。
+ * Formats a plan limit window's reset time as a two-largest-unit relative countdown
+ * (e.g. "Resets in 5d 19h" or "Resets in 4h 46m"); returns null once the reset has passed.
  */
 export function planReset(at: number, now = Date.now()): string | null {
-  const left = at - now
-  if (left <= 0) return null
-  return left < DAY
-    ? i18n.t('planReset.in', { time: countdown(left) })
-    : i18n.t('planReset.at', { time: resetTime(at, now) })
+  return formatPlanReset(at, now, COUNTDOWN_CATALOG)
 }
 
-/** 紧凑重置时间（不带“Resets”词头）：24 小时内显示剩余倒计时，否则显示重置时刻；已过期返回 null */
+/** Compact reset countdown without the "Resets in" prefix ("5d 19h", "4h 46m"); null once passed. */
 export function planResetShort(at: number, now = Date.now()): string | null {
-  const left = at - now
-  if (left <= 0) return null
-  return left < DAY ? countdown(left) : resetTime(at, now)
+  return formatPlanResetShort(at, now, COUNTDOWN_CATALOG)
 }

@@ -1,9 +1,46 @@
-import { Fragment, useMemo, type ReactNode } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { findChips, type Chip, type ChipContext } from '../composer/chips'
 import { BlockCopy, BlockSpacer } from '../markdown/block-frame'
 import { fenceFileName, fenceLanguage } from '../markdown/code-meta'
 import { splitUserMessageSegments } from './sent-text-segments'
+
+const QUOTE_CLAMP_LINES = 4
+// Short single-paragraph quotes cannot wrap past 4 lines even in narrow bubbles, so skip observing.
+const QUOTE_MEASURE_CHARS = 48
+
+const quoteOverflowListeners = new Map<Element, (overflows: boolean) => void>()
+let sharedQuoteObserver: ResizeObserver | null = null
+
+function observeQuoteOverflow(el: HTMLElement, onChange: (overflows: boolean) => void): () => void {
+  if (typeof ResizeObserver === 'undefined') return () => {}
+  quoteOverflowListeners.set(el, onChange)
+  sharedQuoteObserver ??= new ResizeObserver((entries) => {
+    for (const entry of entries) {
+      const target = entry.target as HTMLElement
+      const listener = quoteOverflowListeners.get(target)
+      if (!listener || !target.isConnected) continue
+      listener(target.scrollHeight > target.clientHeight + 2)
+    }
+  })
+  sharedQuoteObserver.observe(el)
+  return () => {
+    sharedQuoteObserver?.unobserve(el)
+    quoteOverflowListeners.delete(el)
+    if (quoteOverflowListeners.size === 0 && sharedQuoteObserver) {
+      sharedQuoteObserver.disconnect()
+      sharedQuoteObserver = null
+    }
+  }
+}
+
+function countNewlines(text: string): number {
+  let count = 0
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === '\n') count++
+  }
+  return count
+}
 
 function VerbatimChips({
   text,
@@ -63,10 +100,57 @@ function UserCodeBlock({ language, meta, code }: { language: string; meta: strin
   )
 }
 
+function UserQuoteBlock({ text }: { text: string }) {
+  const { t } = useTranslation('session')
+  const textRef = useRef<HTMLDivElement>(null)
+  const guaranteedOverflow = useMemo(() => countNewlines(text) >= QUOTE_CLAMP_LINES, [text])
+  const mayOverflow = guaranteedOverflow || text.length > QUOTE_MEASURE_CHARS
+  const [expanded, setExpanded] = useState(false)
+  const [measuredOverflow, setMeasuredOverflow] = useState(false)
+  const [seenText, setSeenText] = useState(text)
+  if (text !== seenText) {
+    setSeenText(text)
+    setExpanded(false)
+    setMeasuredOverflow(false)
+  }
+
+  useEffect(() => {
+    if (!mayOverflow || guaranteedOverflow || expanded) return
+    const el = textRef.current
+    if (!el) return
+    return observeQuoteOverflow(el, setMeasuredOverflow)
+  }, [mayOverflow, guaranteedOverflow, expanded, text])
+
+  const overflows = guaranteedOverflow || (mayOverflow && measuredOverflow)
+  const clamped = mayOverflow && !expanded
+  const showToggle = overflows || expanded
+
+  return (
+    <blockquote className="ks-user-quote" data-user-quote="">
+      <div className="ks-user-quote__body">
+        <div ref={textRef} className="ks-user-quote__text" data-clamped={clamped ? '' : undefined}>
+          {text}
+        </div>
+      </div>
+      {showToggle && (
+        <button
+          type="button"
+          aria-expanded={expanded}
+          className="ks-user-quote__toggle"
+          onClick={() => setExpanded((open) => !open)}
+        >
+          {expanded ? t('clamp.less') : t('clamp.more')}
+        </button>
+      )}
+    </blockquote>
+  )
+}
+
 /**
  * Renders a sent user message synchronously without running the Markdown pipeline: plain text is
- * preserved verbatim with Kettu chips (`/command`, `/skill`, `@mentions`, and links), and only
- * explicit fenced code blocks become monospace code cards.
+ * preserved verbatim with Kettu chips (`/command`, `/skill`, `@mentions`, and links), explicit
+ * fenced code blocks become monospace code cards, and standalone `> ` quote blocks render as quiet
+ * left-ruled quote blocks.
  */
 export function SentText({
   text,
@@ -92,25 +176,31 @@ export function SentText({
     )
   }
   return (
-    <div className="ks-user-text flex flex-col gap-2">
-      {segments.map((segment, index) =>
-        segment.kind === 'text' ? (
-          <VerbatimChips
-            key={`s:${index}:${segment.offset}`}
-            text={segment.text}
-            atStart={segment.offset === 0}
-            context={context}
-            renderChip={renderChip}
-          />
-        ) : (
+    <div className="ks-user-text ks-user-text--blocks">
+      {segments.map((segment, index) => {
+        if (segment.kind === 'text') {
+          return (
+            <VerbatimChips
+              key={`s:${index}:${segment.offset}`}
+              text={segment.text}
+              atStart={segment.offset === 0}
+              context={context}
+              renderChip={renderChip}
+            />
+          )
+        }
+        if (segment.kind === 'quote') {
+          return <UserQuoteBlock key={`q:${index}:${segment.offset}`} text={segment.text} />
+        }
+        return (
           <UserCodeBlock
             key={`c:${index}:${segment.offset}`}
             language={segment.language}
             meta={segment.meta}
             code={segment.code}
           />
-        ),
-      )}
+        )
+      })}
     </div>
   )
 }

@@ -346,6 +346,8 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
       },
     )
     let unfinishedWorkSession = false
+    let activeWorkRequest = false
+    const addedProjects: string[] = []
     const sessions = new SessionManager({
       platform: 'darwin',
       agents: {
@@ -367,7 +369,9 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
       projects: {
         list: () => [{ path: projectDir, name: 'project-app', missing: false, lastOpenedAt: 1 }],
         resolveDirectory: async (folder: string) => folder,
-        add: async () => {},
+        add: async (folder: string) => {
+          addedProjects.push(folder)
+        },
       } as unknown as Projects,
       scratch: { contains: () => false } as unknown as ScratchFolders,
       file: sessionsFile(tmpDir, () => {}),
@@ -379,6 +383,7 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
       git: () => null,
       events,
       settings: () => ({ startModes: {} }) as never,
+      botWorkHasActiveRequest: () => activeWorkRequest,
       botWorkHasUnfinishedRequest: () => unfinishedWorkSession,
       botWorkFrom: (botId) => ({
         sessionId: 'main-linked',
@@ -417,6 +422,10 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
       setUnfinishedWorkSession: (value: boolean) => {
         unfinishedWorkSession = value
       },
+      setActiveWorkRequest: (value: boolean) => {
+        activeWorkRequest = value
+      },
+      addedProjects,
     }
   }
 
@@ -585,6 +594,53 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
     expect(restored.archivedAt).toBeNull()
     expect(restored.origin).toBe('bot_work')
     expect(restored.bot?.botId).toBe(bot.id)
+  })
+
+  it('blocks archiving bot_work while its Bot request is active and never registers Bot workspace on unarchive (#5016)', async () => {
+    const h = createSessionHarness()
+    await h.sessions.load()
+    const bot = makeBot()
+    const { sessionId: workId } = await h.sessions.createBotWorkSession({
+      projectPath: workspaceDir,
+      registerProject: false,
+      agentId: 'claude-code',
+      model: null,
+      prompt: 'Inspect Docker services via SSH',
+      title: 'Docker SSH check',
+      level: 'commands',
+      bot: {
+        botId: bot.id,
+        role: 'work',
+        botName: bot.name,
+        botHandle: bot.handle,
+        sourceKind: 'main',
+      },
+    })
+    expect(h.addedProjects).toEqual([])
+
+    await vi.waitFor(() => expect(h.hasPendingPrompt()).toBe(true))
+    h.finishPrompt()
+    await vi.waitFor(() => expect(h.sessions.summary(workId).status).toBe('ready'))
+
+    // Even when status is ready, an active BotRequest (e.g. waiting_user escalation) stays protected with archiveRunning.
+    h.setActiveWorkRequest(true)
+    expect(() => h.sessions.assertUserArchivable(workId)).toThrowError(HostError)
+    try {
+      h.sessions.assertUserArchivable(workId)
+    } catch (error) {
+      expect((error as HostError).code).toBe('restricted')
+      expect((error as HostError).message).not.toContain('read-only')
+    }
+
+    // Once the Bot request settles, archiving and unarchiving both work without adding the workspace as a sidebar project.
+    h.setActiveWorkRequest(false)
+    expect(() => h.sessions.assertUserArchivable(workId)).not.toThrow()
+    await h.sessions.archive(workId, true)
+    expect(h.sessions.summary(workId).archivedAt).not.toBeNull()
+
+    await h.sessions.unarchive(workId)
+    expect(h.sessions.summary(workId).archivedAt).toBeNull()
+    expect(h.addedProjects).toEqual([])
   })
 
   it('allows in-place retry of a failed bot_work turn, re-arms its BotRequest, and rejects non-failed bot_work retries (KR-115C3T)', async () => {

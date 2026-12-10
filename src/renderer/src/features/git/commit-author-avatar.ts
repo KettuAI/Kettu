@@ -1,7 +1,7 @@
 // Pure author avatar URL resolution, initials extraction, semantic palette selection,
 // and deduplicated, bounded client-side avatar loading for the Git branch graph.
 
-import { useEffect, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useSyncExternalStore } from 'react'
 import { sha256 } from '@noble/hashes/sha2.js'
 
 export type CommitAuthorAvatarKind = 'github-id' | 'github-username' | 'gravatar' | 'none'
@@ -306,6 +306,8 @@ export function markCommitAuthorAvatarFailed(url: string | null): void {
   setImageEntry(url, { status: 'failed', at: Date.now() })
 }
 
+const getServerAvatarSnapshot = (): null => null
+
 /**
  * Subscribes to the cached data: URL for a commit author email and kicks off a single
  * deduplicated main-process fetch via window.kettu.avatars.load when needed.
@@ -315,11 +317,9 @@ export function useCommitAuthorAvatar(email: string | null | undefined): {
   imageSrc: string | null
 } {
   const { url } = resolveCommitAuthorAvatar(email)
-  const imageSrc = useSyncExternalStore(
-    (listener) => subscribeUrl(url, listener),
-    () => snapshotUrl(url),
-    () => null,
-  )
+  const subscribe = useCallback((listener: () => void) => subscribeUrl(url, listener), [url])
+  const getSnapshot = useCallback(() => snapshotUrl(url), [url])
+  const imageSrc = useSyncExternalStore(subscribe, getSnapshot, getServerAvatarSnapshot)
 
   useEffect(() => {
     if (url) requestAvatarLoad(url)

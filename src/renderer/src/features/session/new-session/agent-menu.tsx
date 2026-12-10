@@ -342,10 +342,16 @@ export function AgentMenu({
     )
   }
 
-  // The rail and the pane keep the sizes they had while a search narrows them, so nothing jumps.
+  // Keep the rail and pane steady while searching or switching agents so the popup never shrinks
+  // out from under the pointer when anchored above its trigger.
   const onQuery = (next: string) => {
     if (!searching && next.trim() && body.current && rail.current) {
-      setSize({ rail: rail.current.offsetWidth, height: body.current.offsetHeight })
+      const railWidth = rail.current.offsetWidth
+      const bodyHeight = body.current.offsetHeight
+      setSize((prev) => ({
+        rail: railWidth,
+        height: Math.max(prev?.height ?? 0, bodyHeight),
+      }))
     }
     setQuery(next)
   }
@@ -481,6 +487,13 @@ export function AgentMenu({
               orientation="vertical"
               value={shown}
               onValueChange={(next: AgentId) => {
+                if (body.current) {
+                  const bodyHeight = body.current.offsetHeight
+                  setSize((prev) => ({
+                    rail: prev?.rail ?? rail.current?.offsetWidth ?? 0,
+                    height: Math.max(prev?.height ?? 0, bodyHeight),
+                  }))
+                }
                 setShown(next)
                 setQuery('')
               }}
@@ -489,13 +502,13 @@ export function AgentMenu({
               <div
                 ref={body}
                 className="flex min-h-0 flex-1 p-1.5"
-                style={searching && size ? { minHeight: size.height } : undefined}
+                style={size ? { minHeight: size.height } : undefined}
               >
                 {/* With the models alone the rail is one agent, so only its pane shows. */}
                 {!modelOnly && (
                   <TabsList
                     ref={rail}
-                    style={searching && size ? { minWidth: size.rail } : undefined}
+                    style={searching && size && size.rail > 0 ? { minWidth: size.rail } : undefined}
                     variant="rail"
                     activateOnFocus
                     aria-label={t('newSession.agentMenu.agents')}

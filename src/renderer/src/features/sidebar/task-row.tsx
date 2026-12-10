@@ -24,7 +24,9 @@ import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { SessionPullRequest, SessionSummary } from '@shared/agent-host'
 import { resolveTaskBotOwner } from '@shared/bot-sidebar-state'
+import { nodeHasDraft } from '@shared/sidebar-drafts'
 import type { TaskSummary, TaskView } from '@shared/workflow'
+import { allTaskStepSessionIds } from '@shared/workflow-step-rows'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import {
   ContextMenu,
@@ -70,6 +72,7 @@ import { startedSteps, type StepRow } from '@renderer/stores/tasks'
 import { useTaskDragSource } from '@renderer/features/split/session-drag-model'
 import { useSidebarRowSortState } from '@renderer/features/split/sidebar-reorder'
 import { openSession, openTask, useViewStore } from '@renderer/stores/view'
+import { useDraftedSelector, useHasSessionDraft } from '@renderer/features/session/composer/drafts'
 import { RemoteHostPill } from './host-pill'
 import { resolveRemoteHostPill } from './host-pill-model'
 import { RenameHints } from './rename-hints'
@@ -213,11 +216,20 @@ export const TaskRow = memo(function TaskRow({
     if (!owner) return null
     return owner.botName || t('sidebar:row.botBadgeFallback')
   })
+  const folded = hasSteps && !expanded
+  const hasDraft = useDraftedSelector(
+    (ids) =>
+      folded &&
+      task.archivedAt == null &&
+      ((origin !== undefined && nodeHasDraft(origin, ids)) ||
+        allTaskStepSessionIds(task).some((id) => ids.has(id))),
+    false,
+  )
   const hasEndContent =
+    hasDraft ||
     Boolean(botBadgeLabel) ||
     Boolean(remoteHostPill) ||
     (!away && hasSessionIndicator(status, null))
-  const folded = hasSteps && !expanded
   const stepCount = steps.length + (originId !== undefined ? 1 : 0)
   const progress =
     folded && task.status === 'running' && task.at !== null
@@ -310,12 +322,24 @@ export const TaskRow = memo(function TaskRow({
             <span className="truncate">{botBadgeLabel}</span>
           </span>
         )}
+        {hasDraft && (
+          <span
+            data-session-draft-tag=""
+            title={t('sidebar:row.draftTooltip')}
+            className={cn(
+              'kettu-draft-tag inline-flex h-4.25 shrink-0 items-center rounded px-1.25 text-caption leading-none text-tertiary',
+              current ? 'bg-surface' : 'bg-subtle',
+            )}
+          >
+            {t('sidebar:row.draft')}
+          </span>
+        )}
         {remoteHostPill && <RemoteHostPill host={remoteHostPill} />}
         {!away && (
           <SessionIndicator
             status={status}
             expiring={null}
-            collapseEmpty={Boolean(botBadgeLabel) || Boolean(remoteHostPill)}
+            collapseEmpty={hasDraft || Boolean(botBadgeLabel) || Boolean(remoteHostPill)}
           />
         )}
       </RowEnd>
@@ -587,7 +611,7 @@ function OriginRowItem({
   last: boolean
   away: boolean
 }) {
-  const { t } = useTranslation('tasks')
+  const { t } = useTranslation(['tasks', 'sidebar'])
   const { summary, children } = node
   const current = useViewStore(
     (s) => !s.settings.open && s.main.kind === 'session' && s.main.sessionId === summary.id,
@@ -597,7 +621,8 @@ function OriginRowItem({
   const gone = useGoneLabel(cache)
   const expiring = cache?.state === 'ending' ? cache.cache : null
   const status = rowStatus(node, true)
-  const hasEndContent = !away && hasSessionIndicator(status, expiring)
+  const hasDraft = useHasSessionDraft(summary.id)
+  const hasEndContent = hasDraft || (!away && hasSessionIndicator(status, expiring))
   const open = () => openSession(summary.id, summary.projectPath)
 
   return (
@@ -651,7 +676,21 @@ function OriginRowItem({
               <span className="ui-as-side__text text-(--muted)">{t('row.startedHere')}</span>
               {gone && <span className="sr-only">{gone}</span>}
               <RowEnd empty={!hasEndContent}>
-                {!away && <SessionIndicator status={status} expiring={expiring} />}
+                {hasDraft && (
+                  <span
+                    data-session-draft-tag=""
+                    title={t('sidebar:row.draftTooltip')}
+                    className={cn(
+                      'kettu-draft-tag inline-flex h-4.25 shrink-0 items-center rounded px-1.25 text-caption leading-none text-tertiary',
+                      current ? 'bg-surface' : 'bg-subtle',
+                    )}
+                  >
+                    {t('sidebar:row.draft')}
+                  </span>
+                )}
+                {!away && (
+                  <SessionIndicator status={status} expiring={expiring} collapseEmpty={hasDraft} />
+                )}
               </RowEnd>
             </RowBody>
           </button>
@@ -723,7 +762,7 @@ function StepRowItem({
   last: boolean
   away: boolean
 }) {
-  const { t } = useTranslation('tasks')
+  const { t } = useTranslation(['tasks', 'sidebar'])
   const { step } = row
   const hostId = row.hostId ?? step.hostId ?? hostOfPath(task.projectPath)
   const hostName = row.hostName ?? (row.isLatestRound ? step.hostName : undefined)
@@ -747,7 +786,9 @@ function StepRowItem({
   )
   const baseName = stepTitle(view?.workflow, step.id, step.name)
   const name = row.roundNumber !== null ? `${baseName} #${row.roundNumber}` : baseName
-  const hasEndContent = Boolean(hostName) || (!away && hasSessionIndicator(status, expiring))
+  const hasDraft = useDraftedSelector((ids) => Boolean(sessionId && ids.has(sessionId)), false)
+  const hasEndContent =
+    hasDraft || Boolean(hostName) || (!away && hasSessionIndicator(status, expiring))
   const open = () =>
     summary
       ? openSession(summary.id, summary.projectPath)
@@ -826,12 +867,30 @@ function StepRowItem({
               </span>
               {gone && <span className="sr-only">{gone}</span>}
               <RowEnd empty={!hasEndContent}>
+                {hasDraft && (
+                  <span
+                    data-session-draft-tag=""
+                    title={t('sidebar:row.draftTooltip')}
+                    className={cn(
+                      'kettu-draft-tag inline-flex h-4.25 shrink-0 items-center rounded px-1.25 text-caption leading-none text-tertiary',
+                      current ? 'bg-surface' : 'bg-subtle',
+                    )}
+                  >
+                    {t('sidebar:row.draft')}
+                  </span>
+                )}
                 {hostName && (
                   <span className="max-w-20 shrink-0 truncate text-[11px] font-normal text-(--faint)">
                     {hostName}
                   </span>
                 )}
-                {!away && <SessionIndicator status={status} expiring={expiring} />}
+                {!away && (
+                  <SessionIndicator
+                    status={status}
+                    expiring={expiring}
+                    collapseEmpty={hasDraft || Boolean(hostName)}
+                  />
+                )}
               </RowEnd>
             </RowBody>
           </button>

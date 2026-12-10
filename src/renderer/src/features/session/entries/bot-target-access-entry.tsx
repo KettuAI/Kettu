@@ -28,9 +28,10 @@ import { PermissionRequest } from '@renderer/components/affect/permission-reques
 import { Checkbox } from '@renderer/components/ui/checkbox'
 import { emitAppEvent } from '@renderer/app/events'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
-import { host } from '@renderer/lib/host'
+import { botHost, host } from '@renderer/lib/host'
 import { cn } from '@renderer/lib/utils'
 import { useBotsStore } from '@renderer/stores/bots'
+import { useResolvedHostLabel } from '@renderer/stores/hosts'
 import { useEntry, useEntryAnimation } from '../use-thread'
 import { revealWaiting } from './helpers'
 import { useAnswering } from './use-answering'
@@ -65,6 +66,8 @@ function BotTargetAccessCard({
   const { t } = useTranslation(['bots', 'session'])
   const { answering, error, away, send } = useAnswering(sessionId)
   const bot = useBotsStore((s) => s.byId[entry.botId])
+  const botHome = useBotsStore((s) => s.homes[entry.botId] ?? null) ?? botHost(entry.botId)
+  const hostName = useResolvedHostLabel(entry.hostId, entry.hostName, botHome)
   const card = useRef<HTMLDivElement>(null)
   const [hint, setHint] = useState(false)
 
@@ -155,7 +158,7 @@ function BotTargetAccessCard({
     if (sent && focused) emitAppEvent({ kind: 'focus-composer' })
   }
 
-  const place = requested ? `${requested.name} · ${entry.hostName}` : entry.hostName
+  const place = requested ? `${requested.name} · ${hostName}` : hostName
   const levelWord = t(`bots:grants.levels.${level}`)
   const action = registerOnly
     ? t('bots:targetAccess.wantsRegisterProject')
@@ -341,12 +344,14 @@ function BotTargetAccessCard({
 
 function BotTargetAccessLine({ entry, className }: { entry: Entry; className?: string }) {
   const { t } = useTranslation('bots')
+  const botHome = useBotsStore((s) => s.homes[entry.botId] ?? null) ?? botHost(entry.botId)
+  const hostName = useResolvedHostLabel(entry.hostId, entry.hostName, botHome)
   const outcome = entry.outcome!
 
   if (outcome.decision === 'allow_once' || outcome.decision === 'allow_permanent') {
     const names =
       outcome.projectMode === 'all_projects'
-        ? `${entry.hostName} · ${t('targetAccess.wholeComputer')}`
+        ? `${hostName} · ${t('targetAccess.wholeComputer')}`
         : outcome.projectPaths
             .map((path) => {
               const key = normalizeBotProjectPath(path, entry.platform)
@@ -388,10 +393,10 @@ function BotTargetAccessLine({ entry, className }: { entry: Entry; className?: s
 
   const text =
     outcome.decision === 'decline'
-      ? t('targetAccess.notDoneDeclined', { host: entry.hostName })
+      ? t('targetAccess.notDoneDeclined', { host: hostName })
       : outcome.decision === 'expired'
-        ? t('targetAccess.notDoneExpired', { host: entry.hostName })
-        : t('targetAccess.notDoneEnded', { host: entry.hostName })
+        ? t('targetAccess.notDoneExpired', { host: hostName })
+        : t('targetAccess.notDoneEnded', { host: hostName })
   return (
     <div data-entry-id={entry.id} className={cn('ks-botevent', className)}>
       <Icon icon={CancelCircleIcon} size={14} />

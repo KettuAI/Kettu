@@ -96,6 +96,7 @@ ipcRenderer.on('window:focus', (_, focused: boolean) => {
 })
 
 const onSettingsChanged = subscribe('settings:changed')
+const onGlobalShortcutStatusChanged = subscribe('shortcuts:global-status-changed')
 const onThemesChanged = subscribe('themes:changed')
 
 function systemLocale(): Locale {
@@ -379,6 +380,11 @@ const api: KettuApi = {
       invoke('settings:set-agent-shared-config', agentId, sharedConfig),
     removeAgent: (agentId, trash) => invoke('settings:remove-agent', agentId, trash),
   },
+  shortcuts: {
+    globalStatus: () => invoke('shortcuts:global-status'),
+    retryGlobal: () => invoke('shortcuts:retry-global'),
+    onGlobalStatusChanged: onGlobalShortcutStatusChanged,
+  },
   themes: {
     get: () => invoke('themes:get'),
     install: () => invoke('themes:install'),
@@ -407,6 +413,7 @@ const api: KettuApi = {
     exportConversation: (title, markdown) => invoke('dialog:export-conversation', title, markdown),
     exportUsage: (name, format, content) => invoke('dialog:export-usage', name, format, content),
     exportBot: (name, zip) => invoke('dialog:export-bot', name, zip),
+    saveBotFile: (botId, path) => invoke('dialog:save-bot-file', botId, path),
   },
   debug: {
     get: () => invoke('debug:get'),

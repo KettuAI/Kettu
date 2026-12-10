@@ -662,6 +662,7 @@
   color: var(--plan-bad-chip-text);
 }
 .k-u-plan__last {
+  grid-column: 1 / -1;
   margin-top: 3px;
   font-size: 12px;
 }
@@ -675,30 +676,52 @@
   gap: 9px;
 }
 .k-u-plan__lines {
-  display: flex;
+  display: grid;
   flex: 1;
-  flex-direction: column;
-  gap: 3px;
+  grid-template-columns: auto auto minmax(0, 1fr) auto;
+  row-gap: 3px;
   min-width: 0;
 }
 .k-u-plan__lines[data-two] {
-  gap: 8px;
+  row-gap: 8px;
 }
 .k-u-plan__window {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  row-gap: 1px;
   min-width: 0;
 }
 .k-u-plan__line {
-  display: flex;
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
   align-items: baseline;
-  gap: 8px;
+  min-width: 0;
   font-size: 12.5px;
   line-height: 19px;
 }
+.k-u-plan__period {
+  grid-column: 1;
+  white-space: nowrap;
+  color: var(--text);
+}
+.k-u-plan__sep {
+  grid-column: 2;
+  padding: 0 4px;
+  white-space: nowrap;
+  color: var(--text);
+}
+.k-u-plan__scope {
+  grid-column: 3;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--text);
+}
 .k-u-plan__win {
-  flex: 1;
+  grid-column: 1 / 4;
   min-width: 0;
   overflow: hidden;
   white-space: nowrap;
@@ -706,8 +729,10 @@
   color: var(--text);
 }
 .k-u-plan__line b {
-  flex: none;
+  grid-column: 4;
+  margin-left: 8px;
   font-weight: 600;
+  text-align: right;
   white-space: nowrap;
   color: var(--strong);
 }
@@ -720,18 +745,27 @@
 /* The reset shows on the line once the card is wide enough, else on hover */
 .k-u-plan__line small {
   display: none;
-  flex: none;
-  width: 140px;
+  grid-column: 5;
+  justify-self: end;
+  margin-left: 10px;
   font-size: 12px;
   text-align: right;
   white-space: nowrap;
   color: var(--faint);
 }
 @container (min-width: 400px) {
+  /* Keep every window row's percentage vertically aligned when any row shows an inline reset,
+     reserving the reset track on rows with an exhaustion warning or no resetsAt. */
+  .k-u-plan__lines[data-inline-reset] {
+    grid-template-columns: auto auto minmax(0, 1fr) auto auto;
+  }
   .k-u-plan__line small {
     display: block;
   }
-  /* 宽卡下普通窗口已在行尾展开重置时间，隐藏仅作窄卡兜底的底栏倒计时以避免重复 */
+  .k-u-plan__pace {
+    text-align: right;
+  }
+  /* Hide the compact footer fallback once wide cards show inline row resets */
   .k-u-plan__next[data-compact-only],
   .k-u-plan__end[data-compact-only] {
     display: none;
@@ -748,8 +782,9 @@
     border-top: 1px solid var(--line);
   }
 }
-/* 按当前速率估算的预计用完提示，以警示色与下方实际重置时间拉开语义层级 */
+/* Projected run-out warning, separated in warning color above the actual reset time */
 .k-u-plan__pace {
+  grid-column: 1 / -1;
   overflow: hidden;
   font-size: 11.5px;
   font-weight: 500;
@@ -758,8 +793,11 @@
   text-overflow: ellipsis;
   color: var(--warning);
 }
-/* 窗口实际重置时间（中性静音色，与上方预测提示区分） */
+/* Actual window reset time in muted color below the warning line */
 .k-u-plan__below {
+  grid-column: 1 / -1;
+  justify-self: start;
+  max-width: 100%;
   overflow: hidden;
   font-size: 11.5px;
   line-height: 15px;
@@ -768,6 +806,7 @@
   color: var(--muted);
 }
 .k-u-plan__amount {
+  grid-column: 1 / -1;
   overflow: hidden;
   font-size: 12px;
   line-height: 16px;

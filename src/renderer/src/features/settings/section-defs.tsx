@@ -22,11 +22,11 @@ import { useShallow } from 'zustand/react/shallow'
 import type { AgentStatus } from '@shared/agent-host'
 import type { ArtifactConsentRow } from '@shared/artifact-capabilities'
 import { originLabel } from '@shared/browser'
+import { isHarnessInstalled } from '@shared/harness-install-state'
 import { hostDisplayName } from '@shared/remote/hosts'
-import { USER_FONT_ROLES } from '@shared/settings'
+import { DEFAULT_SETTINGS, USER_FONT_ROLES } from '@shared/settings'
 import type { AgentId, HarnessId } from '@shared/thread'
 import { useFormattedShortcut } from '@renderer/lib/shortcuts'
-import { programHere } from '@renderer/features/agents/harness-problem'
 import { useCloudOff } from '@renderer/lib/cloud'
 import { basename, mediumAgo } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
@@ -42,7 +42,7 @@ import {
   platform,
 } from '@renderer/lib/platform'
 import { useAppInfo } from '@renderer/lib/use-app-info'
-import { agentName, awaitsPackage, harnessStatuses, usableAgents } from '@renderer/stores/agents'
+import { agentName, harnessStatuses, usableAgents } from '@renderer/stores/agents'
 import {
   BrowserDefaultEngine,
   BrowserExternalConnectionRow,
@@ -196,17 +196,22 @@ import {
   OpenLinksIn,
   OutlineSummaries,
   PromptCacheDropNotice,
+  PromptCacheExpiryNotice,
   ReduceMotion,
   RememberedSitesList,
+  RestoreAttachmentsOnCancel,
+  RestorePromptOnCancel,
   RunningSend,
   SendKey,
   ShellPicker,
+  SidebarAutoFollow,
   SidebarHover,
   TerminalCtrlCopyPaste,
   WebLinkPreviews,
   WebNotificationsNote,
   TextSize,
   ThoughtExpandChoice,
+  NewSessionWorkspaceChoice,
   WorktreeLocation,
   Zoom,
 } from './sections'
@@ -412,7 +417,11 @@ export function useGeneralSection(): SectionDef {
 export function useConversationSection(): SectionDef {
   const { t } = useTranslation('settings')
   const board = group('board', t('conversation.groups.board'))
+  const composer = group('composer', t('conversation.groups.composer'))
   const boardPlacement = useViewStore((s) => s.boardPlacement)
+  const restorePromptOnCancel = useHostScope().useSettingsStore(
+    (s) => s.settings.thread.restorePromptOnCancel ?? DEFAULT_SETTINGS.thread.restorePromptOnCancel,
+  )
   return {
     id: 'conversation',
     title: t('sections.conversation'),
@@ -451,6 +460,36 @@ export function useConversationSection(): SectionDef {
         setting: 'conversation.guided-questions',
         group: group('question', t('conversation.groups.question')),
         render: () => <GuidedQuestions label={t('conversation.guidedQuestions.name')} />,
+      },
+      {
+        id: 'restore-prompt-on-cancel',
+        setting: 'conversation.restore-prompt-on-cancel',
+        group: composer,
+        render: () => (
+          <RestorePromptOnCancel label={t('conversation.restorePromptOnCancel.name')} />
+        ),
+      },
+      {
+        id: 'restore-attachments-on-cancel',
+        setting: 'conversation.restore-attachments-on-cancel',
+        description: restorePromptOnCancel
+          ? undefined
+          : t('conversation.restoreAttachmentsOnCancel.descriptionDisabled'),
+        group: composer,
+        render: () => (
+          <RestoreAttachmentsOnCancel
+            label={t('conversation.restoreAttachmentsOnCancel.name')}
+            disabled={!restorePromptOnCancel}
+          />
+        ),
+      },
+      {
+        id: 'prompt-cache-expiry-notice',
+        setting: 'conversation.prompt-cache-expiry-notice',
+        group: composer,
+        render: () => (
+          <PromptCacheExpiryNotice label={t('conversation.promptCacheExpiryNotice.name')} />
+        ),
       },
       {
         id: 'auto-switch-account-on-limit',
@@ -675,6 +714,12 @@ export function useAppearanceSection(): SectionDef {
         render: () => <SidebarHover label={t('appearance.sidebarHover.name')} />,
       },
       {
+        id: 'sidebar-auto-follow',
+        setting: 'appearance.sidebar-auto-follow',
+        group: sidebar,
+        render: () => <SidebarAutoFollow label={t('appearance.sidebarAutoFollow.name')} />,
+      },
+      {
         id: 'close-side-panel-with-last-tab',
         setting: 'appearance.close-side-panel-with-last-tab',
         group: sidebar,
@@ -895,13 +940,14 @@ export function useAccountSection(): SectionDef {
 export function useUsageSection(): SectionDef {
   const { t } = useTranslation('usage')
   const onHost = useHostContext()
-  const { hostId, useSettingsStore, useUsageStore } = useHostScope()
+  const { hostId, useAgentsStore, useSettingsStore, useUsageStore } = useHostScope()
   const fromComputer = useSettingsStore((s) => s.settings.usage.fromComputer)
   // Strings only: the status is a new object at every step of a scan.
   const logIds = useUsageStore(useShallow((s) => (s.status?.logs ?? []).map((log) => log.agentId)))
   const logPlaces = useUsageStore(
     useShallow((s) => (s.status?.logs ?? []).map((log) => log.locations.join(' '))),
   )
+  const logLiveNames = useAgentsStore(useShallow((s) => logIds.map((id) => s.byId[id]?.name ?? '')))
   const sources = group('sources', t('settings.groups.sources'))
   const rows: RowDef[] = [
     {
@@ -921,7 +967,10 @@ export function useUsageSection(): SectionDef {
       ...logIds.map((agentId, i): RowDef => ({
         id: `logs-${agentId}`,
         setting: 'usage.logs',
-        item: { name: agentName(agentId, hostId), description: logPlaces[i] ?? '' },
+        item: {
+          name: logLiveNames[i] || agentName(agentId, hostId),
+          description: logPlaces[i] ?? '',
+        },
         group: logGroup,
         layout: 'custom',
         render: () => <LogRow agentId={agentId} />,
@@ -1129,7 +1178,7 @@ export function useHarnessesSection(): SectionDef {
   const environment = useAgentsStore((s) => s.environment)
   // Installed: its program is on the machine, too old or waiting for Node.js included, with any
   // package Kettu adds for it.
-  const installed = harnesses.filter((h) => programHere(h) && !awaitsPackage(h) && !h.uninstalled)
+  const installed = harnesses.filter(isHarnessInstalled)
   const missing = harnesses.filter((h) => !installed.includes(h))
   const groups = {
     installed: {
@@ -1223,6 +1272,7 @@ export function useTerminalSection(): SectionDef {
 export function useGitSection(): SectionDef {
   const { t } = useTranslation('settings')
   const tools = group('tools', t('git.groups.tools'))
+  const worktrees = group('worktrees', t('git.groups.worktrees'))
   return {
     id: 'git',
     title: t('sections.git'),
@@ -1248,9 +1298,15 @@ export function useGitSection(): SectionDef {
         render: () => <BackgroundFetch />,
       },
       {
+        id: 'new-session-workspace',
+        setting: 'git.new-session-workspace',
+        group: worktrees,
+        render: () => <NewSessionWorkspaceChoice />,
+      },
+      {
         id: 'worktree-root',
         setting: 'git.worktree-root',
-        group: group('worktrees', t('git.groups.worktrees')),
+        group: worktrees,
         render: () => <WorktreeLocation />,
       },
       {

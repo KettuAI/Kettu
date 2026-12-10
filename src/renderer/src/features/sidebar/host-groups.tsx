@@ -89,7 +89,7 @@ export function NeedsYouGroup({
   // 仅当多台电脑同时显示时才在行尾标注远端来源主机；单选单台主机时隐藏冗余主机标。
   const showHost = showsHostAcrossHosts(hosts)
   return (
-    <section aria-label={t('needsYou.label')} className="ui-as-side__group">
+    <section aria-label={t('needsYou.label')} data-needs-you-group="" className="ui-as-side__group">
       <div className="ui-as-side__label kettu-host-label">
         <h3>{t('needsYou.label')}</h3>
         <span className="tabular-nums">{rows.length}</span>
@@ -138,7 +138,11 @@ export function HostHeading({
 }) {
   const host = useOtherHost(hostId)
   const name = useHostLabel(hostId)
-  const state = host ? <HostStateText host={host} /> : null
+  const state = host ? (
+    <span className="kettu-host-label__state">
+      <HostStateText host={host} />
+    </span>
+  ) : null
   // 多机分组头中，本机与远端主机统一使用操作系统图标。
   const platform = hostId === null ? hostPlatform() : (host?.platform ?? 'linux')
   return (
@@ -157,12 +161,12 @@ export function HostHeading({
         if (event.key === 'ArrowRight' && !open) onToggle()
         else if (event.key === 'ArrowLeft' && open) onToggle()
       }}
-      className="ui-as-side__label kettu-host-label kettu-side-label"
+      className="ui-as-side__label kettu-host-label kettu-host-label--computer kettu-side-label"
     >
-      <HostIcon platform={platform} className="size-[13px] shrink-0" />
+      <HostIcon platform={platform} className="size-[13.5px] shrink-0" />
       <span className="kettu-host-label__name">{name}</span>
       <span className="kettu-side-label__arrow" aria-hidden>
-        <Glyph icon={ArrowRight01Icon} size={12} />
+        <Glyph icon={ArrowRight01Icon} size={11.5} />
       </span>
       <span className="min-w-2 flex-1" />
       {state}

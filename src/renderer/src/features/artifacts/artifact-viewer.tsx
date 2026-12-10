@@ -6,10 +6,10 @@ import {
   Cancel01Icon,
   Delete02Icon,
   Layers01Icon,
+  LeftToRightListDashIcon,
   MinusSignIcon,
   PlusSignIcon,
   RotateLeft01Icon,
-  SidebarLeftIcon,
   ArrowReloadHorizontalIcon,
   LinkSquare02Icon,
   SparklesIcon,
@@ -21,6 +21,7 @@ import { DOCUMENT_ENTRY } from '@shared/artifact-document-anchors'
 import type { DocWriting } from '@shared/artifact-runtime/document-sheet'
 import { ARTIFACT_ENTRY, isHtmlPath } from '@shared/artifact-files'
 import { headingSlug } from '@shared/artifact-links'
+import { MIN_TOC_HEADINGS } from '@shared/markdown-toc'
 import type { ArtifactPosition } from '@shared/artifact-positions'
 import { NO_SESSION } from '@shared/artifacts'
 import { CANVAS_SPLIT_NOTE } from '@shared/artifact-canvas'
@@ -69,10 +70,14 @@ import {
 } from '@renderer/stores/artifacts'
 import { agentName } from '@renderer/stores/agents'
 import { useSessionsStore } from '@renderer/stores/sessions'
+import { currentComposerTarget } from '@renderer/features/files/mention-lines'
 import {
   artifactPageShown,
   closeArtifact,
+  isNewSessionNoProjectPanel,
+  isNewSessionPanel,
   keepDoc,
+  newSessionPanelHost,
   newSessionPanelPath,
   openArtifact,
   MAIN_ARTIFACT_PANEL,
@@ -156,7 +161,7 @@ import './viewer.css'
 /** Where the viewer shows: the main area, or a session's side panel beside its thread. */
 export type ViewerPlace =
   | { where: 'main'; id: string; history?: boolean }
-  | { where: 'panel'; id: string; panel: string; projectPath: string; maximized: boolean }
+  | { where: 'panel'; id: string; panel: string; projectPath: string | null; maximized: boolean }
 
 /** The editor's mode for the viewer's: View leaves a page live, Edit picks what to change. */
 function editorMode(mode: ViewerMode): EditorMode {
@@ -174,7 +179,13 @@ export default function ArtifactViewer(place: ViewerPlace) {
   const narrow = useNarrowWindow()
   const phone = usePhoneWindow()
   // A session's panel hints the host it runs on when the artifact's owner is not yet known.
-  const onHost = panel ? hostOfPath(panel.projectPath) : null
+  const onHost = panel
+    ? panel.projectPath !== null
+      ? hostOfPath(panel.projectPath)
+      : isNewSessionPanel(panel.panel)
+        ? newSessionPanelHost(panel.panel)
+        : null
+    : null
   hintArtifactHost(id, onHost)
 
   const opened = useRef(place.where === 'main' && place.history === true)
@@ -1685,18 +1696,18 @@ export default function ArtifactViewer(place: ViewerPlace) {
   const leftCard = useMemo(
     () =>
       showing && isDocument
-        ? docHeadings > 0
+        ? docHeadings >= MIN_TOC_HEADINGS
           ? {
               title: (
                 <>
-                  {t('outline.title')}
+                  {t('outline.short')}
                   <small className="ads-count">{t('outline.count', { count: docHeadings })}</small>
                 </>
               ),
               width: place.where === 'panel' ? PAGES_CARD_W : undefined,
               pop: place.where === 'panel',
-              // Open from six headings up, except beside a session; a right card folds it.
-              byDefault: docHeadings >= 6 && place.where === 'main',
+              // Collapsed by default so the TOC does not crowd document body width.
+              byDefault: false,
               open: rightKey !== null ? false : state.left,
               onOpenChange: (open: boolean) => {
                 // The Outline comes back in place of a right card at every width.
@@ -1745,7 +1756,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
               }
             : opening && summary && kind !== 'web' && kind !== 'slides'
               ? {
-                  title: kind === 'document' ? t('outline.title') : t('pages.title'),
+                  title: kind === 'document' ? t('outline.short') : t('pages.title'),
                   byDefault: false,
                   open: state.left,
                   onOpenChange: (open: boolean) => setViewerState(id, { left: open }),
@@ -1842,9 +1853,12 @@ export default function ArtifactViewer(place: ViewerPlace) {
     panel && summary
       ? () => {
           const draft =
+            currentComposerTarget(panel.panel)?.draft ??
             panelSessionId ??
             newSessionDraftId({
               projectPath: newSessionPanelPath(panel.panel) ?? panel.projectPath,
+              noProject: isNewSessionNoProjectPanel(panel.panel),
+              hostId: onHost,
             })
           attachArtifactToDraft(draft, toAttachedArtifact(summary))
         }
@@ -2284,7 +2298,7 @@ function OpeningDock({ kind }: { kind: 'canvas' | 'document' | 'web' }) {
         <>
           <DockButton
             label={t('outline.title')}
-            icon={SidebarLeftIcon}
+            icon={LeftToRightListDashIcon}
             pressed={left.shown}
             onClick={() => left.setShown(!left.shown)}
           />

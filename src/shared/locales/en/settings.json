@@ -120,7 +120,7 @@
       "pinned": "A specific model",
       "reading": "Reading models…",
       "noModels": "No models read yet",
-      "unavailable": "{{agent}} is unavailable",
+      "unavailable": "{{agent}} is unavailable — falls back to another available lightweight model",
       "hiddenAgentsNote": "Only agents whose temporary sessions can be removed without leaving history appear here.",
       "hiddenAgentsList": "Not shown: {{agents}}"
     },
@@ -264,6 +264,7 @@
     "groups": {
       "board": "Board",
       "question": "Questions",
+      "composer": "Composer",
       "limits": "Plan limits",
       "archive": "Session archiving"
     },
@@ -292,6 +293,22 @@
       "name": "Auto-advance and review questions",
       "description": "Picking a single choice advances to the next question, and multi-question cards open a final review before submitting.",
       "keywords": "question card ask single select auto advance next review summary"
+    },
+    "restorePromptOnCancel": {
+      "name": "Restore last prompt to composer after interrupting",
+      "description": "Off by default. When you stop a running turn, puts the prompt you just sent back into the composer for quick editing without resending. If the composer already has a draft, keeps your draft and saves the interrupted prompt to Prompt Stash.",
+      "keywords": "composer stop cancel interrupt restore prompt refill draft protect stash edit resend"
+    },
+    "restoreAttachmentsOnCancel": {
+      "name": "Also restore attachments",
+      "description": "Off by default. Re-attaches images and files sent with the interrupted prompt when restoring it to the composer or Prompt Stash.",
+      "descriptionDisabled": "Applies only when restoring the last prompt after interrupting is turned on.",
+      "keywords": "composer stop cancel interrupt restore attachments images files refill"
+    },
+    "promptCacheExpiryNotice": {
+      "name": "Prompt cache expiration reminder banner",
+      "description": "Show a reminder banner above the composer when starting a message after the prompt cache has expired. Turn off to stop the popup; the cache status indicator in the footer remains visible.",
+      "keywords": "prompt cache expired expiration reminder banner notice popup composer quiet mute"
     },
     "autoSwitchAccountOnLimit": {
       "name": "Auto-switch to a same-model backup account on limit",
@@ -548,6 +565,11 @@
       "description": "With the sidebar collapsed, pointing at its button shows it over the page until the pointer leaves.",
       "keywords": "sidebar collapse expand peek reveal hover"
     },
+    "sidebarAutoFollow": {
+      "name": "Auto-follow active session",
+      "description": "Reveal and scroll to the active session in the sidebar when switching via search, history, or links. Turn off to keep your sidebar scroll and fold state.",
+      "keywords": "sidebar auto follow reveal locate active session scroll expand sync"
+    },
     "closeSidePanelWithLastTab": {
       "name": "Close the side panel with its last tab",
       "description": "Closing the last tab in the side panel collapses it instead of showing the panel list.",
@@ -706,6 +728,17 @@
     "fetch": {
       "name": "Fetch in the background",
       "description": "Every 5 minutes, so ahead and behind stay current."
+    },
+    "newSessionWorkspace": {
+      "name": "Default workspace for new sessions",
+      "description": "Where new project sessions start in Git repositories. Non-Git folders and empty repositories always use the local folder, and individual projects can override this in Worktree settings.",
+      "keywords": "worktree local default new session workspace branch remember git",
+      "local": "Local folder",
+      "localHint": "Start in the project folder; switching to a worktree applies to that send only.",
+      "worktree": "New worktree",
+      "worktreeHint": "Start in a new Git worktree; switching to local applies to that send only.",
+      "remember": "Remember per project",
+      "rememberHint": "Keep each project’s last choice; new projects start in the local folder."
     },
     "worktreeRoot": {
       "name": "Worktree location",
@@ -973,6 +1006,15 @@
       "connectedSummary": "Connected to {{browser}} ({{version}}) · port {{port}}",
       "readySummary": "Found DevToolsActivePort on port {{port}} · click Test connection to authorize",
       "notReadySummary": "No active DevToolsActivePort found. Open Chrome 144+ and enable remote debugging above.",
+      "errors": {
+        "notConnected": "External Chrome is not connected. Open Chrome 144+ and enable remote debugging at chrome://inspect/#remote-debugging.",
+        "authTimeout": "Timed out waiting for Chrome remote debugging authorization. Click Allow in Chrome and try again.",
+        "connectionClosed": "Chrome closed or rejected the remote debugging connection. Click Test connection again and choose Allow in Chrome.",
+        "connectFailed": "Could not connect to Chrome’s remote debugging port. Make sure Chrome 144+ is open with remote debugging enabled, then try again.",
+        "timeout": "Chrome remote debugging timed out before responding. Make sure Chrome is running and try again.",
+        "protocolError": "Chrome remote debugging handshake failed. Confirm you are using Chrome 144+ and re-enable remote debugging.",
+        "unknown": "Could not connect to Chrome: {{detail}}"
+      },
       "extensionComingSoon": "The Kettu Chrome/Edge extension (Native Messaging + orange Kettu tab groups) is coming soon. Use Chrome direct above today.",
       "detectedBrowsers": "Detected Chromium browsers",
       "portReady": "Remote debugging on",
@@ -1431,7 +1473,8 @@
     },
     "cli": {
       "notFound": "No {{command}} found on PATH.",
-      "unsupported": "Your {{command}} cannot run without a shell."
+      "unsupported": "Your {{command}} cannot run without a shell.",
+      "unsupportedWindowsShim": "Windows requires the native {{command}}.exe instead of a .cmd/.bat shim."
     },
     "groups": {
       "list": "On this computer",
@@ -1469,6 +1512,14 @@
       "not-yet-supported": "Kettu does not read this agent's plan usage yet.",
       "console-managed": "With this sign-in, its usage is in Google AI Studio or Google Cloud."
     },
+    "verifyAccount": {
+      "antigravityTitle": "Verify your Google account",
+      "antigravityBody": "Google requires account verification before using Antigravity or reading plan limits. After verifying, click \"Check plan limits\" again.",
+      "title": "Verify your account",
+      "body": "Your provider requires account verification before reading plan limits. Try again after verifying.",
+      "verify": "Verify account",
+      "learnMore": "Learn more"
+    },
     "configuration": "Configuration",
     "config": {
       "folder": "Folder",
@@ -1501,6 +1552,28 @@
       "unused": "Available once this agent has been used.",
       "unoffered": "{{mode}} (no longer offered)",
       "readFailed": "Couldn’t read this agent’s modes."
+    },
+    "proxy": {
+      "name": "Proxy",
+      "description": "Applies only to this agent. Does not affect Kettu, other agents, npx, or updates.",
+      "catalogDescription": "Override the proxy for this agent without affecting Kettu, other agents, npx, or updates. Set \"follow\" (follow global), \"direct\" (no proxy), or a custom proxy URL such as http://proxy.example.com:8080.",
+      "keywords": "proxy network http https socks5 direct bypass agent no proxy",
+      "follow": "Follow global",
+      "direct": "No proxy",
+      "custom": "Custom",
+      "url": "URL",
+      "noProxyFor": "No proxy for",
+      "invalid": "Enter a URL such as http://proxy.example.com:8080",
+      "socksCredentials": "SOCKS proxies with a username or password are not supported. Use an HTTP/HTTPS proxy, Follow global / No proxy, or a local unauthenticated SOCKS bridge instead.",
+      "draftNote": "Enter a valid proxy URL to save. Takes effect on this agent’s next start.",
+      "customActiveNote": "Applies only to this agent and takes effect on its next start. Localhost addresses stay direct.",
+      "directNote": "This agent connects directly, ignoring both global and environment proxy variables. Takes effect on its next start.",
+      "followGlobalCustomNote": "Following the global custom proxy ({{url}}). <link>Open Advanced › Proxy</link>",
+      "followEnvironmentNote": "Following the global proxy setting (environment & system). <link>Open Advanced › Proxy</link>",
+      "addFollowCustomHint": "Follows Advanced › Proxy ({{url}}).",
+      "addFollowEnvironmentHint": "Follows Advanced › Proxy (environment & system).",
+      "addDirectHint": "Connects directly, ignoring both global and environment proxy variables.",
+      "addCustomHint": "Applies only to this agent. Localhost addresses stay direct."
     },
     "claudeSettings": {
       "auto": "Auto",
@@ -2020,7 +2093,25 @@
         "switch": "Auto can pick {{agent}}",
         "offByDefault": "Off by default: paid by the token",
         "reset": "Use the defaults",
-        "readFailed": "Couldn’t read the workflow settings"
+        "readFailed": "Couldn’t read the workflow settings",
+        "pool": {
+          "name": "Default Auto model pool",
+          "description": "Limit Auto mode to specific Agent + Model combinations. New Auto tasks inherit this pool until overridden.",
+          "keywords": "auto model pool candidate default agent model restrict subset",
+          "unrestricted": "All models from allowed agents",
+          "emptySummary": "Restricted · 0 models selected (Auto steps will pause)",
+          "summary": "Restricted to {{models}} model(s) across {{agents}} agent(s)",
+          "clearRestriction": "Use all models",
+          "configure": "Configure…",
+          "done": "Done",
+          "agentAllModels": "All models",
+          "agentNoneInPool": "Not in candidate pool",
+          "agentSelectedCount": "{{count}} in pool",
+          "pickModels": "Models…",
+          "selectedModelsBtn": "{{count}} models",
+          "agentModelsTitle": "{{agent}} models in Auto pool",
+          "clearAgent": "Clear"
+        }
       }
     },
     "bots": {
@@ -2538,6 +2629,7 @@
       "host": "Rename {{name}}",
       "placeholder": "Hostname: {{hostname}}"
     },
+    "hostname": "Hostname: {{hostname}}",
     "version": "Kettu {{version}}",
     "versionOlder": "Kettu {{version}} (older)",
     "via": {
@@ -3956,6 +4048,7 @@
       "discoverable": "Devices signed in to your Kettu account will be able to find this computer and ask to be added.",
       "relay": "Changes which relay your devices reach this computer through from other networks.",
       "proxy": "Agents, npx and updates will go through this proxy.",
+      "agentProxy": "This agent’s network traffic will be routed using this proxy setting.",
       "browserProxy": "Kettu’s built-in browser traffic will be routed using this proxy setting.",
       "source": "Changes where Kettu downloads its updates from.",
       "startedLimits": "Agents will be able to start more sessions and use more of your plan."
@@ -4766,12 +4859,33 @@
     "recordingHint": "Press the new shortcut, or Esc to cancel",
     "conflictBadge": "Conflict",
     "groups": {
+      "global": "Global",
       "general": "General",
       "sessions": "Sessions",
       "composer": "Composer",
       "terminal": "Terminal"
     },
+    "global": {
+      "groupDescription": "Works from any app even while Kettu is in the background. Off by default.",
+      "notSet": "Not set",
+      "clear": "Clear",
+      "clearTitle": "Disable global shortcut",
+      "retry": "Retry",
+      "conflictBadge": "Conflict",
+      "unavailableBadge": "Unavailable",
+      "waylandBadge": "Wayland",
+      "conflict": "Could not register this global shortcut. The system or another app may already be using it — try a different combination.",
+      "conflictWayland": "Could not register this global shortcut. Another app may be using it, or your Linux Wayland compositor restricts global shortcuts.",
+      "error": "Could not register this global shortcut on this system. Try a different combination.",
+      "waylandHint": "On Linux Wayland, compositors may restrict global shortcuts while other apps are focused.",
+      "waylandLimited": "Registered, though Linux Wayland compositors may block global shortcuts while another app is focused."
+    },
     "items": {
+      "toggleWindow": {
+        "name": "Show or hide Kettu",
+        "description": "Bring Kettu’s main window to the front from any app, or hide it when already focused.",
+        "keywords": "global shortcut hotkey toggle show hide summon bring front window"
+      },
       "newSession": {
         "name": "New session",
         "description": "Start a new session in the active project."
@@ -4842,12 +4956,15 @@
       "invalid": "That key combination cannot be used as a shortcut.",
       "missingModifier": "Include Ctrl or Alt with a key, or use a function key (F1–F12).",
       "missingModifierMac": "Include ⌘, ⌃ or ⌥ with a key, or use a function key (F1–F12).",
+      "globalMissingModifier": "Include at least one modifier key (Ctrl or Alt) with a key.",
+      "globalMissingModifierMac": "Include at least one modifier key (⌘, ⌃ or ⌥) with a key.",
       "reservedSystem": "System shortcuts cannot be overwritten. Choose another combination.",
       "unsupported": "That key is not supported here. Avoid the Windows/Super key or IME input.",
       "unsupportedMac": "That key is not supported here. Finish IME input before recording.",
       "conflictCustom": "Conflicts with “{{name}}”. Change it first or pick another shortcut.",
       "conflictBuiltin": "Conflicts with built-in shortcut “{{name}}”. Pick another shortcut.",
-      "conflictStopShortcut": "Conflicts with the Computer use emergency stop shortcut."
+      "conflictStopShortcut": "Conflicts with the Computer use emergency stop shortcut.",
+      "conflictToggleWindow": "Conflicts with the global “Show or hide Kettu” shortcut."
     }
   },
   "systemPermissions": {

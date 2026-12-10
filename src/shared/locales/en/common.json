@@ -115,5 +115,22 @@
     "restore": "Restore",
     "collapse": "Hide side panel",
     "open": "Show side panel"
+  },
+  "toc": {
+    "title": "Table of contents",
+    "short": "Contents",
+    "show": "Show table of contents",
+    "hide": "Hide table of contents",
+    "count_one": "{{count}} heading",
+    "count_other": "{{count}} headings",
+    "search": "Find a heading",
+    "find": "Find a heading…",
+    "noMatch": "No headings match “{{query}}”",
+    "showAll": "Show all",
+    "expandSection": "Expand section",
+    "collapseSection": "Collapse section",
+    "popMove": "move",
+    "popGo": "jump",
+    "closesOnPick": "closes on pick"
   }
 }

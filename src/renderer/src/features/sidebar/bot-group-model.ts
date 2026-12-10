@@ -154,46 +154,54 @@ export function botSidebarSubtitle(
 
 export { shouldShowBotsSectionRunningBadge }
 
-/** 多机「全部电脑」视图下某台主机顶部 Bot 分区的展示状态。 */
+/** Display state for a host's nested Bots subsection in the multi-host "All computers" view. */
 export interface HostBotsSectionState {
-  /** 是否显示该主机的 Bot 分区（至少存在 1 个 Bot 时显示）。 */
+  /** Always visible under an open host so empty remote hosts keep a quiet single-line entry. */
   visible: boolean
-  /** 该主机上的 Bot 总数。 */
+  /** Number of Bots living on this host. */
   count: number
-  /** 复用的按主机隔离折叠持久化键。 */
+  /** Whether this host currently has zero Bots. */
+  empty: boolean
+  /** Whether the section header can fold/unfold (only when at least one Bot exists). */
+  collapsible: boolean
+  /** Per-host collapse key stored in `collapsedProjects`. */
   foldKey: string
-  /** 当前分组标题是否展开。 */
+  /** Whether the subsection is currently expanded. */
   open: boolean
-  /** 分组标题文本（如中文 `Bot (2)`、英文 `Bots (2)`）。 */
+  /** Plain section heading text without parenthesized counts (e.g. `Bot` / `Bots`). */
   title: string
-  /** 是否展示下方 Bot 卡片列表及分隔间距。 */
+  /** Whether to render the Bot rows below the header. */
   showList: boolean
   /** Whether to show the collapsed running-count summary badge in the section header. */
   showRunningBadge: boolean
 }
 
 /**
- * 解析多机「全部电脑」视图下指定主机顶部 Bot 分区的显示状态：
- * 无 Bot 时不渲染；有 Bot 时渲染「Bot (N)」可折叠标题，收起后仅保留单行释放项目与会话空间。
+ * Resolves the display state of a host's nested Bots subsection in multi-host view:
+ * renders a compact single-line empty row when `botCount === 0`, or a collapsible heading
+ * with a plain count when at least one Bot exists.
  */
 export function resolveHostBotsSection(params: {
   hostId: string | null
   botCount: number
   open: boolean
   runningCount?: number
-  formatTitle: (count: number) => string
+  title: string
 }): HostBotsSectionState {
   const count = Math.max(0, params.botCount)
-  const visible = count > 0
+  const empty = count === 0
+  const collapsible = !empty
   return {
-    visible,
+    visible: true,
     count,
+    empty,
+    collapsible,
     foldKey: botsGroupKey(params.hostId),
     open: params.open,
-    title: visible ? params.formatTitle(count) : '',
-    showList: visible && params.open,
+    title: params.title,
+    showList: collapsible && params.open,
     showRunningBadge:
-      visible &&
+      collapsible &&
       shouldShowBotsSectionRunningBadge({
         open: params.open,
         runningCount: params.runningCount ?? 0,

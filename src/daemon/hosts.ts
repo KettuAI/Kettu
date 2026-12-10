@@ -340,8 +340,8 @@ export class Hosts {
   private nextRequest = 1
   /** The discovery request the owner is asked about now. */
   private discoveryRequest: DiscoveryRequestEvent | null = null
-  /** The request the owner said add to, which waits for its device to confirm the code. */
-  private ownerAdded: number | null = null
+  /** The request the owner said add to (and under what name), waiting for its device to confirm. */
+  private ownerAdded: { requestId: number; name: string } | null = null
   private readonly settings: () => SettingsFile
   private readonly statusListeners = new Set<() => void>()
   private readonly attentionListeners = new Set<(message: Attention) => void>()
@@ -1192,10 +1192,16 @@ export class Hosts {
     }
   }
 
-  /** Renames a device, which its sessions hear; false when it is not paired or not running. */
-  renameDevice(id: string, name: string): boolean {
+  /** Renames a device, settled once persisted and reported; false when unknown or not running. */
+  async renameDevice(id: string, name: string): Promise<boolean> {
     if (!this.remoteStatus?.devices.some((device) => device.id === id)) return false
-    return this.remote.post({ type: 'remote-host:rename-device', id, name })
+    const answer = await this.request((requestId) => ({
+      type: 'remote-host:rename-device',
+      requestId,
+      id,
+      name,
+    }))
+    return answer?.type === 'remote-host:device-renamed' && answer.renamed === true
   }
 
   /**
@@ -1362,12 +1368,18 @@ export class Hosts {
 
   /** Whether the owner already said add to the request that waits, so only its device is left. */
   discoveryAdded(): boolean {
-    return this.ownerAdded !== null && this.ownerAdded === this.discoveryRequest?.requestId
+    return (
+      this.ownerAdded !== null && this.ownerAdded.requestId === this.discoveryRequest?.requestId
+    )
+  }
+
+  /** The name the owner approved for the waiting discovery request, if any. */
+  discoveryAddedName(): string | null {
+    return this.discoveryAdded() ? this.ownerAdded!.name : null
   }
 
   /**
-   * An answer to that request, from the CLI or, under `by`, a paired device: true when it was the
-   * first and counted.
+   * An answer to that request, from the CLI or, under `by`, a paired device: true when it counted.
    */
   async answerDiscovery(
     discoveryId: number,
@@ -1385,7 +1397,7 @@ export class Hosts {
       by,
     }))
     const counted = answer?.type === 'remote-host:discovery-answer' && answer.counted === true
-    if (counted && add) this.ownerAdded = discoveryId
+    if (counted && add) this.ownerAdded = { requestId: discoveryId, name }
     return counted
   }
 
@@ -1481,7 +1493,10 @@ export class Hosts {
   async addDevice(device: NewDevice): Promise<void> {
     const id = await deviceId(Buffer.from(device.publicKey, 'base64'))
     await this.untilRemote(
-      () => this.remoteStatus?.devices.some((paired) => paired.id === id) === true,
+      () =>
+        this.remoteStatus?.devices.some(
+          (paired) => paired.id === id && paired.name === device.name,
+        ) === true,
       () => this.remote.post({ type: 'remote-host:add-device', device }),
       'The remote host did not report it added',
     )
@@ -2175,8 +2190,10 @@ export class Hosts {
       case 'remote-host:discovery': {
         const event = parseDiscoveryEvent(message.event)
         if (!event) break
-        if (event.request.state === 'confirm') this.discoveryRequest = event
-        else if (this.discoveryRequest?.requestId === event.requestId) {
+        if (event.request.state === 'confirm') {
+          if (this.discoveryRequest?.requestId !== event.requestId) this.ownerAdded = null
+          this.discoveryRequest = event
+        } else if (this.discoveryRequest?.requestId === event.requestId) {
           this.discoveryRequest = null
           this.ownerAdded = null
         }
@@ -2192,6 +2209,7 @@ export class Hosts {
       case 'remote-host:relay-measured':
       case 'remote-host:reset':
       case 'remote-host:discovery-answer':
+      case 'remote-host:device-renamed':
       case 'remote-host:discovered':
       case 'remote-host:ports-list':
       case 'remote-host:reverse-host':

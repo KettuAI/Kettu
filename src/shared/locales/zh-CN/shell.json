@@ -33,6 +33,7 @@
     "settings": "设置",
     "toggleSidebar": "显示或隐藏侧边栏",
     "toggleAlwaysOnTop": "切换窗口置顶",
+    "toggleWindow": "呼出或隐藏 Kettu",
     "back": "后退",
     "forward": "前进",
     "history": "显示所有历史记录",
@@ -150,6 +151,12 @@
       "title": "在侧边面板里打开",
       "text": "会话旁边打开的东西都排在一排标签里，智能体打开的也在这里。"
     },
+    "unavailable": {
+      "noProjectTitle": "尚未选择项目",
+      "noProjectText": "在新建会话页选择一个项目后，即可使用此面板。",
+      "firstMessageTitle": "发出第一条消息后可用",
+      "firstMessageText": "发送消息开始会话后，即可使用此面板。"
+    },
     "list": {
       "terminal": "终端",
       "browser": "网页",
@@ -169,6 +176,7 @@
       "live": "正在用",
       "off": {
         "terminal": "这台电脑已关闭",
+        "noProject": "请先选择项目",
         "firstMessage": "发出第一条消息后",
         "webBrowser": "仅桌面应用",
         "webComputer": "仅桌面应用",

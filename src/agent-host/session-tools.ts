@@ -145,6 +145,10 @@ export interface BotDispatchBridgeResult {
   status: string
   targetHostName: string
   projectName: string
+  /** Resolved working directory of the dispatched Bot work session (including Bot workspace). */
+  projectPath?: string
+  /** True when the Bot work session runs in the Bot's own workspace rather than a project. */
+  workspace?: boolean
   branch: string | null
   /** Whether Kettu scheduled/started this Bot work session in an isolated git worktree. */
   worktree?: boolean
@@ -352,6 +356,8 @@ export interface SessionToolsDeps {
     botId: string
     hostId: string | null
     projectPath: string
+    /** True when the work runs in the Bot's own workspace rather than a sidebar project. */
+    workspace?: boolean
     title: string
     prompt: string
     agentId?: AgentId
@@ -611,7 +617,7 @@ const PROJECT_FILTER: Schema = {
 const PROJECT_TARGET: Schema = {
   type: ['string', 'null'],
   maxLength: PROJECT_CHARS,
-  description: 'Project from list_targets (omit to keep current/worktree); null for scratch.',
+  description: 'Project from list_targets (omit for current/Bot space); null for scratch.',
 }
 const WORKTREE: Schema = {
   type: 'boolean',
@@ -2058,7 +2064,10 @@ export class SessionTools {
           `  agents: ${agents}`
         )
       })
-      return result(lines.join('\n') || '(none)', { targets: structured })
+      const workspaceHint =
+        "For non-project tasks (e.g. SSH/server/Docker ops or general work), omit project (or pass project: null) on this computer to run in this Bot's own workspace instead of picking an unrelated project."
+      const textOut = lines.length > 0 ? `${lines.join('\n')}\n\n${workspaceHint}` : workspaceHint
+      return result(textOut, { targets: structured })
     }
 
     let targets: HostBridgeTarget[]
@@ -3115,11 +3124,10 @@ export class SessionTools {
       botMainId === null && botFolderId === null,
     )
     // Work in the Bot's own folder goes to a project through the same path as the main chat.
+    const hasExplicitProject = typeof projectParam === 'string' && projectParam.trim() !== ''
     const botDispatchId =
       botMainId ??
-      (botFolderId !== null && (remoteHost !== null || typeof projectParam === 'string')
-        ? botFolderId
-        : null)
+      (botFolderId !== null && (remoteHost !== null || hasExplicitProject) ? botFolderId : null)
 
     if (repositories && explicitWorktreeFalse) {
       throw new SessionToolError('invalid', 'repositories cannot be combined with worktree: false.')
@@ -3436,11 +3444,25 @@ export class SessionTools {
     } else {
       throw new SessionToolError('not_allowed', 'Target discovery is unavailable.')
     }
-    let projectPath: string
+    let projectPath = ''
+    let dispatchWorkspace = false
     let matchedExtraFolder: string | null = null
     let hostEntry: BotHostTarget | undefined
     const cleanParam = typeof params.projectParam === 'string' ? params.projectParam.trim() : ''
-    if (cleanParam !== '' && this.deps.botTargets) {
+    if (cleanParam === '') {
+      if (targetHost.hostId !== null) {
+        // Never silently fall back to the first/only project on a paired remote computer.
+        throw new SessionToolError(
+          'invalid',
+          `Specify an authorized project or extra folder path/name when targeting remote computer "${targetHost.name}". ` +
+            "For non-project work that belongs to no project, omit host and omit project (or pass project: null) to run in this Bot's own workspace on the Home Host.",
+        )
+      }
+      if (params.repositories && params.repositories.length > 0) {
+        throw new SessionToolError('invalid', 'repositories requires a git project path or name.')
+      }
+      dispatchWorkspace = true
+    } else if (this.deps.botTargets) {
       const botTargets = await this.deps.botTargets(botId, caller.sessionId)
       const entry = botTargets.find((h) => h.hostId === targetHost.hostId)
       hostEntry = entry
@@ -3462,9 +3484,11 @@ export class SessionTools {
         if (byNameExtra) matchedExtraFolder = byNameExtra.path
       }
     }
-    if (matchedExtraFolder !== null) {
+    if (dispatchWorkspace) {
+      projectPath = ''
+    } else if (matchedExtraFolder !== null) {
       projectPath = matchedExtraFolder
-    } else if (targetHost.hostId !== null && !targetHost.online && cleanParam !== '') {
+    } else if (targetHost.hostId !== null && !targetHost.online) {
       // An offline computer lists no projects, so a name resolves against what the Bot knows there.
       const known = resolveOfflineBotProject(
         cleanParam,
@@ -3478,7 +3502,7 @@ export class SessionTools {
       projectPath = known.path
     } else if (this.deps.dispatcher) {
       try {
-        const resolved = this.deps.dispatcher.resolveProject(targetHost, params.projectParam, null)
+        const resolved = this.deps.dispatcher.resolveProject(targetHost, cleanParam, null)
         if (!resolved.path) {
           throw new SessionToolError('invalid', 'A registered project path or name is required.')
         }
@@ -3486,16 +3510,15 @@ export class SessionTools {
       } catch (error) {
         mapHostError(error)
       }
-    } else if (typeof params.projectParam === 'string' && params.projectParam.trim() !== '') {
-      projectPath = params.projectParam.trim()
     } else {
-      throw new SessionToolError('invalid', 'project is required.')
+      projectPath = cleanParam
     }
     const dispatchTitle = params.title ?? params.prompt.replace(/\s+/g, ' ').trim().slice(0, 80)
     const outcome = await this.deps.botDispatch!({
       botId,
       hostId: targetHost.hostId,
       projectPath,
+      ...(dispatchWorkspace ? { workspace: true } : {}),
       title: dispatchTitle,
       prompt: params.prompt,
       ...(params.agentId ? { agentId: params.agentId } : {}),
@@ -3503,7 +3526,7 @@ export class SessionTools {
       ...(params.effort ? { effort: params.effort } : {}),
       ...(params.mode ? { mode: params.mode } : {}),
       ...(params.serviceTier ? { serviceTier: params.serviceTier } : {}),
-      worktree: params.worktree,
+      worktree: dispatchWorkspace ? false : params.worktree,
       ...(params.repositories ? { repositories: params.repositories } : {}),
       sourceSessionId: caller.sessionId,
       ...(params.fromFolderWork ? { fromFolderWork: true as const } : {}),
@@ -3516,6 +3539,8 @@ export class SessionTools {
     const sessionId = outcome.sessionId ?? outcome.requestId
     const nowIso = iso(this.now())
     const isPending = outcome.status === 'waiting_host' || outcome.status === 'queued'
+    const isWorkspaceRun = dispatchWorkspace || outcome.workspace === true
+    const targetPlace = isWorkspaceRun ? `${outcome.projectName} workspace` : outcome.projectName
     const isolatedInWorktree =
       typeof outcome.branch === 'string' && outcome.branch !== ''
         ? true
@@ -3529,12 +3554,12 @@ export class SessionTools {
       : ''
     const baseMessage =
       outcome.status === 'waiting_host'
-        ? `Target computer "${outcome.targetHostName}" is offline. Saved request ${outcome.requestId} for "${dispatchTitle}" on ${outcome.projectName} as waiting for the computer: it starts by itself once the computer is back online, or expires if it is not back within 24 hours, and the user is notified once at each. Kettu will report back when it finishes.`
+        ? `Target computer "${outcome.targetHostName}" is offline. Saved request ${outcome.requestId} for "${dispatchTitle}" on ${targetPlace} as waiting for the computer: it starts by itself once the computer is back online, or expires if it is not back within 24 hours, and the user is notified once at each. Kettu will report back when it finishes.`
         : outcome.status === 'queued' && outcome.waitsFor
-          ? `Queued request ${outcome.requestId} for "${dispatchTitle}" on ${outcome.targetHostName} / ${outcome.projectName}; it starts once request ${outcome.waitsFor} is done, and fails if that is not done. Kettu will report back when it finishes.`
+          ? `Queued request ${outcome.requestId} for "${dispatchTitle}" on ${outcome.targetHostName} / ${targetPlace}; it starts once request ${outcome.waitsFor} is done, and fails if that is not done. Kettu will report back when it finishes.`
           : outcome.status === 'queued'
-            ? `Concurrency limit reached. Queued request ${outcome.requestId} for "${dispatchTitle}" on ${outcome.targetHostName} / ${outcome.projectName}.`
-            : `Started "${dispatchTitle}" (id: ${sessionId}, request: ${outcome.requestId}) on "${outcome.targetHostName}" / ${outcome.projectName}. Kettu will report back when it finishes.`
+            ? `Concurrency limit reached. Queued request ${outcome.requestId} for "${dispatchTitle}" on ${outcome.targetHostName} / ${targetPlace}.`
+            : `Started "${dispatchTitle}" (id: ${sessionId}, request: ${outcome.requestId}) on "${outcome.targetHostName}" / ${targetPlace}. Kettu will report back when it finishes.`
     return result(`${baseMessage}${worktreeNote}`, {
       id: sessionId,
       request_id: outcome.requestId,
@@ -3548,7 +3573,7 @@ export class SessionTools {
       archived: false,
       host_id: targetHost.hostId,
       host_name: outcome.targetHostName,
-      project: projectPath,
+      project: outcome.projectPath ?? projectPath,
       ...(worktreeForced ? { worktree_forced: true } : {}),
     })
   }

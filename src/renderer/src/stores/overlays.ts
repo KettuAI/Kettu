@@ -1,4 +1,13 @@
-import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react'
 import { create } from 'zustand'
 import { setBackLayer } from './back-layers'
 
@@ -129,6 +138,13 @@ function createEscapeDetails(): {
   }
 }
 
+/**
+ * Enclosing overlay host callback so nested dismissible or modal overlays (`Combobox`, `Select`,
+ * `DropdownMenu`, `ContextMenu`, nested `Popover`, `Dialog`) report their open state synchronously
+ * to an ancestor popup (such as `Popover`), keeping nested interactions from dismissing the host.
+ */
+export const OverlayHostContext = createContext<((id: string, open: boolean) => void) | null>(null)
+
 /** Reports a root's open state to the store, and hands Base UI a change handler of its own. */
 export function useOverlayRoot<Details>(
   open: boolean | undefined,
@@ -140,6 +156,7 @@ export function useOverlayRoot<Details>(
   const [self, setSelf] = useState(open ?? defaultOpen ?? false)
   const shown = open ?? self
   useOverlayPresence(shown, options)
+  const notifyHost = useContext(OverlayHostContext)
   const change = useCallback(
     (next: boolean, details: Details) => {
       onOpenChange?.(next, details)
@@ -154,6 +171,11 @@ export function useOverlayRoot<Details>(
     changeRef.current = change
   }, [change])
   const trackBack = Boolean(options?.dismissible || options?.modal)
+  useLayoutEffect(() => {
+    if (!shown || !trackBack || !notifyHost) return
+    notifyHost(id, true)
+    return () => notifyHost(id, false)
+  }, [id, shown, trackBack, notifyHost])
   useEffect(() => {
     if (!shown || !trackBack) return
     setBackLayer(id, true, () => {

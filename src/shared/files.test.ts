@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import {
   collectVisibleExternalSymlinks,
+  filePreviewHeaderNoteState,
   folderEntryCount,
   formatExternalSymlinkPreview,
+  isMarkdownPath,
+  isMarkdownRendered,
 } from './files'
 
 describe('folderEntryCount', () => {
@@ -93,5 +96,113 @@ describe('formatExternalSymlinkPreview', () => {
       visible: [],
       overflow: 2,
     })
+  })
+})
+
+describe('isMarkdownPath & isMarkdownRendered', () => {
+  it('recognizes Markdown extensions case-insensitively', () => {
+    expect(isMarkdownPath('README.md')).toBe(true)
+    expect(isMarkdownPath('docs/guide.MARKDOWN')).toBe(true)
+    expect(isMarkdownPath('pages/intro.mdx')).toBe(true)
+    expect(isMarkdownPath('src/app.ts')).toBe(false)
+    expect(isMarkdownPath('src/readme.md.bak')).toBe(false)
+  })
+
+  it('renders Markdown unless source view is active or a target line is requested', () => {
+    expect(isMarkdownRendered('README.md', false, null)).toBe(true)
+    expect(isMarkdownRendered('README.md', true, null)).toBe(false)
+    expect(isMarkdownRendered('README.md', false, 12)).toBe(false)
+    expect(isMarkdownRendered('src/index.ts', false, null)).toBe(false)
+  })
+})
+
+describe('filePreviewHeaderNoteState', () => {
+  it('omits the header note button in rendered Markdown preview regardless of selection', () => {
+    const rendered = isMarkdownRendered('README.md', false, null)
+    expect(
+      filePreviewHeaderNoteState({
+        rendered,
+        isAgentFile: false,
+        contentKind: 'text',
+        selected: null,
+      }),
+    ).toEqual({ mounted: false, unavailable: true })
+
+    expect(
+      filePreviewHeaderNoteState({
+        rendered,
+        isAgentFile: false,
+        contentKind: 'text',
+        selected: 'text',
+      }),
+    ).toEqual({ mounted: false, unavailable: true })
+
+    expect(
+      filePreviewHeaderNoteState({
+        rendered,
+        isAgentFile: false,
+        contentKind: 'text',
+        selected: [2, 5],
+      }),
+    ).toEqual({ mounted: false, unavailable: true })
+  })
+
+  it('keeps the button stably mounted in code and Markdown source modes and toggles unavailable by selection', () => {
+    for (const rendered of [
+      isMarkdownRendered('src/index.ts', false, null),
+      isMarkdownRendered('README.md', true, null),
+      isMarkdownRendered('README.md', false, 42),
+    ]) {
+      expect(
+        filePreviewHeaderNoteState({
+          rendered,
+          isAgentFile: false,
+          contentKind: 'text',
+          selected: null,
+        }),
+      ).toEqual({ mounted: true, unavailable: true })
+
+      expect(
+        filePreviewHeaderNoteState({
+          rendered,
+          isAgentFile: false,
+          contentKind: 'text',
+          selected: [10, 14],
+        }),
+      ).toEqual({ mounted: true, unavailable: false })
+    }
+  })
+
+  it('treats non-line text selections as unavailable in source mode', () => {
+    expect(
+      filePreviewHeaderNoteState({
+        rendered: false,
+        isAgentFile: false,
+        contentKind: 'text',
+        selected: 'text',
+      }),
+    ).toEqual({ mounted: true, unavailable: true })
+  })
+
+  it('omits the button for agent files and non-text or unloaded content', () => {
+    expect(
+      filePreviewHeaderNoteState({
+        rendered: false,
+        isAgentFile: true,
+        contentKind: 'text',
+        selected: [1, 2],
+      }),
+    ).toEqual({ mounted: false, unavailable: true })
+
+    for (const contentKind of ['media', 'binary', 'too-large', null, undefined] as const) {
+      expect(
+        filePreviewHeaderNoteState({
+          rendered: false,
+          isAgentFile: false,
+          contentKind,
+          selected: [1, 2],
+        }),
+      ).toEqual({ mounted: false, unavailable: true })
+    }
   })
 })

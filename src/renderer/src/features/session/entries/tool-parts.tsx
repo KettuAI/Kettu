@@ -1,6 +1,7 @@
 // The pieces of a tool call that its row, its waiting card and its settled card share.
 
 import { useTranslation } from 'react-i18next'
+import { singleLineCommandPreview } from '@shared/command-preview'
 import type { ToolContent } from '@shared/thread'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { basename, dirname } from '@renderer/lib/format'
@@ -26,10 +27,10 @@ export function Target({ label }: { label: ReturnType<typeof toolLabel> }) {
       </span>
     ) : label.kind === 'command' ? (
       <span className="min-w-0 truncate font-mono text-xs text-secondary">
-        {target.split('\n')[0]}
+        {singleLineCommandPreview(target)}
       </span>
     ) : (
-      <span className="min-w-0 truncate">{target}</span>
+      <span className="min-w-0 truncate">{singleLineCommandPreview(target)}</span>
     )
   return (
     <Tooltip>

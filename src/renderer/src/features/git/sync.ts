@@ -202,7 +202,10 @@ const FAILURES: [FailureKind, RegExp][] = [
     /\[rejected\]|\[remote rejected\]|non-fast-forward|fetch first|updates were rejected/i,
   ],
   ['notFastForward', /not possible to fast-forward|diverging branches|have diverged/i],
-  ['localChanges', /would be overwritten by (merge|checkout)|commit your changes or stash them/i],
+  [
+    'localChanges',
+    /would be overwritten by (?:merge|checkout|switch)|commit your changes or stash them|untracked working tree files would be overwritten|cannot pull with rebase: (?:you have unstaged changes|your index contains uncommitted changes)/i,
+  ],
   [
     'auth',
     /authentication failed|permission denied|could not read username|terminal prompts disabled|could not read from remote repository|403/i,
@@ -255,6 +258,34 @@ export const PUSH_LABEL = {
   publishBranch: 'tree.publish',
   publishRepo: 'sync.publishRepo',
 } as const
+
+/** Extracts conflicting file paths listed by git when checkout or merge stops on local changes. */
+export function parseConflictFiles(log: string): string[] {
+  const files: string[] = []
+  const seen = new Set<string>()
+  let collecting = false
+  for (const rawLine of log.split('\n')) {
+    const trimmed = rawLine.trim()
+    if (/would be overwritten by (?:merge|checkout|switch):/i.test(trimmed)) {
+      collecting = true
+      continue
+    }
+    if (!collecting) continue
+    if (
+      trimmed === '' ||
+      /^(?:please\b|aborting\b|error:|fatal:|hint:)/i.test(trimmed) ||
+      !/^\s+/.test(rawLine)
+    ) {
+      collecting = false
+      continue
+    }
+    if (!seen.has(trimmed)) {
+      seen.add(trimmed)
+      files.push(trimmed)
+    }
+  }
+  return files
+}
 
 /** The operations that push a branch. */
 export const PUSHING = new Set<string>(['push', 'publishBranch', 'publishRepo'])

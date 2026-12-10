@@ -31,6 +31,8 @@ import {
   DEFAULT_SETTINGS,
   MAX_SESSION_TITLE_CONSTRAINTS_CHARS,
   NEW_SESSION_LISTS,
+  NEW_SESSION_WORKSPACES,
+  normalizeNewSessionWorkspace,
   normalizeSessionTitleConstraints,
   RUNNING_SENDS,
   THOUGHT_EXPAND_MODES,
@@ -717,6 +719,22 @@ export function OutlineSummaries({ label }: { label: string }) {
   )
 }
 
+export function PromptCacheExpiryNotice({ label }: { label: string }) {
+  const checked =
+    useSettings().thread.promptCacheExpiryNotice ?? DEFAULT_SETTINGS.thread.promptCacheExpiryNotice
+  const [apply, error] = useApply()
+  return (
+    <>
+      <ControlError error={error} />
+      <SettingSwitch
+        label={label}
+        checked={checked}
+        onChange={(v) => apply({ thread: { promptCacheExpiryNotice: v } })}
+      />
+    </>
+  )
+}
+
 export function PromptCacheDropNotice({ label }: { label: string }) {
   const checked =
     useSettings().thread.promptCacheDropNotice ?? DEFAULT_SETTINGS.thread.promptCacheDropNotice
@@ -1159,6 +1177,46 @@ export function GuidedQuestions({ label }: { label: string }) {
   )
 }
 
+export function RestorePromptOnCancel({ label }: { label: string }) {
+  const checked =
+    useSettings().thread.restorePromptOnCancel ?? DEFAULT_SETTINGS.thread.restorePromptOnCancel
+  const [apply, error] = useApply()
+  return (
+    <>
+      <ControlError error={error} />
+      <SettingSwitch
+        label={label}
+        checked={checked}
+        onChange={(v) => apply({ thread: { restorePromptOnCancel: v } })}
+      />
+    </>
+  )
+}
+
+export function RestoreAttachmentsOnCancel({
+  label,
+  disabled,
+}: {
+  label: string
+  disabled?: boolean
+}) {
+  const checked =
+    useSettings().thread.restoreAttachmentsOnCancel ??
+    DEFAULT_SETTINGS.thread.restoreAttachmentsOnCancel
+  const [apply, error] = useApply()
+  return (
+    <>
+      <ControlError error={error} />
+      <SettingSwitch
+        label={label}
+        checked={checked}
+        disabled={disabled}
+        onChange={(v) => apply({ thread: { restoreAttachmentsOnCancel: v } })}
+      />
+    </>
+  )
+}
+
 export function ReduceMotion() {
   const { t } = useTranslation('settings')
   const value = useSettings().appearance.reduceMotion
@@ -1232,6 +1290,21 @@ export function SidebarHover({ label }: { label: string }) {
         label={label}
         checked={checked}
         onChange={(v) => apply({ appearance: { sidebarHover: v } })}
+      />
+    </>
+  )
+}
+
+export function SidebarAutoFollow({ label }: { label: string }) {
+  const checked = useSettings().appearance.sidebarAutoFollow
+  const [apply, error] = useApply()
+  return (
+    <>
+      <ControlError error={error} />
+      <SettingSwitch
+        label={label}
+        checked={checked}
+        onChange={(v) => apply({ appearance: { sidebarAutoFollow: v } })}
       />
     </>
   )
@@ -1431,6 +1504,28 @@ export function BackgroundFetch() {
         label={t('git.fetch.name')}
         checked={checked}
         onChange={(v) => apply({ git: { backgroundFetch: v } })}
+      />
+    </>
+  )
+}
+
+/** Default workspace policy for new project sessions on this host. */
+export function NewSessionWorkspaceChoice() {
+  const { t } = useTranslation('settings')
+  const value = normalizeNewSessionWorkspace(useSettings().git.newSessionWorkspace)
+  const [apply, error] = useApply()
+  return (
+    <>
+      <ControlError error={error} />
+      <SettingSelect
+        label={t('git.newSessionWorkspace.name')}
+        value={value}
+        options={NEW_SESSION_WORKSPACES.map((mode) => ({
+          value: mode,
+          label: t(`git.newSessionWorkspace.${mode}`),
+          hint: t(`git.newSessionWorkspace.${mode}Hint`),
+        }))}
+        onChange={(v) => apply({ git: { newSessionWorkspace: v } })}
       />
     </>
   )

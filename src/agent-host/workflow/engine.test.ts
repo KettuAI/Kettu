@@ -4,6 +4,8 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { SessionSummary } from '@shared/agent-host'
+import type { HostBridgeCall } from '@shared/host-dispatch'
+import type { TaskPermissionPolicy } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
 import {
   DEFAULT_WORKING_STEPS,
@@ -253,6 +255,10 @@ async function harness(
     sourceOptions?: TaskEngineDeps['sourceOptions']
     /** Inherited permission policy captured from a source session. */
     sourcePermission?: TaskEngineDeps['sourcePermission']
+    /** Default permission policy resolved from Settings > Harness > New session mode. */
+    defaultPermission?: TaskEngineDeps['defaultPermission']
+    /** Optional remote host bridge for testing cross-host workflow step dispatch. */
+    remote?: TaskEngineDeps['remote']
     /** Host-level default agent strategy for unpinned steps. */
     defaultStepAgent?: TaskEngineDeps['defaultStepAgent']
     /** 为 true 时使用宿主真实默认策略（Follow session），否则沿用 Auto 兼容既有测试矩阵。 */
@@ -414,6 +420,8 @@ async function harness(
     ...(options.sourceAgent ? { sourceAgent: options.sourceAgent } : {}),
     ...(options.sourceOptions ? { sourceOptions: options.sourceOptions } : {}),
     ...(options.sourcePermission ? { sourcePermission: options.sourcePermission } : {}),
+    ...(options.defaultPermission ? { defaultPermission: options.defaultPermission } : {}),
+    ...(options.remote ? { remote: options.remote } : {}),
     events: {
       changed: (view) => events.changed.push(view),
       removed: (taskId) => events.removed.push(taskId),
@@ -2389,6 +2397,268 @@ steps:
       mode: 'build',
     })
     expect(h.created[2]!.options).toEqual({ model: 'default' })
+  })
+
+  it('falls back to Settings new-session mode when parent session or start params omit permission (#4994)', async () => {
+    const settingsFull: TaskPermissionPolicy = {
+      source: 'inherited',
+      level: 'full-access',
+      agentId: 'codex',
+      mode: 'agent-full-access',
+    }
+    const parentAccept: TaskPermissionPolicy = {
+      source: 'inherited',
+      level: 'accept-edits',
+      agentId: 'claude-code',
+      mode: 'acceptEdits',
+    }
+    const h = await harness({
+      workflows: { reviewed: REVIEWED },
+      agents: [agent('claude-code', ['opus']), agent('codex', ['gpt'])],
+      sourcePermission: (sessionId) => (sessionId === 'parent-accept' ? parentAccept : null),
+      defaultPermission: (agentId) => (agentId === 'codex' ? settingsFull : null),
+    })
+
+    const [wf] = await h.library.list()
+    const reviewedId = wf!.id
+
+    // 1. Main session permission mode takes precedence over Settings > New session mode.
+    const fromParent = await h.engine.start(
+      {
+        projectPath: '/repo',
+        workflowId: reviewedId,
+        text: 'From parent with accept-edits',
+        pace: 'balanced',
+        agentId: 'codex',
+        options: { model: 'gpt' },
+        permissionMode: 'inherit',
+      },
+      { sessionId: 'parent-accept' },
+    )
+    await h.settle()
+    expect(fromParent.permission).toEqual(parentAccept)
+    expect(h.created[0]!.permission).toEqual(parentAccept)
+
+    // 2. When parent session yields no permission, falls back to Settings > New session mode.
+    const fromMissingParent = await h.engine.start(
+      {
+        projectPath: '/repo',
+        workflowId: reviewedId,
+        text: 'From parent without mode',
+        pace: 'balanced',
+        agentId: 'codex',
+        options: { model: 'gpt' },
+        permissionMode: 'inherit',
+      },
+      { sessionId: 'parent-unknown' },
+    )
+    await h.settle()
+    expect(fromMissingParent.permission).toEqual(settingsFull)
+    expect(h.created[1]!.permission).toEqual(settingsFull)
+
+    // 3. Starting directly without `from` or explicit mode also falls back to Settings > New session mode.
+    const withoutFrom = await h.engine.start({
+      projectPath: '/repo',
+      workflowId: reviewedId,
+      text: 'Direct start without explicit mode',
+      pace: 'balanced',
+      agentId: 'codex',
+      options: { model: 'gpt' },
+    })
+    await h.settle()
+    expect(withoutFrom.permission).toEqual(settingsFull)
+    expect(h.created[2]!.permission).toEqual(settingsFull)
+  })
+
+  it('honors per-step StepPick.permissionMode overrides (including downward full-access -> auto), task updates, and remote step forwarding', async () => {
+    const remoteCalls: HostBridgeCall[] = []
+    const remoteWorkflow = [
+      'format: 1',
+      'name: Remote reviewed',
+      'steps:',
+      '  - id: design',
+      '    name: Design',
+      '    by: agent',
+      '    prompt: Design the change',
+      '    outcomes:',
+      '      - name: Done',
+      '        to: build',
+      '  - id: build',
+      '    name: Build',
+      '    by: agent',
+      '    host: mac-mini',
+      '    prompt: Build remotely',
+      '    outcomes:',
+      '      - name: Done',
+      '        to: verify',
+      '  - id: verify',
+      '    name: Verify',
+      '    by: agent',
+      '    prompt: Verify locally',
+      '    outcomes:',
+      '      - name: Done',
+      '        end: done',
+    ].join('\n')
+
+    const h = await harness({
+      workflows: { remoteFlow: remoteWorkflow },
+      agents: [agent('claude-code', ['opus']), agent('codex', ['gpt'])],
+      remote: {
+        selfHostId: () => 'host-local',
+        selfHostName: () => 'Local',
+        call: async (call) => {
+          remoteCalls.push(call)
+          if (call.kind === 'list_targets') {
+            return {
+              ok: true,
+              data: [
+                {
+                  hostId: 'host-mini',
+                  name: 'mac-mini',
+                  platform: 'darwin',
+                  online: true,
+                  self: false,
+                  projects: [{ path: '/remote/repo', name: 'repo' }],
+                  agents: [
+                    {
+                      id: 'codex',
+                      name: 'Codex',
+                      harnessId: 'codex',
+                      harnessName: 'Codex',
+                      ready: true,
+                      status: 'ready',
+                      mcp: true,
+                    },
+                  ],
+                  load: null,
+                },
+              ],
+            }
+          }
+          if (call.kind === 'list_agents') {
+            return {
+              ok: true,
+              data: {
+                agents: [
+                  {
+                    id: 'codex',
+                    name: 'Codex',
+                    harnessId: 'codex',
+                    harnessName: 'Codex',
+                    status: 'ready',
+                    offersFullAccess: true,
+                    models: [{ id: 'gpt', name: 'GPT', efforts: null }],
+                    efforts: null,
+                  },
+                ],
+                roles: [],
+              },
+            }
+          }
+          if (call.kind === 'create_session') {
+            return {
+              ok: true,
+              data: { id: 'remote-s-1', status: 'running', projectPath: '/remote/repo' },
+            }
+          }
+          if (call.kind === 'inspect_session') {
+            return {
+              ok: true,
+              data: {
+                summary: {
+                  id: 'remote-s-1',
+                  status: 'idle',
+                  permissionCount: 0,
+                  projectPath: '/remote/repo',
+                  lastTurn: { endedAt: 2_000 },
+                },
+                lastReply: '```kettu-step-report\n{"outcome":"Done","note":"Built remotely"}\n```',
+                mode: null,
+                choices: { model: null, effort: null },
+                held: false,
+              },
+            }
+          }
+          return { ok: true, data: {} }
+        },
+      },
+    })
+
+    const [wf] = await h.library.list()
+    const wfId = wf!.id
+
+    // Workflow-level pin sets 'accept-edits' on design and 'auto' on build (narrowing a full-access task).
+    await h.library.setPin(wfId, 'design', {
+      agentId: 'claude-code',
+      model: 'opus',
+      effort: null,
+      permissionMode: 'accept-edits',
+    })
+    await h.library.setPin(wfId, 'build', {
+      agentId: 'codex',
+      model: 'gpt',
+      effort: null,
+      host: 'mac-mini',
+      permissionMode: 'auto',
+    })
+
+    // Task starts in full-access, with task pin explicitly clearing design's workflow pin back to follow (null).
+    const task = await h.engine.start({
+      projectPath: '/repo',
+      workflowId: wfId,
+      text: 'Ship cross-host work',
+      pace: 'balanced',
+      agentId: 'claude-code',
+      options: { model: 'opus' },
+      permissionMode: 'full-access',
+      pins: {
+        design: { agentId: 'claude-code', model: 'opus', effort: null, permissionMode: null },
+        verify: { agentId: 'claude-code', model: 'opus', effort: null },
+      },
+    })
+    await h.settle()
+
+    // 1. Task pin permissionMode: null clears workflow pin override -> inherits task full-access.
+    expect(h.created[0]!.permission).toEqual({ source: 'explicit', level: 'full-access' })
+
+    // 2. Advance to remote step 'build': workflow pin permissionMode: 'auto' narrows full-access -> auto
+    //    and forwards both permissionMode and Codex's mapped native mode ('agent') to create_session.
+    await h.engine.report(h.sessionOf(task.id, 'design'), {
+      outcome: 'Done',
+      note: 'Design ready',
+      artifactId: null,
+    })
+    await h.settle()
+
+    const createCall = remoteCalls.find(
+      (call): call is Extract<HostBridgeCall, { kind: 'create_session' }> =>
+        call.kind === 'create_session',
+    )
+    expect(createCall).toBeDefined()
+    expect(createCall!.params.permissionMode).toBe('auto')
+    expect(createCall!.params.options).toMatchObject({ mode: 'agent' })
+
+    // 3. Updating task permission via engine.update() applies to upcoming steps.
+    const updated = await h.engine.update(task.id, { permissionMode: 'accept-edits' })
+    expect(updated.permission).toEqual({ source: 'explicit', level: 'accept-edits' })
+    expect(h.store.get(task.id)?.permission).toEqual({ source: 'explicit', level: 'accept-edits' })
+
+    // Complete remote build step via remote idle event -> verify step starts with updated 'accept-edits'.
+    h.engine.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'host-mini',
+      summary: {
+        id: 'remote-s-1',
+        status: 'idle',
+        permissionCount: 0,
+        projectPath: '/remote/repo',
+        lastTurn: { endedAt: 2_000 },
+      } as unknown as SessionSummary,
+    })
+    await h.settle()
+    await h.settle()
+    const verifyStart = h.created.find((c) => c.task.stepId === 'verify')
+    expect(verifyStart?.permission).toEqual({ source: 'explicit', level: 'accept-edits' })
   })
 })
 
@@ -5706,5 +5976,658 @@ steps:
     expect(cancelled.status).toBe('cancelled')
     expect(cancelled.circuitBreaker?.tripped).toBeNull()
     hs2.engine.close()
+  })
+})
+
+describe('Workflow Auto (Agent, Model) candidate pool & locking (#4935)', () => {
+  const TWO_STEP = `format: 1
+name: Two step
+steps:
+  - id: plan
+    name: Plan
+    prompt: Plan it.
+    outcomes:
+      - name: Done
+        to: build
+  - id: build
+    name: Build
+    prompt: Build it.
+    outcomes:
+      - name: Done
+        end: done
+`
+
+  const BUILD_REVIEW = `format: 1
+name: Build and review
+steps:
+  - id: build
+    name: Build
+    prompt: Build it.
+    outcomes:
+      - name: Done
+        to: review
+  - id: review
+    name: Review
+    hand_in: outcome
+    review_of: [build]
+    prompt: Review it.
+    outcomes:
+      - name: Pass
+        end: done
+      - name: Fail
+        to: build
+        limit: 2
+`
+
+  it('inherits persisted default pool across tasks, snapshots it at start, and isolates running tasks from later Settings edits', async () => {
+    const hs = await harness({
+      workflows: { two: TWO_STEP, rev: BUILD_REVIEW },
+      agents: [
+        agent('claude-code', ['sonnet', 'opus', 'haiku'], { defaultModel: 'haiku' }),
+        agent('codex', ['gpt', 'mini'], { defaultModel: 'mini' }),
+      ],
+      defaultStepAgent: () => ({ mode: 'auto' }),
+    })
+
+    hs.library.setSettings({
+      autoModelPool: [
+        { agentId: 'claude-code', model: 'sonnet' },
+        { agentId: 'claude-code', model: 'opus' },
+        { agentId: 'codex', model: 'gpt' },
+      ],
+    })
+
+    // Caller passes an out-of-pool model (haiku); Step 0 must pick strictly within the pool.
+    const taskA = await hs.engine.start({
+      projectPath: '/repo',
+      workflowId: hs.workflowIds.two!,
+      text: 'Task A',
+      agentId: 'claude-code',
+      options: { model: 'haiku' },
+    })
+    await hs.settle()
+    expect(taskA.autoPoolSource).toBe('settings')
+    expect(taskA.autoPool).toEqual([
+      { agentId: 'claude-code', model: 'sonnet' },
+      { agentId: 'claude-code', model: 'opus' },
+      { agentId: 'codex', model: 'gpt' },
+    ])
+    expect(hs.engine.get(taskA.id).rounds[0]?.by).toEqual({
+      agentId: 'claude-code',
+      model: 'sonnet',
+      effort: null,
+    })
+
+    // Consecutive task on a different workflow automatically inherits the same default pool.
+    const taskB = await hs.engine.start({
+      projectPath: '/repo',
+      workflowId: hs.workflowIds.rev!,
+      text: 'Task B',
+      agentId: 'codex',
+      options: { model: 'mini' },
+    })
+    await hs.settle()
+    expect(taskB.autoPoolSource).toBe('settings')
+    expect(hs.engine.get(taskB.id).rounds[0]?.by).toEqual({
+      agentId: 'codex',
+      model: 'gpt',
+      effort: null,
+    })
+
+    // Changing Settings default pool later affects new tasks ONLY, not already-running taskA.
+    hs.library.setSettings({
+      autoModelPool: [{ agentId: 'codex', model: 'mini' }],
+    })
+    const sPlan = hs.engine.get(taskA.id).rounds[0]!.sessionId!
+    const reported = await hs.engine.report(sPlan, {
+      outcome: 'Done',
+      note: 'Planned',
+      artifactId: null,
+    })
+    expect(reported.accepted).toBe(true)
+    expect(reported.facts?.agents).toEqual([
+      expect.objectContaining({
+        id: 'claude-code',
+        models: [
+          expect.objectContaining({ value: 'sonnet' }),
+          expect.objectContaining({ value: 'opus' }),
+        ],
+      }),
+      expect.objectContaining({
+        id: 'codex',
+        models: [expect.objectContaining({ value: 'gpt' })],
+      }),
+    ])
+    // New Settings model (codex:mini) is refused on taskA because taskA locked its own snapshot!
+    const refusedNewSetting = await hs.engine.pick(sPlan, [
+      { step: 'build', agent: 'codex', model: 'mini', effort: null, reason: 'try new settings' },
+    ])
+    expect(refusedNewSetting.accepted).toBe(false)
+    // Task A's snapshotted pool candidate (claude-code:opus) succeeds.
+    const acceptedSnapshotted = await hs.engine.pick(sPlan, [
+      { step: 'build', agent: 'claude-code', model: 'opus', effort: null, reason: 'in snapshot' },
+    ])
+    expect(acceptedSnapshotted.accepted).toBe(true)
+
+    // Newly started taskC gets the updated Settings default pool.
+    const taskC = await hs.engine.start({
+      projectPath: '/repo',
+      workflowId: hs.workflowIds.two!,
+      text: 'Task C',
+      agentId: 'claude-code',
+      options: { model: 'sonnet' },
+    })
+    await hs.settle()
+    expect(hs.engine.get(taskC.id).rounds[0]?.by).toEqual({
+      agentId: 'codex',
+      model: 'mini',
+      effort: null,
+    })
+    hs.engine.close()
+  })
+
+  it('supports per-task override (both restricting and lifting) without mutating persisted Settings', async () => {
+    const hs = await harness({
+      workflows: { two: TWO_STEP },
+      agents: [agent('claude-code', ['sonnet', 'opus']), agent('codex', ['gpt', 'mini'])],
+      defaultStepAgent: () => ({ mode: 'auto' }),
+    })
+
+    hs.library.setSettings({
+      autoModelPool: [{ agentId: 'claude-code', model: 'sonnet' }],
+    })
+
+    // Override to codex:gpt for this task only.
+    const overrideTask = await hs.engine.start({
+      projectPath: '/repo',
+      workflowId: hs.workflowIds.two!,
+      text: 'Override pool',
+      agentId: 'claude-code',
+      options: { model: 'sonnet' },
+      stepModel: { mode: 'auto', pool: [{ agentId: 'codex', model: 'gpt' }] },
+    })
+    await hs.settle()
+    expect(overrideTask.autoPoolSource).toBe('override')
+    expect(hs.engine.get(overrideTask.id).rounds[0]?.by).toEqual({
+      agentId: 'codex',
+      model: 'gpt',
+      effort: null,
+    })
+    // Persisted default pool in Settings stays untouched!
+    expect(hs.library.autoModelPool()).toEqual([{ agentId: 'claude-code', model: 'sonnet' }])
+
+    // Override to unrestricted (`pool: null`) for this task only.
+    const liftedTask = await hs.engine.start({
+      projectPath: '/repo',
+      workflowId: hs.workflowIds.two!,
+      text: 'Lift restriction',
+      agentId: 'codex',
+      options: { model: 'mini' },
+      stepModel: { mode: 'auto', pool: null },
+    })
+    await hs.settle()
+    expect(liftedTask.autoPool).toBeUndefined()
+    expect(liftedTask.autoPoolSource).toBe('override')
+    expect(hs.engine.get(liftedTask.id).rounds[0]?.by).toEqual({
+      agentId: 'codex',
+      model: 'mini',
+      effort: null,
+    })
+    expect(hs.library.autoModelPool()).toEqual([{ agentId: 'claude-code', model: 'sonnet' }])
+    hs.engine.close()
+  })
+
+  it('validates same model ID separately per agent and blocks bypass via omitted, inherited, or default model resolution', async () => {
+    const hs = await harness({
+      workflows: { two: TWO_STEP },
+      agents: [
+        agent('claude-code', ['shared', 'other'], { defaultModel: 'other' }),
+        agent('codex', ['shared', 'allowed-default'], { defaultModel: 'allowed-default' }),
+        agent('gemini', ['allowed-default'], {
+          harness: 'gemini',
+          defaultModel: 'allowed-default',
+        }),
+        agent('opencode' as AgentId, ['shared'], { harness: 'opencode', defaultModel: null }),
+      ],
+      defaultStepAgent: () => ({ mode: 'auto' }),
+    })
+
+    hs.library.setSettings({
+      autoModelPool: [
+        { agentId: 'claude-code', model: 'shared' },
+        { agentId: 'codex', model: 'allowed-default' },
+        { agentId: 'gemini', model: 'allowed-default' },
+      ],
+    })
+
+    const task = await hs.engine.start({
+      projectPath: '/repo',
+      workflowId: hs.workflowIds.two!,
+      text: 'Check bypass vectors',
+      agentId: 'claude-code',
+      options: { model: 'shared' },
+    })
+    await hs.settle()
+    const sPlan = hs.engine.get(task.id).rounds[0]!.sessionId!
+    await hs.engine.report(sPlan, { outcome: 'Done', note: 'Planned', artifactId: null })
+
+    // 1. Same model ID (`shared`) on a different agent (`codex`) is refused.
+    const wrongAgentSameModel = await hs.engine.pick(sPlan, [
+      { step: 'build', agent: 'codex', model: 'shared', effort: null, reason: 'wrong agent' },
+    ])
+    expect(wrongAgentSameModel.accepted).toBe(false)
+    expect(wrongAgentSameModel.checks[0]?.lines.find((l) => l.check === 'model')?.ok).toBe(false)
+
+    // 2. Omitting model on `codex` inherits `shared` from claude-code, which is NOT in pool for codex -> refused!
+    const inheritedBypass = await hs.engine.pick(sPlan, [
+      { step: 'build', agent: 'codex', model: null, effort: null, reason: 'inherited bypass' },
+    ])
+    expect(inheritedBypass.accepted).toBe(false)
+
+    // 3. Omitting model on `opencode` (unknown defaultModel `null`, doesn't inherit) -> refused!
+    const unknownDefault = await hs.engine.pick(sPlan, [
+      { step: 'build', agent: 'opencode', model: null, effort: null, reason: 'omit model' },
+    ])
+    expect(unknownDefault.accepted).toBe(false)
+
+    // Reset refusals via retry so we can verify concrete defaultModel resolution on `gemini`.
+    await hs.engine.retry(task.id, 'plan', null)
+    const resolvedDefault = await hs.engine.pick(sPlan, [
+      { step: 'build', agent: 'gemini', model: null, effort: null, reason: 'default in pool' },
+    ])
+    expect(resolvedDefault.accepted).toBe(true)
+    await hs.settle()
+    expect(hs.engine.get(task.id).rounds.find((r) => r.stepId === 'build')?.by).toEqual({
+      agentId: 'gemini',
+      model: 'allowed-default',
+      effort: null,
+    })
+    hs.engine.close()
+  })
+
+  it('never silently falls back when pool is empty or all candidates are disabled/disallowed, and exposes structured diagnostics', async () => {
+    const hs = await harness({
+      workflows: { two: TWO_STEP },
+      agents: [
+        agent('claude-code', ['sonnet'], { disabled: true }),
+        agent('codex', ['gpt'], { apiKey: true }), // API-key agent off by default for Auto!
+        agent('gemini' as AgentId, ['pro'], { harness: 'gemini' }), // Ready agent OUTSIDE the pool!
+      ],
+      defaultStepAgent: () => ({ mode: 'auto' }),
+    })
+
+    // Case 1: Explicitly restricted empty pool `[]` must pause, NOT fall back to `gemini`.
+    const emptyTask = await hs.engine.start({
+      projectPath: '/repo',
+      workflowId: hs.workflowIds.two!,
+      text: 'Empty pool task',
+      agentId: 'gemini' as AgentId,
+      options: { model: 'pro' },
+      stepModel: { mode: 'auto', pool: [] },
+    })
+    await hs.settle()
+    expect(emptyTask.rounds).toHaveLength(0)
+    expect(emptyTask.waiting[0]?.blocked).toEqual({
+      kind: 'pool_unavailable',
+      empty: true,
+      issues: [],
+    })
+
+    // Case 2: Non-empty pool whose candidates are disabled / Auto-disallowed must pause with exact reasons.
+    const unavailTask = await hs.engine.start({
+      projectPath: '/repo',
+      workflowId: hs.workflowIds.two!,
+      text: 'Unavailable pool task',
+      agentId: 'gemini' as AgentId,
+      options: { model: 'pro' },
+      stepModel: {
+        mode: 'auto',
+        pool: [
+          { agentId: 'claude-code', model: 'sonnet' },
+          { agentId: 'codex', model: 'gpt' },
+        ],
+      },
+    })
+    await hs.settle()
+    expect(unavailTask.rounds).toHaveLength(0)
+    expect(unavailTask.waiting[0]?.blocked).toEqual({
+      kind: 'pool_unavailable',
+      empty: false,
+      issues: [
+        { agentId: 'claude-code', model: 'sonnet', why: 'disabled' },
+        { agentId: 'codex', model: 'gpt', why: 'not_allowed' },
+      ],
+    })
+
+    // Enabling Auto permission for codex unblocks cleanly onto codex:gpt (still never gemini).
+    hs.library.setSettings({ autoPick: { codex: true } })
+    hs.engine.recheck()
+    await hs.settle()
+    expect(hs.engine.get(unavailTask.id).rounds[0]?.by).toEqual({
+      agentId: 'codex',
+      model: 'gpt',
+      effort: null,
+    })
+    hs.engine.close()
+  })
+
+  it('enforces reviewer separation strictly inside the pool and pauses with conflict diagnostics on 1-model pools', async () => {
+    const hs = await harness({
+      workflows: { rev: BUILD_REVIEW },
+      agents: [agent('claude-code', ['sonnet', 'opus']), agent('codex', ['gpt'])],
+      defaultStepAgent: () => ({ mode: 'auto' }),
+    })
+
+    // A) 2-model pool on same agent: review must pick opus, rejecting sonnet and out-of-pool codex:gpt.
+    const twoModelTask = await hs.engine.start({
+      projectPath: '/repo',
+      workflowId: hs.workflowIds.rev!,
+      text: 'Two models in pool',
+      agentId: 'claude-code',
+      options: { model: 'sonnet' },
+      stepModel: {
+        mode: 'auto',
+        pool: [
+          { agentId: 'claude-code', model: 'sonnet' },
+          { agentId: 'claude-code', model: 'opus' },
+        ],
+      },
+    })
+    await hs.settle()
+    const sBuild = hs.engine.get(twoModelTask.id).rounds[0]!.sessionId!
+    await hs.engine.report(sBuild, { outcome: 'Done', note: 'Built', artifactId: null })
+
+    // Reusing sonnet is refused because opus is available inside the pool.
+    const sameRefused = await hs.engine.pick(sBuild, [
+      { step: 'review', agent: 'claude-code', model: 'sonnet', effort: null, reason: 'same' },
+    ])
+    expect(sameRefused.accepted).toBe(false)
+    expect(sameRefused.checks[0]?.lines.find((l) => l.check === 'review')?.ok).toBe(false)
+
+    // Escaping to codex:gpt is refused because it is outside the pool.
+    const escapeRefused = await hs.engine.pick(sBuild, [
+      { step: 'review', agent: 'codex', model: 'gpt', effort: null, reason: 'escape' },
+    ])
+    expect(escapeRefused.accepted).toBe(false)
+
+    // Picking in-pool distinct model (claude-code:opus) succeeds!
+    const distinctOk = await hs.engine.pick(sBuild, [
+      { step: 'review', agent: 'claude-code', model: 'opus', effort: null, reason: 'in-pool alt' },
+    ])
+    expect(distinctOk.accepted).toBe(true)
+    await hs.settle()
+    expect(hs.engine.get(twoModelTask.id).rounds.find((r) => r.stepId === 'review')?.by).toEqual({
+      agentId: 'claude-code',
+      model: 'opus',
+      effort: null,
+    })
+
+    // B) 1-model pool: review must pause with pool_conflict(review) instead of escaping to codex or silently sharing.
+    const oneModelTask = await hs.engine.start({
+      projectPath: '/repo',
+      workflowId: hs.workflowIds.rev!,
+      text: 'One model in pool',
+      agentId: 'claude-code',
+      options: { model: 'sonnet' },
+      stepModel: {
+        mode: 'auto',
+        pool: [{ agentId: 'claude-code', model: 'sonnet' }],
+      },
+    })
+    await hs.settle()
+    const sBuildOne = hs.engine.get(oneModelTask.id).rounds[0]!.sessionId!
+    const repOne = await hs.engine.report(sBuildOne, {
+      outcome: 'Done',
+      note: 'Built',
+      artifactId: null,
+    })
+    await hs.settle()
+    expect(repOne.accepted).toBe(true)
+    const waitingReview = hs.engine.get(oneModelTask.id).waiting.find((w) => w.stepId === 'review')
+    expect(waitingReview?.blocked).toEqual({
+      kind: 'pool_conflict',
+      conflict: 'review',
+      agentId: 'claude-code',
+      model: 'sonnet',
+      reviewedSteps: ['build'],
+    })
+
+    // Adjusting this task's pool to add codex:gpt immediately unblocks review onto codex:gpt!
+    const adjusted = await hs.engine.setAutoPool(oneModelTask.id, [
+      { agentId: 'claude-code', model: 'sonnet' },
+      { agentId: 'codex', model: 'gpt' },
+    ])
+    await hs.settle()
+    expect(adjusted.waiting).toHaveLength(0)
+    expect(hs.engine.get(oneModelTask.id).rounds.find((r) => r.stepId === 'review')?.by).toEqual({
+      agentId: 'codex',
+      model: 'gpt',
+      effort: null,
+    })
+
+    // C) Explicit user approval via allowSharedReview unblocks a 1-model review conflict onto the in-pool model.
+    const sharedTask = await hs.engine.start({
+      projectPath: '/repo',
+      workflowId: hs.workflowIds.rev!,
+      text: 'Allow shared review',
+      agentId: 'claude-code',
+      options: { model: 'sonnet' },
+      stepModel: {
+        mode: 'auto',
+        pool: [{ agentId: 'claude-code', model: 'sonnet' }],
+      },
+    })
+    await hs.settle()
+    await hs.engine.report(hs.engine.get(sharedTask.id).rounds[0]!.sessionId!, {
+      outcome: 'Done',
+      note: 'Built',
+      artifactId: null,
+    })
+    await hs.settle()
+    expect(hs.engine.get(sharedTask.id).waiting[0]?.blocked?.kind).toBe('pool_conflict')
+    await hs.engine.allowSharedReview(sharedTask.id, 'review')
+    await hs.settle()
+    expect(hs.engine.get(sharedTask.id).rounds.find((r) => r.stepId === 'review')?.by).toEqual({
+      agentId: 'claude-code',
+      model: 'sonnet',
+      effort: null,
+    })
+    hs.engine.close()
+  })
+
+  it('pauses on explicit pin conflict with pool and enforces pool across retry, fallback, and restart recovery', async () => {
+    const liveAgents = [
+      agent('claude-code', ['sonnet', 'opus']),
+      agent('codex', ['gpt']),
+      agent('gemini' as AgentId, ['pro'], { harness: 'gemini' }),
+    ]
+    const hs = await harness({
+      workflows: { two: TWO_STEP },
+      agents: liveAgents,
+      defaultStepAgent: () => ({ mode: 'auto' }),
+    })
+
+    // 1. Explicit workflow pin outside the task's Auto pool pauses with pool_conflict(pin).
+    await hs.library.setPin(hs.workflowIds.two!, 'plan', {
+      agentId: 'gemini' as AgentId,
+      model: 'pro',
+      effort: null,
+    })
+    const pinConflictTask = await hs.engine.start({
+      projectPath: '/repo',
+      workflowId: hs.workflowIds.two!,
+      text: 'Pin conflicts with pool',
+      agentId: 'claude-code',
+      options: { model: 'sonnet' },
+      stepModel: {
+        mode: 'auto',
+        pool: [
+          { agentId: 'claude-code', model: 'sonnet' },
+          { agentId: 'codex', model: 'gpt' },
+        ],
+      },
+    })
+    await hs.settle()
+    expect(pinConflictTask.rounds).toHaveLength(0)
+    expect(pinConflictTask.waiting[0]?.blocked).toEqual({
+      kind: 'pool_conflict',
+      conflict: 'pin',
+      agentId: 'gemini',
+      model: 'pro',
+    })
+
+    // Clearing the conflicting workflow pin for this task ("Use Auto pool") runs cleanly inside the pool.
+    await hs.engine.pinStep(pinConflictTask.id, 'plan', null)
+    await hs.settle()
+    const firstRound = hs.engine.get(pinConflictTask.id).rounds[0]!
+    expect(firstRound.by).toEqual({ agentId: 'claude-code', model: 'sonnet', effort: null })
+
+    // 2. Plan-limit auto-fallback guard strictly allows only in-pool candidates.
+    expect(hs.engine.allowsAutoFallback(firstRound.sessionId!, 'codex', 'gpt')).toBe(true)
+    expect(hs.engine.allowsAutoFallback(firstRound.sessionId!, 'claude-code', 'opus')).toBe(false)
+    expect(hs.engine.allowsAutoFallback(firstRound.sessionId!, 'gemini' as AgentId, 'pro')).toBe(
+      false,
+    )
+
+    // 3. Session deleted -> stuck(session_gone) -> claude-code disabled -> retry falls back strictly to codex:gpt (in pool), never gemini!
+    hs.engine.sessionGone(firstRound.sessionId!)
+    await hs.settle()
+    expect(hs.engine.get(pinConflictTask.id).rounds[0]?.state).toBe('stuck')
+    liveAgents[0]!.disabled = true
+    await hs.engine.retry(pinConflictTask.id, 'plan', 'Retry after failure')
+    await hs.settle()
+    const retried = hs.engine.get(pinConflictTask.id).rounds.at(-1)!
+    expect(retried.by).toEqual({ agentId: 'codex', model: 'gpt', effort: null })
+
+    // 4. Restart recovery preserves locked task pool even if Settings changed before reboot.
+    const persisted = hs.store.get(pinConflictTask.id)!
+    expect(taskRecordOf(persisted)?.autoPool).toEqual([
+      { agentId: 'claude-code', model: 'sonnet' },
+      { agentId: 'codex', model: 'gpt' },
+    ])
+    hs.engine.close()
+
+    const hs2 = await harness({
+      workflows: { two: TWO_STEP },
+      agents: [
+        agent('claude-code', ['sonnet', 'opus']),
+        agent('codex', ['gpt']),
+        agent('gemini' as AgentId, ['pro'], { harness: 'gemini' }),
+      ],
+      stored: [persisted],
+      live: [retried.sessionId!],
+      defaultStepAgent: () => ({ mode: 'auto' }),
+    })
+    // Even if host Settings now has unrestricted pool, recovered task keeps its locked pool!
+    expect(hs2.library.autoModelPool()).toBeNull()
+    const repAfterReboot = await hs2.engine.report(retried.sessionId!, {
+      outcome: 'Done',
+      note: 'Finished after reboot',
+      artifactId: null,
+    })
+    expect(repAfterReboot.accepted).toBe(true)
+    expect(repAfterReboot.facts?.agents.map((a) => a.id)).toEqual(['claude-code', 'codex'])
+    const outOfPoolAfterReboot = await hs2.engine.pick(retried.sessionId!, [
+      { step: 'build', agent: 'gemini', model: 'pro', effort: null, reason: 'out of pool' },
+    ])
+    expect(outOfPoolAfterReboot.accepted).toBe(false)
+    hs2.engine.close()
+  })
+
+  it('keeps follow-session and locked-model modes unaffected even when an Auto pool is saved in Settings', async () => {
+    const hs = await harness({
+      workflows: { two: TWO_STEP },
+      agents: [agent('claude-code', ['sonnet', 'opus']), agent('codex', ['gpt', 'mini'])],
+      defaultStepAgent: () => ({ mode: 'session' }),
+    })
+
+    hs.library.setSettings({
+      autoModelPool: [{ agentId: 'claude-code', model: 'sonnet' }],
+    })
+
+    // Follow-session task with codex:mini stays on codex:mini (NOT hijacked by Auto pool).
+    const sessionTask = await hs.engine.start({
+      projectPath: '/repo',
+      workflowId: hs.workflowIds.two!,
+      text: 'Follow session',
+      agentId: 'codex',
+      options: { model: 'mini' },
+    })
+    await hs.settle()
+    expect(hs.engine.get(sessionTask.id).rounds[0]?.by).toEqual({
+      agentId: 'codex',
+      model: 'mini',
+      effort: null,
+    })
+
+    // Locked-model task stays on locked pick.
+    const lockedTask = await hs.engine.start({
+      projectPath: '/repo',
+      workflowId: hs.workflowIds.two!,
+      text: 'Locked model',
+      agentId: 'codex',
+      options: { model: 'gpt' },
+      stepModel: {
+        mode: 'locked',
+        pick: { agentId: 'codex', model: 'gpt', effort: null },
+      },
+    })
+    await hs.settle()
+    expect(hs.engine.get(lockedTask.id).rounds[0]?.by).toEqual({
+      agentId: 'codex',
+      model: 'gpt',
+      effort: null,
+    })
+    hs.engine.close()
+  })
+
+  it('enforces the locked Auto pool during engine-side autoPickLocal after structured-report steps', async () => {
+    const hs = await harness({
+      workflows: { rev: BUILD_REVIEW },
+      agents: [
+        agent('claude-code', ['sonnet', 'opus']),
+        agent('codex', ['gpt']),
+        agent('gemini' as AgentId, ['pro'], { harness: 'gemini' }),
+      ],
+      defaultStepAgent: () => ({ mode: 'auto' }),
+      usesStructuredReport: () => true,
+    })
+
+    const task = await hs.engine.start({
+      projectPath: '/repo',
+      workflowId: hs.workflowIds.rev!,
+      text: 'Structured handoff within pool',
+      agentId: 'claude-code',
+      options: { model: 'sonnet' },
+      stepModel: {
+        mode: 'auto',
+        pool: [
+          { agentId: 'claude-code', model: 'sonnet' },
+          { agentId: 'claude-code', model: 'opus' },
+        ],
+      },
+    })
+    await hs.settle()
+    const buildSession = hs.engine.get(task.id).rounds[0]!.sessionId!
+    expect(hs.engine.get(task.id).rounds[0]?.by).toEqual({
+      agentId: 'claude-code',
+      model: 'sonnet',
+      effort: null,
+    })
+
+    // Completing build via structured report triggers engine-side autoPickLocal for review:
+    // must pick claude-code:opus (distinct in pool), never codex or gemini!
+    hs.engine.turnEnded(buildSession, {
+      byUser: false,
+      structuredReport: true,
+      output: '```kettu-step-report\n{"outcome":"Done","note":"Built"}\n```',
+    })
+    await hs.settle()
+    expect(hs.engine.get(task.id).rounds.find((r) => r.stepId === 'review')?.by).toEqual({
+      agentId: 'claude-code',
+      model: 'opus',
+      effort: null,
+    })
+    hs.engine.close()
   })
 })

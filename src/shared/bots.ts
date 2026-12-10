@@ -4,6 +4,7 @@
 
 import { harnessOf, isAgentId, isFullAccessMode, type AgentId } from './agents'
 import type { BotDelivery } from './bot-delivery'
+import type { MediaFile, MediaGrant } from './media'
 import {
   botModeAllowedByCeiling,
   isRankedHarness,
@@ -1483,6 +1484,8 @@ export interface BotGrantAsk {
   entryId: string
   /** The project asked for; null for a whole computer. */
   projectName: string | null
+  /** The computer asked for (null for the Bot's home host); absent for SSH asks or older hosts. */
+  hostId?: string | null
   hostName: string
   level: BotGrantLevel
   /** When the card stops waiting. */
@@ -1827,6 +1830,21 @@ export function isBotWorkSession(
   return Boolean(session && (session.origin === 'bot_work' || session.bot?.role === 'work'))
 }
 
+/**
+ * Whether a linked Bot work request is still actively executing or awaiting approval, so its
+ * work session must stay protected from user-initiated archiving.
+ */
+export function isActiveBotRequest(
+  request: Pick<BotRequest, 'status' | 'archivedAt'> | null | undefined,
+): boolean {
+  if (!request || request.archivedAt !== null) return false
+  return (
+    request.status === 'received' ||
+    request.status === 'running' ||
+    request.status === 'waiting_user'
+  )
+}
+
 /** 判断一条 Bot 工作请求是否正处于等待用户审批状态（含审批超时释放槽位但卡片仍开启的情形）。 */
 export function isBotRequestAwaitingApproval(
   request: Pick<BotRequest, 'status' | 'archivedAt' | 'escalatedEntryId'>,
@@ -2160,13 +2178,76 @@ export interface BotMemoryProposal {
   createdAt: number
 }
 
-/** `bots.workspaceRead`: a text file's preview. */
+/** One segment in a Bot space subfolder breadcrumb trail. */
+export interface BotSpaceBreadcrumb {
+  segment: string
+  /** Workspace-relative POSIX path up to and including this segment. */
+  path: string
+  /** Matches the top-level space section when this is the first segment, or null. */
+  part: BotSpacePart | null
+}
+
+const SPACE_PART_BY_FOLDER: Readonly<Record<string, BotSpacePart>> = {
+  [BOT_SPACE_FOLDERS.notes]: 'notes',
+  [BOT_SPACE_FOLDERS.inbox]: 'inbox',
+  [BOT_SPACE_FOLDERS.temp]: 'temp',
+}
+
+/** Splits a workspace-relative folder path into clean POSIX segments. */
+export function normalizeBotSpaceFolderPath(folderPath: string | null | undefined): string | null {
+  if (!folderPath) return null
+  const segments = folderPath
+    .replace(/\\/g, '/')
+    .split('/')
+    .filter((segment) => segment !== '' && segment !== '.' && segment !== '..')
+  return segments.length > 0 ? segments.join('/') : null
+}
+
+/**
+ * Parent folder when stepping back from a Bot space subfolder; null returns to the grouped root.
+ * Stepping back from a direct child of notes/inbox/tmp returns to the grouped root where it sits.
+ */
+export function botSpaceFolderParent(folderPath: string | null | undefined): string | null {
+  const normalized = normalizeBotSpaceFolderPath(folderPath)
+  if (!normalized) return null
+  const segments = normalized.split('/')
+  if (segments.length <= 1) return null
+  if (segments.length === 2 && SPACE_PART_BY_FOLDER[segments[0]!] !== undefined) return null
+  return segments.slice(0, -1).join('/')
+}
+
+/** Breadcrumb segments for a Bot space subfolder path. */
+export function botSpaceBreadcrumbs(folderPath: string | null | undefined): BotSpaceBreadcrumb[] {
+  const normalized = normalizeBotSpaceFolderPath(folderPath)
+  if (!normalized) return []
+  const segments = normalized.split('/')
+  return segments.map((segment, index) => ({
+    segment,
+    path: segments.slice(0, index + 1).join('/'),
+    part: index === 0 ? (SPACE_PART_BY_FOLDER[segment] ?? null) : null,
+  }))
+}
+
+/** `bots.workspaceRead`: a file's preview, text or media grant. */
 export interface BotWorkspaceFileContent {
   path: string
   content: string
   truncated: boolean
   size: number
   binary: boolean
+  /** The workspace's real absolute path on the Bot's home computer. */
+  workspacePath?: string
+  /** Media or document preview grant when the file is an image, audio, video, or document. */
+  media?: MediaGrant
+}
+
+/**
+ * `bots.workspaceRead` as a paired device receives it from `agent-host`: media is described rather
+ * than granted on main's media scheme; main (`HostSessions`) or the web client upgrades `mediaFile`
+ * into a `media` grant streamed through `media.read`.
+ */
+export interface DeviceBotWorkspaceFileContent extends Omit<BotWorkspaceFileContent, 'media'> {
+  mediaFile?: Omit<MediaFile, 'path'>
 }
 
 /** The most a workspace text preview reads (512 KB). */
@@ -2335,6 +2416,7 @@ export function parseBotAccountContext(
 export type BotRemoteEvent =
   | { kind: 'host_online'; hostId: string; hostName: string }
   | { kind: 'host_offline'; hostId: string }
+  | { kind: 'host_renamed'; hostId: string; hostName: string }
   | {
       kind: 'session_update'
       hostId: string

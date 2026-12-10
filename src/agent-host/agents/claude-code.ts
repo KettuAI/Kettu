@@ -24,6 +24,7 @@ export const CLAUDE_CODE: AgentDefinition = {
   // apk need an administrator, so the page links the docs for them instead.
   installs: {
     script: 'https://claude.ai/install.sh',
+    scriptWin: 'https://claude.ai/install.ps1',
     scriptBin: ['.local', 'bin'],
     scriptHome: ['.local', 'share', 'claude'],
     scriptHomeWin: ['.local', 'bin'],
@@ -40,6 +41,9 @@ export const CLAUDE_CODE: AgentDefinition = {
     brewCask: 'claude-code',
     winget: 'Anthropic.ClaudeCode',
     npm: '@anthropic-ai/claude-code',
+    // On Windows, npm only writes a `claude.cmd` shim for `cli.js`, which the SDK cannot spawn
+    // directly without a native `claude.exe`.
+    npmUnsupportedOnWindows: true,
     order: ['script', 'brew', 'winget', 'npm'],
   },
   reportsAccount: true,

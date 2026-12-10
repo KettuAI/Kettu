@@ -9,6 +9,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
+import type { IconGapProps } from '@shared/markdown-icon-link-gap'
 import {
   ContextMenu,
   ContextMenuContent,
@@ -79,6 +80,8 @@ function FileChip({
   onDetectedFolder,
   onDownload = null,
   page = null,
+  'data-icon-gap-start': iconGapStart,
+  'data-icon-gap-end': iconGapEnd,
 }: {
   path: string
   line: number | null
@@ -94,7 +97,7 @@ function FileChip({
   onDetectedFolder?: () => void
   onDownload?: (() => void) | null
   page?: PagePreview | null
-}) {
+} & IconGapProps) {
   const { t } = useTranslation('files')
   const noHover = useNoHover()
   const [menuOpen, setMenuOpen] = useState(false)
@@ -142,6 +145,8 @@ function FileChip({
           type="button"
           data-file-ref=""
           data-folder-ref={folder ? '' : undefined}
+          data-icon-gap-start={!page ? iconGapStart : undefined}
+          data-icon-gap-end={!page ? iconGapEnd : undefined}
           title={noHover ? target : undefined}
           aria-label={t('link.open', { target })}
           onClick={handleClick}
@@ -211,7 +216,7 @@ function FileChip({
   )
   if (!page) return chip
   return (
-    <span className="ks-ref-page">
+    <span className="ks-ref-page" data-icon-gap-start={iconGapStart} data-icon-gap-end={iconGapEnd}>
       {chip}
       <span className="ks-ref-page__dock">
         <Tooltip>
@@ -265,7 +270,11 @@ function PageItems({ page, onOpen }: { page: PagePreview; onOpen: () => void }) 
  * line, with a scrollable preview on hover on desktop. It opens the file in the Files pane at its
  * line.
  */
-export function FileLink({ file }: { file: FileRef & { projectPath: string } }) {
+export function FileLink({
+  file,
+  'data-icon-gap-start': iconGapStart,
+  'data-icon-gap-end': iconGapEnd,
+}: { file: FileRef & { projectPath: string } } & IconGapProps) {
   const sessionId = useContext(SessionIdContext)
   const fileRoot = file.root ?? file.projectPath
   const htmlPreviewAllowed = useHtmlPreview(sessionId, fileRoot)
@@ -319,12 +328,18 @@ export function FileLink({ file }: { file: FileRef & { projectPath: string } }) 
             }
           : null
       }
+      data-icon-gap-start={iconGapStart}
+      data-icon-gap-end={iconGapEnd}
     />
   )
 }
 
 /** A link to a file or folder of the session agent's own folder, drawn the same; files open read-only. */
-export function AgentFileLink({ file }: { file: AgentFileRef }) {
+export function AgentFileLink({
+  file,
+  'data-icon-gap-start': iconGapStart,
+  'data-icon-gap-end': iconGapEnd,
+}: { file: AgentFileRef } & IconGapProps) {
   const targetKey = `${file.sessionId}\0${file.path}`
   const [detectedFolderKey, setDetectedFolderKey] = useState<string | null>(null)
   const previewSource = useMemo<FilePreviewSource>(
@@ -360,6 +375,8 @@ export function AgentFileLink({ file }: { file: AgentFileRef }) {
           ? () => void downloadHostArchive(hostId, [file.path])
           : () => void downloadHostFile(hostId, file.path)
       })()}
+      data-icon-gap-start={iconGapStart}
+      data-icon-gap-end={iconGapEnd}
     />
   )
 }

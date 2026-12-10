@@ -33,6 +33,7 @@
     "settings": "Settings",
     "toggleSidebar": "Toggle sidebar",
     "toggleAlwaysOnTop": "Toggle always on top",
+    "toggleWindow": "Show or hide Kettu",
     "back": "Back",
     "forward": "Forward",
     "history": "Show all history",
@@ -150,6 +151,12 @@
       "title": "Open in the side panel",
       "text": "Everything open beside the session sits in one row of tabs. What the agent opens shows here too."
     },
+    "unavailable": {
+      "noProjectTitle": "No project selected",
+      "noProjectText": "Choose a project on the New session screen to use this pane.",
+      "firstMessageTitle": "Available after the first message",
+      "firstMessageText": "Send a message to start the session and use this pane."
+    },
     "list": {
       "terminal": "Terminal",
       "browser": "Page",
@@ -169,6 +176,7 @@
       "live": "In use",
       "off": {
         "terminal": "Off on this computer",
+        "noProject": "Choose a project first",
         "firstMessage": "After the first message",
         "webBrowser": "Desktop app only",
         "webComputer": "Desktop app only",

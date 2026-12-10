@@ -1,0 +1,289 @@
+// Security and protocol boundary tests for Antigravity usage error classification and Google
+// account verification link extraction from `agy` output and CLI logs.
+
+import { mkdir, utimes, writeFile } from 'node:fs/promises'
+import path from 'node:path'
+import { describe, expect, it } from 'vitest'
+import { antigravityUsageProbeHome, writeAgyTokenFile } from './antigravity-token'
+import type { ProgramRun } from './adapter-install'
+import {
+  AntigravityLimitsError,
+  antigravityLimitsErrorAction,
+  parseAgyAccountVerification,
+  readAntigravityUsage,
+} from './antigravity-usage'
+import { AgentRequestError } from './connection'
+import { TextRing } from './ring'
+import { tempFolder } from './testing/temp'
+
+function makeProgramRun(stdout: string, combinedOutput: string, code: number): ProgramRun {
+  const output = new TextRing(16 * 1024)
+  output.push(combinedOutput)
+  return { code, signal: null, timedOut: false, aborted: false, output, stdout }
+}
+
+const VALID_VERIFY_URL =
+  'https://accounts.google.com/v3/signin/continue?plt=test-token&continue=https://developers.google.com/gemini-code-assist/auth/auth_success_gemini'
+const VALID_LEARN_MORE_URL = 'https://support.google.com/accounts?p=al_alert'
+
+function makeValidationLog(urls: { verifyUrl?: string; learnMoreUrl?: string }): string {
+  return JSON.stringify(
+    {
+      error: {
+        code: 403,
+        message: 'Verify your account to continue.',
+        status: 'PERMISSION_DENIED',
+        details: [
+          {
+            '@type': 'type.googleapis.com/google.rpc.ErrorInfo',
+            reason: 'VALIDATION_REQUIRED',
+            domain: 'cloudcode-pa.googleapis.com',
+            metadata: {
+              ...(urls.verifyUrl ? { validation_url: urls.verifyUrl } : {}),
+              ...(urls.learnMoreUrl ? { validation_learn_more_url: urls.learnMoreUrl } : {}),
+              validation_error_message: 'Verify your account to continue.',
+            },
+          },
+        ],
+      },
+    },
+    null,
+    2,
+  )
+}
+
+function makeStoredToken(): string {
+  return JSON.stringify({
+    token: {
+      access_token: 'ya29.test-access',
+      refresh_token: '1//test-refresh',
+      expiry: '2099-01-01T00:00:00Z',
+    },
+    auth_method: 'oauth-personal',
+    id_token_email: 'user@example.com',
+  })
+}
+
+describe('parseAgyAccountVerification', () => {
+  it('extracts trusted Google verification and learn-more URLs, including escaped JSON and latest entry', () => {
+    const escapedUrl =
+      'https://accounts.google.com/v3/signin/continue?plt=newer\\u0026continue=https://developers.google.com/gemini-code-assist/auth/auth_success_gemini'
+    const log = [
+      makeValidationLog({ verifyUrl: 'https://accounts.google.com/v3/signin/continue?plt=older' }),
+      `"reason": "VALIDATION_REQUIRED", "validation_url": "${escapedUrl}", "validation_learn_more_url": "${VALID_LEARN_MORE_URL}"`,
+    ].join('\n')
+
+    expect(parseAgyAccountVerification(log)).toEqual({
+      kind: 'verify-account',
+      url: 'https://accounts.google.com/v3/signin/continue?plt=newer&continue=https://developers.google.com/gemini-code-assist/auth/auth_success_gemini',
+      learnMoreUrl: VALID_LEARN_MORE_URL,
+    })
+  })
+
+  it('rejects non-HTTPS, credentialed, and non-Google URLs from untrusted log text', () => {
+    const malicious = [
+      makeValidationLog({
+        verifyUrl: 'javascript:alert(1)',
+        learnMoreUrl: 'http://support.google.com/accounts?p=al_alert',
+      }),
+      makeValidationLog({
+        verifyUrl: 'https://accounts.google.com.evil.example/phish',
+        learnMoreUrl: 'https://user:pass@support.google.com/accounts',
+      }),
+      makeValidationLog({
+        verifyUrl: 'https://evil.example/continue',
+        learnMoreUrl: 'https://evil.example/help',
+      }),
+    ]
+
+    for (const sample of malicious) {
+      expect(parseAgyAccountVerification(sample)).toEqual({ kind: 'verify-account' })
+    }
+  })
+
+  it('returns null for unrelated errors', () => {
+    expect(
+      parseAgyAccountVerification(
+        'Eligibility check failed: Antigravity is not available in your region.',
+      ),
+    ).toBeNull()
+    expect(parseAgyAccountVerification('TLS handshake timeout')).toBeNull()
+  })
+})
+
+describe('readAntigravityUsage account verification classification', () => {
+  it('attaches Google verification URLs from the isolated probe CLI log on CLI text errors', async () => {
+    const home = await tempFolder('kettu-agy-usage-cli-')
+    await writeAgyTokenFile(home, makeStoredToken(), 'darwin')
+    const probeHome = antigravityUsageProbeHome(home, 'darwin')
+    const logDir = path.join(probeHome, '.gemini', 'antigravity-cli', 'log')
+
+    let caught: unknown = null
+    try {
+      await readAntigravityUsage(
+        {
+          name: 'agy1',
+          program: '/usr/local/bin/agy',
+          args: [],
+          env: { HOME: home },
+          cwd: home,
+          platform: 'darwin',
+          timeoutMs: 5_000,
+          version: '1.5.28',
+          isolatedTokenHome: home,
+          run: async () => {
+            await mkdir(logDir, { recursive: true })
+            await writeFile(
+              path.join(logDir, 'cli-20261211_014426.log'),
+              makeValidationLog({
+                verifyUrl: VALID_VERIFY_URL,
+                learnMoreUrl: VALID_LEARN_MORE_URL,
+              }),
+              'utf8',
+            )
+            const stderr =
+              'Error: Eligibility check failed: Your current account is not eligible for Antigravity. Verify your account to continue.\n'
+            return makeProgramRun('', stderr, 1)
+          },
+        },
+        Date.now(),
+      )
+    } catch (error) {
+      caught = error
+    }
+
+    expect(caught).toBeInstanceOf(AntigravityLimitsError)
+    expect(caught).not.toBeInstanceOf(AgentRequestError)
+    expect((caught as Error).message).toContain(
+      'Eligibility check failed: Your current account is not eligible for Antigravity. Verify your account to continue.',
+    )
+    expect(antigravityLimitsErrorAction(caught)).toEqual({
+      kind: 'verify-account',
+      url: VALID_VERIFY_URL,
+      learnMoreUrl: VALID_LEARN_MORE_URL,
+    })
+  })
+
+  it('attaches Google verification URLs on JSON ERROR replies without misclassifying 403 as signed out', async () => {
+    const home = await tempFolder('kettu-agy-usage-json-')
+    const logDir = path.join(home, '.gemini', 'antigravity-cli', 'log')
+
+    let caught: unknown = null
+    try {
+      await readAntigravityUsage(
+        {
+          name: 'Google Antigravity',
+          program: '/usr/local/bin/agy',
+          args: [],
+          env: { HOME: home },
+          cwd: home,
+          platform: 'darwin',
+          timeoutMs: 5_000,
+          version: '1.5.28',
+          run: async () => {
+            await mkdir(logDir, { recursive: true })
+            await writeFile(
+              path.join(logDir, 'cli-20261211_014500.log'),
+              makeValidationLog({
+                verifyUrl: VALID_VERIFY_URL,
+                learnMoreUrl: VALID_LEARN_MORE_URL,
+              }),
+              'utf8',
+            )
+            const stdout = JSON.stringify({
+              status: 'ERROR',
+              error: 'HTTP 403 PERMISSION_DENIED: Verify your account to continue.',
+            })
+            return makeProgramRun(stdout, stdout, 0)
+          },
+        },
+        Date.now(),
+      )
+    } catch (error) {
+      caught = error
+    }
+
+    expect(caught).toBeInstanceOf(AntigravityLimitsError)
+    expect(caught).not.toBeInstanceOf(AgentRequestError)
+    expect(antigravityLimitsErrorAction(caught)).toEqual({
+      kind: 'verify-account',
+      url: VALID_VERIFY_URL,
+      learnMoreUrl: VALID_LEARN_MORE_URL,
+    })
+  })
+
+  it('ignores stale CLI logs and falls back to the Google help link when verification is required', async () => {
+    const home = await tempFolder('kettu-agy-usage-stale-')
+    const logDir = path.join(home, '.gemini', 'antigravity-cli', 'log')
+    await mkdir(logDir, { recursive: true })
+    const staleLog = path.join(logDir, 'cli-20261211_000001.log')
+    await writeFile(
+      staleLog,
+      makeValidationLog({ verifyUrl: 'https://accounts.google.com/v3/signin/continue?plt=stale' }),
+      'utf8',
+    )
+    const oldTime = new Date(Date.now() - 60_000)
+    await utimes(staleLog, oldTime, oldTime)
+
+    let caught: unknown = null
+    try {
+      await readAntigravityUsage(
+        {
+          name: 'agy1',
+          program: '/usr/local/bin/agy',
+          args: [],
+          env: { HOME: home },
+          cwd: home,
+          platform: 'darwin',
+          timeoutMs: 5_000,
+          version: '1.5.28',
+          run: async () => {
+            const stderr =
+              'Error: Eligibility check failed: Your current account is not eligible for Antigravity. Verify your account to continue.\n'
+            return makeProgramRun('', stderr, 1)
+          },
+        },
+        Date.now(),
+      )
+    } catch (error) {
+      caught = error
+    }
+
+    expect(caught).toBeInstanceOf(AntigravityLimitsError)
+    expect(antigravityLimitsErrorAction(caught)).toEqual({
+      kind: 'verify-account',
+      learnMoreUrl: VALID_LEARN_MORE_URL,
+    })
+  })
+
+  it('does not attach a verify-account action for non-verification eligibility errors', async () => {
+    const home = await tempFolder('kettu-agy-usage-region-')
+
+    let caught: unknown = null
+    try {
+      await readAntigravityUsage(
+        {
+          name: 'agy1',
+          program: '/usr/local/bin/agy',
+          args: [],
+          env: { HOME: home },
+          cwd: home,
+          platform: 'darwin',
+          timeoutMs: 5_000,
+          version: '1.5.28',
+          run: async () => {
+            const stderr =
+              'Error: Eligibility check failed: Antigravity is not available in your region.\n'
+            return makeProgramRun('', stderr, 1)
+          },
+        },
+        Date.now(),
+      )
+    } catch (error) {
+      caught = error
+    }
+
+    expect(caught).toBeInstanceOf(Error)
+    expect(antigravityLimitsErrorAction(caught)).toBeNull()
+  })
+})

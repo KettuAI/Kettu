@@ -359,7 +359,11 @@ export function ArchivedSection() {
 
   const openConversationsSearch = () => {
     const trimmed = query.trim()
-    openSearch({ scope: 'conversations', ...(trimmed ? { query: trimmed } : {}) })
+    openSearch({
+      scope: 'conversations',
+      includeArchived: true,
+      ...(trimmed ? { query: trimmed } : {}),
+    })
   }
 
   const headingLabel = (group: ArchivedGroup): string => {

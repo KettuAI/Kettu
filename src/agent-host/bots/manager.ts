@@ -4,7 +4,7 @@
 // event-driven merged reports, and @Bot handoff flows.
 
 import { randomBytes, randomUUID } from 'node:crypto'
-import { realpathSync } from 'node:fs'
+import { realpathSync, type Stats } from 'node:fs'
 import { readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -146,6 +146,7 @@ import {
   type BotWorkSessionState,
   type BotWorkspaceFileContent,
   type BotWorkspaceList,
+  type DeviceBotWorkspaceFileContent,
   botTaskIdOf,
   botQueueKey,
   compareBotQueue,
@@ -191,6 +192,7 @@ import {
   type ModeRank,
 } from '@shared/permission-modes'
 import { holdingLimit, modelOptionForValue } from '@shared/plan-limits'
+import type { MediaFile, MediaGrant } from '@shared/media'
 import type { Platform } from '@shared/platform'
 import {
   isPermissionScope,
@@ -706,6 +708,10 @@ export interface BotManagerDeps {
   fetchProject?(projectPath: string): Promise<void>
   /** Opens a folder or reveals a file in the file manager; absent without a GUI, as in the daemon. */
   revealPath?(targetPath: string, isDirectory: boolean): Promise<boolean>
+  /** A grant on the media scheme for a workspace file, or null when it is no media or document. */
+  media?(real: string, info: Stats): Promise<MediaGrant | null>
+  /** The same workspace file described as media or a document for a paired device, granting nothing. */
+  describeMedia?(real: string, info: Stats): Promise<Omit<MediaFile, 'path'> | null>
   emit(event: HostEvent): void
   log: LogFn
   now?(): number
@@ -2760,12 +2766,20 @@ export class BotManager {
     return this.storage.listWorkspace(bot.id, relPath, this.deps.platform)
   }
 
-  /** Reads one text file in the Bot's folder, up to 512 KB. */
-  async readWorkspaceFile(botId: string, relPath: string): Promise<BotWorkspaceFileContent> {
+  /** Reads one file in the Bot's folder for preview (text up to 512 KB, or media/document grant). */
+  async readWorkspaceFile(
+    botId: string,
+    relPath: string,
+    forDevice = false,
+  ): Promise<BotWorkspaceFileContent | DeviceBotWorkspaceFileContent> {
     await this.load()
     const bot = this.bots.get(botId)
     if (!bot) throw notFound(`Bot ${botId} not found`)
-    return this.storage.readWorkspaceFile(bot.id, relPath, this.deps.platform)
+    return this.storage.readWorkspaceFile(bot.id, relPath, this.deps.platform, {
+      forDevice,
+      ...(this.deps.media ? { media: this.deps.media } : {}),
+      ...(this.deps.describeMedia ? { describeMedia: this.deps.describeMedia } : {}),
+    })
   }
 
   /** Deletes a file or subfolder in the Bot's folder, or without a path empties the folder. */
@@ -2776,8 +2790,15 @@ export class BotManager {
     return this.storage.cleanWorkspace(bot.id, relPath, this.deps.platform)
   }
 
-  /** Reveals the Bot's folder, or a file in it, in the file manager; `{ ok: false }` without a GUI. */
-  async revealWorkspace(botId: string, relPath?: string): Promise<{ ok: boolean }> {
+  /**
+   * Reveals the Bot's folder, or a file in it, in the local file manager.
+   * Returns `{ ok: false }` when requested by a remote device or when no local GUI is available.
+   */
+  async revealWorkspace(
+    botId: string,
+    relPath?: string,
+    options?: { remote?: boolean },
+  ): Promise<{ ok: boolean }> {
     await this.load()
     const bot = this.bots.get(botId)
     if (!bot) throw notFound(`Bot ${botId} not found`)
@@ -2786,7 +2807,7 @@ export class BotManager {
       relPath,
       this.deps.platform,
     )
-    if (!this.deps.revealPath) return { ok: false }
+    if (options?.remote || !this.deps.revealPath) return { ok: false }
     try {
       const ok = await this.deps.revealPath(target.absolutePath, target.isDirectory)
       return { ok: ok === true }
@@ -6820,12 +6841,11 @@ export class BotManager {
     if (agentId !== bot.agentId) {
       assertBotAgentUsable(agentId, this.deps.agents(), this.deps.settings())
     }
-    const sameAgent = agentId === bot.agentId
     return {
       ...bot,
       agentId,
-      model: start.model !== undefined ? start.model : sameAgent ? bot.model : null,
-      effort: start.effort !== undefined ? start.effort : sameAgent ? bot.effort : null,
+      model: this.modelFor(bot, agentId, start.model),
+      effort: this.effortFor(bot, agentId, start.effort),
     }
   }
 
@@ -7552,7 +7572,8 @@ export class BotManager {
       chat?.kind === 'channel' ? channelChatLines(bot, chat, level) : '',
       `Your current working directory is this Bot’s own folder, where this chat runs at ${chatLevelLabel(level)}; keep your notes in notes/, find what the user sent you in inbox/, and put scratch files and command output in tmp/, which is cleared after 7 days.`,
       'You may read the granted projects and folders on this computer, and operate the granted SSH servers with the Kettu SSH tools.',
-      'Do NOT modify project code from this chat. To change a project, run long or parallel work, or use another agent, start a work session there with the unified Kettu session tools (list_targets, list_agents, list_sessions, start_session, get_session, read_session_history, send_message, stop_session, archive_session) together with read_bot_work, then report clearly to the user.',
+      'Do NOT modify project code from this chat. To change a project, run long or parallel work, or use another agent, start a work session with the unified Kettu session tools (list_targets, list_agents, list_sessions, start_session, get_session, read_session_history, send_message, stop_session, archive_session) together with read_bot_work, then report clearly to the user.',
+      'For non-project work (server/SSH/Docker ops, research, or general tasks that belong to no granted project), omit project (or pass project: null) in start_session on this computer so it runs in this Bot’s own workspace — never pick an unrelated project from Computers & projects. Only pass a project or extra folder when the task actually belongs to it; for an unregistered local directory, pass its actual path so Kettu asks the user to grant it as an extra folder.',
       isBotOutsideChat(chat)
         ? ''
         : 'Bots are peers: you may hand one job belonging to another Bot’s role to it with list_bots and handoff_to_bot, like a ticket: only that job’s answer and files come back. Work the user started may be passed on again, but never back to a Bot already on its chain; work from outside is never handed to any Bot. Only propose creating a new Bot with create_bot when the user explicitly asks for one for a recurring role; run one-off work in a work session.',
@@ -8135,6 +8156,29 @@ export class BotManager {
   }
 
   /**
+   * Whether `projectPath` on this Home Host points to `botId`'s own workspace directory, which
+   * runs via `dispatchToWorkspace` without needing a project or extra-folder grant.
+   */
+  private async isOwnWorkspacePath(
+    botId: string,
+    targetHostId: string | null,
+    projectPath: string,
+  ): Promise<boolean> {
+    if (targetHostId !== null) return false
+    const trimmed = projectPath.trim()
+    if (!trimmed) return false
+    const ownDir = this.storage.workspaceDir(botId)
+    const [candidate, ownCanonical] = await Promise.all([
+      canonicalizePath(trimmed, this.deps.platform, realpath).catch(() => trimmed),
+      canonicalizePath(ownDir, this.deps.platform, realpath).catch(() => ownDir),
+    ])
+    return (
+      samePath(candidate, ownCanonical, this.deps.platform) ||
+      samePath(trimmed, ownDir, this.deps.platform)
+    )
+  }
+
+  /**
    * Starts work a Bot's chat or folder work asked for. A target with no grant asks the user first
    * (a plain folder only once it exists and passes the folder checks); anything still refused comes
    * back as a reason for the agent rather than an error.
@@ -8151,6 +8195,27 @@ export class BotManager {
       | { kind: 'not_granted'; message: string; waiting: boolean }
     >,
   ): Promise<{ ok: true; request: BotRequest } | { ok: false; hostName: string; error: string }> {
+    await this.load()
+    const useWorkspace =
+      params.workspace === true ||
+      (await this.isOwnWorkspacePath(params.botId, params.targetHostId, params.projectPath))
+    if (useWorkspace) {
+      const hostName = this.deps.hostName().trim() || os.hostname()
+      try {
+        return {
+          ok: true,
+          request: await this.dispatch({
+            ...params,
+            targetHostId: null,
+            projectPath: '',
+            workspace: true,
+          }),
+        }
+      } catch (error) {
+        if (error instanceof HostError) return { ok: false, hostName, error: error.message }
+        throw error
+      }
+    }
     const checked = await this.checkDispatchTarget({
       botId: params.botId,
       sessionId,
@@ -8271,7 +8336,10 @@ export class BotManager {
 
     // Step 3: the target must be granted; the session runs at the lower of its grant and the
     // entry's ceiling, or lower when the caller asked for less. The Bot's own folder needs no grant.
-    if (params.workspace) {
+    if (
+      params.workspace ||
+      (await this.isOwnWorkspacePath(bot.id, params.targetHostId ?? null, params.projectPath))
+    ) {
       return this.dispatchToWorkspace(bot, params, title, prompt, fromMain, retried, before, parent)
     }
     const targetHostId = params.targetHostId ?? null
@@ -8315,7 +8383,7 @@ export class BotManager {
     }
     const projectName = authorized.project.name
     const agentId = params.agentId ?? bot.agentId
-    const model = params.model !== undefined ? params.model : bot.model
+    const model = this.modelFor(bot, agentId, params.model)
     const effort = this.effortFor(bot, agentId, params.effort)
     const granted =
       grantLevelForTarget(
@@ -8600,6 +8668,12 @@ export class BotManager {
     }
   }
 
+  /** The model asked for, or else the Bot's own when the work runs on the Bot's agent. */
+  private modelFor(bot: Bot, agentId: AgentId, asked: string | null | undefined): string | null {
+    if (asked !== undefined) return cleanText(asked)
+    return agentId === bot.agentId ? cleanText(bot.model) : null
+  }
+
   /** The effort asked for, or else the Bot's own when the work runs on the Bot's agent. */
   private effortFor(bot: Bot, agentId: AgentId, asked: string | null | undefined): string | null {
     if (asked !== undefined) return cleanText(asked)
@@ -8632,7 +8706,7 @@ export class BotManager {
       )
     }
     const agentId = params.agentId ?? bot.agentId
-    const model = params.model !== undefined ? params.model : bot.model
+    const model = this.modelFor(bot, agentId, params.model)
     await this.assertUnattendedPlanQuota(bot, agentId, model, params.source, fromMain, parent)
     const entry = this.entryOf(bot, params.source, fromMainChat)
     const ceiling = entryCeiling(entry)
@@ -8653,6 +8727,10 @@ export class BotManager {
     const requestedMode =
       fromMain && !outsideChat && typeof params.mode === 'string' && params.mode.trim() !== ''
         ? params.mode.trim()
+        : null
+    const requestedServiceTier =
+      typeof params.serviceTier === 'string' && params.serviceTier.trim() !== ''
+        ? params.serviceTier.trim()
         : null
     const effort = this.effortFor(bot, agentId, params.effort)
     if (before || !this.hasConcurrencySlot(bot)) this.assertQueueRoom(bot)
@@ -8687,6 +8765,7 @@ export class BotManager {
       scope: scopeOfLevel(level === 'full' ? 'commands' : level),
       level,
       ...(requestedMode ? { requestedMode } : {}),
+      ...(requestedServiceTier ? { serviceTier: requestedServiceTier } : {}),
       worktree: false,
       branch: null,
       sessionId: null,
@@ -12498,9 +12577,20 @@ export class BotManager {
     this.deps.emit({ type: 'bot.targetsChanged' })
   }
 
-  /** Handles remote host online/offline and remote session state events pushed by main. */
+  /** Handles remote host online/offline, rename, and remote session state events pushed by main. */
   async onRemoteEvent(event: BotRemoteEvent): Promise<void> {
     await this.load()
+    if (event.kind === 'host_renamed') {
+      const trimmed = event.hostName.trim()
+      if (trimmed) {
+        this.remoteTargetsCache = this.remoteTargetsCache.map((t) =>
+          t.hostId === event.hostId ? { ...t, name: trimmed } : t,
+        )
+      }
+      this.remoteTargetsCacheAt = 0
+      this.hostNameChanged()
+      return
+    }
     if (event.kind === 'host_online') {
       this.remoteTargetsCache = this.remoteTargetsCache.map((t) =>
         t.hostId === event.hostId

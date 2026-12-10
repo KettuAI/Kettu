@@ -76,6 +76,10 @@
     "code": {
       "copy": "Copy",
       "copied": "Copied"
+    },
+    "diagram": {
+      "openLarger": "Open larger",
+      "editSource": "Edit source"
     }
   },
   "slides": {

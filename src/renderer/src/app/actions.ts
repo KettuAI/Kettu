@@ -15,6 +15,10 @@ import {
   type UserContent,
 } from '@shared/thread'
 import {
+  clearSessionCancelRestore,
+  trackNewSessionSend,
+} from '@renderer/features/session/composer/cancel-restore'
+import {
   clearDraft,
   draftedSessions,
   flushDraft,
@@ -148,6 +152,7 @@ import {
   closeSplitPane,
   handDraftBrowserPanel,
   newSessionAt,
+  newSessionNoProjectPanel,
   newSessionPanel,
   openNewSession,
   openSession,
@@ -157,7 +162,12 @@ import {
 } from '@renderer/stores/view'
 import { emitAppEvent } from './events'
 import { goneHosts, hostListed } from './host-sessions'
-import { useWorktreeChoice, writeSlug } from '@renderer/stores/worktree-choice'
+import {
+  clearManualWhere,
+  setManualWhere,
+  useWorktreeChoice,
+  writeSlug,
+} from '@renderer/stores/worktree-choice'
 
 export { usePendingSession, type PendingSession, type SubmittedNewSessionDraft }
 
@@ -374,6 +384,13 @@ export async function createSession(
   const submittedPicks = picksOf(useAgentOptionsStore.getState(), hostId, agentId)
   const picksSnapshot = submittedPicks ? { ...submittedPicks } : null
   const submittedSlug = worktree ? useWorktreeChoice.getState().slug : null
+  // Clear a one-off composer workspace override on submit so the next new session returns to its
+  // default policy; restore it below if session creation fails.
+  const submittedManualWhere =
+    !parentId && projectPath ? (useWorktreeChoice.getState().manual[projectPath] ?? null) : null
+  if (!parentId && projectPath && submittedManualWhere !== null) {
+    clearManualWhere(projectPath, submittedManualWhere)
+  }
   // 若本次显式指定了服务商或切回官方，跳过默认预热句柄，由后端按实际参数新建。
   const effectivePreparedId = provider !== undefined ? null : preparedId
   if (!worktree && !role && effectivePreparedId) {
@@ -439,11 +456,24 @@ export async function createSession(
       }
     }
     useSessionsStore.getState().upsert(summary)
+    if (prompt !== null) {
+      trackNewSessionSend(summary.id, {
+        prompt,
+        hostId,
+        held,
+        heldText,
+        heldMentions,
+        heldQuotes,
+        heldArtifacts,
+        heldBrowserAnnotations,
+      })
+    }
     if (paneOfPending(pendingId) !== null) {
       // 用户仍停留在当前启动视图，先预加载线程与 Markdown 渲染器以实现无闪烁过渡。
       await Promise.all([focusSession(summary.id), loadMarkdown().catch(() => {})])
     }
-    const draftBrowserPanel = projectPath !== null ? newSessionPanel(projectPath) : null
+    const draftBrowserPanel =
+      projectPath !== null ? newSessionPanel(projectPath) : newSessionNoProjectPanel(hostId)
     const transferredBrowser =
       !isWeb && draftBrowserPanel !== null && hasDraftBrowser(draftBrowserPanel)
         ? await transferDraftBrowserToSession(draftBrowserPanel, summary.id, summary.projectPath)
@@ -469,6 +499,14 @@ export async function createSession(
       removePendingSession(pendingId)
     }
   } catch (error) {
+    if (
+      !parentId &&
+      projectPath &&
+      submittedManualWhere !== null &&
+      useWorktreeChoice.getState().manual[projectPath] === undefined
+    ) {
+      setManualWhere(projectPath, submittedManualWhere)
+    }
     // Back to New session's draft, above what was written there meanwhile, and stored at once,
     // since a quit can close the window before a later write. The tiles it left with keep their
     // pixel sizes; a retry that left a draft written since alone puts back only into an empty one.
@@ -916,6 +954,14 @@ export async function regenerateSessionTitle(sessionId: string): Promise<string 
       sessionId,
       ...(language ? { language } : {}),
     })
+    if (result.fallbackFrom && result.agent) {
+      toast(
+        i18n.t('sidebar:row.regenerateTitleFallback', {
+          from: result.fallbackFrom,
+          agent: result.agent,
+        }),
+      )
+    }
     return result.title
   } finally {
     useSessionsStore.getState().setRegeneratingTitle(sessionId, false)
@@ -947,6 +993,7 @@ export async function deleteSession(
     setDraftBrowserAnnotations(id, [])
     setDraftQuotes(id, [])
     clearDraft(id)
+    clearSessionCancelRestore(id)
     dropAttachments(id)
     closeSessionInSplit(id)
   }
@@ -961,6 +1008,7 @@ export function sessionRemoved(sessionId: string): void {
   setDraftBrowserAnnotations(sessionId, [])
   setDraftQuotes(sessionId, [])
   clearDraft(sessionId)
+  clearSessionCancelRestore(sessionId)
   dropAttachments(sessionId)
   closeSessionInSplit(sessionId)
 }

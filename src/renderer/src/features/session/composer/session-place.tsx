@@ -23,7 +23,7 @@ import {
 import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { basename } from '@renderer/lib/format'
-import { errorMessage } from '@renderer/lib/host'
+import { botHost, errorMessage } from '@renderer/lib/host'
 import { openBotManage } from '@renderer/stores/view'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { findProjectForSession, projectFolders, useProjectsStore } from '@renderer/stores/projects'
@@ -32,6 +32,7 @@ import { Glyph } from '@renderer/features/shell/glyph'
 import { NO_PROJECT_ICON } from '@renderer/features/shell/no-project-icon'
 import { ProjectMark } from '@renderer/features/shell/project-icon'
 import { useBotsStore } from '@renderer/stores/bots'
+import { useResolveHostLabel } from '@renderer/stores/hosts'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { WORKTREE_ICON } from '../worktree/worktree-icon'
 import { WorktreeHint } from '../worktree/worktree-tag'
@@ -117,15 +118,17 @@ const NOTE_GRANTS = 3
 function grantLevels(
   grants: readonly BotGrant[],
   targets: readonly BotHostTarget[],
+  resolveHostName: (hostId: string | null | undefined, fallback?: string | null) => string,
   t: TFunction<'bots'>,
 ): string | null {
   const places = grants.filter(isBotPlaceGrant)
   if (places.length === 0) return null
   const items = places.slice(0, NOTE_GRANTS).map((grant) => {
-    const host = targets.find((target) => target.hostId === grant.hostId)?.name
+    const targetName = targets.find((target) => target.hostId === grant.hostId)?.name
+    const host = resolveHostName(grant.hostId, targetName ?? grant.hostName ?? t('thisComputer'))
     const name =
       grant.kind === 'computer'
-        ? (host ?? grant.hostName ?? t('thisComputer'))
+        ? host
         : (grant.name ?? grant.path.split(/[\\/]/).filter(Boolean).pop() ?? grant.path)
     return t('chats.levelNoteItem', { name, level: t(`grants.levels.${grant.level}`) })
   })
@@ -160,11 +163,13 @@ export function BotChatLevelMenu({
       return Array.isArray(list) ? list : []
     }),
   )
+  const botHome = useBotsStore((s) => s.homes[botId] ?? null) ?? botHost(botId)
+  const resolveHostName = useResolveHostLabel(botHome)
   // Targets name the Bot's computers only when they were read from its home computer.
   const targets = useBotsStore(
     useShallow((s) => (s.targetsHome === (s.homes[botId] ?? null) ? s.targets : [])),
   )
-  const granted = grantLevels(grants, targets, t)
+  const granted = grantLevels(grants, targets, resolveHostName, t)
   const pick = (next: BotGrantLevel) => {
     if (next === level) return
     void setChatLevel(botId, chatId, next).catch((error: unknown) =>

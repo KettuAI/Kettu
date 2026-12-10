@@ -64,16 +64,83 @@ export const BRANCH_GRAPH_LANE_COLORS = [
 
 export const BRANCH_GRAPH_LANE_COUNT = BRANCH_GRAPH_LANE_COLORS.length
 
+/** Normalizes any color index into `0 .. BRANCH_GRAPH_LANE_COUNT - 1`. */
+export function laneColorSlot(colorIndex: number): number {
+  return (
+    ((colorIndex % BRANCH_GRAPH_LANE_COUNT) + BRANCH_GRAPH_LANE_COUNT) % BRANCH_GRAPH_LANE_COUNT
+  )
+}
+
 /** Resolves a layout color slot index to its theme-aware semantic CSS variable. */
 export function laneColorVar(colorIndex: number): string {
-  const index =
-    ((colorIndex % BRANCH_GRAPH_LANE_COUNT) + BRANCH_GRAPH_LANE_COUNT) % BRANCH_GRAPH_LANE_COUNT
-  return BRANCH_GRAPH_LANE_COLORS[index]!
+  return BRANCH_GRAPH_LANE_COLORS[laneColorSlot(colorIndex)]!
 }
 
 interface ActiveSlot {
   expectedOid: string
   color: number
+  /** Immutable line descriptor reused across pass-through rows for this column and color. */
+  line: GraphLaneLine
+}
+
+/**
+ * Immutable layout snapshot supporting O(M) incremental appends as additional commit pages load,
+ * while preserving exact referential identity for previously laid-out rows.
+ */
+export interface BranchGraphLayoutState extends BranchGraphLayout {
+  readonly tailSlots: readonly (ActiveSlot | null)[]
+  readonly nextColor: number
+  readonly colorCount: number
+}
+
+function addExpectedCol(expectedCols: Map<string, number[]>, oid: string, col: number): void {
+  const cols = expectedCols.get(oid)
+  if (!cols) {
+    expectedCols.set(oid, [col])
+    return
+  }
+  let idx = cols.length
+  while (idx > 0 && cols[idx - 1]! > col) idx--
+  if (idx > 0 && cols[idx - 1] === col) return
+  cols.splice(idx, 0, col)
+}
+
+function removeExpectedCol(expectedCols: Map<string, number[]>, oid: string, col: number): void {
+  const cols = expectedCols.get(oid)
+  if (!cols) return
+  const idx = cols.indexOf(col)
+  if (idx < 0) return
+  if (cols.length === 1) {
+    expectedCols.delete(oid)
+  } else {
+    cols.splice(idx, 1)
+  }
+}
+
+function setSlot(
+  slots: (ActiveSlot | null)[],
+  expectedCols: Map<string, number[]>,
+  col: number,
+  expectedOid: string,
+  color: number,
+): void {
+  const prev = slots[col] ?? null
+  if (prev !== null) removeExpectedCol(expectedCols, prev.expectedOid, col)
+  while (slots.length < col) slots.push(null)
+  const line = prev !== null && prev.color === color ? prev.line : { col, color }
+  slots[col] = { expectedOid, color, line }
+  addExpectedCol(expectedCols, expectedOid, col)
+}
+
+function clearSlot(
+  slots: (ActiveSlot | null)[],
+  expectedCols: Map<string, number[]>,
+  col: number,
+): void {
+  const prev = slots[col] ?? null
+  if (prev === null) return
+  removeExpectedCol(expectedCols, prev.expectedOid, col)
+  slots[col] = null
 }
 
 function findFreeColumn(slots: readonly (ActiveSlot | null)[], excludeCol = -1): number {
@@ -110,36 +177,55 @@ function trimTrailingNulls(slots: (ActiveSlot | null)[]): void {
   }
 }
 
-/**
- * Computes deterministic swimlane columns, color slots, pass-through rails, and fork/merge curves
- * for a topologically ordered list of commits (newest first).
- */
-export function computeBranchGraphLayout(
-  commits: readonly GraphLayoutInputCommit[],
+/** Creates an empty incremental branch graph layout state. */
+export function createEmptyBranchGraphLayout(
   options: GraphLayoutOptions = {},
-): BranchGraphLayout {
-  if (commits.length === 0) {
-    return { rows: [], maxLanes: 0, openLanes: [] }
+): BranchGraphLayoutState {
+  const colorCount = Math.max(1, Math.trunc(options.colorCount ?? BRANCH_GRAPH_LANE_COUNT))
+  return {
+    rows: [],
+    maxLanes: 0,
+    openLanes: [],
+    tailSlots: [],
+    nextColor: 0,
+    colorCount,
+  }
+}
+
+/**
+ * Purely extends an existing branch graph layout with a newly appended page of topologically
+ * ordered commits in O(commits.length) time without recomputing earlier rows.
+ */
+export function appendBranchGraphLayout(
+  prev: BranchGraphLayoutState,
+  commits: readonly GraphLayoutInputCommit[],
+): BranchGraphLayoutState {
+  if (commits.length === 0) return prev
+
+  const colorCount = prev.colorCount
+  const slots: (ActiveSlot | null)[] = [...prev.tailSlots]
+  const expectedCols = new Map<string, number[]>()
+  for (let col = 0; col < slots.length; col++) {
+    const slot = slots[col]
+    if (slot !== null) addExpectedCol(expectedCols, slot.expectedOid, col)
   }
 
-  const colorCount = Math.max(1, Math.trunc(options.colorCount ?? BRANCH_GRAPH_LANE_COUNT))
-  const slots: (ActiveSlot | null)[] = []
-  const nextColor = { value: 0 }
-  const rows: BranchGraphRowLayout[] = []
-  let maxLanes = 1
+  const nextColor = { value: prev.nextColor }
+  const startRow = prev.rows.length
+  const addedRows: BranchGraphRowLayout[] = new Array(commits.length)
+  let maxLanes = Math.max(1, prev.maxLanes)
 
-  for (let row = 0; row < commits.length; row++) {
-    const commit = commits[row]!
-    const matchingCols: number[] = []
-    for (let col = 0; col < slots.length; col++) {
-      if (slots[col]?.expectedOid === commit.oid) matchingCols.push(col)
-    }
+  for (let offset = 0; offset < commits.length; offset++) {
+    const commit = commits[offset]!
+    const row = startRow + offset
+    const existingMatches = expectedCols.get(commit.oid)
+    const matchingCols = existingMatches ? [...existingMatches] : null
 
     const inEdges: GraphEdge[] = []
     let commitCol: number
     let commitColor: number
 
-    if (matchingCols.length > 0) {
+    if (matchingCols !== null && matchingCols.length > 0) {
       commitCol = matchingCols[0]!
       commitColor = slots[commitCol]!.color
       inEdges.push({ fromCol: commitCol, toCol: commitCol, color: commitColor })
@@ -148,12 +234,12 @@ export function computeBranchGraphLayout(
         const extraCol = matchingCols[i]!
         const extraSlot = slots[extraCol]!
         inEdges.push({ fromCol: extraCol, toCol: commitCol, color: extraSlot.color })
-        slots[extraCol] = null
+        clearSlot(slots, expectedCols, extraCol)
       }
     } else {
       commitCol = findFreeColumn(slots)
       commitColor = pickLaneColor(slots, commitCol, colorCount, nextColor)
-      slots[commitCol] = { expectedOid: commit.oid, color: commitColor }
+      setSlot(slots, expectedCols, commitCol, commit.oid, commitColor)
     }
 
     // Active rails unrelated to this commit continue straight through the row.
@@ -161,49 +247,54 @@ export function computeBranchGraphLayout(
     for (let col = 0; col < slots.length; col++) {
       const slot = slots[col]
       if (slot !== null && col !== commitCol) {
-        passThrough.push({ col, color: slot.color })
+        passThrough.push(slot.line)
       }
     }
 
-    const uniqueParents: string[] = []
-    for (const parent of commit.parents) {
-      if (!uniqueParents.includes(parent)) uniqueParents.push(parent)
+    const rawParents = commit.parents
+    let uniqueParents: readonly string[]
+    if (rawParents.length <= 1) {
+      uniqueParents = rawParents
+    } else if (rawParents.length === 2) {
+      uniqueParents = rawParents[0] === rawParents[1] ? [rawParents[0]!] : rawParents
+    } else {
+      const deduped: string[] = []
+      for (const parent of rawParents) {
+        if (!deduped.includes(parent)) deduped.push(parent)
+      }
+      uniqueParents = deduped
     }
 
     const outEdges: GraphEdge[] = []
     if (uniqueParents.length === 0) {
       // Root commit terminates its lane.
-      slots[commitCol] = null
+      clearSlot(slots, expectedCols, commitCol)
     } else {
       const firstParent = uniqueParents[0]!
       // Reuse an existing lane already expecting `firstParent` only if it lies to the left so the
       // primary trunk stays straight on the left rather than drifting rightward.
-      let leftExistingCol = -1
-      for (let col = 0; col < commitCol; col++) {
-        if (slots[col]?.expectedOid === firstParent) {
-          leftExistingCol = col
-          break
-        }
-      }
+      const firstParentCols = expectedCols.get(firstParent)
+      const leftExistingCol =
+        firstParentCols !== undefined && firstParentCols[0]! < commitCol ? firstParentCols[0]! : -1
 
       if (leftExistingCol >= 0) {
-        slots[commitCol] = null
+        clearSlot(slots, expectedCols, commitCol)
         outEdges.push({ fromCol: commitCol, toCol: leftExistingCol, color: commitColor })
       } else {
-        slots[commitCol] = { expectedOid: firstParent, color: commitColor }
+        setSlot(slots, expectedCols, commitCol, firstParent, commitColor)
         outEdges.push({ fromCol: commitCol, toCol: commitCol, color: commitColor })
       }
 
       // Secondary parents (2-parent merges and octopus merges) fork out into their own lanes.
       for (let p = 1; p < uniqueParents.length; p++) {
         const parentOid = uniqueParents[p]!
+        const parentCols = expectedCols.get(parentOid)
         let existingCol = -1
-        for (let col = 0; col < slots.length; col++) {
-          if (col !== commitCol && slots[col]?.expectedOid === parentOid) {
-            existingCol = col
-            break
-          }
+        if (parentCols !== undefined) {
+          if (parentCols[0]! !== commitCol) existingCol = parentCols[0]!
+          else if (parentCols.length > 1) existingCol = parentCols[1]!
         }
+
         if (existingCol >= 0) {
           outEdges.push({
             fromCol: commitCol,
@@ -213,7 +304,7 @@ export function computeBranchGraphLayout(
         } else {
           const targetCol = findFreeColumn(slots, commitCol)
           const branchColor = pickLaneColor(slots, targetCol, colorCount, nextColor)
-          slots[targetCol] = { expectedOid: parentOid, color: branchColor }
+          setSlot(slots, expectedCols, targetCol, parentOid, branchColor)
           outEdges.push({ fromCol: commitCol, toCol: targetCol, color: branchColor })
         }
       }
@@ -235,18 +326,18 @@ export function computeBranchGraphLayout(
     const laneCount = maxCol + 1
     if (laneCount > maxLanes) maxLanes = laneCount
 
-    rows.push({
+    addedRows[offset] = {
       oid: commit.oid,
       row,
       col: commitCol,
       color: commitColor,
-      isMerge: commit.parents.length > 1,
-      isRoot: commit.parents.length === 0,
+      isMerge: rawParents.length > 1,
+      isRoot: rawParents.length === 0,
       passThrough,
       inEdges,
       outEdges,
       laneCount,
-    })
+    }
 
     trimTrailingNulls(slots)
   }
@@ -254,8 +345,34 @@ export function computeBranchGraphLayout(
   const openLanes: GraphLaneLine[] = []
   for (let col = 0; col < slots.length; col++) {
     const slot = slots[col]
-    if (slot !== null) openLanes.push({ col, color: slot.color })
+    if (slot !== null) openLanes.push(slot.line)
   }
 
-  return { rows, maxLanes, openLanes }
+  return {
+    rows: prev.rows.length === 0 ? addedRows : prev.rows.concat(addedRows),
+    maxLanes,
+    openLanes,
+    tailSlots: slots,
+    nextColor: nextColor.value,
+    colorCount,
+  }
+}
+
+/**
+ * Computes deterministic swimlane columns, color slots, pass-through rails, and fork/merge curves
+ * for a topologically ordered list of commits (newest first).
+ */
+export function computeBranchGraphLayout(
+  commits: readonly GraphLayoutInputCommit[],
+  options: GraphLayoutOptions = {},
+): BranchGraphLayout {
+  if (commits.length === 0) {
+    return { rows: [], maxLanes: 0, openLanes: [] }
+  }
+  const state = appendBranchGraphLayout(createEmptyBranchGraphLayout(options), commits)
+  return {
+    rows: state.rows,
+    maxLanes: state.maxLanes,
+    openLanes: state.openLanes,
+  }
 }

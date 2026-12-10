@@ -20,6 +20,7 @@ import type {
   RepositoryReferenceSearchResult,
   RepositorySummary,
   RepositoryVisibility,
+  StashEntry,
 } from '@shared/git'
 import type { GitEntry, ToolEntry, ToolKind } from '@shared/thread'
 import type { CommitContext } from './commit-context'
@@ -98,6 +99,19 @@ export interface GitServiceApi {
   commitChanges(projectPath: string, message: string, paths: string[]): Promise<GitOperation>
   /** Puts the changed files at `paths` back as HEAD has them; new files are deleted. */
   discardChanges(projectPath: string, paths: string[]): Promise<GitOperation>
+  /** Lists stash entries for the repository, newest first (`stash@{0}` first). */
+  stashes(projectPath: string): Promise<StashEntry[]>
+  /** Saves working tree changes onto the stash stack. */
+  stashPush(
+    projectPath: string,
+    options?: { message?: string; includeUntracked?: boolean },
+  ): Promise<GitOperation>
+  /** Applies a stash entry onto the working tree while keeping it on the stack. */
+  stashApply(projectPath: string, ref: string): Promise<GitOperation>
+  /** Applies a stash entry and removes it from the stack on clean apply. */
+  stashPop(projectPath: string, ref: string): Promise<GitOperation>
+  /** Permanently removes a stash entry from the stack. */
+  stashDrop(projectPath: string, ref: string): Promise<GitOperation>
   createPullRequest(
     projectPath: string,
     draft: { title: string; body: string; base: string; draft: boolean },

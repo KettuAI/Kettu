@@ -2,7 +2,7 @@
 // Native Messaging host registration, connected extension profile list, Chrome direct tester,
 // installed Chromium browsers, and external browser safety switches.
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   ArrowUpRight01Icon,
   BookOpen01Icon,
@@ -17,6 +17,7 @@ import { useTranslation } from 'react-i18next'
 import {
   browserExtensionDocsUrl,
   browserExtensionDownloadUrl,
+  classifyExternalChromeError,
   filterRemainingInstalledBrowsers,
   type BrowserEngineMode,
   type BrowserIdleDetachMode,
@@ -230,6 +231,8 @@ export function BrowserExternalConnectionRow() {
   const { t } = useTranslation('settings')
   const mode = useBrowserSettings().defaultEngine
   const [status, setStatus] = useState<ExternalBrowserStatus | null>(null)
+  const [testError, setTestError] = useState<string | null>(null)
+  const probeSeq = useRef(0)
   const testRefresh = useRefresh()
   const registerRefresh = useRefresh()
   const recheckRefresh = useRefresh()
@@ -245,18 +248,25 @@ export function BrowserExternalConnectionRow() {
 
   useEffect(() => {
     let active = true
+    const mountSeq = probeSeq.current
     void loadSources().catch(() => {})
     void window.kettu.browser
       .externalStatus()
       .then((next) => {
-        if (active) setStatus(next)
+        if (!active) return
+        setStatus(next)
+        if (probeSeq.current === mountSeq) {
+          setTestError(next.connected ? null : next.error)
+        }
       })
       .catch(() => {})
     const off = window.kettu.browser.onExternalState(() => {
       void window.kettu.browser
         .externalStatus()
         .then((next) => {
-          if (active) setStatus(next)
+          if (!active) return
+          setStatus(next)
+          if (next.connected) setTestError(null)
         })
         .catch(() => {})
     })
@@ -267,13 +277,26 @@ export function BrowserExternalConnectionRow() {
   }, [])
 
   const testNow = (): void => {
+    const seq = ++probeSeq.current
+    setTestError(null)
     void testRefresh
       .run(() => window.kettu.browser.externalTest())
-      .then((next) => setStatus(next))
-      .catch(() => {})
+      .then((next) => {
+        setStatus(next)
+        if (probeSeq.current === seq) {
+          setTestError(next.connected ? null : next.error)
+        }
+      })
+      .catch((error: unknown) => {
+        if (probeSeq.current === seq) {
+          setTestError(error instanceof Error ? error.message : String(error))
+        }
+      })
   }
 
   const disconnect = async (): Promise<void> => {
+    probeSeq.current += 1
+    setTestError(null)
     await window.kettu.browser.externalDisconnect()
     await refresh()
   }
@@ -286,6 +309,8 @@ export function BrowserExternalConnectionRow() {
   }
 
   const recheckStatus = (): void => {
+    probeSeq.current += 1
+    setTestError(null)
     void recheckRefresh
       .run(() => window.kettu.browser.externalStatus())
       .then((next) => setStatus(next))
@@ -307,6 +332,12 @@ export function BrowserExternalConnectionRow() {
   const rechecking = recheckRefresh.phase === 'turning'
   const connected = status?.connected === true
   const readyPort = status?.port ?? null
+  const errorCode = classifyExternalChromeError(testError)
+  const localizedTestError = testError
+    ? errorCode
+      ? t(`browser.engine.errors.${errorCode}`)
+      : t('browser.engine.errors.unknown', { detail: testError })
+    : null
   const extInstances = status?.extensionInstances ?? []
   const showExtension = mode !== 'autoconnect'
 
@@ -409,29 +440,34 @@ export function BrowserExternalConnectionRow() {
 
             <div className="k-ext-banner" data-connected={connected || undefined}>
               <span className="k-ext-banner__text">
-                {testing ? (
-                  <TurnDots phase="working" />
-                ) : connected ? (
-                  <Icon icon={CheckmarkCircle02Icon} size={15} />
-                ) : (
-                  <Icon icon={InformationCircleIcon} size={15} />
-                )}
-                <span>
-                  {connected
-                    ? t('browser.engine.connectedSummary', {
-                        browser: status.browserName ?? 'Chrome',
-                        version: status.browserVersion ?? '',
-                        port: status.port ?? '',
-                      })
-                    : status?.error
-                      ? status.error
-                      : readyPort !== null
-                        ? t('browser.engine.readySummary', { port: readyPort })
-                        : t('browser.engine.notReadySummary')}
+                <span className="inline-flex h-4.5 shrink-0 items-center" aria-hidden>
+                  {testing ? (
+                    <TurnDots phase="working" />
+                  ) : connected ? (
+                    <Icon icon={CheckmarkCircle02Icon} size={15} />
+                  ) : (
+                    <Icon icon={InformationCircleIcon} size={15} />
+                  )}
+                </span>
+                <span className="min-w-0 leading-normal break-words">
+                  {testing
+                    ? t('browser.engine.testing')
+                    : connected
+                      ? t('browser.engine.connectedSummary', {
+                          browser: status.browserName ?? 'Chrome',
+                          version: status.browserVersion ?? '',
+                          port: status.port ?? '',
+                        })
+                      : localizedTestError
+                        ? localizedTestError
+                        : readyPort !== null
+                          ? t('browser.engine.readySummary', { port: readyPort })
+                          : t('browser.engine.notReadySummary')}
                 </span>
               </span>
               <SetButton
                 variant="secondary"
+                className="shrink-0"
                 loading={rechecking}
                 disabled={testing}
                 onClick={recheckStatus}
@@ -482,8 +518,10 @@ export function BrowserExternalConnectionRow() {
       {mode === 'autoconnect' && <ExtensionDownloadRow variant="autoconnect" />}
 
       <div className="k-ext-card-note">
-        <Icon icon={InformationCircleIcon} size={14} />
-        <span>{t('browser.engine.chromiumNote')}</span>
+        <span className="inline-flex h-4.5 shrink-0 items-center" aria-hidden>
+          <Icon icon={InformationCircleIcon} size={14} />
+        </span>
+        <span className="min-w-0 leading-normal">{t('browser.engine.chromiumNote')}</span>
       </div>
     </>
   )

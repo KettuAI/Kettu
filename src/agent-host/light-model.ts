@@ -42,126 +42,245 @@ export function lightTarget(
   return { agentId, model: { small: setting.mode === 'small', model } }
 }
 
-/** 参与后台轻量隐藏任务筛选的智能体快照信息。 */
+const UNUSABLE_LIGHT_STATES = new Set(['not-installed', 'node-missing', 'node-outdated'])
+
+/** Minimal agent registry surface needed to inspect lightweight task candidates. */
+export interface LightAgentInspector {
+  has(agentId: AgentId): boolean
+  isDisabled?(agentId: AgentId): boolean
+  status?(agentId: AgentId):
+    | {
+        registered?: boolean
+        uninstalled?: boolean
+        hidden?: boolean
+        state?: string
+        version?: string | null
+      }
+    | undefined
+  runtime(agentId: AgentId): HiddenRuntime | null
+}
+
+/** Snapshot of an agent's usability and hidden-session capability for lightweight tasks. */
 export interface LightAgentCandidateInfo {
   agentId: AgentId
-  /** 是否已启用且可用（已添加、未卸载、未隐藏、未禁用、可启动）。 */
+  /** Whether the agent is registered, enabled, installed, visible, and runnable. */
   usable: boolean
-  /** 已知版本号（来自 `--version` 或 `initialize`），未知时为 null。 */
+  /** Known CLI or protocol version (`--version` or `initialize`), or null if unknown. */
   version: string | null
-  /** 若智能体当前已运行，其连接是否支持隐藏会话无痕清理；未运行时为 null。 */
+  /** Runtime hidden-session cleanup capability when running, or null if not started yet. */
   runtimeHiddenSessions: boolean | null
 }
 
-/** 后台轻量隐藏任务目标的静态候选解析结果。 */
+/** Inspects an agent's usability, version, and runtime hidden-session support consistently. */
+export function inspectLightAgent(
+  agents: LightAgentInspector,
+  agentId: AgentId,
+): LightAgentCandidateInfo | null {
+  if (!agents.has(agentId) || agents.isDisabled?.(agentId)) return null
+  const status = agents.status?.(agentId)
+  const usable =
+    status === undefined ||
+    (status.registered !== false &&
+      !status.uninstalled &&
+      !status.hidden &&
+      (status.state === undefined || !UNUSABLE_LIGHT_STATES.has(status.state)))
+  const runtime = agents.runtime(agentId)
+  return {
+    agentId,
+    usable,
+    version: status?.version ?? null,
+    runtimeHiddenSessions: runtime ? runtime.connection.hiddenSessions : null,
+  }
+}
+
+/** Whether a candidate supports opening and removing hidden sessions without leaving history. */
+export function supportsHiddenCandidate(info: LightAgentCandidateInfo): boolean {
+  if (info.runtimeHiddenSessions !== null) return info.runtimeHiddenSessions
+  return answersForOthers(info.agentId, info.version)
+}
+
+/** Why a pinned lightweight model target fell back to another available candidate. */
+export type PinnedLightFallbackReason =
+  'unavailable' | 'unsupported' | 'ensure-ready-failed' | 'model-unavailable'
+
+/** Fallback provenance recorded when a pinned lightweight model could not be used. */
+export interface PinnedLightFallback {
+  agentId: AgentId
+  model: string
+  reason: PinnedLightFallbackReason
+}
+
+/** Formats the original pinned source label when displaying a manual-action fallback attribution. */
+export function formatLightFallbackFrom(
+  fallback: PinnedLightFallback,
+  targetAgentId: AgentId,
+  agentName: (agentId: AgentId) => string,
+): string {
+  const pinnedName = agentName(fallback.agentId)
+  if (fallback.agentId === targetAgentId && fallback.model !== '') {
+    return `${pinnedName} · ${fallback.model}`
+  }
+  return pinnedName
+}
+
+/** Static candidate resolution result for a hidden lightweight task. */
 export type HiddenLightTargetResolution =
   | {
       kind: 'targets'
       targets: LightTarget[]
-      /** 静态预过滤阶段跳过的、已知不支持临时会话无痕清理的可用智能体。 */
+      /** Usable agents skipped statically because they do not support traceless hidden sessions. */
       skippedUnsupported: AgentId[]
+      /** Populated when a pinned target was already skipped statically in favor of fallbacks. */
+      pinnedFallback: PinnedLightFallback | null
     }
-  | { kind: 'pinned-unavailable'; agentId: AgentId }
-  | { kind: 'pinned-unsupported'; agentId: AgentId }
+  | { kind: 'pinned-unavailable'; agentId: AgentId; skippedAgents: AgentId[] }
+  | { kind: 'pinned-unsupported'; agentId: AgentId; skippedAgents: AgentId[] }
   | { kind: 'no-hidden-agent'; skippedAgents: AgentId[] }
   | { kind: 'no-agent' }
 
 export interface ResolveHiddenLightTargetsInput {
   setting: LightModel
-  /** 首选智能体（如默认智能体或最近会话智能体），可为 null。 */
+  /** Preferred agent (e.g. active session's agent or project's default agent), or null. */
   preferredAgentId: AgentId | null
-  /** 首选智能体关联的会话模型（仅当最终命中该首选智能体时沿用）。 */
+  /** Model of the preferred session (reused only when that preferred agent is chosen). */
   preferredModel?: string | null
-  /** 其他按优先级排列的候选智能体列表。 */
+  /** Additional fallback candidate agent IDs in priority order. */
   candidates: readonly AgentId[]
-  /** 查询智能体的可用性、已知版本及运行时隐藏会话清理能力。 */
+  /** Inspects an agent's usability, known version, and runtime hidden-session capability. */
   inspect(agentId: AgentId): LightAgentCandidateInfo | null
 }
 
-function supportsHiddenCandidate(info: LightAgentCandidateInfo): boolean {
-  if (info.runtimeHiddenSessions !== null) return info.runtimeHiddenSessions
-  return answersForOthers(info.agentId, info.version)
-}
-
 /**
- * 为依赖无痕清理隐藏会话的后台轻量任务解析有序候选列表：
- * - `pinned` 模式严格使用用户固定智能体，不静默切换到其他智能体；
- * - 自动模式优先尝试支持无痕清理的首选智能体，跳过不支持的智能体并按序回退到其他可用候选。
+ * Resolves ordered candidates for a hidden lightweight task:
+ * - In `pinned` mode, tries the pinned agent/model first when statically usable and hidden-capable,
+ *   and prepares fallback candidates from `[preferredAgentId, ...candidates]` using `{ mode: 'small' }`
+ *   so an unavailable or broken pinned agent falls back automatically without burning a session's
+ *   expensive primary model tier.
+ * - In automatic modes (`small` / `session`), tries the preferred agent first and skips agents that
+ *   are unavailable or lack traceless hidden-session removal.
  */
 export function resolveHiddenLightTargets(
   input: ResolveHiddenLightTargetsInput,
 ): HiddenLightTargetResolution {
+  const buildFallbackTargets = (
+    excludeAgentId: AgentId | null,
+    fallbackSetting: LightModel,
+  ): { targets: LightTarget[]; skippedUnsupported: AgentId[] } => {
+    const ordered: AgentId[] = []
+    const seen = new Set<AgentId>()
+    const pushUnique = (agentId: AgentId | null): void => {
+      if (agentId === null || agentId === excludeAgentId || seen.has(agentId)) return
+      seen.add(agentId)
+      ordered.push(agentId)
+    }
+    pushUnique(input.preferredAgentId)
+    for (const candidate of input.candidates) pushUnique(candidate)
+
+    const targets: LightTarget[] = []
+    const skippedUnsupported: AgentId[] = []
+    for (const agentId of ordered) {
+      const info = input.inspect(agentId)
+      if (!info || !info.usable) continue
+      if (!supportsHiddenCandidate(info)) {
+        skippedUnsupported.push(agentId)
+        continue
+      }
+      const model = agentId === input.preferredAgentId ? (input.preferredModel ?? null) : null
+      targets.push(lightTarget(fallbackSetting, agentId, model))
+    }
+    return { targets, skippedUnsupported }
+  }
+
   if (input.setting.mode === 'pinned') {
     const { agentId, model } = input.setting
     const info = input.inspect(agentId)
+    // Prefer the lightweight/small model tier whenever falling back away from a pinned light model.
+    const fallbackSetting: LightModel = { mode: 'small' }
+
     if (!info || !info.usable) {
-      return { kind: 'pinned-unavailable', agentId }
+      const fallback = buildFallbackTargets(agentId, fallbackSetting)
+      if (fallback.targets.length > 0) {
+        return {
+          kind: 'targets',
+          targets: fallback.targets,
+          skippedUnsupported: fallback.skippedUnsupported,
+          pinnedFallback: { agentId, model, reason: 'unavailable' },
+        }
+      }
+      return { kind: 'pinned-unavailable', agentId, skippedAgents: fallback.skippedUnsupported }
     }
+
     if (!supportsHiddenCandidate(info)) {
-      return { kind: 'pinned-unsupported', agentId }
+      const fallback = buildFallbackTargets(agentId, fallbackSetting)
+      const skippedUnsupported = [...new Set([agentId, ...fallback.skippedUnsupported])]
+      if (fallback.targets.length > 0) {
+        return {
+          kind: 'targets',
+          targets: fallback.targets,
+          skippedUnsupported,
+          pinnedFallback: { agentId, model, reason: 'unsupported' },
+        }
+      }
+      return { kind: 'pinned-unsupported', agentId, skippedAgents: skippedUnsupported }
+    }
+
+    const fallback = buildFallbackTargets(null, fallbackSetting)
+    const fallbackTargets = [...fallback.targets]
+    // Ensure `light.noModel` on the pinned agent can still degrade to that agent's own small model
+    // even when `preferredAgentId` and `candidates` did not include it.
+    if (!fallbackTargets.some((candidate) => candidate.agentId === agentId)) {
+      const samePreferredModel =
+        agentId === input.preferredAgentId ? (input.preferredModel ?? null) : null
+      fallbackTargets.push(lightTarget(fallbackSetting, agentId, samePreferredModel))
     }
     return {
       kind: 'targets',
-      targets: [{ agentId, model: { small: false, model, pinned: true } }],
-      skippedUnsupported: [],
+      targets: [{ agentId, model: { small: false, model, pinned: true } }, ...fallbackTargets],
+      skippedUnsupported: fallback.skippedUnsupported,
+      pinnedFallback: null,
     }
   }
 
-  const ordered: AgentId[] = []
-  const seen = new Set<AgentId>()
-  const pushUnique = (agentId: AgentId | null): void => {
-    if (agentId === null || seen.has(agentId)) return
-    seen.add(agentId)
-    ordered.push(agentId)
-  }
-  pushUnique(input.preferredAgentId)
-  for (const candidate of input.candidates) pushUnique(candidate)
-
-  const targets: LightTarget[] = []
-  const skippedUnsupported: AgentId[] = []
-  for (const agentId of ordered) {
-    const info = input.inspect(agentId)
-    if (!info || !info.usable) continue
-    if (!supportsHiddenCandidate(info)) {
-      skippedUnsupported.push(agentId)
-      continue
+  const resolved = buildFallbackTargets(null, input.setting)
+  if (resolved.targets.length > 0) {
+    return {
+      kind: 'targets',
+      targets: resolved.targets,
+      skippedUnsupported: resolved.skippedUnsupported,
+      pinnedFallback: null,
     }
-    const model = agentId === input.preferredAgentId ? (input.preferredModel ?? null) : null
-    targets.push(lightTarget(input.setting, agentId, model))
   }
-
-  if (targets.length > 0) {
-    return { kind: 'targets', targets, skippedUnsupported }
-  }
-  if (skippedUnsupported.length > 0) {
-    return { kind: 'no-hidden-agent', skippedAgents: skippedUnsupported }
+  if (resolved.skippedUnsupported.length > 0) {
+    return { kind: 'no-hidden-agent', skippedAgents: resolved.skippedUnsupported }
   }
   return { kind: 'no-agent' }
 }
 
-/** 无可用后台轻量目标时的结构化失败类别。 */
+/** Structured failure categories when no lightweight target can run. */
 export type HiddenLightRunFailureKind =
   'no-agent' | 'no-hidden-agent' | 'pinned-unavailable' | 'pinned-unsupported'
 
-/** 表示因缺少支持临时会话无痕清理的智能体而未执行后台轻量任务。 */
+/** Thrown when no usable hidden-session-capable agent is available for a lightweight task. */
 export class HiddenLightTargetError extends Error {
   readonly kind: HiddenLightRunFailureKind
   readonly agentId: AgentId | null
   readonly skippedAgents: readonly AgentId[]
+  override readonly cause: unknown
 
   constructor(
     kind: HiddenLightRunFailureKind,
-    options?: { agentId?: AgentId | null; skippedAgents?: readonly AgentId[] },
+    options?: { agentId?: AgentId | null; skippedAgents?: readonly AgentId[]; cause?: unknown },
   ) {
-    super(kind)
+    super(kind, options?.cause !== undefined ? { cause: options.cause } : undefined)
     this.name = 'HiddenLightTargetError'
     this.kind = kind
     this.agentId = options?.agentId ?? null
     this.skippedAgents = options?.skippedAgents ?? []
+    this.cause = options?.cause
   }
 }
 
-/** 表示选中有效智能体后在准备或执行过程中发生真实失败，并记录实际执行的智能体 ID。 */
+/** Thrown when a selected lightweight agent fails during prompt execution. */
 export class HiddenLightExecutionError extends Error {
   readonly agentId: AgentId
   override readonly cause: unknown
@@ -184,12 +303,19 @@ export interface RunHiddenLightTaskInput<T> extends ResolveHiddenLightTargetsInp
 export interface RunHiddenLightTaskResult<T> {
   target: LightTarget
   value: T
+  /** Non-null when a pinned lightweight model could not be used and fell back to `target`. */
+  fallback: PinnedLightFallback | null
 }
 
 /**
- * 解析并执行依赖临时会话无痕清理的后台轻量任务：
- * 自动模式下若候选在启动初始化后才确认不支持无痕清理（例如旧版 Antigravity），
- * 会记录日志并继续回退尝试下一个候选；若全部候选均不支持，则抛出 `HiddenLightTargetError`。
+ * Resolves and runs a hidden lightweight task with unified fallback handling:
+ * - If a pinned target is statically unavailable, lacks hidden-session removal, fails
+ *   `ensureReady`, or no longer offers its pinned model (`light.noModel`), logs a warning and
+ *   falls back through the ordered small-model candidates.
+ * - In automatic mode, candidates that fail `ensureReady` or lack hidden-session removal at
+ *   runtime also fall through to the next candidate.
+ * - Throws `HiddenLightTargetError` when no usable lightweight target succeeds, or
+ *   `HiddenLightExecutionError` when a started candidate fails while running the prompt itself.
  */
 export async function runHiddenLightTask<T>(
   input: RunHiddenLightTaskInput<T>,
@@ -204,43 +330,117 @@ export async function runHiddenLightTask<T>(
     })
   }
   if (resolved.kind === 'pinned-unavailable') {
-    throw new HiddenLightTargetError('pinned-unavailable', { agentId: resolved.agentId })
+    throw new HiddenLightTargetError('pinned-unavailable', {
+      agentId: resolved.agentId,
+      skippedAgents: resolved.skippedAgents,
+    })
   }
   if (resolved.kind === 'pinned-unsupported') {
-    throw new HiddenLightTargetError('pinned-unsupported', { agentId: resolved.agentId })
+    throw new HiddenLightTargetError('pinned-unsupported', {
+      agentId: resolved.agentId,
+      skippedAgents: resolved.skippedAgents,
+    })
   }
 
-  const isPinned = input.setting.mode === 'pinned'
+  let fallback: PinnedLightFallback | null = resolved.pinnedFallback
+  if (fallback !== null) {
+    const pinnedName = input.agentName(fallback.agentId)
+    input.log(
+      fallback.reason === 'unsupported'
+        ? `${pinnedName}: pinned lightweight model does not support traceless hidden sessions; falling back to another lightweight agent`
+        : `${pinnedName}: pinned lightweight model is unavailable; falling back to another lightweight agent`,
+    )
+  }
+
+  const failedAgents = new Set<AgentId>()
   const skippedRuntime: AgentId[] = []
+  let firstEnsureError: { agentId: AgentId; error: unknown } | null = null
+  let pinnedEnsureError: { agentId: AgentId; error: unknown } | null = null
+  let pinnedUnsupportedRuntime = false
+  let pinnedModelError: { agentId: AgentId; error: unknown } | null = null
 
   for (const target of resolved.targets) {
+    if (failedAgents.has(target.agentId)) continue
+    const isPinnedTarget = target.model.pinned === true
     let runtime: HiddenRuntime
     try {
       runtime = await input.ensureReady(target.agentId)
     } catch (error) {
-      throw new HiddenLightExecutionError(target.agentId, error)
-    }
-    if (!runtime.connection.hiddenSessions) {
-      if (isPinned) {
-        throw new HiddenLightTargetError('pinned-unsupported', { agentId: target.agentId })
+      failedAgents.add(target.agentId)
+      if (!firstEnsureError) firstEnsureError = { agentId: target.agentId, error }
+      const detail = error instanceof Error ? error.message : String(error)
+      if (isPinnedTarget) {
+        pinnedEnsureError = { agentId: target.agentId, error }
+        fallback = {
+          agentId: target.agentId,
+          model: target.model.model ?? '',
+          reason: 'ensure-ready-failed',
+        }
+        input.log(
+          `${input.agentName(target.agentId)}: pinned lightweight model could not be started (${detail}); falling back to another lightweight agent`,
+        )
+      } else {
+        input.log(
+          `${input.agentName(target.agentId)}: lightweight agent could not be started (${detail}); trying next lightweight agent`,
+        )
       }
-      skippedRuntime.push(target.agentId)
-      input.log(
-        `${input.agentName(target.agentId)}: hidden sessions cannot be removed without a trace at runtime; trying next lightweight agent`,
-      )
       continue
     }
+
+    if (!runtime.connection.hiddenSessions) {
+      failedAgents.add(target.agentId)
+      skippedRuntime.push(target.agentId)
+      if (isPinnedTarget) {
+        pinnedUnsupportedRuntime = true
+        fallback = {
+          agentId: target.agentId,
+          model: target.model.model ?? '',
+          reason: 'unsupported',
+        }
+        input.log(
+          `${input.agentName(target.agentId)}: pinned lightweight model cannot remove hidden sessions without a trace at runtime; falling back to another lightweight agent`,
+        )
+      } else {
+        input.log(
+          `${input.agentName(target.agentId)}: hidden sessions cannot be removed without a trace at runtime; trying next lightweight agent`,
+        )
+      }
+      continue
+    }
+
     try {
       const value = await input.run(runtime, target)
-      return { target, value }
+      return { target, value, fallback }
     } catch (error) {
       if (error instanceof LocalizedError && error.key === 'light.noRemoval') {
-        if (isPinned) {
-          throw new HiddenLightTargetError('pinned-unsupported', { agentId: target.agentId })
-        }
+        failedAgents.add(target.agentId)
         skippedRuntime.push(target.agentId)
+        if (isPinnedTarget) {
+          pinnedUnsupportedRuntime = true
+          fallback = {
+            agentId: target.agentId,
+            model: target.model.model ?? '',
+            reason: 'unsupported',
+          }
+          input.log(
+            `${input.agentName(target.agentId)}: pinned lightweight model does not support hidden session removal; falling back to another lightweight agent`,
+          )
+        } else {
+          input.log(
+            `${input.agentName(target.agentId)}: hidden session removal unsupported; trying next lightweight agent`,
+          )
+        }
+        continue
+      }
+      if (isPinnedTarget && error instanceof LocalizedError && error.key === 'light.noModel') {
+        pinnedModelError = { agentId: target.agentId, error }
+        fallback = {
+          agentId: target.agentId,
+          model: target.model.model ?? '',
+          reason: 'model-unavailable',
+        }
         input.log(
-          `${input.agentName(target.agentId)}: hidden session removal unsupported; trying next lightweight agent`,
+          `${input.agentName(target.agentId)}: pinned lightweight model "${target.model.model ?? ''}" is unavailable; falling back to another lightweight model`,
         )
         continue
       }
@@ -249,46 +449,101 @@ export async function runHiddenLightTask<T>(
   }
 
   const skippedAgents = [...new Set([...resolved.skippedUnsupported, ...skippedRuntime])]
+  if (input.setting.mode === 'pinned') {
+    if (pinnedEnsureError) {
+      throw new HiddenLightTargetError('pinned-unavailable', {
+        agentId: input.setting.agentId,
+        skippedAgents,
+        cause: pinnedEnsureError.error,
+      })
+    }
+    if (pinnedUnsupportedRuntime || resolved.pinnedFallback?.reason === 'unsupported') {
+      throw new HiddenLightTargetError('pinned-unsupported', {
+        agentId: input.setting.agentId,
+        skippedAgents,
+      })
+    }
+    if (resolved.pinnedFallback?.reason === 'unavailable') {
+      throw new HiddenLightTargetError('pinned-unavailable', {
+        agentId: input.setting.agentId,
+        skippedAgents,
+      })
+    }
+    if (pinnedModelError) {
+      throw new HiddenLightTargetError('pinned-unavailable', {
+        agentId: input.setting.agentId,
+        skippedAgents,
+        cause: pinnedModelError.error,
+      })
+    }
+  }
+  if (firstEnsureError) {
+    throw new HiddenLightExecutionError(firstEnsureError.agentId, firstEnsureError.error)
+  }
   throw new HiddenLightTargetError('no-hidden-agent', { skippedAgents })
 }
 
-/** 各类后台轻量任务缺少支持智能体时对应的本地化文案键集合。 */
+/** Localized error keys for lightweight tasks when no usable agent can run them. */
 export interface HiddenLightErrorKeys {
   noAgent: HostKey
   singleNoHidden: HostKey
   noHiddenAgent: HostKey
   pinnedNoHidden: HostKey
   pinnedUnavailable: HostKey
+  pinnedUnavailableReason: HostKey
 }
 
-/** Git 提交信息生成缺少支持临时会话无痕清理的智能体时对应的文案键集合。 */
+/** Localized error keys for Git commit message generation. */
 export const COMMIT_MESSAGE_ERROR_KEYS: HiddenLightErrorKeys = {
   noAgent: 'git.commitMessageNoAgent',
   singleNoHidden: 'git.commitMessageSingleNoHidden',
   noHiddenAgent: 'git.commitMessageNoHiddenAgent',
   pinnedNoHidden: 'git.commitMessagePinnedNoHidden',
   pinnedUnavailable: 'git.commitMessagePinnedUnavailable',
+  pinnedUnavailableReason: 'git.commitMessagePinnedUnavailableReason',
 }
 
-/** PR 草稿生成缺少支持临时会话无痕清理的智能体时对应的文案键集合。 */
+/** Localized error keys for Git pull request drafting. */
 export const PULL_REQUEST_DRAFT_ERROR_KEYS: HiddenLightErrorKeys = {
   noAgent: 'git.draftNoAgent',
   singleNoHidden: 'git.draftSingleNoHidden',
   noHiddenAgent: 'git.draftNoHiddenAgent',
   pinnedNoHidden: 'git.draftPinnedNoHidden',
   pinnedUnavailable: 'git.draftPinnedUnavailable',
+  pinnedUnavailableReason: 'git.draftPinnedUnavailableReason',
 }
 
-/** 问题报告起草缺少支持临时会话无痕清理的智能体时对应的文案键集合。 */
+/** Localized error keys for problem report drafting. */
 export const REPORT_DRAFT_ERROR_KEYS: HiddenLightErrorKeys = {
   noAgent: 'report.draftNoAgent',
   singleNoHidden: 'report.draftSingleNoHidden',
   noHiddenAgent: 'report.draftNoHiddenAgent',
   pinnedNoHidden: 'report.draftPinnedNoHidden',
   pinnedUnavailable: 'report.draftPinnedUnavailable',
+  pinnedUnavailableReason: 'report.draftPinnedUnavailableReason',
 }
 
-/** 将 `HiddenLightTargetError` 转换为面向用户的清晰、无误导本地化提示文案。 */
+/** Localized error keys for thinking summary translation. */
+export const THOUGHT_TRANSLATION_ERROR_KEYS: HiddenLightErrorKeys = {
+  noAgent: 'thought.translateNoAgent',
+  singleNoHidden: 'thought.translateSingleNoHidden',
+  noHiddenAgent: 'thought.translateNoHiddenAgent',
+  pinnedNoHidden: 'thought.translatePinnedNoHidden',
+  pinnedUnavailable: 'thought.translatePinnedUnavailable',
+  pinnedUnavailableReason: 'thought.translatePinnedUnavailableReason',
+}
+
+/** Localized error keys for manual session title regeneration. */
+export const SESSION_TITLE_ERROR_KEYS: HiddenLightErrorKeys = {
+  noAgent: 'session.title.noAgent',
+  singleNoHidden: 'session.title.singleNoHidden',
+  noHiddenAgent: 'session.title.noHiddenAgent',
+  pinnedNoHidden: 'session.title.pinnedNoHidden',
+  pinnedUnavailable: 'session.title.pinnedUnavailable',
+  pinnedUnavailableReason: 'session.title.pinnedUnavailableReason',
+}
+
+/** Formats a `HiddenLightTargetError` into a localized user-facing message pointing to Settings. */
 export function formatHiddenLightTargetError(
   error: HiddenLightTargetError,
   keys: HiddenLightErrorKeys,
@@ -297,11 +552,25 @@ export function formatHiddenLightTargetError(
   switch (error.kind) {
     case 'no-agent':
       return translate({ key: keys.noAgent })
-    case 'pinned-unavailable':
+    case 'pinned-unavailable': {
+      const agent = error.agentId ? agentName(error.agentId) : ''
+      const reason =
+        error.cause === undefined
+          ? ''
+          : error.cause instanceof Error
+            ? error.cause.message
+            : String(error.cause)
+      if (reason.trim() !== '') {
+        return translate({
+          key: keys.pinnedUnavailableReason,
+          params: { agent, reason },
+        })
+      }
       return translate({
         key: keys.pinnedUnavailable,
-        params: { agent: error.agentId ? agentName(error.agentId) : '' },
+        params: { agent },
       })
+    }
     case 'pinned-unsupported':
       return translate({
         key: keys.pinnedNoHidden,

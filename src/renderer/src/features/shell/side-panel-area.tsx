@@ -11,6 +11,8 @@ import {
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from 'react'
+import { SidebarRightIcon } from '@hugeicons/core-free-icons'
+import { useTranslation } from 'react-i18next'
 import {
   useDefaultLayout,
   useGroupRef,
@@ -50,6 +52,8 @@ import { useTerminalAllowed } from '@renderer/stores/hosts'
 import { prefersReducedMotion } from '@renderer/stores/settings'
 import {
   botOfPanel,
+  isNewSessionPanel,
+  newSessionPanelHost,
   panelBrowserSession,
   panelSession,
   shownDoc,
@@ -81,6 +85,8 @@ import {
   readTranslateX,
   SIDE_PANEL_GLIDE_MS,
 } from './side-panel-glide'
+import { PaneBody, PaneEmpty, PaneIcon } from './panel-button'
+import { SURFACE_ICON } from './surface-rows'
 import { SurfacesPane, SurfaceTabs } from './surface-tabs'
 
 const FilesPanel = lazy(() => import('@renderer/features/files/files-panel'))
@@ -133,7 +139,7 @@ const CONTENT_ROOM = 560
  */
 function usePaneGlide(
   panel: string | null,
-  projectPath: string,
+  projectPath: string | null,
   pane: SidePane | undefined,
   placement: TerminalPlacement,
   maximized: boolean,
@@ -145,7 +151,12 @@ function usePaneGlide(
   }))
   const currentHeldPanel = state.glide.heldPanel
   const currentHeldProjectPath = currentHeldPanel === panel ? projectPath : state.projectPath
-  const heldRemote = hostOfPath(currentHeldProjectPath) !== null
+  const heldRemote =
+    currentHeldProjectPath !== null
+      ? hostOfPath(currentHeldProjectPath) !== null
+      : currentHeldPanel !== null &&
+        isNewSessionPanel(currentHeldPanel) &&
+        newSessionPanelHost(currentHeldPanel) !== null
   const heldTerminalAllowed = useTerminalAllowed(currentHeldProjectPath)
   const heldSessionId = currentHeldPanel ? panelSession(currentHeldPanel) : null
   const heldBotMain = useSessionsStore(
@@ -217,8 +228,8 @@ export function SidePanelArea({
   focusedPanel,
   children,
 }: {
-  projectPath: string
-  /** Null at New session with No project, which has no side panel. */
+  projectPath: string | null
+  /** Active side panel key (session id, task/bot panel, or New session draft panel). */
   panel: string | null
   /** Focused pane's working folder when different from a retained split side panel's folder. */
   focusedProjectPath?: string | null
@@ -227,8 +238,11 @@ export function SidePanelArea({
   children: ReactNode
 }) {
   const dockPanel = focusedPanel !== undefined ? focusedPanel : panel
-  const dockProjectPath = focusedProjectPath ?? projectPath
-  const remote = hostOfPath(projectPath) !== null
+  const dockProjectPath = focusedProjectPath !== undefined ? focusedProjectPath : projectPath
+  const remote =
+    projectPath !== null
+      ? hostOfPath(projectPath) !== null
+      : panel !== null && isNewSessionPanel(panel) && newSessionPanelHost(panel) !== null
   const terminal = useTerminalAllowed(projectPath)
   const dockTerminal = useTerminalAllowed(dockProjectPath)
   useEffect(() => {
@@ -259,6 +273,7 @@ export function SidePanelArea({
     (s) =>
       placement === 'bottom' &&
       !!dockPanel &&
+      !!dockProjectPath &&
       dockTerminal &&
       s.bottomTerminalOpen[dockPanel] === true,
   )
@@ -727,16 +742,18 @@ export function SidePanelArea({
       onAppEvent((event) => {
         const resolveTarget = (requested?: string | null) => {
           if (requested) {
-            if (requested === dockPanel && dockTerminal) {
+            if (requested === dockPanel && dockTerminal && dockProjectPath) {
               return { panel: dockPanel, projectPath: dockProjectPath }
             }
-            if (requested === panel && terminal) {
+            if (requested === panel && terminal && projectPath) {
               return { panel, projectPath }
             }
             return null
           }
-          if (dockPanel && dockTerminal) return { panel: dockPanel, projectPath: dockProjectPath }
-          if (panel && terminal) return { panel, projectPath }
+          if (dockPanel && dockTerminal && dockProjectPath) {
+            return { panel: dockPanel, projectPath: dockProjectPath }
+          }
+          if (panel && terminal && projectPath) return { panel, projectPath }
           return null
         }
 
@@ -811,7 +828,7 @@ export function SidePanelArea({
           <OverlayBoundaryContext value={held && !maximized && !folded ? mainCol : null}>
             <div className="kp-main-col__body">{children}</div>
           </OverlayBoundaryContext>
-          {bottomOpen && dockPanel && (
+          {bottomOpen && dockPanel && dockProjectPath && (
             <TerminalBottomDock
               panel={dockPanel}
               projectPath={dockProjectPath}
@@ -866,33 +883,77 @@ export function SidePanelArea({
                       maximized={maximized}
                     />
                     {held === 'terminal' ? (
-                      <TerminalPanel projectPath={renderProjectPath} panel={renderPanel} />
+                      renderProjectPath ? (
+                        <TerminalPanel projectPath={renderProjectPath} panel={renderPanel} />
+                      ) : (
+                        <UnavailablePane kind="terminal" reason="noProject" />
+                      )
                     ) : (
                       <Suspense fallback={<div className="min-h-0 flex-1" />}>
                         {held === 'files' || held === 'file' ? (
-                          <FilesPanel projectPath={renderProjectPath} panel={renderPanel} />
+                          renderProjectPath ? (
+                            <FilesPanel projectPath={renderProjectPath} panel={renderPanel} />
+                          ) : (
+                            <UnavailablePane kind="files" reason="noProject" />
+                          )
                         ) : held === 'diff' ? (
-                          <DocPane projectPath={renderProjectPath} panel={renderPanel} />
+                          renderProjectPath ? (
+                            <DocPane projectPath={renderProjectPath} panel={renderPanel} />
+                          ) : (
+                            <UnavailablePane kind="files" reason="noProject" />
+                          )
                         ) : held === 'git' ? (
-                          <GitPane panel={renderPanel} projectPath={renderProjectPath} />
+                          renderProjectPath ? (
+                            <GitPane panel={renderPanel} projectPath={renderProjectPath} />
+                          ) : (
+                            <UnavailablePane kind="git" reason="noProject" />
+                          )
                         ) : held === 'gitGraph' ? (
-                          <BranchGraphPane panel={renderPanel} projectPath={renderProjectPath} />
+                          renderProjectPath ? (
+                            <BranchGraphPane panel={renderPanel} projectPath={renderProjectPath} />
+                          ) : (
+                            <UnavailablePane kind="gitGraph" reason="noProject" />
+                          )
                         ) : held === 'browser' ? (
                           <BrowserPane panel={renderPanel} maximized={maximized} />
                         ) : held === 'devices' ? (
-                          <DevicesPane panel={renderPanel} />
+                          panelSession(renderPanel) ? (
+                            <DevicesPane panel={renderPanel} />
+                          ) : (
+                            <UnavailablePane kind="devices" reason="firstMessage" />
+                          )
                         ) : held === 'surfaces' ? (
                           <SurfacesPane panel={renderPanel} projectPath={renderProjectPath} />
                         ) : held === 'computer' ? (
-                          <ComputerPane panel={renderPanel} />
+                          panelSession(renderPanel) ? (
+                            <ComputerPane panel={renderPanel} />
+                          ) : (
+                            <UnavailablePane kind="computer" reason="firstMessage" />
+                          )
                         ) : held === 'requests' ? (
-                          <RequestsPane key={renderPanel} panel={renderPanel} />
+                          panelSession(renderPanel) ? (
+                            <RequestsPane key={renderPanel} panel={renderPanel} />
+                          ) : (
+                            <UnavailablePane kind="requests" reason="firstMessage" />
+                          )
                         ) : held === 'board' ? (
-                          <BoardPane sessionId={renderPanel} />
+                          panelSession(renderPanel) || renderProjectPath ? (
+                            <BoardPane sessionId={renderPanel} projectPath={renderProjectPath} />
+                          ) : (
+                            <UnavailablePane kind="board" reason="noProject" />
+                          )
                         ) : held === 'swarm' ? (
-                          <SwarmPane panel={renderPanel} maximized={maximized} />
+                          panelSession(renderPanel) ? (
+                            <SwarmPane panel={renderPanel} maximized={maximized} />
+                          ) : (
+                            <UnavailablePane kind="swarm" reason="firstMessage" />
+                          )
                         ) : held === 'sideChat' ? (
-                          <SideChatPane key={renderPanel} sessionId={renderPanel} />
+                          panelSession(renderPanel) ? (
+                            <SideChatPane key={renderPanel} sessionId={renderPanel} />
+                          ) : (
+                            <UnavailablePane kind="sideChat" reason="firstMessage" />
+                          )
                         ) : held === 'artifacts' ? (
                           <ArtifactsListPane panel={renderPanel} projectPath={renderProjectPath} />
                         ) : held === 'plugin' ? (
@@ -928,5 +989,37 @@ export function SidePanelArea({
         </>
       )}
     </ResizablePanelGroup>
+  )
+}
+
+/** Fallback empty state when a side pane requires a selected project or an active session. */
+function UnavailablePane({
+  kind,
+  reason,
+}: {
+  kind: SidePane
+  reason: 'noProject' | 'firstMessage'
+}) {
+  const { t } = useTranslation('shell')
+  const icon =
+    kind in SURFACE_ICON ? SURFACE_ICON[kind as keyof typeof SURFACE_ICON] : SidebarRightIcon
+  return (
+    <PaneBody>
+      <div className="kp-body">
+        <PaneEmpty
+          icon={<PaneIcon icon={icon} size={20} />}
+          title={t(
+            reason === 'noProject'
+              ? 'surfaces.unavailable.noProjectTitle'
+              : 'surfaces.unavailable.firstMessageTitle',
+          )}
+          text={t(
+            reason === 'noProject'
+              ? 'surfaces.unavailable.noProjectText'
+              : 'surfaces.unavailable.firstMessageText',
+          )}
+        />
+      </div>
+    </PaneBody>
   )
 }

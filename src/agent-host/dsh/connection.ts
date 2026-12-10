@@ -750,7 +750,8 @@ export class DshConnection implements AgentConnection {
       persisted,
       model: '',
       effort: null,
-      preset: DEFAULT_PRESET,
+      preset:
+        options.fullAccess === true && !options.hidden ? 'danger-full-access' : DEFAULT_PRESET,
       plan: false,
       turn: null,
       cancelling: false,

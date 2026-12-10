@@ -1,7 +1,7 @@
 // The sentences the popover's hand-off buttons put in the session's composer.
 
 import type { TFunction } from 'i18next'
-import type { ChangedFile, GitStatus, PullRequest } from '@shared/git'
+import { isMergeRequest, type ChangedFile, type GitStatus, type PullRequest } from '@shared/git'
 import { failingRuns, type NextAction } from './next-step'
 
 /** One sentence for the session's composer; the user reads it, changes it and sends it. */
@@ -16,10 +16,14 @@ export function handOffText(
   switch (action) {
     case 'handOffFix': {
       if (!pr) return null
+      const mr = isMergeRequest(pr)
       const names = failingRuns(pr)
       return names.length > 1
-        ? t('handOff.fixMany', { number: pr.number, checks: names.slice(0, 4).join(', ') })
-        : t('handOff.fix', { number: pr.number, check: names[0] ?? '' })
+        ? t(mr ? 'handOff.fixManyMr' : 'handOff.fixMany', {
+            number: pr.number,
+            checks: names.slice(0, 4).join(', '),
+          })
+        : t(mr ? 'handOff.fixMr' : 'handOff.fix', { number: pr.number, check: names[0] ?? '' })
     }
     case 'handOffConflicts': {
       const conflicted = (files ?? []).filter((file) => file.status === 'conflicted')

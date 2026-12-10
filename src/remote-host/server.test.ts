@@ -113,7 +113,10 @@ async function setup(
   discovery.setEnabled(true)
   // What reached the agent host, and whether its port was closed.
   const forwarded: unknown[] = []
-  const agentPorts: { closed: boolean }[] = []
+  const agentPorts: {
+    closed: boolean
+    device: Parameters<RemoteServerOptions['openAgentPort']>[0]
+  }[] = []
   let changes = 0
   const relayKey = await importRelayKey(await newRelaySeed())
   const relayId = await relayHostId(relayKey.publicKey)
@@ -150,7 +153,7 @@ async function setup(
     openAgentPort: async (device) => {
       if (options.agentDown) return null
       const [remoteEnd, agentEnd] = memoryPorts()
-      const record = { closed: false }
+      const record = { closed: false, device }
       agentPorts.push(record)
       agentEnd.onClose(() => (record.closed = true))
       if (agent) {
@@ -299,6 +302,7 @@ describe('a paired device', () => {
         'bytes',
         'load',
         'tool-output-append',
+        'structured-diff',
         'session-list-delta',
         'session-scope',
         'response-stream',
@@ -384,6 +388,27 @@ describe('a paired device', () => {
       size: null,
     })
     expect(attached.uri).toMatch(/^file:\/\/.*\/$/)
+    expect(await device.port.request('projects.list', undefined)).toEqual([])
+    await device.port.request('attachments.remove', { id: attached.id })
+  })
+
+  it('allows paired devices to attach an outside host file without modifying projects', async () => {
+    const t = await setup({ withAgent: true })
+    const device = await t.connect()
+    await device.first
+    const outside = await tempFolder('kettu-remote-attach-file-')
+    const file = path.join(outside, 'reference.md')
+    await writeFile(file, '# Outside reference\n', 'utf8')
+    const attached = await device.port.request('attachments.add', {
+      source: { filePath: file },
+      thumb: null,
+    })
+    expect(attached).toMatchObject({
+      type: 'file',
+      name: 'reference.md',
+      mimeType: 'text/markdown',
+    })
+    expect(attached.uri).toMatch(/^file:\/\/.*\/reference\.md$/)
     expect(await device.port.request('projects.list', undefined)).toEqual([])
     await device.port.request('attachments.remove', { id: attached.id })
   })
@@ -531,6 +556,7 @@ describe("a device's notifications", () => {
         'bytes',
         'load',
         'tool-output-append',
+        'structured-diff',
         'session-list-delta',
         'session-scope',
         'response-stream',
@@ -573,6 +599,7 @@ describe("a device's notifications", () => {
         'bytes',
         'load',
         'tool-output-append',
+        'structured-diff',
         'session-list-delta',
         'session-scope',
         'response-stream',
@@ -592,6 +619,7 @@ describe("a device's notifications", () => {
         'bytes',
         'load',
         'tool-output-append',
+        'structured-diff',
         'session-list-delta',
         'session-scope',
         'response-stream',
@@ -1461,6 +1489,33 @@ describe('pairing with a device of the account', () => {
     expect(messages).toEqual([{ type: 'closing', reason: 'rejected' }])
     expect(t.devices.list()).toHaveLength(1)
   })
+
+  it('lets the same approver correct the device name before confirmation while still rejecting other approvers', async () => {
+    const t = await setup()
+    const laptopKey = await generateKeyPair()
+    const exchange = await deviceDiscovery(await t.discover(laptopKey))
+    if (!('code' in exchange)) throw new Error('The host refused the exchange')
+    const messages = heard(exchange.channel)
+    await exchange.channel.send(LAPTOP_HELLO)
+    await expect.poll(() => t.discoveryEvents.length).toBe(1)
+
+    expect(t.discovery.answer(1, true, 'Mistyped laptop')).toBe(true)
+    // Another device or a rejection after owner approval still does not override the first answer.
+    expect(t.discovery.answer(1, true, 'Other device name', 'Phone')).toBe(false)
+    expect(t.discovery.answer(1, false, '')).toBe(false)
+    // Re-running `kettu requests add <name>` from the host updates the pending name.
+    expect(t.discovery.answer(1, true, 'Corrected laptop')).toBe(true)
+
+    await exchange.channel.send({ type: 'pair-confirm' })
+    const id = await deviceId(laptopKey.publicKey)
+    await expect
+      .poll(() => messages[0])
+      .toMatchObject({
+        type: 'welcome',
+        device: { id, name: 'Corrected laptop' },
+      })
+    expect(t.devices.get(id)?.name).toBe('Corrected laptop')
+  })
 })
 
 describe('a device name', () => {
@@ -1488,6 +1543,37 @@ describe('a device name', () => {
     ])
     // A rename does not reach the agent host.
     expect(t.forwarded).toEqual([])
+  })
+
+  it('updates open and resumed sessions when an already-paired device is re-added under a new name', async () => {
+    const t = await setup()
+    const device = await t.connect(undefined, { protocol: { min: 1, max: PROTOCOL_VERSION } })
+    const { resume: token } = (await device.first) as { resume: string }
+
+    const readded = await t.server.addDevice(
+      {
+        publicKey: t.phone.publicKey,
+        name: 'Corrected phone',
+        kind: t.phone.kind,
+        platform: t.phone.platform,
+        model: t.phone.model,
+      },
+      'account',
+    )
+    expect(readded?.name).toBe('Corrected phone')
+    await expect.poll(() => device.notices).toEqual([{ type: 'renamed', name: 'Corrected phone' }])
+
+    // Dropping and resuming the session must carry the updated name, never the stale pre-readd name.
+    device.close()
+    const resumed = await t.connect(undefined, {
+      protocol: { min: 1, max: PROTOCOL_VERSION },
+      resume: { token, received: device.received() },
+    })
+    expect(await resumed.first).toMatchObject({
+      type: 'welcome',
+      resumed: { request: 0 },
+      device: { id: t.phone.id, name: 'Corrected phone' },
+    })
   })
 
   it('stays when the new one is empty once cleaned up', async () => {
@@ -2274,5 +2360,20 @@ describe('control lane file.read and file.archive', () => {
     const zipBuf = Buffer.from(await device.download(archive.bytes.$stream))
     expect(zipBuf.subarray(0, 4)).toEqual(Buffer.from([0x50, 0x4b, 0x03, 0x04]))
     expect(zipBuf.includes(sampleBytes)).toBe(true)
+  })
+})
+
+describe('structured-diff hello negotiation', () => {
+  it('forwards structuredDiff to openAgentPort only when hello advertises structured-diff', async () => {
+    const t = await setup()
+    const legacy = await t.connect(undefined, { features: ['image-refs'] })
+    await legacy.first
+    expect(t.agentPorts[0]!.device.structuredDiff).toBeUndefined()
+    await legacy.close()
+
+    const modern = await t.connect(undefined, { features: ['image-refs', 'structured-diff'] })
+    await modern.first
+    expect(t.agentPorts[1]!.device.structuredDiff).toBe(true)
+    await modern.close()
   })
 })

@@ -1543,7 +1543,7 @@ const OBJECT_ID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/
 function projectWorktreeOf(value: unknown): { worktree?: Partial<ProjectWorktreeSettings> } {
   if (!isRecord(value)) return {}
   const worktree: Partial<ProjectWorktreeSettings> = {}
-  const { branchTemplate, copy, setup, waitForSetup, repositories } = value
+  const { branchTemplate, copy, setup, waitForSetup, repositories, defaultWorkspace } = value
   if (isString(branchTemplate) && branchTemplate.length <= MAX_BRANCH_TEMPLATE) {
     worktree.branchTemplate = branchTemplate
   }
@@ -1567,6 +1567,9 @@ function projectWorktreeOf(value: unknown): { worktree?: Partial<ProjectWorktree
         ),
       ),
     ].slice(0, MAX_WORKTREE_REPOSITORIES)
+  }
+  if (defaultWorkspace === 'local' || defaultWorkspace === 'worktree') {
+    worktree.defaultWorkspace = defaultWorkspace
   }
   return Object.keys(worktree).length > 0 ? { worktree } : {}
 }

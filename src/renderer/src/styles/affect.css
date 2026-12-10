@@ -1046,7 +1046,7 @@
   }
   /* 悬停普通行出现工具按钮时，行尾远端主机轻胶囊与低调 Bot 徽标直接隐去，避免被 50px 渐变遮罩截出残缺左半截。 */
   .ui-as-chat-row[data-has-tools]:is(:hover, :has(:focus-visible), [data-menu])
-    :is(.kettu-host-pill, .kettu-bot-tag, .kettu-project-pin-mark) {
+    :is(.kettu-host-pill, .kettu-bot-tag, .kettu-draft-tag, .kettu-project-pin-mark) {
     opacity: 0;
     transition: none;
   }
@@ -1073,10 +1073,16 @@
   .ui-as-chat-folder__arrow,
   .kettu-host-pill,
   .kettu-bot-tag,
+  .kettu-draft-tag,
   .kettu-bot-section-running,
   .kettu-bot-size-tool,
+  .kettu-projects-sort,
+  .kettu-host-label__state,
   .kettu-project-pin-mark,
   .kettu-side-label__arrow,
+  .kettu-host-label--computer,
+  .kettu-host-sub__btn,
+  .kettu-host-sub__new,
   .kettu-pg-head,
   .kettu-pg-head__arrow,
   .kettu-pg-head__status,
@@ -1096,10 +1102,16 @@
     .ui-as-chat-folder__arrow,
     .kettu-host-pill,
     .kettu-bot-tag,
+    .kettu-draft-tag,
     .kettu-bot-section-running,
     .kettu-bot-size-tool,
+    .kettu-projects-sort,
+    .kettu-host-label__state,
     .kettu-project-pin-mark,
     .kettu-side-label__arrow,
+    .kettu-host-label--computer,
+    .kettu-host-sub__btn,
+    .kettu-host-sub__new,
     .kettu-pg-head,
     .kettu-pg-head__arrow,
     .kettu-pg-head__status,
@@ -1259,11 +1271,181 @@ li[data-row-exit='dust'] > * {
   flex-shrink: 1;
   font-weight: 400;
 }
+.kettu-projects-tools {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+}
+.kettu-projects-sort {
+  flex: none;
+  margin: -4px 0;
+  opacity: 0;
+  transition:
+    opacity var(--duration-fast) ease,
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+.kettu-projects-label:is(:hover, :has(:focus-visible), [data-menu]) .kettu-projects-sort,
+.kettu-host-sub__head:is(:hover, :has(:focus-visible), [data-menu]) .kettu-projects-sort,
+.kettu-projects-sort[data-active] {
+  opacity: 1;
+}
+.kettu-projects-sort[data-active] {
+  color: var(--shell-accent);
+}
+.kettu-projects-sort[data-active]:hover,
+.kettu-projects-sort[data-active][aria-expanded='true'] {
+  background: var(--shell-accent-soft);
+  color: var(--shell-accent);
+}
+/* Multi-host computer header: elevated ink heading with subtle inter-host hairline. */
+.kettu-side-list .kettu-side-hosts > .kettu-host-section + .kettu-host-section {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: var(--hairline) solid var(--border-subtle);
+}
+.kettu-side-hosts > .kettu-host-section[data-dragging] {
+  border-top-color: transparent;
+}
+.ui-as.ui-as .kettu-host-label--computer.ui-as-side__label {
+  padding: 4px 6px;
+  border-radius: 7px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+  transition: background-color var(--duration-fast) ease;
+}
+.ui-as.ui-as .kettu-host-label--computer.ui-as-side__label:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+.kettu-host-label--computer .kettu-host-label__name {
+  color: var(--ink);
+}
+.kettu-host-label__state {
+  display: inline-flex;
+  min-width: 0;
+  flex-shrink: 1;
+  font-size: 11px;
+  font-weight: 450;
+  color: var(--faint);
+}
+.kettu-host-body {
+  display: flex;
+  flex-direction: column;
+}
+.kettu-host-sub {
+  display: flex;
+  flex-direction: column;
+}
+.kettu-host-sub + .kettu-host-sub {
+  margin-top: 6px;
+}
+.kettu-host-sub__head {
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: 24px;
+  padding-right: 4px;
+}
+.kettu-host-sub__btn {
+  display: flex;
+  flex: 1 1 0;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  height: 24px;
+  padding: 0 6px;
+  border-radius: var(--radius-sm);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1;
+  text-align: left;
+  color: var(--faint);
+  transition: color var(--duration-fast) ease;
+}
+button.kettu-host-sub__btn:hover {
+  color: var(--muted);
+}
+.kettu-host-sub__btn--static {
+  cursor: default;
+}
+.kettu-host-sub__title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kettu-host-sub__count {
+  flex: none;
+  font-size: 11px;
+  font-weight: 450;
+  opacity: 0.85;
+}
+.kettu-host-sub__empty {
+  flex: none;
+  font-size: 11px;
+  font-weight: 400;
+  opacity: 0.72;
+}
+.kettu-host-sub__tools {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 1px;
+}
+.kettu-host-sub__tools > .ui-as-chat-row__tool {
+  width: 22px;
+  height: 22px;
+  margin: 0;
+}
+.kettu-host-sub__add {
+  flex: none;
+  color: var(--faint);
+}
+.kettu-host-sub__head:is(:hover, :has(:focus-visible), [data-menu]) .kettu-host-sub__add {
+  color: var(--muted);
+}
+.kettu-host-sub__add:hover {
+  color: var(--ink);
+}
+.kettu-host-sub__new {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 3px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--faint);
+  transition:
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+.kettu-host-sub__head:is(:hover, :has(:focus-visible)) .kettu-host-sub__new {
+  color: var(--muted);
+}
+.kettu-host-sub__new:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+@media (hover: none), (pointer: coarse), (max-width: 719px) {
+  .kettu-projects-sort {
+    opacity: 1;
+  }
+}
 .kettu-host-head {
   margin: 16px 0 4px;
 }
 .kettu-side-list .ui-as-side__group > .kettu-host-head:first-child {
   margin-top: 6px;
+}
+.kettu-host-head.kettu-host-head--computer,
+.kettu-side-list .ui-as-side__group > .kettu-host-head.kettu-host-head--computer:first-child {
+  margin: 0 0 2px;
 }
 .kettu-host-head > .kettu-host-label {
   flex: 1 1 0;
@@ -1273,14 +1455,81 @@ li[data-row-exit='dust'] > * {
   flex: none;
   margin: -4px -2px -4px 0;
 }
+.kettu-locate-session {
+  flex: none;
+  margin: -4px 0;
+  color: var(--faint);
+  transition:
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease,
+    opacity var(--duration-fast) ease;
+}
+.kettu-projects-label:is(:hover, :has(:focus-visible), [data-menu])
+  .kettu-locate-session:not([data-disabled]),
+.kettu-host-sub__head:is(:hover, :has(:focus-visible), [data-menu])
+  .kettu-locate-session--nested:not([data-disabled]) {
+  color: var(--muted);
+}
+.kettu-locate-session:not([data-disabled]):hover {
+  color: var(--ink);
+}
+.kettu-locate-session[data-disabled] {
+  opacity: 0.42;
+  cursor: default;
+}
+.kettu-locate-session[data-disabled]:hover {
+  background: transparent;
+  color: var(--faint);
+}
+/* Subtle compositor-only highlight pulse when revealing or locating a session row. */
+.ui-as-chat-row__link[data-reveal-pulse] {
+  position: relative;
+}
+.ui-as-chat-row__link[data-reveal-pulse]::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background: var(--shell-accent-soft);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--shell-accent) 42%, transparent);
+  opacity: 0;
+  animation: kettu-reveal-pulse 950ms var(--ease-out-quint) both;
+}
+@keyframes kettu-reveal-pulse {
+  0% {
+    opacity: 0;
+  }
+  18% {
+    opacity: 1;
+  }
+  42% {
+    opacity: 0.9;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ui-as-chat-row__link[data-reveal-pulse]::after {
+    animation: none;
+    opacity: 0.85;
+  }
+}
+:root[data-reduce-motion='always'] .ui-as-chat-row__link[data-reveal-pulse]::after {
+  animation: none;
+  opacity: 0.85;
+}
 .kettu-host-head > .kettu-add-project {
   margin-right: 4px;
 }
 /* 折叠侧边栏窄轨下隐藏标题行附加操作与展开子列表。 */
 .ui-as-app[data-collapsed] .kettu-add-project,
+.ui-as-app[data-collapsed] .kettu-locate-session,
+.ui-as-app[data-collapsed] .kettu-projects-sort,
 .ui-as-app[data-collapsed] .kettu-bot-size-tool,
 .ui-as-app[data-collapsed] .kettu-bot-section-running,
-.ui-as-app[data-collapsed] .kettu-host-bots__head,
+.ui-as-app[data-collapsed] .kettu-host-sub__head,
 .ui-as-app[data-collapsed] .kettu-bot-row__expand,
 .ui-as-app[data-collapsed] .kettu-bot-subchats,
 .ui-as-app[data-collapsed] .kettu-pg-head-row,
@@ -1288,11 +1537,21 @@ li[data-row-exit='dust'] > * {
 .ui-as-app[data-collapsed] .kettu-pg-ungroup-drop {
   display: none;
 }
+.ui-as-app[data-collapsed] .kettu-host-sub + .kettu-host-sub {
+  margin-top: 0;
+}
 .ui-as-app[data-collapsed] .kettu-pg-body {
   padding-left: 0;
 }
 .ui-as-app[data-collapsed] .kettu-pg-section + .kettu-pg-section,
-.ui-as-app[data-collapsed] .kettu-pg-ungrouped {
+.ui-as-app[data-collapsed] .kettu-pg-ungrouped,
+.ui-as-app[data-collapsed]
+  .kettu-pg-list[data-sort='activity']
+  > .kettu-pg-section:not(:first-child),
+.ui-as-app[data-collapsed]
+  .kettu-pg-list[data-sort='activity']
+  > .kettu-pg-section
+  + .kettu-pg-project-slot {
   margin-top: 0;
 }
 /* Bots 分区标题栏右侧的行尺寸切换按钮，交互与 Pinned 排序按钮一致：平时隐身，悬停或开菜单时浮现。 */
@@ -1308,7 +1567,8 @@ li[data-row-exit='dust'] > * {
     background-color var(--duration-fast) ease,
     color var(--duration-fast) ease;
 }
-.kettu-host-head:is(:hover, :has(:focus-visible), [data-menu]) .kettu-bot-size-tool {
+.kettu-host-head:is(:hover, :has(:focus-visible), [data-menu]) .kettu-bot-size-tool,
+.kettu-host-sub__head:is(:hover, :has(:focus-visible), [data-menu]) .kettu-bot-size-tool {
   opacity: 1;
 }
 @media (hover: none), (pointer: coarse), (max-width: 719px) {
@@ -1316,18 +1576,10 @@ li[data-row-exit='dust'] > * {
     opacity: 1;
   }
 }
-/* 多主机「全部电脑」视图下每台电脑内嵌套的 Bot 折叠标题：紧凑贴合所属主机，收起后仅占单行。 */
-.kettu-host-head.kettu-host-bots__head {
-  margin: 2px 0 4px;
-}
-.kettu-host-bots__head > .kettu-bot-size-tool:last-child {
-  margin-right: 4px;
-}
-/* Overlay the hover-only size button on fine-pointer desktops so the collapsed running pill aligns
-   flush with the trailing action or right edge instead of leaving a dead 26px gap at rest. */
+/* Overlay the hover-only size button on fine-pointer desktops in single-host Bots header so the
+   collapsed running pill aligns flush with the trailing action instead of leaving a 26px gap. */
 @media (hover: hover) and (pointer: fine) and (min-width: 720px) {
-  .kettu-host-head.kettu-bots-head > .kettu-bot-size-tool,
-  .kettu-host-bots__head > .kettu-bot-size-tool:last-child {
+  .kettu-host-head.kettu-bots-head > .kettu-bot-size-tool {
     position: absolute;
     top: 50%;
     right: 4px;
@@ -1349,10 +1601,6 @@ li[data-row-exit='dust'] > * {
     .kettu-bot-section-running {
     opacity: 0;
   }
-}
-/* 多主机视图下 Bot 与下方项目列表的间隔。 */
-.kettu-bots-split {
-  height: 8px;
 }
 /*
  * Bots in the sidebar: flat two-line rows drawn like session rows. The avatar (sized in
@@ -2144,6 +2392,76 @@ li[data-row-exit='dust'] > * {
   width: 18px;
   height: 18px;
 }
+.kettu-search .ui-cmc__logo:has(.kettu-search-bot-avatar) {
+  overflow: visible;
+}
+.kettu-search .ui-cmc__logo .kettu-search-bot-avatar svg,
+.kettu-search .ui-cmc__logo .kettu-search-bot-avatar img {
+  width: 100%;
+  height: 100%;
+}
+.kettu-search .ui-cmc__logo .kettu-search-bot-avatar img {
+  object-fit: cover;
+}
+/* Scopes bar with an optional trailing filter toggle pinned outside the horizontal tab scroll. */
+.kettu-search .ui-cmc__scopes-bar {
+  display: flex;
+  align-items: center;
+  box-shadow: inset 0 -0.5px 0 var(--ui-cmc-line);
+  margin-bottom: 4px;
+}
+.kettu-search .ui-cmc__scopes-bar > .ui-cmc__scopes {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin-bottom: 0;
+  box-shadow: none;
+}
+.kettu-search .ui-cmc__scopes-end {
+  display: flex;
+  flex: none;
+  align-items: center;
+  padding: 0 8px;
+  border-left: 0.5px solid var(--ui-cmc-line);
+}
+.kettu-search-archived-toggle {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 7px;
+  font-size: 12px;
+  line-height: 16px;
+  white-space: nowrap;
+  color: var(--ui-cmc-muted);
+  transition:
+    background-color 140ms ease,
+    color 140ms ease,
+    box-shadow 140ms ease;
+}
+.kettu-search-archived-toggle:hover {
+  color: var(--ui-cmc-ink);
+  background: var(--bg-hover);
+}
+.kettu-search-archived-toggle[data-active] {
+  color: var(--control-on);
+  background: var(--control-on-tint);
+  box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--control-on) 28%, transparent);
+}
+.kettu-search-archived-toggle[data-active]:hover {
+  background: color-mix(in srgb, var(--control-on) 14%, transparent);
+}
+.kettu-search-archived-toggle:focus-visible {
+  outline: 2px solid var(--focus-ring-color);
+  outline-offset: -2px;
+}
+.kettu-search-empty__archived {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
 /* A row with a second line, the passage a match was found in, grows to hold it. */
 .kettu-search .ui-cmc__item[data-detail] {
   height: auto;
@@ -2632,7 +2950,7 @@ li[data-row-exit='dust'] > * {
   width: 16px;
   height: 16px;
 }
-.kp-head--tabs :is(.kp-head__main, .kp-head__tools) > .kp-tool:hover {
+.kp-head--tabs :is(.kp-head__main, .kp-head__tools) > .kp-tool:hover:not([aria-disabled='true']) {
   background: var(--pane-tab-tool-hover);
   color: var(--pane-tab-ink-active);
 }
@@ -2759,7 +3077,7 @@ li[data-row-exit='dust'] > * {
   line-height: 1;
   font-variant-numeric: tabular-nums;
 }
-.kp-tool:hover {
+.kp-tool:hover:not([aria-disabled='true']) {
   background: color-mix(in srgb, var(--bg-hover) 75%, transparent);
   color: var(--text-primary);
 }
@@ -2821,11 +3139,11 @@ li[data-row-exit='dust'] > * {
     box-shadow var(--duration-fast) var(--ease-standard),
     transform var(--duration-instant) var(--ease-standard);
 }
-[data-media-viewer] .kp-tool:hover {
+[data-media-viewer] .kp-tool:hover:not([aria-disabled='true']) {
   background: var(--bg-selected);
   color: var(--text-primary);
 }
-[data-media-viewer] .kp-tool:active {
+[data-media-viewer] .kp-tool:active:not([aria-disabled='true']) {
   background: color-mix(in srgb, var(--text-primary) 14%, transparent);
   color: var(--text-primary);
   transform: scale(0.92);
@@ -2861,10 +3179,14 @@ li[data-row-exit='dust'] > * {
   transform: none;
   transition: none;
 }
-.kp-tool:disabled,
-.kp-tool[aria-disabled='true'] {
+.kp-tool:disabled {
   opacity: 0.4;
   pointer-events: none;
+}
+/* Keep pointer events on aria-disabled tools so hover tooltips stay reachable. */
+.kp-tool[aria-disabled='true'] {
+  opacity: 0.4;
+  cursor: default;
 }
 .kp-tool:focus-visible,
 .kp-btn:focus-visible,
@@ -2914,6 +3236,7 @@ li[data-row-exit='dust'] > * {
   min-width: 0;
   max-width: 180px;
   height: 28px;
+  overflow: hidden;
   border-radius: 8px;
   font-size: 13px;
   font-weight: 400;
@@ -2926,11 +3249,12 @@ li[data-row-exit='dust'] > * {
     box-shadow 160ms ease;
   animation: kp-stab-in 160ms var(--ease-out-quint);
 }
-/* Long names yield first via --stab-cap; the selected tab keeps its name. */
-.kp-stab:not([data-selected]) {
+/* Long names yield first via --stab-cap; the selected or renaming tab keeps its name. */
+.kp-stab:not([data-selected], [data-editing]) {
   max-width: min(180px, var(--stab-cap, 180px));
 }
 .kp-stabs[data-measuring] .kp-stab {
+  flex: none;
   max-width: 180px;
 }
 .kp-stab:not([data-selected]):not([data-dragging]):not([data-editing]):hover {
@@ -3155,25 +3479,30 @@ li[data-row-exit='dust'] > * {
 
 /* Only icons fit: the others keep their icon, their mark on its corner and no close button on
    hover, so a click anywhere on them still chooses them. */
-.kp-stabs[data-tight]:not([data-measuring]) .kp-stab:not([data-selected]) {
+.kp-stabs[data-tight]:not([data-measuring]) .kp-stab:not([data-selected], [data-editing]) {
   flex: none;
   min-width: 28px;
   max-width: 28px;
 }
-.kp-stabs[data-tight]:not([data-measuring]) .kp-stab:not([data-selected]) .kp-stab__btn {
+.kp-stabs[data-tight]:not([data-measuring])
+  .kp-stab:not([data-selected], [data-editing])
+  .kp-stab__btn {
   justify-content: center;
   padding: 0 6px;
 }
 .kp-stabs[data-tight]:not([data-measuring])
-  .kp-stab:not([data-selected])
+  .kp-stab:not([data-selected], [data-editing])
   :is(.kp-stab__name, .kp-stab__code, .kp-stab__needs, .kp-stab__dot, .kp-stab__x) {
   display: none;
 }
-.kp-stabs[data-tight]:not([data-measuring]) .kp-stab:not([data-selected]) .kp-stab__badge {
+.kp-stabs[data-tight]:not([data-measuring])
+  .kp-stab:not([data-selected], [data-editing])
+  .kp-stab__badge {
   display: block;
 }
-/* The selected tab keeps its name, cut short only when even the icons leave it too little room. */
-.kp-stabs[data-tight]:not([data-measuring]) .kp-stab[data-selected] {
+/* The selected or renaming tab keeps its name, cut short only when even the icons leave it too
+   little room. */
+.kp-stabs[data-tight]:not([data-measuring]) .kp-stab:is([data-selected], [data-editing]) {
   flex: 0 1 auto;
   min-width: 88px;
 }
@@ -9620,6 +9949,11 @@ body[data-composer-menu-open] .kettu-toasts {
   line-height: 1.5;
   color: var(--composer-muted);
 }
+.kettu-cache-notice__actions {
+  display: flex;
+  gap: 2px;
+  margin: 4px 0 -4px -8px;
+}
 /* 主输入框正文（含占位提示）与会话正文统一使用 --thread-prose-size，避免发送前后字号跳变。 */
 .kettu-prompt {
   --prose-size: var(--thread-prose-size, 14px);
@@ -13399,6 +13733,10 @@ body[data-sidebar-sorting] .kettu-bot-row :is(.kettu-bot-row__head, .kettu-bot-r
   flex-direction: column;
 }
 .kettu-pg-section + .kettu-pg-section {
+  margin-top: 4px;
+}
+.kettu-pg-list[data-sort='activity'] > .kettu-pg-section:not(:first-child),
+.kettu-pg-list[data-sort='activity'] > .kettu-pg-section + .kettu-pg-project-slot {
   margin-top: 4px;
 }
 .kettu-pg-section[data-dragging] {

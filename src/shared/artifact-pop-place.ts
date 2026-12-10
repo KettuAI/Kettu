@@ -15,6 +15,36 @@ export type OffscreenEdge = 'top' | 'bottom' | 'left' | 'right'
 
 export type PlacementSide = 'right' | 'left' | 'bottom' | 'top' | 'center' | 'dock'
 
+export type SideCardDock = 'left' | 'right' | 'bottom'
+
+export interface SideCardFootprint {
+  /** Measured bounding rect of the card container in window coordinates. */
+  rect: Rect
+  /** Edge the card is docked to; `'bottom'` does not consume horizontal safe bounds. */
+  side: SideCardDock
+}
+
+export interface SafeXInput {
+  /** Container (`offsetParent`) horizontal bounds in window coordinates. */
+  area: Pick<Rect, 'left' | 'right'> & { width?: number }
+  /** Measured left-side card footprint when mounted and active. */
+  leftCard?: SideCardFootprint | null
+  /** Measured right-side card footprint when mounted and active. */
+  rightCard?: SideCardFootprint | null
+  /**
+   * Shell-declared horizontal chrome insets floating over the stage (`chromeLeft` / `chromeRight`
+   * in `ArtifactShell` under `layout="float"`), zero when beside content or docked at bottom.
+   */
+  chrome?: { left?: number; right?: number } | null
+  /** Minimum margin kept inside each horizontal edge; defaults to `POP_EDGE`. */
+  edge?: number
+}
+
+export interface SafeXBounds {
+  lo: number
+  hi: number
+}
+
 export interface PopPlacementInput {
   /** Anchor bounding rect in container-local coordinates, or null to center in the safe area. */
   anchor: Rect | null
@@ -55,6 +85,46 @@ const MIN_POP_WIDTH = 120
 function clamp(value: number, lo: number, hi: number): number {
   if (hi < lo) return lo
   return Math.min(Math.max(value, lo), hi)
+}
+
+function measuredSideOverlap(
+  area: Pick<Rect, 'left' | 'right'>,
+  card: SideCardFootprint | null | undefined,
+  expectedSide: 'left' | 'right',
+): number {
+  if (!card || card.side !== expectedSide) return 0
+  const { rect } = card
+  if (rect.right <= rect.left || rect.bottom <= rect.top) return 0
+  if (rect.right <= area.left || rect.left >= area.right) return 0
+  return expectedSide === 'left'
+    ? Math.max(0, rect.right - area.left)
+    : Math.max(0, area.right - rect.left)
+}
+
+/**
+ * Computes horizontal safe bounds `[lo, hi]` in container-local coordinates, avoiding side cards
+ * floating over the stage (including cards rendered via `right.body` such as CommentsCard,
+ * HistoryCard, and EditPanel) without subtracting horizontal room when a card docks at the bottom
+ * on narrow viewports (`data-side="bottom"`).
+ */
+export function computeSafeX(input: SafeXInput): SafeXBounds {
+  const edge = input.edge ?? POP_EDGE
+  const areaWidth = input.area.width ?? Math.max(0, input.area.right - input.area.left)
+  const leftBottomDocked = input.leftCard?.side === 'bottom'
+  const rightBottomDocked = input.rightCard?.side === 'bottom'
+
+  const measuredLeft = measuredSideOverlap(input.area, input.leftCard, 'left')
+  const measuredRight = measuredSideOverlap(input.area, input.rightCard, 'right')
+  const chromeLeft = Math.max(0, input.chrome?.left ?? 0)
+  const chromeRight = Math.max(0, input.chrome?.right ?? 0)
+
+  const leftInset = leftBottomDocked ? 0 : Math.max(measuredLeft, chromeLeft)
+  const rightInset = rightBottomDocked ? 0 : Math.max(measuredRight, chromeRight)
+
+  return {
+    lo: edge + leftInset,
+    hi: areaWidth - edge - rightInset,
+  }
 }
 
 /** Returns the bounding rectangle enclosing every rect in `rects`, or null when empty. */
@@ -127,7 +197,7 @@ export function computePopPlacement(input: PopPlacementInput): PopPlacementResul
   if (!anchor) {
     const w = Math.min(popover.width, availWidth)
     return {
-      left: safeX.lo + (roomX - w) / 2,
+      left: safeX.lo + Math.max(0, roomX - w) / 2,
       top: Math.min(80, maxTopWithDock),
       width: w,
       side: 'center',
@@ -159,8 +229,10 @@ export function computePopPlacement(input: PopPlacementInput): PopPlacementResul
     // Keep horizontal alignment continuous with the anchor's exterior preference when docking at top/bottom.
     const preferredHorizontal = (): number => {
       if (!isNarrow) {
-        if (anchor.right + POP_GAP + w <= safeX.hi) return anchor.right + POP_GAP
-        if (anchor.left - POP_GAP - w >= safeX.lo) return anchor.left - POP_GAP - w
+        const rightLeft = Math.max(anchor.right + POP_GAP, safeX.lo)
+        if (rightLeft + w <= safeX.hi) return rightLeft
+        const leftX = Math.min(anchor.left - POP_GAP - w, safeX.hi - w)
+        if (leftX >= safeX.lo) return leftX
       }
       return clamp(anchor.left, dockMinX, dockMaxX)
     }
@@ -224,14 +296,16 @@ export function computePopPlacement(input: PopPlacementInput): PopPlacementResul
   }
 
   const sideTop = clamp(visible.top, minTop, maxTopWithDock)
-  // 1. Prefer right outside the visible highlight box.
-  if (visible.right + POP_GAP + w <= safeX.hi) {
-    return { left: visible.right + POP_GAP, top: sideTop, width: w, side: 'right', offscreen: null }
+  // 1. Prefer right outside the visible highlight box, clamped inside horizontal safe bounds.
+  const rightLeft = Math.max(visible.right + POP_GAP, safeX.lo)
+  if (rightLeft + w <= safeX.hi) {
+    return { left: rightLeft, top: sideTop, width: w, side: 'right', offscreen: null }
   }
-  // 2. Next prefer left outside the visible highlight box.
-  if (visible.left - POP_GAP - w >= safeX.lo) {
+  // 2. Next prefer left outside the visible highlight box, clamped inside horizontal safe bounds.
+  const leftX = Math.min(visible.left - POP_GAP - w, safeX.hi - w)
+  if (leftX >= safeX.lo) {
     return {
-      left: visible.left - POP_GAP - w,
+      left: leftX,
       top: sideTop,
       width: w,
       side: 'left',

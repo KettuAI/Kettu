@@ -15,7 +15,18 @@
     "empty": "会话会显示在这里。",
     "searchField": "搜索…",
     "projects": "项目",
+    "emptyInline": "· 暂无",
+    "openShort": "打开",
     "openProject": "打开项目…",
+    "locateSession": "定位当前会话",
+    "locateSessionUnavailable": {
+      "noSession": "当前没有可定位的会话",
+      "archived": "当前会话已归档",
+      "archivedProject": "当前会话所属项目已归档",
+      "hostFiltered": "当前会话位于当前主机筛选范围之外",
+      "unlisted": "当前会话未在侧边栏项目列表中显示",
+      "notFound": "未在侧边栏中找到当前会话"
+    },
     "resize": "调整侧边栏宽度",
     "openSidebar": "打开侧边栏",
     "hidePage": "从侧边栏隐藏",
@@ -25,11 +36,12 @@
     "hiddenMeta": "已隐藏"
   },
   "search": {
-    "placeholder": "搜索会话、产物、定时任务等",
+    "placeholder": "搜索会话、Bot、需求、产物等",
     "scopes": "搜索范围",
     "scope": {
       "all": "全部",
       "sessions": "会话",
+      "bots": "Bot",
       "tasks": "需求",
       "workflows": "工作流",
       "conversations": "对话",
@@ -41,6 +53,7 @@
     "group": {
       "recent": "最近",
       "session": "会话",
+      "bot": "Bot",
       "task": "需求",
       "workflow": "工作流",
       "conversation": "在对话中",
@@ -70,11 +83,16 @@
     "results_other": "{{count}} 个结果",
     "noMatch": "没有结果匹配“{{query}}”",
     "noConversation": "没有对话提到“{{query}}”",
-    "searchedAll": "搜了会话、对话、产物、定时任务、项目、设置和操作。",
+    "searchedAll": "搜了会话、Bot、需求、对话、产物、定时任务、项目、设置和操作。",
     "searchedScope": "只搜了{{scope}}，按 Tab 搜更多。",
+    "includeArchived": "包含已归档",
+    "archivedTag": "已归档",
+    "tryIncludeArchived": "搜索已归档会话",
+    "archivedMatches_other": "已归档会话中有 {{count}} 条匹配",
     "none": {
       "all": "这里还没有内容。",
       "sessions": "还没有会话。",
+      "bots": "还没有 Bot。",
       "tasks": "还没有需求。",
       "workflows": "还没有工作流。",
       "conversations": "搜索会话里说过的话。",
@@ -96,6 +114,7 @@
     },
     "latest": {
       "sessions": "最近的会话",
+      "bots": "全部 Bot",
       "tasks": "最近的需求",
       "workflows": "工作流",
       "conversations": "对话",
@@ -359,6 +378,7 @@
     "renameTitle": "重命名会话",
     "regenerateTitle": "用 AI 重新生成标题",
     "regeneratingTitle": "正在重新生成标题…",
+    "regenerateTitleFallback": "固定轻量模型 {{from}} 不可用，已临时回退至 {{agent}} 重新生成标题",
     "newSubSession": "新建子会话",
     "subagents": "子智能体",
     "delete": "删除",
@@ -380,6 +400,8 @@
     "pullRequests": "PR",
     "showIn": "在{{name}}中显示",
     "archive": "归档",
+    "archiveBotWorkRunningHint": "需先停止",
+    "archiveBotWorkRunningTooltip": "请先停止这段正在运行的 Bot 工作会话，再进行归档。",
     "archived": "已归档“{{title}}”",
     "undo": "撤销",
     "openInSplit": "在分屏中打开",
@@ -444,7 +466,9 @@
     "swarmUntitled": "未命名 Swarm",
     "swarmTooltip": "{{title}} · {{active}}/{{total}} 活跃 · {{posts}} 条留言",
     "botBadgeFallback": "Bot",
-    "botWorkTooltip": "由 {{bot}} 执行"
+    "botWorkTooltip": "由 {{bot}} 执行",
+    "draft": "草稿",
+    "draftTooltip": "有未发送的草稿"
   },
   "export": {
     "menu": "导出对话…",
@@ -549,13 +573,15 @@
     "interrupted_other": "{{count}} 个会话已中断",
     "starting_other": "{{count}} 个会话正在启动",
     "unread_other": "{{count}} 个会话有未读回复",
+    "draft_other": "{{count}} 个会话有未发送草稿",
     "short": {
       "waiting_other": "{{count}} 个等待确认",
       "failed_other": "{{count}} 个出错",
       "running_other": "{{count}} 个运行中",
       "interrupted_other": "{{count}} 个已中断",
       "starting_other": "{{count}} 个正在启动",
-      "unread_other": "{{count}} 个未读"
+      "unread_other": "{{count}} 个未读",
+      "draft_other": "{{count}} 个草稿"
     },
     "separator": " · "
   },
@@ -587,7 +613,7 @@
   "countdown": {
     "minutes": "{{count}} 分钟",
     "hours": "{{count}} 小时",
-    "hoursMinutes": "{{hours}} 小时 {{minutes}} 分钟",
+    "hoursMinutes": "{{hours}} 小时 {{minutes}} 分",
     "days": "{{count}} 天",
     "daysHours": "{{days}} 天 {{hours}} 小时"
   },
@@ -603,6 +629,12 @@
     "custom": "自定义排序",
     "switchedToCustom": "已将「{{name}}」切换为自定义排序",
     "undo": "撤销"
+  },
+  "projectSort": {
+    "label": "项目排序",
+    "activeLabel": "项目排序：运行中与最近活跃",
+    "manual": "手动排序",
+    "activity": "运行中与最近活跃"
   },
   "needsYou": {
     "label": "等你处理"
@@ -639,8 +671,7 @@
     "onlineCount": "在线电脑 ({{count}})",
     "thisComputer": "本机",
     "unknown": "另一台电脑",
-    "empty": "这台电脑上还没有会话。",
-    "addOn": "在 {{host}} 上添加"
+    "empty": "这台电脑上还没有会话。"
   },
   "account": {
     "menuLabel": "账号与电脑",
@@ -775,6 +806,11 @@
   "worktreeSettings": {
     "title": "{{project}} 的工作树设置",
     "description": "Kettu 怎样为这个项目的新会话命名和准备工作树。",
+    "defaultWorkspace": "新建会话默认工作区",
+    "defaultWorkspaceHint": "为当前项目单独覆盖全局默认工作区；新建会话托盘中的单次切换仍优先生效。",
+    "defaultWorkspaceInherit": "跟随全局",
+    "defaultWorkspaceLocal": "本地",
+    "defaultWorkspaceWorktree": "新工作树",
     "branch": "分支名",
     "branchHint": "{slug} 取自第一条消息开头的几个词，{type} 是改动的类型，{issue} 是 issue 号。默认是 kettu/{slug}。",
     "copy": "要复制的文件",

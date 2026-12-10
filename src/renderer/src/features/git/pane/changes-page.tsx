@@ -53,6 +53,7 @@ export function ChangesPage({
   status,
   changes,
   textarea,
+  onRequestStash,
 }: {
   /** The side panel the pane shows in, whose row the diffs open in. */
   panel: string
@@ -62,6 +63,8 @@ export function ChangesPage({
   changes: Loaded<ChangedFile[]>
   /** The commit box's field, which an opener's wish for the box focuses. */
   textarea: RefObject<HTMLTextAreaElement | null>
+  /** Opens the inline Stash save composer in the Changes tab. */
+  onRequestStash?: () => void
 }) {
   const { t } = useTranslation('git')
   const { projectPath } = status
@@ -70,6 +73,7 @@ export function ChangesPage({
   const { data, error } = changes
   const leftOut = useGitStore((s) => s.leftOut[projectPath] ?? NO_PATHS)
   const ask = useGitStore((s) => s.commitAsk[projectPath])
+  const running = useGitStore((s) => s.running[projectPath] ?? null)
   // The change the panel's diff tab shows or showed last, whose row is marked.
   const shown = useViewStore((s) => s.sideDoc[panel])
   const blocked = !!status.operation || status.changes.conflicted > 0
@@ -176,6 +180,30 @@ export function ChangesPage({
             </span>
             <LineCounts insertions={insertions} deletions={deletions} />
             <span className="flex-1" />
+            {onRequestStash && (
+              <Tooltip>
+                <TooltipTrigger render={<span className="inline-flex" />}>
+                  <Button
+                    variant="quiet"
+                    size="xs"
+                    disabled={blocked || status.head.oid === null || running !== null}
+                    onClick={onRequestStash}
+                    className="text-secondary hover:text-primary"
+                  >
+                    {t('pane.stash.save')}
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>
+                  {blocked
+                    ? t('pane.changes.discardBlocked')
+                    : status.head.oid === null
+                      ? t('pane.stash.noCommits')
+                      : running !== null
+                        ? t('sync.waiting')
+                        : t('pane.stash.saveTooltip')}
+                </TooltipContent>
+              </Tooltip>
+            )}
             <Tooltip>
               <TooltipTrigger render={<span className="inline-flex" />}>
                 <Button
