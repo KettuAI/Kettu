@@ -2751,7 +2751,33 @@
       "count_other": "{{count}} images"
     },
     "seconds": "{{n}} s",
-    "by": "Answered by {{agent}}"
+    "by": "Answered by {{agent}}",
+    "controls": {
+      "followSession": "Follow current session",
+      "followSessionShort": "Follow session",
+      "followSessionValue": "Follow session ({{value}})",
+      "agentDefault": "Agent default",
+      "model": "Model",
+      "modelAria": "Side chat model: {{value}}",
+      "modelFollowTip": "Model: {{model}} (following current session)",
+      "modelOverrideTip": "Model: {{agent}} · {{model}}",
+      "modelCrossAgentTip": "{{agent}} · {{model}} (temporary session)",
+      "moreModels": "More models",
+      "otherAgents": "Other agents",
+      "otherAgentsNote": "Temporary session",
+      "effort": "Reasoning effort",
+      "effortAria": "Reasoning effort: {{value}}",
+      "effortAuto": "Auto",
+      "effortFollowTip": "Reasoning effort: {{value}} (following current session)",
+      "effortOverrideTip": "Reasoning effort: {{value}}",
+      "fast": "Fast",
+      "fastOffBadge": "Standard",
+      "fastAria": "Fast mode",
+      "fastOnTip": "Fast mode: On",
+      "fastOffTip": "Fast mode: Off",
+      "fastFollowOnTip": "Fast mode: On (following current session)",
+      "fastFollowOffTip": "Fast mode: Off (following current session)"
+    }
   },
   "genui": {
     "waiting": "Awaiting confirmation",

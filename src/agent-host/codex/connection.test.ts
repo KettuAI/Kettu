@@ -3048,6 +3048,159 @@ describe('side questions', () => {
     })
     await noSpeedSuggest
   })
+
+  it('applies per-question model, effort and fast overrides in thread/fork and turn/start without mutating parent', async () => {
+    const { server, connection } = await connect()
+    const fastModel = {
+      id: 'gpt-6.2-sol',
+      model: 'gpt-6.2-sol',
+      displayName: 'gpt-6.2-sol',
+      description: 'Supports speed tiers',
+      supportedReasoningEfforts: [
+        { reasoningEffort: 'low', description: 'Quick' },
+        { reasoningEffort: 'medium', description: 'Balanced' },
+        { reasoningEffort: 'high', description: 'Deep' },
+        { reasoningEffort: 'xhigh', description: 'Deepest' },
+      ],
+      defaultReasoningEffort: 'high',
+      serviceTiers: [
+        { id: 'priority', name: 'Fast', description: '2x speed' },
+        { id: 'ultrafast', name: 'Ultrafast', description: '4x speed' },
+      ],
+      isDefault: true,
+    }
+    const liteModel = {
+      id: 'gpt-5.6-luna',
+      model: 'gpt-5.6-luna',
+      displayName: 'gpt-5.6-luna',
+      description: 'No speed tiers',
+      supportedReasoningEfforts: [
+        { reasoningEffort: 'low', description: 'Quick' },
+        { reasoningEffort: 'medium', description: 'Balanced' },
+      ],
+      defaultReasoningEffort: 'medium',
+      serviceTiers: [],
+      additionalSpeedTiers: [],
+      isDefault: false,
+    }
+    server.on('model/list', () => ({ data: [fastModel, liteModel], nextCursor: null }))
+    server.on('thread/start', () =>
+      threadResponse('thread-parent', {
+        model: fastModel.id,
+        reasoningEffort: 'high',
+        serviceTier: 'default',
+      }),
+    )
+
+    const opened = await connection.newSession('/project')
+
+    // 1. Override effort + fast: true on parent's model.
+    const fastAsk = connection.sideQuestion!(
+      opened.sessionId,
+      { question: 'Quick check', history: [], effort: 'low', fast: true },
+      { text: () => {}, step: () => {} },
+      new AbortController().signal,
+    )
+    await until(() => server.sent('turn/start').length === 1)
+    expect(server.sent('thread/fork')[0]).toMatchObject({
+      threadId: opened.sessionId,
+      model: fastModel.id,
+      serviceTier: 'priority',
+    })
+    const fastTurn = server.sent('turn/start')[0] as Record<string, unknown>
+    expect(fastTurn).toMatchObject({
+      model: fastModel.id,
+      effort: 'low',
+      serviceTier: 'priority',
+      collaborationMode: {
+        settings: { model: fastModel.id, reasoning_effort: 'low' },
+      },
+    })
+    server.notify('item/completed', {
+      threadId: fastTurn.threadId,
+      turnId: 'turn-1',
+      item: { type: 'agentMessage', id: 'm1', text: 'Fast answer', phase: null },
+    })
+    server.notify('turn/completed', {
+      threadId: fastTurn.threadId,
+      turn: turn('turn-1', 'completed'),
+    })
+    expect(await fastAsk).toMatchObject({ text: 'Fast answer', model: fastModel.id })
+
+    // 2. Override model to liteModel + effort xhigh (clamped to medium) + fast: true (omitted since unsupported).
+    const switchedAsk = connection.sideQuestion!(
+      opened.sessionId,
+      {
+        question: 'Use another model',
+        history: [],
+        model: liteModel.id,
+        effort: 'xhigh',
+        fast: true,
+      },
+      { text: () => {}, step: () => {} },
+      new AbortController().signal,
+    )
+    await until(() => server.sent('turn/start').length === 2)
+    expect(server.sent('thread/fork')[1]).toMatchObject({
+      threadId: opened.sessionId,
+      model: liteModel.id,
+    })
+    expect(server.sent('thread/fork')[1]).not.toHaveProperty('serviceTier')
+    const switchedTurn = server.sent('turn/start')[1] as Record<string, unknown>
+    expect(switchedTurn).toMatchObject({
+      model: liteModel.id,
+      effort: 'medium',
+      collaborationMode: {
+        settings: { model: liteModel.id, reasoning_effort: 'medium' },
+      },
+    })
+    expect(switchedTurn).not.toHaveProperty('serviceTier')
+    server.notify('turn/completed', {
+      threadId: switchedTurn.threadId,
+      turn: turn('turn-2', 'completed'),
+    })
+    await switchedAsk
+
+    // 3. Force fast: false when parent has fast enabled -> sends serviceTier: 'default' on fork & turn.
+    await connection.setConfigOption(opened.sessionId, 'service-tier', 'priority')
+    const slowAsk = connection.sideQuestion!(
+      opened.sessionId,
+      { question: 'Standard speed', history: [], fast: false },
+      { text: () => {}, step: () => {} },
+      new AbortController().signal,
+    )
+    await until(() => server.sent('turn/start').length === 3)
+    expect(server.sent('thread/fork')[2]).toMatchObject({
+      model: fastModel.id,
+      serviceTier: 'default',
+    })
+    const slowTurn = server.sent('turn/start')[2] as Record<string, unknown>
+    expect(slowTurn).toMatchObject({
+      model: fastModel.id,
+      effort: 'high',
+      serviceTier: 'default',
+    })
+    server.notify('turn/completed', {
+      threadId: slowTurn.threadId,
+      turn: turn('turn-3', 'completed'),
+    })
+    await slowAsk
+
+    // 4. Parent session remains completely untouched (fastModel, high effort, priority tier).
+    const parentTurn = connection.prompt(opened.sessionId, [{ type: 'text', text: 'Continue' }])
+    await until(() => server.sent('turn/start').length === 4)
+    expect(server.sent('turn/start')[3]).toMatchObject({
+      threadId: opened.sessionId,
+      model: fastModel.id,
+      effort: 'high',
+      serviceTier: 'priority',
+    })
+    server.notify('turn/completed', {
+      threadId: opened.sessionId,
+      turn: turn('turn-4', 'completed'),
+    })
+    await parentTurn
+  })
 })
 
 describe('limits and subagents', () => {

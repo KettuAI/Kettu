@@ -756,3 +756,288 @@ describe('SessionManager side-chat image attachments', () => {
     ).rejects.toThrow(/no longer available/i)
   })
 })
+
+describe('SessionManager side-chat model, effort, fast and cross-agent overrides', () => {
+  let tmpDir: string
+  let projectDir: string
+  const managers: SessionManager[] = []
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(path.join(tmpdir(), 'kettu-side-override-'))
+    projectDir = path.join(tmpDir, 'project')
+    await mkdir(projectDir, { recursive: true })
+  })
+
+  afterEach(async () => {
+    for (const manager of managers.splice(0)) {
+      manager.shutdown()
+      await manager.flush()
+    }
+    await rm(tmpDir, { recursive: true, force: true })
+  })
+
+  it('routes Claude side questions to sideFork when overrides differ and keeps native route when matching', async () => {
+    const nativeAsks: SideQuestion[] = []
+    const forkSets: Array<{ sessionId: string; optionId: string; value: string | boolean }> = []
+    const codexHiddenSets: Array<{ sessionId: string; optionId: string; value: string | boolean }> =
+      []
+    let latestSide: SideChatView | undefined
+
+    const claudeParentConfig = [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model' as const,
+        type: 'select' as const,
+        value: 'opus',
+        choices: [
+          { value: 'opus', name: 'Opus' },
+          { value: 'sonnet', name: 'Sonnet' },
+        ],
+      },
+      {
+        id: 'effort',
+        name: 'Effort',
+        category: 'thought_level' as const,
+        type: 'select' as const,
+        value: 'high',
+        choices: [
+          { value: 'low', name: 'Low' },
+          { value: 'high', name: 'High' },
+        ],
+      },
+      {
+        id: 'fast',
+        name: 'Fast mode',
+        category: 'model_config' as const,
+        type: 'boolean' as const,
+        value: false,
+      },
+    ]
+
+    const claudeRuntime = {
+      agentId: 'claude-code' as AgentId,
+      init: {
+        capabilities: {
+          loadSession: true,
+          closeSession: true,
+          forkSession: true,
+          steering: false,
+          prompt: { image: true, audio: false, embeddedContext: false },
+        },
+      },
+      connection: {
+        isClosed: false,
+        closed: new Promise<void>(() => {}),
+        hiddenSessions: true,
+        unpromptedSessions: true,
+        register: () => {},
+        unregister: () => {},
+        newSession: async () => ({
+          sessionId: 'acp-claude',
+          config: claudeParentConfig,
+          commands: [],
+        }),
+        loadSession: async () => ({ config: claudeParentConfig, commands: [] }),
+        forkSession: async () => ({ sessionId: 'fork-claude', config: claudeParentConfig }),
+        setConfigOption: async (sessionId: string, optionId: string, value: string | boolean) => {
+          forkSets.push({ sessionId, optionId, value })
+          return claudeParentConfig
+        },
+        collect: async () => ['Forked Claude answer'],
+        prompt: async () => ({ stopReason: 'end_turn' as StopReason, tokens: null, models: [] }),
+        cancel: async () => {},
+        closeSession: async () => {},
+        removeHidden: async () => {},
+        sideQuestion: async (_id: string, ask: SideQuestion) => {
+          nativeAsks.push(ask)
+          return { text: 'Native Claude answer', synthetic: false }
+        },
+      },
+    }
+
+    const codexHiddenConfig = [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model' as const,
+        type: 'select' as const,
+        value: 'gpt-5.3',
+        choices: [
+          { value: 'gpt-5.3', name: '5.3' },
+          { value: 'gpt-5.4', name: '5.4' },
+        ],
+      },
+      {
+        id: 'reasoning_effort',
+        name: 'Effort',
+        category: 'thought_level' as const,
+        type: 'select' as const,
+        value: 'medium',
+        choices: [
+          { value: 'low', name: 'Low' },
+          { value: 'medium', name: 'Medium' },
+          { value: 'high', name: 'High' },
+        ],
+      },
+      {
+        id: 'fast-mode',
+        name: 'Fast',
+        category: 'model_config' as const,
+        type: 'boolean' as const,
+        value: false,
+      },
+    ]
+
+    const codexRuntime = {
+      agentId: 'codex' as AgentId,
+      init: {
+        capabilities: {
+          loadSession: true,
+          closeSession: true,
+          forkSession: true,
+          steering: true,
+          prompt: { image: true, audio: false, embeddedContext: false },
+        },
+      },
+      connection: {
+        isClosed: false,
+        closed: new Promise<void>(() => {}),
+        hiddenSessions: true,
+        unpromptedSessions: true,
+        register: () => {},
+        unregister: () => {},
+        newSession: async () => ({
+          sessionId: 'hidden-codex',
+          config: codexHiddenConfig,
+          commands: [],
+        }),
+        setConfigOption: async (sessionId: string, optionId: string, value: string | boolean) => {
+          codexHiddenSets.push({ sessionId, optionId, value })
+          return codexHiddenConfig
+        },
+        collect: async () => ['Hidden Codex answer'],
+        prompt: async () => ({ stopReason: 'end_turn' as StopReason, tokens: null, models: [] }),
+        cancel: async () => {},
+        closeSession: async () => {},
+        removeHidden: async () => {},
+      },
+    }
+
+    const runtimes = { 'claude-code': claudeRuntime, codex: codexRuntime } as const
+    const events = new Proxy({} as SessionEvents, {
+      get: (_target, name) => {
+        if (name === 'patches') {
+          return (batch: PatchBatch) => {
+            for (const patch of batch.patches) {
+              if (patch.op === 'session.update' && patch.changes.sideChat !== undefined) {
+                latestSide = patch.changes.sideChat
+              }
+            }
+          }
+        }
+        return () => {}
+      },
+    })
+    const sessions = new SessionManager({
+      platform: 'darwin',
+      agents: {
+        has: (id: AgentId) => id === 'claude-code' || id === 'codex',
+        ids: () => ['claude-code', 'codex'],
+        isDisabled: () => false,
+        assertEnabled: () => {},
+        runningConfig: () => null,
+        sessionsChanged: () => {},
+        restoreConfig: (_id: AgentId, config: unknown[]) => config,
+        status: (id: AgentId) => ({
+          state: 'ready',
+          registered: true,
+          capabilities: runtimes[id as keyof typeof runtimes].init.capabilities,
+          limits: [],
+        }),
+        whileOpening: (_id: AgentId, start: Promise<unknown>) => start,
+        runtime: (id: AgentId) => runtimes[id as keyof typeof runtimes],
+        ensureReady: async (id: AgentId) => runtimes[id as keyof typeof runtimes],
+        name: (id: AgentId) => (id === 'codex' ? 'Codex' : 'Claude Code'),
+        signedIn: () => {},
+        authRequired: () => {},
+        hasContext: () => false,
+        refreshLimits: async () => {},
+      } as unknown as AgentManager,
+      projects: {
+        list: () => [],
+        resolveDirectory: async (folder: string) => folder,
+        add: async () => {},
+      } as unknown as Projects,
+      scratch: { contains: () => false } as unknown as ScratchFolders,
+      file: sessionsFile(tmpDir, () => {}),
+      returned: returnedFile(tmpDir, () => {}),
+      portOpen: () => true,
+      threads: null,
+      git: () => null,
+      settings: () => ({ startModes: {} }) as never,
+      events,
+      diagnostics: new Diagnostics(),
+      reportsDir: path.join(tmpDir, 'reports'),
+      now: () => 10_000,
+    })
+    managers.push(sessions)
+
+    const created = await sessions.create({ agentId: 'claude-code', projectPath: projectDir })
+    await sessions.watch(created.id, 'p1')
+
+    // 1. Matching override stays on Claude's native askSideQuestion path.
+    await sessions.sideAsk(created.id, 'Matches parent', null, null, 'queue', undefined, {
+      model: 'opus',
+      effort: 'high',
+      fast: false,
+    })
+    await until(() => latestSide?.entries[0]?.status === 'answered')
+    expect(nativeAsks).toHaveLength(1)
+    expect(forkSets).toEqual([])
+    expect(latestSide?.entries[0]?.route).toBe('claude')
+
+    // 2. Differing override automatically routes to sideFork and applies model, effort, fast.
+    await sessions.sideAsk(created.id, 'Use Sonnet low fast', null, null, 'queue', undefined, {
+      model: 'sonnet',
+      effort: 'low',
+      fast: true,
+    })
+    await until(() => latestSide?.entries[1]?.status === 'answered')
+    expect(nativeAsks).toHaveLength(1)
+    expect(latestSide?.entries[1]).toMatchObject({
+      route: 'fork',
+      model: 'sonnet',
+      effort: 'low',
+      fast: true,
+      answer: 'Forked Claude answer',
+    })
+    expect(forkSets).toEqual([
+      { sessionId: 'fork-claude', optionId: 'model', value: 'sonnet' },
+      { sessionId: 'fork-claude', optionId: 'effort', value: 'low' },
+      { sessionId: 'fork-claude', optionId: 'fast', value: true },
+    ])
+
+    // 3. Cross-agent override routes cleanly to hidden Codex session without persisting answerAgent.
+    await sessions.sideAsk(created.id, 'Ask Codex instead', null, 'codex', 'queue', undefined, {
+      model: 'gpt-5.4',
+      effort: 'high',
+      fast: true,
+    })
+    await until(() => latestSide?.entries[2]?.status === 'answered')
+    expect(latestSide?.answerAgent).toBeNull()
+    expect(latestSide?.entries[2]).toMatchObject({
+      agentId: 'codex',
+      route: 'hidden',
+      model: 'gpt-5.4',
+      effort: 'high',
+      fast: true,
+      answer: 'Hidden Codex answer',
+    })
+    expect(codexHiddenSets).toEqual([
+      { sessionId: 'hidden-codex', optionId: 'model', value: 'gpt-5.4' },
+      { sessionId: 'hidden-codex', optionId: 'reasoning_effort', value: 'high' },
+      { sessionId: 'hidden-codex', optionId: 'fast-mode', value: true },
+    ])
+  })
+})

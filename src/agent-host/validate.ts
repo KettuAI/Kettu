@@ -4026,6 +4026,18 @@ export function createValidators(platform: Platform): Validators {
       const { images, bytes: imageBytes } = sideImages(o.images)
       if (question.trim() === '' && !images) throw invalidParams('question must not be blank')
       const quote = optionalString(o, 'quote', SIDE_QUOTE_CHARS)
+      const model = optionalString(o, 'model', ID_CHARS)
+      if (model !== undefined && model.trim() === '') {
+        throw invalidParams('model must not be blank')
+      }
+      const effort = optionalString(o, 'effort', 200)
+      if (effort !== undefined && effort.trim() === '') {
+        throw invalidParams('effort must not be blank')
+      }
+      const fast = o.fast
+      if (fast !== undefined && typeof fast !== 'boolean') {
+        throw invalidParams('fast must be a boolean')
+      }
       const mode = o.mode
       if (mode !== undefined && mode !== 'queue' && mode !== 'steer') {
         throw invalidParams('mode must be "queue" or "steer"')
@@ -4040,6 +4052,9 @@ export function createValidators(platform: Platform): Validators {
         question,
         ...(quote === undefined ? {} : { quote }),
         ...(o.agentId === undefined ? {} : { agentId: agentId(o) }),
+        ...(model === undefined ? {} : { model }),
+        ...(effort === undefined ? {} : { effort }),
+        ...(fast === undefined ? {} : { fast }),
         ...(mode === undefined ? {} : { mode }),
         ...(images === undefined ? {} : { images }),
       }

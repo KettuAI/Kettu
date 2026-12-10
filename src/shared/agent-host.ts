@@ -2886,13 +2886,17 @@ export interface HostContract {
   // Asks a side question, answered beside the session; the answer arrives in `sideChat` patches.
   // While an answer is running, `mode: 'steer'` attempts live steering into the active turn (Codex)
   // and safely falls back to queuing when steering is unavailable or fails; otherwise it queues.
-  // `agentId` picks the agent that answers for a session whose own agent cannot, and is kept.
+  // `agentId` picks the answering agent (persisted for `none` sessions; routes cross-agent overrides
+  // to the hidden path). Optional `model`, `effort` and `fast` override the session's active config.
   'sessions.sideAsk': {
     params: {
       sessionId: string
       question: string
       quote?: string
       agentId?: AgentId
+      model?: string
+      effort?: string
+      fast?: boolean
       mode?: 'queue' | 'steer'
       images?: SideChatImageInput[]
     }

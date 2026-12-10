@@ -8,8 +8,11 @@ import {
   SideChatQueueFullError,
   answerFork,
   answerHidden,
+  effortOf,
   entryQuestionText,
+  fastOf,
   sideHistory,
+  sideOverridesDiffer,
   sidePromptBlocks,
   sideTurnText,
 } from './side-chat'
@@ -469,5 +472,275 @@ describe('answerFork effort minimization', () => {
     expect(answer).toBe('Check the diff')
     expect(setCalls).toEqual([{ sessionId: 'fork-1', optionId: 'thought_level', value: 'off' }])
     expect(logs.some((msg) => msg.includes('Could not lower thinking effort'))).toBe(true)
+  })
+})
+
+describe('side-chat model, effort and fast overrides', () => {
+  function selectOpt(
+    id: string,
+    category: ConfigOption['category'],
+    value: string,
+    values: readonly string[],
+    extra?: Partial<ConfigOption>,
+  ): ConfigOption {
+    return {
+      id,
+      name: id,
+      category,
+      type: 'select',
+      value,
+      choices: values.map((choice) => ({ value: choice, name: choice })),
+      ...extra,
+    }
+  }
+
+  function boolOpt(id: string, value: boolean): ConfigOption {
+    return { id, name: id, category: 'model_config', type: 'boolean', value }
+  }
+
+  it('detects when overrides differ from active config (respecting shownAs model aliases)', () => {
+    const config: ConfigOption[] = [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: 'default',
+        choices: [
+          { value: 'default', name: 'Default', shownAs: 'opus' },
+          { value: 'opus', name: 'Opus' },
+          { value: 'haiku', name: 'Haiku' },
+        ],
+      },
+      selectOpt('effort', 'thought_level', 'high', ['low', 'medium', 'high', 'max']),
+      boolOpt('fast', false),
+    ]
+
+    expect(effortOf(config)).toBe('high')
+    expect(fastOf(config)).toBe(false)
+    expect(sideOverridesDiffer(config, undefined)).toBe(false)
+    expect(sideOverridesDiffer(config, {})).toBe(false)
+    expect(sideOverridesDiffer(config, { model: 'default', effort: 'high', fast: false })).toBe(
+      false,
+    )
+    expect(sideOverridesDiffer(config, { model: 'opus' })).toBe(false)
+    expect(sideOverridesDiffer(config, { model: 'haiku' })).toBe(true)
+    expect(sideOverridesDiffer(config, { effort: 'low' })).toBe(true)
+    expect(sideOverridesDiffer(config, { fast: true })).toBe(true)
+
+    // Multi-tier Codex speed select reports Standard/Fast cleanly and treats ultrafast as differing.
+    const multiSpeed: ConfigOption[] = [
+      selectOpt('service-tier', 'model_config', 'priority', ['default', 'priority', 'ultrafast']),
+    ]
+    expect(fastOf(multiSpeed)).toBe(true)
+    expect(sideOverridesDiffer(multiSpeed, { fast: true })).toBe(false)
+    expect(sideOverridesDiffer(multiSpeed, { fast: false })).toBe(true)
+    const ultraSpeed: ConfigOption[] = [
+      selectOpt('service-tier', 'model_config', 'ultrafast', ['default', 'priority', 'ultrafast']),
+    ]
+    expect(fastOf(ultraSpeed)).toBeNull()
+    expect(sideOverridesDiffer(ultraSpeed, { fast: true })).toBe(true)
+    expect(sideOverridesDiffer(ultraSpeed, { fast: false })).toBe(true)
+
+    // Empty config conservatively treats any explicit override as differing.
+    expect(sideOverridesDiffer([], { model: 'opus' })).toBe(true)
+    expect(sideOverridesDiffer([], { fast: false })).toBe(true)
+  })
+
+  it('applies model, effort (with carried fallback) and boolean/select fast overrides in answerFork', async () => {
+    const setCalls: Array<{ sessionId: string; optionId: string; value: string | boolean }> = []
+    const runtime = {
+      connection: {
+        hiddenSessions: true,
+        collect: async () => ['Forked answer'],
+        cancel: async () => {},
+        removeHidden: async () => {},
+        setConfigOption: async (sessionId: string, optionId: string, value: string | boolean) => {
+          setCalls.push({ sessionId, optionId, value })
+          if (optionId === 'model' && value === 'gpt-5.4') {
+            return [
+              selectOpt('model', 'model', 'gpt-5.4', ['gpt-5.3', 'gpt-5.4']),
+              selectOpt('reasoning_effort', 'thought_level', 'medium', ['low', 'medium', 'high']),
+              selectOpt('service-tier', 'model_config', 'default', [
+                'default',
+                'priority',
+                'ultrafast',
+              ]),
+            ]
+          }
+          return []
+        },
+      },
+    } as unknown as HiddenRuntime
+
+    // Requests xhigh (carried down to high on gpt-5.4) and fast: true (mapped to priority on service-tier).
+    const multiAnswer = await answerFork(runtime, {
+      open: async () => ({
+        sessionId: 'fork-multi',
+        config: [
+          selectOpt('model', 'model', 'gpt-5.3', ['gpt-5.3', 'gpt-5.4']),
+          selectOpt('reasoning_effort', 'thought_level', 'medium', ['low', 'medium']),
+        ],
+      }),
+      prompt: 'Explain the diff',
+      model: 'gpt-5.4',
+      effort: 'xhigh',
+      fast: true,
+      signal: new AbortController().signal,
+      text: () => {},
+      log: () => {},
+    })
+    expect(multiAnswer).toBe('Forked answer')
+    expect(setCalls).toEqual([
+      { sessionId: 'fork-multi', optionId: 'model', value: 'gpt-5.4' },
+      { sessionId: 'fork-multi', optionId: 'reasoning_effort', value: 'high' },
+      { sessionId: 'fork-multi', optionId: 'service-tier', value: 'priority' },
+    ])
+
+    // Boolean fast-mode toggle (Claude/Codex single-tier) and forcing fast off from on.
+    setCalls.length = 0
+    await answerFork(runtime, {
+      open: async () => ({
+        sessionId: 'fork-bool',
+        config: [
+          selectOpt('model', 'model', 'opus', ['opus', 'sonnet']),
+          selectOpt('effort', 'thought_level', 'high', ['low', 'medium', 'high']),
+          boolOpt('fast', true),
+        ],
+      }),
+      prompt: 'Quick check',
+      model: 'opus',
+      effort: 'low',
+      fast: false,
+      signal: new AbortController().signal,
+      text: () => {},
+      log: () => {},
+    })
+    expect(setCalls).toEqual([
+      { sessionId: 'fork-bool', optionId: 'effort', value: 'low' },
+      { sessionId: 'fork-bool', optionId: 'fast', value: false },
+    ])
+  })
+
+  it('applies model, effort and fast overrides in answerHidden (both collect and answerQuestion paths)', async () => {
+    const setCalls: Array<{ sessionId: string; optionId: string; value: string | boolean }> = []
+    const runtimeCollect = {
+      connection: {
+        hiddenSessions: true,
+        newSession: async () => ({
+          sessionId: 'hidden-1',
+          config: [
+            selectOpt('model', 'model', 'gpt-5.3', ['gpt-5.3', 'gpt-5.4']),
+            selectOpt('reasoning_effort', 'thought_level', 'medium', ['low', 'medium', 'high']),
+            boolOpt('fast-mode', false),
+          ],
+        }),
+        collect: async () => ['Hidden collect answer'],
+        cancel: async () => {},
+        removeHidden: async () => {},
+        setConfigOption: async (sessionId: string, optionId: string, value: string | boolean) => {
+          setCalls.push({ sessionId, optionId, value })
+          return []
+        },
+      },
+    } as unknown as HiddenRuntime
+
+    const collected = await answerHidden(runtimeCollect, {
+      dir: '/tmp/reports',
+      prompt: 'Summarize',
+      model: 'gpt-5.4',
+      effort: 'low',
+      fast: true,
+      signal: new AbortController().signal,
+      text: () => {},
+      log: () => {},
+    })
+    expect(collected).toBe('Hidden collect answer')
+    expect(setCalls).toEqual([
+      { sessionId: 'hidden-1', optionId: 'model', value: 'gpt-5.4' },
+      { sessionId: 'hidden-1', optionId: 'reasoning_effort', value: 'low' },
+      { sessionId: 'hidden-1', optionId: 'fast-mode', value: true },
+    ])
+
+    const answerCalls: unknown[][] = []
+    const runtimeStream = {
+      connection: {
+        hiddenSessions: true,
+        answerQuestion: async (...args: unknown[]) => {
+          answerCalls.push(args)
+          return 'Streamed override answer'
+        },
+      },
+    } as unknown as HiddenRuntime
+
+    const streamed = await answerHidden(runtimeStream, {
+      dir: '/tmp/reports',
+      prompt: 'Summarize',
+      model: 'haiku',
+      effort: 'low',
+      fast: false,
+      signal: new AbortController().signal,
+      text: () => {},
+      log: () => {},
+    })
+    expect(streamed).toBe('Streamed override answer')
+    expect(answerCalls[0]?.[4]).toEqual({ model: 'haiku', effort: 'low', fast: false })
+
+    // Without overrides, omits the 5th argument cleanly.
+    await answerHidden(runtimeStream, {
+      dir: '/tmp/reports',
+      prompt: 'Plain',
+      model: null,
+      signal: new AbortController().signal,
+      text: () => {},
+      log: () => {},
+    })
+    expect(answerCalls[1]).toHaveLength(4)
+  })
+
+  it('preserves valid model/effort/fast overrides in stored side-chat entries and drops malformed values', () => {
+    const parsed = parseSideChat({
+      answerAgent: null,
+      entries: [
+        {
+          id: 'e1',
+          question: 'With overrides',
+          quote: null,
+          agentId: 'codex',
+          model: 'gpt-5.4',
+          effort: 'high',
+          fast: true,
+          route: 'codex',
+          status: 'answered',
+          answer: 'Done.',
+          steps: [],
+          saw: null,
+          error: null,
+          askedAt: 1_000,
+          answeredAt: 2_000,
+        },
+        {
+          id: 'e2',
+          question: 'Malformed overrides',
+          quote: null,
+          agentId: 'claude-code',
+          model: '   ',
+          effort: 42,
+          fast: 'yes',
+          route: 'fork',
+          status: 'answered',
+          answer: 'Still ok.',
+          steps: [],
+          saw: null,
+          error: null,
+          askedAt: 2_000,
+          answeredAt: 3_000,
+        },
+      ],
+    })
+    expect(parsed?.entries[0]).toMatchObject({ model: 'gpt-5.4', effort: 'high', fast: true })
+    expect(parsed?.entries[1]?.model).toBeUndefined()
+    expect(parsed?.entries[1]?.effort).toBeUndefined()
+    expect(parsed?.entries[1]?.fast).toBeUndefined()
   })
 })

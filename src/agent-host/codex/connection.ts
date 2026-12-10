@@ -99,6 +99,7 @@ import {
   sandboxPolicyFor,
   SERVICE_TIER_ID,
   serviceTierParam,
+  sideQuestionSettings,
   STANDARD_SERVICE_TIER,
   suggestionSettings,
   ultrafastTier,
@@ -1680,13 +1681,28 @@ export class CodexConnection implements AgentConnection {
     const cwd = parent.cwd
     signal.throwIfAborted()
     const source = parent.known ? parent.settings : undefined
-    const models = ask.lightweight ? await this.listModels() : null
+    const wantedModel = typeof ask.model === 'string' && ask.model.trim() !== '' ? ask.model : null
+    const wantedEffort =
+      typeof ask.effort === 'string' && ask.effort.trim() !== '' ? ask.effort : null
+    const hasOverrides =
+      wantedModel !== null || wantedEffort !== null || typeof ask.fast === 'boolean'
+    const models = ask.lightweight || hasOverrides ? await this.listModels() : null
     signal.throwIfAborted()
-    const sourceModel = models && source ? findModel(models, source.model) : undefined
-    const forkServiceTier = ask.lightweight
-      ? (serviceTierParam({ serviceTier: null }, sourceModel) ??
-        (!sourceModel && source?.serviceTier ? STANDARD_SERVICE_TIER : undefined))
-      : undefined
+    const forkModel = wantedModel ?? source?.model
+    const targetModel = models && forkModel ? findModel(models, forkModel) : undefined
+    let forkServiceTier: string | undefined
+    if (ask.lightweight) {
+      forkServiceTier =
+        serviceTierParam({ serviceTier: null }, targetModel) ??
+        (!targetModel && source?.serviceTier ? STANDARD_SERVICE_TIER : undefined)
+    } else if (typeof ask.fast === 'boolean') {
+      const desiredTier = ask.fast ? (fastTier(targetModel) ?? 'priority') : null
+      forkServiceTier =
+        serviceTierParam({ serviceTier: desiredTier }, targetModel) ??
+        (!targetModel && ask.fast === false && source?.serviceTier
+          ? STANDARD_SERVICE_TIER
+          : undefined)
+    }
     const options = ask.options ?? {}
     // Without auto-allowed tools every tool call asks, and a thread without a target declines it.
     const servers = (options.mcpServers ?? []).map((server) =>
@@ -1699,7 +1715,7 @@ export class CodexConnection implements AgentConnection {
       cwd,
       approvalPolicy: 'never',
       sandbox: 'read-only',
-      ...(source ? { model: source.model } : {}),
+      ...(forkModel ? { model: forkModel } : {}),
       ...(forkServiceTier !== undefined ? { serviceTier: forkServiceTier } : {}),
       config: await this.buildSessionConfig(cwd, { ...options, mcpServers: servers }),
       developerInstructions: own ? `${own}\n\n${SIDE_INSTRUCTIONS}` : SIDE_INSTRUCTIONS,
@@ -1708,7 +1724,13 @@ export class CodexConnection implements AgentConnection {
     })
     const record = await this.record(response.thread.id, cwd, response, true, source)
     if (ask.lightweight) {
-      record.settings = suggestionSettings(record.settings, await this.listModels())
+      record.settings = suggestionSettings(record.settings, models ?? (await this.listModels()))
+    } else if (hasOverrides) {
+      record.settings = sideQuestionSettings(record.settings, models ?? (await this.listModels()), {
+        model: wantedModel,
+        effort: wantedEffort,
+        fast: ask.fast ?? null,
+      })
     }
     record.prompted = true
     const threadId = record.id
