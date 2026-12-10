@@ -155,6 +155,8 @@ import {
 import type { Platform } from '@shared/platform'
 import { REPORT_ERROR_MAX, REPORT_ORIGINS, type ReportOrigin } from '@shared/report'
 import {
+  MAX_WORKFLOW_DURATION_MINUTES,
+  MAX_WORKFLOW_ROUNDS,
   MAX_WORKFLOW_STEPS,
   PICK_REASON_CHARS,
   WORKFLOW_FILE_BYTES,
@@ -914,6 +916,25 @@ function optionalTaskStepModelPolicy(o: Fields): TaskStepModelPolicy | undefined
   throw invalidParams('stepModel must be { mode: "auto" } or { mode: "locked", pick }')
 }
 
+function optionalCircuitCap(o: Fields, key: string, max: number): number | null | undefined {
+  const value = o[key]
+  if (value === undefined) return undefined
+  if (value === null) return null
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > max) {
+    throw invalidParams(`${key} must be an integer between 1 and ${max}, or null`)
+  }
+  return value
+}
+
+function optionalPositiveCap(o: Fields, key: string, max: number): number | undefined {
+  const value = o[key]
+  if (value === undefined) return undefined
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > max) {
+    throw invalidParams(`${key} must be an integer between 1 and ${max}`)
+  }
+  return value
+}
+
 function taskStart(value: unknown, platform: Platform): HostParams<'tasks.start'> {
   const o = fields(value)
   const pace = o.pace === undefined ? 'balanced' : o.pace
@@ -926,6 +947,12 @@ function taskStart(value: unknown, platform: Platform): HostParams<'tasks.start'
   const language = optionalLanguageTag(o)
   const autoAgent = optionalFlag(o, 'autoAgent')
   const ignorePlanLimits = optionalFlag(o, 'ignorePlanLimits')
+  const maxRounds = optionalCircuitCap(o, 'maxRounds', MAX_WORKFLOW_ROUNDS)
+  const maxDurationMinutes = optionalCircuitCap(
+    o,
+    'maxDurationMinutes',
+    MAX_WORKFLOW_DURATION_MINUTES,
+  )
   return {
     projectPath: absolutePath(o, 'projectPath', platform),
     workflowId: workflowId(o),
@@ -939,6 +966,8 @@ function taskStart(value: unknown, platform: Platform): HostParams<'tasks.start'
     ...(permissionMode === undefined ? {} : { permissionMode }),
     ...(stepModel === undefined ? {} : { stepModel }),
     ...(ignorePlanLimits === undefined ? {} : { ignorePlanLimits }),
+    ...(maxRounds === undefined ? {} : { maxRounds }),
+    ...(maxDurationMinutes === undefined ? {} : { maxDurationMinutes }),
     ...(o.pins === undefined ? {} : { pins: stepPicks(o.pins) }),
     ...(o.worktree === undefined ? {} : { worktree: worktreeRequest(o.worktree, platform) }),
     ...(from ? { from } : {}),
@@ -954,6 +983,7 @@ const SUGGESTION_ANSWERS: ReadonlySet<unknown> = new Set([
   'reconsider',
   'save',
   'not_save',
+  'revoke',
 ])
 
 function suggestionId(o: Fields): string {
@@ -965,18 +995,30 @@ function suggestionId(o: Fields): string {
 function answerSuggestion(value: unknown): HostParams<'workflows.answerSuggestion'> {
   const o = fields(value)
   if (!SUGGESTION_ANSWERS.has(o.answer)) {
-    throw invalidParams('answer must be start, decline, another, reconsider, save or not_save')
+    throw invalidParams(
+      'answer must be start, decline, another, reconsider, save, not_save or revoke',
+    )
   }
+  const reason = optionalNote(o, 'reason', PICK_REASON_CHARS)
   const permissionMode = optionalWorkflowPermissionMode(o)
   const stepModel = optionalTaskStepModelPolicy(o)
+  const maxRounds = optionalCircuitCap(o, 'maxRounds', MAX_WORKFLOW_ROUNDS)
+  const maxDurationMinutes = optionalCircuitCap(
+    o,
+    'maxDurationMinutes',
+    MAX_WORKFLOW_DURATION_MINUTES,
+  )
   const language = optionalLanguageTag(o)
   return {
     id: suggestionId(o),
     answer: o.answer as HostParams<'workflows.answerSuggestion'>['answer'],
+    ...(reason === undefined ? {} : { reason }),
     ...(o.agentId === undefined ? {} : { agentId: agentId(o) }),
     ...(o.options === undefined ? {} : { options: configValues(o.options) }),
     ...(permissionMode === undefined ? {} : { permissionMode }),
     ...(stepModel === undefined ? {} : { stepModel }),
+    ...(maxRounds === undefined ? {} : { maxRounds }),
+    ...(maxDurationMinutes === undefined ? {} : { maxDurationMinutes }),
     ...(language === undefined ? {} : { language }),
   }
 }
@@ -4843,6 +4885,24 @@ export function createValidators(platform: Platform): Validators {
     'tasks.extendSendBackLimit': (params) => {
       const o = fields(params)
       return { taskId: taskId(o), stepId: stepId(o) }
+    },
+    'tasks.extendCircuitBreaker': (params) => {
+      const o = fields(params)
+      const addRounds = optionalPositiveCap(o, 'addRounds', MAX_WORKFLOW_ROUNDS)
+      const addDurationMinutes = optionalPositiveCap(
+        o,
+        'addDurationMinutes',
+        MAX_WORKFLOW_DURATION_MINUTES,
+      )
+      const unlimited = optionalFlag(o, 'unlimited')
+      const note = optionalNote(o, 'note', TASK_NOTE_CHARS)
+      return {
+        taskId: taskId(o),
+        ...(addRounds === undefined ? {} : { addRounds }),
+        ...(addDurationMinutes === undefined ? {} : { addDurationMinutes }),
+        ...(unlimited === undefined ? {} : { unlimited }),
+        ...(note === undefined ? {} : { note }),
+      }
     },
     'tasks.ignorePlanLimits': (params) => {
       const o = fields(params)

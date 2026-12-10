@@ -20,7 +20,14 @@ import {
   UndoIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type { HandIn, TaskEnd, WireWorkflowEntry, Workflow } from '@shared/workflow'
+import {
+  MAX_WORKFLOW_DURATION_MINUTES,
+  MAX_WORKFLOW_ROUNDS,
+  type HandIn,
+  type TaskEnd,
+  type WireWorkflowEntry,
+  type Workflow,
+} from '@shared/workflow'
 import {
   isDraftBackOutcome,
   validateStepIdCandidate,
@@ -55,6 +62,8 @@ export interface StepInspectorProps {
   workflowDescription: string
   workflowWhen: string
   globalSendBackLimit: number
+  maxRounds: number | null
+  maxDurationMinutes: number | null
   localesCount: number
   hasComments: boolean
   entry: WireWorkflowEntry | null
@@ -94,6 +103,8 @@ export function StepInspector({
   workflowDescription,
   workflowWhen,
   globalSendBackLimit,
+  maxRounds,
+  maxDurationMinutes,
   localesCount,
   hasComments,
   entry,
@@ -956,6 +967,90 @@ export function StepInspector({
                   <Glyph icon={Add01Icon} size={11} />
                 </button>
               </span>
+            </div>
+
+            <div className="flex flex-col gap-2.5 rounded-xl bg-surface p-3 shadow-(--thread-card-shadow)">
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-meta font-medium text-primary">
+                  {t('editor.circuitBreakerTitle')}
+                </div>
+                <span
+                  className={cn(
+                    'shrink-0 rounded-full px-2 py-0.5 text-[10.5px] font-medium tabular-nums',
+                    maxRounds !== null || maxDurationMinutes !== null
+                      ? 'bg-(--control-on-tint) text-(--control-on)'
+                      : 'bg-subtle text-tertiary',
+                  )}
+                >
+                  {maxRounds !== null || maxDurationMinutes !== null
+                    ? [
+                        maxRounds !== null
+                          ? t('circuitBreaker.roundsShort', { count: maxRounds })
+                          : null,
+                        maxDurationMinutes !== null
+                          ? t('circuitBreaker.durationShort', { count: maxDurationMinutes })
+                          : null,
+                      ]
+                        .filter(Boolean)
+                        .join(t('separator'))
+                    : t('editor.circuitBreakerUnlimited')}
+                </span>
+              </div>
+              <div className="text-small leading-relaxed text-tertiary">
+                {t('editor.circuitBreakerDesc')}
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <label className="flex flex-col gap-1">
+                  <span className="text-small text-tertiary">
+                    {t('editor.circuitBreakerMaxRounds')}
+                  </span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={MAX_WORKFLOW_ROUNDS}
+                    value={maxRounds ?? ''}
+                    placeholder={t('editor.circuitBreakerPlaceholder')}
+                    onChange={(e) => {
+                      const raw = e.target.value.trim()
+                      if (!raw) {
+                        onPatchMeta({ maxRounds: null })
+                        return
+                      }
+                      const parsed = Number.parseInt(raw, 10)
+                      if (Number.isInteger(parsed) && parsed >= 1) {
+                        onPatchMeta({ maxRounds: Math.min(MAX_WORKFLOW_ROUNDS, parsed) })
+                      }
+                    }}
+                    className="h-8 rounded-lg bg-subtle px-2.5 text-small text-primary tabular-nums outline-none placeholder:text-tertiary focus:ring-[1.5px] focus:ring-(--focus)"
+                  />
+                </label>
+                <label className="flex flex-col gap-1">
+                  <span className="text-small text-tertiary">
+                    {t('editor.circuitBreakerMaxDuration')}
+                  </span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={MAX_WORKFLOW_DURATION_MINUTES}
+                    value={maxDurationMinutes ?? ''}
+                    placeholder={t('editor.circuitBreakerPlaceholder')}
+                    onChange={(e) => {
+                      const raw = e.target.value.trim()
+                      if (!raw) {
+                        onPatchMeta({ maxDurationMinutes: null })
+                        return
+                      }
+                      const parsed = Number.parseInt(raw, 10)
+                      if (Number.isInteger(parsed) && parsed >= 1) {
+                        onPatchMeta({
+                          maxDurationMinutes: Math.min(MAX_WORKFLOW_DURATION_MINUTES, parsed),
+                        })
+                      }
+                    }}
+                    className="h-8 rounded-lg bg-subtle px-2.5 text-small text-primary tabular-nums outline-none placeholder:text-tertiary focus:ring-[1.5px] focus:ring-(--focus)"
+                  />
+                </label>
+              </div>
             </div>
 
             <div className="flex flex-col gap-2.5 rounded-xl bg-surface p-3 shadow-(--thread-card-shadow)">

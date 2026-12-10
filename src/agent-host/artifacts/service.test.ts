@@ -108,6 +108,7 @@ describe('the servers a session attaches with', () => {
       'stop_session',
       'list_workflows',
       'suggest_workflow',
+      'revoke_workflow_suggestion',
       'create_workflow',
       'report_step',
       'pick_step_agents',

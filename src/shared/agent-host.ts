@@ -2544,7 +2544,9 @@ export interface HostContract {
   'workflows.answerSuggestion': {
     params: {
       id: string
-      answer: 'start' | 'decline' | 'another' | 'reconsider' | 'save' | 'not_save'
+      answer: 'start' | 'decline' | 'another' | 'reconsider' | 'save' | 'not_save' | 'revoke'
+      // Optional short reason when manually revoking a suggestion card.
+      reason?: string
       // The first step's agent and its option values, as the session runs them.
       agentId?: AgentId
       options?: Record<string, string | boolean>
@@ -2552,6 +2554,9 @@ export interface HostContract {
       permissionMode?: WorkflowPermissionMode | 'inherit'
       // Optional per-task step model policy for `start`: Auto or locked Agent/model/effort.
       stepModel?: TaskStepModelPolicy
+      // Optional global circuit breaker overrides for `start` (`null` clears workflow default).
+      maxRounds?: number | null
+      maxDurationMinutes?: number | null
       // Optional BCP 47 UI language tag of the client starting the task, for auto-generated titles.
       language?: string
     }
@@ -2587,6 +2592,17 @@ export interface HostContract {
   'tasks.runLocal': { params: { taskId: string; stepId: string }; result: TaskView }
   // 退回达到上限后单次追加 +1 轮上限并继续推进。
   'tasks.extendSendBackLimit': { params: { taskId: string; stepId: string }; result: TaskView }
+  // 命中全局时长或轮数熔断后，由人工追加轮数/时长（或解除上限）并恢复推进。
+  'tasks.extendCircuitBreaker': {
+    params: {
+      taskId: string
+      addRounds?: number
+      addDurationMinutes?: number
+      unlimited?: boolean
+      note?: string
+    }
+    result: TaskView
+  }
   // 为本次工作流标记跳过本地套餐限额预检并立即恢复当前受限步骤。
   'tasks.ignorePlanLimits': {
     params: { taskId: string; stepId?: string; note?: string }
@@ -4244,6 +4260,7 @@ export const HOST_METHODS = [
   'tasks.reopenRound',
   'tasks.runLocal',
   'tasks.extendSendBackLimit',
+  'tasks.extendCircuitBreaker',
   'tasks.ignorePlanLimits',
   'tasks.cancel',
   'tasks.delete',

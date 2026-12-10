@@ -21,6 +21,8 @@ import {
   MAX_OUTCOMES,
   MAX_SEND_BACK_LIMIT,
   MAX_TOOLS,
+  MAX_WORKFLOW_DURATION_MINUTES,
+  MAX_WORKFLOW_ROUNDS,
   MAX_WORKFLOW_STEPS,
   STEP_HINT_CHARS,
   STEP_HOST_CHARS,
@@ -100,6 +102,8 @@ export interface WorkflowAstMetaPatch {
   description?: string
   when?: string
   sendBackLimit?: number
+  maxRounds?: number | null
+  maxDurationMinutes?: number | null
 }
 
 export interface WorkflowAstView {
@@ -108,6 +112,8 @@ export interface WorkflowAstView {
   description: string
   when: string
   sendBackLimit: number
+  maxRounds: number | null
+  maxDurationMinutes: number | null
   localesCount: number
   hasComments: boolean
   steps: WorkflowAstStep[]
@@ -498,6 +504,30 @@ function validateView(
   ) {
     add('send_back_limit', `must be between 1 and ${MAX_SEND_BACK_LIMIT}`)
   }
+  const rawMaxRounds = Object.hasOwn(raw, 'max_rounds') ? raw.max_rounds : undefined
+  if (rawMaxRounds !== undefined && rawMaxRounds !== null) {
+    if (
+      typeof rawMaxRounds !== 'number' ||
+      !Number.isInteger(rawMaxRounds) ||
+      rawMaxRounds < 1 ||
+      rawMaxRounds > MAX_WORKFLOW_ROUNDS
+    ) {
+      add('max_rounds', `must be between 1 and ${MAX_WORKFLOW_ROUNDS}`)
+    }
+  }
+  const rawMaxDuration = Object.hasOwn(raw, 'max_duration_minutes')
+    ? raw.max_duration_minutes
+    : undefined
+  if (rawMaxDuration !== undefined && rawMaxDuration !== null) {
+    if (
+      typeof rawMaxDuration !== 'number' ||
+      !Number.isInteger(rawMaxDuration) ||
+      rawMaxDuration < 1 ||
+      rawMaxDuration > MAX_WORKFLOW_DURATION_MINUTES
+    ) {
+      add('max_duration_minutes', `must be between 1 and ${MAX_WORKFLOW_DURATION_MINUTES}`)
+    }
+  }
 
   if (view.steps.length === 0) {
     add('steps', 'must have at least one step')
@@ -652,6 +682,10 @@ function validateView(
           ...(view.when ? { when: view.when } : {}),
           locales: readPlainLocales(raw.locales),
           sendBackLimit: view.sendBackLimit,
+          ...(view.maxRounds !== null ? { maxRounds: view.maxRounds } : {}),
+          ...(view.maxDurationMinutes !== null
+            ? { maxDurationMinutes: view.maxDurationMinutes }
+            : {}),
           steps: uniqueSteps,
         }
       : null
@@ -736,6 +770,20 @@ export function inspectWorkflowYaml(raw: string): WorkflowAstInspection {
     typeof plain.send_back_limit === 'number' && Number.isInteger(plain.send_back_limit)
       ? plain.send_back_limit
       : DEFAULT_SEND_BACK_LIMIT
+  const maxRounds =
+    typeof plain.max_rounds === 'number' &&
+    Number.isInteger(plain.max_rounds) &&
+    plain.max_rounds >= 1 &&
+    plain.max_rounds <= MAX_WORKFLOW_ROUNDS
+      ? plain.max_rounds
+      : null
+  const maxDurationMinutes =
+    typeof plain.max_duration_minutes === 'number' &&
+    Number.isInteger(plain.max_duration_minutes) &&
+    plain.max_duration_minutes >= 1 &&
+    plain.max_duration_minutes <= MAX_WORKFLOW_DURATION_MINUTES
+      ? plain.max_duration_minutes
+      : null
 
   const steps: WorkflowAstStep[] = rawSteps.map((item, idx) => {
     const obj = (item && typeof item === 'object' && !Array.isArray(item) ? item : {}) as Record<
@@ -794,6 +842,8 @@ export function inspectWorkflowYaml(raw: string): WorkflowAstInspection {
     description: typeof plain.description === 'string' ? plain.description : '',
     when: typeof plain.when === 'string' ? plain.when : '',
     sendBackLimit,
+    maxRounds,
+    maxDurationMinutes,
     localesCount: localesObj ? Object.keys(localesObj).length : 0,
     hasComments,
     steps,
@@ -834,6 +884,29 @@ export function patchWorkflowMeta(raw: string, patch: WorkflowAstMetaPatch): str
       deleteKey(root, 'send_back_limit')
     } else {
       setScalar(root, 'send_back_limit', clamped)
+    }
+  }
+  if (patch.maxRounds !== undefined) {
+    if (patch.maxRounds === null || !Number.isFinite(patch.maxRounds) || patch.maxRounds < 1) {
+      deleteKey(root, 'max_rounds')
+    } else {
+      const clamped = Math.max(1, Math.min(MAX_WORKFLOW_ROUNDS, Math.trunc(patch.maxRounds)))
+      setScalar(root, 'max_rounds', clamped)
+    }
+  }
+  if (patch.maxDurationMinutes !== undefined) {
+    if (
+      patch.maxDurationMinutes === null ||
+      !Number.isFinite(patch.maxDurationMinutes) ||
+      patch.maxDurationMinutes < 1
+    ) {
+      deleteKey(root, 'max_duration_minutes')
+    } else {
+      const clamped = Math.max(
+        1,
+        Math.min(MAX_WORKFLOW_DURATION_MINUTES, Math.trunc(patch.maxDurationMinutes)),
+      )
+      setScalar(root, 'max_duration_minutes', clamped)
     }
   }
   return doc.toString(STRINGIFY_OPTS)

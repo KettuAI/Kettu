@@ -75,6 +75,10 @@ interface WorkflowChoiceStore {
   permissionMode: WorkflowPermissionMode | null
   /** 启动前针对单步临时指定的 Agent / 模型 / 思考力度 / 跨主机覆写。 */
   stepPins: Record<string, StepPick>
+  /** 启动前临时覆盖的全局总轮数熔断上限（undefined 沿用流程定义，null 显式不限）。 */
+  maxRounds: number | null | undefined
+  /** 启动前临时覆盖的全局总时长熔断上限（分钟；undefined 沿用流程定义，null 显式不限）。 */
+  maxDurationMinutes: number | null | undefined
   /** 让 Agent 自动规划工作流时的轻量偏好。 */
   aiPrefs: WorkflowAiPrefs
 }
@@ -93,6 +97,8 @@ export const useWorkflowChoice = create<WorkflowChoiceStore>(() => ({
   recentIds: loadRecent(),
   permissionMode: null,
   stepPins: {},
+  maxRounds: undefined,
+  maxDurationMinutes: undefined,
   aiPrefs: { ...DEFAULT_AI_PREFS },
 }))
 
@@ -128,7 +134,15 @@ export function chooseWorkflow(projectPath: string, workflowId: string | null): 
       modes[projectPath] = 'workflow'
       recentIds = recordRecent(s.recentIds, workflowId)
     }
-    return { chosen, selections, modes, recentIds, stepPins: {} }
+    return {
+      chosen,
+      selections,
+      modes,
+      recentIds,
+      stepPins: {},
+      maxRounds: undefined,
+      maxDurationMinutes: undefined,
+    }
   })
   writeJson(KEY, useWorkflowChoice.getState().chosen)
   writeJson(MODE_KEY, useWorkflowChoice.getState().modes)
@@ -149,6 +163,8 @@ export function chooseWorkflowSelection(projectPath: string, selection: Workflow
       selections: { ...s.selections, [projectPath]: selection },
       recentIds,
       stepPins: {},
+      maxRounds: undefined,
+      maxDurationMinutes: undefined,
     }
   })
   writeJson(KEY, useWorkflowChoice.getState().chosen)
@@ -164,6 +180,8 @@ export function clearWorkflowSelection(projectPath: string): void {
       chosen,
       selections: { ...s.selections, [projectPath]: null },
       stepPins: {},
+      maxRounds: undefined,
+      maxDurationMinutes: undefined,
     }
   })
   writeJson(KEY, useWorkflowChoice.getState().chosen)
@@ -194,9 +212,25 @@ export function toggleWorkflowAiPref(key: keyof WorkflowAiPrefs): void {
   }))
 }
 
+export function setDraftCircuitBreaker(patch: {
+  maxRounds?: number | null | undefined
+  maxDurationMinutes?: number | null | undefined
+}): void {
+  useWorkflowChoice.setState((s) => ({
+    maxRounds: 'maxRounds' in patch ? patch.maxRounds : s.maxRounds,
+    maxDurationMinutes:
+      'maxDurationMinutes' in patch ? patch.maxDurationMinutes : s.maxDurationMinutes,
+  }))
+}
+
 /** 任务发出后重置一次性临时覆写。 */
 export function taskStarted(): void {
-  useWorkflowChoice.setState({ permissionMode: null, stepPins: {} })
+  useWorkflowChoice.setState({
+    permissionMode: null,
+    stepPins: {},
+    maxRounds: undefined,
+    maxDurationMinutes: undefined,
+  })
 }
 
 /**

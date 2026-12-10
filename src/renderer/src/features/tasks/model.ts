@@ -339,6 +339,8 @@ export function needKey(need: TaskNeed): string {
     case 'blocked':
     case 'end_merge':
       return `${need.kind}:${need.stepId}`
+    case 'circuit_breaker':
+      return `circuit_breaker:${need.reason}`
   }
 }
 

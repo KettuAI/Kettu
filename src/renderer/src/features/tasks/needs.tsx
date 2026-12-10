@@ -5,16 +5,25 @@ import {
   FileEditIcon,
   GitMergeIcon,
   HelpCircleIcon,
+  Shield01Icon,
   UserIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type { TaskNeed, TaskView } from '@shared/workflow'
+import {
+  DEFAULT_EXTEND_DURATION_MINUTES,
+  DEFAULT_EXTEND_ROUNDS,
+  MAX_WORKFLOW_DURATION_MINUTES,
+  MAX_WORKFLOW_ROUNDS,
+  type TaskNeed,
+  type TaskView,
+} from '@shared/workflow'
 import { ApprovalCard } from '@renderer/components/affect/approval-card'
 import { Button } from '@renderer/components/ui/button'
 import { useComments } from '@renderer/features/artifacts/use-comments'
 import { Clamp } from '@renderer/features/session/clamp'
 import { Markdown } from '@renderer/features/session/markdown'
 import { Glyph } from '@renderer/features/shell/glyph'
+import { runningFor } from '@renderer/lib/format'
 import { errorMessage, host } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { useNow } from '@renderer/lib/use-now'
@@ -82,6 +91,8 @@ function NeedCard({ view, need }: { view: TaskView; need: TaskNeed }) {
       return <StuckCard view={view} need={need} />
     case 'end_merge':
       return <MergeCard view={view} need={need} />
+    case 'circuit_breaker':
+      return <CircuitBreakerCard view={view} need={need} />
   }
 }
 
@@ -500,6 +511,132 @@ function MergeCard({
       }
     >
       <RetryRow view={view} stepId={need.stepId} />
+    </Card>
+  )
+}
+
+/**
+ * Task paused by its global circuit breaker (max total rounds or max active duration):
+ * offers 1-click extension (customizable rounds/minutes), lifting the cap, or cancelling the task.
+ */
+function CircuitBreakerCard({
+  view,
+  need,
+}: {
+  view: TaskView
+  need: Extract<TaskNeed, { kind: 'circuit_breaker' }>
+}) {
+  const { t } = useTranslation('tasks')
+  const isRounds = need.reason === 'max_rounds'
+  const defaultAmount = isRounds ? DEFAULT_EXTEND_ROUNDS : DEFAULT_EXTEND_DURATION_MINUTES
+  const maxAmount = isRounds ? MAX_WORKFLOW_ROUNDS : MAX_WORKFLOW_DURATION_MINUTES
+  const [amountInput, setAmountInput] = useState(String(defaultAmount))
+  const [note, setNote] = useState('')
+  const { busy, error, run } = useTaskRequest(view.id)
+
+  const parsedAmount = Number.parseInt(amountInput, 10)
+  const validAmount =
+    Number.isInteger(parsedAmount) && parsedAmount >= 1 && parsedAmount <= maxAmount
+      ? parsedAmount
+      : defaultAmount
+
+  const capSummary = [
+    need.maxRounds !== null ? t('circuitBreaker.roundsShort', { count: need.maxRounds }) : null,
+    need.maxDurationMinutes !== null
+      ? t('circuitBreaker.durationShort', { count: need.maxDurationMinutes })
+      : null,
+  ]
+    .filter(Boolean)
+    .join(t('separator'))
+
+  return (
+    <Card
+      icon={Shield01Icon}
+      tone="warning"
+      title={t(isRounds ? 'circuitBreaker.roundsTitle' : 'circuitBreaker.durationTitle')}
+      error={error}
+      body={
+        <div className="flex flex-col gap-1">
+          <span>
+            {isRounds
+              ? t('circuitBreaker.roundsBody', { rounds: need.rounds, limit: need.limit })
+              : t('circuitBreaker.durationBody', {
+                  elapsed: runningFor(need.elapsedMs),
+                  limit: need.limit,
+                })}
+          </span>
+          {capSummary && (
+            <span className="text-hint text-(--thread-muted)">
+              {t('circuitBreaker.limitsMeta', { summary: capSummary })}
+            </span>
+          )}
+        </div>
+      }
+    >
+      <div className="flex items-center gap-2">
+        <label className="inline-flex items-center gap-1.5 text-small text-(--thread-muted)">
+          <span>
+            {t(isRounds ? 'circuitBreaker.addRoundsLabel' : 'circuitBreaker.addMinutesLabel')}
+          </span>
+          <input
+            type="number"
+            min={1}
+            max={maxAmount}
+            value={amountInput}
+            disabled={busy}
+            onChange={(event) => setAmountInput(event.target.value)}
+            className="h-7 w-20 rounded-[8px] bg-(--bg-surface) px-2 text-small font-medium text-(--thread-ink) tabular-nums shadow-[inset_0_0_0_0.5px_var(--border-strong)] outline-none focus-visible:shadow-[inset_0_0_0_1px_var(--focus)]"
+          />
+        </label>
+      </div>
+      <NoteField
+        value={note}
+        onChange={setNote}
+        placeholder={t('circuitBreaker.notePlaceholder')}
+      />
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={busy}
+          onClick={() => void run(() => host('tasks.cancel', { taskId: view.id }))}
+        >
+          {t('circuitBreaker.cancelTask')}
+        </Button>
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={busy}
+          onClick={() =>
+            void run(() =>
+              host('tasks.extendCircuitBreaker', {
+                taskId: view.id,
+                unlimited: true,
+                ...(note.trim() ? { note: note.trim() } : {}),
+              }),
+            )
+          }
+        >
+          {t('circuitBreaker.removeLimit')}
+        </Button>
+        <Button
+          size="sm"
+          disabled={busy}
+          onClick={() =>
+            void run(() =>
+              host('tasks.extendCircuitBreaker', {
+                taskId: view.id,
+                ...(isRounds ? { addRounds: validAmount } : { addDurationMinutes: validAmount }),
+                ...(note.trim() ? { note: note.trim() } : {}),
+              }),
+            )
+          }
+        >
+          {t(isRounds ? 'circuitBreaker.extendRounds' : 'circuitBreaker.extendDuration', {
+            count: validAmount,
+          })}
+        </Button>
+      </div>
     </Card>
   )
 }
