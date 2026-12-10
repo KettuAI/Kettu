@@ -12,7 +12,12 @@ import { LimitViewSwitch } from '@renderer/components/plan-limit-view'
 import { PlanRings } from '@renderer/components/plan-rings'
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '@renderer/components/ui/hover-card'
 import { useLimitView } from '@renderer/hooks/use-limit-view'
-import { balanceLabel, planBalance, windowShort } from '@renderer/lib/format'
+import {
+  balanceLabel,
+  exhaustedSecondaryText,
+  planBalance,
+  windowShort,
+} from '@renderer/lib/format'
 import { botHost, errorMessage } from '@renderer/lib/host'
 import { shownPercent } from '@renderer/lib/plan-limit'
 import {
@@ -263,7 +268,9 @@ export function PlanRing() {
   }, [expiredKey, keptKey, cardRefreshable])
 
   const cardDot = useAgentDot(card?.agentId ?? null, card?.hostId ?? null)
-  const windows = card?.windows ?? []
+  const windows = card?.ringWindows ?? []
+  const exhaustedSecondary = card?.exhaustedSecondary ?? []
+  const secondaryNote = exhaustedSecondaryText(exhaustedSecondary)
   const balance = card && windows.length === 0 ? balanceTotal(card.balances) : null
   const shown = card !== null && (windows.length > 0 || balance !== null)
   if (!shown && open) setOpen(false)
@@ -292,7 +299,7 @@ export function PlanRing() {
           })
         : t('sidebar:account.ringBalance', { account: accountLabel, amount })
   } else {
-    label = t('sidebar:account.ring', {
+    const base = t('sidebar:account.ring', {
       account: accountLabel,
       windows: windows
         .map((w) =>
@@ -303,6 +310,7 @@ export function PlanRing() {
         )
         .join(' · '),
     })
+    label = secondaryNote ? `${base} · ${secondaryNote}` : base
   }
 
   const toggle = () => {
@@ -342,19 +350,22 @@ export function PlanRing() {
               <span>{balanceText(balance, units)}</span>
             </span>
           ) : (
-            <AgentDotWrap color={cardDot} size={20}>
-              <PlanRings
-                rings={[...windows].reverse().map((w) => ({
-                  id: w.id,
-                  percent: shownPercent(w.percent, view),
-                  level: w.level,
-                }))}
-                size={20}
-                {...ringSizes(windows.length)}
-                track="neutral"
-                className="size-5"
-              />
-            </AgentDotWrap>
+            <span className="kettu-plan-ring__wrap">
+              <AgentDotWrap color={cardDot} size={20}>
+                <PlanRings
+                  rings={[...windows].reverse().map((w) => ({
+                    id: w.id,
+                    percent: shownPercent(w.percent, view),
+                    level: w.level,
+                  }))}
+                  size={20}
+                  {...ringSizes(windows.length)}
+                  track="neutral"
+                  className="size-5"
+                />
+              </AgentDotWrap>
+              {secondaryNote && <span aria-hidden className="kettu-plan-ring__pool-dot" />}
+            </span>
           )}
         </HoverCardTrigger>
         <HoverCardContent

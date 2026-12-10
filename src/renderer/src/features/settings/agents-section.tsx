@@ -30,6 +30,7 @@ import {
   type CodebuddySite,
 } from '@shared/agents'
 import { takesAutoCompact } from '@shared/auto-compact'
+import { summarizeAgentPlanLimits } from '@shared/plan-limits'
 import {
   AGENT_COLORS,
   AGENT_NAME_CHARS,
@@ -64,6 +65,7 @@ import {
 } from '@renderer/features/agents/readiness'
 import { agentSignInEnd, signInEndValue } from '@renderer/features/agents/sign-in-end'
 import { signInTerminal } from '@renderer/features/agents/sign-in-terminal'
+import { exhaustedSecondaryText } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { newestLimits } from '@renderer/lib/plan-readings'
 import { isWeb } from '@renderer/lib/platform'
@@ -232,6 +234,10 @@ export function AgentListItem({ status }: { status: AgentStatus }) {
   const reading = useAgentReads(status)
   const account = status.account?.kind === 'none' ? null : status.account
   const limits = currentLimits(newestLimits(usePlanReadings(), status), now)
+  const limitSummary = summarizeAgentPlanLimits(limits, {
+    harnessId: status.harnessId,
+    now,
+  })
   const off = status.disabled === true
   const identity = accountIdentity(status, account, ready, reading, (key) => t(key))
   const blocked = ready.kind === 'missing' || ready.kind === 'failed'
@@ -240,15 +246,19 @@ export function AgentListItem({ status }: { status: AgentStatus }) {
   // The plan follows the email; without one, the plan or sign-in method is the account itself.
   const plan = !blocked && email && label ? joinPlanTier(label, account?.tier) : ''
   const line = [identity?.text, plan].filter(Boolean).join(' · ')
+  const secondaryNote =
+    !off && ready.kind !== 'sign-in' && !limitSummary.primaryReached
+      ? exhaustedSecondaryText(limitSummary.exhaustedSecondary)
+      : null
   const end: ReactNode =
     ready.kind === 'sign-in' ? (
       <Pill tone="attention">
         {t(usesModelProviders(status) ? 'agents.addProviderPill' : 'agents.signInPill')}
       </Pill>
-    ) : limits.length > 0 ? (
-      <ListMeter limits={limits} />
+    ) : limitSummary.primary ? (
+      <ListMeter limits={limits} harnessId={status.harnessId} now={now} />
     ) : status.capabilities.reports ? (
-      <ListMeter limits={[]} reading={reading} />
+      <ListMeter limits={[]} harnessId={status.harnessId} now={now} reading={reading} />
     ) : null
   return (
     <ItemRow
@@ -272,6 +282,11 @@ export function AgentListItem({ status }: { status: AgentStatus }) {
       {line && (
         <small title={line} className={identity?.tone === 'failed' ? 'k-error' : undefined}>
           {line}
+        </small>
+      )}
+      {secondaryNote && (
+        <small title={secondaryNote} className="k-pool-note">
+          {secondaryNote}
         </small>
       )}
     </ItemRow>

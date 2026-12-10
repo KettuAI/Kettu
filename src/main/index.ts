@@ -799,6 +799,7 @@ async function start(): Promise<void> {
     colorMode,
     version: app.getVersion(),
     locale: () => currentLocale(),
+    limitView: () => settings.get().usage.limits,
     strings: () => islandHelperStrings(),
     spawn: () =>
       spawnIslandHelper({

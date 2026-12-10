@@ -1932,6 +1932,22 @@ li[data-row-exit='dust'] > * {
 .kettu-plan-ring__button[aria-expanded='true'] {
   background: var(--bg-selected);
 }
+.kettu-plan-ring__wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.kettu-plan-ring__pool-dot {
+  position: absolute;
+  top: -1px;
+  right: -1px;
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--warning);
+  box-shadow: 0 0 0 1.5px var(--agent-dot-ring, var(--bg-sidebar));
+}
 /* An account that reports only a balance shows its amount in place of the rings. */
 .kettu-plan-ring__button--amount {
   width: auto;
@@ -6314,6 +6330,9 @@ li[data-row-exit='dust'] > * {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+:is(.kettu-settings, .kettu-sd) .k-lines > small.k-pool-note {
+  color: var(--warning);
 }
 /* A line that says what to do, such as on another computer, wraps rather than cut it off */
 :is(.kettu-settings, .kettu-sd) .k-lines > small[data-wrap] {

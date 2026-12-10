@@ -14,7 +14,9 @@ import {
 import { useTranslation } from 'react-i18next'
 import type { AgentStatus, AgentTask, PlanLimit } from '@shared/agent-host'
 import { signsInWithKeyOnly } from '@shared/agents'
+import { summarizeAgentPlanLimits } from '@shared/plan-limits'
 import { resolveSignInRecovery } from '@shared/sign-in-recovery'
+import type { HarnessId } from '@shared/thread'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { useRefresh } from '@renderer/components/refresh'
 import { FIX_URLS, type ProblemFix } from '@renderer/features/agents/harness-problem'
@@ -22,7 +24,12 @@ import { usesModelProviders } from '@renderer/features/agents/readiness'
 import { codeSpans } from '@renderer/features/session/entries/helpers'
 import { planReset } from '@renderer/features/sidebar/plan-usage'
 import { confirmCliUpdate } from '@renderer/features/updates/command-confirm-model'
-import { limitLabel, limitWindowName, mediumAgo } from '@renderer/lib/format'
+import {
+  exhaustedSecondaryText,
+  limitLabel,
+  limitWindowName,
+  mediumAgo,
+} from '@renderer/lib/format'
 import { useLimitView } from '@renderer/hooks/use-limit-view'
 import { errorMessage } from '@renderer/lib/host'
 import { newestLimits } from '@renderer/lib/plan-readings'
@@ -49,10 +56,25 @@ import { openInstall } from './harness-install'
  * percent, in fixed columns so every row's bar lines up. With no limits, an empty bar and a dash:
  * the agent reports its plan usage, which has not been read yet.
  */
-export function ListMeter({ limits, reading = false }: { limits: PlanLimit[]; reading?: boolean }) {
+export function ListMeter({
+  limits,
+  harnessId,
+  now,
+  reading = false,
+}: {
+  limits: PlanLimit[]
+  harnessId?: HarnessId
+  now?: number
+  reading?: boolean
+}) {
   const { t } = useTranslation(['settings', 'composer'])
   const view = useLimitView()
-  if (limits.length === 0) {
+  const liveNow = useNow()
+  const summary = summarizeAgentPlanLimits(limits, {
+    harnessId,
+    now: now ?? liveNow,
+  })
+  if (!summary.primary) {
     const waiting = t(reading ? 'agents.readingUsage' : 'agents.usageOnceRunning')
     return (
       <span className="k-list-meter" title={waiting} role="img" aria-label={waiting}>
@@ -64,11 +86,13 @@ export function ListMeter({ limits, reading = false }: { limits: PlanLimit[]; re
       </span>
     )
   }
-  const limit = limits.reduce((most, next) =>
-    (next.usedPercent ?? 0) > (most.usedPercent ?? 0) ? next : most,
-  )
+  const limit = summary.primary
+  const secondaryNote = !summary.primaryReached
+    ? exhaustedSecondaryText(summary.exhaustedSecondary)
+    : null
+  const title = secondaryNote ? `${limitLabel(limit)} · ${secondaryNote}` : limitLabel(limit)
   return (
-    <span className="k-list-meter" title={limitLabel(limit)}>
+    <span className="k-list-meter" title={title}>
       <span className="k-list-meter__label">{limitWindowName(limit)}</span>
       <Meter
         value={limitPercent(limit, view) ?? 0}

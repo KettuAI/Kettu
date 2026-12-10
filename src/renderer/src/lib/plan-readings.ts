@@ -3,7 +3,7 @@
 
 import type { AgentStatus, PlanLimit, PlanResets, ResetsError } from '@shared/agent-host'
 import { planAccountKey } from '@shared/plan-accounts'
-import { tightestLimit } from '@shared/session-groups'
+import { summarizeAgentPlanLimits } from '@shared/plan-limits'
 import type { AgentId } from '@shared/thread'
 
 /** What picking an account's newest plan limit reading inspects on each agent. */
@@ -240,14 +240,19 @@ export function tightestAccountOf(
   now: number,
   activeHostId: string | null | undefined,
 ): { account: AccountAgent; limit: PlanLimit } | null {
+  const summaryOf = (account: AccountAgent): PlanLimit | null =>
+    summarizeAgentPlanLimits(account.limits, {
+      harnessId: account.agent.harnessId,
+      now,
+    }).primary
   const withLimits = accounts.filter((account) => {
-    const limit = tightestLimit(account.limits, now)
+    const limit = summaryOf(account)
     return limit !== null && limit.usedPercent !== null
   })
   const focused = focusUnidentifiedAccounts(withLimits, activeHostId)
   let best: { account: AccountAgent; limit: PlanLimit } | null = null
   for (const account of focused) {
-    const limit = tightestLimit(account.limits, now)
+    const limit = summaryOf(account)
     if (!limit || limit.usedPercent === null) continue
     const rank = (l: PlanLimit) => (l.state === 'reached' ? 1000 : 0) + (l.usedPercent ?? 0)
     if (!best || rank(limit) > rank(best.limit)) best = { account, limit }

@@ -51,6 +51,7 @@ struct IslandTestRunner {
     testModelHookOrdering()
     testSignalAnimationFrameRateAndReduceMotion()
     testCompactWindowPremeasurement()
+    testLimitNoticeMeterAndTrailingToneDecoding()
 
     if failed > 0 {
       fputs("kettu-island tests failed: \(failed) failed, \(passed) passed\n", stderr)
@@ -310,5 +311,46 @@ struct IslandTestRunner {
     expect(
       model.panelHeight > 60,
       "紧凑 276×36 宿主视图内预测量展开面板高度应大于 60pt（实际 \(model.panelHeight)）")
+  }
+
+  /// 8. Verify IslandNotice decodes optional meter.level and trailingTone with backwards compatibility.
+  private static func testLimitNoticeMeterAndTrailingToneDecoding() {
+    let modernJSON = """
+    {
+      "key": "limit",
+      "kind": "limit",
+      "marks": [{ "harness": "antigravity", "color": null }],
+      "title": "Google AI Pro",
+      "detail": "5-hour · Gemini",
+      "meter": { "percent": 82, "reached": false, "text": "82%", "level": "ok" },
+      "trailing": "Claude and GPT weekly used up",
+      "trailingTone": "warn",
+      "button": null,
+      "link": null
+    }
+    """
+    let modern = try? JSONDecoder().decode(IslandNotice.self, from: Data(modernJSON.utf8))
+    expect(modern != nil, "Modern limit notice JSON should decode")
+    expect(modern?.meter?.level == "ok", "meter.level should decode as ok")
+    expect(modern?.meter?.reached == false, "meter.reached should decode as false")
+    expect(modern?.trailingTone == "warn", "trailingTone should decode as warn")
+
+    let legacyJSON = """
+    {
+      "key": "limit",
+      "kind": "limit",
+      "marks": [{ "harness": "claude-code", "color": null }],
+      "title": "Claude Max",
+      "detail": "5-hour",
+      "meter": { "percent": 95, "reached": false, "text": "95%" },
+      "trailing": "Resets 5:00 PM",
+      "button": null,
+      "link": null
+    }
+    """
+    let legacy = try? JSONDecoder().decode(IslandNotice.self, from: Data(legacyJSON.utf8))
+    expect(legacy != nil, "Legacy limit notice JSON without level/trailingTone should decode")
+    expect(legacy?.meter?.level == nil, "Legacy meter.level should default to nil")
+    expect(legacy?.trailingTone == nil, "Legacy trailingTone should default to nil")
   }
 }

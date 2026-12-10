@@ -2,14 +2,19 @@
 // tightest plan limit window, each one line, with what a click on it does. The words are main's,
 // as everywhere on the island.
 
-import type { AgentStatus, PlanLimit } from '@shared/agent-host'
+import type { AgentStatus } from '@shared/agent-host'
 import { updateOffer } from '@shared/agent-update-offer'
-import { limitLevel, resetTimeText } from '@shared/plan-limits'
+import {
+  limitLevel,
+  resetTimeText,
+  summarizeAgentPlanLimits,
+  type AgentPlanLimitSummary,
+} from '@shared/plan-limits'
 import type { UpdateStatus } from '@shared/updates'
 import { islandT, locale } from '../i18n'
 import type { IslandMark, IslandNotice } from './protocol'
 import type { HostState } from './view'
-import { limitLabel } from './windows'
+import { exhaustedSecondaryText, limitCompactLabel, limitLabel } from './windows'
 
 /** What a notice does when clicked: restart into the downloaded update, or open a page. */
 export type NoticeAction = 'restart' | 'updates' | 'usage'
@@ -112,43 +117,73 @@ function agentNotice(hosts: readonly HostState[]): [IslandNotice, NoticeAction] 
 }
 
 /**
- * The fullest window at 90% or more across every host's agents, used up first; an account signed
- * in on several agents or hosts counts once. Windows whose reset already passed are left out.
+ * The highest-priority plan limit notice across every host's agents, using the unified summary
+ * selector: a genuinely exhausted or near-limit primary pool ranks ahead of a secondary-pool-only
+ * exhaustion warning (such as Antigravity's Claude/GPT pool while Gemini still has quota).
+ * Expired windows are excluded.
  */
 function limitNotice(
   hosts: readonly HostState[],
   now: number,
+  limitView: 'used' | 'left',
 ): [IslandNotice, NoticeAction] | null {
-  let best: { status: AgentStatus; limit: PlanLimit; used: number } | null = null
+  let best: {
+    status: AgentStatus
+    summary: AgentPlanLimitSummary
+    rank: number
+  } | null = null
   for (const state of hosts) {
     for (const status of state.agents.values()) {
-      for (const limit of status.limits) {
-        if (limit.resetsAt !== null && limit.resetsAt <= now) continue
-        if (limitLevel(limit) !== 'bad') continue
-        const used = limit.state === 'reached' ? Infinity : Math.round(limit.usedPercent ?? 0)
-        if (!best || used > best.used) best = { status, limit, used }
-      }
+      if (status.disabled || status.registered === false) continue
+      const summary = summarizeAgentPlanLimits(status.limits, {
+        harnessId: status.harnessId,
+        now,
+      })
+      const primary = summary.primary
+      if (!primary) continue
+      const level = limitLevel(primary)
+      const used = Math.round(primary.usedPercent ?? 0)
+      const hasSecondary = !summary.primaryReached && summary.exhaustedSecondary.length > 0
+      const rank = summary.primaryReached
+        ? 2000
+        : level === 'bad'
+          ? 1000 + used
+          : hasSecondary
+            ? 100 + used
+            : -1
+      if (rank < 0) continue
+      if (!best || rank > best.rank) best = { status, summary, rank }
     }
   }
   if (!best) return null
-  const { status, limit, used } = best
-  const reached = used === Infinity
+  const { status, summary } = best
+  const primary = summary.primary
+  if (!primary) return null
+  const reached = summary.primaryReached
+  const used = Math.round(primary.usedPercent ?? 0)
+  const shown = limitView === 'left' ? Math.max(0, 100 - used) : used
+  const level = limitLevel(primary)
+  const secondaryNote = !reached ? exhaustedSecondaryText(summary.exhaustedSecondary) : null
+  const trailing = secondaryNote
+    ? secondaryNote
+    : primary.resetsAt !== null
+      ? islandT('notice.resets', { time: resetTimeText(primary.resetsAt, now, locale()) })
+      : null
   return [
     {
       key: 'limit',
       kind: 'limit',
       marks: [markOf(status)],
       title: status.account?.label || status.name,
-      detail: limitLabel(limit),
+      detail: secondaryNote ? limitCompactLabel(primary) : limitLabel(primary),
       meter: {
-        percent: reached ? 100 : used,
+        percent: reached ? 100 : shown,
         reached,
-        text: reached ? islandT('notice.usedUp') : `${used}%`,
+        text: reached ? islandT('notice.usedUp') : `${shown}%`,
+        level: reached ? 'bad' : level,
       },
-      trailing:
-        limit.resetsAt !== null
-          ? islandT('notice.resets', { time: resetTimeText(limit.resetsAt, now, locale()) })
-          : null,
+      trailing,
+      ...(secondaryNote ? { trailingTone: 'warn' as const } : {}),
       button: null,
       link: null,
     },
@@ -160,8 +195,9 @@ export function buildNotices(
   update: UpdateStatus | null,
   hosts: readonly HostState[],
   now: number,
+  limitView: 'used' | 'left' = 'used',
 ): BuiltNotices {
-  const built = [appNotice(update), agentNotice(hosts), limitNotice(hosts, now)].filter(
+  const built = [appNotice(update), agentNotice(hosts), limitNotice(hosts, now, limitView)].filter(
     (entry) => entry !== null,
   )
   return {
