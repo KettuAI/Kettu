@@ -74,11 +74,13 @@ export type DataLaneControlMessage = LaneOpen | LaneAck | LaneCredit | StreamEnd
 const MAX_STREAM_ID = 0xffffffff
 const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/
 const CHANNEL_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,63}$/
+const SAFE_DIAGNOSTIC_TOKEN_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/
 const MAX_ERROR_MESSAGE = 1024
 
 const KNOWN_PORT_ERROR_CODES: ReadonlySet<string> = new Set<PortErrorCode>([
   'invalid_params',
   'unknown_method',
+  'unsupported',
   'not_found',
   'busy',
   'restricted',
@@ -261,6 +263,135 @@ export function parseLaneStreamCancel(value: unknown): StreamCancel | null {
   const parsedError = parseLaneError(value.error)
   if (!parsedError) return null
   return { type: 'stream.cancel', stream: value.stream, error: parsedError }
+}
+
+/** 解析失败的数据面控制消息脱敏诊断摘要（绝不包含路径、meta 或业务载荷）。 */
+export interface InvalidDataLaneMessageInfo {
+  /** 脱敏后的消息 `type`；若缺失或非字符串则省略，不安全字符脱敏为 `<redacted>`。 */
+  type?: string
+  /** 脱敏后的 `lane.open.target.kind`（仅当消息为 `lane.open` 且 target 为普通对象时提取）。 */
+  targetKind?: string
+  /** 脱敏后的 `lane.open.target.service`（仅当 `target.kind === 'core'` 时提取）。 */
+  service?: string
+  /** 结构化拒因摘要（纯协议层固定原因码，不含任何敏感字段）。 */
+  reason: string
+  /** 若本端已对该无效 `lane.open` 立即回发拒绝 `lane.ack`，标记为 true。 */
+  repliedAck?: boolean
+}
+
+function sanitizeDiagnosticString(value: string): string {
+  if (!SAFE_DIAGNOSTIC_TOKEN_RE.test(value) || value.includes('..')) return '<redacted>'
+  return value
+}
+
+/**
+ * 从解析失败的原始消息中提取 `lane.open` 的候选 `stream` ID：
+ * 仅当消息为普通对象、`type === 'lane.open'` 且 `stream` 为合法 32 位正整数流 ID 时返回。
+ */
+export function extractInvalidLaneOpenStreamId(value: unknown): number | null {
+  if (!isPlainObject(value) || value.type !== 'lane.open') return null
+  return isLaneStreamId(value.stream) ? value.stream : null
+}
+
+/** 为解析失败的数据面控制消息生成严格脱敏的诊断摘要，绝不记录路径、meta 或业务内容。 */
+export function describeInvalidDataLaneMessage(value: unknown): InvalidDataLaneMessageInfo {
+  if (!isPlainObject(value)) {
+    return { reason: 'not_object' }
+  }
+  if (typeof value.type !== 'string') {
+    return { reason: 'missing_type' }
+  }
+  const type = sanitizeDiagnosticString(value.type)
+  switch (value.type) {
+    case 'lane.open': {
+      let targetKind: string | undefined
+      let service: string | undefined
+      if (isPlainObject(value.target)) {
+        if (typeof value.target.kind === 'string') {
+          targetKind = sanitizeDiagnosticString(value.target.kind)
+        }
+        if (value.target.kind === 'core' && typeof value.target.service === 'string') {
+          service = sanitizeDiagnosticString(value.target.service)
+        }
+      }
+      const base: Omit<InvalidDataLaneMessageInfo, 'reason'> = {
+        type,
+        ...(targetKind !== undefined ? { targetKind } : {}),
+        ...(service !== undefined ? { service } : {}),
+      }
+      if (!isLaneStreamId(value.stream)) {
+        return { ...base, reason: 'invalid_stream_id' }
+      }
+      if (!isPlainObject(value.target)) {
+        return { ...base, reason: 'invalid_target' }
+      }
+      if (value.target.kind === 'core') {
+        if (typeof value.target.service !== 'string') {
+          return { ...base, reason: 'invalid_core_service' }
+        }
+        if (!CORE_LANE_SERVICES.has(value.target.service)) {
+          return { ...base, reason: 'unsupported_core_service' }
+        }
+      } else if (value.target.kind === 'plugin') {
+        if (!isValidPluginId(value.target.pluginId) || !isValidChannelName(value.target.channel)) {
+          return { ...base, reason: 'invalid_plugin_target' }
+        }
+      } else if (typeof value.target.kind === 'string') {
+        return { ...base, reason: 'unsupported_target_kind' }
+      } else {
+        return { ...base, reason: 'invalid_target' }
+      }
+      if (!isValidLaneWindow(value.initWindow)) {
+        return { ...base, reason: 'invalid_init_window' }
+      }
+      if (parseLaneMeta(value.meta) === null) {
+        return { ...base, reason: 'invalid_meta' }
+      }
+      return { ...base, reason: 'invalid_lane_open' }
+    }
+    case 'lane.ack': {
+      if (!isLaneStreamId(value.stream)) return { type, reason: 'invalid_stream_id' }
+      if (typeof value.ok !== 'boolean') return { type, reason: 'invalid_ack_ok' }
+      if (value.ok) {
+        if (!isValidLaneWindow(value.initWindow)) return { type, reason: 'invalid_init_window' }
+        if (value.error !== undefined) return { type, reason: 'unexpected_ack_error' }
+      } else {
+        if (value.initWindow !== undefined) return { type, reason: 'unexpected_ack_window' }
+        if (value.error !== undefined && !parseLaneError(value.error)) {
+          return { type, reason: 'invalid_error' }
+        }
+      }
+      return { type, reason: 'invalid_lane_ack' }
+    }
+    case 'lane.credit': {
+      if (!isLaneStreamId(value.stream)) return { type, reason: 'invalid_stream_id' }
+      if (!isValidLaneWindow(value.addBytes)) return { type, reason: 'invalid_credit_bytes' }
+      return { type, reason: 'invalid_lane_credit' }
+    }
+    case 'stream.end': {
+      if (!isLaneStreamId(value.stream)) return { type, reason: 'invalid_stream_id' }
+      return { type, reason: 'invalid_stream_end' }
+    }
+    case 'stream.cancel': {
+      if (!isLaneStreamId(value.stream)) return { type, reason: 'invalid_stream_id' }
+      if (value.error !== undefined && !parseLaneError(value.error)) {
+        return { type, reason: 'invalid_error' }
+      }
+      return { type, reason: 'invalid_stream_cancel' }
+    }
+    default:
+      return { type, reason: 'unknown_type' }
+  }
+}
+
+/** 将脱敏后的无效数据面消息诊断摘要格式化为紧凑的结构化日志片段。 */
+export function formatInvalidDataLaneMessage(info: InvalidDataLaneMessageInfo): string {
+  const parts: string[] = [`type=${info.type ?? '<missing>'}`]
+  if (info.targetKind !== undefined) parts.push(`target=${info.targetKind}`)
+  if (info.service !== undefined) parts.push(`service=${info.service}`)
+  parts.push(`reason=${info.reason}`)
+  if (info.repliedAck) parts.push('ack=unsupported')
+  return parts.join(' ')
 }
 
 /** 统一解析数据面 JSON 控制消息，任何畸形或未知类型均返回 null。 */

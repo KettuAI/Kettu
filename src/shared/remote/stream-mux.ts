@@ -9,12 +9,15 @@ import {
   LANE_CREDIT_THRESHOLD,
   MAX_LANE_STREAMS,
   MAX_STREAM_WINDOW_BYTES,
+  describeInvalidDataLaneMessage,
+  extractInvalidLaneOpenStreamId,
   isInitiatorStreamId,
   isResponderStreamId,
   isValidLaneWindow,
   parseDataLaneMessage,
   parseLaneTarget,
   type DataLaneControlMessage,
+  type InvalidDataLaneMessageInfo,
   type LaneAck,
   type LaneCredit,
   type LaneOpen,
@@ -210,8 +213,8 @@ export interface StreamMuxOptions {
   onIncoming?: (request: MuxIncomingRequest) => void | Promise<void>
   /** 活跃流数（含握手中）变化时的通知回调，用于驱动连接 60 秒空闲回收计时器。 */
   onActiveCountChange?: (count: number) => void
-  /** 收到畸形数据面控制消息时的通知回调。 */
-  onInvalidMessage?: (value: unknown) => void
+  /** 收到畸形或不受支持的数据面控制消息时的通知回调（第二参数为脱敏后的诊断摘要）。 */
+  onInvalidMessage?: (value: unknown, info: InvalidDataLaneMessageInfo) => void
   /** 默认单流初始接收窗口（字节），默认 `DEFAULT_STREAM_WINDOW_BYTES`。 */
   defaultWindowBytes?: number
   /** 触发批量下发 `lane.credit` 的已消费比例阈值，默认 `LANE_CREDIT_THRESHOLD`（0.25）。 */
@@ -243,6 +246,23 @@ function portErrorOf(error: unknown, fallbackMessage: string): PortError {
     code: 'internal',
     message: error instanceof Error && error.message ? error.message : fallbackMessage,
   }
+}
+
+function buildUnsupportedLaneOpenMessage(info: InvalidDataLaneMessageInfo): string {
+  const suffix = 'Please update Kettu on both client and host.'
+  if (info.reason === 'unsupported_core_service') {
+    if (info.service && info.service !== '<redacted>') {
+      return `Unsupported data lane service "${info.service}". ${suffix}`
+    }
+    return `Unsupported data lane service. ${suffix}`
+  }
+  if (info.reason === 'unsupported_target_kind') {
+    if (info.targetKind && info.targetKind !== '<redacted>') {
+      return `Unsupported data lane target kind "${info.targetKind}". ${suffix}`
+    }
+    return `Unsupported data lane target kind. ${suffix}`
+  }
+  return `Unsupported or invalid lane.open request (${info.reason}). ${suffix}`
 }
 
 interface PendingOpen {
@@ -630,7 +650,7 @@ export class StreamMux {
 
   private readonly onIncoming?: StreamMuxOptions['onIncoming']
   private readonly onActiveCountChange?: (count: number) => void
-  private readonly onInvalidMessage?: (value: unknown) => void
+  private readonly onInvalidMessage?: (value: unknown, info: InvalidDataLaneMessageInfo) => void
 
   private nextStreamId: number
   private closed = false
@@ -790,7 +810,7 @@ export class StreamMux {
     if (this.closed) return false
     const message = parseDataLaneMessage(value)
     if (!message) {
-      this.onInvalidMessage?.(value)
+      this.handleInvalidJson(value)
       return false
     }
     switch (message.type) {
@@ -856,16 +876,38 @@ export class StreamMux {
     }
   }
 
-  private handleLaneOpen(message: LaneOpen): void {
+  private isValidNewRemoteStreamId(streamId: number): boolean {
     const validRemoteId =
-      this.role === 'initiator'
-        ? isResponderStreamId(message.stream)
-        : isInitiatorStreamId(message.stream)
-    if (
-      !validRemoteId ||
-      this.streams.has(message.stream) ||
-      this.incomingPending.has(message.stream)
-    ) {
+      this.role === 'initiator' ? isResponderStreamId(streamId) : isInitiatorStreamId(streamId)
+    return (
+      validRemoteId &&
+      !this.streams.has(streamId) &&
+      !this.incomingPending.has(streamId) &&
+      !this.pendingOpens.has(streamId)
+    )
+  }
+
+  private handleInvalidJson(value: unknown): void {
+    const info = describeInvalidDataLaneMessage(value)
+    const openStreamId = extractInvalidLaneOpenStreamId(value)
+    if (openStreamId !== null && this.isValidNewRemoteStreamId(openStreamId)) {
+      this.sendAck({
+        type: 'lane.ack',
+        stream: openStreamId,
+        ok: false,
+        error: {
+          code: 'unsupported',
+          message: buildUnsupportedLaneOpenMessage(info),
+        },
+      })
+      this.onInvalidMessage?.(value, { ...info, repliedAck: true })
+      return
+    }
+    this.onInvalidMessage?.(value, info)
+  }
+
+  private handleLaneOpen(message: LaneOpen): void {
+    if (!this.isValidNewRemoteStreamId(message.stream)) {
       this.sendAck({
         type: 'lane.ack',
         stream: message.stream,

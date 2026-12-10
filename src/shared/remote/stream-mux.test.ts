@@ -6,12 +6,15 @@ import {
   DEFAULT_STREAM_WINDOW_BYTES,
   MAX_LANE_META_BYTES,
   MAX_STREAM_WINDOW_BYTES,
+  describeInvalidDataLaneMessage,
+  formatInvalidDataLaneMessage,
   parseDataLaneMessage,
   parseLaneAck,
   parseLaneCredit,
   parseLaneOpen,
   parseLaneTarget,
   type DataLaneControlMessage,
+  type InvalidDataLaneMessageInfo,
 } from './data-lane'
 import {
   StreamMux,
@@ -46,6 +49,8 @@ function createLinkedMuxes(
   const wire: WireRecord[] = []
   const invalidInitiator: unknown[] = []
   const invalidResponder: unknown[] = []
+  const invalidInitiatorInfo: InvalidDataLaneMessageInfo[] = []
+  const invalidResponderInfo: InvalidDataLaneMessageInfo[] = []
   const peer: { initiator?: StreamMux; responder?: StreamMux } = {}
 
   const deliver = (fn: () => void): void => {
@@ -80,7 +85,10 @@ function createLinkedMuxes(
     role: 'initiator',
     transport: initiatorTransport,
     onIncoming: options.initiatorOnIncoming,
-    onInvalidMessage: (v) => invalidInitiator.push(v),
+    onInvalidMessage: (v, info) => {
+      invalidInitiator.push(v)
+      invalidInitiatorInfo.push(info)
+    },
     defaultWindowBytes: options.initiatorWindow ?? DEFAULT_STREAM_WINDOW_BYTES,
     creditThreshold: options.creditThreshold,
     maxStreams: options.maxStreams,
@@ -92,7 +100,10 @@ function createLinkedMuxes(
     role: 'responder',
     transport: responderTransport,
     onIncoming: options.responderOnIncoming,
-    onInvalidMessage: (v) => invalidResponder.push(v),
+    onInvalidMessage: (v, info) => {
+      invalidResponder.push(v)
+      invalidResponderInfo.push(info)
+    },
     defaultWindowBytes: options.responderWindow ?? DEFAULT_STREAM_WINDOW_BYTES,
     creditThreshold: options.creditThreshold,
     maxStreams: options.maxStreams,
@@ -102,7 +113,15 @@ function createLinkedMuxes(
   peer.initiator = initiator
   peer.responder = responder
 
-  return { initiator, responder, wire, invalidInitiator, invalidResponder }
+  return {
+    initiator,
+    responder,
+    wire,
+    invalidInitiator,
+    invalidResponder,
+    invalidInitiatorInfo,
+    invalidResponderInfo,
+  }
 }
 
 function concatBytes(chunks: readonly Uint8Array[]): Uint8Array {
@@ -139,6 +158,10 @@ describe('Data Lane 线缆消息严格校验器', () => {
     expect(parseLaneTarget({ kind: 'core', service: 'sync' })).toEqual({
       kind: 'core',
       service: 'sync',
+    })
+    expect(parseLaneTarget({ kind: 'core', service: 'file-transfer' })).toEqual({
+      kind: 'core',
+      service: 'file-transfer',
     })
     expect(parseLaneTarget({ kind: 'plugin', pluginId: 'dev-tunnel', channel: 'v1/tcp' })).toEqual({
       kind: 'plugin',
@@ -234,6 +257,19 @@ describe('Data Lane 线缆消息严格校验器', () => {
         type: 'lane.ack',
         stream: 1,
         ok: false,
+        error: { code: 'unsupported', message: 'Unsupported data lane service "future-svc".' },
+      }),
+    ).toEqual({
+      type: 'lane.ack',
+      stream: 1,
+      ok: false,
+      error: { code: 'unsupported', message: 'Unsupported data lane service "future-svc".' },
+    })
+    expect(
+      parseLaneAck({
+        type: 'lane.ack',
+        stream: 1,
+        ok: false,
         error: { code: 'fake_code', message: 'denied' },
       }),
     ).toBeNull()
@@ -251,6 +287,91 @@ describe('Data Lane 线缆消息严格校验器', () => {
 
     // 未知消息类型被拒绝
     expect(parseDataLaneMessage({ type: 'lane.unknown', stream: 1 })).toBeNull()
+  })
+
+  it('为解析失败的消息生成严格脱敏的诊断摘要，绝不泄露路径或业务载荷', () => {
+    const unsupportedCore = describeInvalidDataLaneMessage({
+      type: 'lane.open',
+      stream: 1,
+      target: { kind: 'core', service: 'future-transfer' },
+      initWindow: DEFAULT_STREAM_WINDOW_BYTES,
+      meta: { op: 'pull-file', path: '/Users/alice/.ssh/id_rsa', secret: 'top-secret' },
+    })
+    expect(unsupportedCore).toEqual({
+      type: 'lane.open',
+      targetKind: 'core',
+      service: 'future-transfer',
+      reason: 'unsupported_core_service',
+    })
+    const formattedCore = formatInvalidDataLaneMessage({ ...unsupportedCore, repliedAck: true })
+    expect(formattedCore).toBe(
+      'type=lane.open target=core service=future-transfer reason=unsupported_core_service ack=unsupported',
+    )
+    expect(formattedCore).not.toContain('/Users/alice')
+    expect(formattedCore).not.toContain('top-secret')
+
+    // 含路径、换行或超长字符的异常字段统一脱敏为 <redacted>
+    const unsafeService = describeInvalidDataLaneMessage({
+      type: 'lane.open',
+      stream: 1,
+      target: { kind: 'core', service: '/Users/alice/secret.key' },
+      initWindow: 1024,
+    })
+    expect(unsafeService).toEqual({
+      type: 'lane.open',
+      targetKind: 'core',
+      service: '<redacted>',
+      reason: 'unsupported_core_service',
+    })
+
+    const unsafeType = describeInvalidDataLaneMessage({
+      type: '../secret\nforged-log',
+      stream: 1,
+    })
+    expect(unsafeType).toEqual({
+      type: '<redacted>',
+      reason: 'unknown_type',
+    })
+    expect(formatInvalidDataLaneMessage(unsafeType)).toBe('type=<redacted> reason=unknown_type')
+
+    const badMeta = describeInvalidDataLaneMessage({
+      type: 'lane.open',
+      stream: 1,
+      target: { kind: 'core', service: 'file-transfer' },
+      initWindow: 1024,
+      meta: { path: '/Users/alice/private.pem', huge: 'x'.repeat(MAX_LANE_META_BYTES + 16) },
+    })
+    expect(badMeta).toEqual({
+      type: 'lane.open',
+      targetKind: 'core',
+      service: 'file-transfer',
+      reason: 'invalid_meta',
+    })
+    expect(formatInvalidDataLaneMessage(badMeta)).not.toContain('private.pem')
+
+    const badPlugin = describeInvalidDataLaneMessage({
+      type: 'lane.open',
+      stream: 1,
+      target: { kind: 'plugin', pluginId: '../escape', channel: '/Users/alice/file.txt' },
+      initWindow: 1024,
+    })
+    expect(badPlugin).toEqual({
+      type: 'lane.open',
+      targetKind: 'plugin',
+      reason: 'invalid_plugin_target',
+    })
+    expect(formatInvalidDataLaneMessage(badPlugin)).not.toContain('escape')
+    expect(formatInvalidDataLaneMessage(badPlugin)).not.toContain('file.txt')
+
+    expect(describeInvalidDataLaneMessage(null)).toEqual({ reason: 'not_object' })
+    expect(describeInvalidDataLaneMessage({})).toEqual({ reason: 'missing_type' })
+    expect(
+      describeInvalidDataLaneMessage({
+        type: 'stream.cancel',
+        stream: 1,
+        error: { code: 'bad_code', message: '/Users/alice/secret' },
+      }),
+    ).toEqual({ type: 'stream.cancel', reason: 'invalid_error' })
   })
 })
 
@@ -572,5 +693,213 @@ describe('StreamMux 单流信用流控与多路复用', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('跨版本不支持的 lane.open 携带合法非重复 stream ID 时立即回发 unsupported lane.ack 实现快失败', async () => {
+    vi.useFakeTimers()
+    try {
+      const responderWire: DataLaneControlMessage[] = []
+      const invalidResponderInfo: InvalidDataLaneMessageInfo[] = []
+      const peer: { initiator?: StreamMux; responder?: StreamMux } = {}
+
+      const initiator = new StreamMux({
+        role: 'initiator',
+        transport: {
+          sendJson: async (message) => {
+            // 模拟新版客户端发出旧主机尚不认识的新增 core service
+            const wireMsg =
+              message.type === 'lane.open'
+                ? {
+                    ...message,
+                    target: { kind: 'core', service: 'future-transfer' },
+                    meta: { path: '/Users/alice/secret/project.zip' },
+                  }
+                : message
+            queueMicrotask(() => peer.responder?.handleJson(wireMsg))
+          },
+          sendBytes: async () => {},
+        },
+      })
+
+      const responder = new StreamMux({
+        role: 'responder',
+        transport: {
+          sendJson: async (message) => {
+            responderWire.push(message)
+            queueMicrotask(() => peer.initiator?.handleJson(structuredClone(message)))
+          },
+          sendBytes: async () => {},
+        },
+        onInvalidMessage: (_value, info) => {
+          invalidResponderInfo.push(info)
+        },
+      })
+      peer.initiator = initiator
+      peer.responder = responder
+
+      // 不推进 15 秒超时计时器，直接依赖立即回发的 lane.ack 毫秒级失败
+      await expect(
+        initiator.openStream({ kind: 'core', service: 'sync' }, { timeoutMs: 15_000 }),
+      ).rejects.toMatchObject({
+        name: 'PortRequestError',
+        code: 'unsupported',
+        message: expect.stringMatching(
+          /Unsupported data lane service "future-transfer".*update Kettu/i,
+        ),
+      })
+
+      expect(responderWire).toEqual([
+        {
+          type: 'lane.ack',
+          stream: 1,
+          ok: false,
+          error: {
+            code: 'unsupported',
+            message:
+              'Unsupported data lane service "future-transfer". Please update Kettu on both client and host.',
+          },
+        },
+      ])
+      expect(invalidResponderInfo).toEqual([
+        {
+          type: 'lane.open',
+          targetKind: 'core',
+          service: 'future-transfer',
+          reason: 'unsupported_core_service',
+          repliedAck: true,
+        },
+      ])
+      expect(initiator.activeCount).toBe(0)
+      expect(responder.activeCount).toBe(0)
+
+      // 反向（响应端发给发起端的偶数流 ID）同样对称快失败，且含路径的非法服务名不泄露到 ACK
+      const initiatorWire: DataLaneControlMessage[] = []
+      const invalidInitiatorInfo: InvalidDataLaneMessageInfo[] = []
+      const clientMux = new StreamMux({
+        role: 'initiator',
+        transport: {
+          sendJson: async (message) => {
+            initiatorWire.push(message)
+          },
+          sendBytes: async () => {},
+        },
+        onInvalidMessage: (_value, info) => {
+          invalidInitiatorInfo.push(info)
+        },
+      })
+      expect(
+        clientMux.handleJson({
+          type: 'lane.open',
+          stream: 2,
+          target: { kind: 'core', service: '/Users/alice/secret.key' },
+          initWindow: 4096,
+          meta: { path: '/Users/alice/private.pem' },
+        }),
+      ).toBe(false)
+      expect(initiatorWire).toEqual([
+        {
+          type: 'lane.ack',
+          stream: 2,
+          ok: false,
+          error: {
+            code: 'unsupported',
+            message: 'Unsupported data lane service. Please update Kettu on both client and host.',
+          },
+        },
+      ])
+      expect(JSON.stringify(initiatorWire)).not.toContain('/Users/alice')
+      expect(invalidInitiatorInfo).toEqual([
+        {
+          type: 'lane.open',
+          targetKind: 'core',
+          service: '<redacted>',
+          reason: 'unsupported_core_service',
+          repliedAck: true,
+        },
+      ])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('畸形非 lane.open、非法/错向/重复 stream ID 的 lane.open 绝不乱发 ACK 且不影响健康流', async () => {
+    const { initiator, responder, wire, invalidResponderInfo } = createLinkedMuxes({
+      responderOnIncoming: (req) => {
+        req.accept()
+      },
+    })
+
+    // 先打开一条健康流（stream 1）用于测试重复 stream ID 防护
+    const activeStream = await initiator.openStream({ kind: 'core', service: 'sync' })
+    expect(activeStream.id).toBe(1)
+    const acksBefore = wire.filter(
+      (r) => r.from === 'responder' && r.message?.type === 'lane.ack',
+    ).length
+    invalidResponderInfo.length = 0
+
+    // 1) 畸形非 lane.open（即使携带看似合法的奇数 stream ID）绝不回发 lane.ack
+    expect(responder.handleJson({ type: 'lane.unknown', stream: 3 })).toBe(false)
+    expect(responder.handleJson({ type: 'lane.ack', stream: 3, ok: true })).toBe(false)
+    expect(responder.handleJson({ type: 'lane.credit', stream: 3, addBytes: -1 })).toBe(false)
+    expect(responder.handleJson({ type: 'stream.end', stream: -1 })).toBe(false)
+    expect(
+      responder.handleJson({
+        type: 'stream.cancel',
+        stream: 3,
+        error: { code: 'bogus', message: '/Users/alice/secret' },
+      }),
+    ).toBe(false)
+    expect(responder.handleJson(null)).toBe(false)
+    expect(responder.handleJson('malformed')).toBe(false)
+
+    // 2) 非法 stream ID 的 lane.open 绝不回发 lane.ack
+    expect(
+      responder.handleJson({
+        type: 'lane.open',
+        stream: 0,
+        target: { kind: 'core', service: 'future-svc' },
+        initWindow: 4096,
+      }),
+    ).toBe(false)
+    expect(
+      responder.handleJson({
+        type: 'lane.open',
+        stream: -1,
+        target: { kind: 'core', service: 'future-svc' },
+        initWindow: 4096,
+      }),
+    ).toBe(false)
+
+    // 3) 错向 stream ID（responder 收到偶数 ID 2）的无效 lane.open 绝不回发 lane.ack
+    expect(
+      responder.handleJson({
+        type: 'lane.open',
+        stream: 2,
+        target: { kind: 'core', service: 'future-svc' },
+        initWindow: 4096,
+      }),
+    ).toBe(false)
+
+    // 4) 重复 stream ID（与当前活跃流 1 冲突）的无效 lane.open 绝不回发 lane.ack，也不影响活跃流
+    expect(
+      responder.handleJson({
+        type: 'lane.open',
+        stream: 1,
+        target: { kind: 'core', service: 'future-svc' },
+        initWindow: 4096,
+      }),
+    ).toBe(false)
+
+    await Promise.resolve()
+    const acksAfter = wire.filter(
+      (r) => r.from === 'responder' && r.message?.type === 'lane.ack',
+    ).length
+    expect(acksAfter).toBe(acksBefore)
+    expect(activeStream.closed).toBe(false)
+    expect(invalidResponderInfo.every((info) => info.repliedAck !== true)).toBe(true)
+
+    await activeStream.cancel()
+    expect(initiator.activeCount).toBe(0)
+    expect(responder.activeCount).toBe(0)
   })
 })
