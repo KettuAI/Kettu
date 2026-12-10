@@ -56,14 +56,13 @@ import { NO_SYSTEM_ENCRYPTION, prepareDataFolder, privateFolder } from './key'
 import { followLogs, parseTime, readLogs, type LogFilter } from './logs'
 import { pairDevice, sshTarget } from './pair'
 import { daemonPart, logsOnlyReport, reportsFolder, submitBundle } from './problem-report'
-import { watchRequests } from './requests'
+import { runRequestCommand, watchRequests } from './requests'
 import { DaemonSignIn } from './sign-in'
 import { proxiedFetch } from './proxy'
 import { controlSocketPath, DATA_ENV, dataPath, logFolderPath } from './paths'
 import { terminalQuestions } from './questions'
 import {
   devicesReport,
-  requestReport,
   runningReport,
   stoppedReport,
   terminalReport,
@@ -1222,31 +1221,11 @@ async function requests(
     }
   }
   try {
-    const pending = await callControl(socket, 'requests.get', undefined)
-    const request = pending?.event.request
-    // Once the owner said add, only the device is left to answer.
-    if (command.kind === 'requests' || !pending || request?.state !== 'confirm' || pending.added) {
-      out(requestReport(pending, Date.now()))
-      return command.kind === 'requests' ? 0 : 1
-    }
-    const add = command.kind === 'requests-add'
-    const name = add ? (command.name ?? request.device.name) : ''
-    const answer = await callControl(socket, 'requests.answer', {
-      requestId: pending.event.requestId,
-      add,
-      name,
-    })
-    if (answer === 'gone') {
-      throw new Failure('The request was already answered, or it ended.')
-    }
-    out(
-      add
-        ? request.deviceConfirmed
-          ? `Adding ${name}.\n`
-          : `${name} is added once its user confirms the code.\n`
-        : `Turned down ${request.device.name}.\n`,
+    return await runRequestCommand(
+      socket,
+      command.kind === 'requests' ? { kind: 'requests' } : command,
+      out,
     )
-    return 0
   } catch (error) {
     if (error instanceof NotRunning) throw new Failure(error.message, NOT_RUNNING)
     if (error instanceof ControlError) throw new Failure(error.message)

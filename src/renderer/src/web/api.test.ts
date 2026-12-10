@@ -339,4 +339,96 @@ describe('webApi avatars and resync recovery', () => {
       revokeUrlSpy.mockRestore()
     }
   })
+
+  it('updates remote status immediately after renameDevice and prevents stale status overwrites (#4978)', async () => {
+    stubBrowserGlobals()
+    const { webApi } = await import('./api')
+    const adminListeners = new Set<(event: unknown) => void>()
+    const deviceId = '0123456789abcdef0123456789abcdef'
+    const baseStatus = (name: string) => ({
+      state: 'on' as const,
+      hostName: 'Daemon',
+      systemName: 'daemon-box',
+      devices: [
+        {
+          id: deviceId,
+          publicKey: 'A'.repeat(43) + '=',
+          name,
+          kind: 'desktop',
+          platform: 'macOS 26.1',
+          model: 'MacBook Pro',
+          addedAt: 1,
+          lastConnectedAt: 2,
+          account: 'acc_1',
+        },
+      ],
+      online: [deviceId],
+      plainTextKey: true,
+      direct: { state: 'off' as const },
+      relay: { state: 'off' as const },
+    })
+
+    let resolveStatus: ((value: ReturnType<typeof baseStatus>) => void) | null = null
+    let statusCalls = 0
+    const request = vi.fn(async (method: string) => {
+      if (method === 'remote.status') {
+        statusCalls += 1
+        if (statusCalls === 1) return baseStatus('Old Name')
+        return await new Promise<ReturnType<typeof baseStatus>>((resolve) => {
+          resolveStatus = resolve
+        })
+      }
+      if (method === 'remote.renameDevice') return null
+      return null
+    })
+    const link = {
+      state: { kind: 'connecting' } as LinkState,
+      request,
+      send: vi.fn(),
+      wake: vi.fn(),
+      onState: () => () => {},
+      onMessage: () => () => {},
+      onAdminEvent: (listener: (event: unknown) => void) => {
+        adminListeners.add(listener)
+        return () => adminListeners.delete(listener)
+      },
+      onHostEvent: () => () => {},
+      onTerminalEvent: () => () => {},
+      onDeviceEvent: () => () => {},
+    } as unknown as HostLink
+
+    const api = webApi(link, fakeSettings, {
+      id: 'host-daemon',
+      address: null,
+      known: { name: 'Daemon', deviceName: 'Old Name' },
+      forget: async () => {},
+      storage: null,
+    })
+
+    const observed: string[] = []
+    api.remote.onChanged((status) => {
+      observed.push(status.devices[0]?.name ?? '')
+    })
+
+    await api.remote.status()
+    await expect(api.remote.renameDevice(deviceId, '  New Name  ')).resolves.toBeNull()
+    // Immediate optimistic update before remote.status or remote.changed arrives.
+    expect(observed).toEqual(['New Name'])
+
+    // Even if an older daemon's remote.status still returns the pre-flush name, keep 'New Name'.
+    resolveStatus!(baseStatus('Old Name'))
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(observed.at(-1)).toBe('New Name')
+
+    // A later rename's remote.changed event must not be overwritten by an earlier in-flight status read.
+    await expect(api.remote.renameDevice(deviceId, 'Third Name')).resolves.toBeNull()
+    for (const listener of adminListeners) {
+      listener({ type: 'remote.changed', status: baseStatus('Fourth Name') })
+    }
+    resolveStatus!(baseStatus('Third Name'))
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(observed.at(-1)).toBe('Fourth Name')
+  })
 })

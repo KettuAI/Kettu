@@ -330,14 +330,28 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     'requests.get': async () => {
       const running = starting()
       const event = running.pendingDiscovery()
-      return event && { event, added: running.discoveryAdded() }
+      const addedName = running.discoveryAddedName()
+      return (
+        event && {
+          event,
+          added: running.discoveryAdded(),
+          ...(addedName ? { addedName } : {}),
+        }
+      )
     },
     'requests.subscribe': async (_, connection) => {
       const running = starting()
       requestWatchers.add(connection)
       connection.onClose(() => requestWatchers.delete(connection))
       const event = running.pendingDiscovery()
-      return event && { event, added: running.discoveryAdded() }
+      const addedName = running.discoveryAddedName()
+      return (
+        event && {
+          event,
+          added: running.discoveryAdded(),
+          ...(addedName ? { addedName } : {}),
+        }
+      )
     },
     'requests.answer': async ({ requestId, add, name }) =>
       (await starting().answerDiscovery(requestId, add, name)) ? null : 'gone',

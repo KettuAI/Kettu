@@ -448,6 +448,9 @@ export class RemoteServer {
         added.id,
         via === 'code' ? { kind: 'paired' } : { kind: 'paired', via },
       )
+      for (const session of this.sessions) {
+        if (session.device.id === added.id) session.syncDevice(added)
+      }
       this.options.changed()
       if (!before) this.options.joined?.(added, via)
     }
@@ -1728,6 +1731,14 @@ class DeviceSession {
   renamed(name: string): void {
     this.device = { ...this.device, name }
     if (this.live) this.send({ type: 'renamed', name } satisfies Renamed)
+  }
+
+  /** The device's stored record was replaced (e.g. re-added): sync and notify if its name changed. */
+  syncDevice(device: PairedDevice): void {
+    const nameChanged = this.device.name !== device.name
+    this.device = device
+    if (nameChanged && this.live)
+      this.send({ type: 'renamed', name: device.name } satisfies Renamed)
   }
 
   /**

@@ -146,7 +146,7 @@ export interface ControlCalls {
    */
   'requests.get': {
     params: undefined
-    result: { event: DiscoveryRequestEvent; added: boolean } | null
+    result: { event: DiscoveryRequestEvent; added: boolean; addedName?: string } | null
   }
   /**
    * Subscribes this connection to live account discovery requests, returning any pending request
@@ -154,7 +154,7 @@ export interface ControlCalls {
    */
   'requests.subscribe': {
     params: undefined
-    result: { event: DiscoveryRequestEvent; added: boolean } | null
+    result: { event: DiscoveryRequestEvent; added: boolean; addedName?: string } | null
   }
   /** Answers it; `gone` when it was answered elsewhere first, or ended. */
   'requests.answer': {

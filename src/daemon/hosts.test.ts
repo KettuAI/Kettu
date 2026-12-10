@@ -3,8 +3,16 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { BotMoveBundle, BotRemoteCall } from '@shared/bots'
-import type { HostToMain, MainToHost, RemoteHostToMain } from '@shared/host-control'
+import type {
+  HostToMain,
+  MainToHost,
+  MainToRemoteHost,
+  RemoteHostToMain,
+} from '@shared/host-control'
+import type { PairedDevice } from '@shared/remote/device'
+import { encodeRelayBytes } from '@shared/remote/relay'
 import type { HostStatus } from '@shared/remote/hosts'
+import { generateKeyPair } from '@shared/remote/noise'
 import { LOAD_FEATURE, SESSION_SCOPE_FEATURE } from '@shared/remote/protocol'
 import { DEFAULT_SETTINGS, type SettingsFile } from '@shared/settings'
 import { connectPort } from '@shared/socket-port'
@@ -23,6 +31,7 @@ interface HostsTestView {
   }
   remote: {
     start(): void
+    post(message: MainToRemoteHost): boolean
   }
   receive(message: HostToMain): void
   receiveRemote(message: RemoteHostToMain): void
@@ -686,5 +695,175 @@ describe('Daemon Hosts own-relay startup & on-demand capability probing (#4949)'
       baseUrl: 'https://relay.example.com/hooks/',
       unavailable: null,
     })
+  })
+})
+
+describe('Daemon Hosts device rename and discovery approval (#4978)', () => {
+  const sampleDevice = (
+    id: string,
+    name: string,
+    publicKey = 'A'.repeat(43) + '=',
+  ): PairedDevice => ({
+    id,
+    publicKey,
+    name,
+    kind: 'desktop',
+    platform: 'macOS 26.1',
+    model: 'MacBook Pro',
+    addedAt: 1_700_000_000_000,
+    lastConnectedAt: 1_700_000_000_100,
+    account: 'acc_1',
+  })
+
+  const statusWith = (devices: PairedDevice[]): RemoteHostToMain => ({
+    type: 'remote-host:status',
+    status: {
+      publicKey: 'A'.repeat(43) + '=',
+      plainTextKey: true,
+      devices,
+      online: devices.map((d) => d.id),
+      refused: 0,
+      direct: { state: 'off' },
+      relays: [],
+    },
+  })
+
+  it('awaits remote-host persistence before resolving renameDevice and reports failures', async () => {
+    const hosts = makeDaemonHosts()
+    const internal = hosts as unknown as HostsTestView
+    const deviceId = '0123456789abcdef0123456789abcdef'
+    internal.receiveRemote(statusWith([sampleDevice(deviceId, 'Old Name')]))
+
+    const posted: MainToRemoteHost[] = []
+    vi.spyOn(internal.remote, 'post').mockImplementation((msg) => {
+      posted.push(msg)
+      return true
+    })
+
+    let settled = false
+    const pending = Promise.resolve(hosts.renameDevice(deviceId, 'New Name')).then((result) => {
+      settled = true
+      return result
+    })
+    await Promise.resolve()
+    // Must not resolve synchronously before remote-host confirms persistence.
+    expect(settled).toBe(false)
+
+    const renameMessage = posted.find(
+      (msg): msg is Extract<MainToRemoteHost, { type: 'remote-host:rename-device' }> =>
+        msg.type === 'remote-host:rename-device',
+    )
+    expect(renameMessage).toMatchObject({ id: deviceId, name: 'New Name' })
+    const requestId = renameMessage?.requestId
+    expect(typeof requestId).toBe('number')
+
+    // remote-host sends updated status ahead of the rename confirmation reply.
+    internal.receiveRemote(statusWith([sampleDevice(deviceId, 'New Name')]))
+    internal.receiveRemote({
+      type: 'remote-host:device-renamed',
+      requestId: requestId!,
+      renamed: true,
+    })
+
+    await expect(pending).resolves.toBe(true)
+    expect(hosts.remoteAccess().devices[0]?.name).toBe('New Name')
+
+    // When remote-host rejects the rename, renameDevice resolves to false instead of false-positive true.
+    posted.length = 0
+    const failed = hosts.renameDevice(deviceId, 'Rejected Name')
+    const second = posted.find(
+      (msg): msg is Extract<MainToRemoteHost, { type: 'remote-host:rename-device' }> =>
+        msg.type === 'remote-host:rename-device',
+    )
+    internal.receiveRemote({
+      type: 'remote-host:device-renamed',
+      requestId: second!.requestId!,
+      renamed: false,
+    })
+    await expect(failed).resolves.toBe(false)
+  })
+
+  it('tracks the updated approved name across repeated answerDiscovery calls and waits for new name in addDevice', async () => {
+    const hosts = makeDaemonHosts()
+    const internal = hosts as unknown as HostsTestView
+    const posted: MainToRemoteHost[] = []
+    vi.spyOn(internal.remote, 'post').mockImplementation((msg) => {
+      posted.push(msg)
+      if (msg.type === 'remote-host:discovery-answer') {
+        queueMicrotask(() => {
+          internal.receiveRemote({
+            type: 'remote-host:discovery-answer',
+            requestId: msg.requestId,
+            counted: true,
+          })
+        })
+      }
+      return true
+    })
+
+    const nonce = encodeRelayBytes(new Uint8Array(32).fill(7))
+    internal.receiveRemote({
+      type: 'remote-host:discovery',
+      event: {
+        requestId: 7,
+        request: {
+          state: 'confirm',
+          code: '123456',
+          startedAt: 1,
+          expiresAt: 60_000,
+          deviceConfirmed: false,
+          transcript: { hash: nonce, hostNonce: nonce, deviceNonce: nonce },
+          device: {
+            name: 'MacBook',
+            model: 'MacBook Pro',
+            kind: 'desktop',
+            platform: 'macOS 26.1',
+            known: false,
+          },
+        },
+      },
+    })
+
+    await expect(hosts.answerDiscovery(7, true, 'Mistyped')).resolves.toBe(true)
+    expect(hosts.discoveryAdded()).toBe(true)
+    expect(hosts.discoveryAddedName()).toBe('Mistyped')
+
+    await expect(hosts.answerDiscovery(7, true, 'Corrected')).resolves.toBe(true)
+    expect(hosts.discoveryAdded()).toBe(true)
+    expect(hosts.discoveryAddedName()).toBe('Corrected')
+
+    // Re-adding an already-paired device id under a new name must wait until remoteStatus reflects the new name.
+    const key = await generateKeyPair()
+    const publicKey = Buffer.from(key.publicKey).toString('base64')
+    const { deviceId: computeDeviceId } = await import('@shared/remote/device')
+    const id = await computeDeviceId(key.publicKey)
+    internal.receiveRemote(statusWith([sampleDevice(id, 'Old SSH Name', publicKey)]))
+
+    let addDone = false
+    const adding = hosts
+      .addDevice({
+        publicKey,
+        name: 'New SSH Name',
+        kind: 'desktop',
+        platform: 'macOS 26.1',
+        model: 'MacBook Pro',
+      })
+      .then(() => {
+        addDone = true
+      })
+
+    // Wait until addDevice posts remote-host:add-device before simulating remote-host status replies.
+    await vi.waitFor(() => {
+      expect(posted.some((msg) => msg.type === 'remote-host:add-device')).toBe(true)
+    })
+
+    // Unrelated status with the old name must not resolve addDevice early.
+    internal.receiveRemote(statusWith([sampleDevice(id, 'Old SSH Name', publicKey)]))
+    await Promise.resolve()
+    expect(addDone).toBe(false)
+
+    internal.receiveRemote(statusWith([sampleDevice(id, 'New SSH Name', publicKey)]))
+    await adding
+    expect(addDone).toBe(true)
   })
 })
