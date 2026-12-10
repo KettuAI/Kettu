@@ -33,6 +33,7 @@ import { officeFormatOf } from '@shared/artifact-office-file'
 import { isLargeHtmlPreview } from '@shared/files'
 import type { ChangeStatus } from '@shared/git'
 import { selectMarkdownFileTarget, type ResolvedMarkdownFileLink } from '@shared/markdown-file-link'
+import type { MarkdownModeAnchor } from '@shared/markdown-scroll-anchor'
 import { compareVersions } from '@shared/market-publish'
 import {
   DOCX_TYPE,
@@ -322,6 +323,34 @@ export function FilePreview({
     if (limitReached) toast(t('floatingChat.contextLimit'))
     setCodeToolbar(null)
   }
+  const [pendingModeAnchor, setPendingModeAnchor] = useState<{
+    viewKey: string
+    mode: 'preview' | 'edit'
+    anchor: MarkdownModeAnchor
+  } | null>(null)
+  const modeAnchorCaptureRef = useRef<(() => MarkdownModeAnchor | null) | null>(null)
+  const registerModeAnchorCapture = useCallback(
+    (capture: (() => MarkdownModeAnchor | null) | null) => {
+      modeAnchorCaptureRef.current = capture
+    },
+    [],
+  )
+  const consumeModeAnchor = useCallback(() => {
+    setPendingModeAnchor(null)
+  }, [])
+  const activeViewKey = `${projectPath}\0${panel}\0${file.path}`
+  const previewInitialAnchor =
+    pendingModeAnchor &&
+    pendingModeAnchor.viewKey === activeViewKey &&
+    pendingModeAnchor.mode === 'preview'
+      ? pendingModeAnchor.anchor
+      : null
+  const editInitialAnchor =
+    pendingModeAnchor &&
+    pendingModeAnchor.viewKey === activeViewKey &&
+    pendingModeAnchor.mode === 'edit'
+      ? pendingModeAnchor.anchor
+      : null
   const largeHtmlKey = `${projectPath}\0${file.path}`
   const [dismissedLargeHtml, setDismissedLargeHtml] = useState<ReadonlySet<string>>(() => new Set())
   const showLargeHtmlBanner =
@@ -468,11 +497,17 @@ export function FilePreview({
             {markdown && (
               <PreviewEditToggle
                 value={rendered(file, source) ? 'preview' : 'edit'}
-                onChange={(next) =>
-                  next === 'edit'
-                    ? useFilesStore.setState({ markdownSource: true })
-                    : showMarkdownRendered(projectPath, file.path)
-                }
+                onChange={(next) => {
+                  const captured = modeAnchorCaptureRef.current?.() ?? null
+                  setPendingModeAnchor(
+                    captured ? { viewKey: activeViewKey, mode: next, anchor: captured } : null,
+                  )
+                  if (next === 'edit') {
+                    useFilesStore.setState({ markdownSource: true })
+                  } else {
+                    showMarkdownRendered(projectPath, file.path)
+                  }
+                }}
               />
             )}
             {isSvgFile(relPath) && file.content && (
@@ -587,6 +622,10 @@ export function FilePreview({
           draftRange={activeDraftPop?.range ?? null}
           onGutterSelect={file.agent ? undefined : openGutterPop}
           onEditorBlur={() => void autoSaveFile(projectPath, file.path)}
+          previewInitialAnchor={previewInitialAnchor}
+          editInitialAnchor={editInitialAnchor}
+          onConsumeModeAnchor={consumeModeAnchor}
+          registerModeAnchorCapture={registerModeAnchorCapture}
         />
         {activeCodeToolbar && (
           <PreviewSelectionToolbar
@@ -901,6 +940,10 @@ function Body({
   draftRange,
   onGutterSelect,
   onEditorBlur,
+  previewInitialAnchor,
+  editInitialAnchor,
+  onConsumeModeAnchor,
+  registerModeAnchorCapture,
 }: {
   projectPath: string
   panel: string
@@ -911,6 +954,10 @@ function Body({
   draftRange: [number, number] | null
   onGutterSelect?: (range: [number, number], at: AnchorBox) => void
   onEditorBlur: () => void
+  previewInitialAnchor?: MarkdownModeAnchor | null
+  editInitialAnchor?: MarkdownModeAnchor | null
+  onConsumeModeAnchor?: () => void
+  registerModeAnchorCapture?: (capture: (() => MarkdownModeAnchor | null) | null) => void
 }) {
   const { t } = useTranslation('files')
   const source = useFilesStore((s) => s.markdownSource)
@@ -997,6 +1044,9 @@ function Body({
         panel={panel}
         file={file}
         text={editedText(projectPath, file) ?? content.text}
+        initialAnchor={previewInitialAnchor}
+        onConsumeInitialAnchor={onConsumeModeAnchor}
+        registerAnchorCapture={registerModeAnchorCapture}
       />
     )
   }
@@ -1012,6 +1062,9 @@ function Body({
         draftRange={draftRange}
         onGutterSelect={onGutterSelect}
         onEditorBlur={onEditorBlur}
+        initialAnchor={editInitialAnchor}
+        onConsumeInitialAnchor={onConsumeModeAnchor}
+        registerAnchorCapture={registerModeAnchorCapture}
       />
     </Suspense>
   )
@@ -1118,11 +1171,17 @@ function FileReader({
   panel,
   file,
   text,
+  initialAnchor,
+  onConsumeInitialAnchor,
+  registerAnchorCapture,
 }: {
   projectPath: string
   panel: string
   file: OpenFile
   text: string
+  initialAnchor?: MarkdownModeAnchor | null
+  onConsumeInitialAnchor?: () => void
+  registerAnchorCapture?: (capture: (() => MarkdownModeAnchor | null) | null) => void
 }) {
   const fileRoot = file.root ?? projectPath
   const relPath = file.relativePath ?? file.path
@@ -1168,6 +1227,9 @@ function FileReader({
         preview={preview}
         sessionId={send.sessionId}
         onOpenFile={handleOpenFileLink}
+        initialAnchor={initialAnchor}
+        onConsumeInitialAnchor={onConsumeInitialAnchor}
+        registerAnchorCapture={registerAnchorCapture}
         {...send.actions}
       />
     </Suspense>

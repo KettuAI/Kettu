@@ -20,6 +20,13 @@ import type { JSONContent } from '@tiptap/core'
 import { DOMSerializer, type DOMOutputSpec } from '@tiptap/pm/model'
 import { useTranslation } from 'react-i18next'
 import { resolveMarkdownFileLink, type ResolvedMarkdownFileLink } from '@shared/markdown-file-link'
+import {
+  blockLineRanges,
+  findPreviewAnchorLine,
+  findPreviewScrollTopForLine,
+  type MarkdownModeAnchor,
+  type PreviewBlockMetric,
+} from '@shared/markdown-scroll-anchor'
 import { mediaKindOfName, type MediaGrant } from '@shared/media'
 import { createCodePlugin } from '@renderer/features/session/markdown/code-plugin'
 import { kettuCodeTheme } from '@renderer/features/session/markdown/code-themes'
@@ -201,6 +208,9 @@ export default function MarkdownReader({
   onComment,
   onAsk,
   onOpenFile,
+  initialAnchor,
+  onConsumeInitialAnchor,
+  registerAnchorCapture,
 }: {
   viewKey: string
   text: string
@@ -221,12 +231,19 @@ export default function MarkdownReader({
   onAsk: (passage: FilePassage) => void
   /** Opens a workspace-internal file/folder reference in the right-side Files pane. */
   onOpenFile?: (target: ResolvedMarkdownFileLink) => void
+  /** One-shot source anchor when switching from Edit mode into Preview mode (#4758). */
+  initialAnchor?: MarkdownModeAnchor | null
+  onConsumeInitialAnchor?: () => void
+  /** Registers a synchronous reader viewport anchor reader for switching Preview -> Edit (#4758). */
+  registerAnchorCapture?: (capture: (() => MarkdownModeAnchor | null) | null) => void
 }) {
   const { t } = useTranslation(['files', 'common'])
   const box = useRef<HTMLDivElement>(null)
   const page = useRef<HTMLDivElement>(null)
   const read = useMemo(() => codec.readForView(text, hasHtmlImages), [text])
   const spans = useMemo(() => blockSpans(text), [text])
+  const lineRanges = useMemo(() => blockLineRanges(text, spans), [text, spans])
+  const totalLines = useMemo(() => text.split('\n').length, [text])
   const granted = useGrantedImages(
     useMemo(() => collectReaderImages(read.content), [read]),
     preview,
@@ -305,9 +322,73 @@ export default function MarkdownReader({
     return () => observer.disconnect()
   }, [editor])
 
+  const measureBlockMetrics = useRef<() => PreviewBlockMetric[]>(() => [])
+  useEffect(() => {
+    measureBlockMetrics.current = () => {
+      const scroller = box.current
+      if (!scroller || editor.isDestroyed) return []
+      const children = editor.view.dom.children
+      const count = Math.min(children.length, lineRanges.length)
+      if (count === 0) return []
+      const scrollerRect = scroller.getBoundingClientRect()
+      const scrollTop = scroller.scrollTop
+      const metrics: PreviewBlockMetric[] = []
+      for (let i = 0; i < count; i++) {
+        const el = children[i] as HTMLElement
+        const rect = el.getBoundingClientRect()
+        const [startLine, endLine] = lineRanges[i]!
+        metrics.push({
+          startLine,
+          endLine,
+          top: rect.top - scrollerRect.top + scrollTop,
+          bottom: rect.bottom - scrollerRect.top + scrollTop,
+        })
+      }
+      return metrics
+    }
+  }, [editor, lineRanges])
+
+  useEffect(() => {
+    if (!registerAnchorCapture) return
+    registerAnchorCapture(() => {
+      const scroller = box.current
+      if (!scroller) return null
+      const maxScroll = Math.max(0, scroller.scrollHeight - scroller.clientHeight)
+      const ratio = maxScroll > 0 ? scroller.scrollTop / maxScroll : 0
+      return findPreviewAnchorLine(
+        measureBlockMetrics.current(),
+        scroller.scrollTop,
+        totalLines,
+        ratio,
+      )
+    })
+    return () => registerAnchorCapture(null)
+  }, [registerAnchorCapture, totalLines])
+
   useLayoutEffect(() => {
-    if (box.current) box.current.scrollTop = readerScroll.get(viewKey) ?? 0
-  }, [viewKey])
+    const scroller = box.current
+    if (!scroller) return
+    if (initialAnchor) {
+      onConsumeInitialAnchor?.()
+      const applyAnchor = () => {
+        const el = box.current
+        if (!el) return
+        const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight)
+        const targetTop = findPreviewScrollTopForLine(
+          measureBlockMetrics.current(),
+          initialAnchor,
+          maxScroll,
+        )
+        el.scrollTop = targetTop
+        readerScroll.set(viewKey, targetTop)
+      }
+      applyAnchor()
+      const frame = requestAnimationFrame(applyAnchor)
+      return () => cancelAnimationFrame(frame)
+    }
+    scroller.scrollTop = readerScroll.get(viewKey) ?? 0
+    return undefined
+  }, [viewKey, initialAnchor, onConsumeInitialAnchor])
 
   const [selected, setSelected] = useState<{
     passage: FilePassage
