@@ -1,8 +1,25 @@
 import { describe, expect, it } from 'vitest'
 import { isActivelyRunning, isWaitingBackground, type SessionSummary } from './agent-host'
 import { groupSessions } from './session-groups'
-import { threadFromSnapshot, type ThreadEntry, type ThreadState } from './thread'
-import { turnPhase, writingEntryId } from './turn-phase'
+import {
+  applyPatches,
+  threadFromSnapshot,
+  type Patch,
+  type ThreadEntry,
+  type ThreadState,
+} from './thread'
+import {
+  advanceWritingActivity,
+  effectiveTurnPhase,
+  effectiveWritingEntryId,
+  isWritingStalled,
+  syncWritingActivitySnapshot,
+  turnPhase,
+  WRITING_STALL_MS,
+  writingEntryId,
+  writingStallDelayMs,
+  type WritingActivity,
+} from './turn-phase'
 
 function thread(
   entries: ThreadEntry[],
@@ -408,5 +425,393 @@ describe('turnPhase and writingEntryId boundary parity', () => {
     // A non-running session never reports an active writing entry even if a stale flag remains.
     expect(writingEntryId(thread([streamingReply], { status: 'ready' }))).toBeNull()
     expect(writingEntryId(thread([streamingReply], { status: 'awaiting_permission' }))).toBeNull()
+  })
+})
+
+describe('writing stall detection and TurnStatus fallback (#4315)', () => {
+  const streamingReply = (id = 'a:1', markdown = '接下来开始编写后端代码。'): ThreadEntry => ({
+    kind: 'agent',
+    id,
+    markdown,
+    attachments: [],
+    streaming: true,
+  })
+
+  const planEntry = (id = 'p:1', content = 'Write backend code'): ThreadEntry => ({
+    kind: 'plan',
+    id,
+    items: [{ content, priority: 'medium', status: 'in_progress' }],
+  })
+
+  function step(
+    state: ThreadState,
+    activity: WritingActivity | null,
+    patches: readonly Patch[],
+    now: number,
+  ): { state: ThreadState; activity: WritingActivity | null; stalled: boolean } {
+    const nextState = applyPatches(state, patches)
+    const nextActivity = advanceWritingActivity(activity, state, nextState, patches, now)
+    return {
+      state: nextState,
+      activity: nextActivity,
+      stalled: isWritingStalled(nextActivity, now),
+    }
+  }
+
+  it('stays in writing during continuous prose and falls back to working after 6s of silence', () => {
+    const initial = thread([])
+    const start = step(initial, null, [{ op: 'entry.add', entry: streamingReply() }], 1_000)
+    expect(start.activity).toEqual({
+      entryId: 'a:1',
+      lastTextAt: 1_000,
+      markdownLength: 12,
+      planUpdatedAfterText: false,
+    })
+    expect(start.stalled).toBe(false)
+    expect(writingStallDelayMs(start.activity, 1_000)).toBe(WRITING_STALL_MS)
+    expect(effectiveTurnPhase(start.state, false)).toEqual({ phase: 'writing', count: 1 })
+    expect(effectiveWritingEntryId(start.state, false)).toBe('a:1')
+
+    // Continuous prose at 3s refreshes the silence clock and keeps writing active.
+    const chunk = step(
+      start.state,
+      start.activity,
+      [{ op: 'entry.appendText', id: 'a:1', text: '先创建迁移。' }],
+      4_000,
+    )
+    expect(chunk.activity?.lastTextAt).toBe(4_000)
+    expect(chunk.stalled).toBe(false)
+    expect(isWritingStalled(chunk.activity, 4_000 + WRITING_STALL_MS - 1)).toBe(false)
+    expect(writingStallDelayMs(chunk.activity, 4_000 + WRITING_STALL_MS - 1)).toBe(1)
+
+    // At exactly 6_000 ms without new prose, fallback switches cleanly to working.
+    const atThreshold = 4_000 + WRITING_STALL_MS
+    expect(isWritingStalled(chunk.activity, atThreshold)).toBe(true)
+    expect(writingStallDelayMs(chunk.activity, atThreshold)).toBe(0)
+    expect(effectiveTurnPhase(chunk.state, true)).toEqual({ phase: 'working', count: 1 })
+    expect(effectiveWritingEntryId(chunk.state, true)).toBeNull()
+
+    // Resuming non-empty prose on the same entry seamlessly returns to writing.
+    const resumed = step(
+      chunk.state,
+      chunk.activity,
+      [{ op: 'entry.appendText', id: 'a:1', text: '已完成。' }],
+      atThreshold + 25_000,
+    )
+    expect(resumed.stalled).toBe(false)
+    expect(resumed.activity?.lastTextAt).toBe(atThreshold + 25_000)
+    expect(effectiveTurnPhase(resumed.state, resumed.stalled)).toEqual({
+      phase: 'writing',
+      count: 1,
+    })
+    expect(effectiveWritingEntryId(resumed.state, resumed.stalled)).toBe('a:1')
+  })
+
+  it('does not reset silence clock on empty appends, usage updates, or unrelated entries', () => {
+    const start = step(thread([]), null, [{ op: 'entry.add', entry: streamingReply() }], 1_000)
+
+    const emptyAppend = step(
+      start.state,
+      start.activity,
+      [{ op: 'entry.appendText', id: 'a:1', text: '' }],
+      5_000,
+    )
+    expect(emptyAppend.activity?.lastTextAt).toBe(1_000)
+
+    // Token usage growth while generating large tool arguments must not keep writing stuck open.
+    const usageUpdate = step(
+      emptyAppend.state,
+      emptyAppend.activity,
+      [
+        {
+          op: 'session.update',
+          changes: { usage: { used: 18_400, size: 200_000, cost: null, tokens: null } },
+        },
+      ],
+      1_000 + WRITING_STALL_MS,
+    )
+    expect(usageUpdate.activity?.lastTextAt).toBe(1_000)
+    expect(usageUpdate.stalled).toBe(true)
+
+    // Quiet notice or unchanged markdown update also never un-stalls writing.
+    const withNotice = step(
+      usageUpdate.state,
+      usageUpdate.activity,
+      [
+        {
+          op: 'entry.add',
+          entry: { kind: 'notice', id: 'n:1', severity: 'info', title: 'FYI' },
+        },
+        {
+          op: 'entry.update',
+          id: 'a:1',
+          changes: { markdown: '接下来开始编写后端代码。' },
+        },
+      ],
+      1_000 + WRITING_STALL_MS + 2_000,
+    )
+    expect(withNotice.stalled).toBe(true)
+    expect(withNotice.activity?.lastTextAt).toBe(1_000)
+  })
+
+  it('yields immediately when a plan is added or updated during writing and resumes on new prose', () => {
+    const start = step(thread([]), null, [{ op: 'entry.add', entry: streamingReply() }], 1_000)
+
+    // First plan creation (`entry.add`) immediately yields to working.
+    const afterPlanAdd = step(
+      start.state,
+      start.activity,
+      [{ op: 'entry.add', entry: planEntry('p:1', 'Step 1') }],
+      1_500,
+    )
+    expect(afterPlanAdd.activity?.planUpdatedAfterText).toBe(true)
+    expect(afterPlanAdd.stalled).toBe(true)
+    expect(writingStallDelayMs(afterPlanAdd.activity, 1_500)).toBeNull()
+    expect(effectiveTurnPhase(afterPlanAdd.state, afterPlanAdd.stalled)).toEqual({
+      phase: 'working',
+      count: 1,
+    })
+    expect(effectiveWritingEntryId(afterPlanAdd.state, afterPlanAdd.stalled)).toBeNull()
+
+    // More prose on the same agent entry resumes writing even though `p:1` remains after `a:1`.
+    const resumed = step(
+      afterPlanAdd.state,
+      afterPlanAdd.activity,
+      [{ op: 'entry.appendText', id: 'a:1', text: '准备写入核心实现。' }],
+      2_000,
+    )
+    expect(resumed.activity?.planUpdatedAfterText).toBe(false)
+    expect(resumed.stalled).toBe(false)
+    expect(effectiveTurnPhase(resumed.state, resumed.stalled)).toEqual({
+      phase: 'writing',
+      count: 1,
+    })
+    expect(effectiveWritingEntryId(resumed.state, resumed.stalled)).toBe('a:1')
+
+    // Subsequent plan update (`entry.update` on existing plan) yields immediately again.
+    const afterPlanUpdate = step(
+      resumed.state,
+      resumed.activity,
+      [
+        {
+          op: 'entry.update',
+          id: 'p:1',
+          changes: {
+            items: [{ content: 'Step 2', priority: 'high', status: 'in_progress' }],
+          },
+        },
+      ],
+      2_500,
+    )
+    expect(afterPlanUpdate.activity?.planUpdatedAfterText).toBe(true)
+    expect(afterPlanUpdate.stalled).toBe(true)
+
+    // Markdown growth via `entry.update` also seamlessly restores writing.
+    const resumedViaUpdate = step(
+      afterPlanUpdate.state,
+      afterPlanUpdate.activity,
+      [
+        {
+          op: 'entry.update',
+          id: 'a:1',
+          changes: { markdown: '接下来开始编写后端代码。准备写入核心实现。继续。' },
+        },
+      ],
+      3_000,
+    )
+    expect(resumedViaUpdate.activity?.planUpdatedAfterText).toBe(false)
+    expect(resumedViaUpdate.stalled).toBe(false)
+  })
+
+  it('respects patch order within a single batch to prevent spurious flicker', () => {
+    // Plan added before agent starts writing in the same batch -> active writing.
+    const planThenAgent = step(
+      thread([]),
+      null,
+      [
+        { op: 'entry.add', entry: planEntry('p:1') },
+        { op: 'entry.add', entry: streamingReply('a:1') },
+      ],
+      1_000,
+    )
+    expect(planThenAgent.stalled).toBe(false)
+    expect(planThenAgent.activity?.planUpdatedAfterText).toBe(false)
+
+    // Agent text followed by plan update in the same batch -> stalled immediately.
+    const textThenPlan = step(
+      planThenAgent.state,
+      planThenAgent.activity,
+      [
+        { op: 'entry.appendText', id: 'a:1', text: '开始修改。' },
+        {
+          op: 'entry.update',
+          id: 'p:1',
+          changes: { items: [{ content: 'Edit', priority: 'medium', status: 'in_progress' }] },
+        },
+      ],
+      2_000,
+    )
+    expect(textThenPlan.stalled).toBe(true)
+    expect(textThenPlan.activity?.planUpdatedAfterText).toBe(true)
+
+    // Plan update followed by new prose in the same batch -> stays in active writing.
+    const planThenText = step(
+      textThenPlan.state,
+      textThenPlan.activity,
+      [
+        {
+          op: 'entry.update',
+          id: 'p:1',
+          changes: { items: [{ content: 'Verify', priority: 'medium', status: 'in_progress' }] },
+        },
+        { op: 'entry.appendText', id: 'a:1', text: '继续说明。' },
+      ],
+      3_000,
+    )
+    expect(planThenText.stalled).toBe(false)
+    expect(planThenText.activity?.planUpdatedAfterText).toBe(false)
+  })
+
+  it('clears activity when another phase takes over and never overrides non-writing phases', () => {
+    const start = step(thread([]), null, [{ op: 'entry.add', entry: streamingReply() }], 1_000)
+
+    const toolStarted = step(
+      start.state,
+      start.activity,
+      [
+        {
+          op: 'entry.add',
+          entry: {
+            kind: 'tool',
+            id: 't:1',
+            title: 'write_file',
+            toolKind: 'edit',
+            status: 'in_progress',
+            content: [],
+            locations: [],
+            permission: null,
+            permissionResult: null,
+          },
+        },
+      ],
+      20_000,
+    )
+    expect(toolStarted.activity).toBeNull()
+    expect(toolStarted.stalled).toBe(false)
+    // Even if a caller passes writingStalled=true defensively, non-writing phases stay intact.
+    expect(effectiveTurnPhase(toolStarted.state, true)).toEqual({ phase: 'edit', count: 1 })
+    expect(effectiveWritingEntryId(toolStarted.state, true)).toBeNull()
+
+    // Starting a new streaming agent entry begins a fresh unstalled window.
+    const nextReply = step(
+      toolStarted.state,
+      toolStarted.activity,
+      [
+        { op: 'entry.update', id: 't:1', changes: { status: 'completed' } },
+        { op: 'entry.add', entry: streamingReply('a:2', '已写入完成。') },
+      ],
+      25_000,
+    )
+    expect(nextReply.activity).toEqual({
+      entryId: 'a:2',
+      lastTextAt: 25_000,
+      markdownLength: 6,
+      planUpdatedAfterText: false,
+    })
+    expect(nextReply.stalled).toBe(false)
+
+    // Settling the reply or leaving running clears writing activity.
+    const settled = step(
+      nextReply.state,
+      nextReply.activity,
+      [{ op: 'entry.update', id: 'a:2', changes: { streaming: false } }],
+      26_000,
+    )
+    expect(settled.activity).toBeNull()
+
+    const waitingBg = step(
+      nextReply.state,
+      nextReply.activity,
+      [{ op: 'session.update', changes: { waitingBackground: true } }],
+      26_000,
+    )
+    expect(waitingBg.activity).toBeNull()
+    expect(effectiveTurnPhase(waitingBg.state, true)).toEqual({
+      phase: 'waiting_background',
+      count: 1,
+    })
+  })
+
+  it('reconciles snapshots without resetting stalled state and handles fresh plan-trailing snapshots', () => {
+    // Fresh open with a plan entry already following the streaming agent reply starts stalled.
+    const freshWithPlan = syncWritingActivitySnapshot(
+      null,
+      thread([streamingReply('a:1', '准备写文件。'), planEntry('p:1')]),
+      5_000,
+    )
+    expect(freshWithPlan).toEqual({
+      entryId: 'a:1',
+      lastTextAt: 5_000,
+      markdownLength: 6,
+      planUpdatedAfterText: true,
+    })
+    expect(isWritingStalled(freshWithPlan, 5_000)).toBe(true)
+
+    // Fresh open with plan BEFORE the agent reply starts actively writing.
+    const freshNormal = syncWritingActivitySnapshot(
+      null,
+      thread([planEntry('p:1'), streamingReply('a:1', '正在输出。')]),
+      5_000,
+    )
+    expect(freshNormal?.planUpdatedAfterText).toBe(false)
+    expect(isWritingStalled(freshNormal, 5_000)).toBe(false)
+
+    // Resync snapshot with unchanged markdown preserves the original silence clock (no 6s flash).
+    const resyncUnchanged = syncWritingActivitySnapshot(
+      freshNormal,
+      thread([planEntry('p:1'), streamingReply('a:1', '正在输出。')]),
+      12_000,
+    )
+    expect(resyncUnchanged).toBe(freshNormal)
+    expect(isWritingStalled(resyncUnchanged, 12_000)).toBe(true)
+
+    // Resync snapshot with newly grown markdown refreshes lastTextAt and clears stall.
+    const resyncGrown = syncWritingActivitySnapshot(
+      freshWithPlan,
+      thread([streamingReply('a:1', '准备写文件。已完成。'), planEntry('p:1')]),
+      12_000,
+    )
+    expect(resyncGrown).toEqual({
+      entryId: 'a:1',
+      lastTextAt: 12_000,
+      markdownLength: 10,
+      planUpdatedAfterText: false,
+    })
+    expect(isWritingStalled(resyncGrown, 12_000)).toBe(false)
+
+    // thread.reset followed by replayed entries reconciles cleanly in patch order.
+    const replayed = step(
+      thread([streamingReply('a:1')]),
+      freshNormal,
+      [
+        { op: 'thread.reset' },
+        { op: 'entry.add', entry: streamingReply('a:1', '重放') },
+        { op: 'entry.add', entry: planEntry('p:1') },
+      ],
+      15_000,
+    )
+    expect(replayed.activity?.planUpdatedAfterText).toBe(true)
+    expect(replayed.stalled).toBe(true)
+  })
+
+  it('handles backward timestamps defensively without prematurely stalling or producing negative delays', () => {
+    const activity: WritingActivity = {
+      entryId: 'a:1',
+      lastTextAt: 10_000,
+      markdownLength: 4,
+      planUpdatedAfterText: false,
+    }
+    expect(isWritingStalled(activity, 9_500)).toBe(false)
+    expect(writingStallDelayMs(activity, 9_500)).toBe(WRITING_STALL_MS)
   })
 })
