@@ -45,7 +45,12 @@ import { createCoalescer, type Coalescer } from './coalesce'
 import { readCommitContext } from './commit-context'
 import { readPullRequestContext } from './pull-request-context'
 import { readChanges, readCommitDetails, readFileDiff, readIncoming } from './details'
-import { normalizeBranchGraphOptions, readBranchGraph } from './graph'
+import {
+  normalizeBranchGraphOptions,
+  readBranchGraph,
+  readBranchGraphRefs,
+  type BranchGraphRefsSnapshot,
+} from './graph'
 import {
   canChangeRepository,
   canMutateGitHubReference,
@@ -125,7 +130,7 @@ const STATUS_FRESH_MS = 800
 /** 不可变提交详情与历史文件 diff 的有界 LRU 缓存上限。 */
 const COMMIT_CACHE_SIZE = 64
 const FILE_DIFF_CACHE_SIZE = 64
-const GRAPH_CACHE_SIZE = 16
+const GRAPH_CACHE_SIZE = 32
 const HEX_40_RE = /^[0-9a-f]{40}$/i
 // A tool call that never ended, such as one of a crashed agent, stops blocking attribution.
 const STALE_CALL_MS = 30 * 60_000
@@ -202,8 +207,13 @@ interface ProjectState {
   } | null
   branchesLoads: Map<string, Promise<BranchList>>
   branchesCache: { refsEpoch: number; configSignature: string; value: BranchList } | null
+  graphRefsLoads: Map<string, Promise<BranchGraphRefsSnapshot>>
   graphLoads: Map<string, Promise<BranchGraphPage>>
-  graphCache: { refsEpoch: number; pages: Map<string, BranchGraphPage> }
+  graphCache: {
+    refsEpoch: number
+    refs: BranchGraphRefsSnapshot | null
+    pages: Map<string, BranchGraphPage>
+  }
   incomingLoads: Map<string, Promise<LogCommit[]>>
   incomingCache: { refsEpoch: number; entries: Map<string, LogCommit[]> }
   calls: Map<string, ToolCall>
@@ -618,8 +628,9 @@ export function createGitService(
       changesCache: null,
       branchesLoads: new Map(),
       branchesCache: null,
+      graphRefsLoads: new Map(),
       graphLoads: new Map(),
-      graphCache: { refsEpoch: -1, pages: new Map() },
+      graphCache: { refsEpoch: -1, refs: null, pages: new Map() },
       incomingLoads: new Map(),
       incomingCache: { refsEpoch: -1, entries: new Map() },
       calls: new Map(),
@@ -782,6 +793,7 @@ export function createGitService(
     active.refsEpoch += 1
     active.branchesCache = null
     if (active.graphCache.pages.size > 0) active.graphCache.pages.clear()
+    active.graphCache.refs = null
     active.graphCache.refsEpoch = -1
     if (active.incomingCache.entries.size > 0) active.incomingCache.entries.clear()
     active.incomingCache.refsEpoch = -1
@@ -1000,6 +1012,8 @@ export function createGitService(
     state.changesCache = null
     state.branchesCache = null
     state.graphCache.pages.clear()
+    state.graphCache.refs = null
+    state.graphCache.refsEpoch = -1
     state.incomingCache.entries.clear()
   }
 
@@ -2236,12 +2250,32 @@ export function createGitService(
         if (cached) return cached
       }
       return dedupeInFlight(active.graphLoads, `${epoch}:${pageKey}`, async () => {
-        const page = await readBranchGraph(exec, status.repo!.root, normalized)
+        const repoRoot = status.repo!.root
+        const cachedRefs =
+          active.watcher?.alive === true && active.graphCache.refsEpoch === epoch
+            ? active.graphCache.refs
+            : null
+        const refs =
+          cachedRefs ??
+          (await dedupeInFlight(active.graphRefsLoads, String(epoch), async () => {
+            const snapshot = await readBranchGraphRefs(exec, repoRoot)
+            if (active.refsEpoch === epoch) {
+              if (active.graphCache.refsEpoch !== epoch) {
+                active.graphCache.pages.clear()
+                active.graphCache.refsEpoch = epoch
+              }
+              active.graphCache.refs = snapshot
+            }
+            return snapshot
+          }))
+        const page = await readBranchGraph(exec, repoRoot, normalized, refs)
         if (active.refsEpoch === epoch) {
           if (active.graphCache.refsEpoch !== epoch) {
             active.graphCache.pages.clear()
+            active.graphCache.refs = null
             active.graphCache.refsEpoch = epoch
           }
+          if (active.graphCache.refs === null) active.graphCache.refs = refs
           lruSet(active.graphCache.pages, pageKey, page, GRAPH_CACHE_SIZE)
         }
         return page

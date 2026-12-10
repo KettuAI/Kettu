@@ -1,4 +1,15 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type RefObject,
+} from 'react'
 import {
   ArrowReloadHorizontalIcon,
   ArrowRight01Icon,
@@ -15,6 +26,7 @@ import { useTranslation } from 'react-i18next'
 import {
   GIT_GRAPH_DEFAULT_LIMIT,
   type BranchGraphCommit,
+  type BranchGraphPage,
   type BranchGraphRef,
   type ChangedFile,
   type GitStatus,
@@ -45,7 +57,7 @@ import {
 } from '@renderer/features/shell/panel-button'
 import { fullTime, longAgo } from '@renderer/lib/format'
 import { errorMessage, host } from '@renderer/lib/host'
-import { useNow } from '@renderer/lib/use-now'
+import { useClock } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { refreshGitProject, useGitStore } from '@renderer/stores/git'
 import {
@@ -58,8 +70,12 @@ import {
 import { useProjectsStore } from '@renderer/stores/projects'
 import { panelSession } from '@renderer/stores/view'
 import {
-  computeBranchGraphLayout,
+  appendBranchGraphLayout,
+  BRANCH_GRAPH_LANE_COUNT,
+  createEmptyBranchGraphLayout,
+  laneColorSlot,
   laneColorVar,
+  type BranchGraphLayoutState,
   type BranchGraphRowLayout,
   type GraphLaneLine,
 } from '../branch-graph-layout'
@@ -72,15 +88,32 @@ import { prepareInlineDiff, toggleExpandedPath } from './inline-diff-model'
 
 const ROW_HEIGHT = 36
 const ROW_MID = ROW_HEIGHT / 2
+const LIST_PADDING_Y = 4
+const DEFAULT_VIEWPORT_HEIGHT = 540
+const OVERSCAN_ROWS = 16
+const WINDOW_HYSTERESIS_ROWS = 4
+const LOAD_MORE_THRESHOLD_PX = 240
+// Larger follow-up pages cut git log roundtrips in half when scrolling deep histories (<= max 200).
+const LOAD_MORE_LIMIT = 160
 const LANE_SPACING = 14
 const GRAPH_PAD_X = 10
 const MAX_INLINE_REFS = 3
 const CONTINUATION_HEIGHT = 24
 const KEPT = { fromPanel: true }
 
+interface VirtualRange {
+  start: number
+  end: number
+}
+
+const EMPTY_RANGE: VirtualRange = { start: 0, end: 0 }
+
 interface GraphState {
   projectPath: string
   commits: BranchGraphCommit[]
+  commitsByOid: Map<string, BranchGraphCommit>
+  layout: BranchGraphLayoutState
+  rowLayoutByOid: Map<string, BranchGraphRowLayout>
   headOid: string | null
   currentBranch: string | null
   detached: boolean
@@ -97,6 +130,9 @@ function emptyGraphState(projectPath: string): GraphState {
   return {
     projectPath,
     commits: [],
+    commitsByOid: new Map(),
+    layout: createEmptyBranchGraphLayout(),
+    rowLayoutByOid: new Map(),
     headOid: null,
     currentBranch: null,
     detached: false,
@@ -110,20 +146,127 @@ function emptyGraphState(projectPath: string): GraphState {
   }
 }
 
-function mergeCommits(
-  existing: readonly BranchGraphCommit[],
-  incoming: readonly BranchGraphCommit[],
-): BranchGraphCommit[] {
-  if (existing.length === 0) return [...incoming]
-  const seen = new Set(existing.map((commit) => commit.oid))
-  const next = [...existing]
-  for (const commit of incoming) {
-    if (!seen.has(commit.oid)) {
-      seen.add(commit.oid)
-      next.push(commit)
+function buildInitialGraphState(projectPath: string, page: BranchGraphPage): GraphState {
+  const commitsByOid = new Map<string, BranchGraphCommit>()
+  const commits: BranchGraphCommit[] = []
+  for (const commit of page.commits) {
+    if (commitsByOid.has(commit.oid)) continue
+    commitsByOid.set(commit.oid, commit)
+    commits.push(commit)
+  }
+  const layout = appendBranchGraphLayout(createEmptyBranchGraphLayout(), commits)
+  const rowLayoutByOid = new Map<string, BranchGraphRowLayout>()
+  for (const row of layout.rows) {
+    rowLayoutByOid.set(row.oid, row)
+  }
+  return {
+    projectPath,
+    commits,
+    commitsByOid,
+    layout,
+    rowLayoutByOid,
+    headOid: page.headOid,
+    currentBranch: page.currentBranch,
+    detached: page.detached,
+    hasMore: page.hasMore,
+    nextSkip: page.nextSkip,
+    loaded: true,
+    loading: false,
+    loadingMore: false,
+    error: null,
+    loadMoreError: null,
+  }
+}
+
+function appendGraphPage(prev: GraphState, page: BranchGraphPage): GraphState {
+  const added: BranchGraphCommit[] = []
+  const seenInPage = new Set<string>()
+  for (const commit of page.commits) {
+    if (prev.commitsByOid.has(commit.oid) || seenInPage.has(commit.oid)) continue
+    seenInPage.add(commit.oid)
+    added.push(commit)
+  }
+
+  if (added.length === 0) {
+    return {
+      ...prev,
+      headOid: page.headOid,
+      currentBranch: page.currentBranch,
+      detached: page.detached,
+      hasMore: page.hasMore,
+      nextSkip: page.nextSkip,
+      loadingMore: false,
+      loadMoreError: null,
     }
   }
-  return next
+
+  const prevRowCount = prev.layout.rows.length
+  const nextCommits = prev.commits.concat(added)
+  const nextCommitsByOid = new Map(prev.commitsByOid)
+  for (const commit of added) {
+    nextCommitsByOid.set(commit.oid, commit)
+  }
+
+  const nextLayout = appendBranchGraphLayout(prev.layout, added)
+  const nextRowLayoutByOid = new Map(prev.rowLayoutByOid)
+  for (let i = prevRowCount; i < nextLayout.rows.length; i++) {
+    const row = nextLayout.rows[i]!
+    nextRowLayoutByOid.set(row.oid, row)
+  }
+
+  return {
+    ...prev,
+    commits: nextCommits,
+    commitsByOid: nextCommitsByOid,
+    layout: nextLayout,
+    rowLayoutByOid: nextRowLayoutByOid,
+    headOid: page.headOid,
+    currentBranch: page.currentBranch,
+    detached: page.detached,
+    hasMore: page.hasMore,
+    nextSkip: page.nextSkip,
+    loadingMore: false,
+    loadMoreError: null,
+  }
+}
+
+function computeVirtualRange(
+  scrollTop: number,
+  viewportHeight: number,
+  totalRows: number,
+): VirtualRange {
+  if (totalRows <= 0) return EMPTY_RANGE
+  const effectiveHeight = Math.max(ROW_HEIGHT, viewportHeight)
+  const visibleStart = Math.max(0, Math.floor((scrollTop - LIST_PADDING_Y) / ROW_HEIGHT))
+  const visibleEnd = Math.min(
+    totalRows,
+    Math.ceil((scrollTop + effectiveHeight - LIST_PADDING_Y) / ROW_HEIGHT),
+  )
+  return {
+    start: Math.max(0, visibleStart - OVERSCAN_ROWS),
+    end: Math.min(totalRows, visibleEnd + OVERSCAN_ROWS),
+  }
+}
+
+function shouldUpdateVirtualRange(
+  current: VirtualRange,
+  scrollTop: number,
+  viewportHeight: number,
+  totalRows: number,
+): boolean {
+  if (totalRows <= 0) return current.start !== 0 || current.end !== 0
+  if (current.end > totalRows || current.start >= current.end) return true
+  const effectiveHeight = Math.max(ROW_HEIGHT, viewportHeight)
+  const visibleStart = Math.max(0, Math.floor((scrollTop - LIST_PADDING_Y) / ROW_HEIGHT))
+  const visibleEnd = Math.min(
+    totalRows,
+    Math.ceil((scrollTop + effectiveHeight - LIST_PADDING_Y) / ROW_HEIGHT),
+  )
+  const needEarlier = current.start > 0 && visibleStart < current.start + WINDOW_HYSTERESIS_ROWS
+  const needLater = current.end < totalRows && visibleEnd > current.end - WINDOW_HYSTERESIS_ROWS
+  const maxDesiredSpan = Math.ceil(effectiveHeight / ROW_HEIGHT) + OVERSCAN_ROWS * 3
+  const tooWide = current.end - current.start > maxDesiredSpan
+  return needEarlier || needLater || tooWide
 }
 
 function xOf(col: number): number {
@@ -151,11 +294,7 @@ export default function BranchGraphPane({
 }) {
   const { t } = useTranslation('git')
   const sessionId = panelSession(panel)
-  const projects = useProjectsStore((s) => s.projects)
-  const ownerProject = useMemo(
-    () => findProjectForRepoPath(projects, panelProjectPath),
-    [projects, panelProjectPath],
-  )
+  const ownerProject = useProjectsStore((s) => findProjectForRepoPath(s.projects, panelProjectPath))
   const ownerPath = ownerProject?.path ?? null
   const summaries = useGitStore((s) => (ownerPath ? s.repositories[ownerPath] : undefined))
   const selectedRepo = useGitStore((s) => (ownerPath ? s.selectedRepo[ownerPath] : undefined))
@@ -178,8 +317,11 @@ export default function BranchGraphPane({
     const entry = ownerProject?.repositories?.find((r) => sameRepoPath(r.path, projectPath))
     return entry?.name || repoPathBasename(projectPath)
   }, [showRepoBadge, ownerProject, projectPath])
-  const status = useGitStore((s) => s.status[projectPath])
-  const now = useNow()
+  const notRepo = useGitStore((s) => {
+    const st = s.status[projectPath]
+    return st !== undefined && st.repo === null
+  })
+  const statusHeadBranch = useGitStore((s) => s.status[projectPath]?.head.branch ?? null)
   const [graph, setGraph] = useState<GraphState>(() => emptyGraphState(projectPath))
   const [selectedState, setSelectedState] = useState<{
     projectPath: string
@@ -188,12 +330,7 @@ export default function BranchGraphPane({
   const [reloadTick, setReloadTick] = useState(0)
   const requestSeq = useRef(0)
   const loadingMoreRef = useRef(false)
-  const listRef = useRef<HTMLDivElement>(null)
-  const sentinelRef = useRef<HTMLDivElement>(null)
-  const rowRefs = useRef(new Map<string, HTMLButtonElement>())
-
-  const repo = status?.repo ?? null
-  const notRepo = status !== undefined && status.repo === null
+  const scrollToIndexRef = useRef<((index: number) => void) | null>(null)
 
   // Keep git status current when opening the graph tab so GitHub links and full diff tabs work.
   useEffect(() => {
@@ -210,20 +347,7 @@ export default function BranchGraphPane({
     host('git.graph', { projectPath, limit: GIT_GRAPH_DEFAULT_LIMIT, skip: 0 }).then(
       (page) => {
         if (!live || requestSeq.current !== seq) return
-        setGraph({
-          projectPath,
-          commits: page.commits,
-          headOid: page.headOid,
-          currentBranch: page.currentBranch,
-          detached: page.detached,
-          hasMore: page.hasMore,
-          nextSkip: page.nextSkip,
-          loaded: true,
-          loading: false,
-          loadingMore: false,
-          error: null,
-          loadMoreError: null,
-        })
+        setGraph(buildInitialGraphState(projectPath, page))
       },
       (error: unknown) => {
         if (!live || requestSeq.current !== seq) return
@@ -246,15 +370,24 @@ export default function BranchGraphPane({
     }
   }, [projectPath, notRepo, reloadTick])
 
-  const activeGraph = graph.projectPath === projectPath ? graph : emptyGraphState(projectPath)
+  const activeGraph = useMemo(
+    () => (graph.projectPath === projectPath ? graph : emptyGraphState(projectPath)),
+    [graph, projectPath],
+  )
   const selectedOid = selectedState.projectPath === projectPath ? selectedState.oid : null
 
   const selectCommit = useCallback(
     (oid: string | null) => {
-      setSelectedState({ projectPath, oid })
+      setSelectedState((prev) =>
+        prev.projectPath === projectPath && prev.oid === oid ? prev : { projectPath, oid },
+      )
     },
     [projectPath],
   )
+
+  const clearSelection = useCallback(() => {
+    selectCommit(null)
+  }, [selectCommit])
 
   const handleRefresh = useCallback(() => {
     loadingMoreRef.current = false
@@ -283,24 +416,11 @@ export default function BranchGraphPane({
       prev.projectPath === projectPath ? { ...prev, loadingMore: true, loadMoreError: null } : prev,
     )
 
-    host('git.graph', { projectPath, limit: GIT_GRAPH_DEFAULT_LIMIT, skip }).then(
+    host('git.graph', { projectPath, limit: LOAD_MORE_LIMIT, skip }).then(
       (page) => {
         if (requestSeq.current !== seq) return
         loadingMoreRef.current = false
-        setGraph((prev) => {
-          if (prev.projectPath !== projectPath) return prev
-          return {
-            ...prev,
-            commits: mergeCommits(prev.commits, page.commits),
-            headOid: page.headOid,
-            currentBranch: page.currentBranch,
-            detached: page.detached,
-            hasMore: page.hasMore,
-            nextSkip: page.nextSkip,
-            loadingMore: false,
-            loadMoreError: null,
-          }
-        })
+        setGraph((prev) => (prev.projectPath === projectPath ? appendGraphPage(prev, page) : prev))
       },
       (error: unknown) => {
         if (requestSeq.current !== seq) return
@@ -320,177 +440,36 @@ export default function BranchGraphPane({
     projectPath,
   ])
 
-  // Automatically load the next page when the user scrolls near the bottom sentinel.
-  useEffect(() => {
-    const sentinel = sentinelRef.current
-    const root = listRef.current
-    if (
-      !sentinel ||
-      !root ||
-      !activeGraph.hasMore ||
-      activeGraph.loadingMore ||
-      activeGraph.loadMoreError
-    ) {
-      return
-    }
-    if (typeof IntersectionObserver === 'undefined') return
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) loadMore()
-      },
-      { root, rootMargin: '160px' },
-    )
-    observer.observe(sentinel)
-    return () => observer.disconnect()
-  }, [activeGraph.hasMore, activeGraph.loadingMore, activeGraph.loadMoreError, loadMore])
-
-  const layout = useMemo(() => computeBranchGraphLayout(activeGraph.commits), [activeGraph.commits])
-  const graphWidth = Math.max(24, GRAPH_PAD_X * 2 + Math.max(0, layout.maxLanes - 1) * LANE_SPACING)
-  const commitsByOid = useMemo(
-    () => new Map(activeGraph.commits.map((commit) => [commit.oid, commit])),
-    [activeGraph.commits],
+  const graphWidth = Math.max(
+    24,
+    GRAPH_PAD_X * 2 + Math.max(0, activeGraph.layout.maxLanes - 1) * LANE_SPACING,
   )
-  const rowLayoutByOid = useMemo(
-    () => new Map(layout.rows.map((row) => [row.oid, row])),
-    [layout.rows],
-  )
-  const selectedCommit = selectedOid ? (commitsByOid.get(selectedOid) ?? null) : null
-  const selectedRowLayout = selectedCommit ? (rowLayoutByOid.get(selectedCommit.oid) ?? null) : null
+  const selectedCommit = selectedOid ? (activeGraph.commitsByOid.get(selectedOid) ?? null) : null
+  const selectedRowLayout = selectedCommit
+    ? (activeGraph.rowLayoutByOid.get(selectedCommit.oid) ?? null)
+    : null
 
   const jumpToCommit = useCallback(
     (oid: string) => {
-      if (!commitsByOid.has(oid)) return
+      const rowLayout = activeGraph.rowLayoutByOid.get(oid)
+      if (!rowLayout) return
       selectCommit(oid)
-      const rowEl = rowRefs.current.get(oid)
-      rowEl?.scrollIntoView?.({ block: 'nearest' })
+      scrollToIndexRef.current?.(rowLayout.row)
     },
-    [commitsByOid, selectCommit],
-  )
-
-  const handleListKeyDown = useCallback(
-    (event: KeyboardEvent<HTMLDivElement>) => {
-      const commits = activeGraph.commits
-      if (commits.length === 0) return
-      if (event.key === 'Escape' && selectedOid) {
-        event.preventDefault()
-        selectCommit(null)
-        return
-      }
-      if (
-        event.key !== 'ArrowDown' &&
-        event.key !== 'ArrowUp' &&
-        event.key !== 'Home' &&
-        event.key !== 'End'
-      ) {
-        return
-      }
-      event.preventDefault()
-      const currentIndex = selectedOid
-        ? commits.findIndex((commit) => commit.oid === selectedOid)
-        : -1
-      let nextIndex: number
-      if (event.key === 'Home') nextIndex = 0
-      else if (event.key === 'End') nextIndex = commits.length - 1
-      else if (event.key === 'ArrowDown') {
-        nextIndex = currentIndex < 0 ? 0 : Math.min(commits.length - 1, currentIndex + 1)
-      } else {
-        nextIndex = currentIndex <= 0 ? 0 : currentIndex - 1
-      }
-      const next = commits[nextIndex]
-      if (!next) return
-      selectCommit(next.oid)
-      const rowEl = rowRefs.current.get(next.oid)
-      rowEl?.focus()
-      rowEl?.scrollIntoView?.({ block: 'nearest' })
-    },
-    [activeGraph.commits, selectCommit, selectedOid],
+    [activeGraph.rowLayoutByOid, selectCommit],
   )
 
   const headerBranchLabel = activeGraph.currentBranch
     ? activeGraph.currentBranch
     : activeGraph.detached && activeGraph.headOid
       ? `${t('popover.detached')} · ${activeGraph.headOid.slice(0, 7)}`
-      : (status?.head.branch ?? null)
+      : statusHeadBranch
 
   const countLabel = activeGraph.loaded
     ? activeGraph.hasMore
       ? t('graph.loadedMoreCount', { count: activeGraph.commits.length })
       : t('graph.loadedCount', { count: activeGraph.commits.length })
     : null
-
-  const graphList = (
-    <div
-      ref={listRef}
-      role="listbox"
-      aria-label={t('graph.listLabel')}
-      tabIndex={-1}
-      onKeyDown={handleListKeyDown}
-      className="min-h-0 flex-1 overflow-y-auto overscroll-contain outline-none"
-    >
-      {activeGraph.error && activeGraph.commits.length > 0 && (
-        <div className="flex items-center justify-between gap-2 border-b border-subtle bg-danger-tint px-3 py-1.5 text-small text-danger">
-          <span className="min-w-0 truncate" title={activeGraph.error}>
-            {activeGraph.error.split('\n')[0]}
-          </span>
-          <Button variant="quiet" size="xs" onClick={handleRefresh} className="shrink-0">
-            {t('pane.changes.retry')}
-          </Button>
-        </div>
-      )}
-      <div className="flex flex-col py-1">
-        {activeGraph.commits.map((commit, index) => {
-          const rowLayout = layout.rows[index]!
-          const isSelected = commit.oid === selectedCommit?.oid
-          const isHead = commit.oid === activeGraph.headOid
-          return (
-            <GraphCommitRow
-              key={commit.oid}
-              commit={commit}
-              rowLayout={rowLayout}
-              graphWidth={graphWidth}
-              selected={isSelected}
-              isHead={isHead}
-              now={now}
-              setRowRef={(el) => {
-                if (el) rowRefs.current.set(commit.oid, el)
-                else rowRefs.current.delete(commit.oid)
-              }}
-              onSelect={() => selectCommit(commit.oid)}
-            />
-          )
-        })}
-      </div>
-      {activeGraph.hasMore && (
-        <div
-          ref={sentinelRef}
-          className="flex items-center gap-2 border-t border-subtle px-2.5 py-2"
-        >
-          <ContinuationRails lanes={layout.openLanes} width={graphWidth} />
-          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-            <Button
-              variant="outline"
-              size="xs"
-              data-graph-load-more=""
-              disabled={activeGraph.loadingMore}
-              onClick={loadMore}
-              className="gap-1.5"
-            >
-              {activeGraph.loadingMore && <Spinner className="size-3" />}
-              {activeGraph.loadingMore ? t('graph.loadingMore') : t('graph.loadMore')}
-            </Button>
-            {activeGraph.loadMoreError && (
-              <span
-                className="min-w-0 truncate text-small text-danger"
-                title={activeGraph.loadMoreError}
-              >
-                {activeGraph.loadMoreError.split('\n')[0]}
-              </span>
-            )}
-          </div>
-        </div>
-      )}
-    </div>
-  )
 
   return (
     <LinkSessionContext value={sessionId}>
@@ -571,32 +550,67 @@ export default function BranchGraphPane({
                   text={t('graph.emptyText')}
                 />
               </div>
-            ) : selectedCommit ? (
-              <ResizablePanelGroup orientation="vertical" className="min-h-0 flex-1">
-                <ResizablePanel id="branch-graph-list" defaultSize="52%" minSize="25%">
-                  <div className="flex h-full min-h-0 flex-col">{graphList}</div>
-                </ResizablePanel>
-                <ResizableHandle className="h-(--hairline) bg-border-subtle" />
-                <ResizablePanel id="branch-graph-detail" defaultSize="48%" minSize="25%">
-                  <CommitInspector
-                    key={selectedCommit.oid}
-                    projectPath={projectPath}
-                    panelProjectPath={
-                      sameRepoPath(projectPath, panelProjectPath) ? undefined : panelProjectPath
-                    }
-                    status={repo ? status : undefined}
-                    commit={selectedCommit}
-                    laneColor={
-                      selectedRowLayout ? laneColorVar(selectedRowLayout.color) : laneColorVar(0)
-                    }
-                    loadedOids={commitsByOid}
-                    onSelectParent={jumpToCommit}
-                    onClose={() => selectCommit(null)}
-                  />
-                </ResizablePanel>
-              </ResizablePanelGroup>
             ) : (
-              graphList
+              <ResizablePanelGroup orientation="vertical" className="min-h-0 flex-1">
+                <ResizablePanel id="branch-graph-list" minSize="25%">
+                  <div className="flex h-full min-h-0 flex-col">
+                    {activeGraph.error && (
+                      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-subtle bg-danger-tint px-3 py-1.5 text-small text-danger">
+                        <span className="min-w-0 truncate" title={activeGraph.error}>
+                          {activeGraph.error.split('\n')[0]}
+                        </span>
+                        <Button
+                          variant="quiet"
+                          size="xs"
+                          onClick={handleRefresh}
+                          className="shrink-0"
+                        >
+                          {t('pane.changes.retry')}
+                        </Button>
+                      </div>
+                    )}
+                    <BranchGraphList
+                      projectPath={projectPath}
+                      commits={activeGraph.commits}
+                      rows={activeGraph.layout.rows}
+                      openLanes={activeGraph.layout.openLanes}
+                      rowLayoutByOid={activeGraph.rowLayoutByOid}
+                      graphWidth={graphWidth}
+                      headOid={activeGraph.headOid}
+                      selectedOid={selectedCommit?.oid ?? null}
+                      hasMore={activeGraph.hasMore}
+                      loadingMore={activeGraph.loadingMore}
+                      loadMoreError={activeGraph.loadMoreError}
+                      scrollToIndexRef={scrollToIndexRef}
+                      onSelectCommit={selectCommit}
+                      onLoadMore={loadMore}
+                    />
+                  </div>
+                </ResizablePanel>
+                {selectedCommit && (
+                  <>
+                    <ResizableHandle className="h-(--hairline) bg-border-subtle" />
+                    <ResizablePanel id="branch-graph-detail" defaultSize="48%" minSize="25%">
+                      <CommitInspector
+                        key={selectedCommit.oid}
+                        projectPath={projectPath}
+                        panelProjectPath={
+                          sameRepoPath(projectPath, panelProjectPath) ? undefined : panelProjectPath
+                        }
+                        commit={selectedCommit}
+                        laneColor={
+                          selectedRowLayout
+                            ? laneColorVar(selectedRowLayout.color)
+                            : laneColorVar(0)
+                        }
+                        loadedOids={activeGraph.commitsByOid}
+                        onSelectParent={jumpToCommit}
+                        onClose={clearSelection}
+                      />
+                    </ResizablePanel>
+                  </>
+                )}
+              </ResizablePanelGroup>
             )}
           </>
         )}
@@ -605,116 +619,620 @@ export default function BranchGraphPane({
   )
 }
 
-function GraphCommitRow({
+const BranchGraphList = memo(function BranchGraphList({
+  projectPath,
+  commits,
+  rows,
+  openLanes,
+  rowLayoutByOid,
+  graphWidth,
+  headOid,
+  selectedOid,
+  hasMore,
+  loadingMore,
+  loadMoreError,
+  scrollToIndexRef,
+  onSelectCommit,
+  onLoadMore,
+}: {
+  projectPath: string
+  commits: readonly BranchGraphCommit[]
+  rows: readonly BranchGraphRowLayout[]
+  openLanes: readonly GraphLaneLine[]
+  rowLayoutByOid: ReadonlyMap<string, BranchGraphRowLayout>
+  graphWidth: number
+  headOid: string | null
+  selectedOid: string | null
+  hasMore: boolean
+  loadingMore: boolean
+  loadMoreError: string | null
+  scrollToIndexRef: RefObject<((index: number) => void) | null>
+  onSelectCommit: (oid: string | null) => void
+  onLoadMore: () => void
+}) {
+  const { t, i18n } = useTranslation('git')
+  const language = i18n.language
+  const listRef = useRef<HTMLDivElement>(null)
+  const sentinelRef = useRef<HTMLDivElement>(null)
+  const rowRefs = useRef(new Map<string, HTMLButtonElement>())
+  const viewportHeightRef = useRef(DEFAULT_VIEWPORT_HEIGHT)
+  const pendingFocusOidRef = useRef<string | null>(null)
+  const scrollRafRef = useRef<number | null>(null)
+  const [range, setRange] = useState<VirtualRange>(() =>
+    computeVirtualRange(0, DEFAULT_VIEWPORT_HEIGHT, commits.length),
+  )
+
+  const latestRef = useRef({
+    totalRows: commits.length,
+    hasMore,
+    loadingMore,
+    loadMoreError,
+    onLoadMore,
+  })
+  useLayoutEffect(() => {
+    latestRef.current = {
+      totalRows: commits.length,
+      hasMore,
+      loadingMore,
+      loadMoreError,
+      onLoadMore,
+    }
+  }, [commits.length, hasMore, loadingMore, loadMoreError, onLoadMore])
+
+  const syncVirtualRange = useCallback(
+    (
+      scrollTop: number,
+      viewportHeight: number,
+      options?: { force?: boolean; totalRows?: number; ensureIndex?: number },
+    ) => {
+      const totalRows = options?.totalRows ?? latestRef.current.totalRows
+      const force = options?.force ?? false
+      const ensureIndex = options?.ensureIndex
+      setRange((current) => {
+        const mustMount =
+          ensureIndex !== undefined && (ensureIndex < current.start || ensureIndex >= current.end)
+        if (
+          !force &&
+          !mustMount &&
+          !shouldUpdateVirtualRange(current, scrollTop, viewportHeight, totalRows)
+        ) {
+          return current
+        }
+        const next = computeVirtualRange(scrollTop, viewportHeight, totalRows)
+        return next.start === current.start && next.end === current.end ? current : next
+      })
+    },
+    [],
+  )
+
+  // Reset scroll position and virtual window only when switching repositories.
+  useLayoutEffect(() => {
+    pendingFocusOidRef.current = null
+    const list = listRef.current
+    if (list) list.scrollTop = 0
+    const height = list?.clientHeight || viewportHeightRef.current
+    if (height > 0) viewportHeightRef.current = height
+    syncVirtualRange(0, height, { force: true })
+  }, [projectPath, syncVirtualRange])
+
+  // Keep the mounted window aligned whenever commit pages append or refresh.
+  useLayoutEffect(() => {
+    const list = listRef.current
+    const scrollTop = list?.scrollTop ?? 0
+    const height = list?.clientHeight || viewportHeightRef.current
+    if (height > 0) viewportHeightRef.current = height
+    syncVirtualRange(scrollTop, height, { totalRows: commits.length })
+  }, [commits.length, syncVirtualRange])
+
+  // Track scroll container resizes (pane resize, inspector open/close/drag).
+  useEffect(() => {
+    const list = listRef.current
+    if (!list) return
+    const measure = () => {
+      const nextHeight = list.clientHeight
+      if (nextHeight <= 0) return
+      viewportHeightRef.current = nextHeight
+      syncVirtualRange(list.scrollTop, nextHeight)
+    }
+    measure()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(measure)
+    observer.observe(list)
+    return () => observer.disconnect()
+  }, [syncVirtualRange])
+
+  // Cancel any pending rAF scroll check on unmount.
+  useEffect(
+    () => () => {
+      if (scrollRafRef.current !== null) {
+        cancelAnimationFrame(scrollRafRef.current)
+        scrollRafRef.current = null
+      }
+    },
+    [],
+  )
+
+  const handleScroll = useCallback(() => {
+    if (scrollRafRef.current !== null) return
+    scrollRafRef.current = requestAnimationFrame(() => {
+      scrollRafRef.current = null
+      const list = listRef.current
+      if (!list) return
+      const height = list.clientHeight || viewportHeightRef.current
+      if (height > 0) viewportHeightRef.current = height
+      syncVirtualRange(list.scrollTop, height)
+
+      const state = latestRef.current
+      if (
+        state.hasMore &&
+        !state.loadingMore &&
+        !state.loadMoreError &&
+        list.scrollHeight - (list.scrollTop + height) <= LOAD_MORE_THRESHOLD_PX
+      ) {
+        state.onLoadMore()
+      }
+    })
+  }, [syncVirtualRange])
+
+  // Automatically load the next page when the user scrolls near the bottom sentinel.
+  useEffect(() => {
+    const sentinel = sentinelRef.current
+    const root = listRef.current
+    if (!sentinel || !root || !hasMore || loadingMore || loadMoreError) {
+      return
+    }
+    if (typeof IntersectionObserver === 'undefined') return
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) onLoadMore()
+      },
+      { root, rootMargin: '160px' },
+    )
+    observer.observe(sentinel)
+    return () => observer.disconnect()
+  }, [hasMore, loadingMore, loadMoreError, onLoadMore])
+
+  const scrollIndexIntoView = useCallback(
+    (index: number, focusOid?: string) => {
+      const list = listRef.current
+      if (!list) return
+      const rowTop = LIST_PADDING_Y + index * ROW_HEIGHT
+      const rowBottom = rowTop + ROW_HEIGHT
+      const viewTop = list.scrollTop
+      const viewHeight = list.clientHeight || viewportHeightRef.current
+      let nextTop = viewTop
+      if (rowTop < viewTop) {
+        nextTop = rowTop
+      } else if (rowBottom > viewTop + viewHeight) {
+        nextTop = Math.max(0, rowBottom - viewHeight)
+      }
+      if (nextTop !== viewTop) {
+        list.scrollTop = nextTop
+      }
+      syncVirtualRange(nextTop, viewHeight, { ensureIndex: index })
+
+      if (focusOid) {
+        const existing = rowRefs.current.get(focusOid)
+        if (existing) {
+          pendingFocusOidRef.current = null
+          existing.focus({ preventScroll: true })
+        } else {
+          pendingFocusOidRef.current = focusOid
+        }
+      }
+    },
+    [syncVirtualRange],
+  )
+
+  useEffect(() => {
+    scrollToIndexRef.current = (index: number) => scrollIndexIntoView(index)
+    return () => {
+      scrollToIndexRef.current = null
+    }
+  }, [scrollIndexIntoView, scrollToIndexRef])
+
+  // Focus a target row as soon as the virtualized window mounts it (e.g. Home/End jumps).
+  useLayoutEffect(() => {
+    const pendingOid = pendingFocusOidRef.current
+    if (!pendingOid) return
+    const rowEl = rowRefs.current.get(pendingOid)
+    if (!rowEl) return
+    pendingFocusOidRef.current = null
+    rowEl.focus({ preventScroll: true })
+  }, [range.start, range.end, selectedOid])
+
+  const registerRowRef = useCallback((oid: string, el: HTMLButtonElement | null) => {
+    if (el) rowRefs.current.set(oid, el)
+    else rowRefs.current.delete(oid)
+  }, [])
+
+  const formatMoreRefs = useCallback((count: number) => t('graph.moreRefs', { count }), [t])
+
+  const handleListKeyDown = useCallback(
+    (event: KeyboardEvent<HTMLDivElement>) => {
+      if (commits.length === 0) return
+      if (event.key === 'Escape' && selectedOid) {
+        event.preventDefault()
+        onSelectCommit(null)
+        return
+      }
+      if (
+        event.key !== 'ArrowDown' &&
+        event.key !== 'ArrowUp' &&
+        event.key !== 'Home' &&
+        event.key !== 'End'
+      ) {
+        return
+      }
+      event.preventDefault()
+      const currentIndex = selectedOid ? (rowLayoutByOid.get(selectedOid)?.row ?? -1) : -1
+      let nextIndex: number
+      if (event.key === 'Home') nextIndex = 0
+      else if (event.key === 'End') nextIndex = commits.length - 1
+      else if (event.key === 'ArrowDown') {
+        nextIndex = currentIndex < 0 ? 0 : Math.min(commits.length - 1, currentIndex + 1)
+      } else {
+        nextIndex = currentIndex <= 0 ? 0 : currentIndex - 1
+      }
+      const next = commits[nextIndex]
+      if (!next) return
+      onSelectCommit(next.oid)
+      scrollIndexIntoView(nextIndex, next.oid)
+    },
+    [commits, onSelectCommit, rowLayoutByOid, scrollIndexIntoView, selectedOid],
+  )
+
+  const effectiveRange =
+    commits.length === 0
+      ? EMPTY_RANGE
+      : range.start < commits.length && range.end > range.start
+        ? { start: range.start, end: Math.min(range.end, commits.length) }
+        : computeVirtualRange(0, DEFAULT_VIEWPORT_HEIGHT, commits.length)
+
+  const renderStart = effectiveRange.start
+  const renderEnd = effectiveRange.end
+  const totalTrackHeight = commits.length * ROW_HEIGHT + LIST_PADDING_Y * 2
+  const sliceTop = LIST_PADDING_Y + renderStart * ROW_HEIGHT
+
+  const visibleRows = []
+  for (let index = renderStart; index < renderEnd; index++) {
+    const commit = commits[index]!
+    visibleRows.push(
+      <GraphCommitRow
+        key={commit.oid}
+        commit={commit}
+        rowIndex={index}
+        totalCount={commits.length}
+        graphWidth={graphWidth}
+        selected={commit.oid === selectedOid}
+        language={language}
+        formatMoreRefs={formatMoreRefs}
+        registerRowRef={registerRowRef}
+        onSelect={onSelectCommit}
+      />,
+    )
+  }
+
+  return (
+    <div
+      ref={listRef}
+      role="listbox"
+      aria-label={t('graph.listLabel')}
+      tabIndex={-1}
+      onScroll={handleScroll}
+      onKeyDown={handleListKeyDown}
+      className="min-h-0 flex-1 overflow-y-auto overscroll-contain outline-none"
+    >
+      <div className="relative" style={{ height: totalTrackHeight }}>
+        <div
+          className="absolute inset-x-0 top-0 flex flex-col"
+          style={{ transform: `translate3d(0, ${sliceTop}px, 0)` }}
+        >
+          {visibleRows}
+        </div>
+        <GraphViewportSvg
+          rows={rows}
+          startIndex={renderStart}
+          endIndex={renderEnd}
+          graphWidth={graphWidth}
+          headOid={headOid}
+          topOffset={sliceTop}
+        />
+      </div>
+      {hasMore && (
+        <div
+          ref={sentinelRef}
+          className="flex items-center gap-2 border-t border-subtle px-2.5 py-2"
+        >
+          <ContinuationRails lanes={openLanes} width={graphWidth} />
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+            <Button
+              variant="outline"
+              size="xs"
+              data-graph-load-more=""
+              disabled={loadingMore}
+              onClick={onLoadMore}
+              className="gap-1.5"
+            >
+              {loadingMore && <Spinner className="size-3" />}
+              {loadingMore ? t('graph.loadingMore') : t('graph.loadMore')}
+            </Button>
+            {loadMoreError && (
+              <span className="min-w-0 truncate text-small text-danger" title={loadMoreError}>
+                {loadMoreError.split('\n')[0]}
+              </span>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  )
+})
+
+interface VerticalSegment {
+  col: number
+  color: number
+  y1: number
+  y2: number
+}
+
+interface ViewportGraphNode {
+  oid: string
+  cx: number
+  cy: number
+  color: string
+  isMerge: boolean
+  isHead: boolean
+}
+
+/**
+ * Single viewport-sliced SVG overlay covering only the mounted virtual rows. Coalesces contiguous
+ * vertical lane rails and batches strokes by color slot (at most 8 straight + 8 curved paths)
+ * regardless of total commit count or branch fan-out.
+ */
+const GraphViewportSvg = memo(function GraphViewportSvg({
+  rows,
+  startIndex,
+  endIndex,
+  graphWidth,
+  headOid,
+  topOffset,
+}: {
+  rows: readonly BranchGraphRowLayout[]
+  startIndex: number
+  endIndex: number
+  graphWidth: number
+  headOid: string | null
+  topOffset: number
+}) {
+  const geometry = useMemo(() => {
+    const sliceCount = Math.max(0, endIndex - startIndex)
+    if (sliceCount === 0) return null
+
+    const straightBuckets: string[][] = Array.from({ length: BRANCH_GRAPH_LANE_COUNT }, () => [])
+    const curvedBuckets: string[][] = Array.from({ length: BRANCH_GRAPH_LANE_COUNT }, () => [])
+    const activeVertical = new Map<number, VerticalSegment>()
+    const nodes: ViewportGraphNode[] = new Array(sliceCount)
+
+    const flushSegment = (seg: VerticalSegment): void => {
+      const x = xOf(seg.col)
+      straightBuckets[laneColorSlot(seg.color)]!.push(`M ${x} ${seg.y1} L ${x} ${seg.y2}`)
+    }
+
+    const pushVertical = (col: number, color: number, y1: number, y2: number): void => {
+      const prev = activeVertical.get(col)
+      if (prev && prev.color === color && prev.y2 === y1) {
+        prev.y2 = y2
+        return
+      }
+      if (prev) flushSegment(prev)
+      activeVertical.set(col, { col, color, y1, y2 })
+    }
+
+    for (let localIndex = 0; localIndex < sliceCount; localIndex++) {
+      const rowLayout = rows[startIndex + localIndex]!
+      const yTop = localIndex * ROW_HEIGHT
+      const yMid = yTop + ROW_MID
+      const yBottom = yTop + ROW_HEIGHT
+
+      for (const rail of rowLayout.passThrough) {
+        pushVertical(rail.col, rail.color, yTop, yBottom)
+      }
+      for (const edge of rowLayout.inEdges) {
+        if (edge.fromCol === edge.toCol) {
+          pushVertical(edge.fromCol, edge.color, yTop, yMid)
+        } else {
+          curvedBuckets[laneColorSlot(edge.color)]!.push(
+            edgePath(edge.fromCol, edge.toCol, yTop, yMid),
+          )
+        }
+      }
+      for (const edge of rowLayout.outEdges) {
+        if (edge.fromCol === edge.toCol) {
+          pushVertical(edge.fromCol, edge.color, yMid, yBottom)
+        } else {
+          curvedBuckets[laneColorSlot(edge.color)]!.push(
+            edgePath(edge.fromCol, edge.toCol, yMid, yBottom),
+          )
+        }
+      }
+
+      nodes[localIndex] = {
+        oid: rowLayout.oid,
+        cx: xOf(rowLayout.col),
+        cy: yMid,
+        color: laneColorVar(rowLayout.color),
+        isMerge: rowLayout.isMerge,
+        isHead: rowLayout.oid === headOid,
+      }
+    }
+
+    for (const seg of activeVertical.values()) flushSegment(seg)
+
+    const straightPaths: Array<{ colorIndex: number; d: string }> = []
+    const curvedPaths: Array<{ colorIndex: number; d: string }> = []
+    for (let colorIndex = 0; colorIndex < BRANCH_GRAPH_LANE_COUNT; colorIndex++) {
+      const straight = straightBuckets[colorIndex]!
+      if (straight.length > 0) straightPaths.push({ colorIndex, d: straight.join(' ') })
+      const curved = curvedBuckets[colorIndex]!
+      if (curved.length > 0) curvedPaths.push({ colorIndex, d: curved.join(' ') })
+    }
+
+    return {
+      height: sliceCount * ROW_HEIGHT,
+      straightPaths,
+      curvedPaths,
+      nodes,
+    }
+  }, [rows, startIndex, endIndex, headOid])
+
+  if (!geometry) return null
+
+  return (
+    <svg
+      aria-hidden
+      width={graphWidth}
+      height={geometry.height}
+      viewBox={`0 0 ${graphWidth} ${geometry.height}`}
+      className="pointer-events-none absolute top-0 left-2.5 overflow-visible"
+      style={{ transform: `translate3d(0, ${topOffset}px, 0)` }}
+    >
+      {geometry.straightPaths.map((path) => (
+        <path
+          key={`straight-${path.colorIndex}`}
+          d={path.d}
+          fill="none"
+          stroke={laneColorVar(path.colorIndex)}
+          strokeWidth={1.75}
+          strokeLinecap="round"
+        />
+      ))}
+      {geometry.curvedPaths.map((path) => (
+        <path
+          key={`curved-${path.colorIndex}`}
+          d={path.d}
+          fill="none"
+          stroke={laneColorVar(path.colorIndex)}
+          strokeWidth={1.75}
+          strokeLinecap="round"
+        />
+      ))}
+      {geometry.nodes.map((node) =>
+        node.isHead ? (
+          <circle
+            key={`head-${node.oid}`}
+            cx={node.cx}
+            cy={node.cy}
+            r={6.5}
+            fill="none"
+            stroke={node.color}
+            strokeWidth={1.5}
+            strokeOpacity={0.45}
+          />
+        ) : null,
+      )}
+      {geometry.nodes.map((node) => (
+        <circle
+          key={node.oid}
+          cx={node.cx}
+          cy={node.cy}
+          r={node.isMerge ? 4.25 : 3.75}
+          fill={node.isMerge ? 'var(--bg-app)' : node.color}
+          stroke={node.isMerge ? node.color : 'var(--bg-app)'}
+          strokeWidth={node.isMerge ? 2 : 1.75}
+        />
+      ))}
+    </svg>
+  )
+})
+
+const CommitTime = memo(function CommitTime({
+  authoredAt,
+  language,
+}: {
+  authoredAt: number
+  language: string
+}) {
+  const relative = useClock((now) => longAgo(authoredAt, now))
+  const exact = useMemo(() => {
+    void language
+    return fullTime(authoredAt)
+  }, [authoredAt, language])
+
+  return (
+    <span className="w-14 shrink-0 text-right text-caption text-placeholder tabular" title={exact}>
+      {relative}
+    </span>
+  )
+})
+
+const GraphCommitRow = memo(function GraphCommitRow({
   commit,
-  rowLayout,
+  rowIndex,
+  totalCount,
   graphWidth,
   selected,
-  isHead,
-  now,
-  setRowRef,
+  language,
+  formatMoreRefs,
+  registerRowRef,
   onSelect,
 }: {
   commit: BranchGraphCommit
-  rowLayout: BranchGraphRowLayout
+  rowIndex: number
+  totalCount: number
   graphWidth: number
   selected: boolean
-  isHead: boolean
-  now: number
-  setRowRef: (el: HTMLButtonElement | null) => void
-  onSelect: () => void
+  language: string
+  formatMoreRefs: (count: number) => string
+  registerRowRef: (oid: string, el: HTMLButtonElement | null) => void
+  onSelect: (oid: string) => void
 }) {
-  const { t } = useTranslation('git')
-  const visibleRefs = commit.refs.slice(0, MAX_INLINE_REFS)
-  const extraRefs = commit.refs.slice(MAX_INLINE_REFS)
-  const nodeX = xOf(rowLayout.col)
-  const nodeColor = laneColorVar(rowLayout.color)
+  const visibleRefs =
+    commit.refs.length <= MAX_INLINE_REFS ? commit.refs : commit.refs.slice(0, MAX_INLINE_REFS)
+  const extraRefCount = Math.max(0, commit.refs.length - MAX_INLINE_REFS)
+  const extraRefsTitle =
+    extraRefCount > 0
+      ? commit.refs
+          .slice(MAX_INLINE_REFS)
+          .map((ref) => ref.name)
+          .join(', ')
+      : undefined
+
+  const setRef = useCallback(
+    (el: HTMLButtonElement | null) => registerRowRef(commit.oid, el),
+    [commit.oid, registerRowRef],
+  )
+  const handleClick = useCallback(() => onSelect(commit.oid), [commit.oid, onSelect])
 
   return (
     <button
-      ref={setRowRef}
+      ref={setRef}
       type="button"
       role="option"
       aria-selected={selected}
+      aria-setsize={totalCount}
+      aria-posinset={rowIndex + 1}
       data-graph-commit={commit.oid}
       data-selected={selected || undefined}
-      onClick={onSelect}
+      onClick={handleClick}
       className={cn(
         'group flex h-9 w-full min-w-0 items-center gap-2 pr-3 pl-2.5 text-left outline-none transition-colors duration-(--duration-fast) focus-visible:focus-ring',
         selected ? 'bg-selected' : 'hover:bg-hover',
       )}
     >
-      <svg
-        aria-hidden
-        width={graphWidth}
-        height={ROW_HEIGHT}
-        viewBox={`0 0 ${graphWidth} ${ROW_HEIGHT}`}
-        className="shrink-0 overflow-visible"
-      >
-        {rowLayout.passThrough.map((rail) => (
-          <line
-            key={`pass-${rail.col}`}
-            x1={xOf(rail.col)}
-            y1={0}
-            x2={xOf(rail.col)}
-            y2={ROW_HEIGHT}
-            stroke={laneColorVar(rail.color)}
-            strokeWidth={1.75}
-            strokeLinecap="round"
-          />
-        ))}
-        {rowLayout.inEdges.map((edge, idx) => (
-          <path
-            key={`in-${idx}-${edge.fromCol}-${edge.toCol}`}
-            d={edgePath(edge.fromCol, edge.toCol, 0, ROW_MID)}
-            fill="none"
-            stroke={laneColorVar(edge.color)}
-            strokeWidth={1.75}
-            strokeLinecap="round"
-          />
-        ))}
-        {rowLayout.outEdges.map((edge, idx) => (
-          <path
-            key={`out-${idx}-${edge.fromCol}-${edge.toCol}`}
-            d={edgePath(edge.fromCol, edge.toCol, ROW_MID, ROW_HEIGHT)}
-            fill="none"
-            stroke={laneColorVar(edge.color)}
-            strokeWidth={1.75}
-            strokeLinecap="round"
-          />
-        ))}
-        {isHead && (
-          <circle
-            cx={nodeX}
-            cy={ROW_MID}
-            r={6.5}
-            fill="none"
-            stroke={nodeColor}
-            strokeWidth={1.5}
-            strokeOpacity={0.45}
-          />
-        )}
-        <circle
-          cx={nodeX}
-          cy={ROW_MID}
-          r={rowLayout.isMerge ? 4.25 : 3.75}
-          fill={rowLayout.isMerge ? 'var(--bg-app)' : nodeColor}
-          stroke={rowLayout.isMerge ? nodeColor : 'var(--bg-app)'}
-          strokeWidth={rowLayout.isMerge ? 2 : 1.75}
-        />
-      </svg>
+      <span aria-hidden className="shrink-0" style={{ width: graphWidth }} />
 
       {visibleRefs.length > 0 && (
         <span className="flex shrink-0 items-center gap-1">
           {visibleRefs.map((badge) => (
             <RefBadge key={`${badge.kind}:${badge.name}`} badge={badge} />
           ))}
-          {extraRefs.length > 0 && (
+          {extraRefCount > 0 && (
             <span
-              title={extraRefs.map((ref) => ref.name).join(', ')}
+              title={extraRefsTitle}
               className="inline-flex h-4.5 shrink-0 items-center rounded-full bg-subtle px-1.5 text-caption font-medium text-tertiary tabular"
             >
-              {t('graph.moreRefs', { count: extraRefs.length })}
+              {formatMoreRefs(extraRefCount)}
             </span>
           )}
         </span>
@@ -744,17 +1262,12 @@ function GraphCommitRow({
       <span className="shrink-0 font-mono text-code-sm text-tertiary tabular">
         {commit.shortOid}
       </span>
-      <span
-        className="w-14 shrink-0 text-right text-caption text-placeholder tabular"
-        title={fullTime(commit.authoredAt)}
-      >
-        {longAgo(commit.authoredAt, now)}
-      </span>
+      <CommitTime authoredAt={commit.authoredAt} language={language} />
     </button>
   )
-}
+})
 
-function RefBadge({ badge }: { badge: BranchGraphRef }) {
+const RefBadge = memo(function RefBadge({ badge }: { badge: BranchGraphRef }) {
   const icon =
     badge.kind === 'tag' ? Tag01Icon : badge.kind === 'head' ? GitCommitIcon : GitBranchIcon
 
@@ -779,9 +1292,29 @@ function RefBadge({ badge }: { badge: BranchGraphRef }) {
       <span className="min-w-0 truncate">{badge.name}</span>
     </span>
   )
-}
+})
 
-function ContinuationRails({ lanes, width }: { lanes: readonly GraphLaneLine[]; width: number }) {
+const ContinuationRails = memo(function ContinuationRails({
+  lanes,
+  width,
+}: {
+  lanes: readonly GraphLaneLine[]
+  width: number
+}) {
+  const pathsByColor = useMemo(() => {
+    const buckets: string[][] = Array.from({ length: BRANCH_GRAPH_LANE_COUNT }, () => [])
+    for (const lane of lanes) {
+      const x = xOf(lane.col)
+      buckets[laneColorSlot(lane.color)]!.push(`M ${x} 0 L ${x} ${CONTINUATION_HEIGHT}`)
+    }
+    const result: Array<{ colorIndex: number; d: string }> = []
+    for (let colorIndex = 0; colorIndex < BRANCH_GRAPH_LANE_COUNT; colorIndex++) {
+      const segments = buckets[colorIndex]!
+      if (segments.length > 0) result.push({ colorIndex, d: segments.join(' ') })
+    }
+    return result
+  }, [lanes])
+
   return (
     <svg
       aria-hidden
@@ -790,14 +1323,12 @@ function ContinuationRails({ lanes, width }: { lanes: readonly GraphLaneLine[]; 
       viewBox={`0 0 ${width} ${CONTINUATION_HEIGHT}`}
       className="shrink-0"
     >
-      {lanes.map((lane) => (
-        <line
-          key={`open-${lane.col}`}
-          x1={xOf(lane.col)}
-          y1={0}
-          x2={xOf(lane.col)}
-          y2={CONTINUATION_HEIGHT}
-          stroke={laneColorVar(lane.color)}
+      {pathsByColor.map((path) => (
+        <path
+          key={`open-${path.colorIndex}`}
+          d={path.d}
+          fill="none"
+          stroke={laneColorVar(path.colorIndex)}
           strokeWidth={1.75}
           strokeDasharray="3 3"
           strokeOpacity={0.65}
@@ -805,12 +1336,11 @@ function ContinuationRails({ lanes, width }: { lanes: readonly GraphLaneLine[]; 
       ))}
     </svg>
   )
-}
+})
 
-function CommitInspector({
+const CommitInspector = memo(function CommitInspector({
   projectPath,
   panelProjectPath,
-  status,
   commit,
   laneColor,
   loadedOids,
@@ -819,7 +1349,6 @@ function CommitInspector({
 }: {
   projectPath: string
   panelProjectPath?: string
-  status: GitStatus | undefined
   commit: BranchGraphCommit
   laneColor: string
   loadedOids: ReadonlyMap<string, BranchGraphCommit>
@@ -828,9 +1357,11 @@ function CommitInspector({
 }) {
   const { t } = useTranslation('git')
   const sessionId = useLinkSessionId()
+  const status = useGitStore((s) => s.status[projectPath])
+  const activeStatus: GitStatus | undefined = status?.repo ? status : undefined
   const details = useCommit(projectPath, commit.oid, true)
   const [manualExpanded, setManualExpanded] = useState<ReadonlySet<string> | null>(null)
-  const github = status?.remote?.github ?? null
+  const github = activeStatus?.remote?.github ?? null
 
   const files = details.data?.files ?? null
   const parents = details.data?.parents ?? commit.parents
@@ -1012,7 +1543,7 @@ function CommitInspector({
                     key={`${file.oldPath ?? ''}\0${file.path}`}
                     projectPath={projectPath}
                     panelProjectPath={panelProjectPath}
-                    status={status}
+                    status={activeStatus}
                     commitOid={commit.oid}
                     file={file}
                     expanded={expandedPaths.has(file.path)}
@@ -1026,7 +1557,7 @@ function CommitInspector({
       </div>
     </div>
   )
-}
+})
 
 function CommitFileEntry({
   projectPath,
