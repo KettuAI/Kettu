@@ -49,6 +49,7 @@ import { SYNTHETIC_MODE_ID } from './session-updates'
 import {
   entryHolds,
   fallbackTitle,
+  opensWithCommand,
   SessionManager,
   type SessionEvents,
   type SessionManagerDeps,
@@ -113,6 +114,7 @@ function manager(
     worktrees?: Partial<WorktreeManager>
     timings?: Partial<SessionTimings>
     settingsTargets?: SessionManagerDeps['settingsTargets']
+    plugins?: SessionManagerDeps['plugins']
     memory?: SessionManagerDeps['memory']
     botMainContext?: SessionManagerDeps['botMainContext']
     botMentionTargets?: SessionManagerDeps['botMentionTargets']
@@ -179,6 +181,7 @@ function manager(
     ...(extra.worktrees ? { worktrees: extra.worktrees as WorktreeManager } : {}),
     ...(extra.timings ? { timings: extra.timings } : {}),
     ...(extra.settingsTargets ? { settingsTargets: extra.settingsTargets } : {}),
+    ...(extra.plugins ? { plugins: extra.plugins } : {}),
     ...(extra.memory ? { memory: extra.memory } : {}),
     ...(extra.botMainContext ? { botMainContext: extra.botMainContext } : {}),
     ...(extra.botMentionTargets ? { botMentionTargets: extra.botMentionTargets } : {}),
@@ -24404,5 +24407,310 @@ describe('toolSkills and dsh slash commands', () => {
         source: { kind: 'kettu' },
       },
     ])
+  })
+})
+
+describe('session.beforeSend slash command handling', () => {
+  it('classifies agent control commands vs skills and task-bearing slash prompts in opensWithCommand', () => {
+    const commands = [
+      { name: 'compact', description: 'Compact context' },
+      { name: 'permission', description: 'Set permission mode' },
+      { name: 'dsh-team', description: 'Team skill', kind: 'skill' as const },
+      { name: 'skill:lint', description: 'Pi lint skill', kind: 'skill' as const },
+      {
+        name: 'kettu-skill',
+        description: 'Kettu read_skill skill',
+        kind: 'skill' as const,
+        source: { kind: 'kettu' as const },
+      },
+    ]
+
+    // Plain text, non-text first blocks, paths, and comments are not control commands.
+    expect(opensWithCommand([{ type: 'text', text: 'Inspect the repository' }], commands)).toBe(
+      false,
+    )
+    expect(
+      opensWithCommand(
+        [
+          { type: 'image', mimeType: 'image/png', data: 'AAAA' },
+          { type: 'text', text: '/compact' },
+        ],
+        commands,
+      ),
+    ).toBe(false)
+    expect(opensWithCommand([{ type: 'text', text: '/Users/me/app.ts' }], commands)).toBe(false)
+    expect(opensWithCommand([{ type: 'text', text: '// keep this note' }], commands)).toBe(false)
+    expect(opensWithCommand([{ type: 'text', text: '/ only slash' }], commands)).toBe(false)
+
+    // Registered skills (`kind === 'skill'`) always allow session.beforeSend, bare or with args.
+    expect(opensWithCommand([{ type: 'text', text: '/dsh-team' }], commands)).toBe(false)
+    expect(
+      opensWithCommand([{ type: 'text', text: '/dsh-team inspect project structure' }], commands),
+    ).toBe(false)
+    expect(
+      opensWithCommand([{ type: 'text', text: '/dsh-team\u67e5\u770b\u9879\u76ee' }], commands),
+    ).toBe(false)
+    expect(
+      opensWithCommand(
+        [{ type: 'text', text: '/dsh-team\uff0c\u67e5\u770b\u9879\u76ee' }],
+        commands,
+      ),
+    ).toBe(false)
+    expect(opensWithCommand([{ type: 'text', text: '/skill:lint check src' }], commands)).toBe(
+      false,
+    )
+    expect(opensWithCommand([{ type: 'text', text: '/kettu-skill' }], commands)).toBe(false)
+
+    // Unlisted slash prompts carrying a real task body or attachment also allow session.beforeSend.
+    expect(
+      opensWithCommand([{ type: 'text', text: '/team-workflow audit src/agent-host' }], []),
+    ).toBe(false)
+    expect(opensWithCommand([{ type: 'text', text: '/team-workflow\nCheck all tests' }], [])).toBe(
+      false,
+    )
+    expect(
+      opensWithCommand(
+        [
+          { type: 'text', text: '/review-ui' },
+          { type: 'image', mimeType: 'image/png', data: 'AAAA' },
+        ],
+        [],
+      ),
+    ).toBe(false)
+
+    // Bare agent control commands, parameterized control commands, and bare unknown commands skip.
+    for (const control of [
+      '/clear',
+      '/compact',
+      '  /compact  ',
+      '/COMPACT',
+      '/compact focus on auth',
+      '/login',
+      '/model',
+      '/model claude-opus-4-6',
+      '/permission',
+      '/permission read-only',
+      '/cost',
+      '/status',
+      '/exit',
+      '/autocompact on',
+      '/name My Session',
+      '/rename My Session',
+      '/\u538b\u7f29',
+      '/\u6743\u9650 workspace-write',
+      '/recall',
+      '/unknown-bare',
+    ]) {
+      expect(opensWithCommand([{ type: 'text', text: control }], commands), control).toBe(true)
+    }
+
+    // Trailing whitespace-only text block does not turn a bare command into a task prompt.
+    expect(
+      opensWithCommand(
+        [
+          { type: 'text', text: '/unknown-bare' },
+          { type: 'text', text: '   ' },
+        ],
+        commands,
+      ),
+    ).toBe(true)
+  })
+
+  it('fires session.beforeSend on /skill and task-bearing slash prompts while skipping control commands', async () => {
+    const repo = path.join(dir, 'repo-before-send')
+    await mkdir(repo, { recursive: true })
+    const sentPrompts: Array<Array<{ type: string; text?: string }>> = []
+    const sessionCommands = [
+      { name: 'compact', description: 'Compact conversation history' },
+      { name: 'permission', description: 'Change permission mode' },
+      { name: 'status', description: 'Show session status' },
+      {
+        name: 'dsh-team',
+        description: 'Inspect project structure as a team',
+        kind: 'skill' as const,
+      },
+    ]
+    const connection = {
+      isClosed: false,
+      closed: new Promise<void>(() => {}),
+      hiddenSessions: false,
+      unpromptedSessions: true,
+      newSession: async () => ({ sessionId: 'before-send-1', config: [] }),
+      resumeSession: async () => ({ config: [] }),
+      loadSession: async () => ({ config: [] }),
+      forkSession: async () => ({ sessionId: 'before-send-fork', config: [] }),
+      closeSession: async () => {},
+      deleteSession: async () => {},
+      listSessions: async () => ({ sessions: [], nextCursor: null }),
+      register: (_id: string, target: SessionTarget) => {
+        target.apply({
+          patches: [{ op: 'session.update', changes: { commands: sessionCommands } }],
+          effects: [],
+        })
+      },
+      unregister: () => {},
+      reopen: () => {},
+      rootOf: (id: string) => id,
+      prompt: async (_id: string, blocks: readonly { type: string; text?: string }[]) => {
+        sentPrompts.push(blocks.map((block) => ({ ...block })))
+        return { stopReason: 'end_turn' as StopReason, tokens: null, models: [] }
+      },
+      collect: async () => [],
+      steer: async () => 'promptRequired' as const,
+      injectHistory: async () => false,
+      cancel: async () => {},
+      setMode: async () => {},
+      setConfigOption: async () => [],
+      authenticate: async () => {},
+      logout: async () => {},
+      close: () => {},
+    } as unknown as AgentConnection
+    const runtime = {
+      connection,
+      init: {
+        name: 'Test Agent',
+        version: '1.0.0',
+        capabilities: {
+          loadSession: false,
+          listSessions: false,
+          resumeSession: true,
+          closeSession: true,
+          deleteSession: false,
+          forkSession: false,
+          forkAtMessage: false,
+          ownTitles: null,
+          logout: false,
+          steering: false,
+          mcpHttp: false,
+          mcpSse: false,
+          mcpStdio: false,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+        authMethods: [],
+        raw: {},
+      },
+      kettu: false,
+    } as unknown as AgentRuntime
+
+    const seenBeforeSend: string[] = []
+    const { sessions } = manager(
+      { find: () => undefined },
+      {
+        agents: {
+          ensureReady: async () => runtime,
+          start: async () => runtime,
+          runtime: () => runtime,
+          name: () => 'Test Agent',
+          signedIn: () => {},
+          status: () => ({ capabilities: runtime.init.capabilities }),
+        },
+        memory: {
+          enabled: true,
+          index: async () => '<kettu-memory>shared memory</kettu-memory>',
+          save: async () => {
+            throw new Error('unused')
+          },
+          remove: async () => {
+            throw new Error('unused')
+          },
+          undo: async () => 'gone',
+        },
+        plugins: {
+          wants: (event) => event === 'session.beforeSend',
+          emit: () => {},
+          attachments: async (_summary, text) => {
+            seenBeforeSend.push(text)
+            return [
+              {
+                pluginId: 'p-title',
+                plugin: 'session-title',
+                title: 'Title instruction',
+                text: 'Pick a concise session title.',
+              },
+            ]
+          },
+          mentions: async () => [],
+          check: async () => null,
+        },
+      },
+    )
+
+    await sessions.load()
+    const created = await sessions.create({ agentId: 'claude-code', projectPath: repo }, 'port-1')
+    await vi.waitFor(async () => {
+      const opened = await sessions.open(created.id)
+      expect(opened.session.commands.some((c) => c.name === 'dsh-team')).toBe(true)
+    })
+
+    const sendAndWait = async (text: string): Promise<Array<{ type: string; text?: string }>> => {
+      const expected = sentPrompts.length + 1
+      await sessions.prompt(created.id, [{ type: 'text', text }])
+      await vi.waitFor(() => expect(sentPrompts).toHaveLength(expected))
+      await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('ready'))
+      return sentPrompts.at(-1)!
+    }
+
+    // 1. Registered skill with task prompt fires session.beforeSend and keeps /skill at block 0
+    // without prepending memory preamble ahead of the slash command.
+    const skillWithTask = await sendAndWait('/dsh-team inspect project layout and stack')
+    expect(skillWithTask).toHaveLength(2)
+    expect(skillWithTask[0]).toEqual({
+      type: 'text',
+      text: '/dsh-team inspect project layout and stack',
+    })
+    expect(skillWithTask[1]?.text).toContain('Added by the plugin "session-title"')
+    expect(skillWithTask[1]?.text).toContain('Pick a concise session title.')
+
+    // 2. Registered bare skill (kind === 'skill') also fires session.beforeSend.
+    const bareSkill = await sendAndWait('/dsh-team')
+    expect(bareSkill).toHaveLength(2)
+    expect(bareSkill[0]).toEqual({ type: 'text', text: '/dsh-team' })
+    expect(bareSkill[1]?.text).toContain('Pick a concise session title.')
+
+    // 3. Unlisted slash invocation carrying a real task prompt fires session.beforeSend.
+    const unlistedWithTask = await sendAndWait('/custom-workflow analyze src/agent-host')
+    expect(unlistedWithTask).toHaveLength(2)
+    expect(unlistedWithTask[0]).toEqual({
+      type: 'text',
+      text: '/custom-workflow analyze src/agent-host',
+    })
+    expect(unlistedWithTask[1]?.text).toContain('Pick a concise session title.')
+
+    // 4. Bare control commands and parameterized control commands skip session.beforeSend.
+    for (const control of [
+      '/clear',
+      '/compact',
+      '/compact focus on auth',
+      '/login',
+      '/model',
+      '/model opus',
+      '/permission',
+      '/permission read-only',
+      '/cost',
+      '/status',
+      '/exit',
+    ]) {
+      const blocks = await sendAndWait(control)
+      expect(blocks, control).toEqual([{ type: 'text', text: control }])
+    }
+
+    expect(seenBeforeSend).toEqual([
+      '/dsh-team inspect project layout and stack',
+      '/dsh-team',
+      '/custom-workflow analyze src/agent-host',
+    ])
+
+    const snap = await sessions.open(created.id)
+    const firstUser = snap.entries.find((entry) => entry.kind === 'user')
+    expect(firstUser).toMatchObject({
+      kind: 'user',
+      attached: [
+        {
+          pluginId: 'p-title',
+          plugin: 'session-title',
+          items: [{ title: 'Title instruction', text: 'Pick a concise session title.' }],
+        },
+      ],
+    })
   })
 })
