@@ -33,12 +33,14 @@ import { hasModelGroups, joinPlanTier, type PlanCard } from './model'
 export function PlanLimitCard({
   card,
   index,
+  fullWidth = hasModelGroups(card),
   sortHint,
   dragging,
   onOpen,
 }: {
   card: PlanCard
   index: number
+  fullWidth?: boolean
   sortHint?: string
   dragging: boolean
   onOpen: () => void
@@ -66,7 +68,7 @@ export function PlanLimitCard({
             onClick={onOpen}
             className={cn(
               'kettu-plan-card min-w-0 rounded-tile outline-none select-none',
-              hasModelGroups(card) && 'col-span-2',
+              fullWidth && 'col-span-2',
             )}
           />
         }

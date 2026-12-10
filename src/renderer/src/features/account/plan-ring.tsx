@@ -56,6 +56,7 @@ import {
 import { closeAccountMenu } from './menu-close'
 import {
   balanceTotal,
+  fullWidthCards,
   planCards,
   popoverCards,
   resolvePlanRingCard,
@@ -403,6 +404,7 @@ function PlanPopover({ currentKey, close }: { currentKey: string | null; close: 
   const [order, setOrder] = useState(readCardOrder)
   const [draggedCards, setDraggedCards] = useState<PlanCard[] | null>(null)
   const shown = draggedCards ?? popoverCards(cards, current, order)
+  const wide = fullWidthCards(shown)
   const sortable = shown.length > 1
   const sortHint = useId()
   const [announcement, setAnnouncement] = useState('')
@@ -501,6 +503,7 @@ function PlanPopover({ currentKey, close }: { currentKey: string | null; close: 
                 key={card.key}
                 card={card}
                 index={index}
+                fullWidth={wide[index]}
                 sortHint={sortable ? sortHint : undefined}
                 dragging={draggedCards !== null}
                 onOpen={open}
