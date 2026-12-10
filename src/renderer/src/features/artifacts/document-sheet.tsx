@@ -19,6 +19,7 @@ import {
   Heading03Icon,
   InformationCircleIcon,
   LeftToRightListBulletIcon,
+  LeftToRightListDashIcon,
   LeftToRightListNumberIcon,
   Link01Icon,
   MinusSignIcon,
@@ -26,7 +27,6 @@ import {
   PlusSignIcon,
   QuoteDownIcon,
   Redo02Icon,
-  SidebarLeftIcon,
   SourceCodeIcon,
   TableIcon,
   TextBoldIcon,
@@ -53,10 +53,11 @@ import {
   type DocReport,
   type DocState,
   type DocWriting,
-  outlineHeadings,
 } from '@shared/artifact-runtime/document-sheet'
+import { MIN_TOC_HEADINGS, findActiveHeadingId } from '@shared/markdown-toc'
 import { RUNTIME_VERSION, snippet } from '@shared/artifact-runtime/page-messages'
 import { Dropdown, Icon, type MenuItem } from '@renderer/components/affect/app-shell'
+import { MarkdownTocTrigger } from '@renderer/components/markdown-toc'
 import { openPicture } from '@renderer/features/session/markdown/open-picture'
 import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { useDark } from '@renderer/hooks/use-dark'
@@ -268,7 +269,7 @@ export function DocumentSheet({
 
   // What the viewer reported last.
   const [layout, setLayout] = useState<Extract<DocReport, { t: 'layout' }> | null>(null)
-  const [view, setView] = useState({ top: 0, height: 0, end: false })
+  const [view, setView] = useState({ top: 0, height: 0, scrollHeight: 0 })
   const [embedded, setEmbedded] = useState(false)
   const [draft, setDraft] = useState<Draft | null>(null)
   const [openThread, setOpenThread] = useState<string | null>(null)
@@ -504,11 +505,11 @@ export function DocumentSheet({
           if (sc && doc.at !== null) {
             const top = sc.scrollTop
             const height = sc.clientHeight
-            const end = top + height >= sc.scrollHeight - 4
+            const scrollHeight = sc.scrollHeight
             setView((prev) =>
-              prev.top === top && prev.height === height && prev.end === end
+              prev.top === top && prev.height === height && prev.scrollHeight === scrollHeight
                 ? prev
-                : { top, height, end },
+                : { top, height, scrollHeight },
             )
           }
           const next = doc.at === null ? null : (doc as Selection)
@@ -609,22 +610,25 @@ export function DocumentSheet({
     return () => link.dispose()
   }, [link])
 
-  const outline = useMemo(() => outlineHeadings(layout?.headings ?? []), [layout])
+  const outline = useMemo(() => layout?.headings ?? [], [layout])
   const headingCount = outline.length
   useEffect(() => onHeadings(headingCount), [headingCount, onHeadings])
 
-  // The section on screen: the last heading near the top, or the one picked in the Outline while
+  // The section on screen: the last heading near the top, or the one picked in the TOC while
   // the sheet stays where the pick took it, which near the end can leave later headings in view.
   const [picked, setPicked] = useState<{ slug: string; top: number } | null>(null)
-  const current = useMemo(() => {
-    const heads = outline
-    if (heads.length === 0) return null
-    if (picked && Math.abs(view.top - picked.top) < 2) return picked.slug
-    const line = view.end ? view.top + view.height * 0.8 : view.top + LAND + 24
-    let slug = heads[0]!.slug
-    for (const h of heads) if (h.y <= line) slug = h.slug
-    return slug
-  }, [outline, view, picked])
+  const headingPositions = useMemo(() => outline.map((h) => ({ id: h.slug, top: h.y })), [outline])
+  const current = useMemo(
+    () =>
+      findActiveHeadingId(headingPositions, {
+        scrollTop: view.top,
+        viewportHeight: view.height,
+        scrollHeight: view.scrollHeight || (layout?.height ?? 0),
+        activationOffset: LAND + 24,
+        picked: picked ? { id: picked.slug, targetTop: picked.top } : null,
+      }),
+    [headingPositions, view.top, view.height, view.scrollHeight, layout?.height, picked],
+  )
   const currentIndex = useMemo(() => {
     if (outline.length === 0) return -1
     const idx = current ? outline.findIndex((h) => h.slug === current) : 0
@@ -633,8 +637,11 @@ export function DocumentSheet({
   const currentHeadingText = currentIndex >= 0 ? (outline[currentIndex]?.text ?? null) : null
   useEffect(() => {
     if (!onSection) return
-    if (currentHeadingText === null || currentIndex < 0 || headingCount === 0) onSection(null)
-    else onSection({ text: currentHeadingText, index: currentIndex + 1, count: headingCount })
+    if (currentHeadingText === null || currentIndex < 0 || headingCount < MIN_TOC_HEADINGS) {
+      onSection(null)
+    } else {
+      onSection({ text: currentHeadingText, index: currentIndex + 1, count: headingCount })
+    }
   }, [onSection, currentHeadingText, currentIndex, headingCount])
   const scrollFrame = useRef(0)
   const followScroll = useFollowScroll(follow)
@@ -648,7 +655,7 @@ export function DocumentSheet({
       setView({
         top: sc.scrollTop,
         height: sc.clientHeight,
-        end: sc.scrollTop + sc.clientHeight >= sc.scrollHeight - 4,
+        scrollHeight: sc.scrollHeight,
       })
     })
   }, [movedByUser])
@@ -1007,7 +1014,7 @@ export function DocumentSheet({
           }
         />
       )}
-      {layout && (
+      {layout && headingCount >= MIN_TOC_HEADINGS && (
         <OutlineCard
           artifactId={id}
           headings={outline}
@@ -1023,20 +1030,15 @@ export function DocumentSheet({
           writing={latest ? writing?.section : null}
         />
       )}
-      {where !== 'panel' && (
+      {where !== 'panel' && leftCard && headingCount >= MIN_TOC_HEADINGS && (
         <div className="ads-float ads-float--start">
-          {leftCard && (
-            <button
-              type="button"
-              className="ads-icon"
-              title={t('outline.title')}
-              aria-label={t('outline.title')}
-              aria-pressed={leftCard.shown}
-              onClick={() => leftCard.setShown(!leftCard.shown)}
-            >
-              <Icon icon={SidebarLeftIcon} size={16} />
-            </button>
-          )}
+          <MarkdownTocTrigger
+            open={leftCard.shown}
+            count={headingCount}
+            variant="float"
+            compact={compact}
+            onToggle={() => leftCard.setShown(!leftCard.shown)}
+          />
         </div>
       )}
       {latest &&
@@ -1324,7 +1326,7 @@ function Capsule({
           {outline && (
             <DockButton
               label={t('outline.title')}
-              icon={SidebarLeftIcon}
+              icon={LeftToRightListDashIcon}
               pressed={outline.shown}
               onClick={outline.toggle}
             />

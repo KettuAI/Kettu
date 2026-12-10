@@ -1026,7 +1026,8 @@
     }
   },
   "outline": {
-    "title": "Outline",
+    "title": "Table of contents",
+    "short": "Contents",
     "count_one": "{{count}} heading",
     "count_other": "{{count}} headings",
     "sectionOf_one": "{{at}} of {{count}} section",

@@ -6,6 +6,7 @@
 import { markdownBlocks } from './artifact-document'
 import { plainWords } from './artifact-document-anchors'
 import { headingSlug, type ArtifactPlace, type ParagraphRef } from './artifact-links'
+import { allocateUniqueHeadingId, extractHeadingBlockText } from './markdown-toc'
 import { compareWorkbooks, parseWorkbook, type ChangedRange } from './artifact-sheet'
 import { parseDeck, slideTitleText, type Slide } from './artifact-slides'
 import { CONTENT_ENTRIES, type ArtifactTypeName } from './artifact-types'
@@ -156,19 +157,11 @@ export interface DocumentSection {
   to: number
 }
 
-function headingText(markdown: string, from: number, to: number, kind: string): string {
-  const source = markdown.slice(from, to)
-  const line = kind.startsWith('Setext') ? source.split('\n')[0]! : source
-  return line
-    .replace(/^\s*#{1,6}\s*/, '')
-    .replace(/\s+#+\s*$/, '')
-    .trim()
-}
-
 /** The document's sections, in order; the text before the first heading is one when it has any. */
 export function documentSections(markdown: string): DocumentSection[] {
   const sections: DocumentSection[] = []
-  const used = new Map<string, number>()
+  const usedIds = new Set<string>()
+  const counts = new Map<string, number>()
   let current: DocumentSection = { heading: null, slug: null, level: 0, from: 0, to: 0 }
   const close = (end: number): void => {
     current.to = end
@@ -178,14 +171,13 @@ export function documentSections(markdown: string): DocumentSection[] {
   }
   for (const block of markdownBlocks(markdown)) {
     if (!HEADING.test(block.kind)) continue
+    const heading = extractHeadingBlockText(markdown.slice(block.from, block.to), block.kind)
+    if (!heading) continue
     close(block.from)
-    const heading = headingText(markdown, block.from, block.to, block.kind)
-    const base = headingSlug(heading)
-    const n = used.get(base) ?? 0
-    used.set(base, n + 1)
+    const slug = allocateUniqueHeadingId(headingSlug(heading), usedIds, counts)
     current = {
       heading,
-      slug: n === 0 ? base : `${base}-${n}`,
+      slug,
       level: Number(block.kind.slice(-1)),
       from: block.from,
       to: block.to,

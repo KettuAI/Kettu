@@ -114,5 +114,21 @@
     "restore": "还原",
     "collapse": "隐藏侧边面板",
     "open": "显示侧边面板"
+  },
+  "toc": {
+    "title": "目录",
+    "short": "目录",
+    "show": "展开目录",
+    "hide": "收起目录",
+    "count_other": "{{count}} 个标题",
+    "search": "查找标题",
+    "find": "查找标题…",
+    "noMatch": "没有标题包含“{{query}}”",
+    "showAll": "显示全部",
+    "expandSection": "展开子章节",
+    "collapseSection": "收起子章节",
+    "popMove": "移动",
+    "popGo": "跳转",
+    "closesOnPick": "点击后收起"
   }
 }
