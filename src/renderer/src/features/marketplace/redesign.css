@@ -919,6 +919,18 @@
 .mx-main h2:first-child {
   margin-top: 0;
 }
+.mx-main .mx-about-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 28px 0 10px;
+}
+.mx-main .mx-about-head:first-child {
+  margin-top: 0;
+}
+.mx-main .mx-about-head h2 {
+  margin: 0;
+}
 .mx-main > p,
 .mx-main .mx-prose {
   font-size: 13.5px;

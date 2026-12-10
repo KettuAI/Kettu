@@ -195,10 +195,11 @@ export type MarketDirectorySort = 'popular' | 'recent' | 'official'
 /** 插件或条目的运行时分层等级（1 声明式 / 2 托管工具 / 3 自定义运行时）。 */
 export type MarketRuntimeTier = 1 | 2 | 3
 
-/** 多语言本地化标题与描述。 */
+/** 多语言本地化标题、短简介与长简介。 */
 export interface MarketLocaleText {
   title?: string
   description?: string
+  about?: string
 }
 
 /** 云端批量 standings 接口单条响应结构。 */

@@ -2039,6 +2039,8 @@
       "runs": "运行方式",
       "remoteServer": "远程服务器",
       "about": "简介",
+      "originalEnglish": "EN 原文",
+      "originalLanguageHint": "该条目暂未提供当前语言的简介译文，当前展示英文原文。",
       "beforeYouInstall": "安装前须知",
       "whatItNeeds": "所需条件",
       "sourceCode": "源代码",

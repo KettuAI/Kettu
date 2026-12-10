@@ -342,10 +342,12 @@ function parseLocales(value: unknown): { locales?: Record<string, MarketLocaleTe
     if (!entry) continue
     const title = text(entry.title) ?? undefined
     const description = text(entry.description) ?? undefined
-    if (title !== undefined || description !== undefined) {
+    const about = text(entry.about) ?? undefined
+    if (title !== undefined || description !== undefined || about !== undefined) {
       locales[lang] = {
         ...(title !== undefined ? { title } : {}),
         ...(description !== undefined ? { description } : {}),
+        ...(about !== undefined ? { about } : {}),
       }
     }
   }

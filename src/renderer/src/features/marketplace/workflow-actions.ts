@@ -24,8 +24,9 @@ export function useWorkflows() {
 }
 
 /** The library's workflow of a Kettu Marketplace listing; null while it has none. */
-export function useListingWorkflow(listingId: string): WireWorkflowEntry | null {
+export function useListingWorkflow(listingId: string | null): WireWorkflowEntry | null {
   const { entries } = useWorkflows()
+  if (!listingId) return null
   return entries.find((entry) => listingOrigin(entry)?.listingId === listingId) ?? null
 }
 
