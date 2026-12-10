@@ -1622,9 +1622,10 @@
     "unsupported": "这台电脑还不能在会话中查找"
   },
   "continueLimit": {
-    "planned": "{{time}} 自动继续 · {{limit}}限额",
+    "planned": "将在 {{time}} 限额重置后自动继续",
+    "plannedWithLimit": "将在 {{time}} 限额重置后自动继续 · {{limit}}限额",
     "off": "不会自动继续",
-    "cancel": "不继续",
+    "cancel": "取消自动继续",
     "cancelFailed": "没能取消自动继续"
   },
   "limitReached": {
