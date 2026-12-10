@@ -82,6 +82,7 @@ import {
   captureTaskPermissionFromConfig,
   CODEX_COLLABORATION_OPTION_ID,
   effectiveModeOf,
+  explicitTaskPermission,
   KETTU_ALLOW_BOT_MCP_OPTION_ID,
   KETTU_ALLOW_SESSION_OPTION_ID,
   modeOptionIdFor,
@@ -14878,17 +14879,35 @@ export class SessionManager {
     const live = this.makeLive(record, false, 'starting')
     live.unread = false
     live.used = true
-    const permission = params.permission ?? null
-    live.taskPermission = permission ? { ...permission } : null
+    const harness = harnessOf(params.agentId)
+    const allowFullAccess = this.allowsAgentFullAccess(params.agentId)
+    const givenPermission = params.permission ?? null
+    const givenResolved = givenPermission
+      ? resolveWorkflowStepPermission({
+          policy: givenPermission,
+          targetAgentId: params.agentId,
+          allowFullAccess,
+        })
+      : { mode: null, fullAccess: false }
+    // Fall back to Settings > Harness > New session mode when the task carries no policy (or an
+    // unranked policy from another harness that cannot map to this step's ranked harness).
+    const fallbackPermission =
+      givenResolved.mode === null && (givenPermission === null || isRanked(harness))
+        ? this.workflowDefaultPermission(params.agentId)
+        : null
+    const effectivePermission = fallbackPermission ?? givenPermission
+    const resolved =
+      fallbackPermission !== null
+        ? resolveWorkflowStepPermission({
+            policy: fallbackPermission,
+            targetAgentId: params.agentId,
+            allowFullAccess,
+          })
+        : givenResolved
+    live.taskPermission = effectivePermission ? { ...effectivePermission } : null
     live.stepFallbackPrompt = params.fallbackPrompt ?? null
-    if (permission) live.record.permissionPolicy = { ...permission }
-    if (permission) {
-      const harness = harnessOf(params.agentId)
-      const resolved = resolveWorkflowStepPermission({
-        policy: permission,
-        targetAgentId: params.agentId,
-        allowFullAccess: this.allowsAgentFullAccess(params.agentId),
-      })
+    if (effectivePermission) live.record.permissionPolicy = { ...effectivePermission }
+    if (effectivePermission) {
       if (isRanked(harness)) {
         if (resolved.mode !== null) {
           const rank = modeRank(harness, resolved.mode.value) ?? 1
@@ -15376,10 +15395,11 @@ export class SessionManager {
     // The cache names values the session no longer lists, so it is read before it takes them.
     const cached = this.deps.options?.get(agentId)?.config ?? []
     const own = setup.config
+    const cacheConfig = attach.fullAccess ? this.defaultConfigForCache(agentId, own, cached) : own
     const replaced =
       this.deps.options?.started(
         agentId,
-        own,
+        cacheConfig,
         pathKey(live.record.projectPath, this.deps.platform),
         setup.modelLevels,
       ) ?? []
@@ -15885,10 +15905,11 @@ export class SessionManager {
     // The cache names options the agent may fail to report on start, so read it before `started`.
     const cached = this.deps.options?.get(agentId)?.config ?? []
     const own = setup.config
+    const cacheConfig = attach.fullAccess ? this.defaultConfigForCache(agentId, own, cached) : own
     const replaced =
       this.deps.options?.started(
         agentId,
-        own,
+        cacheConfig,
         pathKey(live.record.projectPath, this.deps.platform),
         setup.modelLevels,
       ) ?? []
@@ -17245,6 +17266,32 @@ export class SessionManager {
     this.update(live, { mcpChanged: [] })
     this.release(live, 'library servers used now')
     await this.releasing.get(live.id)
+  }
+
+  /**
+   * Preserves the agent's non-full-access default mode value when caching options observed from a
+   * session launched directly with `fullAccess: true`, so Full access never leaks into cached
+   * defaults for later sessions.
+   */
+  private defaultConfigForCache(
+    agentId: AgentId,
+    own: readonly ConfigOption[],
+    cached: readonly ConfigOption[],
+  ): ConfigOption[] {
+    const harness = harnessOf(agentId)
+    const fallback = isRanked(harness) ? defaultMode(harness) : null
+    return own.map((option) => {
+      if (option.category !== 'mode' || typeof option.value !== 'string') return option
+      if (!isFullAccessMode(option.value)) return option
+      const prev = cached.find((c) => c.id === option.id)?.value
+      if (typeof prev === 'string' && !isFullAccessMode(prev) && isValueOf(option, prev)) {
+        return { ...option, value: prev }
+      }
+      if (fallback !== null && isValueOf(option, fallback)) {
+        return { ...option, value: fallback }
+      }
+      return option
+    })
   }
 
   /**
@@ -31247,14 +31294,79 @@ export class SessionManager {
   }
 
   /**
+   * Resolves the Settings > Harness > New session mode (`settings.startModes[agentId]`) as an
+   * inherited `TaskPermissionPolicy` for workflow steps when no parent or explicit mode applies.
+   */
+  workflowDefaultPermission(agentId: AgentId): TaskPermissionPolicy | null {
+    const mode = startModeIn(this.deps.settings(), agentId)
+    if (mode === undefined) return null
+    const policy = explicitTaskPermission({ agentId, mode })
+    return policy ? { ...policy, source: 'inherited' } : null
+  }
+
+  /**
+   * Recovers an inherited `TaskPermissionPolicy` directly from `record.config` when neither live
+   * session options nor cached agent option definitions are populated yet.
+   */
+  private taskPermissionFromRecord(record: SessionRecord): TaskPermissionPolicy | null {
+    const saved = record.config
+    if (!saved) return null
+    const knownId = modeOptionIdFor(record.agentId)
+    const cachedModeId =
+      knownId === null
+        ? this.deps.options?.get(record.agentId)?.config.find((o) => o.category === 'mode')?.id
+        : null
+    const rawMode =
+      (knownId !== null && typeof saved[knownId] === 'string' ? saved[knownId] : undefined) ??
+      (typeof saved[SYNTHETIC_MODE_ID] === 'string' ? saved[SYNTHETIC_MODE_ID] : undefined) ??
+      (cachedModeId && typeof saved[cachedModeId] === 'string' ? saved[cachedModeId] : undefined)
+    if (rawMode === undefined) return null
+    const harness = harnessOf(record.agentId)
+    const planning =
+      rawMode === 'plan' || (harness === 'codex' && saved[CODEX_COLLABORATION_OPTION_ID] === 'plan')
+    if (planning) {
+      return isRanked(harness)
+        ? { source: 'inherited', level: 'ask', agentId: record.agentId }
+        : null
+    }
+    const policy = explicitTaskPermission({ agentId: record.agentId, mode: rawMode })
+    return policy ? { ...policy, source: 'inherited' } : null
+  }
+
+  /**
    * Captures the effective permission policy from `sourceSessionId` for a workflow task started
-   * from it, reading live memory or falling back to the persisted thread store when closed.
+   * from it, reading live memory, stored thread config, persisted `record.config`, or falling back
+   * to Settings > Harness > New session mode when no session-specific mode is recorded.
    */
   async workflowPermission(sourceSessionId: string): Promise<TaskPermissionPolicy | null> {
-    const record = this.live.get(sourceSessionId)?.record ?? this.records.get(sourceSessionId)
+    const live = this.live.get(sourceSessionId)
+    const record = live?.record ?? this.records.get(sourceSessionId)
     if (!record) return null
+    // Respect active Kettu scope gates on Bot main sessions so workflows never widen beyond them.
+    if (record.origin === 'bot_main') {
+      const scope =
+        live !== undefined
+          ? live.routineScope
+          : record.bot?.botId && !record.botModeChosen
+            ? (this.deps.botMainScope?.(record.bot.botId, record.agentId, record.id) ?? null)
+            : null
+      if (scope) {
+        const level: WorkflowPermissionMode =
+          scope.level === 'commands' ? 'auto' : scope.level === 'edit' ? 'accept-edits' : 'ask'
+        return { source: 'inherited', level, agentId: record.agentId }
+      }
+    }
     const config = await this.toolConfig(record)
-    return captureTaskPermissionFromConfig(record.agentId, config, 'inherited')
+    const fromConfig = captureTaskPermissionFromConfig(record.agentId, config, 'inherited')
+    if (fromConfig !== null) return fromConfig
+    const fromRecord = this.taskPermissionFromRecord(record)
+    if (fromRecord !== null) return fromRecord
+    const existingPolicy = live?.taskPermission ?? record.permissionPolicy ?? null
+    if (existingPolicy !== null) return { ...existingPolicy, source: 'inherited' }
+    if (record.origin === 'user' || record.origin === 'bot_main') {
+      return this.workflowDefaultPermission(record.agentId)
+    }
+    return null
   }
 
   /**

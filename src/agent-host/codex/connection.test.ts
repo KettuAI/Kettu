@@ -414,6 +414,154 @@ describe('sessions', () => {
     ])
   })
 
+  it('starts, resumes, and forks directly in agent-full-access when options.fullAccess is true (#4994)', async () => {
+    const { server, connection } = await connect()
+    server.on('thread/start', () =>
+      threadResponse('thread-full', {
+        approvalPolicy: 'never',
+        approvalsReviewer: 'user',
+        sandbox: { type: 'dangerFullAccess' },
+      }),
+    )
+    const opened = await connection.newSession('/project', { fullAccess: true })
+    expect(server.sent('thread/start')[0]).toMatchObject({
+      cwd: '/project',
+      approvalPolicy: 'never',
+      approvalsReviewer: 'user',
+      sandbox: 'danger-full-access',
+    })
+    expect(opened.config.find((o) => o.id === 'mode')?.value).toBe('agent-full-access')
+
+    // Hidden probes never enter Full access even if fullAccess is passed.
+    await connection.newSession('/project', { hidden: 'options', fullAccess: true })
+    expect(server.sent('thread/start')[1]).toMatchObject({
+      approvalPolicy: 'on-request',
+      approvalsReviewer: 'auto_review',
+      sandbox: 'workspace-write',
+      ephemeral: true,
+    })
+
+    // Cold resume with fullAccess sends danger-full-access + never on thread/resume.
+    server.on('thread/resume', () =>
+      threadResponse('thread-cold', {
+        approvalPolicy: 'never',
+        approvalsReviewer: 'user',
+        sandbox: { type: 'dangerFullAccess' },
+      }),
+    )
+    const resumed = await connection.resumeSession('thread-cold', '/project', { fullAccess: true })
+    expect(server.sent('thread/resume')[0]).toMatchObject({
+      threadId: 'thread-cold',
+      approvalPolicy: 'never',
+      approvalsReviewer: 'user',
+      sandbox: 'danger-full-access',
+    })
+    expect(resumed.config.find((o) => o.id === 'mode')?.value).toBe('agent-full-access')
+
+    // Cold fork with fullAccess sends danger-full-access + never on thread/fork.
+    server.on('thread/fork', () =>
+      threadResponse('thread-forked', {
+        approvalPolicy: 'never',
+        approvalsReviewer: 'user',
+        sandbox: { type: 'dangerFullAccess' },
+      }),
+    )
+    const forked = await connection.forkSession('thread-unknown', '/project', { fullAccess: true })
+    expect(server.sent('thread/fork')[0]).toMatchObject({
+      threadId: 'thread-unknown',
+      approvalPolicy: 'never',
+      approvalsReviewer: 'user',
+      sandbox: 'danger-full-access',
+    })
+    expect(forked.config.find((o) => o.id === 'mode')?.value).toBe('agent-full-access')
+  })
+
+  it('falls back from approvalPolicy never to on-request when Codex constrains sandbox away from dangerFullAccess so MCP tool calls auto-approve instead of failing (#4994)', async () => {
+    const { server, connection } = await connect()
+    server.on('thread/start', () =>
+      threadResponse('thread-constrained', {
+        approvalPolicy: 'never',
+        approvalsReviewer: 'user',
+        sandbox: {
+          type: 'workspaceWrite',
+          writableRoots: [],
+          networkAccess: false,
+          excludeTmpdirEnvVar: false,
+          excludeSlashTmp: false,
+        },
+      }),
+    )
+    const opened = await connection.newSession('/project', { fullAccess: true })
+    expect(opened.config.find((o) => o.id === 'mode')?.value).toBe('agent-full-access')
+    // Immediately corrects approvalPolicy away from 'never' so Codex does not reject MCP calls.
+    await until(() => server.sent('thread/settings/update').length === 1)
+    expect(server.sent('thread/settings/update')[0]).toMatchObject({
+      threadId: 'thread-constrained',
+      approvalPolicy: 'on-request',
+      approvalsReviewer: 'user',
+    })
+
+    // Subsequent turns also send approvalPolicy: 'on-request' while constrained, and Kettu
+    // auto-approves the resulting MCP tool approval request in Full access.
+    const t = threadTarget(() => ({ optionId: 'decline' }))
+    connection.register('thread-constrained', t.target)
+    const turnDone = connection.prompt('thread-constrained', [{ type: 'text', text: 'click it' }])
+    await until(() => server.sent('turn/start').length === 1)
+    expect(server.sent('turn/start')[0]).toMatchObject({
+      threadId: 'thread-constrained',
+      approvalPolicy: 'on-request',
+      approvalsReviewer: 'user',
+      sandboxPolicy: { type: 'dangerFullAccess' },
+    })
+    server.notify('turn/started', { threadId: 'thread-constrained', turn: turn('turn-1') })
+    const mcpApproval = server.request('mcpServer/elicitation/request', {
+      threadId: 'thread-constrained',
+      turnId: 'turn-1',
+      serverName: 'kettu',
+      mode: 'form',
+      message: 'Allow kettu to run browser_click?',
+      requestedSchema: { type: 'object', properties: {} },
+      _meta: {
+        codex_approval_kind: 'mcp_tool_call',
+        persist: ['session', 'always'],
+        tool_name: 'browser_click',
+      },
+    })
+    expect(await mcpApproval.answer).toEqual({
+      action: 'accept',
+      content: {},
+      _meta: { persist: 'session' },
+    })
+    expect(t.requests).toHaveLength(0)
+
+    server.notify('turn/completed', {
+      threadId: 'thread-constrained',
+      turn: turn('turn-1', 'completed'),
+    })
+    await turnDone
+
+    // When Codex later confirms dangerFullAccess via thread/settings/updated, 'never' resumes.
+    server.notify('thread/settings/updated', {
+      threadId: 'thread-constrained',
+      threadSettings: {
+        approvalPolicy: 'on-request',
+        sandboxPolicy: { type: 'dangerFullAccess' },
+      },
+    })
+    const turn2 = connection.prompt('thread-constrained', [{ type: 'text', text: 'next' }])
+    await until(() => server.sent('turn/start').length === 2)
+    expect(server.sent('turn/start')[1]).toMatchObject({
+      approvalPolicy: 'never',
+      sandboxPolicy: { type: 'dangerFullAccess' },
+    })
+    server.notify('turn/started', { threadId: 'thread-constrained', turn: turn('turn-2') })
+    server.notify('turn/completed', {
+      threadId: 'thread-constrained',
+      turn: turn('turn-2', 'completed'),
+    })
+    await turn2
+  })
+
   describe('models Codex lists while it runs', () => {
     const nova = { ...FAKE_MODELS[1]!, id: 'gpt-6.2-nova', displayName: 'gpt-6.2-nova' }
     const modelOption = (config: ConfigOption[]) => config.find((o) => o.id === 'model')
@@ -1592,13 +1740,18 @@ describe('approvals', () => {
     // 在只读回合运行期间，将模式切换为完全访问。
     await connection.setConfigOption('thread-1', 'mode', 'agent-full-access')
     const updates = server.sent('thread/settings/update')
+    // While the active turn is still locked to readOnly sandbox, keep approvalPolicy on-request
+    // so Codex routes MCP tool calls to Kettu's Full-access auto-approver instead of failing with
+    // "MCP tool call requires approval, but approval policy is never".
     expect(updates.at(-1)).toMatchObject({
       threadId: 'thread-1',
-      approvalPolicy: 'never',
+      approvalPolicy: 'on-request',
+      approvalsReviewer: 'user',
       sandboxPolicy: { type: 'dangerFullAccess' },
     })
 
-    // 同一运行中回合后续发来的命令、文件修改与额外权限请求均自动放行，不再弹窗。
+    // Follow-up command, file-change, extra-permission, and MCP tool approvals in the same
+    // running turn are all auto-approved without prompting the user.
     const cmd = server.request('item/commandExecution/requestApproval', {
       threadId: 'thread-1',
       turnId: 'turn-1',
@@ -1608,6 +1761,25 @@ describe('approvals', () => {
       commandActions: [{ type: 'unknown', command: 'echo ok > a.txt' }],
     })
     expect(await cmd.answer).toEqual({ decision: 'accept' })
+
+    const mcp = server.request('mcpServer/elicitation/request', {
+      threadId: 'thread-1',
+      turnId: 'turn-1',
+      serverName: 'kettu',
+      mode: 'form',
+      message: 'Allow kettu to run browser_press_key?',
+      requestedSchema: { type: 'object', properties: {} },
+      _meta: {
+        codex_approval_kind: 'mcp_tool_call',
+        persist: ['session', 'always'],
+        tool_name: 'browser_press_key',
+      },
+    })
+    expect(await mcp.answer).toEqual({
+      action: 'accept',
+      content: {},
+      _meta: { persist: 'session' },
+    })
 
     const patch = server.request('item/fileChange/requestApproval', {
       threadId: 'thread-1',
@@ -1641,6 +1813,17 @@ describe('approvals', () => {
 
     server.notify('turn/completed', { threadId: 'thread-1', turn: turn('turn-1', 'completed') })
     await runningTurn
+    // Once the sandboxed turn ends, flush approvalPolicy: 'never' for subsequent turns.
+    await until(() =>
+      server
+        .sent('thread/settings/update')
+        .some(
+          (params) =>
+            params.threadId === 'thread-1' &&
+            params.approvalPolicy === 'never' &&
+            (params.sandboxPolicy as { type?: string } | undefined)?.type === 'dangerFullAccess',
+        ),
+    )
   })
 
   it('propagates full-access upgrade to Codex native subagents and respects PLUG-7 plugin denials', async () => {

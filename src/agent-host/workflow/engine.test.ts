@@ -4,6 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { SessionSummary } from '@shared/agent-host'
+import type { TaskPermissionPolicy } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
 import {
   DEFAULT_WORKING_STEPS,
@@ -253,6 +254,8 @@ async function harness(
     sourceOptions?: TaskEngineDeps['sourceOptions']
     /** Inherited permission policy captured from a source session. */
     sourcePermission?: TaskEngineDeps['sourcePermission']
+    /** Default permission policy resolved from Settings > Harness > New session mode. */
+    defaultPermission?: TaskEngineDeps['defaultPermission']
     /** Host-level default agent strategy for unpinned steps. */
     defaultStepAgent?: TaskEngineDeps['defaultStepAgent']
     /** 为 true 时使用宿主真实默认策略（Follow session），否则沿用 Auto 兼容既有测试矩阵。 */
@@ -414,6 +417,7 @@ async function harness(
     ...(options.sourceAgent ? { sourceAgent: options.sourceAgent } : {}),
     ...(options.sourceOptions ? { sourceOptions: options.sourceOptions } : {}),
     ...(options.sourcePermission ? { sourcePermission: options.sourcePermission } : {}),
+    ...(options.defaultPermission ? { defaultPermission: options.defaultPermission } : {}),
     events: {
       changed: (view) => events.changed.push(view),
       removed: (taskId) => events.removed.push(taskId),
@@ -2389,6 +2393,77 @@ steps:
       mode: 'build',
     })
     expect(h.created[2]!.options).toEqual({ model: 'default' })
+  })
+
+  it('falls back to Settings new-session mode when parent session or start params omit permission (#4994)', async () => {
+    const settingsFull: TaskPermissionPolicy = {
+      source: 'inherited',
+      level: 'full-access',
+      agentId: 'codex',
+      mode: 'agent-full-access',
+    }
+    const parentAccept: TaskPermissionPolicy = {
+      source: 'inherited',
+      level: 'accept-edits',
+      agentId: 'claude-code',
+      mode: 'acceptEdits',
+    }
+    const h = await harness({
+      workflows: { reviewed: REVIEWED },
+      agents: [agent('claude-code', ['opus']), agent('codex', ['gpt'])],
+      sourcePermission: (sessionId) => (sessionId === 'parent-accept' ? parentAccept : null),
+      defaultPermission: (agentId) => (agentId === 'codex' ? settingsFull : null),
+    })
+
+    const [wf] = await h.library.list()
+    const reviewedId = wf!.id
+
+    // 1. Main session permission mode takes precedence over Settings > New session mode.
+    const fromParent = await h.engine.start(
+      {
+        projectPath: '/repo',
+        workflowId: reviewedId,
+        text: 'From parent with accept-edits',
+        pace: 'balanced',
+        agentId: 'codex',
+        options: { model: 'gpt' },
+        permissionMode: 'inherit',
+      },
+      { sessionId: 'parent-accept' },
+    )
+    await h.settle()
+    expect(fromParent.permission).toEqual(parentAccept)
+    expect(h.created[0]!.permission).toEqual(parentAccept)
+
+    // 2. When parent session yields no permission, falls back to Settings > New session mode.
+    const fromMissingParent = await h.engine.start(
+      {
+        projectPath: '/repo',
+        workflowId: reviewedId,
+        text: 'From parent without mode',
+        pace: 'balanced',
+        agentId: 'codex',
+        options: { model: 'gpt' },
+        permissionMode: 'inherit',
+      },
+      { sessionId: 'parent-unknown' },
+    )
+    await h.settle()
+    expect(fromMissingParent.permission).toEqual(settingsFull)
+    expect(h.created[1]!.permission).toEqual(settingsFull)
+
+    // 3. Starting directly without `from` or explicit mode also falls back to Settings > New session mode.
+    const withoutFrom = await h.engine.start({
+      projectPath: '/repo',
+      workflowId: reviewedId,
+      text: 'Direct start without explicit mode',
+      pace: 'balanced',
+      agentId: 'codex',
+      options: { model: 'gpt' },
+    })
+    await h.settle()
+    expect(withoutFrom.permission).toEqual(settingsFull)
+    expect(h.created[2]!.permission).toEqual(settingsFull)
   })
 })
 

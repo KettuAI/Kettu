@@ -3687,6 +3687,7 @@ export class AgentHost {
       sourceAgent: (sessionId) => this.sessions.sessionAgent(sessionId),
       sourceOptions: (sessionId, agentId) => this.sessions.workflowOptions(sessionId, agentId),
       sourcePermission: (sessionId) => this.sessions.workflowPermission(sessionId),
+      defaultPermission: (agentId) => this.sessions.workflowDefaultPermission(agentId),
       events: {
         changed: (task) => {
           this.broadcast({ type: 'task.changed', task })

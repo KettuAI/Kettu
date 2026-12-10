@@ -15438,6 +15438,232 @@ describe('workflow step permissions and session-scoped always-allow (#3312)', ()
     await optionsStore.flush()
   })
 
+  it('inherits parent session mode or falls back to Settings startModes for workflow steps and child sessions without capping Full access (#4994)', async () => {
+    const repo = path.join(dir, 'repo-wf-4994')
+    await mkdir(repo, { recursive: true })
+    let seq = 0
+    const configs = new Map<string, ConfigOption[]>()
+    const newSessionCalls: { agentId: string; fullAccess?: boolean }[] = []
+    const connectionFor = (agentId: 'claude-code' | 'codex' | 'opencode') => ({
+      newSession: vi.fn(async (_cwd: string, opts?: SessionOptions) => {
+        newSessionCalls.push({ agentId, fullAccess: opts?.fullAccess })
+        const sessionId = `${agentId}-${++seq}`
+        const config: ConfigOption[] =
+          agentId === 'opencode'
+            ? [
+                {
+                  id: 'mode',
+                  name: 'Mode',
+                  category: 'mode',
+                  type: 'select',
+                  value: 'build',
+                  choices: [{ value: 'build', name: 'Build' }],
+                },
+              ]
+            : [
+                agentId === 'claude-code'
+                  ? makeClaudeMode(opts?.fullAccess ? 'bypassPermissions' : 'default')
+                  : makeCodexMode(opts?.fullAccess ? 'agent-full-access' : 'agent'),
+              ]
+        configs.set(sessionId, config)
+        return { sessionId, config }
+      }),
+      setConfigOption: vi.fn(async (sessionId: string, optionId: string, value: string) => {
+        const next = (configs.get(sessionId) ?? []).map((o) =>
+          o.id === optionId ? { ...o, value } : o,
+        )
+        configs.set(sessionId, next)
+        return next
+      }),
+      prompt: vi.fn(async () => ({
+        stopReason: 'end_turn' as StopReason,
+        tokens: null,
+        models: null,
+      })),
+      cancel: async () => {},
+      closeSession: async () => {},
+      deleteSession: async () => {},
+      register: () => {},
+      unregister: () => {},
+      isClosed: false,
+    })
+    const connections = {
+      'claude-code': connectionFor('claude-code'),
+      codex: connectionFor('codex'),
+      opencode: connectionFor('opencode'),
+    }
+    const agents = {
+      has: (id: string) => id === 'claude-code' || id === 'codex' || id === 'opencode',
+      isDisabled: () => false,
+      assertEnabled: () => {},
+      name: (id: string) =>
+        id === 'codex' ? 'Codex' : id === 'opencode' ? 'OpenCode' : 'Claude Code',
+      signedIn: () => {},
+      authRequired: () => {},
+      offersFullAccess: () => true,
+      status: () => ({ capabilities: null, limits: [] }),
+      runtime: (id: 'claude-code' | 'codex' | 'opencode') => ({
+        agentId: id,
+        init: { capabilities: { closeSession: true, deleteSession: true } },
+        connection: connections[id],
+      }),
+      ensureReady: async (id: 'claude-code' | 'codex' | 'opencode') => ({
+        agentId: id,
+        init: { capabilities: { closeSession: true, deleteSession: true } },
+        connection: connections[id],
+      }),
+    }
+    const optionsStore = new AgentOptionsStore({
+      file: agentOptionsFile(dir, log),
+      changed: () => {},
+    })
+    await optionsStore.load()
+
+    const storedThreads = new Map<string, StoredThread>()
+    const threads: Partial<ThreadStore> = {
+      write: async (id, change) => {
+        const prev = storedThreads.get(id)
+        const session = change.session ?? prev?.session
+        if (!session) return
+        storedThreads.set(id, {
+          head: structuredClone(change.head),
+          session: structuredClone(session),
+          entries: structuredClone(change.entries),
+          setAside: structuredClone(change.setAside ?? prev?.setAside ?? []),
+        })
+      },
+      load: async (id) => structuredClone(storedThreads.get(id) ?? null),
+      putOrigin: async () => undefined,
+    }
+
+    const { sessions } = manager(
+      {},
+      {
+        settings: {
+          startModes: {
+            codex: 'agent-full-access',
+            'claude-code': 'bypassPermissions',
+          },
+        },
+        agents,
+        options: optionsStore,
+        threads,
+      },
+    )
+    await sessions.load()
+
+    // 1. Workflow step with no explicit/parent policy falls back to Settings > Harness > New session
+    // mode (Full access) instead of capping at cross-scope Auto, and does not cache Full access as
+    // Codex's default option.
+    const stepFromSettings = await sessions.createStep({
+      agentId: 'codex',
+      projectPath: repo,
+      worktree: null,
+      prepare: false,
+      options: {},
+      prompt: 'Click browser button',
+      title: 'Task - Browser',
+      task: { taskId: 't-4994-1', stepId: 'browse', roundId: 'r1' },
+    })
+    expect((await sessions.toolMode(stepFromSettings.id))?.id).toBe('agent-full-access')
+    expect(newSessionCalls.at(-1)).toEqual({ agentId: 'codex', fullAccess: true })
+    expect(optionsStore.rememberedOf('codex')).toEqual({})
+    expect(optionsStore.get('codex')?.config.find((o) => o.id === 'mode')?.value).toBe('agent')
+
+    // 2. A child session spawned from that Full-access workflow step via start_session also inherits
+    // Full access across both Codex and Claude Code.
+    const childCodex = await sessions.startFromTool(stepFromSettings.id, {
+      prompt: 'Inspect page',
+      agentId: 'codex',
+      options: {},
+      report: true,
+    })
+    expect((await sessions.toolMode(childCodex))?.id).toBe('agent-full-access')
+    expect(newSessionCalls.at(-1)).toEqual({ agentId: 'codex', fullAccess: true })
+
+    const childClaude = await sessions.startFromTool(stepFromSettings.id, {
+      prompt: 'Review patch',
+      agentId: 'claude-code',
+      options: {},
+      report: true,
+    })
+    expect((await sessions.toolMode(childClaude))?.id).toBe('bypassPermissions')
+    expect(newSessionCalls.at(-1)).toEqual({ agentId: 'claude-code', fullAccess: true })
+
+    // 3. Ranked parent policy (accept-edits) takes precedence over Settings startModes (Full access).
+    const stepNarrowed = await sessions.createStep({
+      agentId: 'codex',
+      projectPath: repo,
+      worktree: null,
+      prepare: false,
+      options: {},
+      permission: {
+        source: 'inherited',
+        level: 'accept-edits',
+        agentId: 'claude-code',
+        mode: 'acceptEdits',
+      },
+      prompt: 'Edit carefully',
+      title: 'Task - Edit',
+      task: { taskId: 't-4994-2', stepId: 'edit', roundId: 'r1' },
+    })
+    expect((await sessions.toolMode(stepNarrowed.id))?.id).toBe('workspace-write')
+    expect(newSessionCalls.at(-1)?.fullAccess).toBeUndefined()
+
+    // 4. Unranked parent policy stepping onto ranked Codex falls back to Settings startModes.
+    const stepFromUnranked = await sessions.createStep({
+      agentId: 'codex',
+      projectPath: repo,
+      worktree: null,
+      prepare: false,
+      options: {},
+      permission: {
+        source: 'inherited',
+        level: null,
+        agentId: 'opencode',
+        mode: 'build',
+      },
+      prompt: 'Run browser check',
+      title: 'Task - Check',
+      task: { taskId: 't-4994-3', stepId: 'check', roundId: 'r1' },
+    })
+    expect((await sessions.toolMode(stepFromUnranked.id))?.id).toBe('agent-full-access')
+    expect(newSessionCalls.at(-1)).toEqual({ agentId: 'codex', fullAccess: true })
+
+    // 5. workflowPermission recovers persisted record.config on closed sessions even with cold
+    // optionsStore cache and missing stored thread head.
+    const mainCodex = await sessions.create({
+      agentId: 'codex',
+      projectPath: repo,
+      options: { mode: 'agent-full-access' },
+    })
+    sessions.shutdown()
+    await sessions.flush()
+    const coldOptions = new AgentOptionsStore({
+      file: agentOptionsFile(path.join(dir, 'cold-opts'), log),
+      changed: () => {},
+    })
+    await coldOptions.load()
+    const { sessions: coldReloaded } = manager(
+      {},
+      {
+        settings: { startModes: {} },
+        agents,
+        options: coldOptions,
+        threads: { load: async () => null, write: async () => {}, putOrigin: async () => {} },
+      },
+    )
+    await coldReloaded.load()
+    expect(await coldReloaded.workflowPermission(mainCodex.id)).toEqual({
+      source: 'inherited',
+      level: 'full-access',
+      agentId: 'codex',
+      mode: 'agent-full-access',
+    })
+    await optionsStore.flush()
+    await coldOptions.flush()
+  })
+
   it('persists session-scoped Always allow on Kettu-gated Pi workflow steps across pending requests and revivals, while still guarding destructive calls', async () => {
     const repo = path.join(dir, 'repo-pi-allow')
     await mkdir(repo, { recursive: true })
