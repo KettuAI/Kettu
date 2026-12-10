@@ -2324,6 +2324,76 @@ button.kettu-host-sub__btn:hover {
   width: 18px;
   height: 18px;
 }
+.kettu-search .ui-cmc__logo:has(.kettu-search-bot-avatar) {
+  overflow: visible;
+}
+.kettu-search .ui-cmc__logo .kettu-search-bot-avatar svg,
+.kettu-search .ui-cmc__logo .kettu-search-bot-avatar img {
+  width: 100%;
+  height: 100%;
+}
+.kettu-search .ui-cmc__logo .kettu-search-bot-avatar img {
+  object-fit: cover;
+}
+/* Scopes bar with an optional trailing filter toggle pinned outside the horizontal tab scroll. */
+.kettu-search .ui-cmc__scopes-bar {
+  display: flex;
+  align-items: center;
+  box-shadow: inset 0 -0.5px 0 var(--ui-cmc-line);
+  margin-bottom: 4px;
+}
+.kettu-search .ui-cmc__scopes-bar > .ui-cmc__scopes {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin-bottom: 0;
+  box-shadow: none;
+}
+.kettu-search .ui-cmc__scopes-end {
+  display: flex;
+  flex: none;
+  align-items: center;
+  padding: 0 8px;
+  border-left: 0.5px solid var(--ui-cmc-line);
+}
+.kettu-search-archived-toggle {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 7px;
+  font-size: 12px;
+  line-height: 16px;
+  white-space: nowrap;
+  color: var(--ui-cmc-muted);
+  transition:
+    background-color 140ms ease,
+    color 140ms ease,
+    box-shadow 140ms ease;
+}
+.kettu-search-archived-toggle:hover {
+  color: var(--ui-cmc-ink);
+  background: var(--bg-hover);
+}
+.kettu-search-archived-toggle[data-active] {
+  color: var(--control-on);
+  background: var(--control-on-tint);
+  box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--control-on) 28%, transparent);
+}
+.kettu-search-archived-toggle[data-active]:hover {
+  background: color-mix(in srgb, var(--control-on) 14%, transparent);
+}
+.kettu-search-archived-toggle:focus-visible {
+  outline: 2px solid var(--focus-ring-color);
+  outline-offset: -2px;
+}
+.kettu-search-empty__archived {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
 /* A row with a second line, the passage a match was found in, grows to hold it. */
 .kettu-search .ui-cmc__item[data-detail] {
   height: auto;

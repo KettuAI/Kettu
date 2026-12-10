@@ -1567,6 +1567,19 @@ describe('createValidators', () => {
     rejects(() => search({ projectPath: '/p' }))
     rejects(() => search({ projectPath: 'p', query: 'x' }))
 
+    const sessionSearch = posix['sessions.search']
+    expect(sessionSearch({ query: 'needle', extra: 1 })).toEqual({ query: 'needle' })
+    expect(sessionSearch({ query: 'needle', includeArchived: true })).toEqual({
+      query: 'needle',
+      includeArchived: true,
+    })
+    expect(sessionSearch({ query: 'needle', includeArchived: false })).toEqual({
+      query: 'needle',
+      includeArchived: false,
+    })
+    rejects(() => sessionSearch({ query: 'needle', includeArchived: 'yes' }))
+    rejects(() => sessionSearch({ query: 123 }))
+
     const write = posix['files.write']
     expect(write({ projectPath: '/p', path: 'a.ts', text: 'x', version: 'v1', extra: 1 })).toEqual({
       projectPath: '/p',
