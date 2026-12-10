@@ -192,15 +192,17 @@ function planRoute(input: OfferInput, plan: InstallPlan): InstallRoute {
       return { ...base, details: { ...details, source: { kind: 'brew' }, needs: [] } }
     case 'winget':
       return { ...base, details: { ...details, source: { kind: 'winget' }, needs: [] } }
-    default:
+    default: {
+      const scriptUrl = platform === 'win32' ? installs.scriptWin : installs.script
       return {
         ...base,
         details: {
           ...details,
-          source: { kind: 'vendor', url: plan.manifest?.url ?? installs.script ?? plan.command },
+          source: { kind: 'vendor', url: plan.manifest?.url ?? scriptUrl ?? plan.command },
           needs: [],
         },
       }
+    }
   }
 }
 

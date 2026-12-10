@@ -8,9 +8,9 @@ import path from 'node:path'
 import type { AgentInstallMethod, ProgramMethod } from '@shared/agent-host'
 import type { Platform } from '@shared/platform'
 import type { AgentId } from '@shared/thread'
-import { findCommand, type Env } from './find-command'
+import { findCommand, getEnv, type Env } from './find-command'
 import type { ManifestBinarySpec } from './manifest-binary-update'
-import { formatCommand } from './quote'
+import { formatCommand, quotePowerShell } from './quote'
 
 /** One platform's release archive, as the ACP Registry lists it. */
 export interface ArchiveEntry {
@@ -56,6 +56,8 @@ export interface BinaryInstalls {
   brewCask?: string
   /** The install script's URL, piped to `scriptShell` (bash when not given). */
   script?: string
+  /** The Windows PowerShell install script's URL, run through pwsh or Windows PowerShell. */
+  scriptWin?: string
   scriptShell?: 'bash' | 'sh'
   /** Constant arguments passed to the script through the shell's stdin mode. */
   scriptArgs?: string[]
@@ -127,7 +129,7 @@ export interface ArchivePlan {
 export interface InstallPlan extends AgentInstallMethod {
   /** The program and its constant arguments; null while the tool it needs is not found. */
   run: { program: string; args: string[] } | null
-  /** The tool found for it: brew, bash or npm. */
+  /** The tool found for it: brew, bash, PowerShell or npm. */
   tool: string | null
   archive?: ArchivePlan
   /** Direct release-manifest installation when no shell script route applies (e.g. Windows). */
@@ -193,9 +195,116 @@ function scriptPlan(
   }
 }
 
+/** Finds PowerShell on Windows: `pwsh.exe` on PATH, else `powershell.exe` on PATH or built-in 5.1. */
+async function findPowerShell(
+  ctx: Pick<PlanContext, 'platform' | 'env' | 'isExecutable'>,
+): Promise<string | null> {
+  const onPath = (await findCommand('pwsh.exe', ctx)) ?? (await findCommand('powershell.exe', ctx))
+  if (onPath) return onPath
+  const root =
+    getEnv(ctx.env, 'SystemRoot', 'win32') ?? getEnv(ctx.env, 'windir', 'win32') ?? 'C:\\Windows'
+  const fallback = path.win32.join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+  return (await ctx.isExecutable(fallback)) ? fallback : null
+}
+
+/**
+ * Builds the PowerShell command that downloads and runs a vendor's Windows `.ps1` installer.
+ * Uses only single quotes so Windows argv quoting never mangles the script, runs the downloaded
+ * script from a temp file so `$PSCommandPath` is set (scripts like Grok's only exit non-zero on
+ * failure when invoked as a file rather than through `irm | iex`), prepends a UTF-8 BOM on
+ * Windows PowerShell 5.1 so non-ASCII bytes parse safely on legacy ANSI codepages, and bridges
+ * `HTTPS_PROXY`/`HTTP_PROXY`/`NO_PROXY` into `[Net.WebRequest]::DefaultWebProxy` for PS 5.1.
+ */
+function powerShellRunnerScript(url: string, args: readonly string[] = []): string {
+  const quotedUrl = `'${url.replace(/'/g, "''")}'`
+  const invoke =
+    args.length > 0 ? `. $__kettu_tmp ${args.map(quotePowerShell).join(' ')}` : '. $__kettu_tmp'
+  return [
+    "$ProgressPreference='SilentlyContinue'",
+    'try{$__kettu_utf8=New-Object System.Text.UTF8Encoding($false);[Console]::OutputEncoding=$__kettu_utf8;$OutputEncoding=$__kettu_utf8}catch{}',
+    '&{' +
+      'try{[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12}catch{};' +
+      "if($PSVersionTable.PSEdition -ne 'Core'){" +
+      '$p=if($env:HTTPS_PROXY){$env:HTTPS_PROXY}elseif($env:HTTP_PROXY){$env:HTTP_PROXY}else{$null};' +
+      "$p=if($p){$p.Trim()}else{''};" +
+      "$np=if($env:NO_PROXY){$env:NO_PROXY.Trim()}else{''};" +
+      "if($p -and $np -ne '*'){" +
+      'try{' +
+      "if($p -notmatch '^[a-zA-Z][a-zA-Z0-9+.-]*://'){$p='http://'+$p};" +
+      '$u=[Uri]$p;' +
+      "if($u.Scheme -eq 'http' -or $u.Scheme -eq 'https'){" +
+      '$wp=New-Object Net.WebProxy($u.GetComponents([UriComponents]::SchemeAndServer,[UriFormat]::UriEscaped),$true);' +
+      'if($u.UserInfo){' +
+      "$c=$u.UserInfo -split ':',2;" +
+      "$pw=if($c.Length -gt 1){[Uri]::UnescapeDataString($c[1])}else{''};" +
+      '$wp.Credentials=New-Object Net.NetworkCredential([Uri]::UnescapeDataString($c[0]),$pw)' +
+      '};' +
+      'if($np){' +
+      '$bp=@();' +
+      "foreach($e in ($np -split '[,;]')){" +
+      '$t=$e.Trim();' +
+      "if($t -and $t -ne '<local>'){" +
+      "$t=$t.TrimStart('.');" +
+      "if($t){$bp+='^https?://([^/]+\\.)?'+[regex]::Escape($t).Replace('\\*','.*')+'(:|/|$)'}" +
+      '}' +
+      '};' +
+      'if($bp.Count -gt 0){$wp.BypassList=$bp}' +
+      '};' +
+      '[Net.WebRequest]::DefaultWebProxy=$wp' +
+      '}' +
+      '}catch{}' +
+      '}' +
+      '}' +
+      '}',
+    "$__kettu_tmp=Join-Path ([IO.Path]::GetTempPath()) ('kettu-install-'+[Guid]::NewGuid().ToString('N')+'.ps1')",
+    'try{' +
+      `Invoke-WebRequest -Uri ${quotedUrl} -OutFile $__kettu_tmp -UseBasicParsing -ErrorAction Stop;` +
+      "&{param($f)if($PSVersionTable.PSEdition -ne 'Core'){$b=[IO.File]::ReadAllBytes($f);if($b.Length -lt 3 -or $b[0] -ne 0xEF -or $b[1] -ne 0xBB -or $b[2] -ne 0xBF){[IO.File]::WriteAllText($f,[Text.Encoding]::UTF8.GetString($b),(New-Object Text.UTF8Encoding($true)))}}} $__kettu_tmp;" +
+      `${invoke};` +
+      'exit 0' +
+      '}finally{' +
+      'Remove-Item -LiteralPath $__kettu_tmp -Force -ErrorAction SilentlyContinue' +
+      '}',
+  ].join(';')
+}
+
+/** The Windows PowerShell install script, shown as `irm <url> | iex` and run via PowerShell. */
+function powerShellScriptPlan(
+  url: string,
+  powershell: string | null,
+  args: readonly string[] = [],
+): InstallPlan {
+  const quoted = quotePowerShell(url)
+  const display =
+    args.length > 0
+      ? `& ([scriptblock]::Create((irm ${quoted}))) ${args.map(quotePowerShell).join(' ')}`
+      : `irm ${quoted} | iex`
+  return {
+    id: 'script',
+    label: display,
+    command: display,
+    available: !!powershell,
+    run: powershell
+      ? {
+          program: powershell,
+          args: [
+            '-NoProfile',
+            '-NonInteractive',
+            '-ExecutionPolicy',
+            'Bypass',
+            '-Command',
+            powerShellRunnerScript(url, args),
+          ],
+        }
+      : null,
+    tool: powershell,
+  }
+}
+
 /**
  * The routes in the order Kettu prefers; the archive comes first when the registry ships one
- * for this platform, then Homebrew and the script on macOS and Linux, then npm.
+ * for this platform, then Homebrew and the script on macOS and Linux (or the Windows script /
+ * manifest installer and WinGet on Windows), then npm.
  */
 export async function installPlans(
   installs: BinaryInstalls,
@@ -262,6 +371,9 @@ export async function installPlans(
         manifest: { spec: installs.manifestUpdate, url: manifestUrl },
       })
     }
+  } else if (platform === 'win32' && installs.scriptWin) {
+    const powershell = await findPowerShell(ctx)
+    plans.push(powerShellScriptPlan(installs.scriptWin, powershell))
   }
   if (platform === 'win32' && installs.winget) {
     const winget = await findCommand('winget', ctx)
@@ -504,6 +616,12 @@ export async function updatePlan(
           command: formatCommand(words, platform),
           run: { program: ctx.program, args: installs.selfUpdate },
         }
+      }
+      if (platform === 'win32') {
+        if (!installs.scriptWin) return null
+        const powershell = await findPowerShell(ctx)
+        const plan = powerShellScriptPlan(installs.scriptWin, powershell)
+        return { command: plan.command, run: plan.run }
       }
       if (!installs.script) return null
       const shellName = installs.scriptShell ?? 'bash'
