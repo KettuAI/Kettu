@@ -324,6 +324,13 @@
     "readFailed": "Couldn't read {{name}}: {{message}}",
     "readTruncated_one": "Showing the first item in {{name}}.",
     "readTruncated_other": "Showing the first {{count, number}} items in {{name}}.",
+    "externalSymlinkBadge": "External",
+    "externalSymlinkTooltip": "Symlinked folder outside this workspace. Not expanded for security — open it as a separate project or add it as an extra folder in project settings.",
+    "externalSymlinkCount_one": "1 external symlink folder not expanded",
+    "externalSymlinkCount_other": "{{count, number}} external symlink folders not expanded",
+    "externalSymlinkHint": "Symlinked folders pointing outside this workspace are not expanded for security. Open them as a separate project or add them as extra folders in project settings.",
+    "externalSymlinkMore_one": "+1 more",
+    "externalSymlinkMore_other": "+{{count, number}} more",
     "trash": {
       "mac": "Trash",
       "windows": "Recycle Bin",

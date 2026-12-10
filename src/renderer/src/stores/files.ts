@@ -55,6 +55,8 @@ export interface ProjectFiles {
   ignored: string[]
   /** Folders git ignores as a whole, read with `readIgnoredFolder` only once opened. */
   ignoredFolders: string[]
+  /** Symlinked folders pointing outside the project root; shown as non-expandable notices. */
+  externalSymlinks: string[]
   /** The same paths, for telling whether a reference in a reply names a file. */
   known: ReadonlySet<string>
   /** 项目内所有已知目录（含文件祖先目录、空目录与被忽略目录），用于区分文件夹引用与文件引用。 */
@@ -293,31 +295,48 @@ export function loadFiles(projectPath: string, options: { queue?: boolean } = {}
   }
   staleLists.delete(projectPath)
   const request = host('files.list', { projectPath })
-    .then(({ paths, folders = [], ignored = [], ignoredFolders = [], truncated }): ProjectFiles => {
-      // An unchanged list keeps its arrays, so nothing that indexes them works again.
-      const before = useFilesStore.getState().byProject[projectPath]
-      if (
-        before &&
-        !before.error &&
-        before.truncated === truncated &&
-        samePaths(before.paths, paths) &&
-        samePaths(before.folders, folders) &&
-        samePaths(before.ignored, ignored) &&
-        samePaths(before.ignoredFolders, ignoredFolders)
-      ) {
-        return before
-      }
-      return {
+    .then(
+      ({
         paths,
-        folders,
-        ignored,
-        ignoredFolders,
-        known: new Set(paths),
-        knownFolders: collectKnownFolders(paths, folders, ignored, ignoredFolders),
+        folders = [],
+        ignored = [],
+        ignoredFolders = [],
+        externalSymlinks = [],
         truncated,
-        error: null,
-      }
-    })
+      }): ProjectFiles => {
+        // An unchanged list keeps its arrays, so nothing that indexes them works again.
+        const before = useFilesStore.getState().byProject[projectPath]
+        if (
+          before &&
+          !before.error &&
+          before.truncated === truncated &&
+          samePaths(before.paths, paths) &&
+          samePaths(before.folders, folders) &&
+          samePaths(before.ignored, ignored) &&
+          samePaths(before.ignoredFolders, ignoredFolders) &&
+          samePaths(before.externalSymlinks, externalSymlinks)
+        ) {
+          return before
+        }
+        return {
+          paths,
+          folders,
+          ignored,
+          ignoredFolders,
+          externalSymlinks,
+          known: new Set(paths),
+          knownFolders: collectKnownFolders(
+            paths,
+            folders,
+            ignored,
+            ignoredFolders,
+            externalSymlinks,
+          ),
+          truncated,
+          error: null,
+        }
+      },
+    )
     .catch((error: unknown) => {
       // A failed refresh keeps the list it had.
       const before = useFilesStore.getState().byProject[projectPath]
@@ -326,6 +345,7 @@ export function loadFiles(projectPath: string, options: { queue?: boolean } = {}
         folders: before?.folders ?? [],
         ignored: before?.ignored ?? [],
         ignoredFolders: before?.ignoredFolders ?? [],
+        externalSymlinks: before?.externalSymlinks ?? [],
         known: before?.known ?? new Set<string>(),
         knownFolders: before?.knownFolders ?? new Set<string>(),
         truncated: before?.truncated ?? false,
@@ -410,7 +430,8 @@ const sameRead = (read: FolderRead | undefined, list: FolderList): boolean =>
   read?.status === 'read' &&
   read.truncated === list.truncated &&
   samePaths(read.files, list.files) &&
-  samePaths(read.folders, list.folders)
+  samePaths(read.folders, list.folders) &&
+  samePaths(read.externalSymlinks ?? [], list.externalSymlinks ?? [])
 
 /**
  * Reads again the folders read before that are still in an ignored folder of the new list, and

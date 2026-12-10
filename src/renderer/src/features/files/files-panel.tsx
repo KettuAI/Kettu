@@ -644,9 +644,22 @@ function FilesRail({
   const primaryBare = useFilesStore((s) => {
     const files = s.byProject[projectPath]
     if (!files || files.error) return false
-    const { paths, folders, ignored, ignoredFolders } = files
-    return paths.length + folders.length + ignored.length + ignoredFolders.length === 0
+    const { paths, folders, ignored, ignoredFolders, externalSymlinks } = files
+    return (
+      paths.length +
+        folders.length +
+        ignored.length +
+        ignoredFolders.length +
+        externalSymlinks.length ===
+      0
+    )
   })
+  const hasIgnored = useFilesStore((s) =>
+    roots.some((root) => {
+      const files = s.byProject[root.path]
+      return !!files && files.ignored.length + files.ignoredFolders.length > 0
+    }),
+  )
   const bare = !multiRoot && primaryBare && edit === null
   const listed = useFilesStore((s) => !!s.byProject[projectPath] && !s.byProject[projectPath].error)
 
@@ -752,7 +765,7 @@ function FilesRail({
                       {t('panel.openInEditor')}
                     </DropdownMenuItem>
                   )}
-                  {isRepo && !bare && (
+                  {(isRepo || hasIgnored) && !bare && (
                     <>
                       <DropdownMenuSeparator />
                       <DropdownMenuCheckboxItem

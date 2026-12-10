@@ -18,6 +18,7 @@ import {
   FileNotFoundIcon,
   Folder01Icon,
   Image01Icon,
+  Link01Icon,
   RotateClockwiseIcon,
 } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
@@ -617,8 +618,9 @@ function FolderPreview({
   onOpenEntry: ((path: string, folder: boolean) => void) | null
 }) {
   const { t } = useTranslation('files')
+  const externalSymlinks = list.externalSymlinks ?? []
   const totalCount = list.folders.length + list.files.length
-  if (totalCount === 0) {
+  if (totalCount === 0 && externalSymlinks.length === 0) {
     return (
       <div data-preview-empty="" className="px-3.5 py-4 text-caption text-tertiary">
         {t('hoverPreview.folderEmpty')}
@@ -630,7 +632,13 @@ function FolderPreview({
     ...list.files.map((entryPath) => ({ path: entryPath, folder: false })),
   ]
   const visible = entries.slice(0, FILE_HOVER_MAX_FOLDER_ITEMS)
-  const clipped = list.truncated || totalCount > visible.length
+  const visibleExternal = externalSymlinks.slice(
+    0,
+    Math.max(0, FILE_HOVER_MAX_FOLDER_ITEMS - visible.length),
+  )
+  const shownCount = visible.length + visibleExternal.length
+  const totalItems = totalCount + externalSymlinks.length
+  const clipped = list.truncated || totalItems > shownCount
 
   return (
     <>
@@ -659,7 +667,40 @@ function FolderPreview({
             </div>
           )
         })}
+        {visibleExternal.map((entryPath) => (
+          <div
+            key={`ext:${entryPath}`}
+            title={t('tree.externalSymlinkTooltip')}
+            className="flex w-full items-center gap-2 px-3 py-1 text-left text-small text-tertiary"
+          >
+            <HugeiconsIcon
+              icon={Folder01Icon}
+              size={15}
+              strokeWidth={1.9}
+              aria-hidden
+              className="shrink-0 text-disabled"
+            />
+            <span className="min-w-0 flex-1 truncate">{nameOf(entryPath)}</span>
+            <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-subtle px-1.5 py-0.5 text-caption text-disabled">
+              <HugeiconsIcon icon={Link01Icon} size={10} strokeWidth={1.9} aria-hidden />
+              <span>{t('tree.externalSymlinkBadge')}</span>
+            </span>
+          </div>
+        ))}
       </div>
+
+      {externalSymlinks.length > 0 && (
+        <div
+          data-preview-external-symlinks=""
+          title={t('tree.externalSymlinkHint')}
+          className="flex shrink-0 items-center gap-1.5 border-t border-subtle bg-subtle px-3 py-1.5 text-caption text-tertiary"
+        >
+          <HugeiconsIcon icon={Link01Icon} size={12} strokeWidth={1.9} aria-hidden />
+          <span className="min-w-0 truncate">
+            {t('tree.externalSymlinkCount', { count: externalSymlinks.length })}
+          </span>
+        </div>
+      )}
 
       {clipped && (
         <div
@@ -668,10 +709,10 @@ function FolderPreview({
         >
           <span className="min-w-0 truncate tabular">
             {list.truncated
-              ? t('hoverPreview.folderTruncatedMore', { shown: visible.length })
+              ? t('hoverPreview.folderTruncatedMore', { shown: shownCount })
               : t('hoverPreview.folderTruncated', {
-                  shown: visible.length,
-                  total: totalCount,
+                  shown: shownCount,
+                  total: totalItems,
                 })}
           </span>
           {onOpen && (

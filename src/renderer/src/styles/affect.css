@@ -4517,6 +4517,110 @@ li[data-row-exit='dust'] > * {
   font-size: 11.5px;
   color: var(--text-tertiary);
 }
+.kp-tree__external {
+  flex: none;
+  border-top: var(--hairline) solid var(--border-subtle);
+  background: var(--bg-subtle);
+}
+.kp-tree__external-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 6px 8px;
+  font-size: 11.5px;
+  line-height: 16px;
+  color: var(--text-tertiary);
+  text-align: left;
+  outline: none;
+}
+.kp-tree__external-toggle:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.kp-tree__external-toggle:focus-visible {
+  box-shadow: inset 0 0 0 1.5px var(--focus-ring-color);
+}
+.kp-tree__external-chev {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 12px;
+  color: var(--text-disabled);
+  transition: rotate 160ms ease;
+}
+.kp-tree__external-toggle[aria-expanded='true'] .kp-tree__external-chev {
+  rotate: 90deg;
+}
+@media (prefers-reduced-motion: reduce) {
+  .kp-tree__external-chev {
+    transition: none;
+  }
+}
+:root[data-reduce-motion='always'] .kp-tree__external-chev {
+  transition: none;
+}
+.kp-tree__external-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 0 8px 8px 26px;
+  font-size: 11.5px;
+  line-height: 16px;
+  color: var(--text-secondary);
+}
+.kp-tree__external-desc {
+  margin: 0;
+}
+.kp-tree__external-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.kp-tree__external-item {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--text-tertiary);
+}
+.kp-tree__external-item > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kp-tree__external-more {
+  font-size: 11px;
+  color: var(--text-disabled);
+}
+.kp-node--external {
+  color: var(--text-disabled);
+}
+.kp-node--external .kp-node__name {
+  color: var(--text-tertiary);
+}
+.kp-node--external:hover {
+  background: color-mix(in srgb, var(--bg-hover) 60%, transparent);
+  color: var(--text-secondary);
+}
+.kp-node__ext-tag {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  font-size: 10.5px;
+  line-height: 15px;
+  color: var(--text-disabled);
+}
 .kp-node {
   display: flex;
   flex: none;

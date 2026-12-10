@@ -405,7 +405,7 @@ describe('FilesService ignored entries', () => {
     })
   })
 
-  it('lists a folder by its direct children, without .git or links that leave', async () => {
+  it('lists a folder by its direct children, reporting external directory symlinks separately', async () => {
     const { root, outside, files } = await setup()
     await write(root, 'dist/a.js')
     await write(root, 'dist/sub/b.js')
@@ -418,11 +418,123 @@ describe('FilesService ignored entries', () => {
     expect(await files.listFolder(root, 'dist')).toEqual({
       files: ['dist/a.js', 'dist/far.js'],
       folders: ['dist/inside', 'dist/sub'],
+      externalSymlinks: ['dist/away'],
       truncated: false,
     })
     expect(await files.listFolder(root, 'dist/sub')).toEqual({
       files: ['dist/sub/b.js'],
       folders: [],
+      truncated: false,
+    })
+  })
+
+  it('keeps resolveInside boundary strict for chained and prefix-colliding external directory symlinks', async () => {
+    const { root, outside, files } = await setup()
+    const sibling = `${root}-outside`
+    await mkdir(sibling, { recursive: true })
+    await writeFile(path.join(outside, 'secret.txt'), 'secret')
+    await writeFile(path.join(sibling, 'neighbor.txt'), 'neighbor')
+    await mkdir(path.join(root, 'dist'), { recursive: true })
+    await symlink(outside, path.join(root, 'dist/away'))
+    await symlink(path.join(root, 'dist/away'), path.join(root, 'dist/chain'))
+    await symlink(sibling, path.join(root, 'dist/neighbor'))
+
+    expect(await files.listFolder(root, 'dist')).toEqual({
+      files: [],
+      folders: [],
+      externalSymlinks: ['dist/away', 'dist/chain', 'dist/neighbor'],
+      truncated: false,
+    })
+
+    for (const target of ['dist/away', 'dist/chain', 'dist/neighbor']) {
+      await rejectsWith(files.listFolder(root, target), 'invalid_params')
+      await rejectsWith(files.locate(root, target), 'invalid_params')
+      await rejectsWith(files.create(root, `${target}/new.txt`, 'file'), 'invalid_params')
+    }
+    await rejectsWith(files.read(root, 'dist/away/secret.txt'), 'invalid_params')
+    await rejectsWith(files.read(root, 'dist/chain/secret.txt'), 'invalid_params')
+    await rejectsWith(files.read(root, 'dist/neighbor/neighbor.txt'), 'invalid_params')
+    await rejectsWith(files.write(root, 'dist/away/secret.txt', 'x', null), 'invalid_params')
+    await rejectsWith(files.write(root, 'dist/neighbor/neighbor.txt', 'x', null), 'invalid_params')
+  })
+
+  it('respects listFolder truncation limits with external symlinks and skips dangling links', async () => {
+    const base = await setup()
+    const files = new FilesService({
+      exec: noGit,
+      platform: process.platform === 'win32' ? 'win32' : 'darwin',
+      media: async () => null,
+      describeMedia: async () => null,
+      trash: async () => {},
+      limits: { list: 2 },
+    })
+    const { root, outside } = base
+    await mkdir(path.join(root, 'exact'), { recursive: true })
+    await writeFile(path.join(root, 'exact/a.txt'), '')
+    await symlink(outside, path.join(root, 'exact/ext'))
+    await symlink(path.join(outside, 'missing-target'), path.join(root, 'exact/dangling'))
+
+    // Exactly 2 valid entries (1 file + 1 external symlink); dangling link must not trip truncated.
+    expect(await files.listFolder(root, 'exact')).toEqual({
+      files: ['exact/a.txt'],
+      folders: [],
+      externalSymlinks: ['exact/ext'],
+      truncated: false,
+    })
+
+    // Adding a 3rd valid entry triggers truncation at limit = 2.
+    await mkdir(path.join(root, 'over'), { recursive: true })
+    await symlink(outside, path.join(root, 'over/a-ext'))
+    await writeFile(path.join(root, 'over/b.txt'), '')
+    await writeFile(path.join(root, 'over/c.txt'), '')
+    expect(await files.listFolder(root, 'over')).toEqual({
+      files: ['over/b.txt'],
+      folders: [],
+      externalSymlinks: ['over/a-ext'],
+      truncated: true,
+    })
+
+    // External symlink sitting past the limit also sets truncated without overflowing the budget.
+    await mkdir(path.join(root, 'tail'), { recursive: true })
+    await writeFile(path.join(root, 'tail/a.txt'), '')
+    await writeFile(path.join(root, 'tail/b.txt'), '')
+    await symlink(outside, path.join(root, 'tail/z-ext'))
+    expect(await files.listFolder(root, 'tail')).toEqual({
+      files: ['tail/a.txt', 'tail/b.txt'],
+      folders: [],
+      truncated: true,
+    })
+  })
+
+  it('reports external directory symlinks in non-git walk and git-ignored roots without recursing', async () => {
+    const { root, outside, files } = await setup()
+    await writeFile(path.join(outside, 'dataset.csv'), 'a,b\n')
+    await mkdir(path.join(root, 'local'), { recursive: true })
+    await writeFile(path.join(root, 'local/app.ts'), '')
+    await mkdir(path.join(root, 'links-only'), { recursive: true })
+    await symlink(outside, path.join(root, 'datasets'))
+    await symlink(outside, path.join(root, 'links-only/models'))
+    await symlink(path.join(root, 'local'), path.join(root, 'internal-link'))
+    await symlink(path.join(outside, 'missing'), path.join(root, 'broken'))
+
+    expect(await files.list(root)).toEqual({
+      paths: ['local/app.ts'],
+      folders: [],
+      externalSymlinks: ['datasets', 'links-only/models'],
+      truncated: false,
+    })
+
+    // Git-ignored project root uses children() and surfaces external directory symlinks too.
+    const repo = await repository()
+    await writeFile(path.join(repo.root, '.gitignore'), 'build/\n')
+    await write(repo.root, 'build/a.js')
+    await symlink(repo.outside, path.join(repo.root, 'build/ext-data'))
+    expect(await repo.files.list(path.join(repo.root, 'build'))).toEqual({
+      paths: [],
+      folders: [],
+      ignored: ['a.js'],
+      ignoredFolders: [],
+      externalSymlinks: ['ext-data'],
       truncated: false,
     })
   })
