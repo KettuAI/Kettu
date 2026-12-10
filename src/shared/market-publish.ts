@@ -81,6 +81,20 @@ export interface VersionCheck {
  */
 export type VersionStatus = 'live' | 'withdrawn' | 'held' | 'refused' | 'unknown'
 
+/** Why a version is held for manual review. */
+export type VersionHoldReason =
+  'native_review' | 'script_review' | 'permission_review' | 'scan_error' | 'scan_review'
+
+/** One rule, model or review-gate finding attached to a version for its publisher. */
+export interface VersionFinding {
+  source: 'rules' | 'model' | 'review'
+  rule?: string
+  path?: string
+  line?: number
+  reason: string
+  excerpt?: string
+}
+
 export interface MineVersion {
   version: string
   notes: string
@@ -93,6 +107,10 @@ export interface MineVersion {
   /** For a Kettu plugin: whether the version runs a script, and the permissions it declares. */
   script?: boolean
   permissions?: string[]
+  /** Why a `held` version waits for review. */
+  holdReason?: VersionHoldReason
+  /** Scan or review-gate findings shown to the publisher (matched rule and file). */
+  findings?: VersionFinding[]
   /** Why a `refused` version was not approved, and when. */
   refusal?: { reason: string; at: string }
   publishedAt: string
@@ -146,7 +164,7 @@ export interface MineListing {
 }
 
 /** What a publish answers: the listing, and the version held for review when it is not listed yet. */
-export type PublishResult = MineListing & { held?: string }
+export type PublishResult = MineListing & { held?: string; holdReason?: VersionHoldReason }
 
 /**
  * The versions of a listing that wait for review or were not approved, which its publisher still

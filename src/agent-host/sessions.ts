@@ -5404,7 +5404,14 @@ export class SessionManager {
       if (entry?.kind === 'market_publish' && entry.outcome === null) {
         const outcome: MarketPublishOutcome =
           answer.decision === 'confirm'
-            ? { kind: entry.action === 'unlist' ? 'unlisting' : 'publishing' }
+            ? {
+                kind:
+                  entry.action === 'unlist'
+                    ? 'unlisting'
+                    : entry.action === 'delete'
+                      ? 'deleting'
+                      : 'publishing',
+              }
             : { kind: answer.decision }
         const changes = {
           outcome,

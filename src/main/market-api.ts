@@ -35,6 +35,8 @@ import {
   type PublishResult,
   type VersionCheck,
   type VersionFile,
+  type VersionFinding,
+  type VersionHoldReason,
   type VersionStatus,
 } from '@shared/market-publish'
 import { locale, t } from './i18n'
@@ -47,6 +49,7 @@ const SHA256 = /^[0-9a-f]{64}$/
 const MAX_MESSAGE = 500
 const MAX_PROBLEMS = 100
 const MAX_CHECKS = 50
+const MAX_FINDINGS = 30
 
 export type Fetch = (url: string, init: RequestInit) => Promise<Response>
 
@@ -215,10 +218,53 @@ function parseChecks(value: unknown): VersionCheck[] {
 }
 
 const STATUSES: readonly VersionStatus[] = ['live', 'withdrawn', 'held', 'refused']
+const HOLD_REASONS: readonly VersionHoldReason[] = [
+  'native_review',
+  'script_review',
+  'permission_review',
+  'scan_error',
+  'scan_review',
+]
+const FINDING_SOURCES = ['rules', 'model', 'review'] as const
 
 /** A status this app does not know is `unknown`, which counts as not live. */
 function statusOf(value: unknown): VersionStatus {
   return STATUSES.includes(value as VersionStatus) ? (value as VersionStatus) : 'unknown'
+}
+
+function parseHoldReason(value: unknown): { holdReason?: VersionHoldReason } {
+  return HOLD_REASONS.includes(value as VersionHoldReason)
+    ? { holdReason: value as VersionHoldReason }
+    : {}
+}
+
+function parseFindings(value: unknown): { findings?: VersionFinding[] } {
+  if (!Array.isArray(value)) return {}
+  const findings: VersionFinding[] = []
+  for (const item of value.slice(0, MAX_FINDINGS)) {
+    const fields = record(item)
+    const source = fields?.source as VersionFinding['source']
+    const reason = text(fields?.reason)
+    if (!fields || !FINDING_SOURCES.includes(source) || reason === null || reason.trim() === '') {
+      continue
+    }
+    const rule = text(fields.rule)
+    const path = text(fields.path)
+    const line =
+      typeof fields.line === 'number' && Number.isSafeInteger(fields.line) && fields.line > 0
+        ? fields.line
+        : undefined
+    const excerpt = text(fields.excerpt)
+    findings.push({
+      source,
+      ...(rule !== null && rule !== '' ? { rule: rule.slice(0, 120) } : {}),
+      ...(path !== null && path !== '' ? { path: path.slice(0, MAX_MESSAGE) } : {}),
+      ...(line !== undefined ? { line } : {}),
+      reason: reason.slice(0, MAX_MESSAGE),
+      ...(excerpt !== null && excerpt !== '' ? { excerpt: excerpt.slice(0, MAX_MESSAGE) } : {}),
+    })
+  }
+  return findings.length > 0 ? { findings } : {}
 }
 
 function parseRefusal(value: unknown): { refusal?: { reason: string; at: string } } {
@@ -249,6 +295,8 @@ function parseVersion(value: unknown): MineVersion {
     ...(Array.isArray(fields.permissions)
       ? { permissions: fields.permissions.filter((p): p is string => typeof p === 'string') }
       : {}),
+    ...(status === 'held' ? parseHoldReason(fields.holdReason) : {}),
+    ...parseFindings(fields.findings),
     ...(status === 'refused' ? parseRefusal(fields.refusal) : {}),
     publishedAt,
   }
@@ -527,16 +575,25 @@ export class MarketApi {
     for (const file of files) {
       data.append(file.path, new Blob([file.bytes as Uint8Array<ArrayBuffer>]), file.path)
     }
+    // 预先将多文件 FormData 编码为定长连续字节数组并保留精确 boundary Content-Type，
+    // 避免 Electron session.fetch 经 HTTP/2 发送无 Content-Length 的多 Blob 流时触发 ERR_HTTP2_PROTOCOL_ERROR。
+    const encoded = new Response(data)
+    const contentType = encoded.headers.get('content-type')
+    const bodyBytes = new Uint8Array(await encoded.arrayBuffer())
     const { status, body } = await this.answer(
       '/versions',
-      { method: 'POST', body: data },
+      {
+        method: 'POST',
+        headers: contentType ? { 'content-type': contentType } : undefined,
+        body: bodyBytes,
+      },
       { version: manifest.version },
     )
     const listing = parseMineListing(body?.listing)
     if (status !== 202) return listing
     const held = text(body?.held)
     if (held === null || !VERSION.test(held)) throw unexpected('listing')
-    return { ...listing, held }
+    return { ...listing, held, ...parseHoldReason(body?.holdReason) }
   }
 
   async update(id: string, change: ListingChange): Promise<MineListing> {
@@ -739,7 +796,10 @@ export class MarketApi {
     { json, ...init }: RequestInit & { json?: unknown },
     sent: Sent = {},
   ): Promise<{ status: number; body: Fields | null }> {
-    const headers: Record<string, string> = { accept: 'application/json' }
+    const headers: Record<string, string> = {
+      ...Object.fromEntries(new Headers(init.headers)),
+      accept: 'application/json',
+    }
     if (json !== undefined) headers['content-type'] = 'application/json'
     const response = await this.send(path, {
       ...init,

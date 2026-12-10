@@ -124,6 +124,7 @@ const TARGETS = {
   marketplace_publish: [{ path: 'path' }],
   marketplace_mine: [],
   marketplace_unlist: ['listing'],
+  marketplace_delete: ['listing'],
   list_workflows: [],
   suggest_workflow: ['title'],
   create_workflow: [],

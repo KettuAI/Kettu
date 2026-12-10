@@ -544,6 +544,74 @@
 .mx-note[data-tone='warn'] > svg {
   color: var(--attention);
 }
+.mx-note--findings {
+  align-items: flex-start;
+}
+.mx-note--findings > svg {
+  margin-top: 2px;
+}
+.mx-note__body {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  gap: 8px;
+}
+.mx-findings {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  text-align: left;
+  width: 100%;
+}
+.mx-findings[data-compact] {
+  margin-top: 6px;
+}
+.mx-finding {
+  display: grid;
+  gap: 2px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--ink) 4%, transparent);
+  font-size: 12px;
+  line-height: 17px;
+}
+.mx-finding__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.mx-finding__rule {
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--attention) 14%, transparent);
+  color: var(--attention);
+  font-size: 11px;
+  font-weight: 500;
+  font-family: var(--font-mono);
+}
+.mx-finding__path {
+  font-size: 11.5px;
+  color: var(--ink);
+  word-break: break-all;
+}
+.mx-finding__reason {
+  color: var(--text);
+}
+.mx-finding__excerpt {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted);
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+.mx-findings-hint {
+  margin-top: 6px;
+  display: grid;
+  gap: 4px;
+}
 
 /* Grouped card rows (used in Installed, Your page, and item detail sections) */
 .mx-list {

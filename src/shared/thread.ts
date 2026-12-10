@@ -70,6 +70,8 @@ import type {
   PublishAdds,
   PublishHarness,
   PublishKind,
+  VersionFinding,
+  VersionHoldReason,
 } from './market-publish'
 import type { MemoryAction, MemoryDraft, MemoryLayer, MemoryWriteStatus } from './memory'
 import type { PluginConversion } from './plugin-convert'
@@ -1700,22 +1702,30 @@ export interface MarketPublishChange {
  * stopping before the service answered. A publish not done is kept as a draft.
  */
 export type MarketPublishOutcome =
-  | { kind: 'publishing' | 'unlisting' }
+  | { kind: 'publishing' | 'unlisting' | 'deleting' }
   // `held`: the service stored the version and lists it only after a review.
-  | { kind: 'published'; listingId: string; handle: string; version: string; held?: true }
-  | { kind: 'unlisted' }
+  | {
+      kind: 'published'
+      listingId: string
+      handle: string
+      version: string
+      held?: true
+      holdReason?: VersionHoldReason
+      findings?: VersionFinding[]
+    }
+  | { kind: 'unlisted' | 'deleted' }
   | { kind: 'failed'; message: string; problems: MarketProblem[] }
   | { kind: 'later' | 'expired' | 'ended' | 'interrupted' }
 
 /**
  * An agent asked to publish a folder to the Kettu Marketplace, as a new listing or a new version
- * of one, or to unlist one; nothing goes to the service before the user answers. `outcome` is null
- * while it waits.
+ * of one, to unlist one, or to delete a private listing; nothing goes to the service before the
+ * user answers. `outcome` is null while it waits.
  */
 export interface MarketPublishEntry {
   kind: 'market_publish'
   id: string
-  action: 'publish' | 'unlist'
+  action: 'publish' | 'unlist' | 'delete'
   item: {
     name: string
     slug: string
@@ -3798,7 +3808,7 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
       )
     case 'market_publish':
       return (
-        (value.action === 'publish' || value.action === 'unlist') &&
+        (value.action === 'publish' || value.action === 'unlist' || value.action === 'delete') &&
         isRecord(value.item) &&
         typeof value.item.name === 'string' &&
         typeof value.item.slug === 'string' &&
