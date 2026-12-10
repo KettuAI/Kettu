@@ -1172,6 +1172,17 @@ const ENTRIES = {
     access: 'change',
     ...flag('appearance', 'sidebarHover', (file) => file.appearance.sidebarHover),
   },
+  'appearance.sidebar-auto-follow': {
+    section: 'appearance',
+    row: 'sidebar-auto-follow',
+    group: 'appearance.groups.sidebar',
+    name: 'appearance.sidebarAutoFollow.name',
+    description: 'appearance.sidebarAutoFollow.description',
+    keywords: 'appearance.sidebarAutoFollow.keywords',
+    part: 'desktop',
+    access: 'change',
+    ...flag('appearance', 'sidebarAutoFollow', (file) => file.appearance.sidebarAutoFollow),
+  },
   'appearance.close-side-panel-with-last-tab': {
     section: 'appearance',
     row: 'close-side-panel-with-last-tab',

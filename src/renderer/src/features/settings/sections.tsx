@@ -1295,6 +1295,21 @@ export function SidebarHover({ label }: { label: string }) {
   )
 }
 
+export function SidebarAutoFollow({ label }: { label: string }) {
+  const checked = useSettings().appearance.sidebarAutoFollow
+  const [apply, error] = useApply()
+  return (
+    <>
+      <ControlError error={error} />
+      <SettingSwitch
+        label={label}
+        checked={checked}
+        onChange={(v) => apply({ appearance: { sidebarAutoFollow: v } })}
+      />
+    </>
+  )
+}
+
 export function CloseSidePanelWithLastTab({ label }: { label: string }) {
   const checked = useSettings().appearance.closeSidePanelWithLastTab
   const [apply, error] = useApply()

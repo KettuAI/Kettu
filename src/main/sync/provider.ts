@@ -103,6 +103,7 @@ export const PORTABLE_SETTINGS_KEYS = [
   'appearance.zoom',
   'appearance.alwaysOnTop',
   'appearance.sidebarHover',
+  'appearance.sidebarAutoFollow',
   'appearance.closeSidePanelWithLastTab',
   'appearance.sidebarOrder',
   'appearance.sidebarHidden',

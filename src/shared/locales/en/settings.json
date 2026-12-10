@@ -565,6 +565,11 @@
       "description": "With the sidebar collapsed, pointing at its button shows it over the page until the pointer leaves.",
       "keywords": "sidebar collapse expand peek reveal hover"
     },
+    "sidebarAutoFollow": {
+      "name": "Auto-follow active session",
+      "description": "Reveal and scroll to the active session in the sidebar when switching via search, history, or links. Turn off to keep your sidebar scroll and fold state.",
+      "keywords": "sidebar auto follow reveal locate active session scroll expand sync"
+    },
     "closeSidePanelWithLastTab": {
       "name": "Close the side panel with its last tab",
       "description": "Closing the last tab in the side panel collapses it instead of showing the panel list.",

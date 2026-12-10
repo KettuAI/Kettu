@@ -131,6 +131,8 @@ import { useIdleBots } from '@renderer/features/bots/use-idle-bots'
 import { projectNameHints } from '@renderer/features/session/project-names'
 import { ActivityView } from './activity-view'
 import { AddProjectButton } from './add-project'
+import { LocateCurrentSessionButton } from './locate-session'
+import { useAutoFollowActiveSession } from './reveal-session'
 import { ArchiveProjectDialog } from './archive-project'
 import { EditProjectDialog } from './edit-project'
 import { BotsGroup, HostBots } from './bot-group'
@@ -173,6 +175,7 @@ import { TaskRow } from './task-row'
  */
 export function SidebarList() {
   const { t } = useTranslation(['sidebar', 'common'])
+  useAutoFollowActiveSession()
   const projects = useProjectsStore((s) => s.projects)
   const visibleProjects = useMemo(() => activeProjects(projects), [projects])
   const noProjects = useProjectsStore((s) => s.noProjects)
@@ -787,6 +790,7 @@ function SingleHostProjects({
               onOpenChange={setSortOpen}
             />
           )}
+          <LocateCurrentSessionButton />
           {!away && <AddProjectButton hostId={hostId} />}
         </span>
       )}
@@ -974,6 +978,7 @@ function HostSection({
             className="kettu-host-sub__sort"
           />
         )}
+        {hasProjectContent && <LocateCurrentSessionButton variant="nested" />}
         {!away && (
           <AddProjectButton hostId={hostId} variant={hasProjectContent ? 'nested' : 'inline'} />
         )}

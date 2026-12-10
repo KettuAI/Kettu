@@ -89,7 +89,7 @@ export function NeedsYouGroup({
   // 仅当多台电脑同时显示时才在行尾标注远端来源主机；单选单台主机时隐藏冗余主机标。
   const showHost = showsHostAcrossHosts(hosts)
   return (
-    <section aria-label={t('needsYou.label')} className="ui-as-side__group">
+    <section aria-label={t('needsYou.label')} data-needs-you-group="" className="ui-as-side__group">
       <div className="ui-as-side__label kettu-host-label">
         <h3>{t('needsYou.label')}</h3>
         <span className="tabular-nums">{rows.length}</span>

@@ -18,6 +18,15 @@
     "emptyInline": "· None",
     "openShort": "Open",
     "openProject": "Open project…",
+    "locateSession": "Locate current session",
+    "locateSessionUnavailable": {
+      "noSession": "No active session to locate",
+      "archived": "Current session is archived",
+      "archivedProject": "Current session belongs to an archived project",
+      "hostFiltered": "Current session is on a host hidden by the host filter",
+      "unlisted": "Current session is not listed in the sidebar",
+      "notFound": "Current session could not be found in the sidebar"
+    },
     "resize": "Resize sidebar",
     "openSidebar": "Open sidebar",
     "hidePage": "Hide from sidebar",

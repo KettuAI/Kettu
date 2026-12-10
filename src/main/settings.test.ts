@@ -2090,6 +2090,40 @@ describe('sending while a turn is running', () => {
   })
 })
 
+describe('auto-following the active session in the sidebar', () => {
+  it('defaults to true and keeps a stored boolean on load', async () => {
+    expect((await SettingsStore.load(dir)).get().appearance.sidebarAutoFollow).toBe(true)
+    await save({ version: 1, appearance: { sidebarAutoFollow: false } })
+    expect((await SettingsStore.load(dir)).get().appearance.sidebarAutoFollow).toBe(false)
+    await save({ version: 1, appearance: { sidebarAutoFollow: true } })
+    expect((await SettingsStore.load(dir)).get().appearance.sidebarAutoFollow).toBe(true)
+    for (const bad of ['yes', 1, null, {}]) {
+      await save({ version: 1, appearance: { sidebarAutoFollow: bad } })
+      expect((await SettingsStore.load(dir)).get().appearance.sidebarAutoFollow).toBe(true)
+    }
+  })
+
+  it('validates, merges, persists and keeps the setting on the client', async () => {
+    const patch = validateSettingsPatch({ appearance: { sidebarAutoFollow: false } })
+    expect(patch).toEqual({ appearance: { sidebarAutoFollow: false } })
+    const next = mergeSettings(DEFAULT_SETTINGS, patch)
+    expect(next.appearance.sidebarAutoFollow).toBe(false)
+    expect(splitSettingsPatch(patch)).toEqual({ host: null, client: patch })
+    expect(
+      withHostSettings(next, hostSettingsPart(DEFAULT_SETTINGS)).appearance.sidebarAutoFollow,
+    ).toBe(false)
+
+    const store = await SettingsStore.load(dir)
+    store.update(patch)
+    await store.flush()
+    expect((await SettingsStore.load(dir)).get().appearance.sidebarAutoFollow).toBe(false)
+
+    for (const bad of ['false', 0, null, []]) {
+      expect(() => validateSettingsPatch({ appearance: { sidebarAutoFollow: bad } })).toThrow()
+    }
+  })
+})
+
 describe('closing the side panel with its last tab', () => {
   it('defaults to false and keeps a stored boolean on load', async () => {
     expect((await SettingsStore.load(dir)).get().appearance.closeSidePanelWithLastTab).toBe(false)
