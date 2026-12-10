@@ -1984,6 +1984,8 @@
     "manySkills": "{{url}} holds {{count}} skills; give the folder of one of them",
     "notFolder": "{{folder}} is not a folder",
     "folderNoSkillFile": "{{folder}} has no {{file}}",
+    "folderChildSkills_one": "{{folder}} has no {{file}}, but contains 1 skill subfolder; choose a subfolder containing {{file}}",
+    "folderChildSkills_other": "{{folder}} has no {{file}}, but contains {{count}} skill subfolders; choose a subfolder containing {{file}}",
     "noFile": "The skill has no {{file}}",
     "outside": "The skill names a file outside it: {{path}}",
     "link": "The skill holds a link, which Kettu does not copy: {{path}}",

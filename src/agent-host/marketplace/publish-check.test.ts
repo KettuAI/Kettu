@@ -31,12 +31,15 @@ async function put(files: Record<string, string | Buffer>, under = root): Promis
 const SKILL = '---\nname: changelog-writer\ndescription: One line per change.\n---\n\n# Body\n'
 
 describe('checkFolder', () => {
-  it('reads a skill, leaving out the repository and the Finder files', async () => {
+  it('reads a skill, leaving out the repository, dependency dirs, and OS metadata files', async () => {
     await put({
       'SKILL.md': SKILL,
       'examples/one.md': 'Example\n',
       '.git/HEAD': 'ref: refs/heads/main\n',
       '.DS_Store': Buffer.from([0, 1, 2]),
+      'Thumbs.db': Buffer.from([0, 1, 2]),
+      'node_modules/pkg/index.js': 'module.exports = 1\n',
+      '__pycache__/helper.pyc': Buffer.from([0, 1, 2]),
     })
     const check = await checkFolder(root, APP)
     expect(check.problems).toEqual([])

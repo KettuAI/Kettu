@@ -102,6 +102,26 @@ const TAR_LIMITS: TarLimits = {
   timeoutMs: 120_000,
 }
 const SKILL_LIMITS: FolderLimits = { files: 1_000, bytes: 50 * 1024 * 1024 }
+/** Reinstallable dependency, VCS, and cache directories skipped when scanning or copying skills. */
+export const SKILL_IGNORED_DIRS: ReadonlySet<string> = new Set([
+  'node_modules',
+  '.git',
+  '.hg',
+  '.svn',
+  '__pycache__',
+  '.venv',
+  'venv',
+  '.pytest_cache',
+  '.mypy_cache',
+  '.ruff_cache',
+])
+/** OS metadata files skipped when scanning or copying skills. */
+export const SKILL_IGNORED_FILES: ReadonlySet<string> = new Set([
+  '.ds_store',
+  'thumbs.db',
+  'desktop.ini',
+])
+const MAX_CHILD_SKILL_SCAN = 256
 const PARTIAL = '.partial-'
 const MAX_PATH = 512
 const MAX_LICENSE = 512
@@ -467,6 +487,7 @@ export class MarketSkillsService {
         if (depth > 16) return
         const entries = await readdir(currentDir, { withFileTypes: true }).catch(() => [])
         for (const entry of entries) {
+          if (isIgnoredSkillEntry(entry)) continue
           const full = path.join(currentDir, entry.name)
           const info = await lstat(full).catch(() => null)
           // 严禁跟随任何符号链接（包括目录与文件软链）
@@ -777,6 +798,7 @@ export class MarketSkillsService {
    */
   async previewLocalSkill(folderInput: string): Promise<LocalSkillPreview> {
     const folder = await resolveSkillFolder(folderInput)
+    await ensureSkillRoot(folder)
     const files = await readFolder(folder)
     if (!files.some((file) => file.path === SKILL_FILE)) {
       throw new HostError(
@@ -832,14 +854,17 @@ export class MarketSkillsService {
     if (current.source === 'local') {
       const originInfo = await stat(current.origin).catch(() => null)
       if (originInfo?.isDirectory()) {
+        await ensureSkillRoot(current.origin)
         files = await readFolder(current.origin)
         fallbackName = path.basename(current.origin)
       } else {
         const storedDir = path.join(this.store, skillFolder(current.id), current.name)
+        await ensureSkillRoot(storedDir)
         files = await readFolder(storedDir)
       }
     } else {
       const storedDir = path.join(this.store, skillFolder(current.id), current.name)
+      await ensureSkillRoot(storedDir)
       files = await readFolder(storedDir)
     }
     if (!files.some((file) => file.path === SKILL_FILE)) {
@@ -865,6 +890,7 @@ export class MarketSkillsService {
     newName?: string
   }): Promise<ExternalSkillImportResult> {
     const folder = await resolveSkillFolder(params.path)
+    await ensureSkillRoot(folder)
     const files = await readFolder(folder)
     if (!files.some((file) => file.path === SKILL_FILE)) {
       throw new HostError(
@@ -1485,6 +1511,7 @@ export class MarketSkillsService {
     if (!info?.isDirectory()) {
       throw new HostError('not_found', t('marketSkills.notFolder', { folder }))
     }
+    await ensureSkillRoot(folder)
     const files = await readFolder(folder)
     if (!files.some((file) => file.path === SKILL_FILE)) {
       throw new HostError(
@@ -1758,34 +1785,88 @@ async function resolveSkillFolder(inputPath: string): Promise<string> {
   return inputPath
 }
 
-/** 安全读取技能目录下的 SKILL.md 与文件清单，跳过符号链接并限制最大遍历文件数。 */
-async function readSkillTree(folder: string): Promise<SkillFilesResult> {
-  const files: SkillFileEntry[] = []
-  let truncated = false
-  const root = path.resolve(folder)
-  const walk = async (dir: string, prefix: string): Promise<void> => {
-    const entries = await readdir(dir, { withFileTypes: true }).catch(() => [])
-    for (const entry of entries) {
-      if (files.length >= MAX_TREE_FILES) {
-        truncated = true
-        return
-      }
-      if (entry.isSymbolicLink()) continue
-      const full = path.resolve(dir, entry.name)
-      if (!full.startsWith(root + path.sep)) continue
-      const relative = prefix === '' ? entry.name : `${prefix}/${entry.name}`
-      if (entry.isDirectory()) {
-        await walk(full, relative)
-        continue
-      }
-      if (!entry.isFile()) continue
-      const info = await lstat(full).catch(() => null)
-      if (!info) continue
-      files.push({ path: relative, size: info.size })
+/** Whether a directory entry is a reinstallable dependency/VCS dir or OS junk file to skip. */
+export function isIgnoredSkillEntry(entry: {
+  name: string
+  isDirectory(): boolean
+  isFile(): boolean
+  isSymbolicLink(): boolean
+}): boolean {
+  const lower = entry.name.toLowerCase()
+  // Skip ignored directories even when symlinked/junctioned (e.g. pnpm/workspace node_modules)
+  // without following or reading them.
+  if (SKILL_IGNORED_DIRS.has(lower) && (entry.isDirectory() || entry.isSymbolicLink())) {
+    return true
+  }
+  // Only skip ignored OS metadata entries when they are regular files so symlinks stay rejected.
+  if (SKILL_IGNORED_FILES.has(lower) && entry.isFile()) {
+    return true
+  }
+  return false
+}
+
+/**
+ * Checks that `folder` holds a regular top-level SKILL.md before scanning its full file tree.
+ * When missing, inspects immediate subfolders (and a nested `skills/` folder if present) so
+ * choosing a parent skills folder gives a clear subfolder prompt instead of file-count errors.
+ */
+async function ensureSkillRoot(folder: string): Promise<void> {
+  const entries = await readdir(folder, { withFileTypes: true })
+  const skillEntry = entries.find((entry) => entry.name === SKILL_FILE)
+  if (skillEntry) {
+    const info = await lstat(path.join(folder, SKILL_FILE))
+    if (info.isSymbolicLink()) {
+      throw new HostError('invalid_params', t('marketSkills.link', { path: SKILL_FILE }))
+    }
+    if (info.isFile()) return
+  }
+
+  const countChildSkills = async (
+    parent: string,
+    parentEntries: typeof entries,
+  ): Promise<number> => {
+    let found = 0
+    let scanned = 0
+    for (const entry of parentEntries) {
+      if (scanned >= MAX_CHILD_SKILL_SCAN) break
+      if (entry.name.startsWith('.') || SKILL_IGNORED_DIRS.has(entry.name.toLowerCase())) continue
+      if (!entry.isDirectory() && !entry.isSymbolicLink()) continue
+      scanned++
+      const childInfo = await stat(path.join(parent, entry.name, SKILL_FILE)).catch(() => null)
+      if (childInfo?.isFile()) found++
+    }
+    return found
+  }
+
+  let childSkills = await countChildSkills(folder, entries)
+  if (childSkills === 0) {
+    const skillsSubdir = entries.find(
+      (entry) =>
+        entry.name.toLowerCase() === 'skills' && (entry.isDirectory() || entry.isSymbolicLink()),
+    )
+    if (skillsSubdir) {
+      const subDirPath = path.join(folder, skillsSubdir.name)
+      const subEntries = await readdir(subDirPath, { withFileTypes: true }).catch(() => [])
+      childSkills = await countChildSkills(subDirPath, subEntries)
     }
   }
-  await walk(root, '')
-  files.sort((a, b) => a.path.localeCompare(b.path))
+
+  if (childSkills > 0) {
+    throw new HostError(
+      'invalid_params',
+      t('marketSkills.folderChildSkills', { folder, file: SKILL_FILE, count: childSkills }),
+    )
+  }
+
+  throw new HostError(
+    'invalid_params',
+    t('marketSkills.folderNoSkillFile', { folder, file: SKILL_FILE }),
+  )
+}
+
+/** 安全读取技能目录下的 SKILL.md 与文件清单，跳过符号链接并限制最大遍历文件数。 */
+async function readSkillTree(folder: string): Promise<SkillFilesResult> {
+  const root = path.resolve(folder)
   const skillMd = await readText(path.join(root, SKILL_FILE))
   if (skillMd === null) {
     throw new HostError(
@@ -1793,6 +1874,33 @@ async function readSkillTree(folder: string): Promise<SkillFilesResult> {
       t('marketSkills.folderNoSkillFile', { folder, file: SKILL_FILE }),
     )
   }
+  const files: SkillFileEntry[] = []
+  let truncated = false
+  const rootPrefix = root.endsWith(path.sep) ? root : root + path.sep
+  const walk = async (dir: string, prefix: string): Promise<void> => {
+    const entries = await readdir(dir, { withFileTypes: true }).catch(() => [])
+    for (const entry of entries) {
+      if (files.length >= MAX_TREE_FILES) {
+        truncated = true
+        return
+      }
+      if (isIgnoredSkillEntry(entry)) continue
+      if (entry.isSymbolicLink()) continue
+      const full = path.resolve(dir, entry.name)
+      if (!full.startsWith(rootPrefix)) continue
+      const relative = prefix === '' ? entry.name : `${prefix}/${entry.name}`
+      if (entry.isDirectory()) {
+        await walk(full, relative)
+        continue
+      }
+      if (!entry.isFile()) continue
+      const info = await lstat(full).catch(() => null)
+      if (!info || info.isSymbolicLink() || !info.isFile()) continue
+      files.push({ path: relative, size: info.size })
+    }
+  }
+  await walk(root, '')
+  files.sort((a, b) => a.path.localeCompare(b.path))
   const fields = frontmatter(skillMd)
   const name = (fields.name ?? path.basename(root)).trim() || path.basename(root)
   const description = (fields.description ?? '').replace(/\s+/g, ' ').trim()
@@ -1839,9 +1947,10 @@ function rewriteSkillName(files: SkillFiles, nextName: string): SkillFiles {
 
 async function writeFiles(dir: string, files: SkillFiles): Promise<void> {
   const root = path.resolve(dir)
+  const rootPrefix = root.endsWith(path.sep) ? root : root + path.sep
   for (const file of files) {
     const target = path.resolve(root, ...file.path.split('/'))
-    if (!target.startsWith(root + path.sep)) {
+    if (!target.startsWith(rootPrefix)) {
       throw new HostError('invalid_params', t('marketSkills.outside', { path: file.path }))
     }
     await mkdir(path.dirname(target), { recursive: true })
@@ -1850,12 +1959,15 @@ async function writeFiles(dir: string, files: SkillFiles): Promise<void> {
   }
 }
 
-/** A local folder's files, refusing a link and stopping at the limits. */
+/** A local folder's files, skipping ignored entries, refusing links, and stopping at the limits. */
 async function readFolder(root: string): Promise<SkillFiles> {
   const files: SkillFiles = []
   let bytes = 0
   const walk = async (dir: string, prefix: string): Promise<void> => {
-    for (const entry of await readdir(dir, { withFileTypes: true })) {
+    const entries = await readdir(dir, { withFileTypes: true })
+    entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+    for (const entry of entries) {
+      if (isIgnoredSkillEntry(entry)) continue
       const full = path.join(dir, entry.name)
       const relative = prefix === '' ? entry.name : `${prefix}/${entry.name}`
       if (entry.isSymbolicLink()) {
@@ -1867,20 +1979,31 @@ async function readFolder(root: string): Promise<SkillFiles> {
       }
       if (!entry.isFile()) continue
       const info = await lstat(full)
-      bytes += info.size
+      if (info.isSymbolicLink()) {
+        throw new HostError('invalid_params', t('marketSkills.link', { path: relative }))
+      }
+      if (!info.isFile()) continue
       if (files.length >= SKILL_LIMITS.files) {
         throw new HostError(
           'invalid_params',
           t('marketSkills.tooManyFiles', { count: SKILL_LIMITS.files }),
         )
       }
+      if (bytes + info.size > SKILL_LIMITS.bytes) {
+        throw new HostError(
+          'invalid_params',
+          t('marketSkills.tooLarge', { mb: SKILL_LIMITS.bytes / (1024 * 1024) }),
+        )
+      }
+      const data = await readFile(full)
+      bytes += data.byteLength
       if (bytes > SKILL_LIMITS.bytes) {
         throw new HostError(
           'invalid_params',
           t('marketSkills.tooLarge', { mb: SKILL_LIMITS.bytes / (1024 * 1024) }),
         )
       }
-      files.push({ path: relative, data: await readFile(full), mode: info.mode })
+      files.push({ path: relative, data, mode: info.mode })
     }
   }
   await walk(root, '')
@@ -1900,7 +2023,7 @@ async function readSkillFolders(
     const entries = await readdir(dir, { withFileTypes: true }).catch(() => [])
     for (const entry of entries) {
       if (!entry.isDirectory() && !entry.isSymbolicLink()) continue
-      if (entry.name.startsWith('.')) continue
+      if (entry.name.startsWith('.') || SKILL_IGNORED_DIRS.has(entry.name.toLowerCase())) continue
       const folder = path.join(dir, entry.name)
       // 跳过 Kettu 受管软链同步写入外部目录的软链，防止被 Found elsewhere 重复发现。
       if (entry.isSymbolicLink() && isManagedTarget && (await isManagedTarget(folder))) continue
