@@ -20,6 +20,7 @@ import {
 import type { ProgramOptions, ProgramRun } from '../adapter-install'
 import {
   AgentRequestError,
+  RewindPointMissingError,
   type ConnectionHooks,
   type PermissionAnswer,
   type PermissionRequest,
@@ -4465,5 +4466,229 @@ describe('inter-session notifications', () => {
       label: 'ChatGPT Plus',
       email: 'fresh@example.com',
     })
+  })
+})
+
+describe('rewindSession', () => {
+  it('validates point.ref through paginated thread/turns/list and falls back to text matching after compaction', async () => {
+    const { server, connection } = await connect()
+    server.on('thread/turns/list', (params) =>
+      params.cursor === null
+        ? { data: [turn('turn-1', 'completed')], nextCursor: 'page-2' }
+        : { data: [turn('turn-2', 'completed')], nextCursor: null },
+    )
+    server.on('thread/revert', () => ({ thread: threadResponse('thread-1').thread }))
+
+    expect(
+      await connection.rewindSession('thread-1', '/project', {
+        ref: 'turn-2',
+        text: 'second message',
+        occurrence: 1,
+      }),
+    ).toEqual({ sessionId: 'thread-1' })
+    expect(server.sent('thread/turns/list')).toEqual([
+      { threadId: 'thread-1', cursor: null, limit: 200, itemsView: 'notLoaded' },
+      { threadId: 'thread-1', cursor: 'page-2', limit: 200, itemsView: 'notLoaded' },
+    ])
+    expect(server.sent('thread/read')).toEqual([{ threadId: 'thread-1' }])
+    expect(server.sent('thread/items/list')).toEqual([])
+    expect(server.sent('thread/revert')).toEqual([{ threadId: 'thread-1', beforeTurnId: 'turn-2' }])
+
+    // When thread/turns/list succeeds but no longer contains point.ref (e.g. compacted),
+    // rewind falls back to matching the user prompt text instead of sending the stale ref.
+    server.history.set('thread-1', [
+      {
+        turnId: 'turn-compacted',
+        item: {
+          type: 'userMessage',
+          id: 'u-compacted',
+          content: [{ type: 'text', text: 'compacted prompt', text_elements: [] }],
+        },
+      },
+    ])
+    await connection.rewindSession('thread-1', '/project', {
+      ref: 'turn-old',
+      text: 'compacted prompt',
+      occurrence: 1,
+    })
+    expect(server.sent('thread/revert').at(-1)).toEqual({
+      threadId: 'thread-1',
+      beforeTurnId: 'turn-compacted',
+    })
+  })
+
+  it('falls back to thread/read turns when thread/turns/list reports list_turns is not supported yet', async () => {
+    const { server, connection } = await connect()
+    server.on('thread/turns/list', () => {
+      throw new FakeRpcError(-32600, 'list_turns is not supported yet')
+    })
+    server.on('thread/read', (params) => ({
+      thread: {
+        ...threadResponse('thread-1').thread,
+        historyMode: 'paginated',
+        turns: params.includeTurns
+          ? [turn('turn-1', 'completed'), turn('turn-2', 'completed')]
+          : [],
+      },
+    }))
+    server.on('thread/revert', () => ({ thread: threadResponse('thread-1').thread }))
+
+    await connection.rewindSession('thread-1', '/project', {
+      ref: 'turn-2',
+      text: 'second message',
+      occurrence: 1,
+    })
+    expect(server.sent('thread/read')).toEqual([
+      { threadId: 'thread-1' },
+      { threadId: 'thread-1', includeTurns: true },
+    ])
+    expect(server.sent('thread/items/list')).toEqual([])
+    expect(server.sent('thread/revert')).toEqual([{ threadId: 'thread-1', beforeTurnId: 'turn-2' }])
+
+    // If thread/read turns are present but exclude a stale ref, fall back to text matching directly.
+    server.history.set('thread-1', [
+      {
+        turnId: 'turn-2',
+        item: {
+          type: 'userMessage',
+          id: 'u2',
+          content: [{ type: 'text', text: 'edited message', text_elements: [] }],
+        },
+      },
+    ])
+    await connection.rewindSession('thread-1', '/project', {
+      ref: 'turn-stale',
+      text: 'edited message',
+      occurrence: 1,
+    })
+    expect(server.sent('thread/revert')).toEqual([
+      { threadId: 'thread-1', beforeTurnId: 'turn-2' },
+      { threadId: 'thread-1', beforeTurnId: 'turn-2' },
+    ])
+  })
+
+  it('attempts thread/revert directly with point.ref when list_turns is unsupported and thread/read has no turns', async () => {
+    const { server, connection } = await connect()
+    server.on('thread/turns/list', () => {
+      throw new FakeRpcError(-32603, 'list_turns is not supported yet')
+    })
+    // Default thread/read returns historyMode: 'paginated' with turns: [].
+    server.on('thread/revert', () => ({ thread: threadResponse('thread-1').thread }))
+
+    expect(
+      await connection.rewindSession('thread-1', '/project', {
+        ref: 'turn-2',
+        text: 'second message',
+        occurrence: 1,
+      }),
+    ).toEqual({ sessionId: 'thread-1' })
+    expect(server.sent('thread/read')).toEqual([
+      { threadId: 'thread-1' },
+      { threadId: 'thread-1', includeTurns: true },
+    ])
+    expect(server.sent('thread/items/list')).toEqual([])
+    expect(server.sent('thread/revert')).toEqual([{ threadId: 'thread-1', beforeTurnId: 'turn-2' }])
+
+    // Also handles -32601 Method not found and thread/read rejecting includeTurns with -32602.
+    server.on('thread/turns/list', () => {
+      throw new FakeRpcError(-32601, 'Method not found')
+    })
+    server.on('thread/read', (params) => {
+      if (params.includeTurns) throw new FakeRpcError(-32602, 'unknown field `includeTurns`')
+      return { thread: threadResponse('thread-1').thread }
+    })
+    await connection.rewindSession('thread-1', '/project', {
+      ref: 'turn-3',
+      text: 'third message',
+      occurrence: 1,
+    })
+    expect(server.sent('thread/revert').at(-1)).toEqual({
+      threadId: 'thread-1',
+      beforeTurnId: 'turn-3',
+    })
+  })
+
+  it('falls back to text matching when direct thread/revert rejects an unverified ref as invalid', async () => {
+    const { server, connection } = await connect()
+    server.on('thread/turns/list', () => {
+      throw new FakeRpcError(-32600, 'list_turns is not supported yet')
+    })
+    server.history.set('thread-1', [
+      {
+        turnId: 'turn-1',
+        item: {
+          type: 'userMessage',
+          id: 'u1',
+          content: [{ type: 'text', text: 'first prompt', text_elements: [] }],
+        },
+      },
+      {
+        turnId: 'turn-rebuilt',
+        item: {
+          type: 'userMessage',
+          id: 'u2',
+          content: [{ type: 'text', text: 'target prompt', text_elements: [] }],
+        },
+      },
+    ])
+    server.on('thread/revert', (params) => {
+      if (params.beforeTurnId === 'turn-stale') {
+        throw new FakeRpcError(-32602, "turn 'turn-stale' not found")
+      }
+      return { thread: threadResponse('thread-1').thread }
+    })
+
+    await connection.rewindSession('thread-1', '/project', {
+      ref: 'turn-stale',
+      text: 'target prompt',
+      occurrence: 1,
+    })
+    expect(server.sent('thread/revert')).toEqual([
+      { threadId: 'thread-1', beforeTurnId: 'turn-stale' },
+      { threadId: 'thread-1', beforeTurnId: 'turn-rebuilt' },
+    ])
+
+    // When both unverified ref and text lookup miss, surface RewindPointMissingError.
+    await expect(
+      connection.rewindSession('thread-1', '/project', {
+        ref: 'turn-stale',
+        text: 'never existed',
+        occurrence: 1,
+      }),
+    ).rejects.toBeInstanceOf(RewindPointMissingError)
+  })
+
+  it('preserves non-ref thread/revert failures and non-unsupported thread/turns/list errors', async () => {
+    const { server, connection } = await connect()
+    server.on('thread/turns/list', () => {
+      throw new FakeRpcError(-32600, 'list_turns is not supported yet')
+    })
+    server.on('thread/revert', () => {
+      throw new FakeRpcError(-32603, 'temporary revert failure')
+    })
+
+    const revertErr = await connection
+      .rewindSession('thread-1', '/project', {
+        ref: 'turn-2',
+        text: 'second message',
+        occurrence: 1,
+      })
+      .catch((error: unknown) => error)
+    expect(revertErr).toBeInstanceOf(AgentRequestError)
+    expect(revertErr).not.toBeInstanceOf(RewindPointMissingError)
+    expect((revertErr as Error).message).toContain('temporary revert failure')
+    expect(server.sent('thread/items/list')).toEqual([])
+
+    // An unexpected error from thread/turns/list must not be swallowed.
+    server.on('thread/turns/list', () => {
+      throw new FakeRpcError(-32603, 'rollout storage corrupted')
+    })
+    await expect(
+      connection.rewindSession('thread-1', '/project', {
+        ref: 'turn-2',
+        text: 'second message',
+        occurrence: 1,
+      }),
+    ).rejects.toThrow('rollout storage corrupted')
   })
 })
