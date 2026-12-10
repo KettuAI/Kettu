@@ -1,0 +1,154 @@
+// Boundary tests for WebSettings delegation under headless daemon webRemoteAdmin authorization.
+
+import { describe, expect, it, vi } from 'vitest'
+import {
+  hostSettingsPart,
+  type HostAdminEvent,
+  type HostSettingsPart,
+} from '@shared/remote/host-admin'
+import type { LinkState } from '@shared/remote/link'
+import { DEFAULT_SETTINGS } from '@shared/settings'
+import { WebSettings, type SettingsLink } from './settings'
+
+function memoryStorage() {
+  const map = new Map<string, string>()
+  return {
+    getItem: (key: string) => map.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      map.set(key, value)
+    },
+  }
+}
+
+function createFakeSettingsLink(initialPart: HostSettingsPart) {
+  let hostPart = structuredClone(initialPart)
+  const adminListeners = new Set<(event: HostAdminEvent) => void>()
+  const stateListeners = new Set<(state: LinkState) => void>()
+
+  const request = vi.fn(async (method: string, params: unknown) => {
+    if (method === 'settings.get') return structuredClone(hostPart)
+    if (method === 'settings.update') {
+      const patch = (params as { patch: Record<string, unknown> }).patch
+      const remotePatch = patch.remote as Record<string, unknown> | undefined
+      if (remotePatch) {
+        hostPart = {
+          ...hostPart,
+          remote: { ...hostPart.remote, ...remotePatch } as HostSettingsPart['remote'],
+        }
+      }
+      return structuredClone(hostPart)
+    }
+    throw new Error(`unexpected method ${method}`)
+  })
+
+  const link: SettingsLink = {
+    request,
+    onAdminEvent: (listener) => {
+      adminListeners.add(listener)
+      return () => adminListeners.delete(listener)
+    },
+    onState: (listener) => {
+      stateListeners.add(listener)
+      return () => stateListeners.delete(listener)
+    },
+  }
+
+  return {
+    link,
+    request,
+    emitAdmin: (event: HostAdminEvent) => {
+      for (const listener of adminListeners) listener(event)
+    },
+  }
+}
+
+describe('WebSettings webRemoteAdmin delegation (#4426)', () => {
+  it('blocks relay, ownRelayEnabled, and discoverable writes while webRemoteAdmin is off', async () => {
+    const basePart = hostSettingsPart(DEFAULT_SETTINGS)
+    const { link, request } = createFakeSettingsLink(basePart)
+    const settings = new WebSettings(memoryStorage(), 10)
+    settings.attach(link)
+    settings.takeHost(basePart)
+
+    for (const patch of [
+      { remote: { relay: false } },
+      { remote: { ownRelayEnabled: true } },
+      { remote: { discoverable: false } },
+      { remote: { webRemoteAdmin: true } },
+    ]) {
+      await expect(settings.update(patch)).rejects.toThrow(
+        'Only the host itself can change these settings:',
+      )
+    }
+    expect(request).not.toHaveBeenCalled()
+  })
+
+  it('forwards relay, ownRelayEnabled, and discoverable when webRemoteAdmin is enabled while keeping other host keys locked', async () => {
+    const authorized = hostSettingsPart({
+      ...DEFAULT_SETTINGS,
+      remote: {
+        ...DEFAULT_SETTINGS.remote,
+        ownRelay: { url: 'https://relay.example.com', pin: null },
+        webRemoteAdmin: true,
+      },
+    })
+    const { link, request, emitAdmin } = createFakeSettingsLink(authorized)
+    const storage = memoryStorage()
+    const settings = new WebSettings(storage, 10)
+    settings.attach(link)
+    settings.takeHost(authorized)
+
+    // Delegated keys go to the host; client-only relayPreference stays in browser storage.
+    const next = await settings.update({
+      remote: {
+        relay: false,
+        ownRelayEnabled: true,
+        discoverable: false,
+        relayPreference: 'official:gz-1',
+      },
+    })
+    expect(request).toHaveBeenCalledWith('settings.update', {
+      patch: {
+        remote: {
+          relay: false,
+          ownRelayEnabled: true,
+          discoverable: false,
+        },
+      },
+    })
+    expect(next.remote.relay).toBe(false)
+    expect(next.remote.ownRelayEnabled).toBe(true)
+    expect(next.remote.discoverable).toBe(false)
+    expect(next.remote.relayPreference).toBe('official:gz-1')
+
+    // Non-delegated host-security keys remain rejected before any network call.
+    request.mockClear()
+    for (const forbidden of [
+      { remote: { webRemoteAdmin: false } },
+      { remote: { enabled: false } },
+      { remote: { terminal: false } },
+      { remote: { direct: { web: true } } },
+      { remote: { preventSleep: 'always' as const } },
+      { cloud: { enabled: false } },
+    ]) {
+      await expect(settings.update(forbidden)).rejects.toThrow(
+        'Only the host itself can change these settings:',
+      )
+    }
+    expect(request).not.toHaveBeenCalled()
+
+    // Live settings.changed disabling webRemoteAdmin immediately re-locks delegated keys.
+    emitAdmin({
+      type: 'settings.changed',
+      settings: {
+        ...authorized,
+        remote: { ...authorized.remote, webRemoteAdmin: false },
+      },
+    })
+    expect(settings.current().remote.webRemoteAdmin).toBe(false)
+    await expect(settings.update({ remote: { relay: true } })).rejects.toThrow(
+      'Only the host itself can change these settings: remote.relay',
+    )
+    expect(request).not.toHaveBeenCalled()
+  })
+})

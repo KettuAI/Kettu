@@ -14,11 +14,12 @@ import type { OwnRelaySettings } from '@shared/settings'
 
 /** The input as a renderer or a device sent it, or null when it is not one. */
 export function parseOwnRelayInput(value: unknown): OwnRelayInput | null {
-  if (typeof value !== 'object' || value === null) return null
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
   const { url, key, pin } = value as Record<string, unknown>
   if (typeof url !== 'string' || url.length > 2048) return null
-  if (key !== null && typeof key !== 'string') return null
-  if (pin !== null && pin !== undefined && typeof pin !== 'string') return null
+  if (key !== null && (typeof key !== 'string' || key.length > 512)) return null
+  if (pin !== null && pin !== undefined && (typeof pin !== 'string' || pin.length > 256))
+    return null
   return { url, key: key as string | null, pin: (pin as string | null | undefined) ?? null }
 }
 

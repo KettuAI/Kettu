@@ -104,6 +104,11 @@ ${rows([
   ...(pairedHosts !== null ? ([['Paired hosts', pairedHosts]] as [string, string][]) : []),
   ['Direct connections', directLine(status.direct)],
   ...relayRows(status.relay),
+  ...(status.webRemoteAdmin !== undefined
+    ? ([
+        ['Web remote admin', status.webRemoteAdmin ? 'on (relays, discovery, pairing)' : 'off'],
+      ] as [string, string][])
+    : []),
   ['Account', account],
 ])}
 ${status.debug ? debugReport(status.debug) : ''}`
@@ -211,4 +216,13 @@ export function terminalReport(allowed: boolean): string {
     ? 'Devices may use the terminal: they can run any command on this computer, beyond what an\n' +
         'agent asks to run. kettu terminal off closes their terminals, which keep running here.\n'
     : 'Devices may not use the terminal. kettu terminal on lets them.\n'
+}
+
+/** Whether paired web clients may manage this daemon's relays, discovery, and device pairing. */
+export function webAdminReport(enabled: boolean): string {
+  return enabled
+    ? "Web remote admin is on: paired web clients can manage this host's relays, discovery,\n" +
+        'and device pairing in Settings > Remote access. Run `kettu web-admin off` to disable.\n'
+    : 'Web remote admin is off: paired web clients see remote access settings as read-only.\n' +
+        'Run `kettu web-admin on` to allow web management of relays, discovery, and pairing.\n'
 }

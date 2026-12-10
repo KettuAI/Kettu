@@ -85,6 +85,7 @@ import {
   type DaemonStatus,
   type DirectReport,
   type TerminalReport,
+  type WebAdminReport,
 } from './control'
 import { detectServiceCgroupProcesses, mergeBusyTerminals } from './cgroup-processes'
 import { isUnavailable, type HostTimings } from './forked-host'
@@ -115,6 +116,27 @@ export const SERVICE_ENV = 'KETTU_DAEMON_SERVICE'
 
 /** Names the direct connections' port at every start, in place of the one picked on the first. */
 export const DIRECT_PORT_ENV = 'KETTU_DIRECT_PORT'
+
+/** Opts in to letting paired web clients manage relays, discovery, and device pairing at start. */
+export const WEB_REMOTE_ADMIN_ENV = 'KETTU_WEB_REMOTE_ADMIN'
+
+/** Parses a boolean daemon environment variable (`1`/`true`/`yes`/`on` or `0`/`false`/`no`/`off`). */
+export function parseWebAdminEnv(raw: string): boolean | null {
+  switch (raw.trim().toLowerCase()) {
+    case '1':
+    case 'true':
+    case 'yes':
+    case 'on':
+      return true
+    case '0':
+    case 'false':
+    case 'no':
+    case 'off':
+      return false
+    default:
+      return null
+  }
+}
 
 /** How long `kettu verbose on` keeps the detailed records on, as the app's switch. */
 const VERBOSE_MS = 24 * 60 * 60 * 1000
@@ -394,6 +416,15 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       changeSettings({ remote: { direct: { web: enabled } } })
       return directReport()
     },
+    'web-admin.get': async () => {
+      starting()
+      return webAdminReport()
+    },
+    'web-admin.set': async ({ enabled }) => {
+      starting()
+      changeSettings({ remote: { webRemoteAdmin: enabled } })
+      return webAdminReport()
+    },
     'terminal.get': async () => {
       starting()
       return terminalReport()
@@ -528,6 +559,15 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         log.error(`${DIRECT_PORT_ENV} must be a port from 1024 to 65535; it is ignored`)
       } else if (port !== settings.get().remote.direct.port) {
         settings.update({ remote: { direct: { port } } })
+      }
+    }
+    const wantedWebAdmin = options.env[WEB_REMOTE_ADMIN_ENV]?.trim()
+    if (wantedWebAdmin) {
+      const enabled = parseWebAdminEnv(wantedWebAdmin)
+      if (enabled === null) {
+        log.error(`${WEB_REMOTE_ADMIN_ENV} must be on/off or 1/0; it is ignored`)
+      } else if (enabled !== settings.get().remote.webRemoteAdmin) {
+        settings.update({ remote: { webRemoteAdmin: enabled } })
       }
     }
     sshPort = await readSshPort(options.dataPath)
@@ -1180,12 +1220,22 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       connectedDevices: hosts?.connectedDevices() ?? null,
       direct: hosts?.directStatus() ?? null,
       debug: debugPorts ? { inspectors: debugPorts.status().inspectors, file: debugFile() } : null,
-      ...(hosts ? { relay: hosts.relayReport(), remoteHosts: hosts.remoteHostsSummary() } : {}),
+      ...(hosts
+        ? {
+            relay: hosts.relayReport(),
+            webRemoteAdmin: settings.get().remote.webRemoteAdmin,
+            remoteHosts: hosts.remoteHostsSummary(),
+          }
+        : {}),
     }
   }
 
   function terminalReport(): TerminalReport {
     return { allowed: true }
+  }
+
+  function webAdminReport(): WebAdminReport {
+    return { enabled: settings.get().remote.webRemoteAdmin }
   }
 
   function directReport(): DirectReport {

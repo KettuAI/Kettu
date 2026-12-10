@@ -69,6 +69,8 @@ async function startControl(overrides: Partial<ControlHandlers>): Promise<string
     'direct.add': stub,
     'direct.remove': stub,
     'direct.web': stub,
+    'web-admin.get': stub,
+    'web-admin.set': stub,
     'terminal.get': stub,
     'terminal.set': stub,
     'relay.get': stub,

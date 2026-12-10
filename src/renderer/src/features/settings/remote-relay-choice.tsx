@@ -28,6 +28,8 @@ import { useHostScope } from '@renderer/stores/host-scope'
 import { CONFIRM, ControlError, SetButton, SettingSwitch } from './controls'
 import { RemoteBooleanPill } from './remote-parts'
 import { RelayRegions, RetryRelay } from './remote-relay'
+import { RemoteCliGuide } from './remote-cli-guide'
+import { useWebRemoteAdmin } from './remote-web-admin'
 import { GroupNote, Notice, RowGroup, RowLine, RowShell, RowText } from './rows'
 import { errorGroup, relayHostName } from './relay-text'
 import { useApply } from './use-apply'
@@ -68,7 +70,11 @@ function useKeptKeyEnd(): string | null {
 export function RelayCard() {
   const { t } = useTranslation(['settings', 'common'])
   const { hostId, useSettingsStore, useRemoteStore } = useHostScope()
-  const readOnly = isWeb || hostId !== null
+  const webRemoteAdmin = useWebRemoteAdmin()
+  const remoteSwitch = useHostHas('remoteSwitch')
+  const isDaemon = remoteSwitch === false
+  const hostKindKnown = remoteSwitch !== null
+  const readOnly = hostId !== null || (isWeb && !webRemoteAdmin)
   const officialSetting = useSettingsStore((s) => s.settings.remote.relay)
   const ownSetting = useSettingsStore((s) => s.settings.remote.ownRelayEnabled)
   const savedOwn = useSettingsStore((s) => s.settings.remote.ownRelay)
@@ -177,6 +183,47 @@ export function RelayCard() {
     : !ownChecked && savedOwn
       ? `${ownBaseDescription} ${t('remote.relay.own.savedAt', { host: relayHostName(savedOwn.url) })}`
       : ownBaseDescription
+  const hostName = onHost.host ?? ''
+  const relayFooterSummary = isDaemon
+    ? t(
+        isWeb
+          ? hostName
+            ? 'remote.cliGuide.relayWeb'
+            : 'remote.cliGuide.relayWebGeneric'
+          : hostName
+            ? 'remote.cliGuide.relayDaemon'
+            : 'remote.cliGuide.relayDaemonGeneric',
+        { host: hostName },
+      )
+    : t(hostName ? 'remote.cliGuide.relayDesktop' : 'remote.cliGuide.relayDesktopGeneric', {
+        host: hostName,
+      })
+  const relayFooterCommands = isDaemon
+    ? [
+        ...(isWeb
+          ? [{ command: 'kettu web-admin on', label: t('remote.cliGuide.cmdWebAdmin') }]
+          : []),
+        { command: "kettu relay use '<link>'", label: t('remote.cliGuide.cmdRelayUse') },
+        {
+          command: officialSetting ? 'kettu relay kettu off' : 'kettu relay kettu on',
+          label: t(
+            officialSetting
+              ? 'remote.cliGuide.cmdRelayKettuOff'
+              : 'remote.cliGuide.cmdRelayKettuOn',
+          ),
+        },
+        ...(savedOwn
+          ? [
+              {
+                command: ownSetting ? 'kettu relay own off' : 'kettu relay own on',
+                label: t(
+                  ownSetting ? 'remote.cliGuide.cmdRelayOwnOff' : 'remote.cliGuide.cmdRelayOwnOn',
+                ),
+              },
+            ]
+          : []),
+      ]
+    : undefined
 
   return (
     <>
@@ -240,6 +287,11 @@ export function RelayCard() {
           </RowShell>
         ) : (
           ownSetting && <OwnRelayInUse readOnly={readOnly} onEdit={setEditing} />
+        )}
+        {readOnly && hostKindKnown && (
+          <RowShell>
+            <RemoteCliGuide summary={relayFooterSummary} commands={relayFooterCommands} />
+          </RowShell>
         )}
       </RowGroup>
       {!readOnly && (
