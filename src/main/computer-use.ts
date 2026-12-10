@@ -82,10 +82,15 @@ export function computerHostOptions(): { driverPath: string; selfPid: number; se
   }
 }
 
-function screenRecording(): ComputerPermission {
-  const status = systemPreferences.getMediaAccessStatus('screen')
+function normalizeScreenRecording(
+  status: ReturnType<typeof systemPreferences.getMediaAccessStatus>,
+): ComputerPermission {
   if (status === 'granted' || status === 'denied' || status === 'not-determined') return status
   return status === 'restricted' ? 'denied' : 'unknown'
+}
+
+function screenRecording(): ComputerPermission {
+  return normalizeScreenRecording(systemPreferences.getMediaAccessStatus('screen'))
 }
 
 function sessionType(): ComputerUseStatus['sessionType'] {
@@ -121,27 +126,53 @@ export async function computerUseStatus(): Promise<ComputerUseStatus> {
   }
 }
 
+export interface ComputerPermissionDeps {
+  platform?: NodeJS.Platform
+  isTrustedAccessibilityClient?: (prompt: boolean) => boolean
+  getScreenAccessStatus?: () => ReturnType<typeof systemPreferences.getMediaAccessStatus>
+  requestScreenSources?: () => Promise<unknown>
+  openExternal?: (url: string) => Promise<void>
+}
+
 /**
  * Asks macOS for a permission: its own prompt the first time, and the pane in System Settings
  * where the user turns Kettu on, since a refused permission is never asked again.
  */
-export async function requestComputerPermission(kind: ComputerPermissionKind): Promise<void> {
-  if (process.platform !== 'darwin') return
+export async function requestComputerPermission(
+  kind: ComputerPermissionKind,
+  deps: ComputerPermissionDeps = {},
+): Promise<void> {
+  const platform = deps.platform ?? process.platform
+  if (platform !== 'darwin') return
+  const openExternal = deps.openExternal ?? ((url: string) => shell.openExternal(url))
   if (kind === 'accessibility') {
-    if (systemPreferences.isTrustedAccessibilityClient(true)) return
+    const isTrusted =
+      deps.isTrustedAccessibilityClient ??
+      ((prompt: boolean) => systemPreferences.isTrustedAccessibilityClient(prompt))
+    if (isTrusted(true)) return
   } else {
-    const status = screenRecording()
-    if (status === 'granted') return
-    if (status === 'not-determined') {
-      // Asking for the screen's sources is what raises the Screen Recording prompt.
-      await desktopCapturer.getSources({
-        types: ['screen'],
-        thumbnailSize: { width: 0, height: 0 },
-      })
-      return
+    const getStatus =
+      deps.getScreenAccessStatus ?? (() => systemPreferences.getMediaAccessStatus('screen'))
+    const requestSources =
+      deps.requestScreenSources ??
+      (() =>
+        desktopCapturer.getSources({
+          types: ['screen'],
+          thumbnailSize: { width: 0, height: 0 },
+        }))
+    if (normalizeScreenRecording(getStatus()) === 'granted') return
+    // On macOS, getMediaAccessStatus('screen') checks CGPreflightScreenCaptureAccess() and only
+    // returns 'granted' or 'denied' (never 'not-determined'). Always probe desktopCapturer before
+    // opening System Settings so Electron calls CGRequestScreenCaptureAccess(), which registers
+    // Kettu in TCC's Screen Recording list. Electron rejects getSources() when access is missing.
+    try {
+      await requestSources()
+    } catch {
+      // Expected when CGRequestScreenCaptureAccess() returns false on macOS.
     }
+    if (normalizeScreenRecording(getStatus()) === 'granted') return
   }
-  await shell.openExternal(PRIVACY_PANES[kind])
+  await openExternal(PRIVACY_PANES[kind])
 }
 
 /** Minimal subset of Electron's NativeImage needed to turn an icon into a data URL. */
