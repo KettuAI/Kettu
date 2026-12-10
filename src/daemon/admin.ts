@@ -226,6 +226,7 @@ export async function startDaemonAdmin({
         drives: true,
         mkdir: true,
         folderAttachments: true,
+        fileAttachments: true,
         computerUse: false,
         diagnostics: Boolean(diagnostics),
         artifactRecords: [...ARTIFACT_RECORDS],

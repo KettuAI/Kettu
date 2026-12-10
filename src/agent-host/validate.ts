@@ -5543,11 +5543,13 @@ export function createValidators(platform: Platform): Validators {
                 }
               : source.folderPath !== undefined
                 ? { folderPath: absolutePath(source, 'folderPath', platform) }
-                : {
-                    bytes: bytes(source, 'bytes', ATTACHMENT_BYTES),
-                    mimeType: string(source, 'mimeType', ID_CHARS),
-                    name: string(source, 'name', TEXT_CHARS),
-                  },
+                : source.filePath !== undefined
+                  ? { filePath: absolutePath(source, 'filePath', platform) }
+                  : {
+                      bytes: bytes(source, 'bytes', ATTACHMENT_BYTES),
+                      mimeType: string(source, 'mimeType', ID_CHARS),
+                      name: string(source, 'name', TEXT_CHARS),
+                    },
         thumb: thumbnail(o),
       }
     },

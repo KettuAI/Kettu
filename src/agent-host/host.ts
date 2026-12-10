@@ -9479,7 +9479,9 @@ export class AgentHost {
             })
           : 'folderPath' in source
             ? this.attachments.addFolder(source.folderPath, this.options.platform)
-            : this.attachments.add(source, thumb),
+            : 'filePath' in source
+              ? this.attachments.addFile(source.filePath, this.options.platform, thumb)
+              : this.attachments.add(source, thumb),
       'attachments.read': ({ id }) => this.attachments.read(id),
       'attachments.update': ({ id, thumb, scaled }) => this.attachments.update(id, thumb, scaled),
       'attachments.remove': ({ id }) => this.attachments.remove(id),

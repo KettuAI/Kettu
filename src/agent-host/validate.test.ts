@@ -1969,6 +1969,63 @@ describe('attachments', () => {
     )
   })
 
+  it('takes a host file attachment only as an absolute path matching the host platform', () => {
+    const thumb = 'data:image/webp;base64,AAAA'
+    expect(
+      posix['attachments.add']({
+        source: { filePath: '/data/shared/notes.md', path: '/etc/passwd' },
+        thumb: null,
+      }),
+    ).toEqual({ source: { filePath: '/data/shared/notes.md' }, thumb: null })
+    expect(
+      posix['attachments.add']({
+        source: { filePath: '/data/shared/photo.png' },
+        thumb,
+      }),
+    ).toEqual({ source: { filePath: '/data/shared/photo.png' }, thumb })
+    expect(
+      windows['attachments.add']({
+        source: { filePath: 'D:\\Datasets\\exp1\\log.txt' },
+        thumb: null,
+      }),
+    ).toEqual({ source: { filePath: 'D:\\Datasets\\exp1\\log.txt' }, thumb: null })
+    expect(
+      windows['attachments.add']({
+        source: { filePath: '\\\\server\\share\\data\\report.pdf' },
+        thumb: null,
+      }),
+    ).toEqual({ source: { filePath: '\\\\server\\share\\data\\report.pdf' }, thumb: null })
+
+    // Reject relative paths, home shorthand, NUL bytes, wrong-platform paths, and bad thumbs.
+    rejects(() => posix['attachments.add']({ source: { filePath: 'data/notes.md' }, thumb: null }))
+    rejects(() => posix['attachments.add']({ source: { filePath: '../secret.txt' }, thumb: null }))
+    rejects(() => posix['attachments.add']({ source: { filePath: '~/notes.md' }, thumb: null }))
+    rejects(() =>
+      posix['attachments.add']({ source: { filePath: '/data/\0bad.txt' }, thumb: null }),
+    )
+    rejects(() =>
+      posix['attachments.add']({ source: { filePath: 'C:\\Users\\dev\\a.txt' }, thumb: null }),
+    )
+    rejects(() =>
+      windows['attachments.add']({ source: { filePath: '/Users/dev/a.txt' }, thumb: null }),
+    )
+    rejects(() =>
+      windows['attachments.add']({ source: { filePath: '\\Users\\dev\\a.txt' }, thumb: null }),
+    )
+    rejects(() =>
+      posix['attachments.add']({
+        source: { filePath: '/data/photo.png' },
+        thumb: 'https://example.com/t.png',
+      }),
+    )
+    rejects(() =>
+      posix['attachments.add']({
+        source: { filePath: '/data/photo.png' },
+        thumb: 'data:image/svg+xml;base64,AAAA',
+      }),
+    )
+  })
+
   it('checks what attachments.update is handed', () => {
     const bytes = new Uint8Array([1, 2, 3]).buffer
     const thumb = 'data:image/webp;base64,AAAA'

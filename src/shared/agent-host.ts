@@ -3317,6 +3317,8 @@ export interface HostContract {
   // an `@` mention named, relative to the project and checked as `files.read` checks a path.
   // `folderPath`: an existing readable folder on this host, chosen for temporary session-only
   // attachment from a remote or web composer without changing sidebar project settings.
+  // `filePath`: an existing readable file on this host, chosen from a remote or web composer's
+  // host file browser without uploading through the controlling device.
   'attachments.add': {
     params: {
       source:
@@ -3324,6 +3326,7 @@ export interface HostContract {
         | { grantId: string }
         | { projectPath: string; path: string }
         | { folderPath: string }
+        | { filePath: string }
       thumb: string | null
     }
     result: Attachment

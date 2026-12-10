@@ -227,6 +227,8 @@ export function usePromptBox({
   const [delegatePickerOpen, setDelegatePickerOpen] = useState(false)
   const [remoteFolderPickerOpen, setRemoteFolderPickerOpen] = useState(false)
   const [remoteFolderPickerMounted, setRemoteFolderPickerMounted] = useState(false)
+  const [remoteFilePickerOpen, setRemoteFilePickerOpen] = useState(false)
+  const [remoteFilePickerMounted, setRemoteFilePickerMounted] = useState(false)
   const editor = useRef<ComposerEditorHandle>(null)
   const {
     position: historyPosition,
@@ -282,8 +284,17 @@ export function usePromptBox({
     setArtifactPickerOpen(false)
     setDelegatePickerOpen(false)
     setRemoteFolderPickerOpen(false)
+    setRemoteFilePickerOpen(false)
     setError(null)
   }, [draft, source, closeHistory])
+
+  const activeHostId = useRef(hostId)
+  useEffect(() => {
+    if (activeHostId.current === hostId) return
+    activeHostId.current = hostId
+    setRemoteFolderPickerOpen(false)
+    setRemoteFilePickerOpen(false)
+  }, [hostId])
 
   useEffect(() => () => flushDraft(draft), [draft])
 
@@ -294,21 +305,19 @@ export function usePromptBox({
   // A pick that is still open, or waiting for its grants, makes a second one a no-op.
   const picking = useRef(false)
   const full = attachments.length >= ATTACHMENT_LIMIT
+  const isTargetHostOnline = () =>
+    hostId !== null
+      ? isHostOnline(otherHosts(useHostsStore.getState()).find((h) => h.id === hostId)?.connection)
+      : isWeb
+        ? isHostOnline(useWebHostStore.getState().host?.connection)
+        : true
   const openRemoteFolderPicker = () => {
     if (disabled) return
     if (full) {
       setError(t('attachments.limit'))
       return
     }
-    const targetOnline =
-      hostId !== null
-        ? isHostOnline(
-            otherHosts(useHostsStore.getState()).find((h) => h.id === hostId)?.connection,
-          )
-        : isWeb
-          ? isHostOnline(useWebHostStore.getState().host?.connection)
-          : true
-    if (!targetOnline) {
+    if (!isTargetHostOnline()) {
       setError(t('common:errors.hostOffline'))
       return
     }
@@ -317,10 +326,38 @@ export function usePromptBox({
     setRemoteFolderPickerMounted(true)
     setRemoteFolderPickerOpen(true)
   }
+  const openRemoteFilePicker = () => {
+    if (disabled) return
+    if (full) {
+      setError(t('attachments.limit'))
+      return
+    }
+    if (!isTargetHostOnline()) {
+      setError(t('common:errors.hostOffline'))
+      return
+    }
+    if (isWeb && useWebHostStore.getState().info?.fileAttachments === false) {
+      const label = useWebHostStore.getState().host?.name?.trim()
+      setError(
+        label
+          ? t('attachments.remoteFilesUnsupported', { host: label })
+          : t('attachments.remoteFilesUnsupportedUnnamed'),
+      )
+      return
+    }
+    onActivity?.()
+    setError(null)
+    setRemoteFilePickerMounted(true)
+    setRemoteFilePickerOpen(true)
+  }
   const pick = (kind: 'files' | 'folder') => {
     if (disabled || picking.current) return
     if (kind === 'folder' && (remote || isWeb)) {
       openRemoteFolderPicker()
+      return
+    }
+    if ((remote || isWeb) && !isTargetHostOnline()) {
+      setError(t('common:errors.hostOffline'))
       return
     }
     if (full) {
@@ -696,6 +733,10 @@ export function usePromptBox({
     remoteFolderPickerMounted,
     setRemoteFolderPickerOpen,
     openRemoteFolderPicker,
+    remoteFilePickerOpen,
+    remoteFilePickerMounted,
+    setRemoteFilePickerOpen,
+    openRemoteFilePicker,
     error,
     setError,
     update,

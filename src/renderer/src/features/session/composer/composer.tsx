@@ -1354,6 +1354,7 @@ export function Composer({
         box.artifactPickerOpen ||
         box.delegatePickerOpen ||
         box.remoteFolderPickerOpen ||
+        box.remoteFilePickerOpen ||
         choosingAgent ||
         modelMenuOpen ||
         crossHostOpen,

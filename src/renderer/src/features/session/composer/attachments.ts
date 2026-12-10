@@ -13,7 +13,10 @@ import {
   textThumb,
   type GrantedAttachment,
 } from '@shared/attachments'
-import { resolveRemoteFolderAttachmentPath } from '@shared/composer-attachments'
+import {
+  resolveRemoteFileAttachmentPath,
+  resolveRemoteFolderAttachmentPath,
+} from '@shared/composer-attachments'
 import { resolveProjectRelativeAttachmentPath } from '@shared/composer-restore'
 import type { Attachment, UserContent } from '@shared/thread'
 import { fileUrlPath } from '@renderer/lib/format'
@@ -450,7 +453,66 @@ export function attachMention(
   return 0
 }
 
-const LEGACY_FOLDER_SOURCE_ERROR = /bytes must be an ArrayBuffer/i
+const LEGACY_PATH_SOURCE_ERROR = /bytes must be an ArrayBuffer/i
+
+/** One file selected from a remote or web-connected host's file browser. */
+export interface HostFileSelection {
+  /** Host-qualified path on desktop (`kettu-host:<id>:<path>`), or raw host path on web. */
+  path: string
+  name?: string
+  size?: number | null
+}
+
+function hostBasename(rawPath: string): string {
+  const trimmed = rawPath.replace(/[\\/]+$/, '')
+  return trimmed.split(/[\\/]/).at(-1) || rawPath
+}
+
+/**
+ * Attaches one or more existing readable files on the session's remote (or web-connected) host
+ * directly on that host, without routing file bytes through the controlling device. Reuses the
+ * existing image thumbnail/scaling pipeline for model images and enforces cross-host path bounds.
+ * Returns how many selected files did not fit under the composer's attachment limit.
+ */
+export function attachHostFiles(
+  draft: string,
+  selections: readonly HostFileSelection[],
+  hostId: string | null,
+  hostName?: string,
+): number {
+  const room = attachmentRoom(draft)
+  const taken = selections.slice(0, room)
+  if (taken.length === 0) return selections.length
+  const queued: Array<{ item: DraftAttachment; resolvedPath: string | null }> = []
+  for (const selection of taken) {
+    const resolved = resolveRemoteFileAttachmentPath(selection.path, hostId)
+    const fallbackName =
+      selection.name?.trim() || hostBasename(resolved.ok ? resolved.path : selection.path)
+    const item = addingTile(fallbackName, selection.size ?? null, false)
+    if (!resolved.ok) {
+      queued.push({
+        item: {
+          ...item,
+          status: 'failed',
+          error: i18n.t('composer:attachments.fileOtherHost'),
+        },
+        resolvedPath: null,
+      })
+    } else {
+      queued.push({ item, resolvedPath: resolved.path })
+    }
+  }
+  setDraftAttachments(draft, [...draftAttachments(draft), ...queued.map((entry) => entry.item)])
+  for (const entry of queued) {
+    if (entry.resolvedPath !== null) {
+      void addFromHost(draft, entry.item, { filePath: entry.resolvedPath }, null, {
+        hostId,
+        hostName,
+      })
+    }
+  }
+  return selections.length - taken.length
+}
 
 /**
  * Attaches an existing readable folder on the session's remote (or web-connected) host for this
@@ -479,7 +541,7 @@ export async function attachHostFolder(
   } catch (error) {
     if (
       errorCode(error) === 'invalid_params' &&
-      LEGACY_FOLDER_SOURCE_ERROR.test(errorMessage(error))
+      LEGACY_PATH_SOURCE_ERROR.test(errorMessage(error))
     ) {
       const label = hostName?.trim()
       throw new Error(
@@ -524,33 +586,37 @@ function addGranted(
 }
 
 /**
- * Adds one granted or mentioned file or folder. An image's thumbnail and scaled copy are made from
- * the dropped File, or from the bytes the host read for a picked or mentioned one, and handed back
- * with `attachments.update`.
+ * Adds one granted, mentioned, or host-browsed file or folder. An image's thumbnail and scaled
+ * copy are made from the dropped File, or from the bytes the host read for a picked, mentioned,
+ * or host-browsed one, and handed back with `attachments.update`.
  */
 async function addFromHost(
   draft: string,
   item: DraftAttachment,
-  source: { grantId: string } | { projectPath: string; path: string },
+  source: { grantId: string } | { projectPath: string; path: string } | { filePath: string },
   file: File | null,
+  options?: { hostId?: string | null; hostName?: string },
 ): Promise<void> {
+  const explicitHostId = options?.hostId
+  const requestHost: typeof host = (method, params) =>
+    explicitHostId !== undefined ? on(explicitHostId, method, params) : host(method, params)
   let attachment: Attachment | null = null
   try {
-    attachment = await host('attachments.add', { source, thumb: null })
+    attachment = await requestHost('attachments.add', { source, thumb: null })
     if (attachment.type === 'image') {
       const currentDraft = resolveAttachmentDraft(draft, item.key)
       if (currentDraft) patchDraftAttachment(currentDraft, item.key, { kind: 'image' })
       const id = attachment.id
       const image = await prepareImage(
         file ??
-          new Blob([(await host('attachments.read', { id })).bytes], {
+          new Blob([(await requestHost('attachments.read', { id })).bytes], {
             type: attachment.mimeType ?? '',
           }),
       )
       // The worker hands back the original unless it had to scale or re-encode it.
       const changed =
         image.bytes.byteLength !== attachment.size || image.mimeType !== attachment.mimeType
-      attachment = await host('attachments.update', {
+      attachment = await requestHost('attachments.update', {
         id,
         thumb: image.thumb,
         scaled: changed ? { bytes: image.bytes, mimeType: image.mimeType } : null,
@@ -570,7 +636,7 @@ async function addFromHost(
     // Removed while it was being added: the host's record goes too.
     const latestDraft = resolveAttachmentDraft(draft, item.key)
     if (!latestDraft) {
-      void host('attachments.remove', { id: attachment.id }).catch(() => {})
+      void requestHost('attachments.remove', { id: attachment.id }).catch(() => {})
       return
     }
     if ('projectPath' in source) {
@@ -591,14 +657,25 @@ async function addFromHost(
     console.warn(`Could not attach ${item.name}`, error)
     const latestDraft = resolveAttachmentDraft(draft, item.key)
     if (attachment && !latestDraft) {
-      void host('attachments.remove', { id: attachment.id }).catch(() => {})
+      void requestHost('attachments.remove', { id: attachment.id }).catch(() => {})
     }
     // Its record, when the host made one, goes when the tile is removed.
     if (latestDraft) {
+      let message = errorMessage(error)
+      if (
+        'filePath' in source &&
+        errorCode(error) === 'invalid_params' &&
+        LEGACY_PATH_SOURCE_ERROR.test(message)
+      ) {
+        const label = options?.hostName?.trim()
+        message = label
+          ? i18n.t('composer:attachments.remoteFilesUnsupported', { host: label })
+          : i18n.t('composer:attachments.remoteFilesUnsupportedUnnamed')
+      }
       patchDraftAttachment(latestDraft, item.key, {
         status: 'failed',
         attachment,
-        error: errorMessage(error),
+        error: message,
       })
     }
   }
@@ -911,6 +988,17 @@ async function cloneSentAttachment(
         thumb: null,
       })
       return wrapFresh(fresh, hint)
+    }
+
+    if (attachment.uri) {
+      const filePath = fileUrlPath(attachment.uri, platform)
+      if (filePath) {
+        const fresh = await on(targetHostId, 'attachments.add', {
+          source: { filePath },
+          thumb: null,
+        })
+        return wrapFresh(fresh)
+      }
     }
 
     return null

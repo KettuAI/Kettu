@@ -19,6 +19,7 @@ export type HostFeature = keyof Pick<
   | 'drives'
   | 'mkdir'
   | 'folderAttachments'
+  | 'fileAttachments'
   | 'ownRelay'
   | 'computerUse'
   | 'dualRelay'

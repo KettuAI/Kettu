@@ -7,6 +7,7 @@ import {
   Camera01Icon,
   CommandLineIcon,
   ComputerIcon,
+  FileUploadIcon,
   FolderAddIcon,
   StackStarIcon,
 } from '@hugeicons/core-free-icons'
@@ -64,16 +65,18 @@ export function useAddMenu({
   const sideChatShortcut = useFormattedShortcut('sideChat')
   const phone = usePhoneWindow()
   const { disabled, full, hostId, remote, source, editor, update, sidePanel } = box
-  const isRemoteFolderTarget = isWeb || remote
+  const isRemoteTarget = isWeb || remote
   const otherHost = useOtherHost(hostId)
   const webHost = useWebHostStore((s) => s.host)
   const webFolderAttachments = useWebHostStore((s) => s.info?.folderAttachments)
+  const webFileAttachments = useWebHostStore((s) => s.info?.fileAttachments)
   const targetHost = hostId !== null ? otherHost : isWeb ? webHost : null
   const targetHostName = targetHost?.name?.trim() || ''
   const targetConnection = targetHost?.connection ?? null
-  const targetOnline = isRemoteFolderTarget ? isHostOnline(targetConnection) : true
+  const targetOnline = isRemoteTarget ? isHostOnline(targetConnection) : true
   const targetConnecting = targetConnection?.state === 'connecting'
   const webFolderSupported = !isWeb || webFolderAttachments !== false
+  const webFileSupported = !isWeb || webFileAttachments !== false
   const browserPanel = sidePanel
   const hasPage = useBrowserStore((s) => {
     const page = browserPanel ? s.bySession[browserPanel] : undefined
@@ -85,23 +88,38 @@ export function useAddMenu({
     (s) => browserPanel !== null && shownSidePane(s, browserPanel) === 'browser',
   )
   const atMost = full ? t('attachments.atMost') : undefined
-  const folderLabel = isRemoteFolderTarget
+  const offlineReason =
+    isRemoteTarget && !targetOnline
+      ? targetConnecting
+        ? t('attachments.remoteHostConnecting')
+        : t('attachments.remoteHostOffline')
+      : undefined
+  const remoteFilesLabel = targetHostName
+    ? t('attachments.addFilesFromHost', { host: targetHostName })
+    : t('attachments.addRemoteFiles')
+  const remoteFilesReason = offlineReason
+    ? offlineReason
+    : !webFileSupported
+      ? targetHostName
+        ? t('attachments.updateHostForFiles', { host: targetHostName })
+        : t('attachments.updateRemoteHostForFiles')
+      : atMost
+  const remoteFilesDisabled = !targetOnline || !webFileSupported || full
+  const folderLabel = isRemoteTarget
     ? targetHostName
       ? t('attachments.addFolderFromHost', { host: targetHostName })
       : t('attachments.addRemoteFolder')
     : t('attachments.addFolder')
-  const folderReason = isRemoteFolderTarget
-    ? !targetOnline
-      ? targetConnecting
-        ? t('attachments.remoteHostConnecting')
-        : t('attachments.remoteHostOffline')
+  const folderReason = isRemoteTarget
+    ? offlineReason
+      ? offlineReason
       : !webFolderSupported
         ? targetHostName
           ? t('attachments.updateHostForFolder', { host: targetHostName })
           : t('attachments.updateRemoteHostForFolder')
         : atMost
     : atMost
-  const folderDisabled = isRemoteFolderTarget ? !targetOnline || !webFolderSupported || full : full
+  const folderDisabled = isRemoteTarget ? !targetOnline || !webFolderSupported || full : full
   const shot = full
     ? t('attachments.atMost')
     : !hasPage
@@ -112,14 +130,34 @@ export function useAddMenu({
   const sections: ComposerAddSection[] = [
     {
       rows: [
-        {
-          id: 'files',
-          label: t('attachments.addFiles'),
-          icon: <Glyph icon={Attachment01Icon} />,
-          shortcut: phone ? undefined : formatShortcut('Mod+U'),
-          description: atMost,
-          disabled: full,
-        },
+        ...(isRemoteTarget
+          ? [
+              {
+                id: 'files',
+                label: t('attachments.uploadFromThisComputer'),
+                icon: <Glyph icon={FileUploadIcon} />,
+                shortcut: phone ? undefined : formatShortcut('Mod+U'),
+                description: offlineReason ?? atMost,
+                disabled: !targetOnline || full,
+              },
+              {
+                id: 'remote-files',
+                label: remoteFilesLabel,
+                icon: <Glyph icon={Attachment01Icon} />,
+                description: remoteFilesReason,
+                disabled: remoteFilesDisabled,
+              },
+            ]
+          : [
+              {
+                id: 'files',
+                label: t('attachments.addFiles'),
+                icon: <Glyph icon={Attachment01Icon} />,
+                shortcut: phone ? undefined : formatShortcut('Mod+U'),
+                description: atMost,
+                disabled: full,
+              },
+            ]),
         {
           id: 'folder',
           label: folderLabel,
@@ -228,6 +266,7 @@ export function useAddMenu({
   }
   const onAttach = (id: string) => {
     if (id === 'files' || id === 'folder') box.pick(id)
+    else if (id === 'remote-files') box.openRemoteFilePicker()
     else if (id === 'artifact') box.openArtifactPicker()
     else if (id === 'screenshot') box.screenshot()
     else if (id === 'mention') startWord('@')
