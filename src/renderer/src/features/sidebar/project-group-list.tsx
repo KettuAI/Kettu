@@ -33,6 +33,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { Project, ProjectGroup } from '@shared/agent-host'
+import type { HostSidebarEntry } from '@shared/project-sort'
 import {
   aggregateProjectGroupStatus,
   MAX_PROJECT_GROUP_NAME,
@@ -629,6 +630,83 @@ export function GroupedProjectList({
         </DragOverlay>
       </DragDropProvider>
     </>
+  )
+}
+
+const NOOP = () => {}
+
+/**
+ * Renders a host's activity-sorted top-level entries (named project groups, ungrouped projects,
+ * and optional No project group) in unified activity order with manual drag-reordering disabled
+ * so switching back to manual mode preserves the user's saved project and group order.
+ */
+export function ActivityGroupedProjectList({
+  hostId,
+  entries,
+  stop,
+  away,
+  onToggleCollapse,
+  onCreateGroup,
+  onDissolveGroup,
+  renderProject,
+  renderNoProject,
+}: {
+  hostId: string | null
+  entries: readonly HostSidebarEntry<Project>[]
+  stop: SidebarTabStop | null
+  away: boolean
+  onToggleCollapse: (key: string) => void
+  onCreateGroup: (hostId: string | null) => void
+  onDissolveGroup: (hostId: string | null, group: ProjectGroup, projectCount: number) => void
+  renderProject: (project: Project) => ReactNode
+  renderNoProject: () => ReactNode
+}) {
+  const allProjects = useProjectsStore((s) => s.projects)
+  return (
+    <div className="kettu-pg-list" data-sort="activity">
+      {entries.map((entry) => {
+        if (entry.kind === 'no-project') {
+          return (
+            <div key={entry.key} className="kettu-pg-project-slot">
+              {renderNoProject()}
+            </div>
+          )
+        }
+        if (entry.kind === 'project') {
+          return (
+            <div key={entry.key} className="kettu-pg-project-slot">
+              {renderProject(entry.project)}
+            </div>
+          )
+        }
+        return (
+          <ProjectGroupSection
+            key={entry.group.id}
+            hostId={hostId}
+            group={entry.group}
+            projects={entry.projects}
+            allProjects={allProjects}
+            stop={stop}
+            away={away}
+            canDragGroup={false}
+            canDragProjects={false}
+            canMoveUp={false}
+            canMoveDown={false}
+            isDraggingGroup={false}
+            groupDropPos={null}
+            isDropInto={false}
+            draggedProjectPath={null}
+            projectDropSlot={null}
+            onToggleCollapse={onToggleCollapse}
+            onMoveUp={NOOP}
+            onMoveDown={NOOP}
+            onCreateGroup={() => onCreateGroup(hostId)}
+            onDissolveGroup={(memberCount) => onDissolveGroup(hostId, entry.group, memberCount)}
+            renderProject={(project) => renderProject(project)}
+          />
+        )
+      })}
+    </div>
   )
 }
 

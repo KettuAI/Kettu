@@ -12,6 +12,7 @@ import {
 } from '@shared/floating-board-auto-hide'
 import { PLUGIN_ID } from '@shared/plugins'
 import { PLUGIN_VIEW_ID, type PluginViewParams } from '@shared/plugin-views'
+import { readProjectSortMode, type ProjectSortMode } from '@shared/project-sort'
 import { DEFAULT_SETTINGS } from '@shared/settings'
 import type { AgentId, HarnessId } from '@shared/thread'
 import { ARRANGEMENTS, type ArtifactArrange } from '@renderer/features/artifacts/model'
@@ -412,6 +413,8 @@ interface ViewStore {
   sidebarPeek: 'open' | 'closing' | null
   /** Groups the user collapsed, by path, `NO_PROJECT_GROUP` or `PINNED_GROUP`; open by default. */
   collapsedProjects: Record<string, true>
+  /** How the sidebar orders each host's non-pinned projects and No project group. */
+  projectSort: ProjectSortMode
   /** 侧边栏主机筛选：远端 hostId、`THIS_COMPUTER`（本机）、`ONLINE_HOSTS`（仅在线电脑）或 `null`（全部电脑）。 */
   hostFilter: string | null
   /**
@@ -495,6 +498,7 @@ interface Persisted {
   lastSessionId: string | null
   sidebarCollapsed: boolean
   collapsedProjects: Record<string, true>
+  projectSort?: ProjectSortMode
   hostFilter?: string | null
   hostOrder?: string[]
   botOrder?: Record<string, string[]>
@@ -559,6 +563,7 @@ export const useViewStore = create<ViewStore>()(() => ({
   sidebarDrawer: false,
   sidebarPeek: null,
   collapsedProjects: saved.collapsedProjects ?? {},
+  projectSort: readProjectSortMode(saved.projectSort),
   hostFilter: readHostFilter(saved.hostFilter),
   hostOrder: Array.isArray(saved.hostOrder)
     ? saved.hostOrder.filter((id): id is string => typeof id === 'string')
@@ -848,6 +853,7 @@ useViewStore.subscribe((state, previous) => {
     state.main === previous.main &&
     state.sidebarCollapsed === previous.sidebarCollapsed &&
     state.collapsedProjects === previous.collapsedProjects &&
+    state.projectSort === previous.projectSort &&
     state.hostFilter === previous.hostFilter &&
     state.hostOrder === previous.hostOrder &&
     state.botOrder === previous.botOrder &&
@@ -880,6 +886,7 @@ useViewStore.subscribe((state, previous) => {
       lastSessionId: state.main.kind === 'session' ? state.main.sessionId : null,
       sidebarCollapsed: state.sidebarCollapsed,
       collapsedProjects: state.collapsedProjects,
+      projectSort: state.projectSort,
       hostFilter: state.hostFilter,
       hostOrder: state.hostOrder,
       botOrder: state.botOrder,
@@ -1999,6 +2006,11 @@ export function openRoutine(
     })
   if (replace) inPlace(open)
   else open()
+}
+
+/** Sets how the sidebar orders each host's non-pinned projects and No project group. */
+export function setProjectSort(projectSort: ProjectSortMode): void {
+  useViewStore.setState({ projectSort })
 }
 
 /** 设置侧边栏 Bot 列表的缩放密度档位。 */

@@ -22,6 +22,7 @@ import {
   type ProjectGroup,
   type SessionSortMode,
 } from '@shared/agent-host'
+import { PROJECT_SORT_MODES, type ProjectSortMode } from '@shared/project-sort'
 import { newSession } from '@renderer/app/actions'
 import {
   DropdownMenuGroup,
@@ -484,6 +485,32 @@ export function PinnedSortMenuItems({
         {PINNED_SESSION_SORT_MODES.map((mode) => (
           <DropdownMenuRadioItem key={mode} value={mode}>
             {t(`sort.${mode}`)}
+          </DropdownMenuRadioItem>
+        ))}
+      </DropdownMenuRadioGroup>
+    </DropdownMenuGroup>
+  )
+}
+
+/** Direct single-level radio menu for choosing how the sidebar sorts projects and No project. */
+export function ProjectSortMenuItems({
+  value,
+  onChange,
+}: {
+  value: ProjectSortMode
+  onChange: (next: ProjectSortMode) => void
+}) {
+  const { t } = useTranslation('sidebar')
+  return (
+    <DropdownMenuGroup>
+      <DropdownMenuLabel>{t('projectSort.label')}</DropdownMenuLabel>
+      <DropdownMenuRadioGroup
+        value={value}
+        onValueChange={(next) => onChange(next as ProjectSortMode)}
+      >
+        {PROJECT_SORT_MODES.map((mode) => (
+          <DropdownMenuRadioItem key={mode} value={mode}>
+            {t(`projectSort.${mode}`)}
           </DropdownMenuRadioItem>
         ))}
       </DropdownMenuRadioGroup>

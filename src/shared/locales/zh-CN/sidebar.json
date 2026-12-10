@@ -606,6 +606,12 @@
     "switchedToCustom": "已将「{{name}}」切换为自定义排序",
     "undo": "撤销"
   },
+  "projectSort": {
+    "label": "项目排序",
+    "activeLabel": "项目排序：运行中与最近活跃",
+    "manual": "手动排序",
+    "activity": "运行中与最近活跃"
+  },
   "needsYou": {
     "label": "等你处理"
   },

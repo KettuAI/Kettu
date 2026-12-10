@@ -138,7 +138,11 @@ export function HostHeading({
 }) {
   const host = useOtherHost(hostId)
   const name = useHostLabel(hostId)
-  const state = host ? <HostStateText host={host} /> : null
+  const state = host ? (
+    <span className="kettu-host-label__state">
+      <HostStateText host={host} />
+    </span>
+  ) : null
   // 多机分组头中，本机与远端主机统一使用操作系统图标。
   const platform = hostId === null ? hostPlatform() : (host?.platform ?? 'linux')
   return (

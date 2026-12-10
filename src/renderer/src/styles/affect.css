@@ -1075,6 +1075,8 @@
   .kettu-bot-tag,
   .kettu-bot-section-running,
   .kettu-bot-size-tool,
+  .kettu-projects-sort,
+  .kettu-host-label__state,
   .kettu-project-pin-mark,
   .kettu-side-label__arrow,
   .kettu-pg-head,
@@ -1098,6 +1100,8 @@
     .kettu-bot-tag,
     .kettu-bot-section-running,
     .kettu-bot-size-tool,
+    .kettu-projects-sort,
+    .kettu-host-label__state,
     .kettu-project-pin-mark,
     .kettu-side-label__arrow,
     .kettu-pg-head,
@@ -1259,6 +1263,80 @@ li[data-row-exit='dust'] > * {
   flex-shrink: 1;
   font-weight: 400;
 }
+.kettu-projects-tools {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+}
+.kettu-projects-sort {
+  flex: none;
+  margin: -4px 0;
+  opacity: 0;
+  transition:
+    opacity var(--duration-fast) ease,
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+.kettu-projects-label:is(:hover, :has(:focus-visible), [data-menu]) .kettu-projects-sort,
+.kettu-projects-host-head:is(:hover, :has(:focus-visible), [data-menu]) .kettu-projects-sort,
+.kettu-projects-sort[data-active] {
+  opacity: 1;
+}
+.kettu-projects-sort[data-active] {
+  color: var(--shell-accent);
+}
+.kettu-projects-sort[data-active]:hover,
+.kettu-projects-sort[data-active][aria-expanded='true'] {
+  background: var(--shell-accent-soft);
+  color: var(--shell-accent);
+}
+.kettu-projects-host-head {
+  position: relative;
+}
+.kettu-host-label__state {
+  display: inline-flex;
+  min-width: 0;
+  flex-shrink: 1;
+  transition: opacity var(--duration-fast) ease;
+}
+.kettu-host-sort {
+  margin: -4px 2px -4px 0;
+}
+.kettu-projects-host-head > .kettu-host-sort:last-child {
+  margin-right: 4px;
+}
+@media (hover: none), (pointer: coarse), (max-width: 719px) {
+  .kettu-projects-sort {
+    opacity: 1;
+  }
+}
+@media (hover: hover) and (pointer: fine) and (min-width: 720px) {
+  .kettu-projects-host-head > .kettu-host-sort:not([data-active]),
+  .kettu-projects-host-head > .kettu-host-sort:not([data-active]):last-child {
+    position: absolute;
+    top: 50%;
+    right: 4px;
+    margin: 0;
+    translate: 0 -50%;
+    pointer-events: none;
+  }
+  .kettu-projects-host-head:has(> .kettu-add-project) > .kettu-host-sort:not([data-active]) {
+    right: 30px;
+  }
+  .kettu-projects-host-head:is(:hover, :has(:focus-visible), [data-menu])
+    > .kettu-host-sort:not([data-active]) {
+    pointer-events: auto;
+  }
+  .kettu-projects-host-head:has(> .kettu-host-sort:not([data-active])):is(
+      :hover,
+      :has(:focus-visible),
+      [data-menu]
+    )
+    .kettu-host-label__state {
+    opacity: 0;
+  }
+}
 .kettu-host-head {
   margin: 16px 0 4px;
 }
@@ -1278,6 +1356,7 @@ li[data-row-exit='dust'] > * {
 }
 /* 折叠侧边栏窄轨下隐藏标题行附加操作与展开子列表。 */
 .ui-as-app[data-collapsed] .kettu-add-project,
+.ui-as-app[data-collapsed] .kettu-projects-sort,
 .ui-as-app[data-collapsed] .kettu-bot-size-tool,
 .ui-as-app[data-collapsed] .kettu-bot-section-running,
 .ui-as-app[data-collapsed] .kettu-host-bots__head,
@@ -1292,7 +1371,14 @@ li[data-row-exit='dust'] > * {
   padding-left: 0;
 }
 .ui-as-app[data-collapsed] .kettu-pg-section + .kettu-pg-section,
-.ui-as-app[data-collapsed] .kettu-pg-ungrouped {
+.ui-as-app[data-collapsed] .kettu-pg-ungrouped,
+.ui-as-app[data-collapsed]
+  .kettu-pg-list[data-sort='activity']
+  > .kettu-pg-section:not(:first-child),
+.ui-as-app[data-collapsed]
+  .kettu-pg-list[data-sort='activity']
+  > .kettu-pg-section
+  + .kettu-pg-project-slot {
   margin-top: 0;
 }
 /* Bots 分区标题栏右侧的行尺寸切换按钮，交互与 Pinned 排序按钮一致：平时隐身，悬停或开菜单时浮现。 */
@@ -13399,6 +13485,10 @@ body[data-sidebar-sorting] .kettu-bot-row :is(.kettu-bot-row__head, .kettu-bot-r
   flex-direction: column;
 }
 .kettu-pg-section + .kettu-pg-section {
+  margin-top: 4px;
+}
+.kettu-pg-list[data-sort='activity'] > .kettu-pg-section:not(:first-child),
+.kettu-pg-list[data-sort='activity'] > .kettu-pg-section + .kettu-pg-project-slot {
   margin-top: 4px;
 }
 .kettu-pg-section[data-dragging] {
