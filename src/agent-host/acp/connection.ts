@@ -74,6 +74,7 @@ import {
 import { withHome } from '../shell-env'
 import { isAgyTokenRefreshFailure } from '../antigravity-token'
 import { t } from '../i18n'
+import { normalizeLocalPath } from '../paths'
 import {
   AgySuggestionStripper,
   type MarkerOutcome,
@@ -3231,12 +3232,13 @@ export class AcpConnection implements AgentConnection {
         ...(cursor ? { cursor } : {}),
       }),
     )
+    const platform = this.hooks.platform ?? (process.platform as Platform)
     return {
       sessions: response.sessions.map((info) => ({
         sessionId: info.sessionId,
         title: info.title ?? null,
         updatedAt: info.updatedAt ?? null,
-        cwd: info.cwd,
+        cwd: info.cwd ? normalizeLocalPath(info.cwd, platform) : info.cwd,
       })),
       nextCursor: response.nextCursor ?? null,
     }

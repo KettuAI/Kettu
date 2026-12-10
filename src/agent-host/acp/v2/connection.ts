@@ -55,6 +55,7 @@ import {
 import { isAgyTokenRefreshFailure } from '../../antigravity-token'
 import type { AgentTransport } from '../../driver'
 import { t } from '../../i18n'
+import { normalizeLocalPath } from '../../paths'
 import { addTokenTotals, isStopReason, mergeConfig } from '../../session-updates'
 import { AcpMetrics } from '../acp-metrics'
 import type { Platform } from '@shared/platform'
@@ -1535,12 +1536,13 @@ export class AcpV2Connection implements AgentConnection {
         ...(cursor ? { cursor } : {}),
       }),
     )
+    const platform = this.hooks.platform ?? (process.platform as Platform)
     return {
       sessions: response.sessions.map((info) => ({
         sessionId: info.sessionId,
         title: info.title ?? null,
         updatedAt: info.updatedAt ?? null,
-        cwd: info.cwd,
+        cwd: info.cwd ? normalizeLocalPath(info.cwd, platform) : info.cwd,
       })),
       nextCursor: response.nextCursor ?? null,
     }

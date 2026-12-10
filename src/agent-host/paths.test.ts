@@ -2,7 +2,15 @@ import { mkdtemp, mkdir, realpath, rm, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { canonicalizePath, folderName, isAbsolutePath, isInside, pathKey, samePath } from './paths'
+import {
+  canonicalizePath,
+  folderName,
+  isAbsolutePath,
+  isInside,
+  normalizeLocalPath,
+  pathKey,
+  samePath,
+} from './paths'
 
 describe('canonicalizePath', () => {
   it('rejects relative paths before touching the file system', async () => {
@@ -62,6 +70,59 @@ describe('canonicalizePath', () => {
   })
 })
 
+describe('normalizeLocalPath', () => {
+  it('converts Windows URL pathnames and file URIs into native paths', () => {
+    expect(
+      normalizeLocalPath(
+        '/d%3A/projects/datago-frontend-repository-v2/apps/datago-twin-isotope-separation',
+        'win32',
+      ),
+    ).toBe('D:\\projects\\datago-frontend-repository-v2\\apps\\datago-twin-isotope-separation')
+    expect(normalizeLocalPath('/d%3a/projects/app/', 'win32')).toBe('D:\\projects\\app')
+    expect(normalizeLocalPath('/D:/projects/app', 'win32')).toBe('D:\\projects\\app')
+    expect(normalizeLocalPath('/d%3A', 'win32')).toBe('D:\\')
+    expect(normalizeLocalPath('/d%3A/', 'win32')).toBe('D:\\')
+    expect(normalizeLocalPath('/d%3A/projects/my%20app/%E4%B8%AD%E6%96%87', 'win32')).toBe(
+      'D:\\projects\\my app\\中文',
+    )
+    expect(normalizeLocalPath('/d%3A/projects/c#-app', 'win32')).toBe('D:\\projects\\c#-app')
+    expect(normalizeLocalPath('/d%3A/projects/50%25%20off', 'win32')).toBe('D:\\projects\\50% off')
+    expect(normalizeLocalPath('/d%3A/projects/100%done/bad%ZZ/%FF/%E0%A4%A', 'win32')).toBe(
+      'D:\\projects\\100%done\\bad%ZZ\\%FF\\%E0%A4%A',
+    )
+    expect(normalizeLocalPath('file:///d%3A/projects/my%20app/%E4%B8%AD%E6%96%87', 'win32')).toBe(
+      'D:\\projects\\my app\\中文',
+    )
+    expect(normalizeLocalPath('file://localhost/D:/projects/app/', 'win32')).toBe(
+      'D:\\projects\\app',
+    )
+    expect(normalizeLocalPath('file://server/share/my%20repo', 'win32')).toBe(
+      '\\\\server\\share\\my repo',
+    )
+    expect(normalizeLocalPath('file:///d%3A', 'win32')).toBe('D:\\')
+    expect(normalizeLocalPath('file:///', 'win32')).toBe('file:///')
+    expect(normalizeLocalPath('file://[invalid', 'win32')).toBe('file://[invalid')
+    expect(normalizeLocalPath('file://server/', 'win32')).toBe('file://server/')
+  })
+
+  it('keeps native Windows and POSIX paths untouched while decoding POSIX file URIs', () => {
+    expect(normalizeLocalPath('D:\\projects\\100%20real', 'win32')).toBe('D:\\projects\\100%20real')
+    expect(normalizeLocalPath('/Users/me/repo', 'darwin')).toBe('/Users/me/repo')
+    expect(normalizeLocalPath('/Users/me/100%20real', 'darwin')).toBe('/Users/me/100%20real')
+    expect(normalizeLocalPath('/d%3A/projects/app', 'darwin')).toBe('/d%3A/projects/app')
+    expect(normalizeLocalPath('/d%3A/projects/app', 'linux')).toBe('/d%3A/projects/app')
+    expect(normalizeLocalPath('/Users/me/repo', 'win32')).toBe('/Users/me/repo')
+    expect(normalizeLocalPath('file:///Users/me/my%20repo/%E4%B8%AD%E6%96%87/', 'darwin')).toBe(
+      '/Users/me/my repo/中文',
+    )
+    expect(normalizeLocalPath('file://localhost/home/me/bad%ZZ', 'linux')).toBe('/home/me/bad%ZZ')
+    expect(normalizeLocalPath('file://remote/Users/me/repo', 'darwin')).toBe(
+      'file://remote/Users/me/repo',
+    )
+    expect(normalizeLocalPath('', 'win32')).toBe('')
+  })
+})
+
 describe('pathKey and samePath', () => {
   it('compares Windows paths case-insensitively, including drives and UNC hosts', () => {
     expect(samePath('C:\\Users\\Me\\Repo', 'c:\\users\\me\\repo\\', 'win32')).toBe(true)
@@ -76,6 +137,45 @@ describe('pathKey and samePath', () => {
     expect(samePath('/Users/me/Repo', '/Users/me/repo', 'darwin')).toBe(false)
     expect(samePath('/home/me/repo', '/home/me/Repo', 'linux')).toBe(false)
     expect(pathKey('/', 'linux')).toBe('/')
+  })
+
+  it('matches Windows URL-pathname and file URI forms without altering native or POSIX paths', () => {
+    expect(
+      samePath(
+        '/d%3A/projects/datago-frontend-repository-v2/apps/datago-twin-isotope-separation',
+        'D:\\projects\\datago-frontend-repository-v2\\apps\\datago-twin-isotope-separation',
+        'win32',
+      ),
+    ).toBe(true)
+    expect(samePath('/d%3a/projects/app', 'D:\\projects\\app', 'win32')).toBe(true)
+    expect(samePath('/D:/projects/app', 'D:\\projects\\app', 'win32')).toBe(true)
+    expect(samePath('file:///d%3A/projects/app', 'D:\\projects\\app', 'win32')).toBe(true)
+    expect(samePath('file://localhost/D:/projects/app', 'D:\\projects\\app', 'win32')).toBe(true)
+    expect(
+      samePath('/d%3A/projects/my%20app/%E4%B8%AD%E6%96%87', 'D:\\projects\\my app\\中文', 'win32'),
+    ).toBe(true)
+    expect(
+      samePath(
+        'file:///d%3A/projects/my%20app/%E4%B8%AD%E6%96%87',
+        'D:\\projects\\my app\\中文',
+        'win32',
+      ),
+    ).toBe(true)
+    expect(samePath('file://server/share/my%20repo', '\\\\server\\share\\my repo', 'win32')).toBe(
+      true,
+    )
+    expect(samePath('/d%3A', 'D:\\', 'win32')).toBe(true)
+    expect(samePath('/d%3A/', 'D:\\', 'win32')).toBe(true)
+    // Malformed percent sequences decode valid runs and never throw.
+    expect(
+      samePath('/d%3A/projects/100%done/bad%ZZ', 'D:\\projects\\100%done\\bad%ZZ', 'win32'),
+    ).toBe(true)
+    expect(samePath('/d%3A/projects/50%25%20off', 'D:\\projects\\50% off', 'win32')).toBe(true)
+    // Native Windows and POSIX paths with literal `%20` are not decoded.
+    expect(samePath('D:\\projects\\100%20real', 'D:\\projects\\100 real', 'win32')).toBe(false)
+    expect(samePath('/Users/me/100%20real', '/Users/me/100 real', 'darwin')).toBe(false)
+    expect(samePath('/d%3A/projects/app', 'D:\\projects\\app', 'linux')).toBe(false)
+    expect(samePath('file:///Users/me/my%20repo', '/Users/me/my repo', 'darwin')).toBe(true)
   })
 })
 

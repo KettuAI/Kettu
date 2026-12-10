@@ -1072,6 +1072,59 @@ describe('ACP v2 connection end-to-end', () => {
 
     conn.close()
   })
+
+  it('normalizes Windows URL-pathname and file URI cwd values in ACP v2 session/list (#4987)', async () => {
+    const app = v2Agent({ name: 'agy-v2-win-list' })
+      .onRequest(v2Methods.agent.initialize, () => ({
+        protocolVersion: 2,
+        info: { name: 'antigravity', version: '2.0.0' },
+        capabilities: { session: {} },
+      }))
+      .onRequest(v2Methods.agent.session.list, () => ({
+        sessions: [
+          {
+            sessionId: 'v2-win',
+            title: 'Win URL pathname',
+            cwd: '/d%3A/projects/my%20app/%E4%B8%AD%E6%96%87',
+          },
+          {
+            sessionId: 'v2-uri',
+            title: 'Win file URI',
+            cwd: 'file:///D:/projects/app',
+          },
+          {
+            sessionId: 'v2-posix',
+            title: 'POSIX path',
+            cwd: '/Users/dev/repo',
+          },
+        ],
+      }))
+
+    const { hooks: winHooks } = makeHooks({ platform: 'win32' })
+    const winConn = AcpV2Connection.connect(inProcessTransport(app), winHooks)
+    const { hooks: macHooks } = makeHooks({ platform: 'darwin' })
+    const macConn = AcpV2Connection.connect(inProcessTransport(app), macHooks)
+    try {
+      await winConn.initialize('1.0.0')
+      const winPage = await winConn.listSessions(null, null)
+      expect(winPage.sessions.map((s) => ({ id: s.sessionId, cwd: s.cwd }))).toEqual([
+        { id: 'v2-win', cwd: 'D:\\projects\\my app\\中文' },
+        { id: 'v2-uri', cwd: 'D:\\projects\\app' },
+        { id: 'v2-posix', cwd: '/Users/dev/repo' },
+      ])
+
+      await macConn.initialize('1.0.0')
+      const macPage = await macConn.listSessions(null, null)
+      expect(macPage.sessions.map((s) => ({ id: s.sessionId, cwd: s.cwd }))).toEqual([
+        { id: 'v2-win', cwd: '/d%3A/projects/my%20app/%E4%B8%AD%E6%96%87' },
+        { id: 'v2-uri', cwd: '/D:/projects/app' },
+        { id: 'v2-posix', cwd: '/Users/dev/repo' },
+      ])
+    } finally {
+      winConn.close()
+      macConn.close()
+    }
+  })
 })
 
 describe('DualAcpConnection protocol negotiation', () => {
