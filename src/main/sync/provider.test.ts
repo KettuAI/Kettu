@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import type { Bot } from '@shared/bots'
+import {
+  CONFIG_SYNC_DOMAINS,
+  decodeSyncItemId,
+  encodeSyncItemId,
+  isValidSyncItemId,
+} from '@shared/config-sync'
 import type { MarketServer } from '@shared/marketplace'
 import type { InstalledKettuPlugin } from '@shared/plugins'
 import type { ModelProvider } from '@shared/providers'
@@ -728,5 +734,144 @@ describe('sync provider whitelist & sanitization', () => {
     expect(() =>
       assertSafeSecretsVaultItem({ kind: 'ssh_secret', nested: { masterKey: 'raw' } }),
     ).toThrow()
+  })
+
+  it('全 13 域导出的含冒号/斜杠/GitHub URL/Unicode/超长逻辑 itemId 经 encodeSyncItemId 后全部严格合法且载荷保留原始业务 ID', () => {
+    const githubSkillId = 'github:GaryLee271/agent-skills/skills/project-orchestration'
+    const longGithubPluginUrl = `https://github.com/KettuAI/${'super-long-plugin-repository-name-'.repeat(4)}demo`
+    const githubPlugin = makeSamplePlugin({
+      id: 'paaaaaaaaaaaa',
+      source: { kind: 'github', url: longGithubPluginUrl },
+      origin: longGithubPluginUrl,
+    })
+
+    const exported = exportPortableWorkspace(
+      {
+        settings: { general: { language: 'zh-CN' } },
+        themes: [{ id: 'nord', catalogVersion: '1.0.0' }],
+        skills: {
+          disabledBuiltinSkills: ['kettu-browser'],
+          refs: [
+            {
+              id: githubSkillId,
+              name: 'project-orchestration',
+              description: 'GitHub skill with slashes',
+              source: 'github',
+              origin:
+                'https://github.com/GaryLee271/agent-skills/tree/main/skills/project-orchestration',
+              version: '1.0.0',
+              agents: 'all',
+              on: true,
+            },
+          ],
+          custom: [
+            {
+              id: 'local:custom-中文..skill',
+              name: 'custom-cn',
+              description: 'Custom skill',
+              agents: 'all',
+              on: true,
+              files: [{ relativePath: 'SKILL.md', content: '# cn' }],
+            },
+          ],
+        },
+        mcp: {
+          kettuBuiltin: { off: [], disabledGroups: [], disabledTools: [] },
+          servers: [
+            {
+              id: 'io.example/remote:v2',
+              name: 'remote-v2',
+              title: 'Remote V2',
+              source: 'manual',
+              version: null,
+              on: true,
+              agents: 'all',
+              spec: {
+                type: 'http',
+                transport: 'streamable-http',
+                url: 'https://mcp.example.com/v2',
+                headers: [],
+              },
+            },
+          ],
+        },
+        workflows: [{ id: 'release..check 2', name: 'release', content: 'steps: []\n' }],
+        commandsRoles: [{ id: '部署 指南', kind: 'command', name: 'deploy', content: '# Deploy' }],
+        plugins: [makeSamplePlugin(), githubPlugin],
+        memories: [
+          {
+            kind: 'memory',
+            layer: 'project',
+            id: 'note-1',
+            projectKey: 'org/中文项目',
+            title: 'Note',
+            description: 'Desc',
+            body: 'Body',
+            source: { agentId: null, sessionId: null },
+            updatedAt: 1_700_000_000_000,
+          },
+        ],
+        secretsVault: {
+          pluginSecrets: {
+            [`github:${longGithubPluginUrl}`]: { token: 'secret-val' },
+          },
+          ownRelayKey: 'relay-key-123',
+        },
+        hostsNetwork: {
+          relayPrefs: { ownRelayEnabled: true },
+          hostAliases: [{ hostId: 'host:1/a', displayName: 'Dev Box' }],
+        },
+        tasksBoard: [
+          {
+            kind: 'project_meta',
+            key: 'github.com/KettuAI/Kettu',
+            name: 'Kettu',
+            pinnedAt: 1_700_000_000_000,
+          },
+        ],
+      },
+      {
+        optionalDomains: {
+          botPersonas: true,
+          routines: true,
+          sshBookmarks: true,
+          modelProviders: true,
+        },
+      },
+    )
+
+    // 校验所有集合域导出的每一个键编码后均满足云端/中继校验契约
+    for (const domain of CONFIG_SYNC_DOMAINS) {
+      if (domain === 'settings') continue
+      for (const logicalId of Object.keys(exported[domain])) {
+        const wireId = encodeSyncItemId(logicalId)
+        expect(isValidSyncItemId(wireId)).toBe(true)
+        expect(encodeSyncItemId(wireId)).toBe(wireId)
+      }
+    }
+
+    // GitHub Skill（含冒号与多层斜杠）可逆编码且载荷保留完整原始业务 id
+    const ghSkillKey = `ref:${githubSkillId}`
+    const ghSkillWire = encodeSyncItemId(ghSkillKey)
+    expect(isValidSyncItemId(ghSkillWire)).toBe(true)
+    expect(decodeSyncItemId(ghSkillWire)).toBe(ghSkillKey)
+    const ghSkillPayload = exported.skills[ghSkillKey]
+    expect(ghSkillPayload?.kind === 'ref' ? ghSkillPayload.id : null).toBe(githubSkillId)
+
+    // 超 128 字符 GitHub URL 插件走哈希截断，同时载荷保留完整 URL 与业务 id
+    const longPluginKey = `github:${longGithubPluginUrl}`
+    const longPluginWire = encodeSyncItemId(longPluginKey)
+    expect(isValidSyncItemId(longPluginWire)).toBe(true)
+    expect(longPluginWire.length).toBeLessThanOrEqual(128)
+    expect(exported.plugins[longPluginKey]?.id).toBe(longPluginKey)
+    expect(exported.plugins[longPluginKey]?.source).toEqual({
+      kind: 'github',
+      url: longGithubPluginUrl,
+    })
+
+    // 已有纯安全短键原样透传
+    expect(encodeSyncItemId('_builtin-disabled')).toBe('_builtin-disabled')
+    expect(encodeSyncItemId('_kettu-builtin')).toBe('_kettu-builtin')
+    expect(encodeSyncItemId('nord')).toBe('nord')
   })
 })

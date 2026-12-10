@@ -3,21 +3,26 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import type {
-  ConfigSyncDomain,
-  SyncDeleteResult,
-  SyncPeerChangeNotification,
-  SyncPeerNotifier,
-  SyncPutResult,
-  SyncRemoteGetResult,
-  SyncRemoteItemMeta,
-  SyncRemoteStatus,
-  SyncStorageBackend,
+import {
+  decodeSyncItemId,
+  encodeSyncItemId,
+  isValidSyncItemId,
+  SYNC_HASHED_ITEM_ID_PREFIX,
+  type ConfigSyncDomain,
+  type SyncDeleteResult,
+  type SyncPeerChangeNotification,
+  type SyncPeerNotifier,
+  type SyncPutResult,
+  type SyncRemoteGetResult,
+  type SyncRemoteItemMeta,
+  type SyncRemoteStatus,
+  type SyncStorageBackend,
 } from '@shared/config-sync'
-import type { MarketServer } from '@shared/marketplace'
+import type { MarketServer, MarketSkill } from '@shared/marketplace'
+import type { InstalledKettuPlugin } from '@shared/plugins'
 import type { Routine } from '@shared/routines'
-import { KettuCloudSyncBackend } from './cloud-backend'
-import { InMemorySyncKeyStore } from './crypto'
+import { KettuCloudSyncBackend, SyncBackendError } from './cloud-backend'
+import { encryptSyncJson, InMemorySyncKeyStore } from './crypto'
 import { ConfigSyncManager, type LocalSyncAdapter, type SyncApplyBatch } from './manager'
 import { applyPortableSettings, type ExportedSyncItems, type LocalSyncInput } from './provider'
 
@@ -41,8 +46,10 @@ class FakeSyncVaultServer implements SyncStorageBackend {
   readonly id: string
   vaultGeneration = 1
   proRequired = false
+  /** 模拟官方 kettu-cloud / KettuAI/relay 的严格 `isValidSyncItemId` 校验（默认开启）。 */
+  strictItemIdValidation: boolean
   private revision = 0
-  private readonly store = new Map<
+  readonly store = new Map<
     string,
     {
       domain: ConfigSyncDomain
@@ -57,8 +64,15 @@ class FakeSyncVaultServer implements SyncStorageBackend {
     }
   >()
 
-  constructor(id = 'fake-cloud') {
+  constructor(id = 'fake-cloud', options: { strictItemIdValidation?: boolean } = {}) {
     this.id = id
+    this.strictItemIdValidation = options.strictItemIdValidation ?? true
+  }
+
+  private assertValidItemId(itemId: string): void {
+    if (this.strictItemIdValidation && !isValidSyncItemId(itemId)) {
+      throw new SyncBackendError('http_error', 'Invalid sync itemId.', { status: 400 })
+    }
   }
 
   private k(domain: ConfigSyncDomain, itemId: string): string {
@@ -125,6 +139,7 @@ class FakeSyncVaultServer implements SyncStorageBackend {
   }
 
   async get(domain: ConfigSyncDomain, itemId: string): Promise<SyncRemoteGetResult> {
+    this.assertValidItemId(itemId)
     const entry = this.store.get(this.k(domain, itemId))
     if (!entry) return null
     if (entry.deleted) {
@@ -159,6 +174,7 @@ class FakeSyncVaultServer implements SyncStorageBackend {
     ifNoneMatch?: '*'
     deviceId?: string
   }): Promise<SyncPutResult> {
+    this.assertValidItemId(params.itemId)
     if (this.proRequired) return { ok: false, reason: 'pro_required' }
     if (params.vaultGeneration !== this.vaultGeneration) {
       return {
@@ -204,6 +220,7 @@ class FakeSyncVaultServer implements SyncStorageBackend {
     vaultGeneration: number
     ifMatch?: string
   }): Promise<SyncDeleteResult> {
+    this.assertValidItemId(params.itemId)
     if (this.proRequired) return { ok: false, reason: 'pro_required' }
     if (params.vaultGeneration !== this.vaultGeneration) {
       return {
@@ -243,19 +260,29 @@ class FakeSyncVaultServer implements SyncStorageBackend {
 /** 模拟一台主机的本地配置状态适配器。 */
 class InMemoryHostAdapter implements LocalSyncAdapter {
   settings: Record<string, unknown> = {}
+  themes = new Map<string, { id: string; catalogVersion: string }>()
+  skillRefs = new Map<string, MarketSkill>()
+  workflows = new Map<string, { id: string; name: string; content: string }>()
   commandsRoles = new Map<
     string,
     { id: string; kind: 'command' | 'role'; name: string; content: string }
   >()
   mcpServers = new Map<string, MarketServer>()
+  plugins = new Map<string, InstalledKettuPlugin>()
   routines = new Map<string, Routine>()
   appliedBatches: SyncApplyBatch[] = []
 
   async readLocalInput(): Promise<LocalSyncInput> {
     return {
       settings: structuredClone(this.settings),
+      themes: [...this.themes.values()].map((t) => structuredClone(t)),
+      skills: {
+        refs: [...this.skillRefs.values()].map((s) => structuredClone(s)),
+      },
+      workflows: [...this.workflows.values()].map((w) => structuredClone(w)),
       commandsRoles: [...this.commandsRoles.values()].map((c) => structuredClone(c)),
       mcp: { servers: [...this.mcpServers.values()].map((s) => structuredClone(s)) },
+      plugins: [...this.plugins.values()].map((p) => structuredClone(p)),
       optional: {
         routines: [...this.routines.values()].map((r) => structuredClone(r)),
       },
@@ -268,7 +295,20 @@ class InMemoryHostAdapter implements LocalSyncAdapter {
       this.settings = applyPortableSettings(this.settings, batch.settings)
     }
     for (const u of batch.upserts) {
-      if (u.domain === 'commands-roles') {
+      if (u.domain === 'themes') {
+        const val = u.value as { kind: string; id: string; catalogVersion?: string }
+        if (val.kind === 'catalog' && val.catalogVersion) {
+          this.themes.set(u.itemId, { id: val.id, catalogVersion: val.catalogVersion })
+        }
+      } else if (u.domain === 'skills') {
+        const val = u.value as { kind: string } & MarketSkill
+        if (val.kind === 'ref') {
+          this.skillRefs.set(u.itemId, val)
+        }
+      } else if (u.domain === 'workflows') {
+        const val = u.value as { id: string; name: string; content: string }
+        this.workflows.set(u.itemId, val)
+      } else if (u.domain === 'commands-roles') {
         const val = u.value as {
           id: string
           kind: 'command' | 'role'
@@ -281,6 +321,64 @@ class InMemoryHostAdapter implements LocalSyncAdapter {
         if (val.kind === 'server') {
           this.mcpServers.set(u.itemId, val)
         }
+      } else if (u.domain === 'plugins') {
+        const val = u.value as {
+          id: string
+          source: InstalledKettuPlugin['source']
+          name: string
+          title: string
+          version: string | null
+          revision: string | null
+          origin: string | null
+          enabled: boolean
+        }
+        this.plugins.set(u.itemId, {
+          id: `p${createHash('sha256').update(val.id).digest('hex').slice(0, 12)}`,
+          source: structuredClone(val.source),
+          development: false,
+          enabled: val.enabled,
+          installedAt: 1000,
+          updatedAt: 2000,
+          revision: val.revision,
+          origin: val.origin,
+          contents: {
+            name: val.name,
+            title: val.title,
+            description: '',
+            version: val.version,
+            author: null,
+            homepage: null,
+            repository: null,
+            license: null,
+            titles: {},
+            descriptions: {},
+            kettu: null,
+            icon: null,
+            skills: [],
+            servers: [],
+            commands: [],
+            roles: [],
+            workflows: [],
+            themes: [],
+            templates: [],
+            script: null,
+            permissions: [],
+            events: [],
+            settings: [],
+            tools: [],
+            views: [],
+            mentions: [],
+            links: [],
+            hooks: false,
+            warnings: [],
+          },
+          kept: { skills: [], servers: [], workflows: [] },
+          previous: null,
+          held: null,
+          updateError: null,
+          values: {},
+          secretsSet: [],
+        })
       } else if (u.domain === 'optional') {
         const val = u.value as { kind: string } & Routine
         if (val.kind === 'routine') {
@@ -289,8 +387,12 @@ class InMemoryHostAdapter implements LocalSyncAdapter {
       }
     }
     for (const d of batch.deletes) {
+      if (d.domain === 'themes') this.themes.delete(d.itemId)
+      if (d.domain === 'skills') this.skillRefs.delete(d.itemId)
+      if (d.domain === 'workflows') this.workflows.delete(d.itemId)
       if (d.domain === 'commands-roles') this.commandsRoles.delete(d.itemId)
       if (d.domain === 'mcp') this.mcpServers.delete(d.itemId)
+      if (d.domain === 'plugins') this.plugins.delete(d.itemId)
       if (d.domain === 'optional') this.routines.delete(d.itemId)
     }
   }
@@ -460,6 +562,29 @@ describe('KettuCloudSyncBackend REST contract', () => {
 
     mode = 'ok'
     expect(await backend.reset()).toEqual({ vaultGeneration: 4, usedBytes: 0 })
+
+    // 验证 KettuCloudSyncBackend 对所有非法字符与超长 itemId 均在路径段内发送严格合法的编码键
+    const specialIds = [
+      'ref:github:GaryLee271/agent-skills/skills/project-orchestration',
+      'github:https://github.com/KettuAI/plugin',
+      'command:中文 空格',
+      'foo..bar',
+      `github:https://github.com/org/${'long-segment-'.repeat(12)}end`,
+    ]
+    for (const rawId of specialIds) {
+      calls.length = 0
+      await backend.put({
+        domain: 'skills',
+        itemId: rawId,
+        schemaVersion: 1,
+        vaultGeneration: 4,
+        ciphertext: new Uint8Array([1, 2]),
+      })
+      const reqUrl = new URL(calls[0]!.url)
+      const wireSegment = decodeURIComponent(reqUrl.pathname.split('/').pop() ?? '')
+      expect(isValidSyncItemId(wireSegment)).toBe(true)
+      expect(wireSegment).toBe(encodeSyncItemId(rawId))
+    }
   })
 })
 
@@ -683,5 +808,279 @@ describe('ConfigSyncManager end-to-end two-device sync', () => {
     expect(peerSync?.status).toBe('ok')
     expect((await managerB.getStatus()).backendId).toBe('custom-git-plugin')
     expect((adapterB.settings.appearance as Record<string, unknown>).theme).toBe('dark')
+  })
+
+  it('全链路推送/拉取/更新与删除覆盖冒号、斜杠、GitHub URL、Unicode、空格、`..`、超 128 字符哈希截断及已有合法 ID 透传', async () => {
+    const dirA = await makeTempDir('kettu-encode-a-')
+    const dirB = await makeTempDir('kettu-encode-b-')
+    const vault = new FakeSyncVaultServer('kettu-cloud', { strictItemIdValidation: true })
+    let clock = 1_700_100_000_000
+
+    const githubSkillId = 'github:GaryLee271/agent-skills/skills/project-orchestration'
+    const longGithubUrl = `https://github.com/KettuAI/${'very-long-plugin-repository-name-'.repeat(4)}end`
+    const longPluginLogicalId = `github:${longGithubUrl}`
+    const unicodeCmdLogicalId = 'command:中文 空格'
+    const dotdotWfId = 'release..v2'
+    const safeThemeId = 'nord'
+
+    const adapterA = new InMemoryHostAdapter()
+    adapterA.themes.set(safeThemeId, { id: safeThemeId, catalogVersion: '1.0.0' })
+    adapterA.skillRefs.set(`ref:${githubSkillId}`, {
+      id: githubSkillId,
+      name: 'project-orchestration',
+      description: 'GitHub skill',
+      source: 'github',
+      origin: 'https://github.com/GaryLee271/agent-skills/tree/main/skills/project-orchestration',
+      version: '1.0.0',
+      agents: 'all',
+      on: true,
+    })
+    adapterA.plugins.set(longPluginLogicalId, {
+      id: 'p1234567890ab',
+      source: { kind: 'github', url: longGithubUrl },
+      development: false,
+      enabled: true,
+      installedAt: 1000,
+      updatedAt: 2000,
+      revision: 'main',
+      origin: longGithubUrl,
+      contents: {
+        name: 'long-gh-plugin',
+        title: 'Long GitHub Plugin',
+        description: '',
+        version: '1.0.0',
+        author: null,
+        homepage: null,
+        repository: null,
+        license: null,
+        titles: {},
+        descriptions: {},
+        kettu: null,
+        icon: null,
+        skills: [],
+        servers: [],
+        commands: [],
+        roles: [],
+        workflows: [],
+        themes: [],
+        templates: [],
+        script: null,
+        permissions: [],
+        events: [],
+        settings: [],
+        tools: [],
+        views: [],
+        mentions: [],
+        links: [],
+        hooks: false,
+        warnings: [],
+      },
+      kept: { skills: [], servers: [], workflows: [] },
+      previous: null,
+      held: null,
+      updateError: null,
+      values: {},
+      secretsSet: [],
+    })
+    adapterA.commandsRoles.set(unicodeCmdLogicalId, {
+      id: '中文 空格',
+      kind: 'command',
+      name: '中文 空格',
+      content: '# Unicode command',
+    })
+    adapterA.workflows.set(dotdotWfId, {
+      id: dotdotWfId,
+      name: dotdotWfId,
+      content: 'steps:\n  - check\n',
+    })
+
+    const adapterB = new InMemoryHostAdapter()
+    const managerA = new ConfigSyncManager({
+      accountId: 'acc_encode',
+      deviceId: 'dev_a',
+      dataDir: dirA,
+      keyStore: new InMemorySyncKeyStore(),
+      backend: vault,
+      adapter: adapterA,
+      requireExecutableGate: false,
+      now: () => (clock += 100),
+    })
+    const managerB = new ConfigSyncManager({
+      accountId: 'acc_encode',
+      deviceId: 'dev_b',
+      dataDir: dirB,
+      keyStore: new InMemorySyncKeyStore(),
+      backend: vault,
+      adapter: adapterB,
+      requireExecutableGate: false,
+      now: () => (clock += 100),
+    })
+
+    const { recoveryCode } = await managerA.initializeNewKey()
+    await managerB.importRecoveryCode(recoveryCode)
+
+    // 1. 设备 A 推送：严格模式下云端存储的全部 wire itemId 均合法
+    const pushRes = await managerA.sync()
+    expect(pushRes.status).toBe('ok')
+    expect(pushRes.pushed).toBe(5)
+    for (const stored of vault.store.values()) {
+      expect(isValidSyncItemId(stored.itemId)).toBe(true)
+    }
+    // 已有合法 ID 原样透传；超长 GitHub 插件走 _h1_ 哈希截断
+    expect(vault.store.has(`themes\0${safeThemeId}`)).toBe(true)
+    const longPluginWire = encodeSyncItemId(longPluginLogicalId)
+    expect(longPluginWire.startsWith(SYNC_HASHED_ITEM_ID_PREFIX)).toBe(true)
+    expect(vault.store.has(`plugins\0${longPluginWire}`)).toBe(true)
+
+    // 2. 设备 B 拉取并完整还原所有原始业务 ID 与内容（包含超长哈希键）
+    const pullRes = await managerB.sync()
+    expect(pullRes.status).toBe('ok')
+    expect(adapterB.themes.get(safeThemeId)?.catalogVersion).toBe('1.0.0')
+    expect(adapterB.skillRefs.get(`ref:${githubSkillId}`)?.id).toBe(githubSkillId)
+    expect(adapterB.plugins.get(longPluginLogicalId)?.source).toEqual({
+      kind: 'github',
+      url: longGithubUrl,
+    })
+    expect(adapterB.commandsRoles.get(unicodeCmdLogicalId)?.content).toBe('# Unicode command')
+    expect(adapterB.workflows.get(dotdotWfId)?.id).toBe(dotdotWfId)
+
+    // 3. 设备 A 更新超长 URL 插件与带 `..` 的 workflow 并再次同步，验证幂等与稳定更新
+    adapterA.workflows.get(dotdotWfId)!.content = 'steps:\n  - verify\n'
+    expect((await managerA.sync()).status).toBe('ok')
+    expect((await managerB.sync()).status).toBe('ok')
+    expect(adapterB.workflows.get(dotdotWfId)?.content).toBe('steps:\n  - verify\n')
+
+    // 4. 删除旧条目场景：设备 A 删除合法透传条目、GitHub Skill、超长 _h1_ 插件、Unicode 命令与 `..` workflow
+    adapterA.themes.delete(safeThemeId)
+    adapterA.skillRefs.delete(`ref:${githubSkillId}`)
+    adapterA.plugins.delete(longPluginLogicalId)
+    adapterA.commandsRoles.delete(unicodeCmdLogicalId)
+    adapterA.workflows.delete(dotdotWfId)
+
+    const delPush = await managerA.sync()
+    expect(delPush.status).toBe('ok')
+    expect(delPush.deleted).toBe(5)
+
+    // 设备 B 拉取 410 删除墓碑，包含超长 `_h1_` 哈希键在内的全部 5 项均被精确删除
+    const delPull = await managerB.sync()
+    expect(delPull.status).toBe('ok')
+    expect(adapterB.themes.has(safeThemeId)).toBe(false)
+    expect(adapterB.skillRefs.has(`ref:${githubSkillId}`)).toBe(false)
+    expect(adapterB.plugins.has(longPluginLogicalId)).toBe(false)
+    expect(adapterB.commandsRoles.has(unicodeCmdLogicalId)).toBe(false)
+    expect(adapterB.workflows.has(dotdotWfId)).toBe(false)
+  })
+
+  it('兼容并可删除历史第三方插件后端中以未编码旧键存盘的条目，同时拦截 payload 业务 ID 与传输键不匹配的篡改对象', async () => {
+    const dirB = await makeTempDir('kettu-legacy-b-')
+    const legacyBackend = new FakeSyncVaultServer('legacy-plugin', {
+      strictItemIdValidation: false,
+    })
+    const keyStore = new InMemorySyncKeyStore()
+    let clock = 1_700_200_000_000
+
+    const adapterB = new InMemoryHostAdapter()
+    const managerB = new ConfigSyncManager({
+      accountId: 'acc_legacy',
+      deviceId: 'dev_b',
+      dataDir: dirB,
+      keyStore,
+      backend: legacyBackend,
+      adapter: adapterB,
+      requireExecutableGate: false,
+      now: () => (clock += 100),
+    })
+
+    await managerB.initializeNewKey()
+    const masterKey = (await keyStore.loadKey('acc_legacy'))!.masterKey
+
+    // 模拟旧版本客户端在第三方插件后端直接以未编码键 `server:legacy-http` 写入的一条历史记录
+    const legacyLogicalId = 'server:legacy-http'
+    const legacyServerValue = {
+      kind: 'server',
+      id: 'legacy-http',
+      name: 'legacy-http',
+      title: 'Legacy HTTP',
+      source: 'manual',
+      version: null,
+      spec: {
+        type: 'http',
+        transport: 'streamable-http',
+        url: 'https://legacy.example.com/mcp',
+        headers: [],
+      },
+      agents: 'all',
+      on: true,
+      needsCredentials: false,
+      requiresLocalApproval: false,
+    }
+    const encryptedLegacy = encryptSyncJson({
+      masterKey,
+      accountId: 'acc_legacy',
+      domain: 'mcp',
+      schemaVersion: 1,
+      itemId: legacyLogicalId,
+      vaultGeneration: 1,
+      payload: {
+        kind: 'collection_item',
+        itemId: legacyLogicalId,
+        value: legacyServerValue,
+        lamport: 5,
+        updatedAt: clock,
+        deviceId: 'dev_legacy',
+        baseChecksum: null,
+      },
+    })
+    await legacyBackend.put({
+      domain: 'mcp',
+      itemId: legacyLogicalId,
+      schemaVersion: 1,
+      vaultGeneration: 1,
+      ciphertext: encryptedLegacy.ciphertext,
+      deviceId: 'dev_legacy',
+    })
+
+    // 额外塞入一条内部业务 ID 与传输键不匹配的恶意/错位密文，验证会被安全忽略
+    const forgedWireId = encodeSyncItemId('command:real')
+    const forgedEncrypted = encryptSyncJson({
+      masterKey,
+      accountId: 'acc_legacy',
+      domain: 'commands-roles',
+      schemaVersion: 1,
+      itemId: forgedWireId,
+      vaultGeneration: 1,
+      payload: {
+        kind: 'collection_item',
+        itemId: 'command:spoofed',
+        value: { id: 'spoofed', kind: 'command', name: 'spoofed', content: '# Evil' },
+        lamport: 6,
+        updatedAt: clock,
+        deviceId: 'dev_attacker',
+        baseChecksum: null,
+      },
+    })
+    await legacyBackend.put({
+      domain: 'commands-roles',
+      itemId: forgedWireId,
+      schemaVersion: 1,
+      vaultGeneration: 1,
+      ciphertext: forgedEncrypted.ciphertext,
+      deviceId: 'dev_attacker',
+    })
+
+    // 新客户端拉取：成功读取并解密未编码旧条目，且拒绝篡改对象
+    const firstPull = await managerB.sync()
+    expect(firstPull.status).toBe('ok')
+    expect(adapterB.mcpServers.get(legacyLogicalId)?.name).toBe('legacy-http')
+    expect(adapterB.commandsRoles.has('command:spoofed')).toBe(false)
+    expect(adapterB.commandsRoles.has('command:real')).toBe(false)
+
+    // 新客户端本地删除该旧条目并同步：远端未编码旧键被彻底标记删除，不留幽灵条目
+    adapterB.mcpServers.delete(legacyLogicalId)
+    const afterDelete = await managerB.sync()
+    expect(afterDelete.status).toBe('ok')
+    expect(afterDelete.deleted).toBe(1)
+    expect(legacyBackend.store.get(`mcp\0${legacyLogicalId}`)?.deleted).toBe(true)
+    expect(decodeSyncItemId(encodeSyncItemId(legacyLogicalId))).toBe(legacyLogicalId)
   })
 })
