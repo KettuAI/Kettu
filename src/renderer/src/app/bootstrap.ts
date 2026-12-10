@@ -267,6 +267,9 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
     case 'projects.changed':
       useProjectsStore.getState().setAll(event.projects, hostId)
       if (event.noProject) useProjectsStore.getState().setNoProject(hostId, event.noProject)
+      if (event.projectGroups !== undefined) {
+        useProjectsStore.getState().setProjectGroups(hostId, event.projectGroups)
+      }
       return
     case 'projects.deepScanProgress':
       receiveProjectDeepScanProgress(event.progress)

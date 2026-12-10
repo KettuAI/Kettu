@@ -2285,7 +2285,11 @@
     "nameTooLong": "Project name must be at most {{max}} characters",
     "repositoryOutsideProject": "Selected folder must be inside this project",
     "repositoryNotGit": "{{path}} is not a Git repository",
-    "tooManyRepositories": "A project can remember at most {{max}} nested repositories"
+    "tooManyRepositories": "A project can remember at most {{max}} nested repositories",
+    "groupNameEmpty": "Group name cannot be empty",
+    "groupNameTooLong": "Group name must be at most {{max}} characters",
+    "tooManyGroups": "You can create at most {{max}} project groups on this host",
+    "noGroup": "Project group not found"
   },
   "paths": {
     "alreadyExists": "A folder or file named \"{{name}}\" already exists here",

@@ -1106,6 +1106,57 @@ describe('createValidators', () => {
       ],
     })
     expect(update({ path: '/a', scripts: [] })).toEqual({ path: '/a', scripts: [] })
+    expect(update({ path: '/a', groupId: 'grp-1' })).toEqual({ path: '/a', groupId: 'grp-1' })
+    expect(update({ path: '/a', groupId: null })).toEqual({ path: '/a', groupId: null })
+    rejects(() => update({ path: '/a', groupId: '' }))
+    rejects(() => update({ path: '/a', groupId: 'bad id' }))
+    rejects(() => update({ path: '/a', groupId: 123 }))
+
+    expect(posix['projects.move']({ path: '/a', before: '/b', groupId: 'grp-1' })).toEqual({
+      path: '/a',
+      before: '/b',
+      groupId: 'grp-1',
+    })
+    expect(posix['projects.move']({ path: '/a', before: null, groupId: null })).toEqual({
+      path: '/a',
+      before: null,
+      groupId: null,
+    })
+    rejects(() => posix['projects.move']({ path: '/a', before: null, groupId: '' }))
+    rejects(() => posix['projects.move']({ path: '/a', before: null, groupId: 'bad id' }))
+
+    expect(posix['projects.groups'](undefined)).toBeUndefined()
+    expect(posix['projects.createGroup']({ name: '  AI Tools  ', extra: 1 })).toEqual({
+      name: 'AI Tools',
+    })
+    rejects(() => posix['projects.createGroup']({ name: '' }))
+    rejects(() => posix['projects.createGroup']({ name: '   ' }))
+    rejects(() => posix['projects.createGroup']({ name: 'a\0b' }))
+    rejects(() => posix['projects.createGroup']({ name: 'x'.repeat(101) }))
+
+    expect(posix['projects.renameGroup']({ id: 'grp-1', name: ' Games ' })).toEqual({
+      id: 'grp-1',
+      name: 'Games',
+    })
+    rejects(() => posix['projects.renameGroup']({ id: '', name: 'Games' }))
+    rejects(() => posix['projects.renameGroup']({ id: 'bad id', name: 'Games' }))
+    rejects(() => posix['projects.renameGroup']({ id: 'grp-1', name: '   ' }))
+
+    expect(posix['projects.deleteGroup']({ id: 'grp-1', extra: true })).toEqual({ id: 'grp-1' })
+    rejects(() => posix['projects.deleteGroup']({ id: '' }))
+    rejects(() => posix['projects.deleteGroup']({ id: 'bad id' }))
+
+    expect(posix['projects.reorderGroups']({ ids: ['g2', 'g1', 'g2'] })).toEqual({
+      ids: ['g2', 'g1'],
+    })
+    rejects(() => posix['projects.reorderGroups']({ ids: 'g1' }))
+    rejects(() => posix['projects.reorderGroups']({ ids: [''] }))
+    rejects(() => posix['projects.reorderGroups']({ ids: ['bad id'] }))
+    rejects(() =>
+      posix['projects.reorderGroups']({
+        ids: Array.from({ length: 101 }, (_, i) => `g-${i}`),
+      }),
+    )
     rejects(() => update({ path: '/a', scripts: 'pnpm dev' }))
     rejects(() => update({ path: '/a', scripts: [{ id: 'bad id', name: 'A', command: 'ls' }] }))
     rejects(() => update({ path: '/a', scripts: [{ id: 'a', name: 'A', command: 'ls\u202e' }] }))

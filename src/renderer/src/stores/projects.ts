@@ -6,11 +6,13 @@ import {
   type Project,
   type ProjectAddRepositoryResult,
   type ProjectDeepScanResult,
+  type ProjectGroup,
   type ProjectIcon,
   type ProjectScript,
   type SessionSortMode,
   type SessionSummary,
 } from '@shared/agent-host'
+import { dissolveProjectGroup, normalizeReorderedGroups } from '@shared/project-groups'
 import { errorMessage, host, hostAt } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 
@@ -20,6 +22,7 @@ export interface ProjectUpdatePatch {
   icon?: ProjectIcon | null
   ignoreRepositories?: string[]
   scripts?: ProjectScript[]
+  groupId?: string | null
 }
 
 /** All source folders associated with a project, primary folder first. */
@@ -108,6 +111,11 @@ interface ProjectsStore {
    * Each host's No project group by `noProjectKey`, once read; a host that cannot pin it has none.
    */
   noProjects: Record<string, NoProject>
+  /**
+   * Each host's named sidebar project groups by `noProjectKey`, once read; absent on older hosts
+   * that do not support project groups.
+   */
+  projectGroups: Record<string, ProjectGroup[]>
   /** Whether this computer's list came; another host's comes with its connection. */
   loaded: boolean
   /** Why this computer's list could not be read, until a later read succeeds. */
@@ -116,6 +124,8 @@ interface ProjectsStore {
   setAll(projects: Project[], hostId?: string | null): void
   /** Sets one host's No project group, or forgets it with `undefined`. */
   setNoProject(hostId: string | null, noProject: NoProject | undefined): void
+  /** Sets one host's named project groups, or forgets them with `undefined`. */
+  setProjectGroups(hostId: string | null, groups: ProjectGroup[] | undefined): void
   refresh(): Promise<void>
   add(path: string): Promise<Project>
   update(path: string, patch: ProjectUpdatePatch): Promise<Project>
@@ -126,8 +136,19 @@ interface ProjectsStore {
   archive(path: string): Promise<Project>
   unarchive(path: string): Promise<Project>
   remove(path: string): Promise<void>
-  /** Puts a project just before another of its host's, or last with null, as its host keeps it. */
-  move(path: string, before: string | null): Promise<void>
+  /**
+   * Puts a project just before another of its host's, or last with null, as its host keeps it.
+   * When `groupId` is given, atomically assigns (string) or clears (null) its project group.
+   */
+  move(path: string, before: string | null, groupId?: string | null): Promise<void>
+  /** Creates a new named project group on `hostId`. */
+  createGroup(hostId: string | null, name: string): Promise<ProjectGroup>
+  /** Renames an existing project group on `hostId`. */
+  renameGroup(hostId: string | null, id: string, name: string): Promise<ProjectGroup>
+  /** Dissolves a project group on `hostId` without removing or archiving any project inside it. */
+  deleteGroup(hostId: string | null, id: string): Promise<void>
+  /** Saves a new display order for `hostId`'s project groups. */
+  reorderGroups(hostId: string | null, ids: readonly string[]): Promise<void>
   /** Saves the user's custom order for pinned projects and No project groups on the local host. */
   setPinnedProjectOrder(order: readonly string[]): Promise<void>
   /** Updates how a project orders its sessions and tasks, optionally persisting a custom order. */
@@ -156,21 +177,55 @@ export function withHostProjects(
   return hostId === null ? [...replacing, ...others] : [...others, ...replacing]
 }
 
-/** `projects` with `path` put just before `before`, or after its host's last project with null. */
+/**
+ * `projects` with `path` put just before `before`, or after its host's last project with null,
+ * optionally assigning (`string`) or clearing (`null`) `groupId`.
+ */
 export function withProjectMoved(
   projects: readonly Project[],
   path: string,
   before: string | null,
+  groupId?: string | null,
 ): Project[] {
-  const project = projects.find((p) => p.path === path)
-  if (!project) return [...projects]
-  const rest = projects.filter((p) => p !== project)
+  const existing = projects.find((p) => p.path === path)
+  if (!existing) return [...projects]
+  let project = existing
+  if (groupId !== undefined) {
+    if (groupId === null) {
+      if (existing.groupId !== undefined) {
+        const copy = { ...existing }
+        delete copy.groupId
+        project = copy
+      }
+    } else if (existing.groupId !== groupId) {
+      project = { ...existing, groupId }
+    }
+  }
+  const rest = projects.filter((p) => p !== existing)
   const hostId = hostOfPath(path)
   const at = before
     ? rest.findIndex((p) => p.path === before)
     : rest.findLastIndex((p) => hostOfPath(p.path) === hostId) + 1
   rest.splice(at < 0 ? rest.length : at, 0, project)
   return rest
+}
+
+const EMPTY_PROJECT_GROUPS: ProjectGroup[] = []
+
+/** Returns `hostId`'s named project groups in display order, or an empty list if none exist. */
+export function hostProjectGroups(
+  projectGroups: Readonly<Record<string, ProjectGroup[]>>,
+  hostId: string | null,
+): ProjectGroup[] {
+  return projectGroups[noProjectKey(hostId)] ?? EMPTY_PROJECT_GROUPS
+}
+
+/** Whether `hostId` supports named sidebar project groups. */
+export function canManageProjectGroups(
+  projectGroups: Readonly<Record<string, ProjectGroup[]>>,
+  hostId: string | null,
+): boolean {
+  return projectGroups[noProjectKey(hostId)] !== undefined
 }
 
 /** The key of a host's No project group in `noProjects`, '' being this computer's. */
@@ -353,6 +408,7 @@ export function pinnedSessionOrder(
 export const useProjectsStore = create<ProjectsStore>()((set) => ({
   projects: [],
   noProjects: {},
+  projectGroups: {},
   loaded: false,
   error: null,
   setAll(projects, hostId = null) {
@@ -369,14 +425,25 @@ export const useProjectsStore = create<ProjectsStore>()((set) => ({
       return { noProjects }
     })
   },
+  setProjectGroups(hostId, groups) {
+    set((state) => {
+      const projectGroups = { ...state.projectGroups }
+      const key = noProjectKey(hostId)
+      if (groups) projectGroups[key] = groups
+      else delete projectGroups[key]
+      return { projectGroups }
+    })
+  },
   async refresh() {
     try {
-      const [projects, noProject] = await Promise.all([
+      const [projects, noProject, groups] = await Promise.all([
         host('projects.list', undefined),
         host('projects.noProject', undefined),
+        host('projects.groups', undefined).catch(() => undefined),
       ])
       useProjectsStore.getState().setAll(projects)
       useProjectsStore.getState().setNoProject(null, noProject)
+      if (groups !== undefined) useProjectsStore.getState().setProjectGroups(null, groups)
     } catch (error) {
       set({ error: errorMessage(error) })
       throw error
@@ -452,11 +519,15 @@ export const useProjectsStore = create<ProjectsStore>()((set) => ({
     set((state) => ({ projects: state.projects.filter((p) => p.path !== path) }))
     pruneRemotePinnedOrder(path)
   },
-  async move(path, before) {
-    const moved = withProjectMoved(useProjectsStore.getState().projects, path, before)
+  async move(path, before, groupId) {
+    const moved = withProjectMoved(useProjectsStore.getState().projects, path, before, groupId)
     set({ projects: moved })
     try {
-      await host('projects.move', { path, before })
+      await host('projects.move', {
+        path,
+        before,
+        ...(groupId !== undefined ? { groupId } : {}),
+      })
     } catch (error) {
       // Its host's list comes again unless another change already replaced this one.
       if (useProjectsStore.getState().projects === moved) {
@@ -464,6 +535,73 @@ export const useProjectsStore = create<ProjectsStore>()((set) => ({
         void hostAt(hostId, 'projects.list', undefined)
           .then((projects) => useProjectsStore.getState().setAll(projects, hostId))
           .catch(() => {})
+      }
+      throw error
+    }
+  },
+  async createGroup(hostId, name) {
+    const created = await hostAt(hostId, 'projects.createGroup', { name })
+    set((state) => {
+      const key = noProjectKey(hostId)
+      const current = state.projectGroups[key] ?? []
+      if (current.some((group) => group.id === created.id)) return {}
+      return {
+        projectGroups: {
+          ...state.projectGroups,
+          [key]: [...current, created].sort((a, b) => a.order - b.order),
+        },
+      }
+    })
+    return created
+  },
+  async renameGroup(hostId, id, name) {
+    const updated = await hostAt(hostId, 'projects.renameGroup', { id, name })
+    set((state) => {
+      const key = noProjectKey(hostId)
+      const current = state.projectGroups[key]
+      if (!current) return {}
+      return {
+        projectGroups: {
+          ...state.projectGroups,
+          [key]: current.map((group) => (group.id === updated.id ? updated : group)),
+        },
+      }
+    })
+    return updated
+  },
+  async deleteGroup(hostId, id) {
+    const key = noProjectKey(hostId)
+    const prevState = useProjectsStore.getState()
+    const hostGroups = prevState.projectGroups[key] ?? []
+    const hostProjects = prevState.projects.filter((project) => hostOfPath(project.path) === hostId)
+    const dissolved = dissolveProjectGroup(hostGroups, hostProjects, id)
+    const nextProjects = withHostProjects(prevState.projects, hostId, dissolved.projects)
+    const nextGroups = { ...prevState.projectGroups, [key]: dissolved.groups }
+    set({ projects: nextProjects, projectGroups: nextGroups })
+    try {
+      await hostAt(hostId, 'projects.deleteGroup', { id })
+    } catch (error) {
+      if (useProjectsStore.getState().projectGroups === nextGroups) {
+        set({ projects: prevState.projects, projectGroups: prevState.projectGroups })
+      }
+      throw error
+    }
+  },
+  async reorderGroups(hostId, ids) {
+    const key = noProjectKey(hostId)
+    const prevGroups = useProjectsStore.getState().projectGroups
+    const current = prevGroups[key] ?? []
+    const reordered = normalizeReorderedGroups(current, ids)
+    const optimistic = { ...prevGroups, [key]: reordered }
+    set({ projectGroups: optimistic })
+    try {
+      const saved = await hostAt(hostId, 'projects.reorderGroups', { ids: [...ids] })
+      set((state) => ({
+        projectGroups: { ...state.projectGroups, [key]: saved },
+      }))
+    } catch (error) {
+      if (useProjectsStore.getState().projectGroups === optimistic) {
+        set({ projectGroups: prevGroups })
       }
       throw error
     }

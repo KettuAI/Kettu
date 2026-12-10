@@ -127,6 +127,9 @@
       "unpin": "取消置顶项目",
       "pinNoProject": "置顶",
       "unpinNoProject": "取消置顶",
+      "moveToGroup": "移入分组",
+      "removeFromGroup": "移出分组",
+      "newGroup": "新建分组…",
       "sortBy": "排序方式",
       "openInTerminal": "在终端中打开",
       "showIn": "在{{name}}中显示",
@@ -307,6 +310,28 @@
       "moreClean_one": "+{{count}} 个无改动仓库",
       "moreClean_other": "+{{count}} 个无改动仓库",
       "clickToOpenGit": "点击仓库在 Git 面板打开"
+    }
+  },
+  "projectGroup": {
+    "createTitle": "新建项目分组",
+    "createAssignHint": "「{{project}}」将自动加入此分组。",
+    "nameLabel": "分组名称",
+    "namePlaceholder": "例如：AI 工具、游戏、模板",
+    "createConfirm": "创建",
+    "errorEmpty": "请输入分组名称。",
+    "errorTooLong": "分组名称最多 {{max}} 个字符。",
+    "dissolveTitle": "解散分组「{{name}}」？",
+    "dissolveBody_other": "组内的 {{count}} 个项目将移回主项目列表，不会删除或归档任何项目与会话。",
+    "dissolveConfirm": "解散分组",
+    "renameAria": "重命名项目分组",
+    "emptyHint": "将项目拖入此分组",
+    "dropToUngroup": "拖到此处移出分组",
+    "menu": {
+      "rename": "重命名",
+      "moveUp": "上移",
+      "moveDown": "下移",
+      "newGroup": "新建分组…",
+      "ungroup": "解散分组"
     }
   },
   "prs": {

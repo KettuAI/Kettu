@@ -133,6 +133,9 @@
       "unpin": "Unpin project",
       "pinNoProject": "Pin",
       "unpinNoProject": "Unpin",
+      "moveToGroup": "Move to group",
+      "removeFromGroup": "Remove from group",
+      "newGroup": "New group…",
       "sortBy": "Sort by",
       "openInTerminal": "Open in terminal",
       "showIn": "Show in {{name}}",
@@ -317,6 +320,29 @@
       "moreClean_one": "+{{count}} clean repository",
       "moreClean_other": "+{{count}} clean repositories",
       "clickToOpenGit": "Click a repo to open in Git"
+    }
+  },
+  "projectGroup": {
+    "createTitle": "New project group",
+    "createAssignHint": "“{{project}}” will be added to this group.",
+    "nameLabel": "Group name",
+    "namePlaceholder": "e.g. AI tools, Games, Templates",
+    "createConfirm": "Create",
+    "errorEmpty": "Enter a group name.",
+    "errorTooLong": "Group name must be at most {{max}} characters.",
+    "dissolveTitle": "Ungroup “{{name}}”?",
+    "dissolveBody_one": "The project inside will move back to the main list. No project or session is deleted.",
+    "dissolveBody_other": "All {{count}} projects inside will move back to the main list. No projects or sessions are deleted.",
+    "dissolveConfirm": "Ungroup",
+    "renameAria": "Rename project group",
+    "emptyHint": "Drag projects here",
+    "dropToUngroup": "Drop here to ungroup",
+    "menu": {
+      "rename": "Rename",
+      "moveUp": "Move up",
+      "moveDown": "Move down",
+      "newGroup": "New group…",
+      "ungroup": "Ungroup"
     }
   },
   "prs": {
