@@ -66,6 +66,7 @@ import {
   MAX_LINK_SITES,
   MAX_SESSION_TITLE_CONSTRAINTS_CHARS,
   NEW_SESSION_LISTS,
+  NEW_SESSION_WORKSPACES,
   ONBOARDING_STEPS,
   RUNNING_SENDS,
   SIDEBAR_PAGES,
@@ -680,6 +681,7 @@ const SECTION_FIELDS = {
   git: {
     backgroundFetch: isBoolean,
     worktreeRoot: isWorktreeRoot,
+    newSessionWorkspace: oneOf(...NEW_SESSION_WORKSPACES),
     autoFixMaxFailures: isAutoFixMaxFailures,
   },
   updates: {

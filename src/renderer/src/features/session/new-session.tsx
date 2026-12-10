@@ -31,6 +31,14 @@ import {
   type Workflow,
   type WireWorkflowEntry,
 } from '@shared/workflow'
+import {
+  isWorktreeEligible,
+  normalizeProjectNewSessionWorkspace,
+  resolveDesiredNewSessionWorkspace,
+  resolveNewSessionWorkspace,
+  shouldRememberWorkspaceChoice,
+  type WorkspaceWhere,
+} from '@shared/worktree-workspace'
 import { limitsForModel } from '@shared/plan-limits'
 import { startNewSession } from '@renderer/app/actions'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
@@ -62,7 +70,7 @@ import { NoDrag, TopBar } from '@renderer/features/shell/top-bar'
 import { usePane } from '@renderer/features/split/pane-context'
 import { useCloudOff } from '@renderer/lib/cloud'
 import { basename, limitPhrase, longAgo, resetTime } from '@renderer/lib/format'
-import { errorMessage, hostAt } from '@renderer/lib/host'
+import { errorMessage, host, hostAt } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { newestLimits } from '@renderer/lib/plan-readings'
 import { isMod } from '@renderer/lib/platform'
@@ -86,13 +94,13 @@ import {
   useAgentsStore,
   usePlanReadings,
 } from '@renderer/stores/agents'
-import { loadProjectRepositories, useGitStore } from '@renderer/stores/git'
+import { loadProjectRepositories, receiveGitStatus, useGitStore } from '@renderer/stores/git'
 import {
   isProjectRepository,
   needsRepositorySummaries,
   sameRepoPath,
 } from '@renderer/stores/project-repos'
-import { useHostDefaultAgent } from '@renderer/stores/host-scope'
+import { useHostDefaultAgent, useHostNewSessionWorkspace } from '@renderer/stores/host-scope'
 import { shownHosts, useOtherHosts } from '@renderer/stores/hosts'
 import {
   activeProjects,
@@ -105,7 +113,12 @@ import { useSettingsStore } from '@renderer/stores/settings'
 import { useKettuRoles } from '@renderer/stores/kettu-roles'
 import { useHostWorkflows, useWorkflowsStore } from '@renderer/stores/workflows'
 import { useTasksStore } from '@renderer/stores/tasks'
-import { branchHold, useWorktreeChoice, worktreeRequest } from '@renderer/stores/worktree-choice'
+import {
+  branchHold,
+  chooseWhere,
+  useWorktreeChoice,
+  worktreeRequest,
+} from '@renderer/stores/worktree-choice'
 import { refreshLimits } from '@renderer/stores/usage'
 import {
   chooseNewSessionHost,
@@ -520,7 +533,6 @@ function DraftComposer({
     [workingPath, multiRepoWorktree, selectedWorktreeRepos],
   )
   const worktreeBaseStatus = useWorktreeStatus(worktreeBaseRepo ?? '')
-  const canUseWorktree = !!gitStatus || (multiRepoWorktree && repoCandidates.length > 0)
   const plainProjectRoot =
     multiRepoWorktree &&
     !!project?.repositories?.some((repo) => repo.source === 'root' && !repo.git)
@@ -532,19 +544,6 @@ function DraftComposer({
     }
   }, [shouldLoadProjectRepos, project])
 
-  const whereWorktree = useWorktreeChoice((s) =>
-    workingPath ? s.where[workingPath] === 'worktree' : false,
-  )
-  const noWorktreeRepos =
-    canUseWorktree && multiRepoWorktree && whereWorktree && selectedWorktreeRepos.length === 0
-  const branchHeld = useWorktreeChoice((s) =>
-    canUseWorktree && workingPath && s.where[workingPath] === 'worktree'
-      ? branchHold(s, workingPath)
-      : null,
-  )
-  const templateError = useWorktreeChoice((s) =>
-    workingPath ? (s.templateError[workingPath] ?? null) : null,
-  )
   // A task runs in a project of its own host, never as a sub-session or with No project.
   const taskProject = !parent && !inScratch && project && !folderMissing ? project : null
   const taskPath = taskProject ? (workingPath ?? taskProject.path) : null
@@ -555,6 +554,58 @@ function DraftComposer({
   const draftStepPins = useWorkflowChoice((s) => s.stepPins)
   const aiPrefs = useWorkflowChoice((s) => s.aiPrefs)
   const workflowMode = workflowEnabled && !!taskPath && sessionMode === 'workflow'
+
+  const globalWorkspacePolicy = useHostNewSessionWorkspace(hostId)
+  const projectWorkspaceOverride = normalizeProjectNewSessionWorkspace(project?.worktreeDefault)
+  const manualWhere = useWorktreeChoice((s) =>
+    workingPath ? (s.manual[workingPath] ?? null) : null,
+  )
+  const rememberedWhere = useWorktreeChoice((s) =>
+    workingPath ? (s.remembered[workingPath] ?? null) : null,
+  )
+  const worktreeEligible = isWorktreeEligible({
+    noProject: inScratch,
+    isSubSession: !!parent,
+    workflowMode,
+    workingPath,
+    hasValidGitStatus: !!gitStatus,
+    multiRepoWorktree,
+    repoCandidateCount: repoCandidates.length,
+  })
+  const desiredWhere = resolveDesiredNewSessionWorkspace({
+    manualSelection: manualWhere,
+    projectOverride: projectWorkspaceOverride,
+    globalPolicy: globalWorkspacePolicy,
+    rememberedChoice: rememberedWhere,
+  })
+  const effectiveWhere = resolveNewSessionWorkspace({
+    eligible: worktreeEligible,
+    manualSelection: manualWhere,
+    projectOverride: projectWorkspaceOverride,
+    globalPolicy: globalWorkspacePolicy,
+    rememberedChoice: rememberedWhere,
+  })
+  const whereWorktree = effectiveWhere === 'worktree'
+  const handleChangeWhere = useCallback(
+    (next: WorkspaceWhere) => {
+      if (!workingPath) return
+      chooseWhere(workingPath, next, {
+        remember: shouldRememberWorkspaceChoice({
+          projectOverride: projectWorkspaceOverride,
+          globalPolicy: globalWorkspacePolicy,
+        }),
+      })
+    },
+    [workingPath, projectWorkspaceOverride, globalWorkspacePolicy],
+  )
+  const noWorktreeRepos =
+    worktreeEligible && multiRepoWorktree && whereWorktree && selectedWorktreeRepos.length === 0
+  const branchHeld = useWorktreeChoice((s) =>
+    worktreeEligible && workingPath && whereWorktree ? branchHold(s, workingPath) : null,
+  )
+  const templateError = useWorktreeChoice((s) =>
+    workingPath ? (s.templateError[workingPath] ?? null) : null,
+  )
   const selection = useMemo(
     () => (workflowMode ? resolveWorkflowSelection(storedSelection, workflows.entries) : null),
     [workflowMode, storedSelection, workflows.entries],
@@ -892,10 +943,44 @@ function DraftComposer({
           (ref) => ({ type: 'ref' as const, ref: { kind: 'plugin' as const, ...ref } }),
         ),
       ]
-      // A worktree chosen before the project's status is read is still a worktree.
+      let resolvedGitStatus = gitStatus
+      let resolvedEligible = worktreeEligible
+      // Avoid racing an unread git.status when the desired workspace is worktree: probe once so
+      // a valid Git repo still starts in a worktree while non-Git or unborn repos stay local.
+      if (
+        workingPath &&
+        !inScratch &&
+        !parent &&
+        !workflowMode &&
+        !resolvedEligible &&
+        !multiRepoWorktree &&
+        desiredWhere === 'worktree'
+      ) {
+        const knownStatus = useGitStore.getState().status[workingPath]
+        const knownNonGit =
+          project?.repositories !== undefined &&
+          !project.repositories.some((repo) => repo.git && !repo.missing)
+        if (knownStatus === undefined && !knownNonGit) {
+          const live = await host('git.status', { projectPath: workingPath }).catch(() => null)
+          if (live) {
+            receiveGitStatus(live)
+            if (live.repo && live.head.oid) {
+              resolvedGitStatus = live
+              resolvedEligible = true
+            }
+          }
+        }
+      }
+      const sendWhere = resolveNewSessionWorkspace({
+        eligible: resolvedEligible,
+        manualSelection: manualWhere,
+        projectOverride: projectWorkspaceOverride,
+        globalPolicy: globalWorkspacePolicy,
+        rememberedChoice: rememberedWhere,
+      })
       const resolvedBaseStatus =
         worktreeBaseRepo && sameRepoPath(worktreeBaseRepo, workingPath)
-          ? (gitStatus ?? worktreeBaseStatus)
+          ? (resolvedGitStatus ?? worktreeBaseStatus)
           : worktreeBaseStatus
       const defaultWorktreeBase = multiRepoWorktree
         ? resolveWorktreeBaseInfo({
@@ -903,13 +988,14 @@ function DraftComposer({
             status: resolvedBaseStatus,
             candidates: repoCandidates,
           }).current
-        : gitStatus
-          ? currentBase(gitStatus)
+        : resolvedGitStatus
+          ? currentBase(resolvedGitStatus)
           : null
       const worktree =
-        workingPath && !inScratch
+        workingPath && !inScratch && sendWhere === 'worktree'
           ? worktreeRequest(
               workingPath,
+              sendWhere,
               defaultWorktreeBase,
               multiRepoWorktree ? selectedWorktreeRepos : undefined,
               worktreeBaseRepo,
@@ -1377,10 +1463,12 @@ function DraftComposer({
                 />
                 {startingTask && gitStatus ? (
                   <TaskWorktreeTag base={currentBase(gitStatus)} />
-                ) : canUseWorktree && workingPath ? (
+                ) : worktreeEligible && workingPath ? (
                   <WorktreeMenu
                     projectPath={workingPath}
                     status={gitStatus}
+                    where={effectiveWhere}
+                    onChangeWhere={handleChangeWhere}
                     ownerProjectPath={project?.path}
                     multiRepo={multiRepoWorktree}
                     plainRoot={plainProjectRoot}
@@ -1444,12 +1532,12 @@ function DraftComposer({
         {startingTask && gitStatus ? (
           <TaskWorktreeNote base={currentBase(gitStatus)} />
         ) : (
-          !workflowMode &&
-          canUseWorktree &&
+          worktreeEligible &&
           workingPath && (
             <WorktreeNote
               projectPath={workingPath}
               status={gitStatus}
+              where={effectiveWhere}
               multiRepo={multiRepoWorktree}
               selectedRepoCount={selectedWorktreeRepos.length}
             />

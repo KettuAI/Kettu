@@ -144,6 +144,7 @@ import {
   GITHUB_LOGIN,
   GITHUB_PULL_REQUEST_URL,
   githubReferenceOf,
+  isProjectNewSessionWorkspace,
   isRepositoryName,
   isValidTagName,
   MAX_PUSH_TAGS,
@@ -1176,12 +1177,20 @@ function worktreeSettings(value: unknown, platform: Platform): ProjectWorktreeSe
       repositories = repositoryPaths(o, 'repositories', platform, true)
     }
   }
+  let defaultWorkspace: ProjectWorktreeSettings['defaultWorkspace']
+  if (o.defaultWorkspace !== undefined) {
+    if (!isProjectNewSessionWorkspace(o.defaultWorkspace)) {
+      throw invalidParams(t('validate.defaultWorkspace'), { field: 'defaultWorkspace' })
+    }
+    defaultWorkspace = o.defaultWorkspace
+  }
   return {
     branchTemplate: template,
     copy: [...new Set(copy)],
     setup,
     waitForSetup: flag(o, 'waitForSetup'),
     ...(repositories === undefined ? {} : { repositories }),
+    ...(defaultWorkspace === undefined ? {} : { defaultWorkspace }),
   }
 }
 

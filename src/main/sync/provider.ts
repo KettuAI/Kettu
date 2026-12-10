@@ -136,6 +136,7 @@ export const PORTABLE_SETTINGS_KEYS = [
   'terminal.fontFamily',
   'terminal.ctrlCopyPaste',
   'git.backgroundFetch',
+  'git.newSessionWorkspace',
   'git.autoFixMaxFailures',
   'browser.defaultEngine',
   'browser.isolateTabs',

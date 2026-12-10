@@ -856,6 +856,11 @@
   "worktreeSettings": {
     "title": "Worktree settings for {{project}}",
     "description": "How Kettu names and prepares the worktrees of new sessions in this project.",
+    "defaultWorkspace": "Default for new sessions",
+    "defaultWorkspaceHint": "Override the global workspace default for this project. Switching in New session still applies to that send.",
+    "defaultWorkspaceInherit": "Follow global",
+    "defaultWorkspaceLocal": "Local",
+    "defaultWorkspaceWorktree": "New worktree",
     "branch": "Branch name",
     "branchHint": "{slug} is a few words from the first message, {type} the kind of change and {issue} an issue number. The default is kettu/{slug}.",
     "copy": "Files to copy",

@@ -2339,6 +2339,7 @@
     "textTooLarge": "text is larger than 1 MiB",
     "artifactTitle": "title must be 1 to {{max}} characters, not blank",
     "branchTemplate": "branchTemplate must be a string of at most {{max}} characters",
+    "defaultWorkspace": "defaultWorkspace must be inherit, local, or worktree",
     "copyCount": "copy must be a list of at most {{max}} paths",
     "copyPaths": "copy must list paths",
     "copyEntry": "copy: {{entry}} {{reason}}",

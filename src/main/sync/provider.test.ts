@@ -146,6 +146,7 @@ describe('sync provider whitelist & sanitization', () => {
       git: {
         backgroundFetch: true,
         worktreeRoot: '/Users/alice/worktrees',
+        newSessionWorkspace: 'worktree',
         autoFixMaxFailures: 3,
       },
       startModes: {
@@ -178,6 +179,7 @@ describe('sync provider whitelist & sanitization', () => {
     expect(portable['appearance.zoom']).toBe(1.1)
     expect(portable['terminal.fontSize']).toBe(13)
     expect(portable['git.backgroundFetch']).toBe(true)
+    expect(portable['git.newSessionWorkspace']).toBe('worktree')
     expect(portable['startModes']).toEqual({ 'claude-code': 'plan' })
     expect(portable['workflow.customModels']).toEqual({ codex: ['custom-model-1'] })
     expect(portable['workflow.customModelTiers']).toEqual({ 'codex:custom-model-1': 'strong' })
@@ -206,13 +208,14 @@ describe('sync provider whitelist & sanitization', () => {
     const targetMachine = {
       general: { scratchRoot: '/home/bob/scratch' },
       appearance: { theme: 'light', colorTheme: 'kettu' },
-      git: { worktreeRoot: '/home/bob/wt', backgroundFetch: false },
+      git: { worktreeRoot: '/home/bob/wt', backgroundFetch: false, newSessionWorkspace: 'local' },
       terminal: { shellPath: '/usr/bin/fish', fontSize: 12 },
     }
     const merged = applyPortableSettings(targetMachine, portable)
     expect(merged.general.scratchRoot).toBe('/home/bob/scratch')
     expect(merged.appearance.theme).toBe('dark')
     expect(merged.git.worktreeRoot).toBe('/home/bob/wt')
+    expect(merged.git.newSessionWorkspace).toBe('worktree')
     expect(merged.terminal.shellPath).toBe('/usr/bin/fish')
     expect(merged.terminal.fontSize).toBe(13)
   })

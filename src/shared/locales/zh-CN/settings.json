@@ -706,6 +706,17 @@
       "name": "在后台抓取",
       "description": "每 5 分钟一次，让领先和落后的提交数保持最新。"
     },
+    "newSessionWorkspace": {
+      "name": "新建项目会话默认工作区",
+      "description": "在 Git 仓库中新建项目会话时的默认工作方式。非 Git 目录和无提交的空仓库始终使用本地目录，单个项目可在「工作树设置」中单独覆盖。",
+      "keywords": "工作树 worktree 本地 默认 新建会话 工作区 记住上次选择 git",
+      "local": "本地文件夹",
+      "localHint": "始终在项目文件夹中新建会话；临时切到工作树仅对当次发送生效。",
+      "worktree": "新工作树",
+      "worktreeHint": "支持时始终新建工作树；临时切回本地仅对当次发送生效。",
+      "remember": "记住各项目上次选择",
+      "rememberHint": "沿用每个项目上次的选择；未记录过的项目默认使用本地文件夹。"
+    },
     "worktreeRoot": {
       "name": "工作树存放位置",
       "description": "这台电脑上会话的新工作树放在哪里。",
