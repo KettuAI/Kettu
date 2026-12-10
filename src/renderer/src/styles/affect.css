@@ -10592,13 +10592,16 @@ body[data-composer-menu-open] .kettu-toasts {
   font-size: 12px;
   font-weight: 500;
   line-height: 16px;
-  color: var(--primary-foreground);
+  color: var(--link);
   white-space: nowrap;
   cursor: pointer;
-  transition: background-color var(--duration-fast);
+  transition:
+    background-color var(--duration-fast),
+    color var(--duration-fast);
 }
 .kettu-ctx__details-toggle:hover {
   background: var(--primary-from);
+  color: var(--primary-foreground);
 }
 .kettu-ctx__details-toggle:focus-visible {
   outline: 1.5px solid var(--focus-ring-color);
@@ -10937,12 +10940,15 @@ button.kettu-ctx__part-row:focus-visible {
   font-size: 12px;
   font-weight: 500;
   line-height: 20px;
-  color: var(--primary-foreground);
+  color: var(--link);
   cursor: pointer;
-  transition: background-color var(--duration-fast);
+  transition:
+    background-color var(--duration-fast),
+    color var(--duration-fast);
 }
 .kettu-ctx__mcp-manage:hover {
   background: var(--primary-from);
+  color: var(--primary-foreground);
 }
 .kettu-ctx__mcp-act {
   display: inline-flex;
@@ -11473,7 +11479,7 @@ button.kettu-ctx__part-row:focus-visible {
   height: 17px;
   padding: 0 6px;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--control-on) 15%, transparent);
+  background: var(--primary-from);
   font-size: 10px;
   font-weight: 600;
   line-height: 17px;
@@ -15035,12 +15041,15 @@ body[data-sidebar-sorting] .kettu-bot-row :is(.kettu-bot-row__head, .kettu-bot-r
   font-size: 12px;
   font-weight: 500;
   line-height: 20px;
-  color: var(--primary-foreground);
+  color: var(--link);
   cursor: pointer;
-  transition: background-color 120ms ease;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
 }
 .kettu-sd .k-agy-link-btn:hover:not(:disabled) {
-  background: var(--accent-soft);
+  background: var(--bg-hover);
+  color: var(--link-hover);
 }
 .kettu-sd .k-agy-link-btn:disabled {
   opacity: 0.45;
@@ -15300,7 +15309,7 @@ body[data-sidebar-sorting] .kettu-bot-row :is(.kettu-bot-row__head, .kettu-bot-r
   line-height: 15px;
   font-weight: 600;
   letter-spacing: 0.04em;
-  color: var(--primary-foreground);
+  color: var(--link);
   text-transform: uppercase;
 }
 .kettu-sd .k-agy-guide[data-done='true'] .k-agy-guide__kicker {
@@ -15392,9 +15401,17 @@ body[data-sidebar-sorting] .kettu-bot-row :is(.kettu-bot-row__head, .kettu-bot-r
   background: var(--bg-subtle);
   box-shadow: inset 0 0 0 0.5px var(--line-strong);
 }
-.kettu-sd .k-agy-aux-btn[data-open='true'] {
-  background: var(--accent-soft);
+.kettu-sd .k-agy-aux-btn[data-open='true'],
+.kettu-sd .k-agy-aux-btn[data-open='true']:hover:not(:disabled) {
+  background: var(--primary-from);
   color: var(--primary-foreground);
+}
+.kettu-sd .k-agy-aux-btn[data-open='true']:hover:not(:disabled) {
+  background: var(--primary-hover-from);
+}
+.kettu-sd .k-agy-aux-btn[data-open='true'] .ui-buttonc__icon,
+.kettu-sd .k-agy-aux-btn[data-open='true']:hover:not(:disabled) .ui-buttonc__icon {
+  color: currentColor;
 }
 .kettu-sd .k-agy-skel-box {
   display: flex;
