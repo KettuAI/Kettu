@@ -12,7 +12,12 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { SessionSummary } from '@shared/agent-host'
-import type { PullRequest, SessionWorktree } from '@shared/git'
+import {
+  isMergeRequest,
+  pullRequestNumberPrefix,
+  type PullRequest,
+  type SessionWorktree,
+} from '@shared/git'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
@@ -384,6 +389,8 @@ export function SessionHeaderOverflow({
                 }
 
                 if (id === 'pr' && pr) {
+                  const mr = isMergeRequest(pr)
+                  const prefix = pullRequestNumberPrefix(pr)
                   const stateText = prStateText(pr.state)
                   return (
                     <a
@@ -394,16 +401,22 @@ export function SessionHeaderOverflow({
                       onClick={closeAll}
                     >
                       <span className="ks-overflow-row__icon">
-                        <PrIcon state={pr.state} size={14} />
+                        <PrIcon state={pr.state} kind={mr ? 'mr' : 'pr'} size={14} />
                       </span>
                       <span className="ks-overflow-row__main">
                         <span className="ks-overflow-row__label">
-                          {tg('status.pullRequestState', { number: pr.number, state: stateText })}
+                          {tg(mr ? 'status.mergeRequestState' : 'status.pullRequestState', {
+                            number: pr.number,
+                            state: stateText,
+                          })}
                         </span>
                         <span className="ks-overflow-row__sub">{pr.title}</span>
                       </span>
                       <span className="ks-overflow-row__end tabular">
-                        <span>#{pr.number}</span>
+                        <span>
+                          {prefix}
+                          {pr.number}
+                        </span>
                         <Icon icon={ArrowUpRight01Icon} size={12} />
                       </span>
                     </a>

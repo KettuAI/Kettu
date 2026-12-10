@@ -49,6 +49,7 @@ import {
   viewArgs,
 } from './github'
 import { isNoPullRequestMessage, parseGhAccount, parseGhVersion, parseGitVersion } from './parse'
+import { probeGlab } from './glab'
 
 /** A failure has `message` for the user's language and `log` in English. */
 export type GhOutcome<T> =
@@ -508,9 +509,10 @@ export async function probeToolsDetailed(
   cwd: string,
   previous?: GitTools | null,
 ): Promise<ToolsProbeResult> {
-  const [gitVersion, ghVersion] = await Promise.all([
+  const [gitVersion, ghVersion, glab] = await Promise.all([
     exec('git', ['--version'], { cwd, timeoutMs: GIT_TIMEOUT_MS }),
     exec('gh', ['--version'], { cwd, timeoutMs: GH_TIMEOUT_MS }),
+    probeGlab(exec, cwd, previous?.glab ?? null),
   ])
   const git: GitTools['git'] = {
     found: gitVersion.failure !== 'not-found',
@@ -518,7 +520,7 @@ export async function probeToolsDetailed(
   }
   if (ghVersion.failure === 'not-found') {
     return {
-      tools: { git, gh: { state: 'not-installed', version: null, account: null } },
+      tools: { git, gh: { state: 'not-installed', version: null, account: null }, glab },
       transient: false,
     }
   }
@@ -526,7 +528,7 @@ export async function probeToolsDetailed(
   let auth = await exec('gh', AUTH_STATUS_JSON_ARGS, { cwd, timeoutMs: GH_TIMEOUT_MS })
   if (auth.failure === 'not-found') {
     return {
-      tools: { git, gh: { state: 'not-installed', version: null, account: null } },
+      tools: { git, gh: { state: 'not-installed', version: null, account: null }, glab },
       transient: false,
     }
   }
@@ -535,7 +537,7 @@ export async function probeToolsDetailed(
     auth = await exec('gh', AUTH_STATUS_ARGS, { cwd, timeoutMs: GH_TIMEOUT_MS })
     if (auth.failure === 'not-found') {
       return {
-        tools: { git, gh: { state: 'not-installed', version: null, account: null } },
+        tools: { git, gh: { state: 'not-installed', version: null, account: null }, glab },
         transient: false,
       }
     }
@@ -544,13 +546,13 @@ export async function probeToolsDetailed(
   const classified = classifyGhAuthStatus(auth)
   if (classified.kind === 'ready') {
     return {
-      tools: { git, gh: { state: 'ready', version, account: classified.account } },
+      tools: { git, gh: { state: 'ready', version, account: classified.account }, glab },
       transient: false,
     }
   }
   if (classified.kind === 'signed-out') {
     return {
-      tools: { git, gh: { state: 'signed-out', version, account: null } },
+      tools: { git, gh: { state: 'signed-out', version, account: null }, glab },
       transient: false,
     }
   }
@@ -562,7 +564,7 @@ export async function probeToolsDetailed(
     const token = await exec('gh', AUTH_TOKEN_ARGS, { cwd, timeoutMs: AUTH_TOKEN_TIMEOUT_MS })
     if (token.failure === 'not-found') {
       return {
-        tools: { git, gh: { state: 'not-installed', version: null, account: null } },
+        tools: { git, gh: { state: 'not-installed', version: null, account: null }, glab },
         transient: false,
       }
     }
@@ -572,7 +574,7 @@ export async function probeToolsDetailed(
       MISSING_LOCAL_TOKEN.test(`${token.stderr}\n${token.stdout}`)
     ) {
       return {
-        tools: { git, gh: { state: 'signed-out', version, account: null } },
+        tools: { git, gh: { state: 'signed-out', version, account: null }, glab },
         transient: false,
       }
     }
@@ -586,6 +588,7 @@ export async function probeToolsDetailed(
         version: version ?? preserved?.version ?? null,
         account: classified.account ?? preserved?.account ?? null,
       },
+      glab,
     },
     transient: true,
   }

@@ -7,7 +7,9 @@ import type {
 import {
   classifyReferenceErrorMessage,
   GITHUB_LOGIN,
+  gitlabHostKey,
   isReferenceErrorKind,
+  type GitLabRepository,
   type GitOperation,
   type GitStatus,
   type GitHubReference,
@@ -261,6 +263,27 @@ export function ghStateOf(
   hostId: string | null,
 ): GitTools['gh']['state'] | null {
   return hostGitOf(s, hostId).tools?.gh.state ?? null
+}
+
+/**
+ * The GitLab CLI (`glab`) state on `hostId` for a specific GitLab instance, or null before
+ * tool detection completes (or on older hosts that do not report `glab`).
+ */
+export function glabStateOf(
+  s: Pick<GitStore, 'byHost'>,
+  hostId: string | null,
+  gitlab: GitLabRepository | null | undefined,
+): GitTools['gh']['state'] | null {
+  const glab = hostGitOf(s, hostId).tools?.glab
+  if (!glab) return null
+  if (glab.state === 'not-installed') return 'not-installed'
+  if (gitlab && glab.hosts) {
+    const byGlabHost = glab.hosts[gitlabHostKey(gitlab)]
+    if (byGlabHost) return byGlabHost.state
+    const byHost = glab.hosts[gitlab.host.toLowerCase()]
+    if (byHost) return byHost.state
+  }
+  return glab.state
 }
 
 /** A cached pull request on `hostId` by URL (following issue-to-PR aliases). */

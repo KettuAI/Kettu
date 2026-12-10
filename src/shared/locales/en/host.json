@@ -722,7 +722,8 @@
       "cwdMissing": "working directory does not exist",
       "exitCode": "exited with code {{code}}",
       "command": "{{command}}: {{detail}}",
-      "ghNotJson": "gh printed output that is not JSON"
+      "ghNotJson": "gh printed output that is not JSON",
+      "glabNotJson": "glab printed output that is not JSON"
     },
     "unusableRemote": "Unusable remote name: {{remote}}",
     "unusableBranch": "Unusable branch name: {{branch}}",
@@ -738,9 +739,12 @@
     "unexpected": {
       "pullRequestObject": "Unexpected gh output: not a pull request object",
       "pullRequestUrl": "Unexpected pull request URL: {{url}}",
+      "mergeRequestObject": "Unexpected glab output: not a merge request object",
+      "mergeRequestUrl": "Unexpected merge request URL: {{url}}",
       "issue": "Unexpected gh output: not an issue",
       "stack": "Unexpected gh output: not a pull request stack",
       "pullRequestList": "Unexpected gh output: not a pull request list",
+      "mergeRequestList": "Unexpected glab output: not a merge request list",
       "revList": "Unexpected rev-list count output: {{output}}",
       "show": "Unexpected git show output for {{oid}}"
     }

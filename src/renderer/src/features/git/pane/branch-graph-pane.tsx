@@ -25,6 +25,8 @@ import {
 import { useTranslation } from 'react-i18next'
 import {
   GIT_GRAPH_DEFAULT_LIMIT,
+  remoteCommitUrl,
+  remoteHostOf,
   type BranchGraphCommit,
   type BranchGraphPage,
   type BranchGraphRef,
@@ -1361,7 +1363,8 @@ const CommitInspector = memo(function CommitInspector({
   const activeStatus: GitStatus | undefined = status?.repo ? status : undefined
   const details = useCommit(projectPath, commit.oid, true)
   const [manualExpanded, setManualExpanded] = useState<ReadonlySet<string> | null>(null)
-  const github = activeStatus?.remote?.github ?? null
+  const remoteHost = remoteHostOf(activeStatus?.remote)
+  const commitUrl = remoteCommitUrl(activeStatus?.remote, commit.oid)
 
   const files = details.data?.files ?? null
   const parents = details.data?.parents ?? commit.parents
@@ -1401,23 +1404,30 @@ const CommitInspector = memo(function CommitInspector({
         </span>
         <CopyButton text={commit.oid} label={t('timeline.copyId')} />
         <span className="flex-1" />
-        {github && (
+        {remoteHost && commitUrl && (
           <Tooltip>
             <TooltipTrigger
               render={
                 <a
-                  {...sessionLinkProps(
-                    `https://github.com/${github.owner}/${github.repo}/commit/${commit.oid}`,
-                    sessionId,
+                  {...sessionLinkProps(commitUrl, sessionId)}
+                  aria-label={t(
+                    remoteHost.provider === 'gitlab'
+                      ? 'timeline.openOnGitLab'
+                      : 'timeline.openOnGitHub',
                   )}
-                  aria-label={t('timeline.openOnGitHub')}
                   className="inline-flex size-6 items-center justify-center rounded-md text-tertiary outline-none hover:bg-hover hover:text-primary focus-ring"
                 />
               }
             >
               <Glyph icon={LinkSquare02Icon} size={13} />
             </TooltipTrigger>
-            <TooltipContent>{t('timeline.openOnGitHub')}</TooltipContent>
+            <TooltipContent>
+              {t(
+                remoteHost.provider === 'gitlab'
+                  ? 'timeline.openOnGitLab'
+                  : 'timeline.openOnGitHub',
+              )}
+            </TooltipContent>
           </Tooltip>
         )}
         <Tooltip>

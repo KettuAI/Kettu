@@ -14,7 +14,13 @@ import {
   Upload04Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type { ChangedFile, GitStatus, GitTools, PullRequest } from '@shared/git'
+import {
+  remoteHostOf,
+  type ChangedFile,
+  type GitStatus,
+  type GitTools,
+  type PullRequest,
+} from '@shared/git'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -160,7 +166,7 @@ export function PaneTools({ status }: { status: GitStatus }) {
   const sessionId = useLinkSessionId()
   const failed = useGitStore((s) => s.failed[status.projectPath] ?? null)
   const name = branchName(status)
-  const github = status.remote?.github
+  const remoteHost = remoteHostOf(status.remote)
   return (
     <>
       <FetchButton status={status} />
@@ -189,19 +195,14 @@ export function PaneTools({ status }: { status: GitStatus }) {
             <Glyph icon={Copy01Icon} />
             {t('pane.copyBranch')}
           </DropdownMenuItem>
-          {github && (
-            <DropdownMenuItem
-              render={
-                <a
-                  {...sessionLinkProps(
-                    `https://github.com/${github.owner}/${github.repo}`,
-                    sessionId,
-                  )}
-                />
-              }
-            >
+          {remoteHost && (
+            <DropdownMenuItem render={<a {...sessionLinkProps(remoteHost.webUrl, sessionId)} />}>
               <Glyph icon={LinkSquare02Icon} />
-              {t('pane.openRepository')}
+              {t(
+                remoteHost.provider === 'gitlab'
+                  ? 'pane.openRepositoryGitLab'
+                  : 'pane.openRepository',
+              )}
             </DropdownMenuItem>
           )}
           {failed && (

@@ -2,6 +2,7 @@
   "status": {
     "repository": "仓库",
     "pullRequestState": "PR #{{number}} · {{state}}",
+    "mergeRequestState": "MR !{{number}} · {{state}}",
     "detachedAt": "HEAD 已分离于 {{ref}}",
     "branch": "分支 {{name}}",
     "noCommits": "尚无提交",
@@ -56,7 +57,17 @@
       "changesRequested": "请求更改",
       "reviewRequired": "需要审查"
     },
-    "openOnGitHub": "在 GitHub 上打开"
+    "openOnGitHub": "在 GitHub 上打开",
+    "openOnGitLab": "在 GitLab 上打开"
+  },
+  "mr": {
+    "icon": {
+      "none": "MR",
+      "open": "MR 已打开",
+      "draft": "MR 草稿",
+      "merged": "MR 已合并",
+      "closed": "MR 已关闭"
+    }
   },
   "prCard": {
     "opened": "{{when}}打开",
@@ -133,13 +144,15 @@
     "more": "更多",
     "copyBranch": "复制分支名",
     "openRepository": "在 GitHub 上打开仓库",
+    "openRepositoryGitLab": "在 GitLab 上打开仓库",
     "notRepoTitle": "不是 Git 仓库",
     "notRepoText": "在这个文件夹里初始化 Git 后，这里会显示它的更改、提交和 PR。",
     "stale": "刚才没能刷新，下面是上一次读到的状态。",
     "tab": {
       "changes": "更改",
       "commits": "提交",
-      "pr": "PR"
+      "pr": "PR",
+      "mr": "MR"
     },
     "sync": {
       "notPublished": "这个分支还不在 {{remote}} 上。",
@@ -194,7 +207,7 @@
       "pushed": "已推送"
     },
     "pr": {
-      "notGitHub": "这个仓库的远程不在 GitHub 上，没有 PR 页面。",
+      "notGitHub": "这个仓库的远程不在受支持的 GitHub 或 GitLab 主机上，没有 PR 或 MR 页面。",
       "checks": "检查",
       "checkState": {
         "passing": "通过",
@@ -213,6 +226,9 @@
       "copyLink": "复制链接",
       "drafting": "正在起草…",
       "drafted": "智能体起草"
+    },
+    "mr": {
+      "none": "当前分支暂无关联的合并请求。"
     }
   },
   "timeline": {
@@ -222,6 +238,7 @@
     "copyId": "复制提交 ID",
     "copyMessage": "复制提交信息",
     "openOnGitHub": "在 GitHub 上打开",
+    "openOnGitLab": "在 GitLab 上打开",
     "more": "还有 {{count}} 个"
   },
   "prPart": {
@@ -237,6 +254,11 @@
     "closedAgo": "{{when}}关闭",
     "tally": "{{passed}}/{{total}} 通过",
     "failedWord": "失败"
+  },
+  "mrPart": {
+    "installGlab": "安装 <cli>GitLab CLI（glab）</cli> 后即可查看此分支关联的 MR。",
+    "signInGlab": "登录 GitLab CLI 后即可查看 MR：",
+    "label": "合并请求"
   },
   "sync": {
     "fetched": "{{when}}抓取",
@@ -434,6 +456,8 @@
       "remote": "远端",
       "pr": "PR",
       "prNumber": "PR #{{number}}",
+      "mr": "MR",
+      "mrNumber": "MR !{{number}}",
       "merge": "合并",
       "merged": "已合并"
     },
@@ -444,6 +468,7 @@
       "notPublished": "未发布",
       "signIn": "需要登录",
       "installGh": "需要 gh",
+      "installGlab": "需要 glab",
       "checkFailed": "{{name}} 失败",
       "checksPassed": "{{passed}}/{{total}} 通过",
       "passed": "已通过",
@@ -474,7 +499,8 @@
       "title_other": "提交 {{count}} 个文件的更改",
       "note": "还没有提交",
       "unpublished": "新分支，还没有推送过",
-      "checks": "{{name}} 在 PR 上失败了，改完一起推送"
+      "checks": "{{name}} 在 PR 上失败了，改完一起推送",
+      "checksMr": "{{name}} 在 MR 上失败了，改完一起推送"
     },
     "noBranch": {
       "unborn": "第一次提交会开出这个分支。"
@@ -498,7 +524,8 @@
       "note": {
         "plain": "它们只在这台电脑上。",
         "pr": "推送之后就能创建 PR。",
-        "updatesPr": "推送后 PR #{{number}} 会跟着更新。"
+        "updatesPr": "推送后 PR #{{number}} 会跟着更新。",
+        "updatesMr": "推送后 MR !{{number}} 会跟着更新。"
       }
     },
     "publishBranch": {
@@ -516,12 +543,17 @@
     "fixChecks": {
       "title_one": "{{name}} 检查失败了",
       "title_other": "{{count}} 项检查失败了",
-      "note": "PR #{{number}} 要等它们通过才能合并。"
+      "note": "PR #{{number}} 要等它们通过才能合并。",
+      "noteMr": "MR !{{number}} 要等它们通过才能合并。"
     },
     "waiting": {
       "draft": {
         "title": "PR 还是草稿",
         "note": "在 GitHub 上把它标为可以审查。"
+      },
+      "draftMr": {
+        "title": "MR 还是草稿",
+        "note": "在 GitLab 上把它标为可以审查。"
       },
       "conflicts": {
         "title": "和 {{base}} 有冲突",
@@ -542,6 +574,14 @@
       "blocked": {
         "title": "PR 暂时不能合并",
         "note": "在 GitHub 上打开，看是什么挡住了它。"
+      },
+      "blockedMr": {
+        "title": "MR 暂时不能合并",
+        "note": "在 GitLab 上打开，看是什么挡住了它。"
+      },
+      "openMr": {
+        "title": "MR !{{number}} 已打开",
+        "note": "在 GitLab 上打开以查看或合并。"
       }
     },
     "merge": {
@@ -556,6 +596,7 @@
     },
     "closed": {
       "title": "PR 已关闭",
+      "titleMr": "MR 已关闭",
       "note": "它没有合并就被关闭了。"
     },
     "upToDate": {
@@ -572,8 +613,11 @@
       "push_other": "推送 {{count}} 个提交",
       "publishBranch": "发布分支",
       "mergeOnGitHub": "在 GitHub 上合并",
+      "mergeOnGitLab": "在 GitLab 上打开",
       "openPr": "打开 PR",
+      "openMr": "打开 MR",
       "viewPr": "查看 PR",
+      "viewMr": "查看 MR",
       "switchTo": "切换到 {{base}}"
     },
     "reason": {
@@ -597,6 +641,8 @@
   "handOff": {
     "fix": "PR #{{number}} 的 {{check}} 检查失败了，请看日志并修复。",
     "fixMany": "PR #{{number}} 的这几项检查失败了：{{checks}}，请看日志并修复。",
+    "fixMr": "MR !{{number}} 的 {{check}} 检查失败了，请看日志并修复。",
+    "fixManyMr": "MR !{{number}} 的这几项检查失败了：{{checks}}，请看日志并修复。",
     "operation": {
       "merge": "合并",
       "rebase": "变基",

@@ -2,6 +2,7 @@
   "status": {
     "repository": "Repository",
     "pullRequestState": "Pull request #{{number}} · {{state}}",
+    "mergeRequestState": "Merge request !{{number}} · {{state}}",
     "detachedAt": "Detached at {{ref}}",
     "branch": "Branch {{name}}",
     "noCommits": "no commits",
@@ -56,7 +57,17 @@
       "changesRequested": "Changes requested",
       "reviewRequired": "Review required"
     },
-    "openOnGitHub": "Open on GitHub"
+    "openOnGitHub": "Open on GitHub",
+    "openOnGitLab": "Open on GitLab"
+  },
+  "mr": {
+    "icon": {
+      "none": "Merge request",
+      "open": "Merge request open",
+      "draft": "Merge request draft",
+      "merged": "Merge request merged",
+      "closed": "Merge request closed"
+    }
   },
   "prCard": {
     "opened": "opened {{when}}",
@@ -133,13 +144,15 @@
     "more": "More",
     "copyBranch": "Copy branch name",
     "openRepository": "Open repository on GitHub",
+    "openRepositoryGitLab": "Open repository on GitLab",
     "notRepoTitle": "Not a Git repository",
     "notRepoText": "Initialize Git in this folder to see its changes, commits and pull request here.",
     "stale": "Couldn’t refresh just now. This is the last state Kettu read.",
     "tab": {
       "changes": "Changes",
       "commits": "Commits",
-      "pr": "Pull request"
+      "pr": "Pull request",
+      "mr": "Merge request"
     },
     "sync": {
       "notPublished": "This branch isn’t on {{remote}} yet.",
@@ -194,7 +207,7 @@
       "pushed": "Pushed"
     },
     "pr": {
-      "notGitHub": "This repository’s remote isn’t on GitHub, so there is no pull request page.",
+      "notGitHub": "This repository’s remote isn’t on a supported GitHub or GitLab host, so there is no pull or merge request page.",
       "checks": "Checks",
       "checkState": {
         "passing": "Passing",
@@ -213,6 +226,9 @@
       "copyLink": "Copy link",
       "drafting": "Drafting…",
       "drafted": "Drafted by the agent"
+    },
+    "mr": {
+      "none": "No merge request found for this branch."
     }
   },
   "timeline": {
@@ -223,6 +239,7 @@
     "copyId": "Copy commit id",
     "copyMessage": "Copy message",
     "openOnGitHub": "Open on GitHub",
+    "openOnGitLab": "Open on GitLab",
     "more": "{{count}} more"
   },
   "prPart": {
@@ -238,6 +255,11 @@
     "closedAgo": "Closed {{when}}",
     "tally": "{{passed}}/{{total}} passed",
     "failedWord": "failed"
+  },
+  "mrPart": {
+    "installGlab": "Install the <cli>GitLab CLI (glab)</cli> to view merge requests for this branch.",
+    "signInGlab": "Sign in to the GitLab CLI to view merge requests:",
+    "label": "Merge request"
   },
   "sync": {
     "fetched": "fetched {{when}}",
@@ -440,6 +462,8 @@
       "remote": "Remote",
       "pr": "PR",
       "prNumber": "PR #{{number}}",
+      "mr": "MR",
+      "mrNumber": "MR !{{number}}",
       "merge": "Merge",
       "merged": "Merged"
     },
@@ -452,6 +476,7 @@
       "notPublished": "Not published",
       "signIn": "Sign in",
       "installGh": "Needs gh",
+      "installGlab": "Needs glab",
       "checkFailed": "{{name}} failed",
       "checksPassed": "{{passed}}/{{total}} passed",
       "passed": "Passed",
@@ -485,7 +510,8 @@
       "title_other": "Commit {{count}} changed files",
       "note": "Not committed yet",
       "unpublished": "new branch, not pushed yet",
-      "checks": "{{name}} failed on the pull request, push the fix with it"
+      "checks": "{{name}} failed on the pull request, push the fix with it",
+      "checksMr": "{{name}} failed on the merge request, push the fix with it"
     },
     "noBranch": {
       "unborn": "The first commit starts the branch."
@@ -511,7 +537,8 @@
       "note": {
         "plain": "They are only on this computer.",
         "pr": "Push first, then open a pull request.",
-        "updatesPr": "Pull request #{{number}} updates with the push."
+        "updatesPr": "Pull request #{{number}} updates with the push.",
+        "updatesMr": "Merge request !{{number}} updates with the push."
       }
     },
     "publishBranch": {
@@ -530,12 +557,17 @@
     "fixChecks": {
       "title_one": "The {{name}} check failed",
       "title_other": "{{count}} checks failed",
-      "note": "Pull request #{{number}} can't merge until they pass."
+      "note": "Pull request #{{number}} can't merge until they pass.",
+      "noteMr": "Merge request !{{number}} can't merge until they pass."
     },
     "waiting": {
       "draft": {
         "title": "The pull request is a draft",
         "note": "Mark it ready for review on GitHub."
+      },
+      "draftMr": {
+        "title": "The merge request is a draft",
+        "note": "Mark it ready for review on GitLab."
       },
       "conflicts": {
         "title": "Conflicts with {{base}}",
@@ -556,6 +588,14 @@
       "blocked": {
         "title": "The pull request can't merge yet",
         "note": "Open it on GitHub to see what blocks it."
+      },
+      "blockedMr": {
+        "title": "The merge request can't merge yet",
+        "note": "Open it on GitLab to see what blocks it."
+      },
+      "openMr": {
+        "title": "Merge request !{{number}} is open",
+        "note": "Open it on GitLab to review or merge."
       }
     },
     "merge": {
@@ -571,6 +611,7 @@
     },
     "closed": {
       "title": "The pull request was closed",
+      "titleMr": "The merge request was closed",
       "note": "It was closed without merging."
     },
     "upToDate": {
@@ -588,8 +629,11 @@
       "push_other": "Push {{count}} commits",
       "publishBranch": "Publish branch",
       "mergeOnGitHub": "Merge on GitHub",
+      "mergeOnGitLab": "Open on GitLab",
       "openPr": "Open pull request",
+      "openMr": "Open merge request",
       "viewPr": "View pull request",
+      "viewMr": "View merge request",
       "switchTo": "Switch to {{base}}"
     },
     "reason": {
@@ -616,6 +660,8 @@
   "handOff": {
     "fix": "The {{check}} check failed on pull request #{{number}}. Please read its log and fix it.",
     "fixMany": "These checks failed on pull request #{{number}}: {{checks}}. Please read their logs and fix them.",
+    "fixMr": "The {{check}} check failed on merge request !{{number}}. Please read its log and fix it.",
+    "fixManyMr": "These checks failed on merge request !{{number}}: {{checks}}. Please read their logs and fix them.",
     "operation": {
       "merge": "merge",
       "rebase": "rebase",

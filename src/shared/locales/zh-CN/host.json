@@ -714,7 +714,8 @@
       "cwdMissing": "命令运行的文件夹不存在",
       "exitCode": "已退出，退出码 {{code}}",
       "command": "{{command}}：{{detail}}",
-      "ghNotJson": "gh 输出的内容不是 JSON"
+      "ghNotJson": "gh 输出的内容不是 JSON",
+      "glabNotJson": "glab 输出的内容不是 JSON"
     },
     "unusableRemote": "远程名 {{remote}} 不能使用",
     "unusableBranch": "分支名 {{branch}} 不能使用",
@@ -730,9 +731,12 @@
     "unexpected": {
       "pullRequestObject": "gh 的输出不符合预期：不是一个 PR 对象",
       "pullRequestUrl": "PR 的链接不符合预期：{{url}}",
+      "mergeRequestObject": "glab 的输出不符合预期：不是一个 MR 对象",
+      "mergeRequestUrl": "MR 的链接不符合预期：{{url}}",
       "issue": "gh 的输出不符合预期：不是一个 issue",
       "stack": "gh 的输出不符合预期：不是一个 PR 栈",
       "pullRequestList": "gh 的输出不符合预期：不是 PR 列表",
+      "mergeRequestList": "glab 的输出不符合预期：不是 MR 列表",
       "revList": "rev-list 的计数输出不符合预期：{{output}}",
       "show": "git show 对 {{oid}} 的输出不符合预期"
     }

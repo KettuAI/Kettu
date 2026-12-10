@@ -497,6 +497,7 @@ export function patchRepositorySummaryFromStatus(
     behind: status.upstream?.behind ?? 0,
     changed: statusChangedCount(status),
     github: status.remote?.github ?? null,
+    gitlab: status.remote?.gitlab ?? null,
   }
   if (unborn) next.unborn = true
   return next
