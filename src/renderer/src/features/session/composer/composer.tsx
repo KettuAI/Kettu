@@ -1456,11 +1456,16 @@ export function Composer({
   // The cache write the notice was closed for, so it stays closed until the next one expires.
   const [noticeClosedFor, setNoticeClosedFor] = useState<number | null>(null)
   const [dropClosedFor, setDropClosedFor] = useState<string | null>(null)
+  const cacheExpiryNoticeEnabled = useSettingsStore(
+    (s) =>
+      s.settings.thread.promptCacheExpiryNotice ?? DEFAULT_SETTINGS.thread.promptCacheExpiryNotice,
+  )
   const cacheDropNoticeEnabled = useSettingsStore(
     (s) => s.settings.thread.promptCacheDropNotice ?? DEFAULT_SETTINGS.thread.promptCacheDropNotice,
   )
   const reread = session.usage?.used ?? 0
   const cacheNoticeShown =
+    cacheExpiryNoticeEnabled &&
     timed !== null &&
     cachePhase === 'expired' &&
     holdsMessage &&
@@ -1687,6 +1692,13 @@ export function Composer({
             estimate={timed.estimate}
             used={reread}
             onDismiss={() => setNoticeClosedFor(timed.lastRequestAt)}
+            onDisable={() => {
+              setNoticeClosedFor(timed.lastRequestAt)
+              void useSettingsStore
+                .getState()
+                .update({ thread: { promptCacheExpiryNotice: false } })
+                .catch(() => {})
+            }}
           />
         ) : cacheDropNoticeShown && cacheDrop && cacheDropKey ? (
           <CacheDropNotice

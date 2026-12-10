@@ -9800,6 +9800,11 @@ body[data-composer-menu-open] .kettu-toasts {
   line-height: 1.5;
   color: var(--composer-muted);
 }
+.kettu-cache-notice__actions {
+  display: flex;
+  gap: 2px;
+  margin: 4px 0 -4px -8px;
+}
 /* 主输入框正文（含占位提示）与会话正文统一使用 --thread-prose-size，避免发送前后字号跳变。 */
 .kettu-prompt {
   --prose-size: var(--thread-prose-size, 14px);

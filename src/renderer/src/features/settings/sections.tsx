@@ -719,6 +719,22 @@ export function OutlineSummaries({ label }: { label: string }) {
   )
 }
 
+export function PromptCacheExpiryNotice({ label }: { label: string }) {
+  const checked =
+    useSettings().thread.promptCacheExpiryNotice ?? DEFAULT_SETTINGS.thread.promptCacheExpiryNotice
+  const [apply, error] = useApply()
+  return (
+    <>
+      <ControlError error={error} />
+      <SettingSwitch
+        label={label}
+        checked={checked}
+        onChange={(v) => apply({ thread: { promptCacheExpiryNotice: v } })}
+      />
+    </>
+  )
+}
+
 export function PromptCacheDropNotice({ label }: { label: string }) {
   const checked =
     useSettings().thread.promptCacheDropNotice ?? DEFAULT_SETTINGS.thread.promptCacheDropNotice

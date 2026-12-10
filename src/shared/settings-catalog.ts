@@ -885,6 +885,17 @@ const ENTRIES = {
       (file) => file.thread.restoreAttachmentsOnCancel,
     ),
   },
+  'conversation.prompt-cache-expiry-notice': {
+    section: 'conversation',
+    row: 'prompt-cache-expiry-notice',
+    group: 'conversation.groups.composer',
+    name: 'conversation.promptCacheExpiryNotice.name',
+    description: 'conversation.promptCacheExpiryNotice.description',
+    keywords: 'conversation.promptCacheExpiryNotice.keywords',
+    part: 'desktop',
+    access: 'change',
+    ...flag('thread', 'promptCacheExpiryNotice', (file) => file.thread.promptCacheExpiryNotice),
+  },
   'conversation.auto-switch-account-on-limit': {
     section: 'conversation',
     row: 'auto-switch-account-on-limit',

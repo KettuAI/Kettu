@@ -25,12 +25,15 @@ export function CacheNotice({
   estimate,
   used,
   onDismiss,
+  onDisable,
 }: {
   /** The expiry is the provider's documented minimum, not the agent's own. */
   estimate: boolean
   /** The context the message reads again. */
   used: number
   onDismiss: () => void
+  /** Permanently turns off the above-composer cache expiration reminder banner. */
+  onDisable?: () => void
 }) {
   const { t } = useTranslation(['composer', 'common'])
   const tokenUnit = useTokenUnit()
@@ -51,6 +54,13 @@ export function CacheNotice({
             tokens: tokens(used, tokenUnit),
           })}
         </p>
+        {onDisable && (
+          <div className="kettu-cache-notice__actions">
+            <Button variant="ghost" size="xs" onClick={onDisable}>
+              {t('usage.cache.dontShowAgain')}
+            </Button>
+          </div>
+        )}
       </div>
       <Button
         variant="ghost"

@@ -235,6 +235,7 @@ export interface SettingsFile {
   }
   thread: {
     outlineSummaries: boolean // a small model titles the outline's messages
+    promptCacheExpiryNotice: boolean // warn above the composer when starting a message on an expired prompt cache
     promptCacheDropNotice: boolean // warn after a turn when measured prompt cache hits drop sharply
     guidedQuestions: boolean // single-select advances questions and multi-question cards open a review step
     autoHideFloatingBoard: boolean // temporarily collapse the floating board rail while the right side panel is open
@@ -892,6 +893,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
   },
   thread: {
     outlineSummaries: true,
+    promptCacheExpiryNotice: true,
     promptCacheDropNotice: false,
     guidedQuestions: false,
     autoHideFloatingBoard: true,
