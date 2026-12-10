@@ -3,14 +3,16 @@
 @import '../common/viewer.css';
 @import './reader.css';
 
-/* Driven as a sheet, the window scrolls it, so the page is as tall as the document and no taller. */
+/* Driven as a sheet, the window scrolls it, so the page is as tall as the document and no taller.
+   Use overflow: clip so drag-selection cannot scroll the embedded frame's own viewport out of view. */
 html[data-embed],
 html[data-embed] body,
 html[data-embed] #root {
   height: auto;
 }
+html[data-embed],
 html[data-embed] body {
-  overflow: hidden;
+  overflow: clip;
 }
 html[data-embed] {
   background: var(--bg-app);
@@ -412,6 +414,7 @@ html[data-print] .kd-prose .tableWrapper {
   overflow: visible;
 }
 html[data-print] .kd-code-copy,
+html[data-print] .kd-diagram-actions,
 html[data-print] .kd-code-block:not([data-language]) > .kd-code-head {
   display: none;
 }
@@ -425,7 +428,9 @@ html[data-print] .kd-prose .kd-code-block > pre {
 html[data-print] .kd-prose pre,
 html[data-print] .kd-prose .kd-code-block,
 html[data-print] .kd-prose .tableWrapper,
+html[data-print] .kd-diagram-wrap,
 html[data-print] .kd-diagram,
+html[data-print] .kd-image,
 html[data-print] .kd-prose img {
   break-inside: avoid;
 }
