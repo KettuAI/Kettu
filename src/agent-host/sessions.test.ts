@@ -16970,6 +16970,77 @@ describe('listImportable cwd filtering (#4047) and Pi outside JSONL replay (#409
     }
   })
 
+  it('matches Windows Antigravity URL-pathname cwd in current-project and all-folders import (#4987)', async () => {
+    const project =
+      'D:\\projects\\datago-frontend-repository-v2\\apps\\datago-twin-isotope-separation'
+    const cjkProject = 'D:\\projects\\my app\\中文'
+    const agents = {
+      name: () => 'Google Antigravity',
+      ensureReady: async () => ({
+        init: { capabilities: { listSessions: true, listAllSessions: true } },
+        connection: {
+          listSessions: async () => ({
+            sessions: [
+              {
+                sessionId: 'agy-current-encoded',
+                title: 'Encoded Windows cwd',
+                updatedAt: '2026-12-10T01:00:00.000Z',
+                cwd: '/d%3A/projects/datago-frontend-repository-v2/apps/datago-twin-isotope-separation',
+              },
+              {
+                sessionId: 'agy-current-plain',
+                title: 'Leading slash Windows cwd',
+                updatedAt: '2026-12-10T02:00:00.000Z',
+                cwd: '/D:/projects/datago-frontend-repository-v2/apps/datago-twin-isotope-separation',
+              },
+              {
+                sessionId: 'agy-current-uri',
+                title: 'File URI Windows cwd',
+                updatedAt: '2026-12-10T03:00:00.000Z',
+                cwd: 'file:///d%3A/projects/datago-frontend-repository-v2/apps/datago-twin-isotope-separation',
+              },
+              {
+                sessionId: 'agy-other-cjk',
+                title: 'Other CJK folder',
+                updatedAt: '2026-12-10T04:00:00.000Z',
+                cwd: '/d%3A/projects/my%20app/%E4%B8%AD%E6%96%87',
+              },
+            ],
+            nextCursor: null,
+          }),
+        },
+      }),
+    }
+
+    const { sessions } = manager(
+      { resolveDirectory: async (value: string) => value },
+      { platform: 'win32', agents },
+    )
+    try {
+      const current = await sessions.listImportable('antigravity', project, null, false)
+      expect(current.sessions.map((s) => ({ id: s.acpSessionId, cwd: s.cwd }))).toEqual([
+        { id: 'agy-current-encoded', cwd: project },
+        { id: 'agy-current-plain', cwd: project },
+        { id: 'agy-current-uri', cwd: project },
+      ])
+
+      const all = await sessions.listImportable('antigravity', project, null, true)
+      expect(all.sessions.map((s) => ({ id: s.acpSessionId, cwd: s.cwd }))).toEqual([
+        { id: 'agy-current-encoded', cwd: project },
+        { id: 'agy-current-plain', cwd: project },
+        { id: 'agy-current-uri', cwd: project },
+        { id: 'agy-other-cjk', cwd: cjkProject },
+      ])
+
+      const cjk = await sessions.listImportable('antigravity', cjkProject, null, false)
+      expect(cjk.sessions.map((s) => ({ id: s.acpSessionId, cwd: s.cwd }))).toEqual([
+        { id: 'agy-other-cjk', cwd: cjkProject },
+      ])
+    } finally {
+      sessions.shutdown()
+    }
+  })
+
   it('导入的 Pi 会话归档释放后若外部 CLI 追加了新条目，恢复再打开时自动重放最新 JSONL (#4097)', async () => {
     const repo = path.join(dir, 'repo-pi-outside-replay')
     await mkdir(repo, { recursive: true })

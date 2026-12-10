@@ -508,7 +508,14 @@ import {
 import type { TurnUndoFileDigest, TurnUndoPreview, TurnUndoResult } from '@shared/turn-undo'
 import { applyTurnUndo, previewTurnUndo } from './turn-undo'
 import type { GitEventDraft, GitServiceApi } from './git/api'
-import { canonicalizePath, folderName, isInside, pathKey, samePath } from './paths'
+import {
+  canonicalizePath,
+  folderName,
+  isInside,
+  normalizeLocalPath,
+  pathKey,
+  samePath,
+} from './paths'
 import {
   sameProjectConfigSkipped,
   sortProjectConfigConsents,
@@ -34357,13 +34364,17 @@ export class SessionManager {
           throw agentError(error)
         }
       }
-      for (const item of page.sessions) this.remember(agentId, item)
+      const sessions = page.sessions.map((item) => {
+        const cwd = item.cwd ? normalizeLocalPath(item.cwd, this.deps.platform) : item.cwd
+        return cwd === item.cwd ? item : { ...item, cwd }
+      })
+      for (const item of sessions) this.remember(agentId, item)
       nextCursor = page.nextCursor
       if (listAll) {
-        matched.push(...page.sessions)
+        matched.push(...sessions)
         break
       }
-      for (const item of page.sessions) {
+      for (const item of sessions) {
         if (!item.cwd || samePath(item.cwd, canonical, this.deps.platform)) {
           matched.push(item)
         }
@@ -34438,10 +34449,11 @@ export class SessionManager {
   private remember(agentId: AgentId, item: ListedSession): void {
     const key = `${agentId}\n${item.sessionId}`
     this.listed.delete(key)
+    const cwd = item.cwd ? normalizeLocalPath(item.cwd, this.deps.platform) : null
     this.listed.set(key, {
       title: item.title,
       updatedAt: item.updatedAt,
-      cwd: item.cwd || null,
+      cwd,
     })
     if (this.listed.size > LISTED_SESSIONS) {
       this.listed.delete(this.listed.keys().next().value!)

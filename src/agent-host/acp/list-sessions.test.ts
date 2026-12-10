@@ -224,4 +224,84 @@ describe('ACP v1 跨目录 session/list 与 listAllSessions 能力 (#4778)', () 
       connection.close()
     }
   })
+
+  it('normalizes Windows URL-pathname and file URI cwd values in session/list (#4987)', async () => {
+    const app = agent({ name: 'agy-win-list' })
+      .onRequest(methods.agent.initialize, () => ({
+        protocolVersion: 1,
+        agentInfo: { name: 'antigravity', version: '1.5.27' },
+        agentCapabilities: { sessionCapabilities: { list: {} } },
+        authMethods: [],
+      }))
+      .onRequest(methods.agent.session.list, () => ({
+        sessions: [
+          {
+            sessionId: 's-encoded-drive',
+            title: 'Encoded drive',
+            updatedAt: '2026-12-10T01:00:00.000Z',
+            cwd: '/d%3A/projects/datago-frontend-repository-v2/apps/datago-twin-isotope-separation',
+          },
+          {
+            sessionId: 's-plain-drive',
+            title: 'Plain drive',
+            updatedAt: '2026-12-10T02:00:00.000Z',
+            cwd: '/D:/projects/my%20app/%E4%B8%AD%E6%96%87',
+          },
+          {
+            sessionId: 's-file-uri',
+            title: 'File URI',
+            updatedAt: '2026-12-10T03:00:00.000Z',
+            cwd: 'file:///c%3a/Users/dev/bad%ZZ/repo',
+          },
+          {
+            sessionId: 's-posix',
+            title: 'Posix path',
+            updatedAt: '2026-12-10T04:00:00.000Z',
+            cwd: '/Users/dev/repo',
+          },
+        ],
+        nextCursor: null,
+      }))
+
+    const winConn = AcpConnection.connect(inProcessTransport(app), {
+      ...hooks(),
+      agentId: 'antigravity',
+      name: 'Google Antigravity',
+      platform: 'win32',
+    })
+    const macConn = AcpConnection.connect(inProcessTransport(app), {
+      ...hooks(),
+      agentId: 'antigravity',
+      name: 'Google Antigravity',
+      platform: 'darwin',
+    })
+    try {
+      await winConn.initialize('1.0.0')
+      const winPage = await winConn.listSessions(null, null)
+      expect(winPage.sessions.map((s) => ({ id: s.sessionId, cwd: s.cwd }))).toEqual([
+        {
+          id: 's-encoded-drive',
+          cwd: 'D:\\projects\\datago-frontend-repository-v2\\apps\\datago-twin-isotope-separation',
+        },
+        { id: 's-plain-drive', cwd: 'D:\\projects\\my app\\中文' },
+        { id: 's-file-uri', cwd: 'C:\\Users\\dev\\bad%ZZ\\repo' },
+        { id: 's-posix', cwd: '/Users/dev/repo' },
+      ])
+
+      await macConn.initialize('1.0.0')
+      const macPage = await macConn.listSessions(null, null)
+      expect(macPage.sessions.map((s) => ({ id: s.sessionId, cwd: s.cwd }))).toEqual([
+        {
+          id: 's-encoded-drive',
+          cwd: '/d%3A/projects/datago-frontend-repository-v2/apps/datago-twin-isotope-separation',
+        },
+        { id: 's-plain-drive', cwd: '/D:/projects/my%20app/%E4%B8%AD%E6%96%87' },
+        { id: 's-file-uri', cwd: '/c:/Users/dev/bad%ZZ/repo' },
+        { id: 's-posix', cwd: '/Users/dev/repo' },
+      ])
+    } finally {
+      winConn.close()
+      macConn.close()
+    }
+  })
 })
