@@ -272,6 +272,12 @@
       "floating": "右侧多卡悬浮",
       "side": "合并到右侧 Side"
     },
+    "autoHideFloatingBoard": {
+      "name": "展开右侧边面板时自动隐藏悬浮看板",
+      "description": "默认开启。在「右侧多卡悬浮」模式下，展开文件、Git、产物、终端、浏览器或 Swarm 等右侧边面板时自动临时收起悬浮看板，收起面板后自动恢复；期间手动点击顶栏「看板」则保留手动状态。关闭后可让两者在超宽屏并存。",
+      "descriptionDisabled": "仅在上方选择「右侧多卡悬浮」时生效。",
+      "keywords": "看板 悬浮 自动隐藏 右侧边面板 侧边栏 自动收起 自动恢复 超宽屏 并存 board floating auto hide side panel restore ultrawide"
+    },
     "newSessionBoard": {
       "name": "新会话默认打开看板",
       "description": "控制新建会话时是否自动展开右侧看板。窄屏窗口（< 1100 px）和手机视口始终默认收起，单会话手动开关状态会独立记忆。",

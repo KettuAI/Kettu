@@ -2760,6 +2760,49 @@ describe('guided questions setting', () => {
   })
 })
 
+describe('auto-hide floating board setting', () => {
+  it('defaults to true, loads stored booleans, and falls back to true on invalid values', async () => {
+    expect((await SettingsStore.load(dir)).get().thread.autoHideFloatingBoard).toBe(true)
+    await save({ version: 1, thread: { autoHideFloatingBoard: false } })
+    expect((await SettingsStore.load(dir)).get().thread.autoHideFloatingBoard).toBe(false)
+    await save({ version: 1, thread: { autoHideFloatingBoard: true } })
+    expect((await SettingsStore.load(dir)).get().thread.autoHideFloatingBoard).toBe(true)
+    for (const bad of ['no', 0, null, {}]) {
+      await save({ version: 1, thread: { autoHideFloatingBoard: bad } })
+      expect((await SettingsStore.load(dir)).get().thread.autoHideFloatingBoard).toBe(true)
+    }
+  })
+
+  it('validates, merges, persists, stays client-side, and exposes its settings catalog entry', async () => {
+    const patch = validateSettingsPatch({ thread: { autoHideFloatingBoard: false } })
+    expect(patch).toEqual({ thread: { autoHideFloatingBoard: false } })
+    const next = mergeSettings(DEFAULT_SETTINGS, patch)
+    expect(next.thread.autoHideFloatingBoard).toBe(false)
+    expect(splitSettingsPatch(patch)).toEqual({ host: null, client: patch })
+    expect(
+      withHostSettings(next, hostSettingsPart(DEFAULT_SETTINGS)).thread.autoHideFloatingBoard,
+    ).toBe(false)
+
+    const entry = CATALOG['conversation.auto-hide-floating-board']
+    expect(entry.section).toBe('conversation')
+    expect(entry.part).toBe('desktop')
+    expect(entry.kind).toBe('switch')
+    expect(entry.get?.(DEFAULT_SETTINGS, null)).toBe(true)
+    expect(entry.patch?.(false, DEFAULT_SETTINGS, null)).toEqual({
+      thread: { autoHideFloatingBoard: false },
+    })
+
+    const store = await SettingsStore.load(dir)
+    store.update(patch)
+    await store.flush()
+    expect((await SettingsStore.load(dir)).get().thread.autoHideFloatingBoard).toBe(false)
+
+    for (const bad of ['false', 0, null, []]) {
+      expect(() => validateSettingsPatch({ thread: { autoHideFloatingBoard: bad } })).toThrow()
+    }
+  })
+})
+
 describe('legacy Antigravity plan limits off-list setting', () => {
   it('ignores retired usage.antigravityLimitsOff keys on load without errors and omits them from host sync', async () => {
     await save({

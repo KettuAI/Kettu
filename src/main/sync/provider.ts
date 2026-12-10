@@ -110,6 +110,7 @@ export const PORTABLE_SETTINGS_KEYS = [
   'thread.outlineSummaries',
   'thread.promptCacheDropNotice',
   'thread.guidedQuestions',
+  'thread.autoHideFloatingBoard',
   'thread.autoExpandTools',
   'thread.autoExpandDepth',
   'thread.thoughtExpand',

@@ -217,6 +217,7 @@ export interface SettingsFile {
     outlineSummaries: boolean // a small model titles the outline's messages
     promptCacheDropNotice: boolean // warn after a turn when measured prompt cache hits drop sharply
     guidedQuestions: boolean // single-select advances questions and multi-question cards open a review step
+    autoHideFloatingBoard: boolean // temporarily collapse the floating board rail while the right side panel is open
     autoExpandTools: AutoExpandTools // which tool steps and runs open by default
     autoExpandDepth: AutoExpandDepth // how far auto-expanded steps open
     thoughtExpand: ThoughtExpandMode // whether thinking blocks start collapsed or expanded
@@ -771,6 +772,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     outlineSummaries: true,
     promptCacheDropNotice: false,
     guidedQuestions: false,
+    autoHideFloatingBoard: true,
     autoExpandTools: 'none',
     autoExpandDepth: 'details',
     thoughtExpand: 'collapsed',

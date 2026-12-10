@@ -1108,6 +1108,23 @@ export function BoardPlacement() {
   )
 }
 
+export function AutoHideFloatingBoard({ label, disabled }: { label: string; disabled?: boolean }) {
+  const checked =
+    useSettings().thread.autoHideFloatingBoard ?? DEFAULT_SETTINGS.thread.autoHideFloatingBoard
+  const [apply, error] = useApply()
+  return (
+    <>
+      <ControlError error={error} />
+      <SettingSwitch
+        label={label}
+        checked={checked}
+        disabled={disabled}
+        onChange={(v) => apply({ thread: { autoHideFloatingBoard: v } })}
+      />
+    </>
+  )
+}
+
 export function NewSessionBoard() {
   const { t } = useTranslation('settings')
   const value = useViewStore((s) => s.newSessionBoardMode)

@@ -273,6 +273,12 @@
       "floating": "Floating cards",
       "side": "Side panel"
     },
+    "autoHideFloatingBoard": {
+      "name": "Auto-hide floating board when side panel opens",
+      "description": "On by default. In Floating cards mode, temporarily collapses the floating board when opening the right side panel (Files, Git, Artifacts, Terminal, Browser, or Swarm) and restores it when closed; manually toggling Board from the header takes precedence. Turn off to keep both open side by side on ultrawide screens.",
+      "descriptionDisabled": "Applies only when Floating cards is selected above.",
+      "keywords": "board floating auto hide collapse restore side panel right panel ultrawide coexist"
+    },
     "newSessionBoard": {
       "name": "New session board",
       "description": "Whether new sessions open the right-hand board automatically. Narrow windows (< 1100 px) and phone viewports always start closed, and manually opening or closing a session’s board stays remembered for that session.",

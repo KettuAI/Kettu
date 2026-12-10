@@ -7,7 +7,7 @@ import { i18n } from '@renderer/lib/i18n'
 import { isWeb } from '@renderer/lib/platform'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { isSurfaceKind } from '@renderer/stores/surface-tabs'
-import { useViewStore } from '@renderer/stores/view'
+import { showPanelSidePane, useViewStore } from '@renderer/stores/view'
 
 interface DevicesStore {
   environment: DeviceEnvironment | null
@@ -206,7 +206,7 @@ export function initDevices(): void {
     void loadDevices()
     const shown = useViewStore.getState().sidePane[sessionId]
     if (shown === undefined || shown === 'surfaces') {
-      useViewStore.setState((s) => ({ sidePane: { ...s.sidePane, [sessionId]: 'devices' } }))
+      showPanelSidePane(sessionId, 'devices')
     } else if (!isSurfaceKind(shown)) {
       // A terminal or a page showing has the device's tab beside its own in the row.
       useDevicesStore.setState((s) => ({ unseen: { ...s.unseen, [sessionId]: true } }))
