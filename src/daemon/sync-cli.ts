@@ -29,7 +29,15 @@ export function syncStatusReport(state: ConfigSyncState): string {
   lines.push(`Cloud sync: ${state.enabled ? 'on' : 'off'} (${state.status})`)
   lines.push(`Backend:    ${backendLabel}`)
   if (state.availableBackends.length > 1) {
-    lines.push(`Available:  ${state.availableBackends.map((item) => item.id).join(', ')}`)
+    lines.push(
+      `Available:  ${state.availableBackends
+        .map((item) =>
+          item.disabled
+            ? `${item.id} (unavailable${item.unavailableReason ? `: ${item.unavailableReason}` : ''})`
+            : item.id,
+        )
+        .join(', ')}`,
+    )
   }
   lines.push(`Plan:       ${state.plan}`)
   lines.push(

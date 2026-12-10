@@ -29,13 +29,7 @@ import { parsePluginSyncBackendId } from '@shared/plugin-sync'
 import { PLUGIN_THEMES_FILE } from '@shared/plugin-themes'
 import { addressKey, MAX_OWN_ADDRESSES, parsePort } from '@shared/remote/address'
 import { PUSH_URL, PUSH_URL_ENV, pushUrlFrom } from '@shared/remote/push'
-import {
-  RELAY_TOKENS_FEATURE,
-  RELAY_URL,
-  RELAY_URL_ENV,
-  SYNC_FEATURE,
-  relayUrlFrom,
-} from '@shared/remote/relay'
+import { RELAY_TOKENS_FEATURE, RELAY_URL, RELAY_URL_ENV, relayUrlFrom } from '@shared/remote/relay'
 import {
   RELAY_LINK_ENV,
   parseRelayLink,
@@ -60,7 +54,7 @@ import { SshVault, sshVaultFile } from '../main/ssh-vault'
 import { KettuCloudSyncBackend } from '../main/sync/cloud-backend'
 import { DesktopLocalSyncAdapter } from '../main/sync/local-adapter'
 import { PluginSyncStorageBackend } from '../main/sync/plugin-backend'
-import { ConfigSyncService } from '../main/sync/service'
+import { ConfigSyncService, resolveOwnRelaySyncConfig } from '../main/sync/service'
 import { ThemeCatalog } from '../main/theme-catalog'
 import { readPluginThemes, readThemeFolder, readThemeSources, ThemeStore } from '../main/themes'
 import { installDiscoveredMcp } from '../main/mcp-install'
@@ -946,16 +940,13 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
   }
   const ownRelaySyncConfig = () => {
     const { ownRelayEnabled, ownRelay } = settings.get().remote
-    if (!ownRelayEnabled || !ownRelay?.url || !accessKey) return null
-    const features = running.ownRelayFeatures(ownRelay.url, ownRelay.pin)
-    if (!features || !features.includes(SYNC_FEATURE)) return null
-    return {
-      url: ownRelay.url,
-      pin: ownRelay.pin,
-      supportsSync: true,
-      getAccessKey: async () => accessKey,
-      fetch: createPinnedRelayFetch(ownRelay.pin),
-    }
+    return resolveOwnRelaySyncConfig({
+      ownRelayEnabled,
+      ownRelay,
+      accessKey,
+      features: ownRelay ? running.ownRelayFeatures(ownRelay.url, ownRelay.pin) : null,
+      createFetch: createPinnedRelayFetch,
+    })
   }
   configSync = new ConfigSyncService({
     userDataPath: options.dataPath,
@@ -993,6 +984,9 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       log: configSyncLog,
     }),
     getOwnRelaySyncConfig: ownRelaySyncConfig,
+    ensureOwnRelaySyncCapabilities: async () => {
+      await running.ensureOwnRelayCapabilities()
+    },
     listPluginBackends: (): ConfigSyncBackendOption[] =>
       running.listPluginSyncBackends().map((backend) => ({
         id: backend.id,
@@ -1014,7 +1008,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       }
       if (backendId === OWN_RELAY_SYNC_BACKEND_ID) {
         const own = ownRelaySyncConfig()
-        if (!own) {
+        if (!own || !own.supportsSync) {
           throw new Error('Self-hosted relay sync backend is not available or lacks sync support')
         }
         return new KettuCloudSyncBackend({

@@ -4594,6 +4594,9 @@
       "pluginStorageDesc": "Stores end-to-end encrypted ciphertext in the selected third-party backend plugin—works offline from official cloud storage.",
       "officialOption": "Kettu Cloud (Official)",
       "ownRelayOption": "Self-hosted Relay",
+      "ownRelayMissingKey": "Missing access key — add it in Relay settings",
+      "ownRelayUnsupported": "This self-hosted relay does not support sync — upgrade kettu-relay",
+      "ownRelayProbeFailed": "Cannot reach this self-hosted relay to check sync support",
       "officialProHint": "Sign in to use Kettu Cloud",
       "relayPushName": "Live relay push between online devices",
       "relayPushDesc": "Paired online computers push encrypted change notifications over the relay within seconds."

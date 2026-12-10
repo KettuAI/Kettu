@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AccountStatus } from '@shared/account'
 import {
   isValidSyncItemId,
@@ -32,7 +32,8 @@ import {
   type LocalSyncInput,
   type LocalWorkflowInput,
 } from './provider'
-import { ConfigSyncService, resolveConfigSyncPlan } from './service'
+import { OwnRelayCapabilities } from '../webhook-route'
+import { ConfigSyncService, resolveConfigSyncPlan, resolveOwnRelaySyncConfig } from './service'
 
 /** 内存版零知识密文库后端，完整模拟 ETag 乐观锁、代次隔离与重置操作。 */
 class FakeCloudVaultBackend implements SyncStorageBackend {
@@ -859,5 +860,246 @@ describe('ConfigSyncService 与 registerConfigSyncIpc', () => {
     ).toEqual(['remote.enabled'])
 
     service.stop()
+  })
+
+  it('自建中继能力按需幂等重探与禁用态原因展示（KR-K0DVJW）', async () => {
+    // 1. resolveOwnRelaySyncConfig 准确区分未启用、缺 Access Key、探败/未缓存、不支持 sync 与可用态
+    expect(
+      resolveOwnRelaySyncConfig({
+        ownRelayEnabled: false,
+        ownRelay: { url: 'https://relay.example.com', pin: null },
+        accessKey: 'krk_secret',
+        features: ['access-key', 'sync'],
+      }),
+    ).toBeNull()
+
+    expect(
+      resolveOwnRelaySyncConfig({
+        ownRelayEnabled: true,
+        ownRelay: { url: 'https://relay.example.com', pin: null },
+        accessKey: null,
+        features: ['access-key', 'sync'],
+      }),
+    ).toMatchObject({
+      url: 'https://relay.example.com',
+      supportsSync: false,
+      unavailableReason: 'missing_access_key',
+    })
+
+    expect(
+      resolveOwnRelaySyncConfig({
+        ownRelayEnabled: true,
+        ownRelay: { url: 'https://relay.example.com', pin: null },
+        accessKey: 'krk_secret',
+        features: null,
+      }),
+    ).toMatchObject({
+      supportsSync: false,
+      unavailableReason: 'probe_failed',
+    })
+
+    expect(
+      resolveOwnRelaySyncConfig({
+        ownRelayEnabled: true,
+        ownRelay: { url: 'https://relay.example.com', pin: null },
+        accessKey: 'krk_secret',
+        features: ['access-key', 'hosts'],
+      }),
+    ).toMatchObject({
+      supportsSync: false,
+      unavailableReason: 'sync_unsupported',
+    })
+
+    expect(
+      resolveOwnRelaySyncConfig({
+        ownRelayEnabled: true,
+        ownRelay: { url: 'https://relay.example.com', pin: null },
+        accessKey: 'krk_secret',
+        features: ['access-key', 'sync'],
+      }),
+    ).toMatchObject({
+      supportsSync: true,
+    })
+
+    // 2. 启动探测失败后，拉取同步状态（打开「云与同步」）触发幂等按需重探并自动恢复可选
+    let probeAttempt = 0
+    const fetchInfo = vi.fn(async () => {
+      probeAttempt += 1
+      if (probeAttempt === 1) return null
+      return {
+        relay: 'kettu',
+        protocol: 1,
+        version: '0.1.6',
+        features: ['access-key', 'hosts', 'webhooks', 'sync'],
+      }
+    })
+    const caps = new OwnRelayCapabilities(fetchInfo)
+    const relay = { url: 'https://relay.example.com', pin: null }
+    // 模拟启动阶段首次探测失败（例如启动时网络未就绪或中继尚未启动）
+    await caps.ensure(relay.url, relay.pin)
+    expect(caps.peek(relay.url, relay.pin)).toBeNull()
+
+    const dirRecover = await makeTempDir()
+    const ownBackend = new FakeCloudVaultBackend()
+    const serviceRecover = new ConfigSyncService({
+      userDataPath: dirRecover,
+      getDeviceId: () => 'dev-recover',
+      getDeviceName: () => 'Recover Mac',
+      getAccountStatus: makeFreeAccount,
+      isCloudEnabled: () => true,
+      getAccessToken: async () => 'tok-free',
+      keyStore: new InMemorySyncKeyStore(),
+      adapter: new MemoryLocalAdapter(),
+      getOwnRelaySyncConfig: () =>
+        resolveOwnRelaySyncConfig({
+          ownRelayEnabled: true,
+          ownRelay: relay,
+          accessKey: 'krk_secret',
+          features: caps.peek(relay.url, relay.pin),
+        }),
+      ensureOwnRelaySyncCapabilities: async () => {
+        await caps.ensureWithin(relay.url, relay.pin, 500)
+      },
+      createBackend: () => ownBackend,
+    })
+    await serviceRecover.start()
+    const ipcRecover = buildHarness(serviceRecover)
+
+    // 并发两次拉取状态仅触发一次按需重探，并立即返回可用的自建中继选项
+    const [state1, state2] = await Promise.all([
+      ipcRecover.invoke<ConfigSyncState>('config-sync:get-state'),
+      ipcRecover.invoke<ConfigSyncState>('config-sync:get-state'),
+    ])
+    expect(fetchInfo).toHaveBeenCalledTimes(2)
+    expect(state1.availableBackends.find((b) => b.id === 'own-relay')).toEqual({
+      id: 'own-relay',
+      name: 'Self-hosted Relay',
+      kind: 'own-relay',
+      description: 'https://relay.example.com',
+      requiresPro: false,
+    })
+    expect(state2.availableBackends.find((b) => b.id === 'own-relay')?.disabled).toBeUndefined()
+
+    const switched = await ipcRecover.invoke<ConfigSyncState>(
+      'config-sync:set-backend',
+      'own-relay',
+    )
+    expect(switched.backendId).toBe('own-relay')
+
+    // 3. 缺 Access Key 与自建中继不支持 sync 时，仍返回禁用态「自建中继」选项并拒绝切换
+    const dirMissingKey = await makeTempDir()
+    const missingKeyProbe = vi.fn(async () => {})
+    const serviceMissingKey = new ConfigSyncService({
+      userDataPath: dirMissingKey,
+      getDeviceId: () => 'dev-nokey',
+      getDeviceName: () => 'No-Key Mac',
+      getAccountStatus: makeFreeAccount,
+      isCloudEnabled: () => true,
+      getAccessToken: async () => 'tok-free',
+      keyStore: new InMemorySyncKeyStore(),
+      adapter: new MemoryLocalAdapter(),
+      getOwnRelaySyncConfig: () =>
+        resolveOwnRelaySyncConfig({
+          ownRelayEnabled: true,
+          ownRelay: relay,
+          accessKey: null,
+          features: null,
+        }),
+      ensureOwnRelaySyncCapabilities: missingKeyProbe,
+      createBackend: () => new FakeCloudVaultBackend(),
+    })
+    await serviceMissingKey.start()
+    const ipcMissingKey = buildHarness(serviceMissingKey)
+    const missingKeyState = await ipcMissingKey.invoke<ConfigSyncState>('config-sync:get-state')
+    expect(missingKeyProbe).not.toHaveBeenCalled()
+    expect(missingKeyState.availableBackends.find((b) => b.id === 'own-relay')).toEqual({
+      id: 'own-relay',
+      name: 'Self-hosted Relay',
+      kind: 'own-relay',
+      description: 'https://relay.example.com',
+      requiresPro: false,
+      disabled: true,
+      unavailableReason: 'missing_access_key',
+    })
+    await expect(ipcMissingKey.invoke('config-sync:set-backend', 'own-relay')).rejects.toThrow(
+      /access key/i,
+    )
+
+    const dirUnsupported = await makeTempDir()
+    const serviceUnsupported = new ConfigSyncService({
+      userDataPath: dirUnsupported,
+      getDeviceId: () => 'dev-oldrelay',
+      getDeviceName: () => 'Old-Relay Mac',
+      getAccountStatus: makeFreeAccount,
+      isCloudEnabled: () => true,
+      getAccessToken: async () => 'tok-free',
+      keyStore: new InMemorySyncKeyStore(),
+      adapter: new MemoryLocalAdapter(),
+      getOwnRelaySyncConfig: () =>
+        resolveOwnRelaySyncConfig({
+          ownRelayEnabled: true,
+          ownRelay: relay,
+          accessKey: 'krk_secret',
+          features: ['access-key', 'hosts'],
+        }),
+      createBackend: () => new FakeCloudVaultBackend(),
+    })
+    await serviceUnsupported.start()
+    const ipcUnsupported = buildHarness(serviceUnsupported)
+    const unsupportedState = await ipcUnsupported.invoke<ConfigSyncState>('config-sync:get-state')
+    expect(unsupportedState.availableBackends.find((b) => b.id === 'own-relay')).toEqual({
+      id: 'own-relay',
+      name: 'Self-hosted Relay',
+      kind: 'own-relay',
+      description: 'https://relay.example.com',
+      requiresPro: false,
+      disabled: true,
+      unavailableReason: 'sync_unsupported',
+    })
+    await expect(ipcUnsupported.invoke('config-sync:set-backend', 'own-relay')).rejects.toThrow(
+      /sync support/i,
+    )
+
+    // 4. 持久化后端已是 own-relay 但重启后能力暂未就绪时，start()/getState() 不崩溃并在重探成功后恢复
+    const capsRestart = new OwnRelayCapabilities(
+      vi.fn(async () => ({
+        relay: 'kettu',
+        protocol: 1,
+        version: '0.1.6',
+        features: ['access-key', 'sync'],
+      })),
+    )
+    const serviceRestarted = new ConfigSyncService({
+      userDataPath: dirRecover,
+      getDeviceId: () => 'dev-recover',
+      getDeviceName: () => 'Recover Mac',
+      getAccountStatus: makeFreeAccount,
+      isCloudEnabled: () => true,
+      getAccessToken: async () => 'tok-free',
+      keyStore: new InMemorySyncKeyStore(),
+      adapter: new MemoryLocalAdapter(),
+      getOwnRelaySyncConfig: () =>
+        resolveOwnRelaySyncConfig({
+          ownRelayEnabled: true,
+          ownRelay: relay,
+          accessKey: 'krk_secret',
+          features: capsRestart.peek(relay.url, relay.pin),
+        }),
+      ensureOwnRelaySyncCapabilities: async () => {
+        await capsRestart.ensureWithin(relay.url, relay.pin, 500)
+      },
+      createBackend: () => ownBackend,
+    })
+    await expect(serviceRestarted.start()).resolves.toBeUndefined()
+    const afterRestartState = await serviceRestarted.getState()
+    expect(afterRestartState.backendId).toBe('own-relay')
+    expect(
+      afterRestartState.availableBackends.find((b) => b.id === 'own-relay')?.disabled,
+    ).toBeUndefined()
+
+    serviceRecover.stop()
+    serviceMissingKey.stop()
+    serviceUnsupported.stop()
+    serviceRestarted.stop()
   })
 })

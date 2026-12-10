@@ -152,5 +152,23 @@ describe('kettu sync CLI report formatting', () => {
     })
     expect(initText).toContain('AAAA-BBBB-CCCC-DDDD')
     expect(initText).toContain('Fingerprint: a1b2c3d4e5f6')
+
+    const disabledReport = syncStatusReport(
+      makeState({
+        backendId: 'kettu-cloud',
+        availableBackends: [
+          { id: 'kettu-cloud', name: 'Kettu Cloud', kind: 'official', requiresPro: false },
+          {
+            id: 'own-relay',
+            name: 'Self-hosted Relay',
+            kind: 'own-relay',
+            requiresPro: false,
+            disabled: true,
+            unavailableReason: 'missing_access_key',
+          },
+        ],
+      }),
+    )
+    expect(disabledReport).toContain('own-relay (unavailable: missing_access_key)')
   })
 })

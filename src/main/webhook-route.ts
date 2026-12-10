@@ -10,7 +10,17 @@ import type { HostWebhookRouteInfo } from '@shared/settings'
 import { readRelayInfo } from '../remote-host/relay-net'
 
 export const DEFAULT_CONNECTORS_URL = 'https://connectors.kettu.sh'
+export const OWN_RELAY_ON_DEMAND_PROBE_WAIT_MS = 3_000
 const CAPABILITY_TTL_MS = 10 * 60_000
+
+export function sameRelayFeatureList(
+  a: readonly string[] | null,
+  b: readonly string[] | null,
+): boolean {
+  if (a === b) return true
+  if (!a || !b || a.length !== b.length) return false
+  return a.every((item, index) => item === b[index])
+}
 
 export function officialConnectorsUrl(env: NodeJS.ProcessEnv = process.env): string {
   return env.KETTU_CONNECTORS_URL?.trim().replace(/\/+$/, '') || DEFAULT_CONNECTORS_URL
@@ -77,7 +87,12 @@ export class OwnRelayCapabilities {
       try {
         const raw = await this.fetchInfo(`${origin}${relayInfoPath()}`, pin ?? undefined)
         const info = parseRelayInfo(raw)
-        const features = info ? [...info.features] : null
+        if (!info) {
+          // Do not poison the positive TTL cache on transient non-200/invalid responses so
+          // on-demand re-probes can recover once the relay is ready.
+          return this.cached?.key === key ? this.cached.features : null
+        }
+        const features = [...info.features]
         this.cached = { key, features, checkedAt: this.now() }
         return features
       } catch {
@@ -89,6 +104,37 @@ export class OwnRelayCapabilities {
     })()
     this.inflight = { key, promise }
     return promise
+  }
+
+  /**
+   * Ensures features for `(url, pin)` are probed on demand, waiting at most `waitMs` so callers
+   * (such as opening Cloud & Sync settings) never hang on an unreachable relay. If the underlying
+   * probe finishes after `waitMs`, `onSettled` still fires with `timedOut: true`.
+   */
+  async ensureWithin(
+    url: string,
+    pin: string | null,
+    waitMs = OWN_RELAY_ON_DEMAND_PROBE_WAIT_MS,
+    onSettled?: (features: string[] | null, timedOut: boolean) => void,
+  ): Promise<string[] | null> {
+    let timedOut = false
+    const probe = this.ensure(url, pin).then((features) => {
+      onSettled?.(features, timedOut)
+      return features
+    })
+    let timer: ReturnType<typeof setTimeout> | null = null
+    const timeout = new Promise<null>((resolve) => {
+      timer = setTimeout(() => {
+        timedOut = true
+        resolve(null)
+      }, waitMs)
+      timer.unref?.()
+    })
+    try {
+      return await Promise.race([probe, timeout])
+    } finally {
+      if (timer) clearTimeout(timer)
+    }
   }
 }
 

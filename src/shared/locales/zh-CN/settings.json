@@ -4530,6 +4530,9 @@
       "pluginStorageDesc": "使用已选第三方存储后端插件保存端到端加密密文，不依赖官方云端存储。",
       "officialOption": "Kettu Cloud（官方）",
       "ownRelayOption": "自建 Relay",
+      "ownRelayMissingKey": "缺少访问密钥，请在中继设置中填写",
+      "ownRelayUnsupported": "当前自建中继不支持同步，请升级 kettu-relay",
+      "ownRelayProbeFailed": "无法连接自建中继，未能检测同步能力",
       "officialProHint": "登录账号后即可使用官方云端",
       "relayPushName": "在线设备中继热推",
       "relayPushDesc": "已配对且在线的电脑之间直接经加密中继推送变更通知，几秒内完成对齐。"
