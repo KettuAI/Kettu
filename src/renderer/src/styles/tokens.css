@@ -900,6 +900,19 @@
   --control-light-blend: normal;
   --control-light-glow: 0.62;
   --control-light-core: 0.42;
+  /* Floating takeover pill and held-input bubble over controlled surfaces. */
+  --control-pill-shadow:
+    0 0 0 var(--hairline) var(--border-strong), 0 6px 16px -6px rgb(0 0 0 / 16%),
+    0 2px 4px -1px rgb(0 0 0 / 6%);
+  --control-pill-shadow-hover:
+    0 0 0 var(--hairline) color-mix(in srgb, var(--fill-ink) 22%, transparent),
+    0 8px 18px -6px rgb(0 0 0 / 20%), 0 2px 5px -1px rgb(0 0 0 / 7%);
+  --control-pill-shadow-asks:
+    0 0 0 var(--hairline) var(--tone-amber-edge), 0 6px 16px -6px rgb(0 0 0 / 16%),
+    0 2px 4px -1px rgb(0 0 0 / 6%);
+  --control-bubble-shadow:
+    0 0 0 var(--hairline) var(--border-strong), 0 10px 26px -8px rgb(0 0 0 / 18%),
+    0 2px 6px -1px rgb(0 0 0 / 6%);
 
   /* 未内置厂商图标的模型服务商首字母方块背景色。 */
   --provider-tile-openai: #0d0d0d;
@@ -1468,6 +1481,19 @@
     --control-light-blend: plus-lighter;
     --control-light-glow: 0.82;
     --control-light-core: 0.62;
+    --control-pill-shadow:
+      inset 0 var(--hairline) 0 rgb(255 255 255 / 7%), 0 0 0 var(--hairline) var(--border-strong),
+      0 8px 18px -6px rgb(0 0 0 / 56%), 0 2px 4px rgb(0 0 0 / 32%);
+    --control-pill-shadow-hover:
+      inset 0 var(--hairline) 0 rgb(255 255 255 / 10%),
+      0 0 0 var(--hairline) rgb(255 255 255 / 24%), 0 10px 20px -6px rgb(0 0 0 / 64%),
+      0 2px 5px rgb(0 0 0 / 38%);
+    --control-pill-shadow-asks:
+      inset 0 var(--hairline) 0 rgb(255 255 255 / 7%), 0 0 0 var(--hairline) var(--tone-amber-edge),
+      0 8px 18px -6px rgb(0 0 0 / 56%), 0 2px 4px rgb(0 0 0 / 32%);
+    --control-bubble-shadow:
+      inset 0 var(--hairline) 0 rgb(255 255 255 / 7%), 0 0 0 var(--hairline) var(--border-strong),
+      0 12px 28px -8px rgb(0 0 0 / 60%), 0 2px 6px rgb(0 0 0 / 36%);
 
     /* 未内置厂商图标的模型服务商首字母方块背景色。 */
     --provider-tile-openai: #2b2b30;
@@ -2035,6 +2061,18 @@
   --control-light-blend: plus-lighter;
   --control-light-glow: 0.82;
   --control-light-core: 0.62;
+  --control-pill-shadow:
+    inset 0 var(--hairline) 0 rgb(255 255 255 / 7%), 0 0 0 var(--hairline) var(--border-strong),
+    0 8px 18px -6px rgb(0 0 0 / 56%), 0 2px 4px rgb(0 0 0 / 32%);
+  --control-pill-shadow-hover:
+    inset 0 var(--hairline) 0 rgb(255 255 255 / 10%), 0 0 0 var(--hairline) rgb(255 255 255 / 24%),
+    0 10px 20px -6px rgb(0 0 0 / 64%), 0 2px 5px rgb(0 0 0 / 38%);
+  --control-pill-shadow-asks:
+    inset 0 var(--hairline) 0 rgb(255 255 255 / 7%), 0 0 0 var(--hairline) var(--tone-amber-edge),
+    0 8px 18px -6px rgb(0 0 0 / 56%), 0 2px 4px rgb(0 0 0 / 32%);
+  --control-bubble-shadow:
+    inset 0 var(--hairline) 0 rgb(255 255 255 / 7%), 0 0 0 var(--hairline) var(--border-strong),
+    0 12px 28px -8px rgb(0 0 0 / 60%), 0 2px 6px rgb(0 0 0 / 36%);
 
   /* 未内置厂商图标的模型服务商首字母方块背景色。 */
   --provider-tile-openai: #2b2b30;

@@ -18,6 +18,7 @@ export interface ExternalOverlayState {
   agentName: string
   reason?: string | null
   locale?: string | null
+  theme?: 'light' | 'dark' | null
 }
 
 /**
@@ -36,7 +37,7 @@ export function buildExternalOverlayScript(state: ExternalOverlayState): string 
 
     if (!globalThis.__kettuExternalOverlayInit) {
       globalThis.__kettuExternalOverlayInit = true;
-      let current = { kind: 'idle', agentName: 'Kettu Agent', reason: '', locale: '' };
+      let current = { kind: 'idle', agentName: 'Kettu Agent', reason: '', locale: '', theme: null };
       let injectingDepth = 0;
       let lastHeartbeat = Date.now();
       let watchdogTimer = null;
@@ -49,6 +50,7 @@ export function buildExternalOverlayScript(state: ExternalOverlayState): string 
       const refs = {
         host: null,
         shadow: null,
+        root: null,
         light: null,
         shield: null,
         bubble: null,
@@ -123,7 +125,20 @@ export function buildExternalOverlayScript(state: ExternalOverlayState): string 
         nudgeTimer = setTimeout(() => {
           nudgeTimer = null;
           if (refs.pill) refs.pill.setAttribute('data-nudge', 'false');
-        }, 340);
+        }, 860);
+      };
+
+      const spawnClickRipple = (clientX, clientY) => {
+        if (!refs.root) return;
+        const ripple = document.createElement('span');
+        ripple.className = 'k-click';
+        ripple.style.left = clientX + 'px';
+        ripple.style.top = clientY + 'px';
+        ripple.addEventListener('animationend', () => ripple.remove(), { once: true });
+        setTimeout(() => {
+          if (ripple.isConnected) ripple.remove();
+        }, 500);
+        refs.root.appendChild(ripple);
       };
 
       const stopWatchdog = () => {
@@ -142,6 +157,7 @@ export function buildExternalOverlayScript(state: ExternalOverlayState): string 
         if (existing) existing.remove();
         refs.host = null;
         refs.shadow = null;
+        refs.root = null;
         refs.light = null;
         refs.shield = null;
         refs.bubble = null;
@@ -187,7 +203,7 @@ export function buildExternalOverlayScript(state: ExternalOverlayState): string 
 
         const btn = document.createElement('button');
         btn.type = 'button';
-        btn.className = 'k-btn k-btn--fox';
+        btn.className = 'k-btn k-btn--ink';
         btn.textContent = c.takeOver;
         btn.addEventListener('pointerdown', (ev) => { ev.stopPropagation(); });
         btn.addEventListener('click', (ev) => {
@@ -197,24 +213,30 @@ export function buildExternalOverlayScript(state: ExternalOverlayState): string 
         });
 
         refs.bubble.append(textBox, btn);
+        refs.bubble.setAttribute('data-visible', 'false');
+        void refs.bubble.offsetWidth;
         refs.bubble.setAttribute('data-visible', 'true');
         bubbleVisible = true;
 
         const edgePad = 12;
         const gap = 14;
+        const tipInset = 18;
         const vw = window.innerWidth || document.documentElement.clientWidth || 800;
         const vh = window.innerHeight || document.documentElement.clientHeight || 600;
-        const rect = refs.bubble.getBoundingClientRect();
-        const halfW = (rect.width || 240) / 2;
-        const h = rect.height || 48;
+        const halfW = (refs.bubble.offsetWidth || 240) / 2;
+        const h = refs.bubble.offsetHeight || 50;
         const clampedX = Math.min(Math.max(clientX, halfW + edgePad), Math.max(halfW + edgePad, vw - halfW - edgePad));
+        const maxTip = Math.max(0, halfW - tipInset);
+        const tip = Math.min(maxTip, Math.max(-maxTip, clientX - clampedX));
         const below = clientY < h + gap + edgePad;
         const top = below
           ? Math.min(vh - h - edgePad, clientY + gap)
           : Math.max(edgePad, clientY - h - gap);
         refs.bubble.style.left = clampedX + 'px';
         refs.bubble.style.top = top + 'px';
+        refs.bubble.style.setProperty('--k-tip', tip + 'px');
         refs.bubble.setAttribute('data-below', below ? 'true' : 'false');
+        spawnClickRipple(clientX, clientY);
 
         if (bubbleTimer) clearTimeout(bubbleTimer);
         bubbleTimer = setTimeout(() => {
@@ -237,11 +259,149 @@ export function buildExternalOverlayScript(state: ExternalOverlayState): string 
         style.textContent = \`
           :host {
             all: initial;
-            font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Inter", sans-serif;
+            color-scheme: light;
+            --k-hairline: 1px;
+            --k-surface: #ffffff;
+            --k-subtle: #f4f4f5;
+            --k-subtle-hover: #e7e7e8;
+            --k-border: rgb(0 0 0 / 10%);
+            --k-border-strong: rgb(0 0 0 / 16%);
+            --k-text: #383838;
+            --k-text-secondary: #5c5c5c;
+            --k-ink: #1f1f1f;
+            --k-ink-hover: #3c3c3c;
+            --k-on-ink: #ffffff;
+            --k-fox: #f2581b;
+            --k-fox-ink: #b33f0e;
+            --k-fox-halo: rgb(242 88 27 / 14%);
+            --k-fox-ring: rgb(242 88 27 / 24%);
+            --k-you: #0ea5e9;
+            --k-you-halo: rgb(14 165 233 / 14%);
+            --k-amber: #b45309;
+            --k-amber-halo: rgb(245 158 11 / 18%);
+            --k-amber-hover: rgb(245 158 11 / 26%);
+            --k-amber-edge: rgb(245 158 11 / 35%);
+            --k-focus: rgb(0 96 226 / 50%);
+            --k-light-1: #ff5a1f;
+            --k-light-2: #ffad33;
+            --k-light-3: #ff4d79;
+            --k-light-4: #ff8a4c;
+            --k-light-glow: 0.62;
+            --k-light-core: 0.42;
+            --k-pill-shadow:
+              0 0 0 var(--k-hairline) var(--k-border-strong),
+              0 6px 16px -6px rgb(0 0 0 / 16%),
+              0 2px 4px -1px rgb(0 0 0 / 6%);
+            --k-pill-shadow-asks:
+              0 0 0 var(--k-hairline) var(--k-amber-edge),
+              0 6px 16px -6px rgb(0 0 0 / 16%),
+              0 2px 4px -1px rgb(0 0 0 / 6%);
+            --k-bubble-shadow:
+              0 0 0 var(--k-hairline) var(--k-border-strong),
+              0 10px 26px -8px rgb(0 0 0 / 18%),
+              0 2px 6px -1px rgb(0 0 0 / 6%);
+            font-family: "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif;
+            font-feature-settings: "cv11";
+            -webkit-font-smoothing: antialiased;
+          }
+          @media (min-resolution: 2dppx) {
+            :host { --k-hairline: 0.5px; }
+          }
+          :host([data-theme="dark"]) {
+            color-scheme: dark;
+            --k-surface: #212124;
+            --k-subtle: #2a2a2d;
+            --k-subtle-hover: #353538;
+            --k-border: rgb(255 255 255 / 12%);
+            --k-border-strong: rgb(255 255 255 / 18%);
+            --k-text: #d0d0d0;
+            --k-text-secondary: #ababad;
+            --k-ink: #e6e6e7;
+            --k-ink-hover: #cbcbcd;
+            --k-on-ink: #212124;
+            --k-fox: #ff6a2b;
+            --k-fox-ink: #ffa47a;
+            --k-fox-halo: rgb(255 106 43 / 16%);
+            --k-fox-ring: rgb(255 106 43 / 28%);
+            --k-you: #38bdf8;
+            --k-you-halo: rgb(56 189 248 / 16%);
+            --k-amber: #fbbf24;
+            --k-amber-halo: rgb(245 158 11 / 18%);
+            --k-amber-hover: rgb(245 158 11 / 26%);
+            --k-amber-edge: rgb(245 158 11 / 35%);
+            --k-focus: rgb(91 154 255 / 55%);
+            --k-light-1: #ff6a2b;
+            --k-light-2: #ffc24d;
+            --k-light-3: #ff6b93;
+            --k-light-4: #ff9a5c;
+            --k-light-glow: 0.78;
+            --k-light-core: 0.56;
+            --k-pill-shadow:
+              inset 0 var(--k-hairline) 0 rgb(255 255 255 / 7%),
+              0 0 0 var(--k-hairline) var(--k-border-strong),
+              0 8px 18px -6px rgb(0 0 0 / 56%),
+              0 2px 4px rgb(0 0 0 / 32%);
+            --k-pill-shadow-asks:
+              inset 0 var(--k-hairline) 0 rgb(255 255 255 / 7%),
+              0 0 0 var(--k-hairline) var(--k-amber-edge),
+              0 8px 18px -6px rgb(0 0 0 / 56%),
+              0 2px 4px rgb(0 0 0 / 32%);
+            --k-bubble-shadow:
+              inset 0 var(--k-hairline) 0 rgb(255 255 255 / 7%),
+              0 0 0 var(--k-hairline) var(--k-border-strong),
+              0 12px 28px -8px rgb(0 0 0 / 60%),
+              0 2px 6px rgb(0 0 0 / 36%);
+          }
+          @media (prefers-color-scheme: dark) {
+            :host(:not([data-theme="light"])) {
+              color-scheme: dark;
+              --k-surface: #212124;
+              --k-subtle: #2a2a2d;
+              --k-subtle-hover: #353538;
+              --k-border: rgb(255 255 255 / 12%);
+              --k-border-strong: rgb(255 255 255 / 18%);
+              --k-text: #d0d0d0;
+              --k-text-secondary: #ababad;
+              --k-ink: #e6e6e7;
+              --k-ink-hover: #cbcbcd;
+              --k-on-ink: #212124;
+              --k-fox: #ff6a2b;
+              --k-fox-ink: #ffa47a;
+              --k-fox-halo: rgb(255 106 43 / 16%);
+              --k-fox-ring: rgb(255 106 43 / 28%);
+              --k-you: #38bdf8;
+              --k-you-halo: rgb(56 189 248 / 16%);
+              --k-amber: #fbbf24;
+              --k-amber-halo: rgb(245 158 11 / 18%);
+              --k-amber-hover: rgb(245 158 11 / 26%);
+              --k-amber-edge: rgb(245 158 11 / 35%);
+              --k-focus: rgb(91 154 255 / 55%);
+              --k-light-1: #ff6a2b;
+              --k-light-2: #ffc24d;
+              --k-light-3: #ff6b93;
+              --k-light-4: #ff9a5c;
+              --k-light-glow: 0.78;
+              --k-light-core: 0.56;
+              --k-pill-shadow:
+                inset 0 var(--k-hairline) 0 rgb(255 255 255 / 7%),
+                0 0 0 var(--k-hairline) var(--k-border-strong),
+                0 8px 18px -6px rgb(0 0 0 / 56%),
+                0 2px 4px rgb(0 0 0 / 32%);
+              --k-pill-shadow-asks:
+                inset 0 var(--k-hairline) 0 rgb(255 255 255 / 7%),
+                0 0 0 var(--k-hairline) var(--k-amber-edge),
+                0 8px 18px -6px rgb(0 0 0 / 56%),
+                0 2px 4px rgb(0 0 0 / 32%);
+              --k-bubble-shadow:
+                inset 0 var(--k-hairline) 0 rgb(255 255 255 / 7%),
+                0 0 0 var(--k-hairline) var(--k-border-strong),
+                0 12px 28px -8px rgb(0 0 0 / 60%),
+                0 2px 6px rgb(0 0 0 / 36%);
+            }
           }
           .k-light {
             position: fixed; inset: 0; pointer-events: none; overflow: hidden; z-index: 1;
-            transition: opacity 320ms ease;
+            transition: opacity 320ms cubic-bezier(0.22, 1, 0.36, 1);
           }
           .k-light[data-off="true"] { opacity: 0; }
           .k-ring {
@@ -255,11 +415,11 @@ export function buildExternalOverlayScript(state: ExternalOverlayState): string 
           .k-spin {
             position: absolute; top: 50%; left: 50%; width: 240vmax; height: 240vmax;
             translate: -50% -50%;
-            background: conic-gradient(#ff5a1f, #ffad33 25%, #ff4d79 50%, #ff8a4c 75%, #ff5a1f);
+            background: conic-gradient(var(--k-light-1), var(--k-light-2) 25%, var(--k-light-3) 50%, var(--k-light-4) 75%, var(--k-light-1));
             animation: k-turn 14s linear infinite;
           }
-          .k-glow { --w: 10px; opacity: 0.58; filter: blur(14px); }
-          .k-core { --w: 3.5px; opacity: 0.42; filter: blur(3px); }
+          .k-glow { --w: 10px; opacity: var(--k-light-glow); filter: blur(12px); }
+          .k-core { --w: 3.2px; opacity: var(--k-light-core); filter: blur(2.5px); }
           .k-rim  { --w: 1.5px; opacity: 0.55; }
           @keyframes k-turn { to { rotate: 1turn; } }
           .k-shield {
@@ -273,58 +433,154 @@ export function buildExternalOverlayScript(state: ExternalOverlayState): string 
           .k-shield[data-pass="true"] {
             pointer-events: none !important; cursor: default;
           }
+          .k-click {
+            position: fixed; z-index: 3; width: 26px; height: 26px;
+            margin: -13px 0 0 -13px; border-radius: 50%;
+            background: var(--k-fox-halo);
+            box-shadow: inset 0 0 0 1.5px var(--k-fox);
+            pointer-events: none;
+            animation: k-click 420ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+          }
+          @keyframes k-click {
+            from { transform: scale(0.4); opacity: 1; }
+            to { transform: scale(1.2); opacity: 0; }
+          }
           .k-bubble {
             position: fixed; z-index: 3; transform: translateX(-50%);
-            display: none; align-items: center; gap: 10px;
-            padding: 8px 10px 8px 12px; border-radius: 12px;
-            background: rgba(15, 23, 42, 0.94); color: #f8fafc;
-            box-shadow: 0 12px 30px rgba(15, 23, 42, 0.36), inset 0 0 0 1px rgba(255, 255, 255, 0.14);
-            backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
-            pointer-events: auto; user-select: none; max-width: min(360px, calc(100vw - 24px));
+            display: none; align-items: center; gap: 12px;
+            padding: 8px 8px 8px 12px; border-radius: 12px;
+            background: var(--k-surface); color: var(--k-text-secondary);
+            box-shadow: var(--k-bubble-shadow);
+            pointer-events: auto; user-select: none; max-width: min(320px, calc(100vw - 24px));
+            letter-spacing: -0.003em;
           }
-          .k-bubble[data-visible="true"] { display: inline-flex; }
-          .k-bubble-text { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+          .k-bubble[data-visible="true"] {
+            display: inline-flex;
+            animation: k-bubble-in 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+          }
+          .k-bubble::after {
+            content: '';
+            position: absolute;
+            left: calc(50% + var(--k-tip, 0px));
+            bottom: calc(-5px - var(--k-hairline));
+            width: 10px; height: 10px;
+            box-sizing: border-box;
+            translate: -50% 0;
+            rotate: 45deg;
+            border-right: var(--k-hairline) solid var(--k-border-strong);
+            border-bottom: var(--k-hairline) solid var(--k-border-strong);
+            border-bottom-right-radius: 2px;
+            background: var(--k-surface);
+            pointer-events: none;
+          }
+          .k-bubble[data-below="true"]::after {
+            top: calc(-5px - var(--k-hairline));
+            bottom: auto;
+            border-top: var(--k-hairline) solid var(--k-border-strong);
+            border-right: 0;
+            border-bottom: 0;
+            border-left: var(--k-hairline) solid var(--k-border-strong);
+            border-top-left-radius: 2px;
+            border-bottom-right-radius: 0;
+          }
+          @keyframes k-bubble-in {
+            from { opacity: 0; filter: blur(4px); transform: translateX(-50%) translateY(6px) scale(0.97); }
+            to { opacity: 1; filter: blur(0); transform: translateX(-50%) translateY(0) scale(1); }
+          }
+          .k-bubble-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
           .k-bubble-text b {
-            font-size: 12.5px; font-weight: 600; line-height: 1.25; color: #f8fafc;
+            font-size: 12px; font-weight: 500; line-height: 17px; color: var(--k-text);
             overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
           }
           .k-bubble-text span {
-            font-size: 11.5px; font-weight: 400; line-height: 1.25; color: rgba(248, 250, 252, 0.72);
+            font-size: 11.5px; font-weight: 400; line-height: 16px; color: var(--k-text-secondary);
             overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
           }
           .k-pill-dock {
-            position: fixed; left: 50%; bottom: 16px; translate: -50% 0; z-index: 4;
+            position: fixed; left: 50%; bottom: 18px; translate: -50% 0; z-index: 4;
+            max-width: calc(100vw - 32px);
             pointer-events: auto;
           }
           .k-pill {
             display: inline-flex; align-items: center; gap: 8px;
-            height: 36px; padding: 0 6px 0 12px; border-radius: 11px;
-            background: rgba(255, 255, 255, 0.96); color: rgba(0, 0, 0, 0.72);
-            box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.14), 0 12px 28px -10px rgba(0, 0, 0, 0.22);
-            font-size: 12.5px; line-height: 1; white-space: nowrap; user-select: none;
+            height: 36px; max-width: 100%; padding: 0 5px 0 7px; border-radius: 12px;
+            background: var(--k-surface); color: var(--k-text-secondary);
+            box-shadow: var(--k-pill-shadow);
+            font-size: 12px; line-height: 18px; letter-spacing: -0.003em;
+            white-space: nowrap; user-select: none;
+            animation: k-pill-in 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
           }
-          .k-pill[data-nudge="true"] { animation: k-nudge 320ms cubic-bezier(0.36, 0.07, 0.19, 0.97); }
+          .k-pill[data-kind="asks"] { box-shadow: var(--k-pill-shadow-asks); }
+          .k-pill[data-nudge="true"] { animation: k-nudge 460ms cubic-bezier(0.22, 1, 0.36, 1); }
+          .k-pill[data-nudge="true"] .k-btn { animation: k-flash 850ms cubic-bezier(0.22, 1, 0.36, 1); }
+          @keyframes k-pill-in {
+            from { opacity: 0; transform: translateY(10px) scale(0.97); }
+            to { opacity: 1; transform: translateY(0) scale(1); }
+          }
           @keyframes k-nudge {
-            0%, 100% { transform: translate(0, 0); }
-            25% { transform: translate(-5px, -2px); }
-            50% { transform: translate(5px, -2px); }
-            75% { transform: translate(-3px, 0); }
+            30% { transform: translateY(-3px) scale(1.03); }
           }
-          .k-pill b { font-weight: 500; color: rgba(0, 0, 0, 0.9); }
-          .k-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: #f2581b; }
-          .k-pill[data-kind="you"] .k-dot { background: #0ea5e9; }
-          .k-pill[data-kind="asks"] .k-dot { background: #a855f7; }
+          @keyframes k-flash {
+            0%, 35% {
+              background: var(--k-fox-halo);
+              box-shadow: inset 0 0 0 var(--k-hairline) var(--k-fox), 0 0 0 2px var(--k-fox-ring);
+              color: var(--k-fox-ink);
+            }
+          }
+          .k-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+          .k-pill b { font-weight: 500; color: var(--k-text); }
+          .k-badge {
+            display: grid; flex: none; place-items: center;
+            width: 22px; height: 22px; border-radius: 7px;
+            background: var(--k-fox-halo);
+          }
+          .k-pill[data-kind="you"] .k-badge { background: var(--k-you-halo); }
+          .k-pill[data-kind="asks"] .k-badge {
+            background: var(--k-amber-halo);
+            box-shadow: inset 0 0 0 var(--k-hairline) var(--k-amber-edge);
+          }
+          .k-dot {
+            width: 7px; height: 7px; border-radius: 50%; flex: none;
+            background: var(--k-fox);
+          }
+          .k-pill[data-kind="you"] .k-dot { background: var(--k-you); }
+          .k-pill[data-kind="asks"] .k-dot { background: var(--k-amber); }
           .k-btn {
-            border: 0; border-radius: 7px; height: 24px; padding: 0 9px;
-            font: inherit; font-size: 12px; font-weight: 500; cursor: pointer; flex: none;
-            background: rgba(0, 0, 0, 0.06); color: rgba(0, 0, 0, 0.88);
+            display: inline-flex; flex: none; align-items: center; justify-content: center; gap: 5px;
+            border: 0; border-radius: 7px; height: 26px; padding: 0 10px;
+            font: inherit; font-size: 12px; font-weight: 500; line-height: 1;
+            cursor: pointer; outline: none;
+            background: var(--k-subtle); color: var(--k-text);
+            box-shadow: inset 0 0 0 var(--k-hairline) var(--k-border);
+            transition:
+              background-color 150ms cubic-bezier(0.2, 0.8, 0.2, 1),
+              color 150ms cubic-bezier(0.2, 0.8, 0.2, 1),
+              box-shadow 150ms cubic-bezier(0.2, 0.8, 0.2, 1),
+              transform 60ms cubic-bezier(0.2, 0.8, 0.2, 1);
           }
-          .k-btn:hover { background: rgba(0, 0, 0, 0.11); }
-          .k-btn--ink { background: #18181b; color: #ffffff; }
-          .k-btn--ink:hover { opacity: 0.9; }
-          .k-btn--fox { background: #f2581b; color: #ffffff; }
-          .k-btn--fox:hover { background: #ea580c; }
-          .k-btn--amber { background: rgba(245, 158, 11, 0.22); color: #b45309; }
+          .k-btn:hover:not(:disabled) {
+            background: var(--k-subtle-hover);
+            box-shadow: inset 0 0 0 var(--k-hairline) var(--k-border-strong);
+          }
+          .k-btn:active:not(:disabled) { transform: scale(0.97); }
+          .k-btn:focus-visible { outline: 1.5px solid var(--k-focus); outline-offset: 1px; }
+          .k-btn:disabled { opacity: 0.4; pointer-events: none; }
+          .k-btn--ink { background: var(--k-ink); color: var(--k-on-ink); box-shadow: none; }
+          .k-btn--ink:hover:not(:disabled) { background: var(--k-ink-hover); box-shadow: none; }
+          .k-btn--amber {
+            background: var(--k-amber-halo); color: var(--k-amber);
+            box-shadow: inset 0 0 0 var(--k-hairline) var(--k-amber-edge);
+          }
+          .k-btn--amber:hover:not(:disabled) {
+            background: var(--k-amber-hover);
+            box-shadow: inset 0 0 0 var(--k-hairline) var(--k-amber-edge);
+          }
+          @media (prefers-reduced-motion: reduce) {
+            .k-spin, .k-pill, .k-pill .k-btn, .k-bubble { animation: none !important; }
+            .k-light, .k-btn { transition: none !important; }
+            .k-btn:active:not(:disabled) { transform: none !important; }
+            .k-click { display: none; }
+          }
         \`;
         shadow.appendChild(style);
         const root = document.createElement('div');
@@ -338,7 +594,7 @@ export function buildExternalOverlayScript(state: ExternalOverlayState): string 
           <div class="k-bubble" role="status"></div>
           <div class="k-pill-dock">
             <div class="k-pill" data-kind="agent">
-              <span class="k-dot"></span>
+              <span class="k-badge"><span class="k-dot"></span></span>
               <span class="k-text"></span>
               <button type="button" class="k-btn"></button>
             </div>
@@ -385,6 +641,7 @@ export function buildExternalOverlayScript(state: ExternalOverlayState): string 
         (document.documentElement || document.body).appendChild(host);
         refs.host = host;
         refs.shadow = shadow;
+        refs.root = root;
         refs.light = light;
         refs.shield = shield;
         refs.bubble = bubble;
@@ -402,7 +659,12 @@ export function buildExternalOverlayScript(state: ExternalOverlayState): string 
           return;
         }
         ensureRoot();
-        if (!refs.light || !refs.pill || !refs.text || !refs.btn) return;
+        if (!refs.host || !refs.light || !refs.pill || !refs.text || !refs.btn) return;
+        if (current.theme === 'light' || current.theme === 'dark') {
+          refs.host.setAttribute('data-theme', current.theme);
+        } else {
+          refs.host.removeAttribute('data-theme');
+        }
 
         if (current.kind === 'agent') {
           startWatchdog();

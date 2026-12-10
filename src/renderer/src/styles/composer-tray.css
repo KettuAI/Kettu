@@ -160,7 +160,7 @@ button.ks-row:focus-visible {
   flex: none;
   align-items: center;
   justify-content: center;
-  gap: 4px;
+  gap: 5px;
   height: 24px;
   padding: 0 9px;
   border: 0;
@@ -172,7 +172,16 @@ button.ks-row:focus-visible {
   cursor: pointer;
   transition:
     background-color var(--duration-fast) var(--ease-standard),
-    color var(--duration-fast) var(--ease-standard);
+    color var(--duration-fast) var(--ease-standard),
+    box-shadow var(--duration-fast) var(--ease-standard),
+    transform var(--duration-instant) var(--ease-standard);
+}
+.ks-tray-btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+.ks-tray-btn:disabled {
+  opacity: 0.4;
+  pointer-events: none;
 }
 .ks-tray-btn:focus-visible,
 .ks-more:focus-visible,
@@ -182,16 +191,18 @@ button.ks-row:focus-visible {
 }
 .ks-tray-btn--quiet {
   background: var(--bg-selected);
+  box-shadow: inset 0 0 0 var(--hairline) var(--border-subtle);
   color: var(--ui-ccc-ink);
 }
-.ks-tray-btn--quiet:hover {
+.ks-tray-btn--quiet:hover:not(:disabled) {
   background: color-mix(in srgb, var(--bg-selected), var(--ui-ccc-ink) 8%);
+  box-shadow: inset 0 0 0 var(--hairline) var(--border-default);
 }
 .ks-tray-btn--ghost {
   background: transparent;
   color: var(--ui-ccc-text);
 }
-.ks-tray-btn--ghost:hover {
+.ks-tray-btn--ghost:hover:not(:disabled) {
   background: var(--bg-selected);
   color: var(--ui-ccc-ink);
 }
@@ -199,24 +210,30 @@ button.ks-row:focus-visible {
   background: var(--ui-ccc-solid);
   color: var(--ui-ccc-on-solid);
 }
+.ks-tray-btn--ink:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--ui-ccc-solid) 86%, var(--ui-ccc-on-solid));
+}
 .ks-tray-btn--amber {
   background: var(--tone-amber-halo);
   color: var(--tone-amber);
   box-shadow: inset 0 0 0 var(--hairline) var(--tone-amber-edge);
 }
-.ks-tray-btn--amber:hover {
+.ks-tray-btn--amber:hover:not(:disabled) {
   background: color-mix(in srgb, var(--tone-amber-dot) 26%, transparent);
 }
 .ks-tray-btn--on-fox {
   background: color-mix(in srgb, var(--on-fill) 20%, transparent);
   color: var(--on-fill);
 }
-.ks-tray-btn--on-fox:hover {
+.ks-tray-btn--on-fox:hover:not(:disabled) {
   background: color-mix(in srgb, var(--on-fill) 30%, transparent);
 }
 .ks-tray-btn--on-fox-white {
   background: var(--on-fill);
   color: var(--computer-label);
+}
+.ks-tray-btn--on-fox-white:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--on-fill) 90%, var(--computer-label));
 }
 .ks-tray-btn--danger {
   background: color-mix(in srgb, var(--danger) 10%, transparent);
@@ -792,8 +809,12 @@ button.ks-row:focus-visible {
   .ks-tray__section {
     animation: none;
   }
-  .ks-row__chev {
+  .ks-row__chev,
+  .ks-tray-btn {
     transition: none;
+  }
+  .ks-tray-btn:active:not(:disabled) {
+    transform: none;
   }
 }
 :root[data-reduce-motion='always'] {
@@ -801,7 +822,11 @@ button.ks-row:focus-visible {
   & .ks-tray__section {
     animation: none;
   }
-  & .ks-row__chev {
+  & .ks-row__chev,
+  & .ks-tray-btn {
     transition: none;
+  }
+  & .ks-tray-btn:active:not(:disabled) {
+    transform: none;
   }
 }

@@ -1,5 +1,10 @@
 import { useEffect, useRef } from 'react'
-import { Cursor02Icon, Key01Icon } from '@hugeicons/core-free-icons'
+import {
+  ArrowTurnBackwardIcon,
+  Cursor02Icon,
+  Key01Icon,
+  Tick02Icon,
+} from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { motion } from 'motion/react'
 import { Trans, useTranslation } from 'react-i18next'
@@ -60,8 +65,9 @@ export function SurfacePill({
         role="status"
         data-control-pill=""
         data-control={control.kind}
+        data-readonly={readOnly ? '' : undefined}
         className="ctl-pill"
-        style={{ borderRadius: 11 }}
+        style={{ borderRadius: 12 }}
         initial={{ opacity: 0, y: 12, scale: 0.96 }}
         animate={{ opacity: 1, y: 0, scale: 1 }}
         exit={{
@@ -80,16 +86,36 @@ export function SurfacePill({
         >
           {readOnly ? (
             <>
-              {agent && <AgentMark agent={agent.id} size={14} dot={agent.dot} hostId={null} />}
+              {agent ? (
+                <AgentMark agent={agent.id} size={14} dot={agent.dot} hostId={null} />
+              ) : (
+                <span className="ctl-pill__dot" aria-hidden />
+              )}
               <span className="ctl-pill__text">
                 {t('pill.watchOnly', { agent: agentName, scope })}
               </span>
             </>
           ) : control.kind === 'agent' ? (
             <>
-              {agent && <AgentMark agent={agent.id} size={14} dot={agent.dot} hostId={null} />}
+              {agent ? (
+                <AgentMark agent={agent.id} size={14} dot={agent.dot} hostId={null} />
+              ) : (
+                <span className="ctl-pill__dot" aria-hidden />
+              )}
               <span className="ctl-pill__text">{t('pill.agent', { agent: agentName, scope })}</span>
-              <Button variant="secondary" size="dialog" data-control-action="" onClick={onTakeOver}>
+              <Button
+                variant="ghost"
+                size="dialog"
+                className="ctl-action ctl-action--quiet"
+                data-control-action=""
+                onClick={onTakeOver}
+              >
+                <HugeiconsIcon
+                  icon={Cursor02Icon}
+                  strokeWidth={1.9}
+                  aria-hidden
+                  className="size-3.5"
+                />
                 {t('actions.takeOver')}
               </Button>
             </>
@@ -111,7 +137,19 @@ export function SurfacePill({
                   components={{ b }}
                 />
               </span>
-              <Button size="dialog" data-control-action="" onClick={onHandBack}>
+              <Button
+                variant="ghost"
+                size="dialog"
+                className="ctl-action ctl-action--ink"
+                data-control-action=""
+                onClick={onHandBack}
+              >
+                <HugeiconsIcon
+                  icon={ArrowTurnBackwardIcon}
+                  strokeWidth={1.9}
+                  aria-hidden
+                  className="size-3.5"
+                />
                 {t('actions.handBack')}
               </Button>
             </>
@@ -128,7 +166,19 @@ export function SurfacePill({
               <span className="ctl-pill__text">
                 <Trans t={t} i18nKey={`pill.asks.${control.ask.step}`} components={{ b }} />
               </span>
-              <Button size="dialog" data-control-action="" onClick={onDone}>
+              <Button
+                variant="ghost"
+                size="dialog"
+                className="ctl-action ctl-action--amber"
+                data-control-action=""
+                onClick={onDone}
+              >
+                <HugeiconsIcon
+                  icon={Tick02Icon}
+                  strokeWidth={1.9}
+                  aria-hidden
+                  className="size-3.5"
+                />
                 {t('actions.done')}
               </Button>
             </>
