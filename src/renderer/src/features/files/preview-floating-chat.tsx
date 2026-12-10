@@ -34,7 +34,7 @@ import { armStopGuard } from '@renderer/features/session/composer/stop-guard'
 import { Markdown } from '@renderer/features/session/markdown'
 import { BackgroundDots, TurnDots } from '@renderer/features/session/turn-dots'
 import type { RunningPhase } from '@renderer/features/session/turn-dot-patterns'
-import { turnPhase } from '@renderer/features/session/turn-phase'
+import { replicaTurnPhase } from '@renderer/features/session/turn-phase'
 import { PaneIcon } from '@renderer/features/shell/panel-button'
 import { errorMessage, host } from '@renderer/lib/host'
 import { formatShortcut, isMod } from '@renderer/lib/platform'
@@ -132,7 +132,7 @@ export function PreviewFloatingChat({ panel, sessionId, paneRef }: PreviewFloati
 
   const summary = useSessionsStore((s) => s.byId[sessionId])
   const threadState = useThreadsStore((s) => s.replicas[sessionId]?.state ?? null)
-  const phaseInfo = useThreadsStore(useShallow((s) => turnPhase(s.replicas[sessionId]?.state)))
+  const phaseInfo = useThreadsStore(useShallow((s) => replicaTurnPhase(s.replicas[sessionId])))
   const sendKey = useSettingsStore((s) => s.settings.general.sendKey)
   const availability = useNoteSendAvailability(sessionId)
 

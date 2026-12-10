@@ -43,7 +43,7 @@ import { CarriedImage } from '../media/carried-image'
 import { CarriedMedia } from '../media/carried-media'
 import { EntryIdContext, SessionIdContext } from '../media/grants'
 import { TurnDots } from '../turn-dots'
-import { writingId } from '../turn-phase'
+import { replicaWritingId } from '../turn-phase'
 import { useEntry, useEntryAnimation } from '../use-thread'
 import { ConfigWarningEntry } from './config-warning'
 import { CutTurnEnd } from './cut-turn'
@@ -231,7 +231,7 @@ export const AgentEntry = memo(function AgentEntry({ sessionId, entryId }: Entry
   const { t } = useTranslation('session')
   const entry = useEntry(sessionId, entryId, 'agent')
   const animation = useEntryAnimation(sessionId, entryId)
-  const writing = useThreadsStore((s) => writingId(s.replicas[sessionId]?.state) === entryId)
+  const writing = useThreadsStore((s) => replicaWritingId(s.replicas[sessionId]) === entryId)
   // A reply shown already written never shows its label, so only one written while shown has the
   // dots, for the label to fade out when it is done.
   const [wrote, setWrote] = useState(writing)

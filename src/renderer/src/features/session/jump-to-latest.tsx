@@ -13,7 +13,7 @@ import { useThreadsStore } from '@renderer/stores/threads'
 import { stopReasonText } from './entries/helpers'
 import { useDotLoops } from './dot-loops'
 import { BY_PHASE, CELLS, isDotCellStill } from './turn-dot-patterns'
-import { turnPhase } from './turn-phase'
+import { replicaTurnPhase } from './turn-phase'
 
 type Mark = 'idle' | 'running' | 'waiting' | 'ended' | 'failed'
 
@@ -108,7 +108,7 @@ export const JumpToLatest = memo(function JumpToLatest({
   const { t } = useTranslation('session')
   const { end: below } = useMessageScrollerScrollable()
   const { phase, count } = useThreadsStore(
-    useShallow((s) => turnPhase(s.replicas[sessionId]?.state)),
+    useShallow((s) => replicaTurnPhase(s.replicas[sessionId])),
   )
   const ending = useThreadsStore(useShallow((s) => turnEnding(s.replicas[sessionId]?.state)))
 
