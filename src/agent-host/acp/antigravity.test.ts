@@ -1302,6 +1302,32 @@ describe("agy's edit requests", () => {
       "line one\nline two\n$& $' $$ line three\nline four\nline five\nline six\n",
     )
   })
+
+  it('compacts large files into structured hunks with real 1-based line numbers', async () => {
+    const lines = Array.from({ length: 600 }, (_, i) => `export const row_${i + 1} = ${i + 1}`)
+    const before = `${lines.join('\n')}\n`
+    const target = 'export const row_350 = 350'
+    const replacement = 'export const row_350 = 999'
+    const after = before.replace(target, replacement)
+    const toolCall = {
+      ...edit.toolCall,
+      rawInput: { Path: file, Target: target, Replacement: replacement },
+      content: [{ type: 'diff', path: file, oldText: target, newText: replacement }],
+    }
+    const content = await cardDiff({ [file]: before }, toolCall)
+    expect(content).toHaveLength(1)
+    const diff = content![0]!
+    expect(diff.type).toBe('diff')
+    if (diff.type !== 'diff') throw new Error('expected diff')
+    expect(diff.oldStart).toBeGreaterThan(300)
+    expect(diff.newStart).toBe(diff.oldStart)
+    expect(diff.oldLineCount).toBe(600)
+    expect(diff.newLineCount).toBe(600)
+    expect(diff.oldText!.length + diff.newText.length).toBeLessThan(1024)
+    expect(diff.oldText).toContain(target)
+    expect(diff.newText).toContain(replacement)
+    expect(after).not.toBe(before)
+  })
 })
 
 describe("agy's ACP mode", () => {

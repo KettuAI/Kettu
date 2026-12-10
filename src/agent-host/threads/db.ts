@@ -99,13 +99,13 @@ import {
   type RuntimeStatements,
 } from './runtime-db'
 
-export const SCHEMA_VERSION = 16
+export const SCHEMA_VERSION = 17
 
 /** 超过该长度且不含媒体 blob 引用的工具条目落盘时透明启用 gzip+base64 压缩（KTGZ: 前缀），严格兼容 STRICT TEXT 列与历史明文行。 */
 const COMPRESS_TOOL_MIN_CHARS = 16 * 1024
 const ENTRY_GZIP_PREFIX = 'KTGZ:'
 
-function encodeStoredEntryJson(entry: ThreadEntry, json: string): string {
+function encodeStoredEntryJson(entry: Pick<ThreadEntry, 'kind'>, json: string): string {
   if (entry.kind !== 'tool' || json.length < COMPRESS_TOOL_MIN_CHARS || json.includes('"blob"')) {
     return json
   }
@@ -425,6 +425,15 @@ const ARTIFACT_COMMENT_SENT = `
     );
 `
 
+// Resumable background maintenance state, such as incremental diff compaction cursor and status.
+const MAINTENANCE_STATE = `
+  CREATE TABLE maintenance_state (
+    key        TEXT PRIMARY KEY,
+    value      TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+  ) STRICT, WITHOUT ROWID;
+`
+
 /** What brings a database of the version before each key up to it; a new one runs them all. */
 const MIGRATIONS: Record<number, string> = {
   2: ARTIFACTS,
@@ -465,6 +474,7 @@ CREATE TABLE autofix_watches (
 ) STRICT;
 CREATE INDEX idx_autofix_project ON autofix_watches(project_path);
 CREATE INDEX idx_autofix_phase ON autofix_watches(phase);`,
+  17: MAINTENANCE_STATE,
 }
 
 /** The tables of a database at schema `version`, as a new one made then had them. */
@@ -582,6 +592,21 @@ function parseEncodedChunkEntries(
 }
 
 export type ThreadDbLog = (level: 'info' | 'warn' | 'error', message: string) => void
+
+export interface DiffCompactionBatchResult {
+  scanned: number
+  compacted: number
+  lastPos: number | null
+  doneSession: boolean
+  rawBytesSaved: number
+  storedBytesSaved: number
+}
+
+export interface ReclaimPagesResult {
+  autoVacuum: number
+  before: number
+  after: number
+}
 
 export class ThreadDbError extends Error {
   constructor(
@@ -1092,6 +1117,25 @@ function prepareAll(db: DatabaseSync) {
       "SELECT * FROM autofix_watches WHERE phase != 'idle' ORDER BY updated_at DESC",
     ),
     deleteAutoFixWatch: sql('DELETE FROM autofix_watches WHERE pr_url = ?'),
+    getMaintenance: sql('SELECT value, updated_at FROM maintenance_state WHERE key = ?'),
+    putMaintenance: sql(`
+      INSERT INTO maintenance_state (key, value, updated_at) VALUES (?, ?, ?)
+      ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`),
+    deleteMaintenance: sql('DELETE FROM maintenance_state WHERE key = ?'),
+    firstSessions: sql('SELECT session_id FROM threads ORDER BY session_id ASC LIMIT ?'),
+    sessionsAfter: sql(
+      'SELECT session_id FROM threads WHERE session_id > ? ORDER BY session_id ASC LIMIT ?',
+    ),
+    largeToolEntries: sql(`
+      SELECT pos, json
+      FROM entries INDEXED BY entries_by_kind
+      WHERE session_id = ? AND kind = 'tool' AND pos > ?
+        AND (octet_length(json) > ? OR substr(json, 1, 5) = 'KTGZ:')
+      ORDER BY pos ASC
+      LIMIT ?`),
+    updateEntryExact: sql(
+      'UPDATE entries SET json = ? WHERE session_id = ? AND pos = ? AND json = ?',
+    ),
   }
 }
 
@@ -3263,6 +3307,149 @@ export class ThreadDb {
       case 'remove':
         return this.autofixRemove(call.params)
     }
+  }
+
+  /** Whether the database is open and accepts writes (writer connection only). */
+  isWritable(): boolean {
+    return this.db !== null && !this.reader
+  }
+
+  /** Reads a persisted background maintenance record by key, or null if absent. */
+  maintenanceGet(key: string): { value: string; updatedAt: number } | null {
+    return this.guard((sql) => {
+      const row = sql.getMaintenance.get(key)
+      if (!row || typeof row.value !== 'string') return null
+      return { value: row.value, updatedAt: Number(row.updated_at ?? 0) }
+    }, null)
+  }
+
+  /** Persists a background maintenance record by key (writer connection only). */
+  maintenanceSet(key: string, value: string): void {
+    if (this.reader) return
+    this.guard((sql) => {
+      sql.putMaintenance.run(key, value, this.now())
+    }, undefined)
+  }
+
+  /** Deletes a background maintenance record by key (writer connection only). */
+  maintenanceDelete(key: string): void {
+    if (this.reader) return
+    this.guard((sql) => {
+      sql.deleteMaintenance.run(key)
+    }, undefined)
+  }
+
+  /** Lists up to `limit` stored session ids in ascending order, optionally strictly after a cursor. */
+  nextSessionIds(afterSessionId: string | null, limit: number): string[] {
+    const count = Math.max(1, Math.floor(limit))
+    return this.guard((sql) => {
+      const rows =
+        afterSessionId === null
+          ? sql.firstSessions.all(count)
+          : sql.sessionsAfter.all(afterSessionId, count)
+      return rows.map((row) => String(row.session_id))
+    }, [])
+  }
+
+  /**
+   * Scans up to `limit` large or compressed tool entries for one session after `afterPos`,
+   * transforms eligible payloads in a single transaction, and optionally persists the updated
+   * `maintenance_state` cursor atomically alongside the compacted rows.
+   */
+  compactToolDiffBatch(
+    sessionId: string,
+    afterPos: number,
+    limit: number,
+    minBytes: number,
+    transform: (decodedJson: string) => string | null,
+    saveMaintenance?: (result: DiffCompactionBatchResult) => { key: string; value: string } | null,
+  ): DiffCompactionBatchResult {
+    const empty: DiffCompactionBatchResult = {
+      scanned: 0,
+      compacted: 0,
+      lastPos: null,
+      doneSession: true,
+      rawBytesSaved: 0,
+      storedBytesSaved: 0,
+    }
+    if (this.reader) return empty
+    const batchLimit = Math.max(1, Math.floor(limit))
+    const thresholdBytes = Math.max(0, Math.floor(minBytes))
+    return this.guard(
+      (sql, db) =>
+        this.transaction(db, () => {
+          const rows = sql.largeToolEntries.all(sessionId, afterPos, thresholdBytes, batchLimit)
+          let compacted = 0
+          let rawBytesSaved = 0
+          let storedBytesSaved = 0
+          let lastPos: number | null = null
+
+          for (const row of rows) {
+            const pos = Number(row.pos)
+            lastPos = pos
+            const storedBefore = typeof row.json === 'string' ? row.json : null
+            if (storedBefore === null) continue
+            const decodedBefore = decodeStoredEntryJson(storedBefore)
+            if (decodedBefore === null) continue
+            const decodedAfter = transform(decodedBefore)
+            if (decodedAfter === null) continue
+            const storedAfter = encodeStoredEntryJson({ kind: 'tool' }, decodedAfter)
+            if (
+              storedAfter.length >= storedBefore.length &&
+              decodedAfter.length >= decodedBefore.length
+            ) {
+              continue
+            }
+            const changed = sql.updateEntryExact.run(storedAfter, sessionId, pos, storedBefore)
+            if (Number(changed.changes ?? 0) > 0) {
+              compacted++
+              rawBytesSaved += Math.max(0, decodedBefore.length - decodedAfter.length)
+              storedBytesSaved += Math.max(0, storedBefore.length - storedAfter.length)
+            }
+          }
+
+          const result: DiffCompactionBatchResult = {
+            scanned: rows.length,
+            compacted,
+            lastPos,
+            doneSession: rows.length < batchLimit,
+            rawBytesSaved,
+            storedBytesSaved,
+          }
+          const maintenance = saveMaintenance?.(result)
+          if (maintenance) {
+            sql.putMaintenance.run(maintenance.key, maintenance.value, this.now())
+          }
+          return result
+        }),
+      empty,
+    )
+  }
+
+  /**
+   * Reclaims up to `pages` freelist pages incrementally when `auto_vacuum = INCREMENTAL` (2),
+   * returning the auto_vacuum mode and freelist counts before and after.
+   */
+  reclaimPages(pages = 500): ReclaimPagesResult {
+    const noop: ReclaimPagesResult = { autoVacuum: 0, before: 0, after: 0 }
+    if (this.reader) return noop
+    return this.guard((_sql, db) => {
+      const autoVacuum = Number(db.prepare('PRAGMA auto_vacuum').get()?.auto_vacuum ?? 0)
+      const before = Number(db.prepare('PRAGMA freelist_count').get()?.freelist_count ?? 0)
+      if (autoVacuum !== 2 || before <= 0) return { autoVacuum, before, after: before }
+      const count = Math.max(1, Math.floor(pages))
+      db.exec(`PRAGMA incremental_vacuum(${count})`)
+      const after = Number(db.prepare('PRAGMA freelist_count').get()?.freelist_count ?? 0)
+      return { autoVacuum, before, after }
+    }, noop)
+  }
+
+  /** Runs a non-blocking passive WAL checkpoint so reclaimed pages can truncate on disk. */
+  checkpointPassive(): void {
+    if (this.reader) return
+    this.guard((_sql, db) => {
+      db.exec('PRAGMA wal_checkpoint(PASSIVE)')
+    }, undefined)
   }
 
   close(checkpoint = true): void {

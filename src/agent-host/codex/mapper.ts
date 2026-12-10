@@ -145,13 +145,50 @@ export function commandFacts(
   }
 }
 
-/** A unified diff's hunks as old and new text, or null when it has none. */
-export function diffHunks(diff: string): { oldText: string; newText: string }[] | null {
-  const hunks: { old: string[]; new: string[] }[] = []
-  let hunk: { old: string[]; new: string[] } | null = null
+const HUNK_HEADER = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/
+
+export interface ParsedDiffHunk {
+  oldText: string
+  newText: string
+  oldStart?: number
+  newStart?: number
+}
+
+/**
+ * Encodes unified diff hunk lines so `hunkTextToLines(..., false)` and `splitHunkLinesWithEol`
+ * preserve a trailing blank line while leaving non-blank endings unchanged.
+ */
+function encodeUnifiedHunkLines(lines: readonly string[]): string {
+  if (lines.length === 0) return ''
+  const joined = lines.join('\n')
+  return lines[lines.length - 1] === '' ? `${joined}\n` : joined
+}
+
+/** A unified diff's hunks as old and new text with 1-based line starts, or null when it has none. */
+export function diffHunks(diff: string): ParsedDiffHunk[] | null {
+  const hunks: { old: string[]; new: string[]; oldStart?: number; newStart?: number }[] = []
+  let hunk: { old: string[]; new: string[]; oldStart?: number; newStart?: number } | null = null
   for (const line of toLf(diff).replace(/\n$/, '').split('\n')) {
     if (line.startsWith('@@')) {
-      hunk = { old: [], new: [] }
+      const match = HUNK_HEADER.exec(line)
+      let range: { oldStart: number; newStart: number } | undefined
+      if (match) {
+        const rawOldStart = Number(match[1])
+        const rawOldCount = match[2] === undefined ? 1 : Number(match[2])
+        const rawNewStart = Number(match[3])
+        const rawNewCount = match[4] === undefined ? 1 : Number(match[4])
+        const oldStart = rawOldCount === 0 ? rawOldStart + 1 : rawOldStart
+        const newStart = rawNewCount === 0 ? rawNewStart + 1 : rawNewStart
+        if (
+          Number.isSafeInteger(oldStart) &&
+          oldStart >= 1 &&
+          Number.isSafeInteger(newStart) &&
+          newStart >= 1
+        ) {
+          range = { oldStart, newStart }
+        }
+      }
+      hunk = { old: [], new: [], ...range }
       hunks.push(hunk)
       continue
     }
@@ -165,7 +202,13 @@ export function diffHunks(diff: string): { oldText: string; newText: string }[] 
     }
   }
   if (hunks.length === 0) return null
-  return hunks.map((h) => ({ oldText: h.old.join('\n'), newText: h.new.join('\n') }))
+  return hunks.map((h) => ({
+    oldText: encodeUnifiedHunkLines(h.old),
+    newText: encodeUnifiedHunkLines(h.new),
+    ...(h.oldStart !== undefined && h.newStart !== undefined
+      ? { oldStart: h.oldStart, newStart: h.newStart }
+      : {}),
+  }))
 }
 
 export function fileChangeContent(changes: readonly FileUpdateChange[]): ToolContent[] {

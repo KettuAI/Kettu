@@ -31,6 +31,7 @@ import {
   PROTOCOL_VERSION,
   RESUME_MS,
   RESUME_VERSION,
+  STRUCTURED_DIFF_FEATURE,
   TOOL_DIGESTS_FEATURE,
   TOOL_OUTPUT_APPEND_FEATURE,
   parseClosing,
@@ -279,8 +280,14 @@ export function hello(
     protocol: { min: MIN_PROTOCOL_VERSION, max: PROTOCOL_VERSION },
     client,
     ...(device ? { device } : {}),
-    // The web client loads stored images by hash, expands digested tool calls on demand, and applies incremental tool outputs.
-    features: [IMAGE_REFS_FEATURE, TOOL_DIGESTS_FEATURE, TOOL_OUTPUT_APPEND_FEATURE],
+    // The web client loads stored images by hash, expands digested tool calls on demand,
+    // applies incremental tool outputs, and renders structured diff hunks natively.
+    features: [
+      IMAGE_REFS_FEATURE,
+      TOOL_DIGESTS_FEATURE,
+      TOOL_OUTPUT_APPEND_FEATURE,
+      STRUCTURED_DIFF_FEATURE,
+    ],
     ...(account ? { account } : {}),
   }
 }

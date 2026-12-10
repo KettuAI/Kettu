@@ -290,12 +290,11 @@ function changedFiles(metadata: Record<string, unknown>, cwd: string): ToolConte
     const hunks = diffHunks(patch)
     if (!hunks) return []
     const target = absolute(cwd, name)
-    return hunks.map((hunk) => ({
-      type: 'diff',
-      path: target,
-      oldText: file.status === 'added' ? null : hunk.oldText,
-      newText: hunk.newText,
-    }))
+    return hunks.map((hunk) =>
+      file.status === 'added'
+        ? { type: 'diff', path: target, oldText: null, newText: hunk.newText }
+        : { type: 'diff', path: target, ...hunk },
+    )
   })
 }
 

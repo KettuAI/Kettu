@@ -675,6 +675,7 @@ import {
 import { stripSuggestionMarker, type MarkerSuggestStatus } from './next-message-marker'
 import { usesBuiltInPlan } from './plan-tool'
 import type { ServiceSuggestMode } from './artifacts/service'
+import { compactToolDiffPatch } from './threads/diff-normalize'
 import { SIDE_ENTRIES, type StoredSideChat } from './threads/side-chat'
 import {
   resolveSessionWorkspace,
@@ -4391,31 +4392,39 @@ export class SessionManager {
   private apply(live: Live, patch: Patch): boolean {
     const late = this.leftOut(live) > 0 ? leftEntryOf(live, patch) : null
     if (late !== null) {
-      if (patch.op === 'entry.add') return this.addBack(live, patch.entry)
+      if (patch.op === 'entry.add') {
+        const compacted = compactToolDiffPatch(live.thread, patch)
+        return this.addBack(live, compacted.op === 'entry.add' ? compacted.entry : patch.entry)
+      }
       this.updateLate(live, late, patch)
       return false
     }
+    const normalized = compactToolDiffPatch(live.thread, patch)
     try {
-      live.thread = applyPatchInPlace(live.thread, patch)
+      live.thread = applyPatchInPlace(live.thread, normalized)
     } catch (error) {
       if (!(error instanceof UnknownEntryError)) throw error
       // A bug in the mapper, not in the agent: recorded, and the patch is not sent.
       this.deps.diagnostics.log('error', `Session ${live.id}: ${error.message}`)
       return false
     }
-    if (patch.op === 'entry.add' && !live.record.hasMessages && isConversationEntry(patch.entry)) {
+    if (
+      normalized.op === 'entry.add' &&
+      !live.record.hasMessages &&
+      isConversationEntry(normalized.entry)
+    ) {
       live.record.hasMessages = true
     }
     if (
       live.turn &&
       !live.replaying &&
       !live.turn.hadOutput &&
-      isTurnOutputPatch(live.thread, patch)
+      isTurnOutputPatch(live.thread, normalized)
     ) {
       live.turn.hadOutput = true
     }
-    this.track(live, patch)
-    live.queue.push(patch)
+    this.track(live, normalized)
+    live.queue.push(normalized)
     return true
   }
 

@@ -3,6 +3,10 @@ import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { compactDiffItem } from '@shared/diff-hunks'
 import type { DiffContent, ToolEntry } from '@shared/thread'
+import type * as acp from '@agentclientprotocol/sdk/unstable'
+import { inWholeFile } from './acp/agy-tools'
+import { toolContent } from './acp/mapper'
+import { diffHunks } from './codex/mapper'
 import { applyTurnUndo, previewTurnUndo } from './turn-undo'
 import { tempFolder } from './testing/temp'
 
@@ -1023,5 +1027,68 @@ describe('turn-undo engine structured diff hunks', () => {
       restoredFiles: [],
     })
     expect(await exists(file)).toBe(false)
+  })
+
+  it('losslessly undoes large edits produced by agy inWholeFile and Codex/OpenCode/Pi diffHunks', async () => {
+    const root = await makeWorkspace()
+    const fileAgy = path.join(root, 'agy-large.ts')
+    const fileCodex = path.join(root, 'codex-hunks.ts')
+
+    const originalAgy = `${Array.from(
+      { length: 650 },
+      (_, i) => `export const agy_${i + 1} = ${i + 1};`,
+    ).join('\n')}\n`
+    const target = 'export const agy_420 = 420;'
+    const replacement = 'export const agy_420 = 42000;'
+    const editedAgy = originalAgy.replace(target, replacement)
+
+    const agyUpdate = await inWholeFile(
+      {
+        sessionUpdate: 'tool_call',
+        toolCallId: 'agy-edit',
+        kind: 'edit',
+        status: 'pending',
+        title: 'Edit agy-large.ts',
+        name: 'edit_file',
+        rawInput: { Path: fileAgy, Target: target, Replacement: replacement },
+        content: [{ type: 'diff', path: fileAgy, oldText: target, newText: replacement }],
+      } as acp.ToolCallUpdate,
+      async () => originalAgy,
+    )
+    const agyDiff = toolContent(agyUpdate.content![0]!) as DiffContent
+    expect(agyDiff.oldStart).toBeGreaterThan(410)
+    expect(agyDiff.oldText!.length + agyDiff.newText.length).toBeLessThan(1024)
+
+    const originalCodex = 'line 1\nline 2\nline 3\nline 4\nline 5\nline 6\n'
+    const editedCodex = 'line 1\nline TWO\nline 3\nline 4\nline 5\nline SIX\n'
+    const parsedHunks = diffHunks(
+      '@@ -1,3 +1,3 @@\n line 1\n-line 2\n+line TWO\n line 3\n@@ -5,2 +5,2 @@\n line 5\n-line 6\n+line SIX\n',
+    )!
+    expect(parsedHunks.map((h) => h.oldStart)).toEqual([1, 5])
+    const codexDiffs: DiffContent[] = parsedHunks.map((h) => ({
+      type: 'diff',
+      path: fileCodex,
+      ...h,
+    }))
+
+    await writeFile(fileAgy, editedAgy, 'utf8')
+    await writeFile(fileCodex, editedCodex, 'utf8')
+
+    const entries = [
+      tool({ id: 't-agy', content: [agyDiff] }),
+      tool({ id: 't-codex', content: codexDiffs }),
+    ]
+    const preview = await previewTurnUndo({ workRoot: root, entries, platform: process.platform })
+    expect(preview.canApply).toBe(true)
+
+    const applied = await applyTurnUndo({
+      workRoot: root,
+      entries,
+      expectedDigests: preview.fileDigests,
+      platform: process.platform,
+    })
+    expect(applied.status).toBe('applied')
+    expect(await readFile(fileAgy, 'utf8')).toBe(originalAgy)
+    expect(await readFile(fileCodex, 'utf8')).toBe(originalCodex)
   })
 })
