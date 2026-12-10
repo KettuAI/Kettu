@@ -1524,6 +1524,7 @@
 
 /* Unified Import from agents dialog */
 .mx-import-dialog.kettu-sd {
+  --mx-link: var(--primary-foreground);
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -1549,6 +1550,31 @@
 .mx-import-list {
   display: flex;
   flex-direction: column;
+}
+.mx-import-toolbar {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  margin-top: -6px;
+  padding: 6px 2px;
+  border-bottom: 0.5px solid var(--line);
+  background: var(--panel);
+}
+.mx-import-toolbar__count {
+  font-size: 12px;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+.mx-import-toolbar__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
 }
 .mx-import-row {
   display: flex;

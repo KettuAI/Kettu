@@ -96,21 +96,7 @@ export function fromKept(server: MarketServer): Listing {
   }
 }
 
-/**
- * A path with the home folder as `~`, for showing only. The renderer is not told the home folder,
- * so this knows the usual places of macOS, Linux and Windows.
- */
-export function homeShort(path: string): string {
-  return path.replace(
-    /^(\/Users\/[^/]+|\/home\/[^/]+|\/root|[A-Za-z]:\\Users\\[^\\]+)(?=[\\/]|$)/,
-    '~',
-  )
-}
-
-/** The folder a file or folder is in, by either separator. */
-export function parentPath(path: string): string {
-  return path.slice(0, Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')))
-}
+export { homeShort, parentPath } from '@shared/marketplace-import'
 
 /** The catalog's entry for a server, from its sections or the last search. */
 export function catalogEntry(scope: HostScope, id: string): CatalogServer | null {
