@@ -1009,6 +1009,10 @@ export interface ConfigOption {
     shownAs?: string
     /** The model id the choice stands for, as Claude Code's settings key models. */
     modelId?: string
+    /** Upstream canonical vendor/model id (e.g. `xiaomi/mimo-v2.6-flash`) when reported. */
+    canonicalId?: string
+    /** Upstream model family id (e.g. `mimo-flash-free`) when reported. */
+    family?: string
   }[]
   idleOnly?: boolean // can change only while no turn runs
   /** A boolean's inherited value; null until the agent has resolved its settings. */
