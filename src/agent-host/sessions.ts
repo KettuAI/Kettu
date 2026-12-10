@@ -147,6 +147,7 @@ import type { PluginMentionRef } from '@shared/plugin-refs'
 import type { PortDevice } from '@shared/remote/device'
 import {
   BOT_SPACE_ADD_MAX_BYTES,
+  BOT_GATED_HARNESSES,
   botSessionTitle,
   buildBotMentionGuidance,
   extractBotMentionHandles,
@@ -711,9 +712,6 @@ import { ThreadStoreError, type ThreadStore } from './threads/store'
 import type { AntigravitySubagentUsageTarget } from './usage/antigravity-subagents'
 import { normalizeModel, priceFor, type UsageRow } from './usage/model'
 import { buildTurnUsage, recordRows } from './usage/record'
-
-/** Harnesses whose every tool call Kettu answers inside a Bot's level; others ask the user. */
-const BOT_GATED_HARNESSES: ReadonlySet<string> = new Set(['claude-code', 'codex', 'pi'])
 
 /** Harnesses that keep one full CLI process per live session and share the idle process budget. */
 const PER_SESSION_IDLE_HARNESSES: ReadonlySet<string> = new Set([
@@ -7881,6 +7879,23 @@ export class SessionManager {
     resolve?.(answer)
   }
 
+  /**
+   * 解析个人 Bot 对话继承自目标智能体全局默认权限模式（`settings.startModes[agentId]`）的原生模式值：
+   * - 未配置（跟随智能体默认）时返回 null，交由 Bot 默认权限策略处理；
+   * - 若为满权限模式但当前宿主机不允许该智能体启用完全访问，则对分级 Harness 安全收口为最高非满权限模式（无分级返回 null）。
+   */
+  private resolveBotInheritedStartMode(agentId: AgentId): string | null {
+    const raw = startModeIn(this.deps.settings(), agentId)
+    if (!raw) return null
+    const harness = harnessOf(agentId)
+    const normalized = isRanked(harness) ? normalizeModeAlias(harness, raw) : raw
+    if (isFullAccessMode(normalized) && !this.allowsAgentFullAccess(agentId)) {
+      if (!isRanked(harness)) return null
+      return startedMode(harness, normalized, FULL_ACCESS_RANK, { allowFullAccess: false })
+    }
+    return normalized
+  }
+
   /** Creates one of a Bot's chats, bound to its workspace directory. */
   async createBotMainSession(params: {
     bot: Bot
@@ -7888,6 +7903,8 @@ export class SessionManager {
     workspaceScoped: boolean
     title: string
     level?: BotGrantLevel
+    /** 是否允许个人对话继承目标智能体的全局默认权限模式（`settings.startModes[agentId]`）。 */
+    inheritAgentMode?: boolean
     /** 个人对话首条消息显式选定的原生权限模式。 */
     mode?: string | null
     outside?: true
@@ -7912,8 +7929,14 @@ export class SessionManager {
         botModeAllowedByCeiling(params.bot.agentId, normalizedMode, effectiveLevel))
         ? normalizedMode
         : null
+    const shouldInheritAgentMode =
+      !params.outside && (params.inheritAgentMode ?? params.level === undefined)
+    const inheritedAgentMode =
+      !explicitMode && shouldInheritAgentMode
+        ? this.resolveBotInheritedStartMode(params.bot.agentId)
+        : null
     const agyNativeMode =
-      !params.outside && !explicitMode && harness === 'antigravity'
+      !params.outside && !explicitMode && !inheritedAgentMode && harness === 'antigravity'
         ? effectiveLevel === 'commands'
           ? 'auto'
           : effectiveLevel === 'write'
@@ -7922,7 +7945,7 @@ export class SessionManager {
               ? ANTIGRAVITY_FULL_ACCESS
               : null
         : null
-    const initialNativeMode = explicitMode ?? agyNativeMode
+    const initialNativeMode = explicitMode ?? inheritedAgentMode ?? agyNativeMode
     const autoTitle = params.autoTitle === true && !params.outside
     const record: SessionRecord = {
       id: randomUUID(),
@@ -7982,6 +8005,9 @@ export class SessionManager {
           SYNTHETIC_MODE_ID
         live.startValues[modeId] = initialNativeMode
         live.explicitStartCategories = new Set([...(live.explicitStartCategories ?? []), 'mode'])
+        if (!explicitMode) {
+          live.skipRememberKeys = new Set([...(live.skipRememberKeys ?? []), modeId])
+        }
       }
       await this.startNew(live)
     } catch (error) {

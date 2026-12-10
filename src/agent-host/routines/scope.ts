@@ -1,35 +1,12 @@
 // Whether a permission request is inside a routine's scope, by the platform's path rules.
 
 import path from 'node:path'
-import { harnessOf, type AgentId, type HarnessId } from '@shared/agents'
 import type { Platform } from '@shared/platform'
-import type { PermissionScope } from '@shared/routines'
+import { askingModeForScope, type PermissionScope } from '@shared/routines'
 import type { PermissionKind, ToolKind } from '@shared/thread'
 import { isAbsolutePath, pathKey } from '../paths'
 
-const ASKING_MODES: Partial<Record<HarnessId, Record<PermissionScope['level'], string>>> = {
-  'claude-code': { read: 'default', edit: 'default', commands: 'default' },
-  codex: { read: 'read-only', edit: 'workspace-write', commands: 'workspace-write' },
-  antigravity: { read: 'default', edit: 'default', commands: 'default' },
-  grok: { read: 'default', edit: 'default', commands: 'default' },
-  pi: { read: 'default', edit: 'default', commands: 'default' },
-  omp: { read: 'plan', edit: 'default', commands: 'default' },
-  deepseek: { read: 'read-only', edit: 'workspace-write', commands: 'workspace-write' },
-  opencode: { read: 'plan', edit: 'build', commands: 'build' },
-  zcode: { read: 'plan', edit: 'edit', commands: 'build' },
-  'fake-agent': { read: 'ask', edit: 'ask', commands: 'ask' },
-}
-
-/**
- * Maps an agent and permission scope level to the non-full-access asking mode that enforces
- * that ceiling. Returns null for harnesses without a known mode mapping.
- */
-export function askingModeForScope(
-  agentId: AgentId,
-  level: PermissionScope['level'],
-): string | null {
-  return ASKING_MODES[harnessOf(agentId)]?.[level] ?? null
-}
+export { askingModeForScope }
 
 export interface ScopeRequest {
   toolKind: ToolKind

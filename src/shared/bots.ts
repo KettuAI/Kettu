@@ -2,9 +2,16 @@
 // avatars, cross-computer targets, plugin-provided external channels, Routines,
 // 6-step dispatch ledger, confirmation cards and starter templates.
 
-import { isAgentId, type AgentId } from './agents'
+import { harnessOf, isAgentId, isFullAccessMode, type AgentId } from './agents'
 import type { BotDelivery } from './bot-delivery'
-import type { WorkflowPermissionMode } from './permission-modes'
+import {
+  botModeAllowedByCeiling,
+  isRankedHarness,
+  modeOptionIdFor,
+  normalizeModeAlias,
+  resolveWorkflowStepPermission,
+  type WorkflowPermissionMode,
+} from './permission-modes'
 import type { Platform } from './platform'
 import {
   isBotChannelReplyLength,
@@ -18,12 +25,14 @@ import {
 } from './plugin-bot-channels'
 import type { PluginSetting, PluginTexts } from './plugins'
 import {
+  askingModeForScope,
   isPermissionScope,
   isTimeLimit,
   type PermissionScope,
   type TimeLimitMinutes,
 } from './routines'
 import type {
+  ConfigOption,
   FormValues,
   FromSession,
   QuestionAnswer,
@@ -1067,6 +1076,156 @@ export function botChatLevel(
   return LEVEL_RANK[level] <= LEVEL_RANK[ceiling] ? level : ceiling
 }
 
+/** Harnesses whose every tool call Kettu answers inside a Bot's level; others ask the user. */
+export const BOT_GATED_HARNESSES: ReadonlySet<string> = new Set(['claude-code', 'codex', 'pi'])
+
+/**
+ * 判断该 Bot 对话是否默认继承目标智能体的全局默认权限模式（`settings.startModes[agentId]`）：
+ * 仅当为个人对话（非外部渠道、非外部群聊），且对话自身与 Bot 均未显式固定权限级别时才继承。
+ */
+export function shouldBotChatInheritAgentStartMode(
+  bot: Pick<Bot, 'chatLevel'>,
+  chat: Pick<BotChat, 'kind' | 'level' | 'channel'> | null | undefined,
+): boolean {
+  if (chat?.kind === 'channel' || isBotOutsideChat(chat)) return false
+  return chat?.level === undefined && bot.chatLevel === undefined
+}
+
+function botWorkflowPermissionOfLevel(level: BotGrantLevel): WorkflowPermissionMode {
+  if (level === 'full') return 'full-access'
+  if (level === 'commands') return 'auto'
+  if (level === 'write') return 'accept-edits'
+  return 'ask'
+}
+
+function botScopeLevelOfGrant(level: BotGrantLevel): PermissionScope['level'] {
+  if (level === 'read') return 'read'
+  if (level === 'write') return 'edit'
+  return 'commands'
+}
+
+/**
+ * 解析未启动 Bot 对话输入框中应展示的原生权限模式值，使其与后端 `createBotMainSession` 的实际启动模式完全一致，
+ * 避免首条消息发出后权限胶囊发生跳变：
+ * 1. 用户在空输入框手动选择的 `explicitMode`（受外部群聊上限约束）优先级最高；
+ * 2. 个人对话且未显式固定 `chat.level` / `bot.chatLevel` 时，继承「设置 › 智能体」中的 `agentStartMode`
+ *    （若为分级 Harness 的满权限模式但当前宿主禁用了完全访问选项，则与后端一致安全收口为最高非满权限模式）；
+ * 3. 其余场景按 `botChatLevel(bot, chat)` 与后端 `configureBotLevel` / `botChatLevelPlan` 对齐映射；
+ * 4. 均未命中时回退至 `fallbackValue`。
+ */
+export function resolveBotEmptyPermissionMode(params: {
+  agentId: AgentId
+  bot: Pick<Bot, 'chatLevel' | 'channels'>
+  chat: Pick<BotChat, 'kind' | 'level' | 'channel'> | null | undefined
+  choices: readonly { value: string }[]
+  explicitMode?: string | null
+  agentStartMode?: string | null
+  fallbackValue: string
+}): string {
+  const { agentId, bot, chat, choices, explicitMode, agentStartMode, fallbackValue } = params
+  const harness = harnessOf(agentId)
+  const ranked = isRankedHarness(harness)
+  const outside = isBotOutsideChat(chat)
+  const ceiling = botChatCeiling(bot, chat)
+  const hasChoice = (value: string): boolean => choices.some((choice) => choice.value === value)
+  const findChoice = (pred: (value: string) => boolean): string | null =>
+    choices.find((choice) => pred(choice.value))?.value ?? null
+
+  const syntheticModeConfig: ConfigOption[] = [
+    {
+      id: modeOptionIdFor(agentId) ?? 'mode',
+      name: 'Mode',
+      category: 'mode',
+      type: 'select',
+      value: fallbackValue,
+      choices: choices.map((choice) => ({ value: choice.value, name: choice.value })),
+    },
+  ]
+  const offersFullAccess = choices.some((choice) => isFullAccessMode(choice.value))
+
+  // 1. 用户在空输入框手动选择的原生权限模式（外部群聊仍受入口上限约束）。
+  const trimmedExplicit = typeof explicitMode === 'string' ? explicitMode.trim() : ''
+  if (trimmedExplicit.length > 0) {
+    const normalizedExplicit = ranked
+      ? normalizeModeAlias(harness, trimmedExplicit)
+      : trimmedExplicit
+    if (
+      hasChoice(normalizedExplicit) &&
+      (!outside || botModeAllowedByCeiling(agentId, normalizedExplicit, ceiling))
+    ) {
+      return normalizedExplicit
+    }
+  }
+
+  // 2. 个人对话未固定 Bot/对话级别时，继承目标智能体的全局默认权限模式。
+  if (shouldBotChatInheritAgentStartMode(bot, chat)) {
+    const trimmedStart = typeof agentStartMode === 'string' ? agentStartMode.trim() : ''
+    if (trimmedStart.length > 0) {
+      const normalizedStart = ranked ? normalizeModeAlias(harness, trimmedStart) : trimmedStart
+      if (hasChoice(normalizedStart)) {
+        return normalizedStart
+      }
+      if (ranked && isFullAccessMode(normalizedStart) && !offersFullAccess) {
+        const clamped = resolveWorkflowStepPermission({
+          policy: { source: 'explicit', level: 'full-access' },
+          targetAgentId: agentId,
+          targetConfig: syntheticModeConfig,
+          allowFullAccess: false,
+        }).mode?.value
+        if (clamped && hasChoice(clamped)) return clamped
+      }
+    }
+  }
+
+  // 3. 回退到 Bot 对话级别，与后端 configureBotLevel / botChatLevelPlan 完全对齐。
+  const level = botChatLevel(bot, chat)
+  if (level === 'full') {
+    const full = findChoice((value) => isFullAccessMode(value))
+    if (full) return full
+    if (ranked) {
+      const clamped = resolveWorkflowStepPermission({
+        policy: { source: 'explicit', level: 'full-access' },
+        targetAgentId: agentId,
+        targetConfig: syntheticModeConfig,
+        allowFullAccess: false,
+      }).mode?.value
+      if (clamped && hasChoice(clamped)) return clamped
+    }
+  } else if (BOT_GATED_HARNESSES.has(harness)) {
+    const asking = askingModeForScope(agentId, botScopeLevelOfGrant(level))
+    if (asking && hasChoice(asking)) return asking
+  } else if (ranked) {
+    const mapped = resolveWorkflowStepPermission({
+      policy: { source: 'explicit', level: botWorkflowPermissionOfLevel(level) },
+      targetAgentId: agentId,
+      targetConfig: syntheticModeConfig,
+      allowFullAccess: offersFullAccess,
+    }).mode?.value
+    if (mapped && hasChoice(mapped)) return mapped
+  } else {
+    const asking = askingModeForScope(agentId, botScopeLevelOfGrant(level))
+    if (asking && hasChoice(asking)) return asking
+    const fallbackMapped =
+      level === 'commands'
+        ? findChoice(
+            (v) => v === 'auto' || v === 'agent' || v === 'workspace-write' || v === 'build',
+          )
+        : level === 'write'
+          ? findChoice(
+              (v) =>
+                v === 'accept-edits' ||
+                v === 'acceptEdits' ||
+                v === 'workspace-write' ||
+                v === 'edit' ||
+                v === 'build',
+            )
+          : findChoice((v) => v === 'default' || v === 'read-only' || v === 'ask' || v === 'plan')
+    if (fallbackMapped) return fallbackMapped
+  }
+
+  return fallbackValue
+}
+
 /**
  * The open chat a channel conversation holds. A Bot has one connection per channel, so the channel
  * and the platform's chat id name it, across a bot reconnected under a new connection.
@@ -1221,7 +1380,7 @@ export interface Bot {
    * Bot 的全部对话列表，当前默认对话排在首位。
    */
   chats?: BotChat[]
-  /** The level new chats start at; absent means `DEFAULT_BOT_CHAT_LEVEL`. */
+  /** The level new chats start at; absent lets personal chats follow each agent's global default permission mode (or `DEFAULT_BOT_CHAT_LEVEL` when unset). */
   chatLevel?: BotGrantLevel
   /** Which notifications it shows; absent means all of them. */
   notify?: BotNotify
@@ -1398,8 +1557,8 @@ export interface BotChanges {
   /** 写入 ROLE.md 时的预期基准内容 SHA-256 哈希；与磁盘现状不一致时拒绝覆盖。 */
   expectedRoleHash?: string
   paused?: boolean
-  /** The level new chats start at; chats already open keep theirs. */
-  chatLevel?: BotGrantLevel
+  /** The level new chats start at; chats already open keep theirs. Null clears any Bot-specific pin so personal chats follow each agent's global default permission mode. */
+  chatLevel?: BotGrantLevel | null
   /** The switches given replace the kept ones. */
   notify?: Partial<BotNotify>
   /** The collaboration switches given replace the kept ones. */
