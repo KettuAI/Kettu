@@ -305,16 +305,17 @@ export function usePromptBox({
   }
   // No tile shows until the capture returns, so a second click meanwhile is a no-op.
   const capturing = useRef(false)
+  const browserId = sessionId ?? (!noProject && projectPath ? newSessionPanel(projectPath) : null)
   const screenshot = () => {
-    if (disabled || !sessionId || capturing.current) return
+    if (disabled || !browserId || capturing.current) return
     if (full) {
       setError(t('attachments.limit'))
       return
     }
     capturing.current = true
     onActivity?.()
-    const url = useBrowserStore.getState().bySession[sessionId]?.url ?? null
-    attachBrowserPage(draft, sessionId, url, hostId)
+    const url = useBrowserStore.getState().bySession[browserId]?.url ?? null
+    attachBrowserPage(draft, browserId, url, hostId)
       .then(limitError, (e: unknown) => setError(errorMessage(e)))
       .finally(() => {
         capturing.current = false
@@ -444,8 +445,11 @@ export function usePromptBox({
         }
         if (
           event.kind === 'insert-into-composer' &&
-          (event.sessionId ? event.sessionId === sessionId : focused.current) &&
-          (event.paneId == null || event.paneId === paneId)
+          (event.paneId != null
+            ? event.paneId === paneId && (event.sessionId == null || event.sessionId === sessionId)
+            : event.sessionId
+              ? event.sessionId === sessionId
+              : focused.current)
         ) {
           closeHistory()
           addText(event.text)

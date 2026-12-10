@@ -1938,6 +1938,43 @@ export class BrowserViews {
     this.syncOverlay()
   }
 
+  /**
+   * Atomically re-keys a draft browser instance (preserving all live tabs, WebContentsViews,
+   * DevTools views, console errors, bounds, visibility, and origin allowances) onto a newly
+   * created persisted session without hiding or reloading any page. Returns true when a browser
+   * existed under `fromSessionId` and moved.
+   */
+  transferSession(
+    fromSessionId: string,
+    toSessionId: string,
+    projectPath: string | null = null,
+  ): boolean {
+    if (fromSessionId === toSessionId) return false
+    const browser = this.browsers.get(fromSessionId)
+    if (!browser) return false
+    const existingTarget = this.browsers.get(toSessionId)
+    if (existingTarget) {
+      this.removeBrowser(toSessionId, existingTarget, false)
+    }
+    this.browsers.delete(fromSessionId)
+    browser.sessionId = toSessionId
+    this.browsers.set(toSessionId, browser)
+    for (const tab of this.tabsOf(browser)) {
+      tab.sessionId = toSessionId
+    }
+    const wait = this.originWaits.get(fromSessionId)
+    if (wait) {
+      this.originWaits.delete(fromSessionId)
+      this.originWaits.set(toSessionId, wait)
+    }
+    this.origins.transfer(fromSessionId, toSessionId, projectPath)
+    this.emit(browser)
+    this.emitConsoleErrorsForBrowser(browser)
+    this.syncOverlay()
+    this.scheduleIdleRelease()
+    return true
+  }
+
   private browser(sessionId: string): Browser {
     let browser = this.browsers.get(sessionId)
     if (!browser) {

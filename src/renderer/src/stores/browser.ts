@@ -7,7 +7,9 @@ import {
 import { isBotWorkSession } from '@shared/bots'
 import {
   activeBrowserControl,
+  isDraftBrowserSession,
   MAX_BROWSER_ANNOTATIONS,
+  reconcileDraftBrowserSessions,
   type BrowserConsoleError,
   type BrowserElementAnnotatedEvent,
   type BrowserState,
@@ -18,10 +20,14 @@ import {
 import { emitAppEvent } from '@renderer/app/events'
 import { toast } from '@renderer/components/ui/toast'
 import { addDraftBrowserAnnotation } from '@renderer/features/session/composer/browser-annotations'
+import { newSessionDraftId } from '@renderer/features/session/composer/drafts'
+import { allPanes, focusedPane } from '@renderer/features/split/layout'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { i18n } from '@renderer/lib/i18n'
 import { readJson, writeRaw } from '@renderer/lib/storage'
 import { agentName } from '@renderer/stores/agents'
+import { usePendingSession } from '@renderer/stores/pending-sessions'
+import { useProjectsStore } from '@renderer/stores/projects'
 import { activeBrowserIdsOf, sessionArchived, useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
 import {
@@ -31,8 +37,14 @@ import {
   surfaceKey,
 } from '@renderer/stores/surface-tabs'
 import {
+  clearDraftBrowserPanel,
   closeSidePanel,
+  isNewSessionPanel,
+  newSessionPanel,
+  newSessionPanelPath,
+  panelOf,
   panelSession,
+  sessionsShown,
   shownPanel,
   toggleSidePane,
   useViewStore,
@@ -166,6 +178,7 @@ function sameStringList(a: readonly string[], b: readonly string[]): boolean {
 }
 
 function rememberPages(state: BrowserState): void {
+  if (isDraftBrowserSession(state.sessionId)) return
   if (toRestore.has(state.sessionId)) return
   const pages = state.tabs.flatMap((tab) => (tab.url ? [{ id: tab.id, url: tab.url }] : []))
   const before = savedPages[state.sessionId]
@@ -191,6 +204,104 @@ function forgetSavedPages(sessionId: string): void {
 /** Sessions that remain active (present and not archived) and may keep open browser tabs. */
 export function activeBrowserSessionIds(byId: Record<string, SessionSummary>): string[] {
   return [...activeBrowserIdsOf(byId)]
+}
+
+/** Active New session draft browser panels currently mounted or waiting on session creation. */
+function activeDraftBrowserPanels(): string[] {
+  const view = useViewStore.getState()
+  const projectsState = useProjectsStore.getState()
+  const pendingById = usePendingSession.getState().byId
+  const active = new Set<string>()
+  if (sessionsShown(view.main)) {
+    for (const pane of allPanes(view.layout)) {
+      if (pane.view.kind !== 'new' || pane.view.noProject) continue
+      const panel = projectsState.loaded
+        ? panelOf(pane.view, view.projectPath, projectsState.projects)
+        : (panelOf(pane.view) ?? (view.projectPath ? newSessionPanel(view.projectPath) : null))
+      if (panel && isDraftBrowserSession(panel)) active.add(panel)
+    }
+  }
+  for (const pending of Object.values(pendingById)) {
+    if (pending.projectPath !== null) {
+      active.add(newSessionPanel(pending.projectPath))
+    }
+  }
+  return [...active].sort()
+}
+
+function isActiveDraftBrowserPanel(id: string): boolean {
+  return isDraftBrowserSession(id) && activeDraftBrowserPanels().includes(id)
+}
+
+/** Whether a draft New session panel currently holds built-in tabs or an external browser binding. */
+export function hasDraftBrowser(panel: string): boolean {
+  if (!isDraftBrowserSession(panel)) return false
+  const { bySession, externalBySession } = useBrowserStore.getState()
+  if ((bySession[panel]?.tabs.length ?? 0) > 0) return true
+  const external = externalBySession[panel]
+  return Boolean(external && (external.engine !== 'builtin' || external.tabs.length > 0))
+}
+
+/**
+ * Transfers a draft New session browser instance in main onto a newly created persisted session.
+ * Returns true when main held and transferred a built-in or external draft browser.
+ */
+export async function transferDraftBrowserToSession(
+  fromPanel: string,
+  toSessionId: string,
+  projectPath: string | null = null,
+): Promise<boolean> {
+  if (!isDraftBrowserSession(fromPanel)) return false
+  try {
+    return await window.kettu.browser.transfer(fromPanel, toSessionId, projectPath)
+  } catch (error) {
+    console.error('Could not transfer draft browser to created session', error)
+    return false
+  }
+}
+
+/**
+ * Atomically moves renderer-side browser store state from a draft New session panel to the newly
+ * created persisted session so the pane switches without flashing empty or folding its tab.
+ */
+export function commitDraftBrowserTransfer(fromPanel: string, toSessionId: string): void {
+  if (!isDraftBrowserSession(fromPanel) || fromPanel === toSessionId) return
+  useBrowserStore.setState((s) => {
+    const bySession = { ...s.bySession }
+    const externalBySession = { ...s.externalBySession }
+    const stills = { ...s.stills }
+    const unseen = { ...s.unseen }
+    const consoleErrors = { ...s.consoleErrors }
+
+    const movedState = bySession[fromPanel]
+    if (movedState && !bySession[toSessionId]) {
+      bySession[toSessionId] = { ...movedState, sessionId: toSessionId }
+    }
+    delete bySession[fromPanel]
+
+    const movedExternal = externalBySession[fromPanel]
+    if (movedExternal && !externalBySession[toSessionId]) {
+      externalBySession[toSessionId] = { ...movedExternal, sessionId: toSessionId }
+    }
+    delete externalBySession[fromPanel]
+
+    if (stills[fromPanel] && !stills[toSessionId]) {
+      stills[toSessionId] = stills[fromPanel]
+    }
+    delete stills[fromPanel]
+
+    if (unseen[fromPanel]) {
+      unseen[toSessionId] = true
+    }
+    delete unseen[fromPanel]
+
+    if (consoleErrors[fromPanel] && !consoleErrors[toSessionId]) {
+      consoleErrors[toSessionId] = consoleErrors[fromPanel]
+    }
+    delete consoleErrors[fromPanel]
+
+    return { bySession, externalBySession, stills, unseen, consoleErrors }
+  })
 }
 
 /**
@@ -262,12 +373,72 @@ export function markTakenOverBrowserTabClosing(sessionId: string): void {
   queueMicrotask(() => closingTakenOverTabs.delete(sessionId))
 }
 
+/** Resolves the composer draft key and pane id backing a draft New session browser panel. */
+function resolveDraftComposerForBrowser(
+  panel: string,
+): { status: 'ready'; draft: string; paneId: string } | { status: 'starting' } | null {
+  const view = useViewStore.getState()
+  if (!sessionsShown(view.main)) return null
+  const projectsState = useProjectsStore.getState()
+  const pendingByPane = usePendingSession.getState().byPane
+  const focused = focusedPane(view.layout)
+  const candidates = [focused, ...allPanes(view.layout).filter((p) => p.id !== focused.id)]
+  const pane = candidates.find((candidate) => {
+    if (candidate.view.kind !== 'new' || candidate.view.noProject) return false
+    const resolved = projectsState.loaded
+      ? panelOf(candidate.view, view.projectPath, projectsState.projects)
+      : (panelOf(candidate.view) ?? (view.projectPath ? newSessionPanel(view.projectPath) : null))
+    return resolved === panel
+  })
+  if (!pane || pane.view.kind !== 'new') return null
+  if (pane.id in pendingByPane) return { status: 'starting' }
+  const parent = pane.view.parentId
+    ? useSessionsStore.getState().byId[pane.view.parentId]
+    : undefined
+  const startPath = parent?.projectPath ?? newSessionPanelPath(panel)
+  const hostId = startPath === null ? (pane.view.hostId ?? null) : hostOfPath(startPath)
+  return {
+    status: 'ready',
+    paneId: pane.id,
+    draft: newSessionDraftId({
+      projectPath: startPath,
+      noProject: !!parent?.scratch,
+      hostId,
+      parentId: pane.view.parentId ?? null,
+    }),
+  }
+}
+
 /**
  * Handles a picked page element from the built-in browser: attaches it to the active session's
  * composer draft and focuses the composer, or shows a clear non-crashing notice when the target
  * session cannot accept composer references.
  */
 export function handleBrowserAnnotatedEvent(event: BrowserElementAnnotatedEvent): boolean {
+  if (isDraftBrowserSession(event.sessionId)) {
+    const target = resolveDraftComposerForBrowser(event.sessionId)
+    if (!target) {
+      toast(i18n.t('composer:browserAnnotations.noActiveSession'), undefined, { tone: 'warning' })
+      return false
+    }
+    if (target.status === 'starting') {
+      toast(i18n.t('composer:browserAnnotations.sessionStarting'), undefined, { tone: 'info' })
+      return false
+    }
+    const result = addDraftBrowserAnnotation(target.draft, event.annotation)
+    if (result.limitReached) {
+      toast(
+        i18n.t('composer:browserAnnotations.limit', { count: MAX_BROWSER_ANNOTATIONS }),
+        undefined,
+        {
+          tone: 'warning',
+        },
+      )
+      return false
+    }
+    emitAppEvent({ kind: 'focus-composer', paneId: target.paneId })
+    return true
+  }
   const session = useSessionsStore.getState().byId[event.sessionId]
   const threadSession = useThreadsStore.getState().replicas[event.sessionId]?.state?.session
   const origin = threadSession?.origin ?? session?.origin
@@ -309,6 +480,14 @@ export { shouldAutoCloseBotBrowserOnState, shouldAutoOpenBotBrowserOnState }
  */
 export function initBrowser(): void {
   window.kettu.browser.onState((state) => {
+    if (isDraftBrowserSession(state.sessionId)) {
+      if (!isActiveDraftBrowserPanel(state.sessionId)) {
+        useBrowserStore.getState().forget(state.sessionId)
+        return
+      }
+      useBrowserStore.getState().receive(state)
+      return
+    }
     const sessions = useSessionsStore.getState()
     const ended =
       sessions.loaded &&
@@ -339,6 +518,14 @@ export function initBrowser(): void {
     }
   })
   window.kettu.browser.onExternalState((state) => {
+    if (isDraftBrowserSession(state.sessionId)) {
+      if (!isActiveDraftBrowserPanel(state.sessionId)) {
+        useBrowserStore.getState().forget(state.sessionId)
+        return
+      }
+      useBrowserStore.getState().receiveExternal(state)
+      return
+    }
     const sessions = useSessionsStore.getState()
     const ended =
       sessions.loaded &&
@@ -361,6 +548,9 @@ export function initBrowser(): void {
   })
   window.kettu.browser.onAnnotated(handleBrowserAnnotatedEvent)
   window.kettu.browser.onConsoleErrors((event) => {
+    if (isDraftBrowserSession(event.sessionId) && !isActiveDraftBrowserPanel(event.sessionId)) {
+      return
+    }
     useBrowserStore.getState().setConsoleErrors(event.sessionId, event.tabId, event.errors)
   })
   window.kettu.browser.onOpened(({ sessionId }) => {
@@ -408,24 +598,42 @@ export function initBrowser(): void {
     }
   })
   let known = new Set(activeBrowserIdsOf(useSessionsStore.getState().byId))
+  let knownDrafts = new Set(activeDraftBrowserPanels())
   let lastSyncedIds: readonly string[] | null = null
   let syncedLoaded = false
-  const syncSessions = (
-    state: Pick<ReturnType<typeof useSessionsStore.getState>, 'byId' | 'loaded'>,
-    prev?: Pick<ReturnType<typeof useSessionsStore.getState>, 'byId' | 'loaded'>,
-  ): void => {
-    if (prev && state.byId === prev.byId && state.loaded === prev.loaded) return
-    const ids = activeBrowserIdsOf(state.byId)
-    // 活跃会话集合与加载态均未变化时直接跳过清理和 IPC，避免每次流式心跳重发全量 ID 列表。
+  const syncSessions = (): void => {
+    const state = useSessionsStore.getState()
+    const persistedIds = activeBrowserIdsOf(state.byId)
+    const browserState = useBrowserStore.getState()
+    const trackedDrafts = new Set<string>(knownDrafts)
+    for (const id of Object.keys(browserState.bySession)) {
+      if (isDraftBrowserSession(id)) trackedDrafts.add(id)
+    }
+    for (const id of Object.keys(browserState.externalBySession)) {
+      if (isDraftBrowserSession(id)) trackedDrafts.add(id)
+    }
+    const { active: activeDraftIds, stale: staleDrafts } = reconcileDraftBrowserSessions(
+      trackedDrafts,
+      activeDraftBrowserPanels(),
+    )
+    for (const draftId of staleDrafts) {
+      useBrowserStore.getState().forget(draftId)
+      clearDraftBrowserPanel(draftId)
+      if (!state.loaded) {
+        void window.kettu.browser.close(draftId).catch(() => {})
+      }
+    }
+    knownDrafts = new Set(activeDraftIds)
+    const ids = activeDraftIds.length > 0 ? [...persistedIds, ...activeDraftIds] : persistedIds
+    // 活跃会话与草稿集合及加载态均未变化时直接跳过清理和 IPC，避免每次流式心跳重发全量 ID 列表。
     if (
       state.loaded === syncedLoaded &&
       lastSyncedIds !== null &&
       sameStringList(ids, lastSyncedIds)
     ) {
-      lastSyncedIds = ids
       return
     }
-    const active = new Set(ids)
+    const active = new Set(persistedIds)
     for (const id of known) {
       if (!active.has(id)) {
         useBrowserStore.getState().forget(id)
@@ -433,11 +641,16 @@ export function initBrowser(): void {
       }
     }
     if (state.loaded) {
-      // 只检查已持有的浏览器会话与待恢复缓存，不再二次扫描全表 state.byId。
+      // 只检查已持有的非草稿浏览器会话与待恢复缓存，不再二次扫描全表 state.byId。
       for (const id of Object.keys(useBrowserStore.getState().bySession)) {
-        if (!active.has(id)) {
+        if (!isDraftBrowserSession(id) && !active.has(id)) {
           useBrowserStore.getState().forget(id)
           forgetSavedPages(id)
+        }
+      }
+      for (const id of Object.keys(useBrowserStore.getState().externalBySession)) {
+        if (!isDraftBrowserSession(id) && !active.has(id)) {
+          useBrowserStore.getState().forget(id)
         }
       }
       for (const id of Object.keys(savedPages)) {
@@ -448,13 +661,34 @@ export function initBrowser(): void {
       }
     }
     known = active
-    lastSyncedIds = ids
+    lastSyncedIds = [...ids]
     syncedLoaded = state.loaded
     if (state.loaded) window.kettu.browser.setSessions([...ids])
   }
   // Until this computer's sessions are read the store is empty, which would close every page.
-  useSessionsStore.subscribe(syncSessions)
-  if (useSessionsStore.getState().loaded) syncSessions(useSessionsStore.getState())
+  useSessionsStore.subscribe((state, prev) => {
+    if (state.byId === prev.byId && state.loaded === prev.loaded) return
+    syncSessions()
+  })
+  useViewStore.subscribe((state, prev) => {
+    if (
+      state.main === prev.main &&
+      state.layout === prev.layout &&
+      state.projectPath === prev.projectPath
+    ) {
+      return
+    }
+    syncSessions()
+  })
+  useProjectsStore.subscribe((state, prev) => {
+    if (state.projects === prev.projects && state.loaded === prev.loaded) return
+    syncSessions()
+  })
+  usePendingSession.subscribe((state, prev) => {
+    if (state.byId === prev.byId) return
+    syncSessions()
+  })
+  if (useSessionsStore.getState().loaded) syncSessions()
 
   // 向主进程同步当前聚焦会话摘要，使浏览器扩展点击「共享此标签给 Kettu」时总能精准绑定当前对话。
   let lastActiveKey = '__init__'
@@ -468,6 +702,25 @@ export function initBrowser(): void {
     } else if (view.main.kind === 'bot') {
       const panel = shownPanel(view)
       sessionId = panel ? panelSession(panel) : null
+    } else if (view.main.kind === 'new') {
+      const panel = shownPanel(view, useProjectsStore.getState().projects)
+      if (
+        panel &&
+        isNewSessionPanel(panel) &&
+        (view.sidePane[panel] === 'browser' ||
+          useBrowserStore.getState().externalBySession[panel]?.engine === 'extension')
+      ) {
+        const draftPath = newSessionPanelPath(panel)
+        const hostId = draftPath ? hostOfPath(draftPath) : null
+        const focusedView = focusedPane(view.layout).view
+        const draftAgent = focusedView.kind === 'new' ? focusedView.agentId : null
+        return {
+          sessionId: panel,
+          title: i18n.t('session:newSession.title'),
+          agentName: draftAgent ? agentName(draftAgent, hostId) : null,
+          readOnly: false,
+        }
+      }
     }
     if (!sessionId) return null
     const sessions = useSessionsStore.getState()

@@ -70,7 +70,7 @@ import { useSessionsStore } from '@renderer/stores/sessions'
 import { useBrowserStore } from '@renderer/stores/browser'
 import { useOpenOverlays, useOverlayStore } from '@renderer/stores/overlays'
 import { useSettingsStore } from '@renderer/stores/settings'
-import { panelSession } from '@renderer/stores/view'
+import { newSessionPanelPath, panelBrowserSession, panelSession } from '@renderer/stores/view'
 import { AddressField } from './address-field'
 import { BrowserDevToolsDock } from './browser-devtools-dock'
 import { BrowserFindBar } from './browser-find-bar'
@@ -90,19 +90,27 @@ const DEVTOOLS_PANEL = 'browser-devtools'
  */
 export function BrowserPane({ panel, maximized }: { panel: string; maximized: boolean }) {
   const { t } = useTranslation(['browser', 'common'])
-  const sessionId = panelSession(panel)
+  const persistedSessionId = panelSession(panel)
+  const sessionId = panelBrowserSession(panel)
+  const draftProjectPath = persistedSessionId === null ? newSessionPanelPath(panel) : null
   const state = useBrowserStore((s) => (sessionId ? s.bySession[sessionId] : undefined))
   const externalState = useBrowserStore((s) =>
     sessionId ? s.externalBySession[sessionId] : undefined,
   )
   const still = useBrowserStore((s) => (sessionId ? s.stills[sessionId] : undefined))
   const hidden = useBrowserStore((s) => (sessionId ? !!s.unseen[sessionId] : false))
-  const agentId = useSessionsStore((s) => (sessionId ? s.byId[sessionId]?.agentId : null)) ?? null
+  const agentId =
+    useSessionsStore((s) => (persistedSessionId ? s.byId[persistedSessionId]?.agentId : null)) ??
+    null
   const readOnly = useSessionsStore((s) =>
-    isBotWorkSession(sessionId ? s.byId[sessionId] : undefined),
+    isBotWorkSession(persistedSessionId ? s.byId[persistedSessionId] : undefined),
   )
   const hostId = useSessionsStore((s) =>
-    sessionId ? hostOfPath(s.byId[sessionId]?.projectPath ?? '') : null,
+    persistedSessionId
+      ? hostOfPath(s.byId[persistedSessionId]?.projectPath ?? '')
+      : draftProjectPath
+        ? hostOfPath(draftProjectPath)
+        : null,
   )
   const agent = useControlAgent(agentId, hostId)
   const overlays = useOpenOverlays()

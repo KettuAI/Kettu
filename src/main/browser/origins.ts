@@ -231,6 +231,51 @@ export class BrowserOrigins {
     this.clearShown(sessionId)
   }
 
+  /**
+   * Moves session-scoped origin allowances, project binding, and any active prompt from a draft
+   * browser context onto a newly created persisted session.
+   */
+  transfer(fromSessionId: string, toSessionId: string, projectPath: string | null = null): void {
+    if (fromSessionId === toSessionId) {
+      if (projectPath) this.setProject(toSessionId, projectPath)
+      return
+    }
+    const allowed = this.session.get(fromSessionId)
+    if (allowed) {
+      this.session.delete(fromSessionId)
+      const existing = this.session.get(toSessionId)
+      if (existing) {
+        for (const origin of allowed) existing.add(origin)
+      } else {
+        this.session.set(toSessionId, allowed)
+      }
+    }
+    const prevProject = this.projects.get(fromSessionId)
+    this.projects.delete(fromSessionId)
+    if (projectPath) {
+      this.setProject(toSessionId, projectPath)
+    } else if (prevProject !== undefined && !this.projects.has(toSessionId)) {
+      this.projects.set(toSessionId, prevProject)
+    }
+    for (const waiting of this.waiting.values()) {
+      if (waiting.sessionId === fromSessionId) waiting.sessionId = toSessionId
+    }
+    const shown = this.shown.get(fromSessionId)
+    if (shown) {
+      this.shown.delete(fromSessionId)
+      if (shown.timer) {
+        clearTimeout(shown.timer)
+        shown.timer = setTimeout(() => {
+          this.clearShown(toSessionId)
+          this.deps.changed(toSessionId)
+        }, ORIGIN_ANSWER_MS)
+        shown.timer.unref?.()
+      }
+      this.clearShown(toSessionId)
+      this.shown.set(toSessionId, shown)
+    }
+  }
+
   /** The app quits: what an answer wrote is on disk before the window goes. */
   flush(): Promise<void> {
     return this.store.flush()

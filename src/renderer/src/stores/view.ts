@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import type { Project } from '@shared/agent-host'
+import { DRAFT_BROWSER_PREFIX } from '@shared/browser'
 import { PLUGIN_ID } from '@shared/plugins'
 import { PLUGIN_VIEW_ID, type PluginViewParams } from '@shared/plugin-views'
 import type { AgentId, HarnessId } from '@shared/thread'
@@ -296,7 +297,7 @@ export function isSingleTab(pane: SidePane | null | undefined): pane is SingleTa
 }
 
 // No session id takes these forms, so New session's and task pages' panels have keys of their own.
-const NEW_SESSION_PANEL = 'new-session:'
+const NEW_SESSION_PANEL = DRAFT_BROWSER_PREFIX
 const TASK_PANEL = 'task:'
 const BOT_PANEL = 'bot:'
 
@@ -689,15 +690,27 @@ function savedPanels(from: Partial<Persisted>): SidePanels {
   // A Bot's work and memory moved from side panel tabs to the Bot page's own panel.
   const retired = (pane: string) => RETIRED_PANES.has(pane)
   for (const [panel, order] of Object.entries(sideOrder)) {
-    if (Array.isArray(order) && order.some(retired)) {
-      sideOrder[panel] = order.filter((key) => !retired(key))
+    if (
+      Array.isArray(order) &&
+      order.some((key) => retired(key) || (isNewSessionPanel(panel) && key.startsWith('browser:')))
+    ) {
+      const kept = order.filter(
+        (key) => !retired(key) && !(isNewSessionPanel(panel) && key.startsWith('browser:')),
+      )
+      if (kept.length > 0) sideOrder[panel] = kept
+      else delete sideOrder[panel]
     }
   }
   const panes = (given: Record<string, SidePane> | undefined) =>
     Object.fromEntries(
       Object.entries(given ?? {})
         .map(([panel, pane]) => [panel, migratePane(pane)] as const)
-        .filter(([panel, pane]) => !retired(pane) && held(panel, pane)),
+        .filter(
+          ([panel, pane]) =>
+            !retired(pane) &&
+            !(isNewSessionPanel(panel) && pane === 'browser') &&
+            held(panel, pane),
+        ),
     )
   const sidePane = panes(from.sidePanes)
   const sideLast = panes(from.sideLast)
@@ -975,6 +988,15 @@ export function panelSession(panel: string): string | null {
     panel.startsWith(BOT_PANEL)
     ? null
     : panel
+}
+
+/**
+ * The browser context key owned by `panel`: a session id for persisted sessions, the draft panel
+ * key itself for a New session draft screen, or null for task/Bot pre-session panels.
+ */
+export function panelBrowserSession(panel: string | null): string | null {
+  if (!panel) return null
+  return panelSession(panel) ?? (isNewSessionPanel(panel) ? panel : null)
 }
 
 /** The side panel of a Bot's page before its main chat exists; after that it is the chat's own. */
@@ -1577,11 +1599,13 @@ export function showCreatedSession(
   paneId: string,
   sessionId: string,
   projectPath: string,
+  fromPanel?: string | null,
 ): boolean {
   const { layout } = useViewStore.getState()
   const pane = findPane(layout, paneId)
   if (!pane || pane.view.kind !== 'new') return false
-  const from = panelOf(pane.view) ?? (pane.view.noProject ? null : newSessionPanel(projectPath))
+  const from =
+    fromPanel ?? panelOf(pane.view) ?? (pane.view.noProject ? null : newSessionPanel(projectPath))
   inPlace(() =>
     useViewStore.setState((s) => {
       const layoutChanges = withLayout(
@@ -1685,6 +1709,81 @@ function handed<T>(panels: Record<string, T>, from: string, to: string): Record<
   delete next[to]
   if (value !== undefined) next[to] = value
   return next
+}
+
+/** Removes ephemeral browser side-panel state from a discarded New session draft panel. */
+export function clearDraftBrowserPanel(panel: string): void {
+  if (!isNewSessionPanel(panel)) return
+  useViewStore.setState((s) => {
+    const hadPane = s.sidePane[panel] === 'browser'
+    const hadLast = s.sideLast[panel] === 'browser'
+    const order = s.sideOrder[panel]
+    const nextOrder = order?.filter((key) => !key.startsWith('browser:'))
+    const orderChanged =
+      order !== undefined && nextOrder !== undefined && nextOrder.length !== order.length
+    if (!hadPane && !hadLast && !orderChanged) return s
+    const changes: Partial<ViewStore> = {}
+    if (orderChanged) {
+      const sideOrder = { ...s.sideOrder }
+      if (nextOrder.length > 0) sideOrder[panel] = nextOrder
+      else delete sideOrder[panel]
+      changes.sideOrder = sideOrder
+    }
+    if (hadLast) {
+      const sideLast = { ...s.sideLast }
+      delete sideLast[panel]
+      changes.sideLast = sideLast
+    }
+    if (hadPane) {
+      const sidePane = { ...s.sidePane }
+      delete sidePane[panel]
+      changes.sidePane = sidePane
+      if (s.retainedSidePanel?.panel === panel) {
+        changes.retainedSidePanel = null
+      }
+    }
+    return changes
+  })
+}
+
+/**
+ * Hands a draft New session's browser side-panel state to a newly created session when the user
+ * switched away while session creation was still in flight.
+ */
+export function handDraftBrowserPanel(from: string, to: string): void {
+  if (!isNewSessionPanel(from)) return
+  useViewStore.setState((s) => {
+    const browserKeys = (s.sideOrder[from] ?? []).filter((key) => key.startsWith('browser:'))
+    const wasBrowserPane = s.sidePane[from] === 'browser'
+    const wasBrowserLast = s.sideLast[from] === 'browser'
+    if (browserKeys.length === 0 && !wasBrowserPane && !wasBrowserLast) return s
+    const changes: Partial<ViewStore> = {}
+    if (browserKeys.length > 0) {
+      const sideOrder = { ...s.sideOrder }
+      const remainingFrom = (sideOrder[from] ?? []).filter((key) => !key.startsWith('browser:'))
+      if (remainingFrom.length > 0) sideOrder[from] = remainingFrom
+      else delete sideOrder[from]
+      const existingTo = sideOrder[to] ?? []
+      sideOrder[to] = [...existingTo, ...browserKeys.filter((k) => !existingTo.includes(k))]
+      changes.sideOrder = sideOrder
+    }
+    if (wasBrowserPane) {
+      const sidePane = { ...s.sidePane }
+      delete sidePane[from]
+      if (!sidePane[to]) sidePane[to] = 'browser'
+      changes.sidePane = sidePane
+      if (s.retainedSidePanel?.panel === from) {
+        changes.retainedSidePanel = null
+      }
+    }
+    if (wasBrowserLast) {
+      const sideLast = { ...s.sideLast }
+      delete sideLast[from]
+      if (!sideLast[to]) sideLast[to] = 'browser'
+      changes.sideLast = sideLast
+    }
+    return changes
+  })
 }
 
 /** 判断视图是否属于产出品板块（产出品列表、最近删除或由产出品列表打开的查看器）。 */

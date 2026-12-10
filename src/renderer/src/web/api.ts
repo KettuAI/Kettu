@@ -875,6 +875,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       takeOver: () => unsupported('show the browser'),
       handBack: () => unsupported('show the browser'),
       releaseTakeover: async () => {},
+      transfer: async () => false,
       answerAsk: () => unsupported('show the browser'),
       answerOrigin: () => unsupported('show the browser'),
       allowedSites: async () => [],

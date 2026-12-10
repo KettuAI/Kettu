@@ -73,6 +73,12 @@ import {
 } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
 import { hostOfPath } from '@renderer/lib/host-paths'
+import { isWeb } from '@renderer/lib/platform'
+import {
+  commitDraftBrowserTransfer,
+  hasDraftBrowser,
+  transferDraftBrowserToSession,
+} from '@renderer/stores/browser'
 import { readHostDefaultAgent } from '@renderer/features/session/new-session/default-agent'
 import {
   claimPreparedForCreate,
@@ -134,7 +140,9 @@ import {
   chooseNewSessionHost,
   closeLayoutSession,
   closeSplitPane,
+  handDraftBrowserPanel,
   newSessionAt,
+  newSessionPanel,
   openNewSession,
   openSession,
   placeNewSession,
@@ -279,7 +287,11 @@ function draftIsPrompt(
 ): boolean {
   const ids = contentAttachments(prompt).map((a) => a.id)
   const items = draftAttachments(draft).filter((item) => item.status !== 'failed')
-  const composed = formatAttachedArtifactsPrompt(readDraft(draft), draftArtifactAttachments(draft))
+  const withBrowser = formatBrowserAnnotationsPrompt(
+    readDraft(draft),
+    draftBrowserAnnotations(draft),
+  )
+  const composed = formatAttachedArtifactsPrompt(withBrowser, draftArtifactAttachments(draft))
   return (
     composed.trim() === expectedText.trim() &&
     items.length === ids.length &&
@@ -425,13 +437,30 @@ export async function createSession(
       // 用户仍停留在当前启动视图，先预加载线程与 Markdown 渲染器以实现无闪烁过渡。
       await Promise.all([focusSession(summary.id), loadMarkdown().catch(() => {})])
     }
+    const draftBrowserPanel = projectPath !== null ? newSessionPanel(projectPath) : null
+    const transferredBrowser =
+      !isWeb && draftBrowserPanel !== null && hasDraftBrowser(draftBrowserPanel)
+        ? await transferDraftBrowserToSession(draftBrowserPanel, summary.id, summary.projectPath)
+        : false
     const attachedPaneId = paneOfPending(pendingId)
-    removePendingSession(pendingId)
+    if (transferredBrowser && draftBrowserPanel !== null) {
+      commitDraftBrowserTransfer(draftBrowserPanel, summary.id)
+    }
     if (attachedPaneId !== null) {
       // 仅在仍绑定该 pane 时把该 pane 原地切为新会话；若用户中途已切走则静默加入侧边栏。
-      if (showCreatedSession(attachedPaneId, summary.id, summary.projectPath)) {
-        if (projectPath !== null) void assignTerminals(projectPath, summary.id)
+      const shown = showCreatedSession(
+        attachedPaneId,
+        summary.id,
+        summary.projectPath,
+        draftBrowserPanel,
+      )
+      removePendingSession(pendingId)
+      if (shown && projectPath !== null) void assignTerminals(projectPath, summary.id)
+    } else {
+      if (transferredBrowser && draftBrowserPanel !== null) {
+        handDraftBrowserPanel(draftBrowserPanel, summary.id)
       }
+      removePendingSession(pendingId)
     }
   } catch (error) {
     // Back to New session's draft, above what was written there meanwhile, and stored at once,
@@ -449,10 +478,15 @@ export async function createSession(
       flushDraft(draftKey)
     } else if (prompt !== null && draftIsEmpty(draftKey)) {
       const raw = expectedDraftText
-      const parsed = splitAttachedArtifactsPrompt(raw)
-      writeDraft(draftKey, parsed ? parsed.text : raw)
-      if (parsed && parsed.artifacts.length > 0) {
-        restoreDraftArtifactAttachments(draftKey, parsed.artifacts)
+      const parsedArtifacts = splitAttachedArtifactsPrompt(raw)
+      const afterArtifacts = parsedArtifacts ? parsedArtifacts.text : raw
+      const parsedBrowser = splitBrowserAnnotationsPrompt(afterArtifacts)
+      writeDraft(draftKey, parsedBrowser ? parsedBrowser.text : afterArtifacts)
+      if (parsedArtifacts && parsedArtifacts.artifacts.length > 0) {
+        restoreDraftArtifactAttachments(draftKey, parsedArtifacts.artifacts)
+      }
+      if (parsedBrowser && parsedBrowser.annotations.length > 0) {
+        restoreDraftBrowserAnnotations(draftKey, parsedBrowser.annotations)
       }
       restoreAttachments(draftKey, prompt)
       flushDraft(draftKey)

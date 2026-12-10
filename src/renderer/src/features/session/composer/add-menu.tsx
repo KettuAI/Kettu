@@ -17,7 +17,7 @@ import { formatShortcut, isWeb } from '@renderer/lib/platform'
 import { useFormattedShortcut } from '@renderer/lib/shortcuts'
 import { useBrowserStore } from '@renderer/stores/browser'
 import { PROMPT_STASH_SHORTCUT } from '@renderer/stores/prompt-stash'
-import { shownSidePane, useViewStore } from '@renderer/stores/view'
+import { newSessionPanel, shownSidePane, useViewStore } from '@renderer/stores/view'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { usePhoneWindow } from '@renderer/features/shell/narrow'
 import { insertSign } from './mentions'
@@ -61,15 +61,17 @@ export function useAddMenu({
   const { t } = useTranslation('composer')
   const sideChatShortcut = useFormattedShortcut('sideChat')
   const phone = usePhoneWindow()
-  const { disabled, full, remote, source, editor, update, sessionId } = box
+  const { disabled, full, remote, source, editor, update, sessionId, projectPath, noProject } = box
+  const browserPanel =
+    sessionId ?? (!noProject && projectPath ? newSessionPanel(projectPath) : null)
   const hasPage = useBrowserStore((s) => {
-    const page = sessionId ? s.bySession[sessionId] : undefined
+    const page = browserPanel ? s.bySession[browserPanel] : undefined
     // A released tab keeps its address for the pane, with no live page behind it.
     return !!page?.url && !page.tabs.find((tab) => tab.id === page.selected)?.released
   })
   // Only a page in front draws a frame to capture; verify this session's browser is displayed.
   const pageShown = useViewStore(
-    (s) => sessionId !== null && shownSidePane(s, sessionId) === 'browser',
+    (s) => browserPanel !== null && shownSidePane(s, browserPanel) === 'browser',
   )
   const atMost = full ? t('attachments.atMost') : undefined
   const shot = full
@@ -107,8 +109,8 @@ export function useAddMenu({
           label: t('attachments.attachArtifact'),
           icon: <Glyph icon={StackStarIcon} />,
         },
-        // The session's own browser tab, which New session and the web client have none of.
-        ...(!isWeb && sessionId
+        // The session's (or New session draft's) own browser tab; the web client has none.
+        ...(!isWeb && browserPanel
           ? [
               {
                 id: 'screenshot',

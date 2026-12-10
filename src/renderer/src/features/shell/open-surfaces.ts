@@ -11,6 +11,7 @@ import {
   hasSessionSidePanel,
   isBoardFloatingNow,
   isDocKind,
+  panelBrowserSession,
   panelSession,
   selectDoc,
   setBoardPlacement,
@@ -32,6 +33,7 @@ export function reopenSidePanel(panel: string, projectPath: string): boolean {
   const view = useViewStore.getState()
   if (view.sidePane[panel]) return view.sidePane[panel] === 'surfaces'
   const sessionId = panelSession(panel)
+  const browserSessionId = panelBrowserSession(panel)
   const order = (view.sideOrder[panel] ?? []).map(kindOfKey)
   const has: Record<SurfaceKind, boolean> = {
     terminal:
@@ -40,8 +42,9 @@ export function reopenSidePanel(panel: string, projectPath: string): boolean {
     // The row keeps the place of pages a restart is about to open again.
     browser:
       !isWeb &&
-      !!sessionId &&
-      (!!useBrowserStore.getState().bySession[sessionId]?.tabs.length || order.includes('browser')),
+      !!browserSessionId &&
+      (!!useBrowserStore.getState().bySession[browserSessionId]?.tabs.length ||
+        order.includes('browser')),
     devices:
       hostOfPath(projectPath) === null &&
       devicesOf(useDevicesStore.getState().devices, sessionId).length > 0,
@@ -85,18 +88,19 @@ export function revealSurface(
   id: string,
 ): void {
   const sessionId = panelSession(panel)
+  const browserSessionId = panelBrowserSession(panel)
   if (kind === 'terminal') {
     toggleTerminal(panel, true)
     showTerminal(panel, id)
   } else if (kind === 'page') {
-    if (!sessionId || isWeb) return
+    if (!browserSessionId || isWeb) return
     const hasLocal = useBrowserStore
       .getState()
-      .bySession[sessionId]?.tabs.some((tab) => tab.id === id)
+      .bySession[browserSessionId]?.tabs.some((tab) => tab.id === id)
     if (!hasLocal) return
-    if (!hasSessionSidePanel(panel)) openBotBrowser(sessionId)
+    if (!hasSessionSidePanel(panel) && sessionId) openBotBrowser(sessionId)
     else toggleSidePane(panel, 'browser', true)
-    void window.kettu.browser.selectTab(sessionId, id)
+    void window.kettu.browser.selectTab(browserSessionId, id)
   } else if (sessionId && hasSessionSidePanel(panel)) {
     toggleSidePane(panel, 'devices', true)
     selectDevice(sessionId, id)
@@ -110,12 +114,15 @@ export function revealSurface(
 function liveFallbackExcluding(panel: string, exclude: 'terminal' | 'board'): SidePanelFallback {
   const view = useViewStore.getState()
   const sessionId = panelSession(panel)
+  const browserSessionId = panelBrowserSession(panel)
   const hasTerminal =
     exclude !== 'terminal' &&
     view.terminalPlacement === 'side' &&
     terminalsOf(useTerminalsStore.getState().byId, panel).length > 0
   const hasBrowser =
-    !isWeb && !!sessionId && (useBrowserStore.getState().bySession[sessionId]?.tabs.length ?? 0) > 0
+    !isWeb &&
+    !!browserSessionId &&
+    (useBrowserStore.getState().bySession[browserSessionId]?.tabs.length ?? 0) > 0
   const hasDevices =
     !!sessionId && devicesOf(useDevicesStore.getState().devices, sessionId).length > 0
   const singleTabs = new Set<string>(view.sideTabs[panel] ?? [])
