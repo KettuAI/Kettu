@@ -11697,16 +11697,21 @@ export class SessionManager {
   /**
    * The sessions whose messages hold every word of `query`, each with its latest such message, as
    * the index finds them. A session no session list shows is left out before the most recently
-   * changed `SEARCH_SESSIONS` are kept.
+   * changed `SEARCH_SESSIONS` are kept. Archived sessions and sessions in archived projects are
+   * excluded unless `includeArchived` is true.
    */
   async search(
     query: string,
+    options?: { includeArchived?: boolean },
   ): Promise<{ hits: ConversationHit[]; indexing: SearchIndexing | null }> {
     const words = queryWords(query)
     const threads = this.deps.threads
     if (!longEnough(words) || !threads) return { hits: [], indexing: null }
+    const includeArchived = options?.includeArchived === true
     const { candidates, indexing } = await threads.search(words)
-    const picks = candidates.filter((c) => this.searchable(c.sessionId)).slice(0, SEARCH_SESSIONS)
+    const picks = candidates
+      .filter((c) => this.searchable(c.sessionId, includeArchived))
+      .slice(0, SEARCH_SESSIONS)
     const found = new Map(
       (await threads.snippets(words, picks)).map((snippet) => [snippet.sessionId, snippet]),
     )
@@ -11747,8 +11752,11 @@ export class SessionManager {
     return { matches, capped, indexing }
   }
 
-  /** Whether a session list shows the session: not a sub-agent's, not archived with its tree. */
-  private searchable(sessionId: string): boolean {
+  /**
+   * Whether a session list shows the session: not a sub-agent's, not prepared or missing, and not
+   * archived (itself, under an archived parent, or inside an archived project) unless requested.
+   */
+  private searchable(sessionId: string, includeArchived = false): boolean {
     const live = this.live.get(sessionId)
     const record = live?.record ?? this.records.get(sessionId)
     return (
@@ -11756,7 +11764,7 @@ export class SessionManager {
       record.origin !== 'subagent' &&
       !live?.prepared &&
       !this.missing.has(sessionId) &&
-      !this.isArchived(record)
+      (includeArchived || (!this.isArchived(record) && !this.isProjectArchived(record)))
     )
   }
 

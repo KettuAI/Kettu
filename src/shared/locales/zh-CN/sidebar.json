@@ -27,11 +27,12 @@
     "hiddenMeta": "已隐藏"
   },
   "search": {
-    "placeholder": "搜索会话、产物、定时任务等",
+    "placeholder": "搜索会话、Bot、需求、产物等",
     "scopes": "搜索范围",
     "scope": {
       "all": "全部",
       "sessions": "会话",
+      "bots": "Bot",
       "tasks": "需求",
       "workflows": "工作流",
       "conversations": "对话",
@@ -43,6 +44,7 @@
     "group": {
       "recent": "最近",
       "session": "会话",
+      "bot": "Bot",
       "task": "需求",
       "workflow": "工作流",
       "conversation": "在对话中",
@@ -72,11 +74,16 @@
     "results_other": "{{count}} 个结果",
     "noMatch": "没有结果匹配“{{query}}”",
     "noConversation": "没有对话提到“{{query}}”",
-    "searchedAll": "搜了会话、对话、产物、定时任务、项目、设置和操作。",
+    "searchedAll": "搜了会话、Bot、需求、对话、产物、定时任务、项目、设置和操作。",
     "searchedScope": "只搜了{{scope}}，按 Tab 搜更多。",
+    "includeArchived": "包含已归档",
+    "archivedTag": "已归档",
+    "tryIncludeArchived": "搜索已归档会话",
+    "archivedMatches_other": "已归档会话中有 {{count}} 条匹配",
     "none": {
       "all": "这里还没有内容。",
       "sessions": "还没有会话。",
+      "bots": "还没有 Bot。",
       "tasks": "还没有需求。",
       "workflows": "还没有工作流。",
       "conversations": "搜索会话里说过的话。",
@@ -98,6 +105,7 @@
     },
     "latest": {
       "sessions": "最近的会话",
+      "bots": "全部 Bot",
       "tasks": "最近的需求",
       "workflows": "工作流",
       "conversations": "对话",

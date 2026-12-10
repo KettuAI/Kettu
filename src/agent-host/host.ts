@@ -8498,7 +8498,8 @@ export class AgentHost {
         sessions.modelRequestsOverview(sessionId),
       'sessions.modelRequestRaw': ({ sessionId, raw, full }) =>
         sessions.modelRequestRaw(sessionId, raw, full === true),
-      'sessions.search': ({ query }) => sessions.search(query),
+      'sessions.search': ({ query, includeArchived }) =>
+        sessions.search(query, { includeArchived: includeArchived === true }),
       'sessions.find': ({ sessionId, query }) => sessions.find(sessionId, query),
       'sessions.outputs': ({ sessionId }) => sessions.outputs(sessionId),
       'sessions.outlineTitles': ({ sessionId }) => sessions.outlineTitles(sessionId),

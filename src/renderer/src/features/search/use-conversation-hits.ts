@@ -59,7 +59,7 @@ function planHosts(): { hosts: (string | null)[]; away: string[] } {
  * What was said in the sessions of the hosts the window shows, found by each host as the query
  * rests. A host's answer shows as it comes, and one that comes after the query changed is dropped.
  */
-export function useConversationHits(query: string): ConversationHits {
+export function useConversationHits(query: string, includeArchived = false): ConversationHits {
   const words = useMemo(() => queryWords(query.trim()), [query])
   const ready = longEnough(words)
   const text = words.join(' ')
@@ -76,7 +76,7 @@ export function useConversationHits(query: string): ConversationHits {
     return () => clearTimeout(timer)
   }, [ready, text])
 
-  const key = ready && rested === text ? `${attempt}:${text}` : null
+  const key = ready && rested === text ? `${attempt}:${includeArchived ? '1' : '0'}:${text}` : null
   const plan = useMemo(() => (key === null ? null : planHosts()), [key])
 
   useEffect(() => {
@@ -87,9 +87,10 @@ export function useConversationHits(query: string): ConversationHits {
       if (live)
         setAnswers((current) => update(current.key === key ? current : { ...NO_ANSWERS, key }))
     }
+    const params = includeArchived ? { query: text, includeArchived: true } : { query: text }
     for (const hostId of plan.hosts) {
       const from = hostId ?? ''
-      hostAt(hostId, 'sessions.search', { query: text }).then(
+      hostAt(hostId, 'sessions.search', params).then(
         ({ hits, indexing }) =>
           answer((current) => ({
             ...current,
@@ -110,7 +111,7 @@ export function useConversationHits(query: string): ConversationHits {
       clearTimeout(slow)
       clearTimeout(waiting)
     }
-  }, [key, plan, text])
+  }, [key, plan, text, includeArchived])
 
   const retry = useCallback(() => setAttempt((count) => count + 1), [])
   const fresh = answers.key === key ? answers : NO_ANSWERS

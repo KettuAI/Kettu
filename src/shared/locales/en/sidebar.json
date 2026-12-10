@@ -27,11 +27,12 @@
     "hiddenMeta": "Hidden"
   },
   "search": {
-    "placeholder": "Search sessions, artifacts, routines and more",
+    "placeholder": "Search sessions, Bots, tasks and more",
     "scopes": "Search in",
     "scope": {
       "all": "All",
       "sessions": "Sessions",
+      "bots": "Bots",
       "tasks": "Tasks",
       "workflows": "Workflows",
       "conversations": "Conversations",
@@ -43,6 +44,7 @@
     "group": {
       "recent": "Recent",
       "session": "Sessions",
+      "bot": "Bots",
       "task": "Tasks",
       "workflow": "Workflows",
       "conversation": "In conversations",
@@ -74,11 +76,17 @@
     "results_other": "{{count}} results",
     "noMatch": "No results for “{{query}}”",
     "noConversation": "No conversation mentions “{{query}}”",
-    "searchedAll": "Searched sessions, conversations, artifacts, routines, projects, settings and actions.",
+    "searchedAll": "Searched sessions, Bots, tasks, conversations, artifacts, routines, projects, settings and actions.",
     "searchedScope": "Searched {{scope}} only. Press Tab to search more.",
+    "includeArchived": "Include archived",
+    "archivedTag": "Archived",
+    "tryIncludeArchived": "Search archived sessions",
+    "archivedMatches_one": "{{count}} match in archived sessions",
+    "archivedMatches_other": "{{count}} matches in archived sessions",
     "none": {
       "all": "Nothing here yet.",
       "sessions": "No sessions yet.",
+      "bots": "No Bots yet.",
       "tasks": "No tasks yet.",
       "workflows": "No workflows yet.",
       "conversations": "Search what was said in your sessions.",
@@ -101,6 +109,7 @@
     },
     "latest": {
       "sessions": "Latest sessions",
+      "bots": "Bots",
       "tasks": "Latest tasks",
       "workflows": "Workflows",
       "conversations": "Conversations",

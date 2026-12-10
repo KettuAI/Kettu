@@ -2802,10 +2802,11 @@ export interface HostContract {
   }
   // The sessions whose messages hold every word of `query`, most recently updated first, each
   // with its latest such message; the sessions a session list shows, at most 100. Empty for a
-  // query of fewer than 2 characters. `indexing` is present while the index is built, and the
-  // hits may then be fewer than there are.
+  // query of fewer than 2 characters. Set `includeArchived` to also search archived sessions and
+  // sessions inside archived projects on demand. `indexing` is present while the index is built,
+  // and the hits may then be fewer than there are.
   'sessions.search': {
-    params: { query: string }
+    params: { query: string; includeArchived?: boolean }
     result: { hits: ConversationHit[]; indexing?: SearchIndexing | null }
   }
   // The messages of one session that hold every word of `query`, oldest first, for finding in the

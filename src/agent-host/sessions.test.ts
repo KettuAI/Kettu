@@ -1241,6 +1241,60 @@ describe('answering a problem report', () => {
     expect(seen.at(-1)).toEqual(['e:1', 'e:2'])
   })
 
+  it('excludes archived sessions and archived-project sessions from search by default and includes them on demand', async () => {
+    const store = sessionsFile(dir, log)
+    store.save({
+      version: 1,
+      sessions: [
+        { ...record, id: 'active', projectPath: '/active-proj' },
+        { ...record, id: 'archived-self', projectPath: '/active-proj', archivedAt: 10 },
+        { ...record, id: 'archived-proj', projectPath: '/archived-proj' },
+        { ...record, id: 'subagent-session', projectPath: '/active-proj', origin: 'subagent' },
+      ],
+    })
+    await store.flush()
+    const { sessions } = manager(
+      {
+        find: (p) =>
+          p === '/archived-proj'
+            ? { path: '/archived-proj', name: 'Old', addedAt: 1, lastOpenedAt: 1, archivedAt: 20 }
+            : { path: '/active-proj', name: 'Active', addedAt: 1, lastOpenedAt: 2 },
+      },
+      {
+        threads: {
+          search: async () => ({
+            candidates: [
+              { sessionId: 'active', pos: 0, matches: 1, updatedAt: 10 },
+              { sessionId: 'archived-self', pos: 1, matches: 1, updatedAt: 9 },
+              { sessionId: 'archived-proj', pos: 2, matches: 1, updatedAt: 8 },
+              { sessionId: 'subagent-session', pos: 3, matches: 1, updatedAt: 7 },
+            ],
+            indexing: null,
+          }),
+          snippets: async (_words, picks) =>
+            picks.map((pick) => ({
+              sessionId: pick.sessionId,
+              pos: pick.pos,
+              entryId: `e:${pick.sessionId}`,
+              role: 'user',
+              snippet: `matched ${pick.sessionId}`,
+            })),
+        },
+      },
+    )
+    await sessions.load()
+
+    const activeOnly = await sessions.search('needle')
+    expect(activeOnly.hits.map((h) => h.sessionId)).toEqual(['active'])
+
+    const withArchived = await sessions.search('needle', { includeArchived: true })
+    expect(withArchived.hits.map((h) => h.sessionId)).toEqual([
+      'active',
+      'archived-self',
+      'archived-proj',
+    ])
+  })
+
   it('reads a page of a stopped session history without loading its whole thread', async () => {
     const store = sessionsFile(dir, log)
     store.save({ version: 1, sessions: [record] })

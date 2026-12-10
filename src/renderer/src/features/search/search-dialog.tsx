@@ -2,6 +2,7 @@ import { Fragment, useCallback, useEffect, useMemo, useState, type ReactNode } f
 import { Dialog as DialogPrimitive } from '@base-ui/react/dialog'
 import {
   Add01Icon,
+  Archive01Icon,
   ArrowRight01Icon,
   BrowserIcon,
   Clock01Icon,
@@ -33,6 +34,7 @@ import {
   type CommandGroup,
 } from '@renderer/components/affect/command-menu'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
+import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { WORKFLOW_ICON } from '@renderer/features/session/new-session/workflow-picks'
 import { VIEW_ICONS } from '@renderer/features/plugin-views/icons'
@@ -46,12 +48,15 @@ import type { ArtifactKind } from '@renderer/features/artifacts/model'
 import { keyCaps } from '@renderer/features/shell/shortcuts'
 import { ProjectMark } from '@renderer/features/shell/project-icon'
 import { artifactListShown, useArtifactsStore } from '@renderer/stores/artifacts'
+import { useBotsStore } from '@renderer/stores/bots'
 import { useLocalHostLabel, useOtherHosts } from '@renderer/stores/hosts'
 import { revealMessage } from '@renderer/stores/reveal'
 import { useRoutinesStore } from '@renderer/stores/routines'
+import { useTasksStore } from '@renderer/stores/tasks'
 import {
   openArtifact,
   openArtifacts,
+  openBot,
   openBotEditor,
   openMarketplace,
   openOverview,
@@ -71,6 +76,7 @@ import {
   markParts,
   runSearch,
   SCOPES,
+  scopeSupportsArchivedFilter,
   type ResultGroup,
   type SearchAction,
   type SearchEntry,
@@ -78,7 +84,11 @@ import {
   type SearchScope,
 } from './search-model'
 import { useConversationHits } from './use-conversation-hits'
-import { useConversationEntries, useSearchEntries } from './use-search-entries'
+import {
+  useArchivedSessionMatchCount,
+  useConversationEntries,
+  useSearchEntries,
+} from './use-search-entries'
 
 /**
  * Search over the window, from the sidebar's field or Mod+K: sessions, artifacts, routines,
@@ -153,6 +163,9 @@ function openEntry(entry: SearchEntry): void {
     case 'session':
       openSession(entry.sessionId, entry.projectPath)
       break
+    case 'bot':
+      openBot(entry.botId)
+      break
     case 'task':
       openTask(entry.taskId, { flow: true })
       break
@@ -203,6 +216,7 @@ function openEntry(entry: SearchEntry): void {
 
 const SCOPE_OF_KIND: Partial<Record<ResultGroup['key'], Exclude<SearchScope, 'all'>>> = {
   session: 'sessions',
+  bot: 'bots',
   task: 'tasks',
   workflow: 'workflows',
   conversation: 'conversations',
@@ -219,7 +233,6 @@ const EXPAND = 'expand:'
 
 function SearchPalette() {
   const { t } = useTranslation(['sidebar', 'common'])
-  const found = useSearchEntries()
   const [init] = useState(() => useViewStore.getState().searchInit)
   const [query, setQuery] = useState(() => init?.query ?? '')
   const [scope, setScope] = useState<SearchScope>(() =>
@@ -227,10 +240,12 @@ function SearchPalette() {
       ? (init.scope as SearchScope)
       : 'all',
   )
+  const [includeArchived, setIncludeArchived] = useState(() => init?.includeArchived === true)
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set())
-  const conversations = useConversationHits(query)
+  const found = useSearchEntries({ includeArchived })
+  const conversations = useConversationHits(query, includeArchived)
   const others = useOtherHosts()
-  const said = useConversationEntries(conversations.hits)
+  const said = useConversationEntries(conversations.hits, includeArchived)
   const entries = useMemo(() => [...found, ...said], [found, said])
   const results = useMemo(
     () => runSearch(entries, query, scope, expanded),
@@ -238,6 +253,11 @@ function SearchPalette() {
   )
   const byKey = useMemo(() => new Map(entries.map((entry) => [entry.key, entry])), [entries])
   const trimmed = query.trim()
+  const showArchivedToggle = scopeSupportsArchivedFilter(scope)
+  const archivedSessionMatches = useArchivedSessionMatchCount(
+    query,
+    !includeArchived && showArchivedToggle && trimmed !== '' && results.groups.length === 0,
+  )
   const { words } = results
   // Each word of the query is marked wherever it matches, as the matching reads them.
   const mark = useCallback(
@@ -248,14 +268,20 @@ function SearchPalette() {
     [words],
   )
 
-  // The artifact list is read while the palette shows; routines load with the window.
+  // The artifact list is read while the palette shows; routines, bots and tasks load with the window.
   useEffect(() => {
     artifactListShown(true)
     const routines = useRoutinesStore.getState()
     if (!routines.loaded) void routines.load()
+    const bots = useBotsStore.getState()
+    if (!bots.loaded) void bots.load()
+    const tasks = useTasksStore.getState()
+    if (!tasks.loaded) void tasks.load()
     return () => artifactListShown(false)
   }, [])
   const artifactsLoaded = useArtifactsStore((s) => s.list !== null)
+  const botsLoaded = useBotsStore((s) => s.loaded)
+  const tasksLoaded = useTasksStore((s) => s.loaded)
 
   const groups: CommandGroup[] = results.groups.map((group) => {
     const scopeOf = SCOPE_OF_KIND[group.key]
@@ -300,7 +326,9 @@ function SearchPalette() {
     : null
   const indexingNote = percent === null ? null : t('search.indexing', { percent })
   const empty: ReactNode =
-    scope === 'artifacts' && !artifactsLoaded ? (
+    (scope === 'artifacts' && !artifactsLoaded) ||
+    (scope === 'bots' && !botsLoaded) ||
+    (scope === 'tasks' && !tasksLoaded) ? (
       <div className="kettu-search-empty">
         <span>{t('search.loading')}</span>
       </div>
@@ -342,6 +370,27 @@ function SearchPalette() {
               : t('search.searchedScope', { scope: t(`search.scope.${scope}`) })}
           </span>
         )}
+        {!includeArchived &&
+          showArchivedToggle &&
+          trimmed &&
+          (archivedSessionMatches > 0 ||
+            scope === 'conversations' ||
+            (scope === 'all' && !conversations.short)) && (
+            <div className="kettu-search-empty__archived">
+              {archivedSessionMatches > 0 && (
+                <span>{t('search.archivedMatches', { count: archivedSessionMatches })}</span>
+              )}
+              <Button
+                size="xs"
+                variant="outline"
+                className="mx-auto"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => setIncludeArchived(true)}
+              >
+                {t('search.tryIncludeArchived')}
+              </Button>
+            </div>
+          )}
         {indexingNote && asksConversations && <span>{indexingNote}</span>}
       </div>
     )
@@ -372,6 +421,21 @@ function SearchPalette() {
       ? ''
       : t('search.announce', { count: foundCount })
 
+  const scopesEnd = showArchivedToggle ? (
+    <button
+      type="button"
+      tabIndex={-1}
+      aria-pressed={includeArchived}
+      className="kettu-search-archived-toggle"
+      data-active={includeArchived || undefined}
+      onMouseDown={(e) => e.preventDefault()}
+      onClick={() => setIncludeArchived((on) => !on)}
+    >
+      <Icon icon={Archive01Icon} size={13} />
+      <span>{t('search.includeArchived')}</span>
+    </button>
+  ) : undefined
+
   return (
     <CommandMenu
       className="kettu-search"
@@ -382,6 +446,7 @@ function SearchPalette() {
       placeholder={t('search.placeholder')}
       scopes={scopes}
       scope={scope}
+      scopesEnd={scopesEnd}
       initialQuery={init?.query ?? ''}
       onScopeChange={(id) => setScope(id as SearchScope)}
       onQueryChange={setQuery}
@@ -462,6 +527,21 @@ function commandOf(entry: SearchEntry): Command {
       return {
         ...base,
         logo: <AgentMark agent={entry.agentId} size={16} hostId={entry.hostId} />,
+      }
+    case 'bot':
+      return {
+        ...base,
+        logo: (
+          <BotAvatar
+            avatar={entry.avatar}
+            name={entry.title}
+            botId={entry.botId}
+            status={entry.status}
+            size={20}
+            surface="sidebar"
+            className="kettu-search-bot-avatar"
+          />
+        ),
       }
     case 'task':
       return {

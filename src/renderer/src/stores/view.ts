@@ -399,8 +399,8 @@ interface ViewStore {
   shortcutsOpen: boolean
   /** Search, over whatever the window shows. Not persisted. */
   searchOpen: boolean
-  /** Initial scope and query for the next Search open, cleared when it closes. */
-  searchInit: { scope?: string; query?: string } | null
+  /** Initial scope, query and archived filter for the next Search open, cleared when it closes. */
+  searchInit: { scope?: string; query?: string; includeArchived?: boolean } | null
   /** Whether the sidebar body shows the project list or the Activity view. Not persisted. */
   sidebarView: SidebarView
   /** Back and Forward through what the main area showed, nearest last. Not persisted. */
@@ -2889,8 +2889,12 @@ export function showSearch(open: boolean): void {
   useViewStore.setState({ searchOpen: open, ...(open ? {} : { searchInit: null }) })
 }
 
-/** Closes Settings when open and opens Search pre-set to a scope and optional query. */
-export function openSearch(init?: { scope?: string; query?: string }): void {
+/** Closes Settings when open and opens Search pre-set to a scope, optional query and archived filter. */
+export function openSearch(init?: {
+  scope?: string
+  query?: string
+  includeArchived?: boolean
+}): void {
   useViewStore.setState((s) => ({
     searchOpen: true,
     searchInit: init ?? null,

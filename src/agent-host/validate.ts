@@ -3810,7 +3810,14 @@ export function createValidators(platform: Platform): Validators {
       const full = optionalFlag(o, 'full')
       return { sessionId: sessionId(o), raw, ...(full === undefined ? {} : { full }) }
     },
-    'sessions.search': (params) => ({ query: string(fields(params), 'query', SEARCH_QUERY_CHARS) }),
+    'sessions.search': (params) => {
+      const o = fields(params)
+      const includeArchived = optionalFlag(o, 'includeArchived')
+      return {
+        query: string(o, 'query', SEARCH_QUERY_CHARS),
+        ...(includeArchived === undefined ? {} : { includeArchived }),
+      }
+    },
     'sessions.find': (params) => {
       const o = fields(params)
       return { sessionId: sessionId(o), query: string(o, 'query', SEARCH_QUERY_CHARS) }
