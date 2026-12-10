@@ -27,6 +27,7 @@ import type {
   HarnessReason,
   InstallOffer,
   InstalledCli,
+  LimitsErrorAction,
   McpStatus,
   ModelProvider,
   PlanLimit,
@@ -78,7 +79,11 @@ import {
   antigravitySignInMethod,
 } from './vendor-usage/antigravity'
 import { agyVersionSupportsFork, agyVersionSupportsForkAtMessage } from './acp/agy-fork'
-import { antigravityAuthFailureKind, readAntigravityUsage } from './antigravity-usage'
+import {
+  antigravityAuthFailureKind,
+  antigravityLimitsErrorAction,
+  readAntigravityUsage,
+} from './antigravity-usage'
 import { savedGoogleSignIn } from './antigravity-sign-in'
 import { AntigravityLoginManager } from './antigravity-login'
 import {
@@ -747,6 +752,8 @@ class Slot {
   signInEndReportSignedOut = false
   /** Why the last limits read failed; null once one succeeds. */
   limitsError: string | null = null
+  /** Structured recovery details paired with `limitsError`, such as account verification. */
+  limitsErrorAction: LimitsErrorAction | null = null
   /** 最近一次通过 `grok whoami` / `grok about` 补全的账号身份缓存。 */
   grokIdentityCache: { at: number; identity: GrokCliIdentity | null; failed: boolean } | null = null
   /** 在途的 `grok whoami` / `grok about` 探测请求，避免并发重复拉起子进程。 */
@@ -5069,7 +5076,7 @@ export class AgentManager {
     if (throughGateway(slot) || claudeWithoutSubscription(slot) || codexWithoutChatGptAuth(slot)) {
       slot.limits.clear()
       slot.balances = []
-      slot.limitsError = null
+      this.clearLimitsError(slot)
       if (slot.def.id === 'codex') {
         slot.resets = null
         slot.resetsError = null
@@ -5477,7 +5484,7 @@ export class AgentManager {
         },
         (error: unknown) => {
           this.noteLimitsFailure(slot, error)
-          this.limitsReadEnded(slot, agentError(error).message)
+          this.limitsReadEnded(slot, agentError(error).message, limitsErrorActionOf(error))
           throw error
         },
       )
@@ -5530,13 +5537,26 @@ export class AgentManager {
     return now - slot.limitsFailedAt < retryGap
   }
 
+  private clearLimitsError(slot: Slot): void {
+    slot.limitsError = null
+    slot.limitsErrorAction = null
+  }
+
   /**
    * Keeps how the last limits read ended, so a page tells a failed read from an agent that reports
    * no limits; the limits read before stay as they were.
    */
-  private limitsReadEnded(slot: Slot, error: string | null): void {
-    if (slot.limitsError === error) return
+  private limitsReadEnded(
+    slot: Slot,
+    error: string | null,
+    action: LimitsErrorAction | null = null,
+  ): void {
+    const nextAction = error ? action : null
+    if (slot.limitsError === error && sameLimitsErrorAction(slot.limitsErrorAction, nextAction)) {
+      return
+    }
     slot.limitsError = error
+    slot.limitsErrorAction = nextAction
     this.emit(slot)
   }
 
@@ -5606,7 +5626,7 @@ export class AgentManager {
         // 自定义网关、API key 及第三方云厂商均无 Anthropic 订阅套餐配额，直接完成读取不拉起子进程。
         const now = Date.now()
         slot.limitsReadAt = now
-        slot.limitsError = null
+        this.clearLimitsError(slot)
         slot.limits.clear()
         this.emit(slot)
         return
@@ -5618,7 +5638,7 @@ export class AgentManager {
         if (slot.signIn === 'required' || claudeWithoutSubscription(slot)) {
           const now = Date.now()
           slot.limitsReadAt = now
-          slot.limitsError = null
+          this.clearLimitsError(slot)
           slot.limits.clear()
           this.emit(slot)
           return
@@ -5626,7 +5646,7 @@ export class AgentManager {
       } else if (!force && hadNonSubscription) {
         const now = Date.now()
         slot.limitsReadAt = now
-        slot.limitsError = null
+        this.clearLimitsError(slot)
         slot.limits.clear()
         this.emit(slot)
         return
@@ -5637,7 +5657,7 @@ export class AgentManager {
         if (claudeWithoutSubscription(slot)) {
           const now = Date.now()
           slot.limitsReadAt = now
-          slot.limitsError = null
+          this.clearLimitsError(slot)
           slot.limits.clear()
           this.emit(slot)
           return
@@ -5710,7 +5730,7 @@ export class AgentManager {
           )
         }
         if (status.signedOut && !status.usage) {
-          slot.limitsError = null
+          this.clearLimitsError(slot)
           this.signedOut(slot)
           return
         }
@@ -5729,7 +5749,7 @@ export class AgentManager {
               status.quotaError,
             )
           ) {
-            slot.limitsError = null
+            this.clearLimitsError(slot)
             this.signedOut(slot)
             return
           }
@@ -5755,7 +5775,7 @@ export class AgentManager {
           },
         })
         if (status.signedOut && !status.usage) {
-          slot.limitsError = null
+          this.clearLimitsError(slot)
           this.signedOut(slot)
           return
         }
@@ -5774,7 +5794,7 @@ export class AgentManager {
               status.quotaError,
             )
           ) {
-            slot.limitsError = null
+            this.clearLimitsError(slot)
             this.signedOut(slot)
             return
           }
@@ -5809,7 +5829,7 @@ export class AgentManager {
     if (throughGateway(slot) || claudeWithoutSubscription(slot)) {
       const now = Date.now()
       slot.limitsReadAt = now
-      slot.limitsError = null
+      this.clearLimitsError(slot)
       slot.limits.clear()
       slot.balances = []
       this.emit(slot)
@@ -5832,7 +5852,7 @@ export class AgentManager {
         slot.limits.size > 0 || slot.balances.length > 0 || slot.limitsError !== null
       slot.limits.clear()
       slot.balances = []
-      slot.limitsError = null
+      this.clearLimitsError(slot)
       if (hadLimits) this.emit(slot)
       return
     }
@@ -5841,7 +5861,7 @@ export class AgentManager {
       const now = Date.now()
       slot.limitsReadAt = now
       slot.limitsUnsupported = true
-      slot.limitsError = null
+      this.clearLimitsError(slot)
       slot.limits.clear()
       slot.balances = []
       this.emit(slot)
@@ -5855,7 +5875,7 @@ export class AgentManager {
     }
     const now = Date.now()
     slot.limitsReadAt = now
-    slot.limitsError = null
+    this.clearLimitsError(slot)
     const merged = throughGateway(slot)
       ? []
       : mergeReadLimits([...slot.limits.values()], limits, now)
@@ -6245,6 +6265,12 @@ export class AgentManager {
     options: { force: boolean; ownHome: string | null },
   ): Promise<HostError> {
     if (!(error instanceof AgentRequestError) || error.kind !== 'auth_required') {
+      const action = antigravityLimitsErrorAction(error)
+      if (action) {
+        return new HostError('agent_error', agentError(error).message, {
+          limitsErrorAction: action,
+        })
+      }
       return agentError(error)
     }
     const kind = antigravityAuthFailureKind(error)
@@ -6570,7 +6596,7 @@ export class AgentManager {
           slot.account = { kind: 'account', label: '', email }
           slot.limits.clear()
           slot.limitsReadAt = 0
-          slot.limitsError = null
+          this.clearLimitsError(slot)
           this.resetLimitsBackoff(slot)
           slot.answeredSignIn = null
           slot.signInAnswered = false
@@ -6623,7 +6649,7 @@ export class AgentManager {
             slot.account = { kind: 'account', label: '', email: observed.email }
             slot.limits.clear()
             slot.limitsReadAt = 0
-            slot.limitsError = null
+            this.clearLimitsError(slot)
             this.resetLimitsBackoff(slot)
             slot.answeredSignIn = null
             slot.signInAnswered = false
@@ -6950,7 +6976,7 @@ export class AgentManager {
       slot.limits.clear()
       slot.balances = []
       slot.limitsReadAt = Date.now()
-      slot.limitsError = null
+      this.clearLimitsError(slot)
       if (signIn?.account) this.setAccount(slot, signIn.account)
       else if (hadUsage) this.emit(slot)
       if (slot.signIn !== 'signed-in') this.signedIn(slot.id)
@@ -7075,7 +7101,7 @@ export class AgentManager {
     slot.credentialExpired = false
     slot.accountRefused = false
     slot.limitsReadAt = now
-    slot.limitsError = null
+    this.clearLimitsError(slot)
     const dropLimits = gateway || (usage.account?.kind === 'api_key' && usage.limits.length === 0)
     slot.limits = new Map(
       (dropLimits ? [] : mergeReadLimits([...slot.limits.values()], usage.limits, now)).map(
@@ -8461,7 +8487,7 @@ export class AgentManager {
       if ((!force || authStatusRead) && slot.signIn === 'required') {
         if (slot.limits.size > 0 || slot.limitsError !== null) {
           slot.limits.clear()
-          slot.limitsError = null
+          this.clearLimitsError(slot)
           this.emit(slot)
         }
         return
@@ -8473,7 +8499,7 @@ export class AgentManager {
         if (slot.def.id === 'codex') slot.limitsUnsupported = true
         if (slot.limits.size > 0 || slot.limitsError !== null) {
           slot.limits.clear()
-          slot.limitsError = null
+          this.clearLimitsError(slot)
           this.emit(slot)
         }
         return
@@ -8969,7 +8995,7 @@ export class AgentManager {
     if (isAntigravity) {
       slot.limits.clear()
       slot.limitsReadAt = 0
-      slot.limitsError = null
+      this.clearLimitsError(slot)
       this.resetLimitsBackoff(slot)
     } else {
       slot.limitsReadAt = 0
@@ -9230,7 +9256,7 @@ export class AgentManager {
     slot.agyPlanNeedsRefresh = true
     slot.limits.clear()
     slot.limitsReadAt = 0
-    slot.limitsError = null
+    this.clearLimitsError(slot)
     this.resetLimitsBackoff(slot)
   }
 
@@ -9686,7 +9712,7 @@ export class AgentManager {
     slot.limits.clear()
     slot.limitsReadAt = 0
     this.resetLimitsBackoff(slot)
-    slot.limitsError = null
+    this.clearLimitsError(slot)
     slot.resets = null
     slot.resetsError = null
     slot.resetsReadAt = 0
@@ -10140,6 +10166,9 @@ export class AgentManager {
         : {}),
       limits: [...slot.limits.values()],
       ...(slot.limitsError ? { limitsError: slot.limitsError } : {}),
+      ...(slot.limitsError && slot.limitsErrorAction
+        ? { limitsErrorAction: slot.limitsErrorAction }
+        : {}),
       ...(slot.resets ? { resets: slot.resets } : {}),
       ...(slot.resetsError ? { resetsError: slot.resetsError } : {}),
       detail: slot.detail ?? h.adapterNote,
@@ -10514,6 +10543,28 @@ function handsOverPage(def: AgentDefinition, methodId: string): boolean {
 }
 
 /** Maps a failed request to the agent to the port error the renderer acts on. */
+function sameLimitsErrorAction(a: LimitsErrorAction | null, b: LimitsErrorAction | null): boolean {
+  if (a === b) return true
+  if (!a || !b) return false
+  return a.kind === b.kind && a.url === b.url && a.learnMoreUrl === b.learnMoreUrl
+}
+
+function limitsErrorActionOf(error: unknown): LimitsErrorAction | null {
+  const direct = antigravityLimitsErrorAction(error)
+  if (direct) return direct
+  if (error instanceof HostError && error.data && typeof error.data === 'object') {
+    const candidate = (error.data as { limitsErrorAction?: unknown }).limitsErrorAction
+    if (
+      candidate &&
+      typeof candidate === 'object' &&
+      (candidate as { kind?: unknown }).kind === 'verify-account'
+    ) {
+      return candidate as LimitsErrorAction
+    }
+  }
+  return null
+}
+
 export function agentError(error: unknown): HostError {
   if (error instanceof HostError) return error
   if (error instanceof AgentRequestError) {
