@@ -15,7 +15,15 @@ import { useTranslation } from 'react-i18next'
 import type { DelegateTargetAgent } from '@shared/agent-host'
 import { SESSION_MENTION_LIMIT, type GrantedBotSessionRow } from '@shared/bot-session-mentions'
 import { resolveEmptyBackspaceAttachment } from '@shared/composer-attachments'
-import { removeMentionTrigger, resolveMentionMenuLayout } from '@shared/mention-menu'
+import {
+  clearMentionQuery,
+  mentionBrowseRestoreKey,
+  parentMentionBrowseFolder,
+  removeMentionTrigger,
+  resolveMentionArrowNavigation,
+  resolveMentionMenuLayout,
+  type MentionBrowseFolder,
+} from '@shared/mention-menu'
 import { isSkillCommand, type AgentId, type SlashCommand } from '@shared/thread'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Spinner } from '@renderer/components/ui/spinner'
@@ -149,6 +157,8 @@ type PopoverItem =
 interface MentionView extends MentionList {
   inBotChat: boolean
   fileBrowseMode: boolean
+  browseFolder: MentionBrowseFolder | null
+  query: string
   projectSessions: ProjectSessionMentionRow[]
   showEmptySessionsNote: boolean
   hasBotGrants: boolean
@@ -157,6 +167,12 @@ interface MentionView extends MentionList {
   browseFiles: boolean
   browserTabs: BrowserTabMentionRow[]
   plugins: PluginMentions
+}
+
+interface MentionBrowseScope {
+  start: number
+  projectPath: string
+  folder: MentionBrowseFolder | null
 }
 
 type PopoverView =
@@ -403,14 +419,30 @@ export function PromptBox({
   const activeBotId = botId ?? sessionBotId ?? draftBotId
   const inBotChat = activeBotId !== null
 
-  // Tracks the `@` trigger index when the user clicked into "Reference files" browse mode.
-  const [fileBrowseStart, setFileBrowseStart] = useState<number | null>(null)
-  if (fileBrowseStart !== null && (!shown || mention?.start !== fileBrowseStart)) {
-    setFileBrowseStart(null)
-  }
+  // Tracks active "Reference files" browse mode and current drilled-in folder for this `@` trigger.
+  const [browseScope, setBrowseScope] = useState<MentionBrowseScope | null>(null)
+  const [highlightTarget, setHighlightTarget] = useState<string | null>(null)
   const canBrowseFiles = !box.noProject && projectPath !== null
+  if (
+    browseScope !== null &&
+    (!shown ||
+      !canBrowseFiles ||
+      mention?.start !== browseScope.start ||
+      projectPath !== browseScope.projectPath)
+  ) {
+    setBrowseScope(null)
+    if (highlightTarget !== null) setHighlightTarget(null)
+  } else if (!shown && highlightTarget !== null) {
+    setHighlightTarget(null)
+  }
   const fileBrowseMode =
-    shown && canBrowseFiles && mention !== null && fileBrowseStart === mention.start
+    shown &&
+    canBrowseFiles &&
+    mention !== null &&
+    browseScope !== null &&
+    browseScope.start === mention.start &&
+    browseScope.projectPath === projectPath
+  const browseFolder = fileBrowseMode ? browseScope.folder : null
 
   const currentDelegateTarget = useDraftDelegateTarget(draft)
   const delegateAgents = useMentionDelegateAgents({
@@ -455,7 +487,13 @@ export function PromptBox({
     delegateAgentRows.length,
     projectSessionRows.length,
   ])
-  const files = useMentionList(draft, projectPath, shown ? mention!.query : null, fileBrowseMode)
+  const files = useMentionList(
+    draft,
+    projectPath,
+    shown ? mention!.query : null,
+    fileBrowseMode,
+    browseFolder,
+  )
   const browseFiles = !fileBrowseMode && canBrowseFiles && mention?.query === ''
   const showEmptySessionsNote =
     inBotChat && !fileBrowseMode && mention?.query === '' && projectSessionRows.length === 0
@@ -469,6 +507,8 @@ export function PromptBox({
       ...files,
       inBotChat,
       fileBrowseMode,
+      browseFolder,
+      query: shown && mention ? mention.query : '',
       projectSessions: projectSessionRows,
       showEmptySessionsNote,
       hasBotGrants: grantedSessions.hasGrants,
@@ -482,6 +522,9 @@ export function PromptBox({
       files,
       inBotChat,
       fileBrowseMode,
+      browseFolder,
+      shown,
+      mention,
       projectSessionRows,
       showEmptySessionsNote,
       grantedSessions.hasGrants,
@@ -654,16 +697,33 @@ export function PromptBox({
       },
     }
   }, [measurePlacement, scrollTick])
-  // A list opens, and a new query starts, on its first selectable row.
+  // A list opens, and a new query or folder starts, on its first selectable row (or restored parent folder).
+  const browseFolderKey = browseFolder ? `${browseFolder.rootPath ?? ''}\0${browseFolder.path}` : ''
   const listKey = slashOpen
     ? `/${slash.start}:${slash.query}`
     : mentionOpen
-      ? `@${mention!.start}:${mention!.query}${fileBrowseMode ? ':browse' : ''}`
+      ? `@${mention!.start}:${mention!.query}${fileBrowseMode ? `:browse:${browseFolderKey}` : ''}`
       : hashOpen
         ? `#${hash!.start}:${hash!.query}`
         : ''
   const defaultIndex = firstSelectablePopoverIndex(rows)
-  if (highlight.list !== listKey) setHighlight({ list: listKey, index: Math.max(0, defaultIndex) })
+  const restoredIndex = highlightTarget
+    ? rows.findIndex((item) =>
+        highlightTarget === 'browse_files'
+          ? isBrowseFilesRow(item)
+          : isMentionRow(item) && item.folder && mentionBrowseRestoreKey(item) === highlightTarget,
+      )
+    : -1
+  if (highlight.list !== listKey) {
+    const nextIndex = restoredIndex >= 0 ? restoredIndex : Math.max(0, defaultIndex)
+    setHighlight({ list: listKey, index: nextIndex })
+    if (highlightTarget !== null && (restoredIndex >= 0 || mention?.query !== '')) {
+      setHighlightTarget(null)
+    }
+  } else if (highlightTarget !== null && restoredIndex >= 0) {
+    setHighlight({ list: listKey, index: restoredIndex })
+    setHighlightTarget(null)
+  }
   const active =
     rows.length === 0
       ? -1
@@ -775,8 +835,9 @@ export function PromptBox({
     update(nextText, before.length + 1)
   }
   const chooseBrowseFiles = () => {
-    if (!mention || !canBrowseFiles) return
-    setFileBrowseStart(mention.start)
+    if (!mention || !canBrowseFiles || !projectPath) return
+    setHighlightTarget(null)
+    setBrowseScope({ start: mention.start, projectPath, folder: null })
   }
   const chooseItem = (item: PopoverItem | undefined) => {
     if (!item) return
@@ -798,11 +859,16 @@ export function PromptBox({
     }
   }
   const highlightRow = (index: number) => {
+    if (highlightTarget !== null) setHighlightTarget(null)
     if (index !== active) setHighlight({ list: listKey, index })
   }
   const dismiss = () => {
     if (slash && (slashOpen || slashNote)) setSlashDismissed(slash.start)
-    if (mentionOpen && mention) setMentionDismissed(mention.start)
+    if (mentionOpen && mention) {
+      setMentionDismissed(mention.start)
+      setBrowseScope(null)
+      setHighlightTarget(null)
+    }
     if (hashOpen && hash) setHashDismissed(hash.start)
   }
   const [focused, setFocused] = useState(false)
@@ -821,23 +887,56 @@ export function PromptBox({
     popoverOpen: open,
   })
 
-  // Tab or folder chevron opens what is inside a folder, as `@folder/` (or `@<root>/folder/`).
+  const clearActiveMentionQuery = () => {
+    if (!mention || mention.query === '') return
+    const liveText = editor.current?.text() ?? source.text
+    const cleared = clearMentionQuery(liveText, mention)
+    if (cleared.text !== liveText) update(cleared.text, cleared.caret)
+  }
+
+  // Right arrow, Tab, or the folder action button enters a folder to browse its direct children.
   const openFolder = (row: MentionRow) => {
-    if (!mention) return
-    if (canBrowseFiles) setFileBrowseStart(mention.start)
-    const text = source.text
-    const target =
-      row.rootPath && row.rootLabel && row.rootPath !== projectPath
-        ? `${row.rootLabel}/${row.path}/`
-        : `${row.path}/`
-    const before = `${text.slice(0, mention.start)}@${target}`
-    update(`${before}${text.slice(mention.start + 1 + mention.query.length)}`, before.length)
+    if (!mention || !canBrowseFiles || !projectPath) return
+    clearActiveMentionQuery()
+    setHighlightTarget(null)
+    setBrowseScope({
+      start: mention.start,
+      projectPath,
+      folder: {
+        path: row.path,
+        ...(row.rootPath ? { rootPath: row.rootPath } : {}),
+        ...(row.rootLabel ? { rootLabel: row.rootLabel } : {}),
+      },
+    })
+  }
+
+  // Left arrow or breadcrumb back button steps up one directory level, or exits browse mode at root.
+  const navigateUp = () => {
+    if (!browseScope) return
+    clearActiveMentionQuery()
+    if (browseScope.folder !== null) {
+      const current = browseScope.folder
+      const parent = parentMentionBrowseFolder(current)
+      setHighlightTarget(current.path ? mentionBrowseRestoreKey(current) : null)
+      setBrowseScope({ ...browseScope, folder: parent })
+      return
+    }
+    setHighlightTarget('browse_files')
+    setBrowseScope(null)
+  }
+
+  const navigateToFolder = (target: MentionBrowseFolder | null) => {
+    if (!browseScope) return
+    clearActiveMentionQuery()
+    setHighlightTarget(null)
+    setBrowseScope({ ...browseScope, folder: target })
   }
 
   const keyDown = (event: KeyboardEvent): boolean => {
     const modified = event.shiftKey || event.ctrlKey || event.altKey || event.metaKey
+    const composing = event.isComposing || event.keyCode === 229
     const handling = popoverKey(event.key, {
-      composing: event.isComposing || event.keyCode === 229,
+      composing,
       modified,
       slashOpen,
       mentionOpen,
@@ -854,21 +953,60 @@ export function PromptBox({
       rows.length > 0 &&
       (event.key === 'ArrowDown' || event.key === 'ArrowUp')
     ) {
+      if (highlightTarget !== null) setHighlightTarget(null)
       setHighlight({
         list: listKey,
         index: moveSelectablePopoverHighlight(rows, active, event.key),
       })
       return true
     }
+    const row = rows[active]
+    if (mentionOpen && mention && (event.key === 'ArrowRight' || event.key === 'ArrowLeft')) {
+      const liveText = editor.current?.text() ?? source.text
+      const sel = editor.current?.selection()
+      const liveCaret = sel ? (sel.from === sel.to ? sel.to : null) : source.caret
+      const arrowAction = resolveMentionArrowNavigation({
+        key: event.key,
+        mentionOpen,
+        composing,
+        modified,
+        text: liveText,
+        caret: liveCaret,
+        query: mention.query,
+        fileBrowseMode,
+        hasBrowseFolder: browseFolder !== null,
+        activeIsBrowseFiles: Boolean(row && isBrowseFilesRow(row)),
+        activeIsFolder: Boolean(row && isMentionRow(row) && row.folder),
+      })
+      if (arrowAction === 'enter_folder' && row && isMentionRow(row) && row.folder) {
+        event.preventDefault()
+        openFolder(row)
+        return true
+      }
+      if (arrowAction === 'enter_browse_files') {
+        event.preventDefault()
+        chooseBrowseFiles()
+        return true
+      }
+      if (arrowAction === 'navigate_up') {
+        event.preventDefault()
+        navigateUp()
+        return true
+      }
+    }
     if (event.key === 'Escape' && (handling === 'popover' || (slashNote && !modified))) {
-      if (fileBrowseMode && mention && mention.query === '') {
-        setFileBrowseStart(null)
+      if (fileBrowseMode && browseFolder === null && mention && mention.query === '') {
+        setHighlightTarget('browse_files')
+        setBrowseScope(null)
         return true
       }
       dismiss()
       return true
     }
-    const row = rows[active]
+    if (event.key === 'Enter' && !modified && mentionOpen && fileBrowseMode && rows.length === 0) {
+      event.preventDefault()
+      return true
+    }
     if (handling === 'choose' && row && isMentionRow(row) && row.folder) {
       openFolder(row)
       return true
@@ -1033,7 +1171,9 @@ export function PromptBox({
                   list={listing}
                   hasDuplicates={hasDuplicateMentions}
                   browseMode
-                  onBack={() => setFileBrowseStart(null)}
+                  browseFolder={listing.browseFolder}
+                  onBack={navigateUp}
+                  onNavigateFolder={navigateToFolder}
                 />
               ) : (
                 showing === 'slash' &&
@@ -1220,6 +1360,8 @@ export function PromptBox({
                               row={row}
                               highlighted={index === active}
                               disambiguation={mentionDisambiguations?.get(row)}
+                              browseBasePath={listing.browseFolder?.path ?? null}
+                              hideRootLabel={Boolean(listing.browseFolder?.rootPath)}
                               onHighlight={() => highlightRow(index)}
                               onChoose={choose}
                               onOpenFolder={openFolder}
@@ -1343,6 +1485,9 @@ export function PromptBox({
               {listing && (
                 <MentionFooter
                   list={listing}
+                  browseMode={listing.fileBrowseMode}
+                  browseFolder={listing.browseFolder}
+                  query={listing.query}
                   more={
                     listing.fileBrowseMode
                       ? 0

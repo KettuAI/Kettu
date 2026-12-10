@@ -126,6 +126,89 @@ export interface WorkspaceBrowseEntry {
   folder: boolean
 }
 
+export interface MentionBrowseFolder {
+  /** Workspace-relative folder path without leading/trailing slashes (`''` for a specific root's top level). */
+  path: string
+  /** Workspace root path when browsing inside a specific root of a multi-folder project. */
+  rootPath?: string
+  /** Display label of `rootPath` in multi-folder projects. */
+  rootLabel?: string
+}
+
+export interface MentionBreadcrumbCrumb {
+  label: string
+  /** Target folder navigated to when clicked (`null` returns to workspace root). */
+  target: MentionBrowseFolder | null
+  /** True for the rightmost (currently open) folder segment. */
+  current: boolean
+}
+
+export interface MentionBreadcrumbTrail {
+  /** True when intermediate ancestor segments were collapsed into an ellipsis. */
+  elided: boolean
+  /** Visible clickable/current segments after the workspace root crumb. */
+  segments: MentionBreadcrumbCrumb[]
+  /** Full workspace-relative folder path (with trailing `/`) for tooltips. */
+  fullPath: string
+}
+
+export type MentionArrowAction = 'none' | 'enter_browse_files' | 'enter_folder' | 'navigate_up'
+
+/** Normalizes a workspace-relative path to slash-separated form without leading/trailing slashes. */
+export function normalizeWorkspacePath(raw: string): string {
+  return raw
+    .replace(/\\/g, '/')
+    .replace(/\/+/g, '/')
+    .replace(/^\/+|\/+$/g, '')
+}
+
+/**
+ * Lists direct child directories (first, sorted) followed by direct child files (sorted) inside
+ * `folderPath` (`''` means workspace root) for the `@` Reference files browse view.
+ */
+export function workspaceEntriesInFolder(
+  files: readonly string[],
+  folderPath: string,
+  emptyFolders: readonly string[] = [],
+  limit = 50,
+): WorkspaceBrowseEntry[] {
+  if (limit <= 0) return []
+  const base = normalizeWorkspacePath(folderPath)
+  const prefix = base ? `${base}/` : ''
+  const childFolders = new Set<string>()
+  const childFiles = new Set<string>()
+
+  for (const raw of files) {
+    const normalized = normalizeWorkspacePath(raw)
+    if (!normalized) continue
+    if (prefix && !normalized.startsWith(prefix)) continue
+    const rest = prefix ? normalized.slice(prefix.length) : normalized
+    if (!rest) continue
+    const slash = rest.indexOf('/')
+    if (slash > 0) childFolders.add(`${prefix}${rest.slice(0, slash)}`)
+    else if (slash < 0) childFiles.add(`${prefix}${rest}`)
+  }
+
+  for (const raw of emptyFolders) {
+    const normalized = normalizeWorkspacePath(raw)
+    if (!normalized) continue
+    if (prefix && !normalized.startsWith(prefix)) continue
+    const rest = prefix ? normalized.slice(prefix.length) : normalized
+    if (!rest) continue
+    const slash = rest.indexOf('/')
+    childFolders.add(`${prefix}${slash > 0 ? rest.slice(0, slash) : rest}`)
+  }
+
+  const folders: WorkspaceBrowseEntry[] = [...childFolders]
+    .sort((a, b) => a.localeCompare(b))
+    .map((path) => ({ path, folder: true }))
+  const directFiles: WorkspaceBrowseEntry[] = [...childFiles]
+    .sort((a, b) => a.localeCompare(b))
+    .map((path) => ({ path, folder: false }))
+
+  return [...folders, ...directFiles].slice(0, limit)
+}
+
 /**
  * Lists direct top-level workspace directories (first, sorted) followed by top-level files
  * (sorted) for the "Reference files" browse view when no search characters have been typed yet.
@@ -135,33 +218,156 @@ export function topLevelWorkspaceEntries(
   emptyFolders: readonly string[] = [],
   limit = 50,
 ): WorkspaceBrowseEntry[] {
-  if (limit <= 0) return []
-  const topFolders = new Set<string>()
-  const topFiles = new Set<string>()
+  return workspaceEntriesInFolder(files, '', emptyFolders, limit)
+}
 
-  for (const raw of files) {
-    const normalized = raw.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
-    if (!normalized) continue
-    const slash = normalized.indexOf('/')
-    if (slash > 0) topFolders.add(normalized.slice(0, slash))
-    else if (slash < 0) topFiles.add(normalized)
+/**
+ * Returns the parent folder when stepping up one level from `folder`, or `null` when stepping up
+ * returns to the combined workspace root.
+ */
+export function parentMentionBrowseFolder(folder: MentionBrowseFolder): MentionBrowseFolder | null {
+  const normalized = normalizeWorkspacePath(folder.path)
+  if (!normalized) return null
+  const slash = normalized.lastIndexOf('/')
+  if (slash < 0) return null
+  return {
+    path: normalized.slice(0, slash),
+    ...(folder.rootPath ? { rootPath: folder.rootPath } : {}),
+    ...(folder.rootLabel ? { rootLabel: folder.rootLabel } : {}),
+  }
+}
+
+/**
+ * Builds the clickable breadcrumb trail shown in the `@` Reference files header when inside a
+ * folder, collapsing overly deep ancestor chains to the last `maxSegments` segments.
+ */
+export function buildMentionBreadcrumbs(
+  folder: MentionBrowseFolder,
+  maxSegments = 4,
+): MentionBreadcrumbTrail {
+  const normalized = normalizeWorkspacePath(folder.path)
+  const rootMeta = {
+    ...(folder.rootPath ? { rootPath: folder.rootPath } : {}),
+    ...(folder.rootLabel ? { rootLabel: folder.rootLabel } : {}),
+  }
+  const all: MentionBreadcrumbCrumb[] = []
+  if (folder.rootLabel) {
+    all.push({
+      label: folder.rootLabel,
+      target: { path: '', ...rootMeta },
+      current: normalized === '',
+    })
+  }
+  if (normalized) {
+    const parts = normalized.split('/')
+    let acc = ''
+    for (let i = 0; i < parts.length; i++) {
+      const part = parts[i]!
+      acc = acc ? `${acc}/${part}` : part
+      all.push({
+        label: part,
+        target: { path: acc, ...rootMeta },
+        current: i === parts.length - 1,
+      })
+    }
+  }
+  const cap = Math.max(1, maxSegments)
+  const elided = all.length > cap
+  const segments = elided ? all.slice(all.length - cap) : all
+  const fullParts = [folder.rootLabel, normalized].filter(Boolean).join('/')
+  return {
+    elided,
+    segments,
+    fullPath: fullParts ? `${fullParts}/` : '',
+  }
+}
+
+/**
+ * Computes the parent directory label shown beside a row's basename, stripping `browseBasePath`
+ * when browsing inside a folder so direct children do not repeat their parent path while preserving
+ * exact UTF-16 offsets into `rowPath` for match highlighting.
+ */
+export function relativeMentionDir(
+  rowPath: string,
+  browseBasePath: string | null,
+): { text: string; offset: number } | null {
+  const slash = rowPath.lastIndexOf('/')
+  if (slash < 0) return null
+  const dir = rowPath.slice(0, slash)
+  if (!browseBasePath) return { text: dir, offset: 0 }
+  const base = normalizeWorkspacePath(browseBasePath)
+  if (!base) return { text: dir, offset: 0 }
+  if (dir === base) return null
+  const prefix = `${base}/`
+  if (dir.startsWith(prefix)) {
+    return { text: dir.slice(prefix.length), offset: prefix.length }
+  }
+  return { text: dir, offset: 0 }
+}
+
+/**
+ * Clears the typed query after `@` (preserving ASCII `@` or full-width `＠`) when drilling into a
+ * folder so direct children appear immediately without leaving stale search text in the editor.
+ */
+export function clearMentionQuery(
+  text: string,
+  mention: MentionSpan,
+): { text: string; caret: number } {
+  const caret = mention.start + 1
+  if (mention.query === '') return { text, caret }
+  const before = text.slice(0, caret)
+  const after = text.slice(caret + mention.query.length)
+  return { text: `${before}${after}`, caret }
+}
+
+/**
+ * Whether `caret` sits at the end of the current `@` token (end of text or followed by whitespace),
+ * ensuring `ArrowRight`/`ArrowLeft` never hijack cursor movement inside a typed word.
+ */
+export function isCaretAtMentionEnd(text: string, caret: number | null): boolean {
+  if (caret === null || caret < 0 || caret > text.length) return false
+  return caret === text.length || /\s/.test(text[caret]!)
+}
+
+/**
+ * Decides whether `ArrowRight` or `ArrowLeft` should navigate folders in the `@` mention popover
+ * without interfering with normal caret movement inside a typed search term.
+ */
+export function resolveMentionArrowNavigation(input: {
+  key: string
+  mentionOpen: boolean
+  composing: boolean
+  modified: boolean
+  text: string
+  caret: number | null
+  query: string
+  fileBrowseMode: boolean
+  hasBrowseFolder: boolean
+  activeIsBrowseFiles: boolean
+  activeIsFolder: boolean
+}): MentionArrowAction {
+  if (!input.mentionOpen || input.composing || input.modified) return 'none'
+  if (input.key !== 'ArrowRight' && input.key !== 'ArrowLeft') return 'none'
+  if (!isCaretAtMentionEnd(input.text, input.caret)) return 'none'
+
+  if (input.key === 'ArrowRight') {
+    if (input.activeIsFolder) return 'enter_folder'
+    if (input.activeIsBrowseFiles) return 'enter_browse_files'
+    return 'none'
   }
 
-  for (const raw of emptyFolders) {
-    const normalized = raw.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
-    if (!normalized) continue
-    const slash = normalized.indexOf('/')
-    topFolders.add(slash > 0 ? normalized.slice(0, slash) : normalized)
+  // `ArrowLeft` only navigates up when there is no active filter query to move the caret through.
+  if (input.query === '' && (input.fileBrowseMode || input.hasBrowseFolder)) {
+    return 'navigate_up'
   }
+  return 'none'
+}
 
-  const folders: WorkspaceBrowseEntry[] = [...topFolders]
-    .sort((a, b) => a.localeCompare(b))
-    .map((path) => ({ path, folder: true }))
-  const rootFiles: WorkspaceBrowseEntry[] = [...topFiles]
-    .sort((a, b) => a.localeCompare(b))
-    .map((path) => ({ path, folder: false }))
-
-  return [...folders, ...rootFiles].slice(0, limit)
+/** Stable key for restoring row highlight to a folder after navigating back to its parent. */
+export function mentionBrowseRestoreKey(
+  folder: Pick<MentionBrowseFolder, 'path' | 'rootPath'>,
+): string {
+  return `d:${folder.rootPath ?? ''}\0${normalizeWorkspacePath(folder.path)}`
 }
 
 export interface HandoffWorkspaceResource {
