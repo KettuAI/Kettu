@@ -16,6 +16,7 @@ import type {
   ProjectGroup,
   SessionSortMode,
 } from '@shared/agent-host'
+import { isActiveBotRequest } from '@shared/bots'
 import { projectGroupCollapseKey } from '@shared/project-groups'
 import { collectFinishedArchivableIds } from '@shared/session-auto-archive'
 import { isProjectPinned, reorderSectionRowIds } from '@shared/session-pin'
@@ -45,6 +46,7 @@ import { UpdateCardView } from '@renderer/features/updates/update-card'
 import { FleetSidebarCard } from '@renderer/features/updates/fleet-sidebar-card'
 import { NoticeCard } from '@renderer/features/updates/update-notice'
 import { useUpdates } from '@renderer/features/updates/use-updates'
+import { findBotWorkRequest } from '@renderer/lib/bot-ui-state'
 import { errorMessage, hostAt } from '@renderer/lib/host'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { cn } from '@renderer/lib/utils'
@@ -792,7 +794,25 @@ function ProjectGroup({
     () => sortedSidebarRows(tree, tasks, sortMode, customOrder, 'top'),
     [tree, tasks, sortMode, customOrder],
   )
-  const finishedIds = useMemo(() => collectFinishedArchivableIds(tree), [tree])
+  const hasBotWork = useMemo(() => tree.some((node) => node.summary.origin === 'bot_work'), [tree])
+  const activeBotWorkIds = useBotsStore(
+    useSameList((s) => {
+      if (!hasBotWork) return []
+      const ids: string[] = []
+      for (const node of tree) {
+        if (node.summary.origin !== 'bot_work') continue
+        if (isActiveBotRequest(findBotWorkRequest(s.requestsById, node.summary))) {
+          ids.push(node.summary.id)
+        }
+      }
+      return ids
+    }),
+  )
+  const finishedIds = useMemo(() => {
+    if (activeBotWorkIds.length === 0) return collectFinishedArchivableIds(tree)
+    const activeSet = new Set(activeBotWorkIds)
+    return collectFinishedArchivableIds(tree, { isActiveBotWork: (id) => activeSet.has(id) })
+  }, [tree, activeBotWorkIds])
 
   const handleArchiveFinished = useCallback(() => {
     if (finishedIds.length === 0) return

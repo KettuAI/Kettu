@@ -3139,6 +3139,131 @@ describe('BotManager & BotTools', () => {
     }
   })
 
+  it('dispatches workspace and own-workspace-path ops requests into Bot space without attaching to unrelated sidebar projects (#5016)', async () => {
+    const base = await realpath(tmpDir)
+    const userDataPath = path.join(base, 'ops-data')
+    const firstProject = path.join(base, 'first-sidebar-project')
+    const secondProject = path.join(base, 'second-project')
+    await mkdir(firstProject, { recursive: true })
+    await mkdir(secondProject, { recursive: true })
+    const projects: Project[] = [
+      { path: firstProject, name: 'first-sidebar-project', missing: false, lastOpenedAt: 2 },
+      { path: secondProject, name: 'second-project', missing: false, lastOpenedAt: 1 },
+    ]
+    const mgr = new BotManager({
+      userDataPath,
+      platform: 'darwin',
+      hostName: () => 'Test Mac',
+      settings: () => settings,
+      projects: () => projects,
+      agents: () => [fakeAgent('claude-code', 'Claude Code', true)],
+      sessions: sessions.bridge,
+      remote: async (): Promise<BotRemoteAnswer> => ({ ok: true, data: [] }),
+      emit: (event) => events.push(event),
+      log: () => {},
+      reportDebounceMs: 10,
+    })
+    try {
+      await mgr.load()
+      const bot = await mgr.create({
+        name: 'Ops Assistant',
+        handle: 'ops',
+        agentId: 'claude-code',
+        grants: [
+          { kind: 'project', hostId: null, path: firstProject, level: 'commands' },
+          { kind: 'project', hostId: null, path: secondProject, level: 'commands' },
+        ],
+      })
+      const peerBot = await mgr.create({
+        name: 'Peer Bot',
+        handle: 'peer',
+        agentId: 'claude-code',
+        grants: [],
+      })
+      const sent = await mgr.sendMain({ botId: bot.id, text: 'Check docker containers on prod' })
+      const mainSessionId = sent.sessionId
+      const ownWorkspace = path.join(userDataPath, 'bots', bot.id, 'workspace')
+      const peerWorkspace = path.join(userDataPath, 'bots', peerBot.id, 'workspace')
+      await mkdir(peerWorkspace, { recursive: true })
+      const ask = vi.fn(async () => ({
+        kind: 'not_granted' as const,
+        message: 'should not prompt for Bot workspace',
+        waiting: false,
+      }))
+
+      // 1. Explicit workspace: true runs in Bot workspace with registerProject: false and no grant card.
+      const viaWorkspaceFlag = await mgr.dispatchAsking(
+        {
+          botId: bot.id,
+          targetHostId: null,
+          projectPath: '',
+          workspace: true,
+          title: 'Docker health check',
+          prompt: 'Inspect Docker containers via SSH',
+          source: { kind: 'main', sessionId: mainSessionId, hostId: null },
+        },
+        mainSessionId,
+        ask,
+      )
+      expect(viaWorkspaceFlag.ok).toBe(true)
+      if (viaWorkspaceFlag.ok) {
+        expect(viaWorkspaceFlag.request.workspace).toBe(true)
+        expect(viaWorkspaceFlag.request.projectPath).toBe(ownWorkspace)
+        expect(viaWorkspaceFlag.request.projectPath).not.toBe(firstProject)
+        expect(viaWorkspaceFlag.request.worktree).toBe(false)
+      }
+      expect(ask).not.toHaveBeenCalled()
+      expect(sessions.bridge.createWorkSession).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          projectPath: ownWorkspace,
+          registerProject: false,
+        }),
+      )
+
+      // 2. Passing the Bot's own workspace directory path as projectPath also routes to workspace without prompting.
+      const viaOwnPath = await mgr.dispatchAsking(
+        {
+          botId: bot.id,
+          targetHostId: null,
+          projectPath: ownWorkspace,
+          title: 'SSH log sweep',
+          prompt: 'Collect container logs via SSH',
+          source: { kind: 'main', sessionId: mainSessionId, hostId: null },
+        },
+        mainSessionId,
+        ask,
+      )
+      expect(viaOwnPath.ok).toBe(true)
+      if (viaOwnPath.ok) {
+        expect(viaOwnPath.request.workspace).toBe(true)
+        expect(viaOwnPath.request.projectPath).toBe(ownWorkspace)
+      }
+      expect(ask).not.toHaveBeenCalled()
+
+      // 3. Passing another Bot's workspace path stays refused (preserves Bot isolation).
+      const viaPeerPath = await mgr.dispatchAsking(
+        {
+          botId: bot.id,
+          targetHostId: null,
+          projectPath: peerWorkspace,
+          title: 'Cross-bot probe',
+          prompt: 'Should fail',
+          source: { kind: 'main', sessionId: mainSessionId, hostId: null },
+        },
+        mainSessionId,
+        ask,
+      )
+      expect(viaPeerPath.ok).toBe(false)
+
+      // 4. Main context preamble explicitly guides non-project tasks to omit project / pass null.
+      const preamble = (await mgr.mainContextPreamble(bot.id, mainSessionId)) ?? ''
+      expect(preamble).toContain('project: null')
+      expect(preamble).toMatch(/unrelated project/i)
+    } finally {
+      await mgr.dispose()
+    }
+  })
+
   it('resets unattendedRounds on real user main messages, posts one pause notice at limit, and resumes reports', async () => {
     const bot = await manager.create({
       name: 'Coord Bot',

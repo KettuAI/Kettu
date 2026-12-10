@@ -2436,6 +2436,108 @@ describe('unified hop limit, cross-project listing, and Bot main dispatch', () =
     expect(botDispatch).not.toHaveBeenCalled()
   })
 
+  it('routes non-project bot_main start_session to Bot workspace locally and blocks silent remote first-project fallback (#5016)', async () => {
+    const botMain = { ...session('bot-main-ops', null), origin: 'bot_main' as const }
+    const localHost = {
+      hostId: null,
+      name: 'MacBook',
+      platform: 'darwin' as const,
+      online: true,
+      self: true,
+      projects: [
+        { path: '/Users/dev/unrelated-first', name: 'unrelated-first' },
+        { path: '/Users/dev/second', name: 'second' },
+      ],
+      agents: [],
+      load: null,
+    }
+    const remoteSingleProject = {
+      hostId: 'host-linux',
+      name: 'Office Linux',
+      platform: 'linux' as const,
+      online: true,
+      self: false,
+      projects: [{ path: '/srv/unrelated-only', name: 'unrelated-only' }],
+      agents: [],
+      load: null,
+    }
+    const resolveProject = vi.fn(() => ({
+      path: '/Users/dev/unrelated-first',
+      name: 'unrelated-first',
+    }))
+    const botDispatch = vi.fn<NonNullable<SessionToolsDeps['botDispatch']>>(async (params) => ({
+      requestId: 'req-ops-1',
+      sessionId: 'work-ops-1',
+      status: 'running',
+      targetHostName: 'MacBook',
+      projectName: 'Ops Bot',
+      projectPath: '/bots/bot-ops/workspace',
+      workspace: params.workspace === true,
+      branch: null,
+      error: null,
+    }))
+    const t = new SessionTools({
+      info: (id: string) => (id === 'bot-main-ops' ? botMain : null),
+      botIdOfSession: (id: string) => (id === 'bot-main-ops' ? 'bot-ops' : null),
+      botDispatch,
+      dispatcher: {
+        listTargets: async () => [localHost, remoteSingleProject],
+        resolveHost: async (ref?: string | null) =>
+          ref === 'Office Linux' ? remoteSingleProject : localHost,
+        resolveProject,
+      },
+    } as unknown as SessionToolsDeps)
+
+    const caller = { sessionId: 'bot-main-ops', project: '/bots/bot-ops/workspace' }
+
+    // 1. Omitted project, null project, and blank project on local host dispatch to Bot workspace without touching sidebar projects.
+    for (const projectArg of [undefined, null, '   ']) {
+      const out = await t.call(caller, 'start_session', {
+        prompt: 'Check Docker containers via SSH',
+        ...(projectArg === undefined ? {} : { project: projectArg }),
+      })
+      expect(out.isError).toBeUndefined()
+      expect(botDispatch).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          botId: 'bot-ops',
+          hostId: null,
+          projectPath: '',
+          workspace: true,
+          sourceSessionId: 'bot-main-ops',
+        }),
+      )
+      expect(out.structuredContent).toMatchObject({
+        id: 'work-ops-1',
+        request_id: 'req-ops-1',
+        project: '/bots/bot-ops/workspace',
+      })
+    }
+    expect(resolveProject).not.toHaveBeenCalled()
+
+    // 2. repositories without a project is rejected rather than silently picking a project.
+    botDispatch.mockClear()
+    const badRepos = await t.call(caller, 'start_session', {
+      prompt: 'Check repos',
+      repositories: ['api'],
+    })
+    expect(badRepos.isError).toBe(true)
+    expect(badRepos.structuredContent).toMatchObject({ code: 'invalid' })
+    expect(botDispatch).not.toHaveBeenCalled()
+
+    // 3. Targeting a remote computer without project MUST NOT silently fall back to its first/only project.
+    for (const projectArg of [undefined, null]) {
+      const remoteNoProject = await t.call(caller, 'start_session', {
+        host: 'Office Linux',
+        prompt: 'Run docker ps',
+        ...(projectArg === undefined ? {} : { project: projectArg }),
+      })
+      expect(remoteNoProject.isError).toBe(true)
+      expect(remoteNoProject.structuredContent).toMatchObject({ code: 'invalid' })
+    }
+    expect(resolveProject).not.toHaveBeenCalled()
+    expect(botDispatch).not.toHaveBeenCalled()
+  })
+
   it('forwards mode and service_tier from bot_main start_session into botDispatch', async () => {
     const botMain = { ...session('bot-main-2', null), origin: 'bot_main' as const }
     const botDispatch = vi.fn<NonNullable<SessionToolsDeps['botDispatch']>>(async () => ({

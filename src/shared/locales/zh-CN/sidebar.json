@@ -380,6 +380,8 @@
     "pullRequests": "PR",
     "showIn": "在{{name}}中显示",
     "archive": "归档",
+    "archiveBotWorkRunningHint": "需先停止",
+    "archiveBotWorkRunningTooltip": "请先停止这段正在运行的 Bot 工作会话，再进行归档。",
     "archived": "已归档“{{title}}”",
     "undo": "撤销",
     "openInSplit": "在分屏中打开",
