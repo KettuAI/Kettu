@@ -4129,6 +4129,21 @@ describe('sessions', () => {
     expect(await s.connection.collect(sessionId, 'Title these')).toEqual(['Done.'])
   })
 
+  it('collects a multimodal hidden turn with image PromptBlocks', async () => {
+    const s = await setup()
+    const { sessionId } = await s.connection.newSession('/repo', { hidden: 'side' })
+    expect(
+      await s.connection.collect(sessionId, [
+        { type: 'text', text: 'Inspect this' },
+        { type: 'image', mimeType: 'image/png', data: 'iVBORw0KGgo=' },
+      ]),
+    ).toEqual(['Done.'])
+    expect(s.sdk.last.inputs[0]?.message.content).toEqual([
+      { type: 'text', text: 'Inspect this' },
+      { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'iVBORw0KGgo=' } },
+    ])
+  })
+
   it("answers a page's question in a session with no tool, server, setting or history", async () => {
     const s = await setup()
     s.sdk.script = (query) => {
@@ -5330,6 +5345,18 @@ describe('background tasks', () => {
       ),
     ).toEqual({ text: '(No answer available.)', synthetic: true })
     expect(texts).toEqual(['Because.'])
+    await expect(
+      s.connection.sideQuestion!(
+        sessionId,
+        {
+          question: 'See screenshot',
+          images: [{ type: 'image', mimeType: 'image/png', data: 'iVBORw0KGgo=' }],
+          history: [],
+        },
+        events,
+        new AbortController().signal,
+      ),
+    ).rejects.toBeInstanceOf(SideQuestionUnsupported)
     query.finish()
     await turn
   })

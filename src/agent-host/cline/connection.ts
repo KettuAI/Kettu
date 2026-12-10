@@ -660,11 +660,14 @@ export class ClineConnection implements AgentConnection {
     return { stopReason: stopReason(result.finishReason), tokens: null, models: [] }
   }
 
-  async collect(sessionId: string, text: string): Promise<string[]> {
+  async collect(sessionId: string, prompt: string | readonly PromptBlock[]): Promise<string[]> {
     const texts: string[] = []
     this.collectors.set(sessionId, texts)
     try {
-      await this.prompt(sessionId, [{ type: 'text', text }])
+      await this.prompt(
+        sessionId,
+        typeof prompt === 'string' ? [{ type: 'text', text: prompt }] : prompt,
+      )
     } finally {
       this.collectors.delete(sessionId)
     }

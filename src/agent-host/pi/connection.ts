@@ -1554,14 +1554,16 @@ export class PiConnection implements AgentConnection {
     return turn.started || session.turn !== turn || state?.isStreaming === true
   }
 
-  async collect(sessionId: string, text: string): Promise<string[]> {
+  async collect(sessionId: string, prompt: string | readonly PromptBlock[]): Promise<string[]> {
     const session = this.requireSession(sessionId)
     if (session.turn) throw new AgentRequestError('agent_error', t('agentRun.turnRunning'))
     const proc = await this.ready(session)
     const texts: string[] = []
     session.collected = texts
+    const { message, images } =
+      typeof prompt === 'string' ? { message: prompt, images: [] } : promptMessage(prompt)
     try {
-      await this.run(session, proc, text, [])
+      await this.run(session, proc, message, images)
     } finally {
       session.collected = null
     }

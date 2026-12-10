@@ -1451,6 +1451,23 @@ export interface SideChatAgent {
   name: string
 }
 
+/** An image attached to `sessions.sideAsk`: base64 bytes, or a session blob hash for retry/undo. */
+export type SideChatImageInput =
+  | {
+      mimeType: string
+      /** Base64-encoded image bytes without a data URL prefix. */
+      data: string
+      name?: string
+      thumb?: string | null
+    }
+  | {
+      /** SHA-256 hex hash of an image already kept in this session's thread blob store. */
+      blob: string
+      mimeType: string
+      name?: string
+      thumb?: string | null
+    }
+
 /** How `sessions.sideAsk` handled a side question. */
 export interface SideChatAskResult {
   outcome: 'started' | 'queued' | 'steered'
@@ -2807,6 +2824,7 @@ export interface HostContract {
       quote?: string
       agentId?: AgentId
       mode?: 'queue' | 'steer'
+      images?: SideChatImageInput[]
     }
     result: SideChatAskResult
   }

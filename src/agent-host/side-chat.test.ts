@@ -1,13 +1,19 @@
 import { describe, expect, it } from 'vitest'
-import type { SideChatEntry, SideChatQueuedItem } from '@shared/thread'
+import type { SideChatEntry, SideChatImage, SideChatQueuedItem } from '@shared/thread'
+import type { PromptBlock, PromptImageBlock } from './connection'
+import type { HiddenRuntime } from './reports'
 import {
   SIDE_QUEUE_MAX,
   SideChatQueue,
   SideChatQueueFullError,
+  answerFork,
+  answerHidden,
   entryQuestionText,
   sideHistory,
+  sidePromptBlocks,
+  sideTurnText,
 } from './side-chat'
-import { parseSideChat } from './threads/side-chat'
+import { parseSideChat, sideChatBlobs } from './threads/side-chat'
 
 function queuedItem(id: string, question: string, quote: string | null = null): SideChatQueuedItem {
   return { id, question, quote, queuedAt: 1_000 }
@@ -135,5 +141,213 @@ describe('sideHistory with steered guidance', () => {
     expect(parsed?.entries[0]?.steers).toEqual([
       { id: 's1', question: 'Check foo.ts', quote: null, at: 1_200 },
     ])
+  })
+})
+
+describe('side-chat image blocks, routing and storage', () => {
+  const sampleImageBlock: PromptImageBlock = {
+    type: 'image',
+    mimeType: 'image/png',
+    data: 'iVBORw0KGgo=',
+  }
+
+  const sampleStoredImage: SideChatImage = {
+    id: 'img-1',
+    name: 'error.png',
+    mimeType: 'image/png',
+    size: 128,
+    thumb: 'data:image/webp;base64,UklGRh4AAABXRUJQ',
+    blob: 'a'.repeat(64),
+  }
+
+  it('builds multimodal PromptBlock arrays and handles image-only side questions', () => {
+    expect(sidePromptBlocks('Explain this')).toEqual([{ type: 'text', text: 'Explain this' }])
+    expect(sidePromptBlocks('Explain this', [sampleImageBlock])).toEqual([
+      { type: 'text', text: 'Explain this' },
+      sampleImageBlock,
+    ])
+    expect(sidePromptBlocks('', [sampleImageBlock])).toEqual([sampleImageBlock])
+    expect(sideTurnText({ question: '', history: [], images: [sampleImageBlock] })).toContain(
+      'Side question:\n(See the attached image(s).)',
+    )
+  })
+
+  it('annotates attached images in sideHistory for follow-up turns', () => {
+    const entry = answeredEntry({
+      id: 'e1',
+      question: '',
+      images: [sampleStoredImage],
+      steers: [
+        {
+          id: 'st1',
+          question: 'Compare with this one',
+          quote: null,
+          images: [{ ...sampleStoredImage, id: 'img-2', name: 'after.png', blob: 'b'.repeat(64) }],
+          at: 1_500,
+        },
+      ],
+      answer: 'The button alignment shifted by 4px.',
+    })
+
+    expect(entryQuestionText(entry)).toBe(
+      '[Attached image: error.png]\n\nCompare with this one\n[Attached image: after.png]',
+    )
+    expect(sideHistory([entry])).toEqual([
+      {
+        question: entryQuestionText(entry),
+        answer: 'The button alignment shifted by 4px.',
+      },
+    ])
+  })
+
+  it('forwards image PromptBlocks through answerFork and answerHidden (collect & answerQuestion)', async () => {
+    const collectedPrompts: (string | readonly PromptBlock[])[] = []
+    const runtimeCollect = {
+      connection: {
+        hiddenSessions: true,
+        newSession: async () => ({ sessionId: 'hidden-1', config: [] }),
+        collect: async (_id: string, prompt: string | readonly PromptBlock[]) => {
+          collectedPrompts.push(prompt)
+          return ['Looks like a null check issue.']
+        },
+        cancel: async () => {},
+        removeHidden: async () => {},
+        setConfigOption: async () => [],
+      },
+    } as unknown as HiddenRuntime
+
+    const forkText = await answerFork(runtimeCollect, {
+      open: async () => ({ sessionId: 'fork-1', config: [] }),
+      prompt: 'Check the screenshot',
+      images: [sampleImageBlock],
+      model: null,
+      signal: new AbortController().signal,
+      text: () => {},
+      log: () => {},
+    })
+    expect(forkText).toBe('Looks like a null check issue.')
+    expect(collectedPrompts[0]).toEqual([
+      { type: 'text', text: 'Check the screenshot' },
+      sampleImageBlock,
+    ])
+
+    const hiddenCollectText = await answerHidden(runtimeCollect, {
+      dir: '/tmp/reports',
+      prompt: 'Check hidden screenshot',
+      images: [sampleImageBlock],
+      model: null,
+      signal: new AbortController().signal,
+      text: () => {},
+      log: () => {},
+    })
+    expect(hiddenCollectText).toBe('Looks like a null check issue.')
+    expect(collectedPrompts[1]).toEqual([
+      { type: 'text', text: 'Check hidden screenshot' },
+      sampleImageBlock,
+    ])
+
+    const answeredBlocks: (readonly PromptBlock[])[] = []
+    const runtimeAnswerQuestion = {
+      connection: {
+        hiddenSessions: true,
+        answerQuestion: async (
+          _dir: string,
+          blocks: readonly PromptBlock[],
+          onText: (delta: string) => void,
+        ) => {
+          answeredBlocks.push(blocks)
+          onText('Streamed image answer.')
+          return 'Streamed image answer.'
+        },
+      },
+    } as unknown as HiddenRuntime
+
+    const streamed = await answerHidden(runtimeAnswerQuestion, {
+      dir: '/tmp/reports',
+      prompt: 'Check streamed screenshot',
+      images: [sampleImageBlock],
+      model: null,
+      signal: new AbortController().signal,
+      text: () => {},
+      log: () => {},
+    })
+    expect(streamed).toBe('Streamed image answer.')
+    expect(answeredBlocks[0]).toEqual([
+      { type: 'text', text: 'Check streamed screenshot' },
+      sampleImageBlock,
+    ])
+  })
+
+  it('parses stored side-chat images safely and collects their blob hashes', () => {
+    const parsed = parseSideChat({
+      answerAgent: null,
+      entries: [
+        {
+          id: 'e1',
+          question: 'See attached',
+          quote: null,
+          images: [
+            sampleStoredImage,
+            {
+              id: 'bad-mime',
+              name: 'x.svg',
+              mimeType: 'image/svg+xml',
+              size: 10,
+              thumb: null,
+              blob: 'c'.repeat(64),
+            },
+            {
+              id: 'bad-blob',
+              name: 'y.png',
+              mimeType: 'image/png',
+              size: 10,
+              thumb: null,
+              blob: 'short',
+            },
+          ],
+          agentId: 'codex',
+          route: 'codex',
+          status: 'answered',
+          answer: 'Got it.',
+          steps: [],
+          steers: [
+            {
+              id: 's1',
+              question: '',
+              quote: null,
+              images: [
+                { ...sampleStoredImage, id: 'img-2', blob: 'd'.repeat(64), thumb: 'https://bad' },
+              ],
+              at: 1_200,
+            },
+          ],
+          saw: null,
+          error: null,
+          askedAt: 1_000,
+          answeredAt: 2_000,
+        },
+        {
+          id: 'e2',
+          question: 'Legacy entry without images field',
+          quote: null,
+          agentId: 'codex',
+          route: 'codex',
+          status: 'answered',
+          answer: 'Still loads.',
+          steps: [],
+          saw: null,
+          error: null,
+          askedAt: 2_000,
+          answeredAt: 3_000,
+        },
+      ],
+    })
+    expect(parsed?.entries).toHaveLength(2)
+    expect(parsed?.entries[0]?.images).toEqual([sampleStoredImage])
+    expect(parsed?.entries[0]?.steers?.[0]?.images).toEqual([
+      { ...sampleStoredImage, id: 'img-2', blob: 'd'.repeat(64), thumb: null },
+    ])
+    expect(parsed?.entries[1]?.images).toBeUndefined()
+    expect([...sideChatBlobs(parsed)].sort()).toEqual(['a'.repeat(64), 'd'.repeat(64)])
   })
 })

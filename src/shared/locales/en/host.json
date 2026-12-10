@@ -30,7 +30,10 @@
       "queueFull": "At most {{max}} side questions can be queued at once",
       "pickAgent": "{{agent}} cannot answer side questions; pick an agent to answer them",
       "cannotAnswer": "{{agent}} cannot answer side questions for another session",
-      "noAnswer": "{{agent}} gave no answer to this question"
+      "noAnswer": "{{agent}} gave no answer to this question",
+      "noImages": "{{agent}} does not support image attachments in side chat",
+      "imageGone": "An attached image is no longer available",
+      "invalidImage": "Unsupported or invalid image attachment"
     },
     "delegate": {
       "notUserSession": "Only a user session can delegate tasks to another agent",

@@ -4,7 +4,15 @@ import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { AgentId, PatchBatch, SideChatView, StopReason } from '@shared/thread'
 import type { AgentManager } from '../agents'
-import type { SideAnswer, SideAnswerEvents, SideQuestion, SideTurnSteerHandle } from '../connection'
+import {
+  SideQuestionUnsupported,
+  type PromptBlock,
+  type PromptImageBlock,
+  type SideAnswer,
+  type SideAnswerEvents,
+  type SideQuestion,
+  type SideTurnSteerHandle,
+} from '../connection'
 import { Diagnostics } from '../diagnostics'
 import type { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
@@ -402,5 +410,349 @@ describe('SessionManager side-chat queue and steer', () => {
     await until(
       () => claude.patchedSide()?.entries.every((entry) => entry.status === 'answered') === true,
     )
+  })
+})
+
+// Minimal valid 1x1 PNG bytes (with real PNG header signature for magic-byte verification).
+const TINY_PNG_BASE64 =
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII='
+const TINY_PNG_THUMB = 'data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA='
+
+describe('SessionManager side-chat image attachments', () => {
+  let tmpDir: string
+  let projectDir: string
+  const managers: SessionManager[] = []
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(path.join(tmpdir(), 'kettu-side-images-'))
+    projectDir = path.join(tmpDir, 'project')
+    await mkdir(projectDir, { recursive: true })
+  })
+
+  afterEach(async () => {
+    for (const manager of managers.splice(0)) {
+      manager.shutdown()
+      await manager.flush()
+    }
+    await rm(tmpDir, { recursive: true, force: true })
+  })
+
+  function createImageHarness(options: {
+    agentId: AgentId
+    imageCap: boolean
+    cachedPromptNull?: boolean
+    forkSession?: boolean
+    sideQuestionUnsupported?: boolean
+    useAnswerQuestion?: boolean
+  }) {
+    const {
+      agentId,
+      imageCap,
+      cachedPromptNull = false,
+      forkSession = false,
+      sideQuestionUnsupported = false,
+      useAnswerQuestion = false,
+    } = options
+    const sideCalls: DeferredSideCall[] = []
+    const collectCalls: (string | readonly PromptBlock[])[] = []
+    const answerQuestionCalls: (readonly PromptBlock[])[] = []
+    let latestSide: SideChatView | undefined
+
+    const connection = {
+      isClosed: false,
+      closed: new Promise<void>(() => {}),
+      hiddenSessions: true,
+      unpromptedSessions: true,
+      register: () => {},
+      unregister: () => {},
+      newSession: async () => ({ sessionId: `acp-${agentId}`, config: [] }),
+      loadSession: async () => ({ config: [] }),
+      forkSession: async () => ({ sessionId: `fork-${agentId}`, config: [] }),
+      prompt: async () => ({ stopReason: 'end_turn' as StopReason, tokens: null, models: [] }),
+      collect: async (_id: string, prompt: string | readonly PromptBlock[]) => {
+        collectCalls.push(prompt)
+        return ['Collected image answer']
+      },
+      cancel: async () => {},
+      closeSession: async () => {},
+      removeHidden: async () => {},
+      setConfigOption: async () => [],
+      ...(useAnswerQuestion
+        ? {
+            answerQuestion: async (
+              _dir: string,
+              blocks: readonly PromptBlock[],
+              onText: (delta: string) => void,
+            ) => {
+              answerQuestionCalls.push(blocks)
+              onText('Hidden streamed image answer')
+              return 'Hidden streamed image answer'
+            },
+          }
+        : {}),
+      ...(agentId === 'codex' || agentId === 'claude-code'
+        ? {
+            sideQuestion: (
+              acpSessionId: string,
+              ask: SideQuestion,
+              events: SideAnswerEvents,
+              signal: AbortSignal,
+            ) => {
+              if (sideQuestionUnsupported) {
+                return Promise.reject(
+                  new SideQuestionUnsupported('Native side question does not support images'),
+                )
+              }
+              return new Promise<SideAnswer>((resolve, reject) => {
+                sideCalls.push({ sessionId: acpSessionId, ask, events, signal, resolve, reject })
+              })
+            },
+          }
+        : {}),
+    }
+
+    const runtime = {
+      agentId,
+      init: {
+        capabilities: {
+          loadSession: true,
+          closeSession: true,
+          forkSession,
+          steering: agentId === 'codex',
+          prompt: { image: imageCap, audio: false, embeddedContext: false },
+        },
+      },
+      connection,
+    }
+
+    const events = new Proxy({} as SessionEvents, {
+      get: (_target, name) => {
+        if (name === 'patches') {
+          return (batch: PatchBatch) => {
+            for (const patch of batch.patches) {
+              if (patch.op === 'session.update' && patch.changes.sideChat !== undefined) {
+                latestSide = patch.changes.sideChat
+              }
+            }
+          }
+        }
+        return () => {}
+      },
+    })
+
+    const sessions = new SessionManager({
+      platform: 'darwin',
+      agents: {
+        has: (id: AgentId) => id === agentId,
+        ids: () => [agentId],
+        isDisabled: () => false,
+        assertEnabled: () => {},
+        runningConfig: () => null,
+        sessionsChanged: () => {},
+        restoreConfig: (_id: AgentId, config: unknown[]) => config,
+        status: () => ({
+          state: 'ready',
+          registered: true,
+          capabilities: {
+            ...runtime.init.capabilities,
+            prompt: cachedPromptNull ? null : runtime.init.capabilities.prompt,
+          },
+          limits: [],
+        }),
+        whileOpening: (_id: AgentId, start: Promise<unknown>) => start,
+        runtime: () => runtime,
+        ensureReady: async () => runtime,
+        name: () =>
+          agentId === 'codex' ? 'Codex' : agentId === 'claude-code' ? 'Claude Code' : 'Antigravity',
+        signedIn: () => {},
+        authRequired: () => {},
+        hasContext: () => false,
+        refreshLimits: async () => {},
+      } as unknown as AgentManager,
+      projects: {
+        list: () => [],
+        resolveDirectory: async (folder: string) => folder,
+        add: async () => {},
+      } as unknown as Projects,
+      scratch: { contains: () => false } as unknown as ScratchFolders,
+      file: sessionsFile(tmpDir, () => {}),
+      returned: returnedFile(tmpDir, () => {}),
+      portOpen: () => true,
+      threads: null,
+      git: () => null,
+      settings: () => ({ startModes: {} }) as never,
+      events,
+      diagnostics: new Diagnostics(),
+      reportsDir: path.join(tmpDir, 'reports'),
+      now: () => 20_000,
+    })
+    managers.push(sessions)
+    return {
+      sessions,
+      sideCalls,
+      collectCalls,
+      answerQuestionCalls,
+      side: async (sessionId: string) => (await sessions.snapshot(sessionId)).session.sideChat,
+      patchedSide: () => latestSide,
+    }
+  }
+
+  it('stores blobs, forwards image blocks on Codex side chat, supports image-only, queueing, steering, and blob retry', async () => {
+    const h = createImageHarness({ agentId: 'codex', imageCap: true })
+    const created = await h.sessions.create({ agentId: 'codex', projectPath: projectDir })
+    await h.sessions.watch(created.id, 'p1')
+
+    // 1. Image-only question (blank text allowed when images are attached).
+    const r1 = await h.sessions.sideAsk(created.id, '', null, null, 'queue', [
+      { mimeType: 'image/png', data: TINY_PNG_BASE64, name: 'bug.png', thumb: TINY_PNG_THUMB },
+    ])
+    expect(r1).toEqual({ outcome: 'started' })
+    await until(() => h.sideCalls.length === 1)
+
+    expect(h.sideCalls[0]!.ask.question).toBe('')
+    expect(h.sideCalls[0]!.ask.images).toEqual([
+      { type: 'image', mimeType: 'image/png', data: TINY_PNG_BASE64 },
+    ])
+
+    const entry1 = (await h.side(created.id))?.entries[0]
+    expect(entry1?.images).toHaveLength(1)
+    const blobHash = entry1!.images![0]!.blob
+    expect(blobHash).toMatch(/^[0-9a-f]{64}$/)
+    expect(entry1!.images![0]!.name).toBe('bug.png')
+    // Stored blob is readable through sessions.blob for media viewer & retries.
+    const fetched = await h.sessions.blob(created.id, blobHash)
+    expect(fetched.mimeType).toBe('image/png')
+    expect(Buffer.from(fetched.bytes).toString('base64')).toBe(TINY_PNG_BASE64)
+
+    // 2. Live steer with an image forwards PromptImageBlock[] to steerHandle.steer.
+    const steered: { text: string; images?: readonly PromptImageBlock[] }[] = []
+    h.sideCalls[0]!.events.steerHandle?.({
+      steer: async (text, images) => {
+        steered.push({ text, images })
+        return 'injected'
+      },
+    })
+    const steerRes = await h.sessions.sideAsk(
+      created.id,
+      'Look at this corner too',
+      null,
+      null,
+      'steer',
+      [{ blob: blobHash, mimeType: 'image/png', name: 'corner.png', thumb: TINY_PNG_THUMB }],
+    )
+    expect(steerRes).toEqual({ outcome: 'steered' })
+    expect(steered).toEqual([
+      {
+        text: 'Look at this corner too',
+        images: [{ type: 'image', mimeType: 'image/png', data: TINY_PNG_BASE64 }],
+      },
+    ])
+    expect((await h.side(created.id))?.entries[0]?.steers?.[0]?.images?.[0]?.blob).toBe(blobHash)
+
+    // 3. Queued side question with blob reference drains and forwards image blocks cleanly.
+    const qRes = await h.sessions.sideAsk(created.id, 'Follow-up with image', null, null, 'queue', [
+      { blob: blobHash, mimeType: 'image/png', name: 'retry.png', thumb: TINY_PNG_THUMB },
+    ])
+    expect(qRes.outcome).toBe('queued')
+    expect((await h.side(created.id))?.queue?.[0]?.images?.[0]?.blob).toBe(blobHash)
+
+    h.sideCalls[0]!.resolve({ text: 'Fixed the layout.', synthetic: false })
+    await until(() => h.sideCalls.length === 2)
+    expect(h.sideCalls[1]!.ask.images).toEqual([
+      { type: 'image', mimeType: 'image/png', data: TINY_PNG_BASE64 },
+    ])
+    h.sideCalls[1]!.resolve({ text: 'Looks good now.', synthetic: false })
+    await until(
+      () => h.patchedSide()?.entries.every((entry) => entry.status === 'answered') === true,
+    )
+  })
+
+  it('falls back from Claude native sideQuestion to fork and forwards image PromptBlocks', async () => {
+    const h = createImageHarness({
+      agentId: 'claude-code',
+      imageCap: true,
+      forkSession: true,
+      sideQuestionUnsupported: true,
+    })
+    const created = await h.sessions.create({ agentId: 'claude-code', projectPath: projectDir })
+    await h.sessions.watch(created.id, 'p1')
+
+    const res = await h.sessions.sideAsk(created.id, 'What is this error?', null, null, 'queue', [
+      { mimeType: 'image/png', data: TINY_PNG_BASE64, name: 'err.png' },
+    ])
+    expect(res).toEqual({ outcome: 'started' })
+    await until(() => h.patchedSide()?.entries[0]?.status === 'answered')
+
+    expect(h.collectCalls).toHaveLength(1)
+    const sent = h.collectCalls[0]
+    expect(Array.isArray(sent)).toBe(true)
+    const blocks = sent as readonly PromptBlock[]
+    expect(blocks[0]?.type).toBe('text')
+    expect(blocks[1]).toEqual({ type: 'image', mimeType: 'image/png', data: TINY_PNG_BASE64 })
+    expect((await h.side(created.id))?.entries[0]?.route).toBe('fork')
+  })
+
+  it('forwards image PromptBlocks through the hidden route (both answerQuestion and collect)', async () => {
+    const hStream = createImageHarness({
+      agentId: 'claude-code',
+      imageCap: true,
+      forkSession: false,
+      sideQuestionUnsupported: true,
+      useAnswerQuestion: true,
+    })
+    const s1 = await hStream.sessions.create({ agentId: 'claude-code', projectPath: projectDir })
+    await hStream.sessions.watch(s1.id, 'p1')
+    await hStream.sessions.sideAsk(s1.id, 'Inspect this', null, null, 'queue', [
+      { mimeType: 'image/png', data: TINY_PNG_BASE64 },
+    ])
+    await until(() => hStream.patchedSide()?.entries[0]?.status === 'answered')
+    expect(hStream.answerQuestionCalls).toHaveLength(1)
+    expect(hStream.answerQuestionCalls[0]?.[1]).toEqual({
+      type: 'image',
+      mimeType: 'image/png',
+      data: TINY_PNG_BASE64,
+    })
+    expect((await hStream.side(s1.id))?.entries[0]?.answer).toBe('Hidden streamed image answer')
+  })
+
+  it('rejects images clearly when the answering agent does not support image input (cached or cold)', async () => {
+    // 1. Cached status already reports prompt.image === false -> immediate clear error, no entry added.
+    const cached = createImageHarness({ agentId: 'codex', imageCap: false })
+    const s1 = await cached.sessions.create({ agentId: 'codex', projectPath: projectDir })
+    await cached.sessions.watch(s1.id, 'p1')
+    await expect(
+      cached.sessions.sideAsk(s1.id, 'See image', null, null, 'queue', [
+        { mimeType: 'image/png', data: TINY_PNG_BASE64 },
+      ]),
+    ).rejects.toThrow(/image attachments/i)
+    expect((await cached.side(s1.id))?.entries).toEqual([])
+
+    // 2. Cold status (prompt: null) -> runtime init discovers prompt.image === false -> entry fails clearly.
+    const cold = createImageHarness({ agentId: 'codex', imageCap: false, cachedPromptNull: true })
+    const s2 = await cold.sessions.create({ agentId: 'codex', projectPath: projectDir })
+    await cold.sessions.watch(s2.id, 'p2')
+    await cold.sessions.sideAsk(s2.id, 'See image', null, null, 'queue', [
+      { mimeType: 'image/png', data: TINY_PNG_BASE64 },
+    ])
+    await until(() => cold.patchedSide()?.entries[0]?.status === 'failed')
+    expect((await cold.side(s2.id))?.entries[0]?.error).toMatch(/image attachments/i)
+  })
+
+  it('rejects spoofed non-image bytes and missing blob references', async () => {
+    const h = createImageHarness({ agentId: 'codex', imageCap: true })
+    const created = await h.sessions.create({ agentId: 'codex', projectPath: projectDir })
+    await h.sessions.watch(created.id, 'p1')
+
+    await expect(
+      h.sessions.sideAsk(created.id, 'Not really a PNG', null, null, 'queue', [
+        { mimeType: 'image/png', data: Buffer.from('plain text').toString('base64') },
+      ]),
+    ).rejects.toThrow(/invalid image/i)
+
+    await expect(
+      h.sessions.sideAsk(created.id, 'Missing blob', null, null, 'queue', [
+        { mimeType: 'image/png', blob: 'f'.repeat(64) },
+      ]),
+    ).rejects.toThrow(/no longer available/i)
   })
 })

@@ -30,7 +30,10 @@
       "queueFull": "侧聊最多同时排队 {{max}} 条问题",
       "pickAgent": "{{agent}} 不能侧聊，请选一个智能体来答",
       "cannotAnswer": "{{agent}} 不能替别的会话回答侧聊",
-      "noAnswer": "{{agent}} 没有答上这个问题"
+      "noAnswer": "{{agent}} 没有答上这个问题",
+      "noImages": "{{agent}} 暂不支持在侧聊中接收图片附件",
+      "imageGone": "附带的图片已不可用，请重新添加",
+      "invalidImage": "不支持或已损坏的图片附件"
     },
     "delegate": {
       "notUserSession": "只有普通用户会话才能把任务委派给其他智能体",

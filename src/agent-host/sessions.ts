@@ -64,6 +64,7 @@ import {
   type SessionUsageItem,
   type SideChatAgent,
   type SideChatAskResult,
+  type SideChatImageInput,
   type LightAgent,
   type Project,
   type StartNotice,
@@ -89,7 +90,13 @@ import {
 import { resolveBotMcpToolTarget } from '@shared/bot-mcp-grants'
 import { resolveHarnessCapabilities } from '@shared/harness-capabilities'
 import { LOCALES } from '@shared/locale'
-import { PROMPT_BYTES, promptShare } from '@shared/attachments'
+import {
+  IMAGE_BYTES,
+  PROMPT_BYTES,
+  SIDE_IMAGE_LIMIT,
+  promptShare,
+  sentBytes,
+} from '@shared/attachments'
 import {
   classifyProtectedPath,
   extractProtectedEpermFromTurn,
@@ -335,6 +342,7 @@ import {
   type SessionProviderView,
   type SessionUsageCost,
   type SideChatEntry,
+  type SideChatImage,
   type SideChatQueuedItem,
   type SideChatRoute,
   type SideChatSaw,
@@ -404,6 +412,7 @@ import {
   blockBytes,
   embedFile,
   linkBlock,
+  modelImageType,
   pastedTextBlock,
   resolvePath,
   sendAttachment,
@@ -446,6 +455,7 @@ import {
   type PermissionRequest,
   type ProjectHooksGate,
   type PromptBlock,
+  type PromptImageBlock,
   type PromptResult,
   type ListedSession,
   type OpenedSession,
@@ -27373,16 +27383,112 @@ export class SessionManager {
     this.setSide(live, { ...side, entries })
   }
 
+  private assertSideSupportsImages(
+    agentId: AgentId,
+    prompt: { image: boolean } | null | undefined,
+    images?: readonly unknown[],
+  ): void {
+    if (images && images.length > 0 && prompt?.image === false) {
+      throw new HostError(
+        'invalid_params',
+        t('session.side.noImages', { agent: this.deps.agents.name(agentId) }),
+      )
+    }
+  }
+
+  private async resolveSideImages(
+    live: Live,
+    inputs: readonly SideChatImageInput[] | undefined,
+    question: string,
+    quote: string | null,
+  ): Promise<SideChatImage[] | undefined> {
+    if (!inputs || inputs.length === 0) return undefined
+    if (inputs.length > SIDE_IMAGE_LIMIT) {
+      throw invalidParams(`images can hold at most ${SIDE_IMAGE_LIMIT} items`)
+    }
+    let totalBytes =
+      Buffer.byteLength(question, 'utf8') + (quote ? Buffer.byteLength(quote, 'utf8') : 0)
+    const out: SideChatImage[] = []
+    let addedBlob = false
+    for (let i = 0; i < inputs.length; i++) {
+      const input = inputs[i]!
+      const name = input.name?.trim() || `Image ${i + 1}`
+      if ('data' in input) {
+        const decoded = Buffer.from(input.data, 'base64')
+        if (decoded.byteLength === 0 || decoded.byteLength > IMAGE_BYTES) {
+          throw invalidParams(t('session.side.invalidImage'))
+        }
+        const detected = modelImageType(decoded)
+        if (!detected) throw invalidParams(t('session.side.invalidImage'))
+        totalBytes += sentBytes(decoded.byteLength)
+        if (totalBytes > PROMPT_BYTES) throw invalidParams(t('session.promptTooLarge'))
+        const hash = createHash('sha256').update(decoded).digest('hex')
+        if (!live.blobs.has(hash)) {
+          live.blobs.set(hash, { hash, mime: detected, data: new Uint8Array(decoded) })
+          addedBlob = true
+        }
+        out.push({
+          id: randomUUID(),
+          name,
+          mimeType: detected,
+          size: decoded.byteLength,
+          thumb: input.thumb ?? null,
+          blob: hash,
+        })
+      } else {
+        const stored = await this.storedBlob(live.id, input.blob)
+        if (!stored) throw notFound(t('session.side.imageGone'))
+        if (stored.data.byteLength === 0 || stored.data.byteLength > IMAGE_BYTES) {
+          throw invalidParams(t('session.side.invalidImage'))
+        }
+        const detected = modelImageType(stored.data)
+        if (!detected) throw invalidParams(t('session.side.invalidImage'))
+        totalBytes += sentBytes(stored.data.byteLength)
+        if (totalBytes > PROMPT_BYTES) throw invalidParams(t('session.promptTooLarge'))
+        out.push({
+          id: randomUUID(),
+          name,
+          mimeType: detected,
+          size: stored.data.byteLength,
+          thumb: input.thumb ?? null,
+          blob: stored.hash,
+        })
+      }
+    }
+    if (addedBlob) this.scheduleCheckpoint(live)
+    return out
+  }
+
+  private async loadSideImageBlocks(
+    live: Live,
+    images: readonly SideChatImage[] | undefined,
+  ): Promise<PromptImageBlock[] | undefined> {
+    if (!images || images.length === 0) return undefined
+    const blocks: PromptImageBlock[] = []
+    for (const img of images) {
+      const stored = await this.storedBlob(live.id, img.blob)
+      if (!stored) throw notFound(t('session.side.imageGone'))
+      blocks.push({
+        type: 'image',
+        mimeType: stored.mime,
+        data: Buffer.from(stored.data).toString('base64'),
+      })
+    }
+    return blocks
+  }
+
   private enqueueSide(
     live: Live,
     question: string,
     quote: string | null,
     agentId: AgentId | null,
+    images?: SideChatImage[],
   ): SideChatQueuedItem {
     const item: SideChatQueuedItem = {
       id: randomUUID(),
       question,
       quote,
+      ...(images && images.length > 0 ? { images } : {}),
       ...(agentId !== null ? { agentId } : {}),
       queuedAt: this.now(),
     }
@@ -27413,13 +27519,15 @@ export class SessionManager {
     },
     question: string,
     quote: string | null,
+    images?: SideChatImage[],
     onSteered?: () => void,
   ): Promise<boolean> {
     const handle = run.steerHandle
     if (!handle) return false
     const task = (async (): Promise<boolean> => {
       try {
-        const outcome = await handle.steer(questionText(question, quote))
+        const imageBlocks = await this.loadSideImageBlocks(live, images)
+        const outcome = await handle.steer(questionText(question, quote), imageBlocks)
         if (outcome !== 'injected') return false
         onSteered?.()
         const current = this.sideEntry(live, run.entryId)
@@ -27428,6 +27536,7 @@ export class SessionManager {
             id: randomUUID(),
             question,
             quote,
+            ...(images && images.length > 0 ? { images } : {}),
             at: this.now(),
           }
           this.patchSideEntry(live, run.entryId, {
@@ -27465,6 +27574,7 @@ export class SessionManager {
     quote: string | null,
     agentId: AgentId | null,
     mode: 'queue' | 'steer' = 'queue',
+    images?: readonly SideChatImageInput[],
   ): Promise<SideChatAskResult> {
     const record = this.recordOf(sessionId)
     if (record.origin === 'subagent') throw new HostError('restricted', t('session.side.subagent'))
@@ -27490,11 +27600,17 @@ export class SessionManager {
       )
     }
     this.deps.agents.assertEnabled(answering)
+    this.assertSideSupportsImages(
+      answering,
+      this.deps.agents.status(answering).capabilities.prompt,
+      images,
+    )
+    const resolvedImages = await this.resolveSideImages(live, images, question, quote)
 
     const active = this.sideRuns.get(sessionId)
     if (active) {
       if (mode === 'steer' && active.steerHandle !== null) {
-        const steered = await this.trySteerActiveSide(live, active, question, quote)
+        const steered = await this.trySteerActiveSide(live, active, question, quote, resolvedImages)
         if (steered) return { outcome: 'steered' }
         if (
           live.closing ||
@@ -27504,21 +27620,21 @@ export class SessionManager {
           return { outcome: 'queued' }
         }
         if (this.sideRuns.has(sessionId)) {
-          const queued = this.enqueueSide(live, question, quote, agentId)
+          const queued = this.enqueueSide(live, question, quote, agentId, resolvedImages)
           return { outcome: 'queued', itemId: queued.id }
         }
         if (this.sideQueues.has(sessionId)) {
-          const queued = this.enqueueSide(live, question, quote, agentId)
+          const queued = this.enqueueSide(live, question, quote, agentId, resolvedImages)
           void this.drainSideQueue(live)
           return { outcome: 'queued', itemId: queued.id }
         }
-        return this.startSideQuestion(live, question, quote, agentId)
+        return this.startSideQuestion(live, question, quote, agentId, resolvedImages)
       }
-      const queued = this.enqueueSide(live, question, quote, agentId)
+      const queued = this.enqueueSide(live, question, quote, agentId, resolvedImages)
       return { outcome: 'queued', itemId: queued.id }
     }
 
-    return this.startSideQuestion(live, question, quote, agentId)
+    return this.startSideQuestion(live, question, quote, agentId, resolvedImages)
   }
 
   private async startSideQuestion(
@@ -27526,6 +27642,7 @@ export class SessionManager {
     question: string,
     quote: string | null,
     agentId: AgentId | null,
+    images?: SideChatImage[],
   ): Promise<SideChatAskResult> {
     const sessionId = live.id
     // The side question sees the conversation as the thread shows it, cut where an edit went.
@@ -27536,7 +27653,7 @@ export class SessionManager {
     }
     // Another request may have started one while rewind was applied.
     if (this.sideRuns.has(sessionId)) {
-      const queued = this.enqueueSide(live, question, quote, agentId)
+      const queued = this.enqueueSide(live, question, quote, agentId, images)
       return { outcome: 'queued', itemId: queued.id }
     }
     const own = this.sideRouteOf(live.record.agentId)
@@ -27551,11 +27668,17 @@ export class SessionManager {
       )
     }
     this.deps.agents.assertEnabled(answering)
+    this.assertSideSupportsImages(
+      answering,
+      this.deps.agents.status(answering).capabilities.prompt,
+      images,
+    )
     const route = answering === live.record.agentId && own !== 'none' ? own : 'hidden'
     const entry: SideChatEntry = {
       id: randomUUID(),
       question,
       quote,
+      ...(images && images.length > 0 ? { images } : {}),
       agentId: answering,
       route,
       status: 'answering',
@@ -27612,7 +27735,13 @@ export class SessionManager {
     if (!next) return
     this.syncSide(live)
     try {
-      await this.startSideQuestion(live, next.question, next.quote, next.agentId ?? null)
+      await this.startSideQuestion(
+        live,
+        next.question,
+        next.quote,
+        next.agentId ?? null,
+        next.images,
+      )
     } catch (error) {
       this.deps.diagnostics.log(
         'warn',
@@ -27635,10 +27764,6 @@ export class SessionManager {
   ): Promise<void> {
     const signal = run.controller.signal
     const earlier = (this.sideOf(live)?.entries ?? []).filter((item) => item.id !== entry.id)
-    const ask = {
-      question: questionText(entry.question, entry.quote),
-      history: sideHistory(earlier),
-    }
     let shown = ''
     let timer: ReturnType<typeof setTimeout> | null = null
     const showText = (): void => {
@@ -27676,6 +27801,12 @@ export class SessionManager {
       }
     }
     try {
+      const imageBlocks = await this.loadSideImageBlocks(live, entry.images)
+      const ask: Pick<SideQuestion, 'question' | 'history' | 'images'> = {
+        question: questionText(entry.question, entry.quote),
+        history: sideHistory(earlier),
+        ...(imageBlocks ? { images: imageBlocks } : {}),
+      }
       const result = await this.sideAnswer(live, entry, ask, events, signal)
       if (signal.aborted) {
         ended({ status: 'stopped', answer: cutAnswer(shown) })
@@ -27703,7 +27834,7 @@ export class SessionManager {
   private async sideAnswer(
     live: Live,
     entry: SideChatEntry,
-    ask: Pick<SideQuestion, 'question' | 'history'>,
+    ask: Pick<SideQuestion, 'question' | 'history' | 'images'>,
     events: SideAnswerEvents,
     signal: AbortSignal,
   ): Promise<SideAnswer> {
@@ -27749,7 +27880,7 @@ export class SessionManager {
   private async sideOwn(
     live: Live,
     route: 'claude' | 'codex',
-    ask: Pick<SideQuestion, 'question' | 'history'>,
+    ask: Pick<SideQuestion, 'question' | 'history' | 'images'>,
     events: SideAnswerEvents,
     signal: AbortSignal,
     options?: { attach?: boolean; runtime?: AgentRuntime },
@@ -27768,6 +27899,7 @@ export class SessionManager {
       }
       runtime = await this.deps.agents.ensureReady(live.record.agentId)
     }
+    this.assertSideSupportsImages(live.record.agentId, runtime.init.capabilities.prompt, ask.images)
     const { connection } = runtime
     if (!connection.sideQuestion) throw new SideQuestionUnsupported()
     // A fork of Codex's thread keeps the session's tools so that its prompt starts as the
@@ -27785,7 +27917,7 @@ export class SessionManager {
   /** Answers in a fork of the session that the agent makes and Kettu removes after. */
   private async sideFork(
     live: Live,
-    ask: Pick<SideQuestion, 'question' | 'history'>,
+    ask: Pick<SideQuestion, 'question' | 'history' | 'images'>,
     events: SideAnswerEvents,
     signal: AbortSignal,
     options?: {
@@ -27809,6 +27941,7 @@ export class SessionManager {
       }
       runtime = await this.deps.agents.ensureReady(live.record.agentId)
     }
+    this.assertSideSupportsImages(live.record.agentId, runtime.init.capabilities.prompt, ask.images)
     if (!runtime.init.capabilities.forkSession) throw new SideQuestionUnsupported()
     const { connection } = runtime
     const text = await answerFork(runtime, {
@@ -27820,6 +27953,7 @@ export class SessionManager {
         }),
       model: modelOf(live.thread.session.config),
       prompt: forkPrompt(ask),
+      ...(ask.images ? { images: ask.images } : {}),
       signal,
       text: events.text,
       log: (message) => this.deps.diagnostics.log(options?.logLevel ?? 'warn', message),
@@ -27831,12 +27965,13 @@ export class SessionManager {
   private async sideHidden(
     live: Live,
     entry: SideChatEntry,
-    ask: Pick<SideQuestion, 'question' | 'history'>,
+    ask: Pick<SideQuestion, 'question' | 'history' | 'images'>,
     events: SideAnswerEvents,
     signal: AbortSignal,
     fellBackFrom: SideChatSaw['fellBackFrom'],
   ): Promise<SideAnswer> {
     const runtime = await this.deps.agents.ensureReady(entry.agentId)
+    this.assertSideSupportsImages(entry.agentId, runtime.init.capabilities.prompt, ask.images)
     await this.ensureWhole(live)
     // The session's own window only counts when its own agent answers.
     const own = entry.agentId === live.record.agentId
@@ -27853,6 +27988,7 @@ export class SessionManager {
     const text = await answerHidden(runtime, {
       dir: this.deps.reportsDir,
       prompt: hiddenPrompt(carried?.text ?? null, ask),
+      ...(ask.images ? { images: ask.images } : {}),
       model: own ? modelOf(live.thread.session.config) : null,
       signal,
       text: events.text,
@@ -27914,9 +28050,16 @@ export class SessionManager {
       }
       return { outcome: 'queued' }
     }
-    const steered = await this.trySteerActiveSide(live, run, item.question, item.quote, () => {
-      this.sideQueues.remove(sessionId, itemId)
-    })
+    const steered = await this.trySteerActiveSide(
+      live,
+      run,
+      item.question,
+      item.quote,
+      item.images,
+      () => {
+        this.sideQueues.remove(sessionId, itemId)
+      },
+    )
     if (steered) return { outcome: 'steered' }
     this.sideQueues.moveToFront(sessionId, itemId)
     this.syncSide(live)

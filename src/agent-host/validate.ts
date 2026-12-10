@@ -17,6 +17,7 @@ import {
   type HostParams,
   type PinnedSessionSortMode,
   type SessionPinScope,
+  type SideChatImageInput,
 } from '@shared/agent-host'
 import { MAX_TERMINAL_COMMAND, replyCommandProblem } from '@shared/terminal-agent'
 import { COMMENT_CHARS, THREAD_ID, type CommentAnchor } from '@shared/artifact-comments'
@@ -189,7 +190,16 @@ import {
   type RoutineDraft,
   type RoutineOption,
 } from '@shared/routines'
-import { ATTACHMENT_BYTES, ATTACHMENT_LIMIT, PROMPT_BYTES, THUMB_CHARS } from '@shared/attachments'
+import {
+  ATTACHMENT_BYTES,
+  ATTACHMENT_LIMIT,
+  IMAGE_BYTES,
+  MODEL_IMAGE_TYPES,
+  PROMPT_BYTES,
+  SIDE_IMAGE_LIMIT,
+  THUMB_CHARS,
+  sentBytes,
+} from '@shared/attachments'
 import { branchFormatProblem } from '@shared/branch-name'
 import type { RemoteStarterRef } from '@shared/host-dispatch'
 import {
@@ -288,6 +298,8 @@ const TERMINAL_NAME_CHARS = 256
 // A side question and the passage it quotes, which a hidden session gets with carried context.
 const SIDE_QUESTION_CHARS = 32_000
 const SIDE_QUOTE_CHARS = 16_000
+const SIDE_IMAGE_NAME_CHARS = 256
+const SIDE_IMAGE_MAX_BASE64 = sentBytes(IMAGE_BYTES)
 const URL_CHARS = 2_048
 const PROMPT_ITEMS = 1_000
 // Sessions with a draft, which the one-time removal keeps.
@@ -2046,6 +2058,63 @@ export function attachmentStub(
 
 const HASH = /^[0-9a-f]{64}$/
 const THUMB = /^data:image\/(webp|png|jpeg);base64,[A-Za-z0-9+/]+={0,2}$/
+
+/** Validates optional image attachments on `sessions.sideAsk`. */
+function sideImages(value: unknown): { images?: SideChatImageInput[]; bytes: number } {
+  if (value === undefined) return { bytes: 0 }
+  if (!Array.isArray(value)) throw invalidParams('images must be an array')
+  if (value.length > SIDE_IMAGE_LIMIT) {
+    throw invalidParams(`images can hold at most ${SIDE_IMAGE_LIMIT} items`)
+  }
+  if (value.length === 0) return { bytes: 0 }
+  const out: SideChatImageInput[] = []
+  let totalBytes = 0
+  value.forEach((item: unknown, index) => {
+    const at = `images[${index}]`
+    const img = fields(item)
+    const mimeType = string(img, 'mimeType', ID_CHARS).toLowerCase()
+    if (!MODEL_IMAGE_TYPES.includes(mimeType)) {
+      throw invalidParams(`${at}: unsupported image type ${mimeType}`)
+    }
+    const name = optionalString(img, 'name', SIDE_IMAGE_NAME_CHARS)
+    const thumb = img.thumb === undefined ? undefined : thumbnail(img)
+    const hasData = img.data !== undefined
+    const hasBlob = img.blob !== undefined
+    if (hasData === hasBlob) {
+      throw invalidParams(`${at}: image must include either data or blob`)
+    }
+    if (hasData) {
+      const data = img.data
+      if (typeof data !== 'string' || data.length === 0 || !BASE64.test(data)) {
+        throw invalidParams(`${at}: image data must be base64`)
+      }
+      const padding = data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0
+      const decodedBytes = Math.floor((data.length * 3) / 4) - padding
+      if (data.length > SIDE_IMAGE_MAX_BASE64 || decodedBytes <= 0 || decodedBytes > IMAGE_BYTES) {
+        throw invalidParams(`${at}: image is larger than ${IMAGE_BYTES} bytes`)
+      }
+      totalBytes += data.length
+      out.push({
+        mimeType,
+        data,
+        ...(name !== undefined ? { name } : {}),
+        ...(thumb !== undefined ? { thumb } : {}),
+      })
+    } else {
+      const blob = string(img, 'blob', 64)
+      if (!HASH.test(blob)) {
+        throw invalidParams(`${at}: blob must be a sha256 hex digest`)
+      }
+      out.push({
+        blob,
+        mimeType,
+        ...(name !== undefined ? { name } : {}),
+        ...(thumb !== undefined ? { thumb } : {}),
+      })
+    }
+  })
+  return { images: out, bytes: totalBytes }
+}
 
 /** A thumbnail the renderer made: an image data URL, or null. */
 function thumbnail(o: Fields): string | null {
@@ -3810,19 +3879,30 @@ export function createValidators(platform: Platform): Validators {
     },
     'sessions.sideAsk': (params) => {
       const o = fields(params)
-      const question = string(o, 'question', SIDE_QUESTION_CHARS)
-      if (question.trim() === '') throw invalidParams('question must not be blank')
+      const question = o.question
+      if (typeof question !== 'string') throw invalidParams('question must be a string')
+      if (question.length > SIDE_QUESTION_CHARS) {
+        throw invalidParams(t('validate.tooLong', { key: 'question', max: SIDE_QUESTION_CHARS }))
+      }
+      const { images, bytes: imageBytes } = sideImages(o.images)
+      if (question.trim() === '' && !images) throw invalidParams('question must not be blank')
       const quote = optionalString(o, 'quote', SIDE_QUOTE_CHARS)
       const mode = o.mode
       if (mode !== undefined && mode !== 'queue' && mode !== 'steer') {
         throw invalidParams('mode must be "queue" or "steer"')
       }
+      const totalBytes =
+        Buffer.byteLength(question, 'utf8') +
+        (quote ? Buffer.byteLength(quote, 'utf8') : 0) +
+        imageBytes
+      if (totalBytes > PROMPT_BYTES) throw invalidParams(t('validate.promptTooLarge'))
       return {
         sessionId: sessionId(o),
         question,
         ...(quote === undefined ? {} : { quote }),
         ...(o.agentId === undefined ? {} : { agentId: agentId(o) }),
         ...(mode === undefined ? {} : { mode }),
+        ...(images === undefined ? {} : { images }),
       }
     },
     'sessions.sideUnqueue': queueItem,

@@ -2658,6 +2658,19 @@
     "send": "Ask",
     "quoted": "Quoted passage",
     "removeQuote": "Remove the quote",
+    "images": {
+      "add": "Add image",
+      "list": "Attached images",
+      "remove": "Remove {{name}}",
+      "dropTitle": "Drop images to attach",
+      "dropHint": "Up to {{count}} images",
+      "limit": "At most {{max}} images per side question",
+      "onlyImages": "Side chat supports image attachments only",
+      "unsupported": "{{agent}} does not support image input in side chat",
+      "unsupportedHint": "{{agent}} does not support image input. Remove the image to ask.",
+      "count_one": "1 image",
+      "count_other": "{{count}} images"
+    },
     "seconds": "{{n}} s",
     "by": "Answered by {{agent}}"
   },

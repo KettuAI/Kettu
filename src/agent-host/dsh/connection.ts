@@ -826,7 +826,7 @@ export class DshConnection implements AgentConnection {
     return result
   }
 
-  async collect(sessionId: string, text: string): Promise<string[]> {
+  async collect(sessionId: string, prompt: string | readonly PromptBlock[]): Promise<string[]> {
     const texts: string[] = []
     const session = this.requireSession(sessionId)
     const proc = await this.ready(session)
@@ -843,7 +843,8 @@ export class DshConnection implements AgentConnection {
     try {
       await proc.rpc.request('session/prompt', {
         sessionId,
-        contentBlocks: [{ type: 'text', text }],
+        contentBlocks:
+          typeof prompt === 'string' ? [{ type: 'text', text: prompt }] : promptContent(prompt),
       })
       session.persisted = true
       await done

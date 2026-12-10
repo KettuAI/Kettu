@@ -275,6 +275,8 @@ export class RewindPointMissingError extends AgentRequestError {
 export interface SideQuestion {
   /** The question, with the passage it is about quoted before it. */
   question: string
+  /** Optional image blocks attached to the side question. */
+  images?: readonly PromptImageBlock[]
   /** The earlier questions and answers of the same side chat, oldest first. */
   history: readonly { question: string; answer: string }[]
   /**
@@ -290,7 +292,7 @@ export interface SideTurnSteerHandle {
    * Steers supplemental guidance directly into the running side-chat turn.
    * Returns `'promptRequired'` when no active turn can receive steering.
    */
-  steer(text: string): Promise<'injected' | 'promptRequired'>
+  steer(text: string, images?: readonly PromptImageBlock[]): Promise<'injected' | 'promptRequired'>
 }
 
 export interface SideAnswerEvents {
@@ -380,6 +382,9 @@ export type PromptBlock =
   | { type: 'image'; mimeType: string; data: string; uri?: string }
   | { type: 'resource_link'; uri: string; name: string; mimeType?: string; size?: number }
   | { type: 'resource'; resource: { uri: string; mimeType: string; text: string } }
+
+/** An image content block carried in a prompt or side-chat turn. */
+export type PromptImageBlock = Extract<PromptBlock, { type: 'image' }>
 
 export function promptBlocks(content: readonly UserContent[]): PromptBlock[] {
   // What a mentioned item adds is read as the message is sent, and goes as blocks of its own.
@@ -711,10 +716,11 @@ export interface AgentConnection {
     options?: PromptOptions,
   ): Promise<PromptResult>
   /**
-   * Prompts a session no thread shows, such as one made for a report, with `text`, and returns
-   * the text of each agent message of the turn, in order. Its other updates are dropped.
+   * Prompts a session no thread shows, such as one made for a report or side question, with text
+   * or prompt blocks, and returns the text of each agent message of the turn, in order. Its other
+   * updates are dropped.
    */
-  collect(sessionId: string, text: string): Promise<string[]>
+  collect(sessionId: string, prompt: string | readonly PromptBlock[]): Promise<string[]>
   /**
    * Sends a message into the running turn. An agent with no turn running answers
    * `promptRequired` instead of starting one, and the message stays Kettu's.
