@@ -75,6 +75,7 @@ import type {
 } from './market-publish'
 import type { MemoryAction, MemoryDraft, MemoryLayer, MemoryWriteStatus } from './memory'
 import type { PluginConversion } from './plugin-convert'
+import type { ProjectConfigSkippedView } from './project-config-consent'
 import {
   isPermissionScope,
   isSchedule,
@@ -210,6 +211,11 @@ export interface SessionView {
    * reach the session once it attaches again; absent or empty when none.
    */
   mcpChanged?: string[]
+  /**
+   * Ephemeral: non-null when this session's project config (settings/skills, hooks, or MCP servers)
+   * was previously skipped and is currently not loaded; absent or null for normal projects.
+   */
+  projectConfigSkipped?: ProjectConfigSkippedView | null
   /** Ephemeral: set while the session holds the computer, with the app it last used. */
   computer?: ComputerUseView | null
   /**

@@ -439,7 +439,19 @@
       "skip": "Not used",
       "timeout": "Not answered"
     },
-    "notice": "<b>{{agent}}</b> runs this project’s {{names}} with its first message; nothing holds them back. From {{files}}."
+    "notice": "<b>{{agent}}</b> runs this project’s {{names}} with its first message; nothing holds them back. From {{files}}.",
+    "skippedBanner": {
+      "messageSettings": "Project config was skipped for this folder — project skills and settings are not loaded",
+      "messageMcp": "Project MCP config was skipped for this folder — project MCP servers are not loaded",
+      "messageBoth": "Project config was skipped for this folder — project skills and MCP servers are not loaded",
+      "filesTooltip": "{{message}} ({{files}})",
+      "allowReload": "Allow & reload",
+      "reloading": "Reloading…",
+      "dismiss": "Dismiss for this session",
+      "allowedReloaded": "Project config allowed and reloaded",
+      "allowedPending": "Project config allowed — will reload once this turn finishes",
+      "allowFailed": "Could not enable project config: {{error}}"
+    }
   },
   "projectHooks": {
     "where": "This project’s .claude settings run these commands by themselves, such as when a session starts, on this computer as you. Until you allow them, this session runs no such commands, your own included.",

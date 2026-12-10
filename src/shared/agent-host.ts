@@ -264,6 +264,13 @@ import type { AgentColor } from './settings'
 import type { CatalogSection } from './settings-catalog'
 import type { SwarmBadgeSummary } from './swarm'
 export type { SwarmBadgeSummary } from './swarm'
+import type { AllowProjectConfigResult, ProjectConfigConsentRow } from './project-config-consent'
+export type {
+  AllowProjectConfigResult,
+  ProjectConfigConsentRow,
+  ProjectConfigConsentStatus,
+  ProjectConfigSkippedView,
+} from './project-config-consent'
 import type { TurnPhase } from './turn-phase'
 import type { TurnUndoFileDigest, TurnUndoPreview, TurnUndoResult } from './turn-undo'
 import type {
@@ -3601,6 +3608,15 @@ export interface HostContract {
     params: { sessionId: string; entryId: string; decision: ProjectHooksDecision }
     result: void
   }
+  // One-click allow & reload for a session whose project config was previously skipped.
+  'sessions.allowProjectConfig': {
+    params: { sessionId: string }
+    result: AllowProjectConfigResult
+  }
+  // Settings › Project config: inspect, switch to allowed, or reset per-folder authorization decisions.
+  'projectConfig.consents': { params: void; result: ProjectConfigConsentRow[] }
+  'projectConfig.allow': { params: { folder: string }; result: void }
+  'projectConfig.reset': { params: { folder: string }; result: void }
   // What became of a problem report the agent drafted, from the window or device that sent, saved
   // or dropped it; the first answer counts.
   'sessions.answerReport': {
@@ -4373,6 +4389,10 @@ export const HOST_METHODS = [
   'computer.answerApp',
   'sessions.answerProjectMcp',
   'sessions.answerProjectHooks',
+  'sessions.allowProjectConfig',
+  'projectConfig.consents',
+  'projectConfig.allow',
+  'projectConfig.reset',
   'sessions.answerReport',
   'sessions.answerMemory',
   'sessions.answerBotTargetAccess',
@@ -4526,6 +4546,12 @@ export type HostEvent =
   | { type: 'artifacts.consentSettled'; requestId: string; artifactId: string; reload: boolean }
   // What Settings › Artifacts lists changed.
   | { type: 'artifacts.consentsChanged' }
+  // What Settings › Project config lists changed (`folder` and `action` optional for older hosts).
+  | {
+      type: 'projectConfig.consentsChanged'
+      folder?: string
+      action?: 'allow' | 'reset' | 'answer'
+    }
   | { type: 'routine.changed'; routine: RoutineView } // a routine, its state or its next run
   | { type: 'routine.removed'; routineId: string }
   | { type: 'task.changed'; task: TaskView }

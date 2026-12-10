@@ -1252,3 +1252,26 @@ function withoutEntry(state: ThreadState, entryId: string): ThreadState {
   delete byId[entryId]
   return { ...state, byId, order: state.order.filter((id) => id !== entryId) }
 }
+
+/** Clears the skipped-project-config banner state for one session replica (e.g. non-live stored session). */
+export function clearProjectConfigSkipped(sessionId: string): void {
+  const replica = useThreadsStore.getState().replicas[sessionId]
+  if (!replica?.state?.session.projectConfigSkipped) return
+  const next: ThreadState = {
+    ...replica.state,
+    session: { ...replica.state.session, projectConfigSkipped: null },
+  }
+  shareSignatureSlot(replica.state, next)
+  setReplica(sessionId, { ...replica, state: next })
+}
+
+/** Clears the skipped-project-config banner state on closed replicas for a folder on `hostId`. */
+export function clearFolderProjectConfigSkipped(hostId: string | null, folder: string): void {
+  const { replicas } = useThreadsStore.getState()
+  for (const [sessionId, replica] of Object.entries(replicas)) {
+    const skipped = replica?.state?.session.projectConfigSkipped
+    if (!skipped || skipped.folder !== folder) continue
+    if (sessionHost(sessionId) !== hostId) continue
+    clearProjectConfigSkipped(sessionId)
+  }
+}

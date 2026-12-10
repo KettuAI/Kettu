@@ -81,6 +81,7 @@ import {
 import { useAdvancedSection } from './advanced-section'
 import { useComputerUseSection } from './computer-section'
 import { useSystemPermissionsSection } from './system-permissions-section'
+import { useProjectConfigSection } from './project-config-section'
 import { useMemorySection } from './memory-section'
 import { useProvidersSection } from './providers/providers-section'
 import { useShortcutsSection } from './shortcuts-section'
@@ -181,6 +182,7 @@ function SettingsLayout({
 }) {
   const { t } = useTranslation('settings')
   const systemPermissions = useSystemPermissionsSection()
+  const projectConfig = useProjectConfigSection()
   // The list in clusters: what belongs to this client first, then the host's, then About.
   const all: SectionDef[][] = [
     client,
@@ -200,6 +202,7 @@ function SettingsLayout({
       useSshServersSection(),
       useComputerUseSection(),
       ...(systemPermissions ? [systemPermissions] : []),
+      projectConfig,
     ],
     [useRemoteSection(), useAdvancedSection()],
     [about],

@@ -25,7 +25,8 @@
     "devices": "移动设备",
     "ssh-servers": "SSH 服务器",
     "computer-use": "Computer use",
-    "system-permissions": "系统权限"
+    "system-permissions": "系统权限",
+    "project-config": "项目配置授权"
   },
   "page": {
     "title": "设置",
@@ -2270,7 +2271,9 @@
     "computer-use": "让智能体读取并操作这台电脑上的桌面应用，同一时间只用一个应用、只给一个会话。",
     "computer-use_web": "让智能体读取并操作 {{host}} 上的桌面应用，同一时间只用一个应用、只给一个会话。",
     "system-permissions": "macOS 允许 Kettu 在这台 Mac 上使用的系统权限，Kettu 里的智能体和终端会继承这些权限。",
-    "system-permissions_web": "macOS 允许 Kettu 在 {{host}} 上使用的系统权限，Kettu 里的智能体和终端会继承这些权限。"
+    "system-permissions_web": "macOS 允许 Kettu 在 {{host}} 上使用的系统权限，Kettu 里的智能体和终端会继承这些权限。",
+    "project-config": "各项目目录的项目级配置、技能、Hook 与 MCP 服务器授权决定，可随时切换允许或重置。",
+    "project-config_web": "{{host}} 上各项目目录的项目级配置、技能、Hook 与 MCP 服务器授权决定，可随时切换允许或重置。"
   },
   "archived": {
     "description": "{{project}} · {{when}}归档",
@@ -2371,6 +2374,24 @@
         "keywords": "文档 markdown md 项目 文件 保存 同步 工作区 文件夹 docs"
       }
     }
+  },
+  "projectConfig": {
+    "group": "项目目录",
+    "keywords": "项目配置 授权 允许 跳过 重置 撤销 技能 规则 skill hooks mcp project config consent permission allow skip reset revoke",
+    "status": {
+      "allowed": "已允许",
+      "skipped": "已跳过",
+      "mixed": "部分跳过"
+    },
+    "allow": "改允许",
+    "reset": "重置",
+    "allowedToast": "已允许“{{name}}”的项目配置",
+    "resetToast": "已重置“{{name}}”的项目配置授权，下次打开会重新询问",
+    "loading": "正在读取项目配置授权",
+    "loadFailed": "没能读取项目配置授权：{{error}}",
+    "retry": "重试",
+    "emptyTitle": "还没有项目配置授权记录",
+    "emptyHint": "当项目目录声明了自定义配置、技能、Hook 或 MCP 服务器，且你在会话卡片中点了允许或跳过后，会列在这里。"
   },
   "sharing": {
     "groups": {

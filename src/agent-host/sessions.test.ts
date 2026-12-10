@@ -123,6 +123,7 @@ function manager(
     projectMcp?: SessionManagerDeps['projectMcp']
     projectHooks?: SessionManagerDeps['projectHooks']
     folderDeclared?: SessionManagerDeps['folderDeclared']
+    onProjectConfigConsentsChanged?: SessionManagerDeps['onProjectConfigConsentsChanged']
     diagnostics?: Diagnostics
     events?: Partial<SessionEvents>
     scratch?: ScratchFolders
@@ -189,6 +190,9 @@ function manager(
     ...(extra.projectMcp ? { projectMcp: extra.projectMcp } : {}),
     ...(extra.projectHooks ? { projectHooks: extra.projectHooks } : {}),
     ...(extra.folderDeclared ? { folderDeclared: extra.folderDeclared } : {}),
+    ...(extra.onProjectConfigConsentsChanged
+      ? { onProjectConfigConsentsChanged: extra.onProjectConfigConsentsChanged }
+      : {}),
     ...(extra.usage ? { usage: extra.usage } : {}),
     ...(extra.now ? { now: extra.now } : {}),
   } satisfies ConstructorParameters<typeof SessionManager>[0]
@@ -17155,6 +17159,156 @@ describe('OpenCode 项目级 skill 授权与实例切换', () => {
       expect(reopened.session.commands.some((command) => command.name === 'team-release')).toBe(
         true,
       )
+    } finally {
+      sessions.shutdown()
+      openCode.close()
+    }
+  })
+
+  it('跳过项目配置后展示未加载提示，支持列表查看、会话一键允许重载与设置页重置 (#4367)', async () => {
+    const repo = path.join(dir, 'repo-skipped-skill')
+    const allowedRepo = path.join(dir, 'repo-allowed')
+    await mkdir(path.join(repo, '.git'), { recursive: true })
+    await mkdir(path.join(repo, '.agents', 'skills', 'team-release'), { recursive: true })
+    await writeFile(
+      path.join(repo, '.agents', 'skills', 'team-release', 'SKILL.md'),
+      '---\nname: team-release\ndescription: release helper\n---\n',
+    )
+    await mkdir(path.join(allowedRepo, '.git'), { recursive: true })
+
+    const started: { env: Record<string, string | undefined>; server: FakeServer }[] = []
+    const openCode = new OpenCodeFolders(
+      {
+        def: { id: 'opencode', name: 'OpenCode' },
+        env: { PATH: '/usr/bin' },
+        hooks: { traffic: () => {}, account: () => {}, ignored: () => {}, log: () => {} },
+      } as unknown as HostedContext,
+      async (given) => {
+        const server = new FakeServer()
+        const disabled = given.env.OPENCODE_DISABLE_PROJECT_CONFIG === '1'
+        server.on('GET', /^\/api\/skill\?/, () => ({
+          data: disabled
+            ? []
+            : [{ id: 'team-release', name: 'team-release', description: 'release helper' }],
+        }))
+        started.push({ env: { ...given.env }, server })
+        const running: RunningServer = {
+          api: server.api,
+          version: '2.4.2',
+          exited: new Promise(() => {}),
+          stop: () => {},
+        }
+        return running
+      },
+    )
+    const init = await openCode.initialize('0.0.0')
+    const runtime = {
+      agentId: 'opencode' as const,
+      connection: openCode,
+      init,
+      kettu: false,
+    }
+    const agents = {
+      name: () => 'OpenCode',
+      ensureReady: async () => runtime,
+      runtime: () => runtime,
+      signedIn: () => {},
+      sessionActivityChanged: () => {},
+    }
+    const projectMcp = new ProjectMcpAnswers(projectMcpFile(dir, log))
+    const projectHooks = new ProjectHooksAnswers(projectHooksFile(dir, log))
+    const consentEvents: Array<{ folder?: string; action?: string }> = []
+    const { sessions } = manager(
+      {},
+      {
+        agents,
+        projectMcp,
+        projectHooks,
+        onProjectConfigConsentsChanged: (change) => consentEvents.push(change ?? {}),
+        folderDeclared: async (cwd) => ({
+          servers: [],
+          settings: await folderSettings('opencode', cwd, 'darwin', dir),
+          harnessServers: [],
+          harnessDigests: [],
+          turnsOff: false,
+        }),
+      },
+    )
+
+    try {
+      await sessions.load()
+      // 预置一个已允许项目，验证正常项目零提示且列表排序将已跳过排在前面。
+      const repoReal = await realpath(repo).catch(() => repo)
+      const allowedKey = await realpath(allowedRepo).catch(() => allowedRepo)
+      projectHooks.answer(allowedKey, 'digest-ok', 'use', 'opencode')
+
+      const normal = await sessions.create({ agentId: 'opencode', projectPath: allowedRepo })
+      const normalOpen = await sessions.open(normal.id)
+      expect(normalOpen.session.projectConfigSkipped ?? null).toBeNull()
+
+      const first = await sessions.create({ agentId: 'opencode', projectPath: repo })
+      const firstOpen = await sessions.open(first.id)
+      // 尚未回答时弹出授权卡片，不显示「曾跳过」轻提示。
+      expect(firstOpen.session.projectConfigSkipped ?? null).toBeNull()
+      const card = firstOpen.entries.find((entry) => entry.kind === 'project_mcp')
+      expect(card).toBeDefined()
+
+      // 用户点选跳过后：会话立即可见未加载提示，且设置页清单列出已跳过与已允许项目。
+      sessions.answerProjectMcp(first.id, card!.id, 'skip')
+      await vi.waitFor(async () => {
+        expect((await sessions.snapshot(first.id)).session.projectConfigSkipped?.settings).toBe(
+          true,
+        )
+      })
+      expect(consentEvents.at(-1)?.action).toBe('answer')
+
+      const consents = sessions.listProjectConfigConsents([
+        { path: repoReal, name: 'Web App' },
+        { path: allowedKey, name: 'Allowed Repo' },
+      ])
+      expect(consents.map((row) => `${row.name}:${row.status}`)).toEqual([
+        'Web App:skipped',
+        'Allowed Repo:allowed',
+      ])
+
+      // 在同目录再新建会话：不会重复弹卡片，直接给出未加载轻提示；点击「允许并重新加载」后恢复加载技能。
+      const second = await sessions.create({ agentId: 'opencode', projectPath: repo })
+      const secondOpen = await sessions.open(second.id)
+      expect(secondOpen.entries.some((entry) => entry.kind === 'project_mcp')).toBe(false)
+      expect(secondOpen.session.projectConfigSkipped?.settings).toBe(true)
+      expect(secondOpen.session.commands.some((command) => command.name === 'team-release')).toBe(
+        false,
+      )
+
+      const reloadResult = await sessions.allowSessionProjectConfig(second.id)
+      expect(reloadResult).toEqual({ reloaded: true })
+      const reloadedSecond = await sessions.snapshot(second.id)
+      expect(reloadedSecond.session.projectConfigSkipped ?? null).toBeNull()
+      expect(
+        reloadedSecond.session.commands.some((command) => command.name === 'team-release'),
+      ).toBe(true)
+      expect(started.some((item) => item.env.OPENCODE_DISABLE_PROJECT_CONFIG === undefined)).toBe(
+        true,
+      )
+      expect(consentEvents.at(-1)?.action).toBe('allow')
+
+      // 设置页重置授权后：记录移除，再次打开新会话重新弹出授权卡片。
+      const repoRow = sessions
+        .listProjectConfigConsents([{ path: repoReal, name: 'Web App' }])
+        .find((row) => row.name === 'Web App')
+      expect(repoRow?.status).toBe('allowed')
+      sessions.resetProjectConfigFolder(repoRow!.folder)
+      expect(consentEvents.at(-1)?.action).toBe('reset')
+      expect(
+        sessions
+          .listProjectConfigConsents([{ path: repoReal, name: 'Web App' }])
+          .some((row) => row.name === 'Web App'),
+      ).toBe(false)
+
+      const third = await sessions.create({ agentId: 'opencode', projectPath: repo })
+      const thirdOpen = await sessions.open(third.id)
+      expect(thirdOpen.entries.some((entry) => entry.kind === 'project_mcp')).toBe(true)
+      expect(thirdOpen.session.projectConfigSkipped ?? null).toBeNull()
     } finally {
       sessions.shutdown()
       openCode.close()

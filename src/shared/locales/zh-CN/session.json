@@ -421,7 +421,19 @@
       "skip": "未使用",
       "timeout": "未回答"
     },
-    "notice": "<b>{{agent}}</b> 会在第一条消息时运行这个项目的 {{names}}，没有开关能拦住。来自 {{files}}。"
+    "notice": "<b>{{agent}}</b> 会在第一条消息时运行这个项目的 {{names}}，没有开关能拦住。来自 {{files}}。",
+    "skippedBanner": {
+      "messageSettings": "此项目的自定义配置曾被跳过，项目级 Skill 与规则未加载",
+      "messageMcp": "此项目的 MCP 配置曾被跳过，项目级 MCP 服务器未加载",
+      "messageBoth": "此项目的自定义配置曾被跳过，项目级 Skill 与 MCP 未加载",
+      "filesTooltip": "{{message}}（{{files}}）",
+      "allowReload": "允许并重新加载",
+      "reloading": "正在加载…",
+      "dismiss": "本会话不再提示",
+      "allowedReloaded": "已允许此项目配置并重新加载",
+      "allowedPending": "已允许此项目配置，将在本轮结束后自动重新加载",
+      "allowFailed": "没能启用此项目配置：{{error}}"
+    }
   },
   "projectHooks": {
     "where": "这个项目的 .claude 设置会在特定时刻自动执行这些命令，比如会话开始时，以你的权限在这台电脑上运行。允许之前，这个会话不会自动执行任何命令，包括你自己设置的。",

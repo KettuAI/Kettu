@@ -86,6 +86,7 @@ import {
   syncReferences,
 } from '@renderer/stores/git'
 import { needsRepositorySummaries } from '@renderer/stores/project-repos'
+import { notifyProjectConfigConsentsChanged } from '@renderer/stores/project-config-events'
 import { loadGitHubStar, receiveGitHubStar } from '@renderer/stores/github-star'
 import {
   marketConnectionChanged,
@@ -429,6 +430,9 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
       break
     case 'providers.changed':
       receiveProvidersChanged(null)
+      break
+    case 'projectConfig.consentsChanged':
+      notifyProjectConfigConsentsChanged(null, event)
       break
   }
 }

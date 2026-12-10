@@ -2085,6 +2085,27 @@ describe('computer use requests', () => {
     rejects(() => posix['sessions.answerProjectHooks']({ sessionId: 's', decision: 'use' }))
   })
 
+  it('validates project config consent management and session allow/reload requests', () => {
+    expect(posix['projectConfig.consents'](undefined)).toBeUndefined()
+    expect(posix['projectConfig.allow']({ folder: '/repo/web-app' })).toEqual({
+      folder: '/repo/web-app',
+    })
+    expect(posix['projectConfig.reset']({ folder: '/repo/web-app' })).toEqual({
+      folder: '/repo/web-app',
+    })
+    expect(posix['sessions.allowProjectConfig']({ sessionId: 's-1' })).toEqual({
+      sessionId: 's-1',
+    })
+    for (const method of ['projectConfig.allow', 'projectConfig.reset'] as const) {
+      rejects(() => posix[method]({}))
+      rejects(() => posix[method]({ folder: '' }))
+      rejects(() => posix[method]({ folder: 'relative/path' }))
+      rejects(() => posix[method]({ folder: '/bad\0path' }))
+    }
+    rejects(() => posix['sessions.allowProjectConfig']({}))
+    rejects(() => posix['sessions.allowProjectConfig']({ sessionId: '' }))
+  })
+
   it('takes the screen a git watch belongs to', () => {
     for (const method of ['git.status', 'git.unwatch'] as const) {
       expect(posix[method]({ projectPath: '/p' })).toEqual({ projectPath: '/p' })
