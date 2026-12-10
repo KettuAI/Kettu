@@ -32873,17 +32873,19 @@ export class SessionManager {
   ): Promise<boolean> {
     if (isStillValid && !isStillValid()) return false
     if (!this.has(sessionId) || this.isArchived(this.recordOf(sessionId))) return false
-    const sent = this.reportsSent.get(sessionId) ?? 0
-    if (sent === PAUSED) return false
+    const reportLimit = this.deps.settings().startedSessions.reports
+    const rawSent = this.reportsSent.get(sessionId) ?? 0
+    if (rawSent === PAUSED && reportLimit !== null) return false
+    const sent = rawSent === PAUSED ? 0 : rawSent
     // A limit lowered below what already went pauses at the next report.
-    const paused = sent >= this.deps.settings().startedSessions.reports
+    const paused = reportLimit !== null && sent >= reportLimit
     const nextSent = paused ? PAUSED : sent + 1
     this.reportsSent.set(sessionId, nextSent)
     const live = await this.revive(sessionId)
     if (isStillValid && !isStillValid()) {
       if (this.reportsSent.get(sessionId) === nextSent) {
-        if (sent === 0) this.reportsSent.delete(sessionId)
-        else this.reportsSent.set(sessionId, sent)
+        if (rawSent === 0) this.reportsSent.delete(sessionId)
+        else this.reportsSent.set(sessionId, rawSent)
       }
       return false
     }

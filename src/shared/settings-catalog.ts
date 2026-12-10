@@ -432,18 +432,22 @@ function notificationSoundScenario(scenario: NotificationSoundScenario): Catalog
   }
 }
 
-/** A limit on the sessions agents start: raising one lets agents use more of the plan. */
+/** An optional guardrail limit on the sessions agents start (null = unlimited). */
 function startedLimit(
   key: StartedLimitKey,
-): Pick<CatalogEntry, 'access' | 'warning' | 'kind' | 'min' | 'max' | 'get' | 'patch'> {
+): Pick<
+  CatalogEntry,
+  'access' | 'warning' | 'kind' | 'min' | 'max' | 'nullable' | 'get' | 'patch'
+> {
   return {
     access: 'raise',
     warning: 'agentSettings.warning.startedLimits',
     kind: 'number',
     min: STARTED_LIMIT_MIN,
     max: STARTED_LIMIT_MAX,
+    nullable: true,
     get: (file) => file.startedSessions[key],
-    patch: (value) => ({ startedSessions: { [key]: Number(value) } }),
+    patch: (value) => ({ startedSessions: { [key]: value === null ? null : Number(value) } }),
   }
 }
 
@@ -2337,6 +2341,16 @@ const ENTRIES = {
     keywords: 'agents.started.keywords',
     part: 'host',
     ...startedLimit('reports'),
+  },
+  'agents.started-unarchived': {
+    section: 'agents',
+    row: 'started-unarchived',
+    group: 'agents.started.group',
+    name: 'agents.started.unarchived.name',
+    description: 'agents.started.unarchived.description',
+    keywords: 'agents.started.keywords',
+    part: 'host',
+    ...startedLimit('unarchived'),
   },
   'agents.workflow-auto': {
     section: 'agents',

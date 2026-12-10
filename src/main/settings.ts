@@ -2,6 +2,7 @@ import { randomInt } from 'node:crypto'
 import { join } from 'node:path'
 import { FIGMA_LOCAL_MCP_URL, FIGMA_MCP_ID, FIGMA_REMOTE_MCP_URL } from '@shared/marketplace'
 import type { AddedAgent, OwnRelaySettings, SettingsFile } from '@shared/settings'
+import { LEGACY_DEFAULT_STARTED_LIMITS } from '@shared/started-sessions'
 import { HARNESS_IDS, isHarnessId, type AgentId, type HarnessId } from '@shared/thread'
 import { parseSessionsFile, parseRoutinesFile } from '../agent-host/storage'
 import { JsonFileWriter, quarantineFile, readJsonFile } from './json-file'
@@ -181,6 +182,22 @@ export class SettingsStore {
     // 远程访问已取消单独的终端开关，旧配置中遗留的 false 在加载时统一迁移为 true
     const migratedTerminal = !settings.remote.terminal
     if (migratedTerminal) settings.remote.terminal = true
+    // One-time migration: old default startedSessions limits (working: 3, reports: 10) become
+    // unlimited (null) while preserving any user-customized values.
+    const needsStartedSessionsMigration = !(
+      read.kind === 'ok' &&
+      isRecord(read.value) &&
+      read.value.startedSessionsLimitsVersion === 1
+    )
+    if (needsStartedSessionsMigration) {
+      if (settings.startedSessions.working === LEGACY_DEFAULT_STARTED_LIMITS.working) {
+        settings.startedSessions.working = null
+      }
+      if (settings.startedSessions.reports === LEGACY_DEFAULT_STARTED_LIMITS.reports) {
+        settings.startedSessions.reports = null
+      }
+      settings.startedSessionsLimitsVersion = 1
+    }
     // Migrate previously installed curated Figma remote OAuth entries to Figma Desktop's local MCP
     // endpoint, because Figma's hosted DCR endpoint rejects non-allowlisted clients with HTTP 403.
     let migratedFigmaMcp = false
@@ -218,6 +235,7 @@ export class SettingsStore {
       needsDirect ||
       clearedHide ||
       migratedTerminal ||
+      needsStartedSessionsMigration ||
       migratedFigmaMcp
     ) {
       store.save()

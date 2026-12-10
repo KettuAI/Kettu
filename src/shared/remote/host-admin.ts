@@ -190,7 +190,10 @@ export interface HostSettingsPart {
     /** 自定义模型能力档位映射；旧版宿主缺省时为空对象。 */
     customModelTiers?: SettingsFile['workflow']['customModelTiers']
   }
-  startedSessions: SettingsFile['startedSessions']
+  startedSessions: Pick<SettingsFile['startedSessions'], 'working' | 'reports'> & {
+    /** Optional unarchived child limit; absent from older hosts, which fall back to default (null). */
+    unarchived?: SettingsFile['startedSessions']['unarchived']
+  }
   updates: SettingsFile['updates']
   /** Detailed records window of the host; absent from older hosts, which default to off. */
   diagnostics?: SettingsFile['diagnostics']
@@ -441,7 +444,7 @@ export function withHostSettings(file: SettingsFile, part: HostSettingsPart): Se
       // A host older than a section or newer field works with defaults for missing keys.
       const fallback = DEFAULT_SETTINGS[section as keyof SettingsFile]
       if (
-        (section === 'git' || section === 'workflow') &&
+        (section === 'git' || section === 'workflow' || section === 'startedSessions') &&
         typeof value === 'object' &&
         value !== null &&
         !Array.isArray(value)

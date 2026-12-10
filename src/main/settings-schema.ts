@@ -131,7 +131,11 @@ import {
   parseRelayPreference,
   serializeRelayPreference,
 } from '@shared/remote/relay-regions'
-import { isStartedLimit, STARTED_LIMIT_MAX, STARTED_LIMIT_MIN } from '@shared/started-sessions'
+import {
+  isStartedLimitOrNull,
+  STARTED_LIMIT_MAX,
+  STARTED_LIMIT_MIN,
+} from '@shared/started-sessions'
 import { THEME_ID } from '@shared/themes'
 import {
   canRunWorkflowSteps,
@@ -180,9 +184,9 @@ const isBoolean: Check = (value, path) =>
   typeof value === 'boolean' ? null : `"${path}" must be a boolean`
 
 const isStartedLimitValue: Check = (value, path) =>
-  isStartedLimit(value)
+  isStartedLimitOrNull(value)
     ? null
-    : `"${path}" must be a whole number from ${STARTED_LIMIT_MIN} to ${STARTED_LIMIT_MAX}`
+    : `"${path}" must be null or a whole number from ${STARTED_LIMIT_MIN} to ${STARTED_LIMIT_MAX}`
 
 /** Detailed records may be turned on for a day at most; a time in the past means off. */
 export const VERBOSE_FOR_MS = 24 * 60 * 60 * 1000
@@ -692,6 +696,7 @@ const SECTION_FIELDS = {
   startedSessions: {
     working: isStartedLimitValue,
     reports: isStartedLimitValue,
+    unarchived: isStartedLimitValue,
   },
   bots: {
     maxConcurrent: (value: unknown, path: string): string | null =>
@@ -2487,6 +2492,9 @@ export function parseSettingsFile(raw: unknown): LoadedSettings {
   if (raw.remoteDirectVersion !== undefined && raw.remoteDirectVersion !== 1) {
     problems.push('"remoteDirectVersion" must be 1')
   }
+  if (raw.startedSessionsLimitsVersion !== undefined && raw.startedSessionsLimitsVersion !== 1) {
+    problems.push('"startedSessionsLimitsVersion" must be 1')
+  }
   for (const section of FIELD_SECTIONS) {
     const value = raw[section]
     if (value === undefined) continue
@@ -3057,6 +3065,7 @@ const SETTINGS_MARKERS: ReadonlySet<string> = new Set([
   'version',
   'agentRegistrationVersion',
   'remoteDirectVersion',
+  'startedSessionsLimitsVersion',
 ])
 
 function isSection(key: keyof SettingsFile): key is SettingsSection {
@@ -3065,7 +3074,7 @@ function isSection(key: keyof SettingsFile): key is SettingsSection {
 
 export type SettingsSection = Exclude<
   keyof SettingsFile,
-  'version' | 'agentRegistrationVersion' | 'remoteDirectVersion'
+  'version' | 'agentRegistrationVersion' | 'remoteDirectVersion' | 'startedSessionsLimitsVersion'
 >
 
 /** The sections whose values differ, so each consumer is told only about what it uses. */

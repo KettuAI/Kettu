@@ -7,7 +7,6 @@ import type { AgentStatus, SessionSummary } from '@shared/agent-host'
 import { START_MODE_CHARS, harnessOf, isAgentId } from '@shared/agents'
 import type { Platform } from '@shared/platform'
 import { pluginStarter } from '@shared/plugins'
-import { DEFAULT_STARTED_LIMITS } from '@shared/started-sessions'
 import type { AgentId } from '@shared/thread'
 import { cutStart, trimTurnAssistant, type HistoryPage } from '../carried-context'
 import { samePath } from '../paths'
@@ -121,12 +120,15 @@ function whole(o: Args, key: string, min: number, max: number, fallback: number)
   return value
 }
 
+/** Independent concurrency cap for plugin-started sessions, unaffected by user agent settings. */
+export const PLUGIN_WORKING_LIMIT = 3
+
 /**
- * 插件启动的会话使用默认并发上限；设置里的限额仅作用于普通智能体。
+ * Plugin-started sessions keep an independent concurrency cap; Settings limits apply to agents.
  */
 function refuseOverLimit(pluginId: string, deps: PluginSessionsDeps): void {
   const starter = pluginStarter(pluginId)
-  const limit = startLimit(starter, deps.startedBy(starter), DEFAULT_STARTED_LIMITS)
+  const limit = startLimit(starter, deps.startedBy(starter), { working: PLUGIN_WORKING_LIMIT })
   if (limit?.kind === 'working') {
     throw new Error(
       `This plugin has ${limit.limit} sessions working, the most at once. ` +

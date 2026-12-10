@@ -10,11 +10,7 @@ import type {
 } from '@shared/agent-host'
 import type { BotHostTarget } from '@shared/bots'
 import type { HostBridgeTarget } from '@shared/host-dispatch'
-import {
-  DEFAULT_STARTED_LIMITS,
-  DEFAULT_UNARCHIVED_CHILD_LIMIT,
-  type StartedSessionLimits,
-} from '@shared/started-sessions'
+import { DEFAULT_STARTED_LIMITS, type StartedSessionLimits } from '@shared/started-sessions'
 import type { ConfigOption, SessionUsage, ThreadEntry } from '@shared/thread'
 import type { Caller } from './artifacts/tools'
 import { historyPage, threadTurns, type RenderedTurn } from './carried-context'
@@ -666,6 +662,22 @@ describe('start_session limits', () => {
     ...change,
   })
 
+  it('leaves concurrent working and unarchived child counts unlimited by default', async () => {
+    const manyWorking = working(12)
+    const allowedWorking = starting({ started: manyWorking })
+    const okWorking = await allowedWorking.tools.call(caller, 'start_session', { prompt: 'x' })
+    expect(okWorking.isError).toBeUndefined()
+    expect(allowedWorking.start).toHaveBeenCalled()
+
+    const manyUnarchived = Array.from({ length: 12 }, (_, i) => child(`u${i}`))
+    const allowedUnarchived = starting({ started: manyUnarchived })
+    const okUnarchived = await allowedUnarchived.tools.call(caller, 'start_session', {
+      prompt: 'x',
+    })
+    expect(okUnarchived.isError).toBeUndefined()
+    expect(allowedUnarchived.start).toHaveBeenCalled()
+  })
+
   it('stops at the number working at once the settings set, naming it', async () => {
     const held = starting({ started: working(5), limits: limits({ working: 5 }) })
     const out = await held.tools.call(caller, 'start_session', { prompt: 'x' })
@@ -687,7 +699,8 @@ describe('start_session limits', () => {
     expect(allowed.start).toHaveBeenCalled()
   })
 
-  it('caps unarchived child sessions at the default limit and returns idle summaries with context usage', async () => {
+  it('caps unarchived child sessions when configured and returns idle summaries with context usage', async () => {
+    const unarchivedCap = 8
     const children: ToolSession[] = [
       child('c-old', {
         title: 'Old closed task',
@@ -753,6 +766,7 @@ describe('start_session limits', () => {
 
     const capped = starting({
       started: children,
+      limits: limits({ unarchived: unarchivedCap }),
       usages: {
         'c-new': usageOf(48_000, 200_000),
         'c-pending': usageOf(0, 200_000, true),
@@ -767,7 +781,7 @@ describe('start_session limits', () => {
     expect(capped.start).not.toHaveBeenCalled()
 
     const msg = text(out)
-    expect(msg).toContain(`8 unarchived child sessions (limit: ${DEFAULT_UNARCHIVED_CHILD_LIMIT}`)
+    expect(msg).toContain(`8 unarchived child sessions (limit: ${unarchivedCap}`)
     expect(msg).toContain('send_message')
     expect(msg).toContain('archive_session')
     expect(msg).toContain(
@@ -807,7 +821,7 @@ describe('start_session limits', () => {
       }[]
     }
     expect(payload.code).toBe('limit')
-    expect(payload.limit).toBe(DEFAULT_UNARCHIVED_CHILD_LIMIT)
+    expect(payload.limit).toBe(unarchivedCap)
     expect(payload.unarchived_count).toBe(8)
     // Ordered newest first, excluding working, archived, subagent, and foreign sessions.
     expect(payload.idle_children.map((item) => item.id)).toEqual([
@@ -833,24 +847,29 @@ describe('start_session limits', () => {
     })
   })
 
-  it('allows starting once unarchived children drop below the cap via archiving', async () => {
+  it('allows starting once unarchived children drop below the configured cap via archiving', async () => {
+    const unarchivedCap = 8
     const sevenUnarchived = [
-      ...Array.from({ length: DEFAULT_UNARCHIVED_CHILD_LIMIT - 1 }, (_, i) => child(`u${i}`)),
+      ...Array.from({ length: unarchivedCap - 1 }, (_, i) => child(`u${i}`)),
       ...Array.from({ length: 4 }, (_, i) => child(`a${i}`, { archived: true })),
     ]
-    const allowed = starting({ started: sevenUnarchived })
+    const allowed = starting({
+      started: sevenUnarchived,
+      limits: limits({ unarchived: unarchivedCap }),
+    })
     const ok = await allowed.tools.call(caller, 'start_session', { prompt: 'x' })
     expect(ok.isError).toBeUndefined()
     expect(allowed.start).toHaveBeenCalled()
   })
 
   it('handles all unarchived children currently working and tolerates usage lookup errors', async () => {
-    const allWorking = Array.from({ length: DEFAULT_UNARCHIVED_CHILD_LIMIT }, (_, i) =>
+    const unarchivedCap = 8
+    const allWorking = Array.from({ length: unarchivedCap }, (_, i) =>
       child(`w${i}`, { status: 'running' }),
     )
     const busy = starting({
       started: allWorking,
-      limits: limits({ working: DEFAULT_UNARCHIVED_CHILD_LIMIT + 2 }),
+      limits: limits({ working: unarchivedCap + 2, unarchived: unarchivedCap }),
     })
     const busyOut = await busy.tools.call(caller, 'start_session', { prompt: 'x' })
     expect(busyOut.isError).toBe(true)
@@ -858,16 +877,15 @@ describe('start_session limits', () => {
     expect(text(busyOut)).toContain('stop_session')
     expect(busyOut.structuredContent).toMatchObject({
       code: 'limit',
-      limit: DEFAULT_UNARCHIVED_CHILD_LIMIT,
-      unarchived_count: DEFAULT_UNARCHIVED_CHILD_LIMIT,
+      limit: unarchivedCap,
+      unarchived_count: unarchivedCap,
       idle_children: [],
     })
 
-    const eightIdle = Array.from({ length: DEFAULT_UNARCHIVED_CHILD_LIMIT }, (_, i) =>
-      child(`i${i}`),
-    )
+    const eightIdle = Array.from({ length: unarchivedCap }, (_, i) => child(`i${i}`))
     const failingUsage = starting({
       started: eightIdle,
+      limits: limits({ unarchived: unarchivedCap }),
       usages: async () => {
         throw new Error('db unavailable')
       },
@@ -878,24 +896,24 @@ describe('start_session limits', () => {
     const fallbackPayload = fallbackOut.structuredContent as {
       idle_children: { context_usage: unknown }[]
     }
-    expect(fallbackPayload.idle_children).toHaveLength(DEFAULT_UNARCHIVED_CHILD_LIMIT)
+    expect(fallbackPayload.idle_children).toHaveLength(unarchivedCap)
     expect(fallbackPayload.idle_children.every((item) => item.context_usage === null)).toBe(true)
   })
 
-  it('only enforces the unarchived cap in startLimit when configured', () => {
-    const eightIdle = Array.from({ length: DEFAULT_UNARCHIVED_CHILD_LIMIT }, (_, i) =>
-      child(`i${i}`),
-    )
+  it('only enforces working and unarchived caps in startLimit when configured', () => {
+    const unarchivedCap = 8
+    const eightIdle = Array.from({ length: unarchivedCap }, (_, i) => child(`i${i}`))
     expect(startLimit('starter', eightIdle, DEFAULT_STARTED_LIMITS)).toBeNull()
+    expect(startLimit('starter', working(10), DEFAULT_STARTED_LIMITS)).toBeNull()
     expect(
       startLimit('starter', eightIdle, {
         ...DEFAULT_STARTED_LIMITS,
-        unarchived: DEFAULT_UNARCHIVED_CHILD_LIMIT,
+        unarchived: unarchivedCap,
       }),
     ).toEqual({
       kind: 'unarchived',
-      limit: DEFAULT_UNARCHIVED_CHILD_LIMIT,
-      count: DEFAULT_UNARCHIVED_CHILD_LIMIT,
+      limit: unarchivedCap,
+      count: unarchivedCap,
     })
   })
 })
@@ -3346,7 +3364,7 @@ describe('SESSION_TOOLS outputSchema validation', () => {
       status: 'ready',
       archived: true,
     }
-    const idleChildren = Array.from({ length: DEFAULT_UNARCHIVED_CHILD_LIMIT }, (_, idx) => ({
+    const idleChildren = Array.from({ length: 8 }, (_, idx) => ({
       ...session(`idle-${idx + 1}`, 'starter'),
       status: 'ready' as const,
       updatedAt: 1_000 + idx,
@@ -3481,7 +3499,7 @@ describe('SESSION_TOOLS outputSchema validation', () => {
         { sessionId: 'idle-1', usage: { used: 1000, size: 10000, cost: null, tokens: null } },
       ],
       unarchive: async () => {},
-      limits: () => DEFAULT_STARTED_LIMITS,
+      limits: () => ({ ...DEFAULT_STARTED_LIMITS, unarchived: 8 }),
       now: () => 1_700_000_000_000,
     } as unknown as SessionToolsDeps)
     const limitErr = await limited.call(caller, 'start_session', { prompt: 'another' })
@@ -3587,6 +3605,7 @@ describe('mark_session_read (#4309)', () => {
     sessions?: ToolSession[]
     markRead?: SessionToolsDeps['markRead']
     dispatcher?: Partial<SessionDispatcher>
+    limits?: StartedSessionLimits
     botIdOfSession?: SessionToolsDeps['botIdOfSession']
     botUserSessionLevel?: SessionToolsDeps['botUserSessionLevel']
   }) {
@@ -4318,6 +4337,7 @@ describe('unarchive_session (#4647)', () => {
     unarchive?: SessionToolsDeps['unarchive']
     usages?: SessionToolsDeps['usages']
     dispatcher?: Partial<SessionDispatcher>
+    limits?: StartedSessionLimits
     botIdOfSession?: SessionToolsDeps['botIdOfSession']
     botUserSessionLevel?: SessionToolsDeps['botUserSessionLevel']
   }) {
@@ -4375,6 +4395,7 @@ describe('unarchive_session (#4647)', () => {
       info: (id: string) => list.find((item) => item.id === id) ?? null,
       list: () => list,
       started: (callerId: string) => list.filter((item) => item.startedBy === callerId),
+      limits: () => options?.limits ?? DEFAULT_STARTED_LIMITS,
       unarchive,
       ...(options?.usages ? { usages: options.usages } : {}),
       ...(options?.dispatcher ? { dispatcher: options.dispatcher as SessionDispatcher } : {}),
@@ -4544,16 +4565,14 @@ describe('unarchive_session (#4647)', () => {
     expect(unarchive).toHaveBeenCalledWith('bot-work-own-arch')
   })
 
-  it('恢复父会话子会话时遵循 DEFAULT_UNARCHIVED_CHILD_LIMIT 上限，已未归档与非子会话不受限', async () => {
-    const activeChildren: ToolSession[] = Array.from(
-      { length: DEFAULT_UNARCHIVED_CHILD_LIMIT },
-      (_, idx) => ({
-        ...session(`child-${idx + 1}`, 'starter'),
-        status: 'ready',
-        updatedAt: 1_000 + idx,
-        archived: false,
-      }),
-    )
+  it('默认不限制恢复父会话子会话，仅在配置 startedSessions.unarchived 上限时拦截（已未归档与非子会话不受限）', async () => {
+    const unarchivedCap = 8
+    const activeChildren: ToolSession[] = Array.from({ length: unarchivedCap }, (_, idx) => ({
+      ...session(`child-${idx + 1}`, 'starter'),
+      status: 'ready',
+      updatedAt: 1_000 + idx,
+      archived: false,
+    }))
     const archivedChild: ToolSession = {
       ...session('child-archived-9', 'starter'),
       status: 'ready',
@@ -4564,6 +4583,21 @@ describe('unarchive_session (#4647)', () => {
       status: 'ready',
       archived: true,
     }
+
+    // 默认未配置 unarchived 上限时，可直接恢复第 9 个子会话。
+    const unlimited = setup({
+      sessions: [
+        { ...session('starter', null), status: 'running' },
+        ...activeChildren.map((item) => ({ ...item })),
+        { ...archivedChild },
+      ],
+    })
+    const unlimitedRes = await unlimited.tools.call(caller, 'unarchive_session', {
+      id: 'child-archived-9',
+    })
+    expect(unlimitedRes.isError).toBeUndefined()
+    expect(unlimitedRes.structuredContent).toEqual({ id: 'child-archived-9', unarchived: true })
+
     const { tools, unarchive } = setup({
       sessions: [
         { ...session('starter', null), status: 'running' },
@@ -4571,18 +4605,19 @@ describe('unarchive_session (#4647)', () => {
         archivedChild,
         archivedTopLevel,
       ],
+      limits: { ...DEFAULT_STARTED_LIMITS, unarchived: unarchivedCap },
       usages: async () => [
         { sessionId: 'child-8', usage: { used: 2048, size: 10000, cost: null, tokens: null } },
       ],
     })
 
-    // 已有 8 个未归档子会话时，恢复第 9 个已归档子会话被 limit 拒绝并返回空闲子会话摘要。
+    // 配置上限为 8 且已有 8 个未归档子会话时，恢复第 9 个已归档子会话被 limit 拒绝并返回空闲子会话摘要。
     const refused = await tools.call(caller, 'unarchive_session', { id: 'child-archived-9' })
     expect(refused.isError).toBe(true)
     expect(refused.structuredContent).toMatchObject({
       code: 'limit',
-      limit: DEFAULT_UNARCHIVED_CHILD_LIMIT,
-      unarchived_count: DEFAULT_UNARCHIVED_CHILD_LIMIT,
+      limit: unarchivedCap,
+      unarchived_count: unarchivedCap,
     })
     expect(text(refused)).toContain('before calling unarchive_session again')
     expect(unarchive).not.toHaveBeenCalled()
@@ -4755,15 +4790,38 @@ describe('unarchive_session (#4647)', () => {
     expect(botOwn.isError).toBeUndefined()
     expect(botOwn.structuredContent).toEqual({ id: 'remote-bot-own', unarchived: true })
 
-    // 5. 本地已达未归档子会话上限时，禁止再恢复自己发起的已归档远端子会话。
-    const fullChildren = Array.from({ length: DEFAULT_UNARCHIVED_CHILD_LIMIT }, (_, idx) => ({
+    // 5. 本地已达配置的未归档子会话上限时，禁止再恢复自己发起的已归档远端子会话；默认不限制时放行。
+    const unarchivedCap = 8
+    const fullChildren = Array.from({ length: unarchivedCap }, (_, idx) => ({
       ...session(`local-${idx + 1}`, 'starter'),
       status: 'ready' as const,
       archived: false,
     }))
     unarchiveRemoteSession.mockClear()
+    const unlimitedRemote = setup({
+      sessions: [{ ...session('starter', null), status: 'running' }, ...fullChildren],
+      dispatcher: {
+        resolveHost,
+        unarchiveRemoteSession,
+        inspectRemoteSession:
+          inspectRemoteSession as unknown as SessionDispatcher['inspectRemoteSession'],
+        isRemoteStartedBy: (_ownerId, _hostId, sessionId) => sessionId === 'remote-owned-arch',
+      },
+    })
+    const unlimitedRemoteRes = await unlimitedRemote.tools.call(caller, 'unarchive_session', {
+      host: 'remote-linux',
+      id: 'remote-owned-arch',
+    })
+    expect(unlimitedRemoteRes.isError).toBeUndefined()
+    expect(unlimitedRemoteRes.structuredContent).toEqual({
+      id: 'remote-owned-arch',
+      unarchived: true,
+    })
+
+    unarchiveRemoteSession.mockClear()
     const capped = setup({
       sessions: [{ ...session('starter', null), status: 'running' }, ...fullChildren],
+      limits: { ...DEFAULT_STARTED_LIMITS, unarchived: unarchivedCap },
       dispatcher: {
         resolveHost,
         unarchiveRemoteSession,
@@ -4779,8 +4837,8 @@ describe('unarchive_session (#4647)', () => {
     expect(cappedRes.isError).toBe(true)
     expect(cappedRes.structuredContent).toMatchObject({
       code: 'limit',
-      limit: DEFAULT_UNARCHIVED_CHILD_LIMIT,
-      unarchived_count: DEFAULT_UNARCHIVED_CHILD_LIMIT,
+      limit: unarchivedCap,
+      unarchived_count: unarchivedCap,
     })
     expect(unarchiveRemoteSession).not.toHaveBeenCalled()
   })

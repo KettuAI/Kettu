@@ -144,7 +144,15 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true })
 })
 
-function setup(steering: boolean) {
+function setup(
+  steering: boolean,
+  limits: { working: number | null; reports: number | null; unarchived: number | null } = {
+    working: null,
+    reports: null,
+    unarchived: null,
+  },
+) {
+  const startedSessions = { ...limits }
   const fake = createFakeConnection(steering)
   const runtime = {
     agentId: 'codex' as const,
@@ -190,11 +198,11 @@ function setup(steering: boolean) {
     settings: () =>
       ({
         startModes: {},
-        startedSessions: { working: 10, reports: 20 },
+        startedSessions,
       }) as never,
   })
   managers.push(sessions)
-  return { sessions, fake }
+  return { sessions, fake, startedSessions }
 }
 
 const isReport = (entry: ThreadEntry) => entry.kind === 'user' && entry.from?.ended !== undefined
@@ -556,5 +564,61 @@ describe('independent inter-session communication channel', () => {
     expect(fake.steers[1]!.interSession).toBeUndefined()
 
     fake.prompts[0]!.done.resolve({ stopReason: 'end_turn' })
+  })
+
+  it('delivers unlimited completion reports by default, pauses when a finite cap is configured, and resumes when cleared', async () => {
+    const { sessions, fake, startedSessions } = setup(false)
+    await sessions.load()
+
+    const caller = await sessions.create({ agentId: 'codex', projectPath: '/repo' })
+    await sessions.prompt(caller.id, [{ type: 'text', text: 'Coordinate many reports' }])
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(1))
+    fake.prompts[0]!.done.resolve({ stopReason: 'end_turn' })
+
+    // Default reports: null delivers > 10 consecutive reports without pausing.
+    for (let i = 1; i <= 12; i++) {
+      const ok = await sessions.deliverBotReport(caller.id, `Report ${i}`, {
+        sessionId: `child-${i}`,
+        title: `Child ${i}`,
+        ended: { agent: 'Codex', stopReason: 'end_turn', completedAt: i },
+      })
+      expect(ok).toBe(true)
+      await vi.waitFor(() => expect(fake.prompts).toHaveLength(1 + i))
+      fake.prompts[i]!.done.resolve({ stopReason: 'end_turn' })
+    }
+    const openDefault = await sessions.open(caller.id)
+    expect(
+      openDefault.entries.filter((e) => e.kind === 'notice' && e.cause === 'reports_paused'),
+    ).toHaveLength(0)
+
+    // Configuring an explicit finite cap pauses the next report with one notice and drops later ones.
+    startedSessions.reports = 12
+    const pausedFirst = await sessions.deliverBotReport(caller.id, 'Report 13', {
+      sessionId: 'child-13',
+      title: 'Child 13',
+      ended: { agent: 'Codex', stopReason: 'end_turn', completedAt: 13 },
+    })
+    expect(pausedFirst).toBe(false)
+    const pausedSecond = await sessions.deliverBotReport(caller.id, 'Report 14', {
+      sessionId: 'child-14',
+      title: 'Child 14',
+      ended: { agent: 'Codex', stopReason: 'end_turn', completedAt: 14 },
+    })
+    expect(pausedSecond).toBe(false)
+    const openPaused = await sessions.open(caller.id)
+    expect(
+      openPaused.entries.filter((e) => e.kind === 'notice' && e.cause === 'reports_paused'),
+    ).toHaveLength(1)
+
+    // Clearing the cap back to null lifts the pause immediately so subsequent reports flow again.
+    startedSessions.reports = null
+    const resumed = await sessions.deliverBotReport(caller.id, 'Report 15', {
+      sessionId: 'child-15',
+      title: 'Child 15',
+      ended: { agent: 'Codex', stopReason: 'end_turn', completedAt: 15 },
+    })
+    expect(resumed).toBe(true)
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(14))
+    fake.prompts[13]!.done.resolve({ stopReason: 'end_turn' })
   })
 })
