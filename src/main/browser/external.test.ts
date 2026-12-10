@@ -241,6 +241,7 @@ describe('ExternalBrowserManager + BrowserTools (Chrome AutoConnect)', () => {
   async function setup(options?: {
     readOnly?: boolean
     allowOrigins?: boolean
+    offline?: boolean
     browserSettings?: Partial<SettingsFile['browser']>
   }) {
     const server = new MockChromeCdpServer()
@@ -300,14 +301,17 @@ describe('ExternalBrowserManager + BrowserTools (Chrome AutoConnect)', () => {
       agentTabClosed: (sessionId) => toolsRef.current!.agentTabClosed(sessionId),
       onSessionState: vi.fn(),
       log: vi.fn(),
-      discoverPort: async () => ({
-        browserId: 'chrome',
-        browserName: 'Google Chrome',
-        port: server.port,
-        wsPath: '/devtools/browser/test-id',
-        portPath: '/tmp/DevToolsActivePort',
-        wsUrl,
-      }),
+      discoverPort: async () =>
+        options?.offline
+          ? null
+          : {
+              browserId: 'chrome',
+              browserName: 'Google Chrome',
+              port: server.port,
+              wsPath: '/devtools/browser/test-id',
+              portPath: '/tmp/DevToolsActivePort',
+              wsUrl,
+            },
     })
     cleanups.push(() => external.disconnect())
 
@@ -630,5 +634,53 @@ describe('ExternalBrowserManager + BrowserTools (Chrome AutoConnect)', () => {
     external.setSessions(['sess-real'])
     expect(external.engineOf('sess-real')).toBe('autoconnect')
     expect(external.engineOf(abandonedKey)).toBe('builtin')
+  })
+
+  it('opens user-clicked session links in Chrome direct, reuses matching session tabs, isolates private tabs, and falls back when offline (#4976)', async () => {
+    const offlineCtx = await setup({ offline: true })
+    await expect(offlineCtx.external.openLink('s-off', 'https://example.com')).resolves.toBe(false)
+    expect(offlineCtx.external.sessionState('s-off').tabs).toEqual([])
+
+    const { server, views, external } = await setup()
+
+    for (const bad of ['javascript:alert(1)', 'chrome://settings', 'file:///etc/passwd']) {
+      await expect(external.openLink('s-link', bad)).rejects.toThrow(/http or https/)
+    }
+
+    // First click with no linked tab connects lazily, opens a Chrome tab directly, and activates it
+    // without attaching a debugger session or invoking agent origin approval.
+    await expect(external.openLink('s-link', 'http://localhost:3000/dashboard/')).resolves.toBe(
+      true,
+    )
+    const afterFirst = external.sessionState('s-link')
+    expect(afterFirst.connected).toBe(true)
+    expect(afterFirst.tabs).toHaveLength(1)
+    expect(afterFirst.tabs[0]?.url).toBe('http://localhost:3000/dashboard/')
+    expect(afterFirst.agentTab).toBe(afterFirst.tabs[0]?.id)
+    expect(server.commands.some((c) => c.method === 'Target.attachToTarget')).toBe(false)
+    expect(views.checkOrigin).not.toHaveBeenCalled()
+
+    const firstTargetId = afterFirst.tabs[0]!.id
+    expect(
+      server.commands.some(
+        (c) => c.method === 'Target.activateTarget' && c.params.targetId === firstTargetId,
+      ),
+    ).toBe(true)
+
+    // Re-clicking the same canonical URL activates the existing session tab without creating a duplicate.
+    const createsBefore = server.commands.filter((c) => c.method === 'Target.createTarget').length
+    await expect(external.openLink('s-link', 'http://localhost:3000/dashboard')).resolves.toBe(true)
+    expect(server.commands.filter((c) => c.method === 'Target.createTarget')).toHaveLength(
+      createsBefore,
+    )
+    expect(external.sessionState('s-link').tabs).toHaveLength(1)
+
+    // Clicking a URL matching a private Chrome tab creates a fresh session tab instead of exposing
+    // the private tab, and preserves the session's existing agentTab.
+    await expect(external.openLink('s-link', 'https://mail.google.com/')).resolves.toBe(true)
+    const afterSecond = external.sessionState('s-link')
+    expect(afterSecond.tabs).toHaveLength(2)
+    expect(afterSecond.agentTab).toBe(firstTargetId)
+    expect(afterSecond.tabs.some((tab) => tab.id === 'priv-1')).toBe(false)
   })
 })
