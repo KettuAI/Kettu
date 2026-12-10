@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { Folder01Icon, GitBranchIcon } from '@hugeicons/core-free-icons'
 import { cn } from 'cn'
 import type { ProjectIcon } from '@shared/project-icon'
@@ -106,11 +107,47 @@ export function ProjectMark({
   fallback?: 'folder-mark' | 'folder-glyph'
   className?: string
 }) {
-  if (!icon) {
+  const [failedSrc, setFailedSrc] = useState<string | null>(null)
+
+  const renderDefault = () => {
     if (fallback === 'folder-glyph') {
       return <Glyph icon={Folder01Icon} size={size} className={cn('shrink-0', className)} />
     }
     return <ProjectFolderMark repo={repo} size={folderSize ?? size} className={className} />
+  }
+
+  if (!icon) {
+    return renderDefault()
+  }
+
+  if (icon.kind === 'image') {
+    const src = icon.dataUrl
+    if (!src || failedSrc === src) {
+      return renderDefault()
+    }
+    const radius = size <= 16 ? 4 : Math.max(4, Math.round(size * 0.25))
+    return (
+      <span
+        aria-hidden="true"
+        data-project-icon="image"
+        style={{ width: size, height: size, borderRadius: radius }}
+        className={cn(
+          'inline-flex shrink-0 items-center justify-center overflow-hidden select-none',
+          className,
+        )}
+      >
+        <img
+          src={src}
+          alt=""
+          width={size}
+          height={size}
+          draggable={false}
+          decoding="async"
+          onError={() => setFailedSrc(src)}
+          className="size-full object-contain"
+        />
+      </span>
+    )
   }
 
   if (icon.kind === 'emoji') {

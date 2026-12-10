@@ -3370,6 +3370,7 @@ export function createValidators(platform: Platform): Validators {
       }
     },
     'projects.rescan': folder,
+    'projects.detectIcons': folder,
     'projects.deepScan': (params) => {
       const o = fields(params)
       const path = absolutePath(o, 'path', platform)

@@ -255,12 +255,14 @@ export class AgentHostSyncBridge {
         const originalFolderName = folderName(project.path, process.platform)
           .normalize('NFC')
           .trim()
+        const syncIcon =
+          project.icon?.kind === 'image' && !project.icon.dataUrl ? undefined : project.icon
         projectMetas.push({
           kind: 'project_meta',
           key,
           name: project.name,
           ...(originalFolderName ? { folderName: originalFolderName } : {}),
-          ...(project.icon !== undefined ? { icon: project.icon } : {}),
+          ...(syncIcon !== undefined ? { icon: syncIcon } : {}),
           ...(project.scripts && project.scripts.length > 0 ? { scripts: project.scripts } : {}),
           ...(project.pinnedAt !== undefined ? { pinnedAt: project.pinnedAt } : {}),
         })

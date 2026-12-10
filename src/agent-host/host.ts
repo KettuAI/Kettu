@@ -8341,6 +8341,7 @@ export class AgentHost {
           ...(scripts !== undefined ? { scripts } : {}),
         }),
       'projects.rescan': ({ path }) => projects.rescan(projects.matchPrimary(path)),
+      'projects.detectIcons': ({ path }) => projects.detectIcons(projects.matchPrimary(path)),
       'projects.deepScan': ({ path, scanId }) =>
         projects.deepScan(projects.matchPrimary(path), {
           ...(scanId !== undefined ? { scanId } : {}),
