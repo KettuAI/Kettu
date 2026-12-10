@@ -177,6 +177,10 @@ const RUNNING_KEY = {
   switch: 'status.running.switch',
   commit: 'status.running.commit',
   discard: 'status.running.discard',
+  stashPush: 'status.running.stashPush',
+  stashApply: 'status.running.stashApply',
+  stashPop: 'status.running.stashPop',
+  stashDrop: 'status.running.stashDrop',
 } as const
 
 /** Each count enters when it changes, so a new commit or a pushed one is noticed. */

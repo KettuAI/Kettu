@@ -146,8 +146,10 @@ import {
   githubReferenceOf,
   isProjectNewSessionWorkspace,
   isRepositoryName,
+  isValidStashRef,
   isValidTagName,
   MAX_PUSH_TAGS,
+  MAX_STASH_MESSAGE_LENGTH,
   type CheckRun,
   type ProjectWorktreeSettings,
   type PullRequest,
@@ -780,6 +782,14 @@ function refName(o: Fields, key: string): string {
   const value = string(o, key, ID_CHARS)
   if (value === '' || value.startsWith('-') || /[\s~^:?*[\\\0]/.test(value)) {
     throw invalidParams(`${key} is not a branch or remote name`)
+  }
+  return value
+}
+
+function stashRef(o: Fields, key: string): string {
+  const value = string(o, key, 32)
+  if (!isValidStashRef(value)) {
+    throw invalidParams(`${key} must be a valid stash ref such as stash@{0}`)
   }
   return value
 }
@@ -5326,6 +5336,46 @@ export function createValidators(platform: Platform): Validators {
     'git.discardChanges': (params) => {
       const o = fields(params)
       return { projectPath: absolutePath(o, 'projectPath', platform), paths: gitPaths(o, 'paths') }
+    },
+    'git.stashes': project,
+    'git.stashPush': (params) => {
+      const o = fields(params)
+      let message: string | undefined
+      if (o.message !== undefined) {
+        const raw = o.message === '' ? '' : string(o, 'message', MAX_STASH_MESSAGE_LENGTH)
+        if (raw.includes('\0') || raw.includes('\r') || raw.includes('\n')) {
+          throw invalidParams('message must not contain NUL or newline characters')
+        }
+        const trimmed = raw.trim()
+        if (trimmed !== '') message = trimmed
+      }
+      const includeUntracked = optionalFlag(o, 'includeUntracked')
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        ...(message === undefined ? {} : { message }),
+        ...(includeUntracked === undefined ? {} : { includeUntracked }),
+      }
+    },
+    'git.stashApply': (params) => {
+      const o = fields(params)
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        ref: stashRef(o, 'ref'),
+      }
+    },
+    'git.stashPop': (params) => {
+      const o = fields(params)
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        ref: stashRef(o, 'ref'),
+      }
+    },
+    'git.stashDrop': (params) => {
+      const o = fields(params)
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        ref: stashRef(o, 'ref'),
+      }
     },
     'git.pullRequest': (params) => {
       const o = fields(params)
