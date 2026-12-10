@@ -3,6 +3,39 @@ import type { ActiveControl, SurfaceControl } from './control'
 /** The partition every page in the side panel's browser uses, shared by all sessions. */
 export const BROWSER_PARTITION = 'persist:kettu-browser'
 
+/** Prefix identifying a New session draft browser context before the first message creates a session. */
+export const DRAFT_BROWSER_PREFIX = 'new-session:'
+
+/** Maximum character length for a draft browser context key (`new-session:<projectPath>`). */
+export const DRAFT_BROWSER_SESSION_MAX_CHARS = 4_096
+
+/** Whether `id` names a draft New session browser context rather than a persisted session. */
+export function isDraftBrowserSession(id: string): boolean {
+  return id.startsWith(DRAFT_BROWSER_PREFIX) && id.length > DRAFT_BROWSER_PREFIX.length
+}
+
+/**
+ * Reconciles active draft browser context keys against previously tracked ones, returning the
+ * sorted active list and any stale draft keys that left draft mode and must be closed/reclaimed.
+ */
+export function reconcileDraftBrowserSessions(
+  trackedDrafts: Iterable<string>,
+  nextActiveDrafts: Iterable<string>,
+): { active: string[]; stale: string[] } {
+  const activeSet = new Set<string>()
+  for (const id of nextActiveDrafts) {
+    if (isDraftBrowserSession(id)) activeSet.add(id)
+  }
+  const staleSet = new Set<string>()
+  for (const id of trackedDrafts) {
+    if (isDraftBrowserSession(id) && !activeSet.has(id)) staleSet.add(id)
+  }
+  return {
+    active: [...activeSet].sort(),
+    stale: [...staleSet].sort(),
+  }
+}
+
 /** Where the page sits in the window, in device-independent pixels. */
 export interface BrowserBounds {
   x: number

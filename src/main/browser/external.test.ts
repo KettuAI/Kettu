@@ -597,4 +597,38 @@ describe('ExternalBrowserManager + BrowserTools (Chrome AutoConnect)', () => {
       files: [needAllow.error.upload!.files[0]!.path],
     })
   })
+
+  it('transfers draft external browser mode and tabs to a created session and prunes abandoned drafts (#4907)', async () => {
+    const { external, server } = await setup({ browserSettings: { defaultEngine: 'builtin' } })
+    const draftKey = 'new-session:/Users/dev/project-ext'
+    const abandonedKey = 'new-session:/Users/dev/project-abandoned'
+
+    server.targets.set('chrome-tab-1', {
+      targetId: 'chrome-tab-1',
+      type: 'page',
+      title: 'Docs',
+      url: 'https://docs.example.com',
+    })
+
+    external.setSessionEngine(draftKey, 'autoconnect')
+    external.setSessionEngine(abandonedKey, 'autoconnect')
+    await external.shareTab(draftKey, 'chrome-tab-1', { makeActive: true })
+    external.setActiveSession({
+      sessionId: draftKey,
+      title: 'New session',
+      agentName: null,
+      readOnly: false,
+    })
+
+    expect(external.transferSession(draftKey, 'sess-real')).toBe(true)
+    expect(external.engineOf('sess-real')).toBe('autoconnect')
+    expect(external.sessionState('sess-real').tabs.map((tab) => tab.id)).toEqual(['chrome-tab-1'])
+    expect(external.engineOf(draftKey)).toBe('builtin')
+    expect(external.sessionState(draftKey).tabs).toEqual([])
+
+    // Pruning via setSessions keeps the promoted real session and drops the abandoned draft.
+    external.setSessions(['sess-real'])
+    expect(external.engineOf('sess-real')).toBe('autoconnect')
+    expect(external.engineOf(abandonedKey)).toBe('builtin')
+  })
 })

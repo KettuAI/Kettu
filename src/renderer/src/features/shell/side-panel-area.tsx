@@ -48,6 +48,7 @@ import { useTerminalAllowed } from '@renderer/stores/hosts'
 import { prefersReducedMotion } from '@renderer/stores/settings'
 import {
   botOfPanel,
+  panelBrowserSession,
   panelSession,
   shownDoc,
   toggleTerminal,
@@ -575,7 +576,7 @@ export function SidePanelArea({
             style={SHEET_PANEL}
           >
             {renderPanel && (
-              <LinkSessionContext value={panelSession(renderPanel)}>
+              <LinkSessionContext value={panelBrowserSession(renderPanel)}>
                 <PreviewFloatingChatContext value={floatingChatHost}>
                   <div
                     ref={paneShellRef}

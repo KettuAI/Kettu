@@ -46,6 +46,7 @@ const {
   browserFindText,
   browserTabId,
   isTrusted,
+  isValidBrowserSessionId,
   mayUse,
   notificationSoundPresetArg,
   registerTrayIpc,
@@ -421,6 +422,24 @@ describe('notificationSoundPresetArg', () => {
     }
     for (const bad of [undefined, null, '', 'Glass', '../glass.wav', 'beep', 42, {}]) {
       expect(() => notificationSoundPresetArg(bad)).toThrow()
+    }
+  })
+})
+
+describe('isValidBrowserSessionId', () => {
+  it('accepts persisted session ids up to 256 chars and draft keys up to 4096 chars (#4907)', () => {
+    expect(isValidBrowserSessionId('s_01abc')).toBe(true)
+    expect(isValidBrowserSessionId('a'.repeat(256))).toBe(true)
+    expect(isValidBrowserSessionId('a'.repeat(257))).toBe(false)
+
+    const longDraft = `new-session:/${'segment/'.repeat(50)}repo`
+    expect(longDraft.length).toBeGreaterThan(256)
+    expect(isValidBrowserSessionId(longDraft)).toBe(true)
+    expect(isValidBrowserSessionId(`new-session:${'x'.repeat(4_084)}`)).toBe(true)
+    expect(isValidBrowserSessionId(`new-session:${'x'.repeat(4_085)}`)).toBe(false)
+
+    for (const bad of ['', null, undefined, 123, 'new-session:/bad\0path', 's\0id']) {
+      expect(isValidBrowserSessionId(bad)).toBe(false)
     }
   })
 })

@@ -13,12 +13,14 @@ import {
   canonicalBrowserUrl,
   canonicalExternalBrowserName,
   desktopViewportFor,
+  DRAFT_BROWSER_PREFIX,
   extensionInstanceMatchesBrowser,
   filterRemainingInstalledBrowsers,
   fitPageViewport,
   fitViewport,
   inferExternalBrowserIdFromName,
   isAgentOwnedBrowserTab,
+  isDraftBrowserSession,
   isFixedFrameViewport,
   isGenericChromeBrowserName,
   isUsableBrowserFrame,
@@ -28,6 +30,7 @@ import {
   PAGE_SIZES,
   pageSizeOf,
   parseSessionBrowserTabs,
+  reconcileDraftBrowserSessions,
   resolveExtensionBrowserIdentity,
   sameBrowserUrl,
   samePageSize,
@@ -686,5 +689,33 @@ describe('isAgentOwnedBrowserTab 与页面尺寸禁用态文案 (#4708)', () => 
       expect(locale.advanced.proxy.browserOverriddenCustomNote).toContain('<link>')
       expect(locale.agentSettings.warning.browserProxy.trim().length).toBeGreaterThan(0)
     }
+  })
+
+  it('identifies draft browser context keys and reconciles active vs stale drafts (#4907)', () => {
+    const draftA = `${DRAFT_BROWSER_PREFIX}/Users/dev/project-a`
+    const draftB = `${DRAFT_BROWSER_PREFIX}/Users/dev/project-b`
+    const remoteDraft = `${DRAFT_BROWSER_PREFIX}kettu-host:0123456789abcdef0123456789abcdef:/srv/app`
+
+    expect(isDraftBrowserSession(draftA)).toBe(true)
+    expect(isDraftBrowserSession(remoteDraft)).toBe(true)
+    expect(isDraftBrowserSession(DRAFT_BROWSER_PREFIX)).toBe(false)
+    expect(isDraftBrowserSession('')).toBe(false)
+    expect(isDraftBrowserSession('s_01abc')).toBe(false)
+    expect(isDraftBrowserSession('task:t1')).toBe(false)
+    expect(isDraftBrowserSession('bot:b1')).toBe(false)
+
+    // Leaving project-a while project-b remains active marks only project-a as stale.
+    expect(
+      reconcileDraftBrowserSessions([draftA, draftB, 's_persisted'], [draftB, draftB, 'ignored']),
+    ).toEqual({
+      active: [draftB],
+      stale: [draftA],
+    })
+
+    // Leaving all draft screens marks every tracked draft as stale so resources are reclaimed.
+    expect(reconcileDraftBrowserSessions([draftB, draftA], [])).toEqual({
+      active: [],
+      stale: [draftA, draftB],
+    })
   })
 })

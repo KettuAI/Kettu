@@ -509,6 +509,7 @@ const api: KettuApi = {
     takeOver: (id) => invoke('browser:take-over', id),
     handBack: (id) => invoke('browser:hand-back', id),
     releaseTakeover: (id) => invoke('browser:release-takeover', id),
+    transfer: (from, to, projectPath = null) => invoke('browser:transfer', from, to, projectPath),
     answerAsk: (id, outcome) => invoke('browser:answer-ask', id, outcome),
     answerOrigin: (id, requestId, decision) =>
       invoke('browser:answer-origin', id, requestId, decision),

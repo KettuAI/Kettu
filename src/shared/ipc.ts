@@ -834,6 +834,11 @@ export interface IpcInvokeContract {
   'browser:hand-back': { args: [sessionId: string]; result: void }
   /** Release takeover when the user closes the browser panel while holding the tab. */
   'browser:release-takeover': { args: [sessionId: string]; result: void }
+  /** Atomically transfers a draft New session browser context onto a newly created session. */
+  'browser:transfer': {
+    args: [fromSessionId: string, toSessionId: string, projectPath: string | null]
+    result: boolean
+  }
   /** Done or Skip on a step the agent asked the user to do on the page. */
   'browser:answer-ask': { args: [sessionId: string, outcome: ControlOutcome]; result: void }
   /** The pane's bar or the thread's card: what the user answered a new site's request. */
@@ -1679,6 +1684,12 @@ export interface KettuApi {
     handBack(sessionId: string): Promise<void>
     /** Release takeover when the user closes the browser panel while holding the tab. */
     releaseTakeover(sessionId: string): Promise<void>
+    /** Atomically transfers a draft New session browser context onto a newly created session. */
+    transfer(
+      fromSessionId: string,
+      toSessionId: string,
+      projectPath?: string | null,
+    ): Promise<boolean>
     /** Done or Skip on a step the agent asked the user to do on the page. */
     answerAsk(sessionId: string, outcome: ControlOutcome): Promise<void>
     /** The pane's bar or the thread's card: what the user answered a new site's request. */

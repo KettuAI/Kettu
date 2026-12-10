@@ -85,6 +85,7 @@ import {
   PluginItem,
   ProjectSessionMentionItem,
 } from './mention-popover'
+import { newSessionPanel } from '@renderer/stores/view'
 import { useMentionBrowserTabs, type BrowserTabMentionRow } from './mention-surfaces'
 import {
   disambiguateMentionDirs,
@@ -498,7 +499,7 @@ export function PromptBox({
   const showEmptySessionsNote =
     inBotChat && !fileBrowseMode && mention?.query === '' && projectSessionRows.length === 0
   const browserTabs = useMentionBrowserTabs(
-    box.sessionId,
+    box.sessionId ?? (!box.noProject && projectPath ? newSessionPanel(projectPath) : null),
     shown && !fileBrowseMode ? mention!.query : null,
   )
   const plugins = usePluginMentions(hostId, shown && !fileBrowseMode ? mention!.query : null)

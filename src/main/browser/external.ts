@@ -1476,6 +1476,58 @@ export class ExternalBrowserManager {
     this.syncExtensionStates()
   }
 
+  /**
+   * Re-keys a draft session's external browser mode and shared/owned tabs onto a newly created
+   * persisted session without detaching live targets or losing Chrome tab bindings.
+   */
+  transferSession(fromSessionId: string, toSessionId: string): boolean {
+    if (fromSessionId === toSessionId) return false
+    const session = this.sessions.get(fromSessionId)
+    const mode = this.sessionModes.get(fromSessionId)
+    if (!session && mode === undefined) return false
+
+    const hadIdleTimer = session?.idleTimer !== null && session?.idleTimer !== undefined
+    this.clearIdleTimer(fromSessionId)
+    if (this.sessions.has(toSessionId) || this.sessionModes.has(toSessionId)) {
+      this.forget(toSessionId)
+    }
+
+    this.sessionModes.delete(fromSessionId)
+    if (mode !== undefined) {
+      this.sessionModes.set(toSessionId, mode)
+    }
+
+    if (session) {
+      this.sessions.delete(fromSessionId)
+      this.sessions.set(toSessionId, {
+        ...session,
+        sessionId: toSessionId,
+        idleTimer: null,
+      })
+      if (hadIdleTimer) this.scheduleIdleDetach(toSessionId)
+    }
+
+    if (this.activeExtensionSessionId === fromSessionId) {
+      this.activeExtensionSessionId = toSessionId
+    }
+    if (this.focusedSession?.sessionId === fromSessionId) {
+      this.focusedSession = { ...this.focusedSession, sessionId: toSessionId }
+    }
+
+    this.deps.onSessionState(this.sessionState(toSessionId))
+    this.syncExtensionStates()
+    return true
+  }
+
+  /** Releases external browser tracking for sessions or draft keys no longer in the renderer list. */
+  setSessions(sessionIds: readonly string[]): void {
+    const live = new Set(sessionIds)
+    const tracked = new Set<string>([...this.sessions.keys(), ...this.sessionModes.keys()])
+    for (const sessionId of tracked) {
+      if (!live.has(sessionId)) this.forget(sessionId)
+    }
+  }
+
   /** Builds the renderer state snapshot for `sessionId`. */
   sessionState(sessionId: string): ExternalBrowserSessionState {
     const engine = this.engineOf(sessionId)
