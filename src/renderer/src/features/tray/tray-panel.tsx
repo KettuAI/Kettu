@@ -262,23 +262,37 @@ function TrayPanel({ api, controller }: { api: TrayPanelApi; controller: TrayCon
 }
 
 function TipPopover({ tip }: { tip: TipState }) {
-  const width = 232
-  const left = Math.max(
-    8,
-    Math.min(340 - width - 8, tip.anchor.left + tip.anchor.width / 2 - width / 2),
-  )
-  const above = tip.anchor.top > 92
-  const top = above ? tip.anchor.top - 8 : tip.anchor.bottom + 8
+  const ref = useRef<HTMLDivElement | null>(null)
+
+  useLayoutEffect(() => {
+    const el = ref.current
+    if (!el) return
+    const margin = 8
+    const panelWidth = document.documentElement.clientWidth || 340
+    const panelHeight = document.documentElement.clientHeight || 0
+    el.style.left = '0px'
+    el.style.top = '0px'
+    el.style.transform = ''
+    const { width, height } = el.getBoundingClientRect()
+    const left = Math.max(
+      margin,
+      Math.min(panelWidth - width - margin, tip.anchor.left + tip.anchor.width / 2 - width / 2),
+    )
+    const spaceAbove = tip.anchor.top - margin
+    const spaceBelow = panelHeight > 0 ? panelHeight - tip.anchor.bottom - margin : Infinity
+    const above = spaceAbove >= height + margin || (spaceAbove > spaceBelow && tip.anchor.top > 92)
+    const top = above
+      ? Math.max(margin + height, tip.anchor.top - margin)
+      : panelHeight > 0
+        ? Math.min(Math.max(margin, panelHeight - height - margin), tip.anchor.bottom + margin)
+        : tip.anchor.bottom + margin
+    el.style.left = `${left}px`
+    el.style.top = `${top}px`
+    el.style.transform = above ? 'translateY(-100%)' : ''
+  }, [tip])
+
   return (
-    <div
-      role="tooltip"
-      className="tray-tip"
-      style={{
-        left,
-        top,
-        transform: above ? 'translateY(-100%)' : undefined,
-      }}
-    >
+    <div ref={ref} role="tooltip" className="tray-tip">
       {tip.content}
     </div>
   )

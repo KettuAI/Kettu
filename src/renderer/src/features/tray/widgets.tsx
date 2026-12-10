@@ -42,6 +42,7 @@ import {
   amountText,
   clockTime,
   compactTokens,
+  compactWindowLabel,
   hourBucketLabel,
   untilText,
   usdText,
@@ -1030,7 +1031,7 @@ function AccountCell({
             <span className={cx('tabular', PERCENT_CLASS[top.level])}>
               {percentText(top.percent, view)}
             </span>
-            <span className="tray-limit-win">{windowLabel(top.limit)}</span>
+            <span className="tray-limit-win">{compactWindowLabel(top.limit)}</span>
           </span>
         )}
       </span>
@@ -1084,9 +1085,7 @@ function AccountBarRow({
             </span>
           ) : (
             <>
-              <span className="tray-limit-win" style={{ marginLeft: 0 }}>
-                {windowLabel(top.limit)}
-              </span>
+              <span className="tray-limit-win">{compactWindowLabel(top.limit)}</span>
               <span className={cx('tray-mono', PERCENT_CLASS[top.level])}>
                 {percentText(top.percent, view)}
               </span>
@@ -1284,7 +1283,7 @@ function PlanLimitsWidget({
                   className="tray-limit-stat"
                   style={{ color: 'var(--tray-accent)', fontWeight: 560 }}
                 >
-                  {t('limits.seeUsage')}
+                  <span>{t('limits.seeUsage')}</span>
                 </span>
               </span>
             </button>

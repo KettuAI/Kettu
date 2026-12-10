@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import type { PlanLimit } from './agent-host'
+import enTray from './locales/en/tray.json'
+import zhTray from './locales/zh-CN/tray.json'
 import {
+  compactLimitScope,
+  formatCompactWindowLabel,
   formatExhaustedSecondaryPools,
   holdingLimit,
   isLimitExhausted,
@@ -9,7 +13,9 @@ import {
   shortLimitScope,
   shownPercent,
   summarizeAgentPlanLimits,
+  type CompactWindowTextCatalog,
   type PlanPoolTextCatalog,
+  type WindowKind,
 } from './plan-limits'
 import type { ConfigOption } from './thread'
 
@@ -432,5 +438,119 @@ describe('shownPercent', () => {
     expect(shownPercent(92, 'left')).toBe(8)
     expect(shownPercent(100, 'left')).toBe(0)
     expect(shownPercent(105, 'left')).toBe(0)
+  })
+})
+
+function makeTrayCompactCatalog(
+  bundle: Pick<typeof enTray, 'window' | 'windowCompact'>,
+): CompactWindowTextCatalog {
+  const fill = (template: string, count: number | null): string =>
+    count === null ? template : template.replace('{{count}}', String(count))
+  return {
+    windowName: (kind, count) => fill(bundle.window[kind], count),
+    compactWindowName: (kind, count) => fill(bundle.windowCompact[kind], count),
+    compactScoped: (window, scope) =>
+      bundle.windowCompact.scoped.replace('{{window}}', window).replace('{{scope}}', scope),
+  }
+}
+
+describe('compactLimitScope and formatCompactWindowLabel', () => {
+  const enCatalog = makeTrayCompactCatalog(enTray)
+  const zhCatalog = makeTrayCompactCatalog(zhTray)
+
+  it('strips Models suffix and compacts standalone "and" to "/" without mangling words', () => {
+    expect(
+      compactLimitScope({ window: 'five_hour_gemini_models', label: '5-hour · Gemini Models' }),
+    ).toBe('Gemini')
+    expect(
+      compactLimitScope({
+        window: 'seven_day_claude_and_gpt_models',
+        label: 'Weekly · Claude and GPT models',
+      }),
+    ).toBe('Claude/GPT')
+    expect(
+      compactLimitScope({ window: 'seven_day_command_r', label: 'Weekly · Command R Models' }),
+    ).toBe('Command R')
+    expect(compactLimitScope({ window: 'seven_day', label: 'Weekly' })).toBeNull()
+  })
+
+  it('formats scoped Antigravity, Claude, and Codex windows with compact prefixes', () => {
+    const geminiWeekly = { window: 'seven_day_gemini_models', label: 'Weekly · Gemini Models' }
+    const geminiFiveHour = { window: 'five_hour_gemini_models', label: '5-hour · Gemini Models' }
+    const claudeGptWeekly = {
+      window: 'seven_day_claude_and_gpt_models',
+      label: 'Weekly · Claude and GPT models',
+    }
+    const opusWeekly = { window: 'seven_day_opus', label: 'Weekly · Opus' }
+    const codexSpark = {
+      window: 'gpt_5_3_codex_spark_five_hour',
+      label: '5-hour · GPT-5.3-Codex-Spark',
+    }
+    const countedScoped = { window: 'spark_3_day', label: '3-day · Spark' }
+
+    expect(formatCompactWindowLabel(geminiWeekly, zhCatalog)).toBe('周·Gemini')
+    expect(formatCompactWindowLabel(geminiWeekly, enCatalog)).toBe('7d·Gemini')
+    expect(formatCompactWindowLabel(geminiFiveHour, zhCatalog)).toBe('5h·Gemini')
+    expect(formatCompactWindowLabel(geminiFiveHour, enCatalog)).toBe('5h·Gemini')
+    expect(formatCompactWindowLabel(claudeGptWeekly, zhCatalog)).toBe('周·Claude/GPT')
+    expect(formatCompactWindowLabel(claudeGptWeekly, enCatalog)).toBe('7d·Claude/GPT')
+    expect(formatCompactWindowLabel(opusWeekly, zhCatalog)).toBe('周·Opus')
+    expect(formatCompactWindowLabel(opusWeekly, enCatalog)).toBe('7d·Opus')
+    expect(formatCompactWindowLabel(codexSpark, zhCatalog)).toBe('5h·GPT-5.3-Codex-Spark')
+    expect(formatCompactWindowLabel(countedScoped, zhCatalog)).toBe('3d·Spark')
+    expect(formatCompactWindowLabel(countedScoped, enCatalog)).toBe('3d·Spark')
+  })
+
+  it('keeps full window names for unscoped limits and compacts provider-prefixed or unknown limits', () => {
+    expect(formatCompactWindowLabel({ window: 'five_hour', label: '5-hour' }, zhCatalog)).toBe(
+      '5 小时',
+    )
+    expect(formatCompactWindowLabel({ window: 'seven_day', label: 'Weekly' }, zhCatalog)).toBe(
+      '每周',
+    )
+    expect(formatCompactWindowLabel({ window: 'five_hour', label: '5-hour' }, enCatalog)).toBe(
+      '5-hour',
+    )
+    expect(formatCompactWindowLabel({ window: 'seven_day', label: 'Weekly' }, enCatalog)).toBe(
+      'Weekly',
+    )
+    expect(
+      formatCompactWindowLabel({ window: 'kimi:five_hour', label: 'Kimi · 5-hour' }, zhCatalog),
+    ).toBe('Kimi·5h')
+    expect(
+      formatCompactWindowLabel(
+        { window: 'opencode:seven_day_opus', label: 'OpenCode · Weekly · Opus' },
+        zhCatalog,
+      ),
+    ).toBe('OpenCode·周·Opus')
+    expect(
+      formatCompactWindowLabel({ window: 'vendor_custom', label: 'Custom Quota' }, enCatalog),
+    ).toBe('Custom Quota')
+  })
+
+  it('defines compact labels for every WindowKind in both tray locales', () => {
+    const kinds: WindowKind[] = [
+      'five_hour',
+      'seven_day',
+      'daily',
+      'monthly',
+      'annual',
+      'minutes',
+      'hours',
+      'days',
+      'overage',
+      'auto',
+      'other_models',
+      'on_demand',
+      'budget',
+      'tool_calls',
+      'tokens',
+      'usage',
+      'unlimited',
+    ]
+    for (const kind of kinds) {
+      expect(enTray.windowCompact[kind].length).toBeGreaterThan(0)
+      expect(zhTray.windowCompact[kind].length).toBeGreaterThan(0)
+    }
   })
 })
