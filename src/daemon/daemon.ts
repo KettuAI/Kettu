@@ -85,6 +85,7 @@ import {
   type DaemonStatus,
   type DirectReport,
   type TerminalReport,
+  type WebAdminReport,
 } from './control'
 import { detectServiceCgroupProcesses, mergeBusyTerminals } from './cgroup-processes'
 import { isUnavailable, type HostTimings } from './forked-host'
@@ -106,6 +107,7 @@ import { keyPath } from './paths'
 import { clearReports, daemonReport, reportsFolder, submitBundle } from './problem-report'
 import { DaemonUpdater } from './remote-updater'
 import { readSshPort, writeSshPort } from './ssh-port'
+import { createStorageCleanupService } from '../main/storage-cleanup'
 
 const log = createLogger('daemon')
 
@@ -114,6 +116,27 @@ export const SERVICE_ENV = 'KETTU_DAEMON_SERVICE'
 
 /** Names the direct connections' port at every start, in place of the one picked on the first. */
 export const DIRECT_PORT_ENV = 'KETTU_DIRECT_PORT'
+
+/** Opts in to letting paired web clients manage relays, discovery, and device pairing at start. */
+export const WEB_REMOTE_ADMIN_ENV = 'KETTU_WEB_REMOTE_ADMIN'
+
+/** Parses a boolean daemon environment variable (`1`/`true`/`yes`/`on` or `0`/`false`/`no`/`off`). */
+export function parseWebAdminEnv(raw: string): boolean | null {
+  switch (raw.trim().toLowerCase()) {
+    case '1':
+    case 'true':
+    case 'yes':
+    case 'on':
+      return true
+    case '0':
+    case 'false':
+    case 'no':
+    case 'off':
+      return false
+    default:
+      return null
+  }
+}
 
 /** How long `kettu verbose on` keeps the detailed records on, as the app's switch. */
 const VERBOSE_MS = 24 * 60 * 60 * 1000
@@ -393,6 +416,15 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       changeSettings({ remote: { direct: { web: enabled } } })
       return directReport()
     },
+    'web-admin.get': async () => {
+      starting()
+      return webAdminReport()
+    },
+    'web-admin.set': async ({ enabled }) => {
+      starting()
+      changeSettings({ remote: { webRemoteAdmin: enabled } })
+      return webAdminReport()
+    },
     'terminal.get': async () => {
       starting()
       return terminalReport()
@@ -527,6 +559,15 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         log.error(`${DIRECT_PORT_ENV} must be a port from 1024 to 65535; it is ignored`)
       } else if (port !== settings.get().remote.direct.port) {
         settings.update({ remote: { direct: { port } } })
+      }
+    }
+    const wantedWebAdmin = options.env[WEB_REMOTE_ADMIN_ENV]?.trim()
+    if (wantedWebAdmin) {
+      const enabled = parseWebAdminEnv(wantedWebAdmin)
+      if (enabled === null) {
+        log.error(`${WEB_REMOTE_ADMIN_ENV} must be on/off or 1/0; it is ignored`)
+      } else if (enabled !== settings.get().remote.webRemoteAdmin) {
+        settings.update({ remote: { webRemoteAdmin: enabled } })
       }
     }
     sshPort = await readSshPort(options.dataPath)
@@ -1020,6 +1061,38 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     busyWork: (timeoutMs) => collectBusyWork(timeoutMs),
     onChanged: (next) => admin?.updatesChanged(next),
   })
+  const daemonVersionsDir =
+    path.basename(path.dirname(options.bundleDir)) === 'versions'
+      ? path.dirname(options.bundleDir)
+      : null
+  const storageCleanup = createStorageCleanupService({
+    userDataPath: options.dataPath,
+    logsDir: () => logFolder(),
+    platform: process.platform,
+    currentVersion: options.version,
+    updaterCacheDir: null,
+    dmgFolder: null,
+    daemonTmpDir: os.tmpdir(),
+    daemonVersionsDir,
+    isUpdateBusy: () => {
+      const status = updater.getStatus()
+      return (
+        status.state.kind === 'downloading' ||
+        status.state.kind === 'ready' ||
+        status.state.kind === 'moving' ||
+        status.phase === 'accepted' ||
+        status.phase === 'downloading' ||
+        status.phase === 'ready' ||
+        status.phase === 'moving' ||
+        status.phase === 'awaiting_confirmation' ||
+        status.phase === 'waiting_for_idle' ||
+        status.phase === 'awaiting_host_confirmation' ||
+        status.phase === 'restarting'
+      )
+    },
+    rebuildSearchIndex: () => running.rebuildSearchIndex(),
+    log: createLogger('storage-cleanup'),
+  })
   admin = await startDaemonAdmin({
     dataPath: options.dataPath,
     version: options.version,
@@ -1064,6 +1137,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         if (folder) await clearDaemonVerboseRecords(folder)
       },
     },
+    storage: storageCleanup,
   })
   let verboseTimer: NodeJS.Timeout | null = null
   /** Applies the detailed records setting to the daemon and its agent host, until it ends. */
@@ -1146,12 +1220,22 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       connectedDevices: hosts?.connectedDevices() ?? null,
       direct: hosts?.directStatus() ?? null,
       debug: debugPorts ? { inspectors: debugPorts.status().inspectors, file: debugFile() } : null,
-      ...(hosts ? { relay: hosts.relayReport(), remoteHosts: hosts.remoteHostsSummary() } : {}),
+      ...(hosts
+        ? {
+            relay: hosts.relayReport(),
+            webRemoteAdmin: settings.get().remote.webRemoteAdmin,
+            remoteHosts: hosts.remoteHostsSummary(),
+          }
+        : {}),
     }
   }
 
   function terminalReport(): TerminalReport {
     return { allowed: true }
+  }
+
+  function webAdminReport(): WebAdminReport {
+    return { enabled: settings.get().remote.webRemoteAdmin }
   }
 
   function directReport(): DirectReport {

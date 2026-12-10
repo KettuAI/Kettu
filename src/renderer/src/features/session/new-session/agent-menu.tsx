@@ -6,8 +6,10 @@ import {
   useMemo,
   useRef,
   useState,
+  type ReactElement,
   type ReactNode,
 } from 'react'
+import { Combobox as ComboboxPrimitive } from '@base-ui/react/combobox'
 import { ArrowRight01Icon, Search01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
@@ -133,6 +135,8 @@ export function AgentMenu({
   label: buttonLabel,
   only,
   action = null,
+  trigger,
+  align = 'end',
 }: {
   agentId: AgentId | null
   onChoose: (agentId: AgentId, model: string | null) => void
@@ -146,6 +150,10 @@ export function AgentMenu({
   only?: (status: AgentStatus) => boolean
   /** An action under the list that answers for the menu, such as going back to Auto. */
   action?: { label: string; icon: ReactNode; onSelect: () => void } | null
+  /** Optional custom trigger button rendered directly via Base UI Combobox.Trigger. */
+  trigger?: ReactElement
+  /** Horizontal alignment of the popup relative to the trigger. */
+  align?: 'start' | 'center' | 'end'
   /** Opens as it mounts, for a menu another control opened in its place. */
   defaultOpen?: boolean
   /** It closed, chosen or not, for Base UI's reason, or none when it closed itself. */
@@ -385,7 +393,9 @@ export function AgentMenu({
         itemToStringLabel={label}
         autoHighlight
       >
-        {modelOnly ? (
+        {trigger ? (
+          <ComboboxPrimitive.Trigger render={trigger} />
+        ) : modelOnly ? (
           <ComboboxTrigger
             render={
               <Button
@@ -426,7 +436,7 @@ export function AgentMenu({
             />
           </ComboboxTrigger>
         )}
-        <ComboboxContent align="end" sideOffset={6} className="flex flex-col">
+        <ComboboxContent align={align} sideOffset={6} className="flex flex-col">
           <ComboboxInput
             showTrigger={false}
             placeholder={t(

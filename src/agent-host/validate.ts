@@ -5,6 +5,7 @@ import type { McpImportChoice } from '@shared/mcp-discovery'
 import { START_MODE_CHARS } from '@shared/agents'
 import {
   isPinnedSessionSortMode,
+  isSessionPinScope,
   isSessionSortMode,
   MAX_PINNED_MODELS,
   MAX_PINNED_PROJECT_ORDER,
@@ -15,6 +16,7 @@ import {
   type HostMethod,
   type HostParams,
   type PinnedSessionSortMode,
+  type SessionPinScope,
 } from '@shared/agent-host'
 import { MAX_TERMINAL_COMMAND, replyCommandProblem } from '@shared/terminal-agent'
 import { COMMENT_CHARS, THREAD_ID, type CommentAnchor } from '@shared/artifact-comments'
@@ -155,6 +157,8 @@ import {
 import type { Platform } from '@shared/platform'
 import { REPORT_ERROR_MAX, REPORT_ORIGINS, type ReportOrigin } from '@shared/report'
 import {
+  MAX_WORKFLOW_DURATION_MINUTES,
+  MAX_WORKFLOW_ROUNDS,
   MAX_WORKFLOW_STEPS,
   PICK_REASON_CHARS,
   WORKFLOW_FILE_BYTES,
@@ -914,6 +918,25 @@ function optionalTaskStepModelPolicy(o: Fields): TaskStepModelPolicy | undefined
   throw invalidParams('stepModel must be { mode: "auto" } or { mode: "locked", pick }')
 }
 
+function optionalCircuitCap(o: Fields, key: string, max: number): number | null | undefined {
+  const value = o[key]
+  if (value === undefined) return undefined
+  if (value === null) return null
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > max) {
+    throw invalidParams(`${key} must be an integer between 1 and ${max}, or null`)
+  }
+  return value
+}
+
+function optionalPositiveCap(o: Fields, key: string, max: number): number | undefined {
+  const value = o[key]
+  if (value === undefined) return undefined
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > max) {
+    throw invalidParams(`${key} must be an integer between 1 and ${max}`)
+  }
+  return value
+}
+
 function taskStart(value: unknown, platform: Platform): HostParams<'tasks.start'> {
   const o = fields(value)
   const pace = o.pace === undefined ? 'balanced' : o.pace
@@ -926,6 +949,12 @@ function taskStart(value: unknown, platform: Platform): HostParams<'tasks.start'
   const language = optionalLanguageTag(o)
   const autoAgent = optionalFlag(o, 'autoAgent')
   const ignorePlanLimits = optionalFlag(o, 'ignorePlanLimits')
+  const maxRounds = optionalCircuitCap(o, 'maxRounds', MAX_WORKFLOW_ROUNDS)
+  const maxDurationMinutes = optionalCircuitCap(
+    o,
+    'maxDurationMinutes',
+    MAX_WORKFLOW_DURATION_MINUTES,
+  )
   return {
     projectPath: absolutePath(o, 'projectPath', platform),
     workflowId: workflowId(o),
@@ -939,6 +968,8 @@ function taskStart(value: unknown, platform: Platform): HostParams<'tasks.start'
     ...(permissionMode === undefined ? {} : { permissionMode }),
     ...(stepModel === undefined ? {} : { stepModel }),
     ...(ignorePlanLimits === undefined ? {} : { ignorePlanLimits }),
+    ...(maxRounds === undefined ? {} : { maxRounds }),
+    ...(maxDurationMinutes === undefined ? {} : { maxDurationMinutes }),
     ...(o.pins === undefined ? {} : { pins: stepPicks(o.pins) }),
     ...(o.worktree === undefined ? {} : { worktree: worktreeRequest(o.worktree, platform) }),
     ...(from ? { from } : {}),
@@ -954,6 +985,7 @@ const SUGGESTION_ANSWERS: ReadonlySet<unknown> = new Set([
   'reconsider',
   'save',
   'not_save',
+  'revoke',
 ])
 
 function suggestionId(o: Fields): string {
@@ -965,18 +997,30 @@ function suggestionId(o: Fields): string {
 function answerSuggestion(value: unknown): HostParams<'workflows.answerSuggestion'> {
   const o = fields(value)
   if (!SUGGESTION_ANSWERS.has(o.answer)) {
-    throw invalidParams('answer must be start, decline, another, reconsider, save or not_save')
+    throw invalidParams(
+      'answer must be start, decline, another, reconsider, save, not_save or revoke',
+    )
   }
+  const reason = optionalNote(o, 'reason', PICK_REASON_CHARS)
   const permissionMode = optionalWorkflowPermissionMode(o)
   const stepModel = optionalTaskStepModelPolicy(o)
+  const maxRounds = optionalCircuitCap(o, 'maxRounds', MAX_WORKFLOW_ROUNDS)
+  const maxDurationMinutes = optionalCircuitCap(
+    o,
+    'maxDurationMinutes',
+    MAX_WORKFLOW_DURATION_MINUTES,
+  )
   const language = optionalLanguageTag(o)
   return {
     id: suggestionId(o),
     answer: o.answer as HostParams<'workflows.answerSuggestion'>['answer'],
+    ...(reason === undefined ? {} : { reason }),
     ...(o.agentId === undefined ? {} : { agentId: agentId(o) }),
     ...(o.options === undefined ? {} : { options: configValues(o.options) }),
     ...(permissionMode === undefined ? {} : { permissionMode }),
     ...(stepModel === undefined ? {} : { stepModel }),
+    ...(maxRounds === undefined ? {} : { maxRounds }),
+    ...(maxDurationMinutes === undefined ? {} : { maxDurationMinutes }),
     ...(language === undefined ? {} : { language }),
   }
 }
@@ -1612,7 +1656,9 @@ function botChanges(value: unknown): BotChanges {
     changes.avatar = avatar
   }
   if (o.agentId !== undefined) changes.agentId = agentId(o)
-  if (o.chatLevel !== undefined) changes.chatLevel = grantLevel(o.chatLevel)
+  if (o.chatLevel !== undefined) {
+    changes.chatLevel = o.chatLevel === null ? null : grantLevel(o.chatLevel)
+  }
   if (o.model !== undefined) {
     changes.model = o.model === null ? null : string(o, 'model', 200)
   }
@@ -2479,6 +2525,7 @@ export function createValidators(platform: Platform): Validators {
       return { folder: absolutePath(o, 'folder', platform) }
     },
     'agents.logout': agent,
+    'agents.clearCredentials': agent,
     'agents.providerAction': (params) => {
       const o = fields(params)
       const providerId = string(o, 'providerId', ID_CHARS)
@@ -3380,6 +3427,7 @@ export function createValidators(platform: Platform): Validators {
         settings: worktreeSettings(o.settings, platform),
       }
     },
+    'projects.mcp': folder,
     'paths.complete': (params) => {
       const value = string(fields(params), 'path', PATH_CHARS)
       if (value.includes('\0')) throw invalidParams('path contains a NUL character')
@@ -3665,7 +3713,27 @@ export function createValidators(platform: Platform): Validators {
         ...(beforeOffset !== undefined ? { beforeOffset } : {}),
       }
     },
-    'sessions.retry': session,
+    'sessions.retry': (params) => {
+      const o = fields(params)
+      if (o.switchAgent === undefined) return { sessionId: sessionId(o) }
+      const sw = fields(o.switchAgent)
+      if (sw.summarize !== undefined && typeof sw.summarize !== 'boolean') {
+        throw invalidParams('switchAgent.summarize must be a boolean')
+      }
+      const options = sw.options === undefined ? undefined : configValues(sw.options)
+      const provider = validateOptionalSessionProvider(sw.provider)
+      const language = optionalLanguageTag(sw)
+      return {
+        sessionId: sessionId(o),
+        switchAgent: {
+          agentId: agentId(sw),
+          ...(options !== undefined ? { options } : {}),
+          ...(provider !== undefined ? { provider } : {}),
+          ...(sw.summarize === true ? { summarize: true } : {}),
+          ...(language !== undefined ? { language } : {}),
+        },
+      }
+    },
     'sessions.cancelContinue': session,
     'sessions.resumeInterrupted': session,
     'sessions.dismissInterrupted': session,
@@ -3745,13 +3813,20 @@ export function createValidators(platform: Platform): Validators {
       const question = string(o, 'question', SIDE_QUESTION_CHARS)
       if (question.trim() === '') throw invalidParams('question must not be blank')
       const quote = optionalString(o, 'quote', SIDE_QUOTE_CHARS)
+      const mode = o.mode
+      if (mode !== undefined && mode !== 'queue' && mode !== 'steer') {
+        throw invalidParams('mode must be "queue" or "steer"')
+      }
       return {
         sessionId: sessionId(o),
         question,
         ...(quote === undefined ? {} : { quote }),
         ...(o.agentId === undefined ? {} : { agentId: agentId(o) }),
+        ...(mode === undefined ? {} : { mode }),
       }
     },
+    'sessions.sideUnqueue': queueItem,
+    'sessions.sideSteer': queueItem,
     'sessions.sideStop': session,
     'sessions.sideClear': (params) => {
       const o = fields(params)
@@ -4101,7 +4176,19 @@ export function createValidators(platform: Platform): Validators {
     'sessions.close': session,
     'sessions.pin': (params) => {
       const o = fields(params)
-      return { sessionId: sessionId(o), pinned: flag(o, 'pinned') }
+      const pinned = flag(o, 'pinned')
+      let scope: SessionPinScope | undefined
+      if (o.scope !== undefined) {
+        if (!isSessionPinScope(o.scope)) {
+          throw invalidParams('scope must be global or project')
+        }
+        scope = o.scope
+      }
+      return {
+        sessionId: sessionId(o),
+        pinned,
+        ...(scope === undefined ? {} : { scope }),
+      }
     },
     'sessions.archive': (params) => {
       const o = fields(params)
@@ -4814,6 +4901,24 @@ export function createValidators(platform: Platform): Validators {
       const o = fields(params)
       return { taskId: taskId(o), stepId: stepId(o) }
     },
+    'tasks.extendCircuitBreaker': (params) => {
+      const o = fields(params)
+      const addRounds = optionalPositiveCap(o, 'addRounds', MAX_WORKFLOW_ROUNDS)
+      const addDurationMinutes = optionalPositiveCap(
+        o,
+        'addDurationMinutes',
+        MAX_WORKFLOW_DURATION_MINUTES,
+      )
+      const unlimited = optionalFlag(o, 'unlimited')
+      const note = optionalNote(o, 'note', TASK_NOTE_CHARS)
+      return {
+        taskId: taskId(o),
+        ...(addRounds === undefined ? {} : { addRounds }),
+        ...(addDurationMinutes === undefined ? {} : { addDurationMinutes }),
+        ...(unlimited === undefined ? {} : { unlimited }),
+        ...(note === undefined ? {} : { note }),
+      }
+    },
     'tasks.ignorePlanLimits': (params) => {
       const o = fields(params)
       const step = o.stepId === undefined ? undefined : stepId(o)
@@ -5147,11 +5252,13 @@ export function createValidators(platform: Platform): Validators {
                   projectPath: absolutePath(source, 'projectPath', platform),
                   path: relativePath(source, 'path', platform),
                 }
-              : {
-                  bytes: bytes(source, 'bytes', ATTACHMENT_BYTES),
-                  mimeType: string(source, 'mimeType', ID_CHARS),
-                  name: string(source, 'name', TEXT_CHARS),
-                },
+              : source.folderPath !== undefined
+                ? { folderPath: absolutePath(source, 'folderPath', platform) }
+                : {
+                    bytes: bytes(source, 'bytes', ATTACHMENT_BYTES),
+                    mimeType: string(source, 'mimeType', ID_CHARS),
+                    name: string(source, 'name', TEXT_CHARS),
+                  },
         thumb: thumbnail(o),
       }
     },
@@ -5774,6 +5881,14 @@ export function createValidators(platform: Platform): Validators {
         decision: o.decision,
       }
     },
+    'sessions.allowProjectConfig': (params) => ({ sessionId: sessionId(fields(params)) }),
+    'projectConfig.consents': none,
+    'projectConfig.allow': (params) => ({
+      folder: absolutePath(fields(params), 'folder', platform),
+    }),
+    'projectConfig.reset': (params) => ({
+      folder: absolutePath(fields(params), 'folder', platform),
+    }),
     'sessions.answerReport': (params) => {
       const o = fields(params)
       const outcome = fields(o.outcome)

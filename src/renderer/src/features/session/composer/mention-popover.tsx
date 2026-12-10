@@ -1,3 +1,4 @@
+import { Fragment } from 'react'
 import {
   ArrowLeft01Icon,
   ArrowRight01Icon,
@@ -9,6 +10,11 @@ import {
 import type { DelegateTargetAgent } from '@shared/agent-host'
 import { isFullAccessMode } from '@shared/agents'
 import type { GrantedBotSessionRow } from '@shared/bot-session-mentions'
+import {
+  buildMentionBreadcrumbs,
+  relativeMentionDir,
+  type MentionBrowseFolder,
+} from '@shared/mention-menu'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { FileTypeIcon } from '@renderer/features/files/file-type-icon'
 import { Glyph } from '@renderer/features/shell/glyph'
@@ -30,6 +36,15 @@ import type { BrowserTabMentionRow } from './mention-surfaces'
 import type { MentionList } from './use-mention-list'
 import type { PluginMentionGroup, PluginRow } from './use-plugin-mentions'
 
+/** Quiet inline keycap used in the popover's bottom navigation hint bar. */
+function MentionKbd({ children }: { children: string }) {
+  return (
+    <kbd className="inline-flex h-4.5 min-w-4.5 shrink-0 items-center justify-center rounded-sm border border-subtle bg-surface px-1 font-sans text-[10px] leading-none font-medium text-secondary">
+      {children}
+    </kbd>
+  )
+}
+
 /** A run of a path, with what the query matched in it in the fox tint. */
 function Runs({ text, offset, positions }: { text: string; offset: number; positions: number[] }) {
   return markedRuns(text, offset, positions).map((run, i) =>
@@ -48,57 +63,143 @@ export function MentionDivider() {
   return <div role="separator" data-mention-divider="" className="my-1 border-t border-subtle" />
 }
 
-/** Header line for the "Reference files" workspace resource section (supporting files & folders). */
+/** Header line (and clickable folder breadcrumb in browse mode) for the "Reference files" section. */
 export function MentionHeading({
   id,
   list,
   hasDuplicates = false,
   browseMode = false,
+  browseFolder = null,
   onBack,
+  onNavigateFolder,
 }: {
   id: string
   list: MentionList
   hasDuplicates?: boolean
   browseMode?: boolean
+  browseFolder?: MentionBrowseFolder | null
   onBack?: () => void
+  onNavigateFolder?: (folder: MentionBrowseFolder | null) => void
 }) {
   const { t } = useTranslation('composer')
   const hasFolder = list.rows.some((row) => row.folder)
   const label = hasDuplicates
     ? t('mentions.referenceFilesDisambiguated')
     : t('mentions.referenceFiles')
+
+  if (browseMode && browseFolder) {
+    const trail = buildMentionBreadcrumbs(browseFolder, 4)
+    return (
+      <div
+        id={id}
+        data-mention-breadcrumb=""
+        className="-mx-1.25 mb-1 flex h-7.5 shrink-0 items-center justify-between gap-2 border-b border-subtle px-2.5 pb-0.5 text-small text-tertiary"
+      >
+        <div className="flex min-w-0 flex-1 items-center gap-1">
+          {onBack && (
+            <button
+              type="button"
+              tabIndex={-1}
+              aria-label={t('mentions.parentFolder')}
+              title={t('mentions.parentFolder')}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={onBack}
+              className="inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-md text-tertiary transition-colors hover:bg-hover hover:text-primary"
+            >
+              <Glyph icon={ArrowLeft01Icon} className="size-3.5" />
+            </button>
+          )}
+          <nav
+            aria-label={t('mentions.folderBreadcrumb')}
+            title={trail.fullPath || undefined}
+            className="flex min-w-0 flex-1 items-center gap-0.5 overflow-hidden font-mono text-hint"
+          >
+            <button
+              type="button"
+              tabIndex={-1}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => onNavigateFolder?.(null)}
+              className="shrink-0 cursor-pointer rounded-sm px-1 py-0.5 font-sans text-small font-medium text-tertiary transition-colors hover:bg-hover hover:text-primary"
+            >
+              {t('mentions.rootFolder')}
+            </button>
+            {trail.elided && (
+              <>
+                <span aria-hidden className="shrink-0 text-tertiary/60 select-none">
+                  /
+                </span>
+                <span aria-hidden className="shrink-0 px-0.5 text-tertiary select-none">
+                  …
+                </span>
+              </>
+            )}
+            {trail.segments.map((crumb) => (
+              <Fragment key={`${crumb.target?.rootPath ?? ''}\0${crumb.target?.path ?? ''}`}>
+                <span aria-hidden className="shrink-0 text-tertiary/60 select-none">
+                  /
+                </span>
+                {crumb.current ? (
+                  <span
+                    aria-current="location"
+                    className="min-w-0 truncate rounded-sm px-1 py-0.5 font-medium text-primary"
+                  >
+                    {crumb.label}
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => onNavigateFolder?.(crumb.target)}
+                    className="max-w-28 min-w-0 shrink cursor-pointer truncate rounded-sm px-1 py-0.5 text-tertiary transition-colors hover:bg-hover hover:text-primary"
+                  >
+                    {crumb.label}
+                  </button>
+                )}
+              </Fragment>
+            ))}
+          </nav>
+        </div>
+      </div>
+    )
+  }
+
   return (
     <div
       id={id}
       className={cn(
         'flex shrink-0 items-center justify-between gap-2 text-small font-medium text-tertiary',
-        browseMode ? '-mx-1.25 mb-1 h-7 border-b border-subtle px-2.5 pb-0.5' : 'h-6.5 px-2',
+        browseMode ? '-mx-1.25 mb-1 h-7.5 border-b border-subtle px-2.5 pb-0.5' : 'h-6.5 px-2',
       )}
     >
       <span className="flex min-w-0 items-center gap-1.5 truncate">
         {browseMode && onBack && (
           <button
             type="button"
+            tabIndex={-1}
             aria-label={t('mentions.browseFilesBack')}
+            title={t('mentions.browseFilesBack')}
             onMouseDown={(event) => event.preventDefault()}
             onClick={onBack}
-            className="inline-flex size-5 shrink-0 items-center justify-center rounded-md text-tertiary transition-colors hover:bg-hover hover:text-primary"
+            className="inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-md text-tertiary transition-colors hover:bg-hover hover:text-primary"
           >
             <Glyph icon={ArrowLeft01Icon} className="size-3.5" />
           </button>
         )}
-        <span className="truncate">{label}</span>
+        <span className={cn('truncate', browseMode && 'text-secondary')}>{label}</span>
         {!browseMode && list.used && list.rows.length > 0 && !hasDuplicates && (
           <span className="shrink-0 text-caption font-normal text-tertiary">
             · {t('mentions.used')}
           </span>
         )}
       </span>
-      <span className="flex shrink-0 items-center gap-2 text-caption font-normal whitespace-nowrap">
-        <span>{t('mentions.keysMove')}</span>
-        <span>{t('mentions.keysInsert')}</span>
-        {hasFolder && <span>{t('mentions.keysFolder')}</span>}
-      </span>
+      {!browseMode && (
+        <span className="flex shrink-0 items-center gap-2 text-caption font-normal whitespace-nowrap">
+          <span>{t('mentions.keysMove')}</span>
+          <span>{t('mentions.keysInsert')}</span>
+          {hasFolder && <span>{t('mentions.keysFolder')}</span>}
+        </span>
+      )}
     </div>
   )
 }
@@ -287,6 +388,8 @@ export function MentionItem({
   row,
   highlighted,
   disambiguation,
+  browseBasePath = null,
+  hideRootLabel = false,
   onHighlight,
   onChoose,
   onOpenFolder,
@@ -295,6 +398,8 @@ export function MentionItem({
   row: MentionRow
   highlighted: boolean
   disambiguation?: MentionDirDisambiguation
+  browseBasePath?: string | null
+  hideRootLabel?: boolean
   onHighlight: () => void
   onChoose: (row: MentionRow) => void
   onOpenFolder?: (row: MentionRow) => void
@@ -304,10 +409,13 @@ export function MentionItem({
   const nameStart = slash + 1
   const name = row.path.slice(nameStart)
   const dir = slash >= 0 ? row.path.slice(0, slash) : ''
+  const relDir = relativeMentionDir(row.path, browseBasePath)
+  const showDir = disambiguation?.diff ? Boolean(dir) : Boolean(relDir)
   const fullPath = mentionFullPath(row)
   const diffPillClass = highlighted
     ? 'bg-control-on-tint text-control-on'
     : 'bg-subtle text-primary'
+  const showOpenFolder = row.folder && Boolean(onOpenFolder)
   return (
     <div
       role="option"
@@ -319,14 +427,17 @@ export function MentionItem({
       onMouseMove={onHighlight}
       onClick={() => onChoose(row)}
       title={fullPath}
-      className="flex min-h-7.5 cursor-default items-center gap-2.25 rounded-md px-2 text-menu outline-none select-none data-highlighted:bg-selected"
+      className={cn(
+        'flex min-h-7.5 cursor-default items-center gap-2.25 rounded-md pl-2 text-menu outline-none select-none data-highlighted:bg-selected',
+        showOpenFolder ? 'pr-1' : 'pr-2',
+      )}
     >
       <FileTypeIcon path={row.path} folder={row.folder} className="size-4 shrink-0" />
       <span className="flex min-w-0 flex-1 items-baseline gap-2 font-mono text-hint">
         <span
           className={cn(
             'truncate font-medium text-primary',
-            dir
+            showDir
               ? disambiguation?.diff
                 ? 'max-w-[55%] shrink-0'
                 : 'max-w-[62%] shrink-0'
@@ -336,7 +447,7 @@ export function MentionItem({
           <Runs text={name} offset={nameStart} positions={row.positions} />
           {row.folder && '/'}
         </span>
-        {dir &&
+        {showDir &&
           (disambiguation?.diff ? (
             <span className="flex min-w-0 flex-1 items-baseline gap-0.5 overflow-hidden text-tertiary">
               {(disambiguation.prefixElided || disambiguation.prefix) && (
@@ -375,12 +486,15 @@ export function MentionItem({
               )}
             </span>
           ) : (
-            <span className="min-w-0 flex-1 truncate text-tertiary">
-              <Runs text={dir} offset={0} positions={row.positions} />
-            </span>
+            relDir && (
+              <span className="min-w-0 flex-1 truncate text-tertiary">
+                <Runs text={relDir.text} offset={relDir.offset} positions={row.positions} />
+              </span>
+            )
           ))}
       </span>
       {row.rootLabel &&
+        !hideRootLabel &&
         (disambiguation?.highlightRootLabel ? (
           <span
             data-mention-diff=""
@@ -394,27 +508,32 @@ export function MentionItem({
         ) : (
           <span className="shrink-0 pl-3 text-hint text-tertiary">{row.rootLabel}</span>
         ))}
-      {row.folder && (
-        <span className="flex shrink-0 items-center gap-1 pl-2 text-hint text-tertiary">
-          <span>{t('mentions.folder')}</span>
-          {onOpenFolder && (
-            <button
-              type="button"
-              tabIndex={-1}
-              aria-label={t('mentions.openFolder')}
-              title={t('mentions.openFolder')}
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={(event) => {
-                event.stopPropagation()
-                onOpenFolder(row)
-              }}
-              className="inline-flex size-5 items-center justify-center rounded-sm text-tertiary transition-colors hover:bg-hover hover:text-primary"
-            >
-              <Glyph icon={ArrowRight01Icon} className="size-3.25" />
-            </button>
-          )}
-        </span>
-      )}
+      {row.folder &&
+        (onOpenFolder ? (
+          <button
+            type="button"
+            tabIndex={-1}
+            data-mention-open-folder=""
+            aria-label={t('mentions.openFolder')}
+            title={t('mentions.openFolderTooltip')}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={(event) => {
+              event.stopPropagation()
+              onOpenFolder(row)
+            }}
+            className={cn(
+              'ml-1 inline-flex h-5.5 shrink-0 cursor-pointer items-center justify-center gap-0.5 rounded-sm text-caption leading-none font-medium transition-colors',
+              highlighted
+                ? 'bg-control-on-tint px-1.75 text-control-on hover:bg-control-on/15'
+                : 'min-w-6 px-1 text-tertiary hover:bg-control-on-tint hover:text-control-on',
+            )}
+          >
+            {highlighted && <span>{t('mentions.openFolderAction')}</span>}
+            <Glyph icon={ArrowRight01Icon} className="size-3.25" />
+          </button>
+        ) : (
+          <span className="shrink-0 pl-2 text-hint text-tertiary">{t('mentions.folder')}</span>
+        ))}
     </div>
   )
 }
@@ -546,36 +665,155 @@ export function PluginItem({
 }
 
 /**
- * The line under the rows: when a file/folder row is highlighted, its full workspace-relative
- * path; otherwise keyboard hints when non-file rows exist without a file heading, or status text
- * explaining how many files can be searched or why none are listed yet.
+ * The footer under the rows: in folder browse mode, an empty-state note if applicable plus a
+ * restrained keyboard hint bar (Enter to select, → to enter folder, ← to go back); otherwise the
+ * highlighted row's full workspace-relative path or status text.
  */
 export function MentionFooter({
   list,
   more = 0,
   activeRow = null,
   suppressNoProject = false,
+  browseMode = false,
+  browseFolder = null,
+  query = '',
 }: {
   list: MentionList
   more?: number
   activeRow?: MentionRow | null
   suppressNoProject?: boolean
+  browseMode?: boolean
+  browseFolder?: MentionBrowseFolder | null
+  query?: string
 }) {
   const { t } = useTranslation('composer')
+  const { files } = list
+
+  if (browseMode) {
+    if (!files) {
+      return (
+        <p className="shrink-0 px-3 pt-1 pb-1.5 text-small text-tertiary">
+          <span className="flex items-center gap-2">
+            <Spinner className="size-3.5" />
+            {t('mentions.loading')}
+          </span>
+        </p>
+      )
+    }
+    if (files.error && files.paths.length === 0 && files.folders.length === 0) {
+      return <p className="shrink-0 px-3 pt-1 pb-1.5 text-small text-danger">{files.error}</p>
+    }
+    const emptyNote =
+      list.rows.length === 0
+        ? browseFolder
+          ? query === ''
+            ? t('mentions.emptyFolder')
+            : t('mentions.noFolderMatch')
+          : query === ''
+            ? t('mentions.emptyProject')
+            : t('mentions.noFileMatch')
+        : null
+    const showNestedPath =
+      Boolean(activeRow) &&
+      query !== '' &&
+      relativeMentionDir(activeRow!.path, browseFolder?.path ?? null) !== null
+    const hasFolder = list.rows.some((row) => row.folder)
+    return (
+      <>
+        {emptyNote && (
+          <p className="shrink-0 px-3 py-3 text-center text-small text-tertiary">{emptyNote}</p>
+        )}
+        <div className="-mx-1.25 mt-1 -mb-1.25 shrink-0 border-t border-subtle bg-subtle">
+          {showNestedPath && activeRow && (
+            <div
+              data-mention-path-footer=""
+              className="flex items-start gap-1.5 border-b border-subtle px-2.5 py-1 font-mono text-code-sm text-secondary"
+              title={mentionFullPath(activeRow)}
+            >
+              <Glyph icon={Folder01Icon} size={12} className="mt-0.5 shrink-0 text-tertiary" />
+              <span className="min-w-0 flex-1 break-all">{mentionFullPath(activeRow)}</span>
+            </div>
+          )}
+          <div
+            data-mention-kbd-footer=""
+            className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-2.5 py-1.5 text-caption text-tertiary"
+          >
+            {list.rows.length > 0 && (
+              <span className="flex items-center gap-1.5 whitespace-nowrap">
+                <MentionKbd>↵</MentionKbd>
+                <span>
+                  {activeRow?.folder
+                    ? t('mentions.kbdSelectFolder')
+                    : activeRow
+                      ? t('mentions.kbdSelectFile')
+                      : t('mentions.kbdSelect')}
+                </span>
+              </span>
+            )}
+            <span className="ml-auto flex items-center gap-2 whitespace-nowrap">
+              {hasFolder && (
+                <>
+                  <span
+                    className={cn(
+                      'flex items-center gap-1',
+                      activeRow?.folder ? 'text-secondary' : 'text-tertiary',
+                    )}
+                  >
+                    <MentionKbd>→</MentionKbd>
+                    <span>{t('mentions.kbdOpenFolder')}</span>
+                  </span>
+                  <span aria-hidden className="text-tertiary/50">
+                    ·
+                  </span>
+                </>
+              )}
+              <span className="flex items-center gap-1">
+                <MentionKbd>←</MentionKbd>
+                <span>
+                  {browseFolder ? t('mentions.kbdParentFolder') : t('mentions.kbdBackMenu')}
+                </span>
+              </span>
+            </span>
+          </div>
+        </div>
+      </>
+    )
+  }
+
   if (activeRow) {
     const fullPath = mentionFullPath(activeRow)
     return (
       <div
         data-mention-path-footer=""
-        className="-mx-1.25 mt-1 -mb-1.25 flex shrink-0 items-start gap-1.5 border-t border-subtle bg-subtle px-3 py-1.5 font-mono text-code-sm text-secondary"
+        className="-mx-1.25 mt-1 -mb-1.25 flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 border-t border-subtle bg-subtle px-3 py-1.5"
         title={fullPath}
       >
-        <Glyph icon={Folder01Icon} size={12} className="mt-0.5 shrink-0 text-tertiary" />
-        <span className="min-w-0 flex-1 break-all">{fullPath}</span>
+        <span className="flex min-w-0 flex-1 items-start gap-1.5 font-mono text-code-sm text-secondary">
+          <Glyph icon={Folder01Icon} size={12} className="mt-0.5 shrink-0 text-tertiary" />
+          <span className="min-w-0 flex-1 break-all">{fullPath}</span>
+        </span>
+        {activeRow.folder && (
+          <span
+            data-mention-kbd-footer=""
+            className="flex shrink-0 items-center gap-2 text-caption text-tertiary whitespace-nowrap"
+          >
+            <span className="flex items-center gap-1">
+              <MentionKbd>↵</MentionKbd>
+              <span>{t('mentions.kbdSelectFolder')}</span>
+            </span>
+            <span aria-hidden className="text-tertiary/50">
+              ·
+            </span>
+            <span className="flex items-center gap-1 text-secondary">
+              <MentionKbd>→</MentionKbd>
+              <span>{t('mentions.kbdOpenFolder')}</span>
+            </span>
+          </span>
+        )}
       </div>
     )
   }
-  const { files } = list
+
   let line
   if (list.rows.length > 0) {
     return null

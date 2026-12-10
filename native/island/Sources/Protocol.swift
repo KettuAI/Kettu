@@ -106,6 +106,8 @@ struct IslandMeter: Codable, Equatable {
   let percent: Double
   let reached: Bool
   let text: String
+  /// "ok" | "warn" | "bad"; defaults to red when omitted by older main processes.
+  let level: String?
 }
 
 /// One line under the sessions about Kettu itself: its update, the agents' updates, a plan limit.
@@ -118,6 +120,8 @@ struct IslandNotice: Codable, Equatable {
   let detail: String?
   let meter: IslandMeter?
   let trailing: String?
+  /// "warn" for restrained secondary-pool exhaustion hints; nil or "muted" draws muted time text.
+  let trailingTone: String?
   /// A button that acts in place; nil when a click opens Kettu instead.
   let button: String?
   let link: String?

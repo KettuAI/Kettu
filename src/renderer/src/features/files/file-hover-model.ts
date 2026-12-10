@@ -1,7 +1,5 @@
 // Pure model and layout helpers for the desktop thread file hover preview.
 
-import { nameOf } from './paths'
-
 /** Pointer dwell before opening the file hover preview, avoiding flicker on pass-through. */
 export const FILE_HOVER_OPEN_DELAY_MS = 400
 /** Short close grace so the pointer can travel into the scrollable preview card. */
@@ -243,107 +241,7 @@ export function computePreviewScrollTop({
   return Math.round(Math.min(maxScroll, Math.max(0, desired)))
 }
 
-const EXTENSION_LANGUAGE: Record<string, string> = {
-  ts: 'typescript',
-  mts: 'typescript',
-  cts: 'typescript',
-  tsx: 'tsx',
-  js: 'javascript',
-  mjs: 'javascript',
-  cjs: 'javascript',
-  jsx: 'jsx',
-  json: 'json',
-  jsonc: 'jsonc',
-  json5: 'json5',
-  py: 'python',
-  pyi: 'python',
-  rs: 'rust',
-  go: 'go',
-  rb: 'ruby',
-  php: 'php',
-  java: 'java',
-  kt: 'kotlin',
-  kts: 'kotlin',
-  swift: 'swift',
-  c: 'c',
-  h: 'c',
-  cc: 'cpp',
-  cpp: 'cpp',
-  cxx: 'cpp',
-  hpp: 'cpp',
-  cs: 'csharp',
-  css: 'css',
-  scss: 'scss',
-  less: 'less',
-  html: 'html',
-  htm: 'html',
-  xml: 'xml',
-  svg: 'xml',
-  md: 'markdown',
-  markdown: 'markdown',
-  mdx: 'mdx',
-  yml: 'yaml',
-  yaml: 'yaml',
-  toml: 'toml',
-  ini: 'ini',
-  env: 'dotenv',
-  sh: 'bash',
-  bash: 'bash',
-  zsh: 'bash',
-  fish: 'fish',
-  ps1: 'powershell',
-  sql: 'sql',
-  graphql: 'graphql',
-  gql: 'graphql',
-  dockerfile: 'dockerfile',
-  makefile: 'makefile',
-  mk: 'makefile',
-  diff: 'diff',
-  patch: 'diff',
-  lua: 'lua',
-  r: 'r',
-  dart: 'dart',
-  ex: 'elixir',
-  exs: 'elixir',
-  zig: 'zig',
-  vue: 'vue',
-  svelte: 'svelte',
-  astro: 'astro',
-  prisma: 'prisma',
-  proto: 'proto',
-  tf: 'hcl',
-  hcl: 'hcl',
-  nix: 'nix',
-}
-
-const BASENAME_LANGUAGE: Record<string, string> = {
-  dockerfile: 'dockerfile',
-  makefile: 'makefile',
-  gnumakefile: 'makefile',
-  gemfile: 'ruby',
-  rakefile: 'ruby',
-  podfile: 'ruby',
-  justfile: 'makefile',
-  '.bashrc': 'bash',
-  '.zshrc': 'bash',
-  '.env': 'dotenv',
-  '.gitignore': 'ini',
-  '.npmrc': 'ini',
-  '.editorconfig': 'ini',
-}
-
-/** Maps a file path to a Shiki language id, falling back to `text`. */
-export function languageFromFilePath(path: string): string {
-  const fileName = nameOf(path.replace(/\\/g, '/')).toLowerCase()
-  if (!fileName) return 'text'
-  if (fileName in BASENAME_LANGUAGE) return BASENAME_LANGUAGE[fileName]!
-  if (fileName.startsWith('.env.')) return 'dotenv'
-  if (fileName.startsWith('dockerfile.')) return 'dockerfile'
-  const dot = fileName.lastIndexOf('.')
-  if (dot <= 0 || dot === fileName.length - 1) return 'text'
-  const ext = fileName.slice(dot + 1)
-  return EXTENSION_LANGUAGE[ext] ?? 'text'
-}
+export { languageFromFilePath } from '@shared/code-language'
 
 /** Whether a file is an SVG whose source should be requested as text when targeting lines. */
 export function shouldReadAsText(path: string, range: LineRange | null): boolean {

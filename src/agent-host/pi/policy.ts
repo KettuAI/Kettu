@@ -4,6 +4,7 @@
 // permission mode (`default`, `accept-edits`, `auto`, `plan`, `full-access`), reusing Kettu's shared
 // path/shell risk engine and session-scoped grants without restarting the Pi process.
 
+import { lstatSync, realpathSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
@@ -53,6 +54,21 @@ export interface PiPolicyContext {
   readonly enforced: boolean
   readonly grants?: AgySessionGrants
   readonly additionalDirectories?: readonly string[]
+  /**
+   * Installed skill root directories recognized by Kettu for this session (built-in, Marketplace,
+   * plugin, and step skill roots passed via `--skill`). Read/search access inside these roots is
+   * auto-allowed in `default` and `accept-edits` after `realpath` canonicalization, while writes
+   * and sensitive paths remain guarded.
+   */
+  readonly skillRoots?: readonly string[]
+  /** Local plugin directories whose `skills/` subdirectories hold installed plugin skills. */
+  readonly localPlugins?: readonly string[]
+  /**
+   * Pi's active agent config directory (`PI_CODING_AGENT_DIR` or default `<home>/.pi/agent`).
+   * Used both to derive the user-level `<piAgentDir>/skills` read-only root and to protect
+   * `<piAgentDir>/{auth,models-store,settings}.json` via `isPiAuthPath`.
+   */
+  readonly piAgentDir?: string
   readonly platform?: Platform
   readonly homeDir?: string
   readonly tempDirs?: readonly string[]
@@ -79,8 +95,66 @@ function isGitMetadataPath(normalized: string, platform: Platform): boolean {
   return key.endsWith('/.git') || key.includes('/.git/')
 }
 
+function isAbsoluteOrHomePath(raw: string, platform: Platform): boolean {
+  if (raw === '~' || raw.startsWith('~/') || raw.startsWith('~\\')) return true
+  return platform === 'win32' ? /^[A-Za-z]:[/\\]|^\\\\/.test(raw) : raw.startsWith('/')
+}
+
+function isFilesystemRoot(normalized: string, platform: Platform): boolean {
+  if (normalized === '' || normalized === '/') return true
+  return platform === 'win32' && /^[A-Za-z]:\/?$/.test(normalized)
+}
+
+/**
+ * Resolves symlinks synchronously using `realpathSync`, falling back to the nearest existing
+ * ancestor when the tail does not exist yet. Returns `null` on symlink loops, dangling symlinks,
+ * or unresolvable filesystem errors so callers fail closed.
+ *
+ * When evaluating paths for a foreign OS family (for example `win32` paths tested on POSIX),
+ * skips host filesystem calls and returns the lexically normalized path.
+ */
+function canonicalizePathSync(
+  rawPath: string,
+  cwd: string | null,
+  platform: Platform,
+  homeDir: string,
+): string | null {
+  const lexical = normalizePath(rawPath, cwd, platform, homeDir)
+  const isWin = platform === 'win32'
+  if (isWin !== (process.platform === 'win32')) {
+    return lexical
+  }
+  const pathApi = isWin ? path.win32 : path.posix
+  const nativeTarget = isWin ? lexical.replace(/\//g, '\\') : lexical
+  const tail: string[] = []
+  let current = pathApi.resolve(nativeTarget)
+  for (let depth = 0; depth < 256; depth++) {
+    try {
+      const resolved = realpathSync(current)
+      const joined = tail.length > 0 ? pathApi.join(resolved, ...tail.reverse()) : resolved
+      return normalizePath(joined, null, platform, homeDir)
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code === 'ENOENT') {
+        try {
+          if (lstatSync(current).isSymbolicLink()) return null
+        } catch {
+          // Path segment genuinely does not exist; walk up to the nearest existing ancestor.
+        }
+      } else if (code !== 'ENOTDIR') {
+        return null
+      }
+      const parent = pathApi.dirname(current)
+      if (parent === current) return null
+      tail.push(pathApi.basename(current))
+      current = parent
+    }
+  }
+  return null
+}
+
 function isInsideWorkspace(
-  normalized: string,
+  target: string,
   cwd: string,
   additionalDirectories: readonly string[] | undefined,
   platform: Platform,
@@ -90,18 +164,99 @@ function isInsideWorkspace(
   for (const root of roots) {
     if (!root) continue
     const normRoot = normalizePath(root, null, platform, homeDir)
-    if (isInsideRoot(normalized, normRoot, platform)) return true
+    if (isInsideRoot(target, normRoot, platform)) return true
+    const canonicalRoot = canonicalizePathSync(root, null, platform, homeDir)
+    if (canonicalRoot !== null && isInsideRoot(target, canonicalRoot, platform)) return true
   }
   return false
 }
 
-function isPiAuthPath(normalized: string, homeDir: string, platform: Platform): boolean {
-  const normHome = normalizePath(homeDir, null, platform, homeDir)
+function piAuthDirs(ctx: PiPolicyContext, platform: Platform, homeDir: string): string[] {
+  const pathApi = platform === 'win32' ? path.win32 : path.posix
+  const candidates = [
+    pathApi.join(homeDir, '.pi', 'agent'),
+    ...(ctx.piAgentDir?.trim() ? [ctx.piAgentDir.trim()] : []),
+  ]
+  const dirs = new Set<string>()
+  for (const dir of candidates) {
+    dirs.add(normalizePath(dir, null, platform, homeDir))
+    const canonical = canonicalizePathSync(dir, null, platform, homeDir)
+    if (canonical !== null) dirs.add(canonical)
+  }
+  return [...dirs]
+}
+
+function isPiAuthPath(
+  normalized: string,
+  authDirs: readonly string[],
+  platform: Platform,
+): boolean {
   const key = compareKey(normalized, platform)
-  const piDir = compareKey(`${normHome}/.pi/agent`, platform)
-  if (!key.startsWith(`${piDir}/`)) return false
-  const rel = key.slice(piDir.length + 1)
-  return rel === 'auth.json' || rel === 'models-store.json' || rel === 'settings.json'
+  for (const dir of authDirs) {
+    const piDir = compareKey(dir, platform)
+    if (!key.startsWith(`${piDir}/`)) continue
+    const rel = key.slice(piDir.length + 1)
+    if (rel === 'auth.json' || rel === 'models-store.json' || rel === 'settings.json') {
+      return true
+    }
+  }
+  return false
+}
+
+/**
+ * Returns the canonicalized (`realpath`) installed skill root directories recognized by Kettu for
+ * this Pi session:
+ * - Pi's user-level skill directory (`<piAgentDir>/skills`, default `<home>/.pi/agent/skills`)
+ * - The shared user-level Agent Skills directory (`<home>/.agents/skills`)
+ * - Session-scoped Kettu-managed, built-in, Marketplace, plugin, and step skill roots
+ *   (`ctx.skillRoots`) plus `<pluginDir>/skills` for any `ctx.localPlugins`.
+ */
+function resolveInstalledSkillRoots(
+  ctx: PiPolicyContext,
+  platform: Platform,
+  homeDir: string,
+): string[] {
+  const pathApi = platform === 'win32' ? path.win32 : path.posix
+  const effectivePiAgentDir = ctx.piAgentDir?.trim()
+    ? ctx.piAgentDir.trim()
+    : pathApi.join(homeDir, '.pi', 'agent')
+
+  const rawRoots: string[] = [
+    pathApi.join(effectivePiAgentDir, 'skills'),
+    pathApi.join(homeDir, '.agents', 'skills'),
+    ...(ctx.skillRoots ?? []),
+    ...(ctx.localPlugins ?? [])
+      .map((pluginDir) => pluginDir.trim())
+      .filter((pluginDir) => pluginDir !== '')
+      .map((pluginDir) => pathApi.join(pluginDir, 'skills')),
+  ]
+
+  const normHome = normalizePath(homeDir, null, platform, homeDir)
+  const canonicalHome = canonicalizePathSync(homeDir, null, platform, homeDir)
+  const homeKeys = new Set<string>([compareKey(normHome, platform)])
+  if (canonicalHome !== null) homeKeys.add(compareKey(canonicalHome, platform))
+
+  const seen = new Set<string>()
+  const resolved: string[] = []
+  for (const raw of rawRoots) {
+    const trimmed = raw.trim()
+    if (!trimmed || !isAbsoluteOrHomePath(trimmed, platform)) continue
+    const canonical = canonicalizePathSync(trimmed, null, platform, homeDir)
+    if (canonical === null || isFilesystemRoot(canonical, platform)) continue
+    const key = compareKey(canonical, platform)
+    if (homeKeys.has(key) || seen.has(key)) continue
+    seen.add(key)
+    resolved.push(canonical)
+  }
+  return resolved
+}
+
+function isInsideInstalledSkillRoots(
+  canonicalTarget: string,
+  skillRoots: readonly string[],
+  platform: Platform,
+): boolean {
+  return skillRoots.some((root) => isInsideRoot(canonicalTarget, root, platform))
 }
 
 function displayLabelForTool(toolName: string): string {
@@ -167,8 +322,9 @@ function makeEvalContext(
  * - `full-access`: allows immediately with zero prompts.
  * - Enforced sessions (`routine` / `task` / `bot_work`) in `default`: never auto-allows here so
  *   the outer `withinScope` / `STEP_SCOPE` / `autoFix` rules remain authoritative.
- * - `default` (interactive): allows non-sensitive workspace reads/searches; asks for all edits,
- *   commands, out-of-workspace accesses, and other tools.
+ * - `default` (interactive): allows non-sensitive workspace and installed-skill reads/searches
+ *   (after `realpath` canonicalization); asks for all edits, commands, other external accesses,
+ *   and other tools.
  * - `accept-edits`: also allows non-sensitive, non-`.git` file writes/edits inside the workspace.
  * - `auto`: also allows safe shell commands (via Kettu's deterministic shell risk analyzer) and
  *   non-sensitive external reads, while prompting on deletions, sensitive paths, destructive
@@ -201,15 +357,25 @@ export function evaluatePiPermission(
   }
 
   // 3. Read and search tools (`read`, `grep`, `find`, `ls`).
+  const authDirs = piAuthDirs(ctx, platform, home)
   if (details.toolKind === 'read' || details.toolKind === 'search') {
     if (details.locations.length === 0) {
       return { action: 'ask', risk: 'risky', sessionGrant: null }
     }
+    const canonicalCwd = canonicalizePathSync(ctx.cwd, null, platform, home) ?? ctx.cwd
+    const canonicalHome = canonicalizePathSync(home, null, platform, home) ?? home
+    const resolvedLocations: { canonical: string }[] = []
     for (const loc of details.locations) {
       const normalized = normalizePath(loc.path, ctx.cwd, platform, home)
+      const canonical = canonicalizePathSync(loc.path, ctx.cwd, platform, home)
+      if (canonical === null) {
+        return { action: 'ask', risk: 'risky', sessionGrant: null }
+      }
       if (
         isSensitiveReadPath(loc.path, ctx.cwd, platform, home) ||
-        isPiAuthPath(normalized, home, platform)
+        isSensitiveReadPath(canonical, canonicalCwd, platform, canonicalHome) ||
+        isPiAuthPath(normalized, authDirs, platform) ||
+        isPiAuthPath(canonical, authDirs, platform)
       ) {
         return {
           action: 'ask',
@@ -220,17 +386,18 @@ export function evaluatePiPermission(
           sessionGrant: null,
         }
       }
+      resolvedLocations.push({ canonical })
     }
     if (ctx.mode === 'auto' || ctx.mode === 'plan') {
       return { action: 'allow', source: 'auto' }
     }
-    const allInside = details.locations.every((loc) => {
-      const normalized = normalizePath(loc.path, ctx.cwd, platform, home)
-      return (
-        isInsideWorkspace(normalized, ctx.cwd, ctx.additionalDirectories, platform, home) ||
-        isInTempDir(loc.path, ctx.cwd, platform, home, ctx.tempDirs)
-      )
-    })
+    const skillRoots = resolveInstalledSkillRoots(ctx, platform, home)
+    const allInside = resolvedLocations.every(
+      ({ canonical }) =>
+        isInsideWorkspace(canonical, ctx.cwd, ctx.additionalDirectories, platform, home) ||
+        isInTempDir(canonical, ctx.cwd, platform, home, ctx.tempDirs) ||
+        isInsideInstalledSkillRoots(canonical, skillRoots, platform),
+    )
     if (allInside) {
       return { action: 'allow', source: 'auto' }
     }
@@ -260,7 +427,7 @@ export function evaluatePiPermission(
       if (
         isGitMetadataPath(target.normalized, platform) ||
         sensitiveWrite.sensitive ||
-        isPiAuthPath(target.normalized, home, platform)
+        isPiAuthPath(target.normalized, authDirs, platform)
       ) {
         return {
           action: 'ask',

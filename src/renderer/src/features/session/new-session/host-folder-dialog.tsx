@@ -57,11 +57,12 @@ import { ProjectFolderMark } from '@renderer/features/shell/project-icon'
 import { errorMessage, hostAt } from '@renderer/lib/host'
 import { useHostHas } from '@renderer/lib/host-features'
 import { onHost } from '@renderer/lib/host-paths'
-import { formatShortcut, isMac, isMod } from '@renderer/lib/platform'
+import { formatShortcut, hostPlatform, isMac, isMod, isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
-import { HostScopeContext, hostScope } from '@renderer/stores/host-scope'
-import { useOtherHost } from '@renderer/stores/hosts'
+import { HostScopeContext, hostScope, LOCAL_SCOPE } from '@renderer/stores/host-scope'
+import { isAway, useOtherHost } from '@renderer/stores/hosts'
 import { noProjectKey, useProjectsStore } from '@renderer/stores/projects'
+import { useWebHostStore } from '@renderer/stores/web-host'
 import { homeStart, separator } from '@renderer/web/host-path'
 import {
   crumbs,
@@ -88,22 +89,33 @@ export function HostFolderDialog({
   onOpened,
   onNoProject,
   pickOnly = false,
+  purpose = 'project',
   initialFolder,
 }: {
   hostId: string | null
   open: boolean
   onOpenChange: (open: boolean) => void
   /** The project added on the host, or the picked folder when `pickOnly` is true. */
-  onOpened: (projectPath: string) => void
+  onOpened: (projectPath: string) => void | Promise<void>
   /** Optional handler to start in the host's No project scratch workspace instead of picking a folder. */
   onNoProject?: () => void
   /** When true, returns the selected folder without registering it as a separate project. */
   pickOnly?: boolean
+  /** `'attach'` uses temporary session-attachment copy and scope hints instead of project copy. */
+  purpose?: 'project' | 'attach'
   /** Optional starting directory path on the remote host instead of the home folder. */
   initialFolder?: string
 }) {
   // The dialog opens on the folder list, so the arrows work at once.
   const list = useRef<HTMLDivElement>(null)
+  const [prevOpen, setPrevOpen] = useState(open)
+  const [visit, setVisit] = useState(0)
+  if (open !== prevOpen) {
+    setPrevOpen(open)
+    if (open) setVisit((v) => v + 1)
+  }
+  const canBrowse = hostId !== null || isWeb
+  const scope = hostId !== null ? hostScope(hostId) : LOCAL_SCOPE
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       {/* A zero minimum on the one column, so a long path never widens the dialog past its edge. */}
@@ -111,15 +123,17 @@ export function HostFolderDialog({
         initialFocus={list}
         className="@container grid-cols-[minmax(0,1fr)] gap-0 overflow-hidden p-0 sm:max-w-[560px]"
       >
-        {hostId && (
-          <HostScopeContext.Provider value={hostScope(hostId)}>
+        {canBrowse && (
+          <HostScopeContext.Provider value={scope}>
             <Browser
-              key={`${hostId}:${initialFolder ?? ''}`}
+              key={`${hostId ?? 'web'}:${purpose}:${initialFolder ?? ''}:${visit}`}
               hostId={hostId}
+              open={open}
               list={list}
               onOpened={onOpened}
               onNoProject={onNoProject}
               pickOnly={pickOnly}
+              purpose={purpose}
               initialFolder={initialFolder}
             />
           </HostScopeContext.Provider>
@@ -131,27 +145,39 @@ export function HostFolderDialog({
 
 function Browser({
   hostId,
+  open,
   list,
   onOpened,
   onNoProject,
   pickOnly,
+  purpose,
   initialFolder,
 }: {
-  hostId: string
+  hostId: string | null
+  open: boolean
   list: RefObject<HTMLDivElement | null>
-  onOpened: (path: string) => void
+  onOpened: (path: string) => void | Promise<void>
   onNoProject?: () => void
   pickOnly: boolean
+  purpose: 'project' | 'attach'
   initialFolder?: string
 }) {
-  const { t } = useTranslation(['session', 'common'])
-  const host = useOtherHost(hostId)
-  const platform = host?.platform ?? 'linux'
-  const name = host?.name ?? ''
+  const { t } = useTranslation(['session', 'common', 'composer'])
+  const otherHost = useOtherHost(hostId)
+  const webHost = useWebHostStore((s) => s.host)
+  const activeHost = hostId !== null ? otherHost : isWeb ? webHost : null
+  const platform = activeHost?.platform ?? (isWeb ? hostPlatform() : 'linux')
+  const name = activeHost?.name?.trim() ?? ''
+  const hostOffline = activeHost === null || isAway(activeHost.connection)
+  const attaching = purpose === 'attach'
   // An older host lists no drives, so a drive's root stays the top, as before.
   const drives = useHostHas('drives') === true && platform === 'win32'
-  // An older host without `paths.mkdir` hides the New folder action once its info arrives.
-  const supportsMkdir = useHostHas('mkdir') !== false
+  // An older host without `paths.mkdir` hides the New folder action once its info arrives;
+  // attaching an existing folder does not create directories on the remote host.
+  const hasMkdir = useHostHas('mkdir')
+  const hasFolderAttachments = useHostHas('folderAttachments')
+  const supportsMkdir = !attaching && hasMkdir !== false
+  const supportsFolderAttachments = !attaching || hasFolderAttachments !== false
   const listId = useId()
   // The home folder, as `~` until the host's answer says where it is.
   const [folder, setFolder] = useState(() => initialFolder || homeStart(platform))
@@ -169,6 +195,7 @@ function Browser({
   const newFolderInput = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
+    if (!open || hostOffline) return
     let live = true
     const reading: Promise<Read> =
       folder === DRIVES
@@ -183,10 +210,11 @@ function Browser({
     return () => {
       live = false
     }
-  }, [hostId, folder, platform, attempt])
+  }, [hostId, folder, platform, attempt, open, hostOffline])
 
   const current = read && read.folder === folder ? read : null
   const completion = current && 'completion' in current ? current.completion : null
+  const completionError = completion?.error ?? null
   // The drives are a place to go into, not a folder to open.
   const atDrives = folder === DRIVES
   const folders = useMemo(
@@ -246,7 +274,14 @@ function Browser({
     setAttempt((n) => n + 1)
   }
 
-  const canCreateFolder = supportsMkdir && !atDrives && !!completion && !opening && !creating
+  const canCreateFolder =
+    supportsMkdir &&
+    !hostOffline &&
+    !atDrives &&
+    !!completion &&
+    !completionError &&
+    !opening &&
+    !creating
 
   const startCreatingFolder = () => {
     if (!canCreateFolder) return
@@ -310,7 +345,14 @@ function Browser({
     onNoProject()
   }
 
-  const canOpen = !!path && !opening && !!completion && !creatingFolder
+  const canOpen =
+    !hostOffline &&
+    supportsFolderAttachments &&
+    !!path &&
+    !opening &&
+    !!completion &&
+    !completionError &&
+    !creatingFolder
 
   const openProject = async () => {
     if (!path || !canOpen) return
@@ -318,11 +360,14 @@ function Browser({
     setFailed(null)
     try {
       if (pickOnly) {
-        onOpened(onHost(hostId, path))
+        await onOpened(hostId !== null ? onHost(hostId, path) : path)
       } else {
-        const project = await useProjectsStore.getState().add(onHost(hostId, path))
-        onOpened(project.path)
+        const project = await useProjectsStore
+          .getState()
+          .add(hostId !== null ? onHost(hostId, path) : path)
+        await onOpened(project.path)
       }
+      setOpening(false)
     } catch (error) {
       setFailed(errorMessage(error))
       setOpening(false)
@@ -360,6 +405,23 @@ function Browser({
 
   const activeIndex = folders.findIndex((f) => f.path === selected)
   const note = t('newSession.hostFolders.note', { host: name })
+  const titleText = attaching
+    ? name
+      ? t('newSession.hostFolders.attachTitle', { host: name })
+      : t('newSession.hostFolders.attachTitleUnnamed')
+    : t('newSession.hostFolders.title', { host: name })
+  const descriptionText = attaching
+    ? name
+      ? t('newSession.hostFolders.attachDescription', { host: name })
+      : t('newSession.hostFolders.attachDescriptionUnnamed')
+    : t('newSession.hostFolders.description', { host: name })
+  const unsupportedReason =
+    attaching && !supportsFolderAttachments
+      ? name
+        ? t('composer:attachments.remoteFolderUnsupported', { host: name })
+        : t('composer:attachments.remoteFolderUnsupportedUnnamed')
+      : null
+  const footerError = failed ?? unsupportedReason
   return (
     <div className="contents" onKeyDown={onDialogKeyDown}>
       <div
@@ -371,12 +433,20 @@ function Browser({
           <HostIcon platform={platform} className="size-5" />
         </span>
         <div className="flex min-w-0 flex-col gap-1">
-          <DialogTitle>{t('newSession.hostFolders.title', { host: name })}</DialogTitle>
-          <DialogDescription>
-            {t('newSession.hostFolders.description', { host: name })}
-          </DialogDescription>
+          <DialogTitle>{titleText}</DialogTitle>
+          <DialogDescription>{descriptionText}</DialogDescription>
         </div>
       </DialogHeader>
+      {attaching && (
+        <div className="px-5 pb-3">
+          <div className="flex items-center gap-2 rounded-xl bg-(--tray) px-3 py-2 text-hint text-secondary shadow-outline [--tray:var(--bg-subtle)] dark:[--tray:var(--bg-app)]">
+            <Glyph icon={InformationCircleIcon} size={14} className="shrink-0 text-tertiary" />
+            <span className="min-w-0 leading-snug">
+              {t('newSession.hostFolders.attachScopeNotice')}
+            </span>
+          </div>
+        </div>
+      )}
       <div className="px-5 pb-4">
         <div className="flex h-9 items-center rounded-xl bg-card px-1 shadow-outline">
           <Button
@@ -446,7 +516,7 @@ function Browser({
       <div className="flex h-7 items-center justify-between gap-3 px-6 text-hint text-tertiary">
         <span className="inline-flex items-center gap-1.5">
           {atDrives ? t('newSession.hostFolders.drives') : t('newSession.hostFolders.folders')}
-          {current && !('error' in current) && (
+          {!hostOffline && current && !('error' in current) && !completionError && (
             <span className="tabular-nums">{folders.length}</span>
           )}
           <Tooltip>
@@ -496,7 +566,21 @@ function Browser({
           opening && 'pointer-events-none opacity-60',
         )}
       >
-        {!current ? (
+        {hostOffline ? (
+          <Empty className="h-full border-0 p-6">
+            <EmptyHeader>
+              <EmptyMedia variant="icon" className="text-danger">
+                <Glyph icon={AlertCircleIcon} />
+              </EmptyMedia>
+              <EmptyTitle className="text-control">
+                {name
+                  ? t('newSession.hostFolders.hostOfflineTitle', { host: name })
+                  : t('newSession.hostFolders.hostOfflineTitleUnnamed')}
+              </EmptyTitle>
+              <EmptyDescription>{t('newSession.hostFolders.hostOfflineHint')}</EmptyDescription>
+            </EmptyHeader>
+          </Empty>
+        ) : !current ? (
           SKELETON_WIDTHS.map((width, i) => (
             <div key={i} className="flex h-9 items-center gap-2.5 px-2.5">
               <Skeleton className="size-6.5 rounded-md bg-selected" />
@@ -515,10 +599,52 @@ function Browser({
               )}
             </EmptyHeader>
             <EmptyContent>
-              <Button variant="outline" size="dialog" onClick={retry}>
-                <Glyph icon={ReloadIcon} data-icon="inline-start" />
-                {t('newSession.hostFolders.retry')}
-              </Button>
+              <div className="flex items-center gap-2">
+                {parent && (
+                  <Button variant="outline" size="dialog" onClick={() => go(parent)}>
+                    <Glyph icon={ArrowUp02Icon} data-icon="inline-start" />
+                    {t('newSession.hostFolders.goUp')}
+                  </Button>
+                )}
+                <Button variant="outline" size="dialog" onClick={retry}>
+                  <Glyph icon={ReloadIcon} data-icon="inline-start" />
+                  {t('newSession.hostFolders.retry')}
+                </Button>
+              </div>
+            </EmptyContent>
+          </Empty>
+        ) : completionError ? (
+          <Empty className="h-full border-0 p-6">
+            <EmptyHeader>
+              <EmptyMedia variant="icon" className="text-danger">
+                <Glyph icon={AlertCircleIcon} />
+              </EmptyMedia>
+              <EmptyTitle className="text-control">
+                {completionError === 'denied'
+                  ? t('newSession.hostFolders.permissionDenied')
+                  : completionError === 'missing'
+                    ? t('newSession.hostFolders.folderMissing')
+                    : t('newSession.hostFolders.folderUnreadable')}
+              </EmptyTitle>
+              <EmptyDescription>
+                {completionError === 'denied'
+                  ? t('newSession.hostFolders.permissionDeniedHint')
+                  : t('newSession.hostFolders.errorHint')}
+              </EmptyDescription>
+            </EmptyHeader>
+            <EmptyContent>
+              <div className="flex items-center gap-2">
+                {parent && (
+                  <Button variant="outline" size="dialog" onClick={() => go(parent)}>
+                    <Glyph icon={ArrowUp02Icon} data-icon="inline-start" />
+                    {t('newSession.hostFolders.goUp')}
+                  </Button>
+                )}
+                <Button variant="outline" size="dialog" onClick={retry}>
+                  <Glyph icon={ReloadIcon} data-icon="inline-start" />
+                  {t('newSession.hostFolders.retry')}
+                </Button>
+              </div>
             </EmptyContent>
           </Empty>
         ) : folders.length === 0 && atDrives ? (
@@ -536,7 +662,11 @@ function Browser({
                 <ProjectFolderMark size={56} />
               </EmptyMedia>
               <EmptyTitle className="text-control">{t('newSession.hostFolders.empty')}</EmptyTitle>
-              <EmptyDescription>{t('newSession.hostFolders.emptyHint')}</EmptyDescription>
+              <EmptyDescription>
+                {attaching
+                  ? t('newSession.hostFolders.attachEmptyHint')
+                  : t('newSession.hostFolders.emptyHint')}
+              </EmptyDescription>
             </EmptyHeader>
           </Empty>
         ) : (
@@ -648,16 +778,21 @@ function Browser({
         </div>
       )}
       <DialogFooter className="flex-row items-center justify-between gap-3 px-5 pt-4 pb-5 sm:justify-between">
-        {failed ? (
+        {footerError ? (
           <p role="alert" className="flex min-w-0 items-center gap-1.5 text-xs text-danger">
             <Glyph icon={AlertCircleIcon} size={14} className="shrink-0" />
-            <span className="truncate">{failed}</span>
+            <span className="truncate" title={footerError}>
+              {footerError}
+            </span>
           </p>
         ) : (
           <Target
             path={atDrives ? thisPc : (path ?? shownFolder)}
             platform={platform}
-            dim={atDrives || !path}
+            label={
+              attaching ? t('newSession.hostFolders.attaches') : t('newSession.hostFolders.opens')
+            }
+            dim={hostOffline || atDrives || !path || !!completionError}
             place={atDrives}
             repo={Boolean(
               !atDrives && selected && folders.find((item) => item.path === selected)?.repo,
@@ -675,7 +810,7 @@ function Browser({
             onClick={() => void openProject()}
           >
             {opening && <Spinner data-icon="inline-start" />}
-            {t('newSession.hostFolders.open')}
+            {attaching ? t('newSession.hostFolders.attach') : t('newSession.hostFolders.open')}
             <Kbd className="h-4.5 min-w-4.5 rounded-sm bg-[color-mix(in_srgb,var(--primary-foreground)_14%,transparent)] px-1 text-key text-[color-mix(in_srgb,var(--primary-foreground)_70%,transparent)] shadow-none">
               {formatShortcut('Mod+Enter')}
             </Kbd>
@@ -693,17 +828,18 @@ function Browser({
 function Target({
   path,
   platform,
+  label,
   dim,
   place = false,
   repo = false,
 }: {
   path: string
   platform: Platform
+  label: string
   dim: boolean
   place?: boolean
   repo?: boolean
 }) {
-  const { t } = useTranslation('session')
   const sep = separator(platform)
   const cut = path.lastIndexOf(sep, path.length - 2) + 1
   const head = path.slice(0, cut)
@@ -712,7 +848,7 @@ function Target({
     <div
       className={cn('flex min-w-0 items-center gap-2 text-hint text-tertiary', dim && 'opacity-50')}
     >
-      <span className="hidden shrink-0 @md:inline">{t('newSession.hostFolders.opens')}</span>
+      <span className="hidden shrink-0 @md:inline">{label}</span>
       <code
         className={cn(
           'inline-flex h-7 min-w-0 items-center gap-1.5 rounded-lg bg-(--tray) pr-2.5 pl-1.5 font-mono text-xs shadow-sunk [--tray:var(--bg-subtle)] dark:[--tray:var(--bg-app)]',

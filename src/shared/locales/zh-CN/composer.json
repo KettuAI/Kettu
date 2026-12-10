@@ -121,7 +121,8 @@
       "budget": "预算",
       "tool_calls": "工具调用",
       "tokens": "Token",
-      "usage": "用量"
+      "usage": "用量",
+      "unlimited": "无限制"
     },
     "context": {
       "title": "上下文",
@@ -319,6 +320,14 @@
     "add": "添加文件、照片或文件夹",
     "addFiles": "添加文件或照片…",
     "addFolder": "添加文件夹…",
+    "addFolderFromHost": "从 {{host}} 添加文件夹…",
+    "addRemoteFolder": "从远端主机添加文件夹…",
+    "remoteHostOffline": "已离线",
+    "remoteHostConnecting": "连接中…",
+    "updateHostForFolder": "需更新 {{host}}",
+    "updateRemoteHostForFolder": "需更新远端主机",
+    "remoteFolderUnsupported": "请先更新 {{host}} 上的 Kettu，再附加该主机的文件夹。",
+    "remoteFolderUnsupportedUnnamed": "请先更新远端主机上的 Kettu，再附加该主机的文件夹。",
     "attachArtifact": "添加产物…",
     "screenshot": "截取浏览器画面",
     "noPage": "未打开网页",
@@ -411,7 +420,16 @@
     "browseFilesHint": "浏览文件与目录",
     "browseFilesCount_other": "浏览 {{count, number}} 个文件与目录",
     "browseFilesBack": "返回 @ 菜单",
-    "openFolder": "展开目录",
+    "openFolder": "进入目录",
+    "openFolderAction": "进入",
+    "openFolderTooltip": "进入目录 (→)",
+    "parentFolder": "返回上级 (←)",
+    "folderBreadcrumb": "目录路径",
+    "rootFolder": "根目录",
+    "emptyFolder": "此文件夹为空",
+    "emptyProject": "此项目暂无文件",
+    "noFolderMatch": "此目录中无匹配文件",
+    "noFileMatch": "没有匹配的文件",
     "bots": "Bots",
     "botsDirectHint": "句首 @ 直达 Bot",
     "delegateAgents": "智能体委派",
@@ -430,7 +448,13 @@
     "folder": "文件夹",
     "keysMove": "↑↓ 移动",
     "keysInsert": "↵ 插入",
-    "keysFolder": "Tab 打开文件夹",
+    "keysFolder": "→ 进入目录",
+    "kbdSelect": "选中",
+    "kbdSelectFolder": "选中文件夹",
+    "kbdSelectFile": "选中文件",
+    "kbdOpenFolder": "进入目录",
+    "kbdParentFolder": "返回上级",
+    "kbdBackMenu": "返回菜单",
     "pluginSearching": "正在搜索…",
     "pluginLimit_other": "一条消息最多提及 {{count}} 个插件提供的项目",
     "pluginError": {
@@ -611,6 +635,14 @@
       "localTitle": "{{provider}} 没在运行",
       "localBody": "这个会话用的是 {{target}}，消息发不出去。启动 {{provider}} 后再发，也可以先换个模型。",
       "switchModel": "换模型"
+    },
+    "runningHandoffBlocked": {
+      "officialBoundaryTitle": "当前回合运行中，暂不支持跨官方与自定义服务商切换",
+      "officialBoundaryBody": "切换到 {{target}} 需要交接并新建原生会话，请等待当前回合结束，或新建会话后再切换。",
+      "protocolTitle": "当前回合运行中，暂不支持跨协议切换模型服务商",
+      "protocolBody": "{{target}} 使用不同接口协议，需要交接并新建原生会话，请等待当前回合结束，或新建会话后再切换。",
+      "thinkingFormatTitle": "当前回合运行中，暂不支持切换到该模型服务商",
+      "thinkingFormatBody": "{{target}} 无法兼容当前会话的思考格式，需要交接并新建原生会话，请等待当前回合结束，或新建会话后再切换。"
     }
   }
 }

@@ -210,12 +210,7 @@ function enabledDomainsFromConfig(config: PersistedSyncConfig): ConfigSyncDomain
   for (const domain of CONFIG_SYNC_CORE_DOMAINS) {
     if (config.coreDomains[domain]) out.push(domain)
   }
-  if (
-    config.optionalDomains.botPersonas ||
-    config.optionalDomains.routines ||
-    config.optionalDomains.sshBookmarks ||
-    config.optionalDomains.modelProviders
-  ) {
+  if (CONFIG_SYNC_OPTIONAL_KEYS.some((key) => config.optionalDomains[key])) {
     out.push('optional')
   }
   return out

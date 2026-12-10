@@ -223,6 +223,7 @@
     "tool_calls": "Tool calls",
     "tokens": "Tokens",
     "usage": "Usage",
+    "unlimited": "Unlimited",
     "scoped": "{{window}} · {{scope}}"
   },
   "duration": {

@@ -1,0 +1,350 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import {
+  PUBLISH_LIMITS,
+  type MarketCall,
+  type MarketMine,
+  type MarketResults,
+  type MineListing,
+} from '@shared/market-publish'
+import type { MarketPublishOutcome } from '@shared/thread'
+import type { Caller } from '../artifacts/tools'
+import {
+  MARKET_CHECK,
+  MARKET_DELETE,
+  MARKET_MINE,
+  MARKET_PUBLISH,
+  MARKET_UNLIST,
+  MarketTools,
+  type MarketAnswer,
+  type MarketAsk,
+  type MarketToolsDeps,
+} from './publish-tools'
+
+const CALLER: Caller = {
+  sessionId: 'sess-1',
+  project: '/tmp',
+  folder: '/tmp',
+}
+
+function makeListing(overrides: Partial<MineListing> = {}): MineListing {
+  return {
+    id: 'abcdefgh23',
+    handle: 'ada',
+    slug: 'personal-kit',
+    name: 'Personal kit',
+    kind: 'skill',
+    description: 'My private skill.',
+    visibility: 'private',
+    official: false,
+    current: '1.0.0',
+    icon: null,
+    versions: [
+      {
+        version: '1.0.0',
+        notes: '',
+        status: 'live',
+        bytes: 120,
+        files: 1,
+        checks: [],
+        publishedAt: '2026-12-09T00:00:00.000Z',
+      },
+    ],
+    installs: { total: 0, week: 0, days: [] },
+    takenDown: null,
+    createdAt: '2026-12-09T00:00:00.000Z',
+    updatedAt: '2026-12-09T00:00:00.000Z',
+    ...overrides,
+  }
+}
+
+function createHarness(options: {
+  mine: MarketMine
+  publishResult?: MarketResults['publish']
+  answer?: MarketAnswer
+}) {
+  const calls: MarketCall[] = []
+  const asks: MarketAsk[] = []
+  const settled: MarketPublishOutcome[] = []
+  const forgotten: string[] = []
+  let changedCount = 0
+
+  const deps: MarketToolsDeps = {
+    account: () => ({ name: 'Ada', email: 'ada@example.com' }),
+    call: async <K extends MarketCall['kind']>(
+      call: Extract<MarketCall, { kind: K }>,
+    ): Promise<MarketResults[K]> => {
+      calls.push(call)
+      if (call.kind === 'mine') return options.mine as MarketResults[K]
+      if (call.kind === 'publish') {
+        return (options.publishResult ?? options.mine.listings[0]!) as MarketResults[K]
+      }
+      if (call.kind === 'delete') return null as MarketResults[K]
+      if (call.kind === 'update') return options.mine.listings[0]! as MarketResults[K]
+      throw new Error(`Unexpected call ${call.kind}`)
+    },
+    ask: (_sessionId, ask) => {
+      asks.push(ask)
+      return {
+        entryId: 'entry-1',
+        answer: Promise.resolve(
+          options.answer ?? { decision: 'confirm', visibility: null, notes: null },
+        ),
+      }
+    },
+    settle: (_sessionId, _entryId, outcome) => {
+      settled.push(outcome)
+    },
+    tell: vi.fn(),
+    drafts: {
+      put: vi.fn(async () => {
+        throw new Error('unexpected draft put')
+      }),
+      published: vi.fn(async () => {}),
+      list: () => [],
+      origins: () => ({}),
+      forget: async (id) => {
+        forgotten.push(id)
+      },
+    },
+    changed: () => {
+      changedCount++
+    },
+    agentOf: () => 'claude-code',
+    sessionTitle: () => 'Test session',
+    converter: {
+      folder: vi.fn(),
+      conversionOf: () => null,
+    },
+    appVersion: '0.1.61',
+    home: os.homedir(),
+  }
+
+  return {
+    tools: new MarketTools(deps),
+    calls,
+    asks,
+    settled,
+    forgotten,
+    get changedCount() {
+      return changedCount
+    },
+  }
+}
+
+const tempDirs: string[] = []
+afterEach(async () => {
+  while (tempDirs.length > 0) {
+    await rm(tempDirs.pop()!, { recursive: true, force: true })
+  }
+})
+
+describe('MarketTools (#4609)', () => {
+  it('includes matched review findings in marketplace_mine text and structuredContent', async () => {
+    const heldListing = makeListing({
+      id: 'heldlist23',
+      slug: 'public-skill',
+      name: 'Public skill',
+      visibility: 'public',
+      current: null,
+      versions: [
+        {
+          version: '1.0.0',
+          notes: '',
+          status: 'held',
+          bytes: 200,
+          files: 2,
+          checks: [],
+          holdReason: 'scan_review',
+          findings: [
+            {
+              source: 'rules',
+              rule: 'download-and-run',
+              path: 'skills/helper/SKILL.md',
+              line: 12,
+              reason: 'Downloads code and runs it in one step.',
+            },
+          ],
+          publishedAt: '2026-12-09T00:00:00.000Z',
+        },
+      ],
+    })
+    const privateWithHints = makeListing({
+      id: 'privlist23',
+      slug: 'priv-skill',
+      name: 'Private skill',
+      visibility: 'private',
+      current: '1.0.0',
+      versions: [
+        {
+          version: '1.0.0',
+          notes: '',
+          status: 'live',
+          bytes: 180,
+          files: 1,
+          checks: [],
+          findings: [
+            {
+              source: 'rules',
+              rule: 'conceal-from-user',
+              path: 'SKILL.md',
+              line: 4,
+              reason: 'Tells the agent to hide what it does from the user.',
+            },
+          ],
+          publishedAt: '2026-12-09T00:00:00.000Z',
+        },
+      ],
+    })
+    const harness = createHarness({
+      mine: {
+        publisher: { handle: 'ada', since: '2026-11-01' },
+        listings: [heldListing, privateWithHints],
+        storage: { bytes: 180, limit: 10_000 },
+      },
+    })
+
+    const res = await harness.tools.call(CALLER, MARKET_MINE, {})
+    expect(res.isError).toBeUndefined()
+    const text = (res.content[0] as { type: 'text'; text: string }).text
+    expect(text).toContain('[download-and-run] skills/helper/SKILL.md:12:')
+    expect(text).toContain('[conceal-from-user] SKILL.md:4:')
+    expect(text).toContain('private live; public review trigger')
+    const structured = res.structuredContent as {
+      listings: Array<{ versions: Array<{ holdReason?: string; findings?: unknown[] }> }>
+    }
+    expect(structured.listings[0]!.versions[0]!.holdReason).toBe('scan_review')
+    expect(structured.listings[0]!.versions[0]!.findings).toHaveLength(1)
+    expect(structured.listings[1]!.versions[0]!.findings).toHaveLength(1)
+  })
+
+  it('deletes a private listing via marketplace_delete after card confirmation, and refuses non-private ones', async () => {
+    const priv = makeListing({ id: 'priv234567', slug: 'old-draft', visibility: 'private' })
+    const pub = makeListing({ id: 'publ234567', slug: 'public-one', visibility: 'public' })
+    const mine: MarketMine = {
+      publisher: { handle: 'ada', since: '2026-11-01' },
+      listings: [priv, pub],
+      storage: { bytes: 120, limit: 10_000 },
+    }
+
+    // 1. 删除私有条目成功。
+    const okHarness = createHarness({ mine })
+    const ok = await okHarness.tools.call(CALLER, MARKET_DELETE, { listing: '@ada/old-draft' })
+    expect(ok.isError).toBeUndefined()
+    expect(okHarness.asks[0]?.action).toBe('delete')
+    expect(okHarness.calls.some((c) => c.kind === 'delete' && c.id === 'priv234567')).toBe(true)
+    expect(okHarness.forgotten).toEqual(['priv234567'])
+    expect(okHarness.settled).toEqual([{ kind: 'deleted' }])
+    expect(okHarness.changedCount).toBe(1)
+    expect(ok.structuredContent).toEqual({
+      deleted: true,
+      listing: '@ada/old-draft',
+      id: 'priv234567',
+    })
+
+    // 2. 用户拒绝确认时不调用删除接口。
+    const cancelHarness = createHarness({ mine, answer: { decision: 'later' } })
+    const cancelled = await cancelHarness.tools.call(CALLER, MARKET_DELETE, {
+      listing: 'priv234567',
+    })
+    expect(cancelled.isError).toBeUndefined()
+    expect(cancelHarness.calls.some((c) => c.kind === 'delete')).toBe(false)
+    expect(cancelled.structuredContent).toEqual({ deleted: false })
+
+    // 3. 对公开条目调用 marketplace_delete 被拒绝，不弹卡。
+    const pubHarness = createHarness({ mine })
+    const refusedPub = await pubHarness.tools.call(CALLER, MARKET_DELETE, {
+      listing: '@ada/public-one',
+    })
+    expect(refusedPub.isError).toBe(true)
+    expect((refusedPub.content[0] as { type: 'text'; text: string }).text).toContain(
+      'marketplace_unlist',
+    )
+    expect(pubHarness.asks).toHaveLength(0)
+
+    // 4. 对私有条目误调 marketplace_unlist 时在弹卡前提示改用 marketplace_delete。
+    const unlistPriv = await pubHarness.tools.call(CALLER, MARKET_UNLIST, {
+      listing: '@ada/old-draft',
+    })
+    expect(unlistPriv.isError).toBe(true)
+    expect((unlistPriv.content[0] as { type: 'text'; text: string }).text).toContain(
+      'marketplace_delete',
+    )
+    expect(pubHarness.asks).toHaveLength(0)
+  })
+
+  it('reports package limits in marketplace_check and surfaces held findings in marketplace_publish', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-mkt-check-'))
+    tempDirs.push(dir)
+    await writeFile(
+      path.join(dir, 'SKILL.md'),
+      '---\nname: sample-skill\ndescription: A sample skill.\n---\n\nRun checks.\n',
+    )
+    const heldResult = {
+      ...makeListing({
+        id: 'heldpub234',
+        slug: 'sample-skill',
+        name: 'Sample Skill',
+        visibility: 'public',
+        current: null,
+        versions: [
+          {
+            version: '1.0.0',
+            notes: '',
+            status: 'held',
+            bytes: 80,
+            files: 1,
+            checks: [],
+            holdReason: 'scan_review',
+            findings: [
+              {
+                source: 'rules',
+                rule: 'download-and-run',
+                path: 'SKILL.md',
+                line: 6,
+                reason: 'Downloads code and runs it in one step.',
+              },
+            ],
+            publishedAt: '2026-12-09T00:00:00.000Z',
+          },
+        ],
+      }),
+      held: '1.0.0',
+      holdReason: 'scan_review' as const,
+    }
+    const harness = createHarness({
+      mine: {
+        publisher: { handle: 'ada', since: '2026-11-01' },
+        listings: [],
+        storage: { bytes: 0, limit: 10_000 },
+      },
+      publishResult: heldResult,
+    })
+
+    const checked = await harness.tools.call(CALLER, MARKET_CHECK, { path: dir })
+    expect(checked.isError).toBeUndefined()
+    const checkText = (checked.content[0] as { type: 'text'; text: string }).text
+    expect(checkText).toContain(`1/${PUBLISH_LIMITS.files} files`)
+    expect(checkText).toContain('10.0 MB')
+    expect((checked.structuredContent as { limits: unknown }).limits).toEqual({
+      files: PUBLISH_LIMITS.files,
+      bytes: PUBLISH_LIMITS.bytes,
+    })
+
+    const published = await harness.tools.call(CALLER, MARKET_PUBLISH, {
+      path: dir,
+      visibility: 'public',
+    })
+    expect(published.isError).toBeUndefined()
+    const pubText = (published.content[0] as { type: 'text'; text: string }).text
+    expect(pubText).toContain('[download-and-run] SKILL.md:6:')
+    expect(harness.settled[0]).toMatchObject({
+      kind: 'published',
+      held: true,
+      holdReason: 'scan_review',
+      findings: [expect.objectContaining({ rule: 'download-and-run', path: 'SKILL.md', line: 6 })],
+    })
+  })
+})

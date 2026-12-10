@@ -1,8 +1,16 @@
 import type { ControlStep } from '@shared/control'
 import type { SessionView, ThreadState } from '@shared/thread'
-import { writingEntryId } from '@shared/turn-phase'
+import { effectiveTurnPhase, writingEntryId, type TurnPhase } from '@shared/turn-phase'
 
-export { awaitsAnswer, turnPhase, writingEntryId, type TurnPhase } from '@shared/turn-phase'
+export {
+  awaitsAnswer,
+  effectiveTurnPhase,
+  effectiveWritingEntryId,
+  turnPhase,
+  WRITING_STALL_MS,
+  writingEntryId,
+  type TurnPhase,
+} from '@shared/turn-phase'
 
 // These are read on every streamed chunk, so a long run of tool calls is read no further back.
 const LOOKBACK = 64
@@ -65,6 +73,11 @@ export function endedOnRejection(state: ThreadState | null | undefined): boolean
 const writingIds = new WeakMap<ThreadState, string | null>()
 const lastUserIds = new WeakMap<ThreadState, string | null>()
 
+export interface ReplicaPhaseSource {
+  readonly state: ThreadState | null
+  readonly writingStalled?: boolean
+}
+
 /**
  * The message the agent is still writing, cached per thread state object; shares the same quiet
  * entry and boundary rules as `turnPhase`.
@@ -75,6 +88,23 @@ export function writingId(state: ThreadState | null | undefined): string | null 
   const found = writingEntryId(state)
   writingIds.set(state, found)
   return found
+}
+
+/**
+ * Effective turn phase for a thread replica: yields `writing` to `working` when the streaming
+ * reply has gone silent (>= 6 s) or been interleaved by a `plan` update.
+ */
+export function replicaTurnPhase(replica: ReplicaPhaseSource | null | undefined): TurnPhase {
+  return effectiveTurnPhase(replica?.state, replica?.writingStalled ?? false)
+}
+
+/**
+ * Effective agent entry id owning the inline `writing` indicator for a thread replica, or `null`
+ * once writing has stalled and yielded the turn mark back to `TurnStatus`.
+ */
+export function replicaWritingId(replica: ReplicaPhaseSource | null | undefined): string | null {
+  if (!replica || replica.writingStalled) return null
+  return writingId(replica.state)
 }
 
 /** The id of the latest non-steered user entry in `state`, cached per state object. */

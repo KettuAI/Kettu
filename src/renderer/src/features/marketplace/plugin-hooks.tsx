@@ -85,8 +85,9 @@ export function useInstalledPlugins(): InstalledKettuPlugin[] | null {
 }
 
 /** The plugin installed from a listing of the Kettu Marketplace, if there is one. */
-export function usePluginOfListing(listingId: string): InstalledKettuPlugin | null {
+export function usePluginOfListing(listingId: string | null): InstalledKettuPlugin | null {
   const plugins = useInstalledPlugins()
+  if (!listingId) return null
   return (
     plugins?.find((plugin) => plugin.source.kind === 'kettu' && plugin.source.id === listingId) ??
     null

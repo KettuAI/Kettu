@@ -1023,6 +1023,15 @@
       "refusedLine": "{{version}} wasn’t approved: {{reason}}",
       "refusedBare": "{{version}} wasn’t approved.",
       "heldNote": "Not listed until it’s been reviewed.",
+      "heldFindingsTitle": "{{version}} is held for review because of the following findings:",
+      "privateFindingsNote": "Live for your own computers; switching to public will trigger review for these findings:",
+      "findingsCount_one": "{{count}} review finding",
+      "findingsCount_other": "{{count}} review findings",
+      "ruleSource": {
+        "rules": "Rule",
+        "model": "Safety model",
+        "review": "Review gate"
+      },
       "open": "Open"
     },
     "table": {
@@ -1094,6 +1103,7 @@
       "deleted": "Deleted {{name}}",
       "withdrawn": "Withdrew {{version}} of {{name}}",
       "saved": "Saved {{name}}",
+      "submittedForReview": "{{name}} was switched to public and submitted for review",
       "profile": "Your publisher name is @{{handle}}",
       "discarded": "Discarded the draft of {{name}}"
     },
@@ -1125,6 +1135,7 @@
         "visibleTo": "Visible to",
         "hint": {
           "public": "Listed in the Marketplace for anyone signed in to Kettu.",
+          "privateToPublic": "Switching from private to public runs a safety scan and may hold versions for review before listing.",
           "private": "Not listed. Installs on the computers signed in to your account, and counts against your cloud storage.",
           "unlisted": "Out of the Marketplace. People who have it keep it and its updates."
         },
@@ -1221,6 +1232,12 @@
       "remote": {
         "title": "Remote"
       },
+      "scan": {
+        "title": "Safety scan"
+      },
+      "review": {
+        "title": "Manual review"
+      },
       "size": {
         "title": "Size"
       },
@@ -1313,7 +1330,8 @@
       "marketplace_convert": "Turns a Claude Code or Codex plugin into a Kettu plugin in a new folder next to it. The original is not changed.",
       "marketplace_publish": "Publishes a folder as a new listing or a new version of one of yours.",
       "marketplace_mine": "Lists what you published: versions, who can see it, installs and problems.",
-      "marketplace_unlist": "Takes one of yours out of the Marketplace; people who have it keep it."
+      "marketplace_unlist": "Takes a public listing out of the Marketplace; people who have it keep it.",
+      "marketplace_delete": "Permanently deletes one of your private listings and frees its cloud storage."
     },
     "useIn": "Use in",
     "useInNote": "Turned off for an agent, its sessions get none of these tools, the Marketplace ones included.",
@@ -2061,6 +2079,8 @@
       "runs": "Runs",
       "remoteServer": "Remote server",
       "about": "About",
+      "originalEnglish": "EN",
+      "originalLanguageHint": "Showing the original English text because no translation is available in your language.",
       "beforeYouInstall": "Before you install",
       "whatItNeeds": "What it needs",
       "sourceCode": "Source code",
@@ -2150,6 +2170,11 @@
       "empty": "Everything your agents set up is already in Kettu.",
       "mcpMeta": "{{kind}} · in {{sources}}",
       "skillMeta": "{{kind}} · in {{folder}}",
+      "selectionToolbar": "Selection actions",
+      "selectionSummary": "{{selected}} / {{total}} selected",
+      "selectAll": "Select all",
+      "deselectAll": "Deselect all",
+      "invertSelection": "Invert",
       "selected": "{{count}} selected",
       "advanced": "Advanced options…",
       "confirm": "Import {{count}}",

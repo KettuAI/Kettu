@@ -6,7 +6,7 @@ import { appendFile, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/prom
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { AgentAccount } from '@shared/agent-host'
+import type { AgentAccount, ProviderBalance } from '@shared/agent-host'
 import type { MarketServer } from '@shared/marketplace'
 import {
   applyPatches,
@@ -20,10 +20,12 @@ import {
 import type { ProgramOptions, ProgramRun } from '../adapter-install'
 import {
   AgentRequestError,
+  RewindPointMissingError,
   type ConnectionHooks,
   type PermissionAnswer,
   type PermissionRequest,
   type SessionTarget,
+  type SideTurnSteerHandle,
 } from '../connection'
 import { libraryServers, parseMarketKeys, type OwnServer } from '../marketplace/servers'
 import { TextRing } from '../ring'
@@ -64,15 +66,17 @@ const choice = (label: string, description = '') => ({ label, description })
 
 function hooks() {
   const accounts: AgentAccount[] = []
+  const balances: ProviderBalance[][] = []
   const ignored: string[] = []
   const logs: string[] = []
   const value: ConnectionHooks = {
     traffic: () => {},
     account: (account) => accounts.push(account),
+    balances: (next) => balances.push(next),
     ignored: (_id, what) => ignored.push(what),
     log: (_level, message) => logs.push(message),
   }
-  return { value, accounts, ignored, logs }
+  return { value, accounts, balances, ignored, logs }
 }
 
 async function connect(options: { run?: (o: ProgramOptions) => Promise<ProgramRun> } = {}) {
@@ -2556,6 +2560,91 @@ describe('side questions', () => {
     server.notify('turn/completed', { threadId: start.threadId, turn: turn('turn-2', 'completed') })
     expect(await asking).toMatchObject({ text: 'Because.', synthetic: false })
   })
+
+  it('exposes a live turn/steer handle on the fork thread and clears it once completed', async () => {
+    const { server, connection } = await connect()
+    const opened = await connection.newSession('/project')
+    const handles: (SideTurnSteerHandle | null)[] = []
+    const texts: string[] = []
+    const asking = connection.sideQuestion!(
+      opened.sessionId,
+      { question: 'Why is auth failing?', history: [] },
+      {
+        text: (answer) => texts.push(answer),
+        step: () => {},
+        steerHandle: (handle) => handles.push(handle),
+      },
+      new AbortController().signal,
+    )
+    await until(() => handles.length === 1 && handles[0] !== null)
+    const start = server.sent('turn/start')[0] as { threadId: string }
+
+    const activeHandle = handles[0]!
+    expect(await activeHandle.steer('Check src/new-auth.ts instead')).toBe('injected')
+    expect(server.sent('turn/steer')).toEqual([
+      {
+        threadId: start.threadId,
+        input: [{ type: 'text', text: 'Check src/new-auth.ts instead', text_elements: [] }],
+        expectedTurnId: 'turn-1',
+      },
+    ])
+
+    server.notify('item/agentMessage/delta', {
+      threadId: start.threadId,
+      turnId: 'turn-1',
+      itemId: 'm',
+      delta: 'Fixed in new-auth.ts.',
+    })
+    server.notify('item/completed', {
+      threadId: start.threadId,
+      turnId: 'turn-1',
+      item: { type: 'agentMessage', id: 'm', text: 'Fixed in new-auth.ts.', phase: null },
+    })
+    server.notify('turn/completed', { threadId: start.threadId, turn: turn('turn-1', 'completed') })
+    expect(await asking).toMatchObject({ text: 'Fixed in new-auth.ts.', synthetic: false })
+    expect(texts).toEqual(['Fixed in new-auth.ts.', 'Fixed in new-auth.ts.'])
+    expect(handles.at(-1)).toBeNull()
+    expect(await activeHandle.steer('Too late')).toBe('promptRequired')
+  })
+
+  it('returns promptRequired when turn/steer rejects an inactive turn or unsupported method', async () => {
+    const { server, connection } = await connect()
+    const opened = await connection.newSession('/project')
+    let activeHandle: SideTurnSteerHandle | null = null
+    let rpcErrorCode = -32600
+    let rpcErrorMessage = 'no active turn'
+    server.on('turn/steer', () => {
+      throw new FakeRpcError(rpcErrorCode, rpcErrorMessage)
+    })
+
+    const asking = connection.sideQuestion!(
+      opened.sessionId,
+      { question: 'Why?', history: [] },
+      {
+        text: () => {},
+        step: () => {},
+        steerHandle: (handle) => {
+          activeHandle = handle
+        },
+      },
+      new AbortController().signal,
+    )
+    await until(() => activeHandle !== null)
+    const start = server.sent('turn/start')[0] as { threadId: string }
+
+    expect(await activeHandle!.steer('Guide 1')).toBe('promptRequired')
+    rpcErrorCode = -32601
+    rpcErrorMessage = 'Method not found'
+    expect(await activeHandle!.steer('Guide 2')).toBe('promptRequired')
+
+    server.notify('item/completed', {
+      threadId: start.threadId,
+      turnId: 'turn-1',
+      item: { type: 'agentMessage', id: 'm', text: 'Done.', phase: null },
+    })
+    server.notify('turn/completed', { threadId: start.threadId, turn: turn('turn-1', 'completed') })
+    expect(await asking).toMatchObject({ text: 'Done.', synthetic: false })
+  })
 })
 
 describe('limits and subagents', () => {
@@ -3562,6 +3651,64 @@ describe('speed tiers (Fast and Ultrafast)', () => {
       expect.objectContaining({ window: 'seven_day', usedPercent: 12 }),
     ])
   })
+
+  it('maps Enterprise individualLimit, null windowDurationMins, credits and sparse updates (#4841)', async () => {
+    const { server, connection, balances } = await connect()
+    server.on('account/rateLimits/read', () => ({
+      rateLimits: {
+        limitId: 'codex',
+        limitName: null,
+        planType: 'enterprise_cbp_usage_based',
+        primary: null,
+        secondary: null,
+        individualLimit: {
+          unit: 'usd',
+          used: '958.26',
+          limit: '5682.00',
+          remainingPercent: 83,
+          resetsAt: 1_798_761_600,
+        },
+        credits: {
+          hasCredits: true,
+          unlimited: false,
+          balance: '4723.74',
+        },
+      },
+      rateLimitsByLimitId: null,
+    }))
+    const limits = await connection.readLimits()
+    expect(limits).toEqual([
+      expect.objectContaining({
+        window: 'monthly',
+        usedPercent: 17,
+        resetsAt: 1_798_761_600_000,
+        amount: { used: 958.26, total: 5682, unit: 'USD' },
+      }),
+    ])
+    expect(balances).toEqual([[{ label: 'Balance', amount: 4723.74, currency: 'credits' }]])
+
+    // 稀疏推送不带 credits 时不应清空已上报的余额，且应保留 windowDurationMins === null 的窗口。
+    const { sessionId } = await connection.newSession('/project')
+    const t = threadTarget()
+    connection.register(sessionId, t.target)
+
+    server.notify('account/rateLimits/updated', {
+      rateLimits: {
+        limitId: 'codex',
+        limitName: null,
+        planType: 'enterprise',
+        primary: { usedPercent: 22, windowDurationMins: null, resetsAt: 1_798_761_600 },
+        secondary: null,
+        credits: null,
+      },
+    })
+    await until(() => t.effects.some((effect) => effect.kind === 'limit'))
+    expect(t.effects).toContainEqual({
+      kind: 'limit',
+      limit: expect.objectContaining({ window: 'usage', usedPercent: 22 }),
+    })
+    expect(balances).toHaveLength(1)
+  })
 })
 
 describe('inter-session notifications', () => {
@@ -4319,5 +4466,229 @@ describe('inter-session notifications', () => {
       label: 'ChatGPT Plus',
       email: 'fresh@example.com',
     })
+  })
+})
+
+describe('rewindSession', () => {
+  it('validates point.ref through paginated thread/turns/list and falls back to text matching after compaction', async () => {
+    const { server, connection } = await connect()
+    server.on('thread/turns/list', (params) =>
+      params.cursor === null
+        ? { data: [turn('turn-1', 'completed')], nextCursor: 'page-2' }
+        : { data: [turn('turn-2', 'completed')], nextCursor: null },
+    )
+    server.on('thread/revert', () => ({ thread: threadResponse('thread-1').thread }))
+
+    expect(
+      await connection.rewindSession('thread-1', '/project', {
+        ref: 'turn-2',
+        text: 'second message',
+        occurrence: 1,
+      }),
+    ).toEqual({ sessionId: 'thread-1' })
+    expect(server.sent('thread/turns/list')).toEqual([
+      { threadId: 'thread-1', cursor: null, limit: 200, itemsView: 'notLoaded' },
+      { threadId: 'thread-1', cursor: 'page-2', limit: 200, itemsView: 'notLoaded' },
+    ])
+    expect(server.sent('thread/read')).toEqual([{ threadId: 'thread-1' }])
+    expect(server.sent('thread/items/list')).toEqual([])
+    expect(server.sent('thread/revert')).toEqual([{ threadId: 'thread-1', beforeTurnId: 'turn-2' }])
+
+    // When thread/turns/list succeeds but no longer contains point.ref (e.g. compacted),
+    // rewind falls back to matching the user prompt text instead of sending the stale ref.
+    server.history.set('thread-1', [
+      {
+        turnId: 'turn-compacted',
+        item: {
+          type: 'userMessage',
+          id: 'u-compacted',
+          content: [{ type: 'text', text: 'compacted prompt', text_elements: [] }],
+        },
+      },
+    ])
+    await connection.rewindSession('thread-1', '/project', {
+      ref: 'turn-old',
+      text: 'compacted prompt',
+      occurrence: 1,
+    })
+    expect(server.sent('thread/revert').at(-1)).toEqual({
+      threadId: 'thread-1',
+      beforeTurnId: 'turn-compacted',
+    })
+  })
+
+  it('falls back to thread/read turns when thread/turns/list reports list_turns is not supported yet', async () => {
+    const { server, connection } = await connect()
+    server.on('thread/turns/list', () => {
+      throw new FakeRpcError(-32600, 'list_turns is not supported yet')
+    })
+    server.on('thread/read', (params) => ({
+      thread: {
+        ...threadResponse('thread-1').thread,
+        historyMode: 'paginated',
+        turns: params.includeTurns
+          ? [turn('turn-1', 'completed'), turn('turn-2', 'completed')]
+          : [],
+      },
+    }))
+    server.on('thread/revert', () => ({ thread: threadResponse('thread-1').thread }))
+
+    await connection.rewindSession('thread-1', '/project', {
+      ref: 'turn-2',
+      text: 'second message',
+      occurrence: 1,
+    })
+    expect(server.sent('thread/read')).toEqual([
+      { threadId: 'thread-1' },
+      { threadId: 'thread-1', includeTurns: true },
+    ])
+    expect(server.sent('thread/items/list')).toEqual([])
+    expect(server.sent('thread/revert')).toEqual([{ threadId: 'thread-1', beforeTurnId: 'turn-2' }])
+
+    // If thread/read turns are present but exclude a stale ref, fall back to text matching directly.
+    server.history.set('thread-1', [
+      {
+        turnId: 'turn-2',
+        item: {
+          type: 'userMessage',
+          id: 'u2',
+          content: [{ type: 'text', text: 'edited message', text_elements: [] }],
+        },
+      },
+    ])
+    await connection.rewindSession('thread-1', '/project', {
+      ref: 'turn-stale',
+      text: 'edited message',
+      occurrence: 1,
+    })
+    expect(server.sent('thread/revert')).toEqual([
+      { threadId: 'thread-1', beforeTurnId: 'turn-2' },
+      { threadId: 'thread-1', beforeTurnId: 'turn-2' },
+    ])
+  })
+
+  it('attempts thread/revert directly with point.ref when list_turns is unsupported and thread/read has no turns', async () => {
+    const { server, connection } = await connect()
+    server.on('thread/turns/list', () => {
+      throw new FakeRpcError(-32603, 'list_turns is not supported yet')
+    })
+    // Default thread/read returns historyMode: 'paginated' with turns: [].
+    server.on('thread/revert', () => ({ thread: threadResponse('thread-1').thread }))
+
+    expect(
+      await connection.rewindSession('thread-1', '/project', {
+        ref: 'turn-2',
+        text: 'second message',
+        occurrence: 1,
+      }),
+    ).toEqual({ sessionId: 'thread-1' })
+    expect(server.sent('thread/read')).toEqual([
+      { threadId: 'thread-1' },
+      { threadId: 'thread-1', includeTurns: true },
+    ])
+    expect(server.sent('thread/items/list')).toEqual([])
+    expect(server.sent('thread/revert')).toEqual([{ threadId: 'thread-1', beforeTurnId: 'turn-2' }])
+
+    // Also handles -32601 Method not found and thread/read rejecting includeTurns with -32602.
+    server.on('thread/turns/list', () => {
+      throw new FakeRpcError(-32601, 'Method not found')
+    })
+    server.on('thread/read', (params) => {
+      if (params.includeTurns) throw new FakeRpcError(-32602, 'unknown field `includeTurns`')
+      return { thread: threadResponse('thread-1').thread }
+    })
+    await connection.rewindSession('thread-1', '/project', {
+      ref: 'turn-3',
+      text: 'third message',
+      occurrence: 1,
+    })
+    expect(server.sent('thread/revert').at(-1)).toEqual({
+      threadId: 'thread-1',
+      beforeTurnId: 'turn-3',
+    })
+  })
+
+  it('falls back to text matching when direct thread/revert rejects an unverified ref as invalid', async () => {
+    const { server, connection } = await connect()
+    server.on('thread/turns/list', () => {
+      throw new FakeRpcError(-32600, 'list_turns is not supported yet')
+    })
+    server.history.set('thread-1', [
+      {
+        turnId: 'turn-1',
+        item: {
+          type: 'userMessage',
+          id: 'u1',
+          content: [{ type: 'text', text: 'first prompt', text_elements: [] }],
+        },
+      },
+      {
+        turnId: 'turn-rebuilt',
+        item: {
+          type: 'userMessage',
+          id: 'u2',
+          content: [{ type: 'text', text: 'target prompt', text_elements: [] }],
+        },
+      },
+    ])
+    server.on('thread/revert', (params) => {
+      if (params.beforeTurnId === 'turn-stale') {
+        throw new FakeRpcError(-32602, "turn 'turn-stale' not found")
+      }
+      return { thread: threadResponse('thread-1').thread }
+    })
+
+    await connection.rewindSession('thread-1', '/project', {
+      ref: 'turn-stale',
+      text: 'target prompt',
+      occurrence: 1,
+    })
+    expect(server.sent('thread/revert')).toEqual([
+      { threadId: 'thread-1', beforeTurnId: 'turn-stale' },
+      { threadId: 'thread-1', beforeTurnId: 'turn-rebuilt' },
+    ])
+
+    // When both unverified ref and text lookup miss, surface RewindPointMissingError.
+    await expect(
+      connection.rewindSession('thread-1', '/project', {
+        ref: 'turn-stale',
+        text: 'never existed',
+        occurrence: 1,
+      }),
+    ).rejects.toBeInstanceOf(RewindPointMissingError)
+  })
+
+  it('preserves non-ref thread/revert failures and non-unsupported thread/turns/list errors', async () => {
+    const { server, connection } = await connect()
+    server.on('thread/turns/list', () => {
+      throw new FakeRpcError(-32600, 'list_turns is not supported yet')
+    })
+    server.on('thread/revert', () => {
+      throw new FakeRpcError(-32603, 'temporary revert failure')
+    })
+
+    const revertErr = await connection
+      .rewindSession('thread-1', '/project', {
+        ref: 'turn-2',
+        text: 'second message',
+        occurrence: 1,
+      })
+      .catch((error: unknown) => error)
+    expect(revertErr).toBeInstanceOf(AgentRequestError)
+    expect(revertErr).not.toBeInstanceOf(RewindPointMissingError)
+    expect((revertErr as Error).message).toContain('temporary revert failure')
+    expect(server.sent('thread/items/list')).toEqual([])
+
+    // An unexpected error from thread/turns/list must not be swallowed.
+    server.on('thread/turns/list', () => {
+      throw new FakeRpcError(-32603, 'rollout storage corrupted')
+    })
+    await expect(
+      connection.rewindSession('thread-1', '/project', {
+        ref: 'turn-2',
+        text: 'second message',
+        occurrence: 1,
+      }),
+    ).rejects.toThrow('rollout storage corrupted')
   })
 })

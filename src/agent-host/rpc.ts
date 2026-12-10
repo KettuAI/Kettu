@@ -88,6 +88,7 @@ const LIVE_METHODS: ReadonlySet<string> = new Set<HostMethod>([
   'sessions.answerMemory',
   'sessions.answerProjectMcp',
   'sessions.answerProjectHooks',
+  'sessions.allowProjectConfig',
   'control.answerAsk',
   'browser.answerOrigin',
   'browser.tabs',

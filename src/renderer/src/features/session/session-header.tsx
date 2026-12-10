@@ -7,7 +7,8 @@ import { isBotWorkSession } from '@shared/bots'
 import type { SessionView } from '@shared/thread'
 import { backTo } from '@renderer/app/history'
 import { Icon } from '@renderer/components/affect/app-shell'
-import { AgentMark } from '@renderer/components/agents/agent-mark'
+import { AgentDotWrap, AgentMark } from '@renderer/components/agents/agent-mark'
+import { useAgentDot } from '@renderer/components/agents/use-agent-dot'
 import { Button } from '@renderer/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { usePane } from '@renderer/features/split/pane-context'
@@ -69,6 +70,8 @@ import { cn } from '@renderer/lib/utils'
 /** A sub-session's parent at the start of the top bar, then a slash: back to the parent. */
 export function ParentLink({ parent }: { parent: SessionSummary }) {
   const { t } = useTranslation('session')
+  const parentHostId = hostOfSession(parent)
+  const parentDot = useAgentDot(parent.origin === 'subagent' ? parent.agentId : null, parentHostId)
   const title = sessionTitle(parent)
   const label = t('subSession.back', { title })
   return (
@@ -91,12 +94,14 @@ export function ParentLink({ parent }: { parent: SessionSummary }) {
         >
           <Glyph icon={ArrowLeft01Icon} size={13} className="shrink-0" />
           {parent.origin === 'subagent' ? (
-            <Glyph icon={SUBAGENT_ICON} size={14} className="shrink-0" />
+            <AgentDotWrap color={parentDot} size={14}>
+              <Glyph icon={SUBAGENT_ICON} size={14} className="shrink-0" />
+            </AgentDotWrap>
           ) : (
             <AgentMark
               agent={parent.agentId}
               size={14}
-              hostId={hostOfSession(parent)}
+              hostId={parentHostId}
               className="shrink-0"
             />
           )}
@@ -159,6 +164,11 @@ export const SessionHeader = memo(function SessionHeader({
 }) {
   const { t: ts } = useTranslation('session')
   const { t: tt } = useTranslation('tasks')
+  const sessionHostId = hostOfSession(summary)
+  const subagentDot = useAgentDot(
+    summary.origin === 'subagent' ? summary.agentId : null,
+    sessionHostId,
+  )
   const familyMembers = useSessionsStore(
     useShallow((s) => selectSessionFamilyMembers(s.byId, summary.id)),
   )
@@ -387,9 +397,11 @@ export const SessionHeader = memo(function SessionHeader({
           {originTask ? (
             <Icon icon={BubbleChatIcon} size={16} />
           ) : summary.origin === 'subagent' ? (
-            <Icon icon={SUBAGENT_ICON} size={16} />
+            <AgentDotWrap color={subagentDot} size={16}>
+              <Icon icon={SUBAGENT_ICON} size={16} />
+            </AgentDotWrap>
           ) : (
-            <AgentMark agent={summary.agentId} size={16} hostId={hostOfSession(summary)} />
+            <AgentMark agent={summary.agentId} size={16} hostId={sessionHostId} />
           )}
         </span>
         {rename.renaming && !botWork ? (

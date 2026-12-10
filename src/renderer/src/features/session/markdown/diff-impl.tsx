@@ -1,5 +1,6 @@
 import { memo, useEffect, useMemo, useState } from 'react'
 import { FileDiff, MultiFileDiff, WorkerPoolContext } from '@pierre/diffs/react'
+import { customCodeLanguageFromFilePath } from '@shared/code-language'
 import { useDark } from '@renderer/hooks/use-dark'
 import { cn } from '@renderer/lib/utils'
 import { useDiffStyle, type DiffStyle } from '@renderer/stores/diff-style'
@@ -62,13 +63,14 @@ function DiffImpl({
       }),
     [path, oldText, newText, oldStart, newStart, atStart, atEnd, hunks, oldLineCount, newLineCount],
   )
-  const files = useMemo(
-    () => ({
-      oldFile: oldText === null ? null : { name: path, contents: oldText },
-      newFile: { name: path, contents: newText },
-    }),
-    [path, oldText, newText],
-  )
+  const files = useMemo(() => {
+    const lang = customCodeLanguageFromFilePath(path)
+    return {
+      oldFile:
+        oldText === null ? null : { name: path, contents: oldText, ...(lang ? { lang } : {}) },
+      newFile: { name: path, contents: newText, ...(lang ? { lang } : {}) },
+    }
+  }, [path, oldText, newText])
   const options = useMemo(
     () => ({
       theme,

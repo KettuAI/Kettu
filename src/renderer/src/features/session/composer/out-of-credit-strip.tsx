@@ -3,9 +3,10 @@ import { RefreshIcon, Wallet01Icon } from '@hugeicons/core-free-icons'
 import { motion } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import type { ConfigOption } from '@shared/thread'
+import { retrySession } from '@renderer/app/actions'
 import { Button } from '@renderer/components/ui/button'
 import { Spinner } from '@renderer/components/ui/spinner'
-import { errorMessage, host } from '@renderer/lib/host'
+import { errorMessage } from '@renderer/lib/host'
 import { fadeExit } from '@renderer/lib/motion'
 import { splitName } from './levels'
 import { splitChoiceName } from './model-list'
@@ -35,7 +36,7 @@ export function OutOfCreditStrip({
     setSending(true)
     setError(null)
     // Held after a success: the strip goes once the turn that starts reaches the replica.
-    host('sessions.retry', { sessionId }).catch((e: unknown) => {
+    retrySession(sessionId).catch((e: unknown) => {
       setError(errorMessage(e))
       setSending(false)
     })

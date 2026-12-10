@@ -75,6 +75,8 @@ export interface DaemonAdminOptions {
   attachAccount?: HostAdminDeps['attachAccount']
   /** Daemon diagnostics state and verbose record cleanup (no desktop recording or restart). */
   diagnostics?: HostAdminDeps['diagnostics']
+  /** Lossless local storage scanning and safe cleanup on this daemon host. */
+  storage?: HostAdminDeps['storage']
   /** Remote self-updater when this daemon runs as an install-script service. */
   updates?: (AdminUpdates & { supported?: boolean }) | null
   /** 查询当前守护进程上受重启影响的活跃会话、内置终端与 cgroup 后台进程。 */
@@ -118,6 +120,7 @@ export async function startDaemonAdmin({
   submitReport,
   attachAccount,
   diagnostics,
+  storage = null,
   updates = null,
   runningWork,
   marketKeys,
@@ -212,6 +215,7 @@ export async function startDaemonAdmin({
         remoteUpdateFlow: canUpdate,
         remoteSwitch: false,
         remotePair: true,
+        webRemoteAdmin: settings.get().remote.webRemoteAdmin,
         remoteReset: true,
         ownRelay: true,
         dualRelay: true,
@@ -221,6 +225,7 @@ export async function startDaemonAdmin({
         pinnedModels: true,
         drives: true,
         mkdir: true,
+        folderAttachments: true,
         computerUse: false,
         diagnostics: Boolean(diagnostics),
         artifactRecords: [...ARTIFACT_RECORDS],
@@ -228,6 +233,7 @@ export async function startDaemonAdmin({
         avatars: true,
         remoteDataControl: true,
         configSync: Boolean(sync),
+        storage: Boolean(storage),
       }
     },
     restart: (which) => void hosts.restart(which),
@@ -236,6 +242,7 @@ export async function startDaemonAdmin({
     runningWork,
     computerStatus: null,
     diagnostics: diagnostics ?? null,
+    storage,
     themes,
     marketKeys,
     sshVault,
@@ -254,6 +261,7 @@ export async function startDaemonAdmin({
     png: null,
     remoteAlwaysOn: true,
     remotePair: true,
+    allowWebRemoteAdmin: true,
     cloudAlwaysOn: true,
     report,
     submitReport,

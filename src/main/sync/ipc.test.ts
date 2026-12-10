@@ -8,18 +8,20 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { AccountStatus } from '@shared/account'
-import type {
-  ConfigSyncDomain,
-  ConfigSyncState,
-  SyncDeleteResult,
-  SyncPutResult,
-  SyncRemoteGetResult,
-  SyncRemoteItemMeta,
-  SyncRemoteStatus,
-  SyncStorageBackend,
+import {
+  isValidSyncItemId,
+  type ConfigSyncDomain,
+  type ConfigSyncState,
+  type SyncDeleteResult,
+  type SyncPutResult,
+  type SyncRemoteGetResult,
+  type SyncRemoteItemMeta,
+  type SyncRemoteStatus,
+  type SyncStorageBackend,
 } from '@shared/config-sync'
 import type { MarketServer } from '@shared/marketplace'
 import { readOnlyHostKeys } from '@shared/remote/host-admin'
+import { SyncBackendError } from './cloud-backend'
 import { InMemorySyncKeyStore, masterKeyFingerprint } from './crypto'
 import { registerConfigSyncIpc, type SafeConfigSyncHandle } from './ipc'
 import type { LocalSyncAdapter, SyncApplyBatch } from './manager'
@@ -54,6 +56,12 @@ class FakeCloudVaultBackend implements SyncStorageBackend {
 
   private key(domain: ConfigSyncDomain, itemId: string): string {
     return `${domain}\0${itemId}`
+  }
+
+  private assertValidItemId(itemId: string): void {
+    if (!isValidSyncItemId(itemId)) {
+      throw new SyncBackendError('http_error', 'Invalid sync itemId.', { status: 400 })
+    }
   }
 
   private usedBytes(): number {
@@ -106,6 +114,7 @@ class FakeCloudVaultBackend implements SyncStorageBackend {
   }
 
   async get(domain: ConfigSyncDomain, itemId: string): Promise<SyncRemoteGetResult> {
+    this.assertValidItemId(itemId)
     const entry = this.store.get(this.key(domain, itemId))
     if (!entry) return null
     if (entry.deleted) {
@@ -140,6 +149,7 @@ class FakeCloudVaultBackend implements SyncStorageBackend {
     ifNoneMatch?: '*'
     deviceId?: string
   }): Promise<SyncPutResult> {
+    this.assertValidItemId(params.itemId)
     if (params.vaultGeneration !== this.vaultGeneration) {
       return {
         ok: false,
@@ -184,6 +194,7 @@ class FakeCloudVaultBackend implements SyncStorageBackend {
     vaultGeneration: number
     ifMatch?: string
   }): Promise<SyncDeleteResult> {
+    this.assertValidItemId(params.itemId)
     if (params.vaultGeneration !== this.vaultGeneration) {
       return {
         ok: false,

@@ -278,4 +278,62 @@ describe("a folder's own MCP servers", () => {
     store.answer('/repo', [db], 'use')
     expect(store.allowed('/repo', { name: 'x', digest: 'hasOwnProperty' })).toBeNull()
   })
+
+  it('flips skipped digests to allowed without granting all, and resets a folder cleanly', async () => {
+    const store = await answers()
+    store.answer('/empty', [], 'skip')
+    expect(store.snapshot()['/empty']).toBeUndefined()
+
+    store.answer('/repo', [db], 'skip')
+    store.answer('/repo', [web], 'use')
+    expect(store.hasAnySkipped()).toBe(true)
+    expect(store.hasSkipped('/repo')).toBe(true)
+
+    expect(store.allowSkipped('/repo')).toBe(true)
+    expect(store.allowSkipped('/repo')).toBe(false)
+    expect(store.hasAnySkipped()).toBe(false)
+    expect(store.allowed('/repo', db)).toBe(true)
+    expect(store.allowed('/repo', web)).toBe(true)
+    // Future/modified server still asks because `all` was not silently set.
+    expect(store.allowed('/repo', command('extra', ['extra']))).toBeNull()
+
+    await store.flush()
+    const reloaded = await answers()
+    expect(reloaded.allowed('/repo', db)).toBe(true)
+
+    expect(reloaded.reset('/missing')).toBe(false)
+    expect(reloaded.reset('/repo')).toBe(true)
+    expect(reloaded.allowed('/repo', db)).toBeNull()
+    expect(reloaded.snapshot()['/repo']).toBeUndefined()
+  })
+
+  it('evaluates stored and legacy decisions read-only in peekAllowed without mutating disk', async () => {
+    await mkdir(path.join(dir, 'state'))
+    const original = {
+      version: 1,
+      folders: { '/repo': { use: ['db'], skip: ['web'] }, '/all': { all: true } },
+    }
+    await writeFile(path.join(dir, 'state', 'project-mcp.json'), JSON.stringify(original))
+
+    const store = await answers()
+    await store.flush()
+    const afterLoad = JSON.parse(
+      await readFile(path.join(dir, 'state', 'project-mcp.json'), 'utf8'),
+    )
+
+    expect(store.peekAllowed('/repo', db)).toBe(true)
+    expect(store.peekAllowed('/repo', web)).toBe(false)
+    expect(store.peekAllowed('/repo', command('other', ['x']))).toBeNull()
+    expect(store.peekAllowed('/all', db)).toBe(true)
+    expect(store.peekAllowed('__proto__', db)).toBeNull()
+
+    // Legacy `named` entries remain untouched in memory and on disk (unlike `allowed()` takeOver).
+    expect(store.snapshot()['/repo']).toEqual({
+      servers: {},
+      named: { use: ['db'], skip: ['web'] },
+    })
+    await store.flush()
+    const onDisk = JSON.parse(await readFile(path.join(dir, 'state', 'project-mcp.json'), 'utf8'))
+    expect(onDisk).toEqual(afterLoad)
+  })
 })

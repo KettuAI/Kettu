@@ -106,6 +106,8 @@ export interface IslandBridgeDeps {
   open(target: IslandTarget | null): void
   /** Kettu's update now, for its notice. */
   updateStatus(): UpdateStatus | null
+  /** Plan limit percentage display mode; defaults to `'used'` when omitted. */
+  limitView?: () => 'used' | 'left'
   /** A notice was clicked: restart into the update, or open the page it is about. */
   noticeAction(action: NoticeAction): void
   status(state: IslandState): void
@@ -180,12 +182,14 @@ export class IslandBridge {
   private local: IslandConnection | null = null
   private locale: string
   private colorMode: ColorMode
+  private limitView: 'used' | 'left'
   /** The other hosts this computer knows, by id, with their names. */
   private known = new Map<string, string>()
 
   constructor(private readonly deps: IslandBridgeDeps) {
     this.locale = deps.locale()
     this.colorMode = deps.colorMode()
+    this.limitView = deps.limitView?.() ?? 'used'
   }
 
   private now(): number {
@@ -225,16 +229,21 @@ export class IslandBridge {
     this.apply()
   }
 
-  /** The settings changed: the switch, the language or the color mode. */
+  /** The settings changed: the switch, the language, the limit view, or the color mode. */
   settingsChanged(): void {
     this.apply()
     const locale = this.deps.locale()
+    const limitView = this.deps.limitView?.() ?? 'used'
+    const limitViewChanged = limitView !== this.limitView
+    this.limitView = limitView
     if (locale !== this.locale) {
       this.locale = locale
       if (this.phase === 'running') {
         this.send({ type: 'strings', locale, strings: this.deps.strings() })
         this.sendView()
       }
+    } else if (limitViewChanged) {
+      this.changed()
     }
     this.appearanceChanged()
   }
@@ -883,7 +892,7 @@ export class IslandBridge {
   /** The view now; null when what a host sent could not be read into one. */
   private build(): BuiltView | null {
     try {
-      return buildView(this.hostStates(), this.now(), this.deps.updateStatus())
+      return buildView(this.hostStates(), this.now(), this.deps.updateStatus(), this.limitView)
     } catch (error) {
       this.deps.log.error(`Could not build the island's view: ${errorText(error)}`)
       return null

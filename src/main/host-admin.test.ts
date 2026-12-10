@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { HostAdminEvent, HostSettingsPart } from '@shared/remote/host-admin'
-import { HostAdmin, type AdminRemote, type AdminUpdates } from './host-admin'
+import { HostAdmin, type AdminRemote, type AdminStorage, type AdminUpdates } from './host-admin'
 import { SettingsStore } from './settings'
 import type { ComputerUseStatus } from '@shared/computer-use'
 import enMain from '@shared/locales/en/main.json'
@@ -414,8 +414,10 @@ describe('host-admin-remote', () => {
     remoteOverrides: Partial<AdminRemote> = {},
     options: {
       remotePair?: boolean
+      allowWebRemoteAdmin?: boolean
       updates?: AdminUpdates | null
       avatars?: { load: (url: string) => Promise<string | null> } | null
+      storage?: AdminStorage | null
     } = {},
   ) {
     const events: { event: HostAdminEvent; deviceId: string | null }[] = []
@@ -542,9 +544,11 @@ describe('host-admin-remote', () => {
       themes: {} as never,
       marketKeys: {} as never,
       avatars: options.avatars ?? null,
+      storage: options.storage ?? null,
       thumbnail: null,
       png: null,
       remotePair: options.remotePair,
+      allowWebRemoteAdmin: options.allowWebRemoteAdmin,
       send: (event, deviceId) => {
         events.push({ event, deviceId })
       },
@@ -1177,6 +1181,320 @@ describe('host-admin-remote', () => {
         url: 'https://avatars.githubusercontent.com/u/1?v=4',
       })
       expect(empty).toEqual({ result: null })
+    })
+
+    it('routes storage.scan and storage.clean through HostAdmin and rejects protected categories', async () => {
+      const settings = await SettingsStore.load(dir)
+      const scanResult = {
+        scannedAt: 1_700_000_000_000,
+        totalBytes: 2048,
+        cleanableBytes: 1024,
+        protectedBytes: 1024,
+        categories: [
+          {
+            id: 'rotatedLogs' as const,
+            bytes: 1024,
+            fileCount: 2,
+            protected: false,
+            cleanable: true,
+          },
+          { id: 'threads' as const, bytes: 1024, fileCount: 1, protected: true, cleanable: false },
+        ],
+      }
+      const cleanResult = {
+        cleanedAt: 1_700_000_001_000,
+        freedBytes: 1024,
+        removedFiles: 2,
+        items: [
+          {
+            id: 'rotatedLogs' as const,
+            beforeBytes: 1024,
+            afterBytes: 0,
+            freedBytes: 1024,
+            removedFiles: 2,
+            ok: true,
+          },
+        ],
+        scan: { ...scanResult, totalBytes: 1024, cleanableBytes: 0 },
+      }
+      const scan = vi.fn(async () => scanResult)
+      const clean = vi.fn(async () => cleanResult)
+      const { admin } = createAdmin(settings, {}, { storage: { scan, clean } })
+
+      const scanned = await admin.answer(CALLER_ID, 'storage.scan', undefined)
+      expect(scanned).toEqual({ result: scanResult })
+      expect(scan).toHaveBeenCalledTimes(1)
+
+      const cleaned = await admin.answer(CALLER_ID, 'storage.clean', {
+        categories: ['rotatedLogs', 'rotatedLogs'],
+      })
+      expect(cleaned).toEqual({ result: cleanResult })
+      expect(clean).toHaveBeenCalledWith(['rotatedLogs'])
+
+      for (const bad of [
+        {},
+        { categories: [] },
+        { categories: ['threads'] },
+        { categories: ['rotatedLogs', 'threads'] },
+        { categories: ['unknown'] },
+      ]) {
+        const refused = await admin.answer(CALLER_ID, 'storage.clean', bad)
+        expect(refused).toMatchObject({ error: { code: 'invalid_params' } })
+      }
+      expect(clean).toHaveBeenCalledTimes(1)
+
+      const withoutStorage = createAdmin(settings, {}, { storage: null })
+      expect(await withoutStorage.admin.answer(CALLER_ID, 'storage.scan', undefined)).toMatchObject(
+        {
+          error: { code: 'unavailable' },
+        },
+      )
+      expect(
+        await withoutStorage.admin.answer(CALLER_ID, 'storage.clean', {
+          categories: ['rotatedLogs'],
+        }),
+      ).toMatchObject({ error: { code: 'unavailable' } })
+    })
+
+    it('enforces headless webRemoteAdmin trust boundaries across desktop, locked daemon, authorized web, non-web clients, and live revocation (#4426)', async () => {
+      const settings = await SettingsStore.load(dir)
+
+      // 1. Desktop host never honors settings.remote.webRemoteAdmin even if set in settings.json.
+      settings.update({ remote: { webRemoteAdmin: true } })
+      const desktopHost = createAdmin(settings, {}, { remotePair: false })
+      const desktopSettings = await desktopHost.admin.answer(CALLER_ID, 'settings.get', undefined)
+      expect(
+        'result' in desktopSettings &&
+          (desktopSettings.result as HostSettingsPart).remote.webRemoteAdmin,
+      ).toBe(false)
+      expect(
+        await desktopHost.admin.answer(CALLER_ID, 'settings.update', {
+          patch: { remote: { relay: false } },
+        }),
+      ).toMatchObject({ error: { code: 'invalid_params' } })
+      expect(
+        await desktopHost.admin.answer(CALLER_ID, 'remote.useOwnRelay', {
+          url: 'https://relay.example.com',
+          key: 'krk_0123456789abcdef',
+          pin: null,
+        }),
+      ).toEqual({ error: { code: 'forbidden', message: enMain.hostAdmin.ownRelayHostOnly } })
+      expect(await desktopHost.admin.answer(CALLER_ID, 'remote.pair', undefined)).toEqual({
+        error: { code: 'forbidden', message: enMain.hostAdmin.pairHostOnly },
+      })
+
+      // 2. Headless daemon with webRemoteAdmin off keeps web clients strictly read-only.
+      settings.update({ remote: { webRemoteAdmin: false } })
+      let nextCodeId = 100
+      const daemon = createAdmin(
+        settings,
+        {
+          pair: vi.fn((listener) => {
+            const id = ++nextCodeId
+            listener({ state: 'waiting', link: `https://kettu.sh/pair#${id}`, expiresAt: 10_000 })
+            return id
+          }),
+        },
+        { remotePair: true, allowWebRemoteAdmin: true },
+      )
+      settings.onChange((next) => daemon.admin.settingsChanged(next))
+
+      expect(
+        await daemon.admin.answer(CALLER_ID, 'settings.update', {
+          patch: { remote: { relay: false } },
+        }),
+      ).toMatchObject({ error: { code: 'invalid_params' } })
+      expect(
+        await daemon.admin.answer(CALLER_ID, 'settings.update', {
+          patch: { remote: { discoverable: false } },
+        }),
+      ).toMatchObject({ error: { code: 'invalid_params' } })
+      expect(
+        await daemon.admin.answer(CALLER_ID, 'remote.useOwnRelay', {
+          url: 'https://relay.example.com',
+          key: 'krk_0123456789abcdef',
+          pin: null,
+        }),
+      ).toEqual({ error: { code: 'forbidden', message: enMain.hostAdmin.ownRelayHostOnly } })
+      expect(await daemon.admin.answer(CALLER_ID, 'remote.pair', undefined)).toEqual({
+        error: { code: 'forbidden', message: enMain.hostAdmin.pairHostOnly },
+      })
+
+      // 3. Authorizing webRemoteAdmin on the daemon broadcasts live settings.changed and unlocks
+      //    relays, discoverability, and pairing for authenticated web clients only.
+      daemon.events.length = 0
+      settings.update({ remote: { webRemoteAdmin: true } })
+      expect(daemon.events).toContainEqual({
+        event: {
+          type: 'settings.changed',
+          settings: expect.objectContaining({
+            remote: expect.objectContaining({ webRemoteAdmin: true }),
+          }),
+        },
+        deviceId: null,
+      })
+
+      const relayOff = await daemon.admin.answer(CALLER_ID, 'settings.update', {
+        patch: { remote: { relay: false, discoverable: false } },
+      })
+      expect('result' in relayOff).toBe(true)
+      expect(settings.get().remote.relay).toBe(false)
+      expect(settings.get().remote.discoverable).toBe(false)
+
+      // Enabling ownRelayEnabled before an own relay is configured still fails cleanly.
+      expect(
+        await daemon.admin.answer(CALLER_ID, 'settings.update', {
+          patch: { remote: { ownRelayEnabled: true } },
+        }),
+      ).toMatchObject({ error: { code: 'invalid_params' } })
+
+      // Valid own-relay input succeeds and delegates to remote.useOwnRelay; malformed input fails.
+      const ownResult = await daemon.admin.answer(CALLER_ID, 'remote.useOwnRelay', {
+        url: 'https://relay.example.com',
+        key: 'krk_0123456789abcdef',
+        pin: null,
+      })
+      expect(ownResult).toEqual({
+        result: {
+          ok: true,
+          url: 'https://relay.example.com',
+          pin: null,
+          version: '0.1.0',
+        },
+      })
+      expect(daemon.remote.useOwnRelay).toHaveBeenCalledWith({
+        url: 'https://relay.example.com',
+        key: 'krk_0123456789abcdef',
+        pin: null,
+      })
+      for (const bad of [
+        null,
+        [],
+        { url: 123, key: null, pin: null },
+        { url: 'https://relay.example.com', key: 'x'.repeat(513), pin: null },
+        { url: 'https://relay.example.com', key: null, pin: 'p'.repeat(257) },
+      ]) {
+        expect(await daemon.admin.answer(CALLER_ID, 'remote.useOwnRelay', bad)).toMatchObject({
+          error: { code: 'invalid_params' },
+        })
+      }
+
+      // After an own relay is saved on the host, the web client can toggle ownRelayEnabled.
+      settings.useOwnRelay({ url: 'https://relay.example.com', pin: null })
+      expect(
+        await daemon.admin.answer(CALLER_ID, 'settings.update', {
+          patch: { remote: { ownRelayEnabled: false } },
+        }),
+      ).toMatchObject({ result: { remote: { ownRelayEnabled: false } } })
+      expect(
+        await daemon.admin.answer(CALLER_ID, 'settings.update', {
+          patch: { remote: { ownRelayEnabled: true } },
+        }),
+      ).toMatchObject({ result: { remote: { ownRelayEnabled: true } } })
+
+      // Authorized web client still cannot mutate host-security keys, remove others, reset, or approve discovery.
+      for (const patch of [
+        { remote: { webRemoteAdmin: false } },
+        { remote: { relay: true, webRemoteAdmin: false } },
+        { remote: { enabled: false } },
+        { remote: { terminal: false } },
+        { remote: { direct: { web: true } } },
+        { remote: { direct: { port: 42000 } } },
+        { remote: { ownRelay: { url: 'https://evil.example.com', pin: null } } },
+        { remote: { preventSleep: 'always' } },
+        { cloud: { enabled: false } },
+      ]) {
+        expect(
+          await daemon.admin.answer(CALLER_ID, 'settings.update', { patch }),
+          JSON.stringify(patch),
+        ).toMatchObject({ error: { code: 'invalid_params' } })
+      }
+      expect(settings.get().remote.webRemoteAdmin).toBe(true)
+      expect(await daemon.admin.answer(CALLER_ID, 'remote.removeDevice', { id: OTHER_ID })).toEqual(
+        { error: { code: 'forbidden', message: enMain.hostAdmin.removeOtherDeviceHostOnly } },
+      )
+      expect(await daemon.admin.answer(CALLER_ID, 'remote.reset', undefined)).toEqual({
+        error: { code: 'forbidden', message: enMain.hostAdmin.resetHostOnly },
+      })
+      expect(
+        await daemon.admin.answer(CALLER_ID, 'remote.answerDiscovery', {
+          requestId: 9,
+          add: true,
+          name: 'Rogue',
+        }),
+      ).toEqual({ error: { code: 'forbidden', message: enMain.hostAdmin.discoveryHostOnly } })
+
+      // 4. Non-web clients (mobile, desktop, daemon) remain forbidden from webRemoteAdmin privileges.
+      for (const nonWeb of [OTHER_ID, ANDROID_ID, HARMONY_ID, DESKTOP_ID, DAEMON_ID]) {
+        expect(
+          await daemon.admin.answer(nonWeb, 'settings.update', {
+            patch: { remote: { relay: true } },
+          }),
+          nonWeb,
+        ).toMatchObject({ error: { code: 'invalid_params' } })
+        expect(
+          await daemon.admin.answer(nonWeb, 'remote.useOwnRelay', {
+            url: 'https://relay.example.com',
+            key: 'krk_0123456789abcdef',
+            pin: null,
+          }),
+          nonWeb,
+        ).toEqual({ error: { code: 'forbidden', message: enMain.hostAdmin.ownRelayHostOnly } })
+      }
+      for (const nonPairer of [OTHER_ID, ANDROID_ID, HARMONY_ID, DAEMON_ID]) {
+        expect(await daemon.admin.answer(nonPairer, 'remote.pair', undefined)).toEqual({
+          error: { code: 'forbidden', message: enMain.hostAdmin.pairHostOnly },
+        })
+      }
+
+      // 5. Authorized web client can open, answer, and close its own pairing codes, and live
+      //    revocation closes open web pairing codes without disturbing desktop pairing codes.
+      daemon.events.length = 0
+      const webCode = await daemon.admin.answer(CALLER_ID, 'remote.pair', undefined)
+      expect(webCode).toEqual({ result: 101 })
+      expect(daemon.events).toContainEqual({
+        event: {
+          type: 'remote.pairing',
+          event: {
+            codeId: 101,
+            pairing: { state: 'waiting', link: 'https://kettu.sh/pair#101', expiresAt: 10_000 },
+          },
+        },
+        deviceId: CALLER_ID,
+      })
+      expect(
+        await daemon.admin.answer(CALLER_ID, 'remote.answerPairing', {
+          codeId: 101,
+          add: true,
+          name: 'Phone',
+        }),
+      ).toEqual({ result: null })
+      expect(daemon.remote.answerPairing).toHaveBeenCalledWith(101, true, 'Phone')
+
+      const desktopCode = await daemon.admin.answer(DESKTOP_ID, 'remote.pair', undefined)
+      expect(desktopCode).toEqual({ result: 102 })
+
+      // Web client cannot close or answer the desktop client's pairing code.
+      expect(await daemon.admin.answer(CALLER_ID, 'remote.closePairing', { codeId: 102 })).toEqual({
+        result: null,
+      })
+      expect(daemon.remote.closePairing).not.toHaveBeenCalledWith(102)
+
+      // Turning webRemoteAdmin off immediately closes the web client's open pairing code (101)
+      // while leaving the desktop client's pairing code (102) open.
+      settings.update({ remote: { webRemoteAdmin: false } })
+      expect(daemon.remote.closePairing).toHaveBeenCalledWith(101)
+      expect(daemon.remote.closePairing).not.toHaveBeenCalledWith(102)
+      expect(await daemon.admin.answer(CALLER_ID, 'remote.pair', undefined)).toEqual({
+        error: { code: 'forbidden', message: enMain.hostAdmin.pairHostOnly },
+      })
+      expect(
+        await daemon.admin.answer(CALLER_ID, 'remote.useOwnRelay', {
+          url: 'https://relay.example.com',
+          key: 'krk_0123456789abcdef',
+          pin: null,
+        }),
+      ).toEqual({ error: { code: 'forbidden', message: enMain.hostAdmin.ownRelayHostOnly } })
     })
   })
 })

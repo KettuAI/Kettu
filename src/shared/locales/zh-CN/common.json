@@ -70,6 +70,7 @@
     "tool_calls": "工具调用",
     "tokens": "Token 用量",
     "usage": "用量",
+    "unlimited": "无限制",
     "scoped": "{{window}} · {{scope}}"
   },
   "planWindowInText": {
@@ -81,7 +82,16 @@
     "minutes": "{{count}} 分钟",
     "hours": "{{count}} 小时",
     "days": "{{count}} 天",
+    "budget": "每月预算",
+    "usage": "用量",
+    "unlimited": "无限制",
     "scoped": "{{scope}} {{window}}"
+  },
+  "planPool": {
+    "windowUsedUp": "{{pool}} {{window}}已用完",
+    "usedUp": "{{pool}} 已用完",
+    "manyUsedUp": "{{pools}} 已用完",
+    "separator": "、"
   },
   "planView": {
     "label": "限额显示方式",

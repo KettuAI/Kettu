@@ -9,9 +9,10 @@ import {
   Tick01Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type { BrowserConsoleError } from '@shared/browser'
+import { isDraftBrowserSession, type BrowserConsoleError } from '@shared/browser'
 import { emitAppEvent } from '@renderer/app/events'
 import { toast } from '@renderer/components/ui/toast'
+import { currentComposerTarget } from '@renderer/features/files/mention-lines'
 import { PaneIcon, PanelButton } from '@renderer/features/shell/panel-button'
 import { isShellResizing } from '@renderer/features/shell/shell-resize'
 import { useBrowserStore } from '@renderer/stores/browser'
@@ -108,16 +109,31 @@ export function BrowserDevToolsDock({
 
   const sendErrorToAgent = useCallback(
     (entry: BrowserConsoleError) => {
-      const session = useSessionsStore.getState().byId[sessionId]
-      const threadSession = useThreadsStore.getState().replicas[sessionId]?.state?.session
-      const origin = threadSession?.origin ?? session?.origin
-      if (!session || session.archivedAt !== null || origin === 'subagent') {
-        toast(t('devtools.noActiveSession'), undefined, { tone: 'warning' })
-        return
-      }
       const text = formatConsoleErrorForAgent(entry, { url: pageUrl, title: pageTitle })
-      emitAppEvent({ kind: 'insert-into-composer', sessionId, text })
-      emitAppEvent({ kind: 'focus-composer', sessionId })
+      if (isDraftBrowserSession(sessionId)) {
+        const target = currentComposerTarget(sessionId)
+        if (!target) {
+          toast(t('devtools.noActiveSession'), undefined, { tone: 'warning' })
+          return
+        }
+        emitAppEvent({
+          kind: 'insert-into-composer',
+          sessionId: null,
+          paneId: target.paneId,
+          text,
+        })
+        emitAppEvent({ kind: 'focus-composer', paneId: target.paneId })
+      } else {
+        const session = useSessionsStore.getState().byId[sessionId]
+        const threadSession = useThreadsStore.getState().replicas[sessionId]?.state?.session
+        const origin = threadSession?.origin ?? session?.origin
+        if (!session || session.archivedAt !== null || origin === 'subagent') {
+          toast(t('devtools.noActiveSession'), undefined, { tone: 'warning' })
+          return
+        }
+        emitAppEvent({ kind: 'insert-into-composer', sessionId, text })
+        emitAppEvent({ kind: 'focus-composer', sessionId })
+      }
       setSentId(entry.id)
       if (sentTimer.current) clearTimeout(sentTimer.current)
       sentTimer.current = setTimeout(() => setSentId(null), 1_600)

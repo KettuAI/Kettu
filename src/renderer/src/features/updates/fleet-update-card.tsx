@@ -1,4 +1,4 @@
-// Multi-host client update orchestration UI for Settings › Computers and Settings › About.
+// Multi-host client & harness update orchestration UI for Settings › Computers and Settings › About.
 // Follows Kettu's neutral surface styling, light-blue primary controls, smooth grid-row folds,
 // and 3x3 TurnDots / BackgroundDots activity indicators (never circular spinners).
 
@@ -15,6 +15,7 @@ import {
   Tick02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import type { FleetHarnessHostGroup, FleetHarnessItem } from '@shared/fleet-harness-updates'
 import {
   FLEET_RESTART_INCOMPLETE_ERROR,
   type FleetNodeSnapshot,
@@ -22,10 +23,12 @@ import {
 } from '@shared/fleet-updates'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { BrandIcon } from '@renderer/components/brand'
+import { CommandLine } from '@renderer/components/command-line'
 import { Button } from '@renderer/components/ui/button'
 import { BackgroundDots, TurnDots } from '@renderer/features/session/turn-dots'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { Pill, SetButton } from '@renderer/features/settings/controls'
+import { openHostSettingsItem } from '@renderer/features/settings/host-sections'
 import { platformName } from '@renderer/features/settings/host-text'
 import { DeviceTile, HostIcon } from '@renderer/features/settings/remote-parts'
 import { cn } from '@renderer/lib/utils'
@@ -41,13 +44,24 @@ import {
   retryFleetNode,
   setFleetStrategy,
   skipFleetNode,
-  startFleetUpdateAll,
+  startFleetUpdateAllWithHarnesses,
+  updateFleetHarnessesForHost,
   updateFleetNode,
-  useFleetSummary,
+  useFleetCombinedView,
   useFleetUpdatesStore,
 } from '@renderer/stores/fleet-updates'
 import { openReleaseNotes, useUpdatesStore } from '@renderer/stores/updates'
 import { openSettings } from '@renderer/stores/view'
+import {
+  closeFleetHarnessFailure,
+  forgetFleetHarnessUpdate,
+  requestFleetHarnessUpdates,
+  retryFleetHarnessUpdate,
+  skipFleetHarnessUpdates,
+  stopFleetHarnessUpdate,
+  unskipFleetHarnessUpdate,
+} from './harness-updates'
+import { UpdateMark, UpdateNowDialog } from './update-parts'
 
 const STRATEGIES: readonly {
   value: FleetUpdateStrategy
@@ -58,7 +72,7 @@ const STRATEGIES: readonly {
   { value: 'downloadOnly', labelKey: 'fleet.strategyDownloadOnly' },
 ]
 
-/** Heading button in Settings › Computers to check updates across this computer and all online hosts. */
+/** Heading button in Settings › Computers to check client and harness updates across online hosts. */
 export function CheckAllUpdatesButton() {
   const { t } = useTranslation('updates')
   const checking = useFleetUpdatesStore((s) => s.checkingAll)
@@ -73,56 +87,97 @@ export function CheckAllUpdatesButton() {
   )
 }
 
-/** Compact inline version/status pill rendered beside a host row in Settings › Computers. */
+/** Compact inline version/status pills rendered beside a host row in Settings › Computers. */
 export function HostFleetUpdatePill({ hostId }: { hostId: string | null }) {
   const { t } = useTranslation('updates')
-  const summary = useFleetSummary()
+  const { summary, harnesses } = useFleetCombinedView()
   const node = summary.nodes.find((n) => n.id === hostId)
-  if (!node) return null
+  const harnessGroup = harnesses.groups.find((g) => g.hostId === hostId) ?? null
 
-  switch (node.phase) {
-    case 'available':
-      return node.targetVersion ? (
-        <Pill className="font-mono">
-          {t('fleet.rowBadgeAvailable', { version: node.targetVersion })}
-        </Pill>
-      ) : null
-    case 'downloading':
-      return (
-        <Pill className="font-mono">
-          {t('fleet.rowBadgeDownloading', { percent: node.progress ?? 0 })}
-        </Pill>
-      )
-    case 'waiting_idle':
-      return <Pill tone="warning">{t('fleet.rowBadgeWaiting')}</Pill>
-    case 'awaiting_host':
-      return <Pill tone="attention">{t('fleet.rowBadgeAuth')}</Pill>
-    case 'awaiting_confirmation':
-      return (
-        <Pill
-          tone={node.backgroundTerminals > 0 || node.unsavedFiles > 0 ? 'warning' : 'attention'}
-        >
-          {t('fleet.rowBadgeConfirm')}
-        </Pill>
-      )
-    case 'restarting':
-      return <Pill>{t('fleet.rowBadgeRestarting')}</Pill>
-    case 'failed':
-      return <Pill tone="warning">{t('fleet.rowBadgeFailed')}</Pill>
-    case 'updated':
-      return <Pill tone="success">{t('fleet.rowBadgeUpdated')}</Pill>
-    default:
-      return null
+  let clientPill: ReactNode = null
+  if (node) {
+    switch (node.phase) {
+      case 'available':
+        clientPill = node.targetVersion ? (
+          <Pill className="font-mono">
+            {t('fleet.rowBadgeAvailable', { version: node.targetVersion })}
+          </Pill>
+        ) : null
+        break
+      case 'downloading':
+        clientPill = (
+          <Pill className="font-mono">
+            {t('fleet.rowBadgeDownloading', { percent: node.progress ?? 0 })}
+          </Pill>
+        )
+        break
+      case 'waiting_idle':
+        clientPill = <Pill tone="warning">{t('fleet.rowBadgeWaiting')}</Pill>
+        break
+      case 'awaiting_host':
+        clientPill = <Pill tone="attention">{t('fleet.rowBadgeAuth')}</Pill>
+        break
+      case 'awaiting_confirmation':
+        clientPill = (
+          <Pill
+            tone={node.backgroundTerminals > 0 || node.unsavedFiles > 0 ? 'warning' : 'attention'}
+          >
+            {t('fleet.rowBadgeConfirm')}
+          </Pill>
+        )
+        break
+      case 'restarting':
+        clientPill = <Pill>{t('fleet.rowBadgeRestarting')}</Pill>
+        break
+      case 'failed':
+        clientPill = <Pill tone="warning">{t('fleet.rowBadgeFailed')}</Pill>
+        break
+      case 'updated':
+        clientPill = <Pill tone="success">{t('fleet.rowBadgeUpdated')}</Pill>
+        break
+      default:
+        clientPill = null
+    }
   }
+
+  let harnessPill: ReactNode = null
+  if (harnessGroup) {
+    if (harnessGroup.activeCount > 0) {
+      harnessPill = <Pill>{t('fleet.rowBadgeHarnessesUpdating')}</Pill>
+    } else if (harnessGroup.failedCount > 0) {
+      harnessPill = <Pill tone="warning">{t('fleet.rowBadgeHarnessesFailed')}</Pill>
+    } else if (harnessGroup.waitingCount > 0) {
+      harnessPill = <Pill tone="warning">{t('fleet.rowBadgeWaiting')}</Pill>
+    } else if (harnessGroup.triggerableCount > 0) {
+      harnessPill = (
+        <Pill tone="attention">
+          {t('fleet.rowBadgeHarnesses', { count: harnessGroup.triggerableCount })}
+        </Pill>
+      )
+    } else if (harnessGroup.manualCount > 0) {
+      harnessPill = (
+        <Pill>{t('fleet.rowBadgeHarnessesManual', { count: harnessGroup.manualCount })}</Pill>
+      )
+    }
+  }
+
+  if (!clientPill && !harnessPill) return null
+  return (
+    <>
+      {clientPill}
+      {harnessPill}
+    </>
+  )
 }
 
 /**
  * Multi-host update orchestration card shown at the top of Settings › Computers whenever
- * multiple computers exist and at least one update, active orchestration, or check is present.
+ * multiple computers exist and at least one client or harness update, active orchestration, or
+ * check is present.
  */
 export function FleetUpdateCard() {
   const { t } = useTranslation('updates')
-  const summary = useFleetSummary()
+  const { summary, harnesses, combined } = useFleetCombinedView()
   const currentVersion = useUpdatesStore((s) => s.status?.current ?? null)
   const strategy = useFleetUpdatesStore((s) => s.strategy)
   const pendingActions = useFleetUpdatesStore((s) => s.pendingActions)
@@ -131,13 +186,16 @@ export function FleetUpdateCard() {
   const [copiedId, setCopiedId] = useState<string | null>(null)
 
   const hasRemoteHosts = summary.nodes.some((n) => !n.isSelf)
-  const hasActionable =
-    summary.overallPhase !== 'idle' || summary.primaryNodes.length > 0 || summary.counts.manual > 0
+  if (!hasRemoteHosts || !combined.shouldShowSettingsCard) return null
 
-  if (!hasRemoteHosts || !hasActionable) return null
-
-  const { overallPhase, primaryNodes, skippedNodes, highestTargetVersion, counts } = summary
+  const { primaryNodes, skippedNodes, highestTargetVersion, counts } = summary
+  const { overallPhase, totalTriggerable, totalFailed, totalAttention, totalUpdated, totalScope } =
+    combined
   const hasSelfInPrimary = primaryNodes.some((n) => n.isSelf)
+  const hasClientTriggerable = counts.triggerable > 0
+  const hasHarnessTriggerable = harnesses.counts.triggerable > 0
+  const hasClients = primaryNodes.length > 0
+  const hasHarnesses = harnesses.groups.length > 0
   const needsRing = overallPhase === 'attention'
 
   let title: ReactNode
@@ -155,16 +213,27 @@ export function FleetUpdateCard() {
       subtitle = t('fleet.subRunning')
       break
     case 'available':
-      title = t('fleet.titleAvailable', {
-        count: counts.triggerable,
-        version: highestTargetVersion ?? '',
-      })
-      subtitle = hasSelfInPrimary
-        ? t('fleet.subAvailableWithSelf')
-        : t('fleet.subAvailableRemoteOnly')
+      if (hasClientTriggerable && hasHarnessTriggerable) {
+        title = t('fleet.titleAvailableMixed', { count: totalTriggerable })
+        subtitle = t('fleet.subAvailableMixed')
+      } else if (hasClientTriggerable) {
+        title = t('fleet.titleAvailable', {
+          count: counts.triggerable,
+          version: highestTargetVersion ?? '',
+        })
+        subtitle = hasSelfInPrimary
+          ? t('fleet.subAvailableWithSelf')
+          : t('fleet.subAvailableRemoteOnly')
+      } else if (hasHarnessTriggerable) {
+        title = t('fleet.titleAvailableHarnesses', { count: harnesses.counts.triggerable })
+        subtitle = t('fleet.subAvailableHarnesses')
+      } else {
+        title = t('fleet.titleAvailableManualHarnesses', { count: harnesses.counts.manual })
+        subtitle = t('fleet.subAvailableManualOnly')
+      }
       headerActions = (
         <>
-          {highestTargetVersion && (
+          {highestTargetVersion && hasClients && (
             <Button
               size="xs"
               variant="ghost"
@@ -183,13 +252,11 @@ export function FleetUpdateCard() {
               {t('whatsNew')}
             </Button>
           )}
-          <Button
-            size="xs"
-            disabled={counts.triggerable === 0}
-            onClick={() => void startFleetUpdateAll()}
-          >
-            {t('fleet.updateAll', { count: counts.triggerable })}
-          </Button>
+          {totalTriggerable > 0 && (
+            <Button size="xs" onClick={() => void startFleetUpdateAllWithHarnesses()}>
+              {t('fleet.updateAll', { count: totalTriggerable })}
+            </Button>
+          )}
         </>
       )
       break
@@ -197,9 +264,15 @@ export function FleetUpdateCard() {
       title = (
         <span className="inline-flex items-center gap-2">
           <TurnDots phase="working" />
-          <span>{t('fleet.titleRunning')}</span>
+          <span>
+            {hasClients && hasHarnesses
+              ? t('fleet.titleRunningMixed')
+              : hasClients
+                ? t('fleet.titleRunning')
+                : t('fleet.titleRunningHarnesses')}
+          </span>
           <span className="font-mono text-caption font-normal text-tertiary tabular">
-            {counts.updated}/{primaryNodes.length}
+            {totalUpdated}/{totalScope}
           </span>
         </span>
       )
@@ -215,15 +288,17 @@ export function FleetUpdateCard() {
         <span className="inline-flex items-center gap-2">
           <TurnDots phase="working" />
           <span className="text-(--attention)">
-            {t('fleet.titleAttention', { count: counts.needsAttention + counts.failed })}
+            {harnesses.counts.failed > 0
+              ? t('fleet.titleAttentionMixed', { count: totalAttention })
+              : t('fleet.titleAttention', { count: totalAttention })}
           </span>
         </span>
       )
       subtitle = t('fleet.subAttention')
       headerActions =
-        counts.failed > 0 ? (
+        totalFailed > 0 ? (
           <Button size="xs" variant="outline" onClick={() => void retryAllFailedFleetNodes()}>
-            {t('fleet.retryFailed', { count: counts.failed })}
+            {t('fleet.retryFailed', { count: totalFailed })}
           </Button>
         ) : null
       break
@@ -241,14 +316,18 @@ export function FleetUpdateCard() {
         <span className="inline-flex items-center gap-1.5">
           <Glyph icon={Tick02Icon} size={14} className="text-success" />
           <span>
-            {t('fleet.titleDone', {
-              count: counts.updated,
-              version: highestTargetVersion ?? '',
-            })}
+            {hasClients && harnesses.counts.updated > 0
+              ? t('fleet.titleDoneMixed', { count: totalUpdated })
+              : hasClients
+                ? t('fleet.titleDone', {
+                    count: counts.updated,
+                    version: highestTargetVersion ?? '',
+                  })
+                : t('fleet.titleDoneHarnesses', { count: harnesses.counts.updated })}
           </span>
         </span>
       )
-      subtitle = t('fleet.subDone')
+      subtitle = hasClients ? t('fleet.subDone') : t('fleet.subDoneHarnesses')
       headerActions = (
         <Button size="xs" variant="ghost" onClick={resetFleetCompleted}>
           {t('fleet.dismiss')}
@@ -305,13 +384,13 @@ export function FleetUpdateCard() {
                   ? 'bg-(--attention-dot)'
                   : 'bg-(--control-on)',
             )}
-            style={{ width: `${Math.max(4, summary.progressPercent)}%` }}
+            style={{ width: `${Math.max(4, combined.progressPercent)}%` }}
           />
         </div>
       )}
 
-      {/* Strategy selector when batch can still be started */}
-      {overallPhase === 'available' && primaryNodes.length > 0 && (
+      {/* Strategy selector when client batch can still be started */}
+      {overallPhase === 'available' && hasClients && (
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border-subtle px-4 py-2 text-caption text-secondary">
           <span className="inline-flex items-center gap-1.5">
             <Glyph icon={Clock01Icon} size={13} className="text-tertiary" />
@@ -346,21 +425,74 @@ export function FleetUpdateCard() {
         </div>
       )}
 
-      {/* Primary node rows */}
-      {primaryNodes.length > 0 && (
-        <div className="divide-y divide-border-subtle border-t border-border-subtle">
-          {primaryNodes.map((node) => {
-            const key = node.id ?? '__self__'
-            return (
-              <FleetNodeRow
-                key={key}
-                node={node}
-                busy={Boolean(pendingActions[key])}
-                logOpen={Boolean(openLogs[key])}
-                onToggleLog={() => setOpenLogs((prev) => ({ ...prev, [key]: !prev[key] }))}
+      {/* Kettu Clients section */}
+      {hasClients && (
+        <>
+          {hasHarnesses && (
+            <div className="flex items-center justify-between border-t border-border-subtle bg-subtle px-4 py-1.5 text-[11px] font-semibold text-tertiary">
+              <span>{t('fleet.reviewSection', { count: primaryNodes.length })}</span>
+              {highestTargetVersion && (
+                <span className="font-mono font-normal">{highestTargetVersion}</span>
+              )}
+            </div>
+          )}
+          <div className="divide-y divide-border-subtle border-t border-border-subtle">
+            {primaryNodes.map((node) => {
+              const key = node.id ?? '__self__'
+              return (
+                <FleetNodeRow
+                  key={key}
+                  node={node}
+                  busy={Boolean(pendingActions[key])}
+                  logOpen={Boolean(openLogs[key])}
+                  onToggleLog={() => setOpenLogs((prev) => ({ ...prev, [key]: !prev[key] }))}
+                />
+              )
+            })}
+          </div>
+        </>
+      )}
+
+      {/* Cross-host Harnesses section */}
+      {hasHarnesses && (
+        <div className="border-t border-border-subtle">
+          <div className="flex flex-wrap items-center justify-between gap-2 bg-subtle px-4 py-2">
+            <div className="flex min-w-0 flex-wrap items-center gap-2 text-caption text-secondary">
+              <span className="text-[11px] font-semibold text-tertiary">
+                {t('fleet.reviewHarnessSection', { count: harnesses.items.length })}
+              </span>
+              {harnesses.versionSkewHarnesses.length > 0 && (
+                <Pill tone="warning">
+                  {t('fleet.versionSkewNote', { count: harnesses.versionSkewHarnesses.length })}
+                </Pill>
+              )}
+              {harnesses.counts.manual > 0 && (
+                <span className="text-caption text-tertiary">
+                  {t('fleet.manualExcludedNote', { count: harnesses.counts.manual })}
+                </span>
+              )}
+            </div>
+            {hasClients && harnesses.counts.triggerable > 0 && (
+              <Button
+                size="xs"
+                variant="outline"
+                onClick={() => void updateFleetHarnessesForHost()}
+              >
+                {t('fleet.updateHarnessesOnly', { count: harnesses.counts.triggerable })}
+              </Button>
+            )}
+          </div>
+
+          <div className="divide-y divide-border-subtle border-t border-border-subtle">
+            {harnesses.groups.map((group) => (
+              <FleetHarnessHostSection
+                key={group.hostId ?? '__self__'}
+                group={group}
+                openLogs={openLogs}
+                onToggleLog={(key) => setOpenLogs((prev) => ({ ...prev, [key]: !prev[key] }))}
               />
-            )
-          })}
+            ))}
+          </div>
         </div>
       )}
 
@@ -446,6 +578,310 @@ export function FleetUpdateCard() {
         </div>
       )}
     </section>
+  )
+}
+
+function FleetHarnessHostSection({
+  group,
+  openLogs,
+  onToggleLog,
+}: {
+  group: FleetHarnessHostGroup
+  openLogs: Record<string, boolean>
+  onToggleLog: (key: string) => void
+}) {
+  const { t } = useTranslation('updates')
+  return (
+    <div className="flex flex-col">
+      <div className="flex items-center justify-between gap-2 bg-subtle/50 px-4 py-2">
+        <div className="flex min-w-0 items-center gap-2 text-caption text-secondary">
+          <span className="flex shrink-0 text-tertiary">
+            <HostIcon platform={group.platform} />
+          </span>
+          <span className="truncate font-medium text-(--shell-ink)">
+            {group.isSelf ? group.hostName || t('fleet.selfBadge') : group.hostName}
+          </span>
+          {group.isSelf && <Pill>{t('fleet.selfBadge')}</Pill>}
+          <span className="text-tertiary">
+            {t('fleet.harnessHostSummary', { count: group.items.length })}
+          </span>
+        </div>
+        <div className="flex shrink-0 items-center gap-1.5">
+          <Button
+            size="xs"
+            variant="ghost"
+            onClick={() => openHostSettingsItem(group.hostId, 'harnesses', null)}
+          >
+            {t('fleet.openHostHarnesses')}
+          </Button>
+          {group.triggerableCount > 0 && (
+            <Button
+              size="xs"
+              variant="outline"
+              onClick={() => void updateFleetHarnessesForHost(group.hostId)}
+            >
+              {t('fleet.updateHostHarnesses', { count: group.triggerableCount })}
+            </Button>
+          )}
+        </div>
+      </div>
+
+      <div className="divide-y divide-border-subtle border-t border-border-subtle">
+        {group.items.map((item) => {
+          const logKey = `harness:${item.key}`
+          return (
+            <FleetHarnessSettingsRow
+              key={item.key}
+              item={item}
+              logOpen={Boolean(openLogs[logKey])}
+              onToggleLog={() => onToggleLog(logKey)}
+            />
+          )
+        })}
+      </div>
+    </div>
+  )
+}
+
+function FleetHarnessSettingsRow({
+  item,
+  logOpen,
+  onToggleLog,
+}: {
+  item: FleetHarnessItem
+  logOpen: boolean
+  onToggleLog: () => void
+}) {
+  const { t } = useTranslation('updates')
+  const [askingNow, setAskingNow] = useState(false)
+  const target = { hostId: item.hostId, agentId: item.agentId }
+  const hostLabel = item.isSelf ? t('fleet.selfBadge') : item.hostName
+
+  let right: ReactNode = null
+  let banner: ReactNode = null
+
+  switch (item.phase) {
+    case 'available':
+      right = (
+        <>
+          {item.requiresConfirm && <Pill>{t('fleet.confirmCommandBadge')}</Pill>}
+          {item.running > 0 && (
+            <Pill tone="warning">{t('fleet.busySessions', { count: item.running })}</Pill>
+          )}
+          <Button size="xs" variant="ghost" onClick={() => skipFleetHarnessUpdates([target])}>
+            {t('review.skip')}
+          </Button>
+          <Button
+            size="xs"
+            variant="outline"
+            onClick={() => void requestFleetHarnessUpdates([target])}
+          >
+            {t('fleet.updateOne')}
+          </Button>
+        </>
+      )
+      break
+    case 'manual':
+      right = (
+        <>
+          <Pill>{t('fleet.manualUpdateBadge')}</Pill>
+          <Button
+            size="xs"
+            variant="outline"
+            onClick={() => openHostSettingsItem(item.hostId, 'harnesses', item.harnessId)}
+          >
+            {t('fleet.openHostHarnesses')}
+          </Button>
+        </>
+      )
+      break
+    case 'waiting':
+      right = (
+        <>
+          <span className="inline-flex items-center gap-1.5 text-caption font-medium text-warning">
+            <BackgroundDots />
+            {t('fleet.waitingIdle', { count: Math.max(item.running, 1) })}
+          </span>
+          <Button
+            size="xs"
+            variant="ghost"
+            onClick={() => forgetFleetHarnessUpdate(item.hostId, item.agentId)}
+          >
+            {t('harness.dontWait')}
+          </Button>
+          <Button size="xs" variant="outline" onClick={() => setAskingNow(true)}>
+            {t('harness.now')}
+          </Button>
+        </>
+      )
+      break
+    case 'queued':
+      right = (
+        <>
+          <span className="text-caption text-tertiary">{t('review.queued')}</span>
+          <Button
+            size="xs"
+            variant="ghost"
+            onClick={() => forgetFleetHarnessUpdate(item.hostId, item.agentId)}
+          >
+            {t('fleet.skipNode')}
+          </Button>
+        </>
+      )
+      break
+    case 'installing':
+      right = (
+        <>
+          <span className="inline-flex items-center gap-1.5 text-caption text-secondary">
+            <TurnDots phase="working" />
+            {t('review.updating')}
+          </span>
+          <Button
+            size="xs"
+            variant="outline"
+            onClick={() => stopFleetHarnessUpdate(item.hostId, item.agentId)}
+          >
+            {t('harness.stop')}
+          </Button>
+        </>
+      )
+      break
+    case 'updated':
+      right = (
+        <span className="inline-flex items-center gap-1 text-caption font-medium text-success">
+          <Glyph icon={Tick02Icon} size={13} />
+          {t('review.updated')}
+        </span>
+      )
+      break
+    case 'skipped':
+      right = (
+        <>
+          <Pill>{t('review.skipped')}</Pill>
+          <Button
+            size="xs"
+            variant="ghost"
+            onClick={() => unskipFleetHarnessUpdate(item.hostId, item.agentId)}
+          >
+            {t('review.undo')}
+          </Button>
+        </>
+      )
+      break
+    case 'failed': {
+      const failure = item.failure
+      const hasLog = Boolean(failure && (failure.output.length > 0 || failure.command))
+      right = (
+        <>
+          <span className="text-caption font-medium text-danger">{t('fleet.failedGeneric')}</span>
+          {hasLog && (
+            <Button size="xs" variant="outline" onClick={onToggleLog}>
+              {logOpen ? t('fleet.hideLog') : t('fleet.viewLog')}
+            </Button>
+          )}
+          <Button
+            size="xs"
+            variant="ghost"
+            onClick={() => closeFleetHarnessFailure(item.hostId, item.agentId)}
+          >
+            {t('close')}
+          </Button>
+          {failure && (
+            <Button
+              size="xs"
+              onClick={() => retryFleetHarnessUpdate(item.hostId, item.agentId, failure.retry)}
+            >
+              {t('harness.retry')}
+            </Button>
+          )}
+        </>
+      )
+      if (failure) {
+        banner = (
+          <div className="flex flex-col gap-1.5 rounded-lg border border-(--danger-border) bg-(--danger-tint) px-3 py-2 text-caption text-primary">
+            <div className="flex items-start gap-2">
+              <Glyph icon={AlertCircleIcon} size={14} className="mt-0.5 shrink-0 text-danger" />
+              <div className="min-w-0 flex-1">
+                <div className="font-medium text-(--shell-ink)">{failure.error}</div>
+                <div className="mt-0.5 text-secondary">{t('fleet.failedIsolated')}</div>
+              </div>
+            </div>
+            {hasLog && (
+              <div
+                className={cn(
+                  'grid transition-[grid-template-rows] duration-200 ease-out',
+                  logOpen ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]',
+                )}
+              >
+                <div className="flex flex-col gap-1.5 overflow-hidden">
+                  {failure.command && <CommandLine command={failure.command} wrap />}
+                  {failure.output.length > 0 && (
+                    <pre className="max-h-40 overflow-auto rounded-md bg-code-block p-2 font-mono text-code leading-4 whitespace-pre-wrap text-secondary">
+                      {failure.output.join('\n')}
+                    </pre>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        )
+      }
+      break
+    }
+  }
+
+  const subtitle =
+    item.phase === 'installing' && item.output.length > 0
+      ? item.output.at(-1)
+      : item.phase === 'manual'
+        ? t('fleet.manualUpdateNote', { host: hostLabel })
+        : item.requiresConfirm && item.phase === 'available'
+          ? t('fleet.confirmCommandNote')
+          : null
+
+  return (
+    <>
+      <div className="flex flex-col gap-2 px-4 py-2.5">
+        <div className="flex items-center gap-3">
+          <span className={cn('flex shrink-0', item.skipped && 'opacity-45 grayscale')}>
+            <UpdateMark agentId={item.agentId} size={20} />
+          </span>
+          <div className="min-w-0 flex-1">
+            <div
+              className={cn(
+                'flex items-center gap-1.5 text-control font-medium',
+                item.skipped ? 'text-tertiary' : 'text-(--shell-ink)',
+              )}
+            >
+              <span className="truncate">{item.name}</span>
+              <span className="font-mono text-caption font-normal text-tertiary [font-variant-ligatures:none]">
+                {item.versions}
+              </span>
+            </div>
+            {subtitle && (
+              <div
+                title={item.command ?? subtitle}
+                className="mt-0.5 truncate text-caption text-tertiary"
+              >
+                {subtitle}
+              </div>
+            )}
+          </div>
+          <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">{right}</div>
+        </div>
+        {banner}
+      </div>
+      {askingNow && (
+        <UpdateNowDialog
+          agentId={item.agentId}
+          name={item.name}
+          hostId={item.hostId}
+          hostName={item.hostName}
+          open={askingNow}
+          onOpenChange={setAskingNow}
+        />
+      )}
+    </>
   )
 }
 
@@ -881,28 +1317,34 @@ function FleetNodeRow({
   )
 }
 
-/** Subtle linkage row under Settings › About when other online computers also have updates. */
+/** Subtle linkage row under Settings › About when other online computers have client or harness updates. */
 export function AboutCrossHostBanner() {
   const { t } = useTranslation('updates')
-  const summary = useFleetSummary()
-  const remoteUpdatable = summary.primaryNodes.filter((n) => !n.isSelf && n.canTrigger)
-  if (remoteUpdatable.length === 0 || !summary.highestTargetVersion) return null
+  const { summary, harnesses, combined } = useFleetCombinedView()
+  const remoteClients = summary.primaryNodes.filter((n) => !n.isSelf && n.canTrigger).length
+  const remoteHarnesses = harnesses.counts.remoteTriggerable
+  if (remoteClients === 0 && remoteHarnesses === 0) return null
+
+  const title =
+    remoteClients > 0 && remoteHarnesses > 0
+      ? t('fleet.aboutCrossHostMixed', { clients: remoteClients, harnesses: remoteHarnesses })
+      : remoteClients > 0 && summary.highestTargetVersion
+        ? t('fleet.aboutCrossHost', {
+            count: remoteClients,
+            version: summary.highestTargetVersion,
+          })
+        : t('fleet.aboutCrossHostHarnesses', { count: remoteHarnesses })
 
   return (
     <div className="k-line border-t border-border-subtle">
       <span className="ui-sg-label">
-        <b className="k-row-title">
-          {t('fleet.aboutCrossHost', {
-            count: remoteUpdatable.length,
-            version: summary.highestTargetVersion,
-          })}
-        </b>
+        <b className="k-row-title">{title}</b>
         <small>{t('fleet.aboutCrossHostNote')}</small>
       </span>
       <span className="ui-sg-control">
         <SetButton onClick={() => openSettings('hosts')}>{t('fleet.aboutOpenHosts')}</SetButton>
-        <SetButton variant="primary" onClick={() => void startFleetUpdateAll()}>
-          {t('fleet.updateAll', { count: summary.counts.triggerable })}
+        <SetButton variant="primary" onClick={() => void startFleetUpdateAllWithHarnesses()}>
+          {t('fleet.updateAll', { count: combined.totalTriggerable })}
         </SetButton>
       </span>
     </div>

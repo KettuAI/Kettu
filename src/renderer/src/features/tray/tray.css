@@ -723,6 +723,7 @@ html[data-theme='dark'] {
 }
 .tray-limit-cell:hover {
   background: var(--tray-tile-hover);
+  --tray-badge-ring: var(--tray-tile-hover);
 }
 .tray-ring-wrap {
   position: relative;
@@ -736,6 +737,7 @@ html[data-theme='dark'] {
   place-items: center;
 }
 .tray-ring-halo {
+  position: relative;
   width: 28px;
   height: 28px;
   border-radius: 999px;
@@ -889,6 +891,7 @@ html[data-theme='dark'] {
 }
 .tray-limit-mini:hover {
   background: var(--tray-tile-hover);
+  --tray-badge-ring: var(--tray-tile-hover);
 }
 .tray-limit-mini-pct {
   font-size: 11px;
@@ -1392,14 +1395,14 @@ body.is-tray-dragging * {
 }
 .tray-tip-head {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 6px;
   margin-bottom: 4px;
 }
 .tray-tip-head strong {
   font-weight: 620;
 }
-.tray-tip-head span {
+.tray-tip-head > span:not([data-agent-dot]) {
   opacity: 0.6;
 }
 .tray-tip-row {

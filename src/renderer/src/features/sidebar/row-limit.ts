@@ -1,3 +1,4 @@
+import { isProjectPinned } from '@shared/session-pin'
 import type { SessionNode, SidebarRow } from '@renderer/stores/sessions'
 
 /** How many of a project's sessions show before "Show N more". */
@@ -17,9 +18,10 @@ export function limitRows<T>(
   return { rows, hidden: tree.length - rows.length }
 }
 
-/** Whether a row stays in sight past the first few: it or a sub-session waits, runs or is in front. */
+/** Whether a row stays in sight past the first few: pinned in project, waiting, running or in front. */
 export function keepInSight(node: SessionNode, shownId: string | null): boolean {
   return (
+    isProjectPinned(node.summary) ||
     node.permissionCount > 0 ||
     node.running ||
     node.summary.id === shownId ||

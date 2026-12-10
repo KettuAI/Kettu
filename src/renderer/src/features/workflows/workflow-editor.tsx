@@ -909,6 +909,8 @@ export default function WorkflowEditorPage({
       workflowDescription={activeView?.description ?? ''}
       workflowWhen={activeView?.when ?? ''}
       globalSendBackLimit={sendBackLimit}
+      maxRounds={activeView?.maxRounds ?? null}
+      maxDurationMinutes={activeView?.maxDurationMinutes ?? null}
       localesCount={localesCount}
       hasComments={hasComments}
       entry={entry}

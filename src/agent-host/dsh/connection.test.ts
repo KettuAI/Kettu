@@ -2,9 +2,13 @@
 // and the errors a turn ends with.
 
 import { EventEmitter } from 'node:events'
+import { access, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
 import { PassThrough } from 'node:stream'
 import type { ChildProcess } from 'node:child_process'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
+import type { AgentAccount } from '@shared/agent-host'
 import { DEEPSEEK } from '../agents/deepseek'
 import { AgentRequestError, type PermissionRequest, type SessionTarget } from '../connection'
 import {
@@ -12,6 +16,7 @@ import {
   mcpPatch,
   planAnswer,
   promptContent,
+  providerPatch,
   questionResult,
   serverName,
   turnError,
@@ -329,6 +334,291 @@ describe('dsh full-access permission upgrades', () => {
       event: { type: 'turn/end', data: { reason: { kind: 'completed' } } },
     })
     await running
+    connection.close()
+  })
+})
+
+describe('dsh static model provider temporary --patch', () => {
+  const tempDirs: string[] = []
+
+  async function makeTempDir(prefix: string): Promise<string> {
+    const dir = await mkdtemp(path.join(os.tmpdir(), prefix))
+    tempDirs.push(dir)
+    return dir
+  }
+
+  afterEach(async () => {
+    await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
+  })
+
+  function fakeDsh() {
+    const stdin = new PassThrough()
+    const stdout = new PassThrough()
+    const rawChild = Object.assign(new EventEmitter(), {
+      stdin,
+      stdout,
+      stderr: new PassThrough(),
+      exitCode: null as number | null,
+      signalCode: null as NodeJS.Signals | null,
+      kill: () => {
+        rawChild.exitCode = 0
+        stdout.end()
+        rawChild.emit('exit', 0, null)
+        return true
+      },
+    })
+    const child = rawChild as unknown as ChildProcess
+    const received: { id?: number; method?: string; params?: unknown }[] = []
+    let buf = ''
+    stdin.on('data', (chunk: Buffer) => {
+      buf += chunk.toString()
+      let nl: number
+      while ((nl = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, nl).trim()
+        buf = buf.slice(nl + 1)
+        if (!line) continue
+        const msg = JSON.parse(line) as { id?: number; method?: string; params?: unknown }
+        received.push(msg)
+        if (msg.id !== undefined) {
+          stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: {} })}\n`)
+        }
+      }
+    })
+    const notify = (method: string, params: unknown): void => {
+      stdout.write(`${JSON.stringify({ jsonrpc: '2.0', method, params })}\n`)
+    }
+    return { child, received, notify }
+  }
+
+  it('compiles providerPatch with zero plaintext secrets on disk and SECRET-named env vars', () => {
+    const { yaml, env } = providerPatch({
+      providerKey: 'kettu_custom',
+      displayName: 'My Custom\n- insert: [{name: evil}]',
+      api: 'openai-completions',
+      baseUrl: 'https://proxy.example.com/v1',
+      model: 'deepseek-chat',
+      authKind: 'bearer',
+      apiKey: 'sk-super-secret-value',
+      headers: {
+        Authorization: 'Bearer sk-header-secret',
+        'X-Tenant': 'acme',
+      },
+      models: [
+        {
+          id: 'deepseek-chat',
+          name: 'DeepSeek Chat',
+          contextWindow: 131_072,
+          maxTokens: 8_192,
+          input: ['text', 'image'],
+        },
+      ],
+    })
+
+    expect(yaml).not.toContain('sk-super-secret-value')
+    expect(yaml).not.toContain('sk-header-secret')
+    expect(yaml).not.toContain('acme')
+    expect(yaml).toContain('apiKeyEnv: "KETTU_PROVIDER_SECRET_KEY"')
+    expect(yaml).toContain('"Authorization": !!js process.env.KETTU_PROVIDER_SECRET_HEADER_0')
+    expect(yaml).toContain('"X-Tenant": !!js process.env.KETTU_PROVIDER_SECRET_HEADER_1')
+    expect(yaml).toContain('displayName: "My Custom\\n- insert: [{name: evil}]"')
+    expect(yaml).toContain('provider: "kettu_custom"')
+    expect(yaml).toContain('model: "deepseek-chat"')
+    expect(yaml.split('\n').filter((line) => line.startsWith('- '))).toEqual([
+      '- id: llm-pi-ai',
+      '- id: agent-default-model',
+    ])
+    expect(env).toEqual({
+      KETTU_PROVIDER_SECRET_KEY: 'sk-super-secret-value',
+      KETTU_PROVIDER_SECRET_HEADER_0: 'Bearer sk-header-secret',
+      KETTU_PROVIDER_SECRET_HEADER_1: 'acme',
+    })
+    expect(Object.keys(env).every((key) => key.includes('SECRET'))).toBe(true)
+
+    // Anthropic + Bearer：不输出 apiKeyEnv，仅通过环境变量引用 Authorization 头
+    const anthropic = providerPatch({
+      providerKey: 'kettu_magpie',
+      displayName: 'Magpie',
+      api: 'anthropic-messages',
+      baseUrl: 'http://127.0.0.1:3425',
+      model: 'claude-sonnet-4-5',
+      authKind: 'bearer',
+      apiKey: null,
+      headers: { Authorization: 'Bearer local-magpie-token' },
+      models: [{ id: 'claude-sonnet-4-5', name: 'Claude Sonnet 4.5', input: ['text', 'image'] }],
+    })
+    expect(anthropic.yaml).not.toContain('apiKeyEnv')
+    expect(anthropic.yaml).not.toContain('local-magpie-token')
+    expect(anthropic.env).toEqual({
+      KETTU_PROVIDER_SECRET_HEADER_0: 'Bearer local-magpie-token',
+    })
+  })
+
+  it('spawns dsh --profile sdk with 0600 temp --patch, cleans up on close, skips account override, and never touches user cordis.patch.yml', async () => {
+    const dshHome = await makeTempDir('kettu-dsh-home-')
+    const sdkDir = path.join(dshHome, 'profiles', 'sdk')
+    await mkdir(sdkDir, { recursive: true })
+    const homePatchPath = path.join(dshHome, 'cordis.patch.yml')
+    const sdkPatchPath = path.join(sdkDir, 'cordis.patch.yml')
+    const credsPath = path.join(dshHome, '.credentials.yaml')
+    const originalHomePatch = '# user home patch\n- id: llm-pi-ai\n  config:\n    providers: {}\n'
+    const originalSdkPatch = '# user sdk patch\n- insert: []\n'
+    const originalCreds = 'version: 1\nrefs:\n  OTHER_KEY: keep-me\n'
+    await writeFile(homePatchPath, originalHomePatch, 'utf8')
+    await writeFile(sdkPatchPath, originalSdkPatch, 'utf8')
+    await writeFile(credsPath, originalCreds, 'utf8')
+
+    const proc = fakeDsh()
+    const accounts: AgentAccount[] = []
+    let capturedArgs: readonly string[] = []
+    let capturedEnv: Record<string, string | undefined> = {}
+    let patchFileDuringRun = ''
+
+    const connection = new DshConnection({
+      def: DEEPSEEK,
+      spec: {
+        command: 'dsh',
+        args: [],
+        env: {},
+        shell: false,
+        display: { command: 'dsh', args: [], env: {} },
+      },
+      env: { DSH_HOME: dshHome },
+      spawn: (request) => {
+        capturedArgs = request.args
+        capturedEnv = request.env
+        const idx = request.args.indexOf('--patch')
+        if (idx >= 0) patchFileDuringRun = request.args[idx + 1] ?? ''
+        return proc.child
+      },
+      hooks: {
+        log: () => {},
+        traffic: () => {},
+        ignored: () => {},
+        account: (account) => accounts.push(account),
+      },
+    })
+
+    const opened = await connection.newSession('/repo', {
+      providerLaunch: {
+        env: {},
+        dshProvider: {
+          providerKey: 'kettu_openrouter',
+          displayName: 'OpenRouter',
+          api: 'openai-completions',
+          baseUrl: 'https://openrouter.ai/api/v1',
+          model: 'deepseek/deepseek-r1',
+          authKind: 'bearer',
+          apiKey: 'sk-or-secret-token',
+          headers: { 'HTTP-Referer': 'https://kettu.sh' },
+          models: [
+            {
+              id: 'deepseek/deepseek-r1',
+              name: 'DeepSeek R1',
+              contextWindow: 131_072,
+              input: ['text', 'image'],
+            },
+          ],
+        },
+      },
+    })
+
+    // 未配置官方 DeepSeek 登录态时不应上报账号也不应报 auth_required，且静态服务商会话不暴露不兼容的 effort 选项
+    expect(accounts).toHaveLength(0)
+    expect(opened.config.some((o) => o.category === 'thought_level')).toBe(false)
+
+    const turn = connection.prompt(opened.sessionId, [{ type: 'text', text: 'hello' }])
+    await new Promise((resolve) => setTimeout(resolve, 25))
+
+    expect(capturedArgs).toContain('--profile')
+    expect(capturedArgs).toContain('sdk')
+    expect(patchFileDuringRun).toBeTruthy()
+    expect(patchFileDuringRun).not.toBe(homePatchPath)
+    expect(patchFileDuringRun).not.toBe(sdkPatchPath)
+
+    const patchContentDuringRun = await readFile(patchFileDuringRun, 'utf8')
+    const patchModeDuringRun = (await stat(patchFileDuringRun)).mode & 0o777
+    if (process.platform !== 'win32') expect(patchModeDuringRun).toBe(0o600)
+    expect(patchContentDuringRun).toContain('kettu_openrouter')
+    expect(patchContentDuringRun).toContain('https://openrouter.ai/api/v1')
+    expect(patchContentDuringRun).not.toContain('sk-or-secret-token')
+    expect(capturedEnv.KETTU_PROVIDER_SECRET_KEY).toBe('sk-or-secret-token')
+    expect(capturedEnv.KETTU_PROVIDER_SECRET_HEADER_0).toBe('https://kettu.sh')
+
+    const initReq = proc.received.find((msg) => msg.method === 'initialize')
+    expect(initReq?.params).toEqual({
+      cwd: '/repo',
+      approvalRequests: true,
+      provider: 'kettu_openrouter',
+      model: 'deepseek/deepseek-r1',
+      capabilities: { userQuestions: true },
+    })
+
+    proc.notify('session.event', {
+      sessionId: opened.sessionId,
+      event: { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+    })
+    await turn
+
+    // 关闭会话后，临时 --patch 目录必须被彻底清理。
+    await connection.closeSession(opened.sessionId)
+    await expect(access(path.dirname(patchFileDuringRun))).rejects.toThrow()
+
+    // 用户原有 cordis.patch.yml 与 .credentials.yaml 必须一字节未改。
+    expect(await readFile(homePatchPath, 'utf8')).toBe(originalHomePatch)
+    expect(await readFile(sdkPatchPath, 'utf8')).toBe(originalSdkPatch)
+    expect(await readFile(credsPath, 'utf8')).toBe(originalCreds)
+    expect(accounts).toHaveLength(0)
+
+    connection.close()
+  })
+
+  it('cleans up temporary --patch directory immediately when spawn throws', async () => {
+    let attemptedPatch = ''
+    const connection = new DshConnection({
+      def: DEEPSEEK,
+      spec: {
+        command: 'dsh',
+        args: [],
+        env: {},
+        shell: false,
+        display: { command: 'dsh', args: [], env: {} },
+      },
+      env: { DSH_HOME: '/nonexistent-dsh-home' },
+      spawn: (request) => {
+        const idx = request.args.indexOf('--patch')
+        if (idx >= 0) attemptedPatch = request.args[idx + 1] ?? ''
+        throw new Error('spawn ENOENT')
+      },
+      hooks: {
+        log: () => {},
+        traffic: () => {},
+        ignored: () => {},
+        account: () => {},
+      },
+    })
+
+    const opened = await connection.newSession('/repo', {
+      providerLaunch: {
+        env: {},
+        dshProvider: {
+          providerKey: 'kettu_custom',
+          displayName: 'Custom',
+          api: 'openai-completions',
+          baseUrl: 'https://proxy.example.com/v1',
+          model: 'deepseek-chat',
+          authKind: 'bearer',
+          apiKey: 'sk-secret',
+          models: [{ id: 'deepseek-chat', name: 'DeepSeek Chat', input: ['text', 'image'] }],
+        },
+      },
+    })
+
+    await expect(
+      connection.prompt(opened.sessionId, [{ type: 'text', text: 'hi' }]),
+    ).rejects.toThrow(/spawn ENOENT/)
+    expect(attemptedPatch).toBeTruthy()
+    await expect(access(path.dirname(attemptedPatch))).rejects.toThrow()
+
     connection.close()
   })
 })

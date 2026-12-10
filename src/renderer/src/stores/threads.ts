@@ -17,6 +17,14 @@ import {
   type ThreadState,
   type UserContent,
 } from '@shared/thread'
+import {
+  advanceWritingActivity,
+  isWritingStalled,
+  syncWritingActivitySnapshot,
+  writingEntryId,
+  writingStallDelayMs,
+  type WritingActivity,
+} from '@shared/turn-phase'
 import { errorMessage, host, sessionHost } from '@renderer/lib/host'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { invalidateFilePreviewCache } from '@renderer/features/files/file-hover-cache'
@@ -24,7 +32,7 @@ import { invalidateMediaForSession } from '@renderer/features/session/media/gran
 import { forgetOutline, invalidateOutlines } from '@renderer/features/session/outline/outline-cache'
 import { forgetReadingPosition } from '@renderer/features/session/reading-position'
 import { shareSignatureSlot } from '@renderer/features/session/thread-items'
-import { isPageHidden } from '@renderer/lib/page-visibility'
+import { isPageHidden, subscribePageVisibility } from '@renderer/lib/page-visibility'
 import { flushFrame, registerThreadFrameFlush, scheduleFrameFlush } from './frame-batch'
 
 // The renderer's replicas of the sessions it shows. Each starts from a snapshot of the latest
@@ -46,6 +54,11 @@ export interface Replica {
   olderFailure: { message: string; count: number; retryAt: number } | null
   /** The latest plan when it lies before the loaded pages. */
   plan: PlanEntry | null
+  /**
+   * True when the active streaming reply has gone silent without new prose (>= 6 s) or was
+   * interleaved by a `plan` update, so the UI smoothly yields the turn mark to `TurnStatus`.
+   */
+  writingStalled: boolean
 }
 
 const EMPTY: Omit<Replica, 'status'> = {
@@ -56,6 +69,7 @@ const EMPTY: Omit<Replica, 'status'> = {
   loadingOlder: false,
   olderFailure: null,
   plan: null,
+  writingStalled: false,
 }
 
 // Scrolling asks again for an older page that failed only after 2 s, doubling to a minute.
@@ -99,6 +113,93 @@ const entriesInFlight = new Map<string, Promise<void>>()
 // Entries added live, with when they arrived; they animate in once, on their first render.
 const fresh = new Map<string, Map<string, number>>()
 const FRESH_FOR_MS = 1000
+// Ephemeral prose-activity tracker for active streaming replies, driven by one shared lazy timer.
+const writingActivities = new Map<string, WritingActivity>()
+let writingStallTimer: ReturnType<typeof setTimeout> | null = null
+let writingStallDueAt = Infinity
+
+function clearWritingStallTimer(): void {
+  if (writingStallTimer !== null) {
+    clearTimeout(writingStallTimer)
+    writingStallTimer = null
+  }
+  writingStallDueAt = Infinity
+}
+
+function setWritingActivity(
+  sessionId: string,
+  activity: WritingActivity | null,
+  now: number,
+): boolean {
+  if (activity) {
+    writingActivities.set(sessionId, activity)
+    return isWritingStalled(activity, now)
+  }
+  writingActivities.delete(sessionId)
+  return false
+}
+
+function scheduleWritingStallCheck(now = performance.now()): void {
+  if (writingActivities.size === 0 || isPageHidden()) {
+    clearWritingStallTimer()
+    return
+  }
+  const { replicas } = useThreadsStore.getState()
+  let minDelay = Infinity
+  for (const [sessionId, activity] of writingActivities) {
+    const replica = replicas[sessionId]
+    if (!replica?.state) {
+      writingActivities.delete(sessionId)
+      continue
+    }
+    if (replica.writingStalled) continue
+    const delay = writingStallDelayMs(activity, now)
+    if (delay === null) continue
+    if (delay < minDelay) minDelay = delay
+  }
+  if (!Number.isFinite(minDelay)) {
+    clearWritingStallTimer()
+    return
+  }
+  const timeoutMs = minDelay === 0 ? 0 : Math.ceil(minDelay) + 5
+  const dueAt = now + timeoutMs
+  // Keep an existing earlier timer so high-frequency streaming chunks never churn setTimeout.
+  if (writingStallTimer !== null && writingStallDueAt <= dueAt) return
+  clearWritingStallTimer()
+  writingStallDueAt = dueAt
+  writingStallTimer = setTimeout(() => {
+    writingStallTimer = null
+    writingStallDueAt = Infinity
+    sweepWritingStalls()
+  }, timeoutMs)
+}
+
+function sweepWritingStalls(now = performance.now()): void {
+  if (writingActivities.size === 0) {
+    clearWritingStallTimer()
+    return
+  }
+  const { replicas } = useThreadsStore.getState()
+  let next: Record<string, Replica> | null = null
+  for (const [sessionId, activity] of writingActivities) {
+    const replica = replicas[sessionId]
+    if (!replica?.state) {
+      writingActivities.delete(sessionId)
+      continue
+    }
+    if (!replica.writingStalled && isWritingStalled(activity, now)) {
+      next ??= { ...replicas }
+      next[sessionId] = { ...replica, writingStalled: true }
+    }
+  }
+  if (next) useThreadsStore.setState({ replicas: next })
+  scheduleWritingStallCheck(now)
+}
+
+subscribePageVisibility((hidden) => {
+  if (hidden) clearWritingStallTimer()
+  else sweepWritingStalls()
+})
 
 type UserEntry = Extract<ThreadEntry, { kind: 'user' }>
 
@@ -192,6 +293,8 @@ function firstSeq(batch: PatchBatch): number {
 function receiveSnapshot(sessionId: string, snapshot: SessionSnapshot): void {
   let state = threadFromSnapshot(snapshot)
   let seq = snapshot.seq
+  const now = performance.now()
+  let activity = syncWritingActivitySnapshot(writingActivities.get(sessionId), state, now)
   const overflowed = pendingOverflow.delete(sessionId)
   const buffered = (pending.get(sessionId) ?? []).sort((a, b) => a.seq - b.seq)
   pending.delete(sessionId)
@@ -199,7 +302,9 @@ function receiveSnapshot(sessionId: string, snapshot: SessionSnapshot): void {
   for (const batch of buffered) {
     if (batch.seq <= seq) continue
     if (firstSeq(batch) !== seq + 1) break
+    const prevState = state
     state = applyPatches(state, batch.patches, { partial })
+    activity = advanceWritingActivity(activity, prevState, state, batch.patches, now)
     seq = batch.seq
   }
   if (sending.has(sessionId) || suggestionHolds.has(sessionId)) {
@@ -207,6 +312,8 @@ function receiveSnapshot(sessionId: string, snapshot: SessionSnapshot): void {
   }
   if (sending.has(sessionId)) state = settleSnapshot(sessionId, state)
   if (suggestionHolds.has(sessionId)) state = withClearedSuggestion(state)
+  if (activity && writingEntryId(state) !== activity.entryId) activity = null
+  const writingStalled = setWritingActivity(sessionId, activity, now)
   setReplica(sessionId, {
     state,
     seq,
@@ -216,7 +323,9 @@ function receiveSnapshot(sessionId: string, snapshot: SessionSnapshot): void {
     loadingOlder: false,
     olderFailure: null,
     plan: snapshot.plan,
+    writingStalled,
   })
+  scheduleWritingStallCheck(now)
   if (overflowed) {
     queueMicrotask(() => {
       if (useThreadsStore.getState().replicas[sessionId]?.state) {
@@ -258,6 +367,7 @@ function flush(): void {
   const resynced = [...resync]
   resync.clear()
   const { replicas } = useThreadsStore.getState()
+  const now = performance.now()
   let next: Record<string, Replica> | null = null
   const refetch = new Set<string>()
 
@@ -309,8 +419,16 @@ function flush(): void {
           }
         }
       }
+      const activity = advanceWritingActivity(
+        writingActivities.get(batch.sessionId),
+        prevState,
+        state,
+        batch.patches,
+        now,
+      )
+      const writingStalled = setWritingActivity(batch.sessionId, activity, now)
       next ??= { ...replicas }
-      next[batch.sessionId] = { ...replica, state, seq: batch.seq }
+      next[batch.sessionId] = { ...replica, state, seq: batch.seq, writingStalled }
       if (mayHaveMutatedMedia(prevState, state, batch.patches)) {
         invalidateMediaForSession(batch.sessionId)
         invalidateFilePreviewCache({
@@ -325,6 +443,7 @@ function flush(): void {
   }
 
   if (next) useThreadsStore.setState({ replicas: next })
+  scheduleWritingStallCheck(now)
   for (const sessionId of resynced) {
     const hasState = () => Boolean(useThreadsStore.getState().replicas[sessionId]?.state)
     const inFlight = snapshotsInFlight.get(sessionId)
@@ -597,6 +716,7 @@ function clearSessionBuffers(sessionId: string): void {
   sending.delete(sessionId)
   resync.delete(sessionId)
   dropQueuedFor(sessionId)
+  if (writingActivities.delete(sessionId)) scheduleWritingStallCheck()
 }
 
 /**
@@ -1131,4 +1251,27 @@ function withoutEntry(state: ThreadState, entryId: string): ThreadState {
   const byId = { ...state.byId }
   delete byId[entryId]
   return { ...state, byId, order: state.order.filter((id) => id !== entryId) }
+}
+
+/** Clears the skipped-project-config banner state for one session replica (e.g. non-live stored session). */
+export function clearProjectConfigSkipped(sessionId: string): void {
+  const replica = useThreadsStore.getState().replicas[sessionId]
+  if (!replica?.state?.session.projectConfigSkipped) return
+  const next: ThreadState = {
+    ...replica.state,
+    session: { ...replica.state.session, projectConfigSkipped: null },
+  }
+  shareSignatureSlot(replica.state, next)
+  setReplica(sessionId, { ...replica, state: next })
+}
+
+/** Clears the skipped-project-config banner state on closed replicas for a folder on `hostId`. */
+export function clearFolderProjectConfigSkipped(hostId: string | null, folder: string): void {
+  const { replicas } = useThreadsStore.getState()
+  for (const [sessionId, replica] of Object.entries(replicas)) {
+    const skipped = replica?.state?.session.projectConfigSkipped
+    if (!skipped || skipped.folder !== folder) continue
+    if (sessionHost(sessionId) !== hostId) continue
+    clearProjectConfigSkipped(sessionId)
+  }
 }

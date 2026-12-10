@@ -999,6 +999,14 @@
       "refusedLine": "{{version}} 没有通过审核：{{reason}}",
       "refusedBare": "{{version}} 没有通过审核。",
       "heldNote": "审核通过后才会上架。",
+      "heldFindingsTitle": "{{version}} 因命中以下风控项进入人工审核：",
+      "privateFindingsNote": "私有版本已放行给本人安装；若转为公开，以下风控项将触发审核：",
+      "findingsCount_other": "命中 {{count}} 条风控规则",
+      "ruleSource": {
+        "rules": "静态规则",
+        "model": "安全模型",
+        "review": "分级复审"
+      },
       "open": "打开"
     },
     "table": {
@@ -1070,6 +1078,7 @@
       "deleted": "已删除 {{name}}",
       "withdrawn": "已撤回 {{name}} 的 {{version}}",
       "saved": "已保存 {{name}}",
+      "submittedForReview": "{{name}} 已转为公开并提交审核",
       "profile": "发布者名已改成 @{{handle}}",
       "discarded": "已丢弃 {{name}} 的草稿"
     },
@@ -1101,6 +1110,7 @@
         "visibleTo": "谁能看到",
         "hint": {
           "public": "列进市场，登录 Kettu 的人都能看到。",
+          "privateToPublic": "从私有转为公开会触发安全扫描，命中规则或脚本/高危权限时将进入人工审核队列。",
           "private": "不进目录，只在登录了你账号的电脑上安装，算进云端存储。",
           "unlisted": "不在市场里了。装了的人照常能用，也照常收到更新。"
         },
@@ -1197,6 +1207,12 @@
       "remote": {
         "title": "远程地址"
       },
+      "scan": {
+        "title": "安全扫描"
+      },
+      "review": {
+        "title": "人工审核"
+      },
       "size": {
         "title": "大小"
       },
@@ -1289,7 +1305,8 @@
       "marketplace_convert": "把 Claude Code 或 Codex 的插件转换成 Kettu 插件，写到它旁边的新文件夹里，原来的不会改动。",
       "marketplace_publish": "把一个文件夹发布成新的一项，或者你已有一项的新版本。",
       "marketplace_mine": "列出你发布的：版本、谁能看到、安装数和问题。",
-      "marketplace_unlist": "把你的一项从市场下架，装了的人照常能用。"
+      "marketplace_unlist": "把你的公开条目从市场下架，装了的人照常能用。",
+      "marketplace_delete": "永久删除你的一项私有条目，并释放对应的云端存储空间。"
     },
     "useIn": "用在",
     "useInNote": "关掉后，这个智能体的会话拿不到这些工具，市场的也一样。",
@@ -2022,6 +2039,8 @@
       "runs": "运行方式",
       "remoteServer": "远程服务器",
       "about": "简介",
+      "originalEnglish": "EN 原文",
+      "originalLanguageHint": "该条目暂未提供当前语言的简介译文，当前展示英文原文。",
       "beforeYouInstall": "安装前须知",
       "whatItNeeds": "所需条件",
       "sourceCode": "源代码",
@@ -2111,6 +2130,11 @@
       "empty": "各智能体中配置的能力均已导入到 Kettu。",
       "mcpMeta": "{{kind}} · 来自 {{sources}}",
       "skillMeta": "{{kind}} · 位于 {{folder}}",
+      "selectionToolbar": "选择操作",
+      "selectionSummary": "已选 {{selected}} / {{total}} 项",
+      "selectAll": "全选",
+      "deselectAll": "全不选",
+      "invertSelection": "反选",
       "selected": "已选 {{count}} 项",
       "advanced": "高级导入选项…",
       "confirm": "导入 {{count}} 项",

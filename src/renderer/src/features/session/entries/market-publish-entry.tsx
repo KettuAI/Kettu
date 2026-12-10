@@ -492,14 +492,16 @@ export function PublishForm({
 }) {
   const { t } = useTranslation('session')
   const unlist = ask.action === 'unlist'
-  const fresh = !unlist && ask.listingId === null
-  const newVersion = !unlist && ask.listingId !== null
+  const remove = ask.action === 'delete'
+  const managing = unlist || remove
+  const fresh = !managing && ask.listingId === null
+  const newVersion = !managing && ask.listingId !== null
   const visibilityRow = fresh ? null : (
     <div>
       <dt>{t('marketPublish.visibleTo')}</dt>
       <dd>
         <Visibility value={ask.visibility} />
-        {!unlist && <span className="ks-pub-faint">{t('marketPublish.asBefore')}</span>}
+        {!managing && <span className="ks-pub-faint">{t('marketPublish.asBefore')}</span>}
       </dd>
     </div>
   )
@@ -564,7 +566,7 @@ export function PublishForm({
           <small className="ks-pub-hint">{t('marketPublish.publisherHint')}</small>
         </div>
       )}
-      {!unlist && (
+      {!managing && (
         <div className="ks-pub-review-note" role="note">
           <Icon icon={Clock01Icon} size={14} />
           <span>
@@ -602,8 +604,10 @@ function PublishCard({
   const [problem, setProblem] = useState<string | null>(null)
   const root = useRef<HTMLDivElement>(null)
   const unlist = entry.action === 'unlist'
-  const fresh = !unlist && entry.listingId === null
-  const newVersion = !unlist && entry.listingId !== null
+  const remove = entry.action === 'delete'
+  const managing = unlist || remove
+  const fresh = !managing && entry.listingId === null
+  const newVersion = !managing && entry.listingId !== null
 
   const answer = async (decision: 'confirm' | 'later'): Promise<boolean> => {
     if (away || answering !== null) return false
@@ -634,17 +638,21 @@ function PublishCard({
 
   const title = unlist
     ? t('marketPublish.title.unlist', { name: entry.item.name })
-    : newVersion
-      ? t('marketPublish.title.version', { name: entry.item.name, version: entry.version })
-      : t('marketPublish.title.new')
+    : remove
+      ? t('marketPublish.title.delete', { name: entry.item.name })
+      : newVersion
+        ? t('marketPublish.title.version', { name: entry.item.name, version: entry.version })
+        : t('marketPublish.title.new')
   const description = unlist
     ? t('marketPublish.description.unlist')
-    : newVersion && entry.installs > 0
-      ? t('marketPublish.description.version', {
-          count: entry.installs,
-          version: entry.version,
-        })
-      : t('marketPublish.description.new')
+    : remove
+      ? t('marketPublish.description.delete')
+      : newVersion && entry.installs > 0
+        ? t('marketPublish.description.version', {
+            count: entry.installs,
+            version: entry.version,
+          })
+        : t('marketPublish.description.new')
 
   return (
     <div ref={root} className="min-w-0">
@@ -653,13 +661,15 @@ function PublishCard({
         title={title}
         description={description}
         icon={<Icon icon={Store01Icon} size={15} />}
-        label={`${agentName} · ${unlist ? 'marketplace_unlist' : 'marketplace_publish'}`}
+        label={`${agentName} · ${unlist ? 'marketplace_unlist' : remove ? 'marketplace_delete' : 'marketplace_publish'}`}
         approveLabel={
           unlist
             ? t('marketPublish.unlist')
-            : newVersion && entry.version
-              ? t('marketPublish.publishVersion', { version: entry.version })
-              : t('marketPublish.publish')
+            : remove
+              ? t('marketPublish.delete')
+              : newVersion && entry.version
+                ? t('marketPublish.publishVersion', { version: entry.version })
+                : t('marketPublish.publish')
         }
         denyLabel={t('marketPublish.notNow')}
         allowAlways={false}
@@ -701,9 +711,15 @@ function PublishSettled({ entry }: { entry: Entry }) {
   const outcome = entry.outcome!
   const name = entry.item.name
   const unlist = entry.action === 'unlist'
-  const busy = outcome.kind === 'publishing' || outcome.kind === 'unlisting'
+  const remove = entry.action === 'delete'
+  const managing = unlist || remove
+  const busy =
+    outcome.kind === 'publishing' || outcome.kind === 'unlisting' || outcome.kind === 'deleting'
   const held = outcome.kind === 'published' && outcome.held === true
-  const done = (outcome.kind === 'published' && !held) || outcome.kind === 'unlisted'
+  const done =
+    (outcome.kind === 'published' && !held) ||
+    outcome.kind === 'unlisted' ||
+    outcome.kind === 'deleted'
   const failed = outcome.kind === 'failed'
   const glyph = done
     ? CheckmarkCircle02Icon
@@ -720,15 +736,33 @@ function PublishSettled({ entry }: { entry: Entry }) {
         })
       : outcome.kind === 'unlisted'
         ? t('marketPublish.outcome.unlisted', { name })
-        : outcome.kind === 'publishing'
-          ? t('marketPublish.outcome.publishing', { name })
-          : outcome.kind === 'unlisting'
-            ? t('marketPublish.outcome.unlisting', { name })
-            : failed
-              ? t(unlist ? 'marketPublish.outcome.unlistFailed' : 'marketPublish.outcome.failed', {
-                  name,
-                })
-              : t(`marketPublish.outcome.${outcome.kind}`, { name })
+        : outcome.kind === 'deleted'
+          ? t('marketPublish.outcome.deleted', { name })
+          : outcome.kind === 'publishing'
+            ? t('marketPublish.outcome.publishing', { name })
+            : outcome.kind === 'unlisting'
+              ? t('marketPublish.outcome.unlisting', { name })
+              : outcome.kind === 'deleting'
+                ? t('marketPublish.outcome.deleting', { name })
+                : failed
+                  ? t(
+                      unlist
+                        ? 'marketPublish.outcome.unlistFailed'
+                        : remove
+                          ? 'marketPublish.outcome.deleteFailed'
+                          : 'marketPublish.outcome.failed',
+                      { name },
+                    )
+                  : outcome.kind === 'later'
+                    ? t(
+                        unlist
+                          ? 'marketPublish.outcome.unlistLater'
+                          : remove
+                            ? 'marketPublish.outcome.deleteLater'
+                            : 'marketPublish.outcome.later',
+                        { name },
+                      )
+                    : t(`marketPublish.outcome.${outcome.kind}`, { name })
   const meta =
     outcome.kind === 'published'
       ? held
@@ -739,11 +773,12 @@ function PublishSettled({ entry }: { entry: Entry }) {
             .filter(Boolean)
             .join(' · ')
         : `@${outcome.handle}/${entry.item.slug} · ${t(`marketPublish.visibility.${entry.visibility}`)}`
-      : !busy && !done && !failed && !unlist
+      : !busy && !done && !failed && !managing
         ? t('marketPublish.keptDraft')
         : null
   const device = entry.device ? entry.device.name : null
   const problems = failed ? outcome.problems : []
+  const findings = outcome.kind === 'published' && held ? (outcome.findings ?? []) : []
   return (
     <div className="ks-answered" data-kind={done ? 'done' : 'other'}>
       <div className="ks-answered__head">
@@ -767,6 +802,19 @@ function PublishSettled({ entry }: { entry: Entry }) {
             <Icon icon={ArrowDown01Icon} size={14} />
           </button>
         )}
+        {held && findings.length > 0 && (
+          <button
+            type="button"
+            className="ks-answered__toggle"
+            aria-expanded={open}
+            onClick={() => setOpen((o) => !o)}
+          >
+            {open
+              ? t('marketPublish.hideFindings')
+              : t('marketPublish.showFindings', { count: findings.length })}
+            <Icon icon={ArrowDown01Icon} size={14} />
+          </button>
+        )}
       </div>
       {failed && (
         <p data-selectable="" className="ks-answered__quote">
@@ -783,7 +831,28 @@ function PublishSettled({ entry }: { entry: Entry }) {
           ))}
         </ul>
       )}
-      {!failed && <div className="ks-answered__end" />}
+      {held && open && findings.length > 0 && (
+        <ul className="ks-answered__list" data-selectable="">
+          {findings.map((finding, i) => (
+            <li key={i}>
+              {(finding.rule || finding.path) && (
+                <span className="ks-answered__question">
+                  {[
+                    finding.rule,
+                    finding.path
+                      ? `${finding.path}${finding.line !== undefined ? `:${finding.line}` : ''}`
+                      : null,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </span>
+              )}
+              <span className="ks-answered__answer">{finding.reason}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {!failed && !open && <div className="ks-answered__end" />}
     </div>
   )
 }

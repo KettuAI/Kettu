@@ -1,4 +1,5 @@
 import AppKit
+import QuartzCore
 import SwiftUI
 
 /// The island's window: borderless, above the menu bar, on every Space and over full-screen apps.
@@ -15,14 +16,15 @@ final class IslandPanel: NSPanel {
   }
 }
 
-/// Places the island on the screen with the menu bar and turns the pointer, clicks and keys into
-/// what the model does. The window keeps the largest size the island can take; outside the shape
-/// it lets every click through.
+/// 将灵动岛锚定在当前菜单栏屏幕顶部并处理指针、点击与键盘交互。
+/// 收起与通知态下动态将 NSPanel 紧贴可见胶囊尺寸，仅在展开态扩展至完整大窗，避免常驻超大透明合成层。
 final class IslandController {
   private let model: IslandModel
   private let panel: IslandPanel
-  /// The middle of the island's top edge, in screen coordinates.
+  /// 灵动岛顶边中点（按当前屏幕缩放倍率对齐后的屏幕坐标）。
   private var top = CGPoint.zero
+  /// 当前所在屏幕的像素缩放倍率，用于像素级锁定顶部锚点。
+  private var screenScale: CGFloat = 2
   private var monitors: [Any] = []
   private var moveMonitors: [Any] = []
   private var observers: [(NotificationCenter, NSObjectProtocol)] = []
@@ -35,6 +37,8 @@ final class IslandController {
   private var lastMove: TimeInterval = 0
   private var speed: Double = 0
   private var hideWork: DispatchWorkItem?
+  /// 收起/收窄动画收敛后再将 NSPanel 缩回紧凑尺寸的延迟任务。
+  private var shrinkWork: DispatchWorkItem?
   private let floating: Bool
   private let notchScreen: Bool
 
@@ -71,7 +75,11 @@ final class IslandController {
     host.sizingOptions = []
     panel.contentView = host
 
+    model.onWillModeChange = { [weak self] next in self?.willModeChange(next) }
     model.onModeChange = { [weak self] mode in self?.modeChanged(mode) }
+    model.onLayoutChange = { [weak self] in
+      self?.syncPanelFrame(for: nil, anchorChanged: false, allowImmediateShrink: false)
+    }
     model.onAnnounce = { [weak self] text in self?.announce(text) }
     place()
     watch()
@@ -83,6 +91,7 @@ final class IslandController {
     leaveTimer?.invalidate()
     pollTimer?.invalidate()
     hideWork?.cancel()
+    shrinkWork?.cancel()
     for m in moveMonitors { NSEvent.removeMonitor(m) }
     for m in monitors { NSEvent.removeMonitor(m) }
     for (center, token) in observers { center.removeObserver(token) }
@@ -99,35 +108,105 @@ final class IslandController {
     return NSScreen.screens.first
   }
 
-  func place() {
+  func place(for modeOverride: Mode? = nil) {
     guard let screen = screen() else { return }
     let frame = screen.frame
+    let nextScale = max(screen.backingScaleFactor, 1)
     var g = IslandGeometry()
+    let rawTop: CGPoint
     if !floating, screen.safeAreaInsets.top > 0, let left = screen.auxiliaryTopLeftArea,
       let right = screen.auxiliaryTopRightArea
     {
       g.notchWidth = frame.width - left.width - right.width
       g.notchHeight = screen.safeAreaInsets.top
       g.hasNotch = true
-      top = CGPoint(x: frame.minX + left.width + g.notchWidth / 2, y: frame.maxY)
+      rawTop = CGPoint(x: frame.minX + left.width + g.notchWidth / 2, y: frame.maxY)
     } else {
-      // No notch: the island sits in the middle of the menu bar, as tall as it, and grows down
-      // from the top of the screen as it would from a notch.
+      // 无刘海屏幕：锚定在菜单栏水平中点与屏幕顶边，与刘海屏保持一致的向下展开行为。
       let menuBar = frame.maxY - screen.visibleFrame.maxY
       g.notchWidth = 0
       g.notchHeight = menuBar > 0 ? menuBar : Metrics.bandHeight
       g.hasNotch = false
-      top = CGPoint(x: frame.midX, y: frame.maxY)
+      rawTop = CGPoint(x: frame.midX, y: frame.maxY)
     }
     g.maxHeight = (frame.height * Metrics.maxHeightShare).rounded()
+    let nextTop = IslandPanelLayout.alignedAnchor(rawTop, backingScale: nextScale)
+    let anchorChanged =
+      abs(nextTop.x - top.x) > 0.01
+      || abs(nextTop.y - top.y) > 0.01
+      || abs(nextScale - screenScale) > 0.01
+    top = nextTop
+    screenScale = nextScale
     if model.geometry != g { model.geometry = g }
-    let width =
-      max(Metrics.openWidth, g.notchWidth + Metrics.openWings, Metrics.grownWidth) + 2 * Metrics.margin
-    let height = g.maxHeight + Metrics.margin
-    panel.setFrame(
-      NSRect(x: (top.x - width / 2).rounded(), y: top.y - height, width: width, height: height),
-      display: false)
+    let activeMode = modeOverride ?? model.mode
+    syncPanelFrame(
+      for: activeMode,
+      anchorChanged: anchorChanged,
+      allowImmediateShrink: anchorChanged || !panel.isVisible)
+    // 切换屏幕后若处于刘海屏静息可达态且窗口此前在无刘海屏上已隐藏，需重新挂回以便悬停预测量。
+    if modeOverride == nil, isReachable(), !panel.isVisible {
+      panel.orderFrontRegardless()
+    }
     syncPointerTracking()
+  }
+
+  /// 计算指定模式下的目标窗口帧：增大维度同步即刻扩展，缩小维度等待动画完全静止后再缩回。
+  private func syncPanelFrame(
+    for modeOverride: Mode?,
+    anchorChanged: Bool,
+    allowImmediateShrink: Bool
+  ) {
+    let activeMode = modeOverride ?? model.mode
+    let targetSize = IslandPanelLayout.targetSize(
+      mode: activeMode,
+      geometry: model.geometry,
+      contentSize: model.frameSize(for: activeMode))
+    let targetFrame = IslandPanelLayout.panelFrame(
+      anchorTop: top,
+      targetSize: targetSize,
+      backingScale: screenScale)
+    let plan = IslandPanelLayout.planTransition(
+      current: panel.frame,
+      target: targetFrame,
+      anchorTop: top,
+      backingScale: screenScale,
+      anchorChanged: anchorChanged,
+      allowImmediateShrink: allowImmediateShrink)
+
+    shrinkWork?.cancel()
+    shrinkWork = nil
+
+    if let immediate = plan.immediate {
+      applyPanelFrame(immediate)
+    }
+    if plan.deferred != nil {
+      schedulePanelShrink()
+    }
+  }
+
+  /// 延迟到当前过渡动画收尾后，再按实时模式与内容尺寸将 NSPanel 精确缩回紧凑矩形。
+  private func schedulePanelShrink() {
+    shrinkWork?.cancel()
+    let delay = IslandPanelLayout.shrinkDelay(reduceMotion: model.reduceMotion)
+    let work = DispatchWorkItem { [weak self] in
+      guard let self else { return }
+      self.shrinkWork = nil
+      // 若期间重新切回展开态，保持大窗不收缩。
+      guard self.model.mode != .open else { return }
+      self.syncPanelFrame(for: self.model.mode, anchorChanged: false, allowImmediateShrink: true)
+    }
+    shrinkWork = work
+    DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+  }
+
+  /// 在单次无隐式动画的 CoreAnimation 事务中更新窗口尺寸，并同步刷新子视图布局与 hover 跟踪区域。
+  private func applyPanelFrame(_ frame: NSRect) {
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    panel.setFrame(frame, display: true, animate: false)
+    panel.contentView?.layoutSubtreeIfNeeded()
+    panel.contentView?.updateTrackingAreas()
+    CATransaction.commit()
   }
 
   private func watch() {
@@ -395,20 +474,40 @@ final class IslandController {
 
   // MARK: Showing
 
+  /// 模式切换前优先扩展窗口（如进入 .grown 或 .open），保证动画首帧就有充足画布而不被裁切。
+  private func willModeChange(_ next: Mode) {
+    hideWork?.cancel()
+    shrinkWork?.cancel()
+    shrinkWork = nil
+    guard next != .hidden else { return }
+    if !panel.isVisible {
+      place(for: next)
+    } else {
+      syncPanelFrame(for: next, anchorChanged: false, allowImmediateShrink: false)
+    }
+  }
+
   private func modeChanged(_ mode: Mode) {
-    // The words come with main's hello, after the window was made.
+    // 窗口初始化完成后才会收到主进程 hello 带来的本地化文案。
     panel.setAccessibilityLabel(model.text("label"))
     hideWork?.cancel()
-    if mode == .hidden {
-      // Out of the window list once the island has shrunk away, so nothing is drawn or composed.
+    let shouldOrderOut = mode == .hidden || (mode == .rest && !isReachable())
+    if shouldOrderOut {
+      // 收起淡出完成后将窗口移出窗口列表，彻底释放 WindowServer 合成开销。
+      let delay = IslandPanelLayout.shrinkDelay(reduceMotion: model.reduceMotion)
       let work = DispatchWorkItem { [weak self] in
-        guard let self, self.model.mode == .hidden else { return }
+        guard let self else { return }
+        let stillOffscreen =
+          self.model.mode == .hidden || (self.model.mode == .rest && !self.isReachable())
+        guard stillOffscreen else { return }
+        self.shrinkWork?.cancel()
+        self.shrinkWork = nil
         self.panel.orderOut(nil)
       }
       hideWork = work
-      DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: work)
+      DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     } else if !panel.isVisible {
-      place()
+      place(for: mode)
       panel.orderFrontRegardless()
     }
     if mode == .open && model.openedByClick {
@@ -417,6 +516,9 @@ final class IslandController {
     } else if mode != .open {
       panel.keyable = false
       if panel.isKeyWindow { panel.resignKey() }
+    }
+    if !shouldOrderOut {
+      syncPanelFrame(for: mode, anchorChanged: false, allowImmediateShrink: false)
     }
     pointerMoved()
   }

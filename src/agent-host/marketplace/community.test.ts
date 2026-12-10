@@ -517,6 +517,8 @@ steps:
           suggest: () => Promise.reject(new Error('Unexpected suggestion')),
           draft: () => Promise.reject(new Error('Unexpected draft')),
           keep: () => Promise.reject(new Error('Unexpected workflow to keep')),
+          revoke: () => Promise.reject(new Error('Unexpected revoke')),
+          revokeSession: () => Promise.reject(new Error('Unexpected revokeSession')),
         },
       })
       return (input: unknown = {}) =>

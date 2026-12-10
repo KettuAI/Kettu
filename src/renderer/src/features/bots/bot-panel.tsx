@@ -1937,10 +1937,15 @@ function TaskRow({
 
 function BranchChip({ branch }: { branch: string }) {
   return (
-    <span className="kbp-chip" title={branch}>
-      <Glyph icon={GitBranchIcon} size={11} />
-      {branch}
-    </span>
+    <Tooltip>
+      <TooltipTrigger render={<span className="kbp-chip" />}>
+        <Glyph icon={GitBranchIcon} size={11} />
+        <span className="kbp-chip__text">{branch}</span>
+      </TooltipTrigger>
+      <TooltipContent>
+        <span className="font-mono break-all">{branch}</span>
+      </TooltipContent>
+    </Tooltip>
   )
 }
 

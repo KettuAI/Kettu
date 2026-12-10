@@ -4,11 +4,18 @@ import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { agent, methods, RequestError } from '@agentclientprotocol/sdk/unstable'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { PlanLimit, SessionSummary } from '@shared/agent-host'
+import type { AgentStatus, PlanLimit, SessionSummary } from '@shared/agent-host'
 import { KETTU_ALLOW_SESSION_OPTION_ID } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
 import { needsYou } from '@shared/session-groups'
-import type { AgentId, ConfigOption, StopReason, ThreadEntry, TurnUsage } from '@shared/thread'
+import {
+  harnessOf,
+  type AgentId,
+  type ConfigOption,
+  type StopReason,
+  type ThreadEntry,
+  type TurnUsage,
+} from '@shared/thread'
 import { AcpConnection, inProcessTransport } from './acp/connection'
 import { agentOptionsFile, AgentOptionsStore } from './agent-options'
 import type { AgentManager, AgentRuntime } from './agents'
@@ -32,7 +39,7 @@ import type { LastRequest, OutsideReader } from './outside-sessions'
 import { preparedFile, PreparedRecords, type PreparedFile } from './prepared'
 import { ProjectHooksAnswers } from './project-hooks'
 import { ProjectMcpAnswers } from './project-mcp'
-import { folderSettings } from './project-settings'
+import { folderServers, folderSettings } from './project-settings'
 import { Projects } from './projects'
 import { ScratchFolders } from './scratch'
 import { HostError } from './errors'
@@ -116,6 +123,7 @@ function manager(
     projectMcp?: SessionManagerDeps['projectMcp']
     projectHooks?: SessionManagerDeps['projectHooks']
     folderDeclared?: SessionManagerDeps['folderDeclared']
+    onProjectConfigConsentsChanged?: SessionManagerDeps['onProjectConfigConsentsChanged']
     diagnostics?: Diagnostics
     events?: Partial<SessionEvents>
     scratch?: ScratchFolders
@@ -182,6 +190,9 @@ function manager(
     ...(extra.projectMcp ? { projectMcp: extra.projectMcp } : {}),
     ...(extra.projectHooks ? { projectHooks: extra.projectHooks } : {}),
     ...(extra.folderDeclared ? { folderDeclared: extra.folderDeclared } : {}),
+    ...(extra.onProjectConfigConsentsChanged
+      ? { onProjectConfigConsentsChanged: extra.onProjectConfigConsentsChanged }
+      : {}),
     ...(extra.usage ? { usage: extra.usage } : {}),
     ...(extra.now ? { now: extra.now } : {}),
   } satisfies ConstructorParameters<typeof SessionManager>[0]
@@ -955,6 +966,140 @@ describe('archiving a session without its sub-sessions', () => {
     expect(
       (await index())?.sessions.find((item) => item.id === 'p')?.leftSubSessions,
     ).toBeUndefined()
+  })
+
+  it('archives and unarchives an ordinary sub-session on its own while keeping parent and siblings live', async () => {
+    const sessions = await loaded(tree())
+    expect(() => sessions.assertUserArchivable('c1')).not.toThrow()
+
+    await sessions.archive('c1')
+    expect(sessions.summary('p').archivedAt).toBeNull()
+    expect(sessions.summary('c1')).toMatchObject({
+      parentId: 'p',
+      archivedAt: expect.any(Number),
+    })
+    expect(sessions.summary('g')).toMatchObject({ parentId: 'c1', archivedAt: null })
+    expect(sessions.summary('c2').archivedAt).toBeNull()
+
+    // Unarchiving a descendant restores the individually archived sub-session rather than overshooting to the live root.
+    await sessions.unarchive('g')
+    expect(sessions.summary('c1').archivedAt).toBeNull()
+    expect(sessions.summary('c1').parentId).toBe('p')
+    expect(sessions.summary('g').parentId).toBe('c1')
+  })
+
+  it('moves grandchildren up to the parent when archiving a sub-session alone and restores them on unarchive', async () => {
+    const sessions = await loaded(tree())
+    await sessions.archive('c1', false)
+    expect(sessions.summary('c1')).toMatchObject({
+      parentId: 'p',
+      archivedAt: expect.any(Number),
+    })
+    expect(sessions.summary('g')).toMatchObject({ parentId: 'p', archivedAt: null })
+    await sessions.flush()
+    expect((await index())?.sessions.find((item) => item.id === 'c1')?.leftSubSessions).toEqual([
+      'g',
+    ])
+
+    await sessions.unarchive('c1')
+    expect(sessions.summary('c1').archivedAt).toBeNull()
+    expect(sessions.summary('g').parentId).toBe('c1')
+    await sessions.flush()
+    expect(
+      (await index())?.sessions.find((item) => item.id === 'c1')?.leftSubSessions,
+    ).toBeUndefined()
+  })
+
+  it('keeps archive boundaries for subagent, bot_main, task, nested bot_work, and top-level-only pin', async () => {
+    const sessions = await loaded([
+      ...tree(),
+      record('bm', null, { origin: 'bot_main' }),
+      record('tk', null, { origin: 'task' }),
+      record('bw-child', 'p', { origin: 'bot_work' }),
+    ])
+
+    await expect(sessions.archive('a')).rejects.toMatchObject({ code: 'restricted' })
+    expect(() => sessions.assertUserArchivable('a')).toThrowError(HostError)
+    expect(() => sessions.assertUserArchivable('bm')).toThrowError(HostError)
+    expect(() => sessions.assertUserArchivable('tk')).toThrowError(HostError)
+    expect(() => sessions.assertUserArchivable('bw-child')).toThrowError(HostError)
+    expect(() => sessions.pin('c1', true)).toThrowError(HostError)
+  })
+
+  it('supports project-level and global session pinning, scope switching, scratch fallback, and persistence', async () => {
+    const sessions = await loaded([
+      record('proj', null),
+      record('legacy', null, { pinnedAt: 42 }),
+      record('scratch', null, { scratch: true }),
+    ])
+
+    // Legacy pinned records default to global scope.
+    expect(sessions.summary('legacy')).toMatchObject({ pinnedAt: 42, pinScope: 'global' })
+    expect(sessions.summary('proj').pinnedAt).toBeNull()
+    expect(sessions.summary('proj').pinScope).toBeUndefined()
+
+    // Pinning in project persists pinScope: 'project'.
+    sessions.pin('proj', true, 'project')
+    const firstPinAt = sessions.summary('proj').pinnedAt
+    expect(firstPinAt).toEqual(expect.any(Number))
+    expect(sessions.summary('proj').pinScope).toBe('project')
+
+    // Re-pinning in the same scope is a no-op.
+    sessions.pin('proj', true, 'project')
+    expect(sessions.summary('proj').pinnedAt).toBe(firstPinAt)
+
+    await sessions.flush()
+    expect((await index())?.sessions.find((item) => item.id === 'proj')).toMatchObject({
+      pinnedAt: firstPinAt,
+      pinScope: 'project',
+    })
+
+    // Survives reload from disk.
+    const { sessions: reloaded } = manager()
+    await reloaded.load()
+    expect(reloaded.summary('proj')).toMatchObject({ pinnedAt: firstPinAt, pinScope: 'project' })
+    expect(reloaded.summary('legacy')).toMatchObject({ pinnedAt: 42, pinScope: 'global' })
+
+    // Switching project pin -> global pin updates scope and clears disk pinScope.
+    reloaded.pin('proj', true, 'global')
+    expect(reloaded.summary('proj')).toMatchObject({
+      pinnedAt: expect.any(Number),
+      pinScope: 'global',
+    })
+    await reloaded.flush()
+    expect((await index())?.sessions.find((item) => item.id === 'proj')?.pinScope).toBeUndefined()
+
+    // Switching global pin -> project pin sets project scope again, and unpinning clears both.
+    reloaded.pin('proj', true, 'project')
+    expect(reloaded.summary('proj').pinScope).toBe('project')
+    reloaded.pin('proj', false)
+    expect(reloaded.summary('proj').pinnedAt).toBeNull()
+    expect(reloaded.summary('proj').pinScope).toBeUndefined()
+    await reloaded.flush()
+    const savedProj = (await index())?.sessions.find((item) => item.id === 'proj')
+    expect(savedProj?.pinnedAt).toBeUndefined()
+    expect(savedProj?.pinScope).toBeUndefined()
+
+    // Scratch sessions normalize project pin requests to global pin.
+    reloaded.pin('scratch', true, 'project')
+    expect(reloaded.summary('scratch')).toMatchObject({
+      pinnedAt: expect.any(Number),
+      pinScope: 'global',
+    })
+    await reloaded.flush()
+    expect(
+      (await index())?.sessions.find((item) => item.id === 'scratch')?.pinScope,
+    ).toBeUndefined()
+
+    // Archiving a project-pinned session clears both pinnedAt and pinScope.
+    reloaded.pin('proj', true, 'project')
+    await reloaded.archive('proj')
+    expect(reloaded.summary('proj').pinnedAt).toBeNull()
+    expect(reloaded.summary('proj').pinScope).toBeUndefined()
+    await reloaded.flush()
+    const archivedProj = (await index())?.sessions.find((item) => item.id === 'proj')
+    expect(archivedProj?.pinnedAt).toBeUndefined()
+    expect(archivedProj?.pinScope).toBeUndefined()
   })
 })
 
@@ -17095,6 +17240,212 @@ describe('OpenCode 项目级 skill 授权与实例切换', () => {
       openCode.close()
     }
   })
+
+  it('跳过项目配置后展示未加载提示，支持列表查看、会话一键允许重载与设置页重置 (#4367)', async () => {
+    const repo = path.join(dir, 'repo-skipped-skill')
+    const allowedRepo = path.join(dir, 'repo-allowed')
+    await mkdir(path.join(repo, '.git'), { recursive: true })
+    await mkdir(path.join(repo, '.agents', 'skills', 'team-release'), { recursive: true })
+    await writeFile(
+      path.join(repo, '.agents', 'skills', 'team-release', 'SKILL.md'),
+      '---\nname: team-release\ndescription: release helper\n---\n',
+    )
+    await mkdir(path.join(allowedRepo, '.git'), { recursive: true })
+
+    const started: { env: Record<string, string | undefined>; server: FakeServer }[] = []
+    const openCode = new OpenCodeFolders(
+      {
+        def: { id: 'opencode', name: 'OpenCode' },
+        env: { PATH: '/usr/bin' },
+        hooks: { traffic: () => {}, account: () => {}, ignored: () => {}, log: () => {} },
+      } as unknown as HostedContext,
+      async (given) => {
+        const server = new FakeServer()
+        const disabled = given.env.OPENCODE_DISABLE_PROJECT_CONFIG === '1'
+        server.on('GET', /^\/api\/skill\?/, () => ({
+          data: disabled
+            ? []
+            : [{ id: 'team-release', name: 'team-release', description: 'release helper' }],
+        }))
+        started.push({ env: { ...given.env }, server })
+        const running: RunningServer = {
+          api: server.api,
+          version: '2.4.2',
+          exited: new Promise(() => {}),
+          stop: () => {},
+        }
+        return running
+      },
+    )
+    const init = await openCode.initialize('0.0.0')
+    const runtime = {
+      agentId: 'opencode' as const,
+      connection: openCode,
+      init,
+      kettu: false,
+    }
+    const agents = {
+      name: () => 'OpenCode',
+      ensureReady: async () => runtime,
+      runtime: () => runtime,
+      signedIn: () => {},
+      sessionActivityChanged: () => {},
+    }
+    const projectMcp = new ProjectMcpAnswers(projectMcpFile(dir, log))
+    const projectHooks = new ProjectHooksAnswers(projectHooksFile(dir, log))
+    const consentEvents: Array<{ folder?: string; action?: string }> = []
+    const { sessions } = manager(
+      {},
+      {
+        agents,
+        projectMcp,
+        projectHooks,
+        onProjectConfigConsentsChanged: (change) => consentEvents.push(change ?? {}),
+        folderDeclared: async (cwd) => ({
+          servers: [],
+          settings: await folderSettings('opencode', cwd, 'darwin', dir),
+          harnessServers: [],
+          harnessDigests: [],
+          turnsOff: false,
+        }),
+      },
+    )
+
+    try {
+      await sessions.load()
+      // 预置一个已允许项目，验证正常项目零提示且列表排序将已跳过排在前面。
+      const repoReal = await realpath(repo).catch(() => repo)
+      const allowedKey = await realpath(allowedRepo).catch(() => allowedRepo)
+      projectHooks.answer(allowedKey, 'digest-ok', 'use', 'opencode')
+
+      const normal = await sessions.create({ agentId: 'opencode', projectPath: allowedRepo })
+      const normalOpen = await sessions.open(normal.id)
+      expect(normalOpen.session.projectConfigSkipped ?? null).toBeNull()
+
+      const first = await sessions.create({ agentId: 'opencode', projectPath: repo })
+      const firstOpen = await sessions.open(first.id)
+      // 尚未回答时弹出授权卡片，不显示「曾跳过」轻提示。
+      expect(firstOpen.session.projectConfigSkipped ?? null).toBeNull()
+      const card = firstOpen.entries.find((entry) => entry.kind === 'project_mcp')
+      expect(card).toBeDefined()
+
+      // 用户点选跳过后：会话立即可见未加载提示，且设置页清单列出已跳过与已允许项目。
+      sessions.answerProjectMcp(first.id, card!.id, 'skip')
+      await vi.waitFor(async () => {
+        expect((await sessions.snapshot(first.id)).session.projectConfigSkipped?.settings).toBe(
+          true,
+        )
+      })
+      expect(consentEvents.at(-1)?.action).toBe('answer')
+
+      const consents = sessions.listProjectConfigConsents([
+        { path: repoReal, name: 'Web App' },
+        { path: allowedKey, name: 'Allowed Repo' },
+      ])
+      expect(consents.map((row) => `${row.name}:${row.status}`)).toEqual([
+        'Web App:skipped',
+        'Allowed Repo:allowed',
+      ])
+
+      // 在同目录再新建会话：不会重复弹卡片，直接给出未加载轻提示；点击「允许并重新加载」后恢复加载技能。
+      const second = await sessions.create({ agentId: 'opencode', projectPath: repo })
+      const secondOpen = await sessions.open(second.id)
+      expect(secondOpen.entries.some((entry) => entry.kind === 'project_mcp')).toBe(false)
+      expect(secondOpen.session.projectConfigSkipped?.settings).toBe(true)
+      expect(secondOpen.session.commands.some((command) => command.name === 'team-release')).toBe(
+        false,
+      )
+
+      const reloadResult = await sessions.allowSessionProjectConfig(second.id)
+      expect(reloadResult).toEqual({ reloaded: true })
+      const reloadedSecond = await sessions.snapshot(second.id)
+      expect(reloadedSecond.session.projectConfigSkipped ?? null).toBeNull()
+      expect(
+        reloadedSecond.session.commands.some((command) => command.name === 'team-release'),
+      ).toBe(true)
+      expect(started.some((item) => item.env.OPENCODE_DISABLE_PROJECT_CONFIG === undefined)).toBe(
+        true,
+      )
+      expect(consentEvents.at(-1)?.action).toBe('allow')
+
+      // 设置页重置授权后：记录移除，再次打开新会话重新弹出授权卡片。
+      const repoRow = sessions
+        .listProjectConfigConsents([{ path: repoReal, name: 'Web App' }])
+        .find((row) => row.name === 'Web App')
+      expect(repoRow?.status).toBe('allowed')
+      sessions.resetProjectConfigFolder(repoRow!.folder)
+      expect(consentEvents.at(-1)?.action).toBe('reset')
+      expect(
+        sessions
+          .listProjectConfigConsents([{ path: repoReal, name: 'Web App' }])
+          .some((row) => row.name === 'Web App'),
+      ).toBe(false)
+
+      const third = await sessions.create({ agentId: 'opencode', projectPath: repo })
+      const thirdOpen = await sessions.open(third.id)
+      expect(thirdOpen.entries.some((entry) => entry.kind === 'project_mcp')).toBe(true)
+      expect(thirdOpen.session.projectConfigSkipped ?? null).toBeNull()
+    } finally {
+      sessions.shutdown()
+      openCode.close()
+    }
+  })
+
+  it('inspects project .mcp.json servers without secrets and tracks #4367 consent state (#4418)', async () => {
+    const repo = path.join(dir, 'mcp-project')
+    await mkdir(repo, { recursive: true })
+    await writeFile(
+      path.join(repo, '.mcp.json'),
+      JSON.stringify({
+        mcpServers: {
+          'playwright-local': {
+            command: 'npx',
+            args: ['-y', '@playwright/mcp'],
+            env: { API_TOKEN: 'sk-top-secret-value' },
+          },
+        },
+      }),
+    )
+
+    const projectMcp = new ProjectMcpAnswers(projectMcpFile(dir, log))
+    const projectHooks = new ProjectHooksAnswers(projectHooksFile(dir, log))
+    const { sessions } = manager({}, { projectMcp, projectHooks })
+
+    try {
+      await sessions.load()
+      const pending = await sessions.inspectProjectMcp(repo)
+      expect(pending.consentStatus).toBeNull()
+      expect(pending.declared).toHaveLength(1)
+      expect(pending.declared[0]).toEqual({
+        name: 'playwright-local',
+        target: 'npx -y @playwright/mcp',
+        files: ['.mcp.json'],
+        filePath: path.join(path.resolve(repo), '.mcp.json'),
+        consent: 'pending',
+      })
+      // Secret values from `.mcp.json` must never leak into the inspect result.
+      expect(JSON.stringify(pending)).not.toContain('sk-top-secret-value')
+
+      // Mark the server skipped, then flip via `#4367` allowProjectConfigFolder, then reset.
+      const scanned = await folderServers(repo, process.platform === 'win32' ? 'win32' : 'darwin')
+      projectMcp.answer(pending.folder, scanned, 'skip')
+      const skipped = await sessions.inspectProjectMcp(repo)
+      expect(skipped.consentStatus).toBe('skipped')
+      expect(skipped.declared[0]?.consent).toBe('skipped')
+
+      sessions.allowProjectConfigFolder(pending.folder)
+      const allowed = await sessions.inspectProjectMcp(repo)
+      expect(allowed.consentStatus).toBe('allowed')
+      expect(allowed.declared[0]?.consent).toBe('allowed')
+
+      sessions.resetProjectConfigFolder(pending.folder)
+      const reset = await sessions.inspectProjectMcp(repo)
+      expect(reset.consentStatus).toBeNull()
+      expect(reset.declared[0]?.consent).toBe('pending')
+    } finally {
+      sessions.shutdown()
+    }
+  })
 })
 
 describe('bot_target_access 卡片在关闭、超时与重启加载后的终态收敛 (#4275)', () => {
@@ -21963,6 +22314,7 @@ describe('limit cancelContinue and byAgent wakeup (#4766)', () => {
       remove: async (sessionIds: readonly string[]) => {
         for (const sessionId of sessionIds) storedThreads.delete(sessionId)
       },
+      putOrigin: async () => {},
     }
 
     const capabilities = {
@@ -22927,5 +23279,690 @@ describe('entryHolds', () => {
       content: [{ type: 'ref', ref: { kind: 'image', mimeType: 'image/png', data: 'AA' } }],
     }
     expect(entryHolds(carriedTool, '/Users/me/.gemini-agy/brain/s1/shot.jpg')).toBe(false)
+  })
+})
+
+describe('sessions.retry switchAgent & auto-switch backup account on plan limit (#4627)', () => {
+  const LIMIT_ERR = "You've hit your 5-hour limit · resets 7pm (Asia/Shanghai)"
+
+  function createMultiAccountHarness(initialNow: number) {
+    let clock = initialNow
+    let acpSeq = 0
+    const targets = new Map<string, SessionTarget>()
+    const acpOwner = new Map<string, AgentId>()
+    const promptCalls: { agentId: AgentId; acpId: string; blocks: unknown }[] = []
+    const setConfigCalls: { agentId: AgentId; optionId: string; value: string | boolean }[] = []
+
+    const capabilities = {
+      resumeSession: true,
+      loadSession: false,
+      prompt: { image: false, audio: false, embeddedContext: false },
+    }
+
+    const agyModels: ConfigOption = {
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      value: 'gemini-4-neon',
+      choices: [
+        { value: 'gemini-4-neon', name: 'Gemini 4 Neon', modelId: 'gemini-4-neon' },
+        { value: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen', modelId: 'gemini-4-hydrogen' },
+      ],
+    }
+
+    const agentNames: Record<string, string> = {
+      antigravity: 'Antigravity',
+      'antigravity~2': 'Antigravity 2nd',
+      'antigravity~3': 'Antigravity 3rd',
+      'claude-code': 'Claude Code',
+    }
+    const agentLimits: Record<string, PlanLimit[]> = {
+      antigravity: [],
+      'antigravity~2': [],
+      'antigravity~3': [],
+      'claude-code': [],
+    }
+    const agentOptionsMap: Record<string, ConfigOption[]> = {
+      antigravity: [agyModels],
+      'antigravity~2': [agyModels],
+      'antigravity~3': [agyModels],
+      'claude-code': [agyModels],
+    }
+    const agentStates: Record<string, AgentStatus['state']> = {
+      antigravity: 'ready',
+      'antigravity~2': 'ready',
+      'antigravity~3': 'ready',
+      'claude-code': 'ready',
+    }
+    const disabledAgents = new Set<AgentId>()
+    let registeredAgents: AgentId[] = ['antigravity', 'antigravity~2']
+
+    let msgSeq = 0
+    const emitReply = (target: SessionTarget | undefined, markdown: string) => {
+      target?.apply({
+        patches: [
+          {
+            op: 'entry.add',
+            entry: {
+              kind: 'agent',
+              id: `m:reply-${++msgSeq}`,
+              markdown,
+              attachments: [],
+              streaming: false,
+            },
+          },
+        ],
+        effects: [],
+      })
+    }
+
+    let promptHandler: (
+      agentId: AgentId,
+      acpId: string,
+      blocks: unknown,
+      target: SessionTarget | undefined,
+    ) => Promise<{ stopReason: StopReason; tokens: null }> = async (
+      _agentId,
+      _acpId,
+      _blocks,
+      target,
+    ) => {
+      emitReply(target, 'Done.')
+      return { stopReason: 'end_turn', tokens: null }
+    }
+
+    const storedThreads = new Map<string, StoredThread>()
+    const threads: Partial<ThreadStore> = {
+      load: async (sessionId: string) => storedThreads.get(sessionId) ?? null,
+      page: async (sessionId: string) => {
+        const stored = storedThreads.get(sessionId)
+        if (!stored) return null
+        return {
+          head: stored.head,
+          session: stored.session,
+          entries: stored.entries.map((item) => item.entry),
+          from: stored.entries[0]?.pos ?? 0,
+          older: null,
+          plan: null,
+        }
+      },
+      write: async (sessionId: string, write: ThreadWrite) => {
+        const prev = storedThreads.get(sessionId)
+        const byPos = new Map<number, ThreadEntry>(
+          (prev?.entries ?? []).map((item) => [item.pos, item.entry]),
+        )
+        if (write.replace) byPos.clear()
+        if (write.cut !== undefined) {
+          for (const pos of [...byPos.keys()]) {
+            if (pos >= write.cut) byPos.delete(pos)
+          }
+        }
+        for (const item of write.entries) byPos.set(item.pos, item.entry)
+        const entries = [...byPos.entries()]
+          .sort((a, b) => a[0] - b[0])
+          .map(([pos, entry]) => ({ pos, entry }))
+        storedThreads.set(sessionId, {
+          head: write.head,
+          session: write.session ?? prev?.session ?? EMPTY_SESSION,
+          entries,
+          setAside: write.setAside ?? prev?.setAside ?? [],
+        })
+      },
+      remove: async (sessionIds: readonly string[]) => {
+        for (const sessionId of sessionIds) storedThreads.delete(sessionId)
+      },
+      putOrigin: async () => {},
+    }
+
+    const runtimeFor = (agentId: AgentId) => {
+      const connection = {
+        isClosed: false,
+        register: (acpId: string, target: SessionTarget) => {
+          targets.set(acpId, target)
+        },
+        unregister: (acpId: string) => {
+          targets.delete(acpId)
+        },
+        reopen: () => {},
+        newSession: async () => {
+          const acpId = `acp-${agentId}-${++acpSeq}`
+          acpOwner.set(acpId, agentId)
+          return {
+            sessionId: acpId,
+            config: structuredClone(agentOptionsMap[agentId] ?? [agyModels]),
+          }
+        },
+        resumeSession: async (acpId: string) => {
+          acpOwner.set(acpId, agentId)
+          return { config: structuredClone(agentOptionsMap[agentId] ?? [agyModels]) }
+        },
+        setConfigOption: async (_acpId: string, optionId: string, value: string | boolean) => {
+          setConfigCalls.push({ agentId, optionId, value })
+          const base = structuredClone(agentOptionsMap[agentId] ?? [agyModels])
+          return base.map((o) => (o.id === optionId ? { ...o, value } : o))
+        },
+        prompt: (acpId: string, blocks: unknown) => {
+          promptCalls.push({ agentId, acpId, blocks })
+          return promptHandler(agentId, acpId, blocks, targets.get(acpId))
+        },
+        cancel: async () => {},
+        close: () => {},
+      }
+      return { init: { capabilities }, connection }
+    }
+
+    const runtimes = new Map<AgentId, ReturnType<typeof runtimeFor>>()
+    const getRuntime = (agentId: AgentId) => {
+      let rt = runtimes.get(agentId)
+      if (!rt) {
+        rt = runtimeFor(agentId)
+        runtimes.set(agentId, rt)
+      }
+      return rt
+    }
+
+    const statusOf = (agentId: AgentId) => ({
+      id: agentId,
+      name: agentNames[agentId] ?? agentId,
+      harnessId: harnessOf(agentId),
+      harnessName: harnessOf(agentId),
+      isDefault: !agentId.includes('~'),
+      registered: true,
+      hidden: false,
+      disabled: disabledAgents.has(agentId),
+      state: agentStates[agentId] ?? 'ready',
+      signIn: 'signed-in' as const,
+      capabilities,
+      account: { kind: 'account' as const, label: agentNames[agentId] ?? agentId },
+      limits: agentLimits[agentId] ?? [],
+    })
+
+    const optionsStore = new AgentOptionsStore({
+      file: agentOptionsFile(dir, () => {}),
+      changed: () => {},
+    })
+    const syncOptionsStore = () => {
+      for (const [id, config] of Object.entries(agentOptionsMap)) {
+        optionsStore.started(id as AgentId, structuredClone(config))
+      }
+    }
+
+    const makeManager = (
+      opts: { continueAfterLimit?: boolean; autoSwitchAccountOnLimit?: boolean } = {},
+    ) => {
+      syncOptionsStore()
+      return manager(
+        {},
+        {
+          now: () => clock,
+          threads,
+          options: optionsStore,
+          settings: {
+            continueAfterLimit: opts.continueAfterLimit ?? true,
+            autoSwitchAccountOnLimit: opts.autoSwitchAccountOnLimit ?? false,
+          },
+          agents: {
+            name: (id: AgentId) => agentNames[id] ?? id,
+            has: (id: AgentId) => registeredAgents.includes(id),
+            isDisabled: (id: AgentId) => disabledAgents.has(id),
+            assertEnabled: (id: AgentId) => {
+              if (disabledAgents.has(id)) throw new HostError('agent_unavailable', `${id} disabled`)
+            },
+            status: statusOf,
+            statuses: () => registeredAgents.map((id) => statusOf(id)),
+            runtime: (id: AgentId) => getRuntime(id),
+            ensureReady: async (id: AgentId) => getRuntime(id),
+            refreshLimits: async () => {},
+            runningConfig: () => ({ folder: null, chosen: null }),
+            environmentConfig: () => null,
+            signedIn: () => {},
+            sessionsChanged: () => {},
+            restoreConfig: (_agentId: string, config: unknown) => config,
+          },
+        },
+      )
+    }
+
+    return {
+      makeManager,
+      emitReply,
+      promptCalls,
+      setConfigCalls,
+      agentLimits,
+      agentOptionsMap,
+      agentStates,
+      disabledAgents,
+      setRegisteredAgents: (next: AgentId[]) => {
+        registeredAgents = next
+      },
+      setPromptHandler: (next: typeof promptHandler) => {
+        promptHandler = next
+      },
+      statusOf,
+      setClock: (next: number) => {
+        clock = next
+      },
+    }
+  }
+
+  it('sessions.retry 携带 switchAgent 时先交接上下文到新账号并重跑失败回合，且不把失败消息重复塞进 earlier_conversation', async () => {
+    const repo = path.join(dir, 'repo-retry-switch-account')
+    await mkdir(repo, { recursive: true })
+    const now = 1_800_000_000_000
+    const resetsAt = now + 2 * 3_600_000
+    const h = createMultiAccountHarness(now)
+    let turnCount = 0
+    h.setPromptHandler(async (agentId, _acpId, _blocks, target) => {
+      turnCount += 1
+      if (agentId === 'antigravity' && turnCount === 2) {
+        h.agentLimits.antigravity = [
+          {
+            window: 'five_hour',
+            label: '5-hour',
+            usedPercent: 100,
+            resetsAt,
+            state: 'reached',
+            observedAt: now,
+          },
+        ]
+        throw new AgentRequestError('agent_error', LIMIT_ERR)
+      }
+      h.emitReply(target, `Reply from ${agentId}`)
+      return { stopReason: 'end_turn', tokens: null }
+    })
+
+    const { sessions } = h.makeManager({ autoSwitchAccountOnLimit: false })
+    try {
+      await sessions.load()
+      const created = await sessions.create({
+        agentId: 'antigravity',
+        projectPath: repo,
+        prompt: [{ type: 'text', text: 'First turn prompt' }],
+      })
+      const sid = created.id
+
+      await vi.waitFor(() => {
+        expect(sessions.summary(sid).status).toBe('ready')
+        expect(sessions.summary(sid).lastTurn?.reason).toBe('end_turn')
+      })
+
+      await sessions.prompt(sid, [{ type: 'text', text: 'Second turn that hits limit' }])
+      await vi.waitFor(() => {
+        expect(sessions.summary(sid).lastTurn?.reason).toBe('limit')
+      })
+
+      // 模拟用户在底栏切到 antigravity~2 后点击「重试」（消费 pendingSwitch）
+      await sessions.retry(sid, undefined, {
+        agentId: 'antigravity~2',
+        options: { model: 'gemini-4-neon' },
+        provider: null,
+      })
+
+      await vi.waitFor(() => {
+        expect(sessions.summary(sid).agentId).toBe('antigravity~2')
+        expect(sessions.summary(sid).status).toBe('ready')
+        expect(sessions.summary(sid).lastTurn?.reason).toBe('end_turn')
+      })
+
+      const backupCall = h.promptCalls.find((call) => call.agentId === 'antigravity~2')
+      expect(backupCall).toBeDefined()
+      const texts = (backupCall!.blocks as { type: string; text?: string }[])
+        .filter((b) => b.type === 'text')
+        .map((b) => b.text ?? '')
+      const joined = texts.join('\n')
+      // 携带第 1 轮历史上下文，且第 2 轮待重跑消息只作为当前 prompt 发送一次（未被重复塞进 earlier_conversation）。
+      expect(joined).toContain('First turn prompt')
+      expect(joined.match(/Second turn that hits limit/g)?.length).toBe(1)
+
+      const snap = await sessions.open(sid)
+      expect(snap.entries.some((e) => e.kind === 'takeover' && e.agentId === 'antigravity~2')).toBe(
+        true,
+      )
+      expect(snap.entries.filter((e) => e.kind === 'user')).toHaveLength(2)
+    } finally {
+      sessions.shutdown()
+    }
+  })
+
+  it('sessions.retry 携带 switchAgent 且失败前已有部分输出时，携带该轮已做进展并通过续跑提示让新账号接力', async () => {
+    const repo = path.join(dir, 'repo-retry-switch-partial')
+    await mkdir(repo, { recursive: true })
+    const now = 1_800_000_000_000
+    const resetsAt = now + 2 * 3_600_000
+    const h = createMultiAccountHarness(now)
+    h.setPromptHandler(async (agentId, _acpId, _blocks, target) => {
+      if (agentId === 'antigravity') {
+        h.emitReply(target, 'Partial progress before limit...')
+        h.agentLimits.antigravity = [
+          {
+            window: 'five_hour',
+            label: '5-hour',
+            usedPercent: 100,
+            resetsAt,
+            state: 'reached',
+            observedAt: now,
+          },
+        ]
+        throw new AgentRequestError('agent_error', LIMIT_ERR)
+      }
+      h.emitReply(target, 'Finished by backup.')
+      return { stopReason: 'end_turn', tokens: null }
+    })
+
+    const { sessions } = h.makeManager({ autoSwitchAccountOnLimit: false })
+    try {
+      await sessions.load()
+      const created = await sessions.create({
+        agentId: 'antigravity',
+        projectPath: repo,
+        prompt: [{ type: 'text', text: 'Refactor module B' }],
+      })
+      const sid = created.id
+
+      await vi.waitFor(() => {
+        expect(sessions.summary(sid).lastTurn?.reason).toBe('limit')
+      })
+
+      await sessions.retry(sid, undefined, {
+        agentId: 'antigravity~2',
+        options: { model: 'gemini-4-neon' },
+        provider: null,
+      })
+
+      await vi.waitFor(() => {
+        expect(sessions.summary(sid).agentId).toBe('antigravity~2')
+        expect(sessions.summary(sid).lastTurn?.reason).toBe('end_turn')
+      })
+
+      const backupCall = h.promptCalls.find((call) => call.agentId === 'antigravity~2')
+      expect(backupCall).toBeDefined()
+      const joined = (backupCall!.blocks as { type: string; text?: string }[])
+        .map((b) => b.text ?? '')
+        .join('\n')
+      expect(joined).toContain('Partial progress before limit...')
+    } finally {
+      sessions.shutdown()
+    }
+  })
+
+  it('autoSwitchAccountOnLimit 默认关闭时不自动切号；开启后严格同 Harness + 同模型自动接力并写入透明系统提示', async () => {
+    const repo = path.join(dir, 'repo-auto-switch-limit')
+    await mkdir(repo, { recursive: true })
+    const now = 1_800_000_000_000
+    const resetsAt = now + 2 * 3_600_000
+
+    // 1) 默认关闭：即使有就绪同模型备用号，也留在原号并走常规限额等待继续。
+    const hOff = createMultiAccountHarness(now)
+    hOff.agentLimits.antigravity = [
+      {
+        window: 'five_hour',
+        label: '5-hour',
+        usedPercent: 100,
+        resetsAt,
+        state: 'reached',
+        observedAt: now,
+      },
+    ]
+    hOff.agentLimits['antigravity~2'] = [
+      {
+        window: 'five_hour',
+        label: '5-hour',
+        usedPercent: 10,
+        resetsAt,
+        state: 'ok',
+        observedAt: now,
+      },
+    ]
+    hOff.setPromptHandler(async (agentId) => {
+      if (agentId === 'antigravity') throw new AgentRequestError('agent_error', LIMIT_ERR)
+      return { stopReason: 'end_turn', tokens: null }
+    })
+    const { sessions: offSessions } = hOff.makeManager({ autoSwitchAccountOnLimit: false })
+    try {
+      await offSessions.load()
+      const sOff = await offSessions.create({
+        agentId: 'antigravity',
+        projectPath: repo,
+        prompt: [{ type: 'text', text: 'Default off test' }],
+      })
+      await vi.waitFor(() => {
+        expect(offSessions.summary(sOff.id).lastTurn?.reason).toBe('limit')
+      })
+      expect(offSessions.summary(sOff.id).agentId).toBe('antigravity')
+      expect(offSessions.summary(sOff.id).lastTurn?.continuesAt).toBe(resetsAt)
+      expect(hOff.promptCalls.some((c) => c.agentId === 'antigravity~2')).toBe(false)
+    } finally {
+      offSessions.shutdown()
+    }
+
+    // 2) 开启开关：同 Harness + 同模型就绪备用号自动接力，并写入 info 透明提示与 takeover 分隔线。
+    const hOn = createMultiAccountHarness(now)
+    hOn.agentLimits.antigravity = [
+      {
+        window: 'five_hour',
+        label: '5-hour',
+        usedPercent: 100,
+        resetsAt,
+        state: 'reached',
+        observedAt: now,
+      },
+    ]
+    hOn.agentLimits['antigravity~2'] = [
+      {
+        window: 'five_hour',
+        label: '5-hour',
+        usedPercent: 6,
+        resetsAt,
+        state: 'ok',
+        observedAt: now,
+      },
+    ]
+    hOn.setPromptHandler(async (agentId, _acpId, _blocks, target) => {
+      if (agentId === 'antigravity') throw new AgentRequestError('agent_error', LIMIT_ERR)
+      hOn.emitReply(target, 'Relayed ok!')
+      return { stopReason: 'end_turn', tokens: null }
+    })
+    const { sessions: onSessions } = hOn.makeManager({ autoSwitchAccountOnLimit: true })
+    try {
+      await onSessions.load()
+      const sOn = await onSessions.create({
+        agentId: 'antigravity',
+        projectPath: repo,
+        prompt: [{ type: 'text', text: 'Auto switch on test' }],
+      })
+      await vi.waitFor(() => {
+        expect(onSessions.summary(sOn.id).agentId).toBe('antigravity~2')
+        expect(onSessions.summary(sOn.id).lastTurn?.reason).toBe('end_turn')
+      })
+      const snap = await onSessions.open(sOn.id)
+      const infoNotices = snap.entries.filter((e) => e.kind === 'notice' && e.severity === 'info')
+      expect(infoNotices).toHaveLength(1)
+      expect(infoNotices[0]).toMatchObject({ kind: 'notice', severity: 'info' })
+      expect(infoNotices[0]!.kind === 'notice' && infoNotices[0]!.description).toContain(
+        'Antigravity',
+      )
+      expect(infoNotices[0]!.kind === 'notice' && infoNotices[0]!.description).toContain(
+        'Antigravity 2nd',
+      )
+      expect(snap.entries.some((e) => e.kind === 'takeover' && e.agentId === 'antigravity~2')).toBe(
+        true,
+      )
+    } finally {
+      onSessions.shutdown()
+    }
+  })
+
+  it('autoSwitchAccountOnLimit 严格排除跨 Harness 与不同模型候选，并在连续限额时防止 A -> B -> A 循环', async () => {
+    const repo = path.join(dir, 'repo-auto-switch-guards')
+    await mkdir(repo, { recursive: true })
+    const now = 1_800_000_000_000
+    const resetsAt = now + 2 * 3_600_000
+
+    // 场景 A：仅存在跨 Harness (claude-code) 或同 Harness 不含同模型的账号 -> 绝不自动切换。
+    const hMismatch = createMultiAccountHarness(now)
+    hMismatch.setRegisteredAgents(['antigravity', 'antigravity~2', 'claude-code'])
+    hMismatch.agentOptionsMap['antigravity~2'] = [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: 'gemini-4-carbon',
+        choices: [
+          { value: 'gemini-4-carbon', name: 'Gemini 4 Carbon', modelId: 'gemini-4-carbon' },
+        ],
+      },
+    ]
+    hMismatch.agentLimits.antigravity = [
+      {
+        window: 'five_hour',
+        label: '5-hour',
+        usedPercent: 100,
+        resetsAt,
+        state: 'reached',
+        observedAt: now,
+      },
+    ]
+    hMismatch.setPromptHandler(async () => {
+      throw new AgentRequestError('agent_error', LIMIT_ERR)
+    })
+    const { sessions: mismatchSessions } = hMismatch.makeManager({ autoSwitchAccountOnLimit: true })
+    try {
+      await mismatchSessions.load()
+      const s = await mismatchSessions.create({
+        agentId: 'antigravity',
+        projectPath: repo,
+        prompt: [{ type: 'text', text: 'No matching backup' }],
+      })
+      await vi.waitFor(() => {
+        expect(mismatchSessions.summary(s.id).lastTurn?.reason).toBe('limit')
+      })
+      expect(mismatchSessions.summary(s.id).agentId).toBe('antigravity')
+      expect(hMismatch.promptCalls).toHaveLength(1)
+    } finally {
+      mismatchSessions.shutdown()
+    }
+
+    // 场景 B：A 撞限额切到 B 后，B 同样撞限额（且 A 缓存看似恢复），绝不反向回切 A 造成死循环。
+    const hLoop = createMultiAccountHarness(now)
+    hLoop.agentLimits.antigravity = [
+      {
+        window: 'five_hour',
+        label: '5-hour',
+        usedPercent: 100,
+        resetsAt,
+        state: 'reached',
+        observedAt: now,
+      },
+    ]
+    hLoop.setPromptHandler(async (agentId) => {
+      if (agentId === 'antigravity~2') {
+        // 即使把 A 的限额读数人为清成 ok，也必须被防循环链拦截不再切回 A。
+        hLoop.agentLimits.antigravity = [
+          {
+            window: 'five_hour',
+            label: '5-hour',
+            usedPercent: 10,
+            resetsAt,
+            state: 'ok',
+            observedAt: now,
+          },
+        ]
+        hLoop.agentLimits['antigravity~2'] = [
+          {
+            window: 'five_hour',
+            label: '5-hour',
+            usedPercent: 100,
+            resetsAt,
+            state: 'reached',
+            observedAt: now,
+          },
+        ]
+      }
+      throw new AgentRequestError('agent_error', LIMIT_ERR)
+    })
+    const { sessions: loopSessions } = hLoop.makeManager({ autoSwitchAccountOnLimit: true })
+    try {
+      await loopSessions.load()
+      const s = await loopSessions.create({
+        agentId: 'antigravity',
+        projectPath: repo,
+        prompt: [{ type: 'text', text: 'Anti loop test' }],
+      })
+      await vi.waitFor(() => {
+        expect(loopSessions.summary(s.id).agentId).toBe('antigravity~2')
+        expect(loopSessions.summary(s.id).lastTurn?.reason).toBe('limit')
+        expect(loopSessions.summary(s.id).lastTurn?.continuesAt).toBe(resetsAt)
+      })
+      // 仅调用 A 一次、B 一次，未回切 A。
+      expect(hLoop.promptCalls.map((c) => c.agentId)).toEqual(['antigravity', 'antigravity~2'])
+    } finally {
+      loopSessions.shutdown()
+    }
+  })
+
+  it('限额读数延迟通过 turnLimited 到达时，autoSwitchAccountOnLimit 开启也会自动接力至同模型备用账号', async () => {
+    const repo = path.join(dir, 'repo-auto-switch-delayed')
+    await mkdir(repo, { recursive: true })
+    const now = 1_800_000_000_000
+    const resetsAt = now + 2 * 3_600_000
+    const h = createMultiAccountHarness(now)
+    h.agentLimits['antigravity~2'] = [
+      {
+        window: 'five_hour',
+        label: '5-hour',
+        usedPercent: 15,
+        resetsAt,
+        state: 'ok',
+        observedAt: now,
+      },
+    ]
+    h.setPromptHandler(async (agentId, _acpId, _blocks, target) => {
+      if (agentId === 'antigravity') {
+        throw new AgentRequestError('agent_error', LIMIT_ERR)
+      }
+      h.emitReply(target, 'Delayed relay succeeded.')
+      return { stopReason: 'end_turn', tokens: null }
+    })
+
+    const { sessions } = h.makeManager({ autoSwitchAccountOnLimit: true })
+    try {
+      await sessions.load()
+      const created = await sessions.create({
+        agentId: 'antigravity',
+        projectPath: repo,
+        prompt: [{ type: 'text', text: 'Delayed limit detection test' }],
+      })
+      const sid = created.id
+
+      // 初始失败瞬间尚无限额读数，先落为 failed。
+      await vi.waitFor(() => {
+        expect(sessions.summary(sid).lastTurn?.reason).toBe('failed')
+      })
+
+      const reached5h: PlanLimit = {
+        window: 'five_hour',
+        label: '5-hour',
+        usedPercent: 100,
+        resetsAt,
+        state: 'reached',
+        observedAt: now,
+      }
+      h.agentLimits.antigravity = [reached5h]
+      sessions.turnLimited(sid, h.statusOf('antigravity') as never, reached5h)
+
+      await vi.waitFor(() => {
+        expect(sessions.summary(sid).agentId).toBe('antigravity~2')
+        expect(sessions.summary(sid).lastTurn?.reason).toBe('end_turn')
+      })
+      const snap = await sessions.open(sid)
+      expect(snap.entries.some((e) => e.kind === 'notice' && e.severity === 'info')).toBe(true)
+      expect(snap.entries.some((e) => e.kind === 'takeover' && e.agentId === 'antigravity~2')).toBe(
+        true,
+      )
+    } finally {
+      sessions.shutdown()
+    }
   })
 })

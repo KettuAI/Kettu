@@ -264,6 +264,19 @@ import type { AgentColor } from './settings'
 import type { CatalogSection } from './settings-catalog'
 import type { SwarmBadgeSummary } from './swarm'
 export type { SwarmBadgeSummary } from './swarm'
+import type { AllowProjectConfigResult, ProjectConfigConsentRow } from './project-config-consent'
+export type {
+  AllowProjectConfigResult,
+  ProjectConfigConsentRow,
+  ProjectConfigConsentStatus,
+  ProjectConfigSkippedView,
+} from './project-config-consent'
+import type { ProjectMcpOverview } from './project-mcp-view'
+export type {
+  ProjectDeclaredMcpConsent,
+  ProjectDeclaredMcpServer,
+  ProjectMcpOverview,
+} from './project-mcp-view'
 import type { TurnPhase } from './turn-phase'
 import type { TurnUndoFileDigest, TurnUndoPreview, TurnUndoResult } from './turn-undo'
 import type {
@@ -738,6 +751,17 @@ export interface AgentStatus {
   // nothing is installed, and absent on older hosts.
   release?: { version: string; registry: boolean } | null
   signIn: 'unknown' | 'signed-in' | 'required'
+  /**
+   * True once a live request (such as `session/prompt`) failed with 401/`auth_required`,
+   * blocking local-only probes like `session/new` or cached user info from flipping `signIn`
+   * back to `'signed-in'` until real authentication or a prompt succeeds.
+   */
+  credentialExpired?: boolean
+  /**
+   * True when `credentialExpired` is active and the host supports safely removing the agent's
+   * local credential file on explicit user action.
+   */
+  canClearCredentials?: boolean
   authMethods: AgentAuthMethod[]
   canLogout: boolean
   account: AgentAccount | null // what the agent reports through `_auth/status_update`
@@ -1083,6 +1107,14 @@ export type SessionSortMode = (typeof SESSION_SORT_MODES)[number]
 export const PINNED_SESSION_SORT_MODES = ['pin', ...SESSION_SORT_MODES] as const
 export type PinnedSessionSortMode = (typeof PINNED_SESSION_SORT_MODES)[number]
 
+/** Where a pinned top-level session stays in the sidebar. */
+export const SESSION_PIN_SCOPES = ['global', 'project'] as const
+export type SessionPinScope = (typeof SESSION_PIN_SCOPES)[number]
+
+export function isSessionPinScope(value: unknown): value is SessionPinScope {
+  return value === 'global' || value === 'project'
+}
+
 /** Maximum number of row IDs kept in a single custom session order list. */
 export const MAX_SESSION_ORDER = 5000
 
@@ -1284,6 +1316,7 @@ export interface SessionSummary {
   /** 会话选用的第三方模型服务商；为 null 或缺省表示走默认透传或官方登录。 */
   provider?: SessionProviderView | null
   pinnedAt: number | null // when the user pinned it; a top-level session only
+  pinScope?: SessionPinScope // 'project' keeps it at top of its project; omitted or 'global' means Pinned group
   archivedAt: number | null // when the user archived it; off the sidebar while set
   acpSessionId: string | null // the harness's own id for it, which its CLI resumes; null until known
   /** Set on untouched bot_main sessions that have no conversation content yet. */
@@ -1416,6 +1449,13 @@ export interface SessionUsageItem {
 export interface SideChatAgent {
   agentId: AgentId
   name: string
+}
+
+/** How `sessions.sideAsk` handled a side question. */
+export interface SideChatAskResult {
+  outcome: 'started' | 'queued' | 'steered'
+  /** The queued item id when `outcome === 'queued'`. */
+  itemId?: string
 }
 
 /** An agent the lightweight tasks' model may be pinned to: one that can ask in a hidden session. */
@@ -1636,6 +1676,16 @@ export interface DiagnosticsBundle {
   mcpLogs?: (McpServerLog & { server: string })[]
 }
 
+/** Optional agent/account handoff parameters consumed before re-running a failed turn on retry. */
+export interface RetrySwitchAgentParams {
+  agentId: AgentId
+  options?: Record<string, string | boolean>
+  /** 交接目标使用的模型服务商；传 null 表示显式切回官方账号。 */
+  provider?: SessionProviderView | null
+  summarize?: boolean
+  language?: string
+}
+
 /** Every request the agent host accepts, keyed by method name. */
 export interface HostContract {
   'agents.list': { params: void; result: AgentStatus[] }
@@ -1661,6 +1711,8 @@ export interface HostContract {
   // Probes an existing folder for Antigravity tokens, config and sessions before adding it.
   'agents.probeAgyFolder': { params: { folder: string }; result: AgyFolderProbe }
   'agents.logout': { params: { agentId: AgentId }; result: void }
+  /** Removes expired local credentials for an agent that supports explicit recovery cleanup. */
+  'agents.clearCredentials': { params: { agentId: AgentId }; result: void }
   'agents.providerAction': { params: AgentProviderAction; result: void }
   'agents.retry': { params: { agentId: AgentId }; result: void }
   'agents.reinstall': { params: { agentId: AgentId }; result: void }
@@ -2029,6 +2081,8 @@ export interface HostContract {
     params: { path: string; settings: ProjectWorktreeSettings }
     result: void
   }
+  // Read-only overview of project-declared MCP servers (`.mcp.json`, etc.) and folder consent status.
+  'projects.mcp': { params: { path: string }; result: ProjectMcpOverview }
   // The entries of a folder on the host that start as `path`'s last part does, for a path being
   // typed: absolute, or `~` for the home folder. It only reads; a folder it cannot read lists none.
   'paths.complete': { params: { path: string }; result: PathCompletion }
@@ -2507,7 +2561,9 @@ export interface HostContract {
   'workflows.answerSuggestion': {
     params: {
       id: string
-      answer: 'start' | 'decline' | 'another' | 'reconsider' | 'save' | 'not_save'
+      answer: 'start' | 'decline' | 'another' | 'reconsider' | 'save' | 'not_save' | 'revoke'
+      // Optional short reason when manually revoking a suggestion card.
+      reason?: string
       // The first step's agent and its option values, as the session runs them.
       agentId?: AgentId
       options?: Record<string, string | boolean>
@@ -2515,6 +2571,9 @@ export interface HostContract {
       permissionMode?: WorkflowPermissionMode | 'inherit'
       // Optional per-task step model policy for `start`: Auto or locked Agent/model/effort.
       stepModel?: TaskStepModelPolicy
+      // Optional global circuit breaker overrides for `start` (`null` clears workflow default).
+      maxRounds?: number | null
+      maxDurationMinutes?: number | null
       // Optional BCP 47 UI language tag of the client starting the task, for auto-generated titles.
       language?: string
     }
@@ -2550,6 +2609,17 @@ export interface HostContract {
   'tasks.runLocal': { params: { taskId: string; stepId: string }; result: TaskView }
   // 退回达到上限后单次追加 +1 轮上限并继续推进。
   'tasks.extendSendBackLimit': { params: { taskId: string; stepId: string }; result: TaskView }
+  // 命中全局时长或轮数熔断后，由人工追加轮数/时长（或解除上限）并恢复推进。
+  'tasks.extendCircuitBreaker': {
+    params: {
+      taskId: string
+      addRounds?: number
+      addDurationMinutes?: number
+      unlimited?: boolean
+      note?: string
+    }
+    result: TaskView
+  }
   // 为本次工作流标记跳过本地套餐限额预检并立即恢复当前受限步骤。
   'tasks.ignorePlanLimits': {
     params: { taskId: string; stepId?: string; note?: string }
@@ -2716,7 +2786,10 @@ export interface HostContract {
     params: { sessionId: string; taskId: string; maxBytes?: number; beforeOffset?: number }
     result: TaskLogResult
   }
-  'sessions.retry': { params: { sessionId: string }; result: void }
+  'sessions.retry': {
+    params: { sessionId: string; switchAgent?: RetrySwitchAgentParams }
+    result: void
+  }
   // Drops the continuation Kettu planned after the plan window that stopped the last turn resets.
   'sessions.cancelContinue': { params: { sessionId: string }; result: void }
   // Explicitly resumes a session interrupted by a host restart, update, or crash.
@@ -2724,10 +2797,28 @@ export interface HostContract {
   // Dismisses the interrupted-by-restart marker on a session without sending a prompt.
   'sessions.dismissInterrupted': { params: { sessionId: string }; result: void }
   // Asks a side question, answered beside the session; the answer arrives in `sideChat` patches.
+  // While an answer is running, `mode: 'steer'` attempts live steering into the active turn (Codex)
+  // and safely falls back to queuing when steering is unavailable or fails; otherwise it queues.
   // `agentId` picks the agent that answers for a session whose own agent cannot, and is kept.
   'sessions.sideAsk': {
-    params: { sessionId: string; question: string; quote?: string; agentId?: AgentId }
-    result: void
+    params: {
+      sessionId: string
+      question: string
+      quote?: string
+      agentId?: AgentId
+      mode?: 'queue' | 'steer'
+    }
+    result: SideChatAskResult
+  }
+  // Removes a pending question from the session's side-chat queue.
+  'sessions.sideUnqueue': {
+    params: { sessionId: string; itemId: string }
+    result: { removed: boolean }
+  }
+  // Steers a queued side question into the running Codex side-chat turn, or keeps it queued.
+  'sessions.sideSteer': {
+    params: { sessionId: string; itemId: string }
+    result: { outcome: 'steered' | 'queued' }
   }
   // Stops the side question being answered.
   'sessions.sideStop': { params: { sessionId: string }; result: void }
@@ -2986,7 +3077,10 @@ export interface HostContract {
     result: { title: string }
   }
   'sessions.close': { params: { sessionId: string }; result: void }
-  'sessions.pin': { params: { sessionId: string; pinned: boolean }; result: void }
+  'sessions.pin': {
+    params: { sessionId: string; pinned: boolean; scope?: SessionPinScope }
+    result: void
+  }
   /**
    * `subSessions: false` archives the session alone, its sub-sessions staying in the list on their
    * own until it is restored; without it, its whole tree is archived.
@@ -3120,12 +3214,15 @@ export interface HostContract {
   // A draft's attachment, kept until it is sent or removed; see attachments in the session model.
   // `grantId`: a file or folder main granted for a pick or a drop. `projectPath` and `path`: one
   // an `@` mention named, relative to the project and checked as `files.read` checks a path.
+  // `folderPath`: an existing readable folder on this host, chosen for temporary session-only
+  // attachment from a remote or web composer without changing sidebar project settings.
   'attachments.add': {
     params: {
       source:
         | { bytes: ArrayBuffer; mimeType: string; name: string }
         | { grantId: string }
         | { projectPath: string; path: string }
+        | { folderPath: string }
       thumb: string | null
     }
     result: Attachment
@@ -3550,6 +3647,15 @@ export interface HostContract {
     params: { sessionId: string; entryId: string; decision: ProjectHooksDecision }
     result: void
   }
+  // One-click allow & reload for a session whose project config was previously skipped.
+  'sessions.allowProjectConfig': {
+    params: { sessionId: string }
+    result: AllowProjectConfigResult
+  }
+  // Settings › Project config: inspect, switch to allowed, or reset per-folder authorization decisions.
+  'projectConfig.consents': { params: void; result: ProjectConfigConsentRow[] }
+  'projectConfig.allow': { params: { folder: string }; result: void }
+  'projectConfig.reset': { params: { folder: string }; result: void }
   // What became of a problem report the agent drafted, from the window or device that sent, saved
   // or dropped it; the first answer counts.
   'sessions.answerReport': {
@@ -3822,6 +3928,7 @@ export const HOST_METHODS = [
   'agents.cancelAgyLogin',
   'agents.probeAgyFolder',
   'agents.logout',
+  'agents.clearCredentials',
   'agents.providerAction',
   'agents.retry',
   'agents.reinstall',
@@ -3949,6 +4056,7 @@ export const HOST_METHODS = [
   'projects.noProject',
   'projects.worktreeSettings',
   'projects.setWorktreeSettings',
+  'projects.mcp',
   'paths.complete',
   'paths.drives',
   'paths.mkdir',
@@ -3986,6 +4094,8 @@ export const HOST_METHODS = [
   'sessions.taskOutput',
   'sessions.taskLog',
   'sessions.sideAsk',
+  'sessions.sideUnqueue',
+  'sessions.sideSteer',
   'sessions.sideStop',
   'sessions.sideClear',
   'sessions.sideAgents',
@@ -4174,6 +4284,7 @@ export const HOST_METHODS = [
   'tasks.reopenRound',
   'tasks.runLocal',
   'tasks.extendSendBackLimit',
+  'tasks.extendCircuitBreaker',
   'tasks.ignorePlanLimits',
   'tasks.cancel',
   'tasks.delete',
@@ -4319,6 +4430,10 @@ export const HOST_METHODS = [
   'computer.answerApp',
   'sessions.answerProjectMcp',
   'sessions.answerProjectHooks',
+  'sessions.allowProjectConfig',
+  'projectConfig.consents',
+  'projectConfig.allow',
+  'projectConfig.reset',
   'sessions.answerReport',
   'sessions.answerMemory',
   'sessions.answerBotTargetAccess',
@@ -4472,6 +4587,12 @@ export type HostEvent =
   | { type: 'artifacts.consentSettled'; requestId: string; artifactId: string; reload: boolean }
   // What Settings › Artifacts lists changed.
   | { type: 'artifacts.consentsChanged' }
+  // What Settings › Project config lists changed (`folder` and `action` optional for older hosts).
+  | {
+      type: 'projectConfig.consentsChanged'
+      folder?: string
+      action?: 'allow' | 'reset' | 'answer'
+    }
   | { type: 'routine.changed'; routine: RoutineView } // a routine, its state or its next run
   | { type: 'routine.removed'; routineId: string }
   | { type: 'task.changed'; task: TaskView }

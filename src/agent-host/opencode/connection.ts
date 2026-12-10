@@ -783,13 +783,36 @@ export class OpenCodeConnection implements AgentConnection {
       list<ModelInfo>('/api/model').then((all) =>
         all
           .filter((model) => model.enabled !== false)
-          .map(({ id, providerID, name, variants, limit }): ModelInfo => ({
-            id,
-            providerID,
-            name,
-            variants: (variants ?? []).map((variant) => ({ id: variant.id })),
-            ...(limit?.context ? { limit: { context: limit.context } } : {}),
-          })),
+          .map(
+            ({
+              id,
+              providerID,
+              name,
+              family,
+              canonical_id,
+              canonicalId,
+              variants,
+              limit,
+            }): ModelInfo => {
+              const canonical =
+                typeof canonical_id === 'string' && canonical_id.trim() !== ''
+                  ? canonical_id.trim()
+                  : typeof canonicalId === 'string' && canonicalId.trim() !== ''
+                    ? canonicalId.trim()
+                    : undefined
+              const modelFamily =
+                typeof family === 'string' && family.trim() !== '' ? family.trim() : undefined
+              return {
+                id,
+                providerID,
+                name,
+                ...(canonical ? { canonicalId: canonical } : {}),
+                ...(modelFamily ? { family: modelFamily } : {}),
+                variants: (variants ?? []).map((variant) => ({ id: variant.id })),
+                ...(limit?.context ? { limit: { context: limit.context } } : {}),
+              }
+            },
+          ),
       )
     const listAgents = (): Promise<AgentInfo[]> =>
       list<AgentInfo>('/api/agent').then((all) =>

@@ -620,8 +620,29 @@ span[data-slot='spinner'] {
   & .kettu-update-sheen,
   & [data-caret],
   & [data-sd-animate],
-  & [data-sd-animate-marker]::marker {
+  & [data-sd-animate-marker]::marker,
+  & .ui-tcc__spinner,
+  & .ui-ansc__mark-big,
+  & .ui-ansc__mark-small,
+  & .ui-ansc__caret,
+  & .ui-thinkc__mark i,
+  & .ui-thinkc__dot,
+  & .ui-stc__pulse::after,
+  & .ui-stc__step-icon[data-status='active'] svg,
+  & .ui-cwc__spinner,
+  & .ui-cwc__cell[data-busy],
+  & .ui-cwc__cell[data-busy]::after {
     animation: none !important;
+  }
+  /* 应用降动效模式下彻底隐藏所有扫光叠加层，避免空转或残留高亮带。 */
+  & .ui-tcc__glint,
+  & .ui-ansc__glint,
+  & .ui-thinkc__glint,
+  & .ui-stc__glint,
+  & .ui-cwc__glint,
+  & .ui-shm::after,
+  & .ui-shm-text__glint {
+    display: none !important;
   }
   & .kettu-update-sheen {
     opacity: 0.4;
@@ -686,9 +707,13 @@ span[data-slot='spinner'] {
   & .ui-thinkc__dot,
   & .ui-stc__glint,
   & .ui-stc__glint::after,
+  & .ui-stc__pulse::after,
   & .ui-stc__step-icon[data-status='active'] svg,
   & .ui-cwc__glint,
   & .ui-cwc__glint::after,
+  & .ui-cwc__spinner,
+  & .ui-cwc__cell[data-busy],
+  & .ui-cwc__cell[data-busy]::after,
   & .ui-shm::after,
   & .ui-shm-text__glint,
   & .ui-shm-text__glint::after,

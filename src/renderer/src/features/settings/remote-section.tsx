@@ -36,6 +36,8 @@ import {
   SettingSwitch,
 } from './controls'
 import { PairDialog } from './remote-pairing'
+import { DevicesCliGuide } from './remote-cli-guide'
+import { useWebRemoteAdmin } from './remote-web-admin'
 import { DeviceIcon, DeviceTile, RemoteBooleanPill, ThisBrowserBadge } from './remote-parts'
 import { RelaySignIn, RetryRelay } from './remote-relay'
 import { useRelayLine } from './relay-text'
@@ -50,6 +52,7 @@ export function RemoteSwitchRow() {
   const { hostId, useSettingsStore } = useHostScope()
   const { t } = useTranslation(['settings', 'common'])
   const readOnly = isWeb || hostId !== null
+  const webRemoteAdmin = useWebRemoteAdmin()
   const enabled = useSettingsStore((s) => s.settings.remote.enabled)
   const [apply, error] = useApply()
   const [actionsSlot, setActionsSlot] = useState<HTMLElement | null>(null)
@@ -67,7 +70,11 @@ export function RemoteSwitchRow() {
         <span ref={setActionsSlot} className="k-status__actions" />
         <ControlError error={error} />
         {readOnly ? (
-          <RemoteBooleanPill value={enabled} />
+          webRemoteAdmin && enabled ? (
+            <Pill tone="success">{t('remote.webAdmin.badge')}</Pill>
+          ) : (
+            <RemoteBooleanPill value={enabled} />
+          )
         ) : (
           switchable !== false && (
             <SettingSwitch
@@ -90,19 +97,28 @@ export function RemoteReadOnlyNote() {
   const hostName = onHost.host ?? ''
   const isDaemon = useHostHas('remoteSwitch') === false
   const remotePair = useHostHas('remotePair') === true
+  const webRemoteAdmin = useWebRemoteAdmin()
   const canRemotePair = !isWeb && hostId !== null && remotePair
   if (!isWeb && hostId === null) return null
-  const key = canRemotePair
+  const key = webRemoteAdmin
     ? hostName
-      ? 'remote.readOnly.noteDaemonPairable'
-      : 'remote.readOnly.noteDaemonPairableGeneric'
-    : isDaemon
+      ? 'remote.readOnly.noteDaemonWebAdmin'
+      : 'remote.readOnly.noteDaemonWebAdminGeneric'
+    : isWeb && isDaemon
       ? hostName
-        ? 'remote.readOnly.noteDaemon'
-        : 'remote.readOnly.noteDaemonGeneric'
-      : hostName
-        ? 'remote.readOnly.note'
-        : 'remote.readOnly.noteGeneric'
+        ? 'remote.readOnly.noteDaemonWebLocked'
+        : 'remote.readOnly.noteDaemonWebLockedGeneric'
+      : canRemotePair
+        ? hostName
+          ? 'remote.readOnly.noteDaemonPairable'
+          : 'remote.readOnly.noteDaemonPairableGeneric'
+        : isDaemon
+          ? hostName
+            ? 'remote.readOnly.noteDaemon'
+            : 'remote.readOnly.noteDaemonGeneric'
+          : hostName
+            ? 'remote.readOnly.note'
+            : 'remote.readOnly.noteGeneric'
   return <GroupNote>{t(key, { host: hostName })}</GroupNote>
 }
 
@@ -114,19 +130,24 @@ export function RemoteDevicesReadOnlyNote() {
   const hostName = onHost.host ?? ''
   const isDaemon = useHostHas('remoteSwitch') === false
   const remotePair = useHostHas('remotePair') === true
-  const canRemotePair = !isWeb && hostId !== null && remotePair
+  const webRemoteAdmin = useWebRemoteAdmin()
+  const canRemotePair = ((!isWeb && hostId !== null) || webRemoteAdmin) && remotePair
   if (!isWeb && hostId === null) return null
   const key = canRemotePair
     ? hostName
       ? 'remote.readOnly.devicesNoteDaemonPairable'
       : 'remote.readOnly.devicesNoteDaemonPairableGeneric'
-    : isDaemon
+    : isWeb && isDaemon
       ? hostName
-        ? 'remote.readOnly.devicesNoteDaemon'
-        : 'remote.readOnly.devicesNoteDaemonGeneric'
-      : hostName
-        ? 'remote.readOnly.devicesNote'
-        : 'remote.readOnly.devicesNoteGeneric'
+        ? 'remote.readOnly.removeOtherDaemon'
+        : 'remote.readOnly.removeOtherDaemonGeneric'
+      : isDaemon
+        ? hostName
+          ? 'remote.readOnly.devicesNoteDaemon'
+          : 'remote.readOnly.devicesNoteDaemonGeneric'
+        : hostName
+          ? 'remote.readOnly.devicesNote'
+          : 'remote.readOnly.devicesNoteGeneric'
   return <GroupNote>{t(key, { host: hostName })}</GroupNote>
 }
 
@@ -407,7 +428,8 @@ export function NoDevices() {
   const { t } = useTranslation('settings')
   const isDaemon = useHostHas('remoteSwitch') === false
   const remotePair = useHostHas('remotePair') === true
-  const canPair = !isWeb && (hostId === null || remotePair)
+  const webRemoteAdmin = useWebRemoteAdmin()
+  const canPair = (!isWeb && (hostId === null || remotePair)) || (webRemoteAdmin && remotePair)
   const onHost = useHostContext()
   const hostName = onHost.host ?? ''
   const [open, setOpen] = useState(false)
@@ -419,7 +441,12 @@ export function NoDevices() {
       : hostName
         ? 'remote.readOnly.emptyHint'
         : 'remote.readOnly.emptyHintGeneric'
-    return <EmptyRow title={t('remote.devices.emptyTitle')} hint={t(hintKey, { host: hostName })} />
+    return (
+      <>
+        <EmptyRow title={t('remote.devices.emptyTitle')} hint={t(hintKey, { host: hostName })} />
+        {isDaemon && <DevicesCliGuide embedded />}
+      </>
+    )
   }
   return (
     <>

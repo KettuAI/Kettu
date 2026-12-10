@@ -25,7 +25,8 @@
     "devices": "Mobile devices",
     "ssh-servers": "SSH servers",
     "computer-use": "Computer use",
-    "system-permissions": "System permissions"
+    "system-permissions": "System permissions",
+    "project-config": "Project config"
   },
   "page": {
     "title": "Settings",
@@ -262,7 +263,8 @@
   "conversation": {
     "groups": {
       "board": "Board",
-      "question": "Questions"
+      "question": "Questions",
+      "limits": "Plan limits"
     },
     "boardPlacement": {
       "name": "Board placement",
@@ -283,6 +285,11 @@
       "name": "Auto-advance and review questions",
       "description": "Picking a single choice advances to the next question, and multi-question cards open a final review before submitting.",
       "keywords": "question card ask single select auto advance next review summary"
+    },
+    "autoSwitchAccountOnLimit": {
+      "name": "Auto-switch to a same-model backup account on limit",
+      "description": "Off by default. When a plan limit is reached, automatically hands off only to a ready account on the same harness with the same model ID and posts a notice in the thread.",
+      "keywords": "plan limit quota backup account auto switch handoff relay multi-account same model retry"
     }
   },
   "appearance": {
@@ -1326,6 +1333,53 @@
       "show": "Show in {{name}}",
       "copy": "Copy path"
     },
+    "storage": {
+      "name": "Storage & safe cleanup",
+      "description": "Scan local caches, rotated logs, stale installers and search index, and reclaim space safely without affecting conversation history.",
+      "keywords": "storage disk space cleanup cache logs search.db threads.db vacuum installers",
+      "rescan": "Rescan",
+      "selectAll": "Select all",
+      "clearSelection": "Clear",
+      "cleanButton": "Safe cleanup",
+      "cleanSelected": "Safe cleanup ({{size}})",
+      "cleaning": "Cleaning…",
+      "summary": "{{total}} scanned · {{cleanable}} cleanable or rebuildable · {{protected}} protected",
+      "lastCleaned": "Freed {{freed}} · {{total}} currently used",
+      "lastCleanedZero": "Cleanup complete (0 B freed) · {{total}} currently used",
+      "cleanedToast": "Safely freed {{size}}",
+      "cleanedNoBytesToast": "Safe cleanup finished (already compact)",
+      "scanFailed": "Could not scan storage",
+      "partialFailure": "Some items could not be cleaned: {{detail}}",
+      "files_one": "{{count}} file",
+      "files_other": "{{count}} files",
+      "filesWithObsolete": "{{count}} files ({{obsolete}} legacy)",
+      "emptyCategory": "Nothing to clean",
+      "rebuildsBadge": "Rebuild & compact",
+      "protectedBadge": "Protected · Not cleaned",
+      "safetyNote": "Runs online without interrupting active sessions. Only regenerable logs, caches, stale update packages and the derived search index are touched — conversation history, tool outputs and browser sign-ins stay intact.",
+      "categories": {
+        "rotatedLogs": {
+          "name": "Historical rotated logs",
+          "description": "Closed rotated log archives (*.1.log, etc.). Active log files remain untouched."
+        },
+        "caches": {
+          "name": "Chromium & HTTP caches",
+          "description": "Browser disk, code, shader and release-notes caches. Cookies and signed-in sites stay intact."
+        },
+        "staleUpdates": {
+          "name": "Stale update installers",
+          "description": "Old downloaded installers and partial downloads already superseded by the current version. Pending updates stay intact."
+        },
+        "searchIndex": {
+          "name": "Full-text search index (search.db)",
+          "description": "Removes legacy index files and rebuilds a compact search index online from threads.db."
+        },
+        "threads": {
+          "name": "Session history (threads.db)",
+          "description": "Conversation messages and tool call history. Read-only size report — protected and never modified or truncated."
+        }
+      }
+    },
     "removeSessions": {
       "name": "Remove all sessions from Kettu",
       "description": "Clears the list. Agents keep their own transcripts.",
@@ -1340,6 +1394,7 @@
     "groups": {
       "network": "Network",
       "data": "Diagnostics and data",
+      "storage": "Storage",
       "danger": "Danger zone"
     }
   },
@@ -1538,6 +1593,9 @@
       "noticeTitleAdapter": "A new version of {{name}} is available",
       "noticeBody": "You have {{current}}. The new version installs next to it: running sessions keep going, and {{name}} uses it from its next start. If it cannot install, the current version stays.",
       "button": "Update",
+      "updateAll": "Update all ({{count}})",
+      "queued": "Queued",
+      "waitingForSessions": "Waiting for sessions",
       "progressTitle": "Updating {{name}}",
       "progressTitleTo": "Updating {{name}} to {{version}}…",
       "progressBody": "Running sessions keep going.",
@@ -1924,11 +1982,19 @@
         "agentLabel": "Agent",
         "modelLabel": "Custom model ID",
         "tierLabel": "Capability tier for {{model}}",
-        "placeholder": "Model ID (e.g. xingchiapi/gpt-6.1-sol)",
+        "placeholder": "Search or enter a model ID",
         "add": "Add",
+        "useCustom": "Use custom ID: {{id}}",
+        "noModels": "No discovered models yet — enter a custom model ID",
+        "allSaved": "All discovered models are already saved — enter a custom model ID",
+        "alreadyAdded": "This model is already saved",
+        "tooLong": "Model ID must be at most {{max}} characters",
+        "invalidId": "Model ID contains invalid characters",
+        "limitReached": "At most {{max}} custom models can be saved per agent",
         "empty": "No custom models saved yet.",
         "remove": "Remove",
         "tier": {
+          "unset": "Unlabeled",
           "fast": "Fast",
           "balanced": "Balanced",
           "strong": "Strong"
@@ -2219,7 +2285,9 @@
     "computer-use": "Lets agents read and drive the desktop apps of this computer, one app and one session at a time.",
     "computer-use_web": "Lets agents read and drive the desktop apps on {{host}}, one app and one session at a time.",
     "system-permissions": "What macOS lets Kettu do on this Mac. Agents and terminals in Kettu get the same.",
-    "system-permissions_web": "What macOS lets Kettu do on {{host}}. Agents and terminals in Kettu get the same."
+    "system-permissions_web": "What macOS lets Kettu do on {{host}}. Agents and terminals in Kettu get the same.",
+    "project-config": "Your allow or skip decisions for project-level settings, skills, hooks, and MCP servers in each folder. Switch to allow or reset any time.",
+    "project-config_web": "Your allow or skip decisions for project-level settings, skills, hooks, and MCP servers on {{host}}. Switch to allow or reset any time."
   },
   "archived": {
     "description": "{{project}} · archived {{when}}",
@@ -2324,6 +2392,24 @@
         "keywords": "document markdown md project file save sync workspace folder docs"
       }
     }
+  },
+  "projectConfig": {
+    "group": "Project folders",
+    "keywords": "project config consent permission allow skip reset revoke skills rules hooks mcp",
+    "status": {
+      "allowed": "Allowed",
+      "skipped": "Skipped",
+      "mixed": "Partially skipped"
+    },
+    "allow": "Allow",
+    "reset": "Reset",
+    "allowedToast": "Allowed project config for “{{name}}”",
+    "resetToast": "Reset project config decisions for “{{name}}”. Kettu will ask again next time.",
+    "loading": "Loading project config permissions",
+    "loadFailed": "Could not read project config permissions: {{error}}",
+    "retry": "Try again",
+    "emptyTitle": "No project config decisions yet",
+    "emptyHint": "When a project declares its own settings, skills, hooks, or MCP servers and you allow or skip them in a session, they show here."
   },
   "sharing": {
     "groups": {
@@ -3004,6 +3090,10 @@
       "noteDaemonGeneric": "Remote access settings, device pairing, and device management can only be changed on that host (for example with kettu pair).",
       "noteDaemonPairable": "You can add new devices to {{host}} right from here. Other remote access settings and removing other devices can only be changed on {{host}}.",
       "noteDaemonPairableGeneric": "You can add new devices to this server right from here. Other remote access settings and removing other devices can only be changed on that host.",
+      "noteDaemonWebAdmin": "Web management is enabled on {{host}}: you can configure relays, toggle discovery, and add devices here. Direct connections, removing other devices, and resetting remote access still require {{host}}.",
+      "noteDaemonWebAdminGeneric": "Web management is enabled on this host: you can configure relays, toggle discovery, and add devices here. Direct connections, removing other devices, and resetting remote access still require the host itself.",
+      "noteDaemonWebLocked": "Read-only on the web by default. Run kettu web-admin on (or set KETTU_WEB_REMOTE_ADMIN=1) on {{host}} to manage relays, discovery, and device pairing here.",
+      "noteDaemonWebLockedGeneric": "Read-only on the web by default. Run kettu web-admin on (or set KETTU_WEB_REMOTE_ADMIN=1) on this host to manage relays, discovery, and device pairing here.",
       "devicesNote": "To add or remove other devices, open Settings › Remote access on {{host}}.",
       "devicesNoteGeneric": "To add or remove other devices, open Settings › Remote access on that computer.",
       "devicesNoteDaemon": "To add or remove other devices, run kettu pair or manage devices on {{host}}.",
@@ -3018,6 +3108,33 @@
       "removeOtherGeneric": "Other devices can only be removed on that computer.",
       "removeOtherDaemon": "Manage or remove other devices on {{host}} using the kettu CLI.",
       "removeOtherDaemonGeneric": "Manage or remove other devices on that host using the kettu CLI."
+    },
+    "webAdmin": {
+      "badge": "Manageable"
+    },
+    "cliGuide": {
+      "copy": "Copy",
+      "relayWeb": "Read-only on the web by default. Run these commands on {{host}} to manage relays, or authorize web management:",
+      "relayWebGeneric": "Read-only on the web by default. Run these commands on this host to manage relays, or authorize web management:",
+      "relayDaemon": "Relay settings can only be changed on {{host}}. Run these commands in its terminal:",
+      "relayDaemonGeneric": "Relay settings can only be changed on this host. Run these commands in its terminal:",
+      "relayDesktop": "Relay settings stay read-only for desktop hosts. Open Settings › Remote access on {{host}} to change them.",
+      "relayDesktopGeneric": "Relay settings stay read-only for desktop hosts. Open Settings › Remote access on that computer to change them.",
+      "pairWeb": "Adding devices from the web is not authorized yet. Run kettu pair on {{host}}, or authorize web management:",
+      "pairWebGeneric": "Adding devices from the web is not authorized yet. Run kettu pair on this host, or authorize web management:",
+      "pairDaemon": "Run kettu pair in the terminal on {{host}} to add a new device:",
+      "pairDaemonGeneric": "Run kettu pair in the terminal on this host to add a new device:",
+      "discoverableWeb": "Run kettu web-admin on on {{host}} to toggle discovery from the web.",
+      "discoverableWebGeneric": "Run kettu web-admin on on this host to toggle discovery from the web.",
+      "discoverableHost": "Discovery can only be changed on {{host}}.",
+      "discoverableHostGeneric": "Discovery can only be changed on that host.",
+      "cmdWebAdmin": "Authorize web management for relays, discovery, and pairing",
+      "cmdRelayUse": "Configure or replace self-hosted relay",
+      "cmdRelayKettuOn": "Turn on the official Kettu relay",
+      "cmdRelayKettuOff": "Turn off the official Kettu relay",
+      "cmdRelayOwnOn": "Turn on your saved self-hosted relay",
+      "cmdRelayOwnOff": "Turn off your saved self-hosted relay",
+      "cmdPair": "Generate a pairing QR code and link on the host"
     },
     "status": {
       "on": "On",

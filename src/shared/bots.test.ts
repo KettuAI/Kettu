@@ -1,0 +1,399 @@
+import { describe, expect, it } from 'vitest'
+import { ANTIGRAVITY_FULL_ACCESS } from './agents'
+import {
+  botChatLevel,
+  resolveBotEmptyPermissionMode,
+  shouldBotChatInheritAgentStartMode,
+  type BotChat,
+} from './bots'
+
+const CLAUDE_CHOICES = [
+  { value: 'default' },
+  { value: 'acceptEdits' },
+  { value: 'plan' },
+  { value: 'auto' },
+  { value: 'bypassPermissions' },
+] as const
+
+const CLAUDE_NO_FULL_CHOICES = [
+  { value: 'default' },
+  { value: 'acceptEdits' },
+  { value: 'plan' },
+  { value: 'auto' },
+] as const
+
+const CODEX_CHOICES = [
+  { value: 'read-only' },
+  { value: 'workspace-write' },
+  { value: 'agent' },
+  { value: 'agent-full-access' },
+] as const
+
+const CODEX_NO_FULL_CHOICES = [
+  { value: 'read-only' },
+  { value: 'workspace-write' },
+  { value: 'agent' },
+] as const
+
+const AGY_CHOICES = [
+  { value: 'default' },
+  { value: 'accept-edits' },
+  { value: 'auto' },
+  { value: 'plan' },
+  { value: ANTIGRAVITY_FULL_ACCESS },
+] as const
+
+const PI_CHOICES = [
+  { value: 'default' },
+  { value: 'accept-edits' },
+  { value: 'auto' },
+  { value: 'plan' },
+  { value: 'full-access' },
+] as const
+
+const GROK_CHOICES = [
+  { value: 'default' },
+  { value: 'auto' },
+  { value: 'plan' },
+  { value: 'bypassPermissions' },
+] as const
+
+const DEEPSEEK_CHOICES = [
+  { value: 'plan' },
+  { value: 'read-only' },
+  { value: 'workspace-write' },
+  { value: 'danger-full-access' },
+] as const
+
+const OPENCODE_CHOICES = [{ value: 'plan' }, { value: 'build' }] as const
+
+const MAIN_CHAT: Pick<BotChat, 'kind' | 'level' | 'channel'> = { kind: 'main' }
+const USER_CHAT: Pick<BotChat, 'kind' | 'level' | 'channel'> = { kind: 'user' }
+const CHANNEL_DM: Pick<BotChat, 'kind' | 'level' | 'channel'> = {
+  kind: 'channel',
+  channel: { channelKey: 'plugin:tg:bot', chatId: 'dm-1', direct: true },
+}
+const CHANNEL_GROUP: Pick<BotChat, 'kind' | 'level' | 'channel'> = {
+  kind: 'channel',
+  channel: { channelKey: 'plugin:tg:bot', chatId: 'grp-1' },
+}
+
+describe('shouldBotChatInheritAgentStartMode & botChatLevel', () => {
+  it('inherits only for personal chats without explicit Bot or chat level pins', () => {
+    expect(shouldBotChatInheritAgentStartMode({}, MAIN_CHAT)).toBe(true)
+    expect(shouldBotChatInheritAgentStartMode({}, USER_CHAT)).toBe(true)
+    expect(shouldBotChatInheritAgentStartMode({}, null)).toBe(true)
+
+    expect(shouldBotChatInheritAgentStartMode({ chatLevel: 'commands' }, MAIN_CHAT)).toBe(false)
+    expect(shouldBotChatInheritAgentStartMode({}, { ...USER_CHAT, level: 'write' })).toBe(false)
+    expect(shouldBotChatInheritAgentStartMode({}, CHANNEL_DM)).toBe(false)
+    expect(shouldBotChatInheritAgentStartMode({}, CHANNEL_GROUP)).toBe(false)
+  })
+
+  it('keeps botChatLevel defaults and ceilings intact', () => {
+    expect(botChatLevel({}, MAIN_CHAT)).toBe('commands')
+    expect(botChatLevel({ chatLevel: 'write' }, USER_CHAT)).toBe('write')
+    expect(botChatLevel({ chatLevel: 'full' }, CHANNEL_GROUP)).toBe('read')
+    expect(
+      botChatLevel(
+        {
+          chatLevel: 'full',
+          channels: { 'plugin:tg:bot': { enabled: true, maxLevel: 'write' } },
+        },
+        CHANNEL_GROUP,
+      ),
+    ).toBe('write')
+  })
+})
+
+describe('resolveBotEmptyPermissionMode', () => {
+  it('aligns Claude Code empty composer with backend startup mode across inheritance, pins, and ceilings', () => {
+    // Unset bot.chatLevel & unset agentStartMode: matches backend gated asking mode ('default'), not 'auto' or remembered fallback.
+    expect(
+      resolveBotEmptyPermissionMode({
+        agentId: 'claude-code',
+        bot: {},
+        chat: MAIN_CHAT,
+        choices: CLAUDE_CHOICES,
+        explicitMode: null,
+        agentStartMode: null,
+        fallbackValue: 'acceptEdits',
+      }),
+    ).toBe('default')
+
+    // Inherits agentStartMode when personal chat has no bot.chatLevel / chat.level pin.
+    expect(
+      resolveBotEmptyPermissionMode({
+        agentId: 'claude-code',
+        bot: {},
+        chat: USER_CHAT,
+        choices: CLAUDE_CHOICES,
+        explicitMode: null,
+        agentStartMode: 'bypassPermissions',
+        fallbackValue: 'default',
+      }),
+    ).toBe('bypassPermissions')
+
+    // Normalizes cross-agent full-access alias.
+    expect(
+      resolveBotEmptyPermissionMode({
+        agentId: 'claude-code',
+        bot: {},
+        chat: MAIN_CHAT,
+        choices: CLAUDE_CHOICES,
+        explicitMode: null,
+        agentStartMode: 'full-access',
+        fallbackValue: 'default',
+      }),
+    ).toBe('bypassPermissions')
+
+    // Clamps inherited full-access cleanly when host does not offer Full access.
+    expect(
+      resolveBotEmptyPermissionMode({
+        agentId: 'claude-code',
+        bot: {},
+        chat: MAIN_CHAT,
+        choices: CLAUDE_NO_FULL_CHOICES,
+        explicitMode: null,
+        agentStartMode: 'bypassPermissions',
+        fallbackValue: 'default',
+      }),
+    ).toBe('auto')
+
+    // Explicit bot.chatLevel pin overrides agentStartMode.
+    expect(
+      resolveBotEmptyPermissionMode({
+        agentId: 'claude-code',
+        bot: { chatLevel: 'commands' },
+        chat: MAIN_CHAT,
+        choices: CLAUDE_CHOICES,
+        explicitMode: null,
+        agentStartMode: 'bypassPermissions',
+        fallbackValue: 'bypassPermissions',
+      }),
+    ).toBe('default')
+
+    // Explicit chat.level pin overrides agentStartMode.
+    expect(
+      resolveBotEmptyPermissionMode({
+        agentId: 'claude-code',
+        bot: {},
+        chat: { ...USER_CHAT, level: 'write' },
+        choices: CLAUDE_CHOICES,
+        explicitMode: null,
+        agentStartMode: 'bypassPermissions',
+        fallbackValue: 'bypassPermissions',
+      }),
+    ).toBe('default')
+
+    // Explicit bot.chatLevel: 'full' resolves to Full access even when agentStartMode is 'default'.
+    expect(
+      resolveBotEmptyPermissionMode({
+        agentId: 'claude-code',
+        bot: { chatLevel: 'full' },
+        chat: MAIN_CHAT,
+        choices: CLAUDE_CHOICES,
+        explicitMode: null,
+        agentStartMode: 'default',
+        fallbackValue: 'default',
+      }),
+    ).toBe('bypassPermissions')
+
+    // Explicit start.mode manually picked in composer wins over both bot.chatLevel and agentStartMode.
+    expect(
+      resolveBotEmptyPermissionMode({
+        agentId: 'claude-code',
+        bot: { chatLevel: 'read' },
+        chat: MAIN_CHAT,
+        choices: CLAUDE_CHOICES,
+        explicitMode: 'acceptEdits',
+        agentStartMode: 'bypassPermissions',
+        fallbackValue: 'default',
+      }),
+    ).toBe('acceptEdits')
+
+    // Channel DM and external group chats NEVER inherit agentStartMode.
+    expect(
+      resolveBotEmptyPermissionMode({
+        agentId: 'claude-code',
+        bot: {},
+        chat: CHANNEL_DM,
+        choices: CLAUDE_CHOICES,
+        explicitMode: null,
+        agentStartMode: 'bypassPermissions',
+        fallbackValue: 'bypassPermissions',
+      }),
+    ).toBe('default')
+
+    expect(
+      resolveBotEmptyPermissionMode({
+        agentId: 'claude-code',
+        bot: {},
+        chat: CHANNEL_GROUP,
+        choices: CLAUDE_CHOICES,
+        explicitMode: 'bypassPermissions',
+        agentStartMode: 'bypassPermissions',
+        fallbackValue: 'bypassPermissions',
+      }),
+    ).toBe('default')
+  })
+
+  it('aligns Codex and Pi gated harnesses with backend asking & inherited modes', () => {
+    expect(
+      resolveBotEmptyPermissionMode({
+        agentId: 'codex',
+        bot: {},
+        chat: MAIN_CHAT,
+        choices: CODEX_CHOICES,
+        agentStartMode: null,
+        fallbackValue: 'agent',
+      }),
+    ).toBe('workspace-write')
+
+    expect(
+      resolveBotEmptyPermissionMode({
+        agentId: 'codex',
+        bot: { chatLevel: 'read' },
+        chat: MAIN_CHAT,
+        choices: CODEX_CHOICES,
+        agentStartMode: 'agent-full-access',
+        fallbackValue: 'agent-full-access',
+      }),
+    ).toBe('read-only')
+
+    expect(
+      resolveBotEmptyPermissionMode({
+        agentId: 'codex',
+        bot: {},
+        chat: MAIN_CHAT,
+        choices: CODEX_CHOICES,
+        agentStartMode: 'agent-full-access',
+        fallbackValue: 'workspace-write',
+      }),
+    ).toBe('agent-full-access')
+
+    expect(
+      resolveBotEmptyPermissionMode({
+        agentId: 'codex',
+        bot: {},
+        chat: MAIN_CHAT,
+        choices: CODEX_NO_FULL_CHOICES,
+        agentStartMode: 'agent-full-access',
+        fallbackValue: 'workspace-write',
+      }),
+    ).toBe('agent')
+
+    expect(
+      resolveBotEmptyPermissionMode({
+        agentId: 'pi',
+        bot: {},
+        chat: MAIN_CHAT,
+        choices: PI_CHOICES,
+        agentStartMode: null,
+        fallbackValue: 'auto',
+      }),
+    ).toBe('default')
+
+    expect(
+      resolveBotEmptyPermissionMode({
+        agentId: 'pi',
+        bot: {},
+        chat: MAIN_CHAT,
+        choices: PI_CHOICES,
+        agentStartMode: 'full-access',
+        fallbackValue: 'default',
+      }),
+    ).toBe('full-access')
+  })
+
+  it('aligns non-gated ranked and unranked harnesses (Antigravity, Grok, DeepSeek, OpenCode)', () => {
+    expect(
+      resolveBotEmptyPermissionMode({
+        agentId: 'antigravity',
+        bot: {},
+        chat: MAIN_CHAT,
+        choices: AGY_CHOICES,
+        agentStartMode: null,
+        fallbackValue: 'default',
+      }),
+    ).toBe('auto')
+
+    expect(
+      resolveBotEmptyPermissionMode({
+        agentId: 'antigravity',
+        bot: { chatLevel: 'write' },
+        chat: MAIN_CHAT,
+        choices: AGY_CHOICES,
+        agentStartMode: ANTIGRAVITY_FULL_ACCESS,
+        fallbackValue: ANTIGRAVITY_FULL_ACCESS,
+      }),
+    ).toBe('accept-edits')
+
+    expect(
+      resolveBotEmptyPermissionMode({
+        agentId: 'antigravity',
+        bot: {},
+        chat: MAIN_CHAT,
+        choices: AGY_CHOICES,
+        agentStartMode: 'default',
+        fallbackValue: 'auto',
+      }),
+    ).toBe('default')
+
+    expect(
+      resolveBotEmptyPermissionMode({
+        agentId: 'antigravity',
+        bot: {},
+        chat: MAIN_CHAT,
+        choices: AGY_CHOICES,
+        agentStartMode: ANTIGRAVITY_FULL_ACCESS,
+        fallbackValue: 'default',
+      }),
+    ).toBe(ANTIGRAVITY_FULL_ACCESS)
+
+    // Grok has no rank-2 mode: pinned write level resolves to 'default', not leaked fallback.
+    expect(
+      resolveBotEmptyPermissionMode({
+        agentId: 'grok',
+        bot: { chatLevel: 'write' },
+        chat: MAIN_CHAT,
+        choices: GROK_CHOICES,
+        agentStartMode: 'bypassPermissions',
+        fallbackValue: 'bypassPermissions',
+      }),
+    ).toBe('default')
+
+    expect(
+      resolveBotEmptyPermissionMode({
+        agentId: 'deepseek',
+        bot: { chatLevel: 'commands' },
+        chat: MAIN_CHAT,
+        choices: DEEPSEEK_CHOICES,
+        agentStartMode: null,
+        fallbackValue: 'read-only',
+      }),
+    ).toBe('workspace-write')
+
+    expect(
+      resolveBotEmptyPermissionMode({
+        agentId: 'opencode',
+        bot: { chatLevel: 'read' },
+        chat: MAIN_CHAT,
+        choices: OPENCODE_CHOICES,
+        agentStartMode: null,
+        fallbackValue: 'build',
+      }),
+    ).toBe('plan')
+
+    expect(
+      resolveBotEmptyPermissionMode({
+        agentId: 'opencode',
+        bot: {},
+        chat: MAIN_CHAT,
+        choices: OPENCODE_CHOICES,
+        agentStartMode: null,
+        fallbackValue: 'plan',
+      }),
+    ).toBe('build')
+  })
+})

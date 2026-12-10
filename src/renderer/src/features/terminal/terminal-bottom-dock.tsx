@@ -86,7 +86,12 @@ import {
   useTerminalsStore,
   type TerminalState,
 } from '@renderer/stores/terminals'
-import { closeBottomTerminal, newSessionPanelPath, panelSession } from '@renderer/stores/view'
+import {
+  closeBottomTerminal,
+  newSessionPanelPath,
+  panelBrowserSession,
+  panelSession,
+} from '@renderer/stores/view'
 import { TabMark } from '@renderer/features/shell/tab-mark'
 import { useTabRowFit } from '@renderer/features/shell/tab-row-fit'
 import { requestCloseAllTerminals } from './close-all-terminals-model'
@@ -232,7 +237,7 @@ export function TerminalBottomDock({
         className={cn('kp-pane kp-bottom-dock', SHEET)}
         style={{ height }}
       >
-        <LinkSessionContext value={panelSession(panel)}>
+        <LinkSessionContext value={panelBrowserSession(panel)}>
           <TerminalBottomHeader
             panel={panel}
             projectPath={projectPath}

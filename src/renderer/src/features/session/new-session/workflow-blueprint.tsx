@@ -18,6 +18,7 @@ import {
   MinusSignIcon,
   PencilEdit02Icon,
   PinIcon,
+  Shield01Icon,
   SlidersHorizontalIcon,
   SparklesIcon,
   Tick02Icon,
@@ -25,7 +26,14 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { AgentId } from '@shared/thread'
-import { isLocalHostAlias, type StepPick, type Workflow, type WorkflowStep } from '@shared/workflow'
+import {
+  MAX_WORKFLOW_DURATION_MINUTES,
+  MAX_WORKFLOW_ROUNDS,
+  isLocalHostAlias,
+  type StepPick,
+  type Workflow,
+  type WorkflowStep,
+} from '@shared/workflow'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Button } from '@renderer/components/ui/button'
 import { Dialog, DialogContent } from '@renderer/components/ui/dialog'
@@ -53,6 +61,7 @@ import {
   resolveEffectiveStepSpec,
   type EffectiveStepSpec,
 } from './workflow-picks'
+import { setDraftCircuitBreaker, useWorkflowChoice } from './workflow-choice'
 import { WorkflowStepInspector } from './workflow-step-inspector'
 
 /** 常规流程竖版蓝图指标（单排 ≤ 2 节点，宽裕舒展、完整显示 Harness · Agent · Model · Effort）。 */
@@ -165,6 +174,25 @@ export function WorkflowBlueprint({
   const otherHosts = useOtherHosts()
   const localHostLabel = useLocalHostLabel(t('tasks:pin.thisComputer'))
   const defaultStepAgent = useSettingsStore((s) => s.settings.workflow.defaultStepAgent)
+  const draftMaxRounds = useWorkflowChoice((s) => s.maxRounds)
+  const draftMaxDuration = useWorkflowChoice((s) => s.maxDurationMinutes)
+  const effectiveMaxRounds =
+    draftMaxRounds !== undefined ? draftMaxRounds : (workflow.maxRounds ?? null)
+  const effectiveMaxDuration =
+    draftMaxDuration !== undefined ? draftMaxDuration : (workflow.maxDurationMinutes ?? null)
+  const breakerActive = effectiveMaxRounds !== null || effectiveMaxDuration !== null
+  const breakerBadge = breakerActive
+    ? [
+        effectiveMaxRounds !== null
+          ? t('workflow.card.breaker.rounds', { count: effectiveMaxRounds })
+          : null,
+        effectiveMaxDuration !== null
+          ? t('workflow.card.breaker.duration', { count: effectiveMaxDuration })
+          : null,
+      ]
+        .filter(Boolean)
+        .join(' · ')
+    : t('workflow.card.breaker.unlimited')
   const localAgentOptions = useAgentOptionsStore((s) => s.byId)
   const remoteAgentOptions = useAgentOptionsStore((s) => s.hosts)
 
@@ -351,6 +379,108 @@ export function WorkflowBlueprint({
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5">
+            {/* 全局熔断上限启动前覆写弹窗（默认跟随流程定义或留空不限） */}
+            <Popover>
+              <PopoverTrigger
+                render={
+                  <button
+                    type="button"
+                    title={t('workflow.card.breaker.title')}
+                    aria-label={t('workflow.card.breaker.label')}
+                    className={cn(
+                      'inline-flex h-6 max-w-44 items-center gap-1 rounded-[7px] px-2 text-[11px] font-medium transition-colors',
+                      breakerActive
+                        ? 'bg-(--control-on-tint) text-(--control-on) hover:opacity-90'
+                        : 'bg-subtle text-tertiary hover:bg-hover hover:text-primary',
+                    )}
+                  />
+                }
+              >
+                <Glyph icon={Shield01Icon} size={11} className="shrink-0" />
+                <span className="truncate tabular-nums">{breakerBadge}</span>
+              </PopoverTrigger>
+              <PopoverContent
+                side="bottom"
+                align="end"
+                sideOffset={6}
+                className="w-72 max-w-[92vw] gap-2.5 p-3"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-meta font-semibold text-primary">
+                    {t('workflow.card.breaker.title')}
+                  </span>
+                  {breakerActive && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setDraftCircuitBreaker({ maxRounds: null, maxDurationMinutes: null })
+                      }
+                      className="text-small text-link hover:underline"
+                    >
+                      {t('workflow.card.breaker.reset')}
+                    </button>
+                  )}
+                </div>
+                <p className="text-small leading-relaxed text-tertiary">
+                  {t('workflow.card.breaker.hint')}
+                </p>
+                <div className="grid grid-cols-2 gap-2">
+                  <label className="flex flex-col gap-1">
+                    <span className="text-small text-tertiary">
+                      {t('workflow.card.breaker.maxRounds')}
+                    </span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={MAX_WORKFLOW_ROUNDS}
+                      value={effectiveMaxRounds ?? ''}
+                      placeholder={t('workflow.card.breaker.placeholder')}
+                      onChange={(e) => {
+                        const raw = e.target.value.trim()
+                        if (!raw) {
+                          setDraftCircuitBreaker({ maxRounds: null })
+                          return
+                        }
+                        const parsed = Number.parseInt(raw, 10)
+                        if (Number.isInteger(parsed) && parsed >= 1) {
+                          setDraftCircuitBreaker({
+                            maxRounds: Math.min(MAX_WORKFLOW_ROUNDS, parsed),
+                          })
+                        }
+                      }}
+                      className="h-7.5 rounded-lg bg-subtle px-2 text-small text-primary tabular-nums outline-none placeholder:text-tertiary focus:ring-[1.5px] focus:ring-(--focus)"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-1">
+                    <span className="text-small text-tertiary">
+                      {t('workflow.card.breaker.maxDuration')}
+                    </span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={MAX_WORKFLOW_DURATION_MINUTES}
+                      value={effectiveMaxDuration ?? ''}
+                      placeholder={t('workflow.card.breaker.placeholder')}
+                      onChange={(e) => {
+                        const raw = e.target.value.trim()
+                        if (!raw) {
+                          setDraftCircuitBreaker({ maxDurationMinutes: null })
+                          return
+                        }
+                        const parsed = Number.parseInt(raw, 10)
+                        if (Number.isInteger(parsed) && parsed >= 1) {
+                          setDraftCircuitBreaker({
+                            maxDurationMinutes: Math.min(MAX_WORKFLOW_DURATION_MINUTES, parsed),
+                          })
+                        }
+                      }}
+                      className="h-7.5 rounded-lg bg-subtle px-2 text-small text-primary tabular-nums outline-none placeholder:text-tertiary focus:ring-[1.5px] focus:ring-(--focus)"
+                    />
+                  </label>
+                </div>
+              </PopoverContent>
+            </Popover>
+
             {/* [DAG | List] 紧凑视图切换 */}
             <div
               role="tablist"

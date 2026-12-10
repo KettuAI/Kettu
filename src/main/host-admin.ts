@@ -15,6 +15,7 @@ import {
   DEVICE_ID,
   isDesktopPairingDevice,
   isDiscoveryApprovalDevice,
+  isWebAdminDevice,
   normalizeDeviceName,
   type PairedDevice,
 } from '@shared/remote/device'
@@ -52,6 +53,12 @@ import {
   type ConfigSyncDomainKey,
   type ConfigSyncState,
 } from '@shared/config-sync'
+import {
+  parseCleanableCategories,
+  type CleanableStorageCategoryId,
+  type StorageCleanResult,
+  type StorageScanResult,
+} from '@shared/storage-cleanup'
 import type { HostInboxStatus } from '@shared/remote/inbox'
 import type { DiscoveredLoopbackPort, UserForwardsStatus } from '@shared/remote/user-forwards'
 import type { SettingsFile, SettingsPatch } from '@shared/settings'
@@ -93,6 +100,7 @@ import { createLogger } from './log'
 import { MarketKeysError } from './market-keys'
 import type { SettingsStore } from './settings'
 import { assertSafeScratchRootOnDisk, SettingsError } from './settings-schema'
+import { parseOwnRelayInput } from './own-relay'
 import type { OwnRelayCheck, OwnRelayInput } from '@shared/remote/own-relay'
 import type { SshAuditLog } from './ssh-audit'
 import type { SshVault } from './ssh-vault'
@@ -264,6 +272,12 @@ export interface AdminDiagnostics {
   restartNormally?(): void
 }
 
+/** Lossless local storage scanning and safe cleanup exposed locally and to paired owner devices. */
+export interface AdminStorage {
+  scan(): Promise<StorageScanResult>
+  clean(categories: readonly CleanableStorageCategoryId[]): Promise<StorageCleanResult>
+}
+
 export interface HostAdminDeps {
   settings: SettingsStore
   agentFolders: AgentFolders
@@ -283,6 +297,8 @@ export interface HostAdminDeps {
   computerStatus?: (() => Promise<ComputerUseStatus>) | null
   /** Host diagnostics actions and live status; null where unavailable. */
   diagnostics?: AdminDiagnostics | null
+  /** Lossless local storage scan and safe cleanup; null where unavailable. */
+  storage?: AdminStorage | null
   /** Optional per-device host update permission check beyond paired-owner membership. */
   canUpdateDevice?: (deviceId: string) => boolean
   themes: AdminThemes
@@ -336,6 +352,11 @@ export interface HostAdminDeps {
   remoteAlwaysOn?: boolean
   /** Allows paired native desktop apps to open pairing codes for this headless daemon host. */
   remotePair?: boolean
+  /**
+   * Headless daemon capability: honors `settings.remote.webRemoteAdmin` so authenticated web
+   * clients can manage relays, discoverability, and device pairing. Never enabled on desktop hosts.
+   */
+  allowWebRemoteAdmin?: boolean
   /** Kettu's cloud services have no switch on this host, as under the daemon, so they stay on. */
   cloudAlwaysOn?: boolean
   /** Tells every owner's device but `except`, or only `deviceId`. */
@@ -388,6 +409,12 @@ export class HostAdmin {
 
   /** The settings changed: devices hear the host's part when it is not what they last heard. */
   settingsChanged(file: SettingsFile): void {
+    // Revoke any open pairing code whose caller lost pairing authorization (e.g. webRemoteAdmin turned off).
+    for (const [codeId, deviceId] of [...this.codes]) {
+      if (this.canPairDevice(deviceId, file)) continue
+      this.codes.delete(codeId)
+      this.deps.remote.closePairing(codeId)
+    }
     const part = this.part(file)
     const sent = JSON.stringify(part)
     if (sent === this.sentSettings) return
@@ -542,6 +569,7 @@ export class HostAdmin {
     const part = hostSettingsPart(file)
     // The file keeps the desktop app's default, which a host that always serves never reads.
     if (this.deps.remoteAlwaysOn) part.remote.enabled = true
+    if (!this.deps.allowWebRemoteAdmin) part.remote.webRemoteAdmin = false
     if (this.deps.cloudAlwaysOn) part.cloud = { enabled: true }
     if (!this.deps.computerStatus) delete part.computerUse
     return part
@@ -552,14 +580,29 @@ export class HostAdmin {
     return this.deps.remoteStatus().devices.find((entry) => entry.id === deviceId)
   }
 
+  /** Whether headless web remote administration is both supported by this host and enabled. */
+  private isWebRemoteAdminEnabled(file: SettingsFile = this.deps.settings.get()): boolean {
+    return this.deps.allowWebRemoteAdmin === true && file.remote.webRemoteAdmin === true
+  }
+
+  /** Whether `deviceId` is an authenticated web client currently authorized to manage this host. */
+  private canWebAdminDevice(deviceId: string, file?: SettingsFile): boolean {
+    return this.isWebRemoteAdminEnabled(file) && isWebAdminDevice(this.deviceOf(deviceId))
+  }
+
   /** Whether `deviceId` is a paired native client allowed to approve discovery requests. */
   private canApproveDiscovery(deviceId: string): boolean {
     return isDiscoveryApprovalDevice(this.deviceOf(deviceId))
   }
 
-  /** Whether `deviceId` is a paired desktop client allowed to open pairing codes on this daemon. */
-  private canPairDevice(deviceId: string): boolean {
-    return this.deps.remotePair === true && isDesktopPairingDevice(this.deviceOf(deviceId))
+  /** Whether `deviceId` may open pairing codes on this daemon (paired desktop, or authorized web). */
+  private canPairDevice(deviceId: string, file?: SettingsFile): boolean {
+    if (this.deps.remotePair !== true) return false
+    const device = this.deviceOf(deviceId)
+    return (
+      isDesktopPairingDevice(device) ||
+      (this.isWebRemoteAdminEnabled(file) && isWebAdminDevice(device))
+    )
   }
 
   /** The pairing code id if `deviceId` opened it, otherwise null. */
@@ -624,11 +667,12 @@ export class HostAdmin {
       case 'settings.update': {
         const { patch } = fields(params)
         const record = fields(patch)
-        const readOnly = readOnlyHostKeys(record)
+        const webRemoteAdmin = this.canWebAdminDevice(deviceId)
+        const readOnly = readOnlyHostKeys(record, { webRemoteAdmin })
         if (readOnly.length > 0) {
           throw invalid(`Only the host itself can change these settings: ${readOnly.join(', ')}`)
         }
-        const { client } = splitSettingsPatch(record as SettingsPatch)
+        const { client } = splitSettingsPatch(record as SettingsPatch, { webRemoteAdmin })
         if (client) {
           const keys = Object.keys(client).join(', ')
           throw invalid(`A device keeps these settings itself, not the host: ${keys}`)
@@ -803,8 +847,16 @@ export class HostAdmin {
       case 'remote.measureRelays':
         await remote.measureRelays()
         return null
-      case 'remote.useOwnRelay':
-        throw new AdminError('forbidden', t('hostAdmin.ownRelayHostOnly'))
+      case 'remote.useOwnRelay': {
+        if (!this.canWebAdminDevice(deviceId)) {
+          throw new AdminError('forbidden', t('hostAdmin.ownRelayHostOnly'))
+        }
+        const input = parseOwnRelayInput(params)
+        if (!input) {
+          throw invalid('Own relay input must specify a relay URL and optional key or pin')
+        }
+        return remote.useOwnRelay(input)
+      }
       case 'host.info':
         return this.deps.info()
       case 'host.restart': {
@@ -1343,6 +1395,22 @@ export class HostAdmin {
           throw invalid('targetHostId must be a string')
         }
         return this.deps.sync.requestKeyHandoff(targetHostId)
+      }
+      case 'storage.scan': {
+        if (!this.deps.storage) {
+          throw new AdminError('unavailable', t('hostAdmin.noStorage'))
+        }
+        return this.deps.storage.scan()
+      }
+      case 'storage.clean': {
+        if (!this.deps.storage) {
+          throw new AdminError('unavailable', t('hostAdmin.noStorage'))
+        }
+        const categories = parseCleanableCategories(fields(params).categories)
+        if (!categories) {
+          throw invalid('categories must be a non-empty list of cleanable storage categories')
+        }
+        return this.deps.storage.clean(categories)
       }
     }
   }

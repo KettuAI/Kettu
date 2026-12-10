@@ -5,6 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import WebSocket from 'ws'
+import { WEB_ARTIFACT_FRAME_SANDBOX } from '@shared/artifacts'
 import type { Transport } from '@shared/remote/transport'
 import { HandshakeLimits } from './limits'
 import { MAX_HTTP_CONNECTIONS, MAX_HTTP_CONNECTIONS_PER_SOURCE, WebServer } from './web'
@@ -62,7 +63,13 @@ describe("the direct port's artifact frames", () => {
     expect(page.headers.get('content-type')).toBe('text/html; charset=utf-8')
     expect(await page.text()).toContain('<style>')
     const csp = page.headers.get('content-security-policy')!
+    const sandboxTokens = csp.split('; ')[0]!.split(/\s+/)
     expect(csp).toMatch(/^sandbox allow-scripts /)
+    expect(sandboxTokens).toContain('allow-downloads')
+    for (const token of WEB_ARTIFACT_FRAME_SANDBOX.split(/\s+/)) {
+      expect(sandboxTokens).toContain(token)
+    }
+    expect(sandboxTokens).not.toContain('allow-same-origin')
     const own = `${new URL(base).host}/frame/${TOKEN}/`
     expect(csp).toContain(`script-src ${own} 'unsafe-inline'`)
     expect(csp).toContain(`connect-src ${own} `)
@@ -89,6 +96,8 @@ describe("the direct port's artifact frames", () => {
       'content-security-policy',
     )!
     expect(tight).toMatch(/^sandbox allow-scripts /)
+    expect(tight.split('; ')[0]!.split(/\s+/)).toContain('allow-downloads')
+    expect(tight).not.toContain('allow-same-origin')
     expect(tight).not.toContain('https:')
     expect(tight).toContain(`connect-src ${new URL(base).host}/frame/${TOKEN}/;`)
   })

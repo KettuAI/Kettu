@@ -1,0 +1,296 @@
+import { describe, expect, it } from 'vitest'
+import {
+  lastVisibleComposerAttachment,
+  resolveEmptyBackspaceAttachment,
+  resolveRemoteFolderAttachmentPath,
+  type BackspaceAttachmentKey,
+  type KeyedAttachment,
+} from './composer-attachments'
+
+interface TestAttachment extends KeyedAttachment {
+  name: string
+}
+
+const backspace = (overrides: Partial<BackspaceAttachmentKey> = {}): BackspaceAttachmentKey => ({
+  key: 'Backspace',
+  repeat: false,
+  isComposing: false,
+  keyCode: 8,
+  metaKey: false,
+  ctrlKey: false,
+  altKey: false,
+  shiftKey: false,
+  ...overrides,
+})
+
+describe('lastVisibleComposerAttachment', () => {
+  it('returns the last non-hidden attachment in reverse display order', () => {
+    const items: TestAttachment[] = [
+      { key: 'a1', name: 'Image 1' },
+      { key: 'a2', name: 'notes.md' },
+      { key: 'a3', name: 'Image 2' },
+      { key: 'a4', name: 'spec.md' },
+    ]
+    const hidden = new Set(['a2', 'a4'])
+
+    expect(lastVisibleComposerAttachment(items, hidden)).toEqual({ key: 'a3', name: 'Image 2' })
+    expect(lastVisibleComposerAttachment(items.slice(0, 2), hidden)).toEqual({
+      key: 'a1',
+      name: 'Image 1',
+    })
+  })
+
+  it('returns null when there are no attachments or all attachments are hidden', () => {
+    expect(lastVisibleComposerAttachment([])).toBeNull()
+    expect(
+      lastVisibleComposerAttachment(
+        [
+          { key: 'a1', name: 'a.ts' },
+          { key: 'a2', name: 'b.ts' },
+        ],
+        new Set(['a1', 'a2']),
+      ),
+    ).toBeNull()
+  })
+})
+
+describe('resolveEmptyBackspaceAttachment', () => {
+  const images: TestAttachment[] = [
+    { key: 'a1', name: 'Image 1' },
+    { key: 'a2', name: 'Image 2' },
+  ]
+
+  it('removes visible attachments from back to front on empty-box Backspace', () => {
+    const first = resolveEmptyBackspaceAttachment({
+      event: backspace(),
+      text: '',
+      selection: { from: 0, to: 0 },
+      popoverOpen: false,
+      attachments: images,
+    })
+    expect(first).toEqual({ key: 'a2', name: 'Image 2' })
+
+    const remaining = images.filter((item) => item.key !== first?.key)
+    const second = resolveEmptyBackspaceAttachment({
+      event: backspace(),
+      text: '',
+      selection: { from: 0, to: 0 },
+      popoverOpen: false,
+      attachments: remaining,
+    })
+    expect(second).toEqual({ key: 'a1', name: 'Image 1' })
+
+    const afterLast = resolveEmptyBackspaceAttachment({
+      event: backspace(),
+      text: '',
+      selection: { from: 0, to: 0 },
+      popoverOpen: false,
+      attachments: [],
+    })
+    expect(afterLast).toBeNull()
+  })
+
+  it('skips hidden attachments represented by inline chips', () => {
+    const mixed: TestAttachment[] = [
+      { key: 'a1', name: 'Image 1' },
+      { key: 'a2', name: 'README.md' },
+      { key: 'a3', name: 'Pasted text 1' },
+      { key: 'a4', name: 'src/index.ts' },
+    ]
+
+    expect(
+      resolveEmptyBackspaceAttachment({
+        event: backspace(),
+        text: '',
+        selection: { from: 0, to: 0 },
+        popoverOpen: false,
+        attachments: mixed,
+        hidden: new Set(['a2', 'a4']),
+      }),
+    ).toEqual({ key: 'a3', name: 'Pasted text 1' })
+  })
+
+  it('blocks repeated Backspace events to prevent accidental deletion while holding the key', () => {
+    expect(
+      resolveEmptyBackspaceAttachment({
+        event: backspace({ repeat: true }),
+        text: '',
+        selection: { from: 0, to: 0 },
+        popoverOpen: false,
+        attachments: images,
+      }),
+    ).toBeNull()
+  })
+
+  it('blocks IME composition events via isComposing, keyCode 229, or active composition state', () => {
+    expect(
+      resolveEmptyBackspaceAttachment({
+        event: backspace({ isComposing: true }),
+        text: '',
+        selection: { from: 0, to: 0 },
+        popoverOpen: false,
+        attachments: images,
+      }),
+    ).toBeNull()
+
+    expect(
+      resolveEmptyBackspaceAttachment({
+        event: backspace({ keyCode: 229 }),
+        text: '',
+        selection: { from: 0, to: 0 },
+        popoverOpen: false,
+        attachments: images,
+      }),
+    ).toBeNull()
+
+    expect(
+      resolveEmptyBackspaceAttachment({
+        event: backspace(),
+        text: '',
+        selection: { from: 0, to: 0 },
+        popoverOpen: false,
+        composing: true,
+        attachments: images,
+      }),
+    ).toBeNull()
+  })
+
+  it('blocks Backspace when any modifier key is pressed', () => {
+    for (const modifier of ['metaKey', 'ctrlKey', 'altKey', 'shiftKey'] as const) {
+      expect(
+        resolveEmptyBackspaceAttachment({
+          event: backspace({ [modifier]: true }),
+          text: '',
+          selection: { from: 0, to: 0 },
+          popoverOpen: false,
+          attachments: images,
+        }),
+      ).toBeNull()
+    }
+  })
+
+  it('blocks Backspace when a popover/menu is open or the box is disabled', () => {
+    expect(
+      resolveEmptyBackspaceAttachment({
+        event: backspace(),
+        text: '',
+        selection: { from: 0, to: 0 },
+        popoverOpen: true,
+        attachments: images,
+      }),
+    ).toBeNull()
+
+    expect(
+      resolveEmptyBackspaceAttachment({
+        event: backspace(),
+        text: '',
+        selection: { from: 0, to: 0 },
+        disabled: true,
+        popoverOpen: false,
+        attachments: images,
+      }),
+    ).toBeNull()
+  })
+
+  it('does not trigger for non-empty text, non-empty selection, or non-Backspace keys', () => {
+    for (const text of ['a', ' ', '\n']) {
+      expect(
+        resolveEmptyBackspaceAttachment({
+          event: backspace(),
+          text,
+          selection: { from: 0, to: 0 },
+          popoverOpen: false,
+          attachments: images,
+        }),
+      ).toBeNull()
+    }
+
+    expect(
+      resolveEmptyBackspaceAttachment({
+        event: backspace(),
+        text: '',
+        selection: { from: 0, to: 1 },
+        popoverOpen: false,
+        attachments: images,
+      }),
+    ).toBeNull()
+
+    expect(
+      resolveEmptyBackspaceAttachment({
+        event: backspace(),
+        text: '',
+        selection: { from: 1, to: 1 },
+        popoverOpen: false,
+        attachments: images,
+      }),
+    ).toBeNull()
+
+    expect(
+      resolveEmptyBackspaceAttachment({
+        event: backspace({ key: 'Delete' }),
+        text: '',
+        selection: { from: 0, to: 0 },
+        popoverOpen: false,
+        attachments: images,
+      }),
+    ).toBeNull()
+  })
+})
+
+describe('resolveRemoteFolderAttachmentPath', () => {
+  const HOST_A = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+  const HOST_B = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
+
+  it('accepts a matching remote host qualified path on desktop and strips the host prefix', () => {
+    expect(resolveRemoteFolderAttachmentPath(`kettu-host:${HOST_A}:/data/exp`, HOST_A)).toEqual({
+      ok: true,
+      path: '/data/exp',
+    })
+    expect(resolveRemoteFolderAttachmentPath(`kettu-host:${HOST_A}:D:\\Datasets`, HOST_A)).toEqual({
+      ok: true,
+      path: 'D:\\Datasets',
+    })
+  })
+
+  it('rejects controlling-device local paths and other hosts paths for remote sessions', () => {
+    expect(resolveRemoteFolderAttachmentPath('/Users/local/Desktop', HOST_A)).toEqual({
+      ok: false,
+      reason: 'host_mismatch',
+    })
+    expect(resolveRemoteFolderAttachmentPath('C:\\Users\\Local', HOST_A)).toEqual({
+      ok: false,
+      reason: 'host_mismatch',
+    })
+    expect(resolveRemoteFolderAttachmentPath(`kettu-host:${HOST_B}:/data/exp`, HOST_A)).toEqual({
+      ok: false,
+      reason: 'host_mismatch',
+    })
+    expect(resolveRemoteFolderAttachmentPath('kettu-host:bad-id:/data', HOST_A)).toEqual({
+      ok: false,
+      reason: 'host_mismatch',
+    })
+    expect(resolveRemoteFolderAttachmentPath(`kettu-host:${HOST_A}:   `, HOST_A)).toEqual({
+      ok: false,
+      reason: 'empty',
+    })
+  })
+
+  it('accepts unqualified host paths in web sessions and rejects qualified or empty paths', () => {
+    expect(resolveRemoteFolderAttachmentPath('/home/dev/datasets', null)).toEqual({
+      ok: true,
+      path: '/home/dev/datasets',
+    })
+    expect(resolveRemoteFolderAttachmentPath('D:\\Shared', null)).toEqual({
+      ok: true,
+      path: 'D:\\Shared',
+    })
+    expect(resolveRemoteFolderAttachmentPath(`kettu-host:${HOST_A}:/data/exp`, null)).toEqual({
+      ok: false,
+      reason: 'host_mismatch',
+    })
+    expect(resolveRemoteFolderAttachmentPath('   ', null)).toEqual({
+      ok: false,
+      reason: 'empty',
+    })
+  })
+})

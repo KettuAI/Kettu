@@ -1,8 +1,8 @@
-import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createDirectory, DRIVE_WAIT_MS, listDrives } from './path-completion'
+import { completePath, createDirectory, DRIVE_WAIT_MS, listDrives } from './path-completion'
 
 const folder = { isDirectory: () => true }
 const file = { isDirectory: () => false }
@@ -173,5 +173,51 @@ describe('createDirectory', () => {
         mkdir: async () => {},
       }),
     ).rejects.toMatchObject({ code: 'invalid_params' })
+  })
+})
+
+describe('completePath', () => {
+  const dirs: string[] = []
+
+  afterEach(async () => {
+    await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
+  })
+
+  it('lists folders and omits error on readable directories while expanding ~', async () => {
+    const home = await mkdtemp(path.join(os.tmpdir(), 'kettu-complete-'))
+    dirs.push(home)
+    await mkdir(path.join(home, 'alpha', '.git'), { recursive: true })
+    await mkdir(path.join(home, 'beta'), { recursive: true })
+    await writeFile(path.join(home, 'notes.txt'), 'hi')
+
+    const result = await completePath(`~${path.sep}`, process.platform, home)
+    expect(result.error).toBeUndefined()
+    expect(result.folder).toBe(path.resolve(home))
+    expect(result.entries).toEqual([
+      { name: 'alpha', kind: 'folder', executable: false, repo: true },
+      { name: 'beta', kind: 'folder', executable: false, repo: false },
+      expect.objectContaining({ name: 'notes.txt', kind: 'file' }),
+    ])
+  })
+
+  it('classifies permission-denied, missing, and unreadable directory errors', async () => {
+    for (const [code, expected] of [
+      ['EACCES', 'denied'],
+      ['EPERM', 'denied'],
+      ['ENOENT', 'missing'],
+      ['ENOTDIR', 'missing'],
+      ['EIO', 'unreadable'],
+    ] as const) {
+      const err = Object.assign(new Error(`${code}: failed`), { code })
+      const result = await completePath('/protected/', 'linux', '/home/dev', {
+        readdir: async () => {
+          throw err
+        },
+        stat: async () => ({ isDirectory: () => true, isFile: () => false }),
+      })
+      expect(result.folder).toBe('/protected')
+      expect(result.entries).toEqual([])
+      expect(result.error).toBe(expected)
+    }
   })
 })

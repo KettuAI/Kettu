@@ -510,6 +510,12 @@ export class AgentHost {
     (answer: PluginSyncBackendAnswer) => void
   >()
   private nextSyncBackendId = 1
+  /** Pending search index rebuild requests answered by host:storage-rebuild-search. */
+  private readonly rebuildSearchRequests = new Map<
+    number,
+    (result: { ok: boolean; error?: string }) => void
+  >()
+  private nextRebuildSearchId = 1
   /** 最近一次由 agent-host 同步上来的插件同步后端列表与权限快照。 */
   private pluginSyncBackends: PluginSyncBackendInfo[] = []
   private pluginPermissions: Record<string, string[]> = {}
@@ -833,6 +839,32 @@ export class AgentHost {
   /** 返回当前已启用插件声明的同步后端列表副本。 */
   listPluginSyncBackends(): PluginSyncBackendInfo[] {
     return this.pluginSyncBackends.map((item) => ({ ...item }))
+  }
+
+  /** Asks agent-host to rebuild and compact search.db online without modifying threads.db. */
+  rebuildSearchIndex(timeoutMs = 120_000): Promise<void> {
+    if (this.host.state !== 'ready') {
+      return Promise.reject(new Error('Agent host is not ready'))
+    }
+    const requestId = this.nextRebuildSearchId++
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.rebuildSearchRequests.delete(requestId)
+        reject(new Error(`Search index rebuild timed out after ${timeoutMs} ms`))
+      }, timeoutMs)
+      this.rebuildSearchRequests.set(requestId, (result) => {
+        clearTimeout(timer)
+        if (result.ok) resolve()
+        else reject(new Error(result.error ?? 'Failed to rebuild search index'))
+      })
+      if (!this.host.post({ type: 'host:storage-rebuild-search-request', requestId })) {
+        this.rebuildSearchRequests.get(requestId)?.({
+          ok: false,
+          error: 'Agent host is not ready',
+        })
+        this.rebuildSearchRequests.delete(requestId)
+      }
+    })
   }
 
   /** 返回当前已启用插件的权限与标题快照，供 remote-host 同步鉴权使用。 */
@@ -1674,6 +1706,13 @@ export class AgentHost {
         resolve(message.result ?? null)
         break
       }
+      case 'host:storage-rebuild-search': {
+        const resolve = this.rebuildSearchRequests.get(message.requestId)
+        if (!resolve) break
+        this.rebuildSearchRequests.delete(message.requestId)
+        resolve({ ok: message.ok, ...(message.error ? { error: message.error } : {}) })
+        break
+      }
       case 'host:granted':
         this.grants.answered(message.requestId)
         break
@@ -1777,7 +1816,17 @@ export class AgentHost {
 
   /** Runs a call on the session's page and posts its answer; a page that fails says why. */
   private browserCall(message: Extract<HostToMain, { type: 'host:browser-call' }>): void {
-    const { callId, sessionId, tool, args, projectPath, allowTab } = message
+    const {
+      callId,
+      sessionId,
+      tool,
+      args,
+      projectPath,
+      allowTab,
+      allowTarget,
+      allowUpload,
+      isolated,
+    } = message
     if (
       !Number.isSafeInteger(callId) ||
       typeof sessionId !== 'string' ||
@@ -1796,6 +1845,9 @@ export class AgentHost {
           args,
           projectPath: typeof projectPath === 'string' ? projectPath : '',
           ...(typeof allowTab === 'string' ? { allowTab } : {}),
+          ...(typeof allowTarget === 'string' ? { allowTarget } : {}),
+          ...(typeof allowUpload === 'string' ? { allowUpload } : {}),
+          ...(isolated === true ? { isolated: true } : {}),
         })
       : Promise.resolve({
           error: { code: 'no_page', message: 'This build drives no browser.' },
@@ -1863,6 +1915,10 @@ export class AgentHost {
       })
     }
     this.syncBackendRequests.clear()
+    for (const resolve of this.rebuildSearchRequests.values()) {
+      resolve({ ok: false, error: 'The agent host stopped before answering' })
+    }
+    this.rebuildSearchRequests.clear()
     const hadPluginState =
       this.pluginSyncBackends.length > 0 || Object.keys(this.pluginPermissions).length > 0
     this.pluginSyncBackends = []

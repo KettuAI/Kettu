@@ -48,7 +48,9 @@ import type { HostInboxStatus } from '@shared/remote/inbox'
 import type { UserForwardsStatus } from '@shared/remote/user-forwards'
 import {
   BROWSER_FIND_TEXT_MAX_CHARS,
+  DRAFT_BROWSER_SESSION_MAX_CHARS,
   isBrowserDevToolsMode,
+  isDraftBrowserSession,
   PANE_PAGE_SIZE_MODES,
   SESSION_BROWSER_ENGINES,
   type BrowserBounds,
@@ -80,6 +82,7 @@ import type { ReleaseNotesRangeRequestOptions, ReleaseNotesRequestOptions } from
 import { parseReportRequest, type PreparedReport } from '@shared/report'
 import { isHarnessId, type HarnessId } from '@shared/thread'
 import { isTraySwitch, isTraySwitchAction, isTrayTarget, isTrayWidgetList } from '@shared/tray'
+import { parseCleanableCategories } from '@shared/storage-cleanup'
 import type { Account } from './account'
 import type { AgentFolders } from './agent-folders'
 import type { AgentHost } from './agent-host'
@@ -98,7 +101,13 @@ import { defaultBrowser } from './default-browser'
 import { debugStatus, prepareRelaunch } from './debug-mode'
 import { Editors } from './editors'
 import { sendEvent } from './events'
-import { deviceIdArg, deviceName, pairingCode, runnableProgram } from './host-admin'
+import {
+  deviceIdArg,
+  deviceName,
+  pairingCode,
+  runnableProgram,
+  type AdminStorage,
+} from './host-admin'
 import { t } from './i18n'
 import { loginItemStatus } from './login-item'
 import { createLogger } from './log'
@@ -205,6 +214,7 @@ export interface IpcDeps {
   updater: Updater
   quit: QuitFlow
   reports: Reports
+  storage: AdminStorage
   island: Pick<IslandBridge, 'state' | 'retry'>
   nativePlugins: NativePluginIpcHost
   onPageVisibility?: (windowId: number, hidden: boolean) => void
@@ -364,14 +374,16 @@ const SESSION_ID_MAX_CHARS = 256
 const URL_MAX_CHARS = 8_192
 const BOUNDS_MAX = 100_000
 
+/** Whether `value` is a valid browser context id (persisted session id or draft browser key). */
+export function isValidBrowserSessionId(value: unknown): value is string {
+  if (typeof value !== 'string' || value.length === 0 || value.includes('\0')) return false
+  const max = isDraftBrowserSession(value) ? DRAFT_BROWSER_SESSION_MAX_CHARS : SESSION_ID_MAX_CHARS
+  return value.length <= max
+}
+
 /** A session a browser call is for: untrusted input from the renderer. */
 function sessionId(value: unknown): string {
-  if (
-    typeof value !== 'string' ||
-    value.length === 0 ||
-    value.length > SESSION_ID_MAX_CHARS ||
-    value.includes('\0')
-  ) {
+  if (!isValidBrowserSessionId(value)) {
     throw new Error(`A session id must be a string of 1 to ${SESSION_ID_MAX_CHARS} characters`)
   }
   return value
@@ -723,6 +735,7 @@ export function registerIpcHandlers({
   updater,
   quit,
   reports,
+  storage,
   island,
   nativePlugins,
   onPageVisibility,
@@ -966,6 +979,15 @@ export function registerIpcHandlers({
       throw new Error('Turn detailed records off before deleting them')
     }
     await clearVerboseRecords()
+  })
+
+  handle('storage:scan', 0, () => storage.scan())
+  handle('storage:clean', 1, (_, rawCategories) => {
+    const categories = parseCleanableCategories(rawCategories)
+    if (!categories) {
+      throw new Error('categories must be a non-empty list of cleanable storage categories')
+    }
+    return storage.clean(categories)
   })
 
   handle('debug:get', 0, () => debugStatus())
@@ -1641,6 +1663,20 @@ export function registerIpcHandlers({
     browserViews.controlRequest(sessionId(id), { type: 'hand-back' }),
   )
   handle('browser:release-takeover', 1, (_, id) => browserViews.releaseTakeover(sessionId(id)))
+  handle('browser:transfer', 3, (_, from, to, projectPath) => {
+    const source = sessionId(from)
+    const target = sessionId(to)
+    if (!isDraftBrowserSession(source)) {
+      throw new Error('"browser:transfer" source must be a draft browser key')
+    }
+    if (isDraftBrowserSession(target)) {
+      throw new Error('"browser:transfer" target must be a persisted session id')
+    }
+    const resolvedProject = projectPath === null ? null : projectPathArg(projectPath)
+    const movedBuiltIn = browserViews.transferSession(source, target, resolvedProject)
+    const movedExternal = externalBrowser.transferSession(source, target)
+    return movedBuiltIn || movedExternal
+  })
   handle('browser:answer-ask', 2, (_, id, outcome) => {
     if (!isControlOutcome(outcome)) throw new Error('An answer to a step must be done or skipped')
     browserViews.controlRequest(sessionId(id), { type: 'answer', outcome })
@@ -1766,12 +1802,13 @@ export function registerIpcHandlers({
     if (
       !Array.isArray(ids) ||
       ids.length > 100_000 ||
-      !ids.every((id) => typeof id === 'string' && id.length <= SESSION_ID_MAX_CHARS)
+      !ids.every((id) => isValidBrowserSessionId(id))
     ) {
       log.warn('Rejected "browser:sessions" with malformed ids')
       return
     }
     browserViews.setSessions(ids as string[])
+    externalBrowser.setSessions(ids as string[])
   })
 
   on('browser:active-session', (_event, active) => {
@@ -1785,9 +1822,7 @@ export function registerIpcHandlers({
     }
     const rec = active as Record<string, unknown>
     if (
-      typeof rec.sessionId !== 'string' ||
-      rec.sessionId.length === 0 ||
-      rec.sessionId.length > SESSION_ID_MAX_CHARS ||
+      !isValidBrowserSessionId(rec.sessionId) ||
       (rec.title !== null && typeof rec.title !== 'string') ||
       (rec.agentName !== null && typeof rec.agentName !== 'string') ||
       typeof rec.readOnly !== 'boolean'

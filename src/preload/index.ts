@@ -431,6 +431,10 @@ const api: KettuApi = {
     clearVerbose: () => invoke('diagnostics:clear-verbose'),
     recordActions: (actions) => send('diagnostics:actions', actions),
   },
+  storage: {
+    scan: () => invoke('storage:scan'),
+    clean: (categories) => invoke('storage:clean', categories),
+  },
   shell: {
     showDataFolder: () => invoke('shell:show-data-folder'),
     showItem: (path) => invoke('shell:show-item', path),
@@ -505,6 +509,7 @@ const api: KettuApi = {
     takeOver: (id) => invoke('browser:take-over', id),
     handBack: (id) => invoke('browser:hand-back', id),
     releaseTakeover: (id) => invoke('browser:release-takeover', id),
+    transfer: (from, to, projectPath = null) => invoke('browser:transfer', from, to, projectPath),
     answerAsk: (id, outcome) => invoke('browser:answer-ask', id, outcome),
     answerOrigin: (id, requestId, decision) =>
       invoke('browser:answer-origin', id, requestId, decision),

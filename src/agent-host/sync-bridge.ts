@@ -3,6 +3,7 @@
 // optional.routines、optional.providers），保证内存态、磁盘落盘与渲染层广播实时一致，
 // 且任一子模块异常时优雅降级，绝不拖垮其他已就绪域。
 
+import { createHash } from 'node:crypto'
 import type { Project } from '@shared/agent-host'
 import type {
   HostSyncAppliedCustomSkill,
@@ -54,6 +55,65 @@ export interface AgentHostSyncBridgeDeps {
   /** 插件变更后等待脚本宿主就绪，确保界面状态实时一致。 */
   onPluginsChanged?: () => Promise<void> | void
   log?: (level: 'info' | 'warn' | 'error', message: string) => void
+}
+
+const LEGACY_SAFE_ASCII_PROJECT_KEY_RE = /^[a-z0-9._-]+$/
+const HAS_ASCII_ALNUM_RE = /[a-z0-9]/
+// `project:<key>:<memoryId>` 经 `encodeSyncItemId` 编码后需保持 ≤128 字符可逆 `_e1_`：
+// `_e1_`(4) + `project_3a`(10) + encoded(key) + `_3a`(3) + maxMemoryId(64) <= 128 => encoded(key) <= 47
+const MAX_LEGACY_PROJECT_KEY_ENCODED_LEN = 47
+const MAX_HASHED_PROJECT_PREFIX_LEN = 24
+const PROJECT_KEY_HASH_HEX_LEN = 12
+
+/** 将项目目录名或项目名规范化为跨平台一致的比较键（NFC + trim + lower）。 */
+export function normalizePortableProjectLabel(raw: string): string {
+  return raw.normalize('NFC').trim().toLowerCase()
+}
+
+function encodedSyncSegmentLength(asciiSafe: string): number {
+  let len = asciiSafe.length
+  for (let i = 0; i < asciiSafe.length; i++) {
+    if (asciiSafe.charCodeAt(i) === 0x5f) len += 1
+  }
+  return len
+}
+
+function isLegacySafeAsciiProjectKey(normalized: string): boolean {
+  return (
+    normalized.length > 0 &&
+    LEGACY_SAFE_ASCII_PROJECT_KEY_RE.test(normalized) &&
+    HAS_ASCII_ALNUM_RE.test(normalized) &&
+    normalized !== '.' &&
+    normalized !== '..' &&
+    !normalized.includes('..') &&
+    encodedSyncSegmentLength(normalized) <= MAX_LEGACY_PROJECT_KEY_ENCODED_LEN
+  )
+}
+
+/**
+ * 基于规范化原始目录名/项目名（NFC + trim + lower）生成跨设备稳定、无碰撞、
+ * 且严格契合 `isValidSyncItemId` 与可逆 `_e1_` 边界规范的 `projectKey`：
+ * - 既有纯安全 ASCII 短键（如 `kettu`、`my-app`、`.github`）原样保留，兼容历史同步对象；
+ * - 含非 ASCII/Unicode、空格、符号、`..` 或超长的名称生成 `<可读 ASCII 前缀>-<12 位 SHA-256>`
+ *   （无可读 ASCII 字符时回落为 `p-<12 位 SHA-256>`）。
+ */
+export function portableProjectKeyForLabel(rawLabel: string): string {
+  const normalized = normalizePortableProjectLabel(rawLabel)
+  if (!normalized) return ''
+  if (isLegacySafeAsciiProjectKey(normalized)) {
+    return normalized
+  }
+  const hash = createHash('sha256')
+    .update(normalized, 'utf8')
+    .digest('hex')
+    .slice(0, PROJECT_KEY_HASH_HEX_LEN)
+  const prefix = normalized
+    .replace(/[^a-z0-9-]+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, MAX_HASHED_PROJECT_PREFIX_LEN)
+    .replace(/-+$/g, '')
+  return `${prefix || 'p'}-${hash}`
 }
 
 function errorMessage(error: unknown): string {
@@ -131,6 +191,11 @@ export class AgentHostSyncBridge {
         const openProjects = this.deps.listProjects().filter((p) => p.archivedAt == null)
         for (const project of openProjects) {
           const projectKey = this.portableProjectKey(project)
+          if (!projectKey) continue
+          const originalFolderName = folderName(project.path, process.platform)
+            .normalize('NFC')
+            .trim()
+          const originalProjectName = project.name.normalize('NFC').trim()
           const projEntries = await this.deps.memory.list({
             layer: 'project',
             project: project.path,
@@ -141,6 +206,8 @@ export class AgentHostSyncBridge {
               layer: 'project',
               id: entry.id,
               projectKey,
+              ...(originalProjectName ? { projectName: originalProjectName } : {}),
+              ...(originalFolderName ? { folderName: originalFolderName } : {}),
               title: entry.title,
               description: entry.description,
               body: entry.body,
@@ -185,10 +252,14 @@ export class AgentHostSyncBridge {
         const key = this.portableProjectKey(project)
         if (!key || seenKeys.has(key)) continue
         seenKeys.add(key)
+        const originalFolderName = folderName(project.path, process.platform)
+          .normalize('NFC')
+          .trim()
         projectMetas.push({
           kind: 'project_meta',
           key,
           name: project.name,
+          ...(originalFolderName ? { folderName: originalFolderName } : {}),
           ...(project.icon !== undefined ? { icon: project.icon } : {}),
           ...(project.scripts && project.scripts.length > 0 ? { scripts: project.scripts } : {}),
           ...(project.pinnedAt !== undefined ? { pinnedAt: project.pinnedAt } : {}),
@@ -394,8 +465,11 @@ export class AgentHostSyncBridge {
     // 7. 跨机项目元数据（名称/图标/脚本/置顶）应用到本机同名项目
     if (this.deps.applyProjectMeta) {
       for (const meta of request.projectMetaUpserts ?? []) {
-        const matchedPath =
-          this.matchLocalProjectByName(meta.key) ?? this.matchLocalProjectByName(meta.name)
+        const matchedPath = this.matchLocalProject({
+          folderName: meta.folderName,
+          projectName: meta.name,
+          projectKey: meta.key,
+        })
         if (!matchedPath) continue
         try {
           await this.deps.applyProjectMeta(matchedPath, {
@@ -416,13 +490,17 @@ export class AgentHostSyncBridge {
   }
 
   private portableProjectKey(project: Pick<Project, 'path' | 'name'>): string {
-    const base = folderName(project.path, process.platform).trim() || project.name.trim()
-    return base.toLowerCase().replace(/[^a-z0-9._-]+/g, '-')
+    const base =
+      folderName(project.path, process.platform).normalize('NFC').trim() ||
+      project.name.normalize('NFC').trim()
+    return portableProjectKeyForLabel(base)
   }
 
   private resolveMemoryScope(ref: {
     layer: 'global' | 'project' | 'bot'
     projectKey?: string | null
+    projectName?: string | null
+    folderName?: string | null
     botId?: string | null
   }):
     | { layer: 'global' }
@@ -433,21 +511,97 @@ export class AgentHostSyncBridge {
     if (ref.layer === 'bot') {
       return ref.botId ? { layer: 'bot', botId: ref.botId } : null
     }
-    if (!ref.projectKey) return null
-    const matchedPath = this.matchLocalProjectByName(ref.projectKey)
+    const matchedPath = this.matchLocalProject({
+      folderName: ref.folderName,
+      projectName: ref.projectName,
+      projectKey: ref.projectKey,
+    })
     return matchedPath ? { layer: 'project', project: matchedPath } : null
   }
 
-  /** 根据跨机项目名匹配本机已打开的同名未归档项目路径；若未命中则返回 null 留空待本机绑定。 */
+  /**
+   * 解析跨机项目引用：优先按原始目录基名与原始项目名（NFC + trim + lower）精确比对，
+   * 未命中时再按同一 `portableProjectKey()` 规则兜底匹配（兼容仅含 Key 的删除墓碑与历史载荷）。
+   */
+  private matchLocalProject(ref: {
+    folderName?: string | null
+    projectName?: string | null
+    projectKey?: string | null
+  }): string | null {
+    const openProjects = this.deps.listProjects().filter((project) => project.archivedAt == null)
+    if (openProjects.length === 0) return null
+
+    const normalizedFolder = ref.folderName ? normalizePortableProjectLabel(ref.folderName) : ''
+    const normalizedName = ref.projectName ? normalizePortableProjectLabel(ref.projectName) : ''
+    const normalizedKey = ref.projectKey ? normalizePortableProjectLabel(ref.projectKey) : ''
+
+    if (normalizedFolder) {
+      const byFolder = openProjects.find(
+        (project) =>
+          normalizePortableProjectLabel(folderName(project.path, process.platform)) ===
+          normalizedFolder,
+      )
+      if (byFolder) return byFolder.path
+    }
+
+    if (normalizedKey) {
+      const byKey = openProjects.find(
+        (project) =>
+          normalizePortableProjectLabel(folderName(project.path, process.platform)) ===
+            normalizedKey || this.portableProjectKey(project) === normalizedKey,
+      )
+      if (byKey) return byKey.path
+    }
+
+    if (normalizedName) {
+      const byName = openProjects.find(
+        (project) => normalizePortableProjectLabel(project.name) === normalizedName,
+      )
+      if (byName) return byName.path
+    }
+
+    for (const candidate of [normalizedFolder, normalizedName, normalizedKey]) {
+      if (!candidate) continue
+      const cross = openProjects.find(
+        (project) =>
+          normalizePortableProjectLabel(project.name) === candidate ||
+          normalizePortableProjectLabel(folderName(project.path, process.platform)) === candidate,
+      )
+      if (cross) return cross.path
+    }
+
+    for (const candidate of [normalizedKey, normalizedFolder, normalizedName]) {
+      if (!candidate) continue
+      const matched = this.matchLocalProjectByName(candidate)
+      if (matched) return matched
+    }
+
+    return null
+  }
+
+  /** 根据跨机项目名或 portableProjectKey 匹配本机已打开的同名未归档项目路径；若未命中则返回 null 留空待本机绑定。 */
   private matchLocalProjectByName(projectName: string): string | null {
-    const target = projectName.trim().toLowerCase()
+    const target = normalizePortableProjectLabel(projectName)
     if (!target) return null
     const openProjects = this.deps.listProjects().filter((project) => project.archivedAt == null)
     const exact = openProjects.find(
       (project) =>
-        project.name.trim().toLowerCase() === target ||
-        folderName(project.path, process.platform).trim().toLowerCase() === target,
+        normalizePortableProjectLabel(project.name) === target ||
+        normalizePortableProjectLabel(folderName(project.path, process.platform)) === target,
     )
-    return exact?.path ?? null
+    if (exact) return exact.path
+
+    const targetKey = portableProjectKeyForLabel(target)
+    const byKey = openProjects.find((project) => {
+      const key = this.portableProjectKey(project)
+      return key.length > 0 && (key === target || key === targetKey)
+    })
+    if (byKey) return byKey.path
+
+    const byNameKey = openProjects.find((project) => {
+      const nameKey = portableProjectKeyForLabel(project.name)
+      return nameKey.length > 0 && (nameKey === target || nameKey === targetKey)
+    })
+    return byNameKey?.path ?? null
   }
 }

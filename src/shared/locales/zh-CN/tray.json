@@ -215,6 +215,7 @@
     "tool_calls": "工具调用",
     "tokens": "Token 用量",
     "usage": "用量",
+    "unlimited": "无限制",
     "scoped": "{{window}} · {{scope}}"
   },
   "duration": {

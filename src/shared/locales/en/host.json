@@ -27,6 +27,7 @@
       "subagent": "Subagents have no side chat",
       "archived": "Restore the session to ask beside it",
       "busy": "The last side question is still being answered",
+      "queueFull": "At most {{max}} side questions can be queued at once",
       "pickAgent": "{{agent}} cannot answer side questions; pick an agent to answer them",
       "cannotAnswer": "{{agent}} cannot answer side questions for another session",
       "noAnswer": "{{agent}} gave no answer to this question"
@@ -53,6 +54,7 @@
     "cannotList": "{{agent}} cannot list its sessions",
     "notInAgent": "{{agent}} has no such session for this folder. It may have been deleted.",
     "configBetweenTurns": "{{option}} changes between turns",
+    "providerHandoffWhileRunning": "Switching across protocols or between official login and a model provider requires handing off to a new native session. Wait for the current turn to finish or start a new session.",
     "ultracodeDescription": "Workflows for big tasks",
     "fastDescription": "Faster output, uses more",
     "promptTooLarge": "The message is over 20 MB with its attachments. Remove some to send.",
@@ -61,7 +63,8 @@
     "attachmentUnreadable": "Kettu can't read {{name}}.",
     "attachmentDenied": "Kettu isn't allowed to read {{name}}.",
     "otherConfigFolder": "This session was started with the configuration folder {{path}}, which its agent no longer uses, so it cannot continue here.",
-    "topLevelOnly": "Only a top-level session can be pinned or archived",
+    "topLevelOnly": "Only a top-level session can be pinned",
+    "cannotArchive": "This session cannot be archived on its own",
     "archived": "This session is archived",
     "projectArchived": "This session's project is archived",
     "worktreeGone": "This session's worktree and its branch were removed, so it can't continue.",
@@ -79,6 +82,7 @@
       "noCancel": "The agent does not allow cancelling this subagent",
       "noConfig": "A subagent session cannot be configured",
       "closesWithParent": "A subagent session closes with its parent",
+      "archivedWithParent": "A subagent session is archived with its parent",
       "deletedWithParent": "A subagent session is deleted with its parent",
       "failed": "The subagent failed"
     },
@@ -232,6 +236,15 @@
       "compacting": "Context window reached its limit. Compacting context before continuing…"
     },
     "turnFailed": "The turn failed",
+    "limitAutoSwitched": {
+      "title": "Switched to {{to}} automatically",
+      "description": "{{from}} reached its {{limit}} limit; automatically handed off to {{to}} on the same model ({{model}}).",
+      "descriptionNoLimit": "{{from}} reached a plan limit; automatically handed off to {{to}} on the same model ({{model}})."
+    },
+    "pendingModelSwitchFailed": {
+      "title": "Could not switch to the queued model",
+      "description": "{{detail}}. Queued messages have been paused so they do not run on the previous model."
+    },
     "archivedByAgent": "{{agent}} archived this session",
     "notArchivedByAgent": {
       "title": "{{agent}} did not archive this session",
@@ -329,6 +342,9 @@
     "deviceAccess": "Wants to use {{device}}",
     "terminalAccess": "Wants to use your terminal {{terminal}}",
     "tabAccess": "Wants to use your tab {{tab}}",
+    "browserTargetAccess": "Wants to switch to {{target}}",
+    "browserUploadAccess_one": "Wants to upload {{count}} file to {{site}}",
+    "browserUploadAccess_other": "Wants to upload {{count}} files to {{site}}",
     "terminalRename": "Wants to rename your terminal {{terminal}} to {{name}}",
     "computerApp": "Wants to use {{app}}",
     "computerSetup": "Wants to use your computer",
@@ -430,6 +446,7 @@
     "tool_calls": "Tool calls",
     "tokens": "Tokens",
     "usage": "Usage",
+    "unlimited": "Unlimited",
     "scoped": "{{window}} · {{scope}}"
   },
   "planWindowInText": {
@@ -441,6 +458,9 @@
     "minutes": "{{count}}-minute",
     "hours": "{{count}}-hour",
     "days": "{{count}}-day",
+    "budget": "monthly budget",
+    "usage": "usage",
+    "unlimited": "unlimited",
     "scoped": "{{scope}} {{window}}"
   },
   "agent": {
@@ -455,6 +475,8 @@
     "closeSessionsFirst": "Close the sessions that use {{agent}} first",
     "stillRunning": "{{agent}} did not stop and is still running; try again once it has exited",
     "noLogout": "{{agent}} does not support signing out",
+    "noClearCredentials": "{{agent}} does not support clearing local credentials from Kettu",
+    "credentialsNotExpired": "{{agent}}'s credentials are not marked as expired",
     "agyIsolationTooOld": "Google Antigravity {{version}} is too old for isolated multi-account sign-in (requires agy {{minVersion}} or newer). Update agy to prevent cross-account token sharing.",
     "agyOnly": "{{agent}} is not a Google Antigravity agent",
     "keyInSettings": "{{method}} is set on {{agent}}'s page in Settings › Agents",
@@ -1623,6 +1645,7 @@
     "listingProblem": "The workflow has a problem, so nothing was installed: {{problem}}",
     "cardNotFound": "This card is no longer there",
     "cardAnswered": "This card was already answered",
+    "cardInvalidated": "This workflow suggestion has been invalidated and can no longer be started",
     "cardBusy": "Start is already under way",
     "connectFirst": "Connect {{name}} first",
     "listingChanged": "The Marketplace's version is not the one the card showed. Ask the agent for the card again.",
@@ -1638,6 +1661,8 @@
     "notPerson": "This step waits for no answer",
     "noOutcome": "{{step}} has no outcome “{{outcome}}”",
     "ended": "The task has ended",
+    "pausedByBreaker": "This task is paused by its global circuit breaker. Extend its limit or cancel it first.",
+    "notPausedByBreaker": "This task is not paused by a circuit breaker",
     "nothingToRetry": "This step waits for nothing to retry",
     "stillRunning": "Cancel the task before deleting it",
     "noteEmpty": "A note needs text",
@@ -1649,6 +1674,16 @@
     "dropped": "{{title}} ended without being done",
     "cancelled": "{{title}} was cancelled",
     "endedBody": "{{workflow}} · {{steps}} steps",
+    "liveReviewing": "Waiting for review",
+    "livePerson": "Waiting for your answer",
+    "liveAwaitingUser": "Waiting for your reply",
+    "liveAsking": "Waiting for approval",
+    "liveBlocked": "Needs attention",
+    "liveCircuitBreaker": "Paused by circuit breaker",
+    "liveLimit": "Waiting on plan limit",
+    "liveRemote": "Running on {{host}}",
+    "liveStuck": "{{step}} failed",
+    "liveMergeFailed": "Branch merge conflict",
     "notWritten": "Only a task that ended done on a workflow its agent wrote for it can keep or publish that workflow",
     "noOrigin": "The conversation this task started from is gone",
     "noCommit": "The branch to work from has no commit"
@@ -1988,7 +2023,9 @@
   },
   "attachment": {
     "notText": "{{name}} is not UTF-8 text",
-    "grantExpired": "Kettu can no longer read this file. Add it again."
+    "grantExpired": "Kettu can no longer read this file. Add it again.",
+    "folderMissing": "Folder {{name}} does not exist.",
+    "notFolder": "{{name}} is not a folder."
   },
   "light": {
     "noModel": "it no longer offers the model {{model}}",

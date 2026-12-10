@@ -9,6 +9,7 @@ import type { PublishPlan } from '@shared/agent-host'
 import { CONTROL_WAIT_MS } from '@shared/control'
 import {
   LISTING_NOTES_CHARS,
+  PUBLISH_LIMITS,
   VERSION,
   nextPatch,
   reviewVersions,
@@ -32,6 +33,7 @@ import {
   type PublishOrigin,
   type PublishResult,
   type PublishVisibility,
+  type VersionFinding,
 } from '@shared/market-publish'
 import type { Platform } from '@shared/platform'
 import type { PluginConverted } from '@shared/plugin-convert'
@@ -44,7 +46,7 @@ import { pathKey } from '../paths'
 import { writeFileAtomic } from '../storage'
 import { parseWorkflow } from '../workflow/format'
 import { sameFlow } from '../workflow/graph'
-import { forAgent, problem, problemOf, problemWith } from './localized-error'
+import { forAgent, problemOf, problemWith } from './localized-error'
 import type { PluginConverter } from './plugin-conversions'
 import { checkFolder, type CheckedFile, type FolderCheck, type IconNote } from './publish-check'
 import type { NewDraft, PublishedVersion } from './publish-drafts'
@@ -54,14 +56,20 @@ export const MARKET_CONVERT = 'marketplace_convert'
 export const MARKET_PUBLISH = 'marketplace_publish'
 export const MARKET_MINE = 'marketplace_mine'
 export const MARKET_UNLIST = 'marketplace_unlist'
+export const MARKET_DELETE = 'marketplace_delete'
 /**
- * They run without the agent's own permission prompt: check and mine only read, and publish and
- * unlist wait for the user in Kettu's card, so the card is the only ask. Convert writes a folder,
- * so it keeps the agent's own prompt.
+ * They run without the agent's own permission prompt: check and mine only read, and publish,
+ * unlist and delete wait for the user in Kettu's card, so the card is the only ask. Convert writes
+ * a folder, so it keeps the agent's own prompt.
  */
-export const MARKET_AUTO_ALLOW = [MARKET_CHECK, MARKET_MINE, MARKET_PUBLISH, MARKET_UNLIST]
+export const MARKET_AUTO_ALLOW = [
+  MARKET_CHECK,
+  MARKET_MINE,
+  MARKET_PUBLISH,
+  MARKET_UNLIST,
+  MARKET_DELETE,
+]
 
-const OFFICIAL_HANDLE = 'kettu-labs'
 const PATH_CHARS = 4096
 const LISTING_REF_CHARS = 80
 const TASK_ID_CHARS = 64
@@ -106,8 +114,9 @@ export const MARKET_TOOLS: Tool[] = [
       'plugin with plugin.json), its name, description and version, the files that would ' +
       'upload and their size, what an install adds and runs (for a workflow, its steps, those ' +
       'that wait for the user and the MCP servers and Skills they name; for a plugin, its ' +
-      'skills, servers, commands, roles and workflows, and the permissions of its script, which ' +
-      'only Kettu’s own publisher may publish, and whether the Marketplace shows its icon, ' +
+      'skills, servers, commands, roles and workflows, and the permissions of its script (private ' +
+      'packages go live for the user right away once safety checks pass, while public script or ' +
+      'high-risk plugins go to manual review), and whether the Marketplace shows its icon, ' +
       'assets/icon.png, .webp or .jpg, square, 256 to 1024 px and at most 512 KB, which never ' +
       'keeps it from being published), whether the user published it before, and ' +
       'every problem that keeps it from being published, such as a missing field, a ' +
@@ -213,7 +222,7 @@ export const MARKET_TOOLS: Tool[] = [
       'Lists what the user published to the Kettu Marketplace: each listing’s name, kind, who ' +
       'can see it, versions, installs and whether it was taken down, and the drafts waiting to ' +
       'be published. A version is live, withdrawn, held for review (stored, not listed until it ' +
-      'is reviewed) or not approved, with the reason it gave.',
+      'is reviewed, with the matched rules and files) or not approved, with the reason it gave.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
   },
@@ -221,12 +230,12 @@ export const MARKET_TOOLS: Tool[] = [
     name: MARKET_UNLIST,
     title: 'Unlist from the Kettu Marketplace',
     description:
-      'Takes a listing the user published out of the Kettu Marketplace: it is no longer listed ' +
-      'and gets no new installs, while people who have it keep it and its updates. The user ' +
-      'confirms it in a card in this session, which waits up to 10 minutes. This call returns ' +
-      'within a minute: if it says the user has not answered yet, call it again with the same ' +
-      'listing, which shows no second card and returns what became of this one, even when they ' +
-      'answered between calls.',
+      'Takes a public listing the user published out of the Kettu Marketplace: it is no longer ' +
+      'listed and gets no new installs, while people who have it keep it and its updates. For a ' +
+      'private listing, use marketplace_delete instead. The user confirms it in a card in this ' +
+      'session, which waits up to 10 minutes. This call returns within a minute: if it says the ' +
+      'user has not answered yet, call it again with the same listing, which shows no second card ' +
+      'and returns what became of this one, even when they answered between calls.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -235,6 +244,32 @@ export const MARKET_TOOLS: Tool[] = [
           minLength: 1,
           maxLength: LISTING_REF_CHARS,
           description: 'The listing’s id, or its name as @publisher/slug, from marketplace_mine.',
+        },
+      },
+      required: ['listing'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
+  },
+  {
+    name: MARKET_DELETE,
+    title: 'Delete a private Marketplace listing',
+    description:
+      'Permanently deletes a private (visibility: private) listing the user published to the ' +
+      'Kettu Marketplace and frees its cloud storage. Only private listings can be deleted with ' +
+      'this tool; for a public listing, use marketplace_unlist instead. The user confirms it in a ' +
+      'card in this session, which waits up to 10 minutes. This call returns within a minute: if ' +
+      'it says the user has not answered yet, call it again with the same listing, which shows no ' +
+      'second card and returns what became of this one, even when they answered between calls.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        listing: {
+          type: 'string',
+          minLength: 1,
+          maxLength: LISTING_REF_CHARS,
+          description:
+            'The private listing’s id, or its name as @publisher/slug, from marketplace_mine.',
         },
       },
       required: ['listing'],
@@ -315,7 +350,7 @@ export interface MarketToolsDeps {
  * left to take it is told to the session.
  */
 interface CardJob {
-  action: 'publish' | 'unlist'
+  action: 'publish' | 'unlist' | 'delete'
   /** What a call names it by: a publish's folder key, an unlisting's listing id and names. */
   refs: string[]
   /** The item's name, as a call that returns before the answer says it. */
@@ -498,14 +533,6 @@ function listingName(listing: Pick<MineListing, 'handle' | 'slug'>): string {
   return `@${listing.handle}/${listing.slug}`
 }
 
-/**
- * Whether the account publishes as Kettu's own publisher, which a plugin's script needs: one of its
- * listings is official, or its name is the one Kettu's workflows are published under.
- */
-function officialPublisher(mine: MarketMine): boolean {
-  return mine.publisher?.handle === OFFICIAL_HANDLE || mine.listings.some((l) => l.official)
-}
-
 const KIND_NAMES = {
   skill: 'skill',
   workflow: 'workflow',
@@ -570,6 +597,8 @@ export class MarketTools {
           return await this.mine()
         case MARKET_UNLIST:
           return await this.unlist(caller, input, deadline)
+        case MARKET_DELETE:
+          return await this.deletePrivate(caller, input, deadline)
         default:
           throw new Error(`Unknown tool ${name}`)
       }
@@ -817,9 +846,6 @@ export class MarketTools {
         )
       }
     }
-    if (check.plugin?.script && mine && !officialPublisher(mine)) {
-      problems.push(problem(check.manifest ?? undefined, 'marketPublish.check.scriptNotAllowed'))
-    }
     const taken = listing?.versions.map((v) => v.version) ?? []
     if (soft && wanted !== null && taken.includes(wanted)) wanted = null
     let version: string | null = check.version
@@ -883,8 +909,11 @@ export class MarketTools {
       const kind = KIND_NAMES[check.kind]
       lines.push(
         `${problems.length === 0 ? 'Ready to publish' : 'Not ready to publish'}: the ${kind} ` +
-          `"${check.name}" (${check.slug}) ${plan.version ?? ''}, ${check.files.length} files, ` +
-          `${sizeText(check.bytes)}, from ${plan.folder}.`.replace(' ,', ','),
+          `"${check.name}" (${check.slug}) ${plan.version ?? ''}, ${check.files.length}/${PUBLISH_LIMITS.files} files, ` +
+          `${sizeText(check.bytes)} / ${sizeText(PUBLISH_LIMITS.bytes)}, from ${plan.folder}.`.replace(
+            ' ,',
+            ',',
+          ),
       )
       if (check.kind === 'workflow') lines.push(...workflowLines(check.adds))
       if (check.plugin) lines.push(...pluginLines(check.plugin))
@@ -922,6 +951,7 @@ export class MarketTools {
         current: listing?.current ?? null,
         files: check.files.length,
         bytes: check.bytes,
+        limits: { files: PUBLISH_LIMITS.files, bytes: PUBLISH_LIMITS.bytes },
         adds: check.adds,
         runs: check.runs,
         ...(check.plugin
@@ -1067,6 +1097,9 @@ export class MarketTools {
           ? 'only for the user’s own computers'
           : 'unlisted, for the people who have it'
     if (published.held !== undefined) {
+      const heldVersion = published.versions.find((v) => v.version === published.held) ?? null
+      const holdReason = published.holdReason ?? heldVersion?.holdReason
+      const findings = heldVersion?.findings ?? []
       const stays = published.current
         ? `${published.current} stays listed`
         : 'Nothing of it is listed yet'
@@ -1076,20 +1109,27 @@ export class MarketTools {
         handle: published.handle,
         version: published.held,
         held: true,
+        ...(holdReason ? { holdReason } : {}),
+        ...(findings.length > 0 ? { findings } : {}),
       })
+      const heldLines = [
+        `Not published yet: ${listingName(published)} ${published.held} is held for review ` +
+          `before it lists, and ${stays}. Tell the user it waits for review; Marketplace › ` +
+          'Published shows where it stands. Do not publish it again.',
+      ]
+      if (findings.length > 0) {
+        heldLines.push(
+          'Review findings:',
+          ...findings.map((finding) => `  - ${findingLine(finding)}`),
+        )
+      }
       return {
-        content: [
-          {
-            type: 'text',
-            text:
-              `Not published yet: ${listingName(published)} ${published.held} is held for review ` +
-              `before it lists, and ${stays}. Tell the user it waits for review; Marketplace › ` +
-              'Published shows where it stands. Do not publish it again.',
-          },
-        ],
+        content: [{ type: 'text', text: heldLines.join('\n') }],
         structuredContent: {
           published: false,
           held: true,
+          ...(holdReason ? { holdReason } : {}),
+          ...(findings.length > 0 ? { findings } : {}),
           listing: listingName(published),
           id: published.id,
           version: published.held,
@@ -1356,6 +1396,8 @@ export class MarketTools {
         version: v.version,
         status: v.status,
         publishedAt: v.publishedAt,
+        ...(v.holdReason ? { holdReason: v.holdReason } : {}),
+        ...(v.findings?.length ? { findings: v.findings } : {}),
         ...(v.refusal ? { refusal: v.refusal } : {}),
       })),
       installs: { total: listing.installs.total, week: listing.installs.week },
@@ -1364,10 +1406,11 @@ export class MarketTools {
     const lines =
       listings.length === 0
         ? ['The user has published nothing to the Kettu Marketplace yet.']
-        : listings.map(
-            (l, i) =>
-              `${l.listing} (${l.id}): ${l.name}, ${l.kind}, ${l.visibility}, version ${l.current ?? 'none live'}, ${l.installs.total} installs${l.takenDown ? ', taken down' : ''}${reviewText(mine.listings[i]!)}`,
-          )
+        : listings.flatMap((l, i) => {
+            const raw = mine.listings[i]!
+            const head = `${l.listing} (${l.id}): ${l.name}, ${l.kind}, ${l.visibility}, version ${l.current ?? 'none live'}, ${l.installs.total} installs${l.takenDown ? ', taken down' : ''}${reviewText(raw)}`
+            return [head, ...findingSummaryLines(raw)]
+          })
     if (drafts.length > 0) {
       lines.push(
         'Drafts not published yet:',
@@ -1414,6 +1457,12 @@ export class MarketTools {
     if (opened) return this.follow(caller.sessionId, opened, deadline)
     if (listing.visibility === 'unlisted') {
       throw new Refusal('refused', `${listingName(listing)} is unlisted already.`)
+    }
+    if (listing.visibility === 'private') {
+      throw new Refusal(
+        'refused',
+        `${listingName(listing)} is private, not listed publicly. Use marketplace_delete to delete a private listing.`,
+      )
     }
     const asked = this.deps.ask(caller.sessionId, {
       action: 'unlist',
@@ -1498,6 +1547,119 @@ export class MarketTools {
     }
   }
 
+  /** Deletes a private listing once the user confirms in the session's card. */
+  private async deletePrivate(
+    caller: Caller,
+    input: unknown,
+    deadline: number,
+  ): Promise<CallToolResult> {
+    const o = fields(input, ['listing'])
+    const ref = text(o, 'listing', LISTING_REF_CHARS, true)!
+    const waiting = this.jobOf(caller.sessionId, 'delete', ref)
+    if (waiting) return this.follow(caller.sessionId, waiting, deadline)
+    const mine = await this.deps.call({ kind: 'mine' })
+    const listing =
+      mine.listings.find(
+        (l) => l.id === ref || listingName(l) === ref || `${l.handle}/${l.slug}` === ref,
+      ) ?? null
+    if (!listing) {
+      throw new Refusal(
+        'not_found',
+        `The user has no listing ${ref}. Call marketplace_mine for them.`,
+      )
+    }
+    const opened = this.jobOf(caller.sessionId, 'delete', listing.id)
+    if (opened) return this.follow(caller.sessionId, opened, deadline)
+    if (listing.visibility !== 'private') {
+      throw new Refusal(
+        'refused',
+        `Only private listings can be deleted with marketplace_delete (${listingName(listing)} is ${listing.visibility}). Use marketplace_unlist to remove a public listing from the catalog, or delete it in Marketplace › Published.`,
+      )
+    }
+    const asked = this.deps.ask(caller.sessionId, {
+      action: 'delete',
+      item: {
+        name: listing.name,
+        slug: listing.slug,
+        kind: listing.kind,
+        harness: listing.harness ?? null,
+        description: listing.description,
+      },
+      listingId: listing.id,
+      version: null,
+      previous: listing.current,
+      installs: listing.installs.total,
+      visibility: listing.visibility,
+      notes: null,
+      adds: [],
+      runs: [],
+      manifest: null,
+      folder: '',
+      files: [],
+      bytes: 0,
+      changes: null,
+      publisher: null,
+    })
+    if (!asked) throw new Refusal('not_found', 'This session is not open, so it shows no card.')
+    const refs = [listing.id, listingName(listing), `${listing.handle}/${listing.slug}`]
+    const job = this.open(
+      caller.sessionId,
+      'delete',
+      refs,
+      listingName(listing),
+      asked.answer,
+      (answer) => this.deleteAnswered(caller, listing, asked.entryId, answer),
+    )
+    return this.follow(caller.sessionId, job, deadline)
+  }
+
+  /** Deletes the private listing the user confirmed. */
+  private async deleteAnswered(
+    caller: Caller,
+    listing: MineListing,
+    entryId: string,
+    answer: MarketAnswer,
+  ): Promise<CallToolResult> {
+    if (answer.decision !== 'confirm') {
+      return {
+        content: [
+          {
+            type: 'text',
+            text:
+              answer.decision === 'later'
+                ? `The user chose Not now; ${listingName(listing)} was not deleted.`
+                : `The user did not answer; ${listingName(listing)} was not deleted.`,
+          },
+        ],
+        structuredContent: { deleted: false },
+      }
+    }
+    try {
+      await this.deps.call({ kind: 'delete', id: listing.id })
+    } catch (error) {
+      if (!(error instanceof MarketCallError)) throw error
+      const message = serviceText(error.failure)
+      this.deps.settle(caller.sessionId, entryId, {
+        kind: 'failed',
+        message: userText(error.failure),
+        problems: [],
+      })
+      throw new Refusal('refused', `The Kettu Marketplace did not delete it: ${message}`)
+    }
+    await this.deps.drafts.forget(listing.id)
+    this.deps.settle(caller.sessionId, entryId, { kind: 'deleted' })
+    this.deps.changed()
+    return {
+      content: [
+        {
+          type: 'text',
+          text: `Deleted private listing ${listingName(listing)} and freed its cloud storage.`,
+        },
+      ],
+      structuredContent: { deleted: true, listing: listingName(listing), id: listing.id },
+    }
+  }
+
   private jobOf(sessionId: string, action: CardJob['action'], ref: string): CardJob | null {
     return (
       this.jobs.get(sessionId)?.find((job) => job.action === action && job.refs.includes(ref)) ??
@@ -1553,7 +1715,8 @@ export class MarketTools {
     if (job.told || job.came === null) return
     job.told = true
     if (job.ended) return this.done(sessionId, job)
-    const card = job.action === 'publish' ? 'publish' : 'unlist'
+    const card =
+      job.action === 'publish' ? 'publish' : job.action === 'delete' ? 'delete' : 'unlist'
     this.deps.tell(
       sessionId,
       `What became of the card to ${card} ${job.name}, which an earlier turn of yours opened: ` +
@@ -1599,16 +1762,23 @@ function resultText(result: CallToolResult): string {
 /** A call that returns before the card's outcome, for the agent to call again. */
 function stillWaiting(job: CardJob): CallToolResult {
   const publish = job.action === 'publish'
+  const deleting = job.action === 'delete'
   const again = publish
     ? 'Call marketplace_publish again with the same path'
-    : 'Call marketplace_unlist again with the same listing'
+    : deleting
+      ? 'Call marketplace_delete again with the same listing'
+      : 'Call marketplace_unlist again with the same listing'
   const text = job.confirmed
     ? publish
       ? `The user pressed Publish and ${job.name} is uploading. ${again} for the outcome.`
-      : `The user confirmed, and ${job.name} is being unlisted. ${again} for the outcome.`
+      : deleting
+        ? `The user confirmed, and ${job.name} is being deleted. ${again} for the outcome.`
+        : `The user confirmed, and ${job.name} is being unlisted. ${again} for the outcome.`
     : publish
       ? `The user has not answered the card to publish ${job.name} yet, and nothing was uploaded. ${again} to keep waiting on the same card; it shows no second one.`
-      : `The user has not answered the card to unlist ${job.name} yet, and it stays listed. ${again} to keep waiting on the same card; it shows no second one.`
+      : deleting
+        ? `The user has not answered the card to delete ${job.name} yet, and it was not deleted. ${again} to keep waiting on the same card; it shows no second one.`
+        : `The user has not answered the card to unlist ${job.name} yet, and it stays listed. ${again} to keep waiting on the same card; it shows no second one.`
   return {
     content: [
       { type: 'text', text: `${text} If your turn ends first, Kettu tells you the outcome.` },
@@ -1656,7 +1826,7 @@ function pluginLines(plugin: NonNullable<FolderCheck['plugin']>): string[] {
         plugin.permissions.length > 0
           ? `the permissions ${plugin.permissions.join(', ')}`
           : 'no permissions'
-      }. Only Kettu’s own publisher may publish a plugin with a script for now.`,
+      }. Private listings go live right away; public script plugins require manual review.`,
     )
   }
   if (plugin.warnings.length > 0) {
@@ -1693,6 +1863,15 @@ function convertedLines({ path: folder, name, conversion }: PluginConverted): st
   return lines
 }
 
+/** Format one scan or review-gate finding with its matched rule, file path and line. */
+function findingLine(finding: VersionFinding): string {
+  const tag = finding.rule ? `[${finding.rule}] ` : finding.source === 'model' ? '[model] ' : ''
+  const where = finding.path
+    ? `${finding.path}${finding.line !== undefined ? `:${finding.line}` : ''}: `
+    : ''
+  return `${tag}${where}${finding.reason}`
+}
+
 /** The versions of a listing that wait for review or were not approved, for a line about it. */
 function reviewText(listing: MineListing): string {
   return reviewVersions(listing)
@@ -1702,6 +1881,28 @@ function reviewText(listing: MineListing): string {
         : `, ${v.version} not approved${v.refusal ? `: ${v.refusal.reason}` : ''}`,
     )
     .join('')
+}
+
+/** Indented finding lines shown under a listing in `marketplace_mine`. */
+function findingSummaryLines(listing: MineListing): string[] {
+  const lines: string[] = []
+  for (const version of reviewVersions(listing)) {
+    if (!version.findings?.length) continue
+    for (const finding of version.findings) {
+      lines.push(`  - (${version.version}) ${findingLine(finding)}`)
+    }
+  }
+  if (listing.visibility === 'private' && listing.current) {
+    const current = listing.versions.find((v) => v.version === listing.current)
+    if (current?.status === 'live' && current.findings?.length) {
+      for (const finding of current.findings) {
+        lines.push(
+          `  - (${current.version}, private live; public review trigger) ${findingLine(finding)}`,
+        )
+      }
+    }
+  }
+  return lines
 }
 
 function comparable(file: CheckedFile, oldSize: number): boolean {

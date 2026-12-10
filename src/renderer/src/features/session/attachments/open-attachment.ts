@@ -1,22 +1,41 @@
 import type { Attachment } from '@shared/thread'
+import { copyPath } from '@renderer/lib/copy-path'
 import { fileUrlPath, relativePath } from '@renderer/lib/format'
-import { hostPlatform } from '@renderer/lib/platform'
+import { attachmentHost } from '@renderer/lib/host'
+import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
+import { hostPlatform, isWeb } from '@renderer/lib/platform'
 import { openFile } from '@renderer/stores/files'
+import { otherHosts, useHostsStore } from '@renderer/stores/hosts'
 
 /**
- * Opens a file or folder attachment: a file in the session's project in the Files pane, any other
- * file or folder in the file manager.
+ * Opens a file or folder attachment: a file in the session's project in the Files pane, a local
+ * file or folder in this computer's file manager, and a remote host's path copied to clipboard so
+ * the controlling device never tries to open a remote path in its local file manager.
  */
 export async function openAttachmentPath(
-  attachment: Pick<Attachment, 'type' | 'uri'>,
+  attachment: Pick<Attachment, 'type' | 'uri'> & { id?: string },
   projectPath: string | null,
+  explicitHostId?: string | null,
 ): Promise<void> {
-  const path = attachment.uri ? fileUrlPath(attachment.uri, hostPlatform()) : null
+  const remoteHostId =
+    explicitHostId ??
+    (attachment.id ? attachmentHost(attachment.id) : null) ??
+    (projectPath ? hostOfPath(projectPath) : null)
+  const platform =
+    remoteHostId !== null
+      ? (otherHosts(useHostsStore.getState()).find((h) => h.id === remoteHostId)?.platform ??
+        'linux')
+      : hostPlatform()
+  const path = attachment.uri ? fileUrlPath(attachment.uri, platform) : null
   if (!path) return
   if (attachment.type === 'file' && projectPath) {
-    const inside = relativePath(path, projectPath)
+    const inside = relativePath(path, hostPath(projectPath))
     if (inside !== path)
       return openFile(projectPath, inside.replace(/\\/g, '/'), null, { preview: true })
+  }
+  if (remoteHostId !== null && !isWeb) {
+    await copyPath(path)
+    return
   }
   await window.kettu.shell.showItem(path)
 }

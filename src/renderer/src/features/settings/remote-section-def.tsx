@@ -24,6 +24,8 @@ import {
   UserForwardsToggleRow,
 } from './remote-data-section'
 import { DirectSwitch, DirectWebSwitch, DiscoverableSwitch } from './remote-relay'
+import { DevicesCliGuide } from './remote-cli-guide'
+import { useWebRemoteAdmin } from './remote-web-admin'
 import { RelayCard, RelayNote } from './remote-relay-choice'
 import { relayInUse } from './relay-text'
 import {
@@ -65,9 +67,15 @@ export function useRemoteSection(): SectionDef {
     return (scoped?.recent.length ?? 0) > 0
   })
   const status = useRemoteStore((s) => s.status)
-  const isDaemon = useHostHas('remoteSwitch') === false
+  const remoteSwitch = useHostHas('remoteSwitch')
+  const isDaemon = remoteSwitch === false
+  const hostKindKnown = remoteSwitch !== null
   const remotePair = useHostHas('remotePair') === true
-  const canPair = !isWeb && (hostId === null || remotePair)
+  const webRemoteAdmin = useWebRemoteAdmin()
+  const canPair = (!isWeb && (hostId === null || remotePair)) || (webRemoteAdmin && remotePair)
+  const showPairCliGuide = !canPair && isDaemon
+  const discoverableReadOnly = hostId !== null || (isWeb && !webRemoteAdmin)
+  const hostName = onHost.host ?? ''
   const resettable = useHostHas('remoteReset')
   // Finding this computer and the relay are the account's, so self-hosted it shows neither.
   const cloudOff = useCloudOffHere()
@@ -124,15 +132,16 @@ export function useRemoteSection(): SectionDef {
       render: () => <DeviceRow device={device} online={online.includes(device.id)} />,
       open: () => openSettingsItem('remote', device.id),
     })),
-    ...(canPair || devices.length === 0
+    ...(canPair || devices.length === 0 || showPairCliGuide
       ? [
           {
             id: 'add-device',
             setting: 'remote.add-device',
             group: list,
-            layout: devices.length === 0 ? ('custom' as const) : undefined,
-            searchOnly: devices.length > 0,
-            render: () => (devices.length === 0 ? <NoDevices /> : null),
+            layout: devices.length === 0 || showPairCliGuide ? ('custom' as const) : undefined,
+            searchOnly: devices.length > 0 && !showPairCliGuide,
+            render: () =>
+              devices.length === 0 ? <NoDevices /> : showPairCliGuide ? <DevicesCliGuide /> : null,
           } satisfies RowDef,
         ]
       : []),
@@ -153,7 +162,23 @@ export function useRemoteSection(): SectionDef {
     description: t('remote.inbox.description'),
     note: dataReadOnly ? <RemoteDataReadOnlyNote /> : undefined,
   })
-  const permissions = group('permissions', t('remote.groups.permissions'))
+  const permissions = group('permissions', t('remote.groups.permissions'), {
+    note:
+      discoverableReadOnly && hostKindKnown ? (
+        <GroupNote>
+          {t(
+            isWeb && isDaemon
+              ? hostName
+                ? 'remote.cliGuide.discoverableWeb'
+                : 'remote.cliGuide.discoverableWebGeneric'
+              : hostName
+                ? 'remote.cliGuide.discoverableHost'
+                : 'remote.cliGuide.discoverableHostGeneric',
+            { host: hostName },
+          )}
+        </GroupNote>
+      ) : undefined,
+  })
   const rows: RowDef[] = [
     switchRow,
     {

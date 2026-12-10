@@ -14,6 +14,7 @@ import { listingIdOf } from '@shared/market-community'
 import type { MarketServer, MarketSkill } from '@shared/marketplace'
 import type { WorkflowPermissionMode } from '@shared/permission-modes'
 import {
+  PICK_REASON_CHARS,
   isPace,
   keptTool,
   stepName,
@@ -58,6 +59,8 @@ type First = {
   options?: Record<string, string | boolean>
   permissionMode?: WorkflowPermissionMode | 'inherit'
   stepModel?: TaskStepModelPolicy
+  maxRounds?: number | null
+  maxDurationMinutes?: number | null
   language?: string
 }
 
@@ -218,6 +221,22 @@ function answerOf(value: unknown): SuggestionAnswer | null {
       const items = progressOf(value.items)
       return items && isText(value.taskId) ? { kind: 'started', taskId: value.taskId, items } : null
     }
+    case 'superseded':
+      return isText(value.replacedBy) && typeof value.at === 'number' && Number.isFinite(value.at)
+        ? { kind: 'superseded', replacedBy: value.replacedBy, at: value.at }
+        : null
+    case 'revoked':
+      return (value.by === 'user' || value.by === 'agent') &&
+        typeof value.at === 'number' &&
+        Number.isFinite(value.at) &&
+        (value.reason === undefined || value.reason === null || isText(value.reason))
+        ? {
+            kind: 'revoked',
+            by: value.by,
+            ...(isText(value.reason) && value.reason.trim() ? { reason: value.reason.trim() } : {}),
+            at: value.at,
+          }
+        : null
     default:
       return null
   }
@@ -553,7 +572,21 @@ export class WorkflowSuggestions {
     const past = libraryId ? this.deps.tasks.pastRuns(libraryId) : { runs: 0, medianMs: null }
     const worktree = project ? await this.deps.isRepo(project).catch(() => false) : false
     await this.keepText(checked.hash, text)
-    return this.add({
+    const now = this.now()
+    const id = `wfs-${this.random()}`
+    const supersededIds: string[] = []
+    for (const [oldId, existing] of Object.entries(this.data.suggestions)) {
+      if (
+        existing.sessionId === sessionId &&
+        existing.purpose === 'start' &&
+        !this.running.has(oldId) &&
+        (existing.answer.kind === 'waiting' || existing.answer.kind === 'failed')
+      ) {
+        existing.answer = { kind: 'superseded', replacedBy: id, at: now }
+        supersededIds.push(oldId)
+      }
+    }
+    this.data.suggestions[id] = {
       sessionId,
       purpose: 'start',
       source,
@@ -567,8 +600,16 @@ export class WorkflowSuggestions {
       facts: { pastMs: past.medianMs, runs: past.runs, worktree },
       answer: { kind: 'waiting' },
       added: null,
-      createdAt: this.now(),
-    })
+      createdAt: now,
+    }
+    this.trim()
+    this.persist()
+    for (const oldId of supersededIds) {
+      if (this.data.suggestions[oldId]) {
+        await this.publish(oldId).catch(() => undefined)
+      }
+    }
+    return this.publish(id)
   }
 
   private async sourceFor(
@@ -911,6 +952,77 @@ export class WorkflowSuggestions {
   }
 
   /**
+   * Manually or programmatically revokes an unstarted suggestion card, locking its Start/Save
+   * action while keeping a read-only summary in the conversation history.
+   */
+  async revoke(
+    id: string,
+    by: 'user' | 'agent',
+    options?: { reason?: string | null; device?: Device; sessionId?: string },
+  ): Promise<WorkflowSuggestion> {
+    const record = this.record(id)
+    if (options?.sessionId !== undefined && record.sessionId !== options.sessionId) {
+      throw notFound(t('workflow.cardNotFound'))
+    }
+    if (this.running.has(id)) throw new HostError('conflict', t('workflow.cardBusy'))
+    const kind = record.answer.kind
+    if (kind === 'superseded' || kind === 'revoked') {
+      return this.view(id)
+    }
+    if (kind !== 'waiting' && kind !== 'failed') {
+      throw new HostError('conflict', t('workflow.cardAnswered'))
+    }
+    const cleanReason = options?.reason?.trim().slice(0, PICK_REASON_CHARS) || null
+    record.answer = {
+      kind: 'revoked',
+      by,
+      ...(cleanReason ? { reason: cleanReason } : {}),
+      at: this.now(),
+    }
+    this.answered(record, options?.device)
+    return this.publish(id)
+  }
+
+  /**
+   * Revokes every unstarted start-suggestion card in `sessionId` (used by the MCP revoke tool when
+   * no specific `suggestion_id` is passed).
+   */
+  async revokeSession(
+    sessionId: string,
+    by: 'user' | 'agent',
+    reason?: string | null,
+  ): Promise<WorkflowSuggestion[]> {
+    const now = this.now()
+    const cleanReason = reason?.trim().slice(0, PICK_REASON_CHARS) || null
+    const targets: string[] = []
+    for (const [id, record] of Object.entries(this.data.suggestions)) {
+      if (
+        record.sessionId === sessionId &&
+        record.purpose === 'start' &&
+        !this.running.has(id) &&
+        (record.answer.kind === 'waiting' || record.answer.kind === 'failed')
+      ) {
+        record.answer = {
+          kind: 'revoked',
+          by,
+          ...(cleanReason ? { reason: cleanReason } : {}),
+          at: now,
+        }
+        delete record.device
+        targets.push(id)
+      }
+    }
+    if (targets.length === 0) return []
+    this.persist()
+    const views: WorkflowSuggestion[] = []
+    for (const id of targets) {
+      const view = await this.publish(id).catch(() => null)
+      if (view) views.push(view)
+    }
+    return views
+  }
+
+  /**
    * Start, or Retry after a failed item: each item in order, those already done skipped, stopping
    * at the first that fails. `first` is the first step's agent and option values; the session's
    * own agent with its defaults when none is given. Resolves once Start is under way, with `done`
@@ -925,6 +1037,9 @@ export class WorkflowSuggestions {
     if (record.purpose !== 'start') throw invalidParams(t('workflow.cardNotFound'))
     if (this.running.has(id)) throw new HostError('conflict', t('workflow.cardBusy'))
     const answer = record.answer
+    if (answer.kind === 'superseded' || answer.kind === 'revoked') {
+      throw new HostError('conflict', t('workflow.cardInvalidated'))
+    }
     if (answer.kind !== 'waiting' && answer.kind !== 'failed') {
       throw new HostError('conflict', t('workflow.cardAnswered'))
     }
@@ -1078,6 +1193,10 @@ export class WorkflowSuggestions {
       options,
       ...(first.permissionMode ? { permissionMode: first.permissionMode } : {}),
       ...(first.stepModel ? { stepModel: first.stepModel } : {}),
+      ...(first.maxRounds !== undefined ? { maxRounds: first.maxRounds } : {}),
+      ...(first.maxDurationMinutes !== undefined
+        ? { maxDurationMinutes: first.maxDurationMinutes }
+        : {}),
       ...(first.language ? { language: first.language } : {}),
     }
     const from = { sessionId: record.sessionId }

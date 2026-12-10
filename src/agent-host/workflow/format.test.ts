@@ -574,4 +574,54 @@ steps:
     expect(sameFlow(omitted.workflow!, enabled.workflow!)).toBe(false)
     expect(sameFlow(omitted.workflow!, disabled.workflow!)).toBe(true)
   })
+
+  it('#4410: parses, validates, AST-patches, and diffs optional global max_rounds and max_duration_minutes', () => {
+    // 1. Omitted by default (zero breaking change, unlimited).
+    const base = parseWorkflow(workflow(STEPS))
+    expect(base.problems).toEqual([])
+    expect(base.workflow!.maxRounds).toBeUndefined()
+    expect(base.workflow!.maxDurationMinutes).toBeUndefined()
+
+    // 2. Valid positive integers parse cleanly.
+    const capped = parseWorkflow(workflow(`max_rounds: 12\nmax_duration_minutes: 45\n${STEPS}`))
+    expect(capped.problems).toEqual([])
+    expect(capped.workflow!.maxRounds).toBe(12)
+    expect(capped.workflow!.maxDurationMinutes).toBe(45)
+
+    // 3. Out-of-range or non-integer values are rejected with clear paths.
+    expect(problemsOf(workflow(`max_rounds: 0\n${STEPS}`))).toEqual([
+      'max_rounds: must be a whole number from 1 to 500',
+    ])
+    expect(problemsOf(workflow(`max_rounds: 501\n${STEPS}`))).toEqual([
+      'max_rounds: must be a whole number from 1 to 500',
+    ])
+    expect(problemsOf(workflow(`max_duration_minutes: -5\n${STEPS}`))).toEqual([
+      'max_duration_minutes: must be a whole number from 1 to 10080',
+    ])
+    expect(problemsOf(workflow(`max_duration_minutes: "30"\n${STEPS}`))).toEqual([
+      'max_duration_minutes: must be a whole number from 1 to 10080',
+    ])
+
+    // 4. Lossless YAML AST inspection and patching preserve comments and clear cleanly to unlimited.
+    const withComment = `# Keep this comment\n${workflow(STEPS)}`
+    const patched = patchWorkflowMeta(withComment, { maxRounds: 10, maxDurationMinutes: 60 })
+    expect(patched).toContain('# Keep this comment')
+    const inspected = inspectWorkflowYaml(patched)
+    expect(inspected.syntaxError).toBeNull()
+    expect(inspected.view!.problems).toEqual([])
+    expect(inspected.view!.maxRounds).toBe(10)
+    expect(inspected.view!.maxDurationMinutes).toBe(60)
+    expect(inspected.view!.workflow!.maxRounds).toBe(10)
+    expect(inspected.view!.workflow!.maxDurationMinutes).toBe(60)
+
+    const cleared = patchWorkflowMeta(patched, { maxRounds: null, maxDurationMinutes: null })
+    expect(cleared).not.toContain('max_rounds')
+    expect(cleared).not.toContain('max_duration_minutes')
+    expect(inspectWorkflowYaml(cleared).view!.maxRounds).toBeNull()
+    expect(inspectWorkflowYaml(cleared).view!.maxDurationMinutes).toBeNull()
+
+    // 5. diffWorkflows surfaces metadata changes on global circuit breaker caps.
+    const diff = diffWorkflows(base.workflow!, capped.workflow!)
+    expect(diff.metaChanged).toEqual(['max_rounds', 'max_duration_minutes'])
+  })
 })

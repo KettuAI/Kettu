@@ -25,7 +25,8 @@
     "devices": "移动设备",
     "ssh-servers": "SSH 服务器",
     "computer-use": "Computer use",
-    "system-permissions": "系统权限"
+    "system-permissions": "系统权限",
+    "project-config": "项目配置授权"
   },
   "page": {
     "title": "设置",
@@ -261,7 +262,8 @@
   "conversation": {
     "groups": {
       "board": "看板",
-      "question": "问答"
+      "question": "问答",
+      "limits": "限额与接力"
     },
     "boardPlacement": {
       "name": "看板显示位置",
@@ -282,6 +284,11 @@
       "name": "单选自动推进并汇总确认",
       "description": "多题问答中选择预设单选项后自动跳到下一题，并在最后一题后先进入汇总确认页再提交。",
       "keywords": "问答 卡片 单选 自动 下一题 汇总 确认 回顾 ask question auto advance review"
+    },
+    "autoSwitchAccountOnLimit": {
+      "name": "遇限额自动切换同模型备用账号",
+      "description": "默认关闭。触发套餐限额时，仅限同 Harness 且支持相同模型 ID 的就绪备用账号自动接力，并在对话中写入系统提示。",
+      "keywords": "套餐 限额 备用账号 自动切换 自动接力 多账号 同模型 重试 plan limit quota backup account auto switch handoff relay"
     }
   },
   "appearance": {
@@ -1323,6 +1330,52 @@
       "show": "在{{name}}中显示",
       "copy": "复制路径"
     },
+    "storage": {
+      "name": "存储空间扫描与安全清理",
+      "description": "扫描可安全再生的日志、缓存、旧版更新包与搜索索引，一键在线无损释放磁盘空间，绝不影响对话历史。",
+      "keywords": "存储空间 磁盘 清理 瘦身 缓存 日志 索引 安装包 storage disk space cleanup cache search.db threads.db",
+      "rescan": "重新扫描",
+      "selectAll": "全选",
+      "clearSelection": "取消全选",
+      "cleanButton": "一键安全清理",
+      "cleanSelected": "一键安全清理（{{size}}）",
+      "cleaning": "正在清理…",
+      "summary": "已扫描 {{total}} · 可清理或重建 {{cleanable}} · 受保护 {{protected}}",
+      "lastCleaned": "本次已安全释放 {{freed}} · 当前占用 {{total}}",
+      "lastCleanedZero": "已完成安全清理与重建（释放 0 B）· 当前占用 {{total}}",
+      "cleanedToast": "已安全释放 {{size}}",
+      "cleanedNoBytesToast": "安全清理完成，当前空间已是紧凑状态",
+      "scanFailed": "扫描存储空间失败",
+      "partialFailure": "部分清理项未能完成：{{detail}}",
+      "files_other": "{{count}} 个文件",
+      "filesWithObsolete": "{{count}} 个文件（含 {{obsolete}} 个旧版残留）",
+      "emptyCategory": "无需清理",
+      "rebuildsBadge": "重建压缩",
+      "protectedBadge": "受保护 · 不清理",
+      "safetyNote": "在线执行且不中断活跃会话。仅处理可无损再生的历史轮转日志、缓存、旧版安装包与派生检索索引，绝不删改会话正文、工具历史或浏览器登录态。",
+      "categories": {
+        "rotatedLogs": {
+          "name": "历史轮转日志",
+          "description": "已关闭的轮转归档日志（如 *.1.log），不影响正在写入的当前日志文件。"
+        },
+        "caches": {
+          "name": "Chromium 与 HTTP 缓存",
+          "description": "浏览器磁盘、代码、着色器与更新日志缓存，保留所有 Cookie 与网站登录态。"
+        },
+        "staleUpdates": {
+          "name": "旧版安装与更新残留包",
+          "description": "已被当前版本替代的旧安装包与残缺下载文件，保留待安装的新版本更新。"
+        },
+        "searchIndex": {
+          "name": "全文检索索引（search.db）",
+          "description": "清理旧版索引残留并基于 threads.db 在线无损重建压缩搜索库。"
+        },
+        "threads": {
+          "name": "会话历史数据库（threads.db）",
+          "description": "保存会话正文与工具调用历史。仅只读统计体积，受保护绝不删改或截断。"
+        }
+      }
+    },
     "removeSessions": {
       "name": "从 Kettu 中移除所有会话",
       "description": "清空列表。智能体自己的对话记录会保留。",
@@ -1336,6 +1389,7 @@
     "groups": {
       "network": "网络",
       "data": "诊断与数据",
+      "storage": "存储空间",
       "danger": "危险操作"
     }
   },
@@ -1533,6 +1587,9 @@
       "noticeTitleAdapter": "{{name}} 有新版本",
       "noticeBody": "当前是 {{current}}。新版本装在当前版本旁边：正在运行的会话不受影响，{{name}} 下次启动时使用新版本；装不上也不影响现在的版本。",
       "button": "更新",
+      "updateAll": "全部更新 ({{count}})",
+      "queued": "已排队",
+      "waitingForSessions": "等待会话结束",
       "progressTitle": "正在更新 {{name}}",
       "progressTitleTo": "正在将 {{name}} 更新到 {{version}}…",
       "progressBody": "正在运行的会话不受影响。",
@@ -1901,7 +1958,7 @@
         "sessionHint": "统一沿用发起会话的智能体、模型（含自定义模型）与思考深度",
         "pinned": "固定指定",
         "customGroup": "自定义",
-        "customModelPlaceholder": "输入自定义模型 ID（如 xingchiapi/gpt-6.1-sol）…",
+        "customModelPlaceholder": "输入自定义模型 ID…",
         "effortPlaceholder": "思考深度（可选，如 high）",
         "applyCustom": "设为固定",
         "noStepAgents": "没有可用的智能体",
@@ -1914,11 +1971,19 @@
         "agentLabel": "智能体",
         "modelLabel": "自定义模型 ID",
         "tierLabel": "{{model}} 的能力档位",
-        "placeholder": "输入模型 ID（如 xingchiapi/gpt-6.1-sol）",
+        "placeholder": "搜索或输入模型 ID",
         "add": "添加",
+        "useCustom": "使用手填 ID：{{id}}",
+        "noModels": "暂无已发现模型，可直接输入自定义模型 ID",
+        "allSaved": "已发现模型均已保存，可直接输入自定义模型 ID",
+        "alreadyAdded": "该模型已在列表中",
+        "tooLong": "模型 ID 最多 {{max}} 个字符",
+        "invalidId": "模型 ID 包含无效字符",
+        "limitReached": "每个智能体最多保存 {{max}} 个自定义模型",
         "empty": "尚未保存自定义模型。",
         "remove": "移除",
         "tier": {
+          "unset": "未标注",
           "fast": "快速 Fast",
           "balanced": "均衡 Balanced",
           "strong": "强力 Strong"
@@ -2206,7 +2271,9 @@
     "computer-use": "让智能体读取并操作这台电脑上的桌面应用，同一时间只用一个应用、只给一个会话。",
     "computer-use_web": "让智能体读取并操作 {{host}} 上的桌面应用，同一时间只用一个应用、只给一个会话。",
     "system-permissions": "macOS 允许 Kettu 在这台 Mac 上使用的系统权限，Kettu 里的智能体和终端会继承这些权限。",
-    "system-permissions_web": "macOS 允许 Kettu 在 {{host}} 上使用的系统权限，Kettu 里的智能体和终端会继承这些权限。"
+    "system-permissions_web": "macOS 允许 Kettu 在 {{host}} 上使用的系统权限，Kettu 里的智能体和终端会继承这些权限。",
+    "project-config": "各项目目录的项目级配置、技能、Hook 与 MCP 服务器授权决定，可随时切换允许或重置。",
+    "project-config_web": "{{host}} 上各项目目录的项目级配置、技能、Hook 与 MCP 服务器授权决定，可随时切换允许或重置。"
   },
   "archived": {
     "description": "{{project}} · {{when}}归档",
@@ -2307,6 +2374,24 @@
         "keywords": "文档 markdown md 项目 文件 保存 同步 工作区 文件夹 docs"
       }
     }
+  },
+  "projectConfig": {
+    "group": "项目目录",
+    "keywords": "项目配置 授权 允许 跳过 重置 撤销 技能 规则 skill hooks mcp project config consent permission allow skip reset revoke",
+    "status": {
+      "allowed": "已允许",
+      "skipped": "已跳过",
+      "mixed": "部分跳过"
+    },
+    "allow": "改允许",
+    "reset": "重置",
+    "allowedToast": "已允许“{{name}}”的项目配置",
+    "resetToast": "已重置“{{name}}”的项目配置授权，下次打开会重新询问",
+    "loading": "正在读取项目配置授权",
+    "loadFailed": "没能读取项目配置授权：{{error}}",
+    "retry": "重试",
+    "emptyTitle": "还没有项目配置授权记录",
+    "emptyHint": "当项目目录声明了自定义配置、技能、Hook 或 MCP 服务器，且你在会话卡片中点了允许或跳过后，会列在这里。"
   },
   "sharing": {
     "groups": {
@@ -2980,6 +3065,10 @@
       "noteDaemonGeneric": "远程访问设置、设备配对和设备管理只能在该主机上操作（例如运行 kettu pair）。",
       "noteDaemonPairable": "你可以直接在这里为 {{host}} 添加新设备；其他远程访问设置和移除其他设备仍需在 {{host}} 上操作。",
       "noteDaemonPairableGeneric": "你可以直接在这里为该服务器添加新设备；其他远程访问设置和移除其他设备仍需在该主机上操作。",
+      "noteDaemonWebAdmin": "已授权通过网页端管理 {{host}} 的自建/官方中继、设备发现开关和添加设备；直连端口、移除其他设备和重置远程访问仍需在 {{host}} 本机操作。",
+      "noteDaemonWebAdminGeneric": "已授权通过网页端管理该主机的自建/官方中继、设备发现开关和添加设备；直连端口、移除其他设备和重置远程访问仍需在主机本机操作。",
+      "noteDaemonWebLocked": "网页端默认保持安全只读。在 {{host}} 上运行 kettu web-admin on（或设置环境变量 KETTU_WEB_REMOTE_ADMIN=1）后，即可直接在这里管理中继、设备发现与添加设备。",
+      "noteDaemonWebLockedGeneric": "网页端默认保持安全只读。在该主机上运行 kettu web-admin on（或设置环境变量 KETTU_WEB_REMOTE_ADMIN=1）后，即可直接在这里管理中继、设备发现与添加设备。",
       "devicesNote": "要添加或移除其他设备，请在 {{host}} 上打开 设置 › 远程访问。",
       "devicesNoteGeneric": "要添加或移除其他设备，请在那台电脑上打开 设置 › 远程访问。",
       "devicesNoteDaemon": "要添加或移除其他设备，请在 {{host}} 上运行 kettu pair 或直接管理设备。",
@@ -2994,6 +3083,33 @@
       "removeOtherGeneric": "只能在那台电脑上移除其他设备。",
       "removeOtherDaemon": "请在 {{host}} 上使用 kettu 命令行管理或移除其他设备。",
       "removeOtherDaemonGeneric": "请在该主机上使用 kettu 命令行管理或移除其他设备。"
+    },
+    "webAdmin": {
+      "badge": "可管理"
+    },
+    "cliGuide": {
+      "copy": "复制",
+      "relayWeb": "网页端默认保持安全只读。可在 {{host}} 终端执行以下命令配置中继，或授权网页端直接管理：",
+      "relayWebGeneric": "网页端默认保持安全只读。可在该主机终端执行以下命令配置中继，或授权网页端直接管理：",
+      "relayDaemon": "中继配置需在 {{host}} 本机终端更改，可复制以下命令：",
+      "relayDaemonGeneric": "中继配置需在该主机本机终端更改，可复制以下命令：",
+      "relayDesktop": "桌面主机的中继配置保持安全只读，请在 {{host}} 桌面端打开「设置 › 远程访问」修改。",
+      "relayDesktopGeneric": "桌面主机的中继配置保持安全只读，请在该桌面端打开「设置 › 远程访问」修改。",
+      "pairWeb": "当前未授权网页端添加设备。可在 {{host}} 终端运行 kettu pair 配对，或先授权网页端管理：",
+      "pairWebGeneric": "当前未授权网页端添加设备。可在该主机终端运行 kettu pair 配对，或先授权网页端管理：",
+      "pairDaemon": "请在 {{host}} 终端运行 kettu pair 添加新设备：",
+      "pairDaemonGeneric": "请在该主机终端运行 kettu pair 添加新设备：",
+      "discoverableWeb": "在 {{host}} 上运行 kettu web-admin on 后，即可直接在这里切换设备发现开关。",
+      "discoverableWebGeneric": "在该主机上运行 kettu web-admin on 后，即可直接在这里切换设备发现开关。",
+      "discoverableHost": "设备发现开关只能在 {{host}} 本机更改。",
+      "discoverableHostGeneric": "设备发现开关只能在该主机本机更改。",
+      "cmdWebAdmin": "授权网页端管理中继、设备发现与添加设备",
+      "cmdRelayUse": "配置或更换自建中继地址与密钥",
+      "cmdRelayKettuOn": "开启官方 Kettu 中继",
+      "cmdRelayKettuOff": "关闭官方 Kettu 中继",
+      "cmdRelayOwnOn": "开启已保存的自建中继",
+      "cmdRelayOwnOff": "关闭已保存的自建中继",
+      "cmdPair": "在主机终端生成配对二维码与链接"
     },
     "status": {
       "on": "已打开",

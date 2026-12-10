@@ -40,6 +40,7 @@ import { useThreadsStore } from '@renderer/stores/threads'
 import {
   botOfPanel,
   isBoardFloatingNow,
+  panelBrowserSession,
   panelSession,
   openArtifactTab,
   openPluginPane,
@@ -136,6 +137,7 @@ export interface SurfaceRow {
 export function useSurfaceRows(panel: string, projectPath: string): SurfaceRow[] {
   const { t } = useTranslation('shell')
   const sessionId = panelSession(panel)
+  const browserSessionId = panelBrowserSession(panel)
   const terminal = useTerminalAllowed(projectPath)
   const remote = hostOfPath(projectPath) !== null
   const summary = useSessionsStore((s) => (sessionId ? s.byId[sessionId] : undefined))
@@ -164,7 +166,7 @@ export function useSurfaceRows(panel: string, projectPath: string): SurfaceRow[]
 
   const reasons: Record<SurfaceRowId, OffReason | null> = {
     terminal: terminal ? null : 'terminal',
-    browser: isWeb ? 'webBrowser' : sessionId ? null : 'firstMessage',
+    browser: isWeb ? 'webBrowser' : browserSessionId ? null : 'firstMessage',
     devices: !sessionId
       ? 'firstMessage'
       : remote
@@ -312,10 +314,11 @@ export function startSurface(panel: string, projectPath: string, id: SurfaceRowI
     toggleTerminal(panel, true)
     void createTerminal(projectPath, panel)
   } else if (id === 'browser') {
-    if (!sessionId || botWork) return
+    const browserSessionId = panelBrowserSession(panel)
+    if (!browserSessionId || botWork) return
     toggleSidePane(panel, 'browser', true)
     void window.kettu.browser
-      .newTab(sessionId)
+      .newTab(browserSessionId)
       .catch((error: unknown) => console.error('Could not open a tab', error))
   } else if (id === 'sideChat') {
     if (sessionId && !botWork) openSideChat(sessionId)

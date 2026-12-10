@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from 'react'
 import {
+  Alert02Icon,
   ComputerTerminal01Icon,
+  Delete02Icon,
   Key01Icon,
   Login03Icon,
   RefreshIcon,
@@ -9,6 +11,7 @@ import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import type { AgentAuthMethod } from '@shared/agent-host'
 import { signsInWithKeyOnly } from '@shared/agents'
+import { resolveSignInRecovery } from '@shared/sign-in-recovery'
 import type { AgentId } from '@shared/thread'
 import { emitAppEvent, onAppEvent } from '@renderer/app/events'
 import { AgentTile } from '@renderer/components/agents/agent-mark'
@@ -31,6 +34,7 @@ import {
   agentName,
   agentsOn,
   cancelAgentSignIn,
+  clearAgentCredentials,
   openSignInPage,
   signInAgent,
   useAgentsStore,
@@ -76,12 +80,34 @@ export function SignIn({
     [keyOnly, declared, name, t],
   )
   const [busy, setBusy] = useState<string | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  const [clearing, setClearing] = useState(false)
+  const [clearedTarget, setClearedTarget] = useState<string | null>(null)
+  const [errorState, setErrorState] = useState<{ target: string; message: string } | null>(null)
+  const targetKey = `${hostId ?? ''}\n${agentId}`
+  const credentialsCleared = clearedTarget === targetKey
+  const error = errorState?.target === targetKey ? errorState.message : null
+  const setError = (message: string | null) =>
+    setErrorState(message === null ? null : { target: targetKey, message })
   const page = useSignInPage(hostId, agentId)
   // A device, or this window on another host: an agent method that hands over no page opens its
   // browser on the computer the agent runs on.
   const remote = isWeb || hostId !== null
   const listed = page === null ? methods : NO_METHODS
+  const recovery = useMemo(
+    () =>
+      resolveSignInRecovery({
+        status: agentStatus,
+        methods,
+        remote,
+        canRunTerminal: panel !== null,
+        keyOnly,
+        modelProviders,
+      }),
+    [agentStatus, methods, remote, panel, keyOnly, modelProviders],
+  )
+  const hasDirectAgentMethods = listed.some(
+    (method) => method.type === 'agent' && (!remote || method.delegated),
+  )
 
   useEffect(
     () =>
@@ -99,6 +125,7 @@ export function SignIn({
 
   const authenticate = async (method: AgentAuthMethod) => {
     setBusy(method.id)
+    setClearedTarget(null)
     setError(null)
     try {
       if (await signInAgent(hostId, agentId, method.id)) onRetry()
@@ -109,6 +136,29 @@ export function SignIn({
     }
   }
 
+  const clearAndReSignIn = async () => {
+    setClearing(true)
+    setError(null)
+    try {
+      await clearAgentCredentials(hostId, agentId)
+      setClearedTarget(targetKey)
+      if (recovery.postClearAction.kind === 'authenticate') {
+        await authenticate(recovery.postClearAction.method)
+      } else if (recovery.postClearAction.kind === 'terminal' && panel !== null) {
+        emitAppEvent({
+          kind: 'sign-in-terminal',
+          panel,
+          command: recovery.postClearAction.command,
+          agentId,
+        })
+      }
+    } catch (e) {
+      setError(errorMessage(e))
+    } finally {
+      setClearing(false)
+    }
+  }
+
   return (
     <Empty className="animate-in fade-in animation-duration-(--duration-slow)">
       <EmptyHeader>
@@ -116,20 +166,39 @@ export function SignIn({
           <AgentTile agent={agentId} hostId={hostId} />
         </EmptyMedia>
         <EmptyTitle>
-          {t(modelProviders ? 'signIn.providerTitle' : 'signIn.title', { agent: name })}
+          {t(
+            recovery.credentialExpired
+              ? 'signIn.expiredTitle'
+              : modelProviders
+                ? 'signIn.providerTitle'
+                : 'signIn.title',
+            { agent: name },
+          )}
         </EmptyTitle>
         <EmptyDescription>
           {t(
-            modelProviders
-              ? 'signIn.providerDescription'
-              : methods.some((method) => method.type === 'env')
-                ? 'signIn.descriptionWithKey'
-                : 'signIn.description',
+            recovery.credentialExpired
+              ? recovery.canClearCredentials
+                ? 'signIn.expiredDescriptionWithClear'
+                : 'signIn.expiredDescription'
+              : modelProviders
+                ? 'signIn.providerDescription'
+                : methods.some((method) => method.type === 'env')
+                  ? 'signIn.descriptionWithKey'
+                  : 'signIn.description',
             { agent: name },
           )}
         </EmptyDescription>
       </EmptyHeader>
       <EmptyContent className="max-w-[440px] gap-3">
+        {credentialsCleared && page === null && (
+          <p className="text-xs text-muted-foreground">
+            {t('signIn.credentialsClearedHint', { agent: name })}
+          </p>
+        )}
+        {recovery.credentialExpired && page === null && hasDirectAgentMethods && (
+          <p className="text-xs font-medium text-muted-foreground">{t('signIn.reSignIn')}</p>
+        )}
         {page !== null && (
           <div className="flex w-full flex-col gap-2 rounded-xl bg-card p-3 text-left shadow-card">
             <div className="flex flex-col gap-0.5">
@@ -203,7 +272,13 @@ export function SignIn({
                       aria-hidden
                       data-icon="inline-start"
                     />
-                    {t(modelProviders ? 'signIn.configureInTerminal' : 'signIn.inTerminal')}
+                    {t(
+                      modelProviders
+                        ? 'signIn.configureInTerminal'
+                        : recovery.credentialExpired
+                          ? 'signIn.reSignInInTerminal'
+                          : 'signIn.inTerminal',
+                    )}
                   </Button>
                 )}
                 <Button variant="outline" size="compact" onClick={onRetry}>
@@ -297,7 +372,7 @@ export function SignIn({
             <Button
               key={method.id}
               size="compact"
-              disabled={busy !== null}
+              disabled={busy !== null || clearing}
               onClick={() => void authenticate(method)}
               title={method.description}
             >
@@ -323,8 +398,46 @@ export function SignIn({
               aria-hidden
               data-icon="inline-start"
             />
-            {t('common:actions.retry')}
+            {t(recovery.credentialExpired ? 'signIn.reSignInRetry' : 'common:actions.retry')}
           </Button>
+        )}
+        {recovery.canClearCredentials && page === null && (
+          <div className="flex w-full flex-col gap-2 rounded-xl bg-card p-3 text-left shadow-card">
+            <div className="flex flex-col gap-0.5">
+              <span className="flex items-center gap-1.5 text-ui font-medium">
+                <HugeiconsIcon
+                  icon={Alert02Icon}
+                  strokeWidth={1.9}
+                  aria-hidden
+                  className="size-4 text-warning"
+                />
+                {t('signIn.clearCredentialsTitle')}
+              </span>
+              <span className="text-xs text-muted-foreground">
+                {t('signIn.clearCredentialsDescription', { agent: name })}
+              </span>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              <Button
+                variant="destructive-outline"
+                size="compact"
+                disabled={busy !== null || clearing}
+                onClick={() => void clearAndReSignIn()}
+              >
+                {clearing ? (
+                  <Spinner data-icon="inline-start" className="size-3" />
+                ) : (
+                  <HugeiconsIcon
+                    icon={Delete02Icon}
+                    strokeWidth={1.9}
+                    aria-hidden
+                    data-icon="inline-start"
+                  />
+                )}
+                {t('signIn.clearCredentialsAndReSignIn')}
+              </Button>
+            </div>
+          </div>
         )}
         {error && <p className="text-xs text-danger">{error}</p>}
       </EmptyContent>

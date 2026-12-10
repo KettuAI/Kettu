@@ -478,8 +478,8 @@
     'Inter Variable', 'Platform Chinese', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC',
     system-ui, sans-serif;
   --face-source-serif-4:
-    'Source Serif 4 Variable', 'Songti SC', STSong, SimSun, 'Noto Serif CJK SC', ui-serif, Georgia,
-    serif;
+    'Source Serif 4 Variable', 'Noto Serif CJK SC', 'Source Han Serif SC', 'Songti SC', STSong,
+    'Platform Chinese', 'PingFang SC', 'Microsoft YaHei', serif;
   --face-jetbrains-mono:
     'JetBrains Mono Variable', 'Platform Chinese', 'PingFang SC', 'Microsoft YaHei',
     'Noto Sans CJK SC', ui-monospace, monospace;
@@ -497,17 +497,30 @@
   --face-system-mono-latin:
     'SF Mono', 'Cascadia Code', Menlo, Consolas, 'Liberation Mono', 'DejaVu Sans Mono';
 
+  /* Neutral system fallback used when the user explicitly overrides a primary UI/prose font
+     without configuring a custom Chinese face, so missing CJK glyphs stay crisp instead of
+     falling back into a theme's stylized stack (such as Paper's `source-serif-4`). Pure-Latin
+     prefixes sit ahead of Platform Chinese so unavailable/partial primary fonts still fall back
+     to native Latin glyphs while CJK glyphs pass straight through to weight-pinned Chinese. */
+  --face-neutral-sans:
+    var(--face-system-latin), 'Platform Chinese', 'PingFang SC', 'Microsoft YaHei',
+    'Noto Sans CJK SC', system-ui, sans-serif;
+  --user-ui-fallback: var(--face-neutral-sans);
+  --user-prose-fallback: var(--face-neutral-sans);
+  --user-code-fallback: var(--theme-code-face);
+
   --theme-ui-face: var(--face-inter);
   --theme-ui-latin: 'Inter Variable';
   --theme-prose-face: var(--face-inter);
   --theme-prose-latin: 'Inter Variable';
   --display-face: var(--ui-face);
   --greeting-face:
-    'Source Serif 4 Variable', 'Songti SC', STSong, SimSun, 'Noto Serif CJK SC', ui-serif, Georgia,
-    serif;
+    'Source Serif 4 Variable', 'Noto Serif CJK SC', 'Source Han Serif SC', 'Songti SC', STSong,
+    'Platform Chinese', 'PingFang SC', 'Microsoft YaHei', serif;
   --theme-code-face: 'JetBrains Mono Variable', var(--face-system-mono);
   --theme-code-latin: 'JetBrains Mono Variable', var(--face-system-mono-latin);
-  /* A face the user picked in Settings comes first and the theme's fills in what it lacks. */
+  /* A face the user picked in Settings comes first; missing glyphs fall back to neutral system
+     Chinese (or the theme's face when only a Chinese override is set). */
   --ui-face: var(--user-ui-face, var(--theme-ui-face));
   --prose-face: var(--user-prose-face, var(--theme-prose-face));
   --code-face: var(--user-code-face, var(--theme-code-face));

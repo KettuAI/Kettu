@@ -3,6 +3,11 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import {
+  checkHarnessProviderCompatibility,
+  HARNESS_SUPPORTED_PROTOCOLS,
+  supportsModelProviders,
+} from '@shared/agent-providers'
 import type { ModelProvider } from '@shared/providers'
 import { configBackupsLedgerFile, SealedConfigBackups } from '../config-backup'
 import {
@@ -11,6 +16,7 @@ import {
   clearTerminalProviderConfig,
   mergeOpenCodeConfigContent,
   scanDiscoveredProvidersWithSecrets,
+  terminalConfigPath,
   writeTerminalProviderConfig,
 } from './adapters'
 
@@ -354,5 +360,193 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
       ANTHROPIC_AUTH_TOKEN: '',
       ANTHROPIC_CUSTOM_HEADERS: '',
     })
+  })
+
+  it('DeepSeek 正式注册原生三协议支持并按 chat > responses > anthropic 优先级匹配', () => {
+    expect(supportsModelProviders('deepseek')).toBe(true)
+    expect(HARNESS_SUPPORTED_PROTOCOLS.deepseek).toEqual(['chat', 'responses', 'anthropic'])
+    expect(
+      checkHarnessProviderCompatibility('deepseek', {
+        anthropic: 'https://api.deepseek.com/anthropic',
+        chat: 'https://api.deepseek.com/v1',
+      }),
+    ).toEqual({ compatible: true, protocol: 'chat' })
+    expect(
+      checkHarnessProviderCompatibility('deepseek', {
+        responses: 'http://127.0.0.1:8317/v1',
+      }),
+    ).toEqual({ compatible: true, protocol: 'responses' })
+    expect(
+      checkHarnessProviderCompatibility('deepseek', {
+        anthropic: 'http://127.0.0.1:3425',
+      }),
+    ).toEqual({ compatible: true, protocol: 'anthropic' })
+  })
+
+  it('DeepSeek 会话静态直连装配覆盖三协议、鉴权模式、本机反代令牌与免鉴权服务，且绝不改写终端配置', async () => {
+    // 1) OpenAI Chat + Bearer + 自定义头 + 上下文/最大输出覆盖
+    const chatSpec = buildSessionProviderLaunch({
+      harnessId: 'deepseek',
+      provider: makeProvider({
+        id: 'custom-ds',
+        name: 'Custom DS',
+        authKind: 'bearer',
+        headers: { 'X-Tenant': 'acme' },
+        endpoints: { chat: 'https://proxy.example.com/v1/' },
+        models: [
+          {
+            id: 'deepseek-chat',
+            name: 'DeepSeek Chat',
+            contextWindow: 131_072,
+            maxOutputTokens: 8_192,
+            price: null,
+            enabled: true,
+            source: 'custom',
+          },
+          {
+            id: 'deepseek-chat',
+            name: 'Duplicate Should Be Ignored',
+            contextWindow: 64_000,
+            price: null,
+            enabled: true,
+            source: 'custom',
+          },
+        ],
+      }),
+      binding: {
+        providerId: 'custom-ds',
+        mainModel: 'deepseek-chat',
+        fastModel: 'deepseek-mini',
+        contextWindow: 200_000,
+      },
+      protocol: 'chat',
+      model: 'deepseek-chat',
+      baseUrl: 'https://proxy.example.com/v1/',
+      apiKey: 'sk-chat-secret',
+    })
+    expect(chatSpec.env).toEqual({})
+    expect(chatSpec.dshProvider).toEqual({
+      providerKey: 'kettu_custom-ds',
+      displayName: 'Custom DS',
+      api: 'openai-completions',
+      baseUrl: 'https://proxy.example.com/v1',
+      model: 'deepseek-chat',
+      authKind: 'bearer',
+      apiKey: 'sk-chat-secret',
+      headers: { 'X-Tenant': 'acme' },
+      models: [
+        {
+          id: 'deepseek-chat',
+          name: 'DeepSeek Chat',
+          contextWindow: 200_000,
+          maxTokens: 8_192,
+          input: ['text', 'image'],
+        },
+        {
+          id: 'deepseek-mini',
+          name: 'deepseek-mini',
+          input: ['text', 'image'],
+        },
+      ],
+    })
+
+    // 2) Anthropic + Bearer（本机 Magpie 短令牌完整保留并仅通过 Authorization 头发送，不设 apiKey）
+    const magpieAnthropic = buildSessionProviderLaunch({
+      harnessId: 'deepseek',
+      provider: makeProvider({
+        id: 'magpie',
+        name: 'Magpie',
+        kind: 'local',
+        isLocal: true,
+        authKind: 'bearer',
+        endpoints: { anthropic: 'http://127.0.0.1:3425' },
+      }),
+      binding: { providerId: 'magpie', mainModel: 'claude-sonnet-4-5' },
+      protocol: 'anthropic',
+      model: 'claude-sonnet-4-5',
+      baseUrl: 'http://127.0.0.1:3425',
+      apiKey: 'local-claude-code',
+    })
+    expect(magpieAnthropic.dshProvider).toMatchObject({
+      providerKey: 'kettu_magpie',
+      api: 'anthropic-messages',
+      baseUrl: 'http://127.0.0.1:3425',
+      model: 'claude-sonnet-4-5',
+      apiKey: null,
+      headers: { Authorization: 'Bearer local-claude-code' },
+    })
+
+    // 3) Responses + x-api-key
+    const responsesXKey = buildSessionProviderLaunch({
+      harnessId: 'deepseek',
+      provider: makeProvider({
+        id: 'cliproxy',
+        name: 'CLIProxy',
+        isLocal: true,
+        authKind: 'x-api-key',
+        endpoints: { responses: 'http://127.0.0.1:8317/v1' },
+      }),
+      binding: { providerId: 'cliproxy', mainModel: 'gpt-5' },
+      protocol: 'responses',
+      model: 'gpt-5',
+      baseUrl: 'http://127.0.0.1:8317/v1',
+      apiKey: 'cliproxy-xkey',
+    })
+    expect(responsesXKey.dshProvider).toMatchObject({
+      providerKey: 'kettu_cliproxy',
+      api: 'openai-responses',
+      apiKey: 'cliproxy-xkey',
+      headers: { 'x-api-key': 'cliproxy-xkey' },
+    })
+
+    // 4) 免鉴权本机服务（如 Ollama）自动补 local-no-key 占位避免 pi-ai 本地拒发
+    const keylessLocal = buildSessionProviderLaunch({
+      harnessId: 'deepseek',
+      provider: makeProvider({
+        id: 'ollama',
+        name: 'Ollama',
+        isLocal: true,
+        authKind: 'none',
+        endpoints: { chat: 'http://127.0.0.1:11434/v1' },
+      }),
+      binding: { providerId: 'ollama', mainModel: 'qwen3:32b' },
+      protocol: 'chat',
+      model: 'qwen3:32b',
+      baseUrl: 'http://127.0.0.1:11434/v1',
+      apiKey: null,
+    })
+    expect(keylessLocal.dshProvider).toMatchObject({
+      providerKey: 'kettu_ollama',
+      api: 'openai-completions',
+      apiKey: 'local-no-key',
+    })
+
+    // 5) DeepSeek 走会话级临时 --patch，绝不直写用户终端配置文件
+    const root = await makeTempDir()
+    expect(
+      terminalConfigPath({
+        agentId: 'deepseek',
+        harnessId: 'deepseek',
+        env: {},
+        platform: 'darwin',
+        home: root,
+      }),
+    ).toBeNull()
+    const backups = makeBackups(root)
+    await expect(
+      writeTerminalProviderConfig({
+        agentId: 'deepseek',
+        harnessId: 'deepseek',
+        env: {},
+        platform: 'darwin',
+        home: root,
+        provider: makeProvider(),
+        binding: { providerId: 'deepseek', mainModel: 'deepseek-chat' },
+        protocol: 'chat',
+        baseUrl: 'https://api.deepseek.com/v1',
+        token: 'sk-test',
+        backups,
+      }),
+    ).rejects.toThrow(/Terminal configuration is not supported for deepseek/)
   })
 })

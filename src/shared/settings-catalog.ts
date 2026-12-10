@@ -77,6 +77,7 @@ export const SETTINGS_SECTIONS = [
   'devices',
   'computer-use',
   'system-permissions',
+  'project-config',
   'advanced',
   'about',
 ] as const
@@ -840,6 +841,17 @@ const ENTRIES = {
     part: 'desktop',
     access: 'change',
     ...flag('thread', 'guidedQuestions', (file) => file.thread.guidedQuestions),
+  },
+  'conversation.auto-switch-account-on-limit': {
+    section: 'conversation',
+    row: 'auto-switch-account-on-limit',
+    group: 'conversation.groups.limits',
+    name: 'conversation.autoSwitchAccountOnLimit.name',
+    description: 'conversation.autoSwitchAccountOnLimit.description',
+    keywords: 'conversation.autoSwitchAccountOnLimit.keywords',
+    part: 'host',
+    access: 'change',
+    ...flag('general', 'autoSwitchAccountOnLimit', (file) => file.general.autoSwitchAccountOnLimit),
   },
 
   // ---- Appearance
@@ -2057,6 +2069,18 @@ const ENTRIES = {
     get: (file) => file.computerUse.allowedApps.length,
   },
 
+  // ---- Project config
+  'project-config.permissions': {
+    section: 'project-config',
+    row: 'project-config-permissions',
+    group: 'projectConfig.group',
+    name: 'sections.project-config',
+    description: 'pages.project-config',
+    keywords: 'projectConfig.keywords',
+    part: 'host',
+    kind: 'list',
+  },
+
   // ---- Agents
   'agents.agents': {
     section: 'agents',
@@ -3133,6 +3157,16 @@ const ENTRIES = {
     description: 'advanced.dataFolder.description',
     part: 'host',
     kind: 'path',
+  },
+  'advanced.storage': {
+    section: 'advanced',
+    row: 'storage',
+    group: 'advanced.groups.storage',
+    name: 'advanced.storage.name',
+    description: 'advanced.storage.description',
+    keywords: 'advanced.storage.keywords',
+    part: 'host',
+    kind: 'action',
   },
   'advanced.remove-sessions': {
     section: 'advanced',

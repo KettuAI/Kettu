@@ -16,8 +16,10 @@ import type { ComposerAddSection } from '@renderer/components/affect/chat-compos
 import { formatShortcut, isWeb } from '@renderer/lib/platform'
 import { useFormattedShortcut } from '@renderer/lib/shortcuts'
 import { useBrowserStore } from '@renderer/stores/browser'
+import { isHostOnline, useOtherHost } from '@renderer/stores/hosts'
 import { PROMPT_STASH_SHORTCUT } from '@renderer/stores/prompt-stash'
-import { shownSidePane, useViewStore } from '@renderer/stores/view'
+import { newSessionPanel, shownSidePane, useViewStore } from '@renderer/stores/view'
+import { useWebHostStore } from '@renderer/stores/web-host'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { usePhoneWindow } from '@renderer/features/shell/narrow'
 import { insertSign } from './mentions'
@@ -61,17 +63,57 @@ export function useAddMenu({
   const { t } = useTranslation('composer')
   const sideChatShortcut = useFormattedShortcut('sideChat')
   const phone = usePhoneWindow()
-  const { disabled, full, remote, source, editor, update, sessionId } = box
+  const {
+    disabled,
+    full,
+    hostId,
+    remote,
+    source,
+    editor,
+    update,
+    sessionId,
+    projectPath,
+    noProject,
+  } = box
+  const isRemoteFolderTarget = isWeb || remote
+  const otherHost = useOtherHost(hostId)
+  const webHost = useWebHostStore((s) => s.host)
+  const webFolderAttachments = useWebHostStore((s) => s.info?.folderAttachments)
+  const targetHost = hostId !== null ? otherHost : isWeb ? webHost : null
+  const targetHostName = targetHost?.name?.trim() || ''
+  const targetConnection = targetHost?.connection ?? null
+  const targetOnline = isRemoteFolderTarget ? isHostOnline(targetConnection) : true
+  const targetConnecting = targetConnection?.state === 'connecting'
+  const webFolderSupported = !isWeb || webFolderAttachments !== false
+  const browserPanel =
+    sessionId ?? (!noProject && projectPath ? newSessionPanel(projectPath) : null)
   const hasPage = useBrowserStore((s) => {
-    const page = sessionId ? s.bySession[sessionId] : undefined
+    const page = browserPanel ? s.bySession[browserPanel] : undefined
     // A released tab keeps its address for the pane, with no live page behind it.
     return !!page?.url && !page.tabs.find((tab) => tab.id === page.selected)?.released
   })
   // Only a page in front draws a frame to capture; verify this session's browser is displayed.
   const pageShown = useViewStore(
-    (s) => sessionId !== null && shownSidePane(s, sessionId) === 'browser',
+    (s) => browserPanel !== null && shownSidePane(s, browserPanel) === 'browser',
   )
   const atMost = full ? t('attachments.atMost') : undefined
+  const folderLabel = isRemoteFolderTarget
+    ? targetHostName
+      ? t('attachments.addFolderFromHost', { host: targetHostName })
+      : t('attachments.addRemoteFolder')
+    : t('attachments.addFolder')
+  const folderReason = isRemoteFolderTarget
+    ? !targetOnline
+      ? targetConnecting
+        ? t('attachments.remoteHostConnecting')
+        : t('attachments.remoteHostOffline')
+      : !webFolderSupported
+        ? targetHostName
+          ? t('attachments.updateHostForFolder', { host: targetHostName })
+          : t('attachments.updateRemoteHostForFolder')
+        : atMost
+    : atMost
+  const folderDisabled = isRemoteFolderTarget ? !targetOnline || !webFolderSupported || full : full
   const shot = full
     ? t('attachments.atMost')
     : !hasPage
@@ -90,25 +132,20 @@ export function useAddMenu({
           description: atMost,
           disabled: full,
         },
-        // A folder here, or a browser's, means nothing on the host.
-        ...(!isWeb && !remote
-          ? [
-              {
-                id: 'folder',
-                label: t('attachments.addFolder'),
-                icon: <Glyph icon={FolderAddIcon} />,
-                description: atMost,
-                disabled: full,
-              },
-            ]
-          : []),
+        {
+          id: 'folder',
+          label: folderLabel,
+          icon: <Glyph icon={FolderAddIcon} />,
+          description: folderReason,
+          disabled: folderDisabled,
+        },
         {
           id: 'artifact',
           label: t('attachments.attachArtifact'),
           icon: <Glyph icon={StackStarIcon} />,
         },
-        // The session's own browser tab, which New session and the web client have none of.
-        ...(!isWeb && sessionId
+        // The session's (or New session draft's) own browser tab; the web client has none.
+        ...(!isWeb && browserPanel
           ? [
               {
                 id: 'screenshot',

@@ -125,6 +125,7 @@ import {
   keepHostArtifactAttachments,
 } from './composer/artifact-attachments'
 import { attachmentContent, attachmentsBlock } from './composer/attachments'
+import { formatBrowserAnnotationsPrompt } from './composer/browser-annotations'
 import { mentionResolver, NO_SURFACES, pluginRefs, surfaceRefs } from './composer/chips'
 import { draftMentions } from './composer/plugin-mentions'
 import { mentionSurfacesOf } from './composer/mention-surfaces'
@@ -479,7 +480,7 @@ function DraftComposer({
     disabled: submitting,
     onActivity: noteActivity,
   })
-  const { attachments, artifacts, editor } = box
+  const { attachments, artifacts, browserAnnotations, editor } = box
   useEffect(() => {
     keepHostArtifactAttachments(draftKey, hostId)
   }, [draftKey, hostId])
@@ -487,7 +488,9 @@ function DraftComposer({
   // Read as values, so typing renders New session only when one of them changes.
   const heldBy = useBoxText(box, (text) => attachmentsBlock(attachments, text)?.message ?? null)
   const held = heldBy === null ? null : attachmentsBlock(attachments, box.source.text)
-  const holdsMessage = useBoxText(box, (text) => hasMessage(text, attachments, artifacts))
+  const holdsMessage = useBoxText(box, (text) =>
+    hasMessage(text, attachments, artifacts, browserAnnotations),
+  )
   // A sub-session works in its parent's worktree, so only a top-level session in a repository
   // with a commit (or a multi-repo project with at least one valid repository) chooses one.
   const workingPath = !parent && !inScratch && project ? (projectPath ?? project.path) : null
@@ -766,17 +769,23 @@ function DraftComposer({
     const taken = box.take()
     const base = gitStatus ? currentBase(gitStatus) : null
     const pins = Object.keys(draftStepPins).length > 0 ? draftStepPins : undefined
+    const { maxRounds, maxDurationMinutes } = useWorkflowChoice.getState()
     try {
       const view = await useTasksStore.getState().start(
         {
           projectPath: taskPath,
           workflowId: entry.id,
-          text: formatAttachedArtifactsPrompt(taken.prompt, taken.artifacts),
+          text: formatAttachedArtifactsPrompt(
+            formatBrowserAnnotationsPrompt(taken.prompt, taken.browserAnnotations),
+            taken.artifacts,
+          ),
           agentId,
           autoAgent: false,
           options,
           ...(pins ? { pins } : {}),
           ...(permissionMode ? { permissionMode } : {}),
+          ...(maxRounds !== undefined ? { maxRounds } : {}),
+          ...(maxDurationMinutes !== undefined ? { maxDurationMinutes } : {}),
           ...(base ? { worktree: { base } } : {}),
         },
         hostId,
@@ -858,7 +867,8 @@ function DraftComposer({
       }
       const preparedId = prepared?.summary?.id ?? null
       const rawText = editor.current?.text() ?? box.source.text
-      const baseText = formatAttachedArtifactsPrompt(rawText, artifacts)
+      const withBrowser = formatBrowserAnnotationsPrompt(rawText, browserAnnotations)
+      const baseText = formatAttachedArtifactsPrompt(withBrowser, artifacts)
       const text = aiGenerateMode
         ? [
             t('newSession.workflow.aiGeneratePromptHeader'),
