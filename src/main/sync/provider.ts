@@ -110,6 +110,7 @@ export const PORTABLE_SETTINGS_KEYS = [
   'appearance.fonts',
   'appearance.effortControl',
   'thread.outlineSummaries',
+  'thread.promptCacheExpiryNotice',
   'thread.promptCacheDropNotice',
   'thread.guidedQuestions',
   'thread.autoHideFloatingBoard',

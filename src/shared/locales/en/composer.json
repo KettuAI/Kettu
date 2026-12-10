@@ -188,6 +188,7 @@
       "likelyExpired": "Probably expired",
       "notice": "Prompt cache expired",
       "noticeLikely": "Prompt cache probably expired",
+      "dontShowAgain": "Don’t show again",
       "about": "about {{time}}",
       "aboutShort": "~{{time}}",
       "costExpired": "The next message reads about {{tokens}} tokens again at full price.",

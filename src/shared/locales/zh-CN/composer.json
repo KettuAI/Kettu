@@ -187,6 +187,7 @@
       "likelyExpired": "可能已过期",
       "notice": "提示词缓存已过期",
       "noticeLikely": "提示词缓存可能已过期",
+      "dontShowAgain": "不再提示",
       "about": "约 {{time}}",
       "aboutShort": "约 {{time}}",
       "costExpired": "下一条消息会按全价重新读取约 {{tokens}} token。",

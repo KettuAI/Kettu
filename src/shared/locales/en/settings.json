@@ -305,6 +305,11 @@
       "descriptionDisabled": "Applies only when restoring the last prompt after interrupting is turned on.",
       "keywords": "composer stop cancel interrupt restore attachments images files refill"
     },
+    "promptCacheExpiryNotice": {
+      "name": "Prompt cache expiration reminder banner",
+      "description": "Show a reminder banner above the composer when starting a message after the prompt cache has expired. Turn off to stop the popup; the cache status indicator in the footer remains visible.",
+      "keywords": "prompt cache expired expiration reminder banner notice popup composer quiet mute"
+    },
     "autoSwitchAccountOnLimit": {
       "name": "Auto-switch to a same-model backup account on limit",
       "description": "Off by default. When a plan limit is reached, automatically hands off only to a ready account on the same harness with the same model ID and posts a notice in the thread.",

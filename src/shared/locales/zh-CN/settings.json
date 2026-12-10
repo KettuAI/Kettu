@@ -304,6 +304,11 @@
       "descriptionDisabled": "仅在上方开启「打断输出后回填上一条提示词到输入框」时生效。",
       "keywords": "输入框 打断 停止 取消 回填 附件 图片 文件 composer stop cancel interrupt restore attachments"
     },
+    "promptCacheExpiryNotice": {
+      "name": "提示词缓存过期提醒横幅",
+      "description": "提示词缓存过期后开始输入时，在输入框上方弹出提醒横幅。关闭后不再弹出横幅，底栏缓存状态位仍保留可查看。",
+      "keywords": "提示词 缓存 过期 提醒 横幅 弹窗 输入框 关闭 静默 不再提示 prompt cache expired banner notice"
+    },
     "autoSwitchAccountOnLimit": {
       "name": "遇限额自动切换同模型备用账号",
       "description": "默认关闭。触发套餐限额时，仅限同 Harness 且支持相同模型 ID 的就绪备用账号自动接力，并在对话中写入系统提示。",

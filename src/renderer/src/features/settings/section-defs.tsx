@@ -196,6 +196,7 @@ import {
   OpenLinksIn,
   OutlineSummaries,
   PromptCacheDropNotice,
+  PromptCacheExpiryNotice,
   ReduceMotion,
   RememberedSitesList,
   RestoreAttachmentsOnCancel,
@@ -479,6 +480,14 @@ export function useConversationSection(): SectionDef {
             label={t('conversation.restoreAttachmentsOnCancel.name')}
             disabled={!restorePromptOnCancel}
           />
+        ),
+      },
+      {
+        id: 'prompt-cache-expiry-notice',
+        setting: 'conversation.prompt-cache-expiry-notice',
+        group: composer,
+        render: () => (
+          <PromptCacheExpiryNotice label={t('conversation.promptCacheExpiryNotice.name')} />
         ),
       },
       {

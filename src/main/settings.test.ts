@@ -2232,6 +2232,56 @@ describe('selectable desktop app icon', () => {
   })
 })
 
+describe('prompt cache expiry notice setting', () => {
+  it('defaults to true for fresh and legacy files, loads stored booleans, and falls back to true on invalid values', async () => {
+    expect((await SettingsStore.load(dir)).get().thread.promptCacheExpiryNotice).toBe(true)
+    await save({ version: 1, thread: { outlineSummaries: true } })
+    expect((await SettingsStore.load(dir)).get().thread.promptCacheExpiryNotice).toBe(true)
+    await save({ version: 1, thread: { promptCacheExpiryNotice: false } })
+    expect((await SettingsStore.load(dir)).get().thread.promptCacheExpiryNotice).toBe(false)
+    await save({ version: 1, thread: { promptCacheExpiryNotice: true } })
+    expect((await SettingsStore.load(dir)).get().thread.promptCacheExpiryNotice).toBe(true)
+    for (const bad of ['no', 0, null, {}]) {
+      await save({ version: 1, thread: { promptCacheExpiryNotice: bad } })
+      expect((await SettingsStore.load(dir)).get().thread.promptCacheExpiryNotice).toBe(true)
+    }
+  })
+
+  it('validates, merges, persists, stays client-side, and exposes the settings catalog entry', async () => {
+    const patch = validateSettingsPatch({ thread: { promptCacheExpiryNotice: false } })
+    expect(patch).toEqual({ thread: { promptCacheExpiryNotice: false } })
+    const next = mergeSettings(DEFAULT_SETTINGS, patch)
+    expect(next.thread.promptCacheExpiryNotice).toBe(false)
+    expect(splitSettingsPatch(patch)).toEqual({ host: null, client: patch })
+    expect(
+      withHostSettings(next, hostSettingsPart(DEFAULT_SETTINGS)).thread.promptCacheExpiryNotice,
+    ).toBe(false)
+
+    const entry = CATALOG['conversation.prompt-cache-expiry-notice']
+    expect(entry.section).toBe('conversation')
+    expect(entry.part).toBe('desktop')
+    expect(entry.kind).toBe('switch')
+    expect(entry.get?.(DEFAULT_SETTINGS, null)).toBe(true)
+    expect(entry.patch?.(false, DEFAULT_SETTINGS, null)).toEqual({
+      thread: { promptCacheExpiryNotice: false },
+    })
+
+    const store = await SettingsStore.load(dir)
+    store.update(patch)
+    await store.flush()
+    expect((await SettingsStore.load(dir)).get().thread.promptCacheExpiryNotice).toBe(false)
+
+    const reenable = validateSettingsPatch({ thread: { promptCacheExpiryNotice: true } })
+    store.update(reenable)
+    await store.flush()
+    expect((await SettingsStore.load(dir)).get().thread.promptCacheExpiryNotice).toBe(true)
+
+    for (const bad of ['false', 0, null, []]) {
+      expect(() => validateSettingsPatch({ thread: { promptCacheExpiryNotice: bad } })).toThrow()
+    }
+  })
+})
+
 describe('prompt cache drop notice setting', () => {
   it('defaults to false, loads stored booleans, and falls back to false on invalid values', async () => {
     expect((await SettingsStore.load(dir)).get().thread.promptCacheDropNotice).toBe(false)
