@@ -11,6 +11,7 @@ import type { InstalledKettuPlugin } from '@shared/plugins'
 import type { ModelProvider } from '@shared/providers'
 import type { Routine } from '@shared/routines'
 import type { ManagedSshServer } from '@shared/ssh-vault'
+import { portableProjectKeyForLabel } from '../../agent-host/sync-bridge'
 import {
   applyPortableSettings,
   assertNoSensitiveLeak,
@@ -873,5 +874,83 @@ describe('sync provider whitelist & sanitization', () => {
     expect(encodeSyncItemId('_builtin-disabled')).toBe('_builtin-disabled')
     expect(encodeSyncItemId('_kettu-builtin')).toBe('_kettu-builtin')
     expect(encodeSyncItemId('nord')).toBe('nord')
+  })
+
+  it('中文/日文/韩文/混合前缀与含空格项目的 memory 和 tasks-board 导出无撞 Key 覆盖、载荷保留原始名称且可逆编码（#4913）', () => {
+    const projectFixtures = [
+      { folderName: '个人项目', projectName: '我的个人笔记' },
+      { folderName: '工作项目', projectName: '工作项目' },
+      { folderName: 'mes看板', projectName: 'MES 看板' },
+      { folderName: 'mes后端', projectName: 'MES 后端' },
+      { folderName: 'My Project', projectName: 'My Project' },
+      { folderName: '日本語プロジェクト', projectName: '日本語プロジェクト' },
+      { folderName: '개인프로젝트', projectName: '개인프로젝트' },
+      { folderName: 'Kettu', projectName: 'Kettu' },
+    ]
+
+    const exported = exportPortableWorkspace({
+      memories: projectFixtures.map((proj, index) => ({
+        kind: 'memory',
+        layer: 'project',
+        id: 'shared-entry-id',
+        projectKey: portableProjectKeyForLabel(proj.folderName),
+        projectName: proj.projectName,
+        folderName: proj.folderName,
+        title: `Title ${index}`,
+        description: `Desc ${index}`,
+        body: `Body for ${proj.folderName}`,
+        source: { agentId: null, sessionId: null },
+        updatedAt: 1_700_000_000_000 + index,
+      })),
+      tasksBoard: projectFixtures.map((proj, index) => ({
+        kind: 'project_meta',
+        key: portableProjectKeyForLabel(proj.folderName),
+        name: proj.projectName,
+        folderName: proj.folderName,
+        pinnedAt: 1_700_000_000_000 + index,
+      })),
+    })
+
+    // 所有项目的同 ID 记忆与项目元数据全部独立导出，零碰撞、零覆盖
+    expect(Object.keys(exported.memory)).toHaveLength(projectFixtures.length)
+    expect(Object.keys(exported['tasks-board'])).toHaveLength(projectFixtures.length)
+
+    // 既有纯 ASCII 目录保持旧键兼容
+    expect(exported['tasks-board']['project:kettu']).toMatchObject({
+      kind: 'project_meta',
+      key: 'kettu',
+      name: 'Kettu',
+      folderName: 'Kettu',
+    })
+    expect(exported.memory['project:kettu:shared-entry-id']).toMatchObject({
+      projectKey: 'kettu',
+      projectName: 'Kettu',
+      folderName: 'Kettu',
+    })
+
+    // 校验所有导出的逻辑键经 PR #4933 encodeSyncItemId 后全部严格合法且无损可逆解码，载荷保留原始 folderName / projectName
+    for (const proj of projectFixtures) {
+      const key = portableProjectKeyForLabel(proj.folderName)
+      const memLogical = `project:${key}:shared-entry-id`
+      const metaLogical = `project:${key}`
+
+      expect(exported.memory[memLogical]).toMatchObject({
+        projectKey: key,
+        projectName: proj.projectName,
+        folderName: proj.folderName,
+      })
+      expect(exported['tasks-board'][metaLogical]).toMatchObject({
+        key,
+        name: proj.projectName,
+        folderName: proj.folderName,
+      })
+
+      const memWire = encodeSyncItemId(memLogical)
+      const metaWire = encodeSyncItemId(metaLogical)
+      expect(isValidSyncItemId(memWire)).toBe(true)
+      expect(isValidSyncItemId(metaWire)).toBe(true)
+      expect(decodeSyncItemId(memWire)).toBe(memLogical)
+      expect(decodeSyncItemId(metaWire)).toBe(metaLogical)
+    }
   })
 })

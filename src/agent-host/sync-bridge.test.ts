@@ -9,11 +9,14 @@ import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentStatus, HostEvent, Project, SessionSummary } from '@shared/agent-host'
 import { DEFAULT_BOT_LIMITS, type BotRemoteAnswer } from '@shared/bots'
+import { decodeSyncItemId, encodeSyncItemId, isValidSyncItemId } from '@shared/config-sync'
 import type {
   HostSyncBotPersonaItem,
   HostSyncCustomSkillItem,
+  HostSyncMemoryEntry,
   HostSyncModelProviderItem,
   HostSyncPluginItem,
+  HostSyncProjectMetaItem,
   HostSyncRoutineItem,
 } from '@shared/config-sync-bridge'
 import type { CommunityListing } from '@shared/market-community'
@@ -22,12 +25,17 @@ import type { MarketServer, MarketSkill } from '@shared/marketplace'
 import { applyListEdit, DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import { BotManager, type BotSessionBridge } from './bots/manager'
 import { MarketSkillsService, skillFolder, skillsCatalogFile } from './marketplace/skills'
+import { MemoryService } from './memory/service'
 import { PluginsService } from './plugins/service'
 import { emptyPluginsFile, type PluginsFile } from './plugins/store'
 import { ProviderLibrary } from './providers/library'
 import { RoutinesManager } from './routines/manager'
 import { routinesFile } from './storage'
-import { AgentHostSyncBridge } from './sync-bridge'
+import {
+  AgentHostSyncBridge,
+  normalizePortableProjectLabel,
+  portableProjectKeyForLabel,
+} from './sync-bridge'
 import { emptyWorkflowsFile, WorkflowLibrary } from './workflow/library'
 
 const SCHEMA = 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json'
@@ -344,13 +352,41 @@ async function createTestHarness(options?: {
     providerChangedCalls.push(Date.now())
   })
 
+  const memory = new MemoryService({
+    root: path.join(userDataPath, 'memory'),
+    log,
+    projects: () => projects.map((project) => ({ path: project.path, name: project.name })),
+    claudeAgents: () => [],
+  })
+  await memory.load()
+
+  const appliedProjectMetas: Array<{
+    projectPath: string
+    patch: {
+      name?: string | null
+      icon?: Project['icon'] | null
+      scripts?: Project['scripts']
+      pinnedAt?: number | null
+    }
+  }> = []
+
   const bridge = new AgentHostSyncBridge({
     plugins,
     marketSkills,
     bots,
     routines,
     providers,
+    memory,
     listProjects: () => projects,
+    applyProjectMeta: (projectPath, patch) => {
+      appliedProjectMetas.push({ projectPath, patch: structuredClone(patch) })
+      const target = projects.find((project) => project.path === projectPath)
+      if (!target) return
+      if (typeof patch.name === 'string') target.name = patch.name
+      if (patch.icon !== undefined) target.icon = patch.icon ?? undefined
+      if (patch.scripts !== undefined) target.scripts = structuredClone(patch.scripts)
+      if (patch.pinnedAt !== undefined) target.pinnedAt = patch.pinnedAt ?? undefined
+    },
     onCustomSkillsChanged: () => {
       customSkillsChangedCalls.push(Date.now())
     },
@@ -368,6 +404,9 @@ async function createTestHarness(options?: {
     bots,
     routines,
     providers,
+    memory,
+    projects,
+    appliedProjectMetas,
     bridge,
     events,
     pluginSecrets,
@@ -380,6 +419,74 @@ async function createTestHarness(options?: {
       await routines.shutdown()
     },
   }
+}
+
+async function createMemoryBridgeHarness(projects: Project[]) {
+  const userDataPath = path.join(root, `mem-host-${Math.random().toString(36).slice(2, 8)}`)
+  await mkdir(userDataPath, { recursive: true })
+
+  const memory = new MemoryService({
+    root: path.join(userDataPath, 'memory'),
+    log,
+    projects: () => projects.map((project) => ({ path: project.path, name: project.name })),
+    claudeAgents: () => [],
+  })
+  await memory.load()
+
+  const appliedProjectMetas: Array<{
+    projectPath: string
+    patch: {
+      name?: string | null
+      icon?: Project['icon'] | null
+      scripts?: Project['scripts']
+      pinnedAt?: number | null
+    }
+  }> = []
+
+  const bridge = new AgentHostSyncBridge({
+    plugins: {
+      listForSync: async () => [],
+      syncUpsert: async () => ({ status: 'skipped' }),
+      syncRemove: async () => ({ removed: false }),
+    },
+    marketSkills: {
+      exportCustomSkillsForSync: async () => [],
+      syncUpsertCustomSkill: async () => {
+        throw new Error('not used')
+      },
+      syncDeleteCustomSkill: async () => false,
+      sync: async () => {},
+    },
+    bots: {
+      exportPersonasForSync: async () => [],
+      syncUpsertPersona: async () => ({ status: 'created' }),
+      syncDeletePersona: async () => false,
+    },
+    routines: {
+      listRawForSync: async () => [],
+      syncUpsertTemplate: async () => ({ status: 'skipped' }),
+      syncDeleteTemplate: async () => false,
+    },
+    providers: {
+      list: () => [],
+      syncUpsertStructure: async () => ({ status: 'created' }),
+      syncRemoveStructure: async () => false,
+    },
+    memory,
+    listProjects: () => projects,
+    applyProjectMeta: (projectPath, patch) => {
+      appliedProjectMetas.push({ projectPath, patch: structuredClone(patch) })
+      const target = projects.find((project) => project.path === projectPath)
+      if (!target) return
+      if (typeof patch.name === 'string') target.name = patch.name
+      if (patch.icon !== undefined) target.icon = patch.icon ?? undefined
+      if (patch.scripts !== undefined) target.scripts = structuredClone(patch.scripts)
+      if (patch.pinnedAt !== undefined) target.pinnedAt = patch.pinnedAt ?? undefined
+    },
+    log,
+  })
+
+  return { memory, projects, appliedProjectMetas, bridge }
 }
 
 describe('AgentHostSyncBridge', () => {
@@ -1066,4 +1173,429 @@ describe('AgentHostSyncBridge', () => {
       await h.dispose()
     }
   })
+
+  it('portableProjectKeyForLabel：覆盖中文/日文/韩文/带符号/空格/NFC-NFD/超长名无碰撞，向后兼容纯 ASCII 短键且契合 #4933 编码边界', () => {
+    // 1. 既有纯安全 ASCII 短键原样兼容（与历史版本完全一致）
+    expect(portableProjectKeyForLabel('Kettu')).toBe('kettu')
+    expect(portableProjectKeyForLabel('my-app')).toBe('my-app')
+    expect(portableProjectKeyForLabel('My_App.v2')).toBe('my_app.v2')
+    expect(portableProjectKeyForLabel('.github')).toBe('.github')
+
+    // 2. 纯中文/日文/韩文/混合前缀/带空格/带符号/路径穿越/超长目录名全部生成唯一安全键，绝不折叠为 "-"
+    const distinctLabels = [
+      '个人项目',
+      '工作项目',
+      '项目A',
+      '项目B',
+      'mes',
+      'mes看板',
+      'mes后端',
+      'My Project',
+      'my-project',
+      'My  Project',
+      '日本語プロジェクト',
+      '開発ツール',
+      '개인프로젝트',
+      '업무프로젝트',
+      'C++项目',
+      'app@2026!',
+      '🚀 Rocket',
+      'foo:bar',
+      'a/b',
+      '.',
+      '..',
+      'a..b',
+      '-',
+      '---',
+      '___',
+      'very-long-ascii-repository-name-exceeding-the-forty-seven-character-budget',
+      `super-long-prefix-for-mixed-unicode-${'中文项目'.repeat(6)}`,
+    ]
+
+    const keys = distinctLabels.map((label) => portableProjectKeyForLabel(label))
+    expect(new Set(keys).size).toBe(distinctLabels.length)
+
+    // 校验具体可读前缀与哈希形态
+    expect(portableProjectKeyForLabel('个人项目')).toMatch(/^p-[0-9a-f]{12}$/)
+    expect(portableProjectKeyForLabel('工作项目')).toMatch(/^p-[0-9a-f]{12}$/)
+    expect(portableProjectKeyForLabel('mes看板')).toMatch(/^mes-[0-9a-f]{12}$/)
+    expect(portableProjectKeyForLabel('mes后端')).toMatch(/^mes-[0-9a-f]{12}$/)
+    expect(portableProjectKeyForLabel('My Project')).toMatch(/^my-project-[0-9a-f]{12}$/)
+    expect(portableProjectKeyForLabel('my-project')).toBe('my-project')
+    expect(portableProjectKeyForLabel('日本語プロジェクト')).toMatch(/^p-[0-9a-f]{12}$/)
+    expect(portableProjectKeyForLabel('개인프로젝트')).toMatch(/^p-[0-9a-f]{12}$/)
+
+    // 3. 每一条 Key 严格幂等、合法，且与 PR #4933 的 encodeSyncItemId / decodeSyncItemId 100% 契合可逆
+    const maxLenMemoryId = 'a'.repeat(64)
+    for (const key of keys) {
+      expect(key).not.toBe('-')
+      expect(key).not.toContain(':')
+      expect(key).not.toContain('..')
+      expect(isValidSyncItemId(key)).toBe(true)
+      expect(portableProjectKeyForLabel(key)).toBe(key)
+
+      const tasksBoardLogical = `project:${key}`
+      const tasksBoardWire = encodeSyncItemId(tasksBoardLogical)
+      expect(isValidSyncItemId(tasksBoardWire)).toBe(true)
+      expect(decodeSyncItemId(tasksBoardWire)).toBe(tasksBoardLogical)
+
+      const memoryLogical = `project:${key}:${maxLenMemoryId}`
+      const memoryWire = encodeSyncItemId(memoryLogical)
+      expect(isValidSyncItemId(memoryWire)).toBe(true)
+      expect(decodeSyncItemId(memoryWire)).toBe(memoryLogical)
+    }
+
+    // 4. 跨平台 NFC 与 NFD（如 macOS HFS+/APFS 分解态）归一化结果及 Key 完全一致
+    expect(normalizePortableProjectLabel('cafe\u0301')).toBe('caf\u00e9')
+    expect(portableProjectKeyForLabel('cafe\u0301')).toBe(portableProjectKeyForLabel('caf\u00e9'))
+    expect(portableProjectKeyForLabel('フ\u309aロジェクト')).toBe(
+      portableProjectKeyForLabel('プロジェクト'),
+    )
+    expect(portableProjectKeyForLabel('\u1112\u1161\u11ab\u1100\u1173\u11af')).toBe(
+      portableProjectKeyForLabel('한글'),
+    )
+    expect(portableProjectKeyForLabel('   ')).toBe('')
+  })
+
+  it('memory 与 tasks-board 域：中文/日文/韩文/混合前缀/含空格与 ASCII 目录跨设备导出、无碰撞拉取还原与墓碑删除', async () => {
+    const aliceProjects: Project[] = [
+      {
+        path: '/Users/alice/个人项目',
+        name: '我的个人笔记',
+        missing: false,
+        lastOpenedAt: 3000,
+        icon: { kind: 'emoji', value: '📓' },
+        scripts: [{ id: 's1', name: 'Build', command: 'pnpm build' }],
+        pinnedAt: 1001,
+      },
+      {
+        path: '/Users/alice/工作项目',
+        name: '工作项目',
+        missing: false,
+        lastOpenedAt: 2900,
+        pinnedAt: 1002,
+      },
+      { path: '/Users/alice/mes看板', name: 'mes看板', missing: false, lastOpenedAt: 2800 },
+      { path: '/Users/alice/mes后端', name: 'mes后端', missing: false, lastOpenedAt: 2700 },
+      { path: '/Users/alice/My Project', name: 'My Project', missing: false, lastOpenedAt: 2600 },
+      { path: '/Users/alice/my-project', name: 'my-project', missing: false, lastOpenedAt: 2500 },
+      {
+        path: '/Users/alice/日本語プロジェクト',
+        name: '日本語プロジェクト',
+        missing: false,
+        lastOpenedAt: 2400,
+      },
+      {
+        path: '/Users/alice/개인프로젝트',
+        name: '개인프로젝트',
+        missing: false,
+        lastOpenedAt: 2300,
+      },
+      {
+        path: '/Users/alice/Kettu',
+        name: 'Kettu',
+        missing: false,
+        lastOpenedAt: 2200,
+        pinnedAt: 1009,
+      },
+      {
+        path: '/Users/alice/已归档中文项目',
+        name: '已归档中文项目',
+        missing: false,
+        lastOpenedAt: 1000,
+        archivedAt: 1500,
+      },
+    ]
+
+    const bobProjects: Project[] = [
+      { path: '/srv/bob/个人项目', name: '个人项目', missing: false, lastOpenedAt: 2000 },
+      { path: '/srv/bob/工作项目', name: '工作项目', missing: false, lastOpenedAt: 2000 },
+      { path: '/srv/bob/mes看板', name: 'mes看板', missing: false, lastOpenedAt: 2000 },
+      { path: '/srv/bob/mes后端', name: 'mes后端', missing: false, lastOpenedAt: 2000 },
+      { path: '/srv/bob/My Project', name: 'My Project', missing: false, lastOpenedAt: 2000 },
+      { path: '/srv/bob/my-project', name: 'my-project', missing: false, lastOpenedAt: 2000 },
+      {
+        path: '/srv/bob/日本語プロジェクト',
+        name: '日本語プロジェクト',
+        missing: false,
+        lastOpenedAt: 2000,
+      },
+      { path: '/srv/bob/개인프로젝트', name: '개인프로젝트', missing: false, lastOpenedAt: 2000 },
+      { path: '/srv/bob/Kettu', name: 'Kettu', missing: false, lastOpenedAt: 2000 },
+      {
+        path: '/srv/bob/已归档中文项目',
+        name: '已归档中文项目',
+        missing: false,
+        lastOpenedAt: 1000,
+        archivedAt: 1600,
+      },
+    ]
+
+    const devA = await createMemoryBridgeHarness(aliceProjects)
+    const devB = await createMemoryBridgeHarness(bobProjects)
+
+    // 在 A 机全部 9 个未归档项目中写入同 ID（arch-note）的独立项目记忆，验证绝不互相覆盖
+    const activeAlice = aliceProjects.filter((p) => p.archivedAt == null)
+    for (const project of activeAlice) {
+      await devA.memory.syncUpsert(
+        { layer: 'project', project: project.path },
+        {
+          id: 'arch-note',
+          title: `记忆-${project.name}`,
+          description: `来自 ${project.path}`,
+          body: `BODY:${project.path}`,
+          source: { agentId: null, sessionId: null },
+          updatedAt: 1_700_000_000_000,
+        },
+      )
+    }
+
+    const snapA = await devA.bridge.readSnapshot()
+    const projectMetas = snapA.projectMetas ?? []
+    const projectMemories = (snapA.memories ?? []).filter((m) => m.layer === 'project')
+
+    // 1. 9 个项目元数据全部完整导出（零撞 Key 静默跳过），且排除已归档项目
+    expect(projectMetas).toHaveLength(9)
+    expect(new Set(projectMetas.map((m) => m.key)).size).toBe(9)
+    const kettuMeta = projectMetas.find((m) => m.folderName === 'Kettu')
+    expect(kettuMeta?.key).toBe('kettu')
+    const personalMeta = projectMetas.find((m) => m.folderName === '个人项目')
+    expect(personalMeta?.name).toBe('我的个人笔记')
+    expect(personalMeta?.key).toMatch(/^p-[0-9a-f]{12}$/)
+
+    // 2. 9 条同 ID 项目记忆拥有 9 个互不碰撞的 projectKey，且载荷保留原始 projectName 与 folderName
+    expect(projectMemories).toHaveLength(9)
+    expect(new Set(projectMemories.map((m) => m.projectKey)).size).toBe(9)
+    const personalMem = projectMemories.find((m) => m.folderName === '个人项目')
+    expect(personalMem?.projectName).toBe('我的个人笔记')
+    expect(personalMem?.projectKey).toBe(personalMeta?.key)
+
+    // 3. 模拟跨设备拉取应用至 B 机（不同父目录路径）
+    const applyRes = await devB.bridge.applyChanges({
+      memoryUpserts: projectMemories,
+      projectMetaUpserts: projectMetas,
+    })
+    expect(applyRes.warnings).toEqual([])
+
+    // 每个项目都精准收到自己专属的记忆，零串扰、零覆盖
+    const activeBob = bobProjects.filter((p) => p.archivedAt == null)
+    for (let i = 0; i < activeBob.length; i++) {
+      const aliceProj = activeAlice[i]!
+      const bobProj = activeBob[i]!
+      const entries = await devB.memory.list({ layer: 'project', project: bobProj.path })
+      expect(entries).toHaveLength(1)
+      expect(entries[0]?.id).toBe('arch-note')
+      expect(entries[0]?.body).toBe(`BODY:${aliceProj.path}`)
+    }
+
+    // 项目元数据全部准确匹配还原（含自定义名称、图标、脚本、置顶）
+    expect(devB.appliedProjectMetas).toHaveLength(9)
+    const bobPersonal = devB.projects.find((p) => p.path === '/srv/bob/个人项目')
+    expect(bobPersonal?.name).toBe('我的个人笔记')
+    expect(bobPersonal?.icon).toEqual({ kind: 'emoji', value: '📓' })
+    expect(bobPersonal?.scripts).toEqual([{ id: 's1', name: 'Build', command: 'pnpm build' }])
+    expect(bobPersonal?.pinnedAt).toBe(1001)
+
+    // 4. 仅携带编码后 wire itemId 解码出的 projectKey（无 folderName/projectName）的墓碑删除可精准命中并隔离兄弟项目
+    const personalDeleteWire = encodeSyncItemId(`project:${personalMem!.projectKey}:arch-note`)
+    const personalDeleteLogical = decodeSyncItemId(personalDeleteWire)!
+    const [, personalKeyFromWire, personalMemIdFromWire] = personalDeleteLogical.split(':')
+
+    const spacedMem = projectMemories.find((m) => m.folderName === 'My Project')!
+    const spacedDeleteWire = encodeSyncItemId(`project:${spacedMem.projectKey}:arch-note`)
+    const spacedDeleteLogical = decodeSyncItemId(spacedDeleteWire)!
+    const [, spacedKeyFromWire, spacedMemIdFromWire] = spacedDeleteLogical.split(':')
+
+    await devB.bridge.applyChanges({
+      memoryDeletes: [
+        { layer: 'project', projectKey: personalKeyFromWire, id: personalMemIdFromWire! },
+        { layer: 'project', projectKey: spacedKeyFromWire, id: spacedMemIdFromWire! },
+      ],
+    })
+
+    expect(await devB.memory.list({ layer: 'project', project: '/srv/bob/个人项目' })).toHaveLength(
+      0,
+    )
+    expect(await devB.memory.list({ layer: 'project', project: '/srv/bob/工作项目' })).toHaveLength(
+      1,
+    )
+    expect(
+      await devB.memory.list({ layer: 'project', project: '/srv/bob/My Project' }),
+    ).toHaveLength(0)
+    expect(
+      await devB.memory.list({ layer: 'project', project: '/srv/bob/my-project' }),
+    ).toHaveLength(1)
+
+    // 5. 向后兼容旧版纯 ASCII 载荷（无 folderName/projectName），且绝不被旧版崩溃产生的 "-" 污染中文项目
+    const legacyAsciiEntry: HostSyncMemoryEntry = {
+      kind: 'memory',
+      layer: 'project',
+      id: 'legacy-ascii',
+      projectKey: 'kettu',
+      title: 'Legacy ASCII',
+      description: 'from v0.1.61',
+      body: 'legacy ok',
+      source: { agentId: null, sessionId: null },
+      updatedAt: 1_700_000_000_100,
+    }
+    const legacyBrokenDashEntry: HostSyncMemoryEntry = {
+      kind: 'memory',
+      layer: 'project',
+      id: 'broken-dash',
+      projectKey: '-',
+      title: 'Broken legacy key',
+      description: 'must ignore',
+      body: 'should not land anywhere',
+      source: { agentId: null, sessionId: null },
+      updatedAt: 1_700_000_000_101,
+    }
+    await devB.bridge.applyChanges({
+      memoryUpserts: [legacyAsciiEntry, legacyBrokenDashEntry],
+    })
+    const bobKettuMemories = await devB.memory.list({
+      layer: 'project',
+      project: '/srv/bob/Kettu',
+    })
+    expect(bobKettuMemories.some((e) => e.id === 'legacy-ascii')).toBe(true)
+    for (const bobProj of activeBob) {
+      const list = await devB.memory.list({ layer: 'project', project: bobProj.path })
+      expect(list.some((e) => e.id === 'broken-dash')).toBe(false)
+    }
+  }, 15_000)
+
+  it('跨系统 NFD/NFC 目录名、无 folderName 兜底及 Routine 中文/空格项目名匹配还原', async () => {
+    const nfdProjects: Project[] = [
+      { path: '/Users/mac/cafe\u0301', name: 'cafe\u0301', missing: false, lastOpenedAt: 3000 },
+      {
+        path: '/Users/mac/\u1112\u1161\u11ab\u1100\u1173\u11af',
+        name: '\u1112\u1161\u11ab\u1100\u1173\u11af',
+        missing: false,
+        lastOpenedAt: 2900,
+      },
+      { path: '/Users/mac/个人项目', name: '个人项目', missing: false, lastOpenedAt: 2800 },
+      { path: '/Users/mac/My Project', name: 'My Project', missing: false, lastOpenedAt: 2700 },
+    ]
+    const nfcProjects: Project[] = [
+      { path: '/home/linux/caf\u00e9', name: 'caf\u00e9', missing: false, lastOpenedAt: 2000 },
+      { path: '/home/linux/한글', name: '한글', missing: false, lastOpenedAt: 2000 },
+      { path: '/home/linux/个人项目', name: '个人项目', missing: false, lastOpenedAt: 2000 },
+      { path: '/home/linux/My Project', name: 'My Project', missing: false, lastOpenedAt: 2000 },
+    ]
+
+    const macHost = await createTestHarness({ projects: nfdProjects })
+    const linuxHost = await createTestHarness({ projects: nfcProjects })
+
+    try {
+      await macHost.memory.syncUpsert(
+        { layer: 'project', project: '/Users/mac/cafe\u0301' },
+        {
+          id: 'nfd-note',
+          title: 'Café note',
+          description: 'from macOS NFD',
+          body: 'nfd-to-nfc',
+          source: { agentId: null, sessionId: null },
+          updatedAt: 1_700_000_000_200,
+        },
+      )
+      await macHost.memory.syncUpsert(
+        { layer: 'project', project: '/Users/mac/\u1112\u1161\u11ab\u1100\u1173\u11af' },
+        {
+          id: 'hangul-note',
+          title: 'Hangul note',
+          description: 'from macOS NFD',
+          body: 'hangul-ok',
+          source: { agentId: null, sessionId: null },
+          updatedAt: 1_700_000_000_201,
+        },
+      )
+
+      const macSnap = await macHost.bridge.readSnapshot()
+      const macMemories = (macSnap.memories ?? []).filter((m) => m.layer === 'project')
+      expect(macMemories).toHaveLength(2)
+      // 导出 payload 中的目录名与项目名已规范化为 NFC，避免跨 OS 校验和抖动
+      expect(macMemories.find((m) => m.id === 'nfd-note')?.folderName).toBe('caf\u00e9')
+      expect(macMemories.find((m) => m.id === 'hangul-note')?.folderName).toBe('한글')
+
+      // 剥离 folderName/projectName 验证纯 portableProjectKey 兜底同样精准命中 Linux NFC 目录
+      const keyOnlyUpserts: HostSyncMemoryEntry[] = macMemories.map((entry) => ({
+        kind: entry.kind,
+        layer: entry.layer,
+        id: entry.id,
+        projectKey: entry.projectKey,
+        title: entry.title,
+        description: entry.description,
+        body: entry.body,
+        source: entry.source,
+        updatedAt: entry.updatedAt,
+      }))
+
+      // 同时验证无 folderName 的 projectMeta 也可经 portableProjectKey 兜底命中并更新显示名
+      const keyOnlyMeta: HostSyncProjectMetaItem = {
+        kind: 'project_meta',
+        key: portableProjectKeyForLabel('个人项目'),
+        name: '同步后的个人空间',
+        pinnedAt: 9999,
+      }
+
+      // 同时验证 Routine 的 resolveProjectByName 对中文、含空格与 NFD 名称全部准确关联
+      const cnRoutine: HostSyncRoutineItem = {
+        kind: 'routine',
+        id: 'r-333333333333',
+        name: '中文项目巡检',
+        prompt: '检查状态',
+        agentId: 'claude-code',
+        projectName: '个人项目',
+        options: [],
+        trigger: { kind: 'schedule', schedule: { kind: 'every', minutes: 120, from: 1000 } },
+        scope: { level: 'read', web: false },
+        timeLimitMinutes: 30,
+        keptRunSessions: 25,
+        enabled: false,
+      }
+      const spacedRoutine: HostSyncRoutineItem = {
+        ...cnRoutine,
+        id: 'r-444444444444',
+        name: '空格项目巡检',
+        projectName: 'My Project',
+      }
+      const nfdRoutine: HostSyncRoutineItem = {
+        ...cnRoutine,
+        id: 'r-555555555555',
+        name: 'NFD 项目巡检',
+        projectName: 'cafe\u0301',
+      }
+
+      const res = await linuxHost.bridge.applyChanges({
+        memoryUpserts: keyOnlyUpserts,
+        projectMetaUpserts: [keyOnlyMeta],
+        routineUpserts: [cnRoutine, spacedRoutine, nfdRoutine],
+      })
+      expect(res.warnings).toEqual([])
+
+      expect(
+        (await linuxHost.memory.list({ layer: 'project', project: '/home/linux/caf\u00e9' }))[0]
+          ?.body,
+      ).toBe('nfd-to-nfc')
+      expect(
+        (await linuxHost.memory.list({ layer: 'project', project: '/home/linux/한글' }))[0]?.body,
+      ).toBe('hangul-ok')
+      expect(linuxHost.projects.find((p) => p.path === '/home/linux/个人项目')?.name).toBe(
+        '同步后的个人空间',
+      )
+
+      const routines = await linuxHost.routines.listRawForSync()
+      expect(routines.find((r) => r.id === 'r-333333333333')?.projectPath).toBe(
+        '/home/linux/个人项目',
+      )
+      expect(routines.find((r) => r.id === 'r-444444444444')?.projectPath).toBe(
+        '/home/linux/My Project',
+      )
+      expect(routines.find((r) => r.id === 'r-555555555555')?.projectPath).toBe(
+        '/home/linux/caf\u00e9',
+      )
+    } finally {
+      await macHost.dispose()
+      await linuxHost.dispose()
+    }
+  }, 15_000)
 })
