@@ -994,6 +994,15 @@
       "connectedSummary": "已连接 {{browser}}（{{version}}）· 端口 {{port}}",
       "readySummary": "已检测到 DevToolsActivePort（端口 {{port}}）· 点击“测试连接”完成授权",
       "notReadySummary": "尚未检测到 DevToolsActivePort。请打开 Chrome 144+ 并按上方步骤启用远程调试。",
+      "errors": {
+        "notConnected": "未连接到桌面 Chrome。请打开 Chrome 144+，前往 chrome://inspect/#remote-debugging 开启远程调试后重试。",
+        "authTimeout": "等待 Chrome 远程调试授权超时。请在 Chrome 弹窗中点击“允许”后重试。",
+        "connectionClosed": "Chrome 已关闭或拒绝远程调试连接。请重新点击“测试连接”并在 Chrome 中点击“允许”。",
+        "connectFailed": "无法连接到 Chrome 远程调试端口。请确认 Chrome 144+ 正在运行且已开启远程调试，然后重试。",
+        "timeout": "Chrome 远程调试响应超时。请确认 Chrome 正在运行后重试。",
+        "protocolError": "Chrome 远程调试握手失败。请确认已升级至 Chrome 144+ 并重新开启远程调试。",
+        "unknown": "无法连接到 Chrome：{{detail}}"
+      },
       "extensionComingSoon": "官方 Chrome / Edge 扩展（Native Messaging + 橙色 Kettu 标签组）即将上线；现在可直接使用上方 Chrome 免插件直连。",
       "detectedBrowsers": "检测到的本机 Chromium 浏览器",
       "portReady": "远程调试已开启",

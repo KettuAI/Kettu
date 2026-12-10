@@ -683,4 +683,62 @@ describe('ExternalBrowserManager + BrowserTools (Chrome AutoConnect)', () => {
     expect(afterSecond.agentTab).toBe(firstTargetId)
     expect(afterSecond.tabs.some((tab) => tab.id === 'priv-1')).toBe(false)
   })
+
+  it('clears stale direct-connection lastError in status() when port availability changes (#4212)', async () => {
+    let available = false
+    const external = new ExternalBrowserManager({
+      env: {
+        platform: 'darwin',
+        home: '/tmp',
+        localAppData: null,
+        configHome: null,
+        programFiles: [],
+      },
+      settings: () => ({
+        ...DEFAULT_SETTINGS,
+        browser: { ...DEFAULT_SETTINGS.browser, defaultEngine: 'autoconnect' },
+      }),
+      control: () => IDLE_CONTROL,
+      isInjecting: () => false,
+      checkOrigin: async () => 'allow',
+      watchTarget: vi.fn(),
+      reattachedTarget: vi.fn(),
+      forgetTarget: vi.fn(),
+      dialogOpened: vi.fn(),
+      userTakeOver: vi.fn(),
+      userHandBack: vi.fn(),
+      userAnswerAsk: vi.fn(),
+      agentTabClosed: vi.fn(),
+      onSessionState: vi.fn(),
+      log: vi.fn(),
+      discoverPort: async () =>
+        available
+          ? {
+              browserId: 'chrome',
+              browserName: 'Google Chrome',
+              port: 9222,
+              wsPath: '/devtools/browser/test-id',
+              portPath: '/tmp/DevToolsActivePort',
+              wsUrl: 'ws://127.0.0.1:9222/devtools/browser/test-id',
+            }
+          : null,
+    })
+    cleanups.push(() => external.disconnect())
+
+    const failed = await external.testConnection()
+    expect(failed.connected).toBe(false)
+    expect(failed.port).toBeNull()
+    expect(failed.error).toContain('External Chrome is not connected')
+
+    // While DevToolsActivePort is still absent, status() keeps the current error.
+    const stillOffline = await external.status()
+    expect(stillOffline.error).toContain('External Chrome is not connected')
+
+    // Once DevToolsActivePort appears, re-probing via status() clears the stale unavailable error.
+    available = true
+    const ready = await external.status()
+    expect(ready.connected).toBe(false)
+    expect(ready.port).toBe(9222)
+    expect(ready.error).toBeNull()
+  })
 })
