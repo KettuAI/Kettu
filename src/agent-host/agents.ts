@@ -474,7 +474,12 @@ export interface AgentSessionHooks {
   /** Persists the external config fingerprint reflected in `agentId`'s cached options. */
   optionsFingerprintSeen?(agentId: AgentId, fingerprint: string): void
   /** The config options of a hidden session in `folder`, at the agent's own values. */
-  optionsSeen(agentId: AgentId, config: ConfigOption[], folder: string): void
+  optionsSeen(
+    agentId: AgentId,
+    config: ConfigOption[],
+    folder: string,
+    modelLevels?: Record<string, ConfigOption | null>,
+  ): void
   /** Drops un-adopted prepared draft sessions for `agentId` before restarting an idle runtime. */
   dropPrepared?(agentId: AgentId): Promise<void>
   /** The agent's configuration folder was changed in Settings; it applies from its next start. */
@@ -7100,7 +7105,9 @@ export class AgentManager {
         async () => {
           const setup = await runtime.connection.newSession(dir, { hidden: 'limits' })
           // Only while none are known: the empty folder's defaults never replace a session's.
-          if (!this.hooks.optionsKnown(slot.id)) this.hooks.optionsSeen(slot.id, setup.config, dir)
+          if (!this.hooks.optionsKnown(slot.id)) {
+            this.hooks.optionsSeen(slot.id, setup.config, dir, setup.modelLevels)
+          }
           return setup.sessionId
         },
         report,
@@ -7371,7 +7378,9 @@ export class AgentManager {
       return null
     }
     try {
-      if (setup.config.length > 0) this.hooks.optionsSeen(agentId, setup.config, dir)
+      if (setup.config.length > 0) {
+        this.hooks.optionsSeen(agentId, setup.config, dir, setup.modelLevels)
+      }
       this.signedIn(agentId)
     } finally {
       const removing = remove(setup.sessionId)

@@ -226,6 +226,11 @@ export interface SessionSetup {
   config: ConfigOption[]
   /** The version of the harness's program that runs the session, when the agent says. */
   harnessVersion?: string
+  /**
+   * Per-model `thought_level` options reported up front for every listed model (e.g. Claude
+   * Code's `init.models`); `null` marks a model known to offer no effort levels.
+   */
+  modelLevels?: Record<string, ConfigOption | null>
 }
 
 /** A session the agent opened, with its own id for it. */

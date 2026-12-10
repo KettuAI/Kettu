@@ -65,10 +65,11 @@ import {
   allowsBypassPermissions,
   availableModes,
   buildConfig,
+  buildModelLevels,
   DEFAULT_EFFORT,
   DEFAULT_MODEL,
   defaultModeFromSettings,
-  modelInfo,
+  effortLevelsForModel,
   OPTION_IDS,
   settingsModel,
   type InheritedEffort,
@@ -344,9 +345,14 @@ interface Pending {
 }
 
 function setupOf(session: Session): SessionSetup {
+  const modelLevels =
+    session.models.length > 0
+      ? buildModelLevels(session.models, session.inheritedEffort)
+      : undefined
   return {
     config: session.config,
     ...(session.version !== undefined ? { harnessVersion: session.version } : {}),
+    ...(modelLevels ? { modelLevels } : {}),
   }
 }
 
@@ -908,7 +914,7 @@ export class ClaudeConnection implements AgentConnection {
       const prompter = { parentId: sessionId, messageId: child.toolUseId }
       for (const delivery of mapper.replay(messages, prompter)) this.deliver(delivery, true)
     }
-    return { config: session.config }
+    return setupOf(session)
   }
 
   async resumeSession(
@@ -2514,7 +2520,7 @@ export class ClaudeConnection implements AgentConnection {
         session.choices.model = value
         // The effort and fast mode a model offers are its own: a chosen effort it lacks goes to the
         // nearest lower level it offers, else to its default.
-        const levels = modelInfo(session.models, value)?.supportedEffortLevels ?? []
+        const levels = effortLevelsForModel(session.models, value)
         const effort = session.choices.effort
         if (effort !== DEFAULT_EFFORT && !levels.includes(effort)) {
           const carried = carriedEffort(levels, effort)

@@ -101,9 +101,26 @@ function titleCase(level: string): string {
     .join(' ')
 }
 
-/** The model a value names, the default model's entry for `default`. */
+/**
+ * The model a value names: exact `value` match first, else matching `resolvedModel` or canonical
+ * Claude model id (preferring a concrete alias over `default`).
+ */
 export function modelInfo(models: readonly ModelInfo[], value: string): ModelInfo | undefined {
-  return models.find((model) => model.value === value)
+  const exact = models.find((model) => model.value === value)
+  if (exact) return exact
+  if (value === DEFAULT_MODEL) return undefined
+  const byResolved =
+    models.find((model) => model.value !== DEFAULT_MODEL && model.resolvedModel === value) ??
+    models.find((model) => model.resolvedModel === value)
+  if (byResolved) return byResolved
+  const target = canonicalClaudeModel(value)
+  return (
+    models.find(
+      (model) =>
+        model.value !== DEFAULT_MODEL &&
+        canonicalClaudeModel(model.resolvedModel ?? model.value) === target,
+    ) ?? models.find((model) => canonicalClaudeModel(model.resolvedModel ?? model.value) === target)
+  )
 }
 
 /** Where a session at its default effort takes the level from, before the model's own default. */
@@ -114,14 +131,240 @@ export interface InheritedEffort {
   modelSettings?: unknown
 }
 
-const EFFORT_ORDER = ['low', 'medium', 'high', 'xhigh', 'max']
+const EFFORT_ORDER: readonly string[] = ['low', 'medium', 'high', 'xhigh', 'max']
+const ALL_CLAUDE_EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
+const CLAUDE_4_6_EFFORT_LEVELS = ['low', 'medium', 'high', 'max'] as const
+const FALLBACK_SUPPORTED_EFFORT_LEVELS = ['low', 'medium', 'high'] as const
+
+const LEGACY_CLAUDE_3_RE =
+  /(?:^|[^a-z0-9])claude-3(?:[.-]\d{1,2})?-(?:opus|sonnet|haiku)(?=$|[^a-z0-9])/
+const VERSIONED_CLAUDE_MODEL_RE =
+  /(?:^|[^a-z0-9])(fable|opus|sonnet|haiku)[\s_-]+(\d{1,2})(?:[.-](\d{1,2})(?=$|[^0-9]))?(?=$|[^0-9])/
 
 // Claude Code's documented default effort per model (code.claude.com/docs/en/model-config).
 const MODEL_DEFAULT_EFFORT: [pattern: RegExp, level: string][] = [
   [/(opus|sonnet|haiku)-5-5/, 'medium'],
+  [/fable-5-2/, 'medium'],
   [/opus-4-7/, 'xhigh'],
 ]
 const DOCUMENTED_DEFAULT_EFFORT = 'high'
+
+type ClaudeFamily = 'fable' | 'opus' | 'sonnet' | 'haiku'
+
+function sanitizeEffortLevels(levels: readonly string[] | undefined): string[] {
+  if (!Array.isArray(levels) || levels.length === 0) return []
+  const out: string[] = []
+  for (const level of levels) {
+    if (typeof level !== 'string') continue
+    const trimmed = level.trim()
+    if (trimmed && !out.includes(trimmed)) out.push(trimmed)
+  }
+  return out
+}
+
+function aliasFamilyOf(value: string): ClaudeFamily | null {
+  switch (canonicalClaudeModel(value)) {
+    case 'fable':
+      return 'fable'
+    case 'opus':
+    case 'best':
+      return 'opus'
+    case 'sonnet':
+    case 'opusplan':
+      return 'sonnet'
+    case 'haiku':
+      return 'haiku'
+    default:
+      return null
+  }
+}
+
+/**
+ * Resolves documented Claude Code effort levels from a versioned Claude model id or label
+ * (`code.claude.com/docs/en/model-config`). Returns `null` when `text` does not name a versioned
+ * Claude model, `[]` when it names a known version that does not support effort (e.g. Haiku 4.5,
+ * Sonnet 4.5, Opus 4.5, Claude 3.x), or the supported level list otherwise.
+ */
+function documentedVersionedLevels(
+  text: string | undefined,
+  restrictFamily?: ClaudeFamily,
+): string[] | null {
+  if (!text) return null
+  const normalized = canonicalClaudeModel(text)
+  if (LEGACY_CLAUDE_3_RE.test(normalized)) return []
+  const match = VERSIONED_CLAUDE_MODEL_RE.exec(normalized)
+  if (!match) return null
+  const family = match[1] as ClaudeFamily
+  if (restrictFamily && family !== restrictFamily) return null
+  const major = Number(match[2])
+  const minor = match[3] !== undefined ? Number(match[3]) : 0
+  switch (family) {
+    case 'fable':
+      return [...ALL_CLAUDE_EFFORT_LEVELS]
+    case 'opus':
+      if (major >= 5 || (major === 4 && minor >= 7)) return [...ALL_CLAUDE_EFFORT_LEVELS]
+      if (major === 4 && minor === 6) return [...CLAUDE_4_6_EFFORT_LEVELS]
+      return []
+    case 'sonnet':
+      if (major >= 5 || (major === 4 && minor >= 7)) return [...ALL_CLAUDE_EFFORT_LEVELS]
+      if (major === 4 && minor === 6) return [...CLAUDE_4_6_EFFORT_LEVELS]
+      return []
+    case 'haiku':
+      if (major >= 6 || (major === 5 && minor >= 5)) return [...ALL_CLAUDE_EFFORT_LEVELS]
+      return []
+  }
+}
+
+export interface ClaudeModelDescriptor {
+  value: string
+  resolvedModel?: string
+  displayName?: string
+  description?: string
+  supportsEffort?: boolean
+  supportedEffortLevels?: readonly string[]
+}
+
+/**
+ * Fallback effort levels derived from `canonicalClaudeModel` and official Claude Code model docs
+ * when the SDK/CLI omits `supportsEffort` / `supportedEffortLevels`.
+ */
+export function fallbackClaudeEffortLevels(model: ClaudeModelDescriptor): string[] {
+  const fromResolved = documentedVersionedLevels(model.resolvedModel)
+  if (fromResolved !== null) return fromResolved
+
+  const fromValue = documentedVersionedLevels(model.value)
+  if (fromValue !== null) return fromValue
+
+  const fromDisplay = documentedVersionedLevels(model.displayName)
+  if (fromDisplay !== null) return fromDisplay
+
+  // Description often names the active model for `default` ("Opus 5.5 · ...") or an alias's own
+  // version; guard non-default aliases by their own family so comparative copy cannot misfire.
+  const aliasFamily = aliasFamilyOf(model.value)
+  if (model.value === DEFAULT_MODEL || aliasFamily !== null) {
+    const fromDescription = documentedVersionedLevels(model.description, aliasFamily ?? undefined)
+    if (fromDescription !== null) return fromDescription
+  }
+
+  // Bare aliases without version metadata: `fable`, `opus`/`best`, and `sonnet`/`opusplan` point
+  // to effort-capable models in Claude Code; bare `haiku` is left unsupported because it still
+  // resolves to Haiku 4.5 (no effort) on Bedrock/Vertex/Foundry/AWS and older CLIs.
+  if (aliasFamily === 'fable' || aliasFamily === 'opus' || aliasFamily === 'sonnet') {
+    return [...ALL_CLAUDE_EFFORT_LEVELS]
+  }
+  if (model.supportsEffort === true) return [...FALLBACK_SUPPORTED_EFFORT_LEVELS]
+  return []
+}
+
+/**
+ * Whether `model` is explicitly known to be a Claude generation that does not support effort
+ * (such as Haiku 4.5, Sonnet 4.5, Opus 4.5, or Claude 3.x), distinguishing known unsupported (`[]`)
+ * from unknown (`null`) in `list_agents`.
+ */
+export function isKnownUnsupportedClaudeModel(model: ClaudeModelDescriptor): boolean {
+  if (model.supportsEffort === false) return true
+  const fromResolved = documentedVersionedLevels(model.resolvedModel)
+  if (fromResolved !== null) return fromResolved.length === 0
+  const fromValue = documentedVersionedLevels(model.value)
+  if (fromValue !== null) return fromValue.length === 0
+  const fromDisplay = documentedVersionedLevels(model.displayName)
+  if (fromDisplay !== null) return fromDisplay.length === 0
+  return false
+}
+
+function peerExplicitEffortLevels(
+  models: readonly ModelInfo[],
+  target: ModelInfo | undefined,
+  value: string,
+): string[] | null {
+  const rawKey = target?.resolvedModel ?? (value !== DEFAULT_MODEL ? value : undefined)
+  if (!rawKey) return null
+  const key = canonicalClaudeModel(rawKey)
+  for (const candidate of models) {
+    if (candidate === target) continue
+    const candidateRaw =
+      candidate.resolvedModel ?? (candidate.value !== DEFAULT_MODEL ? candidate.value : undefined)
+    if (!candidateRaw || canonicalClaudeModel(candidateRaw) !== key) continue
+    if (candidate.supportsEffort === false) return []
+    const explicit = sanitizeEffortLevels(candidate.supportedEffortLevels)
+    if (explicit.length > 0) return explicit
+  }
+  return null
+}
+
+/**
+ * Effective effort levels for `value` in a Claude Code session:
+ * 1. Explicit SDK metadata (`supportsEffort: false` or non-empty `supportedEffortLevels`);
+ * 2. Explicit SDK metadata from a sibling entry resolving to the same canonical Claude model;
+ * 3. Documented Claude model family fallback via `canonicalClaudeModel`.
+ */
+export function effortLevelsForModel(models: readonly ModelInfo[], value: string): string[] {
+  const current = modelInfo(models, value)
+  if (current) {
+    if (current.supportsEffort === false) return []
+    const explicit = sanitizeEffortLevels(current.supportedEffortLevels)
+    if (explicit.length > 0) return explicit
+  }
+  const peer = peerExplicitEffortLevels(models, current, value)
+  if (peer !== null) return peer
+  return fallbackClaudeEffortLevels(current ?? { value })
+}
+
+function buildEffortOption(
+  model: ModelInfo,
+  levels: readonly string[],
+  chosenEffort: string,
+  inherited: InheritedEffort,
+): ConfigOption {
+  return {
+    id: OPTION_IDS.effort,
+    name: 'Effort',
+    description: 'Available effort levels for this model',
+    category: 'thought_level',
+    type: 'select',
+    value: levels.includes(chosenEffort) ? chosenEffort : effortInEffect(model, levels, inherited),
+    choices: levels.map((level) => ({ value: level, name: titleCase(level) })),
+  }
+}
+
+/**
+ * Builds the `thought_level` option for every listed Claude model (`null` when the model offers no
+ * effort levels), so the host option cache and `list_agents` expose per-model efforts immediately
+ * without requiring a session to switch to each alias first.
+ */
+export function buildModelLevels(
+  models: readonly ModelInfo[],
+  inherited: InheritedEffort = {},
+): Record<string, ConfigOption | null> {
+  const result: Record<string, ConfigOption | null> = {}
+  for (const model of models) {
+    const levels = effortLevelsForModel(models, model.value)
+    result[model.value] =
+      levels.length > 0 ? buildEffortOption(model, levels, DEFAULT_EFFORT, inherited) : null
+  }
+  return result
+}
+
+/**
+ * Fallback `thought_level` option derived from a cached Claude model choice when `AgentOptions`
+ * has not yet observed that alias's effort levels.
+ */
+export function fallbackClaudeEffortOption(choice: {
+  value: string
+  name?: string
+  modelId?: string
+  description?: string
+}): ConfigOption | undefined {
+  const model: ModelInfo = {
+    value: choice.value,
+    ...(choice.modelId ? { resolvedModel: choice.modelId } : {}),
+    displayName: choice.name ?? choice.value,
+    description: choice.description ?? '',
+  }
+  const levels = fallbackClaudeEffortLevels(model)
+  if (levels.length === 0) return undefined
+  return buildEffortOption(model, levels, DEFAULT_EFFORT, {})
+}
 
 function savedEffort(modelSettings: unknown, model: ModelInfo): string | undefined {
   if (!modelSettings || typeof modelSettings !== 'object') return undefined
@@ -136,6 +379,28 @@ function savedEffort(modelSettings: unknown, model: ModelInfo): string | undefin
   return undefined
 }
 
+function modelDefaultEffort(model: ModelInfo): string {
+  const aliasFamily = aliasFamilyOf(model.value)
+  const candidates: [text: string | undefined, restrict?: ClaudeFamily][] = [
+    [model.resolvedModel],
+    [model.value],
+    [model.displayName],
+    model.value === DEFAULT_MODEL || aliasFamily !== null
+      ? [model.description, aliasFamily ?? undefined]
+      : [undefined],
+  ]
+  for (const [candidate, restrict] of candidates) {
+    if (!candidate) continue
+    if (documentedVersionedLevels(candidate, restrict) === null) continue
+    const normalized = canonicalClaudeModel(candidate).replace(/[\s.]+/g, '-')
+    return (
+      MODEL_DEFAULT_EFFORT.find(([pattern]) => pattern.test(normalized))?.[1] ??
+      DOCUMENTED_DEFAULT_EFFORT
+    )
+  }
+  return DOCUMENTED_DEFAULT_EFFORT
+}
+
 /**
  * The level a session that picked none runs at, as Claude Code resolves it: the environment, then
  * the level saved for the model, then the model's documented default, run as the highest level
@@ -146,13 +411,10 @@ export function effortInEffect(
   levels: readonly string[],
   inherited: InheritedEffort,
 ): string {
-  const resolved = canonicalClaudeModel(model.resolvedModel ?? model.value)
   const wanted =
     [inherited.env, savedEffort(inherited.modelSettings, model)].find(
       (level) => level !== undefined && EFFORT_ORDER.includes(level),
-    ) ??
-    MODEL_DEFAULT_EFFORT.find(([pattern]) => pattern.test(resolved))?.[1] ??
-    DOCUMENTED_DEFAULT_EFFORT
+    ) ?? modelDefaultEffort(model)
   if (levels.includes(wanted)) return wanted
   const rank = EFFORT_ORDER.indexOf(wanted)
   const below = levels.filter((level) => {
@@ -228,20 +490,15 @@ export function buildConfig(
     })
   }
   const current = modelInfo(models, choices.model)
-  const levels = current?.supportsEffort ? (current.supportedEffortLevels ?? []) : []
-  if (current && levels.length > 0) {
+  const levels = effortLevelsForModel(models, choices.model)
+  if (levels.length > 0) {
     // A session at its default shows the level that default runs at; there is no Default level.
-    options.push({
-      id: OPTION_IDS.effort,
-      name: 'Effort',
-      description: 'Available effort levels for this model',
-      category: 'thought_level',
-      type: 'select',
-      value: levels.includes(choices.effort)
-        ? choices.effort
-        : effortInEffect(current, levels, inherited),
-      choices: levels.map((level) => ({ value: level, name: titleCase(level) })),
-    })
+    const activeModel: ModelInfo = current ?? {
+      value: choices.model,
+      displayName: choices.model,
+      description: '',
+    }
+    options.push(buildEffortOption(activeModel, levels, choices.effort, inherited))
   }
   if (current?.supportsFastMode) {
     options.push({

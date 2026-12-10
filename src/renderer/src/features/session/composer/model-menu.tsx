@@ -190,7 +190,14 @@ export function ModelMenu({
   const switchLine = useSwitchLine(harness)
   const effortControl = useSettingsStore((s) => s.settings.appearance.effortControl)
   const choices = model?.choices
-  const favorites = useAgentOptionsStore((s) => optionsOn(s, hostId)[agentId]?.pinned)
+  const cachedOptions = useAgentOptionsStore((s) => optionsOn(s, hostId)[agentId])
+  const favorites = cachedOptions?.pinned
+  const effortUnsupported = Boolean(
+    model &&
+    model.choices.length > 0 &&
+    !effort &&
+    (harnessId === 'claude-code' || Object.keys(cachedOptions?.levels ?? {}).length > 0),
+  )
   const lists = useMemo(
     () => modelLists(choices ?? [], modelValue, { pinned: favorites }),
     [choices, modelValue, favorites],
@@ -634,6 +641,8 @@ export function ModelMenu({
         onEffortChange={pickEffort}
         effortLabel={effort?.name || t('controls.effort')}
         effortHint={t('controls.effortHint', { shortcut: formatShortcut('Alt+E') })}
+        effortUnavailable={effortUnsupported ? t('controls.effortUnsupported') : undefined}
+        effortUnavailableHint={effortUnsupported ? t('controls.effortUnsupportedHint') : undefined}
         effortSlot={
           effort && dial && effortControl === 'dial' ? (
             <EffortDial
