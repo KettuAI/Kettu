@@ -49,7 +49,8 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from '@renderer/components/ui/collapsible'
-import { AgentMark } from '@renderer/components/agents/agent-mark'
+import { AgentColorDot, AgentMark } from '@renderer/components/agents/agent-mark'
+import { useAgentDot } from '@renderer/components/agents/use-agent-dot'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -732,7 +733,12 @@ export function ContextButton({
               </button>
             )}
             {subscribed && limits.length > 0 && (
-              <PlanLimits limits={limits} holding={holding} account={account} />
+              <PlanLimits
+                agentId={limitAgentId === undefined ? agentId : limitAgentId}
+                limits={limits}
+                holding={holding}
+                account={account}
+              />
             )}
           </div>
         </PopoverContent>
@@ -2158,22 +2164,26 @@ function PlanViewToggle() {
 
 /** Plan limits section at the bottom of the context popover: title, Left/Used toggle, tier chip, and wave cards. */
 function PlanLimits({
+  agentId,
   limits,
   holding,
   account,
 }: {
+  agentId?: AgentId | null
   limits: PlanLimit[]
   holding: PlanLimit[]
   account: AgentAccount | null
 }) {
   const { t } = useTranslation('composer')
+  const agentDot = useAgentDot(agentId ?? null, undefined)
   if (limits.length === 0) return null
   const plan = account?.label ? joinPlanTier(account.label, account.tier) : null
   return (
     <div className="kettu-ctx__plan">
       <div className="kettu-ctx__plan-head">
         <span className="kettu-ctx__plan-title">
-          <span>{t('usage.limits.title')}</span>
+          {agentDot && <AgentColorDot color={agentDot} size={6} />}
+          <span className="whitespace-nowrap">{t('usage.limits.title')}</span>
           <PlanViewToggle />
         </span>
         {plan && <span className="kettu-ctx__tier">{plan}</span>}

@@ -1,3 +1,5 @@
+import type { ReactNode } from 'react'
+import { agentColorVar, agentDotGeometry } from '@shared/agent-color'
 import type { AgentColor } from '@shared/settings'
 import { harnessOf, type AgentId } from '@shared/thread'
 import { cn } from '@renderer/lib/utils'
@@ -17,14 +19,14 @@ interface AgentMarkProps {
 }
 
 /** The ring matches the surface unless an ancestor sets `--agent-dot-ring`. */
-function AgentDot({ color, size }: { color: AgentColor; size: number }) {
-  const diameter = Math.max(3, Math.min(7, Math.round(size / 4)))
-  const ring = Math.min(1.5, diameter / 4)
+export function AgentDot({ color, size }: { color: AgentColor; size: number }) {
+  const { diameter, ring } = agentDotGeometry(size)
   return (
     <span
       aria-hidden
+      data-agent-dot={color}
       style={{
-        backgroundColor: `var(--agent-${color})`,
+        backgroundColor: agentColorVar(color),
         width: diameter,
         height: diameter,
         right: -ring,
@@ -32,6 +34,55 @@ function AgentDot({ color, size }: { color: AgentColor; size: number }) {
         boxShadow: `0 0 0 ${ring}px var(--agent-dot-ring,var(--bg-surface))`,
       }}
       className="absolute rounded-full"
+    />
+  )
+}
+
+/** Overlays the corner dot on a non-harness mark (subagent icon, provider mark, or quota ring). */
+export function AgentDotWrap({
+  color,
+  size,
+  className,
+  children,
+}: {
+  color: AgentColor | null
+  size: number
+  className?: string
+  children: ReactNode
+}) {
+  if (!color) return children
+  return (
+    <span
+      aria-hidden
+      data-agent-mark=""
+      className={cn('relative inline-flex shrink-0 items-center justify-center', className)}
+    >
+      {children}
+      <AgentDot color={color} size={size} />
+    </span>
+  )
+}
+
+/** Quiet inline palette dot for compact text-only labels that have no mark to overlay on. */
+export function AgentColorDot({
+  color,
+  size = 6,
+  className,
+}: {
+  color: AgentColor
+  size?: number
+  className?: string
+}) {
+  return (
+    <span
+      aria-hidden
+      data-agent-dot={color}
+      style={{
+        backgroundColor: agentColorVar(color),
+        width: size,
+        height: size,
+      }}
+      className={cn('inline-block shrink-0 rounded-full', className)}
     />
   )
 }
@@ -64,7 +115,7 @@ export function AgentMark({
   )
   if (!color) return mark
   return (
-    <span aria-hidden className={cn('relative block shrink-0', className)}>
+    <span aria-hidden data-agent-mark="" className={cn('relative block shrink-0', className)}>
       {mark}
       <AgentDot color={color} size={size} />
     </span>
@@ -93,6 +144,7 @@ export function AgentTile({
   return (
     <span
       aria-hidden
+      data-agent-mark=""
       style={{ width: size, height: size }}
       className="relative grid shrink-0 place-items-center text-primary"
     >

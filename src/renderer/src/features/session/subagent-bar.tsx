@@ -6,7 +6,9 @@ import type { SessionSummary } from '@shared/agent-host'
 import { canonicalClaudeModel } from '@shared/agents'
 import type { ConfigOption, SessionView } from '@shared/thread'
 import { backTo } from '@renderer/app/history'
-import { AgentMark } from '@renderer/components/agents/agent-mark'
+import { AgentDotWrap, AgentMark } from '@renderer/components/agents/agent-mark'
+import { AgentMarkHost } from '@renderer/components/agents/agent-mark-host'
+import { useAgentDot } from '@renderer/components/agents/use-agent-dot'
 import { Button } from '@renderer/components/ui/button'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { errorMessage, host } from '@renderer/lib/host'
@@ -50,7 +52,9 @@ export function SubagentBar({
   const canStop = running && !!session?.subagent?.canCancel
   const parentTitle = parent ? sessionTitle(parent) : ''
   const usage = session?.usage && session.usage.size > 0 ? session.usage : null
-  const agent = agentName(summary.agentId, hostOfSession(summary))
+  const hostId = hostOfSession(summary)
+  const agent = agentName(summary.agentId, hostId)
+  const agentDot = useAgentDot(summary.agentId, hostId)
 
   const stop = async () => {
     setStopping(true)
@@ -68,12 +72,14 @@ export function SubagentBar({
     // The composer's frame and the row under it, so the bar sits where the composer would.
     <div className="flex flex-col">
       <div className="ks-bar">
-        <HugeiconsIcon
-          icon={SUBAGENT_ICON}
-          strokeWidth={1.9}
-          aria-hidden
-          className="ks-bar__icon size-4 shrink-0"
-        />
+        <AgentDotWrap color={agentDot} size={16}>
+          <HugeiconsIcon
+            icon={SUBAGENT_ICON}
+            strokeWidth={1.9}
+            aria-hidden
+            className="ks-bar__icon size-4 shrink-0"
+          />
+        </AgentDotWrap>
         <p className="min-w-0 flex-1 truncate">
           {parent ? (
             <Trans
@@ -149,26 +155,28 @@ export function SubagentBar({
             <TrayStyles />
             {model && (
               <span className="ui-as-tray-link" data-static="" title={ownModel}>
-                <AgentMark agent={summary.agentId} size={13} />
+                <AgentMark agent={summary.agentId} size={13} hostId={hostId} />
                 <span className="kettu-tray-link__text">{model}</span>
               </span>
             )}
             {usage && (
-              <ContextButton
-                sessionId={summary.id}
-                agentId={summary.agentId}
-                idle={!running}
-                closed={summary.status === 'closed'}
-                reports={false}
-                direct={false}
-                live={false}
-                usage={usage}
-                limits={[]}
-                holding={[]}
-                account={null}
-                model={model}
-                subagent
-              />
+              <AgentMarkHost.Provider value={hostId}>
+                <ContextButton
+                  sessionId={summary.id}
+                  agentId={summary.agentId}
+                  idle={!running}
+                  closed={summary.status === 'closed'}
+                  reports={false}
+                  direct={false}
+                  live={false}
+                  usage={usage}
+                  limits={[]}
+                  holding={[]}
+                  account={null}
+                  model={model}
+                  subagent
+                />
+              </AgentMarkHost.Provider>
             )}
           </span>
         )}

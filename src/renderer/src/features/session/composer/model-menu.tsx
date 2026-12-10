@@ -10,7 +10,8 @@ import {
   WorkflowSquare01Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import { harnessOf, isMultiVendorAgent } from '@shared/agents'
+import { resolveModelTriggerGlyphKind } from '@shared/agent-color'
+import { harnessOf } from '@shared/agents'
 import {
   checkHarnessProviderCompatibility,
   classifyProviderSwitch,
@@ -34,7 +35,8 @@ import {
   type PickerToggle,
 } from '@renderer/components/affect/model-picker'
 import { ShimmerText } from '@renderer/components/affect/shimmer-loader'
-import { AgentMark } from '@renderer/components/agents/agent-mark'
+import { AgentDotWrap, AgentMark } from '@renderer/components/agents/agent-mark'
+import { useAgentDot } from '@renderer/components/agents/use-agent-dot'
 import { ProviderMark } from '@renderer/components/providers/provider-mark'
 import { Spinner } from '@renderer/components/ui/spinner'
 import {
@@ -53,6 +55,7 @@ import { useSettingsStore } from '@renderer/stores/settings'
 import { EffortDial } from './effort-dial'
 import { dialStops, type SelectOption } from './levels'
 import { matchesModel, modelLists } from './model-list'
+import { ModelMark } from './model-mark'
 import { isSelect } from './options'
 import { pickerModels } from './picker-models'
 import {
@@ -570,17 +573,28 @@ export function ModelMenu({
       : []),
   ]
 
-  const triggerGlyph = activeProvider ? (
-    <ProviderMark
-      name={activeProviderRecord?.name ?? activeProvider.providerId}
-      icon={activeProviderRecord?.icon}
-      presetId={activeProviderRecord?.presetId}
-      local={activeProviderRecord?.isLocal}
-      size={14}
-    />
-  ) : isMultiVendorAgent(agentId) ? (
-    <AgentMark agent={agentId} size={14} hostId={hostId} />
-  ) : undefined
+  const agentDot = useAgentDot(agentId, hostId)
+  const triggerKind = resolveModelTriggerGlyphKind({
+    hasActiveProvider: activeProvider !== null,
+    agentId,
+    agentDot,
+  })
+  const triggerGlyph =
+    triggerKind === 'provider' && activeProvider ? (
+      <AgentDotWrap color={agentDot} size={14}>
+        <ProviderMark
+          name={activeProviderRecord?.name ?? activeProvider.providerId}
+          icon={activeProviderRecord?.icon}
+          presetId={activeProviderRecord?.presetId}
+          local={activeProviderRecord?.isLocal}
+          size={14}
+        />
+      </AgentDotWrap>
+    ) : triggerKind === 'agent' ? (
+      <AgentMark agent={agentId} size={14} hostId={hostId} />
+    ) : triggerKind === 'model-with-dot' ? (
+      <ModelMark read={lists.chosen} agentId={agentId} size={14} dot={agentDot} />
+    ) : undefined
 
   return (
     // 防止点击菜单项时输入框抢焦提前关闭浮层。

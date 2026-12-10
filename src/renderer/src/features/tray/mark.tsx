@@ -2,6 +2,7 @@
 // carries no marks it does not draw.
 
 import { useEffect, useState } from 'react'
+import { agentColorVar, agentDotGeometry } from '@shared/agent-color'
 import { harnessOf, type AgentId, type HarnessId } from '@shared/agents'
 import type { AgentColor } from '@shared/settings'
 import type { AgentMarkModule } from '@renderer/components/agents/marks'
@@ -38,6 +39,42 @@ function useMark(harness: HarnessId): AgentMarkModule | null {
   return mark
 }
 
+/** Corner palette dot ringed in `--tray-badge-ring`, shared by marks and quota rings. */
+export function TrayDot({ dot, size }: { dot: AgentColor; size: number }) {
+  const { diameter, ring } = agentDotGeometry(size)
+  return (
+    <span
+      aria-hidden
+      data-agent-dot={dot}
+      className="absolute rounded-full"
+      style={{
+        backgroundColor: agentColorVar(dot),
+        width: diameter,
+        height: diameter,
+        right: -ring,
+        bottom: -ring,
+        boxShadow: `0 0 0 ${ring}px var(--tray-badge-ring)`,
+      }}
+    />
+  )
+}
+
+/** Quiet inline palette dot for tooltip headers that carry no icon mark. */
+export function TrayColorDot({ dot, size = 6 }: { dot: AgentColor; size?: number }) {
+  return (
+    <span
+      aria-hidden
+      data-agent-dot={dot}
+      className="inline-block shrink-0 rounded-full"
+      style={{
+        backgroundColor: agentColorVar(dot),
+        width: size,
+        height: size,
+      }}
+    />
+  )
+}
+
 /** The mark in its own colors, an added agent's with its dot; empty room until it is read. */
 export function Mark({
   agent,
@@ -57,22 +94,10 @@ export function Mark({
     <span aria-hidden className="block shrink-0" style={{ width: size, height: size }} />
   )
   if (!dot) return svg
-  const diameter = Math.max(3, Math.min(7, Math.round(size / 4)))
-  const edge = Math.min(1.5, diameter / 4)
   return (
-    <span aria-hidden className="relative block shrink-0">
+    <span aria-hidden data-agent-mark="" className="relative block shrink-0">
       {svg}
-      <span
-        className="absolute rounded-full"
-        style={{
-          backgroundColor: `var(--agent-${dot})`,
-          width: diameter,
-          height: diameter,
-          right: -edge,
-          bottom: -edge,
-          boxShadow: `0 0 0 ${edge}px var(--tray-badge-ring)`,
-        }}
-      />
+      <TrayDot dot={dot} size={size} />
     </span>
   )
 }

@@ -245,6 +245,7 @@
   font-weight: 500;
   line-height: 16px;
   color: var(--thread-muted);
+  --agent-dot-ring: var(--bg-subtle);
 }
 .ks-user__note {
   max-width: 80%;
@@ -4124,6 +4125,7 @@
   place-items: center;
   width: 16px;
   color: var(--shell-muted);
+  --agent-dot-ring: var(--shell-card);
 }
 .ks-family__main {
   display: flex;
@@ -5567,6 +5569,7 @@
   border-radius: 10px;
   font-weight: 400;
   text-align: left;
+  --agent-dot-ring: var(--thread-card);
 }
 .ks-subagent__head:hover {
   background: var(--thread-hover);
@@ -5613,6 +5616,7 @@
   border-radius: 16px;
   background: var(--thread-card);
   box-shadow: var(--thread-card-shadow);
+  --agent-dot-ring: var(--thread-card);
   font-size: 13px;
   color: var(--thread-text);
 }

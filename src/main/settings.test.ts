@@ -39,6 +39,7 @@ import {
   terminalSettings,
   validateSettingsPatch,
   withAddedAgent,
+  withAgentColor,
   withoutAgent,
   withOwnRelay,
   withRenamedAgent,
@@ -3633,6 +3634,24 @@ describe('renaming default and added agents', () => {
     )
     expect(() => withRenamedAgent(withAdded, 'claude-code~missing', 'Other')).toThrow(
       'No added agent "claude-code~missing"',
+    )
+  })
+
+  it('assigns and updates added agent colors while rejecting unknown colors or missing ids', () => {
+    const withAdded = withAddedAgent(DEFAULT_SETTINGS, {
+      id: 'antigravity~work',
+      name: 'Antigravity Work',
+      configDir: '/tmp/agy-work',
+      created: true,
+    })
+    expect(withAdded.addedAgents[0]?.color).toBe('teal')
+    const recolored = withAgentColor(withAdded, 'antigravity~work', 'violet')
+    expect(recolored.addedAgents[0]?.color).toBe('violet')
+    expect(() => withAgentColor(withAdded, 'antigravity~work', 'orange' as never)).toThrow(
+      'Unknown agent color',
+    )
+    expect(() => withAgentColor(withAdded, 'antigravity~missing', 'amber')).toThrow(
+      'No added agent "antigravity~missing"',
     )
   })
 })

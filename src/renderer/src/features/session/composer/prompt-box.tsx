@@ -1331,6 +1331,7 @@ export function PromptBox({
                           id={optionId(index)}
                           command={item}
                           agentId={agentId}
+                          hostId={hostId}
                           highlighted={index === active}
                           onHighlight={() => highlightRow(index)}
                           onChoose={() => chooseItem(item)}
@@ -1409,6 +1410,7 @@ function SlashItem({
   id,
   command,
   agentId,
+  hostId,
   highlighted,
   onHighlight,
   onChoose,
@@ -1416,6 +1418,7 @@ function SlashItem({
   id: string
   command: SlashCommand
   agentId: AgentId | null
+  hostId: string | null
   highlighted: boolean
   onHighlight: () => void
   onChoose: () => void
@@ -1448,12 +1451,20 @@ function SlashItem({
         </span>
       </span>
       <span className="truncate text-hint text-tertiary">{command.description}</span>
-      <SlashSource command={command} agentId={agentId} />
+      <SlashSource command={command} agentId={agentId} hostId={hostId} />
     </div>
   )
 }
 
-function SlashSource({ command, agentId }: { command: SlashCommand; agentId: AgentId | null }) {
+function SlashSource({
+  command,
+  agentId,
+  hostId,
+}: {
+  command: SlashCommand
+  agentId: AgentId | null
+  hostId: string | null
+}) {
   const { t } = useTranslation('composer')
   const swarmShortcut = useFormattedShortcut('toggleSwarm')
   const name = commandSourceName(command.source, t)
@@ -1462,7 +1473,7 @@ function SlashSource({ command, agentId }: { command: SlashCommand; agentId: Age
   const origin =
     name === null ? (
       agentId ? (
-        <AgentMark agent={agentId} size={14} />
+        <AgentMark agent={agentId} size={14} hostId={hostId} />
       ) : null
     ) : (
       <span className="max-w-32 truncate text-small text-tertiary">{name}</span>
