@@ -4,6 +4,7 @@
 export type PortErrorCode =
   | 'invalid_params'
   | 'unknown_method'
+  | 'unsupported' // the peer does not support this feature, target, or protocol extension
   | 'not_found'
   | 'busy'
   | 'restricted'
