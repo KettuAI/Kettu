@@ -19,6 +19,7 @@ import { EditorContent, useEditor, type Editor } from '@tiptap/react'
 import type { JSONContent } from '@tiptap/core'
 import { DOMSerializer, type DOMOutputSpec } from '@tiptap/pm/model'
 import { useTranslation } from 'react-i18next'
+import { resolveMarkdownFileLink, type ResolvedMarkdownFileLink } from '@shared/markdown-file-link'
 import { mediaKindOfName, type MediaGrant } from '@shared/media'
 import { createCodePlugin } from '@renderer/features/session/markdown/code-plugin'
 import { kettuCodeTheme } from '@renderer/features/session/markdown/code-themes'
@@ -199,6 +200,7 @@ export default function MarkdownReader({
   onSelect,
   onComment,
   onAsk,
+  onOpenFile,
 }: {
   viewKey: string
   text: string
@@ -217,6 +219,8 @@ export default function MarkdownReader({
   onSelect: (passage: FilePassage | null) => void
   onComment: (passage: FilePassage, note: string) => Promise<void>
   onAsk: (passage: FilePassage) => void
+  /** Opens a workspace-internal file/folder reference in the right-side Files pane. */
+  onOpenFile?: (target: ResolvedMarkdownFileLink) => void
 }) {
   const { t } = useTranslation(['files', 'common'])
   const box = useRef<HTMLDivElement>(null)
@@ -362,26 +366,44 @@ export default function MarkdownReader({
     }
   }, [editor])
 
-  // 外链按会话安全规则打开；页内 #anchor 平滑滚动到对应标题或锚点；其余本地路径保持静止。
+  // 外链按会话安全规则打开；页内 #anchor 平滑滚动；工作区内文件链接在右侧 Files 面板打开标签页；越界/不支持路径拦截静止。
   const onClick = (event: MouseEvent<HTMLElement>) => {
     const link = (event.target as HTMLElement).closest('a[href]')
-    if (!link) return
+    if (!link || event.defaultPrevented || event.button !== 0) return
     const href = link.getAttribute('href') ?? ''
-    event.preventDefault()
     if (href.startsWith('#')) {
+      event.preventDefault()
       const target = page.current ? resolveMarkdownAnchor(page.current, href) : null
       target?.scrollIntoView({ behavior: 'smooth', block: 'start' })
       return
     }
     handleSessionLinkClick(event, href, sessionId)
+    if (event.defaultPrevented) return
+    event.preventDefault()
+    if (!preview || !onOpenFile) return
+    const resolved = resolveMarkdownFileLink(href, {
+      projectPath: preview.projectPath,
+      currentFilePath: preview.path,
+    })
+    if (resolved) onOpenFile(resolved)
   }
 
   const onAuxClick = (event: MouseEvent<HTMLElement>) => {
     const link = (event.target as HTMLElement).closest('a[href]')
-    if (!link) return
+    if (!link || event.defaultPrevented || event.button !== 1) return
     const href = link.getAttribute('href') ?? ''
     if (href.startsWith('#')) return
     handleSessionLinkAuxClick(event, href, sessionId)
+    if (event.defaultPrevented) return
+    if (!preview || !onOpenFile) return
+    const resolved = resolveMarkdownFileLink(href, {
+      projectPath: preview.projectPath,
+      currentFilePath: preview.path,
+    })
+    if (resolved) {
+      event.preventDefault()
+      onOpenFile(resolved)
+    }
   }
 
   return (
