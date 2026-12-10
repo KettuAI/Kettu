@@ -10106,3 +10106,281 @@ describe('Bot 半失效任务自愈、中断恢复、原会话丢失与重试状
     }
   })
 })
+
+describe('Bot cross-agent model fallback guard (#5092)', () => {
+  it('guards bot.model fallback on cross-agent project, remote, workspace, and chat starts', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-bot-model-guard-'))
+    const userDataDir = path.join(dir, 'user-data')
+    const homeDir = path.join(dir, 'home')
+    await mkdir(userDataDir, { recursive: true })
+    await mkdir(homeDir, { recursive: true })
+
+    const sessions = makeFakeSessionBridge()
+    const remoteCalls: BotRemoteCall[] = []
+    let remoteSeq = 1
+    const manager = new BotManager({
+      userDataPath: userDataDir,
+      platform: 'darwin',
+      homeDir,
+      hostName: () => 'My Mac',
+      settings: () => makeHostSettings({ bots: { maxConcurrent: 20, allowAgentHandoff: true } }),
+      sessions: sessions.bridge,
+      agents: () => [
+        fakeAgent('claude-code', 'Claude Code', true),
+        fakeAgent('codex', 'Codex', true),
+      ],
+      projects: () => [{ path: '/Users/dev/app', name: 'app', missing: false, lastOpenedAt: 0 }],
+      remote: async (call) => {
+        remoteCalls.push(call)
+        if (call.kind === 'list_targets') {
+          return {
+            ok: true,
+            data: [
+              {
+                hostId: 'host-linux',
+                name: 'Linux Box',
+                platform: 'linux',
+                online: true,
+                self: false,
+                projects: [{ path: '/srv/api', name: 'api' }],
+                agents: [
+                  { id: 'claude-code', name: 'Claude Code', ready: true, mcp: true },
+                  { id: 'codex', name: 'Codex', ready: true, mcp: true },
+                ],
+                load: { cpuPct: null, memPct: null, workingSessions: 0 },
+              },
+            ] satisfies BotHostTarget[],
+          }
+        }
+        if (call.kind === 'dispatch_session') {
+          return { ok: true, data: { sessionId: `remote-work-${remoteSeq++}`, branch: 'feat/r' } }
+        }
+        return { ok: true, data: null }
+      },
+      emit: () => {},
+      log: () => {},
+    })
+    try {
+      await manager.load()
+      const bot = await manager.create({
+        name: 'ClaudeBot',
+        handle: 'claudebot',
+        agentId: 'claude-code',
+        model: 'claude-opus-4-6',
+        effort: 'high',
+        grants: [
+          { kind: 'project', hostId: null, path: '/Users/dev/app', level: 'commands' },
+          { kind: 'project', hostId: 'host-linux', path: '/srv/api', level: 'commands' },
+        ],
+      })
+
+      // 1. Project-bound cross-agent dispatch with omitted model/effort does not leak bot.model/bot.effort.
+      const crossProject = await manager.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '/Users/dev/app',
+        title: 'Cross-agent project',
+        prompt: 'Inspect project with Codex',
+        agentId: 'codex',
+      })
+      expect(crossProject.agentId).toBe('codex')
+      expect(crossProject.model).toBeNull()
+      expect(crossProject.effort).toBeUndefined()
+      const crossProjectCall = vi.mocked(sessions.bridge.createWorkSession).mock.calls.at(-1)?.[0]
+      expect(crossProjectCall).toMatchObject({ agentId: 'codex', model: null })
+      expect(crossProjectCall?.effort).toBeUndefined()
+
+      // 2. Remote project-bound cross-agent dispatch also guards bot.model/bot.effort.
+      const crossRemote = await manager.dispatch({
+        botId: bot.id,
+        targetHostId: 'host-linux',
+        projectPath: '/srv/api',
+        title: 'Cross-agent remote',
+        prompt: 'Inspect remote repo with Codex',
+        agentId: 'codex',
+      })
+      expect(crossRemote.agentId).toBe('codex')
+      expect(crossRemote.model).toBeNull()
+      expect(crossRemote.effort).toBeUndefined()
+      const crossRemoteCall = remoteCalls.find(
+        (c): c is Extract<BotRemoteCall, { kind: 'dispatch_session' }> =>
+          c.kind === 'dispatch_session' && c.title === 'Cross-agent remote',
+      )
+      expect(crossRemoteCall).toMatchObject({ agentId: 'codex', model: null })
+      expect(crossRemoteCall?.effort).toBeUndefined()
+
+      // 3. Project-bound cross-agent dispatch honors explicit model and effort.
+      const crossProjectExplicit = await manager.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '/Users/dev/app',
+        title: 'Cross-agent explicit',
+        prompt: 'Inspect with explicit model',
+        agentId: 'codex',
+        model: '  gpt-5.4  ',
+        effort: 'xhigh',
+      })
+      expect(crossProjectExplicit.model).toBe('gpt-5.4')
+      expect(crossProjectExplicit.effort).toBe('xhigh')
+      expect(vi.mocked(sessions.bridge.createWorkSession).mock.calls.at(-1)?.[0]).toMatchObject({
+        agentId: 'codex',
+        model: 'gpt-5.4',
+        effort: 'xhigh',
+      })
+
+      // 4. Project-bound same-agent dispatch preserves bot.model/bot.effort when omitted,
+      //    and respects explicit null or blank string without falling back.
+      const sameProject = await manager.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '/Users/dev/app',
+        title: 'Same-agent default',
+        prompt: 'Inspect with default agent',
+      })
+      expect(sameProject.agentId).toBe('claude-code')
+      expect(sameProject.model).toBe('claude-opus-4-6')
+      expect(sameProject.effort).toBe('high')
+      expect(vi.mocked(sessions.bridge.createWorkSession).mock.calls.at(-1)?.[0]).toMatchObject({
+        agentId: 'claude-code',
+        model: 'claude-opus-4-6',
+        effort: 'high',
+      })
+
+      const sameProjectNull = await manager.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '/Users/dev/app',
+        title: 'Same-agent explicit null',
+        prompt: 'Use harness default model',
+        agentId: 'claude-code',
+        model: null,
+        effort: null,
+      })
+      expect(sameProjectNull.model).toBeNull()
+      expect(sameProjectNull.effort).toBeUndefined()
+      expect(vi.mocked(sessions.bridge.createWorkSession).mock.calls.at(-1)?.[0]).toMatchObject({
+        agentId: 'claude-code',
+        model: null,
+      })
+
+      const sameProjectBlank = await manager.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '/Users/dev/app',
+        title: 'Same-agent blank model',
+        prompt: 'Blank model string clears fallback',
+        model: '   ',
+        effort: '   ',
+      })
+      expect(sameProjectBlank.model).toBeNull()
+      expect(sameProjectBlank.effort).toBeUndefined()
+      expect(vi.mocked(sessions.bridge.createWorkSession).mock.calls.at(-1)?.[0]).toMatchObject({
+        agentId: 'claude-code',
+        model: null,
+      })
+
+      // 5. Workspace cross-agent dispatch with omitted model/effort does not leak bot.model/bot.effort.
+      const crossWorkspace = await manager.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '',
+        workspace: true,
+        title: 'Cross-agent workspace',
+        prompt: 'Work in Bot folder with Codex',
+        agentId: 'codex',
+      })
+      expect(crossWorkspace.agentId).toBe('codex')
+      expect(crossWorkspace.model).toBeNull()
+      expect(crossWorkspace.effort).toBeUndefined()
+      const crossWorkspaceCall = vi.mocked(sessions.bridge.createWorkSession).mock.calls.at(-1)?.[0]
+      expect(crossWorkspaceCall).toMatchObject({ agentId: 'codex', model: null })
+      expect(crossWorkspaceCall?.effort).toBeUndefined()
+
+      // 6. Workspace cross-agent dispatch honors explicit model and effort.
+      const crossWorkspaceExplicit = await manager.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '',
+        workspace: true,
+        title: 'Cross-agent workspace explicit',
+        prompt: 'Work in Bot folder with explicit Codex model',
+        agentId: 'codex',
+        model: 'gpt-5.4',
+        effort: 'medium',
+      })
+      expect(crossWorkspaceExplicit.model).toBe('gpt-5.4')
+      expect(crossWorkspaceExplicit.effort).toBe('medium')
+      expect(vi.mocked(sessions.bridge.createWorkSession).mock.calls.at(-1)?.[0]).toMatchObject({
+        agentId: 'codex',
+        model: 'gpt-5.4',
+        effort: 'medium',
+      })
+
+      // 7. Workspace same-agent dispatch preserves bot.model/bot.effort when omitted, and
+      //    normalizes explicit null/blank string to null.
+      const sameWorkspace = await manager.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '',
+        workspace: true,
+        title: 'Same-agent workspace',
+        prompt: 'Work in Bot folder with default agent',
+      })
+      expect(sameWorkspace.agentId).toBe('claude-code')
+      expect(sameWorkspace.model).toBe('claude-opus-4-6')
+      expect(sameWorkspace.effort).toBe('high')
+      expect(vi.mocked(sessions.bridge.createWorkSession).mock.calls.at(-1)?.[0]).toMatchObject({
+        agentId: 'claude-code',
+        model: 'claude-opus-4-6',
+        effort: 'high',
+      })
+
+      const sameWorkspaceBlank = await manager.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '',
+        workspace: true,
+        title: 'Same-agent workspace blank',
+        prompt: 'Blank model clears fallback',
+        model: '  ',
+      })
+      expect(sameWorkspaceBlank.model).toBeNull()
+      expect(vi.mocked(sessions.bridge.createWorkSession).mock.calls.at(-1)?.[0]).toMatchObject({
+        agentId: 'claude-code',
+        model: null,
+      })
+
+      // 8. Main/extra chat start via chatStartBot guards cross-agent fallback and normalizes blank strings.
+      await manager.sendMain({
+        botId: bot.id,
+        text: 'Start main chat on Codex without explicit model',
+        start: { agentId: 'codex' },
+      })
+      expect(
+        vi.mocked(sessions.bridge.createMainSession).mock.calls.at(-1)?.[0]?.bot,
+      ).toMatchObject({
+        agentId: 'codex',
+        model: null,
+        effort: null,
+      })
+
+      const { chatId } = await manager.newChat(bot.id)
+      await manager.sendChat({
+        botId: bot.id,
+        chatId,
+        text: 'Start extra chat with blank model string',
+        start: { model: '   ', effort: '   ' },
+      })
+      expect(
+        vi.mocked(sessions.bridge.createMainSession).mock.calls.at(-1)?.[0]?.bot,
+      ).toMatchObject({
+        agentId: 'claude-code',
+        model: null,
+        effort: null,
+      })
+    } finally {
+      await manager.dispose()
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+})
