@@ -30,6 +30,7 @@ import { Trans, useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import { isBotWorkSession } from '@shared/bots'
 import type { SurfaceControl } from '@shared/control'
+import { terminalTabTooltip } from '@shared/terminal-tab-tooltip'
 import type { AgentId } from '@shared/thread'
 import { emitAppEvent, onAppEvent } from '@renderer/app/events'
 import { tabSensors } from '@renderer/components/tab-sensors'
@@ -292,13 +293,14 @@ function useTerminalTabItems(panel: string, projectPath: string): TerminalTabIte
       return {
         id: terminal.id,
         name,
-        title: [
-          terminal.name ? automatic : name,
-          control ? note(control, owner ?? agent(sessionAgent)) : (owner ?? shared),
-          dot?.label,
-        ]
-          .filter(Boolean)
-          .join(' · '),
+        title: terminalTabTooltip({
+          name: terminal.name,
+          automatic,
+          controlNote: control ? note(control, owner ?? agent(sessionAgent)) : null,
+          owner,
+          shared,
+          dotLabel: dot?.label,
+        }),
         selected,
         control,
         dot,
