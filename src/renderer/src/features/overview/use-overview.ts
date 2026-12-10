@@ -1,16 +1,33 @@
 import { useEffect, useMemo, useSyncExternalStore } from 'react'
 import { create } from 'zustand'
 import { isBotRequestAwaitingApproval } from '@shared/bots'
+import {
+  DEFAULT_OVERVIEW_RECENT_LIMIT,
+  selectRecentOverviewItems,
+  type OverviewStatusFilter,
+} from '@shared/overview-sessions'
 import { createConcurrencyQueue, type QueueTask } from '@renderer/lib/async-queue'
 import { routineHost } from '@renderer/lib/host'
 import { readJson, writeJson } from '@renderer/lib/storage'
 import { useBotsStore } from '@renderer/stores/bots'
+import {
+  findProjectForPath,
+  isProjectArchived,
+  isSessionInArchivedProject,
+  useProjectsStore,
+} from '@renderer/stores/projects'
 import { useRoutinesStore } from '@renderer/stores/routines'
-import { activeOverviewTree, useSessionsStore } from '@renderer/stores/sessions'
+import { activeOverviewTree, childSummaries, useSessionsStore } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { openOverview } from '@renderer/stores/view'
 import { overviewBadgeCounts, type InboxFilterKind, type OverviewBadgeCounts } from './inbox-model'
-import { isInboxRestSectionOpen, overviewRows, type OverviewRow, type OverviewState } from './model'
+import {
+  isInboxRestSectionOpen,
+  overviewRows,
+  recentOverviewRows,
+  type OverviewRow,
+  type OverviewState,
+} from './model'
 
 export { isInboxRestSectionOpen }
 
@@ -26,14 +43,29 @@ function escalatedWorkSet(
   return set
 }
 
-/** The page's rows, from the tasks, sessions, and running routines every connected host lists. */
-export function useOverviewRows(): OverviewRow[] {
+export interface OverviewData {
+  /** Pinned active rows (ready / you / running / waiting / stopped). */
+  activeRows: OverviewRow[]
+  /** Recent non-active sessions and finished tasks, sliced to the current limit. */
+  recentRows: OverviewRow[]
+  /** Total eligible recent items before slicing. */
+  recentTotal: number
+  /** Whether more recent items exist beyond the current slice. */
+  recentHasMore: boolean
+  /** Combined rows (`activeRows` followed by `recentRows`) for table views and preloading. */
+  allRows: OverviewRow[]
+}
+
+/** Active Overview rows plus recent non-active sessions across all connected hosts. */
+export function useOverviewData(recentLimit = DEFAULT_OVERVIEW_RECENT_LIMIT): OverviewData {
   const tasks = useTasksStore((s) => s.summaries)
   const byId = useSessionsStore((s) => s.byId)
   const bots = useBotsStore((s) => s.byId)
   const requestsById = useBotsStore((s) => s.requestsById)
   const routines = useRoutinesStore((s) => s.byId)
-  return useMemo(
+  const projects = useProjectsStore((s) => s.projects)
+
+  const activeRows = useMemo(
     () =>
       overviewRows(tasks, activeOverviewTree(byId), escalatedWorkSet(requestsById), {
         bots,
@@ -44,6 +76,50 @@ export function useOverviewRows(): OverviewRow[] {
       }),
     [tasks, byId, bots, requestsById, routines],
   )
+
+  return useMemo(() => {
+    const excludeSessionIds = new Set<string>()
+    const excludeTaskIds = new Set<string>()
+    for (const row of activeRows) {
+      if (row.kind === 'session') {
+        excludeSessionIds.add(row.node.summary.id)
+      } else if (row.kind === 'task') {
+        excludeTaskIds.add(row.task.id)
+      } else if (row.kind === 'routine') {
+        if (row.node) excludeSessionIds.add(row.node.summary.id)
+        if (row.run.sessionId) excludeSessionIds.add(row.run.sessionId)
+      }
+    }
+
+    const recentSelection = selectRecentOverviewItems(byId, tasks, {
+      excludeSessionIds,
+      excludeTaskIds,
+      bots,
+      isArchivedProject: (summary) => isSessionInArchivedProject(summary, projects),
+      isArchivedTaskProject: (projectPath) => {
+        const owner = findProjectForPath(projects, projectPath)
+        return owner !== undefined && isProjectArchived(owner)
+      },
+      limit: recentLimit,
+    })
+
+    const recentRows = recentOverviewRows(recentSelection.items, byId, (parentId) =>
+      childSummaries(byId, parentId),
+    )
+
+    return {
+      activeRows,
+      recentRows,
+      recentTotal: recentSelection.total,
+      recentHasMore: recentSelection.hasMore,
+      allRows: recentRows.length > 0 ? [...activeRows, ...recentRows] : activeRows,
+    }
+  }, [activeRows, byId, tasks, bots, projects, recentLimit])
+}
+
+/** The active rows, from the tasks, sessions, and running routines every connected host lists. */
+export function useOverviewRows(): OverviewRow[] {
+  return useOverviewData(0).activeRows
 }
 
 let cachedBadge: {
@@ -168,29 +244,43 @@ export type StateFilter = OverviewState | 'all'
 /** Ephemeral Overview UI state kept while switching tabs and cleared on sidebar re-click. */
 interface OverviewUiStore {
   filter: StateFilter
+  inboxStatusFilter: OverviewStatusFilter
   inboxKindFilter: InboxFilterKind
   inboxPicked: string | null
   inboxEnlargedKey: string | null
   inboxUnfolded: Record<string, boolean>
+  recentLimit: number
   scrollTop: number
   setFilter(filter: StateFilter): void
+  setInboxStatusFilter(filter: OverviewStatusFilter): void
   setInboxKindFilter(filter: InboxFilterKind): void
   setInboxPicked(picked: string | null): void
   setInboxEnlargedKey(key: string | null): void
   setInboxUnfolded(state: string, open: boolean): void
   toggleInboxUnfolded(state: string): void
+  showMoreRecent(): void
   setScrollTop(scrollTop: number): void
   resetSessionView(): void
 }
 
 export const useOverviewUiStore = create<OverviewUiStore>()((set) => ({
   filter: 'all',
+  inboxStatusFilter: 'all',
   inboxKindFilter: 'all',
   inboxPicked: null,
   inboxEnlargedKey: null,
   inboxUnfolded: {},
+  recentLimit: DEFAULT_OVERVIEW_RECENT_LIMIT,
   scrollTop: 0,
   setFilter: (filter) => set({ filter }),
+  setInboxStatusFilter: (inboxStatusFilter) =>
+    set((s) => ({
+      inboxStatusFilter,
+      inboxKindFilter:
+        inboxStatusFilter === 'running' || inboxStatusFilter === 'recent'
+          ? 'all'
+          : s.inboxKindFilter,
+    })),
   setInboxKindFilter: (inboxKindFilter) => set({ inboxKindFilter }),
   setInboxPicked: (inboxPicked) => set({ inboxPicked }),
   setInboxEnlargedKey: (inboxEnlargedKey) => set({ inboxEnlargedKey }),
@@ -202,9 +292,18 @@ export const useOverviewUiStore = create<OverviewUiStore>()((set) => ({
     set((s) => ({
       inboxUnfolded: { ...s.inboxUnfolded, [state]: !s.inboxUnfolded[state] },
     })),
+  showMoreRecent: () =>
+    set((s) => ({ recentLimit: s.recentLimit + DEFAULT_OVERVIEW_RECENT_LIMIT })),
   setScrollTop: (scrollTop) => set((s) => (s.scrollTop === scrollTop ? s : { scrollTop })),
   resetSessionView: () =>
-    set({ filter: 'all', inboxKindFilter: 'all', inboxEnlargedKey: null, scrollTop: 0 }),
+    set({
+      filter: 'all',
+      inboxStatusFilter: 'all',
+      inboxKindFilter: 'all',
+      inboxEnlargedKey: null,
+      recentLimit: DEFAULT_OVERVIEW_RECENT_LIMIT,
+      scrollTop: 0,
+    }),
 }))
 
 /** Opens Overview's Inbox with a specific request selected (and optionally enlarged for comparison). */
@@ -212,6 +311,7 @@ export function openOverviewDecision(sessionId: string, entryId: string, enlarge
   const key = `${sessionId}:${entryId}`
   setOverviewPrefs({ view: 'inbox' })
   useOverviewUiStore.setState({
+    inboxStatusFilter: 'all',
     inboxKindFilter: 'all',
     inboxPicked: key,
     inboxEnlargedKey: enlarge ? key : null,

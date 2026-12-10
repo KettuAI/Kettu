@@ -1,10 +1,18 @@
 import { describe, expect, it } from 'vitest'
 import {
+  buildMentionBreadcrumbs,
+  clearMentionQuery,
   formatBotHandoffResources,
+  isCaretAtMentionEnd,
+  mentionBrowseRestoreKey,
+  parentMentionBrowseFolder,
+  relativeMentionDir,
   removeMentionTrigger,
+  resolveMentionArrowNavigation,
   resolveMentionMenuLayout,
   stripLeadingBotMention,
   topLevelWorkspaceEntries,
+  workspaceEntriesInFolder,
 } from './mention-menu'
 
 describe('resolveMentionMenuLayout', () => {
@@ -225,5 +233,333 @@ describe('formatBotHandoffResources', () => {
 
   it('returns the original body unchanged when there are no resources', () => {
     expect(formatBotHandoffResources('Hello', [])).toBe('Hello')
+  })
+})
+
+describe('workspaceEntriesInFolder', () => {
+  it('lists only direct child folders and files of the target folder, sorted and deduplicated', () => {
+    const entries = workspaceEntriesInFolder(
+      [
+        'README.md',
+        'src/main.tsx',
+        'src/app.tsx',
+        'src/features/composer/prompt-box.tsx',
+        'src/features/files/paths.ts',
+        'src/shared/mention-menu.ts',
+        'src-other/ignored.ts',
+      ],
+      'src',
+      ['src/empty-sub/', 'src/deep/nested/empty', 'other/empty'],
+    )
+
+    expect(entries).toEqual([
+      { path: 'src/deep', folder: true },
+      { path: 'src/empty-sub', folder: true },
+      { path: 'src/features', folder: true },
+      { path: 'src/shared', folder: true },
+      { path: 'src/app.tsx', folder: false },
+      { path: 'src/main.tsx', folder: false },
+    ])
+  })
+
+  it('returns an empty list for an empty folder and normalizes slashes', () => {
+    expect(workspaceEntriesInFolder(['src/a.ts'], '/empty-dir/', ['empty-dir'])).toEqual([])
+    expect(
+      workspaceEntriesInFolder(
+        ['src\\renderer\\app.tsx', 'src\\renderer\\ui\\btn.tsx'],
+        '\\src\\renderer\\',
+      ),
+    ).toEqual([
+      { path: 'src/renderer/ui', folder: true },
+      { path: 'src/renderer/app.tsx', folder: false },
+    ])
+  })
+})
+
+describe('parentMentionBrowseFolder', () => {
+  it('steps up one directory level while preserving multi-root metadata, returning null at top level', () => {
+    expect(parentMentionBrowseFolder({ path: 'src/renderer/features' })).toEqual({
+      path: 'src/renderer',
+    })
+    expect(parentMentionBrowseFolder({ path: 'src' })).toBeNull()
+    expect(
+      parentMentionBrowseFolder({
+        path: 'src/api',
+        rootPath: '/work/cloud',
+        rootLabel: 'cloud',
+      }),
+    ).toEqual({
+      path: 'src',
+      rootPath: '/work/cloud',
+      rootLabel: 'cloud',
+    })
+    expect(
+      parentMentionBrowseFolder({
+        path: 'src',
+        rootPath: '/work/cloud',
+        rootLabel: 'cloud',
+      }),
+    ).toBeNull()
+    expect(
+      parentMentionBrowseFolder({
+        path: '',
+        rootPath: '/work/cloud',
+        rootLabel: 'cloud',
+      }),
+    ).toBeNull()
+  })
+})
+
+describe('buildMentionBreadcrumbs', () => {
+  it('builds clickable ancestor crumbs and marks the current folder', () => {
+    expect(buildMentionBreadcrumbs({ path: 'src/renderer/features' })).toEqual({
+      elided: false,
+      fullPath: 'src/renderer/features/',
+      segments: [
+        { label: 'src', target: { path: 'src' }, current: false },
+        { label: 'renderer', target: { path: 'src/renderer' }, current: false },
+        { label: 'features', target: { path: 'src/renderer/features' }, current: true },
+      ],
+    })
+  })
+
+  it('elides deep ancestor paths while preserving exact targets for visible segments', () => {
+    expect(buildMentionBreadcrumbs({ path: 'a/b/c/d/e/f' }, 3)).toEqual({
+      elided: true,
+      fullPath: 'a/b/c/d/e/f/',
+      segments: [
+        { label: 'd', target: { path: 'a/b/c/d' }, current: false },
+        { label: 'e', target: { path: 'a/b/c/d/e' }, current: false },
+        { label: 'f', target: { path: 'a/b/c/d/e/f' }, current: true },
+      ],
+    })
+  })
+
+  it('includes the workspace root label for multi-root folders', () => {
+    expect(
+      buildMentionBreadcrumbs({ path: 'src/api', rootPath: '/work/cloud', rootLabel: 'cloud' }),
+    ).toEqual({
+      elided: false,
+      fullPath: 'cloud/src/api/',
+      segments: [
+        {
+          label: 'cloud',
+          target: { path: '', rootPath: '/work/cloud', rootLabel: 'cloud' },
+          current: false,
+        },
+        {
+          label: 'src',
+          target: { path: 'src', rootPath: '/work/cloud', rootLabel: 'cloud' },
+          current: false,
+        },
+        {
+          label: 'api',
+          target: { path: 'src/api', rootPath: '/work/cloud', rootLabel: 'cloud' },
+          current: true,
+        },
+      ],
+    })
+  })
+})
+
+describe('relativeMentionDir', () => {
+  it('omits redundant parent dir for direct children of the browsed folder and keeps UTF-16 offsets for nested matches', () => {
+    expect(relativeMentionDir('README.md', null)).toBeNull()
+    expect(relativeMentionDir('src/renderer/main.tsx', null)).toEqual({
+      text: 'src/renderer',
+      offset: 0,
+    })
+    expect(relativeMentionDir('src/renderer/main.tsx', 'src/renderer')).toBeNull()
+    expect(relativeMentionDir('src/renderer/features', 'src/renderer')).toBeNull()
+    expect(
+      relativeMentionDir('src/renderer/features/composer/prompt-box.tsx', 'src/renderer'),
+    ).toEqual({
+      text: 'features/composer',
+      offset: 'src/renderer/'.length,
+    })
+  })
+})
+
+describe('clearMentionQuery & isCaretAtMentionEnd', () => {
+  it('clears the typed query while preserving @ or full-width ＠ and surrounding text', () => {
+    expect(clearMentionQuery('check @src please', { start: 6, query: 'src' })).toEqual({
+      text: 'check @ please',
+      caret: 7,
+    })
+    expect(clearMentionQuery('请看＠comp', { start: 2, query: 'comp' })).toEqual({
+      text: '请看＠',
+      caret: 3,
+    })
+    expect(clearMentionQuery('@', { start: 0, query: '' })).toEqual({
+      text: '@',
+      caret: 1,
+    })
+  })
+
+  it('distinguishes token end from mid-word caret positions', () => {
+    expect(isCaretAtMentionEnd('@src', 4)).toBe(true)
+    expect(isCaretAtMentionEnd('@src rest', 4)).toBe(true)
+    expect(isCaretAtMentionEnd('@src rest', 2)).toBe(false)
+    expect(isCaretAtMentionEnd('@src', 1)).toBe(false)
+    expect(isCaretAtMentionEnd('@src', null)).toBe(false)
+  })
+})
+
+describe('resolveMentionArrowNavigation', () => {
+  const base = {
+    mentionOpen: true,
+    composing: false,
+    modified: false,
+    text: '@',
+    caret: 1,
+    query: '',
+    fileBrowseMode: true,
+    hasBrowseFolder: false,
+    activeIsBrowseFiles: false,
+    activeIsFolder: false,
+  }
+
+  it('enters the highlighted folder or Reference files entry on ArrowRight when caret is at token end', () => {
+    expect(
+      resolveMentionArrowNavigation({
+        ...base,
+        key: 'ArrowRight',
+        activeIsFolder: true,
+      }),
+    ).toBe('enter_folder')
+
+    expect(
+      resolveMentionArrowNavigation({
+        ...base,
+        key: 'ArrowRight',
+        fileBrowseMode: false,
+        activeIsBrowseFiles: true,
+      }),
+    ).toBe('enter_browse_files')
+
+    expect(
+      resolveMentionArrowNavigation({
+        ...base,
+        key: 'ArrowRight',
+        text: 'check @src',
+        caret: 10,
+        query: 'src',
+        fileBrowseMode: false,
+        activeIsFolder: true,
+      }),
+    ).toBe('enter_folder')
+  })
+
+  it('does not intercept ArrowRight on non-folder rows or when moving the caret inside a typed search term', () => {
+    expect(
+      resolveMentionArrowNavigation({
+        ...base,
+        key: 'ArrowRight',
+        activeIsFolder: false,
+      }),
+    ).toBe('none')
+
+    expect(
+      resolveMentionArrowNavigation({
+        ...base,
+        key: 'ArrowRight',
+        text: 'check @src',
+        caret: 8,
+        query: 's',
+        fileBrowseMode: false,
+        activeIsFolder: true,
+      }),
+    ).toBe('none')
+  })
+
+  it('navigates up on ArrowLeft in browse mode only when no filter query is being edited', () => {
+    expect(
+      resolveMentionArrowNavigation({
+        ...base,
+        key: 'ArrowLeft',
+        hasBrowseFolder: true,
+      }),
+    ).toBe('navigate_up')
+
+    expect(
+      resolveMentionArrowNavigation({
+        ...base,
+        key: 'ArrowLeft',
+        fileBrowseMode: true,
+        hasBrowseFolder: false,
+      }),
+    ).toBe('navigate_up')
+
+    // User typed a filter query inside a folder: ArrowLeft must move the editor caret instead.
+    expect(
+      resolveMentionArrowNavigation({
+        ...base,
+        key: 'ArrowLeft',
+        text: '@main',
+        caret: 5,
+        query: 'main',
+        fileBrowseMode: true,
+        hasBrowseFolder: true,
+      }),
+    ).toBe('none')
+
+    // Caret sits right after `@` with text immediately following (`@|foo`): never hijack.
+    expect(
+      resolveMentionArrowNavigation({
+        ...base,
+        key: 'ArrowLeft',
+        text: '@foo',
+        caret: 1,
+        query: '',
+        fileBrowseMode: true,
+        hasBrowseFolder: true,
+      }),
+    ).toBe('none')
+
+    // Top-level `@` menu (not browsing): let editor move caret left out of `@`.
+    expect(
+      resolveMentionArrowNavigation({
+        ...base,
+        key: 'ArrowLeft',
+        fileBrowseMode: false,
+        hasBrowseFolder: false,
+      }),
+    ).toBe('none')
+  })
+
+  it('ignores IME composing, modified keys, and closed popovers', () => {
+    expect(
+      resolveMentionArrowNavigation({
+        ...base,
+        key: 'ArrowRight',
+        activeIsFolder: true,
+        composing: true,
+      }),
+    ).toBe('none')
+    expect(
+      resolveMentionArrowNavigation({
+        ...base,
+        key: 'ArrowLeft',
+        hasBrowseFolder: true,
+        modified: true,
+      }),
+    ).toBe('none')
+    expect(
+      resolveMentionArrowNavigation({
+        ...base,
+        key: 'ArrowRight',
+        activeIsFolder: true,
+        mentionOpen: false,
+      }),
+    ).toBe('none')
+  })
+})
+
+describe('mentionBrowseRestoreKey', () => {
+  it('builds stable keys for single-root and multi-root folders', () => {
+    expect(mentionBrowseRestoreKey({ path: '/src/renderer/' })).toBe('d:\0src/renderer')
+    expect(mentionBrowseRestoreKey({ path: 'src/api', rootPath: '/work/cloud' })).toBe(
+      'd:/work/cloud\0src/api',
+    )
   })
 })

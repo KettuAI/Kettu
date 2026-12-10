@@ -148,4 +148,82 @@ describe('webApi avatars and resync recovery', () => {
       expect(rewatchGit).toHaveBeenCalledWith(null)
     })
   })
+
+  it('bridges remote pairing and own-relay RPCs and pairing events over HostAdmin', async () => {
+    stubBrowserGlobals()
+    const { webApi } = await import('./api')
+    const adminListeners = new Set<(event: unknown) => void>()
+    const request = vi.fn(async (method: string, params?: unknown) => {
+      if (method === 'remote.pair') return 77
+      if (method === 'remote.useOwnRelay') {
+        expect(params).toEqual({
+          url: 'https://relay.example.com',
+          key: 'krk_0123456789abcdef',
+          pin: null,
+        })
+        return { ok: true, url: 'https://relay.example.com', pin: null, version: '0.1.6' }
+      }
+      return null
+    })
+    const link = {
+      state: { kind: 'connecting' } as LinkState,
+      request,
+      send: vi.fn(),
+      wake: vi.fn(),
+      onState: () => () => {},
+      onMessage: () => () => {},
+      onAdminEvent: (listener: (event: unknown) => void) => {
+        adminListeners.add(listener)
+        return () => adminListeners.delete(listener)
+      },
+      onHostEvent: () => () => {},
+      onTerminalEvent: () => () => {},
+      onDeviceEvent: () => () => {},
+    } as unknown as HostLink
+
+    const api = webApi(link, fakeSettings, {
+      id: 'host-daemon',
+      address: null,
+      known: { name: 'Synology NAS', deviceName: 'Chrome' },
+      forget: async () => {},
+      storage: null,
+    })
+
+    const received: unknown[] = []
+    const off = api.remote.onPairing((event) => received.push(event))
+    await expect(api.remote.pair()).resolves.toBe(77)
+    for (const listener of adminListeners) {
+      listener({
+        type: 'remote.pairing',
+        event: {
+          codeId: 77,
+          pairing: { state: 'waiting', link: 'https://kettu.sh/pair#77', expiresAt: 10_000 },
+        },
+      })
+    }
+    expect(received).toEqual([
+      {
+        codeId: 77,
+        pairing: { state: 'waiting', link: 'https://kettu.sh/pair#77', expiresAt: 10_000 },
+      },
+    ])
+    off()
+
+    await api.remote.answerPairing(77, true, 'iPhone')
+    expect(request).toHaveBeenCalledWith('remote.answerPairing', {
+      codeId: 77,
+      add: true,
+      name: 'iPhone',
+    })
+    await api.remote.closePairing(77)
+    expect(request).toHaveBeenCalledWith('remote.closePairing', { codeId: 77 })
+
+    await expect(
+      api.remote.useOwnRelay({
+        url: 'https://relay.example.com',
+        key: 'krk_0123456789abcdef',
+        pin: null,
+      }),
+    ).resolves.toEqual({ ok: true, url: 'https://relay.example.com', pin: null, version: '0.1.6' })
+  })
 })

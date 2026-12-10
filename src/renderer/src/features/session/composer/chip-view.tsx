@@ -45,10 +45,12 @@ export function ChipView({
   chip,
   state = 'default',
   surface = false,
+  className,
 }: {
   chip: Chip
   state?: ChipState
   surface?: boolean
+  className?: string
 }) {
   const missing =
     chip.kind !== 'command' &&
@@ -63,31 +65,36 @@ export function ChipView({
       className={cn(
         // Use a 20 px line-height inside the 22/24 px chip so `truncate` (`overflow: hidden`) never
         // clips glyph descenders (`g`, `j`, `p`, `q`, `y`) or taller CJK fallback metrics.
+        // `align-middle` centers the margin box on the parent's x-height midpoint, which sits ~1 px
+        // below CJK and Latin cap optical center. `mb-0.5` lifts the pill 1 px inside layout
+        // instead of shifting it out of the line box with `-top-px`, so `Clamp` (`overflow-hidden`)
+        // never clips the top edge and inset hairlines keep all four strokes inside the box.
         'relative inline-flex items-center align-middle text-ui leading-5 whitespace-nowrap text-primary transition-[background-color,border-color,box-shadow] duration-(--duration-fast)',
         chip.kind === 'command'
           ? 'max-w-65 gap-1.25 font-medium text-control-on'
           : chip.kind === 'quote'
             ? cn(
-                '-top-px mx-0.5 h-6 max-w-62 gap-1.25 rounded-md border pr-1.25 pl-1.75 text-[12.5px] leading-5',
+                'mx-0.5 mb-0.5 h-6 max-w-62 gap-1.25 rounded-md border pr-1.25 pl-1.75 text-[12.5px] leading-5',
                 chip.quote.entryId ? 'cursor-pointer' : 'cursor-default',
                 state === 'selected'
-                  ? 'border-transparent bg-[color-mix(in_srgb,var(--control-on)_6%,var(--bg-subtle))] shadow-[0_0_0_1.5px_var(--control-on)]'
+                  ? 'border-transparent bg-[color-mix(in_srgb,var(--control-on)_6%,var(--bg-subtle))] shadow-[inset_0_0_0_1.5px_var(--control-on)]'
                   : 'border-default bg-subtle hover:border-strong hover:bg-hover',
               )
             : cn(
-                '-top-px mx-0.5 max-w-80 gap-1.5 rounded-[7px]',
+                'mx-0.5 mb-0.5 max-w-80 gap-1.5 rounded-[7px]',
                 chip.kind === 'bot' ? 'pr-2 pl-1' : 'pr-2 pl-1.5',
                 surface ? 'h-5.5' : 'h-6',
                 missing
                   ? 'text-tertiary outline-1 -outline-offset-1 outline-border-strong outline-dashed'
                   : state === 'selected'
-                    ? 'bg-[color-mix(in_srgb,var(--control-on)_6%,var(--bg-raised))] shadow-[0_0_0_1.5px_var(--control-on)]'
+                    ? 'bg-[color-mix(in_srgb,var(--control-on)_6%,var(--bg-raised))] shadow-[inset_0_0_0_1.5px_var(--control-on)]'
                     : chip.kind === 'bot' || chip.kind === 'session'
-                      ? 'bg-[color-mix(in_srgb,var(--control-on)_9%,var(--bg-raised))] shadow-[0_0_0_0.5px_color-mix(in_srgb,var(--control-on)_34%,var(--border-default)),var(--elevation-raised)] hover:shadow-[0_0_0_0.5px_color-mix(in_srgb,var(--control-on)_52%,var(--border-strong)),var(--elevation-raised)]'
+                      ? 'bg-[color-mix(in_srgb,var(--control-on)_9%,var(--bg-raised))] shadow-[inset_0_0_0_0.5px_color-mix(in_srgb,var(--control-on)_34%,var(--border-default)),var(--elevation-raised)] hover:shadow-[inset_0_0_0_0.5px_color-mix(in_srgb,var(--control-on)_52%,var(--border-strong)),var(--elevation-raised)]'
                       : chip.kind === 'skill'
-                        ? 'bg-[color-mix(in_srgb,var(--control-on)_6%,var(--bg-raised))] shadow-[0_0_0_0.5px_color-mix(in_srgb,var(--control-on)_28%,var(--border-default)),var(--elevation-raised)] hover:shadow-[0_0_0_0.5px_color-mix(in_srgb,var(--control-on)_45%,var(--border-strong)),var(--elevation-raised)]'
-                        : 'bg-raised shadow-[0_0_0_0.5px_var(--border-default),var(--elevation-raised)] hover:shadow-[0_0_0_0.5px_var(--border-strong),var(--elevation-raised)]',
+                        ? 'bg-[color-mix(in_srgb,var(--control-on)_6%,var(--bg-raised))] shadow-[inset_0_0_0_0.5px_color-mix(in_srgb,var(--control-on)_28%,var(--border-default)),var(--elevation-raised)] hover:shadow-[inset_0_0_0_0.5px_color-mix(in_srgb,var(--control-on)_45%,var(--border-strong)),var(--elevation-raised)]'
+                        : 'bg-raised shadow-[inset_0_0_0_0.5px_var(--border-default),var(--elevation-raised)] hover:shadow-[inset_0_0_0_0.5px_var(--border-strong),var(--elevation-raised)]',
               ),
+        className,
       )}
     >
       <ChipBody chip={chip} missing={missing} surface={surface} />

@@ -393,6 +393,44 @@ describe('options', () => {
     })
   })
 
+  it('forwards canonical_id and family from /api/model onto model choices without leaking provider settings', async () => {
+    const setup = await connect(new FakeServer(), { offerRetryMs: 5 })
+    setup.server.on('GET', /^\/api\/model\?/, () => ({
+      data: [
+        {
+          id: 'mimo-v2.6-flash-free',
+          providerID: 'opencode',
+          name: 'MiMo-V2.6-Flash Free',
+          canonical_id: 'xiaomi/mimo-v2.6-flash',
+          family: 'mimo-flash-free',
+          apiKey: 'secret-should-be-stripped',
+        },
+        {
+          id: 'big-pickle',
+          providerID: 'opencode',
+          name: 'Big Pickle',
+          family: 'big-pickle',
+        },
+      ],
+    }))
+
+    const { config } = await setup.connection.newSession(CWD)
+    const modelOption = config.find((option) => option.id === 'model')
+    expect(modelOption?.choices).toEqual([
+      {
+        value: 'opencode/big-pickle',
+        name: 'opencode/Big Pickle',
+        family: 'big-pickle',
+      },
+      {
+        value: 'opencode/mimo-v2.6-flash-free',
+        name: 'opencode/MiMo-V2.6-Flash Free',
+        canonicalId: 'xiaomi/mimo-v2.6-flash',
+        family: 'mimo-flash-free',
+      },
+    ])
+  })
+
   it('refreshes a cached folder offer once when switching to a newly added custom model', async () => {
     const setup = await connect(new FakeServer(), { offerRetryMs: 5 })
     let hasCustom = false

@@ -542,7 +542,15 @@ function YouListingRow({
     if (listing.current) metaParts.push(t('redesign.you.verLive', { version: listing.current }))
   } else if (heldVer) {
     metaParts.push(heldVer.version)
-    if (!Number.isNaN(updated)) {
+    if (heldVer.findings?.length) {
+      const first = heldVer.findings[0]!
+      const label = [first.rule, first.path].filter(Boolean).join(' · ')
+      metaParts.push(
+        label
+          ? `${t('published.review.findingsCount', { count: heldVer.findings.length })} (${label})`
+          : t('published.review.findingsCount', { count: heldVer.findings.length }),
+      )
+    } else if (!Number.isNaN(updated)) {
       metaParts.push(t('redesign.you.submittedAgo', { when: mediumAgo(updated) }))
     }
   } else {

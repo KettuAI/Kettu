@@ -2,6 +2,7 @@
 // committed write is applied at once, and a reconcile finds what the index missed, which is also
 // how the first build goes, a session at a time between the worker's other requests.
 
+import path from 'node:path'
 import type { ThreadWrite } from '../threads/model'
 import type { ThreadDb } from '../threads/db'
 import { isIndexDamaged, type IndexLog, SearchIndex } from './index'
@@ -27,6 +28,9 @@ const ANNOUNCE_FROM = 5
 export class Indexer {
   private timer: ReturnType<typeof setTimeout> | null = null
   private working = false
+  private activeReconcile: Promise<void> | null = null
+  private cancelCurrent = false
+  private rebuilding: Promise<void> | null = null
   private again = false
   private stopped = false
 
@@ -90,6 +94,43 @@ export class Indexer {
     this.schedule(0)
   }
 
+  /**
+   * Online lossless rebuild of the derived search index: pauses any in-flight reconcile, deletes
+   * the current and obsolete index files, opens a fresh incremental-vacuum index, re-indexes all
+   * threads from the read-only thread database in slices, and checkpoints the WAL.
+   */
+  rebuild(): Promise<void> {
+    if (this.rebuilding) return this.rebuilding
+    this.rebuilding = this.runRebuild().finally(() => {
+      this.rebuilding = null
+    })
+    return this.rebuilding
+  }
+
+  private async runRebuild(): Promise<void> {
+    if (this.stopped) return
+    if (this.timer) {
+      clearTimeout(this.timer)
+      this.timer = null
+    }
+    this.again = false
+    if (this.activeReconcile) {
+      this.cancelCurrent = true
+      await this.activeReconcile.catch(() => undefined)
+      this.cancelCurrent = false
+    }
+    if (this.stopped) return
+    this.index.close()
+    SearchIndex.remove(this.file)
+    SearchIndex.removeObsolete(path.dirname(this.file))
+    this.index = SearchIndex.open(this.file, this.log)
+    await this.reconcile()
+    if (!this.stopped) {
+      this.index.reclaim()
+      this.index.checkpointTruncate()
+    }
+  }
+
   /** Runs `change`, and gives a failure to `failed`: the index is derived, so none is fatal. */
   private guard(change: () => void): void {
     try {
@@ -133,24 +174,29 @@ export class Indexer {
    * Makes the index match the thread database: drops sessions it no longer has, and reads in
    * those whose mark differs, newest first.
    */
-  private async reconcile(): Promise<void> {
-    if (this.stopped) return
+  private reconcile(): Promise<void> {
+    if (this.stopped) return Promise.resolve()
     if (this.working) {
       this.again = true
-      return
+      return this.activeReconcile ?? Promise.resolve()
     }
     this.working = true
-    try {
-      do {
-        this.again = false
-        await this.catchUp()
-      } while (this.again && !this.stopped)
-    } catch (error) {
-      this.failed(error)
-    } finally {
-      this.working = false
-    }
-    if (!this.stopped) this.options.onIdle?.()
+    const run = (async () => {
+      try {
+        do {
+          this.again = false
+          await this.catchUp()
+        } while (this.again && !this.stopped && !this.cancelCurrent)
+      } catch (error) {
+        this.failed(error)
+      } finally {
+        this.working = false
+        this.activeReconcile = null
+      }
+      if (!this.stopped && !this.cancelCurrent) this.options.onIdle?.()
+    })()
+    this.activeReconcile = run
+    return run
   }
 
   private async catchUp(): Promise<void> {
@@ -163,15 +209,18 @@ export class Indexer {
     if (announce) this.index.setBuild({ done: 0, total: stale.length })
     let done = 0
     for (const sessionId of stale) {
-      if (this.stopped) return
-      for (const step = this.read(sessionId); !step.next().done;) await this.rest()
+      if (this.stopped || this.cancelCurrent) return
+      for (const step = this.read(sessionId); !step.next().done;) {
+        await this.rest()
+        if (this.stopped || this.cancelCurrent) return
+      }
       done++
       if (announce) this.index.setBuild({ done, total: stale.length })
       await this.rest()
     }
-    if (announce) this.index.setBuild(null)
+    if (announce && !this.cancelCurrent) this.index.setBuild(null)
     // 本轮重建或覆盖旧会话索引后执行一次受限增量回收，避免空闲页长期滞留。
-    if (!this.stopped) this.index.reclaim()
+    if (!this.stopped && !this.cancelCurrent) this.index.reclaim()
   }
 
   /** The sessions whose index is behind their thread, newest first; drops those that are gone. */

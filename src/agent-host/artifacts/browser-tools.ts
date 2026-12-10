@@ -1,12 +1,14 @@
-// The seventeen browser tools of the `kettu` MCP server: what agents are told, the schemas, the
-// checks, and the forwarding to main, which drives the calling session's page.
+// Kettu 内置 MCP 服务的 20 个浏览器工具定义、参数校验、审批门禁与主进程转发封装。
 
+import { homedir } from 'node:os'
+import path from 'node:path'
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
 import type {
   BrowserCallAnswer,
   BrowserCallRequest,
   BrowserToolErrorCode,
   BrowserToolName,
+  BrowserUploadApprovalRequest,
 } from '@shared/browser'
 import {
   BROWSER_TAB_ACTIONS,
@@ -16,6 +18,9 @@ import {
   MAX_COMPANION_FORWARDS,
   MAX_PAGE_SIDE,
   MAX_SESSION_TABS,
+  MAX_UPLOAD_FILES,
+  MAX_UPLOAD_PATH_CHARS,
+  MAX_UPLOAD_SELECTOR_CHARS,
   MIN_PAGE_SIDE,
   ORIGIN_WAIT_MS,
   PAGE_SIZE_NAMES,
@@ -49,6 +54,10 @@ export type BrowserToolDeps = {
   pageOf(sessionId: string): string | null
   /** The project of the session whose page a call drives; '' when it has none to name. */
   projectOf(sessionId: string): string
+  /** 会话工作目录（优先 worktree，其次项目目录），用于解析 `browser_upload_file` 中的相对本地路径。 */
+  folderOf?(sessionId: string): string | null
+  /** 判断目标会话是否为隔离 Bot 工作会话（强制锁定内置浏览器，禁止切换或操控外部桌面浏览器）。 */
+  isolated?(sessionId: string): boolean
   /** How a tab the user opened is allowed; without it every such tab is refused. */
   access?: BrowserAccessDeps
 }
@@ -59,6 +68,10 @@ export interface BrowserAccessDeps {
   fullAccess(sessionId: string): boolean
   /** Asks the user in the thread whether the agent may use their tab. */
   ask(sessionId: string, tab: { id: string; title: string }): Promise<SurfaceAccessAnswer>
+  /** 在会话流中发起交互审批卡，确认是否允许首次跨 Profile 切换至指定外部浏览器目标。 */
+  askTarget?(sessionId: string, target: { id: string; name: string }): Promise<SurfaceAccessAnswer>
+  /** 在会话流中发起强制安全审批卡，确认是否允许向指定网页上传本地文件清单（即使在 Full access 下亦不可跳过）。 */
+  askUpload?(sessionId: string, upload: BrowserUploadApprovalRequest): Promise<SurfaceAccessAnswer>
   /** Full access let the agent use a tab of the user's without asking. */
   used(sessionId: string, title: string): void
   /** The user referenced the tab in a message to the session, which allows it. */
@@ -149,6 +162,7 @@ function sizeText(name: keyof typeof PAGE_SIZES): string {
  * the agent's own tabs, and on a tab the user opened Kettu asks them in its own card instead.
  */
 export const BROWSER_READ_TOOLS: readonly BrowserToolName[] = [
+  'browser_targets',
   'browser_snapshot',
   'browser_take_screenshot',
   'browser_wait_for',
@@ -156,8 +170,12 @@ export const BROWSER_READ_TOOLS: readonly BrowserToolName[] = [
   'browser_network_requests',
 ]
 
-/** 仅在 Auto 模式下自动放行的本地浏览器调试工具（导航仅限本地开发服务，用户标签页另由 Kettu 授权卡把关）。 */
+/** 自带 Kettu 强制安全审批卡的浏览器工具（在所有权限模式下均走 Kettu 审批卡把关，不叠加 Agent 通用权限卡）。 */
+export const BROWSER_ASKING_TOOLS: readonly BrowserToolName[] = ['browser_upload_file']
+
+/** 仅在 Auto 模式下自动放行的本地浏览器调试工具（导航仅限本地开发服务，用户标签页与首次跨 Profile 切换另由 Kettu 授权卡把关）。 */
 export const BROWSER_AUTO_MODE_TOOLS: readonly BrowserToolName[] = [
+  'browser_select_target',
   'browser_navigate',
   'browser_navigate_back',
   'browser_reload',
@@ -171,6 +189,102 @@ export const BROWSER_AUTO_MODE_TOOLS: readonly BrowserToolName[] = [
   'browser_tabs',
   'browser_resize',
 ]
+
+const BROWSER_ENGINE_ENUM = ['builtin', 'extension', 'autoconnect'] as const
+
+const CURRENT_BROWSER_TARGET = object(
+  {
+    id: {
+      type: ['string', 'null'],
+      description:
+        'Target ID ("builtin", "autoconnect", an extension instance ID, or null when offline).',
+    },
+    engine: {
+      type: 'string',
+      enum: [...BROWSER_ENGINE_ENUM],
+      description: 'Effective browser engine bound to this session.',
+    },
+    name: { type: 'string', description: 'Display name of the bound browser target.' },
+    profileName: {
+      type: ['string', 'null'],
+      description: 'External browser profile name, or null when not applicable.',
+    },
+    browserId: {
+      type: ['string', 'null'],
+      description: 'Normalized browser type (e.g. chrome, edge, brave, arc, vivaldi), or null.',
+    },
+    browserName: {
+      type: ['string', 'null'],
+      description: 'Browser display name (e.g. Google Chrome), or null for Kettu built-in.',
+    },
+    mode: {
+      type: 'string',
+      enum: [...BROWSER_ENGINE_ENUM],
+      description: 'Connection mode of the bound target.',
+    },
+    online: { type: 'boolean', description: 'Whether the bound target is currently available.' },
+  },
+  ['id', 'engine', 'name', 'profileName', 'browserId', 'browserName', 'mode', 'online'],
+)
+
+const EXTERNAL_BROWSER_TARGET = object(
+  {
+    id: { type: 'string', description: 'Stable target ID to pass to browser_select_target.' },
+    name: { type: 'string', description: 'Display name (e.g. "Google Chrome · test2").' },
+    profileName: {
+      type: ['string', 'null'],
+      description: 'Browser profile name, or null for Chrome direct.',
+    },
+    browserId: {
+      type: ['string', 'null'],
+      description: 'Normalized browser type (e.g. chrome, edge, brave, arc, vivaldi, chromium).',
+    },
+    browserName: { type: 'string', description: 'Browser brand display name.' },
+    browserVersion: {
+      type: ['string', 'null'],
+      description: 'Browser version when reported.',
+    },
+    mode: {
+      type: 'string',
+      enum: ['extension', 'autoconnect'],
+      description: 'Connection mode: extension (Native Messaging) or autoconnect (Chrome direct).',
+    },
+    extensionVersion: {
+      type: ['string', 'null'],
+      description: 'Connected Kettu Browser Extension version, or null for Chrome direct.',
+    },
+    online: {
+      type: 'boolean',
+      description: 'Whether this external target is currently connected and online.',
+    },
+    isDefault: {
+      type: 'boolean',
+      description: 'Whether this target is the global default external browser target.',
+    },
+    activeTabs: {
+      type: 'integer',
+      description: 'Number of active Kettu-attached or Kettu-grouped tabs in this target.',
+    },
+    current: {
+      type: 'boolean',
+      description: 'Whether this target is currently bound to this session.',
+    },
+  },
+  [
+    'id',
+    'name',
+    'profileName',
+    'browserId',
+    'browserName',
+    'browserVersion',
+    'mode',
+    'extensionVersion',
+    'online',
+    'isDefault',
+    'activeTabs',
+    'current',
+  ],
+)
 
 const TAB = object(
   {
@@ -190,6 +304,83 @@ const TAB = object(
 )
 
 export const BROWSER_TOOLS: Tool[] = [
+  {
+    name: 'browser_targets',
+    title: 'Browser targets',
+    description:
+      'Lists this session’s effective browser engine, currently bound target, whether this session ' +
+      'is an isolated Bot work session restricted to Kettu’s built-in browser, and all connected ' +
+      'external desktop browser profiles (Chrome, Edge, Brave, Arc, Vivaldi, Chromium via extension ' +
+      'or Chrome direct) with their IDs, profile names, connection mode, extension version, online ' +
+      'status, default external target flag and active tab count.',
+    inputSchema: object({}),
+    outputSchema: output({
+      engine: {
+        type: 'string',
+        enum: [...BROWSER_ENGINE_ENUM],
+        description: 'Effective browser engine currently used by this session.',
+      },
+      defaultEngine: {
+        type: 'string',
+        enum: [...BROWSER_ENGINE_ENUM],
+        description: 'Global default browser engine configured in Kettu Settings.',
+      },
+      isolated: {
+        type: 'boolean',
+        description:
+          'True when this is an isolated Bot work session restricted to Kettu built-in browser.',
+      },
+      currentTarget: CURRENT_BROWSER_TARGET,
+      targets: {
+        type: 'array',
+        items: EXTERNAL_BROWSER_TARGET,
+        description: 'Connected external desktop browser targets and profiles.',
+      },
+    }),
+    annotations: { ...READ_ONLY },
+  },
+  {
+    name: 'browser_select_target',
+    title: 'Select browser target',
+    description:
+      'Switches this session’s bound browser target to a connected external desktop browser ' +
+      'profile (matched by target ID, profile name or display name from browser_targets), back to ' +
+      'Kettu’s built-in browser ("builtin"), to the global default external target ("default"), or ' +
+      'to Chrome direct ("autoconnect"). The first switch to another external browser profile in a ' +
+      'session asks the user to confirm unless in Full access; isolated Bot work sessions stay ' +
+      'locked to Kettu’s built-in browser and cannot switch to external targets.',
+    inputSchema: object(
+      {
+        target: {
+          type: 'string',
+          maxLength: 200,
+          description:
+            'Target ID from browser_targets, connected profile name or display name (e.g. "test2" ' +
+            'or "Google Chrome · test2"), "builtin", "default", or "autoconnect".',
+        },
+      },
+      ['target'],
+    ),
+    outputSchema: output({
+      switched: {
+        type: 'boolean',
+        description:
+          'True when the session binding changed; false when already bound to this target.',
+      },
+      engine: {
+        type: 'string',
+        enum: [...BROWSER_ENGINE_ENUM],
+        description: 'Effective browser engine now bound to this session.',
+      },
+      isolated: {
+        type: 'boolean',
+        description:
+          'True when this is an isolated Bot work session restricted to Kettu built-in browser.',
+      },
+      currentTarget: CURRENT_BROWSER_TARGET,
+    }),
+    annotations: { openWorldHint: false },
+  },
   {
     name: 'browser_navigate',
     title: 'Navigate',
@@ -341,6 +532,63 @@ export const BROWSER_TOOLS: Tool[] = [
     ),
     outputSchema: output(PAGE),
     annotations: { openWorldHint: false },
+  },
+  {
+    name: 'browser_upload_file',
+    title: 'Upload file',
+    description:
+      'Attaches one or more local files on this computer to a file input (<input type="file">) ' +
+      'in Kettu’s built-in browser or Chrome direct (autoconnect) via CDP DOM.setFileInputFiles. ' +
+      'Locate the input by snapshot ref or CSS selector (use selector for hidden inputs not in ' +
+      'the snapshot). Every upload requires explicit user approval in a confirmation card showing ' +
+      'the target site and local file list. Desktop extension mode and cross-host browsers do not ' +
+      'support this tool; use browser_ask_user there or switch targets with browser_select_target.',
+    inputSchema: object(
+      {
+        ref: {
+          ...REF,
+          description:
+            'The ref a snapshot gave the file input (or its label), such as e12. Give ref or selector.',
+        },
+        selector: {
+          type: 'string',
+          minLength: 1,
+          maxLength: MAX_UPLOAD_SELECTOR_CHARS,
+          description:
+            'CSS selector for the <input type="file"> element (useful for hidden inputs not in the snapshot), such as "input[type=file]". Give ref or selector.',
+        },
+        element: ELEMENT,
+        paths: {
+          type: 'array',
+          minItems: 1,
+          maxItems: MAX_UPLOAD_FILES,
+          items: {
+            type: 'string',
+            minLength: 1,
+            maxLength: MAX_UPLOAD_PATH_CHARS,
+          },
+          description:
+            'One or more local file paths on this computer (absolute, ~/, or relative to the session working directory) to upload.',
+        },
+      },
+      ['paths'],
+    ),
+    outputSchema: output({
+      ...PAGE,
+      files: {
+        type: 'array',
+        items: object(
+          {
+            path: { type: 'string', description: 'Canonical local file path.' },
+            name: { type: 'string', description: 'File name.' },
+            size: { type: 'integer', description: 'File size in bytes.' },
+          },
+          ['path', 'name', 'size'],
+        ),
+        description: 'The local files attached to the file input.',
+      },
+    }),
+    annotations: { openWorldHint: true },
   },
   {
     name: 'browser_take_screenshot',
@@ -578,6 +826,8 @@ function checked(name: BrowserToolName, value: unknown): BrowserCall {
   }
   const o = (value ?? {}) as Args
   const allowed: Record<BrowserToolName, string[]> = {
+    browser_targets: [],
+    browser_select_target: ['target'],
     browser_navigate: ['url', 'forward_ports'],
     browser_navigate_back: [],
     browser_reload: [],
@@ -587,6 +837,7 @@ function checked(name: BrowserToolName, value: unknown): BrowserCall {
     browser_press_key: ['key'],
     browser_scroll: ['ref', 'direction', 'amount'],
     browser_select_option: ['ref', 'element', 'values'],
+    browser_upload_file: ['ref', 'selector', 'element', 'paths'],
     browser_take_screenshot: ['ref', 'full_page'],
     browser_wait_for: ['text', 'text_gone', 'time'],
     browser_console_messages: ['since_navigation'],
@@ -629,6 +880,12 @@ function checked(name: BrowserToolName, value: unknown): BrowserCall {
   }
   const args: Args = {}
   switch (name) {
+    case 'browser_select_target': {
+      const target = text('target', true, 200)!.trim()
+      if (target === '') throw invalid('target must not be empty.')
+      args.target = target
+      break
+    }
     case 'browser_navigate': {
       const url = text('url', true, 8_192)!
       if (url.trim() === '') throw invalid('url must not be empty.')
@@ -712,6 +969,42 @@ function checked(name: BrowserToolName, value: unknown): BrowserCall {
         throw invalid('values must be text.')
       }
       args.values = o.values
+      break
+    }
+    case 'browser_upload_file': {
+      const targetRef = ref(false)
+      const rawSelector = text('selector', false, MAX_UPLOAD_SELECTOR_CHARS)
+      const selector = rawSelector === undefined ? undefined : rawSelector.trim()
+      if (rawSelector !== undefined && selector === '') {
+        throw invalid('selector must not be empty.')
+      }
+      if (targetRef !== undefined && selector !== undefined) {
+        throw invalid('Give ref or selector, not both.')
+      }
+      if (targetRef === undefined && selector === undefined) {
+        throw invalid('Give ref or selector to locate the file input.')
+      }
+      if (targetRef !== undefined) args.ref = targetRef
+      if (selector !== undefined) args.selector = selector
+      const element = text('element', false, 200)
+      if (element !== undefined) args.element = element
+      if (!Array.isArray(o.paths) || o.paths.length === 0 || o.paths.length > MAX_UPLOAD_FILES) {
+        throw invalid(`paths must list 1 to ${MAX_UPLOAD_FILES} local file paths.`)
+      }
+      const paths: string[] = []
+      for (const item of o.paths) {
+        if (typeof item !== 'string' || item.trim() === '' || item.length > MAX_UPLOAD_PATH_CHARS) {
+          throw invalid(
+            `Each path must be a non-empty string of at most ${MAX_UPLOAD_PATH_CHARS} characters.`,
+          )
+        }
+        // eslint-disable-next-line no-control-regex
+        if (/[\x00-\x1f\x7f]/.test(item)) {
+          throw invalid('File paths must not contain control characters.')
+        }
+        paths.push(item)
+      }
+      args.paths = paths
       break
     }
     case 'browser_take_screenshot': {
@@ -805,8 +1098,9 @@ function checked(name: BrowserToolName, value: unknown): BrowserCall {
 export function timeoutFor(tool: BrowserToolName, args: Args): number {
   // 在最短 MCP 传输超时（30 s）内留出安全余量：主进程于 CONTROL_WAIT_MS 返回分段等待，此处多留 WAIT_EXTRA_MS 兜底。
   if (tool === 'browser_ask_user') return CONTROL_WAIT_MS + WAIT_EXTRA_MS
-  // Selecting a released tab loads its page again.
+  // Selecting a released tab loads its page again; selecting Chrome direct may wait on initial connect.
   if (
+    tool === 'browser_select_target' ||
     tool === 'browser_navigate' ||
     tool === 'browser_navigate_back' ||
     tool === 'browser_reload' ||
@@ -943,14 +1237,21 @@ export class BrowserTools {
         message: 'This session no longer exists, so it has no browser.',
       })
     }
-    const request: BrowserCallRequest = {
+    const isolated = this.deps.isolated?.(page) === true
+    const projectPath = this.deps.projectOf(page)
+    const callArgs =
+      tool === 'browser_upload_file'
+        ? this.resolveUploadArgs(asked.args, this.deps.folderOf?.(page) || projectPath)
+        : asked.args
+    let currentRequest: BrowserCallRequest = {
       callId: this.nextId++,
       sessionId: page,
       tool,
-      args: asked.args,
-      projectPath: this.deps.projectOf(page),
+      args: callArgs,
+      projectPath,
+      ...(isolated ? { isolated: true } : {}),
     }
-    let answer = await this.forward(request, timeoutFor(tool, asked.args), caller.sessionId)
+    let answer = await this.forward(currentRequest, timeoutFor(tool, callArgs), caller.sessionId)
     const theirs =
       'error' in answer && answer.error.code === 'needs_allow' ? answer.error.tab : null
     if (theirs && typeof theirs.id === 'string' && typeof theirs.title === 'string') {
@@ -968,11 +1269,158 @@ export class BrowserTools {
           message: `The user did not allow this session to use their tab "${tab.title}". Leave it alone unless they bring it up; open a tab of your own with browser_tabs if you need one.`,
         })
       }
-      const again = { ...request, callId: this.nextId++, allowTab: tab.id }
-      answer = await this.forward(again, timeoutFor(tool, asked.args), caller.sessionId)
+      currentRequest = { ...currentRequest, callId: this.nextId++, allowTab: tab.id }
+      answer = await this.forward(currentRequest, timeoutFor(tool, callArgs), caller.sessionId)
+    }
+    const targetNeed =
+      'error' in answer && answer.error.code === 'needs_allow' ? answer.error.target : null
+    if (targetNeed && typeof targetNeed.id === 'string' && typeof targetNeed.name === 'string') {
+      const target = { id: targetNeed.id, name: targetNeed.name.slice(0, MAX_TAB_TITLE) }
+      const decision = await this.allowedTarget(page, target)
+      if (decision === 'waiting') {
+        return failure({
+          code: 'needs_allow',
+          message: `The user has not answered yet whether this session may switch to browser target "${target.name}". Call browser_select_target again to keep waiting.`,
+        })
+      }
+      if (decision !== 'allow') {
+        return failure({
+          code: 'not_allowed',
+          message: `The user did not allow this session to switch to browser target "${target.name}". Stay on the current browser target or ask the user to switch manually.`,
+        })
+      }
+      currentRequest = {
+        ...currentRequest,
+        callId: this.nextId++,
+        allowTarget: target.id,
+      }
+      answer = await this.forward(currentRequest, timeoutFor(tool, callArgs), caller.sessionId)
+    }
+    const uploadNeed =
+      'error' in answer && answer.error.code === 'needs_allow' ? answer.error.upload : null
+    if (uploadNeed) {
+      const decision = await this.allowedUpload(page, uploadNeed)
+      if (decision === 'waiting') {
+        return failure({
+          code: 'needs_allow',
+          message: `The user has not answered yet whether to upload ${uploadNeed.files.length} local file${uploadNeed.files.length === 1 ? '' : 's'} to ${uploadNeed.site}. Call browser_upload_file again to keep waiting.`,
+        })
+      }
+      if (decision !== 'allow') {
+        return failure({
+          code: 'not_allowed',
+          message: `The user did not allow uploading local files to ${uploadNeed.site}. Do not retry without the user's instruction.`,
+        })
+      }
+      currentRequest = {
+        ...currentRequest,
+        callId: this.nextId++,
+        allowUpload: uploadNeed.id,
+      }
+      answer = await this.forward(currentRequest, timeoutFor(tool, callArgs), caller.sessionId)
     }
     if ('error' in answer) return failure(answer.error)
     return this.result(tool, answer.result)
+  }
+
+  /** 将会话工作目录下的相对路径与 `~` 展开为绝对路径（保留已为绝对路径的 POSIX/Windows 路径不变）。 */
+  private resolveUploadArgs(args: Args, folder: string): Args {
+    if (!Array.isArray(args.paths)) return args
+    const base = folder.trim()
+    const resolved = args.paths.map((item) => {
+      if (typeof item !== 'string') return item
+      const trimmed = item.trim()
+      if (trimmed === '~') return homedir()
+      if (trimmed.startsWith('~/') || trimmed.startsWith('~\\')) {
+        return path.join(homedir(), trimmed.slice(2))
+      }
+      if (
+        path.isAbsolute(trimmed) ||
+        /^[a-zA-Z]:[\\/]/.test(trimmed) ||
+        /^(?:\\\\|\/\/)/.test(trimmed)
+      ) {
+        return trimmed
+      }
+      return base !== '' ? path.resolve(base, trimmed) : trimmed
+    })
+    return { ...args, paths: resolved }
+  }
+
+  /**
+   * 浏览器本地文件上传强制安全审批门禁：
+   * - 严禁跳过：即使在 Full access 模式下也必须弹出安全审批卡由用户明确放行；
+   * - 单次有效：本次上传完成后立即失效，后续每次上传都会重新弹窗审批；
+   * - 支持 CONTROL_WAIT_MS 分片等待：用户仍在查看文件清单期间重试不会重复刷卡。
+   */
+  private async allowedUpload(
+    sessionId: string,
+    upload: BrowserUploadApprovalRequest,
+  ): Promise<SurfaceAccessAnswer | 'waiting'> {
+    const access = this.deps.access
+    if (!access?.askUpload) return 'deny'
+    const key = `upload\n${sessionId}\n${upload.url}\n${upload.files.map((file) => file.path).join('\0')}`
+    if (this.granted.delete(key)) return 'allow'
+    let asking = this.asking.get(key)
+    if (!asking) {
+      asking = access
+        .askUpload(sessionId, upload)
+        .then((answer) => {
+          if (answer === 'allow') this.granted.add(key)
+          return answer
+        })
+        .finally(() => this.asking.delete(key))
+      this.asking.set(key, asking)
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const decision = await Promise.race([
+      asking,
+      new Promise<'waiting'>((resolve) => {
+        timer = setTimeout(() => resolve('waiting'), CONTROL_WAIT_MS)
+      }),
+    ])
+    clearTimeout(timer)
+    if (decision === 'allow') this.granted.delete(key)
+    return decision
+  }
+
+  /**
+   * 校验本会话是否获准首次跨 Profile 切换至外部浏览器目标：
+   * Full access 自动放行并记录审计提示；其余模式通过既有交互审批卡向用户确认。
+   */
+  private async allowedTarget(
+    sessionId: string,
+    target: { id: string; name: string },
+  ): Promise<SurfaceAccessAnswer | 'waiting'> {
+    const access = this.deps.access
+    if (!access) return 'deny'
+    if (access.fullAccess(sessionId)) {
+      access.used(sessionId, target.name)
+      return 'allow'
+    }
+    if (!access.askTarget) return 'deny'
+    const key = `target\n${sessionId}\n${target.id}`
+    if (this.granted.delete(key)) return 'allow'
+    let asking = this.asking.get(key)
+    if (!asking) {
+      asking = access
+        .askTarget(sessionId, target)
+        .then((answer) => {
+          if (answer === 'allow') this.granted.add(key)
+          return answer
+        })
+        .finally(() => this.asking.delete(key))
+      this.asking.set(key, asking)
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const decision = await Promise.race([
+      asking,
+      new Promise<'waiting'>((resolve) => {
+        timer = setTimeout(() => resolve('waiting'), CONTROL_WAIT_MS)
+      }),
+    ])
+    clearTimeout(timer)
+    if (decision === 'allow') this.granted.delete(key)
+    return decision
   }
 
   /**

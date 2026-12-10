@@ -1,6 +1,7 @@
 import { useTranslation } from 'react-i18next'
 import { useNotices } from '@renderer/features/sidebar/notices'
 import { useUpdates } from '@renderer/features/updates/use-updates'
+import { useFleetCombinedView } from '@renderer/stores/fleet-updates'
 import { useHostsStore } from '@renderer/stores/hosts'
 import { useRemoteStore } from '@renderer/stores/remote'
 import { useSettingsStore } from '@renderer/stores/settings'
@@ -22,5 +23,8 @@ export function useSettingsAttention(): boolean {
   const dot = useUpdatesStore((s) => s.settingsDot)
   const status = useUpdatesStore((s) => s.status)
   const { items } = useUpdates()
-  return settingsAttention({ signIn: signIn.length, dot, status, items })
+  const { combined, harnesses } = useFleetCombinedView()
+  const fleetPending =
+    combined.totalTriggerable > 0 || harnesses.counts.manual > 0 || harnesses.counts.skipped > 0
+  return settingsAttention({ signIn: signIn.length, dot, status, items, fleetPending })
 }

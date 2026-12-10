@@ -387,7 +387,7 @@ export default function MarkdownReader({
   return (
     <div
       ref={box}
-      className="absolute inset-0 overflow-y-auto overscroll-contain"
+      className="absolute inset-0 overflow-x-hidden overflow-y-auto overscroll-contain bg-app"
       data-selectable=""
       onScroll={(event) => readerScroll.set(viewKey, event.currentTarget.scrollTop)}
     >

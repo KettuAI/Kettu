@@ -1,6 +1,7 @@
 // Main's side of the browser tools: the pages BrowserViews holds, who uses each of them, and the
 // DevTools protocol layer that drives them, as one service the agent host talks to.
 
+import { randomUUID } from 'node:crypto'
 import type {
   BrowserCallAnswer,
   BrowserCallResult,
@@ -11,15 +12,37 @@ import { BROWSER_NO_WINDOW, BROWSER_TOOL_NAMES, MAX_SESSION_TABS } from '@shared
 import {
   CONTROL_WAIT_MS,
   ControlWait,
+  SURFACE_ACCESS_WAIT_MS,
   SurfaceControls,
   type ControlOutcome,
   type SurfaceControl,
 } from '@shared/control'
 import { BrowserCdp, ToolFailure, waitFailure } from './cdp'
-import type { ExternalBrowserManager } from './external'
+import {
+  builtinBrowserTarget,
+  formatBrowserTargetsText,
+  type ExternalBrowserManager,
+} from './external'
 import { listTabs, tabsText } from './tabs'
 import type { CdpTargetLike } from './transport'
+import { validateLocalUploadFiles, type ValidateUploadFilesOptions } from './upload'
 import { NoBrowserWindowError, type BrowserViews, type NavigateResult } from './views'
+
+/** 单次文件上传审批令牌最长保留时长（覆盖审批卡等待窗口 + 重试缓冲）。 */
+const UPLOAD_APPROVAL_TTL_MS = SURFACE_ACCESS_WAIT_MS + 60_000
+/** 待确认上传审批记录的防泄漏容量上限。 */
+const MAX_PENDING_UPLOADS = 128
+
+interface PendingUploadApproval {
+  id: string
+  sessionId: string
+  url: string
+  site: string
+  origin: string
+  /** 审批通过时锁定的规范化绝对路径序列，防止重试篡改或符号链接替换。 */
+  paths: string[]
+  createdAt: number
+}
 
 export interface BrowserToolsDeps {
   views: BrowserViews
@@ -36,6 +59,11 @@ export interface BrowserToolsDeps {
   log(level: 'warn' | 'error', message: string): void
   /** A call waits for the user to answer a new origin: its own time limit covers that wait. */
   waiting?(callId: number, waiting: boolean): void
+  /** 可选覆盖本机文件上传校验器（默认校验本机磁盘真实文件）。 */
+  validateUploadFiles?: (
+    rawPaths: unknown,
+    options?: ValidateUploadFilesOptions,
+  ) => ReturnType<typeof validateLocalUploadFiles>
 }
 
 function isName(value: string): value is BrowserToolName {
@@ -51,6 +79,8 @@ export class BrowserTools {
   private readonly closingByAgent = new Set<string>()
   /** Incremented whenever a session's tab/panel closes so calls mid-readyAgentTab fail as `gone`. */
   private readonly closeGeneration = new Map<string, number>()
+  /** 单次文件上传待审批令牌表（消费即删除，绝不跨次复用）。 */
+  private readonly pendingUploads = new Map<string, PendingUploadApproval>()
 
   constructor(private readonly deps: BrowserToolsDeps) {
     const useExternal = (sessionId: string): boolean =>
@@ -224,6 +254,9 @@ export class BrowserTools {
     if (!this.closingByAgent.has(sessionId)) this.cdp.pageClosed(sessionId)
     this.deps.external?.forget(sessionId)
     this.opened.delete(sessionId)
+    for (const [id, pending] of this.pendingUploads) {
+      if (pending.sessionId === sessionId) this.pendingUploads.delete(id)
+    }
   }
 
   private bumpClosed(sessionId: string): void {
@@ -244,17 +277,23 @@ export class BrowserTools {
     projectPath = '',
     waiting?: (waiting: boolean) => void,
     allowTab?: string,
+    options?: { allowTarget?: string; allowUpload?: string; isolated?: boolean },
   ): Promise<BrowserCallAnswer> {
     const startedAt = Date.now()
     if (!isName(tool)) {
       return error('invalid', `Unknown browser tool ${tool}.`)
     }
+    const isolated = options?.isolated === true || this.deps.views.isReadOnly(sessionId)
+    if (tool === 'browser_targets') {
+      return this.inspectTargets(sessionId, isolated)
+    }
+    if (tool === 'browser_select_target') {
+      const target = typeof args.target === 'string' ? args.target : ''
+      if (target.trim() === '') return error('invalid', 'target must not be empty.')
+      return this.selectTarget(sessionId, target, isolated, options?.allowTarget)
+    }
     // 若用户在进入新会话前已在扩展里暂存了共享标签，普通会话首次调用浏览器工具时自动认领并切至桌面扩展引擎。
-    if (
-      this.deps.external &&
-      !this.deps.views.isReadOnly(sessionId) &&
-      this.deps.external.hasPendingSharedTabs()
-    ) {
+    if (this.deps.external && !isolated && this.deps.external.hasPendingSharedTabs()) {
       await this.deps.external.claimPendingSharedTabs(sessionId)
     }
     const external =
@@ -263,10 +302,16 @@ export class BrowserTools {
         : null
     if (external) {
       // Read-only / isolated Bot work sessions must never drive the user's real desktop browser.
-      if (this.deps.views.isReadOnly(sessionId)) {
+      if (isolated) {
         return error(
           'not_allowed',
           'Isolated Bot sessions cannot control your desktop browser. Use Kettu built-in browser instead.',
+        )
+      }
+      if (tool === 'browser_upload_file' && external.engineOf(sessionId) === 'extension') {
+        return error(
+          'unavailable',
+          'browser_upload_file is not supported in Desktop extension mode because the extension debugger bridge cannot inject local files directly. Use browser_ask_user to ask the user to choose the file manually, or switch to Kettu built-in browser or Chrome direct (autoconnect) with browser_select_target.',
         )
       }
       if (allowTab) external.allowTab(sessionId, allowTab, true)
@@ -324,23 +369,79 @@ export class BrowserTools {
           throw waitFailure(new ControlWait('gone'))
         }
       }
-      const result = await this.cdp.call(
-        sessionId,
-        tool,
-        args,
-        {
-          // 以调用进入主进程的时刻起算等待截止时间，确保前置准备与分片等待总耗时控制在 CONTROL_WAIT_MS 安全预算内。
-          deadline: startedAt + CONTROL_WAIT_MS,
-          waiting: wait,
+      const waitOpts = {
+        // 以调用进入主进程的时刻起算等待截止时间，确保前置准备与分片等待总耗时控制在 CONTROL_WAIT_MS 安全预算内。
+        deadline: startedAt + CONTROL_WAIT_MS,
+        waiting: wait,
+      }
+      const callOpts = {
+        isWaiting: () => waits > 0,
+        onWaitChange: (listener: (waiting: boolean) => void) => {
+          waitListeners.add(listener)
+          return () => waitListeners.delete(listener)
         },
-        {
-          isWaiting: () => waits > 0,
-          onWaitChange: (listener) => {
-            waitListeners.add(listener)
-            return () => waitListeners.delete(listener)
+      }
+      if (tool === 'browser_upload_file') {
+        const validate = this.deps.validateUploadFiles ?? validateLocalUploadFiles
+        const files = await validate(args.paths, { baseDir: projectPath })
+        this.prunePendingUploads()
+        if (!options?.allowUpload) {
+          const target = await this.cdp.inspectUpload(
+            sessionId,
+            args,
+            files.length,
+            waitOpts,
+            callOpts,
+          )
+          const id = randomUUID()
+          this.pendingUploads.set(id, {
+            id,
+            sessionId,
+            url: target.url,
+            site: target.site,
+            origin: target.origin,
+            paths: files.map((file) => file.path),
+            createdAt: Date.now(),
+          })
+          return {
+            error: {
+              code: 'needs_allow',
+              message: `Uploading ${files.length} local file${files.length === 1 ? '' : 's'} to ${target.site} requires explicit user approval.`,
+              upload: {
+                id,
+                site: target.site,
+                url: target.url,
+                files,
+              },
+            },
+          }
+        }
+        const pending = this.pendingUploads.get(options.allowUpload)
+        this.pendingUploads.delete(options.allowUpload)
+        const pathsMatch =
+          pending !== undefined &&
+          pending.sessionId === sessionId &&
+          Date.now() - pending.createdAt <= UPLOAD_APPROVAL_TTL_MS &&
+          pending.paths.length === files.length &&
+          pending.paths.every((expected, index) => expected === files[index]!.path)
+        if (!pending || !pathsMatch) {
+          return error(
+            'not_allowed',
+            'Upload approval is missing, expired, already used, or does not match the local files. Call browser_upload_file again to request approval.',
+          )
+        }
+        const result = await this.cdp.call(sessionId, tool, args, waitOpts, {
+          ...callOpts,
+          upload: { files, approvedOrigin: pending.origin },
+        })
+        return {
+          result: {
+            text: result.text,
+            value: result.value,
           },
-        },
-      )
+        }
+      }
+      const result = await this.cdp.call(sessionId, tool, args, waitOpts, callOpts)
       return {
         result: {
           text: result.text,
@@ -356,6 +457,72 @@ export class BrowserTools {
     } finally {
       this.deps.views.setOriginWait(sessionId, callId, null)
     }
+  }
+
+  /** 处理 `browser_targets`：查询当前会话生效引擎/目标与已连接外部浏览器 Profile 列表。 */
+  private async inspectTargets(sessionId: string, isolated: boolean): Promise<BrowserCallAnswer> {
+    const builtinOnline = this.deps.views.hasWindow()
+    if (this.deps.external) {
+      return {
+        result: await this.deps.external.inspectTargets(sessionId, { isolated, builtinOnline }),
+      }
+    }
+    const currentTarget = builtinBrowserTarget(builtinOnline)
+    const value = {
+      engine: 'builtin' as const,
+      defaultEngine: 'builtin' as const,
+      isolated,
+      currentTarget,
+      targets: [],
+    }
+    return {
+      result: {
+        text: formatBrowserTargetsText(value),
+        value,
+      },
+    }
+  }
+
+  /** 处理 `browser_select_target`：切换当前会话绑定的浏览器目标，校验隔离边界与审批门禁。 */
+  private async selectTarget(
+    sessionId: string,
+    target: string,
+    isolated: boolean,
+    allowTarget?: string,
+  ): Promise<BrowserCallAnswer> {
+    const builtinOnline = this.deps.views.hasWindow()
+    if (this.deps.external) {
+      return this.deps.external.selectTarget(sessionId, target, {
+        isolated,
+        builtinOnline,
+        allowTarget,
+      })
+    }
+    const lower = target.trim().toLowerCase()
+    if (isolated && lower !== 'builtin') {
+      return error(
+        'not_allowed',
+        'Isolated Bot work sessions are restricted to Kettu built-in browser and cannot switch to an external desktop browser.',
+      )
+    }
+    if (lower === 'builtin') {
+      const currentTarget = builtinBrowserTarget(builtinOnline)
+      return {
+        result: {
+          text: 'This session is already bound to Kettu built-in browser.',
+          value: {
+            switched: false,
+            engine: 'builtin',
+            isolated,
+            currentTarget,
+          },
+        },
+      }
+    }
+    return error(
+      'unavailable',
+      `No external desktop browser targets are available for "${target.trim()}". Call browser_targets first to see available targets.`,
+    )
   }
 
   /** `browser_tabs`: what the agent's tabs are, and its new, selected or closed one. */
@@ -455,6 +622,19 @@ export class BrowserTools {
     if (this.opened.has(sessionId)) return
     this.opened.add(sessionId)
     this.deps.opened(sessionId)
+  }
+
+  private prunePendingUploads(now = Date.now()): void {
+    for (const [id, pending] of this.pendingUploads) {
+      if (now - pending.createdAt > UPLOAD_APPROVAL_TTL_MS) {
+        this.pendingUploads.delete(id)
+      }
+    }
+    while (this.pendingUploads.size > MAX_PENDING_UPLOADS) {
+      const oldest = this.pendingUploads.keys().next().value
+      if (oldest === undefined) break
+      this.pendingUploads.delete(oldest)
+    }
   }
 }
 

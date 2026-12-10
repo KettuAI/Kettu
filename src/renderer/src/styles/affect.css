@@ -682,6 +682,7 @@
   place-items: center;
   width: 16px;
   height: 16px;
+  --agent-dot-ring: var(--bg-sidebar);
 }
 /* Kettu's running turn: nine dots in the fox orange (features/session/turn-dots.tsx). */
 .ui-as-app [data-turn-dots] {
@@ -1056,7 +1057,7 @@
   }
   /* 悬停普通行出现工具按钮时，行尾远端主机轻胶囊与低调 Bot 徽标直接隐去，避免被 50px 渐变遮罩截出残缺左半截。 */
   .ui-as-chat-row[data-has-tools]:is(:hover, :has(:focus-visible), [data-menu])
-    :is(.kettu-host-pill, .kettu-bot-tag) {
+    :is(.kettu-host-pill, .kettu-bot-tag, .kettu-project-pin-mark) {
     opacity: 0;
     transition: none;
   }
@@ -1067,6 +1068,10 @@
   .ui-as-chat-row:is(:hover, :has(:focus-visible), [data-menu]) > .ui-as-chat-row__tools {
     transition: opacity var(--duration-fast) ease;
   }
+}
+.kettu-project-pin-mark {
+  color: var(--faint);
+  transition: opacity var(--duration-fast) ease;
 }
 @media (prefers-reduced-motion: reduce) {
   .ui-as-chat-row .kettu-row-end,
@@ -1079,6 +1084,7 @@
   .ui-as-chat-folder__arrow,
   .kettu-host-pill,
   .kettu-bot-tag,
+  .kettu-project-pin-mark,
   .kettu-side-label__arrow {
     transition: none !important;
   }
@@ -1095,6 +1101,7 @@
     .ui-as-chat-folder__arrow,
     .kettu-host-pill,
     .kettu-bot-tag,
+    .kettu-project-pin-mark,
     .kettu-side-label__arrow
   ) {
   transition: none !important;
@@ -1925,8 +1932,27 @@ li[data-row-exit='dust'] > * {
 .kettu-plan-ring {
   display: contents;
 }
+.kettu-plan-ring__button {
+  --agent-dot-ring: var(--bg-sidebar);
+}
 .kettu-plan-ring__button[aria-expanded='true'] {
   background: var(--bg-selected);
+}
+.kettu-plan-ring__wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.kettu-plan-ring__pool-dot {
+  position: absolute;
+  top: -1px;
+  right: -1px;
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--warning);
+  box-shadow: 0 0 0 1.5px var(--agent-dot-ring, var(--bg-sidebar));
 }
 /* An account that reports only a balance shows its amount in place of the rings. */
 .kettu-plan-ring__button--amount {
@@ -6311,6 +6337,9 @@ li[data-row-exit='dust'] > * {
   white-space: nowrap;
   text-overflow: ellipsis;
 }
+:is(.kettu-settings, .kettu-sd) .k-lines > small.k-pool-note {
+  color: var(--warning);
+}
 /* A line that says what to do, such as on another computer, wraps rather than cut it off */
 :is(.kettu-settings, .kettu-sd) .k-lines > small[data-wrap] {
   white-space: normal;
@@ -8413,6 +8442,68 @@ li[data-row-exit='dust'] > * {
 }
 :is(.kettu-settings, .kettu-sd) .k-inset--warn > svg {
   color: var(--warning);
+}
+/* Headless daemon CLI guide footer shown on read-only remote access cards. */
+.kettu-settings .k-cli-guide {
+  gap: 10px;
+  min-height: 0;
+}
+.kettu-settings .k-cli-guide--embedded {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 0 12px 12px 16px;
+}
+.kettu-settings .k-cli-guide__head {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 12.5px;
+  line-height: 18px;
+  color: var(--muted);
+}
+.kettu-settings .k-cli-guide__icon {
+  display: inline-flex;
+  flex: none;
+  margin-top: 2px;
+  color: var(--muted);
+}
+.kettu-settings .k-cli-guide__summary {
+  min-width: 0;
+}
+.kettu-settings .k-cli-guide__list {
+  gap: 0;
+  padding: 4px 10px;
+}
+.kettu-settings .k-cli-guide--embedded .k-cli-guide__list {
+  margin: 0;
+}
+.kettu-settings .k-cli-guide__row {
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 2px;
+}
+.kettu-settings .k-cli-guide__row + .k-cli-guide__row {
+  box-shadow: inset 0 0.5px 0 var(--line);
+}
+.kettu-settings .k-cli-guide__text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  gap: 1px;
+}
+.kettu-settings .k-cli-guide__cmd {
+  overflow-x: auto;
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--ink);
+  white-space: nowrap;
+}
+.kettu-settings .k-cli-guide__label {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--muted);
 }
 :is(.kettu-settings, .kettu-sd) .k-relay-channels {
   display: flex;
@@ -11438,7 +11529,10 @@ button.kettu-ctx__part-row:focus-visible {
   width: 16px;
   height: 16px;
 }
-/* 允许带多账号色点的 AgentMark 完整露出，避免被默认 overflow: hidden 裁切。 */
+/* Keep multi-account AgentDot overlays visible and ringed in the picker trigger surface. */
+.kettu-model-picker .ui-mdpc__trigger {
+  --agent-dot-ring: var(--ui-mdpc-card);
+}
 .kettu-model-picker .ui-mdpc__trigger .ui-mdpc__glyph {
   overflow: visible;
 }
@@ -14204,11 +14298,17 @@ body[data-sidebar-sorting] .kettu-bot-row :is(.kettu-bot-row__head, .kettu-bot-r
 :is(.kettu-settings, .kettu-sd) .ui-ss-select.k-select.k-custom-models__agent {
   width: 168px;
 }
-:is(.kettu-settings, .kettu-sd) .k-input.ui-sg-input.k-custom-models__input {
+:is(.kettu-settings, .kettu-sd) .k-custom-models__combobox {
   flex: 1 1 200px;
-  width: auto;
   min-width: 0;
-  height: 32px;
+}
+:is(.kettu-settings, .kettu-sd) .k-custom-models__combobox-input input {
+  font-family: var(--code-face);
+  font-size: 12.5px;
+}
+:is(.kettu-settings, .kettu-sd) .k-custom-models__combobox-input input::placeholder {
+  font-family: var(--ui-face);
+  font-size: 13px;
 }
 :is(.kettu-settings, .kettu-sd) .k-custom-models__list {
   gap: 4px;
@@ -14248,6 +14348,11 @@ body[data-sidebar-sorting] .kettu-bot-row :is(.kettu-bot-row__head, .kettu-bot-r
   border-radius: 6px;
   font-size: 12.5px;
 }
+:is(.kettu-settings, .kettu-sd)
+  .ui-ss-select.k-select.k-custom-models__tier--unset
+  > .k-select__value {
+  color: var(--muted);
+}
 @container ui-as-main (max-width: 600px) {
   :is(.kettu-settings, .kettu-sd) .k-custom-models__form > .ui-as-anchor {
     width: 100%;
@@ -14255,7 +14360,7 @@ body[data-sidebar-sorting] .kettu-bot-row :is(.kettu-bot-row__head, .kettu-bot-r
   :is(.kettu-settings, .kettu-sd) .ui-ss-select.k-select.k-custom-models__agent {
     width: 100%;
   }
-  :is(.kettu-settings, .kettu-sd) .k-input.ui-sg-input.k-custom-models__input {
+  :is(.kettu-settings, .kettu-sd) .k-custom-models__combobox {
     flex-basis: 140px;
   }
   :is(.kettu-settings, .kettu-sd) .k-custom-models__item {
@@ -15227,4 +15332,56 @@ button.kettu-wf-node.is-selected {
   background: color-mix(in srgb, var(--bg-surface) 90%, transparent);
   backdrop-filter: blur(10px);
   box-shadow: var(--thread-float-shadow);
+}
+
+/* 统一收敛 affectUI 运行态双层 mask 扫光与循环微动画至 20fps（光标 10fps）并隔离绘制边界，
+   通过双类名权重覆盖组件内联样式，避免在 100Hz/120Hz 高刷屏上持续满帧提交脏帧给 WindowServer。 */
+.ui-ansc.ui-ansc .ui-ansc__label,
+.ui-thinkc.ui-thinkc .ui-thinkc__shimmer,
+.ui-shm-text.ui-shm-text {
+  contain: paint style;
+  isolation: isolate;
+}
+.ui-ansc.ui-ansc .ui-ansc__glint,
+.ui-thinkc.ui-thinkc .ui-thinkc__glint,
+.ui-stc.ui-stc .ui-stc__glint,
+.ui-cwc.ui-cwc .ui-cwc__glint,
+.ui-shm-text.ui-shm-text .ui-shm-text__glint {
+  contain: paint;
+}
+.ui-ansc.ui-ansc .ui-ansc__glint,
+.ui-ansc.ui-ansc .ui-ansc__glint::after,
+.ui-thinkc.ui-thinkc .ui-thinkc__glint,
+.ui-thinkc.ui-thinkc .ui-thinkc__glint::after,
+.ui-cwc.ui-cwc .ui-cwc__glint,
+.ui-cwc.ui-cwc .ui-cwc__glint::after {
+  animation-timing-function: steps(32, end);
+}
+.ui-stc.ui-stc .ui-stc__glint,
+.ui-stc.ui-stc .ui-stc__glint::after {
+  animation-timing-function: steps(44, end);
+}
+.ui-shm-text.ui-shm-text .ui-shm-text__glint,
+.ui-shm-text.ui-shm-text .ui-shm-text__glint[data-text]::after,
+.ui-shm-text.ui-shm-text .ui-shm-text__glint > span {
+  animation-timing-function: steps(40, end);
+}
+.ui-shm-text.ui-shm-text.kettu-ultra-text .ui-shm-text__glint,
+.ui-shm-text.ui-shm-text.kettu-ultra-text .ui-shm-text__glint[data-text]::after,
+.ui-shm-text.ui-shm-text.kettu-ultra-text .ui-shm-text__glint > span {
+  animation-timing-function: steps(48, end);
+}
+.ui-ansc.ui-ansc[data-phase='writing'] .ui-ansc__mark-big,
+.ui-ansc.ui-ansc[data-phase='writing'] .ui-ansc__mark-small {
+  animation-timing-function: steps(28, end);
+}
+.ui-ansc.ui-ansc .ui-ansc__caret {
+  animation-timing-function: steps(10, end);
+}
+.ui-stc.ui-stc .ui-stc__step-icon[data-status='active'] svg {
+  animation-timing-function: steps(18, end);
+}
+.ui-cwc.ui-cwc .ui-cwc__spinner {
+  contain: layout paint style;
+  animation-timing-function: steps(14, end);
 }

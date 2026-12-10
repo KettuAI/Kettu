@@ -15,7 +15,7 @@ import {
 } from '@renderer/components/ui/alert-dialog'
 import { Button } from '@renderer/components/ui/button'
 import { appUpdateText, type AppUpdateNotice } from './app-updates'
-import { runningSessions, updateHarnessNow } from './harness-updates'
+import { runningSessions, updateFleetHarnessNow } from './harness-updates'
 import { CARD_BUTTON, runAppAction } from './update-actions'
 
 /** A harness's mark, or Kettu's fox for `null`, drawn bare at `size`, without a tile. */
@@ -72,29 +72,42 @@ export function AppAction({ notice }: { notice: AppUpdateNotice }) {
 export function UpdateNowDialog({
   agentId,
   name,
+  hostId = null,
+  hostName = null,
   open,
   onOpenChange,
 }: {
   agentId: AgentId
   name: string
+  hostId?: string | null
+  hostName?: string | null
   open: boolean
   onOpenChange: (open: boolean) => void
 }) {
   const { t } = useTranslation(['updates', 'common'])
-  const count = open ? runningSessions(agentId).length : 0
+  const count = open ? runningSessions(agentId, hostId).length : 0
+  const remoteHost = hostId !== null && hostName ? hostName : null
   return (
     <AlertDialog open={open} onOpenChange={onOpenChange}>
       <AlertDialogContent>
         <AlertDialogHeader>
-          <AlertDialogTitle>{t('harness.nowTitle', { name, count })}</AlertDialogTitle>
-          <AlertDialogDescription>{t('harness.nowBody', { name })}</AlertDialogDescription>
+          <AlertDialogTitle>
+            {remoteHost
+              ? t('harness.nowTitleHost', { name, count, host: remoteHost })
+              : t('harness.nowTitle', { name, count })}
+          </AlertDialogTitle>
+          <AlertDialogDescription>
+            {remoteHost
+              ? t('harness.nowBodyHost', { name, host: remoteHost })
+              : t('harness.nowBody', { name })}
+          </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
           <AlertDialogAction
             onClick={() => {
               onOpenChange(false)
-              void updateHarnessNow(agentId)
+              void updateFleetHarnessNow(hostId, agentId)
             }}
           >
             {t('harness.nowConfirm')}

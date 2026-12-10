@@ -43,6 +43,31 @@ export class ProjectMcpAnswers {
   }
 
   /**
+   * Read-only version of `allowed` that evaluates stored decisions (including legacy `earlier` and
+   * `named` entries) without migrating or writing to disk.
+   */
+  peekAllowed(folder: string, server: AnsweredServer): boolean | null {
+    const answers = this.of(folder)
+    if (!answers) return null
+    if (Object.hasOwn(answers.servers, server.digest)) {
+      if (answers.servers[server.digest] === false) return false
+      return true
+    }
+    if (
+      server.namesDigest !== undefined &&
+      answers.earlier &&
+      Object.hasOwn(answers.earlier, server.namesDigest)
+    ) {
+      return answers.earlier[server.namesDigest]!
+    }
+    if (answers.named) {
+      if (answers.named.skip.includes(server.name)) return false
+      if (answers.named.use.includes(server.name)) return true
+    }
+    return answers.all ? true : null
+  }
+
+  /**
    * An answer an older version kept, by the server's names alone or by its name, stands for the
    * server as it is now and is kept by its digest from then on.
    */
@@ -78,13 +103,79 @@ export class ProjectMcpAnswers {
     return kept
   }
 
+  /** Read-only snapshot of all recorded folder answers, keyed by canonical folder path key. */
+  snapshot(): Readonly<Record<string, ProjectMcpFolder>> {
+    return this.folders
+  }
+
+  /** Whether any folder currently holds a skipped MCP server decision. */
+  hasAnySkipped(): boolean {
+    for (const folder of Object.keys(this.folders)) {
+      if (this.hasSkipped(folder)) return true
+    }
+    return false
+  }
+
+  /** Whether `folder` has at least one explicitly skipped MCP server decision. */
+  hasSkipped(folder: string): boolean {
+    const answers = this.of(folder)
+    if (!answers) return false
+    if (Object.values(answers.servers).some((allowed) => !allowed)) return true
+    if (answers.earlier && Object.values(answers.earlier).some((allowed) => !allowed)) return true
+    if (answers.named && answers.named.skip.length > 0) return true
+    return false
+  }
+
+  /**
+   * Flips previously skipped MCP server digests in `folder` to allowed without granting `all`,
+   * preserving digest-based verification for any future or modified server definitions.
+   */
+  allowSkipped(folder: string): boolean {
+    const before = this.of(folder)
+    if (!before || !this.hasSkipped(folder)) return false
+    const servers: Record<string, boolean> = {}
+    for (const [digest, allowed] of Object.entries(before.servers)) {
+      servers[digest] = true
+      void allowed
+    }
+    const earlier = before.earlier
+      ? Object.fromEntries(Object.keys(before.earlier).map((digest) => [digest, true]))
+      : undefined
+    const named = before.named
+      ? {
+          use: [...new Set([...before.named.use, ...before.named.skip])],
+          skip: [],
+        }
+      : undefined
+    const after: ProjectMcpFolder = {
+      ...(before.all ? { all: true as const } : {}),
+      servers,
+      ...(earlier && Object.keys(earlier).length > 0 ? { earlier } : {}),
+      ...(named && named.use.length > 0 ? { named } : {}),
+    }
+    this.set(folder, after)
+    return true
+  }
+
+  /** Removes all recorded MCP server decisions for `folder` so the next attach asks fresh. */
+  reset(folder: string): boolean {
+    if (!Object.hasOwn(this.folders, folder)) return false
+    const next = { ...this.folders }
+    delete next[folder]
+    this.folders = next
+    this.file.save({ version: 3, folders: this.folders })
+    return true
+  }
+
   /** Of `servers`, those that may not start in the folder. */
   held<T extends AnsweredServer>(folder: string, servers: readonly T[]): T[] {
     return servers.filter((server) => this.allowed(folder, server) !== true)
   }
 
   answer(folder: string, servers: readonly AnsweredServer[], decision: ProjectMcpDecision): void {
-    const before = this.of(folder) ?? { servers: {} }
+    const existing = this.of(folder)
+    if (!existing && servers.length === 0 && decision !== 'all') return
+    const before = existing ?? { servers: {} }
     const allowed = decision !== 'skip'
     const after: ProjectMcpFolder = {
       ...before,

@@ -366,6 +366,8 @@ export type MainToHost =
       error?: string
     }
   | { type: 'file-access-reopen-result'; callId: number; ok: boolean; error?: string }
+  // Ask agent-host to safely rebuild and compact the derived search index online (threads.db stays read-only).
+  | { type: 'host:storage-rebuild-search-request'; requestId: number }
   | { type: 'host:shutdown' }
 
 /**
@@ -642,6 +644,12 @@ export type HostToMain =
       projectPath: string
       /** A tab of the user's they just allowed the agent. */
       allowTab?: string
+      /** 用户刚刚批准切换的外部浏览器目标 ID。 */
+      allowTarget?: string
+      /** 用户刚刚批准的单次本地文件上传审批令牌。 */
+      allowUpload?: string
+      /** 是否为隔离 Bot 工作会话（强制锁定内置浏览器）。 */
+      isolated?: boolean
     }
   // The last running turn that used the session's page ended: the page is nobody's now.
   | { type: 'host:browser-turn-ended'; sessionId: string }
@@ -749,6 +757,8 @@ export type HostToMain =
     }
   // agent-host 回传第三方同步后端插件执行 `sync.*` 事件的校验结果。
   | { type: 'host:sync-backend-result'; requestId: number; answer: PluginSyncBackendAnswer }
+  // Answer to host:storage-rebuild-search-request after the thread workers finish rebuilding search.db.
+  | { type: 'host:storage-rebuild-search'; requestId: number; ok: boolean; error?: string }
   // agent-host 向主进程发起插件远程数据原语调用（`remote.*`），由 plugin-remote-result 应答。
   | { type: 'host:plugin-remote-call'; callId: number; pluginId: string; call: PluginRemoteCall }
   // 插件被禁用或卸载时，通知主进程关闭该插件在 remote-host 中残留的全部端口隧道。

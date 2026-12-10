@@ -5,14 +5,18 @@
 
 import {
   idleDetachMs,
+  inferExternalBrowserIdFromName,
   MAX_SESSION_TABS,
+  type BrowserCallAnswer,
   type BrowserCallResult,
+  type BrowserCurrentTarget,
   type ExternalActionFeedback,
   type ExternalActiveSession,
   type ExternalBrowserNotice,
   type ExternalBrowserSessionState,
   type ExternalBrowserStatus,
   type ExternalBrowserTabInfo,
+  type ExternalBrowserTargetInfo,
   type ExternalChromeTabChoice,
   type ExternalExtensionInstance,
   type ExternalExtensionPingResult,
@@ -70,6 +74,8 @@ interface ExternalSession {
   ownedTabs: string[]
   sharedTabs: string[]
   allowedTabs: Set<string>
+  /** 本会话已获准切换使用的外部浏览器目标 ID（扩展 instanceId 或 'autoconnect'）。 */
+  allowedTargets: Set<string>
   agentTab: string | null
   idleTimer: ReturnType<typeof setTimeout> | null
   /** Extension profile pinned to this session once it starts using one. */
@@ -123,6 +129,75 @@ function isControllablePageUrl(url: string): boolean {
   } catch {
     return false
   }
+}
+
+/** 生成与设置页一致的外部扩展 Profile 显示名（如 `Google Chrome · test2`）。 */
+function extensionDisplayName(
+  conn: Pick<ExtensionConnection, 'browserName' | 'profileName'>,
+): string {
+  return `${conn.browserName} · ${conn.profileName}`
+}
+
+/** 归一化目标名称以便匹配（去除首尾空白、折叠多余空格并统一分隔符与大小写）。 */
+function normalizeTargetLabel(text: string): string {
+  return text
+    .trim()
+    .replace(/\s*·\s*/g, ' · ')
+    .replace(/\s+/g, ' ')
+    .toLowerCase()
+}
+
+/** 构造 Kettu 内置浏览器的当前目标描述对象。 */
+export function builtinBrowserTarget(online: boolean): BrowserCurrentTarget {
+  return {
+    id: 'builtin',
+    engine: 'builtin',
+    name: 'Kettu built-in browser',
+    profileName: null,
+    browserId: null,
+    browserName: null,
+    mode: 'builtin',
+    online,
+  }
+}
+
+/** 将 `browser_targets` 的运行态数据格式化为完整易读的文本摘要。 */
+export function formatBrowserTargetsText(data: {
+  engine: SessionBrowserEngine
+  defaultEngine: SessionBrowserEngine
+  isolated: boolean
+  currentTarget: BrowserCurrentTarget
+  targets: readonly ExternalBrowserTargetInfo[]
+}): string {
+  const lines: string[] = [
+    `Active engine: ${data.engine} (global default: ${data.defaultEngine})`,
+    `Current target: ${data.currentTarget.name}` +
+      (data.currentTarget.id ? ` [id: ${data.currentTarget.id}]` : '') +
+      ` (${data.currentTarget.online ? 'online' : 'offline'})`,
+  ]
+  if (data.isolated) {
+    lines.push(
+      'Session policy: isolated Bot work session — locked to Kettu built-in browser; external desktop browser targets are unavailable.',
+    )
+    return lines.join('\n')
+  }
+  if (data.targets.length === 0) {
+    lines.push('Connected external browser targets: none.')
+    return lines.join('\n')
+  }
+  lines.push(`Connected external browser targets (${data.targets.length}):`)
+  for (const t of data.targets) {
+    const flags = [
+      t.current ? 'current' : null,
+      t.isDefault ? 'default external' : null,
+      t.mode === 'extension' ? 'extension · Native Messaging' : 'autoconnect · Chrome direct',
+      t.extensionVersion ? `ext v${t.extensionVersion}` : null,
+      t.online ? 'online' : 'offline',
+      `${t.activeTabs} active ${t.activeTabs === 1 ? 'tab' : 'tabs'}`,
+    ].filter((part): part is string => part !== null)
+    lines.push(`- ${t.name} [id: ${t.id}] (${flags.join(', ')})`)
+  }
+  return lines.join('\n')
 }
 
 export class ExternalBrowserManager {
@@ -312,14 +387,415 @@ export class ExternalBrowserManager {
     this.syncExtensionStates()
   }
 
-  /** Resolves the active browser engine for `sessionId` (session override or global default). */
-  engineOf(sessionId: string): SessionBrowserEngine {
-    const explicit = this.sessionModes.get(sessionId)
-    if (explicit) return explicit
+  /** 返回全局默认浏览器引擎配置。 */
+  defaultEngine(): SessionBrowserEngine {
     const configured = this.deps.settings().browser.defaultEngine
     if (configured === 'extension') return 'extension'
     if (configured === 'autoconnect') return 'autoconnect'
     return 'builtin'
+  }
+
+  /** Resolves the active browser engine for `sessionId` (session override or global default). */
+  engineOf(sessionId: string): SessionBrowserEngine {
+    const explicit = this.sessionModes.get(sessionId)
+    if (explicit) return explicit
+    return this.defaultEngine()
+  }
+
+  /** 记录本会话已获准切换使用的外部浏览器目标 ID。 */
+  allowTarget(sessionId: string, targetId: string): void {
+    this.ensureSession(sessionId).allowedTargets.add(targetId)
+  }
+
+  /**
+   * 供 `browser_targets` 调用：返回当前会话生效引擎、绑定目标、隔离限制状态，
+   * 以及全部已连接外部浏览器 Profile / 目标的真实运行态列表。
+   */
+  async inspectTargets(
+    sessionId: string,
+    options: { isolated: boolean; builtinOnline: boolean },
+  ): Promise<BrowserCallResult> {
+    const defaultEngine = this.defaultEngine()
+    if (options.isolated) {
+      const currentTarget = builtinBrowserTarget(options.builtinOnline)
+      const value = {
+        engine: 'builtin' as const,
+        defaultEngine,
+        isolated: true,
+        currentTarget,
+        targets: [] as ExternalBrowserTargetInfo[],
+      }
+      return {
+        text: formatBrowserTargetsText(value),
+        value,
+      }
+    }
+
+    const engine = this.engineOf(sessionId)
+    const session = this.sessions.get(sessionId)
+    const defaultInstanceId = this.extensionServer.getDefaultInstanceId()
+    const autoConnected = this.client?.isConnected() ?? false
+    const discovered = autoConnected ? this.activePort : await this.discoverPort().catch(() => null)
+    const hasAutoConnect = autoConnected || discovered !== null
+    const defaultIsAutoConnect = defaultEngine === 'autoconnect' && hasAutoConnect
+
+    let currentTarget: BrowserCurrentTarget
+    let currentExternalId: string | null = null
+
+    if (engine === 'builtin') {
+      currentTarget = builtinBrowserTarget(options.builtinOnline)
+    } else if (engine === 'extension') {
+      const conn = this.extensionServer.getConnection(session?.extensionInstanceId)
+      if (conn && conn.alive) {
+        currentExternalId = conn.instanceId
+        currentTarget = {
+          id: conn.instanceId,
+          engine: 'extension',
+          name: extensionDisplayName(conn),
+          profileName: conn.profileName,
+          browserId: conn.browserId ?? inferExternalBrowserIdFromName(conn.browserName),
+          browserName: conn.browserName,
+          mode: 'extension',
+          online: true,
+        }
+      } else {
+        currentTarget = {
+          id: null,
+          engine: 'extension',
+          name: 'Desktop browser extension (disconnected)',
+          profileName: null,
+          browserId: null,
+          browserName: null,
+          mode: 'extension',
+          online: false,
+        }
+      }
+    } else {
+      const autoName = this.browserName ?? discovered?.browserName ?? 'Google Chrome'
+      currentExternalId = hasAutoConnect ? 'autoconnect' : null
+      currentTarget = {
+        id: 'autoconnect',
+        engine: 'autoconnect',
+        name: autoName,
+        profileName: null,
+        browserId:
+          this.activePort?.browserId ??
+          discovered?.browserId ??
+          inferExternalBrowserIdFromName(autoName),
+        browserName: autoName,
+        mode: 'autoconnect',
+        online: autoConnected,
+      }
+    }
+
+    const targets: ExternalBrowserTargetInfo[] = this.extensionServer
+      .listConnections()
+      .map((conn) => ({
+        id: conn.instanceId,
+        name: extensionDisplayName(conn),
+        profileName: conn.profileName,
+        browserId: conn.browserId ?? inferExternalBrowserIdFromName(conn.browserName),
+        browserName: conn.browserName,
+        browserVersion: conn.browserVersion || null,
+        mode: 'extension',
+        extensionVersion: conn.extensionVersion || null,
+        online: conn.alive,
+        isDefault: !defaultIsAutoConnect && conn.instanceId === defaultInstanceId,
+        activeTabs: this.extensionActiveTabsCount(conn.instanceId),
+        current: engine === 'extension' && currentExternalId === conn.instanceId,
+      }))
+
+    if (hasAutoConnect) {
+      const autoName = this.browserName ?? discovered?.browserName ?? 'Google Chrome'
+      targets.push({
+        id: 'autoconnect',
+        name: autoName,
+        profileName: null,
+        browserId:
+          this.activePort?.browserId ??
+          discovered?.browserId ??
+          inferExternalBrowserIdFromName(autoName),
+        browserName: autoName,
+        browserVersion: this.browserVersion || null,
+        mode: 'autoconnect',
+        extensionVersion: null,
+        online: autoConnected,
+        isDefault: defaultIsAutoConnect,
+        activeTabs: this.directActiveTabsCount(),
+        current: engine === 'autoconnect',
+      })
+    }
+
+    const value = {
+      engine,
+      defaultEngine,
+      isolated: false,
+      currentTarget,
+      targets,
+    }
+    return {
+      text: formatBrowserTargetsText(value),
+      value,
+    }
+  }
+
+  /**
+   * 供 `browser_select_target` 调用：按 targetId / Profile 名 / 显示名 / builtin / default / autoconnect
+   * 切换当前会话绑定的浏览器目标，执行隔离 Bot 硬拦截与首次跨 Profile 安全审批门禁。
+   */
+  async selectTarget(
+    sessionId: string,
+    rawTarget: string,
+    options: { isolated: boolean; builtinOnline: boolean; allowTarget?: string },
+  ): Promise<BrowserCallAnswer> {
+    const query = rawTarget.trim()
+    const lower = query.toLowerCase()
+
+    // 隔离 Bot 工作会话强制锁定内置浏览器，禁止切换至任何外部桌面浏览器目标。
+    if (options.isolated) {
+      if (lower === 'builtin') {
+        const currentTarget = builtinBrowserTarget(options.builtinOnline)
+        return {
+          result: {
+            text: 'This isolated Bot work session is already locked to Kettu built-in browser.',
+            value: {
+              switched: false,
+              engine: 'builtin',
+              isolated: true,
+              currentTarget,
+            },
+          },
+        }
+      }
+      return {
+        error: {
+          code: 'not_allowed',
+          message:
+            'Isolated Bot work sessions are restricted to Kettu built-in browser and cannot switch to an external desktop browser.',
+        },
+      }
+    }
+
+    // 切回内置浏览器无需额外审批。
+    if (lower === 'builtin') {
+      const prevEngine = this.engineOf(sessionId)
+      const currentTarget = builtinBrowserTarget(options.builtinOnline)
+      if (prevEngine === 'builtin') {
+        return {
+          result: {
+            text: 'This session is already bound to Kettu built-in browser.',
+            value: {
+              switched: false,
+              engine: 'builtin',
+              isolated: false,
+              currentTarget,
+            },
+          },
+        }
+      }
+      this.releaseExternalOverlay(sessionId)
+      this.setSessionEngine(sessionId, 'builtin')
+      return {
+        result: {
+          text: 'Switched this session to Kettu built-in browser. Subsequent browser_* calls will use the built-in browser.',
+          value: {
+            switched: true,
+            engine: 'builtin',
+            isolated: false,
+            currentTarget,
+          },
+        },
+      }
+    }
+
+    const resolved = await this.resolveExternalTargetQuery(query)
+    if ('error' in resolved) {
+      return { error: resolved.error }
+    }
+
+    const targetId = resolved.kind === 'extension' ? resolved.conn.instanceId : 'autoconnect'
+    const targetName =
+      resolved.kind === 'extension' ? extensionDisplayName(resolved.conn) : resolved.name
+
+    const prevEngine = this.engineOf(sessionId)
+    const prevSession = this.sessions.get(sessionId)
+    const prevExternalId =
+      prevEngine === 'extension'
+        ? (this.extensionServer.getConnection(prevSession?.extensionInstanceId)?.instanceId ?? null)
+        : prevEngine === 'autoconnect' && this.client?.isConnected()
+          ? 'autoconnect'
+          : null
+
+    // 幂等检测：已经绑定且在线的同一目标直接返回，无需重复弹窗审批。
+    if (
+      resolved.kind === 'extension' &&
+      prevEngine === 'extension' &&
+      prevExternalId === targetId
+    ) {
+      const session = this.ensureSession(sessionId)
+      session.extensionInstanceId = resolved.conn.instanceId
+      session.allowedTargets.add(targetId)
+      const currentTarget: BrowserCurrentTarget = {
+        id: resolved.conn.instanceId,
+        engine: 'extension',
+        name: targetName,
+        profileName: resolved.conn.profileName,
+        browserId:
+          resolved.conn.browserId ?? inferExternalBrowserIdFromName(resolved.conn.browserName),
+        browserName: resolved.conn.browserName,
+        mode: 'extension',
+        online: true,
+      }
+      return {
+        result: {
+          text: `This session is already bound to ${targetName} (id: ${targetId}).`,
+          value: {
+            switched: false,
+            engine: 'extension',
+            isolated: false,
+            currentTarget,
+          },
+        },
+      }
+    }
+    if (
+      resolved.kind === 'autoconnect' &&
+      prevEngine === 'autoconnect' &&
+      this.client?.isConnected()
+    ) {
+      this.ensureSession(sessionId).allowedTargets.add('autoconnect')
+      const autoName = this.browserName ?? resolved.name
+      const currentTarget: BrowserCurrentTarget = {
+        id: 'autoconnect',
+        engine: 'autoconnect',
+        name: autoName,
+        profileName: null,
+        browserId: this.activePort?.browserId ?? inferExternalBrowserIdFromName(autoName),
+        browserName: autoName,
+        mode: 'autoconnect',
+        online: true,
+      }
+      return {
+        result: {
+          text: `This session is already bound to ${autoName} (Chrome direct).`,
+          value: {
+            switched: false,
+            engine: 'autoconnect',
+            isolated: false,
+            currentTarget,
+          },
+        },
+      }
+    }
+
+    // 审批门禁：本会话首次跨 Profile / 首次切至该外部浏览器目标时要求用户确认。
+    if (options.allowTarget === targetId) {
+      this.allowTarget(sessionId, targetId)
+    }
+    const alreadyAllowed = this.sessions.get(sessionId)?.allowedTargets.has(targetId) === true
+    if (!alreadyAllowed) {
+      return {
+        error: {
+          code: 'needs_allow',
+          message: `Switching this session to external browser target "${targetName}" requires the user's confirmation.`,
+          target: { id: targetId, name: targetName },
+        },
+      }
+    }
+
+    const session = this.ensureSession(sessionId)
+    if (prevExternalId) session.allowedTargets.add(prevExternalId)
+    session.allowedTargets.add(targetId)
+
+    if (resolved.kind === 'extension') {
+      const conn = resolved.conn
+      if (!conn.alive) {
+        return {
+          error: {
+            code: 'unavailable',
+            message: `Browser target "${targetName}" went offline before switching. Call browser_targets to inspect connected profiles.`,
+          },
+        }
+      }
+      this.clearIdleTimer(sessionId)
+      this.sessionModes.set(sessionId, 'extension')
+      session.extensionInstanceId = conn.instanceId
+      this.activeExtensionSessionId = sessionId
+      const currentBelongsToTarget =
+        session.agentTab !== null &&
+        parseExtensionTabId(session.agentTab)?.instanceId === conn.instanceId
+      if (!currentBelongsToTarget) {
+        const matchingTab =
+          session.ownedTabs.find((id) => parseExtensionTabId(id)?.instanceId === conn.instanceId) ??
+          session.sharedTabs.find(
+            (id) => parseExtensionTabId(id)?.instanceId === conn.instanceId,
+          ) ??
+          null
+        this.setAgentTab(session, matchingTab)
+      }
+      const currentTarget: BrowserCurrentTarget = {
+        id: conn.instanceId,
+        engine: 'extension',
+        name: targetName,
+        profileName: conn.profileName,
+        browserId: conn.browserId ?? inferExternalBrowserIdFromName(conn.browserName),
+        browserName: conn.browserName,
+        mode: 'extension',
+        online: true,
+      }
+      this.emitSession(sessionId)
+      this.syncExtensionStates()
+      return {
+        result: {
+          text: `Switched this session's browser target to ${targetName} (extension, id: ${conn.instanceId}). Subsequent browser_* calls will operate this profile.`,
+          value: {
+            switched: true,
+            engine: 'extension',
+            isolated: false,
+            currentTarget,
+          },
+        },
+      }
+    }
+
+    // 切换到 Chrome 144+ 直连（先确保连接成功，避免切换到离线目标）。
+    try {
+      await this.ensureConnected()
+    } catch (caught) {
+      if (caught instanceof ToolFailure) {
+        return { error: { code: caught.code, message: caught.message } }
+      }
+      return {
+        error: {
+          code: 'unavailable',
+          message: caught instanceof Error ? caught.message : String(caught),
+        },
+      }
+    }
+    this.releaseExternalOverlay(sessionId)
+    this.setSessionEngine(sessionId, 'autoconnect')
+    const autoName = this.browserName ?? resolved.name
+    const currentTarget: BrowserCurrentTarget = {
+      id: 'autoconnect',
+      engine: 'autoconnect',
+      name: autoName,
+      profileName: null,
+      browserId: this.activePort?.browserId ?? inferExternalBrowserIdFromName(autoName),
+      browserName: autoName,
+      mode: 'autoconnect',
+      online: true,
+    }
+    return {
+      result: {
+        text: `Switched this session's browser target to ${autoName} (Chrome direct). Subsequent browser_* calls will operate this browser.`,
+        value: {
+          switched: true,
+          engine: 'autoconnect',
+          isolated: false,
+          currentTarget,
+        },
+      },
+    }
   }
 
   /** Switches a session between Kettu built-in, Kettu extension, and Chrome 144+ direct. */
@@ -567,6 +1043,7 @@ export class ExternalBrowserManager {
       const extId = formatExtensionTabId(conn.instanceId, info.tabId)
       const session = this.ensureSession(sessionId)
       session.extensionInstanceId = conn.instanceId
+      session.allowedTargets.add(conn.instanceId)
       this.activeExtensionSessionId = sessionId
       if (!session.ownedTabs.includes(extId) && !session.sharedTabs.includes(extId)) {
         session.sharedTabs.push(extId)
@@ -591,6 +1068,7 @@ export class ExternalBrowserManager {
       throw new ToolFailure('not_allowed', 'Internal browser pages cannot be shared with agents.')
     }
     const session = this.ensureSession(sessionId)
+    session.allowedTargets.add('autoconnect')
     if (!session.ownedTabs.includes(targetId) && !session.sharedTabs.includes(targetId)) {
       session.sharedTabs.push(targetId)
     }
@@ -998,6 +1476,58 @@ export class ExternalBrowserManager {
     this.syncExtensionStates()
   }
 
+  /**
+   * Re-keys a draft session's external browser mode and shared/owned tabs onto a newly created
+   * persisted session without detaching live targets or losing Chrome tab bindings.
+   */
+  transferSession(fromSessionId: string, toSessionId: string): boolean {
+    if (fromSessionId === toSessionId) return false
+    const session = this.sessions.get(fromSessionId)
+    const mode = this.sessionModes.get(fromSessionId)
+    if (!session && mode === undefined) return false
+
+    const hadIdleTimer = session?.idleTimer !== null && session?.idleTimer !== undefined
+    this.clearIdleTimer(fromSessionId)
+    if (this.sessions.has(toSessionId) || this.sessionModes.has(toSessionId)) {
+      this.forget(toSessionId)
+    }
+
+    this.sessionModes.delete(fromSessionId)
+    if (mode !== undefined) {
+      this.sessionModes.set(toSessionId, mode)
+    }
+
+    if (session) {
+      this.sessions.delete(fromSessionId)
+      this.sessions.set(toSessionId, {
+        ...session,
+        sessionId: toSessionId,
+        idleTimer: null,
+      })
+      if (hadIdleTimer) this.scheduleIdleDetach(toSessionId)
+    }
+
+    if (this.activeExtensionSessionId === fromSessionId) {
+      this.activeExtensionSessionId = toSessionId
+    }
+    if (this.focusedSession?.sessionId === fromSessionId) {
+      this.focusedSession = { ...this.focusedSession, sessionId: toSessionId }
+    }
+
+    this.deps.onSessionState(this.sessionState(toSessionId))
+    this.syncExtensionStates()
+    return true
+  }
+
+  /** Releases external browser tracking for sessions or draft keys no longer in the renderer list. */
+  setSessions(sessionIds: readonly string[]): void {
+    const live = new Set(sessionIds)
+    const tracked = new Set<string>([...this.sessions.keys(), ...this.sessionModes.keys()])
+    for (const sessionId of tracked) {
+      if (!live.has(sessionId)) this.forget(sessionId)
+    }
+  }
+
   /** Builds the renderer state snapshot for `sessionId`. */
   sessionState(sessionId: string): ExternalBrowserSessionState {
     const engine = this.engineOf(sessionId)
@@ -1010,7 +1540,8 @@ export class ExternalBrowserManager {
       const visibleIds = new Set<string>()
       if (session) {
         for (const id of session.ownedTabs) {
-          if (!parseExtensionTabId(id)) continue
+          const parsed = parseExtensionTabId(id)
+          if (!parsed || (conn && parsed.instanceId !== conn.instanceId)) continue
           const info = this.extKnownTabs.get(id)
           const target = this.extTargets.get(id)
           visibleIds.add(id)
@@ -1025,7 +1556,9 @@ export class ExternalBrowserManager {
           })
         }
         for (const id of session.sharedTabs) {
-          if (visibleIds.has(id) || !parseExtensionTabId(id)) continue
+          const parsed = parseExtensionTabId(id)
+          if (visibleIds.has(id) || !parsed || (conn && parsed.instanceId !== conn.instanceId))
+            continue
           const info = this.extKnownTabs.get(id)
           const target = this.extTargets.get(id)
           visibleIds.add(id)
@@ -1627,7 +2160,8 @@ export class ExternalBrowserManager {
     if (isExt) {
       const conn = this.extensionServer.getConnection(session.extensionInstanceId)
       for (const id of session.ownedTabs) {
-        if (!parseExtensionTabId(id)) continue
+        const parsed = parseExtensionTabId(id)
+        if (!parsed || (conn && parsed.instanceId !== conn.instanceId)) continue
         const info = this.extKnownTabs.get(id)
         const target = this.extTargets.get(id)
         if (!info && !target) continue
@@ -1642,7 +2176,8 @@ export class ExternalBrowserManager {
         })
       }
       for (const id of session.sharedTabs) {
-        if (seen.has(id) || !parseExtensionTabId(id)) continue
+        const parsed = parseExtensionTabId(id)
+        if (seen.has(id) || !parsed || (conn && parsed.instanceId !== conn.instanceId)) continue
         const info = this.extKnownTabs.get(id)
         const target = this.extTargets.get(id)
         if (!info && !target) continue
@@ -2233,6 +2768,151 @@ export class ExternalBrowserManager {
     }
   }
 
+  /** 统计指定扩展实例当前活跃（已附加调试器或位于 Kettu 标签组内）的标签页数量。 */
+  private extensionActiveTabsCount(instanceId: string): number {
+    let activeTabs = 0
+    for (const target of this.extTargets.values()) {
+      if (target.instanceId === instanceId && target.isAttached()) activeTabs += 1
+    }
+    if (activeTabs === 0) {
+      for (const tab of this.extKnownTabs.values()) {
+        if (tab.instanceId === instanceId && tab.inKettuGroup) activeTabs += 1
+      }
+    }
+    return activeTabs
+  }
+
+  /** 统计 Chrome 144+ 直连当前已附加的活跃标签页数量。 */
+  private directActiveTabsCount(): number {
+    if (!this.client?.isConnected()) return 0
+    const attached = new Set<string>()
+    for (const session of this.sessions.values()) {
+      for (const id of [...session.ownedTabs, ...session.sharedTabs]) {
+        if (!parseExtensionTabId(id) && this.client.attachedTarget(id)) {
+          attached.add(id)
+        }
+      }
+    }
+    return attached.size
+  }
+
+  /** 切离外部浏览器时撤销当前外部操作标签的页面护盾。 */
+  private releaseExternalOverlay(sessionId: string): void {
+    const session = this.sessions.get(sessionId)
+    if (!session?.agentTab) return
+    const target = this.tabTarget(session.agentTab)
+    if (target && !target.isDestroyed()) {
+      void this.syncOverlayForTab(sessionId, target, { kind: 'idle' })
+    }
+  }
+
+  /** 按用户输入解析待切换的外部浏览器目标（支持 default / autoconnect / targetId / 显示名 / Profile 名）。 */
+  private async resolveExternalTargetQuery(
+    query: string,
+  ): Promise<
+    | { kind: 'extension'; conn: ExtensionConnection }
+    | { kind: 'autoconnect'; name: string }
+    | { error: { code: 'invalid' | 'unavailable'; message: string } }
+  > {
+    const lower = query.toLowerCase()
+    const normalized = normalizeTargetLabel(query)
+    const connections = this.extensionServer.listConnections()
+    const autoConnected = this.client?.isConnected() ?? false
+    const checkAutoConnect = async (): Promise<DiscoveredActivePort | null> =>
+      autoConnected ? this.activePort : await this.discoverPort().catch(() => null)
+
+    if (lower === 'default') {
+      if (this.defaultEngine() === 'autoconnect') {
+        const discovered = await checkAutoConnect()
+        if (autoConnected || discovered) {
+          return {
+            kind: 'autoconnect',
+            name: this.browserName ?? discovered?.browserName ?? 'Google Chrome',
+          }
+        }
+      }
+      const preferred = this.extensionServer.getConnection(null)
+      if (preferred && preferred.alive) {
+        return { kind: 'extension', conn: preferred }
+      }
+      const discovered = await checkAutoConnect()
+      if (autoConnected || discovered) {
+        return {
+          kind: 'autoconnect',
+          name: this.browserName ?? discovered?.browserName ?? 'Google Chrome',
+        }
+      }
+      return {
+        error: {
+          code: 'unavailable',
+          message:
+            'No external desktop browser target is currently connected. Call browser_targets to inspect available targets, or connect the Kettu Browser Extension first.',
+        },
+      }
+    }
+
+    if (lower === 'autoconnect') {
+      const discovered = await checkAutoConnect()
+      if (autoConnected || discovered) {
+        return {
+          kind: 'autoconnect',
+          name: this.browserName ?? discovered?.browserName ?? 'Google Chrome',
+        }
+      }
+      return {
+        error: {
+          code: 'unavailable',
+          message:
+            'Chrome direct (autoconnect) is not available or offline. Call browser_targets to see connected browser profiles, or enable chrome://inspect/#remote-debugging.',
+        },
+      }
+    }
+
+    // 1. 按稳定 instanceId 精确匹配。
+    const byId = connections.find((conn) => conn.instanceId === query)
+    if (byId) return { kind: 'extension', conn: byId }
+
+    // 2. 按完整显示名（如 "Google Chrome · test2" 或 "Google Chrome test2"）忽略大小写匹配。
+    const byDisplay = connections.filter((conn) => {
+      const full = normalizeTargetLabel(extensionDisplayName(conn))
+      const spaced = `${conn.browserName} ${conn.profileName}`
+        .replace(/\s+/g, ' ')
+        .trim()
+        .toLowerCase()
+      return full === normalized || spaced === normalized
+    })
+    if (byDisplay.length === 1) return { kind: 'extension', conn: byDisplay[0]! }
+    if (byDisplay.length > 1) {
+      const choices = byDisplay.map((c) => `"${extensionDisplayName(c)}" (id: ${c.instanceId})`)
+      return {
+        error: {
+          code: 'invalid',
+          message: `Multiple connected browser targets match "${query}": ${choices.join(', ')}. Pass the exact target ID from browser_targets.`,
+        },
+      }
+    }
+
+    // 3. 按 Profile 名称忽略大小写匹配（重名时明确提示消歧）。
+    const byProfile = connections.filter((conn) => conn.profileName.trim().toLowerCase() === lower)
+    if (byProfile.length === 1) return { kind: 'extension', conn: byProfile[0]! }
+    if (byProfile.length > 1) {
+      const choices = byProfile.map((c) => `"${extensionDisplayName(c)}" (id: ${c.instanceId})`)
+      return {
+        error: {
+          code: 'invalid',
+          message: `Multiple connected browser profiles are named "${query}": ${choices.join(', ')}. Pass the exact target ID or display name from browser_targets.`,
+        },
+      }
+    }
+
+    return {
+      error: {
+        code: 'unavailable',
+        message: `No connected browser target matches "${query}". It may be offline or disconnected. Call browser_targets first to see the connected browser profiles.`,
+      },
+    }
+  }
+
   private ensureSession(sessionId: string): ExternalSession {
     let session = this.sessions.get(sessionId)
     if (!session) {
@@ -2241,6 +2921,7 @@ export class ExternalBrowserManager {
         ownedTabs: [],
         sharedTabs: [],
         allowedTabs: new Set(),
+        allowedTargets: new Set(),
         agentTab: null,
         idleTimer: null,
         extensionInstanceId: null,

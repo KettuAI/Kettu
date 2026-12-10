@@ -238,6 +238,7 @@ export function GeneralSwitch({
     | 'sessionTitles'
     | 'localizeUpstreamTitles'
     | 'continueAfterLimit'
+    | 'autoSwitchAccountOnLimit'
     | 'promptSuggestions'
     | 'agentPasswords'
     | 'documentProjectFiles'

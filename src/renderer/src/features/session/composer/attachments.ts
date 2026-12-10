@@ -13,8 +13,16 @@ import {
   textThumb,
   type GrantedAttachment,
 } from '@shared/attachments'
+import { resolveRemoteFolderAttachmentPath } from '@shared/composer-attachments'
 import type { Attachment, UserContent } from '@shared/thread'
-import { attachmentHost, errorMessage, host, hostAt, learnAttachmentHost } from '@renderer/lib/host'
+import {
+  attachmentHost,
+  errorCode,
+  errorMessage,
+  host,
+  hostAt,
+  learnAttachmentHost,
+} from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
 import {
   draftAttachments,
@@ -420,6 +428,66 @@ export function attachMention(
   setDraftAttachments(draft, [...draftAttachments(draft), item])
   void addFromHost(draft, item, { projectPath, path }, null)
   return 0
+}
+
+const LEGACY_FOLDER_SOURCE_ERROR = /bytes must be an ArrayBuffer/i
+
+/**
+ * Attaches an existing readable folder on the session's remote (or web-connected) host for this
+ * draft only, without modifying sidebar project settings. Enforces cross-host boundary checks so
+ * controlling-device local paths can never be attached to a remote session.
+ */
+export async function attachHostFolder(
+  draft: string,
+  folderPath: string,
+  hostId: string | null,
+  hostName?: string,
+): Promise<void> {
+  if (attachmentRoom(draft) === 0) {
+    throw new Error(i18n.t('composer:attachments.limit'))
+  }
+  const resolved = resolveRemoteFolderAttachmentPath(folderPath, hostId)
+  if (!resolved.ok) {
+    throw new Error(i18n.t('composer:attachments.folderOtherHost'))
+  }
+  let attachment: Attachment
+  try {
+    attachment = await on(hostId, 'attachments.add', {
+      source: { folderPath: resolved.path },
+      thumb: null,
+    })
+  } catch (error) {
+    if (
+      errorCode(error) === 'invalid_params' &&
+      LEGACY_FOLDER_SOURCE_ERROR.test(errorMessage(error))
+    ) {
+      const label = hostName?.trim()
+      throw new Error(
+        label
+          ? i18n.t('composer:attachments.remoteFolderUnsupported', { host: label })
+          : i18n.t('composer:attachments.remoteFolderUnsupportedUnnamed'),
+        { cause: error },
+      )
+    }
+    throw error
+  }
+  if (attachmentRoom(draft) === 0) {
+    void on(hostId, 'attachments.remove', { id: attachment.id }).catch(() => {})
+    throw new Error(i18n.t('composer:attachments.limit'))
+  }
+  const tile: DraftAttachment = {
+    key: `a${nextKey++}`,
+    name: attachment.name,
+    kind: 'folder',
+    status: 'ready',
+    attachment,
+    thumb: null,
+    size: null,
+    pixels: null,
+    scaled: null,
+    error: null,
+  }
+  setDraftAttachments(draft, [...draftAttachments(draft), tile])
 }
 
 function addGranted(

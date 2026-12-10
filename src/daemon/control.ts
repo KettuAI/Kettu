@@ -98,6 +98,8 @@ export interface DaemonStatus {
   debug?: { inspectors: DebugStatus['inspectors']; file: string | null } | null
   /** The Kettu relay, as Settings shows it; absent from older daemons. */
   relay?: RelayReport
+  /** Whether paired web clients may manage this daemon's relays, discovery, and device pairing. */
+  webRemoteAdmin?: boolean
   /** 已配对出向远端主机统计（总数与在线数）；旧版 daemon 缺省。 */
   remoteHosts?: { total: number; online: number }
 }
@@ -177,6 +179,10 @@ export interface ControlCalls {
   'direct.remove': { params: DirectAddress; result: DirectReport }
   /** Enables or disables the cleartext LAN HTTP web client on the direct port. */
   'direct.web': { params: { enabled: boolean }; result: DirectReport }
+  /** Whether paired web clients may manage relays, discovery, and device pairing on this host. */
+  'web-admin.get': { params: undefined; result: WebAdminReport }
+  /** Enables or disables paired web client management of relays, discovery, and device pairing. */
+  'web-admin.set': { params: { enabled: boolean }; result: WebAdminReport }
   /** Whether devices may use this computer's terminal. */
   'terminal.get': { params: undefined; result: TerminalReport }
   /** Allows devices the terminal, or stops allowing it, which closes their terminals at once. */
@@ -256,6 +262,10 @@ export interface ControlCalls {
 
 export interface TerminalReport {
   allowed: boolean
+}
+
+export interface WebAdminReport {
+  enabled: boolean
 }
 
 /** What a computer adding this one over SSH connects with. */
@@ -414,6 +424,14 @@ const validators: { [M in ControlMethod]: (raw: unknown) => Params<M> } = {
   'direct.add': address,
   'direct.remove': address,
   'direct.web': (raw) => {
+    const { enabled } = record(raw)
+    if (typeof enabled !== 'boolean') {
+      throw new ControlError('invalid_params', 'enabled must be a boolean')
+    }
+    return { enabled }
+  },
+  'web-admin.get': none,
+  'web-admin.set': (raw) => {
     const { enabled } = record(raw)
     if (typeof enabled !== 'boolean') {
       throw new ControlError('invalid_params', 'enabled must be a boolean')

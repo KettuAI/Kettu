@@ -10,7 +10,8 @@ import {
   WorkflowSquare01Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import { harnessOf, isMultiVendorAgent } from '@shared/agents'
+import { resolveModelTriggerGlyphKind } from '@shared/agent-color'
+import { harnessOf } from '@shared/agents'
 import {
   checkHarnessProviderCompatibility,
   classifyProviderSwitch,
@@ -34,7 +35,8 @@ import {
   type PickerToggle,
 } from '@renderer/components/affect/model-picker'
 import { ShimmerText } from '@renderer/components/affect/shimmer-loader'
-import { AgentMark } from '@renderer/components/agents/agent-mark'
+import { AgentDotWrap, AgentMark } from '@renderer/components/agents/agent-mark'
+import { useAgentDot } from '@renderer/components/agents/use-agent-dot'
 import { ProviderMark } from '@renderer/components/providers/provider-mark'
 import { Spinner } from '@renderer/components/ui/spinner'
 import {
@@ -53,6 +55,7 @@ import { useSettingsStore } from '@renderer/stores/settings'
 import { EffortDial } from './effort-dial'
 import { dialStops, type SelectOption } from './levels'
 import { matchesModel, modelLists } from './model-list'
+import { ModelMark } from './model-mark'
 import { isSelect } from './options'
 import { pickerModels } from './picker-models'
 import {
@@ -136,6 +139,7 @@ export function ModelMenu({
   onSwitchAgent,
   canSwitchAgent = true,
   activeProvider = null,
+  sessionProvider,
   hasTurns = false,
   onSelectProvider,
 }: {
@@ -156,8 +160,10 @@ export function ModelMenu({
   onSwitchAgent?: () => void
   /** 当前是否允许切换智能体（仅在轮次间隙允许）。 */
   canSwitchAgent?: boolean
-  /** 当前会话/草稿激活的第三方模型服务商，使用官方登录时为 null。 */
+  /** 当前输入框展示的第三方模型服务商（含运行中预约或空闲交接预览），使用官方登录时为 null。 */
   activeProvider?: SessionProviderView | null
+  /** 会话底层当前真实生效的模型服务商，用于准确判定切换策略与跨协议边界；缺省时回退 `activeProvider`。 */
+  sessionProvider?: SessionProviderView | null
   /** 会话是否已发出过至少一轮对话，用于展示跨服务商交接提示。 */
   hasTurns?: boolean
   /** 分组菜单中选中某个服务商或官方模型时的回调。 */
@@ -177,7 +183,7 @@ export function ModelMenu({
     (o): o is SelectOption => o.category === 'model_config' && isSelect(o),
   )
   const switches = config.filter((o) => o.type === 'boolean')
-  const [modelValue, pickModel] = useSelectPick(model, onSelect)
+  const [modelValue, pickModel] = useSelectPick(model, onSelect, { showPending: true })
   const [effortValue, pickEffort] = useSelectPick(effort, onSelect)
   const selectPicks = useSelectPicks(onSelect)
   const flips = useSwitchPicks(onSelect)
@@ -225,28 +231,35 @@ export function ModelMenu({
     return items
   }, [providerCapable, agentProviderConfig.bindings, providerById, harnessId])
 
-  const useGroupedMenu = providerCapable && (boundProviders.length > 0 || activeProvider !== null)
+  const baseProvider = sessionProvider !== undefined ? sessionProvider : activeProvider
+  const useGroupedMenu =
+    providerCapable &&
+    (boundProviders.length > 0 || activeProvider !== null || baseProvider !== null)
 
   const activeProviderRecord = activeProvider
     ? providerById.get(activeProvider.providerId)
     : undefined
+  const baseProviderRecord = baseProvider ? providerById.get(baseProvider.providerId) : undefined
 
   const currentTarget = useMemo<SessionProviderTarget>(
     () =>
-      activeProvider
+      baseProvider
         ? {
             kind: 'provider',
-            providerId: activeProvider.providerId,
-            protocol: resolveProviderProtocol(harnessId, activeProvider, activeProviderRecord),
-            model: activeProvider.model,
+            providerId: baseProvider.providerId,
+            protocol: resolveProviderProtocol(harnessId, baseProvider, baseProviderRecord),
+            model: baseProvider.model,
           }
         : { kind: 'official' },
-    [activeProvider, activeProviderRecord, harnessId],
+    [baseProvider, baseProviderRecord, harnessId],
   )
 
-  const currentReasoning = activeProvider
-    ? modelHasReasoning(activeProvider.model, activeProviderRecord)
-    : modelHasReasoning(lists.chosen?.choice.modelId ?? lists.chosen?.value)
+  const actualModelChoice = model
+    ? model.choices.find((choice) => choice.value === String(model.value))
+    : undefined
+  const currentReasoning = baseProvider
+    ? modelHasReasoning(baseProvider.model, baseProviderRecord)
+    : modelHasReasoning(actualModelChoice?.modelId ?? (model ? String(model.value) : undefined))
 
   const officialAccountLabel =
     agentStatus?.account && agentStatus.account.kind !== 'none' ? agentStatus.account.label : null
@@ -443,7 +456,7 @@ export function ModelMenu({
       })
       return
     }
-    if (activeProvider && onSelectProvider) {
+    if ((activeProvider || baseProvider) && onSelectProvider) {
       const mode = classifyProviderSwitch({
         harnessId,
         hasTurns,
@@ -560,17 +573,28 @@ export function ModelMenu({
       : []),
   ]
 
-  const triggerGlyph = activeProvider ? (
-    <ProviderMark
-      name={activeProviderRecord?.name ?? activeProvider.providerId}
-      icon={activeProviderRecord?.icon}
-      presetId={activeProviderRecord?.presetId}
-      local={activeProviderRecord?.isLocal}
-      size={14}
-    />
-  ) : isMultiVendorAgent(agentId) ? (
-    <AgentMark agent={agentId} size={14} hostId={hostId} />
-  ) : undefined
+  const agentDot = useAgentDot(agentId, hostId)
+  const triggerKind = resolveModelTriggerGlyphKind({
+    hasActiveProvider: activeProvider !== null,
+    agentId,
+    agentDot,
+  })
+  const triggerGlyph =
+    triggerKind === 'provider' && activeProvider ? (
+      <AgentDotWrap color={agentDot} size={14}>
+        <ProviderMark
+          name={activeProviderRecord?.name ?? activeProvider.providerId}
+          icon={activeProviderRecord?.icon}
+          presetId={activeProviderRecord?.presetId}
+          local={activeProviderRecord?.isLocal}
+          size={14}
+        />
+      </AgentDotWrap>
+    ) : triggerKind === 'agent' ? (
+      <AgentMark agent={agentId} size={14} hostId={hostId} />
+    ) : triggerKind === 'model-with-dot' ? (
+      <ModelMark read={lists.chosen} agentId={agentId} size={14} dot={agentDot} />
+    ) : undefined
 
   return (
     // 防止点击菜单项时输入框抢焦提前关闭浮层。

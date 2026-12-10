@@ -24,6 +24,7 @@ import { toast } from '@renderer/components/ui/toast'
 import { countdown } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { useHostContext } from '@renderer/lib/host-features'
+import { isWeb } from '@renderer/lib/platform'
 import { useSeconds } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { TurnDots } from '@renderer/features/session/turn-dots'
@@ -36,6 +37,7 @@ import { HOSTED_WEB_URL } from '@shared/remote/pairing'
 import { browserLinks } from './pair-links'
 import { relayHostName } from './relay-text'
 import { QrCode } from './qr-code'
+import { copyText } from './remote-web-admin'
 import { DeviceIcon, DeviceTile } from './remote-parts'
 import { deviceLine } from './remote-text'
 import {
@@ -209,7 +211,7 @@ function PairHeader() {
   const { hostId } = useHostScope()
   const onHost = useHostContext()
   const title =
-    hostId !== null && onHost.host
+    (hostId !== null || isWeb) && onHost.host
       ? t('remote.pair.titleFor', { host: onHost.host })
       : t('remote.pair.title')
   return (
@@ -395,7 +397,9 @@ function ShortCodeBox({ code, disabled }: { code: string; disabled: boolean }) {
         disabled={disabled}
         icon={<Icon icon={copied ? Tick02Icon : Copy01Icon} size={14} />}
         onClick={() => {
-          void navigator.clipboard.writeText(code).then(() => setCopied(true))
+          void copyText(code).then((ok) => {
+            if (ok) setCopied(true)
+          })
         }}
       >
         {copied ? t('remote.pair.copied') : t('remote.pair.copyCode')}
@@ -428,7 +432,9 @@ function LinkBox({ link, disabled }: { link: string | null; disabled: boolean })
         icon={<Icon icon={copied ? Tick02Icon : Copy01Icon} size={14} />}
         onClick={() => {
           if (!link) return
-          void navigator.clipboard.writeText(link).then(() => setCopied(true))
+          void copyText(link).then((ok) => {
+            if (ok) setCopied(true)
+          })
         }}
       >
         {copied ? t('remote.pair.copied') : t('remote.pair.copy')}
@@ -482,11 +488,11 @@ export function Confirm({
     .filter(Boolean)
     .join(' · ')
   const title =
-    hostId !== null && onHost.host
+    (hostId !== null || isWeb) && onHost.host
       ? t('remote.pair.confirm.titleFor', { host: onHost.host })
       : t('remote.pair.confirm.title')
   const body =
-    hostId !== null && onHost.host
+    (hostId !== null || isWeb) && onHost.host
       ? t('remote.pair.confirm.bodyFor', { host: onHost.host })
       : t('remote.pair.confirm.body')
   return (

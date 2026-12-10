@@ -820,12 +820,16 @@ export function folderHandOff(
 ): {
   unanswered: FolderServer[]
   askSettings: FolderSettings | null
+  skippedServers: FolderServer[]
+  skippedSettings: FolderSettings | null
   servers: FolderServer[]
   trusted: boolean
   selfRun: string[]
 } {
   const unanswered = declared.servers.filter((server) => allowed(server) === null)
   const askSettings = declared.settings && settingsAllowed === null ? declared.settings : null
+  const skippedServers = declared.servers.filter((server) => allowed(server) === false)
+  const skippedSettings = declared.settings && settingsAllowed === false ? declared.settings : null
   const own = declared.servers.filter((server) => declared.harnessDigests.includes(server.digest))
   const started = declared.servers.filter((server) => allowed(server) === true)
   const trusted =
@@ -836,6 +840,8 @@ export function folderHandOff(
   return {
     unanswered,
     askSettings,
+    skippedServers,
+    skippedSettings,
     // A harness that loads the folder and cannot turn its servers off runs them itself.
     servers:
       trusted && !declared.turnsOff ? started.filter((server) => !own.includes(server)) : started,

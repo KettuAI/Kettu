@@ -469,4 +469,57 @@ describe('what a harness with no switch runs of a folder', () => {
   it('has none for a folder without such files', async () => {
     expect(await folderNotice('copilot', repo, platform)).toBeNull()
   })
+
+  it('reports explicitly skipped servers and settings in folderHandOff, and none when unanswered or allowed', () => {
+    const serverA = {
+      name: 'db',
+      target: 'npx db',
+      digest: 'da',
+      namesDigest: 'na',
+      spec: { type: 'stdio' as const, command: 'npx', args: ['db'], env: [] },
+      secrets: {},
+      files: ['.mcp.json'],
+    }
+    const serverB = {
+      name: 'web',
+      target: 'npx web',
+      digest: 'db',
+      namesDigest: 'nb',
+      spec: { type: 'stdio' as const, command: 'npx', args: ['web'], env: [] },
+      secrets: {},
+      files: ['.mcp.json'],
+    }
+    const settings = {
+      harness: 'opencode' as const,
+      items: [{ kind: 'setting' as const, target: '.agents/skills/release/SKILL.md' }],
+      files: ['.agents/skills/release/SKILL.md'],
+      digest: 'ds',
+    }
+    const declared = {
+      servers: [serverA, serverB],
+      settings,
+      harnessServers: [],
+      harnessDigests: [],
+      turnsOff: false,
+    }
+
+    const unanswered = folderHandOff(declared, () => null, null)
+    expect(unanswered.skippedServers).toEqual([])
+    expect(unanswered.skippedSettings).toBeNull()
+
+    const allowed = folderHandOff(declared, () => true, true)
+    expect(allowed.skippedServers).toEqual([])
+    expect(allowed.skippedSettings).toBeNull()
+
+    const skipped = folderHandOff(
+      declared,
+      (server) => (server.digest === 'da' ? false : true),
+      false,
+    )
+    expect(skipped.skippedServers).toEqual([serverA])
+    expect(skipped.skippedSettings).toEqual(settings)
+    expect(skipped.unanswered).toEqual([])
+    expect(skipped.askSettings).toBeNull()
+    expect(skipped.trusted).toBe(false)
+  })
 })

@@ -199,7 +199,7 @@ export function TightestLimit() {
   return (
     <span
       className={cn(
-        'ml-auto flex min-w-0 shrink-0 items-center gap-1 text-[12px] font-normal tabular-nums',
+        'ml-auto flex min-w-0 shrink-0 items-center gap-1 text-[12px] font-normal tabular-nums [--agent-dot-ring:var(--bg-sidebar)]',
         level === 'ok' ? 'text-(--faint)' : LIMIT_TEXT[level],
       )}
     >

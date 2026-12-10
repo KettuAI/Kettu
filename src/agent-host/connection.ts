@@ -7,6 +7,7 @@ import type {
   ModelProvider,
   PlanLimit,
   PromptCapabilities,
+  ProviderBalance,
   SessionBranchesResult,
 } from '@shared/agent-host'
 import type { ContextEstimates } from '@shared/context'
@@ -127,6 +128,8 @@ export interface SessionTarget {
 export interface ConnectionHooks {
   traffic(direction: 'in' | 'out', message: unknown): void
   account(account: AgentAccount): void
+  /** The account's balances read alongside its plan limits (such as Codex credits). */
+  balances?(balances: ProviderBalance[]): void
   /** When the agent's stored subscription sign-in ends at the latest, as a turn's result says. */
   signInEnds?(at: number): void
   /** The providers an agent that signs in to each one itself lists models from (Pi). */
@@ -281,10 +284,21 @@ export interface SideQuestion {
   options?: SessionOptions
 }
 
+/** Live steering handle for an actively running side-chat turn (e.g., Codex fork thread). */
+export interface SideTurnSteerHandle {
+  /**
+   * Steers supplemental guidance directly into the running side-chat turn.
+   * Returns `'promptRequired'` when no active turn can receive steering.
+   */
+  steer(text: string): Promise<'injected' | 'promptRequired'>
+}
+
 export interface SideAnswerEvents {
   /** The whole answer so far, each time it grows. */
   text(answer: string): void
   step(step: SideChatStep): void
+  /** Exposes the active turn's live steer handle when ready, and clears it with null on exit. */
+  steerHandle?(handle: SideTurnSteerHandle | null): void
 }
 
 export interface SideAnswer {

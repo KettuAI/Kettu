@@ -71,6 +71,7 @@ import type { MarketServer } from '@shared/marketplace'
 import {
   isMarketToolName,
   MARKET_AUTO_ALLOW,
+  MARKET_DELETE,
   MARKET_PUBLISH,
   MARKET_TOOLS,
   MARKET_UNLIST,
@@ -159,6 +160,7 @@ import {
 } from '../session-tools'
 import {
   BrowserTools,
+  BROWSER_ASKING_TOOLS,
   BROWSER_AUTO_MODE_TOOLS,
   BROWSER_READ_TOOLS,
   BROWSER_TOOLS,
@@ -186,6 +188,7 @@ import { DEFAULT_REPORT_TIMEOUT_MS } from '../workflow/engine'
 import {
   isWorkflowToolName,
   REPORT_TOOL as WORKFLOW_REPORT_TOOL,
+  REVOKE_WORKFLOW_SUGGESTION_TOOL,
   STEP_TOOL_NAMES,
   WORKFLOW_TOOL_NAMES,
   WORKFLOW_TOOLS,
@@ -327,10 +330,12 @@ const TOPIC_GROUPS: Partial<Record<GuideTopic, McpToolGroup>> = {
 const ASKING_TOOLS: ReadonlySet<string> = new Set([
   MARKET_PUBLISH,
   MARKET_UNLIST,
+  MARKET_DELETE,
   CHANGE_SETTINGS,
   ...ROUTINE_ASKING_TOOLS,
   ...MCP_ASKING_TOOLS,
   ...BOT_ASKING_TOOLS,
+  ...BROWSER_ASKING_TOOLS,
   SSH_REQUEST_ACCESS,
   SSH_EXEC,
   FILE_ACCESS_TOOL,
@@ -351,6 +356,7 @@ const EXTERNAL_EXCLUDED_TOOLS: ReadonlySet<string> = new Set([
   'open_settings',
   'browser_ask_user',
   'suggest_workflow',
+  REVOKE_WORKFLOW_SUGGESTION_TOOL,
   'create_workflow',
   ...STEP_TOOL_NAMES,
   'answer_work_request',
@@ -649,6 +655,7 @@ function entry(
         ...DATA_READ_TOOLS,
         ...TERMINAL_READ_TOOLS,
         ...BROWSER_READ_TOOLS,
+        ...BROWSER_ASKING_TOOLS,
         ...DEVICE_READ_TOOLS,
         ...COMPUTER_READ_TOOLS,
         REPORT_TOOL,
@@ -777,6 +784,13 @@ export class ArtifactService {
       pageOf: (sessionId) => deps.browserSession?.(sessionId) ?? sessionId,
       projectOf: (sessionId) =>
         this.externalContexts.get(sessionId)?.project ?? deps.sessionProject?.(sessionId) ?? '',
+      folderOf: (sessionId) =>
+        this.externalContexts.get(sessionId)?.folder ||
+        this.externalContexts.get(sessionId)?.project ||
+        deps.sessionFolder?.(sessionId) ||
+        deps.sessionProject?.(sessionId) ||
+        null,
+      isolated: (sessionId) => this.sessionRoleOf(sessionId).origin === 'bot_work',
       ...(deps.browserAccess ? { access: deps.browserAccess } : {}),
     })
     const devices = deps.devices

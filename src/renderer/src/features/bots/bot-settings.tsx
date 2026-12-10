@@ -38,7 +38,6 @@ import {
   BOT_HANDLE_RE,
   BOT_NAME_CHARS,
   BOT_TERMINAL_STATUSES,
-  DEFAULT_BOT_CHAT_LEVEL,
   DEFAULT_BOT_LIMITS,
   botChats,
   isBotPlaceGrant,
@@ -48,6 +47,7 @@ import {
   type BotChanges,
   type BotGrant,
   type BotGrantAsk,
+  type BotGrantLevel,
   type BotHandoffView,
   type BotHostTarget,
   type BotMcpToolGrant,
@@ -898,6 +898,13 @@ function RoleSection({ bot, homeName }: { bot: BotView; homeName: string }) {
 
 // ---------- 2. Model (Default Agent/Model/Effort + Chat Permission Level) ----------
 
+const CHAT_LEVEL_FOLLOW_AGENT = 'follow_agent' as const
+type ChatLevelChoice = typeof CHAT_LEVEL_FOLLOW_AGENT | BotGrantLevel
+const CHAT_LEVEL_CHOICES: readonly ChatLevelChoice[] = [
+  CHAT_LEVEL_FOLLOW_AGENT,
+  ...BOT_GRANT_LEVELS,
+]
+
 function ModelSection({ bot, home }: { bot: BotView; home: string | null }) {
   const { t } = useTranslation('bots')
   const save = useSave(bot.id)
@@ -915,12 +922,18 @@ function ModelSection({ bot, home }: { bot: BotView; home: string | null }) {
         />
       </PlainRow>
       <PlainRow name={t('manage.chatLevel')} line={t('manage.chatLevelHint')}>
-        <LevelMenu
+        <LevelMenu<ChatLevelChoice>
           label={t('manage.chatLevel')}
-          value={bot.chatLevel ?? DEFAULT_BOT_CHAT_LEVEL}
-          levels={BOT_GRANT_LEVELS}
-          words={(level) => t(`grants.levels.${level}`)}
-          onChange={(chatLevel) => void save({ chatLevel })}
+          value={bot.chatLevel ?? CHAT_LEVEL_FOLLOW_AGENT}
+          levels={CHAT_LEVEL_CHOICES}
+          words={(level) =>
+            level === CHAT_LEVEL_FOLLOW_AGENT
+              ? t('manage.chatLevelFollowAgent')
+              : t(`grants.levels.${level}`)
+          }
+          onChange={(choice) =>
+            void save({ chatLevel: choice === CHAT_LEVEL_FOLLOW_AGENT ? null : choice })
+          }
         />
       </PlainRow>
     </RowGroup>

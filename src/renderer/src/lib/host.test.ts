@@ -959,4 +959,30 @@ describe('remote Bot memory and workspace routing', () => {
     expect(routeOf('files.read', { projectPath: wsFromSession, path: 'plan.md' })).toBeNull()
     expect(routeOf('files.list', { projectPath: wsFromReq })).toBe(HOST_A)
   })
+
+  it('routes remote folder attachments to their host, strips the qualifier, and tracks attachment ids', () => {
+    const qualified = onHost(HOST_B, '/mnt/shared/datasets')
+    expect(routeOf('attachments.add', { source: { folderPath: qualified }, thumb: null })).toBe(
+      HOST_B,
+    )
+    expect(
+      toHost('attachments.add', { source: { folderPath: qualified }, thumb: null }, 0),
+    ).toEqual({
+      source: { folderPath: '/mnt/shared/datasets' },
+      thumb: null,
+    })
+
+    fromHost(HOST_B, 'attachments.add', {
+      id: 'att-remote-folder-1',
+      type: 'folder',
+      name: 'datasets',
+      uri: 'file:///mnt/shared/datasets/',
+      mimeType: null,
+      size: null,
+      sent: null,
+      thumb: null,
+      blob: null,
+    })
+    expect(routeOf('attachments.remove', { id: 'att-remote-folder-1' })).toBe(HOST_B)
+  })
 })

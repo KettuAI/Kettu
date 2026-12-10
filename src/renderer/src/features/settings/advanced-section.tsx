@@ -7,6 +7,7 @@ import { useHostContext } from '@renderer/lib/host-features'
 import { isWeb } from '@renderer/lib/platform'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { DebugModeRow } from './debug-mode'
+import { StorageGroup } from './storage-section'
 import type { GroupDef, RowDef, SectionDef } from './model'
 import {
   DataFolderActions,
@@ -42,6 +43,7 @@ export function buildAdvancedSection({
 }: AdvancedSectionInput): SectionDef {
   const data = group('data', t('advanced.groups.data'))
   const supportsDiagnostics = !remote || info?.diagnostics === true
+  const supportsStorage = !remote || info?.storage === true
   const showLogs = !remote || Boolean(info?.logsPath)
   const showRecordSteps = !remote || (supportsDiagnostics && diagnostics?.canRecord === true)
   const showDetailedRecords = supportsDiagnostics
@@ -126,6 +128,21 @@ export function buildAdvancedSection({
         group: data,
         render: () => <DataFolderActions />,
       },
+      ...(supportsStorage
+        ? [
+            {
+              id: 'storage',
+              setting: 'advanced.storage',
+              group: {
+                id: 'storage',
+                label: t('advanced.groups.storage'),
+                unlabeled: true,
+                card: () => <StorageGroup />,
+              },
+              render: () => null,
+            } satisfies RowDef,
+          ]
+        : []),
       {
         id: 'remove-sessions',
         setting: 'advanced.remove-sessions',

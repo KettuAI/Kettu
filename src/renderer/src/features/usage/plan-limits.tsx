@@ -7,6 +7,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { ProviderBalance } from '@shared/agent-host'
+import { associatedProfilesSummary } from '@shared/plan-accounts'
 import type { AgentId } from '@shared/thread'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
@@ -358,7 +359,20 @@ function PlanCard({ card, named, now }: { card: UsageCard; named: boolean; now: 
   const resets = card.resets
   const view = useLimitView()
   const where = [...new Set(card.places.map((place) => hostName(place.hostId)))]
-  const cardLabel = [card.name, card.showHostLabel ? host : null, card.plan]
+  const profiles = associatedProfilesSummary(card.places, hostName)
+  const profilesText = profiles
+    ? t('limits.profiles', {
+        count: profiles.count,
+        names: profiles.entries
+          .map((entry) =>
+            entry.hostName
+              ? t('limits.profileOnHost', { name: entry.name, host: entry.hostName })
+              : entry.name,
+          )
+          .join(' · '),
+      })
+    : null
+  const cardLabel = [card.name, card.showHostLabel ? host : null, card.plan, profilesText]
     .filter(Boolean)
     .join(', ')
   const hoverTitle = [card.name, card.showHostLabel ? host : null, card.plan]
@@ -434,6 +448,11 @@ function PlanCard({ card, named, now }: { card: UsageCard; named: boolean; now: 
           <span className="k-u-plan__host">
             <HostIcon platform={hostInfo.platform} className="k-u-plan__host-icon" />
             <span>{host}</span>
+          </span>
+        )}
+        {profilesText && (
+          <span className="k-u-plan__profiles" title={profilesText}>
+            {profilesText}
           </span>
         )}
       </div>

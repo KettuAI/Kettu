@@ -12,7 +12,8 @@ import {
   type WorkflowStep,
 } from './workflow'
 
-export type WorkflowMetaField = 'name' | 'description' | 'when' | 'send_back_limit'
+export type WorkflowMetaField =
+  'name' | 'description' | 'when' | 'send_back_limit' | 'max_rounds' | 'max_duration_minutes'
 
 export type StepChangeKind =
   | 'name'
@@ -202,6 +203,10 @@ export function diffWorkflows(
   if (prev.description.trim() !== next.description.trim()) metaChanged.push('description')
   if ((prev.when ?? '').trim() !== (next.when ?? '').trim()) metaChanged.push('when')
   if (prev.sendBackLimit !== next.sendBackLimit) metaChanged.push('send_back_limit')
+  if ((prev.maxRounds ?? null) !== (next.maxRounds ?? null)) metaChanged.push('max_rounds')
+  if ((prev.maxDurationMinutes ?? null) !== (next.maxDurationMinutes ?? null)) {
+    metaChanged.push('max_duration_minutes')
+  }
 
   const prevById = new Map(prev.steps.map((s) => [s.id, s]))
   const nextById = new Map(next.steps.map((s) => [s.id, s]))

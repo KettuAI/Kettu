@@ -1,11 +1,14 @@
 import {
   REMOVED_WHILE_STARTING,
+  type RetrySwitchAgentParams,
   type ReturnedMessage,
+  type SessionPinScope,
   type SessionSummary,
 } from '@shared/agent-host'
 import type { BrowserElementAnnotation } from '@shared/browser'
 import type { PluginMentionRef } from '@shared/plugin-refs'
 import {
+  retryableTurn,
   stripLegacyBotContext,
   type AgentId,
   type SessionProviderView,
@@ -73,6 +76,12 @@ import {
 } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
 import { hostOfPath } from '@renderer/lib/host-paths'
+import { isWeb } from '@renderer/lib/platform'
+import {
+  commitDraftBrowserTransfer,
+  hasDraftBrowser,
+  transferDraftBrowserToSession,
+} from '@renderer/stores/browser'
 import { readHostDefaultAgent } from '@renderer/features/session/new-session/default-agent'
 import {
   claimPreparedForCreate,
@@ -85,6 +94,7 @@ import {
   useAgentOptionsStore,
   type OptionValues,
 } from '@renderer/stores/agent-options'
+import { setPendingSwitch, useAgentSwitchStore } from '@renderer/stores/agent-switch'
 import { agentName, useAgentsStore } from '@renderer/stores/agents'
 import {
   draftAttachments,
@@ -111,6 +121,7 @@ import {
   loadTerminals,
   type TerminalState,
 } from '@renderer/stores/terminals'
+import { useThreadsStore } from '@renderer/stores/threads'
 import {
   allPanes,
   findPane,
@@ -134,7 +145,9 @@ import {
   chooseNewSessionHost,
   closeLayoutSession,
   closeSplitPane,
+  handDraftBrowserPanel,
   newSessionAt,
+  newSessionPanel,
   openNewSession,
   openSession,
   placeNewSession,
@@ -279,7 +292,11 @@ function draftIsPrompt(
 ): boolean {
   const ids = contentAttachments(prompt).map((a) => a.id)
   const items = draftAttachments(draft).filter((item) => item.status !== 'failed')
-  const composed = formatAttachedArtifactsPrompt(readDraft(draft), draftArtifactAttachments(draft))
+  const withBrowser = formatBrowserAnnotationsPrompt(
+    readDraft(draft),
+    draftBrowserAnnotations(draft),
+  )
+  const composed = formatAttachedArtifactsPrompt(withBrowser, draftArtifactAttachments(draft))
   return (
     composed.trim() === expectedText.trim() &&
     items.length === ids.length &&
@@ -425,13 +442,30 @@ export async function createSession(
       // 用户仍停留在当前启动视图，先预加载线程与 Markdown 渲染器以实现无闪烁过渡。
       await Promise.all([focusSession(summary.id), loadMarkdown().catch(() => {})])
     }
+    const draftBrowserPanel = projectPath !== null ? newSessionPanel(projectPath) : null
+    const transferredBrowser =
+      !isWeb && draftBrowserPanel !== null && hasDraftBrowser(draftBrowserPanel)
+        ? await transferDraftBrowserToSession(draftBrowserPanel, summary.id, summary.projectPath)
+        : false
     const attachedPaneId = paneOfPending(pendingId)
-    removePendingSession(pendingId)
+    if (transferredBrowser && draftBrowserPanel !== null) {
+      commitDraftBrowserTransfer(draftBrowserPanel, summary.id)
+    }
     if (attachedPaneId !== null) {
       // 仅在仍绑定该 pane 时把该 pane 原地切为新会话；若用户中途已切走则静默加入侧边栏。
-      if (showCreatedSession(attachedPaneId, summary.id, summary.projectPath)) {
-        if (projectPath !== null) void assignTerminals(projectPath, summary.id)
+      const shown = showCreatedSession(
+        attachedPaneId,
+        summary.id,
+        summary.projectPath,
+        draftBrowserPanel,
+      )
+      removePendingSession(pendingId)
+      if (shown && projectPath !== null) void assignTerminals(projectPath, summary.id)
+    } else {
+      if (transferredBrowser && draftBrowserPanel !== null) {
+        handDraftBrowserPanel(draftBrowserPanel, summary.id)
       }
+      removePendingSession(pendingId)
     }
   } catch (error) {
     // Back to New session's draft, above what was written there meanwhile, and stored at once,
@@ -449,10 +483,15 @@ export async function createSession(
       flushDraft(draftKey)
     } else if (prompt !== null && draftIsEmpty(draftKey)) {
       const raw = expectedDraftText
-      const parsed = splitAttachedArtifactsPrompt(raw)
-      writeDraft(draftKey, parsed ? parsed.text : raw)
-      if (parsed && parsed.artifacts.length > 0) {
-        restoreDraftArtifactAttachments(draftKey, parsed.artifacts)
+      const parsedArtifacts = splitAttachedArtifactsPrompt(raw)
+      const afterArtifacts = parsedArtifacts ? parsedArtifacts.text : raw
+      const parsedBrowser = splitBrowserAnnotationsPrompt(afterArtifacts)
+      writeDraft(draftKey, parsedBrowser ? parsedBrowser.text : afterArtifacts)
+      if (parsedArtifacts && parsedArtifacts.artifacts.length > 0) {
+        restoreDraftArtifactAttachments(draftKey, parsedArtifacts.artifacts)
+      }
+      if (parsedBrowser && parsedBrowser.annotations.length > 0) {
+        restoreDraftBrowserAnnotations(draftKey, parsedBrowser.annotations)
       }
       restoreAttachments(draftKey, prompt)
       flushDraft(draftKey)
@@ -534,12 +573,45 @@ export async function putBackRewound(sessionId: string): Promise<void> {
 }
 
 /**
- * Sends the session's failed turn again, from the thread. Its message, when the host gave it back
- * to the draft and the draft still holds only that, leaves the draft, so it does not go twice.
+ * Retries the session's failed or limit-stopped turn. Consumes an explicit `switchAgent` override
+ * (e.g. from the limit card's backup account button) or any staged bottom-bar `pendingSwitch` so
+ * context handoff happens before re-running the failed turn. If the failed message was returned to
+ * an untouched draft, clears that draft so it is not sent twice.
  */
-export async function retryTurn(sessionId: string, content: readonly UserContent[]): Promise<void> {
-  await host('sessions.retry', { sessionId })
-  const ids = new Set(contentAttachments(content).map((a) => a.id))
+export async function retrySession(
+  sessionId: string,
+  options?: {
+    content?: readonly UserContent[]
+    switchAgent?: RetrySwitchAgentParams
+  },
+): Promise<void> {
+  const pending = options?.switchAgent
+    ? null
+    : (useAgentSwitchStore.getState().pending[sessionId] ?? null)
+  const language = i18n.language || undefined
+  const switchAgent: RetrySwitchAgentParams | undefined =
+    options?.switchAgent ??
+    (pending
+      ? {
+          agentId: pending.agentId,
+          ...(Object.keys(pending.values).length > 0 ? { options: pending.values } : {}),
+          ...(pending.provider !== undefined ? { provider: pending.provider } : {}),
+          ...(pending.summarize ? { summarize: true } : {}),
+          ...(language ? { language } : {}),
+        }
+      : undefined)
+  const retryContent =
+    options?.content ??
+    (() => {
+      const state = useThreadsStore.getState().replicas[sessionId]?.state
+      return state ? retryableTurn(state)?.prompt.content : undefined
+    })()
+  await host('sessions.retry', switchAgent ? { sessionId, switchAgent } : { sessionId })
+  if (pending || options?.switchAgent) {
+    setPendingSwitch(sessionId, null)
+  }
+  if (!retryContent || retryContent.length === 0) return
+  const ids = new Set(contentAttachments(retryContent).map((a) => a.id))
   const items = draftAttachments(sessionId)
   const composed = formatAttachedArtifactsPrompt(
     formatBrowserAnnotationsPrompt(
@@ -548,14 +620,22 @@ export async function retryTurn(sessionId: string, content: readonly UserContent
     ),
     draftArtifactAttachments(sessionId),
   )
-  if (draftIsEmpty(sessionId) || composed.trim() !== promptText(content).trim()) return
+  if (draftIsEmpty(sessionId) || composed.trim() !== promptText(retryContent).trim()) return
   if (!items.every((item) => item.attachment && ids.has(item.attachment.id))) return
   setDraftArtifactAttachments(sessionId, [])
   setDraftBrowserAnnotations(sessionId, [])
   setDraftQuotes(sessionId, [])
   clearDraft(sessionId)
-  releaseResent(sessionId, content)
+  releaseResent(sessionId, retryContent)
   emitAppEvent({ kind: 'draft-written', draft: sessionId })
+}
+
+/**
+ * Sends the session's failed turn again, from the thread. Its message, when the host gave it back
+ * to the draft and the draft still holds only that, leaves the draft, so it does not go twice.
+ */
+export async function retryTurn(sessionId: string, content: readonly UserContent[]): Promise<void> {
+  await retrySession(sessionId, { content })
 }
 
 /**
@@ -714,8 +794,15 @@ export function retryPendingSession(id?: string): void {
   }
 }
 
-export async function pinSession(sessionId: string, pinned: boolean): Promise<void> {
-  await host('sessions.pin', { sessionId, pinned })
+export async function pinSession(
+  sessionId: string,
+  pinned: boolean,
+  scope?: SessionPinScope,
+): Promise<void> {
+  await host(
+    'sessions.pin',
+    pinned && scope !== undefined ? { sessionId, pinned, scope } : { sessionId, pinned },
+  )
 }
 
 /**
@@ -1000,11 +1087,17 @@ export function treeIds(sessionId: string): string[] {
 /** What archiving these sessions closes: all of their trees, or without the sub-sessions left. */
 export function archivedWith(sessionIds: readonly string[], subSessions: boolean): string[] {
   const { byId } = useSessionsStore.getState()
-  return sessionIds.flatMap((id) => {
-    const left = subSessions ? [] : listedSubSessions(byId, id).map((s) => s.id)
+  const picked = new Set(sessionIds)
+  const result = sessionIds.flatMap((id) => {
+    const left = subSessions
+      ? []
+      : listedSubSessions(byId, id)
+          .filter((s) => !picked.has(s.id))
+          .map((s) => s.id)
     const staying = new Set(left.flatMap((child) => [child, ...descendantIds(child)]))
     return [id, ...descendantIds(id)].filter((item) => !staying.has(item))
   })
+  return [...new Set(result)]
 }
 
 /**

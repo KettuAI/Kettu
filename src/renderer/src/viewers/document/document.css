@@ -399,6 +399,9 @@ html[data-print] .kd-page {
   overflow: visible;
   background: var(--bg-app);
 }
+html[data-print] .kd-page {
+  container-type: normal;
+}
 html[data-print] .kd-doc {
   max-width: none;
   padding: 0;

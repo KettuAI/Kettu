@@ -213,6 +213,7 @@
     "noUpdates": "这台电脑不能在设置里更新",
     "noComputerUse": "这台电脑不支持 Computer use",
     "noDiagnostics": "这台电脑不支持远程诊断",
+    "noStorage": "这台电脑不支持存储空间清理",
     "noRecording": "这台电脑不支持录制复现步骤",
     "noRestartNormally": "无法从这里重启这台电脑上的 Kettu",
     "verboseStillOn": "请先关闭详细记录，再删除它们",

@@ -3,11 +3,13 @@
 // real input event, so a framework that listens for one behaves as it would for the user.
 
 import { AsyncLocalStorage } from 'node:async_hooks'
+import path from 'node:path'
 import {
   pageSizeOf,
   siteOf,
   type BrowserCallResult,
   type BrowserToolName,
+  type BrowserUploadFileInfo,
   type PageSize,
 } from '@shared/browser'
 import {
@@ -104,6 +106,12 @@ export interface BrowserCdpDeps {
   log(level: 'warn' | 'error', message: string): void
 }
 
+/** 已通过主进程审批校验的本地上传文件与锁定源站，供 `BrowserCdp` 执行注入前做二次防漂移核验。 */
+export interface BrowserCdpUploadContext {
+  files: BrowserUploadFileInfo[]
+  approvedOrigin: string
+}
+
 /** Optional coordination hooks for a single `BrowserCdp.call` execution. */
 export interface BrowserCdpCallOptions {
   /** Overrides the default bounded execution timeout for this call; `null` disables it. */
@@ -112,6 +120,8 @@ export interface BrowserCdpCallOptions {
   isWaiting?: () => boolean
   /** Subscribes to user-wait state changes so execution timeouts pause while the user decides. */
   onWaitChange?: (listener: (waiting: boolean) => void) => () => void
+  /** `browser_upload_file` 审批通过后传入的规范化文件清单与锁定 origin。 */
+  upload?: BrowserCdpUploadContext
 }
 
 interface CallContext {
@@ -124,6 +134,8 @@ interface CallContext {
   controller: AbortController
   /** Terminal failure recorded when this call is aborted. */
   abortedWith: ToolFailure | null
+  /** `browser_upload_file` 审批通过后的校验上下文。 */
+  upload?: BrowserCdpUploadContext
 }
 
 /** Bounded main-process execution timeout for a browser tool call; null for user-driven ask calls. */
@@ -896,6 +908,35 @@ export class BrowserCdp {
     options?: BrowserCdpCallOptions,
   ): Promise<BrowserCallResult> {
     if (tool === 'browser_ask_user') return this.askUser(sessionId, args, wait, options)
+    return this.runCall(sessionId, tool, args, wait, options, () =>
+      this.dispatch(sessionId, tool, args),
+    )
+  }
+
+  /**
+   * 审批前预检 `browser_upload_file` 目标页面与 `<input type="file">` 控件（不修改页面状态也不清空快照）：
+   * 返回页面完整 URL 与站点域名供安全审批卡展示。
+   */
+  async inspectUpload(
+    sessionId: string,
+    args: Record<string, unknown>,
+    fileCount: number,
+    wait: ControlWaitOptions,
+    options?: BrowserCdpCallOptions,
+  ): Promise<{ url: string; site: string; origin: string }> {
+    return this.runCall(sessionId, 'browser_upload_file', args, wait, options, () =>
+      this.inspectUploadTarget(sessionId, args, fileCount),
+    )
+  }
+
+  private async runCall<T>(
+    sessionId: string,
+    tool: BrowserToolName,
+    args: Record<string, unknown>,
+    wait: ControlWaitOptions,
+    options: BrowserCdpCallOptions | undefined,
+    runner: () => Promise<T>,
+  ): Promise<T> {
     if (tool !== 'browser_navigate' && tool !== 'browser_tabs') {
       if (this.deps.prepareTab) {
         if (this.deps.tab(sessionId) === null) {
@@ -944,6 +985,7 @@ export class BrowserCdp {
       wait: callWait,
       controller: new AbortController(),
       abortedWith: null,
+      ...(options?.upload ? { upload: options.upload } : {}),
     }
     const abort = (err: ToolFailure): void => {
       if (ctx.abortedWith) return
@@ -984,7 +1026,7 @@ export class BrowserCdp {
           ctx.tabId = this.deps.tab(sessionId)
           this.pageOf(sessionId)
         }
-        return this.dispatch(sessionId, tool, args)
+        return runner()
       })
       // Suppress unhandled rejections if an abandoned CDP command settles after abort/timeout.
       void work.catch(() => {})
@@ -1078,6 +1120,8 @@ export class BrowserCdp {
         return this.scroll(sessionId, args)
       case 'browser_select_option':
         return this.select(sessionId, args)
+      case 'browser_upload_file':
+        return this.uploadFile(sessionId, args)
       case 'browser_take_screenshot':
         return this.screenshot(sessionId, args)
       case 'browser_wait_for':
@@ -1092,8 +1136,10 @@ export class BrowserCdp {
         return this.deps.tabs(sessionId, args)
       case 'browser_resize':
         return this.resize(sessionId, args)
+      case 'browser_targets':
+      case 'browser_select_target':
       case 'browser_ask_user':
-        throw new ToolFailure('invalid', 'browser_ask_user does not run as a page action.')
+        throw new ToolFailure('invalid', `${tool} does not run as a page action.`)
     }
   }
 
@@ -2048,6 +2094,292 @@ export class BrowserCdp {
       page,
       `Selected ${values.map((value) => JSON.stringify(value)).join(', ')} in ${describe(args, 'the element')}.`,
     )
+  }
+
+  private async inspectUploadTarget(
+    sessionId: string,
+    args: Record<string, unknown>,
+    fileCount: number,
+  ): Promise<{ url: string; site: string; origin: string }> {
+    const page = this.pageOf(sessionId)
+    const contents = this.contentsOf(sessionId)
+    const url = contents.getURL()
+    const site = siteOf(url)
+    const parsed = URL.parse(url)
+    if (!site || !parsed || (parsed.protocol !== 'http:' && parsed.protocol !== 'https:')) {
+      throw new ToolFailure('invalid', 'Open an http(s) page before uploading files.')
+    }
+    await this.resolveUploadElement(sessionId, page, args, fileCount)
+    return { url, site, origin: parsed.origin }
+  }
+
+  /**
+   * 通过 `ref` 或 CSS `selector` 定位目标 `<input type="file">` 控件（支持隐藏控件、开放 Shadow DOM、
+   * 同源 iframe 与关联 `<label>`），校验控件类型、可用性与 `multiple` 属性。
+   */
+  private async resolveUploadElement(
+    sessionId: string,
+    page: PageState,
+    args: Record<string, unknown>,
+    fileCount: number,
+  ): Promise<{ backendNodeId?: number; objectId?: string }> {
+    const hasRef = typeof args.ref === 'string' && args.ref.trim() !== ''
+    const selector = typeof args.selector === 'string' ? args.selector.trim() : ''
+    if (hasRef && selector !== '') {
+      throw new ToolFailure('invalid', 'Give ref or selector, not both.')
+    }
+    if (!hasRef && selector === '') {
+      throw new ToolFailure('invalid', 'Give ref or selector to locate the file input.')
+    }
+    const targetLabel = hasRef
+      ? describe(args, 'The element')
+      : describe(args, `selector ${JSON.stringify(selector)}`)
+
+    let backendNodeId: number | undefined
+    let objectId: string | undefined
+
+    if (hasRef) {
+      backendNodeId = this.resolveRef(page, String(args.ref))
+      const resolved = await this.send<{ object?: { objectId?: string } }>(
+        sessionId,
+        'DOM.resolveNode',
+        { backendNodeId },
+      )
+      objectId = resolved.object?.objectId
+      if (!objectId) {
+        throw new ToolFailure(
+          'stale_ref',
+          'That element is no longer on the page. Take a new snapshot.',
+        )
+      }
+    } else {
+      const evaluated = await this.send<{
+        result?: { type?: string; subtype?: string; value?: unknown; objectId?: string }
+        exceptionDetails?: { exception?: { description?: string }; text?: string }
+      }>(sessionId, 'Runtime.evaluate', {
+        expression: `(() => {
+          const sel = ${JSON.stringify(selector)};
+          try { document.querySelector(sel); } catch (e) { return 'INVALID_SELECTOR:' + (e && e.message ? e.message : String(e)); }
+          const find = (root, depth) => {
+            if (!root || depth > 4) return null;
+            let hit = null;
+            try { hit = root.querySelector(sel); } catch {}
+            if (hit) return hit;
+            const all = root.querySelectorAll ? root.querySelectorAll('*') : [];
+            for (let i = 0; i < all.length; i++) {
+              const node = all[i];
+              if (node.shadowRoot) {
+                const inside = find(node.shadowRoot, depth + 1);
+                if (inside) return inside;
+              }
+              if (node.tagName === 'IFRAME') {
+                try {
+                  if (node.contentDocument) {
+                    const inside = find(node.contentDocument, depth + 1);
+                    if (inside) return inside;
+                  }
+                } catch {}
+              }
+            }
+            return null;
+          };
+          const found = find(document, 0);
+          if (!found) return 'NOT_FOUND';
+          if (found.tagName === 'LABEL' && found.control && found.control.tagName === 'INPUT' && found.control.type === 'file') {
+            return found.control;
+          }
+          return found;
+        })()`,
+        returnByValue: false,
+      })
+      if (evaluated.exceptionDetails) {
+        const detail =
+          evaluated.exceptionDetails.exception?.description ??
+          evaluated.exceptionDetails.text ??
+          'Selector evaluation failed.'
+        throw new ToolFailure('invalid', `Could not evaluate selector "${selector}": ${detail}`)
+      }
+      const rawValue = evaluated.result?.value
+      if (typeof rawValue === 'string') {
+        if (rawValue.startsWith('INVALID_SELECTOR:')) {
+          throw new ToolFailure(
+            'invalid',
+            `Invalid CSS selector "${selector}": ${rawValue.slice('INVALID_SELECTOR:'.length).trim()}`,
+          )
+        }
+        if (rawValue === 'NOT_FOUND') {
+          throw new ToolFailure(
+            'invalid',
+            `No element matched selector "${selector}". Check the page or take a snapshot to locate the <input type="file"> element.`,
+          )
+        }
+      }
+      objectId = evaluated.result?.objectId
+      if (!objectId) {
+        throw new ToolFailure(
+          'invalid',
+          `No element matched selector "${selector}". Check the page or take a snapshot to locate the <input type="file"> element.`,
+        )
+      }
+    }
+
+    const inspect = await this.send<{
+      result?: {
+        value?: {
+          ok: boolean
+          viaLabel?: boolean
+          multiple?: boolean
+          disabled?: boolean
+          tag?: string
+          type?: string
+        }
+      }
+      exceptionDetails?: { exception?: { description?: string } }
+    }>(sessionId, 'Runtime.callFunctionOn', {
+      objectId,
+      functionDeclaration: `function () {
+        const isLabel = this.tagName === 'LABEL' && this.control
+        const el = isLabel ? this.control : this
+        const tag = el && el.tagName ? el.tagName.toLowerCase() : 'element'
+        const type = el && typeof el.type === 'string' ? el.type.toLowerCase() : ''
+        if (tag !== 'input' || type !== 'file') {
+          return { ok: false, tag, type }
+        }
+        return {
+          ok: true,
+          viaLabel: Boolean(isLabel && el !== this),
+          multiple: Boolean(el.multiple),
+          disabled: Boolean(el.disabled),
+        }
+      }`,
+      returnByValue: true,
+    })
+    if (inspect.exceptionDetails) {
+      throw new ToolFailure(
+        'invalid',
+        inspect.exceptionDetails.exception?.description ?? 'Could not inspect the target element.',
+      )
+    }
+    const info = inspect.result?.value
+    if (!info?.ok) {
+      const foundTag = info?.tag
+        ? `<${info.tag}${info.type ? ` type="${info.type}"` : ''}>`
+        : 'a non-input element'
+      throw new ToolFailure(
+        'invalid',
+        `${targetLabel} matched ${foundTag}, not a file input (<input type="file">). Pass the ref of a file input or a CSS selector such as "input[type=file]".`,
+      )
+    }
+    if (info.disabled) {
+      throw new ToolFailure('invalid', `${targetLabel} is disabled and cannot accept files.`)
+    }
+    if (fileCount > 1 && !info.multiple) {
+      throw new ToolFailure(
+        'invalid',
+        `${targetLabel} only accepts a single file (missing the "multiple" attribute). Upload one file at a time.`,
+      )
+    }
+
+    if (info.viaLabel) {
+      const control = await this.send<{ result?: { objectId?: string } }>(
+        sessionId,
+        'Runtime.callFunctionOn',
+        {
+          objectId,
+          functionDeclaration: 'function () { return this.control }',
+          returnByValue: false,
+        },
+      )
+      if (!control.result?.objectId) {
+        throw new ToolFailure(
+          'stale_ref',
+          'That file input is no longer on the page. Take a new snapshot.',
+        )
+      }
+      objectId = control.result.objectId
+      backendNodeId = undefined
+    }
+
+    if (backendNodeId === undefined && objectId) {
+      const described = await this.send<{ node?: { backendNodeId?: number } }>(
+        sessionId,
+        'DOM.describeNode',
+        { objectId },
+      ).catch(() => null)
+      if (typeof described?.node?.backendNodeId === 'number') {
+        backendNodeId = described.node.backendNodeId
+      }
+    }
+
+    return {
+      ...(backendNodeId !== undefined ? { backendNodeId } : {}),
+      ...(objectId !== undefined ? { objectId } : {}),
+    }
+  }
+
+  private async uploadFile(
+    sessionId: string,
+    args: Record<string, unknown>,
+  ): Promise<BrowserCallResult> {
+    const page = this.pageOf(sessionId)
+    const contents = this.contentsOf(sessionId)
+    const ctx = this.context.getStore()
+    const uploadCtx = ctx && ctx.sessionId === sessionId ? ctx.upload : undefined
+    let files: BrowserUploadFileInfo[]
+    if (uploadCtx) {
+      const parsed = URL.parse(contents.getURL())
+      const currentOrigin =
+        parsed && (parsed.protocol === 'http:' || parsed.protocol === 'https:')
+          ? parsed.origin
+          : null
+      if (!currentOrigin || currentOrigin !== uploadCtx.approvedOrigin) {
+        throw new ToolFailure(
+          'not_allowed',
+          'The page navigated to a different site while waiting for upload approval. Call browser_upload_file again to request approval for the new page.',
+        )
+      }
+      files = uploadCtx.files
+    } else {
+      const rawPaths = Array.isArray(args.paths)
+        ? args.paths.filter((p): p is string => typeof p === 'string' && p.trim() !== '')
+        : []
+      if (rawPaths.length === 0) {
+        throw new ToolFailure('invalid', 'paths must list at least one local file path.')
+      }
+      files = rawPaths.map((p) => ({ path: p, name: path.basename(p) || p, size: 0 }))
+    }
+
+    const target = await this.resolveUploadElement(sessionId, page, args, files.length)
+    this.deps.acted?.(
+      sessionId,
+      target.backendNodeId !== undefined
+        ? await this.centre(sessionId, target.backendNodeId)
+        : null,
+      false,
+    )
+    const filePaths = files.map((file) => file.path)
+    await this.send(
+      sessionId,
+      'DOM.setFileInputFiles',
+      target.backendNodeId !== undefined
+        ? { files: filePaths, backendNodeId: target.backendNodeId }
+        : { files: filePaths, objectId: target.objectId },
+    )
+    const what = describe(
+      args,
+      typeof args.selector === 'string' && args.selector.trim() !== ''
+        ? `selector ${JSON.stringify(args.selector.trim())}`
+        : 'the file input',
+    )
+    const settled = await this.afterAction(
+      sessionId,
+      page,
+      `Attached ${files.map((file) => JSON.stringify(file.name)).join(', ')} to ${what}.`,
+    )
+    return {
+      text: settled.text,
+      value: { ...settled.value, files },
+    }
   }
 
   private async screenshot(

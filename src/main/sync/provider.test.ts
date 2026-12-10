@@ -1,10 +1,17 @@
 import { describe, expect, it } from 'vitest'
 import type { Bot } from '@shared/bots'
+import {
+  CONFIG_SYNC_DOMAINS,
+  decodeSyncItemId,
+  encodeSyncItemId,
+  isValidSyncItemId,
+} from '@shared/config-sync'
 import type { MarketServer } from '@shared/marketplace'
 import type { InstalledKettuPlugin } from '@shared/plugins'
 import type { ModelProvider } from '@shared/providers'
 import type { Routine } from '@shared/routines'
 import type { ManagedSshServer } from '@shared/ssh-vault'
+import { portableProjectKeyForLabel } from '../../agent-host/sync-bridge'
 import {
   applyPortableSettings,
   assertNoSensitiveLeak,
@@ -728,5 +735,222 @@ describe('sync provider whitelist & sanitization', () => {
     expect(() =>
       assertSafeSecretsVaultItem({ kind: 'ssh_secret', nested: { masterKey: 'raw' } }),
     ).toThrow()
+  })
+
+  it('全 13 域导出的含冒号/斜杠/GitHub URL/Unicode/超长逻辑 itemId 经 encodeSyncItemId 后全部严格合法且载荷保留原始业务 ID', () => {
+    const githubSkillId = 'github:GaryLee271/agent-skills/skills/project-orchestration'
+    const longGithubPluginUrl = `https://github.com/KettuAI/${'super-long-plugin-repository-name-'.repeat(4)}demo`
+    const githubPlugin = makeSamplePlugin({
+      id: 'paaaaaaaaaaaa',
+      source: { kind: 'github', url: longGithubPluginUrl },
+      origin: longGithubPluginUrl,
+    })
+
+    const exported = exportPortableWorkspace(
+      {
+        settings: { general: { language: 'zh-CN' } },
+        themes: [{ id: 'nord', catalogVersion: '1.0.0' }],
+        skills: {
+          disabledBuiltinSkills: ['kettu-browser'],
+          refs: [
+            {
+              id: githubSkillId,
+              name: 'project-orchestration',
+              description: 'GitHub skill with slashes',
+              source: 'github',
+              origin:
+                'https://github.com/GaryLee271/agent-skills/tree/main/skills/project-orchestration',
+              version: '1.0.0',
+              agents: 'all',
+              on: true,
+            },
+          ],
+          custom: [
+            {
+              id: 'local:custom-中文..skill',
+              name: 'custom-cn',
+              description: 'Custom skill',
+              agents: 'all',
+              on: true,
+              files: [{ relativePath: 'SKILL.md', content: '# cn' }],
+            },
+          ],
+        },
+        mcp: {
+          kettuBuiltin: { off: [], disabledGroups: [], disabledTools: [] },
+          servers: [
+            {
+              id: 'io.example/remote:v2',
+              name: 'remote-v2',
+              title: 'Remote V2',
+              source: 'manual',
+              version: null,
+              on: true,
+              agents: 'all',
+              spec: {
+                type: 'http',
+                transport: 'streamable-http',
+                url: 'https://mcp.example.com/v2',
+                headers: [],
+              },
+            },
+          ],
+        },
+        workflows: [{ id: 'release..check 2', name: 'release', content: 'steps: []\n' }],
+        commandsRoles: [{ id: '部署 指南', kind: 'command', name: 'deploy', content: '# Deploy' }],
+        plugins: [makeSamplePlugin(), githubPlugin],
+        memories: [
+          {
+            kind: 'memory',
+            layer: 'project',
+            id: 'note-1',
+            projectKey: 'org/中文项目',
+            title: 'Note',
+            description: 'Desc',
+            body: 'Body',
+            source: { agentId: null, sessionId: null },
+            updatedAt: 1_700_000_000_000,
+          },
+        ],
+        secretsVault: {
+          pluginSecrets: {
+            [`github:${longGithubPluginUrl}`]: { token: 'secret-val' },
+          },
+          ownRelayKey: 'relay-key-123',
+        },
+        hostsNetwork: {
+          relayPrefs: { ownRelayEnabled: true },
+          hostAliases: [{ hostId: 'host:1/a', displayName: 'Dev Box' }],
+        },
+        tasksBoard: [
+          {
+            kind: 'project_meta',
+            key: 'github.com/KettuAI/Kettu',
+            name: 'Kettu',
+            pinnedAt: 1_700_000_000_000,
+          },
+        ],
+      },
+      {
+        optionalDomains: {
+          botPersonas: true,
+          routines: true,
+          sshBookmarks: true,
+          modelProviders: true,
+        },
+      },
+    )
+
+    // 校验所有集合域导出的每一个键编码后均满足云端/中继校验契约
+    for (const domain of CONFIG_SYNC_DOMAINS) {
+      if (domain === 'settings') continue
+      for (const logicalId of Object.keys(exported[domain])) {
+        const wireId = encodeSyncItemId(logicalId)
+        expect(isValidSyncItemId(wireId)).toBe(true)
+        expect(encodeSyncItemId(wireId)).toBe(wireId)
+      }
+    }
+
+    // GitHub Skill（含冒号与多层斜杠）可逆编码且载荷保留完整原始业务 id
+    const ghSkillKey = `ref:${githubSkillId}`
+    const ghSkillWire = encodeSyncItemId(ghSkillKey)
+    expect(isValidSyncItemId(ghSkillWire)).toBe(true)
+    expect(decodeSyncItemId(ghSkillWire)).toBe(ghSkillKey)
+    const ghSkillPayload = exported.skills[ghSkillKey]
+    expect(ghSkillPayload?.kind === 'ref' ? ghSkillPayload.id : null).toBe(githubSkillId)
+
+    // 超 128 字符 GitHub URL 插件走哈希截断，同时载荷保留完整 URL 与业务 id
+    const longPluginKey = `github:${longGithubPluginUrl}`
+    const longPluginWire = encodeSyncItemId(longPluginKey)
+    expect(isValidSyncItemId(longPluginWire)).toBe(true)
+    expect(longPluginWire.length).toBeLessThanOrEqual(128)
+    expect(exported.plugins[longPluginKey]?.id).toBe(longPluginKey)
+    expect(exported.plugins[longPluginKey]?.source).toEqual({
+      kind: 'github',
+      url: longGithubPluginUrl,
+    })
+
+    // 已有纯安全短键原样透传
+    expect(encodeSyncItemId('_builtin-disabled')).toBe('_builtin-disabled')
+    expect(encodeSyncItemId('_kettu-builtin')).toBe('_kettu-builtin')
+    expect(encodeSyncItemId('nord')).toBe('nord')
+  })
+
+  it('中文/日文/韩文/混合前缀与含空格项目的 memory 和 tasks-board 导出无撞 Key 覆盖、载荷保留原始名称且可逆编码（#4913）', () => {
+    const projectFixtures = [
+      { folderName: '个人项目', projectName: '我的个人笔记' },
+      { folderName: '工作项目', projectName: '工作项目' },
+      { folderName: 'mes看板', projectName: 'MES 看板' },
+      { folderName: 'mes后端', projectName: 'MES 后端' },
+      { folderName: 'My Project', projectName: 'My Project' },
+      { folderName: '日本語プロジェクト', projectName: '日本語プロジェクト' },
+      { folderName: '개인프로젝트', projectName: '개인프로젝트' },
+      { folderName: 'Kettu', projectName: 'Kettu' },
+    ]
+
+    const exported = exportPortableWorkspace({
+      memories: projectFixtures.map((proj, index) => ({
+        kind: 'memory',
+        layer: 'project',
+        id: 'shared-entry-id',
+        projectKey: portableProjectKeyForLabel(proj.folderName),
+        projectName: proj.projectName,
+        folderName: proj.folderName,
+        title: `Title ${index}`,
+        description: `Desc ${index}`,
+        body: `Body for ${proj.folderName}`,
+        source: { agentId: null, sessionId: null },
+        updatedAt: 1_700_000_000_000 + index,
+      })),
+      tasksBoard: projectFixtures.map((proj, index) => ({
+        kind: 'project_meta',
+        key: portableProjectKeyForLabel(proj.folderName),
+        name: proj.projectName,
+        folderName: proj.folderName,
+        pinnedAt: 1_700_000_000_000 + index,
+      })),
+    })
+
+    // 所有项目的同 ID 记忆与项目元数据全部独立导出，零碰撞、零覆盖
+    expect(Object.keys(exported.memory)).toHaveLength(projectFixtures.length)
+    expect(Object.keys(exported['tasks-board'])).toHaveLength(projectFixtures.length)
+
+    // 既有纯 ASCII 目录保持旧键兼容
+    expect(exported['tasks-board']['project:kettu']).toMatchObject({
+      kind: 'project_meta',
+      key: 'kettu',
+      name: 'Kettu',
+      folderName: 'Kettu',
+    })
+    expect(exported.memory['project:kettu:shared-entry-id']).toMatchObject({
+      projectKey: 'kettu',
+      projectName: 'Kettu',
+      folderName: 'Kettu',
+    })
+
+    // 校验所有导出的逻辑键经 PR #4933 encodeSyncItemId 后全部严格合法且无损可逆解码，载荷保留原始 folderName / projectName
+    for (const proj of projectFixtures) {
+      const key = portableProjectKeyForLabel(proj.folderName)
+      const memLogical = `project:${key}:shared-entry-id`
+      const metaLogical = `project:${key}`
+
+      expect(exported.memory[memLogical]).toMatchObject({
+        projectKey: key,
+        projectName: proj.projectName,
+        folderName: proj.folderName,
+      })
+      expect(exported['tasks-board'][metaLogical]).toMatchObject({
+        key,
+        name: proj.projectName,
+        folderName: proj.folderName,
+      })
+
+      const memWire = encodeSyncItemId(memLogical)
+      const metaWire = encodeSyncItemId(metaLogical)
+      expect(isValidSyncItemId(memWire)).toBe(true)
+      expect(isValidSyncItemId(metaWire)).toBe(true)
+      expect(decodeSyncItemId(memWire)).toBe(memLogical)
+      expect(decodeSyncItemId(metaWire)).toBe(metaLogical)
+    }
   })
 })

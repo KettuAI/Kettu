@@ -17,6 +17,8 @@ import {
   subagentDisplayLabel,
 } from '@shared/plan-subagents'
 import type { PlanEntry, PlanItem, SessionStatus } from '@shared/thread'
+import { AgentColorDot } from '@renderer/components/agents/agent-mark'
+import { useAgentDot } from '@renderer/components/agents/use-agent-dot'
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '@renderer/components/ui/hover-card'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
 import { usePhoneWindow } from '@renderer/features/shell/narrow'
@@ -733,7 +735,9 @@ function SubagentStepRow({
   const status = familyMemberStatus(child, false)
   const tone = subagentTone(status)
   const label = subagentDisplayLabel(child, fallbackSubagent, sessionTitle(child))
-  const childAgent = agentName(child.agentId, hostOfSession(child))
+  const childHostId = hostOfSession(child)
+  const childAgent = agentName(child.agentId, childHostId)
+  const childDot = useAgentDot(child.agentId, childHostId)
   const showAgent = parentAgentId !== null && child.agentId !== parentAgentId && childAgent !== ''
 
   const statusText = t(`planChip.subagentStatus.${tone}`)
@@ -779,7 +783,16 @@ function SubagentStepRow({
         </span>
         <span className="ks-plan-subrow__title" dir="auto">
           {label}
-          {showAgent && <span className="ks-plan-subrow__agent"> ({childAgent})</span>}
+          {showAgent && (
+            <span className="ks-plan-subrow__agent">
+              {' '}
+              (
+              {childDot && (
+                <AgentColorDot color={childDot} size={5} className="mr-1 align-middle" />
+              )}
+              {childAgent})
+            </span>
+          )}
         </span>
         <span className="ks-plan-subrow__state tabular" data-tone={tone}>
           <span>{stateText}</span>

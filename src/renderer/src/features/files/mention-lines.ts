@@ -118,9 +118,11 @@ export function resolveComposerTarget(
   )
   if (!paneId) return null
   if (isNewSessionPanel(panel)) {
+    const pane = findPane(snapshot.layout, paneId)
+    const parentId = pane?.view.kind === 'new' ? (pane.view.parentId ?? null) : null
     return snapshot.hostAway
       ? null
-      : { draft: newSessionDraftId({ projectPath: newSessionPanelPath(panel) }), paneId }
+      : { draft: newSessionDraftId({ projectPath: newSessionPanelPath(panel), parentId }), paneId }
   }
   const sessionId = panelSession(panel)
   if (!sessionId) return null

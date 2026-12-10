@@ -376,6 +376,11 @@ export class Hosts {
     (answer: PluginSyncBackendAnswer) => void
   >()
   private nextSyncBackendId = 1
+  private readonly rebuildSearchRequests = new Map<
+    number,
+    (result: { ok: boolean; error?: string }) => void
+  >()
+  private nextRebuildSearchId = 1
   private readonly ownRelayCaps = new OwnRelayCapabilities()
 
   constructor(private readonly options: HostsOptions) {
@@ -843,6 +848,32 @@ export class Hosts {
   /** 返回当前已启用插件声明的第三方同步后端列表副本。 */
   listPluginSyncBackends(): PluginSyncBackendInfo[] {
     return this.pluginSyncBackends.map((item) => ({ ...item }))
+  }
+
+  /** Asks agent-host to rebuild and compact search.db online without modifying threads.db. */
+  rebuildSearchIndex(timeoutMs = 120_000): Promise<void> {
+    if (this.agent.state !== 'ready') {
+      return Promise.reject(new Error('Agent host is not ready'))
+    }
+    const requestId = this.nextRebuildSearchId++
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.rebuildSearchRequests.delete(requestId)
+        reject(new Error(`Search index rebuild timed out after ${timeoutMs} ms`))
+      }, timeoutMs)
+      this.rebuildSearchRequests.set(requestId, (result) => {
+        clearTimeout(timer)
+        if (result.ok) resolve()
+        else reject(new Error(result.error ?? 'Failed to rebuild search index'))
+      })
+      if (!this.agent.post({ type: 'host:storage-rebuild-search-request', requestId })) {
+        this.rebuildSearchRequests.get(requestId)?.({
+          ok: false,
+          error: 'Agent host is not ready',
+        })
+        this.rebuildSearchRequests.delete(requestId)
+      }
+    })
   }
 
   /** 经 agent-host 调用指定第三方同步后端插件的 `sync.*` 事件处理器。 */
@@ -2550,6 +2581,14 @@ export class Hosts {
         }
         break
       }
+      case 'host:storage-rebuild-search': {
+        const resolve = this.rebuildSearchRequests.get(message.requestId)
+        if (resolve) {
+          this.rebuildSearchRequests.delete(message.requestId)
+          resolve({ ok: message.ok, ...(message.error ? { error: message.error } : {}) })
+        }
+        break
+      }
       default:
         log.warn(`Ignored unknown message "${(message as { type: string }).type}"`)
     }
@@ -2576,6 +2615,10 @@ export class Hosts {
       answer({ ok: false, code: 'unavailable', message: 'Agent host exited' })
     }
     this.syncBackendRequests.clear()
+    for (const answer of [...this.rebuildSearchRequests.values()]) {
+      answer({ ok: false, error: 'Agent host exited' })
+    }
+    this.rebuildSearchRequests.clear()
     if (this.pluginSyncBackends.length > 0) {
       this.pluginSyncBackends = []
       this.options.pluginSyncBackendsChanged?.()

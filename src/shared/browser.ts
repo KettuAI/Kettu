@@ -3,6 +3,39 @@ import type { ActiveControl, SurfaceControl } from './control'
 /** The partition every page in the side panel's browser uses, shared by all sessions. */
 export const BROWSER_PARTITION = 'persist:kettu-browser'
 
+/** Prefix identifying a New session draft browser context before the first message creates a session. */
+export const DRAFT_BROWSER_PREFIX = 'new-session:'
+
+/** Maximum character length for a draft browser context key (`new-session:<projectPath>`). */
+export const DRAFT_BROWSER_SESSION_MAX_CHARS = 4_096
+
+/** Whether `id` names a draft New session browser context rather than a persisted session. */
+export function isDraftBrowserSession(id: string): boolean {
+  return id.startsWith(DRAFT_BROWSER_PREFIX) && id.length > DRAFT_BROWSER_PREFIX.length
+}
+
+/**
+ * Reconciles active draft browser context keys against previously tracked ones, returning the
+ * sorted active list and any stale draft keys that left draft mode and must be closed/reclaimed.
+ */
+export function reconcileDraftBrowserSessions(
+  trackedDrafts: Iterable<string>,
+  nextActiveDrafts: Iterable<string>,
+): { active: string[]; stale: string[] } {
+  const activeSet = new Set<string>()
+  for (const id of nextActiveDrafts) {
+    if (isDraftBrowserSession(id)) activeSet.add(id)
+  }
+  const staleSet = new Set<string>()
+  for (const id of trackedDrafts) {
+    if (isDraftBrowserSession(id) && !activeSet.has(id)) staleSet.add(id)
+  }
+  return {
+    active: [...activeSet].sort(),
+    stale: [...staleSet].sort(),
+  }
+}
+
 /** Where the page sits in the window, in device-independent pixels. */
 export interface BrowserBounds {
   x: number
@@ -687,6 +720,8 @@ export function activeBrowserControl(state: BrowserState | undefined): ActiveCon
 
 /** The browser tools the `kettu` MCP server offers, which main runs on the page. */
 export const BROWSER_TOOL_NAMES = [
+  'browser_targets',
+  'browser_select_target',
   'browser_navigate',
   'browser_navigate_back',
   'browser_reload',
@@ -696,6 +731,7 @@ export const BROWSER_TOOL_NAMES = [
   'browser_press_key',
   'browser_scroll',
   'browser_select_option',
+  'browser_upload_file',
   'browser_take_screenshot',
   'browser_wait_for',
   'browser_console_messages',
@@ -739,12 +775,47 @@ export const BROWSER_NO_WINDOW =
   '(for example, during a background Routine run or while all desktop windows are closed). ' +
   'Continue without the browser, or ask the user to open a Kettu desktop window and check the page.'
 
+/** 单次 `browser_upload_file` 允许上传的最大本地文件数。 */
+export const MAX_UPLOAD_FILES = 20
+
+/** 单个本地上传文件路径的最大字符数。 */
+export const MAX_UPLOAD_PATH_CHARS = 4_096
+
+/** `browser_upload_file` CSS 选择器的最大字符数。 */
+export const MAX_UPLOAD_SELECTOR_CHARS = 500
+
+/** 经本机校验后的单个待上传文件元数据，用于安全审批卡展示与结构化返回。 */
+export interface BrowserUploadFileInfo {
+  /** 规范化后的本机绝对路径（已解析符号链接真实目标）。 */
+  path: string
+  /** 文件名（basename）。 */
+  name: string
+  /** 文件大小（字节）。 */
+  size: number
+}
+
+/** 待用户确认的浏览器本地文件上传审批载荷。 */
+export interface BrowserUploadApprovalRequest {
+  /** 单次上传审批唯一标识（单次有效，不跨调用复用）。 */
+  id: string
+  /** 目标页面站点域名（如 `gemini.google.com` 或 `localhost:3000`）。 */
+  site: string
+  /** 目标页面完整 URL。 */
+  url: string
+  /** 经本机存在性、非目录、可读性与路径安全校验后的文件清单。 */
+  files: BrowserUploadFileInfo[]
+}
+
 /** A refused browser call, whose message says what to do next. */
 export interface BrowserToolError {
   code: BrowserToolErrorCode
   message: string
   /** With `needs_allow`, the user's tab the call would act on. */
   tab?: { id: string; title: string }
+  /** 携带 `needs_allow` 时，待用户确认切换的外部浏览器目标（Profile）信息。 */
+  target?: { id: string; name: string }
+  /** 携带 `needs_allow` 时，待用户确认上传的本机文件与目标站点清单。 */
+  upload?: BrowserUploadApprovalRequest
 }
 
 /** What main answers for a browser call: the tool's result, or its error. */
@@ -769,6 +840,12 @@ export interface BrowserCallRequest {
   projectPath: string
   /** A tab of the user's they just allowed the agent, which the call may then act on. */
   allowTab?: string
+  /** 用户刚刚批准本会话切换到的外部浏览器目标 ID（扩展 instanceId 或 'autoconnect'）。 */
+  allowTarget?: string
+  /** 用户刚刚批准的单次本地文件上传审批令牌（仅匹配同一审批请求，不跨调用复用）。 */
+  allowUpload?: string
+  /** 是否为隔离 Bot 工作会话（强制锁定内置浏览器，禁止切换或操控外部桌面浏览器）。 */
+  isolated?: boolean
 }
 
 /** A dev server on the agent's own host, which another computer's page reaches through a forward. */
@@ -1030,6 +1107,34 @@ export interface ExternalExtensionInstance {
   extensionId: string
   activeTabs: number
   isDefault: boolean
+}
+
+/** 当前会话实际绑定的浏览器目标摘要（供 `browser_targets` 与 `browser_select_target` 返回）。 */
+export interface BrowserCurrentTarget {
+  id: string | null
+  engine: SessionBrowserEngine
+  name: string
+  profileName: string | null
+  browserId: ExternalExtensionBrowserId | null
+  browserName: string | null
+  mode: SessionBrowserEngine
+  online: boolean
+}
+
+/** 单个已连接（或已发现直连端口）的外部浏览器目标 / Profile 运行态信息。 */
+export interface ExternalBrowserTargetInfo {
+  id: string
+  name: string
+  profileName: string | null
+  browserId: ExternalExtensionBrowserId | null
+  browserName: string
+  browserVersion: string | null
+  mode: 'extension' | 'autoconnect'
+  extensionVersion: string | null
+  online: boolean
+  isDefault: boolean
+  activeTabs: number
+  current: boolean
 }
 
 /** 判断活跃扩展实例是否对应指定已安装浏览器：优先用结构化 `browserId`，缺失时回退名称推断。 */

@@ -130,11 +130,12 @@ export class WebSettings {
    * browser's part, so a refused change leaves nothing half done.
    */
   async update(patch: SettingsPatch): Promise<SettingsFile> {
-    const readOnly = readOnlyHostKeys(patch as Record<string, unknown>)
+    const webRemoteAdmin = this.host?.remote?.webRemoteAdmin === true
+    const readOnly = readOnlyHostKeys(patch as Record<string, unknown>, { webRemoteAdmin })
     if (readOnly.length > 0) {
       throw new Error(`Only the host itself can change these settings: ${readOnly.join(', ')}`)
     }
-    const { host, client } = splitSettingsPatch(patch)
+    const { host, client } = splitSettingsPatch(patch, { webRemoteAdmin })
     if (host) {
       if (!this.link) throw new Error('This page is not connected to the host')
       this.host = (await this.link.request('settings.update', { patch: host })) as HostSettingsPart

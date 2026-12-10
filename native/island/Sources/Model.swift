@@ -94,7 +94,11 @@ final class IslandModel: ObservableObject {
   var pointerInside = false
   /// A request popped before main's view had it; the island opens to it once it has.
   private var requestPop: (pop: Pop, timer: Timer)?
+  /// 模式切换前同步通知窗口控制器，确保展开动画开始前 NSPanel 已扩大到位。
+  var onWillModeChange: ((Mode) -> Void)?
   var onModeChange: ((Mode) -> Void)?
+  /// 收起态左右翼测量宽度更新后通知窗口控制器同步调整紧凑窗口宽度。
+  var onLayoutChange: (() -> Void)?
   var onAnnounce: ((String) -> Void)?
 
   private var pops: [Pop] = []
@@ -182,6 +186,7 @@ final class IslandModel: ObservableObject {
   func setPart(_ name: String, _ width: CGFloat) {
     guard abs((parts[name] ?? -1) - width) > 0.5 else { return }
     parts[name] = width
+    onLayoutChange?()
   }
 
   func status(of row: IslandRow) -> String { store.status(of: row, now: now) }
@@ -626,6 +631,7 @@ final class IslandModel: ObservableObject {
   /// in that flush and never draw the new one.
   private func setMode(_ next: Mode) {
     guard next != mode else { return }
+    onWillModeChange?(next)
     mode = next
     onModeChange?(next)
   }

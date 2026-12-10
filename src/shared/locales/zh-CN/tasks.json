@@ -165,6 +165,25 @@
     "reopenRound": "重开此轮次",
     "switchModel": "切换模型…"
   },
+  "circuitBreaker": {
+    "roundsTitle": "已触达全局轮数熔断上限",
+    "durationTitle": "已触达全局时长熔断上限",
+    "roundsBody": "已完成 {{rounds}}/{{limit}} 轮步骤。任务已优雅暂停转「等你处理」，可加轮继续或终止任务。",
+    "durationBody": "持续运行已达 {{elapsed}}（上限 {{limit}} 分钟）。任务已优雅暂停转「等你处理」，可加时继续或终止任务。",
+    "limitsMeta": "当前熔断上限：{{summary}}",
+    "addRoundsLabel": "追加轮数",
+    "addMinutesLabel": "追加分钟",
+    "extendRounds": "加 {{count}} 轮并继续",
+    "extendDuration": "加时 {{count}} 分钟并继续",
+    "removeLimit": "不限上限继续",
+    "cancelTask": "终止任务",
+    "notePlaceholder": "给续跑步骤的补充说明（可选）",
+    "badgeLabel": "全局熔断",
+    "roundsShort": "{{count}} 轮",
+    "durationShort": "{{count}} 分钟",
+    "unlimited": "不限",
+    "pausedBadge": "已熔断暂停"
+  },
   "merge": {
     "title": "结束时需求的分支没能合并",
     "body_one": "{{count}} 个文件有冲突。在需求的工作树里解决后重试。",
@@ -183,7 +202,7 @@
     "notYet": "已固定，但 {{agent}} 现在还接不了这一步。",
     "host": "主机",
     "thisComputer": "这台电脑",
-    "customModelPlaceholder": "或手填自定义模型 ID（如 xingchiapi/gpt-6.1-sol）…",
+    "customModelPlaceholder": "或手填自定义模型 ID…",
     "saveCustom": "保存到常用自定义模型"
   },
   "flow": {
@@ -305,6 +324,12 @@
     "globalLimitDesc": "单条退回分支未单独设置时跟随此上限",
     "globalLimitDecrease": "减少退回上限",
     "globalLimitIncrease": "增加退回上限",
+    "circuitBreakerTitle": "全局防跑飞熔断（可选）",
+    "circuitBreakerDesc": "总轮数或总时长触达上限时暂停转「等你处理」，支持人工加时继续；留空即不限。",
+    "circuitBreakerUnlimited": "不限",
+    "circuitBreakerMaxRounds": "最大总轮数",
+    "circuitBreakerMaxDuration": "最大总时长（分钟）",
+    "circuitBreakerPlaceholder": "不限",
     "addStep": "普通步骤",
     "addStepShort": "步骤",
     "addHuman": "人工决策",

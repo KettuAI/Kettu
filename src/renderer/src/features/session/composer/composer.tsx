@@ -112,6 +112,13 @@ import { RewoundHeader } from './rewound-header'
 import { dialStops, type SelectOption } from './levels'
 import { shownChoice } from './model-list'
 import { ModelMenu, type ProviderModelSelection } from './model-menu'
+import {
+  buildRunningPendingProviderNotice,
+  decideProviderSelection,
+  resolveEffectiveProvider,
+  runningHandoffToastKeys,
+  type ProviderHandoffReason,
+} from '@shared/provider-switch-policy'
 import { nextChoice } from './modes'
 import { HeldStrip } from './held-strip'
 import { OutOfCreditStrip } from './out-of-credit-strip'
@@ -271,12 +278,23 @@ export function Composer({
   const hasTurns = useThreadsStore((s) => (s.replicas[sessionId]?.state?.order.length ?? 0) > 0)
   const [providerSessionKey, setProviderSessionKey] = useState(sessionId)
   const [providerSwitch, setProviderSwitch] = useState<PendingProviderSwitch | null>(null)
+  const [optimisticProvider, setOptimisticProvider] = useState<
+    SessionProviderView | null | undefined
+  >(undefined)
+  const [dismissedPendingNoticeKey, setDismissedPendingNoticeKey] = useState<string | null>(null)
   const [providerDown, setProviderDown] = useState<ProviderDownNoticeState | null>(null)
   const [downDismissedKey, setDownDismissedKey] = useState<string | null>(null)
   const [retryingDown, setRetryingDown] = useState(false)
+  const providerReqSeq = useRef(0)
+  useEffect(() => {
+    // 切换会话时递增请求序号，使旧会话在途的服务商切换回包自然失效。
+    providerReqSeq.current += 1
+  }, [sessionId])
   if (providerSessionKey !== sessionId) {
     setProviderSessionKey(sessionId)
     setProviderSwitch(null)
+    setOptimisticProvider(undefined)
+    setDismissedPendingNoticeKey(null)
     setProviderDown(null)
     setDownDismissedKey(null)
   }
@@ -285,15 +303,15 @@ export function Composer({
     agentProviderConfig.bindings.some((b) => hostProviders.some((p) => p.id === b.providerId))
   const providerNameOf = (providerId: string): string =>
     hostProviders.find((p) => p.id === providerId)?.name ?? providerId
-  const effectiveProvider: SessionProviderView | null = providerSwitch
-    ? providerSwitch.target.kind === 'provider'
-      ? {
-          providerId: providerSwitch.target.providerId,
-          protocol: providerSwitch.target.protocol,
-          model: providerSwitch.targetModel,
-        }
-      : null
-    : (session.provider ?? null)
+  const providerModelNameOf = (providerId: string, modelId: string): string =>
+    hostProviders.find((p) => p.id === providerId)?.models.find((m) => m.id === modelId)?.name ??
+    modelId
+  const effectiveProvider: SessionProviderView | null = resolveEffectiveProvider({
+    optimistic: optimisticProvider,
+    pendingProvider: session.pendingProvider,
+    localSwitch: providerSwitch,
+    sessionProvider: session.provider,
+  })
   const outOfCredit = useOutOfCredit(sessionId)
   const rejected = useThreadsStore((s) => endedOnRejection(s.replicas[sessionId]?.state))
   const asked = useThreadsStore((s) => awaitsAnswer(s.replicas[sessionId]?.state))
@@ -704,6 +722,21 @@ export function Composer({
     return true
   }
 
+  const turnBusy = activeRunning || waitingBackground
+  const hasPendingModelSwitch = Boolean(
+    model?.pending || session.pendingProvider || optimisticProvider !== undefined,
+  )
+  const effectiveSteerDefault = steerDefault && !hasPendingModelSwitch
+
+  const showBlockedHandoffToast = (reason: ProviderHandoffReason, targetLabel: string): void => {
+    const keys = runningHandoffToastKeys(reason)
+    toast(t(keys.titleKey), undefined, {
+      tone: 'warning',
+      description: t(keys.bodyKey, { target: targetLabel }),
+      duration: 6000,
+    })
+  }
+
   // Both go through the host's queue, which sends at once when the session is free; a message
   // with a selected delegation recipient spawns a child session directly; a message that hands the
   // session to another agent goes as that agent's first turn.
@@ -716,9 +749,21 @@ export function Composer({
     if (askBeside()) return
     if (handoffToBot()) return
     if (pending && now.canSend) handOver()
-    else if (providerSwitch?.mode === 'handoff' && now.canSend) providerHandoffNow()
-    else if (now.canSend || now.canQueue) {
-      queue(now.canQueue && !waitingBackground && steerDefault, now.canSend || waitingBackground)
+    else if (providerSwitch?.mode === 'handoff') {
+      if (now.canSend) {
+        providerHandoffNow()
+      } else {
+        // 空闲态暂存的交接若在发送瞬间遇到会话进入运行中，明确提示拦截而非静默排进旧会话。
+        const targetLabel = providerSwitch.targetModel
+          ? `${providerSwitch.targetProviderName} · ${providerSwitch.targetModel}`
+          : providerSwitch.targetProviderName
+        showBlockedHandoffToast(providerSwitch.reason ?? 'official-boundary', targetLabel)
+      }
+    } else if (now.canSend || now.canQueue) {
+      queue(
+        now.canQueue && !waitingBackground && effectiveSteerDefault,
+        now.canSend || waitingBackground,
+      )
     }
   }
   const blockedEnter = useBlockedEnter({
@@ -923,9 +968,54 @@ export function Composer({
         ? agent.account.label
         : t('providers.officialGroup')
     const targetProviderName = selection.provider ? selection.provider.name : officialLabel
+    const targetLabel = selection.modelName
+      ? `${targetProviderName} · ${selection.modelName}`
+      : targetProviderName
 
-    if (selection.mode.kind === 'in-place') {
+    const decision = decideProviderSelection({
+      turnBusy,
+      sessionProvider: currentView,
+      nextProvider: nextView,
+      mode: selection.mode,
+    })
+
+    if (decision.action === 'block-handoff') {
+      showBlockedHandoffToast(decision.reason, targetLabel)
+      return
+    }
+
+    if (decision.action === 'cancel-pending' || decision.action === 'queue-provider') {
+      const reqSeq = ++providerReqSeq.current
+      const sameProtocol = decision.action === 'queue-provider' ? decision.sameProtocol : false
       setProviderSwitch(null)
+      setDismissedPendingNoticeKey(null)
+      setOptimisticProvider(nextView)
+      void host('sessions.setProvider', {
+        sessionId,
+        provider: nextView,
+        sameProtocol,
+      })
+        .then(() => {
+          if (nextView === null && model && selection.modelId) {
+            return set(model.id, selection.modelId)
+          }
+          return true
+        })
+        .catch((e: unknown) => {
+          const msg = errorMessage(e)
+          setConfigError(msg)
+          toast(msg, undefined, { tone: 'warning', duration: 6000 })
+        })
+        .finally(() => {
+          if (providerReqSeq.current === reqSeq) setOptimisticProvider(undefined)
+        })
+      return
+    }
+
+    if (decision.action === 'apply-in-place') {
+      const reqSeq = ++providerReqSeq.current
+      setProviderSwitch(null)
+      setOptimisticProvider(nextView)
       void host('sessions.setProvider', {
         sessionId,
         provider: nextView,
@@ -938,10 +1028,14 @@ export function Composer({
           return true
         })
         .catch((e: unknown) => setConfigError(errorMessage(e)))
+        .finally(() => {
+          if (providerReqSeq.current === reqSeq) setOptimisticProvider(undefined)
+        })
       return
     }
 
-    if (selection.mode.kind === 'same-protocol') {
+    if (decision.action === 'apply-same-protocol') {
+      const reqSeq = ++providerReqSeq.current
       const nextNotice: PendingProviderSwitch = {
         target,
         targetProviderName,
@@ -951,14 +1045,25 @@ export function Composer({
         previousModelValue,
       }
       setProviderSwitch(nextNotice)
+      setOptimisticProvider(nextView)
       void host('sessions.setProvider', {
         sessionId,
         provider: nextView,
         sameProtocol: true,
-      }).catch((e: unknown) => {
-        setProviderSwitch(null)
-        setConfigError(errorMessage(e))
       })
+        .then(() => {
+          if (nextView === null && model && selection.modelId) {
+            return set(model.id, selection.modelId)
+          }
+          return true
+        })
+        .catch((e: unknown) => {
+          if (providerReqSeq.current === reqSeq) setProviderSwitch(null)
+          setConfigError(errorMessage(e))
+        })
+        .finally(() => {
+          if (providerReqSeq.current === reqSeq) setOptimisticProvider(undefined)
+        })
       return
     }
 
@@ -967,13 +1072,36 @@ export function Composer({
       targetProviderName,
       targetModel: nextView ? nextView.model : selection.modelName,
       mode: 'handoff',
-      reason: selection.mode.reason,
+      reason: decision.reason,
       previousTarget,
       previousModelValue,
     })
   }
 
   const handleUndoProviderSwitch = (): void => {
+    if (session.pendingProvider) {
+      const reqSeq = ++providerReqSeq.current
+      const prevView = session.provider ?? null
+      setProviderSwitch(null)
+      setDismissedPendingNoticeKey(null)
+      setOptimisticProvider(prevView)
+      void host('sessions.setProvider', {
+        sessionId,
+        provider: prevView,
+        sameProtocol: false,
+      })
+        .then(() => {
+          if (prevView === null && model?.pending) {
+            return set(model.id, String(model.value))
+          }
+          return true
+        })
+        .catch((e: unknown) => setConfigError(errorMessage(e)))
+        .finally(() => {
+          if (providerReqSeq.current === reqSeq) setOptimisticProvider(undefined)
+        })
+      return
+    }
     const current = providerSwitch
     if (!current) return
     setProviderSwitch(null)
@@ -1060,7 +1188,8 @@ export function Composer({
       .then(({ itemId }) => {
         removeComments(sessionId, commentIds)
         releaseSuggestion?.(false)
-        if (providerSwitch?.mode === 'same-protocol') setProviderSwitch(null)
+        // 仅在消息立即发送而非排队等待时清掉空闲同协议提示，避免运行中排队发送冲掉预约展示。
+        if (!itemId && providerSwitch?.mode === 'same-protocol') setProviderSwitch(null)
         setProviderDown(null)
         // It waits in the queue after all, which shows it there.
         if (itemId) unshow?.()
@@ -1200,6 +1329,7 @@ export function Composer({
         state?.popoverOpen ||
         box.artifactPickerOpen ||
         box.delegatePickerOpen ||
+        box.remoteFolderPickerOpen ||
         choosingAgent ||
         modelMenuOpen ||
         crossHostOpen,
@@ -1231,7 +1361,14 @@ export function Composer({
     }
     if (activeRunning && steering && secondary) {
       event.preventDefault()
-      if (now.canQueue) queue(!steerDefault)
+      if (providerSwitch?.mode === 'handoff') {
+        const targetLabel = providerSwitch.targetModel
+          ? `${providerSwitch.targetProviderName} · ${providerSwitch.targetModel}`
+          : providerSwitch.targetProviderName
+        showBlockedHandoffToast(providerSwitch.reason ?? 'official-boundary', targetLabel)
+        return
+      }
+      if (now.canQueue) queue(!effectiveSteerDefault && !hasPendingModelSwitch)
       return
     }
     if (!primary && !secondary) return
@@ -1354,15 +1491,29 @@ export function Composer({
     <StopButton onStop={cancel} />
   ) : activeRunning && canQueue ? (
     <QueueButton
-      steering={steering}
-      steerDefault={steerDefault}
+      steering={steering && !hasPendingModelSwitch}
+      steerDefault={effectiveSteerDefault}
       queueKey={queueKey}
       steerKey={steerKey}
       onQueue={() => {
+        if (providerSwitch?.mode === 'handoff') {
+          const targetLabel = providerSwitch.targetModel
+            ? `${providerSwitch.targetProviderName} · ${providerSwitch.targetModel}`
+            : providerSwitch.targetProviderName
+          showBlockedHandoffToast(providerSwitch.reason ?? 'official-boundary', targetLabel)
+          return
+        }
         if (!openSwarmBoardLocally()) queue(false)
       }}
       onSteer={() => {
-        if (!openSwarmBoardLocally()) queue(true)
+        if (providerSwitch?.mode === 'handoff') {
+          const targetLabel = providerSwitch.targetModel
+            ? `${providerSwitch.targetProviderName} · ${providerSwitch.targetModel}`
+            : providerSwitch.targetProviderName
+          showBlockedHandoffToast(providerSwitch.reason ?? 'official-boundary', targetLabel)
+          return
+        }
+        if (!openSwarmBoardLocally()) queue(!hasPendingModelSwitch)
       }}
     />
   ) : blocked && holdsMessage ? (
@@ -1418,11 +1569,40 @@ export function Composer({
       setRetryingDown(false)
     }
   }
-  const currentProviderLabel = session.provider
-    ? providerNameOf(session.provider.providerId)
-    : agent?.account && agent.account.kind !== 'none' && agent.account.label
+  const officialAccountLabel =
+    agent?.account && agent.account.kind !== 'none' && agent.account.label
       ? agent.account.label
       : t('providers.officialGroup')
+  const currentProviderLabel = session.provider
+    ? providerNameOf(session.provider.providerId)
+    : officialAccountLabel
+  const pendingNoticeKey = session.pendingProvider
+    ? session.pendingProvider.provider
+      ? `provider:${session.pendingProvider.provider.providerId}:${session.pendingProvider.provider.model}`
+      : `official:${model?.pending?.value ?? ''}`
+    : null
+  const officialModelLabel = model
+    ? (shownChoice(model.choices, model.pending?.value ?? String(model.value))?.name ??
+      model.pending?.value ??
+      String(model.value))
+    : ''
+  const runningPendingProviderNotice =
+    pendingNoticeKey && dismissedPendingNoticeKey !== pendingNoticeKey
+      ? buildRunningPendingProviderNotice({
+          pendingProvider: session.pendingProvider,
+          sessionProvider: session.provider,
+          officialLabel: officialAccountLabel,
+          providerNameOf,
+          modelNameOf: providerModelNameOf,
+          officialModelLabel,
+          previousModelValue: session.provider
+            ? session.provider.model
+            : model
+              ? String(model.value)
+              : '',
+        })
+      : null
+  const shownProviderSwitch = runningPendingProviderNotice ?? providerSwitch
 
   return (
     <div
@@ -1463,13 +1643,19 @@ export function Composer({
               setDownDismissedKey(`${activeProviderDown.kind}:${activeProviderDown.providerId}`)
             }}
           />
-        ) : providerSwitch ? (
+        ) : shownProviderSwitch ? (
           <ProviderSwitchNotice
             key="provider-switch-notice"
-            pending={providerSwitch}
+            pending={shownProviderSwitch}
             currentProviderName={currentProviderLabel}
             onUndo={handleUndoProviderSwitch}
-            onDismiss={() => setProviderSwitch(null)}
+            onDismiss={() => {
+              if (runningPendingProviderNotice && pendingNoticeKey) {
+                setDismissedPendingNoticeKey(pendingNoticeKey)
+              } else {
+                setProviderSwitch(null)
+              }
+            }}
           />
         ) : cacheNoticeShown ? (
           <CacheNotice
@@ -1678,6 +1864,7 @@ export function Composer({
               onSwitchAgent={() => setChoosingAgent(true)}
               canSwitchAgent={idle}
               activeProvider={effectiveProvider}
+              sessionProvider={session.provider ?? null}
               hasTurns={hasTurns}
               onSelectProvider={handleSelectProvider}
             />

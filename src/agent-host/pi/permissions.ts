@@ -1,7 +1,7 @@
 // Pi tool permission gate helpers: symlink canonicalization, gate payload validation,
 // and authoritative PermissionRequest construction for Routines and workflow steps.
 
-import { realpath } from 'node:fs/promises'
+import { lstat, realpath } from 'node:fs/promises'
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
 import type { PendingPermission, ToolEntry, ToolKind } from '@shared/thread'
@@ -61,7 +61,12 @@ async function realpathWithMissingTail(target: string, platform: Platform): Prom
       return tail.length > 0 ? pathApi.join(resolved, ...tail.reverse()) : resolved
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code
-      if (code !== 'ENOENT' && code !== 'ENOTDIR') return null
+      if (code === 'ENOENT') {
+        const info = await lstat(current).catch(() => null)
+        if (info?.isSymbolicLink()) return null
+      } else if (code !== 'ENOTDIR') {
+        return null
+      }
       const parent = pathApi.dirname(current)
       if (parent === current) return null
       tail.push(pathApi.basename(current))

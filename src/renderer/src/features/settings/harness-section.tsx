@@ -13,6 +13,8 @@ import {
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { AgentStatus, AgentTask, ProgramMethod, VersionMoveReason } from '@shared/agent-host'
+import { updateOffer } from '@shared/agent-update-offer'
+import { fleetHarnessKey } from '@shared/fleet-harness-updates'
 import type { HarnessId } from '@shared/thread'
 import { AgentTile } from '@renderer/components/agents/agent-mark'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -59,7 +61,9 @@ import {
   type AgentsStoreHook,
 } from '@renderer/stores/agents'
 import { useHostScope } from '@renderer/stores/host-scope'
+import { useUpdatesStore } from '@renderer/stores/updates'
 import { openAgentSettings, openHarnessSettings } from '@renderer/stores/view'
+import { requestFleetHarnessUpdates } from '@renderer/features/updates/harness-updates'
 import {
   ConfigFrame,
   DismissButton,
@@ -183,6 +187,14 @@ function HarnessState({ status }: { status: AgentStatus }) {
   const { t } = useTranslation('settings')
   const updated = useAgentsStore((s) => s.updated[status.id])
   const taskError = useAgentsStore((s) => s.taskErrors[status.id])
+  const queueKey = fleetHarnessKey(hostId, status.id)
+  const queueState = useUpdatesStore((s) =>
+    s.fleetHarnessWaiting.includes(queueKey)
+      ? 'waiting'
+      : s.fleetHarnessQueued.includes(queueKey)
+        ? 'queued'
+        : null,
+  )
   const task: AgentTask | null = status.task
   const harness = status.harnessId
   if (task?.state === 'running' || status.state === 'installing') {
@@ -192,6 +204,12 @@ function HarnessState({ status }: { status: AgentStatus }) {
         {t(task?.kind === 'update' ? 'agents.update.updating' : 'agents.install.installing')}
       </span>
     )
+  }
+  if (queueState === 'waiting') {
+    return <Pill tone="warning">{t('agents.update.waitingForSessions')}</Pill>
+  }
+  if (queueState === 'queued') {
+    return <Pill>{t('agents.update.queued')}</Pill>
   }
   if (task?.state === 'failed') {
     const updating = task.kind === 'update'
@@ -368,12 +386,19 @@ export function HarnessListItem({ status }: { status: AgentStatus }) {
   )
 }
 
-/** The Installed group's own action: check every harness for updates, and when it last did. */
+/** The Installed group's own actions: update all outdated harnesses, check for updates, and timestamp. */
 export function HarnessGroupActions() {
-  const { useAgentsStore } = useHostScope()
+  const { hostId, useAgentsStore } = useHostScope()
   const { t } = useTranslation('settings')
   const check = useAgentsStore((s) => s.updateCheck)
   const harnesses = useAgentsStore(useShallow((s) => harnessStatuses(s.order, s.byId)))
+  const activeKeys = useUpdatesStore(
+    useShallow((s) => [
+      ...s.fleetHarnessInstalling,
+      ...s.fleetHarnessQueued,
+      ...s.fleetHarnessWaiting,
+    ]),
+  )
   const refresh = useRefresh({ busy: check.running })
   const now = useNow()
   const checkable = harnesses.some(
@@ -383,6 +408,14 @@ export function HarnessGroupActions() {
   )
   const lastAt = Math.max(0, ...harnesses.map((h) => h.updateCheckedAt ?? 0)) || null
   const pending = harnesses.filter((h) => h.update || h.cli?.update || h.cli?.newerVersion).length
+  const updatableTargets = harnesses
+    .filter(
+      (h) =>
+        updateOffer(h) !== null &&
+        h.task?.state !== 'running' &&
+        !activeKeys.includes(fleetHarnessKey(hostId, h.id)),
+    )
+    .map((h) => ({ hostId, agentId: h.id }))
   const meta: ReactNode =
     refresh.phase === 'turning' ? null : check.error ? (
       <span className="k-error" title={check.error}>
@@ -404,6 +437,14 @@ export function HarnessGroupActions() {
   return (
     <>
       {meta && <span className="k-muted k-head-meta">{meta}</span>}
+      {updatableTargets.length > 0 && (
+        <SetButton
+          variant="primary"
+          onClick={() => void requestFleetHarnessUpdates(updatableTargets)}
+        >
+          {t('agents.update.updateAll', { count: updatableTargets.length })}
+        </SetButton>
+      )}
       {checkable && (
         <SetButton
           loading={refresh.phase === 'turning'}

@@ -15,7 +15,8 @@ import type { SessionSummary } from '@shared/agent-host'
 import type { SessionUsage } from '@shared/thread'
 import { backTo } from '@renderer/app/history'
 import { Icon } from '@renderer/components/affect/app-shell'
-import { AgentMark } from '@renderer/components/agents/agent-mark'
+import { AgentDotWrap, AgentMark } from '@renderer/components/agents/agent-mark'
+import { useAgentDot } from '@renderer/components/agents/use-agent-dot'
 import { Button } from '@renderer/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
 import { Spinner } from '@renderer/components/ui/spinner'
@@ -126,6 +127,8 @@ export function SessionFamilyMenu({
   const [open, setOpen] = useState(false)
 
   const parent = family.parent
+  const parentHostId = parent ? hostOfSession(parent) : null
+  const parentDot = useAgentDot(parent?.origin === 'subagent' ? parent.agentId : null, parentHostId)
   const parentTitle = parent ? sessionTitle(parent) : ''
   const triggerSummary = useMemo(() => summarizeFamilyTrigger(family), [family])
   const chipText = parentChipText(t, triggerSummary)
@@ -151,14 +154,11 @@ export function SessionFamilyMenu({
         className="ks-crumb ks-family-trigger h-6.5 min-w-24 shrink-1000 justify-start gap-1.5 pr-1.5 pl-1.5 font-normal"
       >
         {parent.origin === 'subagent' ? (
-          <Glyph icon={SUBAGENT_ICON} size={14} className="shrink-0" />
+          <AgentDotWrap color={parentDot} size={14}>
+            <Glyph icon={SUBAGENT_ICON} size={14} className="shrink-0" />
+          </AgentDotWrap>
         ) : (
-          <AgentMark
-            agent={parent.agentId}
-            size={14}
-            hostId={hostOfSession(parent)}
-            className="shrink-0"
-          />
+          <AgentMark agent={parent.agentId} size={14} hostId={parentHostId} className="shrink-0" />
         )}
         <span className="ks-crumb__label min-w-0 max-w-28 truncate">{parentTitle}</span>
         <span className="ks-crumb__label inline-flex shrink-0 items-center gap-1.5">
@@ -662,6 +662,8 @@ function FamilyMemberRow({
   const { summary, depth, isRoot, isCurrent, status } = member
   const title = sessionTitle(summary)
   const isSubagent = summary.origin === 'subagent'
+  const memberHostId = hostOfSession(summary)
+  const memberDot = useAgentDot(isSubagent ? summary.agentId : null, memberHostId)
   const finishedSubagent = isFinishedSubagent(member)
   const statusText = finishedSubagent
     ? t('sessionFamily.status.done')
@@ -700,9 +702,11 @@ function FamilyMemberRow({
       >
         <span className="ks-family__icon">
           {isSubagent ? (
-            <Icon icon={SUBAGENT_ICON} size={14} />
+            <AgentDotWrap color={memberDot} size={14}>
+              <Icon icon={SUBAGENT_ICON} size={14} />
+            </AgentDotWrap>
           ) : (
-            <AgentMark agent={summary.agentId} size={14} hostId={hostOfSession(summary)} />
+            <AgentMark agent={summary.agentId} size={14} hostId={memberHostId} />
           )}
         </span>
         <span className="ks-family__main">

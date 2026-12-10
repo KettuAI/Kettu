@@ -134,6 +134,7 @@ export function AccountMovedRow({
 export function SignInRow({
   agent,
   providerManaged = false,
+  credentialExpired = false,
   error,
   onRetry,
   onSignIn,
@@ -141,18 +142,28 @@ export function SignInRow({
   agent: string
   /** 是否为自行管理底层模型厂商的智能体（如 Pi），用于区分“配置厂商”与“账号登录”文案。 */
   providerManaged?: boolean
+  /** True when the agent's cached credentials were rejected with HTTP 401. */
+  credentialExpired?: boolean
   error: string | null
   onRetry?: () => void
   onSignIn: () => void
 }) {
   const { t } = useTranslation(['session', 'common'])
+  const expired = credentialExpired && !providerManaged
   return (
     <StateRow
       tone="amber"
       data-state="sign-in"
       mark={ALERT}
-      title={t(providerManaged ? 'view.addProviderToContinue' : 'view.signInToContinue', { agent })}
-      note={t('stateRow.signInNote')}
+      title={t(
+        providerManaged
+          ? 'view.addProviderToContinue'
+          : expired
+            ? 'view.credentialsExpiredToContinue'
+            : 'view.signInToContinue',
+        { agent },
+      )}
+      note={t(expired ? 'stateRow.credentialsExpiredNote' : 'stateRow.signInNote')}
       error={error}
       actions={
         <>
@@ -162,7 +173,7 @@ export function SignInRow({
             </TrayButton>
           )}
           <TrayButton variant="amber" onClick={onSignIn}>
-            {t(providerManaged ? 'view.addProvider' : 'view.signIn')}
+            {t(providerManaged ? 'view.addProvider' : expired ? 'view.reSignIn' : 'view.signIn')}
           </TrayButton>
         </>
       }

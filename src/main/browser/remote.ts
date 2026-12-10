@@ -34,8 +34,18 @@ export function onHost(hostId: string, path: string): string {
 /** A host's call as main reads it, or null when it is not one. */
 export function parseDeviceCall(value: unknown): BrowserDeviceCall | null {
   if (typeof value !== 'object' || value === null) return null
-  const { callId, sessionId, tool, args, projectPath, forward, forwards, allowTab } =
-    value as Record<string, unknown>
+  const {
+    callId,
+    sessionId,
+    tool,
+    args,
+    projectPath,
+    forward,
+    forwards,
+    allowTab,
+    allowTarget,
+    isolated,
+  } = value as Record<string, unknown>
   if (typeof callId !== 'number' || !Number.isSafeInteger(callId) || callId < 1) return null
   if (typeof sessionId !== 'string' || sessionId === '' || sessionId.length > MAX_ID_CHARS) {
     return null
@@ -56,6 +66,15 @@ export function parseDeviceCall(value: unknown): BrowserDeviceCall | null {
   if (allowTab !== undefined && (typeof allowTab !== 'string' || allowTab.length > MAX_ID_CHARS)) {
     return null
   }
+  if (
+    allowTarget !== undefined &&
+    (typeof allowTarget !== 'string' || allowTarget.length > MAX_ID_CHARS)
+  ) {
+    return null
+  }
+  if (isolated !== undefined && typeof isolated !== 'boolean') {
+    return null
+  }
   return {
     callId,
     sessionId,
@@ -65,6 +84,8 @@ export function parseDeviceCall(value: unknown): BrowserDeviceCall | null {
     ...(forward ? { forward } : {}),
     ...(forwards && forwards.length > 0 ? { forwards } : {}),
     ...(typeof allowTab === 'string' ? { allowTab } : {}),
+    ...(typeof allowTarget === 'string' ? { allowTarget } : {}),
+    ...(isolated === true ? { isolated: true } : {}),
   }
 }
 
@@ -118,6 +139,7 @@ export interface RemoteBrowserDeps {
     projectPath: string,
     waiting: (waiting: boolean) => void,
     allowTab?: string,
+    options?: { allowTarget?: string; isolated?: boolean },
   ): Promise<BrowserCallAnswer>
   /** A port on this computer's loopback that reaches `forward` on the host; null when none can. */
   forward(hostId: string, sessionId: string, forward: BrowserForward): Promise<number | null>
@@ -277,6 +299,15 @@ export class RemoteBrowser {
 
   private async answer(hostId: string, call: BrowserDeviceCall): Promise<BrowserCallAnswer> {
     const { callId, sessionId, tool } = call
+    if (tool === 'browser_upload_file') {
+      return {
+        error: {
+          code: 'unavailable',
+          message:
+            'browser_upload_file only supports local files on the same computer as the browser. Cross-host file upload is not supported; use browser_ask_user to ask the user to choose the file manually.',
+        },
+      }
+    }
     const owner = this.hosts.get(sessionId)
     if ((owner !== undefined && owner !== hostId) || this.local.has(sessionId)) {
       return { error: { code: 'no_page', message: t('browserRemote.otherHost') } }
@@ -347,6 +378,9 @@ export class RemoteBrowser {
       onHost(hostId, call.projectPath),
       (waiting) => void this.deps.request(hostId, 'browser.waiting', { callId, waiting }),
       call.allowTab,
+      call.allowTarget || call.isolated
+        ? { allowTarget: call.allowTarget, isolated: call.isolated }
+        : undefined,
     )
     const mappings = this.mappings.get(sessionId) ?? []
     const remapNote =

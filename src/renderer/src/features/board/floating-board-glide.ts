@@ -10,9 +10,9 @@ export const FLOATING_CARD_GLIDE_MS = 300
 /** 卡片间最大交错步长（ms）；卡片较多时自动压缩以确保全部在 `FLOATING_BOARD_GLIDE_MS` 内落位。 */
 export const FLOATING_CARD_STAGGER_MS = 35
 
-/** 按自上而下视觉顺序匹配每张悬浮看板卡片的选择器。 */
+/** 按自上而下视觉顺序匹配每张悬浮看板卡片的选择器（限定直接子代路径，避免深度扫树）。 */
 export const FLOATING_CARD_SELECTOR =
-  '.kb-floating-rail .kb-project-card, .kb-floating-rail .kb-float-sections > .kb-rail-slot'
+  '.kb-floating-rail > .kb-floating-scroll > .kb-float-stack > .kb-project-card, .kb-floating-rail > .kb-floating-scroll > .kb-float-stack > .kb-float-sections > .kb-rail-slot'
 
 /** 打开时的缓动曲线，与 `globals.css` 中的 `--ease`（`--ease-out-quint`）保持一致。 */
 export const FLOATING_BOARD_EASING = 'cubic-bezier(0.22, 1, 0.36, 1)'
@@ -74,12 +74,12 @@ export function computeOverlaySectionMaxHeights(
 export type FloatingBoardGlideDirection = 'open' | 'close'
 
 /**
- * 对话侧在悬浮看板开关期间采用的过渡模式：
- * - `shift`：对话列宽不变（如宽屏居中平移或窄窗叠层），仅使用合成层 `translate3d`，零重排；
- * - `space`：对话列实际发生收窄/扩张（默认窗口、宽栏模式、拖宽列、分屏等），由外层留白平滑过渡，
- *   与右侧悬浮卡片轨步调一致。
+ * 对话侧在悬浮看板开关期间采用的纯合成层过渡模式：
+ * - `shift`：列宽已落定且无需右缘裁切（打开全场景、宽屏关闭、窄窗叠层关闭），仅走合成层 `transform`；
+ * - `clip`：列宽发生扩张的关闭场景（默认 1280px 窗口、宽栏模式、拖宽列等），列宽一次性落定到目标宽度，
+ *   对话列仅走合成层 `transform`，同时外层容器通过合成层 `clip-path` 随滑出卡片同步揭示右缘，全程零重排。
  */
-export type FloatingBoardGlideMode = 'shift' | 'space'
+export type FloatingBoardGlideMode = 'shift' | 'clip'
 
 export interface FloatingBoardGlideState {
   sessionId: string
@@ -192,7 +192,8 @@ export function finishFloatingBoardGlideState(
 }
 
 function clamp(value: number, min: number, max: number): number {
-  return Math.min(Math.max(value, min), max)
+  const clamped = Math.min(Math.max(value, min), max)
+  return clamped === 0 ? 0 : clamped
 }
 
 /** 从计算后的 CSS `transform` 矩阵或 `translate` 属性值中提取水平位移（px）。 */
@@ -216,6 +217,20 @@ export function readCssOpacity(value: string | null | undefined, fallback: numbe
   return Number.isFinite(parsed) ? clamp(parsed, 0, 1) : fallback
 }
 
+/** 从计算后的 CSS `clip-path: inset(...)` 中解析右侧裁切像素值（px）。 */
+export function readCssClipInsetRight(value: string | null | undefined): number | null {
+  if (!value || value === 'none') return null
+  const match = value.trim().match(/^inset\(([^)]+)\)$/)
+  if (!match) return null
+  const rawArgs = match[1]!.split(/\bround\b/i)[0]?.trim()
+  if (!rawArgs) return null
+  const parts = rawArgs.split(/\s+/).filter(Boolean)
+  const rightToken = parts.length === 1 ? parts[0] : parts[1]
+  if (!rightToken || rightToken.endsWith('%')) return null
+  const parsed = Number.parseFloat(rightToken)
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : null
+}
+
 export interface FloatingBoardMetricsInput {
   stageWidth: number
   gutterPx: number
@@ -235,7 +250,7 @@ export interface FloatingBoardMetrics {
   openColumnWidth: number
   /** 对话列因开启悬浮看板导致的实际收窄/扩张幅度（px）。 */
   widthDelta: number
-  /** 是否发生实际列宽变化；为 true 时对话侧走留白平滑过渡而非仅刚体平移。 */
+  /** 是否发生实际列宽变化；为 true 时关闭过渡需通过合成层 `clip-path` 衔接右缘揭示。 */
   resizesContent: boolean
   scrollerShift: number
   findShift: number
@@ -316,8 +331,8 @@ export interface FloatingBoardCardState {
 export interface FloatingBoardInterruptedValues {
   direction: FloatingBoardGlideDirection
   mode?: FloatingBoardGlideMode
-  /** 被打断瞬间对话槽实时生效的右侧留白（px，仅扣除 scrollbar gutter 后的看板占宽）。 */
-  padRight?: number
+  /** 被打断瞬间外层容器实时生效的右侧 `clip-path` 裁切宽度（px）。 */
+  clipRight?: number | null
   railTx: number
   railOpacity: number
   cards: readonly FloatingBoardCardState[]
@@ -342,8 +357,9 @@ export interface PreparedFloatingBoardGlide {
   ready: boolean
   mode: FloatingBoardGlideMode
   contentFromX: number
-  padFrom: number
-  padTo: number
+  clipFrom: number
+  scrollerFromX: number
+  findFromX: number
 }
 
 const GLIDE_CSS_VARS = [
@@ -351,10 +367,9 @@ const GLIDE_CSS_VARS = [
   '--kb-rail-to-x',
   '--kb-rail-from-opacity',
   '--kb-content-from-x',
+  '--kb-clip-from',
   '--kb-scroller-from-x',
   '--kb-find-from-x',
-  '--kb-pad-from',
-  '--kb-pad-to',
 ] as const
 
 const CARD_CSS_VARS = ['--kb-card-from-x', '--kb-card-from-opacity', '--kb-card-delay'] as const
@@ -366,28 +381,24 @@ export function cardStaggerStepMs(cardCount: number): number {
   return Math.min(FLOATING_CARD_STAGGER_MS, maxTotalDelay / (cardCount - 1))
 }
 
-/** 从被打断的动画快照中还原对话侧当前实时视觉留白（px）。 */
-function resolveInterruptedPadRight(
-  prev: FloatingBoardInterruptedValues,
-  railWidth: number,
-  railTravel: number,
-): number {
-  if (
-    prev.mode === 'space' &&
-    typeof prev.padRight === 'number' &&
-    Number.isFinite(prev.padRight)
-  ) {
-    return clamp(prev.padRight, 0, railWidth)
+/** 从被打断的动画快照中读取最靠左卡片当前的水平位移（px），用于对齐右缘裁切与残余进度。 */
+function resolveLeadingRailTx(prev: FloatingBoardInterruptedValues, railTravel: number): number {
+  if (prev.cards.length > 0) {
+    let leading = railTravel
+    for (const card of prev.cards) {
+      const tx = clamp(card.tx, 0, railTravel)
+      if (tx < leading) leading = tx
+    }
+    return leading
   }
-  const progress =
-    railTravel > 0 ? clamp(1 - clamp(prev.railTx, 0, railTravel) / railTravel, 0, 1) : 0
-  return clamp(progress * railWidth, 0, railWidth)
+  return clamp(prev.railTx, 0, railTravel)
 }
 
 /**
- * 在首帧绘制前写入悬浮看板开关所需的 CSS 变量与状态标记：
- * - 宽屏纯位移或窄窗叠层（`mode === 'shift'`）：仅走合成层 `translate3d`，零逐帧重排；
- * - 列宽收窄/扩张场景（`mode === 'space'`）：同步驱动对话槽与输入框留白平滑过渡，避免第 0 帧瞬间缩窄或放开；
+ * 在首帧绘制前写入悬浮看板开关所需的纯合成层 CSS 变量与状态标记：
+ * - 对话列宽在布局阶段一次性落定到目标宽度，过渡期间绝不动画任何触发布局的重排属性；
+ * - 打开与关闭均通过合成层 `transform` 平滑衔接对话列、回底按钮与查找栏位置；
+ * - 关闭且列宽实际扩张时，外层容器额外通过合成层 `clip-path` 随滑出卡片同步揭示右缘；
  * - 悬浮卡片按打开自上而下、关闭自下而上的顺序交错滑行，并支持任意时刻快速连点无缝反向接续。
  */
 export function prepareFloatingBoardGlideDom({
@@ -403,7 +414,14 @@ export function prepareFloatingBoardGlideDom({
 }: PrepareFloatingBoardGlideOptions): PreparedFloatingBoardGlide {
   if (!Number.isFinite(stageWidth) || stageWidth <= 0) {
     clearFloatingBoardGlideDom(stage, cards)
-    return { ready: false, mode: 'shift', contentFromX: 0, padFrom: 0, padTo: 0 }
+    return {
+      ready: false,
+      mode: 'shift',
+      contentFromX: 0,
+      clipFrom: 0,
+      scrollerFromX: 0,
+      findFromX: 0,
+    }
   }
   const {
     railWidth: safeRail,
@@ -419,74 +437,58 @@ export function prepareFloatingBoardGlideDom({
     maxColumnWidth,
     overlay,
   })
-  const mode: FloatingBoardGlideMode = resizesContent ? 'space' : 'shift'
   const stepMs = cardStaggerStepMs(cards.length)
   const reversePrev = interrupted && interrupted.direction !== glide ? interrupted : null
   const samePrev = interrupted && interrupted.direction === glide ? interrupted : null
   const activePrev = reversePrev ?? samePrev
 
+  const leadingPrevTx = activePrev ? resolveLeadingRailTx(activePrev, railTravel) : null
+  const prevOpenProgress =
+    leadingPrevTx !== null && railTravel > 0 ? clamp(1 - leadingPrevTx / railTravel, 0, 1) : null
+
   let contentFromX: number
-  let padFrom = 0
-  let padTo = 0
+  let clipFrom = 0
+  let scrollerFromX: number
+  let findFromX: number
 
   if (glide === 'open') {
-    const railFromX = activePrev ? clamp(activePrev.railTx, 0, railTravel) : railTravel
+    const railFromX = activePrev ? resolveLeadingRailTx(activePrev, railTravel) : railTravel
     const railFromOpacity = activePrev ? clamp(activePrev.railOpacity, 0, 1) : 0
-    if (mode === 'space') {
-      padFrom = activePrev ? resolveInterruptedPadRight(activePrev, safeRail, railTravel) : 0
-      padTo = safeRail
-      contentFromX = 0
-    } else if (reversePrev) {
-      contentFromX =
-        reversePrev.mode === 'space' && safeRail > 0
-          ? clamp(
-              ((safeRail - resolveInterruptedPadRight(reversePrev, safeRail, railTravel)) /
-                safeRail) *
-                contentShift,
-              0,
-              contentShift,
-            )
-          : clamp(contentShift + reversePrev.contentTx, 0, contentShift)
+
+    if (reversePrev) {
+      contentFromX = clamp(contentShift + reversePrev.contentTx, 0, contentShift)
     } else if (samePrev) {
       contentFromX = clamp(samePrev.contentTx, 0, contentShift)
     } else {
       contentFromX = contentShift
     }
 
-    const scrollerFromX = reversePrev
+    const fallbackScroller =
+      prevOpenProgress !== null ? (1 - prevOpenProgress) * scrollerShift : scrollerShift
+    scrollerFromX = reversePrev
       ? reversePrev.scrollerTx !== null
         ? clamp(scrollerShift + reversePrev.scrollerTx, 0, scrollerShift)
-        : clamp((safeRail - padFrom) / 2, 0, scrollerShift)
+        : clamp(fallbackScroller, 0, scrollerShift)
       : samePrev
         ? samePrev.scrollerTx !== null
           ? clamp(samePrev.scrollerTx, 0, scrollerShift)
-          : clamp((safeRail - padFrom) / 2, 0, scrollerShift)
+          : clamp(fallbackScroller, 0, scrollerShift)
         : scrollerShift
 
-    const findFromX = reversePrev
+    const fallbackFind = prevOpenProgress !== null ? (1 - prevOpenProgress) * findShift : findShift
+    findFromX = reversePrev
       ? reversePrev.findTx !== null
         ? clamp(findShift + reversePrev.findTx, 0, findShift)
-        : clamp(safeRail - padFrom, 0, findShift)
+        : clamp(fallbackFind, 0, findShift)
       : samePrev
         ? samePrev.findTx !== null
           ? clamp(samePrev.findTx, 0, findShift)
-          : clamp(safeRail - padFrom, 0, findShift)
+          : clamp(fallbackFind, 0, findShift)
         : findShift
 
     stage.style.setProperty('--kb-rail-from-x', `${railFromX}px`)
     stage.style.removeProperty('--kb-rail-to-x')
     stage.style.setProperty('--kb-rail-from-opacity', `${railFromOpacity}`)
-    stage.style.setProperty('--kb-content-from-x', `${contentFromX}px`)
-    stage.style.setProperty('--kb-scroller-from-x', `${scrollerFromX}px`)
-    stage.style.setProperty('--kb-find-from-x', `${findFromX}px`)
-
-    if (mode === 'space') {
-      stage.style.setProperty('--kb-pad-from', `${padFrom}px`)
-      stage.style.setProperty('--kb-pad-to', `${padTo}px`)
-    } else {
-      stage.style.removeProperty('--kb-pad-from')
-      stage.style.removeProperty('--kb-pad-to')
-    }
 
     cards.forEach((card, index) => {
       const prevCard = activePrev?.cards[index]
@@ -498,62 +500,62 @@ export function prepareFloatingBoardGlideDom({
       card.style.setProperty('--kb-card-delay', `${delayMs}ms`)
     })
   } else {
-    const railFromX = activePrev ? clamp(activePrev.railTx, 0, railTravel) : 0
+    const railFromX = activePrev ? resolveLeadingRailTx(activePrev, railTravel) : 0
     const railFromOpacity = activePrev ? clamp(activePrev.railOpacity, 0, 1) : 1
-    if (mode === 'space') {
-      padFrom = activePrev ? resolveInterruptedPadRight(activePrev, safeRail, railTravel) : safeRail
-      padTo = 0
-      contentFromX = 0
-    } else if (reversePrev) {
-      contentFromX =
-        reversePrev.mode === 'space' && safeRail > 0
-          ? clamp(
-              -(resolveInterruptedPadRight(reversePrev, safeRail, railTravel) / safeRail) *
-                contentShift,
-              -contentShift,
-              0,
-            )
-          : clamp(reversePrev.contentTx - contentShift, -contentShift, 0)
+
+    if (reversePrev) {
+      contentFromX = clamp(reversePrev.contentTx - contentShift, -contentShift, 0)
     } else if (samePrev) {
       contentFromX = clamp(samePrev.contentTx, -contentShift, 0)
     } else {
-      contentFromX = -contentShift
+      contentFromX = contentShift === 0 ? 0 : -contentShift
     }
 
-    const scrollerFromX = reversePrev
+    if (resizesContent) {
+      if (
+        samePrev &&
+        samePrev.mode === 'clip' &&
+        typeof samePrev.clipRight === 'number' &&
+        Number.isFinite(samePrev.clipRight)
+      ) {
+        clipFrom = clamp(samePrev.clipRight, 0, safeRail)
+      } else if (activePrev) {
+        clipFrom = clamp(safeRail - railFromX, 0, safeRail)
+      } else {
+        clipFrom = safeRail
+      }
+    }
+
+    const fallbackScroller =
+      prevOpenProgress !== null ? -prevOpenProgress * scrollerShift : -scrollerShift
+    scrollerFromX = reversePrev
       ? reversePrev.scrollerTx !== null
         ? clamp(reversePrev.scrollerTx - scrollerShift, -scrollerShift, 0)
-        : clamp(-padFrom / 2, -scrollerShift, 0)
+        : clamp(fallbackScroller, -scrollerShift, 0)
       : samePrev
         ? samePrev.scrollerTx !== null
           ? clamp(samePrev.scrollerTx, -scrollerShift, 0)
-          : clamp(-padFrom / 2, -scrollerShift, 0)
-        : -scrollerShift
+          : clamp(fallbackScroller, -scrollerShift, 0)
+        : scrollerShift === 0
+          ? 0
+          : -scrollerShift
 
-    const findFromX = reversePrev
+    const fallbackFind = prevOpenProgress !== null ? -prevOpenProgress * findShift : -findShift
+    findFromX = reversePrev
       ? reversePrev.findTx !== null
         ? clamp(reversePrev.findTx - findShift, -findShift, 0)
-        : clamp(-padFrom, -findShift, 0)
+        : clamp(fallbackFind, -findShift, 0)
       : samePrev
         ? samePrev.findTx !== null
           ? clamp(samePrev.findTx, -findShift, 0)
-          : clamp(-padFrom, -findShift, 0)
-        : -findShift
+          : clamp(fallbackFind, -findShift, 0)
+        : findShift === 0
+          ? 0
+          : -findShift
 
     stage.style.setProperty('--kb-rail-from-x', `${railFromX}px`)
     stage.style.setProperty('--kb-rail-to-x', `${railTravel}px`)
     stage.style.setProperty('--kb-rail-from-opacity', `${railFromOpacity}`)
-    stage.style.setProperty('--kb-content-from-x', `${contentFromX}px`)
-    stage.style.setProperty('--kb-scroller-from-x', `${scrollerFromX}px`)
-    stage.style.setProperty('--kb-find-from-x', `${findFromX}px`)
-
-    if (mode === 'space') {
-      stage.style.setProperty('--kb-pad-from', `${padFrom}px`)
-      stage.style.setProperty('--kb-pad-to', `${padTo}px`)
-    } else {
-      stage.style.removeProperty('--kb-pad-from')
-      stage.style.removeProperty('--kb-pad-to')
-    }
 
     let visibleFollowing = 0
     for (let index = cards.length - 1; index >= 0; index--) {
@@ -568,10 +570,47 @@ export function prepareFloatingBoardGlideDom({
       card.style.setProperty('--kb-card-delay', `${delayMs}ms`)
     }
   }
+
+  const hasContentMove = Math.abs(contentFromX) > COLUMN_WIDTH_RESIZE_EPSILON_PX
+  const hasClip = glide === 'close' && clipFrom > COLUMN_WIDTH_RESIZE_EPSILON_PX
+  const hasScrollerMove = Math.abs(scrollerFromX) > COLUMN_WIDTH_RESIZE_EPSILON_PX
+  const hasFindMove = Math.abs(findFromX) > COLUMN_WIDTH_RESIZE_EPSILON_PX
+  const mode: FloatingBoardGlideMode = hasClip ? 'clip' : 'shift'
+
+  if (hasContentMove) {
+    stage.style.setProperty('--kb-content-from-x', `${contentFromX}px`)
+    stage.dataset.boardGlideContent = 'true'
+  } else {
+    stage.style.removeProperty('--kb-content-from-x')
+    delete stage.dataset.boardGlideContent
+  }
+
+  if (hasClip) {
+    stage.style.setProperty('--kb-clip-from', `${clipFrom}px`)
+  } else {
+    stage.style.removeProperty('--kb-clip-from')
+  }
+
+  if (hasScrollerMove) {
+    stage.style.setProperty('--kb-scroller-from-x', `${scrollerFromX}px`)
+    stage.dataset.boardGlideScroller = 'true'
+  } else {
+    stage.style.removeProperty('--kb-scroller-from-x')
+    delete stage.dataset.boardGlideScroller
+  }
+
+  if (hasFindMove) {
+    stage.style.setProperty('--kb-find-from-x', `${findFromX}px`)
+    stage.dataset.boardGlideFind = 'true'
+  } else {
+    stage.style.removeProperty('--kb-find-from-x')
+    delete stage.dataset.boardGlideFind
+  }
+
   stage.dataset.boardGlideMode = mode
   stage.dataset.boardGlideDir = glide
   stage.dataset.boardGlideReady = 'true'
-  return { ready: true, mode, contentFromX, padFrom, padTo }
+  return { ready: true, mode, contentFromX, clipFrom, scrollerFromX, findFromX }
 }
 
 /** 清理悬浮看板滑移期间写入的全部临时属性与 CSS 自定义属性。 */
@@ -582,6 +621,9 @@ export function clearFloatingBoardGlideDom(
   if (stage) {
     delete stage.dataset.boardGlideMode
     delete stage.dataset.boardGlideDir
+    delete stage.dataset.boardGlideContent
+    delete stage.dataset.boardGlideScroller
+    delete stage.dataset.boardGlideFind
     delete stage.dataset.boardGlideReady
     for (const name of GLIDE_CSS_VARS) stage.style.removeProperty(name)
   }

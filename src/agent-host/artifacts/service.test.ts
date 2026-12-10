@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import {
@@ -6,6 +6,9 @@ import {
   type CallToolResult,
   type Tool,
 } from '@modelcontextprotocol/sdk/types.js'
+import { GUIDE_TOOL } from '../guide/guide'
+import { answerOf, DeviceBrowserCalls } from '../device-browser'
+import { isThreadEntry } from '@shared/thread'
 import type { MarketTools } from '../marketplace/publish-tools'
 import type { PluginTools } from '../plugin-runtime/tools'
 import { SUGGEST_MARKER_PROMPT, SUGGEST_PROMPT, SUGGEST_TOOL } from '../next-message'
@@ -72,11 +75,14 @@ describe('the servers a session attaches with', () => {
       'terminal_read',
       'terminal_wait',
       'terminal_rename',
+      'browser_targets',
       'browser_snapshot',
       'browser_take_screenshot',
       'browser_wait_for',
       'browser_console_messages',
       'browser_network_requests',
+      // Uploading local files always asks the user in Kettu's own mandatory security card.
+      'browser_upload_file',
       'device_list',
       'device_snapshot',
       'device_screenshot',
@@ -102,14 +108,16 @@ describe('the servers a session attaches with', () => {
       'stop_session',
       'list_workflows',
       'suggest_workflow',
+      'revoke_workflow_suggestion',
       'create_workflow',
       'report_step',
       'pick_step_agents',
       'marketplace_check',
       'marketplace_mine',
-      // Publishing and unlisting ask the user in Kettu's own card before anything leaves.
+      // Publishing, unlisting and deleting private listings ask the user in Kettu's own card before anything leaves.
       'marketplace_publish',
       'marketplace_unlist',
+      'marketplace_delete',
       'find_settings',
       'open_settings',
       'change_settings',
@@ -165,6 +173,7 @@ describe('the servers a session attaches with', () => {
       'restore_artifact_version',
       'reply_comment',
       'resolve_comment',
+      'browser_select_target',
       'browser_navigate',
       'browser_navigate_back',
       'browser_reload',
@@ -544,6 +553,7 @@ describe('the Marketplace tools', () => {
       'marketplace_publish',
       'marketplace_mine',
       'marketplace_unlist',
+      'marketplace_delete',
     ])
   })
 })
@@ -2119,5 +2129,564 @@ describe('内置 MCP 能力组与单工具裁剪及运行时保护 (#4472)', () 
     const botNames = await listToolsFor('bot-main')
     expect(botNames).toContain('list_bots')
     expect(botNames).toContain('start_session')
+  })
+})
+
+describe('browser_targets 与 browser_select_target 工具目录、审批门禁、隔离标记与指南 (#4814)', () => {
+  it('正确注册到 browser 组、可经 find_tools 发现、遵循懒加载预算并在 guide(browser) 中区分 Bot 主对话与隔离工作会话', async () => {
+    const service = await everythingOn()
+
+    // 1. toolSummaries 归属 browser 组且不塞进首屏 CORE_TOOLS / alwaysLoad。
+    const summaries = service.toolSummaries()
+    expect(summaries.find((t) => t.name === 'browser_targets')).toMatchObject({
+      group: 'browser',
+      readOnly: true,
+      off: false,
+    })
+    expect(summaries.find((t) => t.name === 'browser_targets')?.alwaysLoad).toBeUndefined()
+    expect(summaries.find((t) => t.name === 'browser_targets')?.core).toBeUndefined()
+    expect(summaries.find((t) => t.name === 'browser_select_target')).toMatchObject({
+      group: 'browser',
+      off: false,
+    })
+    expect(summaries.find((t) => t.name === 'browser_select_target')?.alwaysLoad).toBeUndefined()
+    expect(summaries.find((t) => t.name === 'browser_select_target')?.core).toBeUndefined()
+
+    // 2. 通过 find_tools 可检索到 browser_targets 与 browser_select_target。
+    service.servers('s1', '/repo', 'core')
+    service.routerAccess('s1', '/repo', null)!.gate(['srv-ext'])
+    const search = await answer<CallToolResult>(
+      service,
+      'tools/call',
+      { name: FIND_TOOL, arguments: { query: 'browser profile' } },
+      'core',
+    )
+    const searchText =
+      search.result?.content
+        .filter((block): block is { type: 'text'; text: string } => block.type === 'text')
+        .map((block) => block.text)
+        .join('\n') ?? ''
+    expect(searchText).toContain('browser_targets')
+    expect(searchText).toContain('browser_select_target')
+
+    // 3. read_kettu_guide(topic="browser") 清晰区分 Bot 主对话与隔离 Bot 工作会话并说明两个新工具。
+    const guide = await rpc<CallToolResult>(service, 'tools/call', {
+      name: GUIDE_TOOL,
+      arguments: { topic: 'browser' },
+    })
+    expect(guide.isError).not.toBe(true)
+    const guideBody =
+      guide.content
+        .filter((block): block is { type: 'text'; text: string } => block.type === 'text')
+        .map((block) => block.text)
+        .join('\n') ?? ''
+    expect(guideBody).toContain('Bot main chat')
+    expect(guideBody).toContain('isolated Bot work session')
+    expect(guideBody).toContain('browser_targets')
+    expect(guideBody).toContain('browser_select_target')
+
+    // 4. 在 minimal 预设（关闭 browser 组）下两个工具同步随 browser 组下线。
+    const minimalService = new ArtifactService({
+      log: () => {},
+      plan: {},
+      sessions: {},
+      builtinFilter: () => ({ disabledGroups: ['browser'] }),
+    } as unknown as ArtifactServiceDeps)
+    services.push(minimalService)
+    await minimalService.start()
+    const { tools: minimalTools } = await rpc<{ tools: Tool[] }>(minimalService, 'tools/list', {})
+    const minimalNames = minimalTools.map((t) => t.name)
+    expect(minimalNames).not.toContain('browser_targets')
+    expect(minimalNames).not.toContain('browser_select_target')
+    const [minimalSrv] = minimalService.servers('s-min', '/repo', 'all')
+    if (minimalSrv?.type === 'http') {
+      expect(minimalSrv.autoAllow).not.toContain('browser_targets')
+      expect(minimalSrv.autoModeAllow).not.toContain('browser_select_target')
+    }
+  })
+
+  it('browser_select_target 复用跨 Profile 审批卡门禁，并为 bot_work 自动注入 isolated 标记（bot_main 不隔离）', async () => {
+    const seenRequests: Array<{
+      sessionId: string
+      tool: string
+      args: Record<string, unknown>
+      allowTarget?: string
+      isolated?: boolean
+    }> = []
+    let askDecision: 'allow' | 'deny' = 'allow'
+    const askTarget = vi.fn(async () => askDecision)
+    const used = vi.fn()
+    let isFullAccess = false
+
+    const deps = {
+      log: () => {},
+      plan: {},
+      sessions: {
+        info: (id: string) =>
+          id === 'bot-work-1'
+            ? { id, origin: 'bot_work', startedBy: null }
+            : id === 'bot-main-1'
+              ? { id, origin: 'bot_main', startedBy: null }
+              : { id, origin: 'user', startedBy: null },
+      },
+      browserCall: async (req: {
+        sessionId: string
+        tool: string
+        args: Record<string, unknown>
+        allowTarget?: string
+        isolated?: boolean
+      }) => {
+        seenRequests.push({
+          sessionId: req.sessionId,
+          tool: req.tool,
+          args: req.args,
+          allowTarget: req.allowTarget,
+          isolated: req.isolated,
+        })
+        if (req.tool === 'browser_select_target' && req.isolated) {
+          return {
+            error: {
+              code: 'not_allowed' as const,
+              message: 'Isolated Bot work sessions are restricted to Kettu built-in browser.',
+            },
+          }
+        }
+        if (req.tool === 'browser_select_target' && !req.allowTarget) {
+          return {
+            error: {
+              code: 'needs_allow' as const,
+              message: 'Needs user confirmation',
+              target: { id: 'prof-test2', name: 'Google Chrome · test2' },
+            },
+          }
+        }
+        return {
+          result: {
+            text: 'Switched to Google Chrome · test2',
+            value: {
+              switched: true,
+              engine: 'extension',
+              isolated: false,
+              currentTarget: {
+                id: 'prof-test2',
+                engine: 'extension',
+                name: 'Google Chrome · test2',
+                profileName: 'test2',
+                browserId: 'chrome',
+                browserName: 'Google Chrome',
+                mode: 'extension',
+                online: true,
+              },
+            },
+          },
+        }
+      },
+      browserAccess: {
+        fullAccess: () => isFullAccess,
+        ask: vi.fn(async () => 'deny' as const),
+        askTarget,
+        used,
+        shared: () => false,
+      },
+    } as unknown as ArtifactServiceDeps
+
+    const service = new ArtifactService(deps)
+    services.push(service)
+    await service.start()
+
+    const callFor = async (
+      sessionId: string,
+      tool: string,
+      args: Record<string, unknown>,
+    ): Promise<CallToolResult> => {
+      const [srv] = service.servers(sessionId, '/repo', 'all')
+      if (!srv || srv.type !== 'http') throw new Error('Expected HTTP server')
+      const headers = Object.fromEntries(srv.headers.map((h) => [h.name, h.value]))
+      const res = await fetch(srv.url, {
+        method: 'POST',
+        headers: {
+          ...headers,
+          'Content-Type': 'application/json',
+          Accept: 'application/json, text/event-stream',
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tools/call',
+          params: { name: tool, arguments: args },
+        }),
+      })
+      const body = (await res.json()) as { result: CallToolResult }
+      return body.result
+    }
+
+    // 1. 普通会话首次切换：触发 askTarget 审批卡，批准后带 allowTarget 重试并成功。
+    const allowedRes = await callFor('user-1', 'browser_select_target', { target: 'test2' })
+    expect(allowedRes.isError).not.toBe(true)
+    expect(askTarget).toHaveBeenCalledWith('user-1', {
+      id: 'prof-test2',
+      name: 'Google Chrome · test2',
+    })
+    expect(seenRequests.slice(-2)).toEqual([
+      expect.objectContaining({ sessionId: 'user-1', allowTarget: undefined, isolated: undefined }),
+      expect.objectContaining({ sessionId: 'user-1', allowTarget: 'prof-test2' }),
+    ])
+
+    // 2. 用户拒绝审批卡：返回 not_allowed，不重发切换请求。
+    askDecision = 'deny'
+    const deniedRes = await callFor('user-2', 'browser_select_target', { target: 'test2' })
+    expect(deniedRes.isError).toBe(true)
+    expect(deniedRes.structuredContent).toMatchObject({ code: 'not_allowed' })
+
+    // 3. Full access 模式下（如 Bot 主对话）免审批卡放行并记录 used 审计。
+    isFullAccess = true
+    const botMainRes = await callFor('bot-main-1', 'browser_select_target', { target: 'test2' })
+    expect(botMainRes.isError).not.toBe(true)
+    expect(used).toHaveBeenCalledWith('bot-main-1', 'Google Chrome · test2')
+    expect(seenRequests.at(-1)?.isolated).toBeUndefined()
+
+    // 4. 隔离 Bot 工作会话（origin: 'bot_work'）：自动注入 isolated: true，即使在 Full access 下也被硬拒绝。
+    const botWorkRes = await callFor('bot-work-1', 'browser_select_target', { target: 'test2' })
+    expect(botWorkRes.isError).toBe(true)
+    expect(botWorkRes.structuredContent).toMatchObject({ code: 'not_allowed' })
+    expect(seenRequests.at(-1)?.isolated).toBe(true)
+
+    // 5. 跨设备回包 answerOf 正确解析 needs_allow 携带的 target，并拒绝畸形 target。
+    expect(
+      answerOf(undefined, {
+        code: 'needs_allow',
+        message: 'Confirm switch',
+        target: { id: 'prof-test2', name: 'Google Chrome · test2' },
+      }),
+    ).toEqual({
+      error: {
+        code: 'needs_allow',
+        message: 'Confirm switch',
+        target: { id: 'prof-test2', name: 'Google Chrome · test2' },
+      },
+    })
+    expect(
+      answerOf(undefined, {
+        code: 'needs_allow',
+        message: 'Bad payload',
+        target: { id: '' },
+      }),
+    ).toMatchObject({ error: { code: 'invalid' } })
+  })
+})
+
+describe('browser_upload_file 工具目录、首屏预算、强制审批卡与安全边界 (#4602)', () => {
+  it('归属 browser 组、标记 asks、不入 CORE_TOOLS/alwaysLoad、可经 find_tools 发现且不超首屏预算', async () => {
+    const service = await everythingOn()
+
+    const summaries = service.toolSummaries()
+    const uploadSummary = summaries.find((t) => t.name === 'browser_upload_file')
+    expect(uploadSummary).toMatchObject({
+      group: 'browser',
+      asks: true,
+      off: false,
+    })
+    expect(uploadSummary?.alwaysLoad).toBeUndefined()
+    expect(uploadSummary?.core).toBeUndefined()
+
+    // 确认首屏上下文预算（gateway <= 16,800 B；Claude Code alwaysLoad <= 6,300 字符）持续守住。
+    const gateway = await answer<{ tools: Tool[] }>(service, 'tools/list', {}, true, true)
+    const gatewayTools = gateway.result!.tools
+    expect(gatewayTools.map((t) => t.name)).not.toContain('browser_upload_file')
+    const gatewayBytes = gatewayTools.reduce(
+      (sum, tool) => sum + JSON.stringify(declared(tool)).length,
+      0,
+    )
+    expect(gatewayBytes).toBeLessThanOrEqual(16_800)
+
+    const full = await rpc<{ tools: Tool[] }>(service, 'tools/list', {})
+    const alwaysLoadChars = full.tools
+      .filter((tool) => tool._meta?.['anthropic/alwaysLoad'] === true)
+      .reduce((sum, tool) => sum + JSON.stringify(declared(tool)).length, 0)
+    expect(alwaysLoadChars).toBeLessThanOrEqual(6_300)
+
+    // 通过 find_tools 可检索到 browser_upload_file。
+    service.servers('s1', '/repo', 'core')
+    service.routerAccess('s1', '/repo', null)!.gate(['srv-ext'])
+    const search = await answer<CallToolResult>(
+      service,
+      'tools/call',
+      { name: FIND_TOOL, arguments: { query: 'upload file' } },
+      'core',
+    )
+    const searchText =
+      search.result?.content
+        .filter((block): block is { type: 'text'; text: string } => block.type === 'text')
+        .map((block) => block.text)
+        .join('\n') ?? ''
+    expect(searchText).toContain('browser_upload_file')
+
+    // read_kettu_guide(topic="browser") 完整说明 browser_upload_file 与扩展模式回退。
+    const guide = await rpc<CallToolResult>(service, 'tools/call', {
+      name: GUIDE_TOOL,
+      arguments: { topic: 'browser' },
+    })
+    const guideBody =
+      guide.content
+        .filter((block): block is { type: 'text'; text: string } => block.type === 'text')
+        .map((block) => block.text)
+        .join('\n') ?? ''
+    expect(guideBody).toContain('browser_upload_file')
+    expect(guideBody).toContain('browser_ask_user')
+  })
+
+  it('每次上传强制弹安全审批卡（Full access 亦不跳过、不跨次复用），并校验参数、隔离标记与跨机拦截', async () => {
+    const seenRequests: Array<{
+      sessionId: string
+      tool: string
+      args: Record<string, unknown>
+      allowUpload?: string
+      isolated?: boolean
+    }> = []
+    let askDecision: 'allow' | 'deny' = 'allow'
+    let uploadSeq = 0
+    const askUpload = vi.fn(async () => askDecision)
+    let isFullAccess = false
+
+    const deps = {
+      log: () => {},
+      plan: {},
+      sessions: {
+        info: (id: string) =>
+          id === 'bot-work-1'
+            ? { id, origin: 'bot_work', startedBy: null }
+            : { id, origin: 'user', startedBy: null },
+      },
+      sessionFolder: () => '/worktree/demo',
+      browserCall: async (req: {
+        sessionId: string
+        tool: string
+        args: Record<string, unknown>
+        allowUpload?: string
+        isolated?: boolean
+      }) => {
+        seenRequests.push({
+          sessionId: req.sessionId,
+          tool: req.tool,
+          args: req.args,
+          allowUpload: req.allowUpload,
+          isolated: req.isolated,
+        })
+        if (req.tool === 'browser_upload_file' && !req.allowUpload) {
+          uploadSeq += 1
+          const paths = (req.args.paths as string[]) ?? []
+          return {
+            error: {
+              code: 'needs_allow' as const,
+              message: 'Needs upload approval',
+              upload: {
+                id: `up-${uploadSeq}`,
+                site: 'gemini.google.com',
+                url: 'https://gemini.google.com/app',
+                files: paths.map((p) => ({
+                  path: p,
+                  name: p.split('/').pop() ?? p,
+                  size: 2048,
+                })),
+              },
+            },
+          }
+        }
+        return {
+          result: {
+            text: 'Attached report.docx to the file input.',
+            value: {
+              url: 'https://gemini.google.com/app',
+              title: 'Gemini',
+              snapshot: '- Page: Gemini (https://gemini.google.com/app)',
+              files: ((req.args.paths as string[]) ?? []).map((p) => ({
+                path: p,
+                name: p.split('/').pop() ?? p,
+                size: 2048,
+              })),
+            },
+          },
+        }
+      },
+      browserAccess: {
+        fullAccess: () => isFullAccess,
+        ask: vi.fn(async () => 'deny' as const),
+        askUpload,
+        used: vi.fn(),
+        shared: () => false,
+      },
+    } as unknown as ArtifactServiceDeps
+
+    const service = new ArtifactService(deps)
+    services.push(service)
+    await service.start()
+
+    const callFor = async (
+      sessionId: string,
+      args: Record<string, unknown>,
+    ): Promise<CallToolResult> => {
+      const [srv] = service.servers(sessionId, '/repo', 'all')
+      if (!srv || srv.type !== 'http') throw new Error('Expected HTTP server')
+      const headers = Object.fromEntries(srv.headers.map((h) => [h.name, h.value]))
+      const res = await fetch(srv.url, {
+        method: 'POST',
+        headers: {
+          ...headers,
+          'Content-Type': 'application/json',
+          Accept: 'application/json, text/event-stream',
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tools/call',
+          params: { name: 'browser_upload_file', arguments: args },
+        }),
+      })
+      const body = (await res.json()) as { result: CallToolResult }
+      return body.result
+    }
+
+    // 1. 参数校验：缺少定位器 / 同时提供 ref 与 selector / 空 paths / 含控制字符。
+    const missingLocator = await callFor('user-1', { paths: ['/tmp/a.pdf'] })
+    expect(missingLocator.isError).toBe(true)
+    expect(missingLocator.structuredContent).toMatchObject({ code: 'invalid' })
+
+    const bothLocators = await callFor('user-1', {
+      ref: 'e1',
+      selector: 'input[type="file"]',
+      paths: ['/tmp/a.pdf'],
+    })
+    expect(bothLocators.isError).toBe(true)
+    expect(bothLocators.structuredContent).toMatchObject({ code: 'invalid' })
+
+    const ctrlPath = await callFor('user-1', {
+      selector: 'input[type="file"]',
+      paths: ['/tmp/bad\0.pdf'],
+    })
+    expect(ctrlPath.isError).toBe(true)
+    expect(ctrlPath.structuredContent).toMatchObject({ code: 'invalid' })
+
+    // 2. 普通会话上传（含相对路径基于 sessionFolder 解析）：弹出审批卡并带 allowUpload 重试成功。
+    const firstOk = await callFor('user-1', {
+      selector: 'input[type="file"]',
+      paths: ['docs/report.docx'],
+    })
+    expect(firstOk.isError).not.toBe(true)
+    expect(askUpload).toHaveBeenCalledTimes(1)
+    expect(askUpload).toHaveBeenLastCalledWith('user-1', {
+      id: 'up-1',
+      site: 'gemini.google.com',
+      url: 'https://gemini.google.com/app',
+      files: [{ path: '/worktree/demo/docs/report.docx', name: 'report.docx', size: 2048 }],
+    })
+    expect(seenRequests.slice(-2)).toEqual([
+      expect.objectContaining({ sessionId: 'user-1', allowUpload: undefined }),
+      expect.objectContaining({ sessionId: 'user-1', allowUpload: 'up-1' }),
+    ])
+
+    // 3. 即使切换到 Full access 且上传同一个文件，也必须再次弹出全新的安全审批卡（严禁跳过或跨次复用）。
+    isFullAccess = true
+    const secondOk = await callFor('user-1', {
+      selector: 'input[type="file"]',
+      paths: ['docs/report.docx'],
+    })
+    expect(secondOk.isError).not.toBe(true)
+    expect(askUpload).toHaveBeenCalledTimes(2)
+    expect(seenRequests.at(-1)?.allowUpload).toBe('up-2')
+
+    // 4. 用户拒绝审批卡：返回 not_allowed，不重发上传调用。
+    askDecision = 'deny'
+    const countBeforeDeny = seenRequests.length
+    const denied = await callFor('user-1', {
+      ref: 'e3',
+      paths: ['/tmp/secret.pdf'],
+    })
+    expect(denied.isError).toBe(true)
+    expect(denied.structuredContent).toMatchObject({ code: 'not_allowed' })
+    expect(seenRequests.length).toBe(countBeforeDeny + 1)
+
+    // 5. 隔离 Bot 工作会话：自动注入 isolated: true 标记，且即使 Full access 也走审批卡。
+    askDecision = 'allow'
+    const botRes = await callFor('bot-work-1', {
+      selector: 'input[type="file"]',
+      paths: ['/tmp/bot.pdf'],
+    })
+    expect(botRes.isError).not.toBe(true)
+    expect(seenRequests.at(-1)?.isolated).toBe(true)
+
+    // 6. answerOf 正确解析 needs_allow 携带的 upload，并拒绝畸形 upload 载荷。
+    expect(
+      answerOf(undefined, {
+        code: 'needs_allow',
+        message: 'Confirm upload',
+        upload: {
+          id: 'up-9',
+          site: 'example.com',
+          url: 'https://example.com/upload',
+          files: [{ path: '/tmp/a.pdf', name: 'a.pdf', size: 123 }],
+        },
+      }),
+    ).toEqual({
+      error: {
+        code: 'needs_allow',
+        message: 'Confirm upload',
+        upload: {
+          id: 'up-9',
+          site: 'example.com',
+          url: 'https://example.com/upload',
+          files: [{ path: '/tmp/a.pdf', name: 'a.pdf', size: 123 }],
+        },
+      },
+    })
+    expect(
+      answerOf(undefined, {
+        code: 'needs_allow',
+        message: 'Bad upload payload',
+        upload: { id: 'up-bad', site: 'example.com', url: 'https://example.com', files: [] },
+      }),
+    ).toMatchObject({ error: { code: 'invalid' } })
+
+    // 7. 跨主机 DeviceBrowserCalls 直接拒绝 browser_upload_file 并引导 browser_ask_user。
+    const send = vi.fn()
+    const deviceCalls = new DeviceBrowserCalls({ send, servicePort: () => null })
+    const crossHost = await deviceCalls.call('port-remote', {
+      callId: 99,
+      sessionId: 's-remote',
+      tool: 'browser_upload_file',
+      args: { selector: 'input[type="file"]', paths: ['/tmp/a.pdf'] },
+      projectPath: '/repo',
+    })
+    expect('error' in crossHost && crossHost.error.code).toBe('unavailable')
+    if ('error' in crossHost) expect(crossHost.error.message).toContain('browser_ask_user')
+    expect(send).not.toHaveBeenCalled()
+
+    // 8. SurfaceAccessEntry.browserUpload 经 isThreadEntry 校验通过，畸形记录被拒绝。
+    expect(
+      isThreadEntry({
+        kind: 'surface_access',
+        id: 'sa-1',
+        surface: 'browser',
+        targetId: 'up-1',
+        targetName: 'gemini.google.com',
+        browserUpload: {
+          url: 'https://gemini.google.com/app',
+          files: [{ path: '/tmp/a.pdf', name: 'a.pdf', size: 42 }],
+        },
+        decision: null,
+        after: null,
+      }),
+    ).toBe(true)
+    expect(
+      isThreadEntry({
+        kind: 'surface_access',
+        id: 'sa-2',
+        surface: 'browser',
+        targetId: 'up-2',
+        targetName: 'gemini.google.com',
+        browserUpload: { url: 'https://gemini.google.com/app', files: [] },
+        decision: null,
+        after: null,
+      }),
+    ).toBe(false)
   })
 })

@@ -7,6 +7,8 @@ import {
   DEFAULT_SEND_BACK_LIMIT,
   MAX_OUTCOMES,
   MAX_SEND_BACK_LIMIT,
+  MAX_WORKFLOW_DURATION_MINUTES,
+  MAX_WORKFLOW_ROUNDS,
   MAX_WORKFLOW_STEPS,
   MAX_TOOLS,
   WORKFLOW_DESCRIPTION_CHARS,
@@ -149,15 +151,15 @@ function names(value: unknown, path: string, p: Problems): string[] {
   return out
 }
 
-function limit(value: unknown, path: string, p: Problems): number | null {
+function limit(
+  value: unknown,
+  path: string,
+  p: Problems,
+  max = MAX_SEND_BACK_LIMIT,
+): number | null {
   if (value === undefined || value === null) return null
-  if (
-    typeof value !== 'number' ||
-    !Number.isInteger(value) ||
-    value < 1 ||
-    value > MAX_SEND_BACK_LIMIT
-  ) {
-    p.add(path, 'workflowFile.wholeNumber', { max: MAX_SEND_BACK_LIMIT })
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > max) {
+    p.add(path, 'workflowFile.wholeNumber', { max })
     return null
   }
   return value
@@ -504,7 +506,17 @@ function readWorkflow(value: unknown, p: Problems): Workflow | null {
   knownKeys(
     value,
     '',
-    ['format', 'name', 'description', 'when', 'locales', 'send_back_limit', 'steps'],
+    [
+      'format',
+      'name',
+      'description',
+      'when',
+      'locales',
+      'send_back_limit',
+      'max_rounds',
+      'max_duration_minutes',
+      'steps',
+    ],
     p,
   )
   if (own(value, 'format') !== WORKFLOW_FORMAT)
@@ -515,6 +527,13 @@ function readWorkflow(value: unknown, p: Problems): Workflow | null {
   const locales = readLocales(own(value, 'locales'), p)
   const sendBackLimit =
     limit(own(value, 'send_back_limit'), 'send_back_limit', p) ?? DEFAULT_SEND_BACK_LIMIT
+  const maxRounds = limit(own(value, 'max_rounds'), 'max_rounds', p, MAX_WORKFLOW_ROUNDS)
+  const maxDurationMinutes = limit(
+    own(value, 'max_duration_minutes'),
+    'max_duration_minutes',
+    p,
+    MAX_WORKFLOW_DURATION_MINUTES,
+  )
   const stepsValue = own(value, 'steps')
   if (!Array.isArray(stepsValue) || stepsValue.length === 0) {
     p.add('steps', 'workflowFile.oneStep')
@@ -531,6 +550,8 @@ function readWorkflow(value: unknown, p: Problems): Workflow | null {
     ...(when === null ? {} : { when }),
     locales,
     sendBackLimit,
+    ...(maxRounds === null ? {} : { maxRounds }),
+    ...(maxDurationMinutes === null ? {} : { maxDurationMinutes }),
     steps: steps as WorkflowStep[],
   }
   for (const [code, locale] of Object.entries(locales)) {

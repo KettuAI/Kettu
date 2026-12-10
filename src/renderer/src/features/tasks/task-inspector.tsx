@@ -5,6 +5,7 @@ import {
   File01Icon,
   LinkSquare02Icon,
   PinIcon,
+  Shield01Icon,
   SparklesIcon,
   UserIcon,
 } from '@hugeicons/core-free-icons'
@@ -192,6 +193,25 @@ function StepDetailBody({
           ? pickedByText(waiting.pick.pickedBy, view)
           : whoPicksText(view, step.id)
   const stepNeeds = view.status === 'running' ? view.needs.filter((n) => n.stepId === step.id) : []
+  const cb = view.circuitBreaker
+  const hasBreaker = cb != null && (cb.maxRounds !== null || cb.maxDurationMinutes !== null)
+  const breakerElapsedMs =
+    cb && cb.maxDurationMinutes !== null
+      ? Math.max(
+          0,
+          (cb.tripped ? cb.tripped.at : (view.endedAt ?? now)) - view.createdAt - cb.pausedMs,
+        )
+      : 0
+  const breakerParts = cb
+    ? [
+        cb.maxRounds !== null
+          ? `${view.rounds.length}/${cb.maxRounds} ${t('circuitBreaker.roundsShort', { count: cb.maxRounds }).replace(String(cb.maxRounds), '').trim()}`.trim()
+          : null,
+        cb.maxDurationMinutes !== null
+          ? `${runningFor(breakerElapsedMs)} / ${t('circuitBreaker.durationShort', { count: cb.maxDurationMinutes })}`
+          : null,
+      ].filter(Boolean)
+    : []
   const variant =
     summary.state === 'done'
       ? 'success'
@@ -293,6 +313,31 @@ function StepDetailBody({
               <Button size="xs" variant="ghost" onClick={onOpenPin}>
                 {t('inspector.reassign')}
               </Button>
+            )}
+          </div>
+        )}
+        {hasBreaker && breakerParts.length > 0 && (
+          <div
+            className={cn(
+              'flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-small',
+              cb?.tripped
+                ? 'bg-[color-mix(in_srgb,var(--attention)_12%,transparent)] text-(--attention)'
+                : 'bg-subtle text-secondary',
+            )}
+          >
+            <span className="inline-flex min-w-0 items-center gap-1.5">
+              <Glyph icon={Shield01Icon} size={12} className="shrink-0" />
+              <span className="shrink-0 font-medium">{t('circuitBreaker.badgeLabel')}</span>
+              <span className="truncate tabular-nums">{breakerParts.join(t('separator'))}</span>
+            </span>
+            {cb?.tripped && (
+              <button
+                type="button"
+                onClick={onOpenNeeds}
+                className="shrink-0 font-medium hover:underline"
+              >
+                {t('circuitBreaker.pausedBadge')}
+              </button>
             )}
           </div>
         )}

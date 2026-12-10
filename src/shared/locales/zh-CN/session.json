@@ -123,6 +123,8 @@
     "request_file_access": "请求文件访问权限",
     "set_plan": "更新计划",
     "report_problem": "起草问题报告",
+    "browser_targets": "查看浏览器目标",
+    "browser_select_target": "切换浏览器目标",
     "browser_navigate": "打开网页",
     "browser_navigate_back": "返回上一页",
     "browser_reload": "重新载入网页",
@@ -132,6 +134,7 @@
     "browser_press_key": "在网页中按键",
     "browser_scroll": "滚动网页",
     "browser_select_option": "在网页中选择",
+    "browser_upload_file": "在网页中上传文件",
     "browser_take_screenshot": "浏览器截图",
     "browser_wait_for": "等待网页",
     "browser_console_messages": "读取控制台",
@@ -187,8 +190,10 @@
     "marketplace_publish": "发布到市场",
     "marketplace_mine": "列出已发布的",
     "marketplace_unlist": "从市场下架",
+    "marketplace_delete": "删除私有条目",
     "list_workflows": "列出工作流",
     "suggest_workflow": "推荐工作流",
+    "revoke_workflow_suggestion": "作废工作流建议卡片",
     "create_workflow": "创建工作流",
     "report_step": "报告步骤",
     "pick_step_agents": "为步骤选智能体",
@@ -349,6 +354,21 @@
   "tabAccess": {
     "where": "读取这个网页，并在里面点击和输入；用的是这个浏览器里你的登录"
   },
+  "browserTargetAccess": {
+    "where": "在这个浏览器配置中打开并操作网页，使用的是里面的登录状态"
+  },
+  "browserUploadAccess": {
+    "where_other": "将这台电脑上的 {{count}} 个本地文件上传到 {{url}}",
+    "filesTitle_other": "待上传文件（{{count}}）",
+    "decision": {
+      "allow": "允许上传",
+      "deny": "拒绝"
+    },
+    "answer": {
+      "allow": "已允许上传",
+      "deny": "已拒绝上传"
+    }
+  },
   "terminalRename": {
     "to": "改成「{{name}}」",
     "toAuto": "改回它在跑的命令",
@@ -402,7 +422,19 @@
       "skip": "未使用",
       "timeout": "未回答"
     },
-    "notice": "<b>{{agent}}</b> 会在第一条消息时运行这个项目的 {{names}}，没有开关能拦住。来自 {{files}}。"
+    "notice": "<b>{{agent}}</b> 会在第一条消息时运行这个项目的 {{names}}，没有开关能拦住。来自 {{files}}。",
+    "skippedBanner": {
+      "messageSettings": "此项目的自定义配置曾被跳过，项目级 Skill 与规则未加载",
+      "messageMcp": "此项目的 MCP 配置曾被跳过，项目级 MCP 服务器未加载",
+      "messageBoth": "此项目的自定义配置曾被跳过，项目级 Skill 与 MCP 未加载",
+      "filesTooltip": "{{message}}（{{files}}）",
+      "allowReload": "允许并重新加载",
+      "reloading": "正在加载…",
+      "dismiss": "本会话不再提示",
+      "allowedReloaded": "已允许此项目配置并重新加载",
+      "allowedPending": "已允许此项目配置，将在本轮结束后自动重新加载",
+      "allowFailed": "没能启用此项目配置：{{error}}"
+    }
   },
   "projectHooks": {
     "where": "这个项目的 .claude 设置会在特定时刻自动执行这些命令，比如会话开始时，以你的权限在这台电脑上运行。允许之前，这个会话不会自动执行任何命令，包括你自己设置的。",
@@ -1229,6 +1261,11 @@
     "hostFolders": {
       "title": "在 {{host}} 上打开项目",
       "description": "项目留在 {{host}} 上，不会复制到这台电脑；智能体在那里读写它。",
+      "attachTitle": "从 {{host}} 添加文件夹",
+      "attachTitleUnnamed": "从远端主机添加文件夹",
+      "attachDescription": "浏览 {{host}} 上的项目外目录；目录留在 {{host}} 上，不会从本机上传。",
+      "attachDescriptionUnnamed": "浏览远端主机上的项目外目录；目录留在远端主机上，不会从本机上传。",
+      "attachScopeNotice": "仅当前会话临时授权附加，不修改左侧项目配置。",
       "up": "上一级",
       "location": "位置",
       "list": "{{folder}} 里的文件夹",
@@ -1237,12 +1274,22 @@
       "goUp": "上一级",
       "empty": "这里没有文件夹。",
       "emptyHint": "仍可打开这个文件夹。",
+      "attachEmptyHint": "仍可附加这个文件夹。",
       "errorHint": "可以回到上一级，或重试。",
+      "permissionDenied": "没有权限读取此文件夹",
+      "permissionDeniedHint": "请检查主机目录权限，或返回上一级选择其他文件夹。",
+      "folderMissing": "找不到这个文件夹",
+      "folderUnreadable": "无法读取此文件夹",
+      "hostOfflineTitle": "{{host}} 已离线",
+      "hostOfflineTitleUnnamed": "远端主机已离线",
+      "hostOfflineHint": "重新连上后即可继续浏览或附加该主机上的目录。",
       "retry": "重试",
       "repo": "Git 仓库",
       "note": "只列文件夹。路径按 {{host}} 的格式。",
       "opens": "将打开",
       "open": "打开",
+      "attaches": "将附加",
+      "attach": "附加文件夹",
       "thisPc": "此电脑",
       "drives": "驱动器",
       "noDrives": "没有找到驱动器。",
@@ -1487,7 +1534,17 @@
     "pageOpen": "等待浏览器",
     "pageOpenHint": "{{agent}} 的登录页面已在这台设备的浏览器中打开，请在那里完成登录。",
     "openPageAgain": "再次打开页面",
-    "onComputer": "这种方式会在 {{agent}} 所在的电脑上打开浏览器，请到那台电脑上登录，然后重试。"
+    "onComputer": "这种方式会在 {{agent}} 所在的电脑上打开浏览器，请到那台电脑上登录，然后重试。",
+    "expiredTitle": "当前登录凭据已失效（401）",
+    "expiredDescription": "{{agent}} 返回 401 认证失败，当前登录状态已失效。请重新登录以刷新凭据。",
+    "expiredDescriptionWithClear": "{{agent}} 返回 401 认证失败，本地缓存的登录凭据已失效或损坏。请重新登录，或清除本地失效凭据后重新登录。",
+    "reSignIn": "重新登录",
+    "reSignInInTerminal": "在终端中重新登录",
+    "reSignInRetry": "重新登录 / 重试",
+    "clearCredentialsTitle": "重新登录后仍提示 401？",
+    "clearCredentialsDescription": "仅删除本机上 {{agent}} 对应的本地失效凭据文件，便于彻底重新登录。",
+    "clearCredentialsAndReSignIn": "清除本地失效凭据并重登",
+    "credentialsClearedHint": "已清除 {{agent}} 的本地失效凭据，请选择下方方式重新登录。"
   },
   "takeover": {
     "title": "由 {{agent}} 接手",
@@ -1502,10 +1559,12 @@
     "stopped": "{{agent}} 已停止",
     "couldNotContinue": "{{agent}} 无法继续此会话。",
     "signInToContinue": "登录 {{agent}} 以继续",
+    "credentialsExpiredToContinue": "{{agent}} 当前登录凭据已失效（401）",
     "addProviderToContinue": "为 {{agent}} 配置模型厂商后继续",
     "accountMoved": "{{agent}} 用不了这个账号",
     "openHarness": "打开 {{name}}",
     "signIn": "登录…",
+    "reSignIn": "重新登录…",
     "addProvider": "配置厂商…",
     "agentRemoved": "{{agent}} 已移除",
     "agentTurnedOff": "{{agent}} 已停用",
@@ -1545,6 +1604,19 @@
     "off": "不会自动继续",
     "cancel": "不继续",
     "cancelFailed": "没能取消自动继续"
+  },
+  "limitReached": {
+    "title": "{{limit}}限额已用完",
+    "resets": "{{time}} 重置",
+    "note": "可以换一个智能体在这个会话里继续。",
+    "noteNoSwitch": "可等待限额重置，或打开用量查看各账号额度。",
+    "backupAvailable": "检测到同模型可用账号 {{agent}}（剩余 {{percent}}%）",
+    "backupAvailableNoPercent": "检测到同模型可用账号 {{agent}}",
+    "retryWithBackup": "用 {{agent}} 重试",
+    "switchAgent": "换智能体",
+    "viewUsage": "查看用量",
+    "noOtherAgent": "暂无其他可切换的智能体",
+    "heldOutside": "请先在终端结束接管后再切换智能体"
   },
   "thread": {
     "label": "对话",
@@ -1908,6 +1980,8 @@
       "device": "使用设备",
       "terminal": "使用你的终端",
       "tab": "使用你的标签页",
+      "browserTarget": "切换到你的浏览器",
+      "browserUpload": "上传本地文件到",
       "terminalRename": "给你的终端改名",
       "app": "使用应用",
       "projectMcp": "启动 MCP 服务器",
@@ -2127,6 +2201,26 @@
       },
       "viewFile": "查看工作流文件",
       "another": "换一个做法",
+      "revoke": "作废",
+      "revokeHint": "作废此工作流建议卡片并锁定启动按钮",
+      "supersededBadge": "已作废 · 有更新方案",
+      "revokedBadge": "已作废",
+      "revokedByAgentBadge": "已撤回",
+      "invalidatedHint": "启动按钮已锁定禁用，保留只读记录供回溯。",
+      "lockedStart": "已锁定",
+      "breaker": {
+        "label": "全局防跑飞熔断",
+        "title": "全局防跑飞熔断（可选）",
+        "hint": "触达上限时暂停转「等你处理」，支持一键加时继续；留空即不限。",
+        "unlimited": "熔断：不限",
+        "rounds": "{{count}} 轮",
+        "duration": "{{count}} 分钟",
+        "maxRounds": "最大总轮数",
+        "maxDuration": "最大总时长（分钟）",
+        "placeholder": "不限",
+        "reset": "恢复不限",
+        "workflowDefault": "流程默认"
+      },
       "reading": "正在读取…",
       "loadFailed": "无法加载这条工作流建议",
       "unavailable": "这条工作流建议已不在主机上",
@@ -2277,12 +2371,14 @@
     "title": {
       "new": "发布到 Kettu 市场？",
       "version": "发布 {{name}} 的 {{version}}？",
-      "unlist": "把 {{name}} 从 Kettu 市场下架？"
+      "unlist": "把 {{name}} 从 Kettu 市场下架？",
+      "delete": "删除私有条目 {{name}}？"
     },
     "description": {
       "new": "点发布之前什么都不上传。以后的新版本还会再问你。",
       "version_other": "{{count}} 人装着它，他们下次更新时拿到 {{version}}。",
-      "unlist": "它会从市场里去掉。已经装了的人照常能用，也照常收到新版本。"
+      "unlist": "它会从市场里去掉。已经装了的人照常能用，也照常收到新版本。",
+      "delete": "这个私有条目及其上传的文件会被永久删除，并释放对应的云端存储空间。"
     },
     "notes": "更新说明 · {{agent}} 写的，能改",
     "notesYours": "更新说明",
@@ -2293,21 +2389,29 @@
     "publish": "发布",
     "publishVersion": "发布 {{version}}",
     "unlist": "下架",
+    "delete": "删除",
     "notNow": "以后再说",
     "keptDraft": "已留成草稿",
     "heldMeta": "审核通过后才会上架",
     "heldStays": "{{previous}} 照常在架",
     "showProblems_other": "显示 {{count}} 个问题",
     "hideProblems": "收起问题",
+    "showFindings_other": "查看 {{count}} 条风控提示",
+    "hideFindings": "收起风控提示",
     "outcome": {
       "publishing": "正在发布 {{name}}…",
       "unlisting": "正在下架 {{name}}…",
+      "deleting": "正在删除 {{name}}…",
       "published": "已发布 {{name}} {{version}}",
       "held": "{{name}} {{version}} 等待审核",
       "unlisted": "已下架 {{name}}",
+      "deleted": "已删除 {{name}}",
       "failed": "没能发布 {{name}}",
       "unlistFailed": "没能下架 {{name}}",
+      "deleteFailed": "没能删除 {{name}}",
       "later": "没有发布",
+      "unlistLater": "保持在架",
+      "deleteLater": "没有删除",
       "expired": "没有及时回答",
       "ended": "这一轮先结束了",
       "interrupted": "市场回复之前 Kettu 停止了"
@@ -2324,7 +2428,7 @@
     "script": {
       "label": "脚本",
       "noPermissions": "不要任何权限。",
-      "onlyKettu": "带脚本的插件暂时只有 Kettu 自己的发布者能发布。"
+      "onlyKettu": "私有脚本插件通过基础校验后直接放行给本人使用；公开发布需要人工审核。"
     },
     "converted": {
       "label": "转换",
@@ -2352,7 +2456,7 @@
       }
     },
     "reviewNoticePublic": "公开发布的条目会先经过自动安全扫描与后台审核，通过后将在 Discover 市场中展示。",
-    "reviewNoticePrivate": "仅自己可见的条目仅供你的 Kettu 账号在已配对电脑间私有同步，不会对外公开。"
+    "reviewNoticePrivate": "仅自己可见的条目通过基础格式、密钥与硬性恶意检查后即直接放行给本人多机安装；后续转为公开时才会触发审核。"
   },
   "sideChat": {
     "title": "侧聊",
@@ -2418,12 +2522,24 @@
     },
     "placeholder": {
       "first": "问一句…",
-      "more": "追问…"
+      "more": "追问…",
+      "runningQueue": "排队一条追问…",
+      "runningSteer": "立即引导当前这一轮…"
     },
     "hint": {
       "keys": "{{send}} 问 · Esc 回到对话",
+      "runningQueue": "{{queue}} 排队 · Esc 回到对话",
+      "runningSteer": "{{queue}} 排队 · {{steer}} 引导",
       "close": "{{keys}} 收起"
     },
+    "queue": {
+      "label": "排队中的侧聊问题：{{count}} 条",
+      "header_other": "排队 {{count}} 条",
+      "headerNote": "本轮答完后依次发出",
+      "edit": "放回输入框编辑",
+      "removedToast": "已移出排队的侧聊问题"
+    },
+    "steerFallbackQueued": "当前轮次无法即时引导，已加入队列待本轮结束后发送",
     "clear": "清空",
     "cleared": "已清空侧聊",
     "undo": "撤销",
@@ -2785,6 +2901,7 @@
     "details": "详情",
     "hide": "收起",
     "signInNote": "历史记录会保留",
+    "credentialsExpiredNote": "请重新登录，或在智能体设置中清除本地失效凭据后重登",
     "removedNote": "换一个智能体接着做，或重新添加它",
     "offNote": "启用它，或换一个智能体接着做",
     "actionFailed": "操作没有完成"

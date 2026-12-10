@@ -2,6 +2,7 @@
 
 import { useMemo, type RefObject } from 'react'
 import { DIFFS_TAG_NAME, parseDiffFromFile, type FileDiffMetadata } from '@pierre/diffs'
+import { customCodeLanguageFromFilePath } from '@shared/code-language'
 
 /** A file's change, parsed once for the diff to draw and the footer to count its hunks. */
 export function useParsedDiff(
@@ -9,14 +10,17 @@ export function useParsedDiff(
   oldText: string | null,
   newText: string,
 ): FileDiffMetadata {
-  return useMemo(
-    () =>
-      parseDiffFromFile(oldText === null ? null : { name: path, contents: oldText }, {
+  return useMemo(() => {
+    const lang = customCodeLanguageFromFilePath(path)
+    return parseDiffFromFile(
+      oldText === null ? null : { name: path, contents: oldText, ...(lang ? { lang } : {}) },
+      {
         name: path,
         contents: newText,
-      }),
-    [path, oldText, newText],
-  )
+        ...(lang ? { lang } : {}),
+      },
+    )
+  }, [path, oldText, newText])
 }
 
 /**

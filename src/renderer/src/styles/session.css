@@ -245,6 +245,7 @@
   font-weight: 500;
   line-height: 16px;
   color: var(--thread-muted);
+  --agent-dot-ring: var(--bg-subtle);
 }
 .ks-user__note {
   max-width: 80%;
@@ -443,7 +444,7 @@
 .ks-answer .markdown {
   color: var(--thread-prose);
 }
-/* The fox's caret after the last word while the message streams. */
+/* 流式输出末尾闪烁光标：按 10fps 步进呼吸，整除 60/100/120Hz 避免连续满帧提交，并在降动效下静止。 */
 .ks-answer
   .ui-ansc[data-phase='writing']
   .markdown-chunk:last-child
@@ -461,12 +462,38 @@
   border-radius: 1.5px;
   background: var(--thread-fox);
   vertical-align: 0.1em;
-  animation: ks-caret 1s ease-in-out infinite;
+  animation: ks-caret 1s steps(10, end) infinite;
 }
 @keyframes ks-caret {
   50% {
     opacity: 0.3;
   }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ks-answer
+    .ui-ansc[data-phase='writing']
+    .markdown-chunk:last-child
+    > :is(p, h1, h2, h3, h4, h5, h6):last-child::after,
+  .ks-answer
+    .ui-ansc[data-phase='writing']
+    .markdown-chunk:last-child
+    > :is(ul, ol):last-child
+    > li:last-child::after {
+    animation: none;
+  }
+}
+:root[data-reduce-motion='always']
+  .ks-answer
+  .ui-ansc[data-phase='writing']
+  .markdown-chunk:last-child
+  > :is(p, h1, h2, h3, h4, h5, h6):last-child::after,
+:root[data-reduce-motion='always']
+  .ks-answer
+  .ui-ansc[data-phase='writing']
+  .markdown-chunk:last-child
+  > :is(ul, ol):last-child
+  > li:last-child::after {
+  animation: none;
 }
 
 /* A reply's actions, timestamp and turn duration stay quiet at rest and fade in together on hover
@@ -760,16 +787,20 @@
 .ks-status__label {
   position: relative;
 }
-/* Composited transform-only sweep (matching ToolCallCard's Glint) so active turn status avoids
-   per-frame main-thread background-position repaints while preserving the label's textContent. */
+.ks-status__label--shimmer {
+  contain: paint style;
+  isolation: isolate;
+}
+/* 运行态底部状态扫光：隔离绘制边界并同步限帧至 20fps（32 步 / 1.6s），降低高刷屏 WindowServer 重合成频次。 */
 .ks-status__glint {
   position: absolute;
   inset: 0;
+  contain: paint;
   pointer-events: none;
   user-select: none;
   mask: linear-gradient(90deg, transparent 38%, black 50%, transparent 62%) center / 300% 100%
     no-repeat;
-  animation: ks-status-glint 1.6s linear infinite;
+  animation: ks-status-glint 1.6s steps(32, end) infinite;
 }
 .ks-status__glint::after {
   content: attr(data-text);
@@ -779,7 +810,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--thread-shimmer);
-  animation: ks-status-glint-back 1.6s linear infinite;
+  animation: ks-status-glint-back 1.6s steps(32, end) infinite;
 }
 @keyframes ks-status-glint {
   from {
@@ -983,26 +1014,32 @@
   font-size: 11px;
   line-height: 18px;
 }
-/* A running step's words in ink, dimmed by a band that sweeps across each of them: the card's glint,
-   which moves by transforms alone, lays a copy of the words in the sheet's color over them, as
-   opaque as takes the ink to the faint color. */
+/* 运行中工具步骤扫光：收紧摘要框宽、隔离局部绘制边界，并与外层/内层同步限帧至 20fps（28 步 / 1.4s）。 */
 .ks-thread .ui-tcc[data-status='running'] :is(.ui-tcc__name, .ui-tcc__summary) {
   position: relative;
+  contain: paint style;
+  isolation: isolate;
   color: var(--ui-tcc-ink);
+}
+.ks-thread .ui-tcc[data-status='running'] .ui-tcc__summary {
+  max-width: fit-content;
 }
 .ks-thread .ui-tcc[data-status='running'] .ui-tcc__summary * {
   color: inherit;
 }
 .ks-thread .ui-tcc[data-status='running'] .ui-tcc__main .ui-tcc__glint {
+  contain: paint;
   mask: linear-gradient(90deg, transparent 40%, black 50%, transparent 60%) center / 250% 100%
     no-repeat;
   animation-name: ks-step-glint;
   animation-duration: 1.4s;
+  animation-timing-function: steps(28, end);
 }
 .ks-thread .ui-tcc[data-status='running'] .ui-tcc__main .ui-tcc__glint > span {
   color: color-mix(in srgb, var(--bg-app) 68%, transparent);
   animation-name: ks-step-glint-back;
   animation-duration: 1.4s;
+  animation-timing-function: steps(28, end);
 }
 
 /* The chevron at a row's end shows on hover, on focus and while the row is open. */
@@ -1334,7 +1371,16 @@
 }
 .ks-thread .ui-tcc-group__list > .ui-tcc[data-status='running'] > .ui-tcc__top::before {
   z-index: 1;
-  animation: ks-step-pulse 1.6s var(--ease-out-quint) infinite;
+  contain: strict;
+  /* 时间轴脉冲限制在 20fps 步进，并由关键帧保持前快后慢衰减手感；折叠态自动暂停。 */
+  animation: ks-step-pulse 1.6s steps(32, end) infinite;
+}
+.ks-thread
+  .ui-tcc-group:not([data-open])
+  > .ui-tcc__body
+  .ui-tcc[data-status='running']
+  > .ui-tcc__top::before {
+  animation-play-state: paused;
 }
 
 /* A step that arrives while shown: the rail draws down to it, its dot pops and its row rises. */
@@ -1532,12 +1578,21 @@
     transform: translateY(4px);
   }
 }
-/* Grows to 18 px across, clear of the row's hover well. */
+/* 扩张至 18px 直径并避让悬停背景槽；通过中间关键帧拟合 ease-out 衰减，适配 20fps 步进限帧。 */
 @keyframes ks-step-pulse {
-  from {
+  0% {
     opacity: 0.4;
+    transform: scale(1);
   }
-  to {
+  25% {
+    opacity: 0.16;
+    transform: scale(1.52);
+  }
+  55% {
+    opacity: 0.04;
+    transform: scale(1.74);
+  }
+  100% {
     opacity: 0;
     transform: scale(1.8);
   }
@@ -1626,6 +1681,9 @@
 :root[data-reduce-motion='always'] {
   & .ui-tcc__glint {
     display: none;
+  }
+  & .ui-tcc__spinner {
+    animation: none;
   }
   & .ks-thread .ui-tcc-group__list > .ui-tcc::before,
   & .ks-thread .ui-tcc-group__list > .ui-tcc > .ui-tcc__top,
@@ -2519,6 +2577,68 @@
   padding-top: 10px;
   font-size: 12.5px;
   color: var(--thread-muted);
+}
+.ks-suggest__revoke {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: var(--hairline) solid var(--border-subtle);
+  background: transparent;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-tertiary);
+  cursor: pointer;
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard),
+    border-color var(--duration-fast) var(--ease-standard);
+}
+.ks-suggest__revoke:hover:not(:disabled) {
+  background: var(--bg-hover);
+  border-color: var(--border-default);
+  color: var(--text-primary);
+}
+.ks-suggest__revoke:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.ks-suggest-invalid {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  border-radius: 12px;
+  border: var(--hairline) solid var(--border-subtle);
+  background: var(--bg-sidebar);
+  padding: 12px 14px;
+  opacity: 0.72;
+}
+.ks-suggest-invalid__badge {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  border-radius: 999px;
+  border: var(--hairline) solid var(--border-subtle);
+  background: var(--bg-subtle);
+  padding: 2px 8px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+.ks-suggest-invalid__foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 4px;
+  border-top: var(--hairline) solid var(--border-subtle);
+  padding-top: 8px;
 }
 .ks-plan__preview {
   display: flex;
@@ -4067,6 +4187,7 @@
   place-items: center;
   width: 16px;
   color: var(--shell-muted);
+  --agent-dot-ring: var(--shell-card);
 }
 .ks-family__main {
   display: flex;
@@ -4596,7 +4717,8 @@
 }
 .ks-jump[data-mark='waiting'] circle[data-cell='4'] {
   opacity: 1;
-  animation: ks-jump-beat 1.4s ease-in-out infinite;
+  /* 等待态中心点心跳按 20fps 步进限帧，避免在 100/120Hz 高刷屏上持续满帧重绘。 */
+  animation: ks-jump-beat 1.4s steps(28, end) infinite;
 }
 .ks-jump[data-mark='failed'] circle {
   fill: var(--danger);
@@ -5509,6 +5631,7 @@
   border-radius: 10px;
   font-weight: 400;
   text-align: left;
+  --agent-dot-ring: var(--thread-card);
 }
 .ks-subagent__head:hover {
   background: var(--thread-hover);
@@ -5555,6 +5678,7 @@
   border-radius: 16px;
   background: var(--thread-card);
   box-shadow: var(--thread-card-shadow);
+  --agent-dot-ring: var(--thread-card);
   font-size: 13px;
   color: var(--thread-text);
 }
@@ -5578,6 +5702,79 @@
   border-radius: 10px;
   font-size: 13px;
   line-height: 20px;
+}
+
+/* Thread-end plan limit reached notice card, aligned with mobile LimitReachedNotice. */
+.ks-limit-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  margin-top: 14px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: var(--bg-surface);
+  box-shadow:
+    inset 0 0 0 1px var(--border-subtle),
+    var(--elevation-card);
+}
+.ks-limit-notice__ring {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  margin-top: 1px;
+  border: 3.5px solid var(--limit-bad);
+  border-radius: 999px;
+}
+.ks-limit-notice__body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+.ks-limit-notice__head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  align-items: center;
+  justify-content: space-between;
+}
+.ks-limit-notice__title {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--thread-ink);
+}
+.ks-limit-notice__reset {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--plan-bad-chip);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.4;
+  white-space: nowrap;
+  color: var(--plan-bad-chip-text);
+}
+.ks-limit-notice__account {
+  margin: 2px 0 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--thread-muted);
+}
+.ks-limit-notice__note {
+  margin: 6px 0 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--thread-text);
+}
+.ks-limit-notice__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin-top: 10px;
 }
 
 /* A publish to the Kettu Marketplace on Approval Card: the listing's line, who sees it, a table of
@@ -5979,4 +6176,61 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.ks-project-config-banner__card {
+  background: var(--warning-tint);
+  box-shadow: inset 0 0 0 var(--hairline) var(--tone-amber-edge);
+  color: var(--warning);
+}
+.ks-project-config-banner__action {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--warning) 14%, transparent);
+  box-shadow: inset 0 0 0 var(--hairline) color-mix(in srgb, var(--warning) 28%, transparent);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1;
+  color: var(--warning);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--duration-fast) var(--ease-standard);
+}
+.ks-project-config-banner__action:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--warning) 22%, transparent);
+}
+.ks-project-config-banner__action:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.ks-project-config-banner__action:focus-visible,
+.ks-project-config-banner__close:focus-visible {
+  outline: 1.5px solid var(--focus);
+  outline-offset: 1px;
+}
+.ks-project-config-banner__close {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  color: var(--warning);
+  opacity: 0.72;
+  cursor: pointer;
+  transition:
+    background var(--duration-fast) var(--ease-standard),
+    opacity var(--duration-fast) var(--ease-standard);
+}
+.ks-project-config-banner__close:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--warning) 14%, transparent);
+  opacity: 1;
+}
+.ks-project-config-banner__close:disabled {
+  opacity: 0.4;
+  cursor: default;
 }

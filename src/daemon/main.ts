@@ -67,6 +67,7 @@ import {
   runningReport,
   stoppedReport,
   terminalReport,
+  webAdminReport,
 } from './report'
 import { syncInitReport, syncStatusReport } from './sync-cli'
 import { confirmDaemonRestart, type RestartGuardAction } from './restart-guard'
@@ -373,6 +374,25 @@ async function externalMcp(
           ? await callControl(socket, 'mcp.external.set', command.patch)
           : await callControl(socket, 'mcp.external.rotateToken', undefined)
     out(externalMcpReport(status))
+    return 0
+  } catch (error) {
+    if (error instanceof NotRunning) throw new Failure(error.message, NOT_RUNNING)
+    if (error instanceof ControlError) throw new Failure(error.message)
+    throw error
+  }
+}
+
+/** `kettu web-admin`, with `on` or `off` to change it, through the running daemon. */
+async function webAdmin(
+  socket: string,
+  command: Extract<Command, { kind: 'web-admin' | 'web-admin-set' }>,
+): Promise<number> {
+  try {
+    const report =
+      command.kind === 'web-admin'
+        ? await callControl(socket, 'web-admin.get', undefined)
+        : await callControl(socket, 'web-admin.set', { enabled: command.enabled })
+    out(webAdminReport(report.enabled))
     return 0
   } catch (error) {
     if (error instanceof NotRunning) throw new Failure(error.message, NOT_RUNNING)
@@ -930,6 +950,10 @@ async function run(command: Exclude<Command, { kind: 'help' | 'version' | 'usage
     case 'direct-remove':
     case 'direct-web':
       return direct(socket, command)
+
+    case 'web-admin':
+    case 'web-admin-set':
+      return webAdmin(socket, command)
 
     case 'terminal':
     case 'terminal-set':

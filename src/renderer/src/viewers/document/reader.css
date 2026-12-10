@@ -5,6 +5,7 @@
   position: relative;
   min-height: 100%;
   background: var(--bg-app);
+  container-type: inline-size;
 }
 
 /* Reading width: a 720 px column, wide tables stepping out to 920 px. */
@@ -258,11 +259,12 @@
   margin: 4px var(--out) 22px calc(var(--out) - var(--mark-room));
   padding-left: var(--mark-room);
   overflow-x: auto;
+  overscroll-behavior-x: contain;
   scrollbar-width: thin;
 }
 .kd-prose .tableWrapper:has(col:nth-child(4)) {
   --out: calc(
-    (min(var(--wide), 100vw - 2 * var(--doc-pad)) - min(var(--col), 100vw - 2 * var(--doc-pad))) /
+    (min(var(--wide), 100cqi - 2 * var(--doc-pad)) - min(var(--col), 100cqi - 2 * var(--doc-pad))) /
       -2
   );
 }
@@ -567,4 +569,11 @@ div[data-callout='caution'] .kd-callout-head svg {
   font-size: 12px;
   white-space: pre-wrap;
   color: var(--text-tertiary);
+}
+
+/* Disable inline-size containment in print so multi-page fragmentation is unaffected. */
+@media print {
+  .kd-page {
+    container-type: normal;
+  }
 }

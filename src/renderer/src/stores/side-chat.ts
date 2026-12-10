@@ -1,6 +1,7 @@
 import { useEffect } from 'react'
 import { create } from 'zustand'
 import type { AgentId, SideChatView } from '@shared/thread'
+import type { SideChatAskResult } from '@shared/agent-host'
 import { host } from '@renderer/lib/host'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { closeSidePanel, toggleSideChat, useViewStore } from '@renderer/stores/view'
@@ -88,13 +89,14 @@ export function useSideChatNews(sessionId: string | null): boolean {
   return !open && seen !== undefined && latest > seen
 }
 
-/** Asks a side question; the answer arrives with the session's view. */
+/** Asks a side question; while answering, queues or steers according to `mode`. */
 export function askSide(
   sessionId: string,
   question: string,
   quote: string | null,
   agentId?: AgentId,
-): Promise<void> {
+  mode?: 'queue' | 'steer',
+): Promise<SideChatAskResult> {
   // What is answered by now counts as seen, so an answer that ends while the chat is closed or
   // the session is elsewhere shows on the button.
   const latest = latestAnswerEnd(
@@ -106,7 +108,21 @@ export function askSide(
     question,
     ...(quote ? { quote } : {}),
     ...(agentId ? { agentId } : {}),
+    ...(mode ? { mode } : {}),
   })
+}
+
+/** Removes one pending question from the session's side-chat queue. */
+export function unqueueSide(sessionId: string, itemId: string): Promise<{ removed: boolean }> {
+  return host('sessions.sideUnqueue', { sessionId, itemId })
+}
+
+/** Steers a queued side question into the running Codex side-chat turn, or keeps it queued. */
+export function steerSide(
+  sessionId: string,
+  itemId: string,
+): Promise<{ outcome: 'steered' | 'queued' }> {
+  return host('sessions.sideSteer', { sessionId, itemId })
 }
 
 /** The question a composer text that starts with `/btw` asks; null for any other text. */

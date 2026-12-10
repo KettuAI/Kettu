@@ -1,7 +1,7 @@
 // What a session's running turn is doing now, read from its latest entries: the thread's
 // nine dots act it out, and the agent host carries it in the session's summary.
 
-import type { ThreadState, ToolEntry, ToolKind } from './thread'
+import type { Patch, ThreadState, ToolEntry, ToolKind } from './thread'
 
 /**
  * What the agent is doing now in its running turn. For a tool call's work, `count` is how many
@@ -178,4 +178,216 @@ export function awaitsAnswer(state: ThreadState | null | undefined): boolean {
     asked = true
   }
   return asked
+}
+
+/**
+ * Silence window (ms) before a streaming agent reply with no incoming prose yields its `writing`
+ * mark back to `TurnStatus` (`working`), avoiding a frozen-looking UI while the model generates
+ * large tool-call arguments.
+ */
+export const WRITING_STALL_MS = 6_000
+
+/**
+ * Per-session prose activity for the currently streaming agent reply. Held ephemerally by the
+ * renderer without mutating persisted thread data or wire protocol.
+ */
+export interface WritingActivity {
+  /** Agent entry id currently owning the raw `writing` phase (`writingEntryId(state)`). */
+  readonly entryId: string
+  /** Monotonic timestamp (ms) when `entryId` started streaming or last received non-empty prose. */
+  readonly lastTextAt: number
+  /** Observed markdown length at the latest state, used to detect growth across snapshot resyncs. */
+  readonly markdownLength: number
+  /** True when a `plan` entry was added or updated after the latest prose text on `entryId`. */
+  readonly planUpdatedAfterText: boolean
+}
+
+function hasPlanAfter(state: ThreadState, entryId: string): boolean {
+  const { order, byId } = state
+  for (let i = order.length - 1; i >= Math.max(0, order.length - LOOKBACK); i--) {
+    const id = order[i]!
+    if (id === entryId) return false
+    if (byId[id]?.kind === 'plan') return true
+  }
+  return false
+}
+
+function isPlanEntryId(
+  id: string,
+  prevState: ThreadState | null | undefined,
+  nextState: ThreadState | null | undefined,
+): boolean {
+  return nextState?.byId[id]?.kind === 'plan' || prevState?.byId[id]?.kind === 'plan'
+}
+
+/**
+ * Whether the tracked streaming reply should yield the turn indicator to `TurnStatus` (`working`):
+ * either a `plan` update arrived after its last prose chunk, or no new prose arrived for at least
+ * `thresholdMs`.
+ */
+export function isWritingStalled(
+  activity: WritingActivity | null | undefined,
+  now: number,
+  thresholdMs = WRITING_STALL_MS,
+): boolean {
+  if (!activity) return false
+  if (activity.planUpdatedAfterText) return true
+  return now - activity.lastTextAt >= thresholdMs
+}
+
+/**
+ * Milliseconds remaining until `activity` reaches the silence stall threshold, `0` when already
+ * past the threshold, or `null` when no silence timer is needed (not writing or already stalled by
+ * a `plan` update).
+ */
+export function writingStallDelayMs(
+  activity: WritingActivity | null | undefined,
+  now: number,
+  thresholdMs = WRITING_STALL_MS,
+): number | null {
+  if (!activity || activity.planUpdatedAfterText) return null
+  const elapsed = Math.max(0, now - activity.lastTextAt)
+  const remaining = thresholdMs - elapsed
+  return remaining > 0 ? remaining : 0
+}
+
+/**
+ * Reconciles writing activity against a full thread snapshot (initial open, reconnect, or
+ * `thread.reset`). Preserves the prior timer/plan state when the same streaming entry resyncs with
+ * unchanged markdown so resyncs never cause a 6-second flicker.
+ */
+export function syncWritingActivitySnapshot(
+  prev: WritingActivity | null | undefined,
+  state: ThreadState | null | undefined,
+  now: number,
+): WritingActivity | null {
+  const activeId = writingEntryId(state)
+  if (!activeId || !state) return null
+  const entry = state.byId[activeId]
+  const markdownLength = entry?.kind === 'agent' ? entry.markdown.length : 0
+  if (prev && prev.entryId === activeId) {
+    if (markdownLength !== prev.markdownLength && markdownLength > 0) {
+      return {
+        entryId: activeId,
+        lastTextAt: now,
+        markdownLength,
+        planUpdatedAfterText: false,
+      }
+    }
+    return prev
+  }
+  return {
+    entryId: activeId,
+    lastTextAt: now,
+    markdownLength,
+    planUpdatedAfterText: hasPlanAfter(state, activeId),
+  }
+}
+
+/**
+ * Advances writing activity across one applied patch batch in patch order:
+ * - non-empty prose on the active writing entry refreshes `lastTextAt` and clears any stall;
+ * - a `plan` add/update marks `planUpdatedAfterText` so the UI yields immediately to `TurnStatus`;
+ * - non-prose patches (such as token usage updates or other entries) leave the silence clock intact.
+ */
+export function advanceWritingActivity(
+  prev: WritingActivity | null | undefined,
+  prevState: ThreadState | null | undefined,
+  nextState: ThreadState | null | undefined,
+  patches: readonly Patch[],
+  now: number,
+): WritingActivity | null {
+  let lastReset = -1
+  for (let i = patches.length - 1; i >= 0; i--) {
+    if (patches[i]!.op === 'thread.reset') {
+      lastReset = i
+      break
+    }
+  }
+  if (lastReset >= 0 && lastReset === patches.length - 1) {
+    return syncWritingActivitySnapshot(prev, nextState, now)
+  }
+
+  const activeId = writingEntryId(nextState)
+  if (!activeId || !nextState) return null
+  const nextEntry = nextState.byId[activeId]
+  const markdownLength = nextEntry?.kind === 'agent' ? nextEntry.markdown.length : 0
+
+  const start = lastReset >= 0 ? lastReset + 1 : 0
+  const sameEntry = lastReset < 0 && prev?.entryId === activeId
+  let lastTextAt = sameEntry ? prev.lastTextAt : now
+  let planUpdatedAfterText = sameEntry ? prev.planUpdatedAfterText : false
+  const prevEntry = lastReset < 0 ? prevState?.byId[activeId] : undefined
+  let seenMarkdown = prevEntry?.kind === 'agent' ? prevEntry.markdown : ''
+
+  for (let i = start; i < patches.length; i++) {
+    const patch = patches[i]!
+    switch (patch.op) {
+      case 'entry.add':
+        if (patch.entry.id === activeId && patch.entry.kind === 'agent') {
+          lastTextAt = now
+          planUpdatedAfterText = false
+          seenMarkdown = patch.entry.markdown
+        } else if (patch.entry.kind === 'plan') {
+          planUpdatedAfterText = true
+        }
+        break
+      case 'entry.appendText':
+        if (patch.id === activeId && patch.text.length > 0) {
+          lastTextAt = now
+          planUpdatedAfterText = false
+          seenMarkdown += patch.text
+        }
+        break
+      case 'entry.update':
+        if (
+          patch.id === activeId &&
+          'markdown' in patch.changes &&
+          typeof patch.changes.markdown === 'string'
+        ) {
+          if (patch.changes.markdown.length > 0 && patch.changes.markdown !== seenMarkdown) {
+            lastTextAt = now
+            planUpdatedAfterText = false
+          }
+          seenMarkdown = patch.changes.markdown
+        } else if (isPlanEntryId(patch.id, prevState, nextState)) {
+          planUpdatedAfterText = true
+        }
+        break
+      default:
+        break
+    }
+  }
+
+  return {
+    entryId: activeId,
+    lastTextAt,
+    markdownLength,
+    planUpdatedAfterText,
+  }
+}
+
+/**
+ * Effective turn phase after applying writing-stall fallback: yields `writing` to `working` when
+ * the streaming reply has gone silent or been interleaved by a `plan` update.
+ */
+export function effectiveTurnPhase(
+  state: ThreadState | null | undefined,
+  writingStalled: boolean,
+): TurnPhase {
+  const raw = turnPhase(state)
+  if (writingStalled && raw.phase === 'writing') return WORKING
+  return raw
+}
+
+/**
+ * Effective agent entry id owning the inline `writing` indicator, or `null` when writing has
+ * stalled and yielded the turn mark to `TurnStatus`.
+ */
+export function effectiveWritingEntryId(
+  state: ThreadState | null | undefined,
+  writingStalled: boolean,
+): string | null {
+  if (writingStalled) return null
+  return writingEntryId(state)
 }

@@ -118,6 +118,7 @@ describe('resolveCanonicalPiPath', () => {
     await symlink(path.join(outside, 'secret.txt'), path.join(project, 'escape-file'))
     await symlink(outside, path.join(project, 'escape-dir'))
     await symlink(path.join(project, '.git', 'config'), path.join(project, 'git-link'))
+    await symlink(path.join(outside, 'missing.txt'), path.join(project, 'dangling-link'))
     await symlink(path.join(project, 'loop-b'), path.join(project, 'loop-a'))
     await symlink(path.join(project, 'loop-a'), path.join(project, 'loop-b'))
 
@@ -147,7 +148,8 @@ describe('resolveCanonicalPiPath', () => {
       path.join(project, '.git', 'config'),
     )
 
-    // Symlink loop fails closed to `null`.
+    // Dangling symlink and symlink loop both fail closed to `null`.
+    expect(await resolveCanonicalPiPath(path.join(project, 'dangling-link'), project)).toBeNull()
     expect(await resolveCanonicalPiPath(path.join(project, 'loop-a'), project)).toBeNull()
   })
 })

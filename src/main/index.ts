@@ -17,7 +17,7 @@ import {
 import { ATTENTION_SETTING } from '@shared/attention'
 import { electronApp, optimizer } from '@electron-toolkit/utils'
 import { ARTIFACT_ID, parseArtifactRef } from '@shared/artifacts'
-import { BROWSER_PARTITION, sessionBrowserTabsOf } from '@shared/browser'
+import { BROWSER_PARTITION, isDraftBrowserSession, sessionBrowserTabsOf } from '@shared/browser'
 import { browserHostFile } from '@shared/browser-host'
 import { IDLE_CONTROL } from '@shared/control'
 import { guardKettuFetch } from '@shared/kettu-hosts'
@@ -129,6 +129,7 @@ import {
 import { configurePageRecovery } from './page-recovery'
 import { RELEASE_NOTES_CACHE_FILE } from './release-notes-cache'
 import { Reports } from './report'
+import { createStorageCleanupService } from './storage-cleanup'
 import { MediaGrants, mediaScheme, serveMedia } from './media'
 import { createLogger } from './log'
 import { installMenu, syncAlwaysOnTopMenu } from './menu'
@@ -552,7 +553,9 @@ async function start(): Promise<void> {
     canEnsureWindow: () => !isAppQuitting(),
     send: (state) => {
       broadcast('browser:state', state)
-      browserTabsReporter.update(state.sessionId, sessionBrowserTabsOf(state))
+      if (!isDraftBrowserSession(state.sessionId)) {
+        browserTabsReporter.update(state.sessionId, sessionBrowserTabsOf(state))
+      }
     },
     dialogOpened: (tabId, type, accepted) => browserTools?.dialogOpened(tabId, type, accepted),
     control: (sessionId) => browserTools?.control(sessionId) ?? IDLE_CONTROL,
@@ -657,8 +660,8 @@ async function start(): Promise<void> {
   let externalServicePort: number | null = null
   // Other hosts' agents drive the pages of the turns this computer sends them.
   const remoteBrowser = new RemoteBrowser({
-    run: (callId, sessionId, tool, args, projectPath, waiting, allowTab) =>
-      browserTools!.call(callId, sessionId, tool, args, projectPath, waiting, allowTab),
+    run: (callId, sessionId, tool, args, projectPath, waiting, allowTab, options) =>
+      browserTools!.call(callId, sessionId, tool, args, projectPath, waiting, allowTab, options),
     forward: (hostId, sessionId, forward) =>
       remoteHost.forward(
         hostId,
@@ -798,6 +801,7 @@ async function start(): Promise<void> {
     colorMode,
     version: app.getVersion(),
     locale: () => currentLocale(),
+    limitView: () => settings.get().usage.limits,
     strings: () => islandHelperStrings(),
     spawn: () =>
       spawnIslandHelper({
@@ -1081,6 +1085,7 @@ async function start(): Promise<void> {
     onArtifactsChanged: () => sharingArtifactsChanged?.(),
     onSessionsEnded: (sessionIds) => {
       browserViews.endSessions(sessionIds)
+      for (const sessionId of sessionIds) externalBrowser.forget(sessionId)
       terminalHost.endSessions(sessionIds)
       deviceHost.endSessions(sessionIds)
       for (const sessionId of sessionIds) remoteHost.seen(sessionId)
@@ -1136,6 +1141,13 @@ async function start(): Promise<void> {
             request.projectPath,
             undefined,
             request.allowTab,
+            request.allowTarget || request.allowUpload || request.isolated
+              ? {
+                  allowTarget: request.allowTarget,
+                  allowUpload: request.allowUpload,
+                  isolated: request.isolated,
+                }
+              : undefined,
           )
         : Promise.resolve({
             error: { code: 'no_page', message: t('browserRemote.otherHost') },
@@ -2153,6 +2165,42 @@ async function start(): Promise<void> {
   })
   onDebugChanged(() => hostAdmin?.diagnosticsChanged(diagnosticsStatus()))
 
+  const storageCleanup = createStorageCleanupService({
+    userDataPath,
+    logsDir: () => logsFolder(),
+    platform: process.platform,
+    currentVersion: app.getVersion(),
+    dmgFolder: join(userDataPath, 'updates'),
+    isUpdateBusy: () => {
+      const status = updater.getStatus()
+      return (
+        status.state.kind === 'downloading' ||
+        status.state.kind === 'ready' ||
+        status.state.kind === 'moving' ||
+        status.phase === 'accepted' ||
+        status.phase === 'downloading' ||
+        status.phase === 'ready' ||
+        status.phase === 'moving' ||
+        status.phase === 'awaiting_confirmation' ||
+        status.phase === 'waiting_for_idle' ||
+        status.phase === 'awaiting_host_confirmation' ||
+        status.phase === 'restarting'
+      )
+    },
+    clearRuntimeCaches: async () => {
+      await Promise.allSettled([
+        session.defaultSession.clearCache(),
+        browserSession.clearCache(),
+        themesSession.clearCache(),
+        avatarsSession.clearCache(),
+        accountSession.clearCache(),
+        sharingSession.clearCache(),
+      ])
+    },
+    rebuildSearchIndex: () => agentHost.rebuildSearchIndex(),
+    log: createLogger('storage-cleanup'),
+  })
+
   hostAdmin = new HostAdmin({
     settings,
     agentFolders,
@@ -2166,6 +2214,7 @@ async function start(): Promise<void> {
       remoteUpdateFlow: updater.getStatus().state.kind !== 'off',
       remoteSwitch: true,
       remotePair: false,
+      webRemoteAdmin: false,
       remoteReset: true,
       ownRelay: true,
       dualRelay: true,
@@ -2175,6 +2224,7 @@ async function start(): Promise<void> {
       pinnedModels: true,
       drives: true,
       mkdir: true,
+      folderAttachments: true,
       computerUse: true,
       diagnostics: true,
       artifactRecords: [...ARTIFACT_RECORDS],
@@ -2182,6 +2232,7 @@ async function start(): Promise<void> {
       avatars: true,
       remoteDataControl: true,
       configSync: true,
+      storage: true,
     }),
     restart: (which) => (which === 'agent' ? agentHost.restart() : terminalHost.restart()),
     sharing,
@@ -2204,6 +2255,7 @@ async function start(): Promise<void> {
         setImmediate(() => quitFlow.restart(() => prepareRelaunch(false)))
       },
     },
+    storage: storageCleanup,
     themes,
     marketKeys,
     sshVault,
@@ -2427,6 +2479,7 @@ async function start(): Promise<void> {
     updater,
     quit: quitFlow,
     reports,
+    storage: storageCleanup,
     island,
     nativePlugins,
     onRetryRelay: () => {

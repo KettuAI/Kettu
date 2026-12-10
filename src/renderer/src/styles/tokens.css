@@ -507,6 +507,17 @@
   --brand-sigit-ink: #ffffff;
   --brand-sigit-shadow: #000000;
   --brand-stakpak: #1883a0;
+  --brand-xiaomi: #ff6900;
+  --brand-nvidia: #639e00;
+  --brand-tencent-blue: #0055e9;
+  --brand-tencent-cyan: #00bcff;
+  --brand-tencent-ice: #a8dff5;
+  --brand-tencent-sheen: #ececee;
+  --brand-subq-yellow: #eab308;
+  --brand-subq-blue: #0834bc;
+  --brand-subq-gray: #888888;
+  --brand-subq-orange: #eb521e;
+  --brand-subq-green: #3f7d31;
   /* The marks of the services the Marketplace features, in Simple Icons' colors in both variants:
      a tile in the brand's color under a light mark, or the mark alone in its color. */
   --brand-tile-ink: #ffffff;
@@ -1195,6 +1206,11 @@
     --brand-bob-violet: #bc93fd;
     --brand-bob-blue: #4587fd;
     --brand-bob-body: #f4f4f4;
+    --brand-nvidia: #76b900;
+    --brand-subq-yellow: #ffe237;
+    --brand-subq-blue: #3b6cff;
+    --brand-subq-gray: #9a9a9a;
+    --brand-subq-green: #52a341;
 
     --kind-web: #6cc0d2;
     --kind-web-tint: #1e3236;
@@ -1757,6 +1773,11 @@
   --brand-bob-violet: #bc93fd;
   --brand-bob-blue: #4587fd;
   --brand-bob-body: #f4f4f4;
+  --brand-nvidia: #76b900;
+  --brand-subq-yellow: #ffe237;
+  --brand-subq-blue: #3b6cff;
+  --brand-subq-gray: #9a9a9a;
+  --brand-subq-green: #52a341;
 
   --kind-web: #6cc0d2;
   --kind-web-tint: #1e3236;

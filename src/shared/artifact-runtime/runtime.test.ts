@@ -994,3 +994,233 @@ function makeOverlayNode(): FakeOverlayNode {
   }
   return node
 }
+
+describe('artifact runtime direct web opaque-origin download interception', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  })
+
+  function mountDirectFrame(options: {
+    transport: 'port' | 'fetch'
+    origin: string
+    pathname: string
+    fetchImpl?: ReturnType<typeof vi.fn>
+  }) {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const docListeners = new Map<string, Set<(event: unknown) => void>>()
+    const createdLinks: Array<{
+      href: string
+      download: string
+      rel: string
+      style: { display: string }
+      click: ReturnType<typeof vi.fn>
+      remove: ReturnType<typeof vi.fn>
+    }> = []
+    const appended: unknown[] = []
+    const createdBlobs: Array<{ blob: Blob; url: string }> = []
+    const revokedUrls: string[] = []
+    let blobSeq = 0
+
+    const createObjectUrl = vi
+      .spyOn(URL, 'createObjectURL')
+      .mockImplementation((obj: Blob | MediaSource) => {
+        const url = `blob:null/direct-${++blobSeq}`
+        createdBlobs.push({ blob: obj as Blob, url })
+        return url
+      })
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation((url: string) => {
+      revokedUrls.push(url)
+    })
+
+    const fakeDocument = {
+      readyState: 'complete',
+      documentElement: {
+        append: (node: unknown) => appended.push(node),
+      },
+      body: {
+        append: (node: unknown) => appended.push(node),
+      },
+      createElement: (tag: string) => {
+        if (tag === 'a') {
+          const link = {
+            href: '',
+            download: '',
+            rel: '',
+            style: { display: '' },
+            click: vi.fn(),
+            remove: vi.fn(),
+          }
+          createdLinks.push(link)
+          return link
+        }
+        return makeOverlayNode()
+      },
+      addEventListener: (type: string, fn: (event: unknown) => void) => {
+        let set = docListeners.get(type)
+        if (!set) {
+          set = new Set()
+          docListeners.set(type, set)
+        }
+        set.add(fn)
+      },
+      querySelector: () => null,
+    }
+
+    const fetchMock = options.fetchImpl ?? vi.fn()
+    const fakeWindow = {
+      origin: options.origin,
+      innerWidth: 800,
+      innerHeight: 600,
+      scrollX: 0,
+      scrollY: 0,
+      fetch: fetchMock,
+      parent: { postMessage: () => {} },
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      scrollTo: () => {},
+      sessionStorage: {
+        getItem: () => null,
+        setItem: () => {},
+        removeItem: () => {},
+      },
+    }
+
+    vi.stubGlobal('window', fakeWindow)
+    vi.stubGlobal('document', fakeDocument)
+    vi.stubGlobal('location', {
+      href: `http://127.0.0.1:4567${options.pathname}`,
+      origin: 'http://127.0.0.1:4567',
+      pathname: options.pathname,
+    })
+
+    start({
+      v: RUNTIME_VERSION,
+      transport: options.transport,
+      path: 'index.html',
+      mark: 'm',
+    })
+
+    function clickAnchor(attrs: Record<string, string>) {
+      const map = new Map(Object.entries(attrs))
+      const anchor = {
+        hasAttribute: (name: string) => map.has(name),
+        getAttribute: (name: string) => map.get(name) ?? null,
+        closest: (selector: string) => (selector === 'a[href]' && map.has('href') ? anchor : null),
+      }
+      const event = {
+        defaultPrevented: false,
+        button: 0,
+        metaKey: false,
+        ctrlKey: false,
+        shiftKey: false,
+        altKey: false,
+        target: anchor,
+        preventDefault() {
+          this.defaultPrevented = true
+        },
+      }
+      for (const fn of docListeners.get('click') ?? []) fn(event)
+      return event
+    }
+
+    return {
+      clickAnchor,
+      fetchMock,
+      createdLinks,
+      appended,
+      createdBlobs,
+      revokedUrls,
+      createObjectUrl,
+      hasClickListener: (docListeners.get('click')?.size ?? 0) > 0,
+    }
+  }
+
+  it('intercepts same-frame <a download> clicks in opaque direct web frames and revokes the Blob URL', async () => {
+    const bytes = new Uint8Array([10, 20, 30])
+    const fetchImpl = vi.fn(
+      async () =>
+        new Response(bytes, {
+          status: 200,
+          headers: { 'Content-Type': 'image/png' },
+        }),
+    )
+    const env = mountDirectFrame({
+      transport: 'port',
+      origin: 'null',
+      pathname: '/frame/TOKEN123/_kettu/v/1/index.html',
+      fetchImpl,
+    })
+
+    const event = env.clickAnchor({ href: 'assets/poster.png', download: 'poster.png' })
+    expect(event.defaultPrevented).toBe(true)
+
+    for (let i = 0; i < 6; i++) await Promise.resolve()
+    await new Promise<void>((resolve) => setImmediate(resolve))
+
+    expect(fetchImpl).toHaveBeenCalledWith(
+      'http://127.0.0.1:4567/frame/TOKEN123/_kettu/v/1/assets/poster.png',
+    )
+    expect(env.createdBlobs).toHaveLength(1)
+    expect(new Uint8Array(await env.createdBlobs[0]!.blob.arrayBuffer())).toEqual(bytes)
+    expect(env.createdLinks).toHaveLength(1)
+    expect(env.createdLinks[0]!.href).toBe('blob:null/direct-1')
+    expect(env.createdLinks[0]!.download).toBe('poster.png')
+    expect(env.createdLinks[0]!.click).toHaveBeenCalledTimes(1)
+    expect(env.createdLinks[0]!.remove).toHaveBeenCalledTimes(1)
+    expect(env.appended).toContain(env.createdLinks[0])
+
+    vi.advanceTimersByTime(60_000)
+    expect(env.revokedUrls).toEqual(['blob:null/direct-1'])
+
+    // Empty download attribute falls back to the decoded URL basename.
+    const emptyAttr = env.clickAnchor({ href: 'assets/my%20file.png', download: '' })
+    expect(emptyAttr.defaultPrevented).toBe(true)
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    expect(env.createdLinks[1]!.download).toBe('my file.png')
+  })
+
+  it('ignores non-download, blob:, external, and out-of-frame links and stays inactive on desktop or virtual shells', () => {
+    const direct = mountDirectFrame({
+      transport: 'port',
+      origin: 'null',
+      pathname: '/frame/TOKEN123/_kettu/v/1/index.html',
+    })
+    const ignoredCases: Record<string, string>[] = [
+      { href: 'assets/poster.png' },
+      { href: 'blob:null/123', download: 'a.png' },
+      { href: 'data:text/plain,hi', download: 'a.txt' },
+      { href: 'https://example.com/a.png', download: 'a.png' },
+      { href: '/assets/app.js', download: 'app.js' },
+      { href: '../../../../../assets/app.js', download: 'app.js' },
+    ]
+    for (const attrs of ignoredCases) {
+      const event = direct.clickAnchor(attrs)
+      expect(event.defaultPrevented, JSON.stringify(attrs)).toBe(false)
+    }
+    expect(direct.fetchMock).not.toHaveBeenCalled()
+
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+
+    const virtual = mountDirectFrame({
+      transport: 'port',
+      origin: 'null',
+      pathname: '/_kettu/frame',
+    })
+    expect(virtual.hasClickListener).toBe(false)
+
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+
+    const desktop = mountDirectFrame({
+      transport: 'fetch',
+      origin: 'kettu-artifact://abc',
+      pathname: '/_kettu/v/1/index.html',
+    })
+    expect(desktop.hasClickListener).toBe(false)
+  })
+})

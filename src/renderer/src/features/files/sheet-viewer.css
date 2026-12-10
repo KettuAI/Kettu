@@ -1,11 +1,93 @@
 /* The spreadsheet grid: white in both themes, like the pages of a document, with the labels
    and the sheet tabs around it following the theme's own surfaces. */
-.kp-sheet__tabs {
+.kp-sheet__header {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding-right: 8px;
   border-bottom: var(--hairline) solid var(--border-subtle);
+}
+.kp-sheet__tabs {
+  min-width: 0;
+  flex: 1;
+}
+.kp-sheet__zoom {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  height: 22px;
+  padding: 1px;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  box-shadow: inset 0 0 0 var(--hairline) var(--border-default);
+}
+.kp-sheet__zoom-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  color: var(--text-secondary);
+  outline: none;
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard);
+}
+.kp-sheet__zoom-btn:hover:not([aria-disabled='true']) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.kp-sheet__zoom-btn:active:not([aria-disabled='true']) {
+  background: var(--bg-selected);
+}
+.kp-sheet__zoom-btn[aria-disabled='true'] {
+  color: var(--text-disabled);
+  cursor: default;
+}
+.kp-sheet__zoom-btn:focus-visible,
+.kp-sheet__zoom-value:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: -1px;
+}
+.kp-sheet__zoom-value {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 40px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 999px;
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  outline: none;
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard);
+}
+.kp-sheet__zoom-value:hover:not([aria-disabled='true']) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.kp-sheet__zoom-value:active:not([aria-disabled='true']) {
+  background: var(--bg-selected);
+}
+.kp-sheet__zoom-value[data-zoomed='true'] {
+  color: var(--text-primary);
+}
+.kp-sheet__zoom-value[aria-disabled='true'] {
+  cursor: default;
 }
 .kp-sheet__scroll {
   --sheet-head: color-mix(in srgb, var(--canvas-ink) 5%, var(--canvas));
   --sheet-line: color-mix(in srgb, var(--canvas-ink) 12%, var(--canvas));
+  --sheet-zoom: 1;
+  --sheet-cell-pad-x: 6px;
+  --sheet-cell-line-height: 19px;
   position: absolute;
   inset: 0;
   overflow: auto;
@@ -13,7 +95,7 @@
   outline: none;
   background: var(--canvas);
   color: var(--canvas-ink);
-  font-size: var(--text-meta);
+  font-size: calc(var(--text-meta) * var(--sheet-zoom));
 }
 .kp-sheet__scroll:focus-visible {
   outline: 2px solid var(--color-focus);
@@ -29,11 +111,11 @@
 .kp-sheet__cell {
   position: absolute;
   box-sizing: border-box;
-  padding: 0 6px;
+  padding: 0 var(--sheet-cell-pad-x);
   overflow: hidden;
   border-right: var(--hairline) solid var(--sheet-line);
   border-bottom: var(--hairline) solid var(--sheet-line);
-  line-height: 19px;
+  line-height: var(--sheet-cell-line-height);
   text-overflow: ellipsis;
   white-space: pre;
 }

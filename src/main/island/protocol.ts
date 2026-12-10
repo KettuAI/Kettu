@@ -2,6 +2,7 @@
 // only other end. Main sends the view it built and every word the helper shows; the helper sends
 // back only what the user did, which main checks against what it sent before acting on it.
 
+import type { LimitLevel } from '@shared/plan-limits'
 import type { ToolKind } from '@shared/thread'
 
 /** Raised whenever either side's messages change in a way the other must know. */
@@ -105,10 +106,12 @@ export interface IslandNotice {
   title: string
   /** Grey words after the title. */
   detail: string | null
-  /** A plan limit window's ring: how full, whether used up, and the words beside it. */
-  meter: { percent: number; reached: boolean; text: string } | null
-  /** Grey words at the end, such as when the window resets. */
+  /** A plan limit window's ring: how full, whether used up, its tone level, and the words beside it. */
+  meter: { percent: number; reached: boolean; text: string; level?: LimitLevel } | null
+  /** Grey words at the end, such as when the window resets, or a subtle secondary pool hint. */
   trailing: string | null
+  /** Optional tone for `trailing`; defaults to muted time text when omitted. */
+  trailingTone?: 'muted' | 'warn'
   /** A button that acts in place, by its words; null when a click opens Kettu instead. */
   button: string | null
   /** The words that say a click opens Kettu. */

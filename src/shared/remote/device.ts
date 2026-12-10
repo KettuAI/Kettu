@@ -82,6 +82,14 @@ export function isDesktopPairingDevice(device: Pick<PairedDevice, 'kind'> | unde
   return device !== undefined && device.kind === 'desktop'
 }
 
+/**
+ * Whether a paired device is an authenticated web client (`web`), eligible to manage relays,
+ * discoverability, and device pairing on a headless daemon when `webRemoteAdmin` is enabled.
+ */
+export function isWebAdminDevice(device: Pick<PairedDevice, 'kind'> | undefined): boolean {
+  return device !== undefined && device.kind === 'web'
+}
+
 /** Main could not rename or remove a device, as when the device files could not be read. */
 export type DeviceChangeFailure = 'not_renamed' | 'not_removed'
 

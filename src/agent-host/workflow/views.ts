@@ -43,7 +43,9 @@ function latestRound(task: TaskRecord, stepId: string): RoundRecord | undefined 
 function stepState(task: TaskRecord, stepId: string): StepState {
   const waiting = task.waiting.find((w) => w.stepId === stepId)
   const round = latestRound(task, stepId)
+  const breakerTripped = task.status === 'running' && task.circuitBreaker?.tripped != null
   if (waiting && (!round || !LIVE.has(round.state))) {
+    if (breakerTripped) return 'needs_you'
     if (waiting.blocked && waiting.blocked.kind !== 'picking') return 'needs_you'
     return 'waiting'
   }
@@ -51,11 +53,13 @@ function stepState(task: TaskRecord, stepId: string): StepState {
   if (task.ending?.roundId === round.id) return task.ending.conflicts.length > 0 ? 'error' : 'done'
   switch (round.state) {
     case 'queued':
-      return 'waiting'
+      return breakerTripped ? 'needs_you' : 'waiting'
     case 'starting':
     case 'working':
     case 'picking':
-      return round.asking || round.limited || round.awaitingUser ? 'needs_you' : 'running'
+      return round.pausedByCircuitBreaker || round.asking || round.limited || round.awaitingUser
+        ? 'needs_you'
+        : 'running'
     case 'reviewing':
     case 'person':
       return 'needs_you'
@@ -71,6 +75,25 @@ function stepState(task: TaskRecord, stepId: string): StepState {
 export function needsOf(task: TaskRecord): TaskNeed[] {
   if (task.status !== 'running') return []
   const needs: TaskNeed[] = []
+  if (task.circuitBreaker?.tripped) {
+    const tripped = task.circuitBreaker.tripped
+    const focusStepId =
+      task.rounds.findLast((r) => r.pausedByCircuitBreaker)?.stepId ??
+      task.waiting[0]?.stepId ??
+      task.rounds.at(-1)?.stepId ??
+      task.workflow.steps[0]?.id ??
+      ''
+    needs.push({
+      kind: 'circuit_breaker',
+      stepId: focusStepId,
+      reason: tripped.kind,
+      rounds: tripped.rounds,
+      elapsedMs: tripped.elapsedMs,
+      limit: tripped.limit,
+      maxRounds: task.circuitBreaker.maxRounds,
+      maxDurationMinutes: task.circuitBreaker.maxDurationMinutes,
+    })
+  }
   for (const round of task.rounds) {
     if (round.state === 'person') {
       needs.push({ kind: 'person', stepId: round.stepId, roundId: round.id })
@@ -153,11 +176,16 @@ export function summaryOf(task: TaskRecord): TaskSummary {
     needsYou: needs.length > 0,
     needKinds: [...new Set(needs.map((need) => need.kind))],
     error: needs.some((need) => need.kind === 'stuck' || need.kind === 'end_merge'),
-    running: task.rounds.some(
-      (round) =>
-        (WORKING.has(round.state) && !round.limited && !round.awaitingUser) ||
-        round.state === 'queued',
-    ),
+    running:
+      task.circuitBreaker?.tripped == null &&
+      task.rounds.some(
+        (round) =>
+          (WORKING.has(round.state) &&
+            !round.limited &&
+            !round.awaitingUser &&
+            !round.pausedByCircuitBreaker) ||
+          round.state === 'queued',
+      ),
     branch: main?.worktree?.branch ?? null,
     worktreePath: main?.worktree?.path ?? null,
     agents,
@@ -197,6 +225,7 @@ function roundView(task: TaskRecord, round: RoundRecord): RoundView {
     stuck: round.stuck ? { ...round.stuck } : null,
     asking: round.asking,
     ...(round.awaitingUser ? { awaitingUser: true } : {}),
+    ...(round.pausedByCircuitBreaker ? { pausedByCircuitBreaker: true } : {}),
     merge: round.merge
       ? {
           branches: round.merge.lanes.map((id) => laneOf(task, id)?.worktree?.branch ?? id),
@@ -313,6 +342,9 @@ export function viewOf(task: TaskRecord, pullRequests: readonly string[] = []): 
       ? { stepModel: task.stepModel ? structuredClone(task.stepModel) : null }
       : {}),
     ...(task.ignorePlanLimits !== undefined ? { ignorePlanLimits: task.ignorePlanLimits } : {}),
+    ...(task.circuitBreaker !== undefined
+      ? { circuitBreaker: task.circuitBreaker ? structuredClone(task.circuitBreaker) : null }
+      : {}),
     deliverables: deliverablesOf(task, pullRequests),
   }
 }

@@ -6,7 +6,7 @@
 import { createContext, useContext } from 'react'
 import { create, type StoreApi, type UseBoundStore } from 'zustand'
 import { useShallow } from 'zustand/react/shallow'
-import type { HostEvent } from '@shared/agent-host'
+import type { AgentStatus, HostEvent } from '@shared/agent-host'
 import type { ComputerUseStatus } from '@shared/computer-use'
 import type { GitTools } from '@shared/git'
 import type { AppInfo, KettuApi } from '@shared/ipc'
@@ -34,13 +34,13 @@ import {
   type SettingsFile,
   type SettingsPatch,
 } from '@shared/settings'
-import type { AgentId, HarnessId } from '@shared/thread'
+import { sortAgentIds, type AgentId, type HarnessId } from '@shared/thread'
 import type { UsageStatus } from '@shared/usage'
 import { copyPath } from '@renderer/lib/copy-path'
 import { host, hostAt, type HostRequest } from '@renderer/lib/host'
 import { folderOf, homeStart } from '@renderer/web/host-path'
 import { askHostPath, type HostPathPurpose } from '@renderer/web/host-path-request'
-import { createAgentsStore, useAgentsStore, type AgentsStoreHook } from './agents'
+import { createAgentsStore, setHostAgents, useAgentsStore, type AgentsStoreHook } from './agents'
 import { useDebugStore } from './debug'
 import { useLocalDiagnosticsStore, type DiagnosticsStore } from './diagnostics'
 import { hostGitOf, loadGitTools, receiveGitTools, useGitStore } from './git'
@@ -60,6 +60,7 @@ import { useSettingsStore, type SettingsStore } from './settings'
 import { createSharing, localSharing, type Sharing } from './sharing'
 import { receiveSshForwards, receiveSshLeases, receiveSshVault } from './ssh-vault'
 import { receiveProvidersChanged } from './providers'
+import { notifyProjectConfigConsentsChanged } from './project-config-events'
 import { useUsageStore } from './usage'
 import { useWebHostStore } from './web-host'
 
@@ -92,6 +93,8 @@ export interface ScopeApi {
     clearVerbose(): Promise<void>
     restartNormally(): Promise<void>
   }
+  /** Lossless local storage scanning and safe cleanup on this host. */
+  storage: KettuApi['storage']
   /** Sets or clears a variable an agent of the host starts with; the value is never read back. */
   setAgentEnv: KettuApi['marketplace']['setAgentEnv']
   /** Host-local Managed SSH Servers vault, shared credentials, import and audit log. */
@@ -187,6 +190,9 @@ export const LOCAL_SCOPE: HostScope = {
       clearVerbose: () => window.kettu.diagnostics.clearVerbose(),
       restartNormally: () => window.kettu.debug.restart(false),
     },
+    get storage() {
+      return window.kettu.storage
+    },
     setAgentEnv: (agentId, variable, value) =>
       window.kettu.marketplace.setAgentEnv(agentId, variable, value),
     get sshVault() {
@@ -228,6 +234,17 @@ const scopes = new Map<string, OtherScope>()
 /** The scope of another host if already initialized, without triggering remote loads during render. */
 export function cachedHostScopeOf(hostId: string): HostScope | null {
   return scopes.get(hostId)?.scope ?? null
+}
+
+/** Pushes fresh remote agent statuses into an already-open HostScope without duplicating global writes. */
+export function syncHostScopeAgents(hostId: string, statuses: AgentStatus[]): void {
+  const other = scopes.get(hostId)
+  if (!other) return
+  other.scope.useAgentsStore.setState({
+    byId: Object.fromEntries(statuses.map((s) => [s.id, s])),
+    order: sortAgentIds(statuses.map((s) => s.id)),
+    loaded: true,
+  })
 }
 
 function ensureScope(hostId: string): OtherScope {
@@ -364,6 +381,9 @@ export function hostScopeEvent(hostId: string, event: HostEvent | HostAdminEvent
       break
     case 'providers.changed':
       receiveProvidersChanged(hostId)
+      break
+    case 'projectConfig.consentsChanged':
+      notifyProjectConfigConsentsChanged(hostId, event)
       break
   }
 }
@@ -728,6 +748,10 @@ function createScope(hostId: string): OtherScope {
         clearVerbose: () => done(admin('diagnostics.clearVerbose')),
         restartNormally: () => done(admin('diagnostics.restartNormally')),
       },
+      storage: {
+        scan: () => admin('storage.scan'),
+        clean: (categories) => admin('storage.clean', { categories }),
+      },
       setAgentEnv: (agentId, variable, value) =>
         admin('marketplace.setAgentEnv', { agentId, variable, value }),
       sshVault: {
@@ -748,7 +772,9 @@ function createScope(hostId: string): OtherScope {
       },
     },
     useSettingsStore: settings,
-    useAgentsStore: createAgentsStore(request),
+    useAgentsStore: createAgentsStore(request, {
+      onStatuses: (statuses) => setHostAgents(hostId, statuses),
+    }),
     useRemoteStore: remote,
     sharing: createSharing(() => sharingApi),
     useUsageStore: usage,

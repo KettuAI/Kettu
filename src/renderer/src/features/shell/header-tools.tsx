@@ -33,6 +33,7 @@ import {
   focusPane,
   isBoardFloatingNow,
   isFloatingBoardOpen,
+  panelBrowserSession,
   panelSession,
   shownPanel,
   toggleBoard,
@@ -326,9 +327,10 @@ export function SidePanelButton({
   const { t } = useTranslation(['common', 'shell'])
   const context = usePane()
   const sessionId = panelSession(panel)
+  const browserSessionId = panelBrowserSession(panel)
   const projects = useProjectsStore((s) => s.projects)
   const shown = useViewStore((s) => shownPanel(s, projects) === panel && !!s.sidePane[panel])
-  const pageNews = useBrowserStore((s) => (sessionId ? !!s.unseen[sessionId] : false))
+  const pageNews = useBrowserStore((s) => (browserSessionId ? !!s.unseen[browserSessionId] : false))
   const deviceNews = useDevicesStore((s) => (sessionId ? !!s.unseen[sessionId] : false))
   const chatNews = useSideChatNews(sessionId)
   if (shown) return null
