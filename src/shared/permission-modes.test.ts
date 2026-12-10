@@ -5,10 +5,13 @@ import {
   botModeAllowedByCeiling,
   captureTaskPermissionFromConfig,
   effectiveModeOf,
+  effectiveTaskPermissionLevel,
   explicitTaskPermission,
   isTaskPermissionPolicy,
+  normalizeModeAlias,
   resolveInheritedParentMode,
   resolveSessionAlwaysAllowAction,
+  resolveStepPermissionPolicy,
   resolveWorkflowStepPermission,
 } from './permission-modes'
 
@@ -772,5 +775,89 @@ describe('resolveSessionAlwaysAllowAction (#3312)', () => {
     expect(botModeAllowedByCeiling('omp', 'auto', 'write')).toBe(false)
     expect(botModeAllowedByCeiling('omp', 'auto', 'commands')).toBe(true)
     expect(botModeAllowedByCeiling('omp', 'full-access', 'commands')).toBe(false)
+  })
+
+  it('normalizes cross-harness permission mode aliases across ranked harnesses while keeping native ids', () => {
+    // Exact native ids on the target harness remain untouched (including plan).
+    expect(normalizeModeAlias('claude-code', 'acceptEdits')).toBe('acceptEdits')
+    expect(normalizeModeAlias('claude-code', 'plan')).toBe('plan')
+    expect(normalizeModeAlias('codex', 'agent')).toBe('agent')
+
+    // All 4 unified WorkflowPermissionMode tiers map cleanly across every ranked harness.
+    expect(normalizeModeAlias('codex', 'ask')).toBe('read-only')
+    expect(normalizeModeAlias('codex', 'accept-edits')).toBe('workspace-write')
+    expect(normalizeModeAlias('codex', 'auto')).toBe('agent')
+    expect(normalizeModeAlias('codex', 'full-access')).toBe('agent-full-access')
+
+    expect(normalizeModeAlias('claude-code', 'ask')).toBe('default')
+    expect(normalizeModeAlias('claude-code', 'accept-edits')).toBe('acceptEdits')
+    expect(normalizeModeAlias('claude-code', 'auto')).toBe('auto')
+    expect(normalizeModeAlias('claude-code', 'full-access')).toBe('bypassPermissions')
+
+    expect(normalizeModeAlias('antigravity', 'full-access')).toBe(ANTIGRAVITY_FULL_ACCESS)
+    expect(normalizeModeAlias('deepseek', 'auto')).toBe('workspace-write')
+    expect(normalizeModeAlias('deepseek', 'full-access')).toBe('danger-full-access')
+    expect(normalizeModeAlias('omp', 'accept-edits')).toBe('default')
+    expect(normalizeModeAlias('omp', 'auto')).toBe('auto')
+
+    // Common native synonyms cross-translate cleanly.
+    expect(normalizeModeAlias('codex', 'bypassPermissions')).toBe('agent-full-access')
+    expect(normalizeModeAlias('claude-code', 'workspace-write')).toBe('acceptEdits')
+    expect(normalizeModeAlias('claude-code', 'agent')).toBe('auto')
+  })
+
+  it('resolves per-step permission overrides and effective task permission levels', () => {
+    const taskFull = { source: 'inherited' as const, level: 'full-access' as const }
+    const taskAuto = { source: 'inherited' as const, level: 'auto' as const }
+
+    // Inherits task policy when override is absent or null.
+    expect(resolveStepPermissionPolicy(taskFull, undefined)).toEqual(taskFull)
+    expect(resolveStepPermissionPolicy(taskFull, null)).toEqual(taskFull)
+    // Downward override (full-access -> auto) and upward override (auto -> full-access).
+    expect(resolveStepPermissionPolicy(taskFull, 'auto')).toEqual({
+      source: 'explicit',
+      level: 'auto',
+    })
+    expect(resolveStepPermissionPolicy(taskAuto, 'full-access')).toEqual({
+      source: 'explicit',
+      level: 'full-access',
+    })
+
+    // effectiveTaskPermissionLevel clamps plan mode to ask, honors policy.level, and falls back to live mode.
+    expect(
+      effectiveTaskPermissionLevel({
+        agentId: 'claude-code',
+        config: [modeSelect('plan', CLAUDE_CHOICES)],
+        policy: taskFull,
+      }),
+    ).toBe('ask')
+    expect(
+      effectiveTaskPermissionLevel({
+        agentId: 'codex',
+        config: [modeSelect('agent-full-access', CODEX_CHOICES), collabSelect('plan')],
+        policy: taskFull,
+      }),
+    ).toBe('ask')
+    expect(
+      effectiveTaskPermissionLevel({
+        agentId: 'opencode',
+        config: [modeSelect('build', ['build'])],
+        policy: taskFull,
+      }),
+    ).toBe('full-access')
+    expect(
+      effectiveTaskPermissionLevel({
+        agentId: 'codex',
+        config: [modeSelect('agent', CODEX_CHOICES)],
+        policy: null,
+      }),
+    ).toBe('auto')
+    expect(
+      effectiveTaskPermissionLevel({
+        agentId: 'opencode',
+        config: [modeSelect('build', ['build'])],
+        policy: null,
+      }),
+    ).toBeNull()
   })
 })

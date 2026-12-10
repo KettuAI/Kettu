@@ -208,6 +208,8 @@ describe('workflow suggestion card invalidation and revocation (#4410)', () => {
     expect(ctx.startedCalls).toHaveLength(1)
     expect(ctx.startedCalls[0]!.maxRounds).toBe(15)
     expect(ctx.startedCalls[0]!.maxDurationMinutes).toBe(60)
+    // Omitting permissionMode defaults to 'inherit' so mobile/older clients inherit the main session mode.
+    expect(ctx.startedCalls[0]!.permissionMode).toBe('inherit')
 
     // A later suggestion in s-1 must NOT supersede the already-started card2.
     const card3 = await ctx.suggestions.suggest('s-1', {
@@ -219,6 +221,11 @@ describe('workflow suggestion card invalidation and revocation (#4410)', () => {
     })
     expect((await ctx.suggestions.view(card2.id)).answer.kind).toBe('started')
     expect((await ctx.suggestions.view(card3.id)).answer.kind).toBe('waiting')
+
+    // An explicit permissionMode override on the suggestion card is forwarded verbatim.
+    const { done: done3 } = await ctx.suggestions.start(card3.id, { permissionMode: 'auto' })
+    expect((await done3).answer.kind).toBe('started')
+    expect(ctx.startedCalls[1]!.permissionMode).toBe('auto')
   })
 
   it('supports manual user revocation, MCP revoke_workflow_suggestion with session isolation, and file persistence round-trip', async () => {

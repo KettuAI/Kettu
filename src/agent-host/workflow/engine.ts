@@ -58,7 +58,9 @@ import {
   CODEX_COLLABORATION_OPTION_ID,
   explicitTaskPermission,
   modeOptionIdFor,
+  resolveStepPermissionPolicy,
   type TaskPermissionPolicy,
+  type WorkflowPermissionMode,
 } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
 import type { AgentId } from '@shared/thread'
@@ -2413,6 +2415,7 @@ export class TaskEngine implements TaskSessionHooks {
           round.by!.agentId === task.first.agentId &&
           round.by!.model === inherited.model &&
           round.by!.effort === inherited.effort
+        const stepPermission = this.stepPermissionOf(task, round.stepId)
         const options = useFirstOptions ? { ...task.first.options } : this.deps.optionsOf(round.by!)
         const summary = await this.deps.sessions.createStep({
           agentId: round.by!.agentId,
@@ -2420,7 +2423,7 @@ export class TaskEngine implements TaskSessionHooks {
           worktree: lane.worktree,
           prepare: prepared,
           options,
-          ...(task.permission ? { permission: { ...task.permission } } : {}),
+          ...(stepPermission ? { permission: { ...stepPermission } } : {}),
           prompt: stepPrompt(task, round, where),
           fallbackPrompt: localStructuredStepPrompt(task, round, where),
           title: `${task.title} · ${step.name}`,
@@ -3551,7 +3554,8 @@ export class TaskEngine implements TaskSessionHooks {
         if (catalogAns.ok && catalogAns.data) {
           catalog = catalogAns.data as RemoteAgentCatalog
         }
-        const options = remoteSessionOptions(round.by!, task.permission ?? null, catalog)
+        const stepPermission = this.stepPermissionOf(task, round.stepId)
+        const options = remoteSessionOptions(round.by!, stepPermission, catalog)
         const createAns = await this.callRemote(
           {
             kind: 'create_session',
@@ -3560,6 +3564,7 @@ export class TaskEngine implements TaskSessionHooks {
               agentId: round.by!.agentId,
               projectPath: round.projectPath ?? null,
               options,
+              ...(stepPermission?.level ? { permissionMode: stepPermission.level } : {}),
               prompt: [{ type: 'text', text: remoteStepPrompt(task, round, where) }],
               title: `${task.title} · ${step.name}`,
               ...(step.role === undefined ? {} : { role: step.role }),
@@ -5737,7 +5742,13 @@ export class TaskEngine implements TaskSessionHooks {
 
   update(
     taskId: string,
-    change: { title?: string; pinned?: boolean; archived?: boolean; unread?: boolean },
+    change: {
+      title?: string
+      pinned?: boolean
+      archived?: boolean
+      unread?: boolean
+      permissionMode?: WorkflowPermissionMode
+    },
   ): Promise<TaskView> {
     return this.locked(() => {
       const task = this.task(taskId)
@@ -5746,6 +5757,9 @@ export class TaskEngine implements TaskSessionHooks {
       if (change.pinned !== undefined) task.pinnedAt = change.pinned ? this.now() : null
       if (change.archived !== undefined) task.archivedAt = change.archived ? this.now() : null
       if (change.unread !== undefined) task.unread = change.unread
+      if (change.permissionMode !== undefined) {
+        task.permission = explicitTaskPermission({ permissionMode: change.permissionMode })
+      }
       this.save(task)
       return this.view(task)
     })
@@ -5772,6 +5786,22 @@ export class TaskEngine implements TaskSessionHooks {
   }
 
   // Helpers.
+
+  /**
+   * Resolves the effective permission policy for one step:
+   * task pin override > workflow pin override > task-level permission policy.
+   */
+  private stepPermissionOf(task: TaskRecord, stepId: string): TaskPermissionPolicy | null {
+    const taskPin = task.pins[stepId]
+    const wfPin = this.deps.library.pins(task.workflowId)[stepId]
+    const override =
+      taskPin?.permissionMode !== undefined
+        ? taskPin.permissionMode
+        : wfPin?.permissionMode !== undefined
+          ? wfPin.permissionMode
+          : null
+    return resolveStepPermissionPolicy(task.permission ?? null, override)
+  }
 
   private async factsFor(task: TaskRecord, stepIds: string[]): Promise<PickFacts> {
     const steps = stepIds.map((id) => stepOf(task.workflow, id)!).filter(Boolean)
@@ -6026,7 +6056,8 @@ function samePick(a: StepPick | null, b: StepPick): boolean {
     a.model === b.model &&
     a.effort === b.effort &&
     (a.host ?? null) === (b.host ?? null) &&
-    (a.project ?? null) === (b.project ?? null)
+    (a.project ?? null) === (b.project ?? null) &&
+    (a.permissionMode ?? null) === (b.permissionMode ?? null)
   )
 }
 

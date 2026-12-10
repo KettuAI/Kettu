@@ -894,6 +894,7 @@ function stepPickOf(value: unknown): StepPick | null {
     effort: value.effort,
     ...(host !== undefined ? { host } : {}),
     ...(project !== undefined ? { project } : {}),
+    ...(value.permissionMode !== undefined ? { permissionMode: value.permissionMode } : {}),
   }
 }
 
@@ -5177,12 +5178,20 @@ export function createValidators(platform: Platform): Validators {
       const pinned = optionalFlag(o, 'pinned')
       const archived = optionalFlag(o, 'archived')
       const unread = optionalFlag(o, 'unread')
+      let permissionMode: WorkflowPermissionMode | undefined
+      if (o.permissionMode !== undefined) {
+        if (!isWorkflowPermissionMode(o.permissionMode)) {
+          throw invalidParams('permissionMode must be ask, accept-edits, auto or full-access')
+        }
+        permissionMode = o.permissionMode
+      }
       return {
         taskId: taskId(o),
         ...(title === undefined ? {} : { title }),
         ...(pinned === undefined ? {} : { pinned }),
         ...(archived === undefined ? {} : { archived }),
         ...(unread === undefined ? {} : { unread }),
+        ...(permissionMode === undefined ? {} : { permissionMode }),
       }
     },
     'permissions.respond': (params) => permissionResponseParams(params),

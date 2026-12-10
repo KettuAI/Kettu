@@ -2721,6 +2721,7 @@ export interface HostContract {
       pinned?: boolean
       archived?: boolean
       unread?: boolean
+      permissionMode?: WorkflowPermissionMode
     }
     result: TaskView
   }

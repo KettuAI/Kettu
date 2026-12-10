@@ -317,15 +317,18 @@ export async function handleHostBridgeCall(params: {
           )) as SessionSummary
           return { ok: true, data: created }
         } catch (error) {
-          // 兼容尚未支持 from / remoteStartedBy 字段的旧版目标主机。
+          // 兼容尚未支持 from / remoteStartedBy / permissionMode 字段的旧版目标主机。
           if (
             isPortError(error) &&
             error.code === 'invalid_params' &&
-            (call.params.from !== undefined || call.params.remoteStartedBy !== undefined)
+            (call.params.from !== undefined ||
+              call.params.remoteStartedBy !== undefined ||
+              call.params.permissionMode !== undefined)
           ) {
             const legacyParams = { ...call.params }
             delete legacyParams.from
             delete legacyParams.remoteStartedBy
+            delete legacyParams.permissionMode
             const created = (await callHost(
               call.hostId,
               'sessions.create',

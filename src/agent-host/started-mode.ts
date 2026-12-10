@@ -182,9 +182,10 @@ export function startedMode(
   ceiling: ModeRank,
   options?: { allowFullAccess?: boolean },
 ): string {
+  const normalized = normalizeModeAlias(harness, wanted)
   const modes = startableModes(harness, ceiling, options)
-  if (modes.includes(wanted)) return wanted
-  const limit = Math.min(ceiling, modeRank(harness, wanted) ?? 1) as ModeRank
+  if (modes.includes(normalized)) return normalized
+  const limit = Math.min(ceiling, modeRank(harness, normalized) ?? 1) as ModeRank
   // Each harness offers a mode of rank 1 that is no plan mode.
   return startableModes(harness, limit, options).at(-1)!
 }

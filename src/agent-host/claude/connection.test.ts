@@ -366,6 +366,18 @@ describe('the Claude Agent SDK driver', () => {
     ])
   })
 
+  it('starts directly in bypassPermissions when fullAccess is requested on a visible session', async () => {
+    const { sdk, connection } = await setup()
+    const expected = process.getuid?.() === 0 ? 'default' : 'bypassPermissions'
+    const visible = await connection.newSession('/repo', { fullAccess: true })
+    expect(sdk.last.options.permissionMode).toBe(expected)
+    expect(visible.config.find((o) => o.id === 'mode')?.value).toBe(expected)
+
+    // Hidden probe sessions must never launch in bypassPermissions even if fullAccess is passed.
+    await connection.newSession('/repo', { fullAccess: true, hidden: 'sample' })
+    expect(sdk.last.options.permissionMode).toBe('default')
+  })
+
   it('starts Claude Code from the CLI the host finds again once the first one is gone', async () => {
     const asked: string[] = []
     const { sdk, connection, spawned } = await setup(

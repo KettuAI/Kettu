@@ -1544,6 +1544,8 @@
       "stepPinOption": "Pin specific",
       "stepFollowCurrentLabel": "Follows the current task model:",
       "runOnHostLabel": "Run on computer:",
+      "stepPermissionLabel": "Permission mode:",
+      "stepPermissionFollow": "Follow workflow",
       "stepHintHeading": "Step note",
       "zoomIn": "Zoom in",
       "zoomOut": "Zoom out",
@@ -2192,7 +2194,7 @@
       "modes": {
         "ask": {
           "name": "Ask",
-          "description": "Ask before changes outside the workspace"
+          "description": "Ask before edits and shell commands"
         },
         "accept-edits": {
           "name": "Accept edits",
