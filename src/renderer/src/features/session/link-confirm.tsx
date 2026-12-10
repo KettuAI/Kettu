@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Globe02Icon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { Trans, useTranslation } from 'react-i18next'
+import type { IconGapProps } from '@shared/markdown-icon-link-gap'
 import type { LinkDestination } from '@shared/settings'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import {
@@ -238,13 +239,21 @@ export function ConfirmedLink({
   url,
   preserveText,
   children,
+  'data-icon-gap-start': iconGapStart,
+  'data-icon-gap-end': iconGapEnd,
 }: {
   url: string
   preserveText?: boolean
   children?: ReactNode
-}) {
+} & IconGapProps) {
   return (
-    <WebLink url={url} preserveText={preserveText} confirm={LinkConfirm}>
+    <WebLink
+      url={url}
+      preserveText={preserveText}
+      confirm={LinkConfirm}
+      data-icon-gap-start={iconGapStart}
+      data-icon-gap-end={iconGapEnd}
+    >
       {children}
     </WebLink>
   )

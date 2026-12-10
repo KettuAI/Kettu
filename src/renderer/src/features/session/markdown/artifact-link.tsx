@@ -4,6 +4,7 @@ import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { resolvePlace, type ArtifactLocation } from '@shared/artifact-links'
 import type { ThumbnailPart } from '@shared/artifacts'
+import type { IconGapProps } from '@shared/markdown-icon-link-gap'
 import { useDark } from '@renderer/hooks/use-dark'
 import {
   ContextMenu,
@@ -58,10 +59,12 @@ const PLACE_KIND = {
 export function ArtifactLink({
   location,
   children,
+  'data-icon-gap-start': iconGapStart,
+  'data-icon-gap-end': iconGapEnd,
 }: {
   location: ArtifactLocation
   children: ReactNode
-}) {
+} & IconGapProps) {
   const { t } = useTranslation(['artifacts', 'files'])
   const sessionId = useContext(SessionIdContext)
   const { artifactId, place } = location
@@ -161,6 +164,8 @@ export function ArtifactLink({
       type="button"
       data-artifact-ref=""
       data-gone={erased || summary?.deletedAt != null || placeGone || undefined}
+      data-icon-gap-start={iconGapStart}
+      data-icon-gap-end={iconGapEnd}
       aria-disabled={erased || undefined}
       onClick={open}
       className="select-auto text-left data-[gone]:opacity-70 aria-disabled:cursor-default"

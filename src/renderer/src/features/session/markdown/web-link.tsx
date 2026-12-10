@@ -20,6 +20,7 @@ import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { githubReferenceFromLink, type GitHubReference } from '@shared/git'
 import type { DefaultBrowser } from '@shared/ipc'
+import type { IconGapProps } from '@shared/markdown-icon-link-gap'
 import type { PluginLinkCard } from '@shared/plugin-refs'
 import { DEFAULT_SETTINGS, type LinkDestination } from '@shared/settings'
 import {
@@ -314,7 +315,7 @@ function MenuPreview({
   )
 }
 
-interface WebLinkProps {
+interface WebLinkProps extends IconGapProps {
   url: string
   children?: ReactNode
   /** Keep the original written text instead of hiding the scheme or swapping in a page title. */
@@ -333,7 +334,14 @@ export function WebLink(props: WebLinkProps) {
   return <OuterWebLink {...props} />
 }
 
-function OuterWebLink({ url, children, preserveText = false, confirm: Confirm }: WebLinkProps) {
+function OuterWebLink({
+  url,
+  children,
+  preserveText = false,
+  confirm: Confirm,
+  'data-icon-gap-start': iconGapStart,
+  'data-icon-gap-end': iconGapEnd,
+}: WebLinkProps) {
   const { t } = useTranslation('session')
   const { sessionId, context } = useLinkContext()
   const thread = useSettingsStore((s) => s.settings.thread)
@@ -410,6 +418,8 @@ function OuterWebLink({ url, children, preserveText = false, confirm: Confirm }:
           rel="noreferrer"
           draggable={false}
           data-streamdown="link"
+          data-icon-gap-start={iconGapStart}
+          data-icon-gap-end={iconGapEnd}
           onClick={(event) => {
             event.preventDefault()
             openFromClick(isMod(event))

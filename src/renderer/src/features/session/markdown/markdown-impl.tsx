@@ -29,6 +29,7 @@ import {
 } from 'streamdown'
 import { githubIssueUrl } from '@shared/git'
 import { parseInlineCodeWebUrl } from '@shared/inline-code-url'
+import type { IconGapProps } from '@shared/markdown-icon-link-gap'
 import { Kbd } from '@renderer/components/ui/kbd'
 import { AgentFileLink, FileLink } from '@renderer/features/files/file-link'
 import {
@@ -122,24 +123,43 @@ function hasCodeElement(node: ExtraProps['node']): boolean {
   return false
 }
 
+function iconGapProps(props: IconGapProps): IconGapProps {
+  return {
+    'data-icon-gap-start': props['data-icon-gap-start'] === '' ? '' : undefined,
+    'data-icon-gap-end': props['data-icon-gap-end'] === '' ? '' : undefined,
+  }
+}
+
 /** A `#12` in a reply: an issue or pull request of the project's own GitHub repository. */
-function BareReference({ number, children }: { number: number; children: ReactNode }) {
+function BareReference({
+  number,
+  children,
+  'data-icon-gap-start': iconGapStart,
+  'data-icon-gap-end': iconGapEnd,
+}: { number: number; children: ReactNode } & IconGapProps) {
   const repo = useProjectRepository()
   if (!repo) return children
   return (
-    <ConfirmedLink url={githubIssueUrl(repo.owner, repo.repo, number)}>{children}</ConfirmedLink>
+    <ConfirmedLink
+      url={githubIssueUrl(repo.owner, repo.repo, number)}
+      data-icon-gap-start={iconGapStart}
+      data-icon-gap-end={iconGapEnd}
+    >
+      {children}
+    </ConfirmedLink>
   )
 }
 
 /** A link: a project file, or a web link with its site's icon. */
-export function Link(props: ComponentProps<'a'> & ExtraProps) {
+export function Link(props: ComponentProps<'a'> & ExtraProps & IconGapProps) {
   const raw = typeof props.href === 'string' ? props.href : ''
+  const gap = iconGapProps(props)
   const local = localTarget(raw)
   const href = local ?? raw
   const file = useFileRef(href, true)
   const own = useAgentFileRef(local)
-  if (file) return <FileLink file={file} />
-  if (own) return <AgentFileLink file={own} />
+  if (file) return <FileLink file={file} {...gap} />
+  if (own) return <AgentFileLink file={own} {...gap} />
   // Any other local path has nowhere to go, and main opens nothing but web links.
   if (local !== null) {
     return (
@@ -150,7 +170,13 @@ export function Link(props: ComponentProps<'a'> & ExtraProps) {
   }
   const unopened = unopenedTarget(raw)
   const artifact = unopened !== null ? parseArtifactLink(unopened) : null
-  if (artifact) return <ArtifactLink location={artifact}>{props.children}</ArtifactLink>
+  if (artifact) {
+    return (
+      <ArtifactLink location={artifact} {...gap}>
+        {props.children}
+      </ArtifactLink>
+    )
+  }
   if (unopened !== null) {
     return (
       <span title={unopened}>
@@ -167,7 +193,13 @@ export function Link(props: ComponentProps<'a'> & ExtraProps) {
     )
   }
   const bare = bareReferenceNumber(raw)
-  if (bare !== null) return <BareReference number={bare}>{props.children}</BareReference>
+  if (bare !== null) {
+    return (
+      <BareReference number={bare} {...gap}>
+        {props.children}
+      </BareReference>
+    )
+  }
   if (!isWebLink(raw)) {
     return (
       <span title={raw}>
@@ -176,7 +208,7 @@ export function Link(props: ComponentProps<'a'> & ExtraProps) {
     )
   }
   return (
-    <ConfirmedLink url={raw} preserveText={hasCodeElement(props.node)}>
+    <ConfirmedLink url={raw} preserveText={hasCodeElement(props.node)} {...gap}>
       {props.children}
     </ConfirmedLink>
   )

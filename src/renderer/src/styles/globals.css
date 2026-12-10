@@ -988,6 +988,15 @@ span[data-slot='spinner'] {
     @apply thread-link;
   }
 
+  /* Subtle visual gap around icon-prefixed inline links directly adjacent to CJK or ASCII
+     alphanumeric text (marked post-sanitize in rehype.ts without mutating text nodes). */
+  & [data-icon-gap-start] {
+    margin-inline-start: 0.25em;
+  }
+  & [data-icon-gap-end] {
+    margin-inline-end: 0.15em;
+  }
+
   & [data-streamdown='inline-code'] {
     border-radius: var(--radius-sm);
     background: var(--bg-code-inline);
