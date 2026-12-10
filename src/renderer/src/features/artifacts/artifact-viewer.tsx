@@ -6,10 +6,10 @@ import {
   Cancel01Icon,
   Delete02Icon,
   Layers01Icon,
+  LeftToRightListDashIcon,
   MinusSignIcon,
   PlusSignIcon,
   RotateLeft01Icon,
-  SidebarLeftIcon,
   ArrowReloadHorizontalIcon,
   LinkSquare02Icon,
   SparklesIcon,
@@ -21,6 +21,7 @@ import { DOCUMENT_ENTRY } from '@shared/artifact-document-anchors'
 import type { DocWriting } from '@shared/artifact-runtime/document-sheet'
 import { ARTIFACT_ENTRY, isHtmlPath } from '@shared/artifact-files'
 import { headingSlug } from '@shared/artifact-links'
+import { MIN_TOC_HEADINGS } from '@shared/markdown-toc'
 import type { ArtifactPosition } from '@shared/artifact-positions'
 import { NO_SESSION } from '@shared/artifacts'
 import { CANVAS_SPLIT_NOTE } from '@shared/artifact-canvas'
@@ -1695,18 +1696,18 @@ export default function ArtifactViewer(place: ViewerPlace) {
   const leftCard = useMemo(
     () =>
       showing && isDocument
-        ? docHeadings > 0
+        ? docHeadings >= MIN_TOC_HEADINGS
           ? {
               title: (
                 <>
-                  {t('outline.title')}
+                  {t('outline.short')}
                   <small className="ads-count">{t('outline.count', { count: docHeadings })}</small>
                 </>
               ),
               width: place.where === 'panel' ? PAGES_CARD_W : undefined,
               pop: place.where === 'panel',
-              // Open from six headings up, except beside a session; a right card folds it.
-              byDefault: docHeadings >= 6 && place.where === 'main',
+              // Collapsed by default so the TOC does not crowd document body width.
+              byDefault: false,
               open: rightKey !== null ? false : state.left,
               onOpenChange: (open: boolean) => {
                 // The Outline comes back in place of a right card at every width.
@@ -1755,7 +1756,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
               }
             : opening && summary && kind !== 'web' && kind !== 'slides'
               ? {
-                  title: kind === 'document' ? t('outline.title') : t('pages.title'),
+                  title: kind === 'document' ? t('outline.short') : t('pages.title'),
                   byDefault: false,
                   open: state.left,
                   onOpenChange: (open: boolean) => setViewerState(id, { left: open }),
@@ -2297,7 +2298,7 @@ function OpeningDock({ kind }: { kind: 'canvas' | 'document' | 'web' }) {
         <>
           <DockButton
             label={t('outline.title')}
-            icon={SidebarLeftIcon}
+            icon={LeftToRightListDashIcon}
             pressed={left.shown}
             onClick={() => left.setShown(!left.shown)}
           />

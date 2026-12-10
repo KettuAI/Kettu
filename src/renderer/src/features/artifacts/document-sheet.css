@@ -71,24 +71,6 @@
 .ads-room[data-compact] .ads-float--start {
   left: 8px;
 }
-.ads-icon {
-  display: inline-grid;
-  place-items: center;
-  width: 30px;
-  height: 30px;
-  border-radius: var(--radius-lg);
-  color: var(--text-secondary);
-  transition: background-color var(--duration-fast) ease;
-}
-.ads-icon:hover,
-.ads-icon[aria-pressed='true'] {
-  background: var(--bg-hover);
-  color: var(--text-primary);
-}
-.ads-icon:focus-visible {
-  outline: 2px solid var(--focus-ring-color);
-  outline-offset: 2px;
-}
 
 /* The capsule at the foot: the writing tools, or the reading ones. */
 .ads-capsule {

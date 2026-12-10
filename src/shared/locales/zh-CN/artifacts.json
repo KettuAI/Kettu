@@ -975,7 +975,8 @@
     }
   },
   "outline": {
-    "title": "大纲",
+    "title": "目录",
+    "short": "目录",
     "count_other": "{{count}} 个标题",
     "sectionOf_other": "{{at}} / {{count}} 节",
     "search": "查找标题",

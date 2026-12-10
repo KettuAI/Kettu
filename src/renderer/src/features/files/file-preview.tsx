@@ -5,6 +5,7 @@ import {
   useCallback,
   useEffect,
   useEffectEvent,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -34,6 +35,11 @@ import { isLargeHtmlPreview } from '@shared/files'
 import type { ChangeStatus } from '@shared/git'
 import { selectMarkdownFileTarget, type ResolvedMarkdownFileLink } from '@shared/markdown-file-link'
 import type { MarkdownModeAnchor } from '@shared/markdown-scroll-anchor'
+import {
+  MIN_TOC_HEADINGS,
+  extractMarkdownHeadings,
+  type MarkdownHeading,
+} from '@shared/markdown-toc'
 import { compareVersions } from '@shared/market-publish'
 import {
   DOCX_TYPE,
@@ -46,6 +52,7 @@ import {
   type MediaGrant,
 } from '@shared/media'
 import { Skeleton } from '@renderer/components/ui/skeleton'
+import { MarkdownTocTrigger } from '@renderer/components/markdown-toc'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -339,6 +346,22 @@ export function FilePreview({
     setPendingModeAnchor(null)
   }, [])
   const activeViewKey = `${projectPath}\0${panel}\0${file.path}`
+  const tocPanelId = useId()
+  const markdownPreviewText =
+    markdown && rendered(file, source) && file.content?.kind === 'text'
+      ? (editedText(projectPath, file) ?? file.content.text)
+      : null
+  const tocHeadings = useMemo(
+    () => (markdownPreviewText !== null ? extractMarkdownHeadings(markdownPreviewText) : []),
+    [markdownPreviewText],
+  )
+  const hasMarkdownToc = tocHeadings.length >= MIN_TOC_HEADINGS
+  const [tocOpenFor, setTocOpenFor] = useState<string | null>(null)
+  const tocOpen = hasMarkdownToc && tocOpenFor === activeViewKey
+  const setTocOpen = useCallback(
+    (open: boolean) => setTocOpenFor(open ? activeViewKey : null),
+    [activeViewKey],
+  )
   const previewInitialAnchor =
     pendingModeAnchor &&
     pendingModeAnchor.viewKey === activeViewKey &&
@@ -601,6 +624,15 @@ export function FilePreview({
           </>
         }
       >
+        {hasMarkdownToc && (
+          <MarkdownTocTrigger
+            open={tocOpen}
+            count={tocHeadings.length}
+            variant="bar"
+            controlsId={tocPanelId}
+            onToggle={() => setTocOpen(!tocOpen)}
+          />
+        )}
         <PathCopy path={displayPath} />
         {change && <ChangeBadge status={change} />}
       </PaneContext>
@@ -626,6 +658,16 @@ export function FilePreview({
           editInitialAnchor={editInitialAnchor}
           onConsumeModeAnchor={consumeModeAnchor}
           registerModeAnchorCapture={registerModeAnchorCapture}
+          markdownToc={
+            hasMarkdownToc
+              ? {
+                  headings: tocHeadings,
+                  open: tocOpen,
+                  panelId: tocPanelId,
+                  onOpenChange: setTocOpen,
+                }
+              : undefined
+          }
         />
         {activeCodeToolbar && (
           <PreviewSelectionToolbar
@@ -944,6 +986,7 @@ function Body({
   editInitialAnchor,
   onConsumeModeAnchor,
   registerModeAnchorCapture,
+  markdownToc,
 }: {
   projectPath: string
   panel: string
@@ -958,6 +1001,12 @@ function Body({
   editInitialAnchor?: MarkdownModeAnchor | null
   onConsumeModeAnchor?: () => void
   registerModeAnchorCapture?: (capture: (() => MarkdownModeAnchor | null) | null) => void
+  markdownToc?: {
+    headings: readonly MarkdownHeading[]
+    open: boolean
+    panelId: string
+    onOpenChange: (open: boolean) => void
+  }
 }) {
   const { t } = useTranslation('files')
   const source = useFilesStore((s) => s.markdownSource)
@@ -1047,6 +1096,7 @@ function Body({
         initialAnchor={previewInitialAnchor}
         onConsumeInitialAnchor={onConsumeModeAnchor}
         registerAnchorCapture={registerModeAnchorCapture}
+        markdownToc={markdownToc}
       />
     )
   }
@@ -1174,6 +1224,7 @@ function FileReader({
   initialAnchor,
   onConsumeInitialAnchor,
   registerAnchorCapture,
+  markdownToc,
 }: {
   projectPath: string
   panel: string
@@ -1182,6 +1233,12 @@ function FileReader({
   initialAnchor?: MarkdownModeAnchor | null
   onConsumeInitialAnchor?: () => void
   registerAnchorCapture?: (capture: (() => MarkdownModeAnchor | null) | null) => void
+  markdownToc?: {
+    headings: readonly MarkdownHeading[]
+    open: boolean
+    panelId: string
+    onOpenChange: (open: boolean) => void
+  }
 }) {
   const fileRoot = file.root ?? projectPath
   const relPath = file.relativePath ?? file.path
@@ -1230,6 +1287,10 @@ function FileReader({
         initialAnchor={initialAnchor}
         onConsumeInitialAnchor={onConsumeInitialAnchor}
         registerAnchorCapture={registerAnchorCapture}
+        tocHeadings={markdownToc?.headings}
+        tocOpen={markdownToc?.open}
+        tocPanelId={markdownToc?.panelId}
+        onTocOpenChange={markdownToc?.onOpenChange}
         {...send.actions}
       />
     </Suspense>

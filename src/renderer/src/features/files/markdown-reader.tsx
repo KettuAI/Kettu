@@ -6,7 +6,16 @@ import '@renderer/viewers/document/reader.css'
 import { BoundedMap } from '@renderer/lib/bounded-map'
 import 'katex/dist/katex.min.css'
 import './markdown-reader.css'
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent,
+} from 'react'
+import { useReducedMotionConfig } from 'motion/react'
 import {
   Alert02Icon,
   AlertDiamondIcon,
@@ -27,7 +36,16 @@ import {
   type MarkdownModeAnchor,
   type PreviewBlockMetric,
 } from '@shared/markdown-scroll-anchor'
+import {
+  MIN_TOC_HEADINGS,
+  extractMarkdownHeadings,
+  findActiveHeadingId,
+  type HeadingScrollPosition,
+  type MarkdownHeading,
+} from '@shared/markdown-toc'
 import { mediaKindOfName, type MediaGrant } from '@shared/media'
+import { MarkdownTocPanel } from '@renderer/components/markdown-toc'
+import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { createCodePlugin } from '@renderer/features/session/markdown/code-plugin'
 import { kettuCodeTheme } from '@renderer/features/session/markdown/code-themes'
 import {
@@ -194,6 +212,14 @@ function passageOf(editor: Editor, text: string, spans: readonly (readonly [numb
 }
 
 const readerScroll = new BoundedMap<string, number>(100)
+/** Width threshold (px) where the TOC docks beside the reading column instead of floating over it. */
+const TOC_DOCK_WIDTH = 960
+/** Top breathing offset (px) when smooth-scrolling a heading into view. */
+const TOC_LAND_OFFSET = 20
+/** Reading activation line (px) from viewport top for active-section highlighting. */
+const TOC_ACTIVATION_OFFSET = 56
+/** Grace window (ms) to keep a clicked heading highlighted during smooth scroll. */
+const TOC_PICK_SETTLE_MS = 650
 
 export default function MarkdownReader({
   viewKey,
@@ -211,6 +237,10 @@ export default function MarkdownReader({
   initialAnchor,
   onConsumeInitialAnchor,
   registerAnchorCapture,
+  tocHeadings,
+  tocOpen = false,
+  tocPanelId,
+  onTocOpenChange,
 }: {
   viewKey: string
   text: string
@@ -236,14 +266,36 @@ export default function MarkdownReader({
   onConsumeInitialAnchor?: () => void
   /** Registers a synchronous reader viewport anchor reader for switching Preview -> Edit (#4758). */
   registerAnchorCapture?: (capture: (() => MarkdownModeAnchor | null) | null) => void
+  /** Pre-extracted H1-H6 headings supplied by the preview container; falls back to parsing `text`. */
+  tocHeadings?: readonly MarkdownHeading[]
+  /** Whether the collapsible Table of Contents panel is currently open. */
+  tocOpen?: boolean
+  /** Optional DOM id linking the header TOC trigger's `aria-controls` to the TOC panel. */
+  tocPanelId?: string
+  /** Callback to collapse or expand the Table of Contents panel. */
+  onTocOpenChange?: (open: boolean) => void
 }) {
   const { t } = useTranslation(['files', 'common'])
+  const reduce = useReducedMotionConfig()
+  const shell = useRef<HTMLDivElement>(null)
   const box = useRef<HTMLDivElement>(null)
   const page = useRef<HTMLDivElement>(null)
+  const [shellWidth, setShellWidth] = useState(0)
   const read = useMemo(() => codec.readForView(text, hasHtmlImages), [text])
   const spans = useMemo(() => blockSpans(text), [text])
   const lineRanges = useMemo(() => blockLineRanges(text, spans), [text, spans])
   const totalLines = useMemo(() => text.split('\n').length, [text])
+  const parsedHeadings = useMemo(
+    () => (tocHeadings ? tocHeadings : extractMarkdownHeadings(text)),
+    [tocHeadings, text],
+  )
+  const hasToc = parsedHeadings.length >= MIN_TOC_HEADINGS
+  const tocPopped = shellWidth < TOC_DOCK_WIDTH
+  const blockIndexByOffset = useMemo(() => {
+    const map = new Map<number, number>()
+    spans.forEach(([from], index) => map.set(from, index))
+    return map
+  }, [spans])
   const granted = useGrantedImages(
     useMemo(() => collectReaderImages(read.content), [read]),
     preview,
@@ -447,6 +499,126 @@ export default function MarkdownReader({
     }
   }, [editor])
 
+  const [activeHeadingId, setActiveHeadingId] = useState<string | null>(null)
+  const pickedRef = useRef<{ id: string; targetTop: number; until: number } | null>(null)
+  const tocFrameRef = useRef(0)
+
+  useLayoutEffect(() => {
+    const el = shell.current
+    if (!el) return
+    const syncWidth = () => setShellWidth(Math.round(el.clientWidth))
+    syncWidth()
+    const resizeDefer = createShellResizeDeferrer(el, syncWidth)
+    const observer = new ResizeObserver(([entry]) => {
+      if (resizeDefer.defer()) return
+      if (entry) setShellWidth(Math.round(entry.contentRect.width))
+    })
+    observer.observe(el)
+    return () => {
+      resizeDefer.dispose()
+      observer.disconnect()
+    }
+  }, [])
+
+  const resolveHeadingElement = useCallback(
+    (heading: MarkdownHeading): HTMLElement | null => {
+      if (editor.isDestroyed) return null
+      const childIdx = blockIndexByOffset.get(heading.from)
+      if (childIdx === undefined) return null
+      const el = editor.view.dom.children[childIdx]
+      return el instanceof HTMLElement ? el : null
+    },
+    [editor, blockIndexByOffset],
+  )
+
+  const syncActiveHeading = useCallback(() => {
+    const scroller = box.current
+    if (!scroller || !hasToc || !tocOpen || editor.isDestroyed) return
+    const scrollerRect = scroller.getBoundingClientRect()
+    const scrollTop = scroller.scrollTop
+    const positions: HeadingScrollPosition[] = []
+    for (const heading of parsedHeadings) {
+      const el = resolveHeadingElement(heading)
+      if (!el) continue
+      positions.push({
+        id: heading.id,
+        top: el.getBoundingClientRect().top - scrollerRect.top + scrollTop,
+      })
+    }
+    if (positions.length === 0) return
+
+    const picked = pickedRef.current
+    if (picked) {
+      if (performance.now() < picked.until) {
+        setActiveHeadingId((prev) => (prev === picked.id ? prev : picked.id))
+        return
+      }
+      if (Math.abs(scrollTop - picked.targetTop) > 4) {
+        pickedRef.current = null
+      }
+    }
+
+    const next = findActiveHeadingId(positions, {
+      scrollTop,
+      viewportHeight: scroller.clientHeight,
+      scrollHeight: scroller.scrollHeight,
+      activationOffset: TOC_ACTIVATION_OFFSET,
+      picked: pickedRef.current,
+    })
+    setActiveHeadingId((prev) => (prev === next ? prev : next))
+  }, [hasToc, tocOpen, editor, parsedHeadings, resolveHeadingElement])
+
+  const scheduleActiveHeading = useCallback(() => {
+    if (!hasToc || !tocOpen) return
+    cancelAnimationFrame(tocFrameRef.current)
+    tocFrameRef.current = requestAnimationFrame(syncActiveHeading)
+  }, [hasToc, tocOpen, syncActiveHeading])
+
+  useEffect(() => {
+    if (!hasToc || !tocOpen) return
+    const frame = requestAnimationFrame(syncActiveHeading)
+    const scroller = box.current
+    const pageEl = page.current
+    const observer = new ResizeObserver(scheduleActiveHeading)
+    if (scroller) observer.observe(scroller)
+    if (pageEl) observer.observe(pageEl)
+    return () => {
+      cancelAnimationFrame(frame)
+      cancelAnimationFrame(tocFrameRef.current)
+      observer.disconnect()
+    }
+  }, [hasToc, tocOpen, content, syncActiveHeading, scheduleActiveHeading])
+
+  const jumpToHeading = useCallback(
+    (heading: MarkdownHeading) => {
+      const scroller = box.current
+      const target = resolveHeadingElement(heading)
+      if (!scroller || !target) return
+      const scrollerRect = scroller.getBoundingClientRect()
+      const headingTop = target.getBoundingClientRect().top - scrollerRect.top + scroller.scrollTop
+      const maxScroll = Math.max(0, scroller.scrollHeight - scroller.clientHeight)
+      const targetTop = Math.min(maxScroll, Math.max(0, Math.round(headingTop - TOC_LAND_OFFSET)))
+      pickedRef.current = {
+        id: heading.id,
+        targetTop,
+        until: reduce ? 0 : performance.now() + TOC_PICK_SETTLE_MS,
+      }
+      setActiveHeadingId(heading.id)
+      scroller.scrollTo({
+        top: targetTop,
+        behavior: reduce ? 'auto' : 'smooth',
+      })
+      readerScroll.set(viewKey, targetTop)
+    },
+    [resolveHeadingElement, reduce, viewKey],
+  )
+
+  const releasePickLock = useCallback(() => {
+    if (pickedRef.current && pickedRef.current.until > 0) {
+      pickedRef.current = { ...pickedRef.current, until: 0 }
+    }
+  }, [])
+
   // 外链按会话安全规则打开；页内 #anchor 平滑滚动；工作区内文件链接在右侧 Files 面板打开标签页；越界/不支持路径拦截静止。
   const onClick = (event: MouseEvent<HTMLElement>) => {
     const link = (event.target as HTMLElement).closest('a[href]')
@@ -454,8 +626,30 @@ export default function MarkdownReader({
     const href = link.getAttribute('href') ?? ''
     if (href.startsWith('#')) {
       event.preventDefault()
+      const raw = href.slice(1)
+      let decoded = raw
+      try {
+        decoded = decodeURIComponent(raw)
+      } catch {
+        // Keep raw fragment if percent-decoding fails.
+      }
+      const normalized = decoded.trim().toLowerCase()
+      const explicitAnchor = page.current
+        ? Array.from(page.current.querySelectorAll<HTMLElement>('[data-html-anchor]')).find(
+            (el) => el.dataset.htmlAnchor?.trim().toLowerCase() === normalized,
+          )
+        : undefined
+      if (explicitAnchor) {
+        explicitAnchor.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'start' })
+        return
+      }
+      const matchedHeading = parsedHeadings.find((h) => h.id === normalized)
+      if (matchedHeading) {
+        jumpToHeading(matchedHeading)
+        return
+      }
       const target = page.current ? resolveMarkdownAnchor(page.current, href) : null
-      target?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+      target?.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'start' })
       return
     }
     handleSessionLinkClick(event, href, sessionId)
@@ -488,45 +682,63 @@ export default function MarkdownReader({
   }
 
   return (
-    <div
-      ref={box}
-      className="absolute inset-0 overflow-x-hidden overflow-y-auto overscroll-contain bg-app"
-      data-selectable=""
-      onScroll={(event) => readerScroll.set(viewKey, event.currentTarget.scrollTop)}
-    >
-      <div ref={page} className="kd-page">
-        <article
-          className="kd-doc"
-          data-mode="view"
-          data-compact=""
-          onClick={onClick}
-          onAuxClick={onAuxClick}
-        >
-          <EditorContent editor={editor} />
-        </article>
-        {selected && (canComment || agent) && (
-          <PassageActions
-            key={`${selected.passage.lines?.join('-')}:${selected.passage.text}`}
-            path={path}
-            passage={selected.passage}
-            at={selected.at}
-            width={selected.width}
-            agent={agent}
-            canComment={canComment}
-            queued={queued}
-            onComment={onComment}
-            onAsk={(passage) => {
-              window.getSelection()?.removeAllRanges()
-              setSelected(null)
-              onAsk(passage)
-            }}
-            onWriting={() => (writing.current = true)}
-            onClose={() => {
-              writing.current = false
-              setSelected(null)
-            }}
-          />
-        )}
+    <div ref={shell} className="absolute inset-0 flex min-h-0 min-w-0 bg-app">
+      {hasToc && (
+        <MarkdownTocPanel
+          id={tocPanelId}
+          open={tocOpen}
+          popped={tocPopped}
+          headings={parsedHeadings}
+          activeId={activeHeadingId}
+          onSelect={jumpToHeading}
+          onClose={() => onTocOpenChange?.(false)}
+        />
+      )}
+      <div
+        ref={box}
+        className="relative min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain bg-app"
+        data-selectable=""
+        onWheel={releasePickLock}
+        onTouchStart={releasePickLock}
+        onScroll={(event) => {
+          readerScroll.set(viewKey, event.currentTarget.scrollTop)
+          scheduleActiveHeading()
+        }}
+      >
+        <div ref={page} className="kd-page">
+          <article
+            className="kd-doc"
+            data-mode="view"
+            data-compact=""
+            onClick={onClick}
+            onAuxClick={onAuxClick}
+          >
+            <EditorContent editor={editor} />
+          </article>
+          {selected && (canComment || agent) && (
+            <PassageActions
+              key={`${selected.passage.lines?.join('-')}:${selected.passage.text}`}
+              path={path}
+              passage={selected.passage}
+              at={selected.at}
+              width={selected.width}
+              agent={agent}
+              canComment={canComment}
+              queued={queued}
+              onComment={onComment}
+              onAsk={(passage) => {
+                window.getSelection()?.removeAllRanges()
+                setSelected(null)
+                onAsk(passage)
+              }}
+              onWriting={() => (writing.current = true)}
+              onClose={() => {
+                writing.current = false
+                setSelected(null)
+              }}
+            />
+          )}
+        </div>
       </div>
     </div>
   )
