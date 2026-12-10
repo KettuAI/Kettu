@@ -37,7 +37,7 @@ import {
   checkAutoArchivePolicy,
   type AutoArchiveSettings,
 } from '@shared/session-auto-archive'
-import { DEFAULT_UNARCHIVED_CHILD_LIMIT, type StartedSessionLimits } from '@shared/started-sessions'
+import type { StartedSessionLimits } from '@shared/started-sessions'
 import {
   isAgentId,
   type AgentId,
@@ -554,16 +554,18 @@ export interface IdleChildSummary {
   context_usage: IdleChildContextUsage | null
 }
 
-/** 检查发起方是否超出子会话限制：同时工作数或未归档子会话数。 */
+/** Checks whether a starter exceeded optional child session limits (null means unlimited). */
 export function startLimit(
   callerId: string,
   sessions: readonly StartCandidate[],
-  limits: Pick<StartedSessionLimits, 'working'> & { unarchived?: number },
+  limits: Pick<StartedSessionLimits, 'working'> & { unarchived?: number | null },
 ): StartLimitInfo | null {
   const started = sessions.filter((session) => session.startedBy === callerId)
-  const working = started.filter((session) => WORKING.has(session.status)).length
-  if (working >= limits.working) return { kind: 'working', limit: limits.working }
-  if (limits.unarchived !== undefined) {
+  if (limits.working !== null) {
+    const working = started.filter((session) => WORKING.has(session.status)).length
+    if (working >= limits.working) return { kind: 'working', limit: limits.working }
+  }
+  if (limits.unarchived !== undefined && limits.unarchived !== null) {
     const unarchived = started.filter((session) => session.archived === false).length
     if (unarchived >= limits.unarchived) {
       return { kind: 'unarchived', limit: limits.unarchived, count: unarchived }
@@ -2915,10 +2917,14 @@ export class SessionTools {
         }
         await this.guardBot(caller, botId, session, remoteHost, 'manage')
       }
-      if (this.deps.dispatcher!.isRemoteStartedBy(ownerId, remoteHost.hostId, targetId)) {
+      const unarchivedLimit = this.deps.limits().unarchived
+      if (
+        unarchivedLimit !== null &&
+        this.deps.dispatcher!.isRemoteStartedBy(ownerId, remoteHost.hostId, targetId)
+      ) {
         const localStarted = this.localStartedChildren(ownerId)
         const unarchivedCount = localStarted.filter((item) => !item.archived).length
-        if (unarchivedCount >= DEFAULT_UNARCHIVED_CHILD_LIMIT) {
+        if (unarchivedCount >= unarchivedLimit) {
           const remoteSession =
             inspectedSession ?? (await this.inspectRemoteSessionInfo(remoteHost, targetId, ownerId))
           if (remoteSession.archived) {
@@ -2926,7 +2932,7 @@ export class SessionTools {
               localStarted,
               {
                 kind: 'unarchived',
-                limit: DEFAULT_UNARCHIVED_CHILD_LIMIT,
+                limit: unarchivedLimit,
                 count: unarchivedCount,
               },
               { action: 'unarchive', ownerIsSelf: true },
@@ -2961,16 +2967,17 @@ export class SessionTools {
         unarchived: false,
       })
     }
-    if (session.startedBy !== null && session.origin !== 'subagent') {
+    const unarchivedLimit = this.deps.limits().unarchived
+    if (unarchivedLimit !== null && session.startedBy !== null && session.origin !== 'subagent') {
       const starterId = session.startedBy
       const localStarted = this.localStartedChildren(starterId)
       const unarchivedCount = localStarted.filter((item) => !item.archived).length
-      if (unarchivedCount >= DEFAULT_UNARCHIVED_CHILD_LIMIT) {
+      if (unarchivedCount >= unarchivedLimit) {
         throw await this.unarchivedLimitError(
           localStarted,
           {
             kind: 'unarchived',
-            limit: DEFAULT_UNARCHIVED_CHILD_LIMIT,
+            limit: unarchivedLimit,
             count: unarchivedCount,
           },
           { action: 'unarchive', ownerIsSelf: starterId === ownerId, parentId: starterId },
@@ -3162,16 +3169,13 @@ export class SessionTools {
       )
     }
 
-    // 校验同时工作数与单父会话未归档子会话数上限。
+    // Check optional working concurrency and unarchived child limits.
     const localStarted = this.localStartedChildren(ownerId)
     const candidates: StartCandidate[] = [
       ...localStarted,
       ...(this.deps.dispatcher?.remoteStartedCandidates(ownerId) ?? []),
     ]
-    const limit = startLimit(ownerId, candidates, {
-      ...this.deps.limits(),
-      unarchived: DEFAULT_UNARCHIVED_CHILD_LIMIT,
-    })
+    const limit = startLimit(ownerId, candidates, this.deps.limits())
     if (limit) {
       if (limit.kind === 'unarchived') {
         throw await this.unarchivedLimitError(localStarted, limit)

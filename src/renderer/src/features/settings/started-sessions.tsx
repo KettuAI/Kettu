@@ -1,4 +1,5 @@
-// 设置 › 智能体 › 智能体开的会话：配置单个会话的智能体最多同时工作的子会话数，以及每条用户消息后的回报唤醒次数（均为宿主级配置）。
+// Settings > Agents > Sessions agents start: optional host-wide limits on concurrent working
+// child sessions, reports per user message, and unarchived child sessions (empty = unlimited).
 
 import { useTranslation } from 'react-i18next'
 import type { StartedLimitKey } from '@shared/started-sessions'
@@ -10,6 +11,7 @@ import { LimitField } from './started-rows'
 const ROWS: readonly { key: StartedLimitKey; setting: SettingId }[] = [
   { key: 'working', setting: 'agents.started-working' },
   { key: 'reports', setting: 'agents.started-reports' },
+  { key: 'unarchived', setting: 'agents.started-unarchived' },
 ]
 
 /** The group of limits, under Idle sessions. */

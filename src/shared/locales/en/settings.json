@@ -1935,16 +1935,21 @@
     },
     "started": {
       "group": "Sessions agents start",
-      "note": "Higher limits let agents use more of your plan.",
-      "keywords": "agent started sessions sub-sessions limit concurrent reports start_session",
-      "invalid": "Enter a whole number from {{min}} to {{max}}.",
+      "note": "Optional guardrails; leave empty for unlimited. Higher or unlimited settings let agents use more of your plan.",
+      "keywords": "agent started sessions sub-sessions limit concurrent reports unarchived start_session",
+      "unlimited": "Unlimited",
+      "invalid": "Leave empty for unlimited, or enter a whole number from {{min}} to {{max}}.",
       "working": {
         "name": "Working at once",
-        "description": "How many of the sessions one session’s agent started may work at the same time."
+        "description": "Optional cap on how many sessions started by one session’s agent may work at the same time (leave empty for unlimited)."
       },
       "reports": {
         "name": "Reports per message",
-        "description": "How many times reports from started sessions may wake a session after you last wrote there."
+        "description": "Optional cap on how many times reports from started sessions may wake a session after you last wrote there (leave empty for unlimited)."
+      },
+      "unarchived": {
+        "name": "Unarchived sub-sessions",
+        "description": "Optional cap on how many unarchived child sessions one parent session may keep open at once (leave empty for unlimited)."
       }
     },
     "workflow": {

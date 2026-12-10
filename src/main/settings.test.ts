@@ -24,7 +24,7 @@ import {
   stepZoom,
   TOKEN_UNITS,
 } from '@shared/settings'
-import { CATALOG, mergePatches } from '@shared/settings-catalog'
+import { asksAlways, CATALOG, coerce, mergePatches } from '@shared/settings-catalog'
 import { extractPortableSettings } from './sync/provider'
 import { setLocale } from './i18n'
 import { SettingsStore } from './settings'
@@ -3798,10 +3798,93 @@ describe('Kettu 内置 MCP 能力组与单工具裁剪配置校验与合并', ()
       startedSessions: { working: 8, daily: 20, reports: 12 },
     })
     const loaded = await SettingsStore.load(dir)
-    expect(loaded.get().startedSessions).toEqual({ working: 8, reports: 12 })
+    expect(loaded.get().startedSessions).toEqual({ working: 8, reports: 12, unarchived: null })
     expect(() => validateSettingsPatch({ startedSessions: { daily: 20 } as never })).toThrow(
       /Unknown setting "startedSessions\.daily"/,
     )
+  })
+
+  it('startedSessions 默认全无限制，校验可选上限并一次性迁移旧默认值同时保留用户自定义值', async () => {
+    expect(DEFAULT_SETTINGS.startedSessions).toEqual({
+      working: null,
+      reports: null,
+      unarchived: null,
+    })
+    expect(DEFAULT_SETTINGS.startedSessionsLimitsVersion).toBe(1)
+
+    // Patch validation accepts null and whole numbers 1..100 for all three keys.
+    expect(
+      validateSettingsPatch({ startedSessions: { working: null, reports: 5, unarchived: 8 } }),
+    ).toEqual({ startedSessions: { working: null, reports: 5, unarchived: 8 } })
+    for (const bad of [0, 101, 1.5, -1, '3']) {
+      expect(() => validateSettingsPatch({ startedSessions: { working: bad as never } })).toThrow()
+      expect(() => validateSettingsPatch({ startedSessions: { reports: bad as never } })).toThrow()
+      expect(() =>
+        validateSettingsPatch({ startedSessions: { unarchived: bad as never } }),
+      ).toThrow()
+    }
+
+    // Legacy file with old defaults (working: 3, reports: 10) migrates both to null once.
+    await save({
+      version: 1,
+      startedSessions: { working: 3, reports: 10 },
+    })
+    const migratedDefaults = await SettingsStore.load(dir)
+    expect(migratedDefaults.get().startedSessions).toEqual({
+      working: null,
+      reports: null,
+      unarchived: null,
+    })
+    expect(migratedDefaults.get().startedSessionsLimitsVersion).toBe(1)
+    await migratedDefaults.flush()
+
+    // Re-setting 3/10/8 after migration persists across reload without being reset to null.
+    migratedDefaults.update({ startedSessions: { working: 3, reports: 10, unarchived: 8 } })
+    await migratedDefaults.flush()
+    const reloaded = await SettingsStore.load(dir)
+    expect(reloaded.get().startedSessions).toEqual({ working: 3, reports: 10, unarchived: 8 })
+
+    // Legacy file with one customized value and one legacy default migrates only the legacy default.
+    await save({
+      version: 1,
+      startedSessions: { working: 6, reports: 10 },
+    })
+    const partial = await SettingsStore.load(dir)
+    expect(partial.get().startedSessions).toEqual({ working: 6, reports: null, unarchived: null })
+
+    // Remote host compatibility: older host missing `unarchived` fills default null.
+    const olderHostPart = hostSettingsPart(DEFAULT_SETTINGS)
+    delete olderHostPart.startedSessions.unarchived
+    const mergedHost = withHostSettings(DEFAULT_SETTINGS, {
+      ...olderHostPart,
+      startedSessions: { working: 4, reports: 12 },
+    })
+    expect(mergedHost.startedSessions).toEqual({ working: 4, reports: 12, unarchived: null })
+
+    // Settings catalog entries are nullable and ask before loosening back to unlimited.
+    const catalogCtx: Parameters<typeof coerce>[1] = {
+      platform: 'darwin',
+      desktop: true,
+      cloud: true,
+      agents: [],
+      harnesses: [],
+      modes: {},
+      plugins: [],
+    }
+    for (const id of [
+      'agents.started-working',
+      'agents.started-reports',
+      'agents.started-unarchived',
+    ] as const) {
+      const entry = CATALOG[id]
+      expect(entry.nullable).toBe(true)
+      expect(coerce(entry, catalogCtx, null, null)).toEqual({ value: null })
+      expect(coerce(entry, catalogCtx, null, 'unlimited')).toEqual({ value: null })
+      expect(coerce(entry, catalogCtx, null, 5)).toEqual({ value: 5 })
+      expect(asksAlways(entry, null, 5)).toBe(false)
+      expect(asksAlways(entry, 5, null)).toBe(true)
+      expect(asksAlways(entry, 5, 10)).toBe(true)
+    }
   })
 })
 

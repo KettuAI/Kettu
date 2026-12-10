@@ -525,7 +525,7 @@ function buildManager(
         startModes: {},
         sessionTitles: false,
         promptSuggestions: false,
-        startedSessions: { working: 5, reports: 10 },
+        startedSessions: { working: 5, reports: 10, unarchived: null },
       }) as ReturnType<ConstructorParameters<typeof SessionManager>[0]['settings']>,
     portOpen: () => true,
     threads: extra.threads ?? null,

@@ -1,10 +1,9 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { AgentStatus, SessionSummary } from '@shared/agent-host'
-import { DEFAULT_STARTED_LIMITS } from '@shared/started-sessions'
 import type { AgentId, ThreadEntry } from '@shared/thread'
 import { historyPage, threadTurns, type RenderedTurn } from '../carried-context'
 import type { ToolSession } from '../session-tools'
-import { sessionCalls, type PluginSessionsDeps } from './sessions-api'
+import { PLUGIN_WORKING_LIMIT, sessionCalls, type PluginSessionsDeps } from './sessions-api'
 
 const paged = (all: RenderedTurn[], before: number | undefined, limit: number) => ({
   turns: historyPage(all, before, limit),
@@ -267,7 +266,7 @@ describe('sessions.start', () => {
   it('stops at the working limit an agent has, counted for the plugin alone without a daily cap', async () => {
     const busy = api({
       startedBy: vi.fn(() =>
-        Array.from({ length: DEFAULT_STARTED_LIMITS.working }, (_, index) =>
+        Array.from({ length: PLUGIN_WORKING_LIMIT }, (_, index) =>
           started(`w${index}`, { status: 'running' }),
         ),
       ),

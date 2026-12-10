@@ -22,21 +22,26 @@ function parseLimit(text: string): number | null {
   return isStartedLimit(value) ? value : null
 }
 
-/** One limit as a number field: it applies on Enter or leaving it, Esc puts it back. */
+/** One optional limit as a number field (empty = unlimited): applies on Enter or blur, Esc reverts. */
 export function LimitField({ limit, label }: { limit: StartedLimitKey; label: string }) {
   const { t } = useTranslation('settings')
   const { useSettingsStore } = useHostScope()
   const value = useSettingsStore((s) => s.settings.startedSessions[limit])
   const [draft, setDraft] = useState<string | null>(null)
   const [apply, error] = useApply()
-  const shown = String(value)
+  const shown = value === null ? '' : String(value)
   const invalid = draft !== null && draft.trim() !== '' && parseLimit(draft) === null
   const commit = (): void => {
     if (draft === null) return
-    const next = parseLimit(draft)
-    if (draft.trim() !== '' && next === null) return
-    setDraft(null)
+    const trimmed = draft.trim()
+    if (trimmed === '') {
+      setDraft(null)
+      if (value !== null) apply({ startedSessions: { [limit]: null } })
+      return
+    }
+    const next = parseLimit(trimmed)
     if (next === null) return
+    setDraft(null)
     if (next !== value) apply({ startedSessions: { [limit]: next } })
   }
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>): void => {
@@ -61,6 +66,7 @@ export function LimitField({ limit, label }: { limit: StartedLimitKey; label: st
         aria-label={label}
         aria-invalid={invalid || undefined}
         value={draft ?? shown}
+        placeholder={t('agents.started.unlimited')}
         inputMode="numeric"
         maxLength={3}
         spellCheck={false}

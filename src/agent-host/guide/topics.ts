@@ -6,7 +6,6 @@ import type { KettuBuiltinGroup } from '@shared/kettu-builtin'
 import { CANVAS_FILE } from '@shared/canvas-doc'
 import { TERMINAL_QUIET_MS, TERMINAL_WAIT_MS } from '@shared/terminal-agent'
 import { DEFAULT_SEND_BACK_LIMIT, MAX_WORKFLOW_STEPS, WORKFLOW_FILE_BYTES } from '@shared/workflow'
-import { DEFAULT_STARTED_LIMITS, DEFAULT_UNARCHIVED_CHILD_LIMIT } from '@shared/started-sessions'
 import { WORKING_RUNS } from '@shared/routines'
 
 export const GUIDE_TOPICS = [
@@ -220,9 +219,8 @@ After you took a session over from another agent, \`read_session_history\` also 
 ## Limits
 
 - Maximum dispatch depth is 1: a session started by another session cannot start further sessions (preventing cross-host loops).
-- At most ${DEFAULT_UNARCHIVED_CHILD_LIMIT} unarchived child sessions may stay open per parent session. When this cap is reached, \`start_session\` refuses and returns summaries of the current idle child sessions (ID, title, agent, and context usage) so you can reuse one with \`send_message\` or archive finished ones with \`archive_session\` before starting a new session.
-- By default, at most ${DEFAULT_STARTED_LIMITS.working} of the sessions you started work at once (local + remote combined); the user can change this in Settings.
-- By default, after ${DEFAULT_STARTED_LIMITS.reports} reports since the user last wrote in your session, further reports no longer reach you.
+- Concurrent working child sessions (local + remote combined), reports per user message, and unarchived child sessions per parent session are all unlimited by default. The user can optionally configure any of these guardrails in Settings › Agents › Sessions agents start.
+- When an unarchived child session cap is configured and reached, \`start_session\` (and \`unarchive_session\`) refuses and returns summaries of the current idle child sessions (ID, title, agent, and context usage) so you can reuse one with \`send_message\` or archive finished ones with \`archive_session\` before starting a new session.
 
 ## Asking the user to pick between visual options (\`request_decision\`)
 

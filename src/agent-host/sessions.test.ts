@@ -7088,7 +7088,7 @@ describe('started-session permission ceiling and applyStartedMode ordering', () 
       send: (id, text, from, now) => sessions.sendFromTool(id, text, from, now),
       stop: (id, cascade) => sessions.stopFromTool(id, cascade),
       started: (callerId) => sessions.startedBy(callerId),
-      limits: () => ({ working: 20, daily: 100, reports: 10 }),
+      limits: () => ({ working: 20, reports: 10, unarchived: null }),
       name: (id) => sessions.toolName(id),
       agentName: (id) => sessions.agentName(id),
       agentLabel: () => 'Claude Code',
@@ -14740,7 +14740,7 @@ describe('stop_session cascade teardown (#3505)', () => {
       send: (id, text, from, now) => sessions.sendFromTool(id, text, from, now),
       stop: (id, cascade) => sessions.stopFromTool(id, cascade),
       started: (callerId) => sessions.startedBy(callerId),
-      limits: () => ({ working: 20, daily: 100, reports: 10 }),
+      limits: () => ({ working: 20, reports: 10, unarchived: null }),
       name: (id) => sessions.toolName(id),
       agentName: (id) => sessions.agentName(id),
       agentLabel: () => 'Codex',
@@ -15106,7 +15106,7 @@ describe('stop_session cascade teardown (#3505)', () => {
 
     it('stays pending while its started session runs, until that session reported back', async () => {
       const fx = await setupStopHarness('repo-bot-done-rule', {
-        startedSessions: { working: 3, reports: 10 },
+        startedSessions: { working: null, reports: null, unarchived: null },
       })
       const work = await fx.sessions.createBotWorkSession({
         projectPath: fx.repo,
