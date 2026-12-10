@@ -20,25 +20,32 @@ import {
   SessionMenuItems,
 } from '@renderer/features/sidebar/session-menu'
 import { runSessionMenuAccelerator } from '@renderer/features/sidebar/session-menu-model'
+import { hostOfPath } from '@renderer/lib/host-paths'
 import { isMac } from '@renderer/lib/platform'
 import { useFormattedShortcut } from '@renderer/lib/shortcuts'
 import { cn } from '@renderer/lib/utils'
 import { useDevicesStore } from '@renderer/stores/devices'
 import { useBrowserStore } from '@renderer/stores/browser'
+import { useTerminalAllowed } from '@renderer/stores/hosts'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import { useSideChatNews } from '@renderer/stores/side-chat'
 import {
+  botOfPanel,
   closeSplitPane,
   focusPane,
   isBoardFloatingNow,
   isFloatingBoardOpen,
+  isNewSessionPanel,
+  newSessionPanelHost,
   panelBrowserSession,
   panelSession,
   shownPanel,
   toggleBoard,
   toggleSidePane,
   useViewStore,
+  visibleSidePane,
+  type SidePane,
 } from '@renderer/stores/view'
 import { usePhoneWindow } from './narrow'
 import { reopenSidePanel } from './open-surfaces'
@@ -51,6 +58,26 @@ import {
   observeTopBarOuterContainer,
 } from './top-bar-layout'
 import { createShellResizeDeferrer } from './shell-resize'
+
+function useShownVisiblePane(panel: string, projectPath: string | null): SidePane | undefined {
+  const sessionId = panelSession(panel)
+  const projects = useProjectsStore((s) => s.projects)
+  const phone = usePhoneWindow()
+  const remote =
+    projectPath !== null
+      ? hostOfPath(projectPath) !== null
+      : isNewSessionPanel(panel) && newSessionPanelHost(panel) !== null
+  const terminalAllowed = useTerminalAllowed(projectPath)
+  const isBotMain = useSessionsStore(
+    (s) =>
+      botOfPanel(panel) !== null || (sessionId ? s.byId[sessionId]?.origin === 'bot_main' : false),
+  )
+  return useViewStore((s) =>
+    shownPanel(s, projects) === panel
+      ? visibleSidePane(s, panel, { remote, terminalAllowed, phone, botMain: isBotMain })
+      : undefined,
+  )
+}
 
 /**
  * 会话顶栏右侧工具区：常驻看板和文件快捷按钮，分屏时显示关闭窗格按钮，
@@ -65,7 +92,7 @@ export function HeaderTools({
   onNewSubSession,
   menu,
 }: {
-  projectPath: string
+  projectPath: string | null
   /** 当前会话对应的侧边面板标识，或新建会话时的面板标识。 */
   panel: string
   /** 所属会话摘要；传入 `onRename` 时额外渲染会话更多菜单。 */
@@ -78,17 +105,24 @@ export function HeaderTools({
 }) {
   const sessionId = panelSession(panel)
   const pane = usePane()
-  const projects = useProjectsStore((s) => s.projects)
-  const panelOpen = useViewStore((s) => shownPanel(s, projects) === panel && !!s.sidePane[panel])
-  // 仅主会话拥有看板；新建会话尚未创建，子 Agent 页面展示父会话工作。
+  const shownPane = useShownVisiblePane(panel, projectPath)
+  const panelOpen = shownPane !== undefined
+  // Main sessions and New session views with a selected project expose Board; sub-agents show their parent's work.
   const board = useSessionsStore((s) => {
-    const origin = sessionId ? s.byId[sessionId]?.origin : undefined
+    if (!sessionId) return projectPath !== null
+    const origin = s.byId[sessionId]?.origin
     return origin !== undefined && origin !== 'subagent'
   })
   const ref = useRef<HTMLDivElement>(null)
   const fixedSlots = (pane?.split ? 1 : 0) + (panelOpen ? 0 : 1)
   const slots = useToolSlots(ref, fixedSlots)
-  const tools = useBarTools({ panel, sessionId, board })
+  const tools = useBarTools({
+    panel,
+    sessionId,
+    board,
+    files: sessionId !== null || projectPath !== null,
+    shownPane,
+  })
   const buttons = tools.slice(0, slots)
   const hidden = tools.filter((tool) => !buttons.includes(tool))
   return (
@@ -171,19 +205,19 @@ function useBarTools({
   panel,
   sessionId,
   board,
+  files,
+  shownPane,
 }: {
   panel: string
   sessionId: string | null
   board: boolean
+  files: boolean
+  shownPane: SidePane | undefined
 }): Tool[] {
   const { t } = useTranslation('shell')
   const { t: tb } = useTranslation('board')
   const context = usePane()
   const phone = usePhoneWindow()
-  const projects = useProjectsStore((s) => s.projects)
-  const shownPane = useViewStore((s) =>
-    shownPanel(s, projects) === panel ? s.sidePane[panel] : undefined,
-  )
   const isBotMain = useSessionsStore((s) =>
     sessionId ? s.byId[sessionId]?.origin === 'bot_main' : false,
   )
@@ -229,7 +263,7 @@ function useBarTools({
       onSelect: select('swarm'),
     })
   }
-  if (board && sessionId) {
+  if (board) {
     const parts = summaryParts(tb, activity)
     tools.push({
       id: 'board',
@@ -240,13 +274,15 @@ function useBarTools({
       onSelect: select('board'),
     })
   }
-  tools.push({
-    id: 'files',
-    label: t('headerTools.files'),
-    icon: SURFACE_ICON.files,
-    open: shownPane === 'files',
-    onSelect: select('files'),
-  })
+  if (files) {
+    tools.push({
+      id: 'files',
+      label: t('headerTools.files'),
+      icon: SURFACE_ICON.files,
+      open: shownPane === 'files',
+      onSelect: select('files'),
+    })
+  }
   return tools
 }
 
@@ -321,15 +357,14 @@ export function SidePanelButton({
   hiddenTools = [],
 }: {
   panel: string
-  projectPath: string
+  projectPath: string | null
   hiddenTools?: readonly Tool[]
 }) {
   const { t } = useTranslation(['common', 'shell'])
   const context = usePane()
   const sessionId = panelSession(panel)
   const browserSessionId = panelBrowserSession(panel)
-  const projects = useProjectsStore((s) => s.projects)
-  const shown = useViewStore((s) => shownPanel(s, projects) === panel && !!s.sidePane[panel])
+  const shown = useShownVisiblePane(panel, projectPath) !== undefined
   const pageNews = useBrowserStore((s) => (browserSessionId ? !!s.unseen[browserSessionId] : false))
   const deviceNews = useDevicesStore((s) => (sessionId ? !!s.unseen[sessionId] : false))
   const chatNews = useSideChatNews(sessionId)

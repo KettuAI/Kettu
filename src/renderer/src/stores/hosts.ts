@@ -313,10 +313,10 @@ export function allowsTerminal(hostId: string | null): boolean {
 }
 
 /** Whether a project's terminal opens, as `allowsTerminal` says of its host. */
-export function useTerminalAllowed(projectPath: string): boolean {
-  const hostId = hostOfPath(projectPath)
+export function useTerminalAllowed(projectPath: string | null): boolean {
+  const hostId = projectPath ? hostOfPath(projectPath) : null
   // Read again on each change of the status, which the set follows.
-  return useHostsStore((s) => (s.status, allowsTerminal(hostId)))
+  return useHostsStore((s) => (s.status, projectPath !== null && allowsTerminal(hostId)))
 }
 
 function noteStatus(status: HostsStatus): void {

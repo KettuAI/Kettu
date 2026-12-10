@@ -65,7 +65,7 @@ import { SendButton } from '@renderer/features/session/composer/send-button'
 import { dialStops, type SelectOption } from '@renderer/features/session/composer/levels'
 import { tightestLimit } from '@shared/session-groups'
 import { useHostLabel } from '@renderer/features/sidebar/host-label'
-import { ClosePaneButton, HeaderTools } from '@renderer/features/shell/header-tools'
+import { HeaderTools } from '@renderer/features/shell/header-tools'
 import { NoDrag, TopBar } from '@renderer/features/shell/top-bar'
 import { usePane } from '@renderer/features/split/pane-context'
 import { useCloudOff } from '@renderer/lib/cloud'
@@ -124,6 +124,7 @@ import {
   chooseNewSessionHost,
   chooseNewSessionProject,
   choosePaneAgent,
+  newSessionNoProjectPanel,
   newSessionPanel,
   openAgentSettings,
   openHarnessSettings,
@@ -268,9 +269,10 @@ export function NewSessionView({
   const startPath = parent?.projectPath ?? (noProject ? null : (folder ?? project?.path ?? null))
   const folderMissing =
     !parent && !noProject && !!project && !!startPath && isFolderMissing(project, startPath)
-  // Side panel tools require an existing project folder (or the parent session's folder).
+  // Side panel project tools require an existing project folder (or the parent session's folder).
   const toolsPath = startPath && (parent || !folderMissing) ? startPath : null
   const hostId = startPath === null ? chosenHost : hostOfPath(startPath)
+  const panel = toolsPath ? newSessionPanel(toolsPath) : newSessionNoProjectPanel(hostId)
   const installed = useAgentsStore((s) => {
     // This computer's agents are read after launch; until then the chosen agent stands.
     if (hostId === null && !s.loaded) return !!chosenId
@@ -339,13 +341,7 @@ export function NewSessionView({
           </NoDrag>
         )}
         <span className="flex-1" />
-        {toolsPath ? (
-          <HeaderTools projectPath={toolsPath} panel={newSessionPanel(toolsPath)} />
-        ) : (
-          <NoDrag className="kp-bar-tools">
-            <ClosePaneButton />
-          </NoDrag>
-        )}
+        <HeaderTools projectPath={toolsPath} panel={panel} />
       </TopBar>
       <ColumnScroller className="flex flex-col pb-(--top-bar)">
         <section className="ui-as-start kettu-start" data-phase="start">
@@ -355,6 +351,7 @@ export function NewSessionView({
             key={parent?.id ?? 'root'}
             draftKey={draftKey}
             paneId={paneId}
+            sidePanel={panel}
             agentId={agentId}
             hostId={hostId}
             project={project}
@@ -415,6 +412,7 @@ const NO_COMMANDS: SlashCommand[] = []
 function DraftComposer({
   draftKey,
   paneId,
+  sidePanel,
   agentId,
   hostId,
   project,
@@ -426,6 +424,7 @@ function DraftComposer({
 }: {
   draftKey: string
   paneId: string | null
+  sidePanel: string
   agentId: AgentId | null
   /** The other host the session will be on, null for this computer. */
   hostId: string | null
@@ -486,6 +485,7 @@ function DraftComposer({
   const box = usePromptBox({
     draft: draftKey,
     sessionId: null,
+    sidePanel,
     projectPath,
     noProject: inScratch,
     hostId,
@@ -931,7 +931,7 @@ function DraftComposer({
             .filter((line) => line !== null)
             .join('\n')
         : baseText
-      const surfaces = projectPath ? mentionSurfacesOf(newSessionPanel(projectPath)) : NO_SURFACES
+      const surfaces = mentionSurfacesOf(sidePanel)
       const content: UserContent[] = [
         ...(text.trim() ? [{ type: 'text' as const, text }] : []),
         ...attachmentContent(attachments),

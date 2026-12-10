@@ -32,6 +32,7 @@ import {
   openSession,
   openSettings,
   openTask,
+  hasPanelProject,
   panelOf,
   sessionsShown,
   shownPanel,
@@ -226,14 +227,14 @@ export function useKeyboardShortcuts(): void {
             'data-side-panel',
           ) || null
         if (sessionsShown(view.main)) {
-          return (
+          const panel =
             sidePanelKey ??
             panelOf(
               focusedPane(view.layout).view,
               view.projectPath,
               useProjectsStore.getState().projects,
             )
-          )
+          return hasPanelProject(panel) ? panel : null
         }
         return view.main.kind === 'bot' ? shownPanel(view) : null
       }
@@ -761,7 +762,7 @@ export function activeFilesPanel(
   } else if (sessionsShown(view.main)) {
     panel = shownPanel(view, projects)
   }
-  if (!panel) return null
+  if (!panel || !hasPanelProject(panel)) return null
   const pane = view.sidePane[panel]
   return pane === 'files' || pane === 'file' ? panel : null
 }

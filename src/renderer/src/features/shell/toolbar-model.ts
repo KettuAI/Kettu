@@ -31,6 +31,7 @@ import { SIDEBAR_WIDTH_DEFAULT, clampSidebarWidth } from '@renderer/lib/toolbar-
 import { useProjectsStore } from '@renderer/stores/projects'
 import { useSettingsStore } from '@renderer/stores/settings'
 import {
+  hasPanelProject,
   openOverview,
   openSettings,
   openSettingsRow,
@@ -99,11 +100,12 @@ export function resolveFocusedTerminalPanel(): string | null {
   const view = useViewStore.getState()
   if (view.settings.open) return null
   if (sessionsShown(view.main)) {
-    return panelOf(
+    const panel = panelOf(
       focusedPane(view.layout).view,
       view.projectPath,
       useProjectsStore.getState().projects,
     )
+    return hasPanelProject(panel) ? panel : null
   }
   if (view.main.kind === 'bot') return shownPanel(view)
   return null
@@ -120,7 +122,8 @@ export function useFocusedTerminalPanel(): string | null {
   const projects = useProjectsStore((s) => s.projects)
   if (settingsOpen) return null
   if (sessionsShown(main)) {
-    return panelOf(focusedPane(layout).view, projectPath, projects)
+    const panel = panelOf(focusedPane(layout).view, projectPath, projects)
+    return hasPanelProject(panel) ? panel : null
   }
   if (main.kind === 'bot') {
     return shownPanel({ main, layout, projectPath, sidePane, botPagePanel }, projects)

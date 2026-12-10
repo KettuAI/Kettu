@@ -31,6 +31,7 @@ import { PaneBody, PaneEmpty, PaneIcon } from '@renderer/features/shell/panel-bu
 import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { SortableList } from '@renderer/features/sidebar/sortable-list'
 import { useOutputs } from '@renderer/features/sidebar/use-outputs'
+import { hostOfPath } from '@renderer/lib/host-paths'
 import { sessionFolder } from '@renderer/lib/session-folder'
 import { artifactListShown, artifactStanding, useArtifactsStore } from '@renderer/stores/artifacts'
 import {
@@ -58,6 +59,7 @@ import {
 import { useProjectsStore } from '@renderer/stores/projects'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
+import { newSessionPanelPath } from '@renderer/stores/view'
 import { branchName } from '@renderer/features/git/popover-keys'
 import { runStep } from '@renderer/features/git/steps'
 import { ArtifactRow } from './artifact-row'
@@ -203,10 +205,12 @@ export type BoardLayoutMode = 'side' | 'floating'
  */
 export function BoardContent({
   sessionId,
+  projectPath = null,
   layout = 'side',
   overlay = false,
 }: {
   sessionId: string
+  projectPath?: string | null
   layout?: BoardLayoutMode
   overlay?: boolean
 }) {
@@ -258,8 +262,10 @@ export function BoardContent({
   const historyMap = useBoardStore((s) => s.historyOpen[sessionId])
   const focusRequest = useBoardStore((s) => s.focusRequest)
 
-  const hostId = summary ? hostOfSession(summary) : null
-  const workFolder = summary ? sessionFolder(summary) : null
+  const workFolder = summary
+    ? sessionFolder(summary)
+    : (projectPath ?? newSessionPanelPath(sessionId))
+  const hostId = summary ? hostOfSession(summary) : workFolder ? hostOfPath(workFolder) : null
   const projects = useProjectsStore((s) => s.projects)
   const gitRepositories = useGitStore((s) => s.repositories)
   const gitStatusMap = useGitStore((s) => s.status)
@@ -271,6 +277,7 @@ export function BoardContent({
     () =>
       resolveBoardGitContext({
         summary,
+        projectPath: workFolder,
         projects,
         repositories: gitRepositories,
         statusMap: gitStatusMap,
@@ -281,6 +288,7 @@ export function BoardContent({
       }),
     [
       summary,
+      workFolder,
       projects,
       gitRepositories,
       gitStatusMap,
@@ -1177,7 +1185,9 @@ export function BoardContent({
   return (
     <>
       <PaneBody className="kb-pane" aria-label={t('title')}>
-        {summary && <ProjectCard sessionId={sessionId} summary={summary} />}
+        {(summary || workFolder) && (
+          <ProjectCard sessionId={sessionId} summary={summary} projectPath={workFolder} />
+        )}
         <div className="kb-body">
           {empty ? (
             <PaneEmpty
@@ -1200,8 +1210,14 @@ export function BoardContent({
 }
 
 /** Side-panel lazy entrypoint preserved for `SidePanelArea` and `board-pane.test.ts`. */
-export default function BoardPane({ sessionId }: { sessionId: string }) {
-  return <BoardContent sessionId={sessionId} layout="side" />
+export default function BoardPane({
+  sessionId,
+  projectPath = null,
+}: {
+  sessionId: string
+  projectPath?: string | null
+}) {
+  return <BoardContent sessionId={sessionId} projectPath={projectPath} layout="side" />
 }
 
 /** Independent multi-card rail mounted beside or over the thread when `boardPlacement === 'floating'`. */

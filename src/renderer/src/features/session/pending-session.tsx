@@ -20,7 +20,11 @@ import { useScrollbarGutter } from '@renderer/hooks/use-scrollbar-gutter'
 import { routeOf } from '@renderer/lib/host'
 import { useMissingCopy } from '@renderer/features/settings/harness-install'
 import { agentName, agentsOn, useAgentsStore } from '@renderer/stores/agents'
-import { newSessionPanel, openHarnessSettings } from '@renderer/stores/view'
+import {
+  newSessionNoProjectPanel,
+  newSessionPanel,
+  openHarnessSettings,
+} from '@renderer/stores/view'
 import { sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import {
   ColumnScroller,
@@ -56,6 +60,10 @@ export function PendingSessionView({ pending }: { pending: PendingSession }) {
   const gutter = useScrollbarGutter()
   const error = pending.error
   const missing = useMissingCopy(pending.agentId, hostId)
+  const panel =
+    pending.projectPath !== null
+      ? newSessionPanel(pending.projectPath)
+      : newSessionNoProjectPanel(hostId)
 
   let body
   if (error?.code === 'auth_required') {
@@ -154,12 +162,7 @@ export function PendingSessionView({ pending }: { pending: PendingSession }) {
           </span>
         </NoDrag>
         <span className="flex-1" />
-        {pending.projectPath !== null && (
-          <HeaderTools
-            projectPath={pending.projectPath}
-            panel={newSessionPanel(pending.projectPath)}
-          />
-        )}
+        <HeaderTools projectPath={pending.projectPath} panel={panel} />
       </TopBar>
       <div className="flex min-h-0 flex-1 flex-col">{body}</div>
       {/* Leaves the width the column's scrollbar takes, as the session's composer row does. */}

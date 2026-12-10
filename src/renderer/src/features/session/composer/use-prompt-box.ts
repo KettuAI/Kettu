@@ -20,7 +20,7 @@ import { isWeb } from '@renderer/lib/platform'
 import { startArtifactPick } from '@renderer/stores/artifact-pick'
 import { useBrowserStore } from '@renderer/stores/browser'
 import { isHostOnline, otherHosts, useHostsStore } from '@renderer/stores/hosts'
-import { hasSessionSidePanel, newSessionPanel, openSingleTab } from '@renderer/stores/view'
+import { hasSessionSidePanel, openSingleTab } from '@renderer/stores/view'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import {
   selectDraft,
@@ -187,6 +187,7 @@ export function appendComposerText(current: string, added: string): string {
 export function usePromptBox({
   draft,
   sessionId,
+  sidePanel,
   projectPath,
   artifactProjectPath,
   noProject = false,
@@ -196,6 +197,8 @@ export function usePromptBox({
 }: {
   draft: string
   sessionId: string | null
+  /** Side panel key paired with this composer (defaults to `sessionId` when omitted). */
+  sidePanel?: string | null
   projectPath: string | null
   /** Canonical project path for scoping project artifacts (differs from projectPath in worktrees). */
   artifactProjectPath?: string | null
@@ -334,7 +337,8 @@ export function usePromptBox({
   }
   // No tile shows until the capture returns, so a second click meanwhile is a no-op.
   const capturing = useRef(false)
-  const browserId = sessionId ?? (!noProject && projectPath ? newSessionPanel(projectPath) : null)
+  const resolvedSidePanel = sidePanel !== undefined ? sidePanel : sessionId
+  const browserId = resolvedSidePanel
   const screenshot = () => {
     if (disabled || !browserId || capturing.current) return
     if (full) {
@@ -654,7 +658,7 @@ export function usePromptBox({
   const openArtifactPicker = () => {
     if (disabled) return
     onActivity?.()
-    const panel = sessionId ?? (projectPath ? newSessionPanel(projectPath) : null)
+    const panel = resolvedSidePanel
     if (!panel || !hasSessionSidePanel(panel)) {
       setArtifactPickerOpen(true)
       return
@@ -672,6 +676,7 @@ export function usePromptBox({
   return {
     draft,
     sessionId,
+    sidePanel: resolvedSidePanel,
     projectPath,
     artifactProjectPath: artifactProjectPath !== undefined ? artifactProjectPath : projectPath,
     noProject,
