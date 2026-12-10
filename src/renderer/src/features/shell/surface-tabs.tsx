@@ -33,6 +33,7 @@ import { Trans, useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import { isBotWorkSession } from '@shared/bots'
 import type { SurfaceControl } from '@shared/control'
+import { terminalTabTooltip } from '@shared/terminal-tab-tooltip'
 import type { AgentId } from '@shared/thread'
 import { SESSION_DEVICE_LIMIT, type DeviceInfo } from '@shared/device-host'
 import { emitAppEvent, onAppEvent } from '@renderer/app/events'
@@ -560,13 +561,14 @@ function useSurfaceItems(
         id: terminal.id,
         name,
         ...NOT_A_DOC,
-        title: [
-          terminal.name ? automatic : name,
-          control ? note(control, owner ?? agent(sessionAgent)) : (owner ?? shared),
-          dot?.label,
-        ]
-          .filter(Boolean)
-          .join(' · '),
+        title: terminalTabTooltip({
+          name: terminal.name,
+          automatic,
+          controlNote: control ? note(control, owner ?? agent(sessionAgent)) : null,
+          owner,
+          shared,
+          dotLabel: dot?.label,
+        }),
         selected,
         control,
         icon: <PaneIcon icon={SURFACE_ICON.terminal} size={14} />,

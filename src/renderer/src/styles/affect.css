@@ -3230,6 +3230,7 @@ button.kettu-host-sub__btn:hover {
   min-width: 0;
   max-width: 180px;
   height: 28px;
+  overflow: hidden;
   border-radius: 8px;
   font-size: 13px;
   font-weight: 400;
@@ -3242,11 +3243,12 @@ button.kettu-host-sub__btn:hover {
     box-shadow 160ms ease;
   animation: kp-stab-in 160ms var(--ease-out-quint);
 }
-/* Long names yield first via --stab-cap; the selected tab keeps its name. */
-.kp-stab:not([data-selected]) {
+/* Long names yield first via --stab-cap; the selected or renaming tab keeps its name. */
+.kp-stab:not([data-selected], [data-editing]) {
   max-width: min(180px, var(--stab-cap, 180px));
 }
 .kp-stabs[data-measuring] .kp-stab {
+  flex: none;
   max-width: 180px;
 }
 .kp-stab:not([data-selected]):not([data-dragging]):not([data-editing]):hover {
@@ -3471,25 +3473,30 @@ button.kettu-host-sub__btn:hover {
 
 /* Only icons fit: the others keep their icon, their mark on its corner and no close button on
    hover, so a click anywhere on them still chooses them. */
-.kp-stabs[data-tight]:not([data-measuring]) .kp-stab:not([data-selected]) {
+.kp-stabs[data-tight]:not([data-measuring]) .kp-stab:not([data-selected], [data-editing]) {
   flex: none;
   min-width: 28px;
   max-width: 28px;
 }
-.kp-stabs[data-tight]:not([data-measuring]) .kp-stab:not([data-selected]) .kp-stab__btn {
+.kp-stabs[data-tight]:not([data-measuring])
+  .kp-stab:not([data-selected], [data-editing])
+  .kp-stab__btn {
   justify-content: center;
   padding: 0 6px;
 }
 .kp-stabs[data-tight]:not([data-measuring])
-  .kp-stab:not([data-selected])
+  .kp-stab:not([data-selected], [data-editing])
   :is(.kp-stab__name, .kp-stab__code, .kp-stab__needs, .kp-stab__dot, .kp-stab__x) {
   display: none;
 }
-.kp-stabs[data-tight]:not([data-measuring]) .kp-stab:not([data-selected]) .kp-stab__badge {
+.kp-stabs[data-tight]:not([data-measuring])
+  .kp-stab:not([data-selected], [data-editing])
+  .kp-stab__badge {
   display: block;
 }
-/* The selected tab keeps its name, cut short only when even the icons leave it too little room. */
-.kp-stabs[data-tight]:not([data-measuring]) .kp-stab[data-selected] {
+/* The selected or renaming tab keeps its name, cut short only when even the icons leave it too
+   little room. */
+.kp-stabs[data-tight]:not([data-measuring]) .kp-stab:is([data-selected], [data-editing]) {
   flex: 0 1 auto;
   min-width: 88px;
 }

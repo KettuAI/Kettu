@@ -1,0 +1,210 @@
+/** Below this width unselected tabs collapse to icon-only mode. */
+export const MIN_TAB_PX = 72
+
+export interface TabRowMetrics {
+  /** Natural full width (`offsetWidth`) of each tab while `[data-measuring]` is active. */
+  widths: readonly number[]
+  /** Index of the selected tab, or -1 if none is selected. */
+  selected: number
+  /** Combined `offsetWidth` of sibling controls in `head` (excluding the strip and `.kp-tabcount`). */
+  othersWidth: number
+  /** Count of sibling controls included in `othersWidth`. */
+  othersCount: number
+  /** Computed `columnGap` of `head`. */
+  headGap: number
+  /** Computed `columnGap` of `row`. */
+  rowGap: number
+  /** Combined horizontal padding (`paddingLeft + paddingRight`) of `row`. */
+  rowPadding?: number
+}
+
+export interface TabRowFitResult {
+  /** Floored `--stab-cap` pixel limit, or `null` when uncapped or in tight icon-only mode. */
+  capPx: number | null
+  /** Whether unselected tabs should collapse to icon-only mode. */
+  tight: boolean
+}
+
+export interface TabElementLike {
+  offsetWidth: number
+  dataset: Record<string, string | undefined>
+}
+
+export interface TabRowElementLike {
+  dataset: Record<string, string | undefined>
+  style: {
+    setProperty(name: string, value: string): void
+    removeProperty(name: string): void
+  }
+  querySelectorAll(selector: string): Iterable<TabElementLike>
+}
+
+export interface TabHeadChildLike {
+  offsetWidth?: number
+  classList: { contains(token: string): boolean }
+}
+
+export interface TabHeadElementLike {
+  clientWidth: number
+  children: Iterable<TabHeadChildLike>
+}
+
+export interface TabRowFitController {
+  /** Re-measures natural widths when `signature` changes, then applies the fit for current width. */
+  updateSignature(signature: string): void
+  /** Recomputes `--stab-cap` and `tight` from cached natural widths and `head.clientWidth`. */
+  resize(): void
+  /** Drops cached natural widths (e.g. after web fonts finish loading) and re-measures. */
+  invalidate(): void
+}
+
+export interface TabRowFitControllerOptions {
+  minTabPx?: number
+  readColumnGap?: (el: unknown) => number
+  readHorizontalPadding?: (el: unknown) => number
+}
+
+const zeroMetric = (): number => 0
+
+/** Pure fit calculation: long names yield first so unselected tabs share the remaining room. */
+export function computeTabRowFit(
+  metrics: TabRowMetrics,
+  headClientWidth: number,
+  minTabPx = MIN_TAB_PX,
+): TabRowFitResult {
+  const selectedWidth =
+    metrics.selected >= 0 && metrics.selected < metrics.widths.length
+      ? metrics.widths[metrics.selected]!
+      : 0
+  const room =
+    headClientWidth -
+    metrics.othersWidth -
+    metrics.headGap * metrics.othersCount -
+    metrics.rowGap * Math.max(0, metrics.widths.length - 1) -
+    (metrics.rowPadding ?? 0) -
+    selectedWidth
+  const rest = metrics.widths.filter((_, index) => index !== metrics.selected).sort((a, b) => a - b)
+  let left = room
+  let cap = Number.POSITIVE_INFINITY
+  for (let index = 0; index < rest.length; index++) {
+    const count = rest.length - index
+    if (rest[index]! * count <= left) left -= rest[index]!
+    else {
+      cap = left / count
+      break
+    }
+  }
+  const tight = cap < minTabPx
+  const capPx = tight || cap === Number.POSITIVE_INFINITY ? null : Math.floor(cap)
+  return { capPx, tight }
+}
+
+function getOtherChildren(head: TabHeadElementLike, row: TabRowElementLike): TabHeadChildLike[] {
+  const others: TabHeadChildLike[] = []
+  for (const child of head.children) {
+    if ((child as unknown) !== (row as unknown) && !child.classList.contains('kp-tabcount')) {
+      others.push(child)
+    }
+  }
+  return others
+}
+
+/**
+ * Measures each tab's natural width and the strip's static sibling overhead once.
+ * Returns `null` when tabs exist but layout has not painted yet (all zero widths), so the caller
+ * retries on the first non-zero resize instead of caching zeros.
+ */
+export function measureTabRowMetrics(
+  row: TabRowElementLike,
+  head: TabHeadElementLike,
+  readColumnGap: (el: unknown) => number = zeroMetric,
+  readHorizontalPadding: (el: unknown) => number = zeroMetric,
+): TabRowMetrics | null {
+  row.dataset.measuring = ''
+  const tabs = [...row.querySelectorAll(':scope > .kp-stab')]
+  const widths = tabs.map((tab) => tab.offsetWidth)
+  delete row.dataset.measuring
+  if (tabs.length > 0 && widths.every((width) => width === 0)) return null
+  const selected = tabs.findIndex((tab) => tab.dataset.selected !== undefined)
+  const others = getOtherChildren(head, row)
+  const othersWidth = others.reduce((sum, child) => sum + (child.offsetWidth ?? 0), 0)
+  const headGap = readColumnGap(head)
+  const rowGap = readColumnGap(row)
+  const rowPadding = readHorizontalPadding(row)
+  return {
+    widths,
+    selected,
+    othersWidth,
+    othersCount: others.length,
+    headGap,
+    rowGap,
+    rowPadding,
+  }
+}
+
+/**
+ * Caches tab natural widths by signature so `ResizeObserver` callbacks only read
+ * `head.clientWidth` without toggling `data-measuring` or forcing synchronous reflows.
+ */
+export function createTabRowFitController(
+  row: TabRowElementLike,
+  head: TabHeadElementLike,
+  onTightChange: (tight: boolean) => void,
+  options?: TabRowFitControllerOptions,
+): TabRowFitController {
+  const minTabPx = options?.minTabPx ?? MIN_TAB_PX
+  const readColumnGap = options?.readColumnGap ?? zeroMetric
+  const readHorizontalPadding = options?.readHorizontalPadding ?? zeroMetric
+  let cachedSignature: string | null = null
+  let cachedMetrics: TabRowMetrics | null = null
+  let lastCapPx: number | null | undefined = undefined
+  let lastTight: boolean | undefined = undefined
+
+  const apply = (headWidth: number): void => {
+    if (!cachedMetrics || headWidth <= 0) return
+    const { capPx, tight } = computeTabRowFit(cachedMetrics, headWidth, minTabPx)
+    if (capPx !== lastCapPx) {
+      lastCapPx = capPx
+      if (capPx === null) row.style.removeProperty('--stab-cap')
+      else row.style.setProperty('--stab-cap', `${capPx}px`)
+    }
+    if (tight !== lastTight) {
+      lastTight = tight
+      onTightChange(tight)
+    }
+  }
+
+  const measureAndApply = (signature: string): void => {
+    cachedSignature = signature
+    const headWidth = head.clientWidth
+    if (headWidth <= 0) {
+      cachedMetrics = null
+      return
+    }
+    cachedMetrics = measureTabRowMetrics(row, head, readColumnGap, readHorizontalPadding)
+    apply(headWidth)
+  }
+
+  return {
+    updateSignature(signature: string): void {
+      if (signature !== cachedSignature || cachedMetrics === null) {
+        measureAndApply(signature)
+        return
+      }
+      apply(head.clientWidth)
+    },
+    resize(): void {
+      const headWidth = head.clientWidth
+      if (headWidth <= 0) return
+      const othersCount = getOtherChildren(head, row).length
+      if (cachedMetrics === null || othersCount !== cachedMetrics.othersCount) {
+        cachedMetrics = measureTabRowMetrics(row, head, readColumnGap, readHorizontalPadding)
+      }
+      apply(headWidth)
+    },
+    invalidate(): void {
+      cachedMetrics = null
+      if (cachedSignature !== null) measureAndApply(cachedSignature)
+    },
+  }
+}
