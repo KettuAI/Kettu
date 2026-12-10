@@ -236,6 +236,11 @@
       "compacting": "Context window reached its limit. Compacting context before continuing…"
     },
     "turnFailed": "The turn failed",
+    "limitAutoSwitched": {
+      "title": "Switched to {{to}} automatically",
+      "description": "{{from}} reached its {{limit}} limit; automatically handed off to {{to}} on the same model ({{model}}).",
+      "descriptionNoLimit": "{{from}} reached a plan limit; automatically handed off to {{to}} on the same model ({{model}})."
+    },
     "pendingModelSwitchFailed": {
       "title": "Could not switch to the queued model",
       "description": "{{detail}}. Queued messages have been paused so they do not run on the previous model."

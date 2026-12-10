@@ -841,6 +841,17 @@ const ENTRIES = {
     access: 'change',
     ...flag('thread', 'guidedQuestions', (file) => file.thread.guidedQuestions),
   },
+  'conversation.auto-switch-account-on-limit': {
+    section: 'conversation',
+    row: 'auto-switch-account-on-limit',
+    group: 'conversation.groups.limits',
+    name: 'conversation.autoSwitchAccountOnLimit.name',
+    description: 'conversation.autoSwitchAccountOnLimit.description',
+    keywords: 'conversation.autoSwitchAccountOnLimit.keywords',
+    part: 'host',
+    access: 'change',
+    ...flag('general', 'autoSwitchAccountOnLimit', (file) => file.general.autoSwitchAccountOnLimit),
+  },
 
   // ---- Appearance
   'appearance.theme': {

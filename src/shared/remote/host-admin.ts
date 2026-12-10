@@ -80,6 +80,7 @@ export const HOST_SETTING_KEYS = {
     'sessionTitles',
     'promptSuggestions',
     'continueAfterLimit',
+    'autoSwitchAccountOnLimit',
     'agentPasswords',
     'documentProjectFiles',
     'lightModel',
@@ -144,6 +145,8 @@ export interface HostSettingsPart {
     thinkingTranslationModel?: SettingsFile['general']['thinkingTranslationModel']
     /** 无项目（Scratch）会话默认根目录；旧版主机缺省时按默认目录处理。 */
     scratchRoot?: SettingsFile['general']['scratchRoot']
+    /** 遇限额时自动切换至同 Harness 同模型就绪备用账号；旧版主机缺省时关闭。 */
+    autoSwitchAccountOnLimit?: SettingsFile['general']['autoSwitchAccountOnLimit']
   }
   /** 模型与智能体菜单中的思考强度控件样式；旧版主机缺省时回退为分段选择器。 */
   appearance?: Pick<SettingsFile['appearance'], 'effortControl'>

@@ -1654,6 +1654,16 @@ export interface DiagnosticsBundle {
   mcpLogs?: (McpServerLog & { server: string })[]
 }
 
+/** Optional agent/account handoff parameters consumed before re-running a failed turn on retry. */
+export interface RetrySwitchAgentParams {
+  agentId: AgentId
+  options?: Record<string, string | boolean>
+  /** 交接目标使用的模型服务商；传 null 表示显式切回官方账号。 */
+  provider?: SessionProviderView | null
+  summarize?: boolean
+  language?: string
+}
+
 /** Every request the agent host accepts, keyed by method name. */
 export interface HostContract {
   'agents.list': { params: void; result: AgentStatus[] }
@@ -2736,7 +2746,10 @@ export interface HostContract {
     params: { sessionId: string; taskId: string; maxBytes?: number; beforeOffset?: number }
     result: TaskLogResult
   }
-  'sessions.retry': { params: { sessionId: string }; result: void }
+  'sessions.retry': {
+    params: { sessionId: string; switchAgent?: RetrySwitchAgentParams }
+    result: void
+  }
   // Drops the continuation Kettu planned after the plan window that stopped the last turn resets.
   'sessions.cancelContinue': { params: { sessionId: string }; result: void }
   // Explicitly resumes a session interrupted by a host restart, update, or crash.

@@ -3668,7 +3668,27 @@ export function createValidators(platform: Platform): Validators {
         ...(beforeOffset !== undefined ? { beforeOffset } : {}),
       }
     },
-    'sessions.retry': session,
+    'sessions.retry': (params) => {
+      const o = fields(params)
+      if (o.switchAgent === undefined) return { sessionId: sessionId(o) }
+      const sw = fields(o.switchAgent)
+      if (sw.summarize !== undefined && typeof sw.summarize !== 'boolean') {
+        throw invalidParams('switchAgent.summarize must be a boolean')
+      }
+      const options = sw.options === undefined ? undefined : configValues(sw.options)
+      const provider = validateOptionalSessionProvider(sw.provider)
+      const language = optionalLanguageTag(sw)
+      return {
+        sessionId: sessionId(o),
+        switchAgent: {
+          agentId: agentId(sw),
+          ...(options !== undefined ? { options } : {}),
+          ...(provider !== undefined ? { provider } : {}),
+          ...(sw.summarize === true ? { summarize: true } : {}),
+          ...(language !== undefined ? { language } : {}),
+        },
+      }
+    },
     'sessions.cancelContinue': session,
     'sessions.resumeInterrupted': session,
     'sessions.dismissInterrupted': session,
