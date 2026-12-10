@@ -1766,6 +1766,7 @@ function checkRemote(value: unknown, problems: string[]): void {
       key === 'autoUpdateSshDaemons' ||
       key === 'ownRelayEnabled' ||
       key === 'discoverable' ||
+      key === 'webRemoteAdmin' ||
       key === 'allowUserForwards' ||
       key === 'allowLanForwards'
     ) {
@@ -2184,6 +2185,7 @@ export function mergeSettings(
       autoUpdateSshDaemons,
       ownRelayEnabled,
       discoverable,
+      webRemoteAdmin,
       preventSleep,
       allowUserForwards,
       allowLanForwards,
@@ -2221,6 +2223,7 @@ export function mergeSettings(
       next.remote.ownRelayEnabled = ownRelayEnabled
     }
     if (discoverable !== undefined) next.remote.discoverable = discoverable
+    if (webRemoteAdmin !== undefined) next.remote.webRemoteAdmin = webRemoteAdmin
     if (preventSleep !== undefined) next.remote.preventSleep = preventSleep
     if (allowUserForwards !== undefined) next.remote.allowUserForwards = allowUserForwards
     if (allowLanForwards !== undefined) next.remote.allowLanForwards = allowLanForwards
@@ -2776,6 +2779,12 @@ function readRemote(raw: Record<string, unknown>, problems: string[]): SettingsF
     'remote.discoverable',
     isBoolean,
     () => (remote.discoverable = raw.discoverable as boolean),
+  )
+  read(
+    raw.webRemoteAdmin,
+    'remote.webRemoteAdmin',
+    isBoolean,
+    () => (remote.webRemoteAdmin = raw.webRemoteAdmin as boolean),
   )
   read(
     raw.preventSleep,

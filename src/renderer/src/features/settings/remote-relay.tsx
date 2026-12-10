@@ -25,6 +25,7 @@ import { ControlError, Pill, SetButton, SettingSwitch } from './controls'
 import { relayLatencyTier } from './relay-latency'
 import { summarizeHostRegions } from './relay-ui-model'
 import { RemoteBooleanPill } from './remote-parts'
+import { useWebRemoteAdmin } from './remote-web-admin'
 import { errorGroup, relayInUse } from './relay-text'
 import { useApply } from './use-apply'
 
@@ -109,7 +110,8 @@ export function RelaySignIn() {
  */
 export function DiscoverableSwitch({ label }: { label: string }) {
   const { hostId, useSettingsStore } = useHostScope()
-  const readOnly = isWeb || hostId !== null
+  const webRemoteAdmin = useWebRemoteAdmin()
+  const readOnly = hostId !== null || (isWeb && !webRemoteAdmin)
   const cloudOff = useCloudOffHere()
   const checked = useSettingsStore((s) => s.settings.remote.discoverable)
   const hasRelay = useSettingsStore(

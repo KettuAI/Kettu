@@ -11,6 +11,7 @@ export type HostFeature = keyof Pick<
   | 'updates'
   | 'remoteSwitch'
   | 'remotePair'
+  | 'webRemoteAdmin'
   | 'remoteReset'
   | 'thumbnails'
   | 'partThumbnails'

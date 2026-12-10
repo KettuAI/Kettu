@@ -371,6 +371,9 @@ export interface SettingsFile {
     ownRelay: OwnRelaySettings | null
     // Devices of the same Kettu account find this computer on the official relay and ask to be added.
     discoverable: boolean
+    // Explicit opt-in on headless daemons: lets authenticated web clients manage this host's
+    // relays, discoverability, and device pairing from Settings > Remote access. Ignored on desktop.
+    webRemoteAdmin: boolean
     // Whether this desktop computer blocks idle system sleep while remote access is on.
     preventSleep: RemotePreventSleep
     // 默认开启：允许已配对设备经独立数据面转发本机回环端口与探测回环监听端口。
@@ -858,6 +861,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     ownRelayEnabled: false,
     ownRelay: null,
     discoverable: true,
+    webRemoteAdmin: false,
     preventSleep: 'off',
     allowUserForwards: true,
     allowLanForwards: false,
@@ -982,6 +986,7 @@ export interface SettingsPatch {
     // Enables or disables the saved own relay without touching the official relay toggle.
     ownRelayEnabled?: boolean
     discoverable?: boolean
+    webRemoteAdmin?: boolean
     preventSleep?: RemotePreventSleep
     allowUserForwards?: boolean
     allowLanForwards?: boolean

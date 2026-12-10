@@ -2214,6 +2214,7 @@ async function start(): Promise<void> {
       remoteUpdateFlow: updater.getStatus().state.kind !== 'off',
       remoteSwitch: true,
       remotePair: false,
+      webRemoteAdmin: false,
       remoteReset: true,
       ownRelay: true,
       dualRelay: true,

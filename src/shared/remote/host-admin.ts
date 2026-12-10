@@ -123,9 +123,23 @@ export const READ_ONLY_HOST_SETTING_KEYS = {
     'ownRelayEnabled',
     'ownRelay',
     'discoverable',
+    'webRemoteAdmin',
     'preventSleep',
   ],
 } as const satisfies Partial<Record<keyof SettingsFile, 'all' | readonly string[]>>
+
+/**
+ * Host remote-access keys that stay read-only by default, but an authenticated web client may
+ * update on a headless daemon when `webRemoteAdmin` is explicitly enabled on that host.
+ */
+export const WEB_REMOTE_ADMIN_SETTING_KEYS = {
+  remote: ['relay', 'ownRelayEnabled', 'discoverable'],
+} as const satisfies Partial<Record<keyof SettingsFile, readonly string[]>>
+
+/** Options controlling whether delegated web-admin remote settings are treated as writable. */
+export interface HostSettingPatchOptions {
+  webRemoteAdmin?: boolean
+}
 
 /** The host's part of the settings file. */
 export interface HostSettingsPart {
@@ -188,6 +202,7 @@ export interface HostSettingsPart {
     | 'autoUpdateSshDaemons'
     | 'ownRelay'
     | 'ownRelayEnabled'
+    | 'webRemoteAdmin'
     | 'preventSleep'
     | 'allowUserForwards'
     | 'allowLanForwards'
@@ -198,6 +213,8 @@ export interface HostSettingsPart {
     ownRelayEnabled?: boolean
     relayChoice?: RelayChoice
     ownRelay?: SettingsFile['remote']['ownRelay']
+    /** Headless daemon explicit opt-in for web management of relays, discovery, and pairing. */
+    webRemoteAdmin?: boolean
     /** Idle sleep policy on the host; absent from older hosts, which default to off. */
     preventSleep?: SettingsFile['remote']['preventSleep']
     /** 是否开启受控端口转发；旧版主机缺省时按默认关闭处理。 */
@@ -222,6 +239,16 @@ type Keys = 'all' | readonly string[]
 
 function hostKeys(section: string): Keys | undefined {
   return (HOST_SETTING_KEYS as Record<string, Keys>)[section]
+}
+
+function writableHostKeys(section: string, webRemoteAdmin: boolean): Keys | undefined {
+  const base = hostKeys(section)
+  if (!webRemoteAdmin || base === 'all') return base
+  const extra = (WEB_REMOTE_ADMIN_SETTING_KEYS as Partial<Record<string, readonly string[]>>)[
+    section
+  ]
+  if (!extra) return base
+  return base ? [...base, ...extra] : extra
 }
 
 function pick(value: object, keys: readonly string[], kept: boolean): Record<string, unknown> {
@@ -278,6 +305,7 @@ function remoteOf(
     relayRegions,
     ownRelay,
     ownRelayEnabled,
+    webRemoteAdmin,
     preventSleep,
     allowUserForwards,
     allowLanForwards,
@@ -328,6 +356,7 @@ function remoteOf(
     autoUpdateSshDaemons: localAutoUpdateSshDaemons,
     ownRelayEnabled: ownOn,
     ownRelay: ownRelay ?? null,
+    webRemoteAdmin: webRemoteAdmin === true,
     preventSleep: isRemotePreventSleep(preventSleep)
       ? preventSleep
       : DEFAULT_SETTINGS.remote.preventSleep,
@@ -475,7 +504,11 @@ export function withHostSettings(file: SettingsFile, part: HostSettingsPart): Se
 }
 
 /** Read-only host setting sections or keys touched by `patch`, which paired devices may not change. */
-export function readOnlyHostKeys(patch: Record<string, unknown>): string[] {
+export function readOnlyHostKeys(
+  patch: Record<string, unknown>,
+  options?: HostSettingPatchOptions,
+): string[] {
+  const allowWebAdmin = options?.webRemoteAdmin === true
   const touched: string[] = []
   for (const [section, keys] of Object.entries(READ_ONLY_HOST_SETTING_KEYS) as [string, Keys][]) {
     const value = patch[section]
@@ -487,12 +520,17 @@ export function readOnlyHostKeys(patch: Record<string, unknown>): string[] {
     const entries = Object.entries(value as Record<string, unknown>).filter(
       ([, v]) => v !== undefined,
     )
-    const writable = hostKeys(section)
+    const writable = writableHostKeys(section, allowWebAdmin)
     if (entries.length === 0) {
       if (!writable) touched.push(section)
       continue
     }
-    const matched = entries.filter(([key]) => keys.includes(key)).map(([key]) => key)
+    const delegated = allowWebAdmin
+      ? (WEB_REMOTE_ADMIN_SETTING_KEYS as Partial<Record<string, readonly string[]>>)[section]
+      : undefined
+    const matched = entries
+      .filter(([key]) => keys.includes(key) && !delegated?.includes(key))
+      .map(([key]) => key)
     if (matched.length === 0) continue
     if (writable) {
       for (const key of matched) touched.push(`${section}.${key}`)
@@ -504,15 +542,19 @@ export function readOnlyHostKeys(patch: Record<string, unknown>): string[] {
 }
 
 /** A patch split into what the host keeps and what the client keeps; null for an empty side. */
-export function splitSettingsPatch(patch: SettingsPatch): {
+export function splitSettingsPatch(
+  patch: SettingsPatch,
+  options?: HostSettingPatchOptions,
+): {
   host: SettingsPatch | null
   client: SettingsPatch | null
 } {
+  const allowWebAdmin = options?.webRemoteAdmin === true
   const host: Record<string, unknown> = {}
   const client: Record<string, unknown> = {}
   for (const [section, value] of Object.entries(patch) as [string, unknown][]) {
     if (value === undefined) continue
-    const keys = hostKeys(section)
+    const keys = writableHostKeys(section, allowWebAdmin)
     if (keys === 'all') host[section] = value
     else if (!keys) client[section] = value
     else if (typeof value !== 'object' || value === null || Array.isArray(value)) {
@@ -586,6 +628,11 @@ export interface HostInfo extends AppInfo {
    * so users can pair phones without running `kettu pair` over SSH; absent from older hosts.
    */
   remotePair?: boolean
+  /**
+   * Explicit headless daemon opt-in allowing authenticated web clients to manage this host's
+   * relays, discoverability, and device pairing; false on desktop hosts and absent from older hosts.
+   */
+  webRemoteAdmin?: boolean
   /** Resetting remote access to a new identity, which both hosts have; false from older daemons. */
   remoteReset: boolean
   /** Capturing artifact previews, which the desktop app does and the daemon cannot. */
@@ -740,11 +787,11 @@ export interface HostAdminContract {
     result: void
   }
   'remote.status': { params: undefined; result: RemoteStatus }
-  /** Host-only: forbidden for paired devices over host-admin RPC. */
+  /** Allowed for paired desktop apps on daemons, or authenticated web clients when `webRemoteAdmin` is on. */
   'remote.pair': { params: undefined; result: number | null }
-  /** Host-only: forbidden for paired devices over host-admin RPC. */
+  /** Closes an active pairing code owned by the calling device. */
   'remote.closePairing': { params: { codeId: number }; result: null }
-  /** Host-only: forbidden for paired devices over host-admin RPC. */
+  /** Answers a pairing confirmation owned by the calling device. */
   'remote.answerPairing': { params: { codeId: number; add: boolean; name: string }; result: null }
   /**
    * The request of a device of the account that waits now, if any; returned only to paired native
@@ -774,7 +821,7 @@ export interface HostAdminContract {
   'remote.retryRelay': { params: undefined; result: null }
   /** Measures latency to every available official relay region on the host. */
   'remote.measureRelays': { params: undefined; result: null }
-  /** Host-only: forbidden for paired devices over host-admin RPC. */
+  /** Allowed only for authenticated web clients on headless daemons with `webRemoteAdmin` enabled. */
   'remote.useOwnRelay': { params: OwnRelayInput; result: OwnRelayCheck }
   'host.info': { params: undefined; result: HostInfo }
   'host.restart': { params: { process: 'agent' | 'terminal' }; result: null }

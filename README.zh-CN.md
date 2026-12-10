@@ -86,6 +86,8 @@ docker exec kettu kettu direct add <服务器地址>:4567
 docker exec -it kettu kettu pair
 ```
 
+_（在无头 NAS 或 Docker 主机上，可通过 `-e KETTU_WEB_REMOTE_ADMIN=1` 或运行 `kettu web-admin on` 显式授权已认证网页客户端在「设置 › 远程访问」管理中继、设备发现开关与添加设备。）_
+
 **私有化自建中继**（[`KettuAI/relay`](https://github.com/KettuAI/relay) —— 在你自己的服务器上运行端到端加密中继与网页版，无需 Kettu 账号）：
 
 ```sh

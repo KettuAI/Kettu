@@ -59,6 +59,8 @@ export type Command =
   | { kind: 'direct-add'; address: DirectAddress }
   | { kind: 'direct-remove'; address: DirectAddress }
   | { kind: 'direct-web'; enabled: boolean }
+  | { kind: 'web-admin' }
+  | { kind: 'web-admin-set'; enabled: boolean }
   | { kind: 'terminal' }
   | { kind: 'terminal-set'; allowed: boolean }
   | { kind: 'relay' }
@@ -146,6 +148,9 @@ Commands:
   direct remove <host>:<port>  Remove an address of your own
   direct web on|off            Serve the web client over cleartext HTTP on the direct port
                                (off by default; trusted private network or VPN only)
+  web-admin [status]           Say whether paired web clients may manage relays and pairing
+  web-admin on|off             Allow or disallow paired web clients to manage this host's
+                               relays, discovery and device pairing (off by default)
   terminal                     Say whether devices may use this computer's terminal
   terminal on                  Let devices use the terminal, which runs any command
   terminal off                 Stop it; devices' terminals close but keep running here
@@ -223,9 +228,11 @@ Environment:
   KETTU_DIRECT_PORT            The port for direct connections, applied at every start; without
                                it the first start picks one at random and keeps it
   KETTU_RELAY_LINK             The link your own relay printed, checked and used at every start
+  KETTU_WEB_REMOTE_ADMIN       Allow paired web clients to manage relays, discovery and device
+                               pairing (on/off or 1/0, applied at every start)
 
 Write an IPv6 address in brackets, as [fd00::1]:4567.
-kettu status and the devices, hosts, requests, pair, direct, terminal, relay and verbose commands exit
+kettu status and the devices, hosts, requests, pair, direct, web-admin, terminal, relay and verbose commands exit
 with 3 when the daemon is not running. kettu direct exits with 1 when direct connections cannot
 listen. kettu report without a running daemon saves the logs and settings alone. On Linux,
 kettu.service keeps KillMode=mixed to prevent orphan leaks, so restarting terminates active built-in
@@ -542,6 +549,14 @@ function parseWords(words: string[], yes: boolean): Command {
       return extra(2) ?? { kind: 'requests-add', name: rest[1] ?? null }
     case 'direct':
       return parseDirect(rest, yes)
+    case 'web-admin':
+      if (rest[0] === undefined || rest[0] === 'status') {
+        return extra(rest[0] ? 1 : 0) ?? { kind: 'web-admin' }
+      }
+      if (rest[0] === 'on' || rest[0] === 'off') {
+        return extra(1) ?? { kind: 'web-admin-set', enabled: rest[0] === 'on' }
+      }
+      return { kind: 'usage', message: `Unknown web-admin command ${quote(rest[0])}` }
     case 'terminal':
       if (rest[0] === undefined) return { kind: 'terminal' }
       if (rest[0] !== 'on' && rest[0] !== 'off') {

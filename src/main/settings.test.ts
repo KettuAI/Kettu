@@ -2550,6 +2550,7 @@ describe('host remote read-only vs writable setting split', () => {
       ownRelayEnabled: true,
       ownRelay: { url: 'https://relay.example.com', pin: null },
       discoverable: false,
+      webRemoteAdmin: false,
       preventSleep: 'ac',
       allowUserForwards: true,
       allowLanForwards: false,
@@ -2576,6 +2577,7 @@ describe('host remote read-only vs writable setting split', () => {
       ownRelayEnabled: true,
       ownRelay: { url: 'https://relay.example.com', pin: null },
       discoverable: false,
+      webRemoteAdmin: false,
       preventSleep: 'ac',
       allowUserForwards: true,
       allowLanForwards: false,
@@ -2619,6 +2621,9 @@ describe('host remote read-only vs writable setting split', () => {
       readOnlyHostKeys({ remote: { ownRelay: { url: 'https://relay.example.com', pin: null } } }),
     ).toEqual(['remote.ownRelay'])
     expect(readOnlyHostKeys({ remote: { discoverable: false } })).toEqual(['remote.discoverable'])
+    expect(readOnlyHostKeys({ remote: { webRemoteAdmin: true } })).toEqual([
+      'remote.webRemoteAdmin',
+    ])
     expect(readOnlyHostKeys({ remote: { preventSleep: 'always' } })).toEqual([
       'remote.preventSleep',
     ])
@@ -4061,5 +4066,92 @@ describe('appearance.trayIconStyle and appearance.trayIconColor', () => {
     const recovered = (await SettingsStore.load(dir)).get().appearance
     expect(recovered.trayIconStyle).toBeNull()
     expect(recovered.trayIconColor).toBe('#FA5615')
+  })
+})
+
+describe('remote.webRemoteAdmin settings and host-admin delegation (#4426)', () => {
+  it('defaults to false, validates patches, persists on disk, and falls back to false for older hosts', async () => {
+    expect(DEFAULT_SETTINGS.remote.webRemoteAdmin).toBe(false)
+    expect((await SettingsStore.load(dir)).get().remote.webRemoteAdmin).toBe(false)
+
+    const enabled = mergeSettings(
+      DEFAULT_SETTINGS,
+      validateSettingsPatch({ remote: { webRemoteAdmin: true } }),
+    )
+    expect(enabled.remote.webRemoteAdmin).toBe(true)
+
+    expect(() => validateSettingsPatch({ remote: { webRemoteAdmin: 'yes' as never } })).toThrow(
+      '"remote.webRemoteAdmin" must be a boolean',
+    )
+
+    await save({ version: 1, remote: { webRemoteAdmin: true } })
+    expect((await SettingsStore.load(dir)).get().remote.webRemoteAdmin).toBe(true)
+
+    await save({ version: 1, remote: { webRemoteAdmin: 'invalid' } })
+    expect((await SettingsStore.load(dir)).get().remote.webRemoteAdmin).toBe(false)
+
+    // Older hosts omit `remote.webRemoteAdmin`, which clients normalize to false.
+    const legacyPart = hostSettingsPart(enabled)
+    delete legacyPart.remote.webRemoteAdmin
+    expect(withHostSettings(enabled, legacyPart).remote.webRemoteAdmin).toBe(false)
+  })
+
+  it('delegates only relay, ownRelayEnabled, and discoverable when webRemoteAdmin option is true', () => {
+    const delegatedPatch = {
+      remote: { relay: false, ownRelayEnabled: true, discoverable: false },
+    }
+    expect(readOnlyHostKeys(delegatedPatch)).toEqual([
+      'remote.relay',
+      'remote.ownRelayEnabled',
+      'remote.discoverable',
+    ])
+    expect(readOnlyHostKeys(delegatedPatch, { webRemoteAdmin: true })).toEqual([])
+    expect(splitSettingsPatch(delegatedPatch, { webRemoteAdmin: true })).toEqual({
+      host: delegatedPatch,
+      client: null,
+    })
+
+    // Client-side relayPreference still splits to client while delegated relay goes to host.
+    expect(
+      splitSettingsPatch(
+        { remote: { relay: false, relayPreference: 'official:gz-1' } },
+        { webRemoteAdmin: true },
+      ),
+    ).toEqual({
+      host: { remote: { relay: false } },
+      client: { remote: { relayPreference: 'official:gz-1' } },
+    })
+
+    // Non-delegated host-security keys remain strictly read-only even with webRemoteAdmin enabled.
+    expect(
+      readOnlyHostKeys({ remote: { webRemoteAdmin: true } }, { webRemoteAdmin: true }),
+    ).toEqual(['remote.webRemoteAdmin'])
+    expect(readOnlyHostKeys({ remote: { enabled: false } }, { webRemoteAdmin: true })).toEqual([
+      'remote.enabled',
+    ])
+    expect(readOnlyHostKeys({ remote: { terminal: false } }, { webRemoteAdmin: true })).toEqual([
+      'remote.terminal',
+    ])
+    expect(
+      readOnlyHostKeys({ remote: { direct: { port: 42000 } } }, { webRemoteAdmin: true }),
+    ).toEqual(['remote.direct'])
+    expect(
+      readOnlyHostKeys(
+        { remote: { ownRelay: { url: 'https://relay.example.com', pin: null } } },
+        { webRemoteAdmin: true },
+      ),
+    ).toEqual(['remote.ownRelay'])
+    expect(
+      readOnlyHostKeys({ remote: { preventSleep: 'always' } }, { webRemoteAdmin: true }),
+    ).toEqual(['remote.preventSleep'])
+    expect(readOnlyHostKeys({ cloud: { enabled: false } }, { webRemoteAdmin: true })).toEqual([
+      'cloud',
+    ])
+    expect(
+      readOnlyHostKeys(
+        { remote: { relay: false, direct: { web: true } } },
+        { webRemoteAdmin: true },
+      ),
+    ).toEqual(['remote.direct'])
   })
 })
