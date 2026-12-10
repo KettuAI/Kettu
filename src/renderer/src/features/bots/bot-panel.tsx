@@ -69,7 +69,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { basename, clockTime, monthDay, shortAgo, shortDuration } from '@renderer/lib/format'
-import { errorMessage } from '@renderer/lib/host'
+import { botHost, errorMessage } from '@renderer/lib/host'
 import { hostOfPath, onHost } from '@renderer/lib/host-paths'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
@@ -87,6 +87,7 @@ import {
   type BotTaskFocus,
 } from '@renderer/stores/bot-panel'
 import { requestsOfBot, useBotsStore } from '@renderer/stores/bots'
+import { useResolvedHostLabel, useResolveHostLabel } from '@renderer/stores/hosts'
 import { useRoutinesStore } from '@renderer/stores/routines'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
@@ -779,6 +780,8 @@ function useTaskActions(
   const deliveryAction = useBotsStore((s) => s.deliveryAction)
   const showChat = useBotsStore((s) => s.showChat)
   const targets = useBotsStore((s) => s.targets)
+  const botHome = useBotsStore((s) => s.homes[bot.id] ?? null) ?? botHost(bot.id)
+  const resolveTargetName = useResolveHostLabel(botHome)
   const [busy, setBusy] = useState<string | null>(null)
   const act = (id: string, run: () => Promise<unknown>) => {
     setBusy(id)
@@ -809,7 +812,9 @@ function useTaskActions(
     moveToFront: (request) => act(request.id, () => moveToFront(request.id)),
     move: (request, hostId) => act(request.id, () => moveRequest(request.id, hostId)),
     moveTargets: (request) =>
-      targets.filter((target) => target.online && target.hostId !== request.targetHostId),
+      targets
+        .filter((target) => target.online && target.hostId !== request.targetHostId)
+        .map((target) => ({ ...target, name: resolveTargetName(target.hostId, target.name) })),
     archive: (items, kind) => {
       const ids = items.filter(canArchiveBotRequest).map((item) => item.id)
       if (ids.length === 0) return
@@ -1677,6 +1682,8 @@ function TaskRow({
 }) {
   const { t } = useTranslation('bots')
   const syncedAt = useBotLastSync(bot.id).at
+  const botHome = useBotsStore((s) => s.homes[bot.id] ?? null) ?? botHost(bot.id)
+  const targetHostName = useResolvedHostLabel(request.targetHostId, request.targetHostName, botHome)
   const status = request.status
   const busy = actions.busy === request.id
   const outcome = status === 'delivered' ? botDeliveryOutcome(request.delivery) : null
@@ -1886,7 +1893,7 @@ function TaskRow({
     tile = <Glyph icon={LaptopIcon} size={16} />
     const targets = actions.moveTargets(request)
     const hours = expiryHoursLeft(request, now)
-    desc = t('tasks.hostOffline', { host: request.targetHostName })
+    desc = t('tasks.hostOffline', { host: targetHostName })
     meta = (
       <>
         <TaskOrigin bot={bot} request={request} />
@@ -2183,6 +2190,8 @@ function TaskDetail({
   actions: TaskActions
 }) {
   const { t } = useTranslation('bots')
+  const botHome = useBotsStore((s) => s.homes[bot.id] ?? null) ?? botHost(bot.id)
+  const targetHostName = useResolvedHostLabel(request.targetHostId, request.targetHostName, botHome)
   const [confirmKey, setConfirmKey] = useState<string | null>(null)
   const currentConfirmKey = `${request.id}:${request.status}`
   const confirmCleanup = confirmKey === currentConfirmKey
@@ -2283,7 +2292,7 @@ function TaskDetail({
     steps.push({
       state: started ? 'done' : 'todo',
       title: t('tasks.steps.worktree'),
-      detail: [request.branch, request.targetHostName].filter(Boolean).join(' · '),
+      detail: [request.branch, targetHostName].filter(Boolean).join(' · '),
     })
   }
   const workingState: TimelineStep['state'] = !started
@@ -2589,7 +2598,7 @@ function TaskDetail({
               <span className="kbp-fact-row__k">{t('tasks.detail.where')}</span>
               <span className="kbp-fact-row__v">
                 {request.workspace ? t('tasks.space', { name: bot.name }) : request.projectName} ·{' '}
-                {request.targetHostName}
+                {targetHostName}
               </span>
             </div>
             {request.worktree && (

@@ -45,6 +45,7 @@ import type { BotDeliveryAction } from '@shared/bot-delivery'
 import { isPermissionScope } from '@shared/routines'
 import type { UserContent } from '@shared/thread'
 import { botHost, errorMessage, fromHost, host, hostAt, learnBotHost } from '@renderer/lib/host'
+import { resolveHostLabel } from './hosts'
 import { useSessionsStore } from './sessions'
 
 /**
@@ -736,8 +737,12 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
     const seq = ++targetsSeq
     try {
       const res = await hostAt(home, 'bots.listTargets', undefined)
-      if (seq === targetsSeq) set({ targets: res.targets, targetsHome: home })
-      return res.targets
+      const targets = res.targets.map((target) => ({
+        ...target,
+        name: resolveHostLabel(target.hostId, target.name, { homeHostId: home }),
+      }))
+      if (seq === targetsSeq) set({ targets, targetsHome: home })
+      return targets
     } catch {
       return get().targets
     }

@@ -27,6 +27,7 @@ import {
   changeHost,
   connectionText,
   hostHasDualRelay,
+  hostOriginalNameText,
   hostRelayRouteLabel,
   hostRouteBadge,
   hostRowLine,
@@ -466,9 +467,9 @@ export function SelfRow({ self }: { self: HostsStatus['self'] }) {
         <ItemLine>
           {[
             t('hosts.self.label'),
-            original,
             platformName(self.platform),
             hostVersionText(t, self.version),
+            hostOriginalNameText(t, original),
           ]
             .filter((part): part is string => !!part)
             .join(' \u00b7 ')}

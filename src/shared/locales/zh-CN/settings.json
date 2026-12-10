@@ -2606,6 +2606,7 @@
       "host": "重命名 {{name}}",
       "placeholder": "主机名：{{hostname}}"
     },
+    "hostname": "主机名：{{hostname}}",
     "version": "Kettu {{version}}",
     "versionOlder": "Kettu {{version}}（较旧）",
     "via": {

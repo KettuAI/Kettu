@@ -217,7 +217,19 @@ export function nextHostDisplayName(
   return { changed: value !== (currentDisplayName ?? null), value }
 }
 
-/** The line under a host's name in Settings > Computers: original hostname (if aliased), route, and version. */
+/**
+ * Clearly labeled original hostname shown when a custom local display name overrides it, or null
+ * when no custom display name is active.
+ */
+export function hostOriginalNameText(
+  t: TFunction<'settings'>,
+  originalHostname: string | null | undefined,
+): string | null {
+  const trimmed = originalHostname?.trim()
+  return trimmed ? t('hosts.hostname', { hostname: trimmed }) : null
+}
+
+/** The line under a host's name in Settings > Computers: route, version, and original hostname (if aliased). */
 export function hostRowLine(
   t: TFunction<'settings'>,
   host: Pick<HostStatus, 'name' | 'displayName' | 'version' | 'connection' | 'ssh' | 'relay'>,
@@ -226,12 +238,12 @@ export function hostRowLine(
 ): string {
   const original = host.displayName && host.displayName !== host.name ? host.name : null
   const version = hostVersionText(t, host.version, selfVersion, host.connection.state === 'stopped')
-  return [original, routeText(t, host, mainRelayUrl), version]
+  return [routeText(t, host, mainRelayUrl), version, hostOriginalNameText(t, original)]
     .filter((part): part is string => !!part)
     .join(SEP)
 }
 
-/** The line under a host's name for search indexing: original hostname (if aliased), system, version, and route. */
+/** The line under a host's name for search indexing: system, version, route, and original hostname (if aliased). */
 export function hostLine(
   t: TFunction<'settings'>,
   host: HostStatus,
@@ -239,10 +251,10 @@ export function hostLine(
 ): string {
   const original = host.displayName && host.displayName !== host.name ? host.name : null
   return [
-    original,
     platformName(host.platform),
     hostVersionText(t, host.version),
     routeText(t, host, mainRelayUrl),
+    hostOriginalNameText(t, original),
   ]
     .filter((part): part is string => !!part)
     .join(SEP)

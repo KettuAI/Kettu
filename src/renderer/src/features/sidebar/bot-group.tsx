@@ -55,7 +55,7 @@ import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { agentName } from '@renderer/stores/agents'
 import { openBotColumn } from '@renderer/stores/bot-panel'
 import { botsOn, requestsOfBot, useBotsStore } from '@renderer/stores/bots'
-import { useOtherHost } from '@renderer/stores/hosts'
+import { useOtherHost, useResolvedHostLabel } from '@renderer/stores/hosts'
 import {
   botWorkTrees,
   sessionTitle,
@@ -780,6 +780,7 @@ const BotRow = memo(function BotRow({
           </span>
         </span>
         <BotRowSub
+          home={home}
           line={line}
           idleSummary={idleSummary}
           away={away}
@@ -914,6 +915,7 @@ const BotRow = memo(function BotRow({
 
 /** 卡片第二行：高可读实时状态、最新消息预览或职责摘要。 */
 function BotRowSub({
+  home,
   line,
   idleSummary,
   away,
@@ -921,6 +923,7 @@ function BotRowSub({
   unread,
   onOpenNeedsYou,
 }: {
+  home: string | null
   line: BotLine
   idleSummary: BotIdleSummary
   away: boolean
@@ -929,6 +932,9 @@ function BotRowSub({
   onOpenNeedsYou?: () => void
 }) {
   const { t } = useTranslation('bots')
+  const lineHost =
+    line.kind === 'working' ? line.host : line.kind === 'waiting-host' ? line.host : null
+  const resolvedLineHostName = useResolvedHostLabel(lineHost?.hostId, lineHost?.name, home)
   const hostMark = (host: BotLineHost) => <HostIcon platform={host.platform} className="size-3" />
 
   if (away && homeName) {
@@ -998,7 +1004,7 @@ function BotRowSub({
           {line.host && (
             <span className="kettu-bot-row__host-chip">
               {hostMark(line.host)}
-              <span>{line.host.name}</span>
+              <span>{resolvedLineHostName}</span>
             </span>
           )}
         </>
@@ -1009,7 +1015,7 @@ function BotRowSub({
       content = (
         <span className="kettu-bot-row__host-chip">
           {hostMark(line.host)}
-          <span>{t('sidebar.line.waitingFor', { host: line.host.name })}</span>
+          <span>{t('sidebar.line.waitingFor', { host: resolvedLineHostName })}</span>
         </span>
       )
       break

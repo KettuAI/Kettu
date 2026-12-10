@@ -7535,6 +7535,7 @@ export class SessionManager {
           sessionId: live.id,
           entryId: entry.id,
           projectName: entry.requestedProjectName,
+          hostId: entry.hostId,
           hostName: entry.hostName,
           level: entry.level ?? 'read',
           expiresAt: entry.expiresAt,
