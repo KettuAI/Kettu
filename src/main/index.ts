@@ -5,6 +5,7 @@ import {
   app,
   BrowserWindow,
   dialog,
+  globalShortcut,
   nativeTheme,
   powerMonitor,
   protocol,
@@ -99,6 +100,7 @@ import {
   startDebugMode,
 } from './debug-mode'
 import { broadcast, sendCommand } from './events'
+import { GlobalToggleShortcut, toggleMainWindow } from './global-shortcut'
 import { HostAdmin } from './host-admin'
 import { HostMedia } from './host-media'
 import { HostSessions } from './host-sessions'
@@ -2348,6 +2350,28 @@ async function start(): Promise<void> {
       (level, verbose) => agentHost.setLogLevel(level, verbose),
     )
   applyDiagnostics(settings.get().diagnostics.verboseUntil)
+  const globalToggleShortcut = new GlobalToggleShortcut({
+    registry: globalShortcut,
+    onTrigger: () => {
+      toggleMainWindow({
+        platform: process.platform,
+        isQuitting: () => isAppQuitting(),
+        isAppHidden,
+        currentWindow,
+        hideApp: typeof app.hide === 'function' ? () => app.hide() : undefined,
+        showApp: typeof app.show === 'function' ? () => app.show() : undefined,
+        focusApp:
+          process.platform === 'darwin' && typeof app.focus === 'function'
+            ? () => app.focus({ steal: true })
+            : undefined,
+        showMainWindow: () => {
+          showMainWindow()
+        },
+      })
+    },
+    onStatusChange: (status) => broadcast('shortcuts:global-status-changed', status),
+  })
+  globalToggleShortcut.sync(settings.get().shortcuts.toggleWindow)
   settings.onChange((next, changed) => {
     broadcast('settings:changed', next)
     if (changed.has('appearance') || changed.has('general')) {
@@ -2368,6 +2392,9 @@ async function start(): Promise<void> {
     } else if (changed.has('shortcuts')) {
       // 快捷键覆写变更时立即重建 macOS 原生菜单以同步加速器展示。
       installMenu(menuDeps)
+    }
+    if (changed.has('shortcuts')) {
+      globalToggleShortcut.sync(next.shortcuts.toggleWindow)
     }
     if (
       !syncingIslandSetting &&
@@ -2533,6 +2560,7 @@ async function start(): Promise<void> {
     storage: storageCleanup,
     island,
     nativePlugins,
+    globalShortcut: globalToggleShortcut,
     onRetryRelay: () => {
       avatars.resetRetryState()
       accountAvatars.resetRetryState()
@@ -2577,6 +2605,7 @@ async function start(): Promise<void> {
   // 延迟绑定退出清理，在应用退出前注销 macOS 应用级隐藏通知订阅。
   let stopWindowVisibilityWatch: (() => void) | null = null
   app.on('will-quit', () => {
+    globalToggleShortcut.dispose()
     stopWindowVisibilityWatch?.()
     stopWindowVisibilityWatch = null
     idleSleepBlocker.dispose()

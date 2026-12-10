@@ -355,6 +355,55 @@ export function isValidCustomShortcut(value: unknown): value is string {
   return validateCustomShortcut(value).ok
 }
 
+/**
+ * Validates a global shortcut candidate (such as `shortcuts.toggleWindow`):
+ * - Must be a valid canonical shortcut;
+ * - Must include at least one non-Shift modifier (Mod, Ctrl, or Alt) even for function keys;
+ * - Must not overwrite reserved system shortcuts.
+ */
+export function validateGlobalShortcut(raw: unknown, platform?: string): ShortcutValidationResult {
+  if (typeof raw !== 'string') return { ok: false, reason: 'invalid' }
+  const parsed = parseShortcut(raw)
+  if (!parsed) return { ok: false, reason: 'invalid' }
+  const hasNonShiftModifier = parsed.mod || parsed.ctrl || parsed.alt
+  if (!hasNonShiftModifier) {
+    return { ok: false, reason: 'missing-modifier' }
+  }
+  const normalized = serializeShortcut(parsed)
+  if (UNIVERSAL_RESERVED_SHORTCUTS.has(normalized)) {
+    return { ok: false, reason: 'reserved-system' }
+  }
+  if (platform === 'darwin' && MAC_RESERVED_SHORTCUTS.has(normalized)) {
+    return { ok: false, reason: 'reserved-system' }
+  }
+  return { ok: true, normalized, parsed }
+}
+
+/** Whether a value is a valid persisted `shortcuts.toggleWindow` string (empty = off). */
+export function isValidToggleWindowShortcut(value: unknown): value is string {
+  return value === '' || validateGlobalShortcut(value).ok
+}
+
+/** Normalizes a persisted `shortcuts.toggleWindow` value; invalid or empty values become `''`. */
+export function sanitizeToggleWindowShortcut(raw: unknown): string {
+  if (typeof raw !== 'string' || raw === '') return ''
+  const checked = validateGlobalShortcut(raw)
+  return checked.ok ? checked.normalized : ''
+}
+
+/** Runtime OS registration outcome for the desktop global toggle-window shortcut. */
+export type GlobalShortcutState = 'disabled' | 'registered' | 'conflict' | 'error'
+
+/** Registration status of the desktop global toggle-window shortcut shown in Settings. */
+export interface ToggleWindowShortcutStatus {
+  /** Normalized canonical shortcut currently configured, or empty string when disabled. */
+  shortcut: string
+  /** Current OS registration outcome from Electron globalShortcut. */
+  state: GlobalShortcutState
+  /** True on Linux Wayland sessions, where compositors may restrict global shortcuts. */
+  wayland: boolean
+}
+
 /** 从键盘事件中提取物理按键名，避免 Option/Shift 组合导致字符偏移。 */
 function keyFromEvent(event: ShortcutKeyEventLike): string | null {
   const code = event.code ?? ''
@@ -745,32 +794,37 @@ export type ShortcutConflict =
   | { kind: 'custom'; actionId: CustomizableShortcutId; binding: string }
   | { kind: 'builtin'; builtinId: BuiltinReservedShortcutId; binding: string }
   | { kind: 'stop-shortcut'; binding: string }
+  | { kind: 'toggle-window'; binding: string }
 
 export interface ShortcutConflictOptions {
   desktop?: boolean
   /** 传入已生效的全局停止 Computer use 快捷键（Electron accelerator 格式）。 */
   stopShortcut?: string
+  /** Effective global show/hide main window shortcut (canonical shortcut format). */
+  toggleWindowShortcut?: string
 }
 
 /** 将 Computer use 的 Electron accelerator 转为规范快捷键串以参与冲突检测。 */
 function stopShortcutToCanonical(accelerator: string | undefined, platform: string): string | null {
   if (!accelerator) return null
-  const normalized = accelerator
-    .split('+')
-    .map((part) => {
-      if (part === 'Command') return platform === 'darwin' ? 'Mod' : ''
-      if (part === 'Control') return 'Ctrl'
-      if (part === 'Super') return ''
-      return part
-    })
-    .filter(Boolean)
-    .join('+')
-  return normalizeShortcut(normalized)
+  const parts = accelerator.split('+')
+  const mapped: string[] = []
+  for (const part of parts) {
+    if (part === 'Super') return null
+    if (part === 'Command') {
+      if (platform !== 'darwin') return null
+      mapped.push('Mod')
+    } else if (part === 'Control') {
+      mapped.push('Ctrl')
+    } else if (part) {
+      mapped.push(part)
+    }
+  }
+  return normalizeShortcut(mapped.join('+'))
 }
 
-/** 检测候选按键串是否与其他可自定义操作、内置固定快捷键或全局停止热键冲突。 */
-export function findShortcutConflict(
-  targetId: CustomizableShortcutId,
+function findShortcutConflictInternal(
+  excludeId: CustomizableShortcutId | null,
   candidate: string,
   overrides: CustomShortcutOverrides | null | undefined,
   platform: string,
@@ -781,7 +835,7 @@ export function findShortcutConflict(
   const desktop = options.desktop ?? true
 
   for (const def of CUSTOMIZABLE_SHORTCUTS) {
-    if (def.id === targetId) continue
+    if (def.id === excludeId) continue
     if (!desktop && def.desktopOnly) continue
     const other = resolveShortcut(def.id, overrides)
     if (shortcutsEquivalentOnPlatform(normalized, other, platform)) {
@@ -800,7 +854,43 @@ export function findShortcutConflict(
     return { kind: 'stop-shortcut', binding: stopCanonical }
   }
 
+  if (desktop && options.toggleWindowShortcut) {
+    const toggleCanonical = normalizeShortcut(options.toggleWindowShortcut)
+    if (toggleCanonical && shortcutsEquivalentOnPlatform(normalized, toggleCanonical, platform)) {
+      return { kind: 'toggle-window', binding: toggleCanonical }
+    }
+  }
+
   return null
+}
+
+/** 检测候选按键串是否与其他可自定义操作、内置固定快捷键或全局热键冲突。 */
+export function findShortcutConflict(
+  targetId: CustomizableShortcutId,
+  candidate: string,
+  overrides: CustomShortcutOverrides | null | undefined,
+  platform: string,
+  options: ShortcutConflictOptions = {},
+): ShortcutConflict | null {
+  return findShortcutConflictInternal(targetId, candidate, overrides, platform, options)
+}
+
+/**
+ * Checks whether a candidate global `shortcuts.toggleWindow` binding conflicts with any
+ * customizable in-app shortcut, built-in reserved shortcut, or Computer use stop shortcut.
+ */
+export function findToggleWindowConflict(
+  candidate: string,
+  overrides: CustomShortcutOverrides | null | undefined,
+  platform: string,
+  options: Omit<ShortcutConflictOptions, 'toggleWindowShortcut'> = {},
+): ShortcutConflict | null {
+  const desktop = options.desktop ?? true
+  if (!desktop) return null
+  return findShortcutConflictInternal(null, candidate, overrides, platform, {
+    desktop: true,
+    stopShortcut: options.stopShortcut,
+  })
 }
 
 /** 扫描当前整张可自定义快捷键表中的所有冲突项（用于展示外部编辑 settings.json 产生的冲突）。 */

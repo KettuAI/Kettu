@@ -4356,6 +4356,112 @@ describe('customizable keyboard shortcuts settings (#4388)', () => {
   })
 })
 
+describe('global toggle window shortcut setting (#4242)', () => {
+  it('defaults to disabled, normalizes valid patches, clears back to empty, and rejects invalid values', async () => {
+    expect(DEFAULT_SETTINGS.shortcuts.toggleWindow).toBe('')
+    expect(CATALOG['shortcuts.toggleWindow']?.section).toBe('shortcuts')
+    expect(CATALOG['shortcuts.toggleWindow']?.part).toBe('desktop')
+    expect(CATALOG['shortcuts.toggleWindow']?.get?.(DEFAULT_SETTINGS, null)).toBeNull()
+
+    const enabled = mergeSettings(
+      DEFAULT_SETTINGS,
+      validateSettingsPatch({ shortcuts: { toggleWindow: 'shift+alt+space' } }),
+    )
+    expect(enabled.shortcuts.toggleWindow).toBe('Alt+Shift+Space')
+    expect(changedSections(DEFAULT_SETTINGS, enabled).has('shortcuts')).toBe(true)
+    expect(CATALOG['shortcuts.toggleWindow']?.get?.(enabled, null)).toBe('Alt+Shift+Space')
+
+    const macCombo = mergeSettings(
+      DEFAULT_SETTINGS,
+      validateSettingsPatch({ shortcuts: { toggleWindow: 'cmd+alt+k' } }),
+    )
+    expect(macCombo.shortcuts.toggleWindow).toBe('Mod+Alt+K')
+
+    const cleared = mergeSettings(
+      enabled,
+      validateSettingsPatch({ shortcuts: { toggleWindow: '' } }),
+    )
+    expect(cleared.shortcuts.toggleWindow).toBe('')
+    expect(changedSections(enabled, cleared).has('shortcuts')).toBe(true)
+
+    // Reject missing non-Shift modifiers (including bare function keys and Shift-only), reserved
+    // system shortcuts, malformed strings, and non-strings.
+    for (const bad of [
+      'K',
+      'Space',
+      'F12',
+      'Shift+A',
+      'Shift+F1',
+      'Mod+C',
+      'Mod+V',
+      'Mod+Q',
+      'Alt+F4',
+      'Mod+Invalid',
+      '   ',
+      null,
+      123,
+      {},
+    ]) {
+      expect(() => validateSettingsPatch({ shortcuts: { toggleWindow: bad as never } })).toThrow()
+    }
+
+    // Round-trip through SettingsStore on disk.
+    const store = await SettingsStore.load(dir)
+    expect(store.get().shortcuts.toggleWindow).toBe('')
+    store.update({ shortcuts: { toggleWindow: 'alt+space' } })
+    await store.flush()
+    expect((await SettingsStore.load(dir)).get().shortcuts.toggleWindow).toBe('Alt+Space')
+
+    store.update({ shortcuts: { toggleWindow: '' } })
+    await store.flush()
+    expect((await SettingsStore.load(dir)).get().shortcuts.toggleWindow).toBe('')
+  })
+
+  it('leniently loads shortcuts.toggleWindow from settings.json and stays compatible with older files', () => {
+    // Legacy settings.json without toggleWindow stays off with no problems.
+    const legacy = parseSettingsFile({
+      version: 1,
+      shortcuts: { overrides: { searchSessions: 'Mod+Shift+K' } },
+    })
+    expect(legacy.settings.shortcuts.toggleWindow).toBe('')
+    expect(legacy.problems).toEqual([])
+
+    // Valid toggleWindow is normalized on load.
+    const valid = parseSettingsFile({
+      version: 1,
+      shortcuts: { toggleWindow: 'option+space' },
+    })
+    expect(valid.settings.shortcuts.toggleWindow).toBe('Alt+Space')
+    expect(valid.problems).toEqual([])
+
+    // Invalid persisted toggleWindow (e.g. bare function key or reserved shortcut) falls back to ''.
+    const invalidFn = parseSettingsFile({
+      version: 1,
+      shortcuts: { toggleWindow: 'F12' },
+    })
+    expect(invalidFn.settings.shortcuts.toggleWindow).toBe('')
+    expect(invalidFn.problems).toHaveLength(1)
+
+    const invalidSystem = parseSettingsFile({
+      version: 1,
+      shortcuts: { toggleWindow: 'Mod+Q' },
+    })
+    expect(invalidSystem.settings.shortcuts.toggleWindow).toBe('')
+    expect(invalidSystem.problems).toHaveLength(1)
+
+    // Locale parity between en and zh-CN for global toggle shortcut strings.
+    expect(Object.keys(zhSettingsLocale.shortcuts.global).sort()).toEqual(
+      Object.keys(enSettingsLocale.shortcuts.global).sort(),
+    )
+    expect(Object.keys(zhSettingsLocale.shortcuts.items.toggleWindow).sort()).toEqual(
+      Object.keys(enSettingsLocale.shortcuts.items.toggleWindow).sort(),
+    )
+    expect(Object.keys(zhSettingsLocale.shortcuts.errors).sort()).toEqual(
+      Object.keys(enSettingsLocale.shortcuts.errors).sort(),
+    )
+  })
+})
+
 describe('appearance.zoom 默认缩放与重置行为', () => {
   it('默认界面缩放为 100%，且重置步进（step = 0）回到 100%', async () => {
     expect(DEFAULT_SETTINGS.appearance.zoom).toBe(1)
