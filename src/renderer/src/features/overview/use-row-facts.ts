@@ -239,7 +239,13 @@ export function useRowFacts(row: OverviewRow): RowFacts {
               ? background && hasNamedBackground(background)
                 ? t('now.waiting', { work: backgroundText(ts, background) })
                 : t('now.waitingBackground')
-              : (replyLine(read?.reply) ?? t('now.finished'))
+              : row.state === 'recent'
+                ? (replyLine(read?.reply) ??
+                  summary.lastTurn?.summary ??
+                  (summary.interrupted || summary.lastTurn?.reason === 'cancelled'
+                    ? t('now.interrupted')
+                    : t('now.finished')))
+                : (replyLine(read?.reply) ?? summary.lastTurn?.summary ?? t('now.finished'))
     const isBotMain = summary.origin === 'bot_main'
     const isRoutine = summary.origin === 'routine'
     const chat = isBotMain && bot ? botChatOfSession(bot, summary.id) : null

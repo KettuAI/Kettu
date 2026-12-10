@@ -1,6 +1,7 @@
 {
   "title": "总览",
   "description_other": "{{count}} 个需求和会话有需要你看的内容",
+  "subtitleRecent_other": "当前没有待处理或运行中的任务 · {{count}} 个最近会话",
   "separator": " · ",
   "noPlan": "没有 Plan",
   "nothingYet": "还没有",
@@ -26,19 +27,32 @@
     "all": "全部",
     "none": "这个状态下没有内容。"
   },
+  "statusFilters": {
+    "label": "状态筛选",
+    "all": "全部",
+    "pending": "待处理",
+    "running": "运行中",
+    "recent": "最近",
+    "showAll": "查看全部",
+    "emptyPending": "现在没有待处理的内容。",
+    "emptyRunning": "当前没有运行中的任务或会话。",
+    "emptyRecent": "还没有其他最近会话。"
+  },
   "states": {
     "ready": "可交付",
     "you": "等你处理",
     "running": "运行中",
     "waiting": "等待中",
-    "stopped": "已停下"
+    "stopped": "已停下",
+    "recent": "最近会话"
   },
   "stateNotes": {
     "ready": "已完成，你还没看",
     "you": "在等你回答",
     "running": "",
     "waiting": "在等后台任务完成",
-    "stopped": "失败或卡住"
+    "stopped": "失败或卡住",
+    "recent": "近期活跃或已完成的会话"
   },
   "columns": {
     "name": "需求或会话",
@@ -53,7 +67,11 @@
     "working": "进行中",
     "waiting": "等待 {{work}}",
     "waitingBackground": "等待后台任务",
+    "interrupted": "已中断",
     "finished": "已完成"
+  },
+  "recent": {
+    "showMore_other": "显示更多（还有 {{count}} 个）"
   },
   "timeline": {
     "now": "现在",
@@ -61,6 +79,8 @@
   },
   "inbox": {
     "clear": "现在没有需要你处理的。",
+    "activeClear": "没有待处理或运行中的任务",
+    "kindFilterLabel": "请求类型",
     "filterNone": "这一类下没有等你处理的请求。",
     "subBoth": "{{waiting}} 件事等你处理 · {{ready}} 个可交付",
     "subWaiting_other": "{{count}} 件事等你处理",
@@ -153,6 +173,6 @@
   },
   "empty": {
     "title": "一切安静",
-    "text": "需求和会话在运行、等待后台任务、等你、停下，或完成后有你没看过的内容时，会出现在这里。"
+    "text": "待处理和运行中的任务会置顶在这里，最近的会话也会按时间列在下方。"
   }
 }

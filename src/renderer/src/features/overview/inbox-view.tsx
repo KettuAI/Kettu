@@ -7,6 +7,7 @@ import {
   ArrowDown01Icon,
   ArrowRight01Icon,
   ArrowUpRight01Icon,
+  CheckmarkCircle02Icon,
   ComputerIcon,
   Globe02Icon,
   HelpCircleIcon,
@@ -19,6 +20,7 @@ import {
   WorkflowSquare03Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { countOverviewStatusFilters, OVERVIEW_STATUS_FILTERS } from '@shared/overview-sessions'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { toast } from '@renderer/components/ui/toast'
@@ -54,13 +56,15 @@ import {
   type InboxSuggestionItem,
   type SettledOutcome,
 } from './inbox-model'
-import { doneOf, frontStep, type OverviewRow, type OverviewState } from './model'
+import { doneOf, frontStep, type OverviewActiveState, type OverviewRow } from './model'
 import { RowMark, RowSourceBadge, RowTime } from './parts'
 import { openRequestSession, refreshSessionRequests, useInboxRequests } from './use-inbox-requests'
 import { isInboxRestSectionOpen, useOverviewUiStore } from './use-overview'
 import { openOverviewRow, useRowFacts } from './use-row-facts'
 
-const REST: readonly OverviewState[] = ['running', 'waiting', 'stopped']
+const REST: readonly OverviewActiveState[] = ['running', 'waiting', 'stopped']
+const EMPTY_WAITING: InboxRequestItem[] = []
+const EMPTY_ROWS: OverviewRow[] = []
 const FILTER_ORDER: readonly Exclude<InboxFilterKind, 'all'>[] = [
   'permission',
   'decision',
@@ -102,15 +106,29 @@ function hasBlockingPopup(): boolean {
 }
 
 /**
- * What waits for the user, one request per row across every connected host, with Ready to deliver
- * below and Running / Waiting / Stopped folded under them.
+ * Unified Overview inbox layout: pins pending requests and running work at the top, followed by
+ * recent sessions with lightweight status filtering (All / Pending / Running / Recent).
  */
-export function InboxView({ rows }: { rows: OverviewRow[] }) {
+export function InboxView({
+  rows,
+  recentRows,
+  recentTotal,
+  recentHasMore,
+  onShowMoreRecent,
+}: {
+  rows: OverviewRow[]
+  recentRows: OverviewRow[]
+  recentTotal: number
+  recentHasMore: boolean
+  onShowMoreRecent: () => void
+}) {
   const { t, i18n } = useTranslation('overview')
   const picked = useOverviewUiStore((s) => s.inboxPicked)
   const setPicked = useOverviewUiStore((s) => s.setInboxPicked)
   const enlargedKey = useOverviewUiStore((s) => s.inboxEnlargedKey)
   const setEnlargedKey = useOverviewUiStore((s) => s.setInboxEnlargedKey)
+  const statusFilter = useOverviewUiStore((s) => s.inboxStatusFilter)
+  const setStatusFilter = useOverviewUiStore((s) => s.setInboxStatusFilter)
   const kindFilter = useOverviewUiStore((s) => s.inboxKindFilter)
   const setKindFilter = useOverviewUiStore((s) => s.setInboxKindFilter)
   const unfolded = useOverviewUiStore((s) => s.inboxUnfolded)
@@ -173,29 +191,53 @@ export function InboxView({ rows }: { rows: OverviewRow[] }) {
     }
   }, [kindFilter, filteredWaiting.length, liveWaiting.length, setKindFilter])
 
-  const readyRows = useMemo(
-    () => (kindFilter === 'all' ? rows.filter((row) => row.state === 'ready') : []),
-    [rows, kindFilter],
+  const readyRowsAll = useMemo(() => rows.filter((row) => row.state === 'ready'), [rows])
+  const runningRows = useMemo(() => rows.filter((row) => row.state === 'running'), [rows])
+  const waitingBgRows = useMemo(() => rows.filter((row) => row.state === 'waiting'), [rows])
+  const stoppedRows = useMemo(() => rows.filter((row) => row.state === 'stopped'), [rows])
+
+  const statusCounts = useMemo(
+    () =>
+      countOverviewStatusFilters({
+        waitingRequests: liveWaiting.length,
+        ready: readyRowsAll.length,
+        running: runningRows.length,
+        waitingBackground: waitingBgRows.length,
+        stopped: stoppedRows.length,
+        recentTotal,
+      }),
+    [
+      liveWaiting.length,
+      readyRowsAll.length,
+      runningRows.length,
+      waitingBgRows.length,
+      stoppedRows.length,
+      recentTotal,
+    ],
   )
 
-  const restByState = useMemo(() => {
-    const map = new Map<OverviewState, OverviewRow[]>()
-    for (const state of REST) {
-      map.set(
-        state,
-        rows.filter((row) => row.state === state),
-      )
-    }
-    return map
-  }, [rows])
+  const showPending = statusFilter === 'all' || statusFilter === 'pending'
+  const showRunning = (statusFilter === 'all' || statusFilter === 'running') && kindFilter === 'all'
+  const showRecent = (statusFilter === 'all' || statusFilter === 'recent') && kindFilter === 'all'
 
-  // Keep batch selection restricted to currently live, batch-eligible permissions.
+  const visibleWaiting = showPending ? filteredWaiting : EMPTY_WAITING
+  const readyRows = showPending && kindFilter === 'all' ? readyRowsAll : EMPTY_ROWS
+
+  const restByState = useMemo(() => {
+    const map = new Map<OverviewActiveState, OverviewRow[]>()
+    map.set('running', runningRows)
+    map.set('waiting', waitingBgRows)
+    map.set('stopped', stoppedRows)
+    return map
+  }, [runningRows, waitingBgRows, stoppedRows])
+
+  // Keep batch selection restricted to currently visible, live, batch-eligible permissions.
   const safePermissions = useMemo(
     () =>
-      filteredWaiting.filter(
+      visibleWaiting.filter(
         (item): item is InboxEntryItem => item.source === 'entry' && isBatchEligible(item),
       ),
-    [filteredWaiting],
+    [visibleWaiting],
   )
   const safeByKey = useMemo(
     () => new Map(safePermissions.map((item) => [item.key, item])),
@@ -213,14 +255,38 @@ export function InboxView({ rows }: { rows: OverviewRow[] }) {
 
   // Every visible row key in navigation order, for J/K movement.
   const visibleKeys = useMemo(() => {
-    const keys: string[] = filteredWaiting.map((item) => item.key)
+    const keys: string[] = visibleWaiting.map((item) => item.key)
     for (const row of readyRows) keys.push(row.key)
-    for (const state of REST) {
-      if (!isInboxRestSectionOpen(state, unfolded, kindFilter)) continue
-      for (const row of restByState.get(state) ?? []) keys.push(row.key)
+    if (statusFilter === 'pending') {
+      if (kindFilter === 'all') {
+        for (const row of stoppedRows) keys.push(row.key)
+      }
+    } else if (statusFilter === 'running') {
+      for (const row of runningRows) keys.push(row.key)
+      for (const row of waitingBgRows) keys.push(row.key)
+    } else if (statusFilter === 'all' && kindFilter === 'all') {
+      for (const state of REST) {
+        if (!isInboxRestSectionOpen(state, unfolded, kindFilter)) continue
+        for (const row of restByState.get(state) ?? []) keys.push(row.key)
+      }
+    }
+    if (showRecent) {
+      for (const row of recentRows) keys.push(row.key)
     }
     return keys
-  }, [filteredWaiting, readyRows, restByState, unfolded, kindFilter])
+  }, [
+    visibleWaiting,
+    readyRows,
+    statusFilter,
+    kindFilter,
+    stoppedRows,
+    runningRows,
+    waitingBgRows,
+    unfolded,
+    restByState,
+    showRecent,
+    recentRows,
+  ])
 
   const activeKey = useMemo(() => {
     if (answeredHold) return answeredHold.key
@@ -262,28 +328,52 @@ export function InboxView({ rows }: { rows: OverviewRow[] }) {
   }, [enlargedMatch, enlargedLiveEntry])
 
   const selectedRequest = useMemo(
-    () => filteredWaiting.find((item) => item.key === activeKey) ?? null,
-    [filteredWaiting, activeKey],
+    () => visibleWaiting.find((item) => item.key === activeKey) ?? null,
+    [visibleWaiting, activeKey],
   )
   const selectedOverviewRow = useMemo(() => {
     if (selectedRequest) return null
-    return rows.find((row) => row.key === activeKey) ?? null
-  }, [selectedRequest, rows, activeKey])
+    return (
+      rows.find((row) => row.key === activeKey) ??
+      recentRows.find((row) => row.key === activeKey) ??
+      null
+    )
+  }, [selectedRequest, rows, recentRows, activeKey])
+
+  const fallbackAfterWaiting = useCallback(
+    (): string | null =>
+      readyRows[0]?.key ??
+      (statusFilter === 'pending' && kindFilter === 'all' ? stoppedRows[0]?.key : undefined) ??
+      (showRunning ? (runningRows[0]?.key ?? waitingBgRows[0]?.key) : undefined) ??
+      (showRecent ? recentRows[0]?.key : undefined) ??
+      null,
+    [
+      readyRows,
+      statusFilter,
+      kindFilter,
+      stoppedRows,
+      showRunning,
+      runningRows,
+      waitingBgRows,
+      showRecent,
+      recentRows,
+    ],
+  )
 
   const nextWaitingFor = useCallback(
     (excludeKeys: ReadonlySet<string>): string | null => {
-      const remaining = filteredWaiting.filter((item) => !excludeKeys.has(item.key))
-      if (remaining.length === 0) return readyRows[0]?.key ?? null
-      const currentIdx = filteredWaiting.findIndex((item) => excludeKeys.has(item.key))
+      const remaining = visibleWaiting.filter((item) => !excludeKeys.has(item.key))
+      if (remaining.length === 0) return fallbackAfterWaiting()
+      const currentIdx = visibleWaiting.findIndex((item) => excludeKeys.has(item.key))
       if (currentIdx >= 0) {
-        for (let i = currentIdx + 1; i < filteredWaiting.length; i++) {
-          const candidate = filteredWaiting[i]!
+        for (let i = currentIdx + 1; i < visibleWaiting.length; i++) {
+          const candidate = visibleWaiting[i]!
           if (!excludeKeys.has(candidate.key)) return candidate.key
         }
       }
       return remaining[0]!.key
     },
-    [filteredWaiting, readyRows],
+    [visibleWaiting, fallbackAfterWaiting],
   )
 
   const startHold = useCallback(
@@ -352,7 +442,7 @@ export function InboxView({ rows }: { rows: OverviewRow[] }) {
         ? liveWaiting
         : liveWaiting.filter((candidate) => candidate.filterKind === kindFilter)
     const nextKey =
-      remainingFiltered[acted.index]?.key ?? remainingFiltered[0]?.key ?? readyRows[0]?.key ?? null
+      remainingFiltered[acted.index]?.key ?? remainingFiltered[0]?.key ?? fallbackAfterWaiting()
     startHold({
       key: acted.item.key,
       item: acted.item,
@@ -362,7 +452,7 @@ export function InboxView({ rows }: { rows: OverviewRow[] }) {
       nextKey,
       startedAt: Date.now(),
     })
-  }, [liveWaiting, kindFilter, readyRows, startHold, enlargedKey, setEnlargedKey])
+  }, [liveWaiting, kindFilter, fallbackAfterWaiting, startHold, enlargedKey, setEnlargedKey])
 
   const toggleBatchKey = useCallback(
     (key: string) => {
@@ -666,9 +756,31 @@ export function InboxView({ rows }: { rows: OverviewRow[] }) {
   )
 
   const modKey = isMac ? '⌘' : 'Ctrl'
-  const showFilters = liveWaiting.length > 0 || kindFilter !== 'all'
+  const showKindFilters =
+    showPending && liveWaiting.length > 0 && (visibleFilters.length > 1 || kindFilter !== 'all')
   const isDecisionSelected =
     selectedRequest?.source === 'entry' && selectedRequest.entry.kind === 'decision'
+  const hasAnyActive =
+    liveWaiting.length > 0 ||
+    readyRowsAll.length > 0 ||
+    runningRows.length > 0 ||
+    waitingBgRows.length > 0 ||
+    stoppedRows.length > 0
+  const showActiveClear =
+    statusFilter === 'all' && kindFilter === 'all' && !hasAnyActive && recentRows.length > 0
+  const hasDetail =
+    picking || answeredHold !== null || selectedRequest !== null || selectedOverviewRow !== null
+  const isListEmpty = visibleKeys.length === 0 && !picking && !answeredHold && !showActiveClear
+  const emptyFilterMessage =
+    kindFilter !== 'all'
+      ? t('inbox.filterNone')
+      : statusFilter === 'pending'
+        ? t('statusFilters.emptyPending')
+        : statusFilter === 'running'
+          ? t('statusFilters.emptyRunning')
+          : statusFilter === 'recent'
+            ? t('statusFilters.emptyRecent')
+            : t('inbox.clear')
 
   if (enlargedDecision) {
     return (
@@ -700,8 +812,63 @@ export function InboxView({ rows }: { rows: OverviewRow[] }) {
 
   return (
     <div className="k-ov-inbox-wrap">
-      {showFilters && (
-        <div className="k-ov-filters" role="tablist" aria-label={t('filter.label')}>
+      <div className="k-ov-filters" role="tablist" aria-label={t('statusFilters.label')}>
+        {OVERVIEW_STATUS_FILTERS.map((bucket) => {
+          const count = statusCounts[bucket]
+          const dotState =
+            bucket === 'pending' && count > 0
+              ? liveWaiting.length > 0
+                ? 'you'
+                : readyRowsAll.length > 0
+                  ? 'ready'
+                  : 'stopped'
+              : bucket === 'running' && count > 0
+                ? runningRows.length > 0
+                  ? 'running'
+                  : 'waiting'
+                : undefined
+          return (
+            <button
+              key={bucket}
+              type="button"
+              role="tab"
+              aria-selected={statusFilter === bucket}
+              data-state={dotState}
+              onClick={() => {
+                setBatchKeys([])
+                setBatchError(null)
+                setStatusFilter(bucket)
+              }}
+            >
+              {dotState && <i aria-hidden />}
+              {t(`statusFilters.${bucket}`)}
+              <span>{count}</span>
+            </button>
+          )
+        })}
+        <span className="k-ov-filters__gap" />
+        <span className="k-ov-keys" aria-hidden>
+          <kbd>J</kbd>
+          <kbd>K</kbd> {t('inbox.keys.move')}
+          {showPending && liveWaiting.length > 0 && (
+            <>
+              {' '}
+              · <kbd>{modKey}</kbd>
+              <kbd>↵</kbd> {t('inbox.keys.primary')}
+            </>
+          )}
+          {isDecisionSelected && (
+            <>
+              {' '}
+              · <kbd>F</kbd> {t('inbox.keys.enlarge')}
+            </>
+          )}{' '}
+          · <kbd>E</kbd> {t('inbox.keys.open')}
+        </span>
+      </div>
+
+      {showKindFilters && (
+        <div className="k-ov-subfilters" role="tablist" aria-label={t('inbox.kindFilterLabel')}>
           <button
             type="button"
             role="tab"
@@ -723,25 +890,16 @@ export function InboxView({ rows }: { rows: OverviewRow[] }) {
               <span>{filterCounts[kind]}</span>
             </button>
           ))}
-          <span className="k-ov-filters__gap" />
-          <span className="k-ov-keys" aria-hidden>
-            <kbd>J</kbd>
-            <kbd>K</kbd> {t('inbox.keys.move')} · <kbd>{modKey}</kbd>
-            <kbd>↵</kbd> {t('inbox.keys.primary')}
-            {isDecisionSelected && (
-              <>
-                {' '}
-                · <kbd>F</kbd> {t('inbox.keys.enlarge')}
-              </>
-            )}{' '}
-            · <kbd>E</kbd> {t('inbox.keys.open')}
-          </span>
         </div>
       )}
 
-      <div className="k-ov-inbox" data-picking={picking ? '' : undefined}>
+      <div
+        className="k-ov-inbox"
+        data-picking={picking ? '' : undefined}
+        data-empty-list={!hasDetail ? '' : undefined}
+      >
         <div ref={listRef} className="k-ov-inbox__list">
-          {filteredWaiting.length > 0 && (
+          {visibleWaiting.length > 0 && (
             <section aria-label={t('states.you')}>
               <h2 className="k-ov-gh k-ov-gh--bare k-ov-gh--inbox" data-state="you">
                 <i />
@@ -753,7 +911,7 @@ export function InboxView({ rows }: { rows: OverviewRow[] }) {
                   </button>
                 )}
               </h2>
-              {filteredWaiting.map((item) => {
+              {visibleWaiting.map((item) => {
                 const isHeldAnswered = answeredHold?.item?.key === item.key
                 return (
                   <InboxRequestRow
@@ -774,10 +932,6 @@ export function InboxView({ rows }: { rows: OverviewRow[] }) {
             </section>
           )}
 
-          {filteredWaiting.length === 0 && kindFilter !== 'all' && (
-            <p className="k-ov-clear">{t('inbox.filterNone')}</p>
-          )}
-
           {readyRows.length > 0 && (
             <section aria-label={t('states.ready')}>
               <h2 className="k-ov-gh k-ov-gh--bare k-ov-gh--inbox" data-state="ready">
@@ -796,91 +950,198 @@ export function InboxView({ rows }: { rows: OverviewRow[] }) {
             </section>
           )}
 
-          {filteredWaiting.length === 0 && readyRows.length === 0 && kindFilter === 'all' && (
-            <p className="k-ov-clear">{t('inbox.clear')}</p>
+          {statusFilter === 'pending' && kindFilter === 'all' && stoppedRows.length > 0 && (
+            <section aria-label={t('states.stopped')}>
+              <h2 className="k-ov-gh k-ov-gh--bare k-ov-gh--inbox" data-state="stopped">
+                <i />
+                <b>{t('states.stopped')}</b>
+                <span>{stoppedRows.length}</span>
+              </h2>
+              {stoppedRows.map((row) => (
+                <OverviewListRow
+                  key={row.key}
+                  row={row}
+                  active={!picking && row.key === activeKey}
+                  onPick={selectRow}
+                />
+              ))}
+            </section>
           )}
 
-          <div className="k-ov-rest">
-            {REST.map((state) => {
-              const list = restByState.get(state) ?? []
-              if (list.length === 0) return null
-              const open = isInboxRestSectionOpen(state, unfolded, kindFilter)
-              return (
-                <section key={state} aria-label={t(`states.${state}`)}>
-                  <button
-                    type="button"
-                    className="k-ov-fold"
-                    data-state={state}
-                    aria-expanded={open}
-                    onClick={() => setUnfolded(state, !open)}
-                  >
+          {statusFilter === 'running' && (
+            <>
+              {runningRows.length > 0 && (
+                <section aria-label={t('states.running')}>
+                  <h2 className="k-ov-gh k-ov-gh--bare k-ov-gh--inbox" data-state="running">
                     <i />
-                    <b>{t(`states.${state}`)}</b>
-                    <span>{list.length}</span>
-                    <Icon icon={open ? ArrowDown01Icon : ArrowRight01Icon} size={12} />
-                  </button>
-                  {open &&
-                    list.map((row) => (
-                      <OverviewListRow
-                        key={row.key}
-                        row={row}
-                        active={!picking && row.key === activeKey}
-                        onPick={selectRow}
-                      />
-                    ))}
+                    <b>{t('states.running')}</b>
+                    <span>{runningRows.length}</span>
+                  </h2>
+                  {runningRows.map((row) => (
+                    <OverviewListRow
+                      key={row.key}
+                      row={row}
+                      active={!picking && row.key === activeKey}
+                      onPick={selectRow}
+                    />
+                  ))}
                 </section>
-              )
-            })}
-          </div>
+              )}
+              {waitingBgRows.length > 0 && (
+                <section aria-label={t('states.waiting')}>
+                  <h2 className="k-ov-gh k-ov-gh--bare k-ov-gh--inbox" data-state="waiting">
+                    <i />
+                    <b>{t('states.waiting')}</b>
+                    <span>{waitingBgRows.length}</span>
+                  </h2>
+                  {waitingBgRows.map((row) => (
+                    <OverviewListRow
+                      key={row.key}
+                      row={row}
+                      active={!picking && row.key === activeKey}
+                      onPick={selectRow}
+                    />
+                  ))}
+                </section>
+              )}
+            </>
+          )}
+
+          {statusFilter === 'all' &&
+            kindFilter === 'all' &&
+            (runningRows.length > 0 || waitingBgRows.length > 0 || stoppedRows.length > 0) && (
+              <div className="k-ov-rest">
+                {REST.map((state) => {
+                  const list = restByState.get(state) ?? []
+                  if (list.length === 0) return null
+                  const open = isInboxRestSectionOpen(state, unfolded, kindFilter)
+                  return (
+                    <section key={state} aria-label={t(`states.${state}`)}>
+                      <button
+                        type="button"
+                        className="k-ov-fold"
+                        data-state={state}
+                        aria-expanded={open}
+                        onClick={() => setUnfolded(state, !open)}
+                      >
+                        <i />
+                        <b>{t(`states.${state}`)}</b>
+                        <span>{list.length}</span>
+                        <Icon icon={open ? ArrowDown01Icon : ArrowRight01Icon} size={12} />
+                      </button>
+                      {open &&
+                        list.map((row) => (
+                          <OverviewListRow
+                            key={row.key}
+                            row={row}
+                            active={!picking && row.key === activeKey}
+                            onPick={selectRow}
+                          />
+                        ))}
+                    </section>
+                  )
+                })}
+              </div>
+            )}
+
+          {showActiveClear && (
+            <div className="k-ov-active-clear" role="status">
+              <Icon icon={CheckmarkCircle02Icon} size={15} />
+              <span>{t('inbox.activeClear')}</span>
+            </div>
+          )}
+
+          {showRecent && recentRows.length > 0 && (
+            <section className="k-ov-recent" aria-label={t('states.recent')}>
+              <h2 className="k-ov-gh k-ov-gh--bare k-ov-gh--inbox" data-state="recent">
+                <i />
+                <b>{t('states.recent')}</b>
+                <span>{recentTotal}</span>
+              </h2>
+              {recentRows.map((row) => (
+                <OverviewListRow
+                  key={row.key}
+                  row={row}
+                  active={!picking && row.key === activeKey}
+                  onPick={selectRow}
+                />
+              ))}
+              {recentHasMore && (
+                <button type="button" className="k-ov-load-more" onClick={onShowMoreRecent}>
+                  {t('recent.showMore', { count: recentTotal - recentRows.length })}
+                </button>
+              )}
+            </section>
+          )}
+
+          {isListEmpty && (
+            <div className="k-ov-filter-empty">
+              <p className="k-ov-clear">{emptyFilterMessage}</p>
+              {(statusFilter !== 'all' || kindFilter !== 'all') && (
+                <button
+                  type="button"
+                  className="k-ov-link"
+                  onClick={() => {
+                    setStatusFilter('all')
+                    setKindFilter('all')
+                  }}
+                >
+                  {t('statusFilters.showAll')}
+                </button>
+              )}
+            </div>
+          )}
         </div>
 
-        <div ref={detailRef} className="k-ov-inbox__detail">
-          {picking ? (
-            <InboxBatchDetail
-              picked={pickedBatchItems}
-              allWaiting={filteredWaiting}
-              busy={batchBusy}
-              error={batchError}
-              onRemove={(key) => toggleBatchKey(key)}
-              onClear={clearBatch}
-              onRespond={(decision) => void handleBatchRespond(decision)}
-            />
-          ) : answeredHold ? (
-            <InboxAnsweredDetail
-              hold={answeredHold}
-              nextItem={nextPreview}
-              onUndo={handleUndo}
-              onSkipWait={() => {
-                const target = answeredHold.nextKey
-                clearHold()
-                if (target) setPicked(target)
-              }}
-            />
-          ) : selectedRequest?.source === 'entry' ? (
-            <InboxEntryDetail
-              key={selectedRequest.key}
-              item={selectedRequest}
-              onMarkActed={(hint) => markActed(selectedRequest, hint)}
-              onEnlarge={
-                selectedRequest.entry.kind === 'decision'
-                  ? () => setEnlargedKey(selectedRequest.key)
-                  : undefined
-              }
-            />
-          ) : selectedRequest?.source === 'suggestion' ? (
-            <InboxSuggestionDetail
-              key={selectedRequest.key}
-              item={selectedRequest}
-              onMarkActed={(hint) => markActed(selectedRequest, hint)}
-            />
-          ) : selectedRequest?.source === 'task' ? (
-            <OverviewRowDetail key={selectedRequest.key} row={selectedRequest.row} />
-          ) : selectedRequest?.source === 'loading' ? (
-            <InboxLoadingDetail />
-          ) : selectedOverviewRow ? (
-            <OverviewRowDetail key={selectedOverviewRow.key} row={selectedOverviewRow} />
-          ) : null}
-        </div>
+        {hasDetail && (
+          <div ref={detailRef} className="k-ov-inbox__detail">
+            {picking ? (
+              <InboxBatchDetail
+                picked={pickedBatchItems}
+                allWaiting={visibleWaiting}
+                busy={batchBusy}
+                error={batchError}
+                onRemove={(key) => toggleBatchKey(key)}
+                onClear={clearBatch}
+                onRespond={(decision) => void handleBatchRespond(decision)}
+              />
+            ) : answeredHold ? (
+              <InboxAnsweredDetail
+                hold={answeredHold}
+                nextItem={nextPreview}
+                onUndo={handleUndo}
+                onSkipWait={() => {
+                  const target = answeredHold.nextKey
+                  clearHold()
+                  if (target) setPicked(target)
+                }}
+              />
+            ) : selectedRequest?.source === 'entry' ? (
+              <InboxEntryDetail
+                key={selectedRequest.key}
+                item={selectedRequest}
+                onMarkActed={(hint) => markActed(selectedRequest, hint)}
+                onEnlarge={
+                  selectedRequest.entry.kind === 'decision'
+                    ? () => setEnlargedKey(selectedRequest.key)
+                    : undefined
+                }
+              />
+            ) : selectedRequest?.source === 'suggestion' ? (
+              <InboxSuggestionDetail
+                key={selectedRequest.key}
+                item={selectedRequest}
+                onMarkActed={(hint) => markActed(selectedRequest, hint)}
+              />
+            ) : selectedRequest?.source === 'task' ? (
+              <OverviewRowDetail key={selectedRequest.key} row={selectedRequest.row} />
+            ) : selectedRequest?.source === 'loading' ? (
+              <InboxLoadingDetail />
+            ) : selectedOverviewRow ? (
+              <OverviewRowDetail key={selectedOverviewRow.key} row={selectedOverviewRow} />
+            ) : null}
+          </div>
+        )}
       </div>
     </div>
   )
@@ -1032,6 +1293,10 @@ function OverviewListRow({
   const statusLine = facts.steps
     ? doneOf(facts.steps) + t('separator') + (front?.name ?? t('allDone'))
     : facts.now
+  const subLine =
+    row.state === 'recent' && facts.project
+      ? `${facts.project}${t('separator')}${statusLine}`
+      : statusLine
   const openLabel = t(row.kind === 'task' ? 'detail.openTask' : 'detail.openSession')
   return (
     <div
@@ -1048,7 +1313,7 @@ function OverviewListRow({
         type="button"
         className="k-ov-name k-ov-name--list"
         aria-current={active || undefined}
-        title={[facts.title, facts.sourceText, statusLine].filter(Boolean).join('\n')}
+        title={[facts.title, facts.sourceText, subLine].filter(Boolean).join('\n')}
         onClick={(event) => {
           event.stopPropagation()
           onPick(row.key)
@@ -1059,7 +1324,7 @@ function OverviewListRow({
           {facts.source && facts.sourceText && (
             <RowSourceBadge source={facts.source} text={facts.sourceText} />
           )}
-          <span className="k-ov-ir__status">{statusLine}</span>
+          <span className="k-ov-ir__status">{subLine}</span>
         </small>
       </button>
       <span className="k-ov-req-end">

@@ -2,6 +2,8 @@
   "title": "Overview",
   "description_one": "{{count}} task or session has something for you to see",
   "description_other": "{{count}} tasks and sessions have something for you to see",
+  "subtitleRecent_one": "Nothing pending or running · {{count}} recent session",
+  "subtitleRecent_other": "Nothing pending or running · {{count}} recent sessions",
   "separator": " · ",
   "noPlan": "No plan",
   "nothingYet": "Nothing yet",
@@ -28,19 +30,32 @@
     "all": "All",
     "none": "Nothing in this state."
   },
+  "statusFilters": {
+    "label": "Filter by status",
+    "all": "All",
+    "pending": "Pending",
+    "running": "Running",
+    "recent": "Recent",
+    "showAll": "Show all",
+    "emptyPending": "Nothing needs your attention right now.",
+    "emptyRunning": "Nothing is running right now.",
+    "emptyRecent": "No other recent sessions yet."
+  },
   "states": {
     "ready": "Ready to deliver",
     "you": "Needs you",
     "running": "Running",
     "waiting": "Waiting",
-    "stopped": "Stopped"
+    "stopped": "Stopped",
+    "recent": "Recent sessions"
   },
   "stateNotes": {
     "ready": "Finished, and you have not looked yet",
     "you": "Waiting for your answer",
     "running": "",
     "waiting": "Waiting on background tasks",
-    "stopped": "Failed or stuck"
+    "stopped": "Failed or stuck",
+    "recent": "Recently active or finished"
   },
   "columns": {
     "name": "Task or session",
@@ -56,7 +71,12 @@
     "working": "Working",
     "waiting": "Waiting on {{work}}",
     "waitingBackground": "Waiting on background tasks",
+    "interrupted": "Interrupted",
     "finished": "Finished"
+  },
+  "recent": {
+    "showMore_one": "Show more ({{count}} more)",
+    "showMore_other": "Show more ({{count}} more)"
   },
   "timeline": {
     "now": "Now",
@@ -64,6 +84,8 @@
   },
   "inbox": {
     "clear": "Nothing needs you right now.",
+    "activeClear": "Nothing pending or running",
+    "kindFilterLabel": "Request kind",
     "filterNone": "No waiting requests in this category.",
     "subBoth": "{{waiting}} waiting · {{ready}} ready to deliver",
     "subWaiting_one": "{{count}} item needs you",
@@ -164,6 +186,6 @@
   },
   "empty": {
     "title": "All quiet",
-    "text": "Tasks and sessions show here while they run, wait on background tasks, need you, stop, or finish with something you have not seen."
+    "text": "Pending and running work stays pinned at the top, with your recent sessions right below."
   }
 }

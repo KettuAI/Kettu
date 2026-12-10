@@ -19,8 +19,8 @@ import { countByState, STATES, type OverviewRow, type OverviewState } from './mo
 import { TimelineRow, TimelineTable } from './timeline-view'
 import {
   useOverviewBadge,
+  useOverviewData,
   useOverviewPrefs,
-  useOverviewRows,
   useOverviewUiStore,
   useTaskViews,
   type GroupBy,
@@ -34,7 +34,10 @@ const VIEWS: readonly OverviewView[] = ['inbox', 'flow', 'timeline']
 export default function OverviewPage() {
   const { t } = useTranslation('overview')
   const loaded = useSessionsStore((s) => s.loaded)
-  const rows = useOverviewRows()
+  const recentLimit = useOverviewUiStore((s) => s.recentLimit)
+  const showMoreRecent = useOverviewUiStore((s) => s.showMoreRecent)
+  const { activeRows, recentRows, recentTotal, recentHasMore, allRows } =
+    useOverviewData(recentLimit)
   const badge = useOverviewBadge()
   const [prefs, setPrefs] = useOverviewPrefs()
   const filter = useOverviewUiStore((s) => s.filter)
@@ -42,11 +45,15 @@ export default function OverviewPage() {
   const resetSeq = useViewStore((s) => s.sidebarResetSeq.overview)
   const scroller = useRef<HTMLDivElement>(null)
   const prevResetSeqRef = useRef(resetSeq)
-  useTaskViews(rows)
-  const counts = countByState(rows)
-  const shown = filter === 'all' ? rows : rows.filter((row) => row.state === filter)
+  useTaskViews(allRows)
+  const counts: Record<OverviewState, number> = {
+    ...countByState(activeRows),
+    recent: recentTotal,
+  }
+  const totalCount = activeRows.length + recentTotal
+  const shown = filter === 'all' ? allRows : allRows.filter((row) => row.state === filter)
   const table = prefs.view !== 'inbox'
-  const hasContent = rows.length > 0 || badge.waiting > 0
+  const hasContent = activeRows.length > 0 || badge.waiting > 0 || recentTotal > 0
   const subtitle =
     prefs.view === 'inbox'
       ? badge.waiting > 0 && badge.ready > 0
@@ -55,8 +62,16 @@ export default function OverviewPage() {
           ? t('inbox.subWaiting', { count: badge.waiting })
           : badge.ready > 0
             ? t('inbox.subReady', { count: badge.ready })
-            : t('description', { count: rows.length })
-      : t('description', { count: rows.length })
+            : activeRows.length > 0
+              ? t('description', { count: activeRows.length })
+              : recentTotal > 0
+                ? t('subtitleRecent', { count: recentTotal })
+                : t('description', { count: 0 })
+      : activeRows.length > 0
+        ? t('description', { count: activeRows.length })
+        : recentTotal > 0
+          ? t('subtitleRecent', { count: recentTotal })
+          : t('description', { count: 0 })
 
   // 从其他会话或页面切回概览页时恢复滚动位置。
   useLayoutEffect(() => {
@@ -148,25 +163,38 @@ export default function OverviewPage() {
                   data-state="all"
                   onClick={() => setFilter('all')}
                 >
-                  <b>{rows.length}</b>
+                  <b>{totalCount}</b>
                   <span>{t('filter.all')}</span>
                 </button>
               </div>
             )}
             {prefs.view === 'inbox' ? (
-              <InboxView rows={rows} />
+              <InboxView
+                rows={activeRows}
+                recentRows={recentRows}
+                recentTotal={recentTotal}
+                recentHasMore={recentHasMore}
+                onShowMoreRecent={showMoreRecent}
+              />
             ) : prefs.view === 'flow' ? (
               <FlowTable>
-                <Groups rows={shown} by={prefs.groupBy}>
+                <Groups rows={shown} by={prefs.groupBy} recentTotal={recentTotal}>
                   {(row, project) => <FlowRow key={row.key} row={row} project={project} />}
                 </Groups>
               </FlowTable>
             ) : (
               <TimelineTable>
-                <Groups rows={shown} by="state">
+                <Groups rows={shown} by="state" recentTotal={recentTotal}>
                   {(row, project) => <TimelineRow key={row.key} row={row} project={project} />}
                 </Groups>
               </TimelineTable>
+            )}
+            {table && recentHasMore && (filter === 'all' || filter === 'recent') && (
+              <div className="k-ov-table-more">
+                <button type="button" className="k-ov-load-more" onClick={showMoreRecent}>
+                  {t('recent.showMore', { count: recentTotal - recentRows.length })}
+                </button>
+              </div>
             )}
             {table && shown.length === 0 && <p className="k-ov-clear">{t('filter.none')}</p>}
           </>
@@ -180,10 +208,12 @@ export default function OverviewPage() {
 function Groups({
   rows,
   by,
+  recentTotal,
   children,
 }: {
   rows: OverviewRow[]
   by: GroupBy
+  recentTotal?: number
   children: (row: OverviewRow, project: boolean) => ReactNode
 }) {
   const { t } = useTranslation('overview')
@@ -193,12 +223,13 @@ function Groups({
     return STATES.map((state) => {
       const list = rows.filter((row) => row.state === state)
       if (list.length === 0) return null
+      const headingCount = state === 'recent' ? (recentTotal ?? list.length) : list.length
       return (
         <section key={state} aria-label={t(`states.${state}`)}>
           <h2 className="k-ov-gh" data-state={state}>
             <i />
             <b>{t(`states.${state}`)}</b>
-            <span>{list.length}</span>
+            <span>{headingCount}</span>
             <small>{t(`stateNotes.${state}`)}</small>
           </h2>
           {list.map((row) => children(row, true))}
