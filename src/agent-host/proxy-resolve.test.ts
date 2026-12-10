@@ -14,6 +14,7 @@ import {
   redactCredentialsInText,
   redactProxyUrl,
   resolveProxyForUrl,
+  resolveProxyFromEnv,
 } from './proxy-resolve'
 
 function der(tag: number, ...parts: Buffer[]): Buffer {
@@ -254,6 +255,25 @@ describe('resolveProxyForUrl precedence', () => {
     expect(
       await resolveProxyForUrl(new URL('http://127.0.0.1:8080/'), {}, 'win32', systemResolver),
     ).toEqual({ url: null, source: 'direct' })
+    expect(systemResolver).toHaveBeenCalledTimes(1)
+  })
+
+  it('treats an undefined env as empty without throwing on NO_PROXY lookup', async () => {
+    const systemResolver = vi.fn(async () => 'PROXY 127.0.0.1:7890; DIRECT')
+    const target = new URL('https://lookaside.facebook.com/lookaside/muse/download/')
+
+    expect(resolveProxyFromEnv(target, undefined, 'linux')).toEqual({
+      resolved: { url: null, source: 'direct' },
+      bypassedByNoProxy: false,
+    })
+    expect(await resolveProxyForUrl(target, undefined, 'linux')).toEqual({
+      url: null,
+      source: 'direct',
+    })
+    expect(await resolveProxyForUrl(target, undefined, 'linux', systemResolver)).toEqual({
+      url: 'http://127.0.0.1:7890',
+      source: 'system',
+    })
     expect(systemResolver).toHaveBeenCalledTimes(1)
   })
 })
