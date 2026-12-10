@@ -274,6 +274,7 @@ export interface SettingsFile {
     zoom: ZoomLevel // Chromium's page zoom of the whole window
     alwaysOnTop: boolean // 主窗口是否始终置顶于其他应用窗口之上
     sidebarHover: boolean // pointing at the toggle of a collapsed sidebar shows it over the page
+    sidebarAutoFollow: boolean // reveal and scroll to the active session in the sidebar on navigation
     closeSidePanelWithLastTab: boolean // closing the last tab in the side panel collapses it instead of showing the panel list
     sidebarOrder: SidebarPage[] // every page once, as the sidebar lists them; replaced whole
     sidebarHidden: SidebarPage[] // pages the sidebar leaves out; replaced whole
@@ -931,6 +932,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     zoom: 1,
     alwaysOnTop: false,
     sidebarHover: true,
+    sidebarAutoFollow: true,
     closeSidePanelWithLastTab: false,
     sidebarOrder: [...SIDEBAR_PAGES],
     sidebarHidden: [],

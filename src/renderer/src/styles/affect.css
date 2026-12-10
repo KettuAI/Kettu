@@ -1453,11 +1453,77 @@ button.kettu-host-sub__btn:hover {
   flex: none;
   margin: -4px -2px -4px 0;
 }
+.kettu-locate-session {
+  flex: none;
+  margin: -4px 0;
+  color: var(--faint);
+  transition:
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease,
+    opacity var(--duration-fast) ease;
+}
+.kettu-projects-label:is(:hover, :has(:focus-visible), [data-menu])
+  .kettu-locate-session:not([data-disabled]),
+.kettu-host-sub__head:is(:hover, :has(:focus-visible), [data-menu])
+  .kettu-locate-session--nested:not([data-disabled]) {
+  color: var(--muted);
+}
+.kettu-locate-session:not([data-disabled]):hover {
+  color: var(--ink);
+}
+.kettu-locate-session[data-disabled] {
+  opacity: 0.42;
+  cursor: default;
+}
+.kettu-locate-session[data-disabled]:hover {
+  background: transparent;
+  color: var(--faint);
+}
+/* Subtle compositor-only highlight pulse when revealing or locating a session row. */
+.ui-as-chat-row__link[data-reveal-pulse] {
+  position: relative;
+}
+.ui-as-chat-row__link[data-reveal-pulse]::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background: var(--shell-accent-soft);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--shell-accent) 42%, transparent);
+  opacity: 0;
+  animation: kettu-reveal-pulse 950ms var(--ease-out-quint) both;
+}
+@keyframes kettu-reveal-pulse {
+  0% {
+    opacity: 0;
+  }
+  18% {
+    opacity: 1;
+  }
+  42% {
+    opacity: 0.9;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ui-as-chat-row__link[data-reveal-pulse]::after {
+    animation: none;
+    opacity: 0.85;
+  }
+}
+:root[data-reduce-motion='always'] .ui-as-chat-row__link[data-reveal-pulse]::after {
+  animation: none;
+  opacity: 0.85;
+}
 .kettu-host-head > .kettu-add-project {
   margin-right: 4px;
 }
 /* 折叠侧边栏窄轨下隐藏标题行附加操作与展开子列表。 */
 .ui-as-app[data-collapsed] .kettu-add-project,
+.ui-as-app[data-collapsed] .kettu-locate-session,
 .ui-as-app[data-collapsed] .kettu-projects-sort,
 .ui-as-app[data-collapsed] .kettu-bot-size-tool,
 .ui-as-app[data-collapsed] .kettu-bot-section-running,

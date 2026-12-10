@@ -659,6 +659,7 @@ const SECTION_FIELDS = {
     zoom: oneOf(...ZOOM_LEVELS),
     alwaysOnTop: isBoolean,
     sidebarHover: isBoolean,
+    sidebarAutoFollow: isBoolean,
     closeSidePanelWithLastTab: isBoolean,
     sidebarOrder: isSidebarOrder,
     sidebarHidden: isSidebarPages,

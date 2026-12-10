@@ -204,6 +204,7 @@ import {
   RunningSend,
   SendKey,
   ShellPicker,
+  SidebarAutoFollow,
   SidebarHover,
   TerminalCtrlCopyPaste,
   WebLinkPreviews,
@@ -711,6 +712,12 @@ export function useAppearanceSection(): SectionDef {
         setting: 'appearance.sidebar-hover',
         group: sidebar,
         render: () => <SidebarHover label={t('appearance.sidebarHover.name')} />,
+      },
+      {
+        id: 'sidebar-auto-follow',
+        setting: 'appearance.sidebar-auto-follow',
+        group: sidebar,
+        render: () => <SidebarAutoFollow label={t('appearance.sidebarAutoFollow.name')} />,
       },
       {
         id: 'close-side-panel-with-last-tab',

@@ -1,8 +1,9 @@
 import { isProjectPinned } from '@shared/session-pin'
+import { SIDEBAR_ROWS_SHOWN } from '@shared/sidebar-reveal'
 import type { SessionNode, SidebarRow } from '@renderer/stores/sessions'
 
 /** How many of a project's sessions show before "Show N more". */
-export const ROWS_SHOWN = 5
+export const ROWS_SHOWN = SIDEBAR_ROWS_SHOWN
 
 /**
  * A group's rows: the first few, and past them any that must stay in sight, such as one waiting

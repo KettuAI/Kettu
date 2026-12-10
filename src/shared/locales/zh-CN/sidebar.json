@@ -18,6 +18,15 @@
     "emptyInline": "· 暂无",
     "openShort": "打开",
     "openProject": "打开项目…",
+    "locateSession": "定位当前会话",
+    "locateSessionUnavailable": {
+      "noSession": "当前没有可定位的会话",
+      "archived": "当前会话已归档",
+      "archivedProject": "当前会话所属项目已归档",
+      "hostFiltered": "当前会话位于当前主机筛选范围之外",
+      "unlisted": "当前会话未在侧边栏项目列表中显示",
+      "notFound": "未在侧边栏中找到当前会话"
+    },
     "resize": "调整侧边栏宽度",
     "openSidebar": "打开侧边栏",
     "hidePage": "从侧边栏隐藏",
