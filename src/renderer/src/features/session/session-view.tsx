@@ -10,6 +10,7 @@ import {
 } from 'react'
 import { AnimatePresence } from 'motion/react'
 import { useTranslation } from 'react-i18next'
+import { useShallow } from 'zustand/react/shallow'
 import { isActivelyRunning, type SessionSummary } from '@shared/agent-host'
 import { isBotWorkSession } from '@shared/bots'
 import { isWorktreeUnreadable } from '@shared/git'
@@ -18,7 +19,8 @@ import { retrySession } from '@renderer/app/actions'
 import { onAppEvent } from '@renderer/app/events'
 import { SurfaceLight } from '@renderer/components/control/surface-light'
 import { useToastFloor } from '@renderer/components/ui/toast'
-import { ProjectPathContext } from '@renderer/features/files/file-refs'
+import { ProjectPathContext, WorkspaceFoldersContext } from '@renderer/features/files/file-refs'
+import { resolveWorkspaceRoots } from '@renderer/features/files/multi-root'
 import { harnessAtFault } from '@renderer/features/agents/problem-fix'
 import { openHostSettings } from '@renderer/features/settings/host-sections'
 import { FloatingBoardRail } from '@renderer/features/board/board-pane'
@@ -49,7 +51,7 @@ import { isMac, isWeb } from '@renderer/lib/platform'
 import { usesModelProviders } from '@renderer/features/agents/readiness'
 import { useMissingCopy } from '@renderer/features/settings/harness-install'
 import { agentName, agentsOn, isAgentRemoved, useAgentsStore } from '@renderer/stores/agents'
-import { ensureFiles, ensureFreshFiles } from '@renderer/stores/files'
+import { ensureFiles, ensureFreshFiles, keepFilesFresh, refreshFiles } from '@renderer/stores/files'
 import { isAway, useOtherHost } from '@renderer/stores/hosts'
 import {
   findProjectForSession,
@@ -207,6 +209,13 @@ function SessionBody({
   }, [sessionId])
 
   const folder = sessionFolder(summary)
+  const workspaceFolders = useProjectsStore(
+    useShallow((s) => {
+      const roots = resolveWorkspaceRoots(folder, s.projects).map((root) => root.path)
+      return roots[0] === folder ? roots : [folder, ...roots.filter((root) => root !== folder)]
+    }),
+  )
+  const workspaceRootsKey = workspaceFolders.join('\0')
 
   const [actionError, setActionError] = useState<string | null>(null)
   const gutter = useScrollbarGutter()
@@ -217,12 +226,27 @@ function SessionBody({
     status === 'running' &&
     (session ? session.waitingBackground === true : summary.phase === 'waiting_background')
   const running = (status === 'running' && !waitingBackground) || status === 'awaiting_permission'
-  // File references in replies link to the project's files once their list is known: read when
-  // the session shows, and again after a turn that changed the files.
+  // Keep every active workspace root's file index fresh while this session is shown, even when
+  // the Files pane is closed, so newly generated reply file links resolve and expose context menus.
   useEffect(() => {
-    if (running) ensureFiles(folder)
-    else ensureFreshFiles(folder)
-  }, [folder, running])
+    const roots = workspaceRootsKey.split('\0').filter(Boolean)
+    const stops = roots.map((root) => keepFilesFresh(root))
+    return () => {
+      for (const stop of stops) stop()
+    }
+  }, [workspaceRootsKey])
+
+  const wasRunningRef = useRef(false)
+  useEffect(() => {
+    const roots = workspaceRootsKey.split('\0').filter(Boolean)
+    const turnEnded = wasRunningRef.current && !running
+    wasRunningRef.current = running
+    for (const root of roots) {
+      if (running) ensureFiles(root)
+      else if (turnEnded) refreshFiles(root)
+      else ensureFreshFiles(root)
+    }
+  }, [workspaceRootsKey, running])
   const fail = useCallback((e: unknown) => setActionError(errorMessage(e)), [])
   // Settings › Agents of the host the agent is on.
   const openAgents = (agentId: AgentId | null) => {
@@ -882,21 +906,27 @@ function SessionBody({
         >
           <div className="ks-session-stage__main flex min-h-0 min-w-0 flex-1 flex-col">
             <ProjectPathContext value={folder}>
-              {/* The drop zone covers the thread and leaves the composer in view. */}
-              <div
-                className="ks-session-stage__body relative flex min-h-0 flex-1 flex-col"
-                data-thread-body={sessionId}
-              >
-                {summary.task && <StepSentBack summary={summary} />}
-                {!archived && !away && !sessionIsArchived && !archivedProject && (
-                  <ProjectConfigSkippedBanner
-                    sessionId={sessionId}
-                    skipped={session?.projectConfigSkipped}
+              <WorkspaceFoldersContext value={workspaceFolders}>
+                {/* The drop zone covers the thread and leaves the composer in view. */}
+                <div
+                  className="ks-session-stage__body relative flex min-h-0 flex-1 flex-col"
+                  data-thread-body={sessionId}
+                >
+                  {summary.task && <StepSentBack summary={summary} />}
+                  {!archived && !away && !sessionIsArchived && !archivedProject && (
+                    <ProjectConfigSkippedBanner
+                      sessionId={sessionId}
+                      skipped={session?.projectConfigSkipped}
+                    />
+                  )}
+                  {body}
+                  <DropOverlay
+                    shown={drop.over}
+                    starting={status === 'starting'}
+                    agentName={name}
                   />
-                )}
-                {body}
-                <DropOverlay shown={drop.over} starting={status === 'starting'} agentName={name} />
-              </div>
+                </div>
+              </WorkspaceFoldersContext>
             </ProjectPathContext>
             {/* Leaves the width the column's scrollbar and floating rail take, so the composer centres on the thread. */}
             <div

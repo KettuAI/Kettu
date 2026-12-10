@@ -20,7 +20,8 @@ import type { FilePreviewSource } from '@renderer/features/files/file-hover-cach
 import { parseLineRangeText, shouldReadAsText } from '@renderer/features/files/file-hover-model'
 import { FileHoverPreview } from '@renderer/features/files/file-hover-preview'
 import { relativeToRoot } from '@renderer/features/files/file-location'
-import { ProjectPathContext } from '@renderer/features/files/file-refs'
+import { AgentFileLink, FileLink } from '@renderer/features/files/file-link'
+import { ProjectPathContext, useAgentFileRef, useFileRef } from '@renderer/features/files/file-refs'
 import { ReferenceHoverCard } from '@renderer/features/git/gh-reference'
 import { useProjectRepository } from '@renderer/features/git/gh-reference-data'
 import { host } from '@renderer/lib/host'
@@ -738,6 +739,11 @@ export function RefChip({
   contentRef: Exclude<ContentRef, { kind: 'image' | 'audio' | 'video' | 'plugin' }>
 }) {
   const link = contentRef.kind === 'link'
+  const uri = link ? contentRef.uri : null
+  const file = useFileRef(uri, true)
+  const own = useAgentFileRef(uri)
+  if (file) return <FileLink file={file} />
+  if (own) return <AgentFileLink file={own} />
   const label =
     contentRef.kind === 'link'
       ? contentRef.name || basename(contentRef.uri)

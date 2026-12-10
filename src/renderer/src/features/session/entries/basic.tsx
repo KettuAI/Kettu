@@ -278,30 +278,32 @@ export const AgentEntry = memo(function AgentEntry({ sessionId, entryId }: Entry
         </SessionIdContext>
       </AIAnswer>
       {entry.attachments.length > 0 && (
-        <div className="mt-2 flex flex-wrap items-start gap-1.5">
-          {entry.attachments.map((ref, i) =>
-            ref.kind === 'image' ? (
-              <CarriedImage
-                key={i}
-                sessionId={sessionId}
-                entryId={entryId}
-                index={i}
-                image={ref}
-                className="max-h-72 max-w-full rounded-lg shadow-card"
-              />
-            ) : ref.kind === 'audio' || ref.kind === 'video' ? (
-              <CarriedMedia
-                key={i}
-                sessionId={sessionId}
-                entryId={entryId}
-                index={i}
-                carried={ref}
-              />
-            ) : ref.kind === 'plugin' ? null : (
-              <RefChip key={i} contentRef={ref} />
-            ),
-          )}
-        </div>
+        <SessionIdContext value={sessionId}>
+          <div className="mt-2 flex flex-wrap items-start gap-1.5">
+            {entry.attachments.map((ref, i) =>
+              ref.kind === 'image' ? (
+                <CarriedImage
+                  key={i}
+                  sessionId={sessionId}
+                  entryId={entryId}
+                  index={i}
+                  image={ref}
+                  className="max-h-72 max-w-full rounded-lg shadow-card"
+                />
+              ) : ref.kind === 'audio' || ref.kind === 'video' ? (
+                <CarriedMedia
+                  key={i}
+                  sessionId={sessionId}
+                  entryId={entryId}
+                  index={i}
+                  carried={ref}
+                />
+              ) : ref.kind === 'plugin' ? null : (
+                <RefChip key={i} contentRef={ref} />
+              ),
+            )}
+          </div>
+        </SessionIdContext>
       )}
     </div>
   )
