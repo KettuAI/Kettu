@@ -2224,6 +2224,7 @@ async function start(): Promise<void> {
       pinnedModels: true,
       drives: true,
       mkdir: true,
+      folderAttachments: true,
       computerUse: true,
       diagnostics: true,
       artifactRecords: [...ARTIFACT_RECORDS],

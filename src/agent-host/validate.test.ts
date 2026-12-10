@@ -1724,6 +1724,39 @@ describe('attachments', () => {
     rejects(() => posix['attachments.add']({ source: { projectPath: '/work/app' }, thumb: null }))
   })
 
+  it('takes a host folder attachment only as an absolute path matching the host platform', () => {
+    expect(
+      posix['attachments.add']({
+        source: { folderPath: '/data/shared', path: '/etc/passwd' },
+        thumb: null,
+      }),
+    ).toEqual({ source: { folderPath: '/data/shared' }, thumb: null })
+    expect(
+      windows['attachments.add']({ source: { folderPath: 'D:\\Datasets\\exp1' }, thumb: null }),
+    ).toEqual({ source: { folderPath: 'D:\\Datasets\\exp1' }, thumb: null })
+    expect(
+      windows['attachments.add']({
+        source: { folderPath: '\\\\server\\share\\data' },
+        thumb: null,
+      }),
+    ).toEqual({ source: { folderPath: '\\\\server\\share\\data' }, thumb: null })
+
+    // Reject relative paths, home shorthand, NUL bytes, and wrong-platform paths.
+    rejects(() => posix['attachments.add']({ source: { folderPath: 'data/shared' }, thumb: null }))
+    rejects(() => posix['attachments.add']({ source: { folderPath: '../secret' }, thumb: null }))
+    rejects(() => posix['attachments.add']({ source: { folderPath: '~/data' }, thumb: null }))
+    rejects(() => posix['attachments.add']({ source: { folderPath: '/data/\0bad' }, thumb: null }))
+    rejects(() =>
+      posix['attachments.add']({ source: { folderPath: 'C:\\Users\\dev' }, thumb: null }),
+    )
+    rejects(() =>
+      windows['attachments.add']({ source: { folderPath: '/Users/dev/Desktop' }, thumb: null }),
+    )
+    rejects(() =>
+      windows['attachments.add']({ source: { folderPath: '\\Users\\dev' }, thumb: null }),
+    )
+  })
+
   it('checks what attachments.update is handed', () => {
     const bytes = new Uint8Array([1, 2, 3]).buffer
     const thumb = 'data:image/webp;base64,AAAA'

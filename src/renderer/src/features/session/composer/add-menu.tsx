@@ -16,8 +16,10 @@ import type { ComposerAddSection } from '@renderer/components/affect/chat-compos
 import { formatShortcut, isWeb } from '@renderer/lib/platform'
 import { useFormattedShortcut } from '@renderer/lib/shortcuts'
 import { useBrowserStore } from '@renderer/stores/browser'
+import { isHostOnline, useOtherHost } from '@renderer/stores/hosts'
 import { PROMPT_STASH_SHORTCUT } from '@renderer/stores/prompt-stash'
 import { newSessionPanel, shownSidePane, useViewStore } from '@renderer/stores/view'
+import { useWebHostStore } from '@renderer/stores/web-host'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { usePhoneWindow } from '@renderer/features/shell/narrow'
 import { insertSign } from './mentions'
@@ -61,7 +63,28 @@ export function useAddMenu({
   const { t } = useTranslation('composer')
   const sideChatShortcut = useFormattedShortcut('sideChat')
   const phone = usePhoneWindow()
-  const { disabled, full, remote, source, editor, update, sessionId, projectPath, noProject } = box
+  const {
+    disabled,
+    full,
+    hostId,
+    remote,
+    source,
+    editor,
+    update,
+    sessionId,
+    projectPath,
+    noProject,
+  } = box
+  const isRemoteFolderTarget = isWeb || remote
+  const otherHost = useOtherHost(hostId)
+  const webHost = useWebHostStore((s) => s.host)
+  const webFolderAttachments = useWebHostStore((s) => s.info?.folderAttachments)
+  const targetHost = hostId !== null ? otherHost : isWeb ? webHost : null
+  const targetHostName = targetHost?.name?.trim() || ''
+  const targetConnection = targetHost?.connection ?? null
+  const targetOnline = isRemoteFolderTarget ? isHostOnline(targetConnection) : true
+  const targetConnecting = targetConnection?.state === 'connecting'
+  const webFolderSupported = !isWeb || webFolderAttachments !== false
   const browserPanel =
     sessionId ?? (!noProject && projectPath ? newSessionPanel(projectPath) : null)
   const hasPage = useBrowserStore((s) => {
@@ -74,6 +97,23 @@ export function useAddMenu({
     (s) => browserPanel !== null && shownSidePane(s, browserPanel) === 'browser',
   )
   const atMost = full ? t('attachments.atMost') : undefined
+  const folderLabel = isRemoteFolderTarget
+    ? targetHostName
+      ? t('attachments.addFolderFromHost', { host: targetHostName })
+      : t('attachments.addRemoteFolder')
+    : t('attachments.addFolder')
+  const folderReason = isRemoteFolderTarget
+    ? !targetOnline
+      ? targetConnecting
+        ? t('attachments.remoteHostConnecting')
+        : t('attachments.remoteHostOffline')
+      : !webFolderSupported
+        ? targetHostName
+          ? t('attachments.updateHostForFolder', { host: targetHostName })
+          : t('attachments.updateRemoteHostForFolder')
+        : atMost
+    : atMost
+  const folderDisabled = isRemoteFolderTarget ? !targetOnline || !webFolderSupported || full : full
   const shot = full
     ? t('attachments.atMost')
     : !hasPage
@@ -92,18 +132,13 @@ export function useAddMenu({
           description: atMost,
           disabled: full,
         },
-        // A folder here, or a browser's, means nothing on the host.
-        ...(!isWeb && !remote
-          ? [
-              {
-                id: 'folder',
-                label: t('attachments.addFolder'),
-                icon: <Glyph icon={FolderAddIcon} />,
-                description: atMost,
-                disabled: full,
-              },
-            ]
-          : []),
+        {
+          id: 'folder',
+          label: folderLabel,
+          icon: <Glyph icon={FolderAddIcon} />,
+          description: folderReason,
+          disabled: folderDisabled,
+        },
         {
           id: 'artifact',
           label: t('attachments.attachArtifact'),

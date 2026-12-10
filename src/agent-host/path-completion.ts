@@ -37,9 +37,24 @@ export function isCompletablePath(value: string, platform: Platform): boolean {
   return isAbsolutePath(value, platform) || isHomePath(value, platform)
 }
 
-async function kindOf(file: string): Promise<Kind | null> {
+export interface CompletePathDeps {
+  readdir?: (folder: string) => Promise<
+    Array<{
+      name: string
+      isDirectory(): boolean
+      isFile(): boolean
+      isSymbolicLink(): boolean
+    }>
+  >
+  stat?: (file: string) => Promise<{ isDirectory(): boolean; isFile(): boolean }>
+}
+
+async function kindOf(
+  file: string,
+  statFn: (target: string) => Promise<{ isDirectory(): boolean; isFile(): boolean }> = stat,
+): Promise<Kind | null> {
   try {
-    const info = await stat(file)
+    const info = await statFn(file)
     if (info.isDirectory()) return 'folder'
     return info.isFile() ? 'file' : null
   } catch {
@@ -52,8 +67,11 @@ export async function completePath(
   typed: string,
   platform: Platform,
   home: string,
+  deps: CompletePathDeps = {},
 ): Promise<PathCompletion> {
   const p = api(platform)
+  const readdirFn = deps.readdir ?? ((dir: string) => readdir(dir, { withFileTypes: true }))
+  const statFn = deps.stat ?? stat
   const written = isHomePath(typed, platform) ? home + typed.slice(1) : typed
   const separators = platform === 'win32' ? /[\\/]/ : /\//
   let cut = written.length
@@ -63,7 +81,21 @@ export async function completePath(
   const fold = (name: string): string => (platform === 'win32' ? name.toLowerCase() : name)
   const wanted = fold(start)
 
-  const found = await readdir(folder, { withFileTypes: true }).catch(() => [])
+  let found: Array<{
+    name: string
+    isDirectory(): boolean
+    isFile(): boolean
+    isSymbolicLink(): boolean
+  }> = []
+  let readError: PathCompletion['error']
+  try {
+    found = await readdirFn(folder)
+  } catch (error) {
+    const code = fsErrorCode(error)
+    if (code === 'EACCES' || code === 'EPERM') readError = 'denied'
+    else if (code === 'ENOENT' || code === 'ENOTDIR') readError = 'missing'
+    else readError = 'unreadable'
+  }
   const matching = found.filter(
     ({ name }) => fold(name).startsWith(wanted) && (start.startsWith('.') || !name.startsWith('.')),
   )
@@ -75,7 +107,7 @@ export async function completePath(
         : entry.isFile()
           ? 'file'
           : entry.isSymbolicLink()
-            ? await kindOf(p.join(folder, entry.name))
+            ? await kindOf(p.join(folder, entry.name), statFn)
             : null
       return kind ? { name: entry.name, kind } : null
     }),
@@ -90,7 +122,7 @@ export async function completePath(
     isExecutableFile(p.join(folder, name), platform)
   // A repository's `.git` is a folder, or a file in a worktree or a submodule.
   const repo = async (name: string): Promise<boolean> =>
-    (await kindOf(p.join(folder, name, '.git'))) !== null
+    (await kindOf(p.join(folder, name, '.git'), statFn)) !== null
   const entries = await Promise.all(
     listed.map(async ({ name, kind }) =>
       kind === 'folder'
@@ -99,14 +131,14 @@ export async function completePath(
     ),
   )
 
-  const exactKind = await kindOf(p.resolve(written))
+  const exactKind = await kindOf(p.resolve(written), statFn)
   const exact = exactKind
     ? {
         kind: exactKind,
         executable: exactKind === 'file' && (await isExecutableFile(p.resolve(written), platform)),
       }
     : null
-  return { folder, entries, exact }
+  return { folder, entries, exact, ...(readError ? { error: readError } : {}) }
 }
 
 /**

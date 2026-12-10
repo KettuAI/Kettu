@@ -2006,7 +2006,9 @@
   },
   "attachment": {
     "notText": "{{name}} 不是 UTF-8 文本",
-    "grantExpired": "Kettu 已经不能读取这个文件了，请重新添加。"
+    "grantExpired": "Kettu 已经不能读取这个文件了，请重新添加。",
+    "folderMissing": "找不到文件夹 {{name}}。",
+    "notFolder": "{{name}} 不是文件夹。"
   },
   "light": {
     "noModel": "它已不再提供模型 {{model}}",

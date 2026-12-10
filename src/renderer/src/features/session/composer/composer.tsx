@@ -1329,6 +1329,7 @@ export function Composer({
         state?.popoverOpen ||
         box.artifactPickerOpen ||
         box.delegatePickerOpen ||
+        box.remoteFolderPickerOpen ||
         choosingAgent ||
         modelMenuOpen ||
         crossHostOpen,

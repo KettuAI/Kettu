@@ -9318,7 +9318,9 @@ export class AgentHost {
               const found = await this.files.locate(root, source.path)
               return this.attachments.addPath(found.path, found.kind, thumb)
             })
-          : this.attachments.add(source, thumb),
+          : 'folderPath' in source
+            ? this.attachments.addFolder(source.folderPath, this.options.platform)
+            : this.attachments.add(source, thumb),
       'attachments.read': ({ id }) => this.attachments.read(id),
       'attachments.update': ({ id, thumb, scaled }) => this.attachments.update(id, thumb, scaled),
       'attachments.remove': ({ id }) => this.attachments.remove(id),

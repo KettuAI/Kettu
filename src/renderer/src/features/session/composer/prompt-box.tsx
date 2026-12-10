@@ -31,15 +31,19 @@ import { Glyph } from '@renderer/features/shell/glyph'
 import { SWARM_ICON } from '@renderer/features/swarm/swarm-icon'
 import { isMultiAgentSlashCommand } from '@renderer/features/swarm/swarm-model'
 import '@renderer/features/swarm/swarm.css'
-import { menuCollisionPadding } from '@renderer/lib/platform'
+import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
+import { isWeb, menuCollisionPadding } from '@renderer/lib/platform'
 import { useFormattedShortcut } from '@renderer/lib/shortcuts'
 import { cn } from '@renderer/lib/utils'
 import { PLUGIN_REF_LIMITS } from '@shared/plugin-refs'
 import type { BotView } from '@shared/bots'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
+import { HostFolderDialog } from '@renderer/features/session/new-session/host-folder-dialog'
+import { parentOf } from '@renderer/features/session/new-session/host-folders'
 import { draftAttachments } from '@renderer/stores/attachments'
 import { sortedBots, useBotsStore } from '@renderer/stores/bots'
 import { rememberReferenceSummary, useGitStore } from '@renderer/stores/git'
+import { useOtherHost } from '@renderer/stores/hosts'
 import {
   collectProjectGitHubRepos,
   findProjectForRepoPath,
@@ -49,11 +53,12 @@ import { useProjectsStore } from '@renderer/stores/projects'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { loadKettuCommands } from '@renderer/stores/kettu-commands'
 import { useOverlayPresence } from '@renderer/stores/overlays'
+import { useWebHostStore } from '@renderer/stores/web-host'
 import { TextDialog, type TextDialogTarget } from '../attachments/text-dialog'
 import { ArtifactPickerPopover, AttachedArtifactChips } from './artifact-picker'
 import { useArtifactDrop } from './artifact-drop'
 import { AttachmentTray } from './attachment-tray'
-import { attachMention, removeAttachment } from './attachments'
+import { attachHostFolder, attachMention, removeAttachment } from './attachments'
 import { BrowserAnnotationChips } from './browser-annotation-chips'
 import { DelegateAgentPickerPopover, DelegateRecipientChip } from './delegate-picker'
 import {
@@ -293,6 +298,19 @@ export function PromptBox({
   const [composition, setComposition] = useState<{ open: boolean } | null>(null)
   const [popover, setPopover] = useState<PopoverView | null>(null)
   const [viewing, setViewing] = useState<TextDialogTarget | null>(null)
+  const otherHost = useOtherHost(hostId)
+  const webHost = useWebHostStore((s) => s.host)
+  const remoteFolderTarget = hostId !== null ? otherHost : isWeb ? webHost : null
+  const remoteHostName = remoteFolderTarget?.name?.trim() || undefined
+  const remoteHostPlatform = remoteFolderTarget?.platform ?? null
+  const initialRemoteFolder = useMemo(() => {
+    if (box.noProject || !remoteHostPlatform) return undefined
+    const candidate = box.artifactProjectPath ?? box.projectPath
+    if (!candidate) return undefined
+    if (hostOfPath(candidate) !== hostId) return undefined
+    const raw = hostPath(candidate)
+    return parentOf(raw, remoteHostPlatform, false) ?? raw
+  }, [box.artifactProjectPath, box.noProject, box.projectPath, hostId, remoteHostPlatform])
   // The highlighted row, for the list `list` names.
   const [highlight, setHighlight] = useState({ list: '', index: 0 })
   const group = useRef<HTMLDivElement>(null)
@@ -1032,7 +1050,12 @@ export function PromptBox({
       text: source.text.length > 0 ? source.text : (editor.current?.text() ?? source.text),
       selection: editor.current?.selection() ?? null,
       disabled,
-      popoverOpen: open || box.artifactPickerOpen || box.delegatePickerOpen || viewing !== null,
+      popoverOpen:
+        open ||
+        box.artifactPickerOpen ||
+        box.delegatePickerOpen ||
+        box.remoteFolderPickerOpen ||
+        viewing !== null,
       composing: composition !== null,
       attachments: draftAttachments(draft),
       hidden: chips.hidden,
@@ -1540,6 +1563,21 @@ export function PromptBox({
           hostId={hostId}
           onSelect={onDelegateSelect}
           onPicked={() => requestAnimationFrame(() => box.focus())}
+        />
+      )}
+      {(hostId !== null || isWeb) && box.remoteFolderPickerMounted && (
+        <HostFolderDialog
+          hostId={hostId}
+          open={box.remoteFolderPickerOpen}
+          onOpenChange={box.setRemoteFolderPickerOpen}
+          pickOnly
+          purpose="attach"
+          initialFolder={initialRemoteFolder}
+          onOpened={async (pickedPath) => {
+            await attachHostFolder(draft, pickedPath, hostId, remoteHostName)
+            box.setRemoteFolderPickerOpen(false)
+            requestAnimationFrame(() => box.focus())
+          }}
         />
       )}
       {chips.overlays}

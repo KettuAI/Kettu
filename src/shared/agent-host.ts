@@ -3178,12 +3178,15 @@ export interface HostContract {
   // A draft's attachment, kept until it is sent or removed; see attachments in the session model.
   // `grantId`: a file or folder main granted for a pick or a drop. `projectPath` and `path`: one
   // an `@` mention named, relative to the project and checked as `files.read` checks a path.
+  // `folderPath`: an existing readable folder on this host, chosen for temporary session-only
+  // attachment from a remote or web composer without changing sidebar project settings.
   'attachments.add': {
     params: {
       source:
         | { bytes: ArrayBuffer; mimeType: string; name: string }
         | { grantId: string }
         | { projectPath: string; path: string }
+        | { folderPath: string }
       thumb: string | null
     }
     result: Attachment

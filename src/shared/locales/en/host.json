@@ -2019,7 +2019,9 @@
   },
   "attachment": {
     "notText": "{{name}} is not UTF-8 text",
-    "grantExpired": "Kettu can no longer read this file. Add it again."
+    "grantExpired": "Kettu can no longer read this file. Add it again.",
+    "folderMissing": "Folder {{name}} does not exist.",
+    "notFolder": "{{name}} is not a folder."
   },
   "light": {
     "noModel": "it no longer offers the model {{model}}",

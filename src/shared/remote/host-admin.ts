@@ -658,6 +658,11 @@ export interface HostInfo extends AppInfo {
   /** Creating a folder on the host with `paths.mkdir`; absent from hosts before it. */
   mkdir?: boolean
   /**
+   * Attaching an existing folder on the host to a session prompt via `attachments.add` with
+   * `{ folderPath }`; absent from hosts before it.
+   */
+  folderAttachments?: boolean
+  /**
    * Reading the host's computer use state (`computer.status` and read-only `computerUse` in
    * `settings.get`), which the desktop app has and the daemon does not; absent from hosts before
    * it.
@@ -1143,6 +1148,12 @@ export interface PathCompletion {
   entries: { name: string; kind: 'folder' | 'file'; executable: boolean; repo?: boolean }[]
   /** Whether the typed path itself exists, and what it is. */
   exact: { kind: 'folder' | 'file'; executable: boolean } | null
+  /**
+   * Why `folder` could not be listed: `'denied'` for permission errors (EACCES/EPERM), `'missing'`
+   * when it does not exist or is not a folder, `'unreadable'` for other fs errors. Absent when
+   * `folder` was listed cleanly or on older hosts.
+   */
+  error?: 'denied' | 'missing' | 'unreadable'
 }
 
 const VIAS: readonly string[] = ['code', 'account', 'ssh', 'reverse']
