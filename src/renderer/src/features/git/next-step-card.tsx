@@ -23,7 +23,13 @@ import {
 } from '@hugeicons/core-free-icons'
 import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
-import type { ChangedFile, GitStatus, GitTools, PullRequest } from '@shared/git'
+import {
+  isMergeRequest,
+  type ChangedFile,
+  type GitStatus,
+  type GitTools,
+  type PullRequest,
+} from '@shared/git'
 import { Button, buttonVariants } from '@renderer/components/ui/button'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
@@ -86,14 +92,16 @@ export function Journey({
   status,
   pr,
   gh,
+  glab = null,
 }: {
   status: GitStatus
   pr: PullRequest | null
   gh: GitTools['gh']['state'] | null
+  glab?: GitTools['gh']['state'] | null
 }) {
   const { t } = useTranslation('git')
   const now = useNow()
-  const steps = journeyOf(status, pr, gh)
+  const steps = journeyOf(status, pr, gh, glab)
   return (
     <ol aria-label={t('journey.title')} className="mt-3.5 -mx-0.5 grid auto-cols-fr grid-flow-col">
       {steps.map((step, i) => {
@@ -222,17 +230,28 @@ const SYNC_KIND: Partial<Record<NextAction, OperationKind>> = {
 }
 
 type BlockedVariant = 'unknownRemote' | 'localUpstream' | 'otherName'
-type PushVariant = 'plain' | 'pr' | 'updatesPr'
+type PushVariant = 'plain' | 'pr' | 'updatesPr' | 'updatesMr'
 type CreatePrVariant = 'ready' | 'noGh' | 'signedOut'
-type WaitingVariant = 'draft' | 'conflicts' | 'checks' | 'review' | 'changes' | 'blocked'
+type WaitingVariant =
+  | 'draft'
+  | 'draftMr'
+  | 'conflicts'
+  | 'checks'
+  | 'review'
+  | 'changes'
+  | 'blocked'
+  | 'blockedMr'
+  | 'openMr'
 
 /** The words for a card: its title, and the line under it. */
 function wordsOf(
   step: NextStep,
   status: GitStatus,
+  pr: PullRequest | null,
   t: TFunction<'git'>,
 ): { title: string; note: string } {
   const v = step.values
+  const mr = pr ? isMergeRequest(pr) : false
   const operation = step.operation ? t(`next.operation.${step.operation}`) : ''
   const variant = step.variant
   switch (step.kind) {
@@ -255,7 +274,7 @@ function wordsOf(
           : ''
       const context =
         v.context === 'checks'
-          ? t('next.commit.checks', { name: v.name })
+          ? t(mr ? 'next.commit.checksMr' : 'next.commit.checks', { name: v.name })
           : v.context === 'unpublished'
             ? t('next.commit.unpublished')
             : ''
@@ -313,11 +332,14 @@ function wordsOf(
     case 'fixChecks':
       return {
         title: t('next.fixChecks.title', { count: v.count as number, name: v.name }),
-        note: t('next.fixChecks.note', { number: v.number }),
+        note: t(mr ? 'next.fixChecks.noteMr' : 'next.fixChecks.note', { number: v.number }),
       }
     case 'waiting':
       return {
-        title: t(`next.waiting.${variant as WaitingVariant}.title`, { base: v.base }),
+        title: t(`next.waiting.${variant as WaitingVariant}.title`, {
+          base: v.base,
+          number: v.number,
+        }),
         note: t(`next.waiting.${variant as WaitingVariant}.note`),
       }
     case 'merge': {
@@ -334,7 +356,10 @@ function wordsOf(
         note: t('next.merged.note', { base: v.base }),
       }
     case 'closed':
-      return { title: t('next.closed.title'), note: t('next.closed.note') }
+      return {
+        title: t(mr ? 'next.closed.titleMr' : 'next.closed.title'),
+        note: t('next.closed.note'),
+      }
     case 'upToDate':
       return {
         title: t('next.upToDate.title'),
@@ -350,10 +375,12 @@ function labelOf(
   button: NextButton,
   step: NextStep,
   status: GitStatus,
+  pr: PullRequest | null,
   copied: boolean,
   t: TFunction<'git'>,
 ): string {
   const v = step.values
+  const mr = pr ? isMergeRequest(pr) : false
   switch (button.action) {
     case 'commit':
       return t('popover.commit')
@@ -387,12 +414,12 @@ function labelOf(
       return t('next.action.handOffFix')
     case 'openPr':
       return step.kind === 'merged'
-        ? t('next.action.viewPr')
+        ? t(mr ? 'next.action.viewMr' : 'next.action.viewPr')
         : step.kind === 'merge'
-          ? t('next.action.openPr')
-          : t('pr.openOnGitHub')
+          ? t(mr ? 'next.action.openMr' : 'next.action.openPr')
+          : t(mr ? 'pr.openOnGitLab' : 'pr.openOnGitHub')
     case 'mergeOnGitHub':
-      return t('next.action.mergeOnGitHub')
+      return t(mr ? 'next.action.mergeOnGitLab' : 'next.action.mergeOnGitHub')
     case 'switchDefault':
       return t('next.action.switchTo', { base: v.base })
   }
@@ -436,7 +463,7 @@ export function NextStepCard({
   // A failure left from before the popover opened was reported then; only a new one shows here.
   const [seen] = useState(failed)
   const [copied, setCopied] = useState(false)
-  const { title, note } = wordsOf(step, status, t)
+  const { title, note } = wordsOf(step, status, pr, t)
   const recent = failed !== null && failed !== seen && !running ? failed : null
 
   const words = {
@@ -552,7 +579,7 @@ export function NextStepCard({
               key={button.action}
               button={button}
               primary={i === 0}
-              label={labelOf(button, step, status, copied, t)}
+              label={labelOf(button, step, status, pr, copied, t)}
               icon={
                 button.action === 'copyContinue' && copied
                   ? Tick02Icon

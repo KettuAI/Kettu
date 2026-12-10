@@ -6,7 +6,7 @@ import {
   Tick02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type { CommitSummary, GitStatus } from '@shared/git'
+import { remoteCommitUrl, remoteHostOf, type CommitSummary, type GitStatus } from '@shared/git'
 import { Button } from '@renderer/components/ui/button'
 import {
   ContextMenu,
@@ -342,7 +342,8 @@ export function CommitRow({
   const open = cards.open.has(commit.oid)
   const toggle = cards.toggle(commit.oid)
   const details = useCommit(status.projectPath, commit.oid, open || pane)
-  const github = status.remote?.github
+  const remoteHost = remoteHostOf(status.remote)
+  const commitUrl = remoteCommitUrl(status.remote, commit.oid)
   const copy = (text: string) => void navigator.clipboard.writeText(text)
   const copyId = (): void => {
     copy(commit.oid)
@@ -452,22 +453,18 @@ export function CommitRow({
             <Glyph icon={Copy01Icon} />
             {t('timeline.copyMessage')}
           </ContextMenuItem>
-          {github && commit.pushed && (
+          {remoteHost && commitUrl && commit.pushed && (
             <>
               <ContextMenuSeparator />
               <ContextMenuItem
-                render={
-                  <a
-                    {...sessionLinkProps(
-                      `https://github.com/${github.owner}/${github.repo}/commit/${commit.oid}`,
-                      sessionId,
-                      { onOpen: onOpened },
-                    )}
-                  />
-                }
+                render={<a {...sessionLinkProps(commitUrl, sessionId, { onOpen: onOpened })} />}
               >
                 <Glyph icon={LinkSquare02Icon} />
-                {t('timeline.openOnGitHub')}
+                {t(
+                  remoteHost.provider === 'gitlab'
+                    ? 'timeline.openOnGitLab'
+                    : 'timeline.openOnGitHub',
+                )}
               </ContextMenuItem>
             </>
           )}

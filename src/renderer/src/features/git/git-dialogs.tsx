@@ -347,9 +347,11 @@ function useRemotes(projectPath: string): { remotes: GitRemote[] | null; error: 
   return state
 }
 
-/** "github.com/owner/repo" for a GitHub remote, else its URL. */
+/** Compact host/path for a GitHub or GitLab remote, else its URL. */
 function remoteWhere(remote: GitRemote): string {
-  return remote.github ? `github.com/${remote.github.owner}/${remote.github.repo}` : remote.url
+  if (remote.github) return `github.com/${remote.github.owner}/${remote.github.repo}`
+  if (remote.gitlab) return `${remote.gitlab.host}/${remote.gitlab.projectPath}`
+  return remote.url
 }
 
 /** Unpushed local tags for `branch` missing from `remote`, fetched on demand for publish. */

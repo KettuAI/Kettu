@@ -9,6 +9,7 @@ import {
   Search01Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { pullRequestNumberPrefix } from '@shared/git'
 import { emitAppEvent } from '@renderer/app/events'
 import { Button } from '@renderer/components/ui/button'
 import { Skeleton } from '@renderer/components/ui/skeleton'
@@ -27,6 +28,7 @@ import {
   cancelProjectDeepScan,
   deepScanProjectRepositories,
   ghStateOf,
+  glabStateOf,
   loadProjectRepositories,
   refreshGitProject,
   rescanProjectRepositories,
@@ -259,7 +261,10 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
 
   const status = activeRepoRoot ? statusMap[activeRepoRoot] : undefined
   const pr = useGitStore((s) => (activeRepoRoot ? (s.currentPr[activeRepoRoot] ?? null) : null))
-  const gh = useGitStore((s) => ghStateOf(s, hostOfPath(activeRepoRoot ?? projectPath)))
+  const hostId = hostOfPath(activeRepoRoot ?? projectPath)
+  const gh = useGitStore((s) => ghStateOf(s, hostId))
+  const glab = useGitStore((s) => glabStateOf(s, hostId, status?.remote?.gitlab))
+  const isGitLab = !status?.remote?.github && !!status?.remote?.gitlab
   const tab = useGitStore((s) => s.paneTab[panel] ?? 'changes')
   const textarea = useRef<HTMLTextAreaElement>(null)
   const [rescanning, setRescanning] = useState(false)
@@ -487,10 +492,11 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
                   {t('pane.tab.commits')}
                 </TabsTrigger>
                 <TabsTrigger value="pr" className="flex-none">
-                  {t('pane.tab.pr')}
+                  {t(isGitLab ? 'pane.tab.mr' : 'pane.tab.pr')}
                   {pr && (
                     <span className={cn(PILL, 'h-4 px-1.25 tabular', BADGE[pr.state])}>
-                      #{pr.number}
+                      {pullRequestNumberPrefix(pr)}
+                      {pr.number}
                     </span>
                   )}
                 </TabsTrigger>
@@ -523,6 +529,7 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
                   status={status}
                   pr={pr}
                   gh={gh}
+                  glab={glab}
                   panel={panel}
                   onHandOff={handOff}
                 />
