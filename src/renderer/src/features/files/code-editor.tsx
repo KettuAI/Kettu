@@ -33,6 +33,7 @@ import {
   fileNameWithLowercaseExtension,
 } from '@shared/code-language'
 import type { FileContent } from '@shared/files'
+import type { MarkdownModeAnchor } from '@shared/markdown-scroll-anchor'
 import { useCodeThemes } from '@renderer/features/session/markdown/code-themes'
 import { useDark } from '@renderer/hooks/use-dark'
 import { i18n } from '@renderer/lib/i18n'
@@ -565,6 +566,9 @@ export default function CodeEditor({
   draftRange = null,
   onGutterSelect,
   onEditorBlur,
+  initialAnchor,
+  onConsumeInitialAnchor,
+  registerAnchorCapture,
 }: {
   projectPath: string
   panel: string
@@ -575,6 +579,11 @@ export default function CodeEditor({
   draftRange?: [number, number] | null
   onGutterSelect?: (range: [number, number], anchor: GutterSelectionAnchor) => void
   onEditorBlur?: () => void
+  /** One-shot source anchor when switching from Markdown Preview into Edit mode (#4758). */
+  initialAnchor?: MarkdownModeAnchor | null
+  onConsumeInitialAnchor?: () => void
+  /** Registers a synchronous editor top-line anchor reader for switching Edit -> Preview (#4758). */
+  registerAnchorCapture?: (capture: (() => MarkdownModeAnchor | null) | null) => void
 }) {
   const box = useRef<HTMLDivElement>(null)
   const view = useRef<EditorView | null>(null)
@@ -690,6 +699,35 @@ export default function CodeEditor({
       view.current = null
     }
   }, [projectPath, panel, file.path, file.resets])
+
+  useEffect(() => {
+    if (!registerAnchorCapture) return
+    registerAnchorCapture(() => {
+      const editor = view.current
+      if (!editor || editor.state.doc.lines === 0) return null
+      const scroller = editor.scrollDOM
+      const maxScroll = Math.max(0, scroller.scrollHeight - scroller.clientHeight)
+      const ratio = maxScroll > 0 ? scroller.scrollTop / maxScroll : 0
+      const block = editor.lineBlockAtHeight(Math.max(0, scroller.scrollTop))
+      const line = editor.state.doc.lineAt(block.from).number
+      return { line, ratio }
+    })
+    return () => registerAnchorCapture(null)
+  }, [registerAnchorCapture])
+
+  // Apply one-shot anchor from Preview -> Edit without mutating document, dirty flag, or undo stack.
+  useEffect(() => {
+    const editor = view.current
+    if (!editor || !initialAnchor || editor.state.doc.lines === 0) return
+    onConsumeInitialAnchor?.()
+    const rawLine = Number.isFinite(initialAnchor.line) ? Math.trunc(initialAnchor.line) : 1
+    const line = Math.min(Math.max(rawLine, 1), editor.state.doc.lines)
+    const at = editor.state.doc.line(line).from
+    editor.dispatch({
+      effects: EditorView.scrollIntoView(at, { y: 'start', yMargin: 8 }),
+      annotations: Transaction.addToHistory.of(false),
+    })
+  }, [initialAnchor, onConsumeInitialAnchor, projectPath, file.path, file.resets])
 
   useEffect(() => {
     let latest = true

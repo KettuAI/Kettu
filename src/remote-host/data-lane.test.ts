@@ -920,3 +920,225 @@ describe('Data Lane 选路优先级、bulk 节点优先、drain 切路与无 bul
     expect(new TextDecoder().decode(await echo)).toBe('regular-fallback-ok')
   })
 })
+
+describe('Data Lane 跨版本不支持 lane.open 快失败与脱敏诊断日志', () => {
+  it('HostDataLane 对跨版本不支持的 lane.open 立即回发 unsupported ACK，记录脱敏日志且不泄露路径，畸形非 lane.open 不乱发 ACK', async () => {
+    vi.useFakeTimers()
+
+    const hostLogs: string[] = []
+    const clientLogs: string[] = []
+    const hostSent: ChannelMessage[] = []
+    const clientSent: unknown[] = []
+    let clientJsonListener: ((value: unknown) => void) | null = null
+    const deliverToClient = (value: unknown): void => {
+      clientJsonListener?.(value)
+    }
+    let rewriteNextOpenService: string | null = null
+
+    let resolveClientClosed!: () => void
+    const clientClosed = new Promise<void>((resolve) => {
+      resolveClientClosed = resolve
+    })
+    let transportClosed = false
+    const closePair = (): void => {
+      if (transportClosed) return
+      transportClosed = true
+      resolveClientClosed()
+      hostLane.end()
+    }
+
+    const hostChannel = {
+      send: async (message: ChannelMessage) => {
+        if (transportClosed) return
+        hostSent.push(message)
+        if (message.kind === 'json') deliverToClient(structuredClone(message.value))
+      },
+    } as unknown as Channel
+    const hostTransport = {
+      buffered: () => 0,
+      drained: () => Promise.resolve(),
+      close: closePair,
+    } as unknown as Transport
+    const clientChannel: DeviceChannel = {
+      handshakeHash: new Uint8Array(32),
+      handshakeMs: 0,
+      onMessage: (listener) => {
+        clientJsonListener = listener
+      },
+      onBytes: () => {},
+      closed: clientClosed,
+      send: async (value) => {
+        if (transportClosed) return
+        let wireValue = value
+        if (
+          rewriteNextOpenService !== null &&
+          typeof value === 'object' &&
+          value !== null &&
+          (value as { type?: unknown }).type === 'lane.open'
+        ) {
+          const service = rewriteNextOpenService
+          rewriteNextOpenService = null
+          wireValue = {
+            ...(value as Record<string, unknown>),
+            target: { kind: 'core', service },
+          }
+        }
+        clientSent.push(wireValue)
+        hostLane.receive({ kind: 'json', value: wireValue })
+      },
+      sendBytes: async () => {},
+      buffered: () => 0,
+      drained: () => Promise.resolve(),
+      close: closePair,
+    }
+
+    const device: PairedDevice = {
+      id: 'dev-compat-1',
+      publicKey: 'pk-compat-1',
+      name: 'Laptop',
+      kind: 'desktop',
+      platform: 'macOS',
+      model: 'MacBook Pro',
+      addedAt: 0,
+      lastConnectedAt: null,
+      account: null,
+    }
+    const welcome: Welcome = {
+      type: 'welcome',
+      protocol: PROTOCOL_VERSION,
+      host: { name: 'BuildBox', platform: process.platform, version: '1.0.0-test' },
+      features: [DATA_LANE_FEATURE],
+      role: 'owner',
+      device: { id: device.id, name: device.name },
+      terminal: false,
+      addresses: [],
+    }
+    const keepalive: KeepaliveTimings = { quietMs: 600_000, answerMs: 60_000 }
+
+    const hostLane = new HostDataLane({
+      device,
+      via: 'direct',
+      version: PROTOCOL_VERSION,
+      channel: hostChannel,
+      transport: hostTransport,
+      router: new DataLaneRouter(),
+      log: (level, message) => hostLogs.push(`${level}: ${message}`),
+      keepalive,
+      onEnded: () => {},
+    })
+    const clientLane = new ClientDataLane({
+      hostId: 'host-compat-1',
+      channel: clientChannel,
+      via: { address: { host: '127.0.0.1', port: 47821 } },
+      welcome,
+      rateLimited: false,
+      rateLimiter: null,
+      log: (level, message) => clientLogs.push(`${level}: ${message}`),
+      keepalive,
+      onEnded: () => {},
+    })
+    cleanups.push(async () => {
+      clientLane.close()
+      hostLane.end()
+    })
+
+    // 1) 新版客户端发起主机不支持的 core service，带敏感文件路径 meta：客户端毫秒级快失败（不触发 15s 超时）
+    rewriteNextOpenService = 'future-transfer'
+    await expect(
+      clientLane.openStream(
+        { kind: 'core', service: 'file-transfer' },
+        { op: 'pull-file', path: '/Users/alice/.ssh/id_rsa', projectPath: '/Users/alice/secret' },
+        { timeoutMs: 15_000 },
+      ),
+    ).rejects.toMatchObject({
+      name: 'PortRequestError',
+      code: 'unsupported',
+      message: expect.stringMatching(
+        /Unsupported data lane service "future-transfer".*update Kettu/i,
+      ),
+    })
+
+    expect(hostSent).toEqual([
+      {
+        kind: 'json',
+        value: {
+          type: 'lane.ack',
+          stream: 1,
+          ok: false,
+          error: {
+            code: 'unsupported',
+            message:
+              'Unsupported data lane service "future-transfer". Please update Kettu on both client and host.',
+          },
+        },
+      },
+    ])
+    expect(hostLogs).toContain(
+      'warn: Rejected unsupported data lane message from device dev-compat-1 (type=lane.open target=core service=future-transfer reason=unsupported_core_service ack=unsupported)',
+    )
+    expect(hostLogs.join('\n')).not.toContain('/Users/alice')
+    expect(hostLogs.join('\n')).not.toContain('id_rsa')
+    expect(hostLogs.join('\n')).not.toContain('pull-file')
+    expect(clientLane.activeStreams).toBe(0)
+    expect(hostLane.activeStreams).toBe(0)
+
+    // 2) 主机收到畸形非 lane.open 与错向 lane.open：绝不回发 ACK，且脱敏记录日志
+    const sentBeforeMalformed = hostSent.length
+    hostLane.receive({
+      kind: 'json',
+      value: { type: 'lane.future', stream: 3, path: '/Users/alice/secret.txt' },
+    })
+    hostLane.receive({
+      kind: 'json',
+      value: {
+        type: 'lane.open',
+        stream: 2,
+        target: { kind: 'core', service: 'future-transfer' },
+        initWindow: 4096,
+      },
+    })
+    expect(hostSent.length).toBe(sentBeforeMalformed)
+    expect(hostLogs).toContain(
+      'warn: Ignored malformed data lane message from device dev-compat-1 (type=lane.future reason=unknown_type)',
+    )
+    expect(hostLogs).toContain(
+      'warn: Ignored malformed data lane message from device dev-compat-1 (type=lane.open target=core service=future-transfer reason=unsupported_core_service)',
+    )
+
+    // 3) 含路径字符的异常 service 在日志与 ACK 中均严格脱敏
+    hostLane.receive({
+      kind: 'json',
+      value: {
+        type: 'lane.open',
+        stream: 3,
+        target: { kind: 'core', service: '/Users/alice/secret.key' },
+        initWindow: 4096,
+      },
+    })
+    expect(hostSent.at(-1)).toEqual({
+      kind: 'json',
+      value: {
+        type: 'lane.ack',
+        stream: 3,
+        ok: false,
+        error: {
+          code: 'unsupported',
+          message: 'Unsupported data lane service. Please update Kettu on both client and host.',
+        },
+      },
+    })
+    expect(hostLogs).toContain(
+      'warn: Rejected unsupported data lane message from device dev-compat-1 (type=lane.open target=core service=<redacted> reason=unsupported_core_service ack=unsupported)',
+    )
+    expect(hostLogs.join('\n')).not.toContain('/Users/alice')
+    expect(hostLogs.join('\n')).not.toContain('secret.key')
+
+    // 4) ClientDataLane 收到畸形消息同样脱敏记日志且不乱发 ACK
+    const clientSentBefore = clientSent.length
+    deliverToClient({ type: '/Users/alice/bad\nline', stream: 2 })
+    expect(clientSent.length).toBe(clientSentBefore)
+    expect(clientLogs).toEqual([
+      'warn: Ignored malformed data lane message from host host-compat-1 (type=<redacted> reason=unknown_type)',
+    ])
+  })
+})

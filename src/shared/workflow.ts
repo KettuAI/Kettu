@@ -521,6 +521,17 @@ export interface TaskNote {
   text: string
 }
 
+/** A distinct historical round session for a workflow step, preserved across retries and reviews. */
+export interface StepRoundSessionRef {
+  roundId: string
+  n: number
+  sessionId: string
+  agentId: AgentId | null
+  hostId?: string | null
+  hostName?: string | null
+  projectPath?: string | null
+}
+
 export interface TaskStepSummary {
   id: string
   name: string
@@ -529,6 +540,8 @@ export interface TaskStepSummary {
   /** The agent of its latest round; null before one, or on a person's step. */
   agentId: AgentId | null
   sessionId: string | null
+  /** Historical distinct round sessions (oldest to latest) so retries/approvals never drop prior sessions. */
+  roundSessions?: StepRoundSessionRef[]
   /** 最新轮次所在的远端主机 ID；本机步骤省略或为 null。 */
   hostId?: string | null
   /** 最新轮次所在的远端主机名；本机步骤省略或为 null。 */

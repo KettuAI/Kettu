@@ -23,6 +23,7 @@ import {
   normalizeToolbarSettings,
   readSidebarOrder,
   readSidebarPages,
+  readUsageIndicators,
   type SettingsFile,
   type SettingsPatch,
 } from '@shared/settings'
@@ -44,7 +45,7 @@ export interface SettingsLink {
 
 type Section = Exclude<
   keyof SettingsFile,
-  'version' | 'agentRegistrationVersion' | 'remoteDirectVersion'
+  'version' | 'agentRegistrationVersion' | 'remoteDirectVersion' | 'startedSessionsLimitsVersion'
 >
 
 /** The keys this browser keeps, by section: every key the host does not take. */
@@ -53,7 +54,8 @@ const CLIENT_KEYS: Partial<Record<Section, readonly string[]>> = Object.fromEntr
     if (
       section === 'version' ||
       section === 'agentRegistrationVersion' ||
-      section === 'remoteDirectVersion'
+      section === 'remoteDirectVersion' ||
+      section === 'startedSessionsLimitsVersion'
     ) {
       return []
     }
@@ -282,6 +284,7 @@ function merge(settings: SettingsFile, patch: SettingsPatch): SettingsFile {
     tokenUnit: isTokenUnit(next.usage.tokenUnit)
       ? next.usage.tokenUnit
       : DEFAULT_SETTINGS.usage.tokenUnit,
+    indicators: readUsageIndicators(next.usage.indicators),
   }
   const givenSounds =
     typeof patch.notifications?.sounds === 'object' &&

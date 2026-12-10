@@ -1,24 +1,24 @@
-import { useMemo, useState, type ReactNode } from 'react'
-import { Activity01Icon } from '@hugeicons/core-free-icons'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { AnimatePresence } from 'motion/react'
 import { useTranslation } from 'react-i18next'
+import { formatActivityWorkflowSummary, summarizeActivityWorkflow } from '@shared/activity-workflow'
 import type { SessionSummary } from '@shared/agent-host'
 import { botChatOfSession } from '@shared/bots'
 import type { TaskSummary } from '@shared/workflow'
-import { Button } from '@renderer/components/ui/button'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { useBotChannels } from '@renderer/features/bots/bot-page-model'
 import { ChannelMark } from '@renderer/features/bots/channel-mark'
 import { TurnDots } from '@renderer/features/session/turn-dots'
-import { Glyph } from '@renderer/features/shell/glyph'
 import { updateTask } from '@renderer/features/tasks/actions'
 import { errorMessage } from '@renderer/lib/host'
 import { useBotsStore } from '@renderer/stores/bots'
+import { useOverlayStore } from '@renderer/stores/overlays'
 import {
   dismissInterruptedSession,
   dismissInterruptedSessions,
   markSessionsRead,
   resumeInterruptedSession,
+  useSessionsStore,
 } from '@renderer/stores/sessions'
 import { setSidebarView, useViewStore } from '@renderer/stores/view'
 import {
@@ -44,6 +44,22 @@ const ACTIVITY_INTERRUPTED_GROUP = 'activity:interrupted'
 const ACTIVITY_RUNNING_GROUP = 'activity:running'
 const ACTIVITY_COMPLETED_GROUP = 'activity:completed'
 
+const OPEN_POPUP_SELECTOR =
+  '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [aria-haspopup][aria-expanded="true"]'
+
+function isEditableOrInteractiveTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false
+  if (
+    target.tagName === 'INPUT' ||
+    target.tagName === 'TEXTAREA' ||
+    target.tagName === 'SELECT' ||
+    target.isContentEditable
+  ) {
+    return true
+  }
+  return target.closest('.cm-editor, .ProseMirror, .xterm') !== null
+}
+
 /**
  * Focused sidebar list showing non-archived sessions that need attention, were interrupted by a
  * restart/update/crash, are actively running, or finished in the background with unread replies.
@@ -51,6 +67,38 @@ const ACTIVITY_COMPLETED_GROUP = 'activity:completed'
 export function ActivityView() {
   const { t } = useTranslation('sidebar')
   const { items, showHost, activeIds, activeTaskIds } = useActivitySessions()
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.key !== 'Escape' ||
+        event.defaultPrevented ||
+        event.isComposing ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.altKey ||
+        event.shiftKey
+      ) {
+        return
+      }
+      const view = useViewStore.getState()
+      if (
+        view.sidebarView !== 'activity' ||
+        view.settings.open ||
+        view.searchOpen ||
+        view.renamingIn !== null ||
+        view.sidebarPeek === 'open'
+      ) {
+        return
+      }
+      if (Object.keys(useOverlayStore.getState().holding).length > 0) return
+      if (isEditableOrInteractiveTarget(event.target ?? document.activeElement)) return
+      if (document.querySelector(OPEN_POPUP_SELECTOR) !== null) return
+      setSidebarView('projects')
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [])
   const shownDirectId = useViewStore((s) => {
     if (s.settings.open) return null
     if (s.main.kind === 'session') return s.main.sessionId
@@ -122,30 +170,12 @@ export function ActivityView() {
           <span>{t('activity.title')}</span>
           {items.length > 0 && <span className="tabular-nums">{items.length}</span>}
         </span>
-        <button
-          type="button"
-          onClick={() => setSidebarView('projects')}
-          className="kettu-activity-head__back"
-        >
-          {t('nav.projects')}
-        </button>
       </div>
 
       {items.length === 0 ? (
         <div className="kettu-activity-empty" data-activity-empty="">
-          <span className="kettu-activity-empty__icon" aria-hidden>
-            <Glyph icon={Activity01Icon} size={18} />
-          </span>
           <p className="kettu-activity-empty__title">{t('activity.emptyTitle')}</p>
           <p className="kettu-activity-empty__body">{t('activity.emptyBody')}</p>
-          <Button
-            variant="outline"
-            size="xs"
-            onClick={() => setSidebarView('projects')}
-            className="mt-1"
-          >
-            {t('activity.backToProjects')}
-          </Button>
         </div>
       ) : (
         <div className="flex flex-col gap-2">
@@ -297,8 +327,23 @@ function ActivityTaskItem({
 }) {
   const { t } = useTranslation('sidebar')
   const hostName = useHostLabel(item.hostId)
+  const byId = useSessionsStore((s) => s.byId)
+  const workflowSummary = useMemo(
+    () => summarizeActivityWorkflow(item.task, item.stepSessions, byId),
+    [byId, item.stepSessions, item.task],
+  )
+  const progressText = formatActivityWorkflowSummary(workflowSummary, item.task.status, {
+    needsApproval: t('activity.workflowNeedsApproval'),
+    needsApprovalStep: (step, completed, total) =>
+      t('activity.workflowNeedsApprovalStep', { step, completed, total }),
+    needsApprovalProgress: (completed, total) =>
+      t('activity.workflowNeedsApprovalProgress', { completed, total }),
+    progress: (completed, total) => t('activity.workflowProgress', { completed, total }),
+    completed: (completed, total) => t('activity.workflowCompleted', { completed, total }),
+  })
   const context = activityContextText(item, {
     noProjectLabel: t('project.noProject'),
+    progressText,
     hostName,
     showHost,
     separator: t('activity.separator'),
@@ -315,6 +360,7 @@ function ActivityTaskItem({
       context={context}
       footer={footer}
       onOpen={onOpen}
+      flat
     />
   )
 }

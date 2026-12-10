@@ -1,4 +1,12 @@
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  realpath as fsRealpath,
+  rm,
+  writeFile,
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -1713,6 +1721,257 @@ describe('the host files', () => {
           lastOpenedAt: 4,
         },
       ],
+    })
+  })
+
+  it('caches project image icons out of projects.json, hydrates across reloads, falls back when missing, and cleans up unused files', async () => {
+    const makePng = (width: number, height: number): Buffer => {
+      const buf = Buffer.alloc(33)
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(buf, 0)
+      buf.writeUInt32BE(13, 8)
+      buf.write('IHDR', 12, 'ascii')
+      buf.writeUInt32BE(width, 16)
+      buf.writeUInt32BE(height, 20)
+      buf[24] = 8
+      buf[25] = 6
+      return buf
+    }
+    const validDataUrl = `data:image/png;base64,${makePng(48, 48).toString('base64')}`
+    const oversizedDataUrl = `data:image/png;base64,${makePng(128, 128).toString('base64')}`
+    const existingDirs = new Set(['/work/alpha', '/work/beta'])
+    const makeRegistry = () =>
+      new Projects({
+        file: projectsFile(dir, log),
+        platform: process.platform,
+        now: () => 10,
+        realpath: async (value) => {
+          if (existingDirs.has(value)) return value
+          return fsRealpath(value)
+        },
+        isDirectory: async (value) => existingDirs.has(value),
+      })
+
+    const first = makeRegistry()
+    await first.load()
+    await first.add('/work/alpha')
+    await first.add('/work/beta')
+
+    // Reject oversized >64px image icons without mutating the project.
+    await expect(
+      first.update(first.matchPrimary('/work/alpha'), {
+        icon: { kind: 'image', value: '', dataUrl: oversizedDataUrl },
+      }),
+    ).rejects.toThrow(/64px/)
+
+    // Save a valid lightweight image icon: hydrated dataUrl returned, only filename persisted.
+    const updated = await first.update(first.matchPrimary('/work/alpha'), {
+      icon: { kind: 'image', value: '', dataUrl: validDataUrl },
+    })
+    expect(updated.icon?.kind).toBe('image')
+    if (updated.icon?.kind !== 'image') return
+    const cachedFile = updated.icon.value
+    expect(cachedFile).toMatch(/^[0-9a-f]{16}\.png$/)
+    expect(updated.icon.dataUrl).toBe(validDataUrl)
+
+    // Share the same icon on a second project so content-addressed cleanup stays safe.
+    await first.update(first.matchPrimary('/work/beta'), {
+      icon: { kind: 'image', value: '', dataUrl: validDataUrl },
+    })
+    await first.flush()
+
+    // Verify raw projects.json never embeds data URLs or image bytes.
+    const rawJson = await readFile(path.join(dir, 'state', 'projects.json'), 'utf8')
+    expect(rawJson).toContain(cachedFile)
+    expect(rawJson).not.toContain('data:image/')
+    expect(rawJson).not.toContain(makePng(48, 48).toString('base64'))
+
+    // Reloading hydrates icon.dataUrl from state/project-icons/.
+    const second = makeRegistry()
+    await second.load()
+    expect(second.list().find((p) => p.path === '/work/alpha')?.icon).toEqual({
+      kind: 'image',
+      value: cachedFile,
+      dataUrl: validDataUrl,
+    })
+
+    // Removing alpha keeps the shared cache file because beta still references it.
+    second.remove(second.matchPrimary('/work/alpha'))
+    await second.flush()
+    const cachedPath = path.join(dir, 'state', 'project-icons', cachedFile)
+    expect(await readFile(cachedPath)).toEqual(makePng(48, 48))
+
+    // Resetting beta's icon to null removes the now-unreferenced cache file on disk.
+    await second.update(second.matchPrimary('/work/beta'), { icon: null })
+    await second.flush()
+    await expect(readFile(cachedPath)).rejects.toThrow()
+    // Re-attach the icon to beta so we can verify graceful fallback when the cache file disappears.
+    await second.update(second.matchPrimary('/work/beta'), {
+      icon: { kind: 'image', value: '', dataUrl: validDataUrl },
+    })
+    await second.flush()
+
+    // Deleting the cache file on disk degrades gracefully on reload (dataUrl absent -> UI fallback).
+    await rm(cachedPath, { force: true })
+    const third = makeRegistry()
+    await third.load()
+    expect(third.list().find((p) => p.path === '/work/beta')?.icon).toEqual({
+      kind: 'image',
+      value: cachedFile,
+    })
+
+    // Malformed image icons in projects.json (traversal or inline blobs) are dropped safely.
+    expect(
+      parseProjectsFile({
+        projects: [
+          {
+            path: '/work/bad',
+            name: 'Bad',
+            icon: { kind: 'image', value: '../../etc/passwd' },
+            addedAt: 1,
+            lastOpenedAt: 2,
+          },
+          {
+            path: '/work/inline',
+            name: 'Inline',
+            icon: { kind: 'image', value: validDataUrl },
+            addedAt: 1,
+            lastOpenedAt: 2,
+          },
+          {
+            path: '/work/ok',
+            name: 'Ok',
+            icon: { kind: 'image', value: cachedFile, dataUrl: validDataUrl },
+            addedAt: 1,
+            lastOpenedAt: 2,
+          },
+        ],
+      }),
+    ).toEqual({
+      version: 1,
+      projects: [
+        { path: '/work/bad', name: 'Bad', addedAt: 1, lastOpenedAt: 2 },
+        { path: '/work/inline', name: 'Inline', addedAt: 1, lastOpenedAt: 2 },
+        {
+          path: '/work/ok',
+          name: 'Ok',
+          icon: { kind: 'image', value: cachedFile },
+          addedAt: 1,
+          lastOpenedAt: 2,
+        },
+      ],
+    })
+  })
+
+  it('persists named project groups, moves projects atomically, dissolves groups without deleting projects, and stays backward compatible with zero groups', async () => {
+    const at = (name: string) => ({ path: `/work/${name}`, name, addedAt: 1, lastOpenedAt: 2 })
+    const file = projectsFile(dir, log)
+    file.save({ version: 1, projects: [at('alpha'), at('beta'), at('gamma')] })
+    await file.flush()
+
+    const makeRegistry = () =>
+      new Projects({
+        file: projectsFile(dir, log),
+        platform: 'linux',
+        now: () => 10,
+        realpath: async (value) => value,
+        isDirectory: async () => true,
+      })
+
+    const first = makeRegistry()
+    await first.load()
+    // Zero groups: backward compatible empty list and no groupId on projects.
+    expect(first.listGroups()).toEqual([])
+    expect(first.list().every((p) => p.groupId === undefined)).toBe(true)
+
+    const ai = first.createGroup('  AI Tools  ')
+    const games = first.createGroup('Games')
+    expect(ai.name).toBe('AI Tools')
+    expect(ai.order).toBe(0)
+    expect(games.order).toBe(1)
+
+    // ensureGroupByName reuses case-insensitively and creates when missing.
+    expect(first.ensureGroupByName('ai tools').id).toBe(ai.id)
+    const seo = first.ensureGroupByName('SEO')
+    expect(seo.order).toBe(2)
+
+    // Rename and reorder groups.
+    const renamed = first.renameGroup(games.id, 'Game Dev')
+    expect(renamed.name).toBe('Game Dev')
+    expect(first.reorderGroups([seo.id, ai.id, games.id]).map((g) => g.name)).toEqual([
+      'SEO',
+      'AI Tools',
+      'Game Dev',
+    ])
+
+    // Assign via update and atomically move into/across groups via move().
+    await first.update(first.matchPrimary('/work/alpha'), { groupId: ai.id })
+    first.pin(first.matchPrimary('/work/beta'), true)
+    await first.update(first.matchPrimary('/work/beta'), { groupId: ai.id })
+    first.move(first.matchPrimary('/work/gamma'), first.matchPrimary('/work/alpha'), ai.id)
+    expect(first.list().map((p) => [p.path, p.groupId])).toEqual([
+      ['/work/gamma', ai.id],
+      ['/work/alpha', ai.id],
+      ['/work/beta', ai.id],
+    ])
+    await first.flush()
+
+    // Reload from disk preserves groups, order, and memberships.
+    const second = makeRegistry()
+    await second.load()
+    expect(second.listGroups().map((g) => [g.id, g.name, g.order])).toEqual([
+      [seo.id, 'SEO', 0],
+      [ai.id, 'AI Tools', 1],
+      [games.id, 'Game Dev', 2],
+    ])
+    expect(second.list().map((p) => [p.path, p.groupId])).toEqual([
+      ['/work/gamma', ai.id],
+      ['/work/alpha', ai.id],
+      ['/work/beta', ai.id],
+    ])
+
+    // Dissolving a group ONLY ungroups its projects — never deletes or unpins any project.
+    second.deleteGroup(ai.id)
+    expect(second.listGroups().map((g) => [g.id, g.order])).toEqual([
+      [seo.id, 0],
+      [games.id, 1],
+    ])
+    expect(second.list().map((p) => [p.path, p.groupId, p.pinnedAt !== null])).toEqual([
+      ['/work/gamma', undefined, false],
+      ['/work/alpha', undefined, false],
+      ['/work/beta', undefined, true],
+    ])
+
+    // Dissolving all remaining groups removes `projectGroups` from projects.json cleanly.
+    second.deleteGroup(seo.id)
+    second.deleteGroup(games.id)
+    await second.flush()
+    const rawDisk = await projectsFile(dir, log).load()
+    expect(rawDisk.projectGroups).toBeUndefined()
+    expect(rawDisk.projects.every((p) => p.groupId === undefined)).toBe(true)
+
+    // Validation errors on invalid names or unknown group IDs.
+    expect(() => second.createGroup('   ')).toThrow()
+    expect(() => second.renameGroup('missing-group', 'New')).toThrow()
+    expect(() => second.deleteGroup('missing-group')).toThrow()
+    expect(() => second.move(second.matchPrimary('/work/alpha'), null, 'missing-group')).toThrow()
+
+    // Lenient parsing drops malformed projectGroups and dangling project.groupId references.
+    expect(
+      parseProjectsFile({
+        projectGroups: [
+          { id: 'g-ok', name: '  Valid  ', order: 2 },
+          { id: '', name: 'No id', order: 0 },
+          { id: 'g-empty', name: '   ', order: 1 },
+        ],
+        projects: [
+          { ...at('keep'), groupId: 'g-ok' },
+          { ...at('orphan'), groupId: 'deleted-group' },
+        ],
+      }),
+    ).toEqual({
+      version: 1,
+      projectGroups: [{ id: 'g-ok', name: 'Valid', order: 0 }],
+      projects: [{ ...at('keep'), groupId: 'g-ok' }, at('orphan')],
     })
   })
 

@@ -12,6 +12,7 @@ import {
   isKettuDividerEvent,
   isLatestLimitContinueNotice,
   isThreadEntry,
+  isToolAutoReview,
   isToolContent,
   lastVisibleEntry,
   latestErrorNotice,
@@ -2216,5 +2217,73 @@ describe('会话估算费用兜底与同组费用聚合（turn-usage）', () => 
       missingCount: 2,
       partial: false,
     })
+  })
+})
+
+describe('isToolAutoReview & tool entry validation', () => {
+  const baseTool: ToolEntry = {
+    kind: 'tool',
+    id: 't:review',
+    title: 'Edit file',
+    toolKind: 'edit',
+    status: 'pending',
+    content: [],
+    locations: [],
+    permission: null,
+    permissionResult: null,
+  }
+
+  it('validates autoReview metadata on ToolEntry and PendingPermission', () => {
+    expect(
+      isToolAutoReview({
+        decision: 'escalated',
+        mode: 'auto',
+        trigger: { type: 'force_ask_hook', detail: 'deploy guard' },
+      }),
+    ).toBe(true)
+    expect(isToolAutoReview({ decision: 'approved' })).toBe(true)
+    expect(isToolAutoReview({ decision: 'denied' })).toBe(false)
+    expect(isToolAutoReview({ decision: 'escalated', trigger: { type: 123 } })).toBe(false)
+    expect(
+      isToolAutoReview({ decision: 'escalated', trigger: { type: 'secure_mode', detail: 42 } }),
+    ).toBe(false)
+
+    expect(
+      isThreadEntry({
+        ...baseTool,
+        autoReview: {
+          decision: 'escalated',
+          mode: 'auto',
+          trigger: { type: 'secure_mode' },
+        },
+        permission: {
+          requestId: 'req-1',
+          options: [{ id: 'allow', name: 'Allow', kind: 'allow_once' }],
+          autoReview: {
+            decision: 'escalated',
+            mode: 'auto',
+            trigger: { type: 'force_ask_hook', detail: 'pre-tool hook' },
+          },
+        },
+      }),
+    ).toBe(true)
+
+    expect(
+      isThreadEntry({
+        ...baseTool,
+        autoReview: { decision: 'bogus' },
+      }),
+    ).toBe(false)
+
+    expect(
+      isThreadEntry({
+        ...baseTool,
+        permission: {
+          requestId: 'req-2',
+          options: [{ id: 'allow', name: 'Allow', kind: 'allow_once' }],
+          autoReview: { decision: 'escalated', trigger: {} },
+        },
+      }),
+    ).toBe(false)
   })
 })

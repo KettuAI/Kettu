@@ -254,6 +254,123 @@ describe('createValidators', () => {
     rejects(() => posix['sessions.sideAsk']({ sessionId: 's', question: 'x'.repeat(32_001) }))
     rejects(() => posix['sessions.sideAsk']({ sessionId: 's', question: 'Why?', quote: '' }))
     rejects(() => posix['sessions.sideAsk']({ sessionId: 's', question: 'Why?', agentId: 'nope!' }))
+
+    const validThumb = 'data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA='
+    const validBlob = 'a'.repeat(64)
+    expect(
+      posix['sessions.sideAsk']({
+        sessionId: 's',
+        question: '',
+        images: [
+          {
+            mimeType: 'IMAGE/PNG',
+            data: 'iVBORw0KGgo=',
+            name: 'shot.png',
+            thumb: validThumb,
+            extra: 1,
+          },
+          {
+            mimeType: 'image/webp',
+            blob: validBlob,
+            thumb: null,
+          },
+        ],
+      }),
+    ).toEqual({
+      sessionId: 's',
+      question: '',
+      images: [
+        { mimeType: 'image/png', data: 'iVBORw0KGgo=', name: 'shot.png', thumb: validThumb },
+        { mimeType: 'image/webp', blob: validBlob, thumb: null },
+      ],
+    })
+    expect(posix['sessions.sideAsk']({ sessionId: 's', question: 'Why?', images: [] })).toEqual({
+      sessionId: 's',
+      question: 'Why?',
+    })
+    rejects(() => posix['sessions.sideAsk']({ sessionId: 's', question: '   ', images: [] }))
+    rejects(() =>
+      posix['sessions.sideAsk']({ sessionId: 's', question: 'Why?', images: 'not-an-array' }),
+    )
+    rejects(() =>
+      posix['sessions.sideAsk']({
+        sessionId: 's',
+        question: 'Why?',
+        images: Array.from({ length: 11 }, () => ({ mimeType: 'image/png', data: 'AAAA' })),
+      }),
+    )
+    rejects(() =>
+      posix['sessions.sideAsk']({
+        sessionId: 's',
+        question: 'Why?',
+        images: [{ mimeType: 'image/svg+xml', data: 'AAAA' }],
+      }),
+    )
+    rejects(() =>
+      posix['sessions.sideAsk']({
+        sessionId: 's',
+        question: 'Why?',
+        images: [{ mimeType: 'application/pdf', data: 'AAAA' }],
+      }),
+    )
+    rejects(() =>
+      posix['sessions.sideAsk']({
+        sessionId: 's',
+        question: 'Why?',
+        images: [{ mimeType: 'image/png', data: 'not base64!' }],
+      }),
+    )
+    rejects(() =>
+      posix['sessions.sideAsk']({
+        sessionId: 's',
+        question: 'Why?',
+        images: [{ mimeType: 'image/png', data: '' }],
+      }),
+    )
+    rejects(() =>
+      posix['sessions.sideAsk']({
+        sessionId: 's',
+        question: 'Why?',
+        images: [{ mimeType: 'image/png', blob: 'not-a-sha256' }],
+      }),
+    )
+    rejects(() =>
+      posix['sessions.sideAsk']({
+        sessionId: 's',
+        question: 'Why?',
+        images: [{ mimeType: 'image/png', data: 'AAAA', blob: validBlob }],
+      }),
+    )
+    rejects(() =>
+      posix['sessions.sideAsk']({
+        sessionId: 's',
+        question: 'Why?',
+        images: [{ mimeType: 'image/png' }],
+      }),
+    )
+    rejects(() =>
+      posix['sessions.sideAsk']({
+        sessionId: 's',
+        question: 'Why?',
+        images: [{ mimeType: 'image/png', data: 'A'.repeat(5 * 1024 * 1024 + 4) }],
+      }),
+    )
+    // Exceeds total 20 MB PROMPT_BYTES across 5 images of ~4.5 MB base64 each
+    const bigImage = 'A'.repeat(4_600_000)
+    rejects(() =>
+      posix['sessions.sideAsk']({
+        sessionId: 's',
+        question: 'Why?',
+        images: Array.from({ length: 5 }, () => ({ mimeType: 'image/png', data: bigImage })),
+      }),
+    )
+    rejects(() =>
+      posix['sessions.sideAsk']({
+        sessionId: 's',
+        question: 'Why?',
+        images: [{ mimeType: 'image/png', data: 'AAAA', thumb: 'https://evil.example/a.png' }],
+      }),
+    )
     expect(posix['sessions.sideUnqueue']({ sessionId: 's', itemId: 'item-1', extra: 1 })).toEqual({
       sessionId: 's',
       itemId: 'item-1',
@@ -911,6 +1028,19 @@ describe('createValidators', () => {
       path: '/a',
       icon: { kind: 'emoji', value: '🚀' },
     })
+    expect(update({ path: '/a', icon: { kind: 'image', value: '0123456789abcdef.png' } })).toEqual({
+      path: '/a',
+      icon: { kind: 'image', value: '0123456789abcdef.png' },
+    })
+    expect(
+      update({
+        path: '/a',
+        icon: { kind: 'image', value: '', dataUrl: 'data:image/png;base64,iVBORw0KGgo=' },
+      }),
+    ).toEqual({
+      path: '/a',
+      icon: { kind: 'image', value: '', dataUrl: 'data:image/png;base64,iVBORw0KGgo=' },
+    })
     expect(windows['projects.update']({ path: 'C:\\a', folders: ['C:\\a', 'D:\\b'] })).toEqual({
       path: 'C:\\a',
       folders: ['C:\\a', 'D:\\b'],
@@ -925,6 +1055,20 @@ describe('createValidators', () => {
     rejects(() => update({ path: '/a', icon: { kind: 'emoji', value: 'abc' } }))
     rejects(() => update({ path: '/a', icon: { kind: 'emoji', value: '🚀🔥' } }))
     rejects(() => update({ path: '/a', icon: { kind: 'emoji', value: '🚀', color: 'red' } }))
+    rejects(() => update({ path: '/a', icon: { kind: 'image', value: '../escape.png' } }))
+    rejects(() => update({ path: '/a', icon: { kind: 'image', value: '' } }))
+    rejects(() =>
+      update({
+        path: '/a',
+        icon: { kind: 'image', value: '0123456789abcdef.png', color: 'blue' },
+      }),
+    )
+    rejects(() =>
+      update({
+        path: '/a',
+        icon: { kind: 'image', value: '', dataUrl: 'data:text/html;base64,PHNjcmlwdD4=' },
+      }),
+    )
     rejects(() => update({ path: '/a', folders: [] }))
     rejects(() => update({ path: '/a', folders: 'not-an-array' }))
     rejects(() => update({ path: '/a', folders: ['/a', 'relative'] }))
@@ -962,6 +1106,57 @@ describe('createValidators', () => {
       ],
     })
     expect(update({ path: '/a', scripts: [] })).toEqual({ path: '/a', scripts: [] })
+    expect(update({ path: '/a', groupId: 'grp-1' })).toEqual({ path: '/a', groupId: 'grp-1' })
+    expect(update({ path: '/a', groupId: null })).toEqual({ path: '/a', groupId: null })
+    rejects(() => update({ path: '/a', groupId: '' }))
+    rejects(() => update({ path: '/a', groupId: 'bad id' }))
+    rejects(() => update({ path: '/a', groupId: 123 }))
+
+    expect(posix['projects.move']({ path: '/a', before: '/b', groupId: 'grp-1' })).toEqual({
+      path: '/a',
+      before: '/b',
+      groupId: 'grp-1',
+    })
+    expect(posix['projects.move']({ path: '/a', before: null, groupId: null })).toEqual({
+      path: '/a',
+      before: null,
+      groupId: null,
+    })
+    rejects(() => posix['projects.move']({ path: '/a', before: null, groupId: '' }))
+    rejects(() => posix['projects.move']({ path: '/a', before: null, groupId: 'bad id' }))
+
+    expect(posix['projects.groups'](undefined)).toBeUndefined()
+    expect(posix['projects.createGroup']({ name: '  AI Tools  ', extra: 1 })).toEqual({
+      name: 'AI Tools',
+    })
+    rejects(() => posix['projects.createGroup']({ name: '' }))
+    rejects(() => posix['projects.createGroup']({ name: '   ' }))
+    rejects(() => posix['projects.createGroup']({ name: 'a\0b' }))
+    rejects(() => posix['projects.createGroup']({ name: 'x'.repeat(101) }))
+
+    expect(posix['projects.renameGroup']({ id: 'grp-1', name: ' Games ' })).toEqual({
+      id: 'grp-1',
+      name: 'Games',
+    })
+    rejects(() => posix['projects.renameGroup']({ id: '', name: 'Games' }))
+    rejects(() => posix['projects.renameGroup']({ id: 'bad id', name: 'Games' }))
+    rejects(() => posix['projects.renameGroup']({ id: 'grp-1', name: '   ' }))
+
+    expect(posix['projects.deleteGroup']({ id: 'grp-1', extra: true })).toEqual({ id: 'grp-1' })
+    rejects(() => posix['projects.deleteGroup']({ id: '' }))
+    rejects(() => posix['projects.deleteGroup']({ id: 'bad id' }))
+
+    expect(posix['projects.reorderGroups']({ ids: ['g2', 'g1', 'g2'] })).toEqual({
+      ids: ['g2', 'g1'],
+    })
+    rejects(() => posix['projects.reorderGroups']({ ids: 'g1' }))
+    rejects(() => posix['projects.reorderGroups']({ ids: [''] }))
+    rejects(() => posix['projects.reorderGroups']({ ids: ['bad id'] }))
+    rejects(() =>
+      posix['projects.reorderGroups']({
+        ids: Array.from({ length: 101 }, (_, i) => `g-${i}`),
+      }),
+    )
     rejects(() => update({ path: '/a', scripts: 'pnpm dev' }))
     rejects(() => update({ path: '/a', scripts: [{ id: 'bad id', name: 'A', command: 'ls' }] }))
     rejects(() => update({ path: '/a', scripts: [{ id: 'a', name: 'A', command: 'ls\u202e' }] }))
@@ -986,6 +1181,10 @@ describe('createValidators', () => {
     expect(posix['projects.rescan']({ path: '/a', extra: 1 })).toEqual({ path: '/a' })
     rejects(() => posix['projects.rescan']({ path: 'relative' }))
     rejects(() => windows['projects.rescan']({ path: '/posix' }))
+
+    expect(posix['projects.detectIcons']({ path: '/a', extra: 1 })).toEqual({ path: '/a' })
+    rejects(() => posix['projects.detectIcons']({ path: 'relative' }))
+    rejects(() => windows['projects.detectIcons']({ path: '/posix' }))
 
     expect(posix['projects.deepScan']({ path: '/a' })).toEqual({ path: '/a' })
     expect(posix['projects.deepScan']({ path: '/a', scanId: 'scan-1', extra: true })).toEqual({
@@ -4324,5 +4523,20 @@ describe('static model provider requests', () => {
     })
     rejects(() => posix['sessions.pin']({ sessionId: 's1', pinned: true, scope: 'invalid' }))
     rejects(() => posix['sessions.pin']({ sessionId: 's1', pinned: true, scope: 1 }))
+  })
+
+  it('validates bots.deleteRequests requestIds array (#4936)', () => {
+    expect(posix['bots.deleteRequests']({ requestIds: [' req-1 ', 'req-2'] })).toEqual({
+      requestIds: ['req-1', 'req-2'],
+    })
+    expect(posix['bots.deleteRequests']({ requestIds: [] })).toEqual({ requestIds: [] })
+    rejects(() => posix['bots.deleteRequests']({ requestIds: 'req-1' }))
+    rejects(() => posix['bots.deleteRequests']({ requestIds: [''] }))
+    rejects(() => posix['bots.deleteRequests']({ requestIds: ['   '] }))
+    rejects(() =>
+      posix['bots.deleteRequests']({
+        requestIds: Array.from({ length: 201 }, (_, i) => `req-${i}`),
+      }),
+    )
   })
 })

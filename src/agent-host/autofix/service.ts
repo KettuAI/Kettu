@@ -11,7 +11,6 @@ import {
 } from '@shared/autofix'
 import type { PullRequest } from '@shared/git'
 import type { Platform } from '@shared/platform'
-import { DEFAULT_STARTED_LIMITS } from '@shared/started-sessions'
 import { HostError } from '../errors'
 import type { Exec } from '../git/exec'
 import type { GitServiceApi } from '../git/api'
@@ -30,6 +29,7 @@ import { buildFeedbackDigest, buildTriggerDigest, synthesizeAutoFixPrompt } from
 
 const IDLE_RETENTION_MS = 24 * 60 * 60_000
 const SHUTDOWN_DRAIN_MS = 3_000
+const DEFAULT_AUTOFIX_MAX_CONCURRENT = 3
 
 function prStableTriggerKey(pr: PullRequest): string {
   const failedRuns = pr.checks.runs
@@ -103,7 +103,7 @@ export class AutoFixService {
   private disposed = false
 
   constructor(private readonly deps: AutoFixServiceDeps) {
-    this.maxConcurrent = deps.maxConcurrent ?? DEFAULT_STARTED_LIMITS.working
+    this.maxConcurrent = deps.maxConcurrent ?? DEFAULT_AUTOFIX_MAX_CONCURRENT
     this.platform = deps.platform ?? process.platform
     this.now = deps.now ?? Date.now
   }

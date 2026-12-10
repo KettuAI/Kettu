@@ -82,6 +82,8 @@ export const PORTABLE_SETTINGS_KEYS = [
   'general.promptSuggestions',
   'general.continueAfterLimit',
   'general.autoSwitchAccountOnLimit',
+  'general.autoArchiveFinishedSessions',
+  'general.autoArchiveFinishedBotWork',
   'general.documentProjectFiles',
   'general.lightModel',
   'general.localizeUpstreamTitles',
@@ -110,6 +112,7 @@ export const PORTABLE_SETTINGS_KEYS = [
   'thread.outlineSummaries',
   'thread.promptCacheDropNotice',
   'thread.guidedQuestions',
+  'thread.autoHideFloatingBoard',
   'thread.autoExpandTools',
   'thread.autoExpandDepth',
   'thread.thoughtExpand',
@@ -149,6 +152,7 @@ export const PORTABLE_SETTINGS_KEYS = [
   'usage.sidebar',
   'usage.limits',
   'usage.tokenUnit',
+  'usage.indicators',
   'updates.automatic',
   'updates.source',
 ] as const
@@ -497,6 +501,7 @@ export const CLIENT_PREFS_KEYS = [
   'appearance.zoom',
   'appearance.reduceMotion',
   'usage.tokenUnit',
+  'usage.indicators',
 ] as const
 
 export type PortableMemoryItem = HostSyncMemoryEntry

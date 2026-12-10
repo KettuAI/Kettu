@@ -992,6 +992,59 @@ describe('the thread database', () => {
     sql.close()
   })
 
+  it('preserves side-chat image blobs across full thread replacements', () => {
+    const db = open()
+    const data = new Uint8Array([0x89, 0x50, 0x4e, 0x47])
+    const hash = 'b'.repeat(64)
+    const sideSession = {
+      ...EMPTY_SESSION,
+      sideChat: {
+        answerAgent: null,
+        entries: [
+          {
+            id: 'sc-1',
+            question: 'Look at this',
+            quote: null,
+            images: [
+              {
+                id: 'img-1',
+                name: 'shot.png',
+                mimeType: 'image/png',
+                size: data.byteLength,
+                thumb: null,
+                blob: hash,
+              },
+            ],
+            agentId: 'codex' as const,
+            route: 'codex' as const,
+            status: 'answered' as const,
+            answer: 'Looks fine.',
+            steps: [],
+            saw: null,
+            error: null,
+            askedAt: 1_000,
+            answeredAt: 2_000,
+          },
+        ],
+      },
+    }
+    db.write('s1', {
+      head,
+      entries: turns(1, 0),
+      session: sideSession,
+      blobs: [{ hash, mime: 'image/png', data }],
+    })
+    // Full replace keeps blobs referenced by session.sideChat entries.
+    db.write('s1', {
+      head,
+      entries: turns(1, 0),
+      session: sideSession,
+      replace: true,
+    })
+    expect(db.blob('s1', hash)?.data).toEqual(data)
+    db.close()
+  })
+
   it('tells a write that finds no room apart, and keeps what was stored', () => {
     const db = open()
     db.write('s1', { head, entries: turns(1, 0) })

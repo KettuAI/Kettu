@@ -263,7 +263,8 @@
     "groups": {
       "board": "看板",
       "question": "问答",
-      "limits": "限额与接力"
+      "limits": "限额与接力",
+      "archive": "会话归档"
     },
     "boardPlacement": {
       "name": "看板显示位置",
@@ -271,6 +272,12 @@
       "keywords": "看板 悬浮 卡片 位置 右侧 侧边栏 side board floating layout",
       "floating": "右侧多卡悬浮",
       "side": "合并到右侧 Side"
+    },
+    "autoHideFloatingBoard": {
+      "name": "展开右侧边面板时自动隐藏悬浮看板",
+      "description": "默认开启。在「右侧多卡悬浮」模式下，展开文件、Git、产物、终端、浏览器或 Swarm 等右侧边面板时自动临时收起悬浮看板，收起面板后自动恢复；期间手动点击顶栏「看板」则保留手动状态。关闭后可让两者在超宽屏并存。",
+      "descriptionDisabled": "仅在上方选择「右侧多卡悬浮」时生效。",
+      "keywords": "看板 悬浮 自动隐藏 右侧边面板 侧边栏 自动收起 自动恢复 超宽屏 并存 board floating auto hide side panel restore ultrawide"
     },
     "newSessionBoard": {
       "name": "新会话默认打开看板",
@@ -289,6 +296,16 @@
       "name": "遇限额自动切换同模型备用账号",
       "description": "默认关闭。触发套餐限额时，仅限同 Harness 且支持相同模型 ID 的就绪备用账号自动接力，并在对话中写入系统提示。",
       "keywords": "套餐 限额 备用账号 自动切换 自动接力 多账号 同模型 重试 plan limit quota backup account auto switch handoff relay"
+    },
+    "autoArchiveFinishedBotWork": {
+      "name": "自动归档已完成的 Bot 工作会话",
+      "description": "默认关闭。关闭后已完成的 Bot 工作会话会保留在侧栏并标记为已完成，由你手动单项归档或一键归档已完成；正处于打开视野内的会话永不自动归档。",
+      "keywords": "归档 自动归档 Bot 工作会话 已完成 侧栏 保留 手动 archive auto archive bot work finished"
+    },
+    "autoArchiveFinishedSessions": {
+      "name": "允许智能体自动归档已完成会话",
+      "description": "默认关闭。关闭后已完成的普通会话会保留在侧栏直到你手动归档；即使开启，正处于打开视野内的会话也绝不会自动归档。",
+      "keywords": "归档 自动归档 智能体 已完成 会话 侧栏 保留 手动 archive auto archive finished session"
     }
   },
   "appearance": {
@@ -454,25 +471,11 @@
         "hex": "十六进制颜色"
       },
       "contrast": {
-        "brand": "清晰 · 峰值 {{ratio}}:1",
-        "appIcon": "含 0.5px 外框保底",
-        "ok": "对比度 {{ratio}}:1 · 清晰",
-        "low": "对比度 {{ratio}}:1 · 偏低",
+        "low": "对比度偏低",
         "warning": "当前颜色 {{color}} 与此背景对比度仅 {{ratio}}:1，可能不易看清。",
         "suggestFox": "改用狐狸橙",
         "suggestWhite": "改用纯白",
         "suggestBlack": "改用纯黑"
-      },
-      "notes": {
-        "autoMac": "使用 macOS 模板图像，系统随壁纸明暗自动着色为黑或白。",
-        "autoWindows": "同时检测任务栏浅/深模式与主题强调色亮度，自动切换黑白分层狐狸。",
-        "autoLinux": "遵循桌面色彩方案，GNOME 深色顶栏始终使用白色分层狐狸。",
-        "brandMac": "以固定原色在菜单栏绘制狐狸橙图标，不随壁纸反色。",
-        "brandOther": "推荐默认：在浅色、深色、深蓝强调色与半透明任务栏上均保持高辨识度。",
-        "appIcon": "同步上方应用图标（当前：{{name}}），并在相近底色下自动添加 0.5px 柔和外框防隐形。",
-        "white": "强制显示纯白分层狐狸，适合深色、强调色或半透明任务栏。",
-        "black": "强制显示纯黑分层狐狸，适合浅色任务栏。",
-        "color": "以固定单色 {{color}} 绘制分层狐狸，保留 100 / 85 / 55 / 62% 明暗层次。"
       },
       "hidden": {
         "titleMac": "菜单栏图标已隐藏",
@@ -484,7 +487,7 @@
     },
     "textSize": {
       "name": "文字大小",
-      "description": "输入框：14、15 或 16 px，对话比它小 1 px。",
+      "description": "对话正文和输入框的文字大小。",
       "keywords": "字体 字号 font",
       "small": "小",
       "default": "默认",
@@ -494,7 +497,7 @@
     },
     "codeSize": {
       "name": "代码字号",
-      "description": "代码块、行内代码、编辑器和差异对比的字号。小与大相对默认增减 1 px。",
+      "description": "代码块、行内代码、编辑器和差异对比的字号。",
       "keywords": "代码字号 代码大小 字体 字号 等宽 代码块 行内代码 编辑器 差异 diff code font size monospace",
       "small": "小",
       "default": "默认",
@@ -1486,7 +1489,9 @@
         "codex": "跟随 Codex（自动审查）",
         "deepseek": "跟随 DeepSeek Harness",
         "antigravity": "跟随 Antigravity（默认）",
-        "grok": "跟随 Grok（编辑前询问）"
+        "grok": "跟随 Grok（编辑前询问）",
+        "pi": "跟随 Pi（自动）",
+        "omp": "跟随 OMP（自动）"
       },
       "unused": "这个智能体用过之后才能选择。",
       "unoffered": "{{mode}}（已不再提供）",
@@ -1921,16 +1926,21 @@
     },
     "started": {
       "group": "智能体开的会话",
-      "note": "调高上限会多用你的套餐。",
-      "keywords": "智能体 开的会话 子会话 上限 同时 回报 start_session",
-      "invalid": "填 {{min}} 到 {{max}} 之间的整数。",
+      "note": "默认不限制，按需填写防跑飞上限；留空表示无限制，放宽上限会多用你的套餐。",
+      "keywords": "智能体 开的会话 子会话 上限 同时 回报 未归档 start_session",
+      "unlimited": "无限制",
+      "invalid": "留空表示无限制，或填 {{min}} 到 {{max}} 之间的整数。",
       "working": {
         "name": "同时工作的个数",
-        "description": "一个会话的智能体开的会话里，最多几个同时在工作。"
+        "description": "一个会话的智能体开的会话里，最多几个同时在工作（留空表示无限制）。"
       },
       "reports": {
         "name": "每条消息后的回报次数",
-        "description": "你在一个会话里发消息后，它开的会话的回报最多唤醒它几次。"
+        "description": "你在一个会话里发消息后，它开的会话的回报最多唤醒它几次（留空表示无限制）。"
+      },
+      "unarchived": {
+        "name": "未归档的子会话数",
+        "description": "一个父会话下最多同时保留几个未归档的子会话（留空表示无限制）。"
       }
     },
     "workflow": {
@@ -2328,6 +2338,15 @@
     "deleteManyTitle": "删除这 {{count}} 个会话？",
     "deleteManyBody": "这些对话会从这台电脑上移除，随它们一起归档的子会话也会一并删除，无法撤销。",
     "deleteManyConfirm": "删除 {{count}} 个会话",
+    "deleteBotWorkRunning": "运行中的 Bot 工作会话不可删除，请先停止。",
+    "deleteBotWorkRunningSkipped_other": "已跳过 {{count}} 个仍在运行中的 Bot 工作会话。",
+    "deleteOneBotWorkBody": "这段工作会话归 Bot「{{bot}}」所有。删除后将从这台电脑移除对话内容，并同步删除该 Bot 对应的工作记录，无法撤销。",
+    "deleteOneBotWorkBodyWithSubs_other": "这段工作会话归 Bot「{{bot}}」所有。删除后将从这台电脑移除对话及随它一起归档的 {{count}} 个子会话，并同步删除该 Bot 对应的工作记录，无法撤销。",
+    "deleteManyBotWorkSingleBotBody": "这些工作会话均归 Bot「{{bot}}」所有。删除后将从这台电脑移除对话及一并归档的子会话，并同步删除该 Bot 对应的工作记录，无法撤销。",
+    "deleteManyBotWorkMixedBody_other": "这些对话及一并归档的子会话会从这台电脑移除；其中 {{count}} 个归属 Bot（{{bots}}）的工作会话将同步删除对应的工作记录，无法撤销。",
+    "openBotRecord": "查看工作记录",
+    "openBotRecordAria": "前往 Bot「{{bot}}」的工作记录",
+    "botOwnerListSep": "、",
     "searchConversationsPrompt": "想找对话里说过的话？",
     "searchConversations": "搜索对话",
     "noMatchTitle": "没有匹配的已归档会话",
@@ -2358,7 +2377,7 @@
     "files": "读取文件",
     "sample": "询问 {{agent}}",
     "yourAgent": "你的智能体",
-    "noProject": "不属于项目",
+    "noProject": "无项目",
     "revoke": "收回",
     "revoked": "已收回“{{title}}”的权限",
     "loading": "正在读取权限",
@@ -4530,6 +4549,9 @@
       "pluginStorageDesc": "使用已选第三方存储后端插件保存端到端加密密文，不依赖官方云端存储。",
       "officialOption": "Kettu Cloud（官方）",
       "ownRelayOption": "自建 Relay",
+      "ownRelayMissingKey": "缺少访问密钥，请在中继设置中填写",
+      "ownRelayUnsupported": "当前自建中继不支持同步，请升级 kettu-relay",
+      "ownRelayProbeFailed": "无法连接自建中继，未能检测同步能力",
       "officialProHint": "登录账号后即可使用官方云端",
       "relayPushName": "在线设备中继热推",
       "relayPushDesc": "已配对且在线的电脑之间直接经加密中继推送变更通知，几秒内完成对齐。"

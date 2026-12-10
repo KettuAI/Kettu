@@ -410,6 +410,14 @@
       "limit": "Tightest plan limit",
       "off": "Nothing"
     },
+    "indicators": {
+      "name": "Composer usage indicators",
+      "description": "Choose which live indicators appear on the session composer bar.",
+      "keywords": "usage indicators composer bar context window model quota reset time status bar",
+      "context": "Context window",
+      "quota": "Model quota",
+      "reset": "Quota reset"
+    },
     "tokenUnit": {
       "name": "Token unit",
       "description": "How compact token and usage counts are abbreviated across Usage, the sidebar and sessions. Hovering always shows the exact count.",

@@ -264,7 +264,8 @@
     "groups": {
       "board": "Board",
       "question": "Questions",
-      "limits": "Plan limits"
+      "limits": "Plan limits",
+      "archive": "Session archiving"
     },
     "boardPlacement": {
       "name": "Board placement",
@@ -272,6 +273,12 @@
       "keywords": "board floating rail card placement side panel layout dock",
       "floating": "Floating cards",
       "side": "Side panel"
+    },
+    "autoHideFloatingBoard": {
+      "name": "Auto-hide floating board when side panel opens",
+      "description": "On by default. In Floating cards mode, temporarily collapses the floating board when opening the right side panel (Files, Git, Artifacts, Terminal, Browser, or Swarm) and restores it when closed; manually toggling Board from the header takes precedence. Turn off to keep both open side by side on ultrawide screens.",
+      "descriptionDisabled": "Applies only when Floating cards is selected above.",
+      "keywords": "board floating auto hide collapse restore side panel right panel ultrawide coexist"
     },
     "newSessionBoard": {
       "name": "New session board",
@@ -290,6 +297,16 @@
       "name": "Auto-switch to a same-model backup account on limit",
       "description": "Off by default. When a plan limit is reached, automatically hands off only to a ready account on the same harness with the same model ID and posts a notice in the thread.",
       "keywords": "plan limit quota backup account auto switch handoff relay multi-account same model retry"
+    },
+    "autoArchiveFinishedBotWork": {
+      "name": "Auto-archive finished Bot work sessions",
+      "description": "Off by default. Keep finished Bot work sessions in the sidebar until you archive them manually or use Archive finished sessions. Sessions currently open in view are never auto-archived.",
+      "keywords": "archive auto archive bot work finished sidebar keep manual"
+    },
+    "autoArchiveFinishedSessions": {
+      "name": "Allow agents to auto-archive finished sessions",
+      "description": "Off by default. Keep finished sessions in the sidebar until you archive them yourself. Sessions currently open in view are never auto-archived even when turned on.",
+      "keywords": "archive auto archive finished session sidebar keep manual agent"
     }
   },
   "appearance": {
@@ -455,25 +472,11 @@
         "hex": "Hex color"
       },
       "contrast": {
-        "brand": "Clear · peak {{ratio}}:1",
-        "appIcon": "0.5 px edge guard",
-        "ok": "Contrast {{ratio}}:1 · Clear",
-        "low": "Contrast {{ratio}}:1 · Low",
+        "low": "Low contrast",
         "warning": "Color {{color}} has {{ratio}}:1 contrast on this bar and may be hard to spot.",
         "suggestFox": "Use fox orange",
         "suggestWhite": "Use white",
         "suggestBlack": "Use black"
-      },
-      "notes": {
-        "autoMac": "Uses a macOS template image tinted automatically for light or dark wallpapers.",
-        "autoWindows": "Reads taskbar light/dark mode and accent color luminance to switch between white and black.",
-        "autoLinux": "Follows your desktop color scheme and keeps white on GNOME's dark top bar.",
-        "brandMac": "Draws the fox orange mark in fixed colors without macOS template tinting.",
-        "brandOther": "Recommended: stays crisp on light, dark, colored accent and translucent bars.",
-        "appIcon": "Mirrors your chosen app icon ({{name}}) with an automatic 0.5 px edge guard on matching bars.",
-        "white": "Always draws the layered white fox—handy for dark, colored or translucent bars.",
-        "black": "Always draws the layered black fox—handy for light bars.",
-        "color": "Draws the layered fox in fixed {{color}} while keeping its four-level shading."
       },
       "hidden": {
         "titleMac": "Menu bar icon is hidden",
@@ -485,7 +488,7 @@
     },
     "textSize": {
       "name": "Text size",
-      "description": "The composer: 14, 15 or 16 px. The thread is a pixel smaller.",
+      "description": "Thread messages and the composer.",
       "keywords": "font",
       "small": "Small",
       "default": "Default",
@@ -495,7 +498,7 @@
     },
     "codeSize": {
       "name": "Code size",
-      "description": "Code blocks, inline code, the editor and diffs. Small and Large adjust by 1 px.",
+      "description": "Code blocks, inline code, the editor and diffs.",
       "keywords": "code font size monospace editor diff block inline",
       "small": "Small",
       "default": "Default",
@@ -1491,7 +1494,9 @@
         "codex": "Follow Codex (Auto review)",
         "deepseek": "Follow DeepSeek Harness",
         "antigravity": "Follow Antigravity (Default)",
-        "grok": "Follow Grok (Ask before edits)"
+        "grok": "Follow Grok (Ask before edits)",
+        "pi": "Follow Pi (Auto)",
+        "omp": "Follow OMP (Auto)"
       },
       "unused": "Available once this agent has been used.",
       "unoffered": "{{mode}} (no longer offered)",
@@ -1932,16 +1937,21 @@
     },
     "started": {
       "group": "Sessions agents start",
-      "note": "Higher limits let agents use more of your plan.",
-      "keywords": "agent started sessions sub-sessions limit concurrent reports start_session",
-      "invalid": "Enter a whole number from {{min}} to {{max}}.",
+      "note": "Optional guardrails; leave empty for unlimited. Higher or unlimited settings let agents use more of your plan.",
+      "keywords": "agent started sessions sub-sessions limit concurrent reports unarchived start_session",
+      "unlimited": "Unlimited",
+      "invalid": "Leave empty for unlimited, or enter a whole number from {{min}} to {{max}}.",
       "working": {
         "name": "Working at once",
-        "description": "How many of the sessions one session’s agent started may work at the same time."
+        "description": "Optional cap on how many sessions started by one session’s agent may work at the same time (leave empty for unlimited)."
       },
       "reports": {
         "name": "Reports per message",
-        "description": "How many times reports from started sessions may wake a session after you last wrote there."
+        "description": "Optional cap on how many times reports from started sessions may wake a session after you last wrote there (leave empty for unlimited)."
+      },
+      "unarchived": {
+        "name": "Unarchived sub-sessions",
+        "description": "Optional cap on how many unarchived child sessions one parent session may keep open at once (leave empty for unlimited)."
       }
     },
     "workflow": {
@@ -2346,6 +2356,18 @@
     "deleteManyTitle": "Delete {{count}} sessions?",
     "deleteManyBody": "Their conversations go from this computer, with the sub-sessions archived along with them. This cannot be undone.",
     "deleteManyConfirm": "Delete {{count}} sessions",
+    "deleteBotWorkRunning": "Running Bot work sessions cannot be deleted. Stop the session first.",
+    "deleteBotWorkRunningSkipped_one": "Skipped {{count}} Bot work session that is still running.",
+    "deleteBotWorkRunningSkipped_other": "Skipped {{count}} Bot work sessions that are still running.",
+    "deleteOneBotWorkBody": "This work session belongs to Bot “{{bot}}”. Deleting it removes the conversation from this computer and also deletes the corresponding work record from that Bot. This cannot be undone.",
+    "deleteOneBotWorkBodyWithSubs_one": "This work session belongs to Bot “{{bot}}”. Deleting it removes the conversation along with the {{count}} sub-session archived with it, and also deletes the corresponding work record from that Bot. This cannot be undone.",
+    "deleteOneBotWorkBodyWithSubs_other": "This work session belongs to Bot “{{bot}}”. Deleting it removes the conversation along with the {{count}} sub-sessions archived with it, and also deletes the corresponding work record from that Bot. This cannot be undone.",
+    "deleteManyBotWorkSingleBotBody": "These work sessions belong to Bot “{{bot}}”. Deleting them removes the conversations and any archived sub-sessions, and also deletes the corresponding work records from that Bot. This cannot be undone.",
+    "deleteManyBotWorkMixedBody_one": "Their conversations and archived sub-sessions go from this computer. The {{count}} work session belonging to {{bots}} will also have its corresponding Bot work record deleted. This cannot be undone.",
+    "deleteManyBotWorkMixedBody_other": "Their conversations and archived sub-sessions go from this computer. The {{count}} work sessions belonging to {{bots}} will also have their corresponding Bot work records deleted. This cannot be undone.",
+    "openBotRecord": "Work record",
+    "openBotRecordAria": "Open {{bot}}’s work record",
+    "botOwnerListSep": ", ",
     "searchConversationsPrompt": "Looking for something said in them?",
     "searchConversations": "Search conversations",
     "noMatchTitle": "No archived sessions match",
@@ -4594,6 +4616,9 @@
       "pluginStorageDesc": "Stores end-to-end encrypted ciphertext in the selected third-party backend plugin—works offline from official cloud storage.",
       "officialOption": "Kettu Cloud (Official)",
       "ownRelayOption": "Self-hosted Relay",
+      "ownRelayMissingKey": "Missing access key — add it in Relay settings",
+      "ownRelayUnsupported": "This self-hosted relay does not support sync — upgrade kettu-relay",
+      "ownRelayProbeFailed": "Cannot reach this self-hosted relay to check sync support",
       "officialProHint": "Sign in to use Kettu Cloud",
       "relayPushName": "Live relay push between online devices",
       "relayPushDesc": "Paired online computers push encrypted change notifications over the relay within seconds."

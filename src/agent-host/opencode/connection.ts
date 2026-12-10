@@ -249,11 +249,20 @@ export async function promptInput(
           source: { type: 'inline' },
         })
         break
+      case 'audio':
+        files.push({
+          uri: dataUrl(block.mimeType, block.data),
+          name: block.uri ? fileName(block.uri) : 'audio',
+          source: { type: 'inline' },
+        })
+        break
       case 'resource':
         files.push({
           uri: dataUrl(
             block.resource.mimeType || 'text/plain',
-            Buffer.from(block.resource.text, 'utf8').toString('base64'),
+            'text' in block.resource
+              ? Buffer.from(block.resource.text, 'utf8').toString('base64')
+              : block.resource.blob,
           ),
           name: fileName(block.resource.uri),
           source: { type: 'inline' },
@@ -1679,12 +1688,15 @@ export class OpenCodeConnection implements AgentConnection {
     }
   }
 
-  async collect(sessionId: string, text: string): Promise<string[]> {
+  async collect(sessionId: string, prompt: string | readonly PromptBlock[]): Promise<string[]> {
     const session = this.require(sessionId)
     const texts: string[] = []
     session.collected = texts
     try {
-      await this.prompt(sessionId, [{ type: 'text', text }])
+      await this.prompt(
+        sessionId,
+        typeof prompt === 'string' ? [{ type: 'text', text: prompt }] : prompt,
+      )
     } finally {
       session.collected = null
     }

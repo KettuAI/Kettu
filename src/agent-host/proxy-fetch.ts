@@ -52,7 +52,8 @@ export function isLoopback(hostname: string): boolean {
   return isLoopbackHost(hostname)
 }
 
-function variable(env: Env, name: string, platform: Platform): string | undefined {
+function variable(env: Env | undefined, name: string, platform: Platform): string | undefined {
+  if (!env) return undefined
   const value = getEnv(env, name, platform)?.trim() || getEnv(env, name.toLowerCase(), platform)
   return value?.trim() || undefined
 }
@@ -61,7 +62,8 @@ function variable(env: Env, name: string, platform: Platform): string | undefine
  * The proxy variables a request to `url` hands Node.js's proxy agent, which also applies
  * NO_PROXY; null when it goes out without one: to this computer, or with no proxy for its scheme.
  */
-export function proxyEnvFor(url: URL, env: Env, platform: Platform): Env | null {
+export function proxyEnvFor(url: URL, env: Env | undefined, platform: Platform): Env | null {
+  if (!env) return null
   if (url.protocol !== 'https:' && url.protocol !== 'http:') return null
   if (isLoopback(url.hostname)) return null
   const name = url.protocol === 'https:' ? 'HTTPS_PROXY' : 'HTTP_PROXY'
@@ -78,12 +80,12 @@ export function proxyEnvFor(url: URL, env: Env, platform: Platform): Env | null 
  * no proxy to take goes to the platform's fetch as it is.
  */
 export function proxyFetch(
-  env: () => Env,
+  env: () => Env | undefined,
   platform: Platform = process.platform as Platform,
   options: ProxyFetchOptions = {},
 ): Fetch {
   return (async (input: Parameters<Fetch>[0], init?: RequestInit) => {
-    const variables = env()
+    const variables = env() ?? {}
     const href = input instanceof Request ? input.url : String(input)
     const url = URL.parse(href)
     if (!url) return globalThis.fetch(input, init)

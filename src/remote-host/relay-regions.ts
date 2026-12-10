@@ -219,8 +219,7 @@ export class RemoteRegions {
       },
       measured: (region, rtt) => {
         if (!options.device || !this.isOfficialRegion(region)) return
-        if (rtt === null) this.stats.connected(region.id, false)
-        else this.stats.sample(region.id, rtt)
+        if (rtt !== null) this.stats.sample(region.id, rtt)
       },
       changed: () => this.timesChanged(),
       now: this.now,

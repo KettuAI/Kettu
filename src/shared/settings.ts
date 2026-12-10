@@ -187,6 +187,8 @@ export interface SettingsFile {
   agentRegistrationVersion?: 1
   /** Set once direct connections were turned on for a host that already had remote access on. */
   remoteDirectVersion?: 1
+  /** Set once legacy default startedSessions limits (working: 3, reports: 10) were migrated to unlimited. */
+  startedSessionsLimitsVersion?: 1
   initialSetup: InitialSetup
   general: {
     language: LanguageSetting
@@ -204,6 +206,10 @@ export interface SettingsFile {
     continueAfterLimit: boolean // a session carries on when the window that stopped it resets
     /** 遇限额时自动切换至同 Harness 同模型就绪备用账号（默认关闭）。 */
     autoSwitchAccountOnLimit: boolean
+    /** 允许智能体在完成后自动归档普通顶层会话（默认关闭；正处于打开视野内的会话永不自动归档）。 */
+    autoArchiveFinishedSessions: boolean
+    /** 允许自动归档已完成的 Bot 工作会话（默认关闭；关闭后保留在侧栏并由用户手动归档）。 */
+    autoArchiveFinishedBotWork: boolean
     agentPasswords: boolean // agents type passwords and codes the user gave them or the project holds
     documentProjectFiles: boolean // a document an agent makes in a project is saved there and kept in sync
     lightModel: LightModel // replaced whole
@@ -217,6 +223,7 @@ export interface SettingsFile {
     outlineSummaries: boolean // a small model titles the outline's messages
     promptCacheDropNotice: boolean // warn after a turn when measured prompt cache hits drop sharply
     guidedQuestions: boolean // single-select advances questions and multi-question cards open a review step
+    autoHideFloatingBoard: boolean // temporarily collapse the floating board rail while the right side panel is open
     autoExpandTools: AutoExpandTools // which tool steps and runs open by default
     autoExpandDepth: AutoExpandDepth // how far auto-expanded steps open
     thoughtExpand: ThoughtExpandMode // whether thinking blocks start collapsed or expanded
@@ -347,6 +354,7 @@ export interface SettingsFile {
     sidebar: 'today' | 'cost' | 'limit' | 'off' // what the sidebar's Usage row shows at its end
     limits: 'used' | 'left' // plan limits as the share used or the share left
     tokenUnit: TokenUnit // how compact token and usage counts are abbreviated
+    indicators: UsageIndicator[] // live usage indicators shown on the session composer bar; replaced whole
   }
   remote: {
     enabled: boolean // paired devices may connect to this computer; keeps Kettu in the background
@@ -607,6 +615,26 @@ export function isTokenUnit(value: unknown): value is TokenUnit {
   return (TOKEN_UNITS as readonly unknown[]).includes(value)
 }
 
+/** Live usage indicators that can appear on the session composer bar. */
+export const USAGE_INDICATORS = ['context', 'quota', 'reset'] as const
+export type UsageIndicator = (typeof USAGE_INDICATORS)[number]
+
+export const DEFAULT_USAGE_INDICATORS: readonly UsageIndicator[] = ['context', 'quota', 'reset']
+
+export function isUsageIndicator(value: unknown): value is UsageIndicator {
+  return (USAGE_INDICATORS as readonly unknown[]).includes(value)
+}
+
+/** Reads stored composer usage indicators leniently: preserves canonical order and drops unknown entries. */
+export function readUsageIndicators(value: unknown): UsageIndicator[] {
+  if (!Array.isArray(value)) return [...DEFAULT_USAGE_INDICATORS]
+  const kept = new Set<UsageIndicator>()
+  for (const item of value) {
+    if (isUsageIndicator(item)) kept.add(item)
+  }
+  return USAGE_INDICATORS.filter((item) => kept.has(item))
+}
+
 /** Chrome's page zoom steps from 80% to 150%. */
 export const ZOOM_LEVELS = [0.8, 0.9, 1, 1.1, 1.25, 1.5] as const
 export type ZoomLevel = (typeof ZOOM_LEVELS)[number]
@@ -743,6 +771,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
   version: 1,
   agentRegistrationVersion: 1,
   remoteDirectVersion: 1,
+  startedSessionsLimitsVersion: 1,
   initialSetup: { done: false },
   general: {
     language: 'system',
@@ -759,6 +788,8 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     promptSuggestions: true,
     continueAfterLimit: true,
     autoSwitchAccountOnLimit: false,
+    autoArchiveFinishedSessions: false,
+    autoArchiveFinishedBotWork: false,
     agentPasswords: false,
     documentProjectFiles: false,
     lightModel: { mode: 'small' },
@@ -771,6 +802,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     outlineSummaries: true,
     promptCacheDropNotice: false,
     guidedQuestions: false,
+    autoHideFloatingBoard: true,
     autoExpandTools: 'none',
     autoExpandDepth: 'details',
     thoughtExpand: 'collapsed',
@@ -848,7 +880,13 @@ export const DEFAULT_SETTINGS: SettingsFile = {
   updates: { automatic: 'download', source: 'auto' },
   privacy: { hideAccount: false },
   diagnostics: { verboseUntil: null },
-  usage: { fromComputer: false, sidebar: 'today', limits: 'used', tokenUnit: 'locale' },
+  usage: {
+    fromComputer: false,
+    sidebar: 'today',
+    limits: 'used',
+    tokenUnit: 'locale',
+    indicators: [...DEFAULT_USAGE_INDICATORS],
+  },
   remote: {
     enabled: false,
     name: null,
@@ -1020,12 +1058,16 @@ export interface HostSettings {
   workflow: SettingsFile['workflow']
   startedSessions: SettingsFile['startedSessions']
   bots?: BotGlobalSettings
-  usage: { fromComputer: boolean }
+  usage: { fromComputer: boolean; limits?: SettingsFile['usage']['limits'] }
   sessionTitles: boolean // write a title for a session its agent leaves untitled
   promptSuggestions: boolean // ask the agent for a guess at the next message after each turn
   continueAfterLimit: boolean // carry a session on when the window that stopped it resets
   /** 遇限额时自动切换至同 Harness 同模型就绪备用账号；缺省或 false 表示不自动切换。 */
   autoSwitchAccountOnLimit?: boolean
+  /** 允许智能体在完成后自动归档普通顶层会话；缺省或 false 表示关闭。 */
+  autoArchiveFinishedSessions?: boolean
+  /** 允许自动归档已完成的 Bot 工作会话；缺省或 false 表示关闭。 */
+  autoArchiveFinishedBotWork?: boolean
   agentPasswords: boolean // agents may type passwords and codes, at a terminal's password prompt too
   documentProjectFiles?: boolean // a new document of an agent's is saved into its project and synced
   lightModel: LightModel // which model Kettu's own requests ask

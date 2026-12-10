@@ -57,6 +57,7 @@
     "focusComposer": "Focus the composer",
     "addFiles": "Add files or photos",
     "addMenu": "Open the + menu",
+    "togglePromptStash": "Open or close prompt stash",
     "stashPrompt": "Stash current prompt",
     "toggleTerminal": "Show or hide the terminal",
     "newTerminal": "New terminal",

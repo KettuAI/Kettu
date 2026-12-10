@@ -9,8 +9,10 @@ import { PassThrough } from 'node:stream'
 import type { ChildProcess } from 'node:child_process'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { AgentAccount } from '@shared/agent-host'
+import { applyPatches, threadEntries, threadFromSnapshot, type ThreadState } from '@shared/thread'
 import { DEEPSEEK } from '../agents/deepseek'
 import { AgentRequestError, type PermissionRequest, type SessionTarget } from '../connection'
+import { newTurnScope } from '../session-updates'
 import {
   DshConnection,
   mcpPatch,
@@ -618,6 +620,488 @@ describe('dsh static model provider temporary --patch', () => {
     ).rejects.toThrow(/spawn ENOENT/)
     expect(attemptedPatch).toBeTruthy()
     await expect(access(path.dirname(attemptedPatch))).rejects.toThrow()
+
+    connection.close()
+  })
+})
+
+describe('dsh slash commands, skills, and session/query routing', () => {
+  const tempDirs: string[] = []
+
+  async function makeTempDir(prefix: string): Promise<string> {
+    const dir = await mkdtemp(path.join(os.tmpdir(), prefix))
+    tempDirs.push(dir)
+    return dir
+  }
+
+  afterEach(async () => {
+    await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
+  })
+
+  function fakeDsh(
+    onRequest?: (
+      msg: { id: number; method: string; params?: unknown },
+      notify: (method: string, params: unknown) => void,
+    ) => unknown,
+  ) {
+    const stdin = new PassThrough()
+    const stdout = new PassThrough()
+    const rawChild = Object.assign(new EventEmitter(), {
+      stdin,
+      stdout,
+      stderr: new PassThrough(),
+      exitCode: null as number | null,
+      signalCode: null as NodeJS.Signals | null,
+      kill: () => {
+        rawChild.exitCode = 0
+        stdout.end()
+        rawChild.emit('exit', 0, null)
+        return true
+      },
+    })
+    const child = rawChild as unknown as ChildProcess
+    const received: { id?: number; method?: string; params?: unknown }[] = []
+    const notify = (method: string, params: unknown): void => {
+      stdout.write(`${JSON.stringify({ jsonrpc: '2.0', method, params })}\n`)
+    }
+    let buf = ''
+    stdin.on('data', (chunk: Buffer) => {
+      buf += chunk.toString()
+      let nl: number
+      while ((nl = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, nl).trim()
+        buf = buf.slice(nl + 1)
+        if (!line) continue
+        const msg = JSON.parse(line) as { id?: number; method?: string; params?: unknown }
+        received.push(msg)
+        if (msg.id !== undefined && msg.method !== undefined) {
+          const result = onRequest?.({ id: msg.id, method: msg.method, params: msg.params }, notify)
+          stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: result ?? {} })}\n`)
+        }
+      }
+    })
+    return { child, received, notify }
+  }
+
+  function makeThreadTarget(cwd: string, acpSessionId: string) {
+    let thread: ThreadState = threadFromSnapshot({
+      session: {
+        id: 's-1',
+        agentId: 'deepseek',
+        projectPath: cwd,
+        acpSessionId,
+        status: 'ready',
+        title: null,
+        config: [],
+        commands: [],
+        usage: null,
+        error: null,
+        turnStartedAt: null,
+        turnStartUsed: null,
+        createdAt: 0,
+        updatedAt: 0,
+        parentId: null,
+        origin: 'user',
+        subagent: null,
+        routine: null,
+        queue: [],
+        queuePaused: false,
+      },
+      entries: [],
+      seq: 0,
+    })
+    const scope = newTurnScope()
+    let seq = 0
+    const target: SessionTarget = {
+      context: () => ({
+        thread,
+        replaying: false,
+        cancelling: false,
+        scope,
+        now: 1_000,
+        nextId: () => `e:${++seq}`,
+        sessionIdFor: () => null,
+      }),
+      apply: (output) => {
+        thread = applyPatches(thread, output.patches)
+      },
+      requestPermission: async () => ({ optionId: 'allow-once' }),
+      send: () => {},
+      requeue: () => {},
+      startMode: () => null,
+    }
+    return { target, state: () => thread }
+  }
+
+  it('publishes built-in commands and local/catalog skills on newSession, resumeSession, and skill-catalog events', async () => {
+    const root = await makeTempDir('kettu-dsh-cmds-')
+    const repo = path.join(root, 'repo')
+    const dshHome = path.join(root, 'dsh-home')
+    const agentsHome = path.join(root, 'agents-home')
+    await mkdir(path.join(repo, '.dsh', 'skills', 'deploy'), { recursive: true })
+    await writeFile(
+      path.join(repo, '.dsh', 'skills', 'deploy', 'SKILL.md'),
+      '---\nname: deploy\ndescription: Deploy the service\n---\n\nRun deploy.\n',
+      'utf8',
+    )
+    await mkdir(path.join(dshHome, 'skills', 'hidden-skill'), { recursive: true })
+    await writeFile(
+      path.join(dshHome, 'skills', 'hidden-skill', 'SKILL.md'),
+      '---\nname: hidden-skill\ndescription: Model only\nuser-invocable: false\n---\n',
+      'utf8',
+    )
+
+    const proc = fakeDsh()
+    const connection = new DshConnection({
+      def: DEEPSEEK,
+      spec: {
+        command: 'dsh',
+        args: [],
+        env: {},
+        shell: false,
+        display: { command: 'dsh', args: [], env: {} },
+      },
+      env: { HOME: root, DSH_HOME: dshHome, DSH_AGENTS_HOME: agentsHome },
+      spawn: () => proc.child,
+      hooks: { log: () => {}, traffic: () => {}, ignored: () => {}, account: () => {} },
+    })
+
+    const opened = await connection.newSession(repo, {
+      providerLaunch: {
+        env: {},
+        dshProvider: {
+          providerKey: 'kettu_custom',
+          displayName: 'Custom',
+          api: 'openai-completions',
+          baseUrl: 'https://example.com/v1',
+          model: 'deepseek-chat',
+          authKind: 'bearer',
+          apiKey: 'sk-test',
+          models: [{ id: 'deepseek-chat', name: 'DeepSeek Chat', input: ['text'] }],
+        },
+      },
+    })
+    const { target, state } = makeThreadTarget(repo, opened.sessionId)
+    connection.register(opened.sessionId, target)
+
+    expect(state().session.commands.map((c) => c.name)).toEqual([
+      'compact',
+      'plan',
+      'goal',
+      'permission',
+      'deploy',
+    ])
+    expect(state().session.commands.find((c) => c.name === 'deploy')).toEqual({
+      name: 'deploy',
+      description: 'Deploy the service',
+      kind: 'skill',
+    })
+
+    // Start the process with a normal prompt, then receive a runtime skill-catalog event.
+    const turn = connection.prompt(opened.sessionId, [{ type: 'text', text: 'hello' }])
+    await new Promise((resolve) => setTimeout(resolve, 25))
+    proc.notify('session.event', {
+      sessionId: opened.sessionId,
+      event: {
+        type: 'user/message',
+        seq: 1,
+        time: 1_000,
+        data: {
+          id: 'cat-1',
+          role: 'user',
+          content: [{ type: 'text', text: '<system-reminder>...</system-reminder>' }],
+          source: {
+            kind: 'skill-catalog',
+            form: 'catalog',
+            entries: [
+              { name: 'dsh-doc', description: 'DeepSeek Harness docs' },
+              { name: 'hidden-skill', description: 'Should stay filtered out' },
+            ],
+          },
+        },
+      },
+    })
+    proc.notify('session.event', {
+      sessionId: opened.sessionId,
+      event: { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+    })
+    await turn
+
+    expect(state().session.commands.map((c) => c.name)).toEqual([
+      'compact',
+      'plan',
+      'goal',
+      'permission',
+      'deploy',
+      'dsh-doc',
+    ])
+
+    // Hidden sessions do not emit commands.
+    const hidden = await connection.newSession(repo, {
+      hidden: 'titles',
+      providerLaunch: {
+        env: {},
+        dshProvider: {
+          providerKey: 'kettu_custom',
+          displayName: 'Custom',
+          api: 'openai-completions',
+          baseUrl: 'https://example.com/v1',
+          model: 'deepseek-chat',
+          authKind: 'bearer',
+          apiKey: 'sk-test',
+          models: [{ id: 'deepseek-chat', name: 'DeepSeek Chat', input: ['text'] }],
+        },
+      },
+    })
+    const hiddenTarget = makeThreadTarget(repo, hidden.sessionId)
+    connection.register(hidden.sessionId, hiddenTarget.target)
+    expect(hiddenTarget.state().session.commands).toEqual([])
+
+    // Resumed sessions also publish commands and local skills immediately.
+    const resumedTarget = makeThreadTarget(repo, 'kettu-resumed-1')
+    connection.register('kettu-resumed-1', resumedTarget.target)
+    await connection.resumeSession('kettu-resumed-1', repo, {
+      providerLaunch: {
+        env: {},
+        dshProvider: {
+          providerKey: 'kettu_custom',
+          displayName: 'Custom',
+          api: 'openai-completions',
+          baseUrl: 'https://example.com/v1',
+          model: 'deepseek-chat',
+          authKind: 'bearer',
+          apiKey: 'sk-test',
+          models: [{ id: 'deepseek-chat', name: 'DeepSeek Chat', input: ['text'] }],
+        },
+      },
+    })
+    expect(resumedTarget.state().session.commands.map((c) => c.name)).toEqual([
+      'compact',
+      'plan',
+      'goal',
+      'permission',
+      'deploy',
+    ])
+
+    connection.close()
+  })
+
+  it('routes DSH built-in commands via session/query and keeps skills and prompts on session/prompt', async () => {
+    const root = await makeTempDir('kettu-dsh-query-')
+    let cmdSeq = 0
+    let compactMode: 'compacted' | 'empty' | 'error' = 'compacted'
+    const proc = fakeDsh((msg, notify) => {
+      if (msg.method !== 'session/query') return {}
+      const params = msg.params as {
+        sessionId: string
+        contentBlocks: { type: string; text?: string }[]
+      }
+      const text = params.contentBlocks[0]?.text ?? ''
+      const commandId = `cmd-${++cmdSeq}`
+      if (text === '/compact') {
+        if (compactMode === 'compacted') {
+          notify('session.event', {
+            sessionId: params.sessionId,
+            event: {
+              type: 'compaction/start',
+              seq: 1,
+              time: 1,
+              data: { compactionId: 'c1', turn: 1 },
+            },
+          })
+          notify('session.event', {
+            sessionId: params.sessionId,
+            event: { type: 'compaction/end', seq: 2, time: 2, data: { compactionId: 'c1' } },
+          })
+          notify('session.query.completed', {
+            sessionId: params.sessionId,
+            commandId,
+            finishReason: 'completed',
+            finalResponse: 'Compacted 4 history items.',
+          })
+          return {
+            kind: 'command',
+            execution: {
+              commandId,
+              result: { kind: 'success', text: 'Compacted 4 history items.' },
+            },
+          }
+        }
+        if (compactMode === 'empty') {
+          notify('session.query.completed', {
+            sessionId: params.sessionId,
+            commandId,
+            finishReason: 'completed',
+            finalResponse: 'No compactable history yet.',
+          })
+          return {
+            kind: 'command',
+            execution: {
+              commandId,
+              result: { kind: 'success', text: 'No compactable history yet.' },
+            },
+          }
+        }
+        notify('session.query.completed', {
+          sessionId: params.sessionId,
+          commandId,
+          finishReason: 'error',
+          finalResponse: 'Compaction busy.',
+        })
+        return {
+          kind: 'command',
+          execution: { commandId, result: { kind: 'error', text: 'Compaction busy.' } },
+        }
+      }
+      if (text === '/goal') {
+        notify('session.query.completed', {
+          sessionId: params.sessionId,
+          commandId,
+          finishReason: 'completed',
+          finalResponse: 'No goal is set.',
+        })
+        return {
+          kind: 'command',
+          execution: { commandId, result: { kind: 'success', text: 'No goal is set.' } },
+        }
+      }
+      if (text.startsWith('/plan ')) {
+        return {
+          kind: 'command',
+          execution: { commandId, result: { kind: 'success', text: 'Plan mode on.' } },
+        }
+      }
+      return { kind: 'prompt', messageId: 'p-1' }
+    })
+
+    const connection = new DshConnection({
+      def: DEEPSEEK,
+      spec: {
+        command: 'dsh',
+        args: [],
+        env: {},
+        shell: false,
+        display: { command: 'dsh', args: [], env: {} },
+      },
+      env: {
+        HOME: root,
+        DSH_HOME: path.join(root, 'dsh'),
+        DSH_AGENTS_HOME: path.join(root, 'agents'),
+      },
+      spawn: () => proc.child,
+      hooks: { log: () => {}, traffic: () => {}, ignored: () => {}, account: () => {} },
+    })
+
+    const opened = await connection.newSession(root, {
+      providerLaunch: {
+        env: {},
+        dshProvider: {
+          providerKey: 'kettu_custom',
+          displayName: 'Custom',
+          api: 'openai-completions',
+          baseUrl: 'https://example.com/v1',
+          model: 'deepseek-chat',
+          authKind: 'bearer',
+          apiKey: 'sk-test',
+          models: [{ id: 'deepseek-chat', name: 'DeepSeek Chat', input: ['text'] }],
+        },
+      },
+    })
+    const { target, state } = makeThreadTarget(root, opened.sessionId)
+    connection.register(opened.sessionId, target)
+
+    // 1. /compact with actual compaction events renders divider without duplicate agent text.
+    const compacted = await connection.prompt(opened.sessionId, [
+      { type: 'text', text: '/compact' },
+    ])
+    expect(compacted.stopReason).toBe('end_turn')
+    expect(proc.received.at(-1)?.method).toBe('session/query')
+    expect(threadEntries(state()).map((e) => e.kind)).toEqual(['compaction'])
+
+    // 2. /compact with nothing to compact surfaces the command text reply.
+    compactMode = 'empty'
+    await connection.prompt(opened.sessionId, [{ type: 'text', text: '/compact' }])
+    expect(threadEntries(state()).at(-1)).toMatchObject({
+      kind: 'agent',
+      markdown: 'No compactable history yet.',
+    })
+
+    // 3. /compact error rejects so auto-compact can report failure instead of looping.
+    compactMode = 'error'
+    await expect(
+      connection.prompt(opened.sessionId, [{ type: 'text', text: '/compact' }]),
+    ).rejects.toThrow(/Compaction busy/)
+
+    // 4. Synchronous /goal shows its reply and resolves immediately.
+    await connection.prompt(opened.sessionId, [{ type: 'text', text: '/goal' }])
+    expect(threadEntries(state()).at(-1)).toMatchObject({
+      kind: 'agent',
+      markdown: 'No goal is set.',
+    })
+
+    // 5. Turn-starting /plan <message> waits for session.query.completed without duplicating "Plan mode on.".
+    const planTurn = connection.prompt(opened.sessionId, [
+      { type: 'text', text: '/plan design API' },
+    ])
+    await new Promise((resolve) => setTimeout(resolve, 25))
+    proc.notify('session.event', {
+      sessionId: opened.sessionId,
+      event: { type: 'turn/start', seq: 10, time: 10, data: { turn: 1 } },
+    })
+    proc.notify('session.event', {
+      sessionId: opened.sessionId,
+      event: {
+        type: 'assistant/message',
+        seq: 11,
+        time: 11,
+        data: {
+          turn: 1,
+          step: 1,
+          message: {
+            id: 'a1',
+            role: 'assistant',
+            content: [{ type: 'text', text: 'Here is the plan.' }],
+          },
+        },
+      },
+    })
+    proc.notify('session.event', {
+      sessionId: opened.sessionId,
+      event: {
+        type: 'turn/end',
+        seq: 12,
+        time: 12,
+        data: { turn: 1, reason: { kind: 'completed' } },
+      },
+    })
+    proc.notify('session.query.completed', {
+      sessionId: opened.sessionId,
+      commandId: `cmd-${cmdSeq}`,
+      finishReason: 'completed',
+      finalResponse: 'Here is the plan.',
+    })
+    expect((await planTurn).stopReason).toBe('end_turn')
+    expect(threadEntries(state()).at(-1)).toMatchObject({
+      kind: 'agent',
+      markdown: 'Here is the plan.',
+    })
+
+    // 6. Skill invocations stay on session/prompt.
+    const skillTurn = connection.prompt(opened.sessionId, [
+      { type: 'text', text: '/deploy staging' },
+    ])
+    await new Promise((resolve) => setTimeout(resolve, 25))
+    expect(proc.received.at(-1)?.method).toBe('session/prompt')
+    proc.notify('session.event', {
+      sessionId: opened.sessionId,
+      event: {
+        type: 'turn/end',
+        seq: 13,
+        time: 13,
+        data: { turn: 2, reason: { kind: 'completed' } },
+      },
+    })
+    await skillTurn
 
     connection.close()
   })

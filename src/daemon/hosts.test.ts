@@ -6,8 +6,9 @@ import type { BotMoveBundle, BotRemoteCall } from '@shared/bots'
 import type { HostToMain, MainToHost, RemoteHostToMain } from '@shared/host-control'
 import type { HostStatus } from '@shared/remote/hosts'
 import { LOAD_FEATURE, SESSION_SCOPE_FEATURE } from '@shared/remote/protocol'
-import { DEFAULT_SETTINGS } from '@shared/settings'
+import { DEFAULT_SETTINGS, type SettingsFile } from '@shared/settings'
 import { connectPort } from '@shared/socket-port'
+import { OwnRelayCapabilities } from '../main/webhook-route'
 import type { DaemonHostPool } from './host-pool'
 import { Hosts } from './hosts'
 
@@ -16,7 +17,13 @@ const HOST_OFFLINE = 'fedcba9876543210fedcba9876543210'
 
 interface HostsTestView {
   hostPool: DaemonHostPool
-  agent: { post(message: MainToHost): boolean }
+  agent: {
+    post(message: MainToHost): boolean
+    ready(): Promise<void>
+  }
+  remote: {
+    start(): void
+  }
   receive(message: HostToMain): void
   receiveRemote(message: RemoteHostToMain): void
 }
@@ -548,5 +555,136 @@ describe('Daemon Hosts.runBotRemoteCall', () => {
         },
       }),
     )
+  })
+})
+
+describe('Daemon Hosts own-relay startup & on-demand capability probing (#4949)', () => {
+  function makeOwnRelayHosts(options: {
+    fetchInfo: (url: string, pin?: string) => Promise<unknown>
+    ownRelayCapsChanged?: () => void
+    accessKey?: string | null
+  }): Hosts {
+    const settings: SettingsFile = {
+      ...DEFAULT_SETTINGS,
+      remote: {
+        ...DEFAULT_SETTINGS.remote,
+        relay: false,
+        ownRelayEnabled: true,
+        ownRelay: { url: 'https://relay.example.com', pin: null },
+      },
+    }
+    return new Hosts({
+      bundleDir: '/nonexistent/bundle',
+      dataPath: '/nonexistent/data',
+      version: '0.1.61',
+      systemLocale: 'en',
+      settings: () => settings,
+      marketKeys: () => ({ values: {}, oauth: {}, agentEnv: {}, pluginSecrets: {} }),
+      marketAccount: () => null,
+      privateKey: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+      relayKey: null,
+      accessKey: () => (options.accessKey === undefined ? 'krk_daemon_secret' : options.accessKey),
+      newIdentity: async () => 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+      newRelayKey: async () => 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+      relayUrl: 'https://relay.kettu.sh',
+      pushUrl: 'https://push.kettu.sh',
+      signedIn: () => false,
+      hostName: 'linux-daemon',
+      env: {},
+      sshPort: null,
+      ownRelayCaps: new OwnRelayCapabilities(options.fetchInfo),
+      ...(options.ownRelayCapsChanged ? { ownRelayCapsChanged: options.ownRelayCapsChanged } : {}),
+    })
+  }
+
+  it('start() 立即探测自建中继能力并向 agent-host 推送 webhookRoute，同时通知云同步刷新', async () => {
+    const fetchInfo = vi.fn(async () => ({
+      relay: 'kettu',
+      protocol: 1,
+      version: '0.1.6',
+      features: ['access-key', 'hosts', 'drain', 'webhooks', 'sync', 'web'],
+    }))
+    const capsChanged = vi.fn()
+    const hosts = makeOwnRelayHosts({ fetchInfo, ownRelayCapsChanged: capsChanged })
+    const internal = hosts as unknown as HostsTestView
+
+    const posted: MainToHost[] = []
+    vi.spyOn(internal.agent, 'ready').mockResolvedValue(undefined)
+    vi.spyOn(internal.remote, 'start').mockImplementation(() => {})
+    vi.spyOn(internal.agent, 'post').mockImplementation((msg) => {
+      posted.push(msg)
+      return true
+    })
+
+    hosts.start()
+
+    await vi.waitFor(() => {
+      expect(fetchInfo).toHaveBeenCalledTimes(1)
+      expect(fetchInfo).toHaveBeenCalledWith('https://relay.example.com/v1', undefined)
+      expect(capsChanged).toHaveBeenCalledTimes(1)
+    })
+
+    expect(hosts.ownRelayFeatures('https://relay.example.com', null)).toEqual([
+      'access-key',
+      'hosts',
+      'drain',
+      'webhooks',
+      'sync',
+      'web',
+    ])
+    const settingsPush = posted.find(
+      (msg): msg is Extract<MainToHost, { type: 'host:settings' }> => msg.type === 'host:settings',
+    )
+    expect(settingsPush?.settings.webhookRoute).toEqual({
+      mode: 'own-relay',
+      baseUrl: 'https://relay.example.com/hooks/',
+      unavailable: null,
+    })
+  })
+
+  it('启动探测失败后，ensureOwnRelayCapabilities() 按需幂等重探并推送更新后的自建中继能力', async () => {
+    let attempt = 0
+    const fetchInfo = vi.fn(async () => {
+      attempt += 1
+      if (attempt === 1) return null
+      return {
+        relay: 'kettu',
+        protocol: 1,
+        version: '0.1.6',
+        features: ['access-key', 'webhooks', 'sync'],
+      }
+    })
+    const hosts = makeOwnRelayHosts({ fetchInfo })
+    const internal = hosts as unknown as HostsTestView
+
+    const posted: MainToHost[] = []
+    vi.spyOn(internal.agent, 'ready').mockResolvedValue(undefined)
+    vi.spyOn(internal.remote, 'start').mockImplementation(() => {})
+    vi.spyOn(internal.agent, 'post').mockImplementation((msg) => {
+      posted.push(msg)
+      return true
+    })
+
+    hosts.start()
+    await vi.waitFor(() => expect(fetchInfo).toHaveBeenCalledTimes(1))
+    expect(hosts.ownRelayFeatures('https://relay.example.com', null)).toBeNull()
+
+    posted.length = 0
+    const [a, b] = await Promise.all([
+      hosts.ensureOwnRelayCapabilities(500),
+      hosts.ensureOwnRelayCapabilities(500),
+    ])
+    expect(fetchInfo).toHaveBeenCalledTimes(2)
+    expect(a).toEqual(['access-key', 'webhooks', 'sync'])
+    expect(b).toEqual(['access-key', 'webhooks', 'sync'])
+
+    const settingsPush = posted.find(
+      (msg): msg is Extract<MainToHost, { type: 'host:settings' }> => msg.type === 'host:settings',
+    )
+    expect(settingsPush?.settings.webhookRoute).toEqual({
+      mode: 'own-relay',
+      baseUrl: 'https://relay.example.com/hooks/',
+      unavailable: null,
+    })
   })
 })

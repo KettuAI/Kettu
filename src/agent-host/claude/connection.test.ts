@@ -37,6 +37,8 @@ import {
   type MapperOutput,
 } from '../session-updates'
 import { FakeChild, FakeClaudeSdk, type FakeQuery } from '../testing/fake-claude-sdk'
+import { AgentOptionsStore, agentOptionsFile } from '../agent-options'
+import { offered, pickedValues } from '../started-options'
 import { ClaudeConnection, promptContent, type ClaudeConnectionOptions } from './connection'
 import { claudeSdkDriver } from './driver'
 import { ANSWER_IN_REPLY, QUESTION_UNREADABLE, QUESTIONS_SKIPPED } from './permissions'
@@ -3109,6 +3111,157 @@ describe('effort at its default', () => {
     await s.connection.prompt(sessionId, [{ type: 'text', text: 'Hi' }])
     expect(s.sdk.last.calls.some((call) => call.method === 'applyFlagSettings')).toBe(false)
   })
+
+  it('derives effort levels for aliases and full ids when CLI omits supportsEffort metadata, and exposes them to list_agents', async () => {
+    const s = await setup()
+    s.sdk.init = {
+      commands: [],
+      models: [
+        {
+          value: 'default',
+          resolvedModel: 'claude-opus-5-5',
+          displayName: 'Default (recommended)',
+          description: 'Opus 5.5 · Best for everyday, complex tasks',
+        },
+        {
+          value: 'opus',
+          resolvedModel: 'claude-opus-5-5',
+          displayName: 'Opus 5.5',
+          description: 'For complex work',
+        },
+        {
+          value: 'sonnet',
+          resolvedModel: 'claude-sonnet-5-5',
+          displayName: 'Sonnet 5.5',
+          description: 'For everyday tasks',
+        },
+        {
+          value: 'haiku',
+          resolvedModel: 'claude-haiku-5-5',
+          displayName: 'Haiku 5.5',
+          description: 'Fastest',
+        },
+        {
+          value: 'claude-sonnet-4-6',
+          displayName: 'Sonnet 4.6',
+          description: 'Previous Sonnet',
+        },
+        {
+          value: 'claude-haiku-4-5',
+          displayName: 'Haiku 4.5',
+          description: 'Legacy Haiku',
+        },
+      ],
+    }
+
+    const opened = await s.connection.newSession('/repo')
+    expect(effort(opened.config)).toMatchObject({
+      id: 'effort',
+      value: 'medium',
+      choices: ALL_LEVELS.map((value) => ({ value, name: expect.any(String) })),
+    })
+    expect(opened.modelLevels?.opus?.choices?.map((c) => c.value)).toEqual(ALL_LEVELS)
+    expect(opened.modelLevels?.sonnet?.choices?.map((c) => c.value)).toEqual(ALL_LEVELS)
+    expect(opened.modelLevels?.haiku?.choices?.map((c) => c.value)).toEqual(ALL_LEVELS)
+    expect(opened.modelLevels?.['claude-sonnet-4-6']?.choices?.map((c) => c.value)).toEqual([
+      'low',
+      'medium',
+      'high',
+      'max',
+    ])
+    expect(opened.modelLevels?.['claude-haiku-4-5']).toBeNull()
+
+    // Selecting an effort level forwards effortLevel to Claude Code CLI.
+    let config = await s.connection.setConfigOption(opened.sessionId, 'effort', 'xhigh')
+    expect(effort(config)?.value).toBe('xhigh')
+    expect(
+      s.sdk.last.calls.filter((call) => call.method === 'applyFlagSettings').map((c) => c.args[0]),
+    ).toEqual([{ effortLevel: 'xhigh', ultracode: false }])
+
+    // Switching to Sonnet 4.6 carries xhigh down to high instead of dropping effort.
+    config = await s.connection.setConfigOption(opened.sessionId, 'model', 'claude-sonnet-4-6')
+    expect(effort(config)?.value).toBe('high')
+    expect(effort(config)?.choices?.map((c) => c.value)).toEqual(['low', 'medium', 'high', 'max'])
+
+    // Switching to Haiku 5.5 exposes full effort levels; switching to Haiku 4.5 hides effort.
+    config = await s.connection.setConfigOption(opened.sessionId, 'model', 'haiku')
+    expect(effort(config)?.choices?.map((c) => c.value)).toEqual(ALL_LEVELS)
+    config = await s.connection.setConfigOption(opened.sessionId, 'model', 'claude-haiku-4-5')
+    expect(effort(config)).toBeUndefined()
+
+    // Populating AgentOptionsStore clears stale noLevels and feeds list_agents (`offered`) and `pickedValues`.
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-claude-options-'))
+    dirs.push(dir)
+    const store = new AgentOptionsStore({
+      file: agentOptionsFile(dir, () => {}),
+      changed: () => {},
+    })
+    store.started(
+      'claude-code',
+      opened.config.filter((o) => o.id !== 'effort'),
+      '/repo',
+    )
+    expect(store.get('claude-code')?.noLevels).toEqual(['default'])
+    store.started('claude-code', opened.config, '/repo', opened.modelLevels)
+    const entry = store.get('claude-code')
+    expect(entry?.noLevels).toEqual(['claude-haiku-4-5'])
+    expect(offered(entry).models).toEqual([
+      { id: 'default', name: 'Default (recommended)', efforts: ALL_LEVELS },
+      { id: 'opus', name: 'Opus 5.5', efforts: ALL_LEVELS },
+      { id: 'sonnet', name: 'Sonnet 5.5', efforts: ALL_LEVELS },
+      { id: 'haiku', name: 'Haiku 5.5', efforts: ALL_LEVELS },
+      { id: 'claude-sonnet-4-6', name: 'Sonnet 4.6', efforts: ['low', 'medium', 'high', 'max'] },
+      { id: 'claude-haiku-4-5', name: 'Haiku 4.5', efforts: [] },
+    ])
+    expect(
+      pickedValues(
+        entry,
+        {},
+        { model: 'sonnet', effort: 'high' },
+        { id: 'claude-code', name: 'Claude Code' },
+      ),
+    ).toEqual({ values: { model: 'sonnet', effort: 'high' } })
+    expect(
+      pickedValues(
+        entry,
+        {},
+        { model: 'claude-haiku-4-5', effort: 'high' },
+        { id: 'claude-code', name: 'Claude Code' },
+      ),
+    ).toEqual({
+      error: "Claude Code's model claude-haiku-4-5 offers no choice of effort. Leave effort out.",
+    })
+  })
+
+  it('honors explicit SDK supportedEffortLevels and supportsEffort: false over fallback', async () => {
+    const s = await setup()
+    s.sdk.init = {
+      commands: [],
+      models: [
+        {
+          value: 'default',
+          resolvedModel: 'claude-opus-5-5',
+          displayName: 'Default (recommended)',
+          description: 'Opus 5.5',
+          supportsEffort: true,
+          supportedEffortLevels: ['low', 'medium'],
+        },
+        {
+          value: 'opus',
+          resolvedModel: 'claude-opus-5-5',
+          displayName: 'Opus 5.5',
+          description: '',
+          supportsEffort: false,
+        },
+      ],
+    }
+    const opened = await s.connection.newSession('/repo')
+    expect(effort(opened.config)?.choices?.map((c) => c.value)).toEqual(['low', 'medium'])
+    expect(opened.modelLevels?.default?.choices?.map((c) => c.value)).toEqual(['low', 'medium'])
+    expect(opened.modelLevels?.opus).toBeNull()
+    const switched = await s.connection.setConfigOption(opened.sessionId, 'model', 'opus')
+    expect(effort(switched)).toBeUndefined()
+  })
 })
 
 describe('a plugin that checks a request', () => {
@@ -4127,6 +4280,21 @@ describe('sessions', () => {
     const s = await setup()
     const { sessionId } = await s.connection.newSession('/repo', { hidden: 'titles' })
     expect(await s.connection.collect(sessionId, 'Title these')).toEqual(['Done.'])
+  })
+
+  it('collects a multimodal hidden turn with image PromptBlocks', async () => {
+    const s = await setup()
+    const { sessionId } = await s.connection.newSession('/repo', { hidden: 'side' })
+    expect(
+      await s.connection.collect(sessionId, [
+        { type: 'text', text: 'Inspect this' },
+        { type: 'image', mimeType: 'image/png', data: 'iVBORw0KGgo=' },
+      ]),
+    ).toEqual(['Done.'])
+    expect(s.sdk.last.inputs[0]?.message.content).toEqual([
+      { type: 'text', text: 'Inspect this' },
+      { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'iVBORw0KGgo=' } },
+    ])
   })
 
   it("answers a page's question in a session with no tool, server, setting or history", async () => {
@@ -5330,6 +5498,18 @@ describe('background tasks', () => {
       ),
     ).toEqual({ text: '(No answer available.)', synthetic: true })
     expect(texts).toEqual(['Because.'])
+    await expect(
+      s.connection.sideQuestion!(
+        sessionId,
+        {
+          question: 'See screenshot',
+          images: [{ type: 'image', mimeType: 'image/png', data: 'iVBORw0KGgo=' }],
+          history: [],
+        },
+        events,
+        new AbortController().signal,
+      ),
+    ).rejects.toBeInstanceOf(SideQuestionUnsupported)
     query.finish()
     await turn
   })

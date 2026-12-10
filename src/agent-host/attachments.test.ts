@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { Attachments, resolvePath, sendAttachment } from './attachments'
+import { Attachments, blockBytes, resolvePath, sendAttachment } from './attachments'
 
 describe('Attachments.addFolder', () => {
   const dirs: string[] = []
@@ -123,6 +123,86 @@ describe('Attachments.addFolder', () => {
         }),
       ).rejects.toMatchObject({ code: 'restricted' })
     }
+    await store.flush()
+  })
+
+  it('sends audio as inline audio blocks and PDF/video as embedded blob resources when supported, falling back to links otherwise', async () => {
+    const { store } = await makeStore()
+    const audioBytes = new Uint8Array([0x52, 0x49, 0x46, 0x46, 0x24, 0x00, 0x00, 0x00])
+    const pdfBytes = new Uint8Array(Buffer.from('%PDF-1.7\n1 0 obj\n<<>>\nendobj\n'))
+    const videoBytes = new Uint8Array([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70])
+
+    const audio = await store.add(
+      {
+        bytes: audioBytes.buffer.slice(0),
+        mimeType: 'audio/wav',
+        name: 'note.wav',
+      },
+      null,
+    )
+    const pdf = await store.add(
+      {
+        bytes: pdfBytes.buffer.slice(0),
+        mimeType: 'application/pdf',
+        name: 'spec.pdf',
+      },
+      null,
+    )
+    const video = await store.add(
+      {
+        bytes: videoBytes.buffer.slice(0),
+        mimeType: 'video/mp4',
+        name: 'clip.mp4',
+      },
+      null,
+    )
+
+    const agyPrompt = { image: true, audio: true, embeddedContext: true, embeddedMedia: true }
+    const sentAudio = await sendAttachment(store, store.get(audio.id), agyPrompt)
+    expect(sentAudio.block).toMatchObject({
+      type: 'audio',
+      mimeType: 'audio/wav',
+      data: Buffer.from(audioBytes).toString('base64'),
+    })
+    expect(sentAudio.changes.sent).toBe('embedded')
+    expect(blockBytes(sentAudio.block)).toBe(Buffer.from(audioBytes).toString('base64').length)
+
+    const sentPdf = await sendAttachment(store, store.get(pdf.id), agyPrompt)
+    expect(sentPdf.block).toMatchObject({
+      type: 'resource',
+      resource: {
+        mimeType: 'application/pdf',
+        blob: Buffer.from(pdfBytes).toString('base64'),
+      },
+    })
+    expect(sentPdf.changes.sent).toBe('embedded')
+    expect(blockBytes(sentPdf.block)).toBe(Buffer.from(pdfBytes).toString('base64').length)
+
+    const sentVideo = await sendAttachment(store, store.get(video.id), agyPrompt)
+    expect(sentVideo.block).toMatchObject({
+      type: 'resource',
+      resource: {
+        mimeType: 'video/mp4',
+        blob: Buffer.from(videoBytes).toString('base64'),
+      },
+    })
+
+    // Agents without audio/embeddedMedia still get safe resource_links.
+    const textOnlyPrompt = { image: true, audio: false, embeddedContext: true }
+    expect((await sendAttachment(store, store.get(audio.id), textOnlyPrompt)).block.type).toBe(
+      'resource_link',
+    )
+    expect((await sendAttachment(store, store.get(pdf.id), textOnlyPrompt)).block.type).toBe(
+      'resource_link',
+    )
+
+    // Budget exhaustion gracefully falls back to a resource_link instead of overflowing PROMPT_BYTES.
+    const overBudget = await sendAttachment(store, store.get(pdf.id), agyPrompt, {
+      remainingPromptBytes: 4,
+    })
+    expect(overBudget.block.type).toBe('resource_link')
+    expect(overBudget.changes.sent).toBe('linked')
+
     await store.flush()
   })
 })

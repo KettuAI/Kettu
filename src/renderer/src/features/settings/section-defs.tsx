@@ -166,6 +166,7 @@ import {
   AutoExpandDepthChoice,
   AutoExpandToolsChoice,
   AutoFixMaxFailures,
+  AutoHideFloatingBoard,
   BackgroundFetch,
   BoardPlacement,
   ClearBrowsingData,
@@ -220,6 +221,7 @@ import {
   SidebarEnd,
   SyncLogs,
   TokenUnitChoice,
+  UsageIndicatorsChoice,
 } from './usage-section'
 import { BrowserNameField, ForgetHost, OtherWebHosts, WebHostRow } from './web-host-section'
 
@@ -410,6 +412,7 @@ export function useGeneralSection(): SectionDef {
 export function useConversationSection(): SectionDef {
   const { t } = useTranslation('settings')
   const board = group('board', t('conversation.groups.board'))
+  const boardPlacement = useViewStore((s) => s.boardPlacement)
   return {
     id: 'conversation',
     title: t('sections.conversation'),
@@ -421,6 +424,21 @@ export function useConversationSection(): SectionDef {
         setting: 'conversation.board-placement',
         group: board,
         render: () => <BoardPlacement />,
+      },
+      {
+        id: 'auto-hide-floating-board',
+        setting: 'conversation.auto-hide-floating-board',
+        description:
+          boardPlacement === 'floating'
+            ? undefined
+            : t('conversation.autoHideFloatingBoard.descriptionDisabled'),
+        group: board,
+        render: () => (
+          <AutoHideFloatingBoard
+            label={t('conversation.autoHideFloatingBoard.name')}
+            disabled={boardPlacement !== 'floating'}
+          />
+        ),
       },
       {
         id: 'new-session-board',
@@ -442,6 +460,28 @@ export function useConversationSection(): SectionDef {
           <GeneralSwitch
             field="autoSwitchAccountOnLimit"
             label={t('conversation.autoSwitchAccountOnLimit.name')}
+          />
+        ),
+      },
+      {
+        id: 'auto-archive-finished-bot-work',
+        setting: 'conversation.auto-archive-finished-bot-work',
+        group: group('archive', t('conversation.groups.archive')),
+        render: () => (
+          <GeneralSwitch
+            field="autoArchiveFinishedBotWork"
+            label={t('conversation.autoArchiveFinishedBotWork.name')}
+          />
+        ),
+      },
+      {
+        id: 'auto-archive-finished-sessions',
+        setting: 'conversation.auto-archive-finished-sessions',
+        group: group('archive', t('conversation.groups.archive')),
+        render: () => (
+          <GeneralSwitch
+            field="autoArchiveFinishedSessions"
+            label={t('conversation.autoArchiveFinishedSessions.name')}
           />
         ),
       },
@@ -895,6 +935,12 @@ export function useUsageSection(): SectionDef {
       setting: 'usage.sidebar',
       group: display,
       render: () => <SidebarEnd />,
+    },
+    {
+      id: 'indicators',
+      setting: 'usage.indicators',
+      group: display,
+      render: () => <UsageIndicatorsChoice />,
     },
     {
       id: 'token-unit',

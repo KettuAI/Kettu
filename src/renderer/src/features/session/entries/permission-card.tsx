@@ -3,6 +3,8 @@ import {
   Cancel01Icon,
   File01Icon,
   FileEditIcon,
+  SecurityCheckIcon,
+  Shield01Icon,
   Tick02Icon,
   TickDouble02Icon,
 } from '@hugeicons/core-free-icons'
@@ -16,6 +18,7 @@ import {
   type AgentId,
   type PermissionKind,
   type PermissionOption,
+  type ToolAutoReview,
   type ToolContent,
   type ToolEntry,
 } from '@shared/thread'
@@ -61,6 +64,84 @@ const ANSWER_KEY = {
   reject_once: 'rejectOnce',
   reject_always: 'rejectAlways',
 } as const satisfies Record<PermissionKind, string>
+
+type AutoReviewModeKey = 'default' | 'acceptEdits' | 'auto' | 'plan'
+type AutoReviewTriggerKey =
+  | 'effective_grant'
+  | 'default_grant'
+  | 'cross_project_isolation'
+  | 'secure_mode'
+  | 'default_fallback'
+  | 'force_ask_hook'
+
+const AUTO_REVIEW_HARD_TRIGGERS = new Set<string>([
+  'force_ask_hook',
+  'secure_mode',
+  'cross_project_isolation',
+  'effective_grant',
+])
+
+const AUTO_REVIEW_TRIGGER_KEY: Readonly<Record<string, AutoReviewTriggerKey>> = {
+  effective_grant: 'effective_grant',
+  default_grant: 'default_grant',
+  cross_project_isolation: 'cross_project_isolation',
+  secure_mode: 'secure_mode',
+  default_fallback: 'default_fallback',
+  force_ask_hook: 'force_ask_hook',
+}
+
+const AUTO_REVIEW_MODE_KEY: Readonly<Record<string, AutoReviewModeKey>> = {
+  default: 'default',
+  'accept-edits': 'acceptEdits',
+  acceptEdits: 'acceptEdits',
+  auto: 'auto',
+  plan: 'plan',
+}
+
+function AutoReviewMeta({ review }: { review: ToolAutoReview }) {
+  const { t } = useTranslation('session')
+  const triggerType = review.trigger?.type
+  const tone =
+    review.decision === 'approved'
+      ? 'approved'
+      : triggerType && AUTO_REVIEW_HARD_TRIGGERS.has(triggerType)
+        ? 'escalated-hard'
+        : 'escalated'
+  const modeKey =
+    review.mode && Object.hasOwn(AUTO_REVIEW_MODE_KEY, review.mode)
+      ? AUTO_REVIEW_MODE_KEY[review.mode]
+      : undefined
+  const modeLabel = modeKey ? t(`permission.autoReview.mode.${modeKey}`) : review.mode
+  const triggerKey =
+    triggerType && Object.hasOwn(AUTO_REVIEW_TRIGGER_KEY, triggerType)
+      ? AUTO_REVIEW_TRIGGER_KEY[triggerType]
+      : undefined
+  const triggerLabel = triggerType
+    ? triggerKey
+      ? t(`permission.autoReview.trigger.${triggerKey}`)
+      : t('permission.autoReview.trigger.unknown', { type: triggerType })
+    : undefined
+  return (
+    <div className="ks-permission__review" data-tone={tone}>
+      <div className="ks-permission__review-row">
+        <span className="ks-permission__review-badge">
+          <Icon
+            icon={review.decision === 'approved' ? SecurityCheckIcon : Shield01Icon}
+            size={12}
+          />
+          {t(`permission.autoReview.${review.decision}`)}
+        </span>
+        {modeLabel && <span className="ks-permission__review-mode">{modeLabel}</span>}
+        {triggerLabel && <span className="ks-permission__review-trigger">{triggerLabel}</span>}
+      </div>
+      {review.trigger?.detail && (
+        <div className="ks-permission__review-detail" title={review.trigger.detail}>
+          {review.trigger.detail}
+        </div>
+      )}
+    </div>
+  )
+}
 
 /**
  * The agent's options on the card: its first denial as Deny, its allows as buttons after it, in
@@ -388,6 +469,17 @@ export function PermissionEntry({
     }
   }
 
+  const reasonText = permission?.reason ?? entry.description
+  const autoReview = permission?.autoReview
+  const reasonNode: ReactNode = autoReview ? (
+    <div className="ks-permission__why-stack">
+      {reasonText && <div className="ks-permission__reason-text">{reasonText}</div>}
+      <AutoReviewMeta review={autoReview} />
+    </div>
+  ) : (
+    reasonText
+  )
+
   return (
     <div
       ref={ref}
@@ -405,7 +497,7 @@ export function PermissionEntry({
           target={target ?? undefined}
           toolIcon={<Icon icon={KIND_GLYPH[entry.toolKind]} size={12} />}
           risk={risk}
-          reason={permission?.reason ?? entry.description}
+          reason={reasonNode}
           previewTitle={t('permission.card.touches')}
           preview={preview}
           scopes={[first ?? 'once']}

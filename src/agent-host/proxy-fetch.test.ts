@@ -80,6 +80,7 @@ describe('which requests take the proxy', () => {
     expect(proxyEnvFor(new URL('https://localhost:4000/'), env, 'darwin')).toBeNull()
     expect(proxyEnvFor(new URL('https://127.0.0.1/'), env, 'darwin')).toBeNull()
     expect(proxyEnvFor(new URL('https://example.com/'), {}, 'darwin')).toBeNull()
+    expect(proxyEnvFor(new URL('https://example.com/'), undefined, 'linux')).toBeNull()
   })
 
   it('reads lowercase variables, and any case on Windows', () => {
@@ -234,5 +235,14 @@ describe('a fetch through the proxy', () => {
     })
     expect(await (await fetcher('http://kettu.test/sys')).text()).toBe('from-system-proxy')
     expect(via.seen).toHaveLength(1)
+  })
+
+  it('handles an undefined env from the callback without throwing', async () => {
+    const platform = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(new Response('direct-no-env', { status: 200 }))
+    const fetcher = proxyFetch(() => undefined, 'linux')
+    expect(await (await fetcher('https://example.com/archive')).text()).toBe('direct-no-env')
+    expect(platform).toHaveBeenCalledWith('https://example.com/archive', undefined)
   })
 })

@@ -56,6 +56,7 @@ import {
   type BrowserBounds,
   type BrowserDevToolsMode,
   type BrowserFindOptions,
+  type BrowserOpenLinkResult,
   type BrowserOriginDecision,
   type PanePageSizeMode,
   type SessionBrowserEngine,
@@ -696,6 +697,32 @@ export function notificationSoundPresetArg(value: unknown): NotificationSoundPre
     throw new Error(`Unknown notification sound preset "${String(value)}"`)
   }
   return value
+}
+
+/**
+ * Routes a session link open across built-in views, external desktop browsers (Desktop extension
+ * or Chrome direct), and the system browser fallback when the external browser is unavailable.
+ */
+export async function openSessionBrowserLink(
+  id: unknown,
+  url: unknown,
+  deps: {
+    browserViews: Pick<BrowserViews, 'isReadOnly' | 'openLink'>
+    externalBrowser: Pick<ExternalBrowserManager, 'engineOf' | 'openLink'>
+    openExternal?: (targetUrl: string) => Promise<void>
+  },
+): Promise<BrowserOpenLinkResult> {
+  const page = sessionId(id)
+  const address = browserUrl(url)
+  if (deps.browserViews.isReadOnly(page)) return 'ignored'
+  if (deps.externalBrowser.engineOf(page) !== 'builtin') {
+    const opened = await deps.externalBrowser.openLink(page, address)
+    if (opened) return 'external'
+    await (deps.openExternal ?? ((targetUrl) => shell.openExternal(targetUrl)))(address)
+    return 'system'
+  }
+  deps.browserViews.openLink(page, address)
+  return 'builtin'
 }
 
 export function registerIpcHandlers({
@@ -1601,12 +1628,10 @@ export function registerIpcHandlers({
     const address = browserUrl(url)
     if (browserViews.paneControl(page)) browserViews.navigate(page, address)
   })
-  // Opening a link from the thread selects a matching tab or opens a user tab without disturbing the agent's.
-  handle('browser:open-link', 2, (_, id, url) => {
-    const page = sessionId(id)
-    if (browserViews.isReadOnly(page)) return
-    browserViews.openLink(page, browserUrl(url))
-  })
+  // Opening a link from the thread selects a matching tab or opens a tab without disturbing the agent's.
+  handle('browser:open-link', 2, (_, id, url) =>
+    openSessionBrowserLink(id, url, { browserViews, externalBrowser }),
+  )
   handle('browser:back', 1, (_, id) => {
     if (browserViews.paneControl(sessionId(id))) browserViews.back(sessionId(id))
   })

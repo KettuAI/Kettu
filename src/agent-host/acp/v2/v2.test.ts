@@ -981,6 +981,150 @@ describe('ACP v2 connection end-to-end', () => {
     await conn.removeHidden(forked.sessionId, () => {})
     conn.close()
   })
+
+  it('guards Antigravity v2 newSession, setConfigOption, and prompt against empty or placeholder models (#4960)', async () => {
+    const setCalls: Array<{ sessionId: string; configId: string; value: unknown }> = []
+    const promptCalls: string[] = []
+    let nextId = 0
+    let sessionConfigOptions: Array<{
+      configId: string
+      name: string
+      category: 'model'
+      type: 'select'
+      currentValue: string
+      options: Array<{ value: string; name: string }>
+    }> = []
+
+    const app = v2Agent({ name: 'agy-v2-model-guard' })
+      .onRequest(v2Methods.agent.initialize, () => ({
+        protocolVersion: 2,
+        info: { name: 'Antigravity ACP Server', version: '1.6.0' },
+        capabilities: { session: {} },
+      }))
+      .onRequest(v2Methods.agent.session.new, () => {
+        nextId += 1
+        return { sessionId: `v2-agy-${nextId}`, configOptions: [...sessionConfigOptions] }
+      })
+      .onRequest(v2Methods.agent.session.setConfigOption, (ctx) => {
+        const { sessionId, configId, value } = ctx.params
+        setCalls.push({ sessionId, configId, value })
+        sessionConfigOptions = sessionConfigOptions.map((option) =>
+          option.configId === configId ? { ...option, currentValue: String(value) } : option,
+        )
+        return { configOptions: [...sessionConfigOptions] }
+      })
+      .onRequest(v2Methods.agent.session.prompt, (ctx) => {
+        promptCalls.push(ctx.params.sessionId)
+        void ctx.client.notify(v2Methods.client.session.update, {
+          sessionId: ctx.params.sessionId,
+          update: { sessionUpdate: 'state_update', state: 'idle', stopReason: 'end_turn' },
+        })
+        return { messageId: 'u-1' }
+      })
+
+    const { hooks } = makeHooks({ agentId: 'antigravity', name: 'Google Antigravity' })
+    const conn = AcpV2Connection.connect(inProcessTransport(app), hooks)
+    await conn.initialize('1.0.0')
+
+    // 1. newSession 返回空模型值时自动回落到首个有效可选模型。
+    sessionConfigOptions = [
+      {
+        configId: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        currentValue: '',
+        options: [
+          { value: 'MODEL_PLACEHOLDER_M999', name: 'Placeholder' },
+          { value: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+        ],
+      },
+    ]
+    const opened = await conn.newSession('/repo')
+    expect(setCalls).toEqual([
+      { sessionId: opened.sessionId, configId: 'model', value: 'gemini-4-neon' },
+    ])
+    expect(opened.config.find((option) => option.id === 'model')?.value).toBe('gemini-4-neon')
+
+    // 2. setConfigOption 拒绝空串与占位模型 ID。
+    await expect(conn.setConfigOption(opened.sessionId, 'model', '')).rejects.toThrow()
+    await expect(
+      conn.setConfigOption(opened.sessionId, 'model', 'MODEL_PLACEHOLDER_M999'),
+    ).rejects.toThrow()
+    expect(setCalls).toHaveLength(1)
+
+    // 3. 无有效模型可选时 prompt 前置报错且不发往底层 agy。
+    sessionConfigOptions = [
+      {
+        configId: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        currentValue: 'MODEL_UNSPECIFIED',
+        options: [{ value: '', name: 'None' }],
+      },
+    ]
+    const empty = await conn.newSession('/repo')
+    await expect(conn.prompt(empty.sessionId, [{ type: 'text', text: 'hi' }])).rejects.toThrow(
+      /plan model not specified/i,
+    )
+    expect(promptCalls).toEqual([])
+
+    conn.close()
+  })
+
+  it('normalizes Windows URL-pathname and file URI cwd values in ACP v2 session/list (#4987)', async () => {
+    const app = v2Agent({ name: 'agy-v2-win-list' })
+      .onRequest(v2Methods.agent.initialize, () => ({
+        protocolVersion: 2,
+        info: { name: 'antigravity', version: '2.0.0' },
+        capabilities: { session: {} },
+      }))
+      .onRequest(v2Methods.agent.session.list, () => ({
+        sessions: [
+          {
+            sessionId: 'v2-win',
+            title: 'Win URL pathname',
+            cwd: '/d%3A/projects/my%20app/%E4%B8%AD%E6%96%87',
+          },
+          {
+            sessionId: 'v2-uri',
+            title: 'Win file URI',
+            cwd: 'file:///D:/projects/app',
+          },
+          {
+            sessionId: 'v2-posix',
+            title: 'POSIX path',
+            cwd: '/Users/dev/repo',
+          },
+        ],
+      }))
+
+    const { hooks: winHooks } = makeHooks({ platform: 'win32' })
+    const winConn = AcpV2Connection.connect(inProcessTransport(app), winHooks)
+    const { hooks: macHooks } = makeHooks({ platform: 'darwin' })
+    const macConn = AcpV2Connection.connect(inProcessTransport(app), macHooks)
+    try {
+      await winConn.initialize('1.0.0')
+      const winPage = await winConn.listSessions(null, null)
+      expect(winPage.sessions.map((s) => ({ id: s.sessionId, cwd: s.cwd }))).toEqual([
+        { id: 'v2-win', cwd: 'D:\\projects\\my app\\中文' },
+        { id: 'v2-uri', cwd: 'D:\\projects\\app' },
+        { id: 'v2-posix', cwd: '/Users/dev/repo' },
+      ])
+
+      await macConn.initialize('1.0.0')
+      const macPage = await macConn.listSessions(null, null)
+      expect(macPage.sessions.map((s) => ({ id: s.sessionId, cwd: s.cwd }))).toEqual([
+        { id: 'v2-win', cwd: '/d%3A/projects/my%20app/%E4%B8%AD%E6%96%87' },
+        { id: 'v2-uri', cwd: '/D:/projects/app' },
+        { id: 'v2-posix', cwd: '/Users/dev/repo' },
+      ])
+    } finally {
+      winConn.close()
+      macConn.close()
+    }
+  })
 })
 
 describe('DualAcpConnection protocol negotiation', () => {

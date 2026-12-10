@@ -19,7 +19,10 @@
     "resize": "Resize sidebar",
     "openSidebar": "Open sidebar",
     "hidePage": "Hide from sidebar",
-    "customize": "Customize sidebar…"
+    "customize": "Customize sidebar…",
+    "more": "More",
+    "moreAria": "More hidden pages",
+    "hiddenMeta": "Hidden"
   },
   "search": {
     "placeholder": "Search sessions, artifacts, routines and more",
@@ -130,14 +133,21 @@
       "unpin": "Unpin project",
       "pinNoProject": "Pin",
       "unpinNoProject": "Unpin",
+      "moveToGroup": "Move to group",
+      "removeFromGroup": "Remove from group",
+      "newGroup": "New group…",
       "sortBy": "Sort by",
       "openInTerminal": "Open in terminal",
       "showIn": "Show in {{name}}",
+      "archiveFinished": "Archive finished sessions ({{count}})",
       "showArchived": "Show archived",
       "worktreeSettings": "Worktree settings…",
       "archive": "Archive project…",
       "remove": "Remove project…"
     },
+    "archivedFinished_one": "Archived {{count}} finished session",
+    "archivedFinished_other": "Archived {{count}} finished sessions",
+    "archivedFinishedUndo": "Undo",
     "edit": {
       "title": "Edit project",
       "nameLabel": "Display name",
@@ -201,7 +211,18 @@
       },
       "iconTabIcons": "Icons",
       "iconTabEmoji": "Emoji",
+      "iconTabImage": "Image",
       "iconReset": "Reset",
+      "iconImageTitle": "Custom image",
+      "iconImageHint": "PNG, SVG, ICO, or WebP",
+      "iconImageChoose": "Choose file…",
+      "iconImageChoosing": "Processing…",
+      "iconImageDetected": "Detected in project",
+      "iconImageDetecting": "Scanning project…",
+      "iconImageEmpty": "No common logo or favicon found in this project.",
+      "iconImageErrorTooLarge": "Image file is too large (max 2 MB).",
+      "iconImageErrorUnsupported": "Choose a PNG, SVG, ICO, or WebP image.",
+      "iconImageErrorInvalid": "Could not process this image file.",
       "iconSearchPlaceholder": "Search icons…",
       "iconClearSearch": "Clear search",
       "iconNoMatch": "No matching icons.",
@@ -303,6 +324,29 @@
       "moreClean_one": "+{{count}} clean repository",
       "moreClean_other": "+{{count}} clean repositories",
       "clickToOpenGit": "Click a repo to open in Git"
+    }
+  },
+  "projectGroup": {
+    "createTitle": "New project group",
+    "createAssignHint": "“{{project}}” will be added to this group.",
+    "nameLabel": "Group name",
+    "namePlaceholder": "e.g. AI tools, Games, Templates",
+    "createConfirm": "Create",
+    "errorEmpty": "Enter a group name.",
+    "errorTooLong": "Group name must be at most {{max}} characters.",
+    "dissolveTitle": "Ungroup “{{name}}”?",
+    "dissolveBody_one": "The project inside will move back to the main list. No project or session is deleted.",
+    "dissolveBody_other": "All {{count}} projects inside will move back to the main list. No projects or sessions are deleted.",
+    "dissolveConfirm": "Ungroup",
+    "renameAria": "Rename project group",
+    "emptyHint": "Drag projects here",
+    "dropToUngroup": "Drop here to ungroup",
+    "menu": {
+      "rename": "Rename",
+      "moveUp": "Move up",
+      "moveDown": "Move down",
+      "newGroup": "New group…",
+      "ungroup": "Ungroup"
     }
   },
   "prs": {
@@ -634,11 +678,15 @@
     "backgroundCount_other": "{{count}} in background",
     "completedCount_one": "{{count}} recently completed",
     "completedCount_other": "{{count}} recently completed",
+    "workflowNeedsApproval": "Needs approval",
+    "workflowNeedsApprovalStep": "Needs approval: {{step}} ({{completed}}/{{total}})",
+    "workflowNeedsApprovalProgress": "Needs approval ({{completed}}/{{total}})",
+    "workflowProgress": "{{completed}}/{{total}} steps",
+    "workflowCompleted": "{{completed}}/{{total}} steps done",
     "separator": " · ",
     "botLabel": "Bot",
     "emptyTitle": "No active sessions",
-    "emptyBody": "Active, interrupted, waiting, or recently completed unread sessions across projects and Bots appear here.",
-    "backToProjects": "Back to projects"
+    "emptyBody": "Active, interrupted, waiting, or recently completed unread sessions across projects and Bots appear here."
   },
   "hosts": {
     "all": "All hosts",

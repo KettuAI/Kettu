@@ -24,7 +24,10 @@ import {
   ATTACHMENT_BYTES,
   EMBED_BYTES,
   isTextType,
+  MEDIA_EMBED_BYTES,
   MODEL_IMAGE_TYPES,
+  PROMPT_BYTES,
+  sentBytes,
   textThumb,
   type AttachmentGrant,
 } from '@shared/attachments'
@@ -167,10 +170,81 @@ const OTHER_TYPES: Record<string, string> = {
   '.mp3': 'audio/mpeg',
   '.wav': 'audio/wav',
   '.m4a': 'audio/mp4',
+  '.ogg': 'audio/ogg',
+  '.aac': 'audio/aac',
+  '.flac': 'audio/flac',
   '.mp4': 'video/mp4',
   '.mov': 'video/quicktime',
   '.webm': 'video/webm',
+  '.mkv': 'video/x-matroska',
   '.wasm': 'application/wasm',
+}
+
+const INLINE_AUDIO_TYPES: ReadonlySet<string> = new Set([
+  'audio/mpeg',
+  'audio/mp3',
+  'audio/wav',
+  'audio/mp4',
+  'audio/m4a',
+  'audio/aac',
+  'audio/ogg',
+  'audio/flac',
+  'audio/webm',
+])
+
+const EMBEDDED_MEDIA_TYPES: ReadonlySet<string> = new Set([
+  'application/pdf',
+  'video/mp4',
+  'video/quicktime',
+  'video/webm',
+  'video/x-matroska',
+  'video/ogg',
+])
+
+function isInlineAudioType(mimeType: string | null): boolean {
+  return mimeType !== null && INLINE_AUDIO_TYPES.has(mimeType.toLowerCase())
+}
+
+function isEmbeddedMediaType(mimeType: string | null): boolean {
+  return mimeType !== null && EMBEDDED_MEDIA_TYPES.has(mimeType.toLowerCase())
+}
+
+function mediaBlockFromBytes(
+  uri: string,
+  mimeType: string | null,
+  data: Buffer,
+  prompt: PromptCapabilities | null,
+  remainingPromptBytes: number,
+): PromptBlock | null {
+  if (
+    !prompt ||
+    !mimeType ||
+    data.byteLength <= 0 ||
+    data.byteLength > MEDIA_EMBED_BYTES ||
+    sentBytes(data.byteLength) > remainingPromptBytes
+  ) {
+    return null
+  }
+  const normalized = mimeType.toLowerCase()
+  if (isInlineAudioType(normalized)) {
+    if (prompt.audio) {
+      return { type: 'audio', mimeType: normalized, data: data.toString('base64'), uri }
+    }
+    if (prompt.embeddedMedia && prompt.embeddedContext) {
+      return {
+        type: 'resource',
+        resource: { uri, mimeType: normalized, blob: data.toString('base64') },
+      }
+    }
+    return null
+  }
+  if (prompt.embeddedMedia && prompt.embeddedContext && isEmbeddedMediaType(normalized)) {
+    return {
+      type: 'resource',
+      resource: { uri, mimeType: normalized, blob: data.toString('base64') },
+    }
+  }
+  return null
 }
 
 // The same prefix git looks at to call a file binary.
@@ -188,7 +262,7 @@ export function textOf(data: Uint8Array): string | null {
 }
 
 /** One of the image types every model takes, by its signature, not its name. */
-function modelImageType(data: Uint8Array): string | null {
+export function modelImageType(data: Uint8Array): string | null {
   const ascii = (start: number, end: number) =>
     Buffer.from(data.subarray(start, end)).toString('latin1')
   if (data[0] === 0x89 && ascii(1, 8) === 'PNG\r\n\x1a\n') return 'image/png'
@@ -801,8 +875,11 @@ export async function sendAttachment(
      * before sending so the agent can read the copy without hitting EPERM.
      */
     copyProtectedPath?: (realPath: string, sentDir: string) => Promise<string | null>
+    /** Remaining bytes under PROMPT_BYTES available for inline audio or embedded binary media. */
+    remainingPromptBytes?: number
   },
 ): Promise<SentAttachment> {
+  const remainingPromptBytes = options?.remainingPromptBytes ?? PROMPT_BYTES
   if (record.type === 'text') {
     const data = await store.bytes(record)
     const blob = { hash: record.hash!, mime: record.mimeType!, data: new Uint8Array(data) }
@@ -856,8 +933,17 @@ export async function sendAttachment(
     }
   }
   if (record.type === 'file' && record.hash) {
-    // Handed over as bytes, it has no file of its own, so the link goes to a copy.
-    const uri = await store.sentLink(record, await store.bytes(record))
+    // Handed over as bytes, it has no file of its own, so always keep a sent copy for links/resend.
+    const data = await store.bytes(record)
+    const uri = await store.sentLink(record, data)
+    const media = mediaBlockFromBytes(uri, record.mimeType, data, prompt, remainingPromptBytes)
+    if (media) {
+      return {
+        block: media,
+        changes: { uri, sent: 'embedded', size: data.byteLength, blob: null },
+        blob: null,
+      }
+    }
     return {
       block: linkBlock(uri, record.name, record.mimeType, record.size),
       changes: { uri, sent: 'linked', size: record.size, blob: null },
@@ -880,6 +966,7 @@ export async function sendAttachment(
     record.mimeType,
     prompt,
     resolved.size,
+    remainingPromptBytes,
   )
   if (sent.sent === 'linked' && options?.copyProtectedPath) {
     const copiedPath = await options
@@ -912,7 +999,21 @@ export async function embedFile(
   mimeType: string | null,
   prompt: PromptCapabilities | null,
   size: number,
+  remainingPromptBytes = PROMPT_BYTES,
 ): Promise<{ block: PromptBlock; sent: 'embedded' | 'linked'; size: number }> {
+  const canEmbedMedia =
+    prompt !== null &&
+    size > 0 &&
+    size <= MEDIA_EMBED_BYTES &&
+    sentBytes(size) <= remainingPromptBytes &&
+    ((isInlineAudioType(mimeType) &&
+      (prompt.audio || (prompt.embeddedMedia && prompt.embeddedContext))) ||
+      (isEmbeddedMediaType(mimeType) && prompt.embeddedMedia === true && prompt.embeddedContext))
+  if (canEmbedMedia) {
+    const data = await readGranted(real, name)
+    const media = mediaBlockFromBytes(uri, mimeType, data, prompt, remainingPromptBytes)
+    if (media) return { block: media, sent: 'embedded', size: data.byteLength }
+  }
   if (prompt?.embeddedContext && size <= EMBED_BYTES) {
     const data = await readGranted(real, name)
     const text = data.byteLength <= EMBED_BYTES ? textOf(data) : null
@@ -930,15 +1031,18 @@ export function pastedTextBlock(text: string, uri: string | null, mimeType: stri
   return uri ? { type: 'resource', resource: { uri, mimeType, text } } : { type: 'text', text }
 }
 
-/** A block's share of `PROMPT_BYTES`, as the host counts a prompt: text, base64 and embedded text. */
+/** A block's share of `PROMPT_BYTES`, as the host counts a prompt: text, base64 and embedded content. */
 export function blockBytes(block: PromptBlock): number {
   switch (block.type) {
     case 'text':
       return Buffer.byteLength(block.text, 'utf8')
     case 'image':
+    case 'audio':
       return block.data.length
     case 'resource':
-      return 'text' in block.resource ? Buffer.byteLength(block.resource.text, 'utf8') : 0
+      return 'text' in block.resource
+        ? Buffer.byteLength(block.resource.text, 'utf8')
+        : block.resource.blob.length
     default:
       return 0
   }

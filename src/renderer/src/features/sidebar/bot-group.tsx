@@ -81,6 +81,7 @@ import {
   countBotRunningSessions,
   countHostRunningBots,
   resolveHostBotsSection,
+  shouldShowBotsSectionRunningBadge,
 } from './bot-group-model'
 import { BotMenuItems, BotSizeMenuItems, BotSubChatDialogs, BotSubChatMenuItems } from './bot-menu'
 import { startNewBotChat } from './bot-menu-model'
@@ -206,7 +207,8 @@ function BotsSectionHeader({
   const [ctxMounted, setCtxMounted] = useState(false)
   const sizeMenuItems =
     sizeMounted || ctxMounted ? <BotSizeMenuItems value={density} onChange={setBotDensity} /> : null
-  const runningLabel = runningCount > 0 ? t('sidebar.runningCount', { count: runningCount }) : ''
+  const showRunningBadge = shouldShowBotsSectionRunningBadge({ open, runningCount })
+  const runningLabel = showRunningBadge ? t('sidebar.runningCount', { count: runningCount }) : ''
 
   const headerButton = (
     <button
@@ -226,10 +228,11 @@ function BotsSectionHeader({
       <span className="kettu-side-label__arrow" aria-hidden>
         <Glyph icon={ArrowRight01Icon} size={12} />
       </span>
-      {runningCount > 0 && (
+      {showRunningBadge && (
         <SidebarRunningPill
           count={runningCount}
           label={runningLabel}
+          tone="subtle"
           className="kettu-bot-section-running"
         />
       )}
@@ -238,7 +241,7 @@ function BotsSectionHeader({
 
   return (
     <div
-      className={cn('kettu-host-head', nested && 'kettu-host-bots__head')}
+      className={cn('kettu-host-head kettu-bots-head', nested && 'kettu-host-bots__head')}
       data-menu={sizeOpen || ctxOpen || undefined}
     >
       {showSizeControl ? (
@@ -350,6 +353,7 @@ export function HostBots({ hostId, away }: { hostId: string | null; away: boolea
     hostId,
     botCount,
     open,
+    runningCount,
     formatTitle: (count) => t('sidebar.sectionWithCount', { count }),
   })
   if (!section.visible) return null

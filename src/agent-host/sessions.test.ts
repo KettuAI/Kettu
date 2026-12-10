@@ -19,10 +19,11 @@ import {
 import { AcpConnection, inProcessTransport } from './acp/connection'
 import { agentOptionsFile, AgentOptionsStore } from './agent-options'
 import type { AgentManager, AgentRuntime } from './agents'
-import { CLAUDE_CODE } from './catalog'
+import { CLAUDE_CODE, DEEPSEEK } from './catalog'
 import { claudeSdkDriver } from './claude/driver'
 import type { SdkMessage } from './claude/sdk'
 import { CodexConnection } from './codex/connection'
+import { DshConnection } from './dsh/connection'
 import {
   AgentRequestError,
   type AgentConnection,
@@ -118,6 +119,7 @@ function manager(
     botChatAutoTitleEligible?: SessionManagerDeps['botChatAutoTitleEligible']
     onBotChatTitleChanged?: SessionManagerDeps['onBotChatTitleChanged']
     mcp?: SessionManagerDeps['mcp']
+    toolSkills?: SessionManagerDeps['toolSkills']
     routine?: SessionManagerDeps['routine']
     task?: SessionManagerDeps['task']
     projectMcp?: SessionManagerDeps['projectMcp']
@@ -185,6 +187,7 @@ function manager(
       : {}),
     ...(extra.onBotChatTitleChanged ? { onBotChatTitleChanged: extra.onBotChatTitleChanged } : {}),
     ...(extra.mcp ? { mcp: extra.mcp } : {}),
+    ...(extra.toolSkills ? { toolSkills: extra.toolSkills } : {}),
     ...(extra.routine ? { routine: extra.routine } : {}),
     ...(extra.task ? { task: extra.task } : {}),
     ...(extra.projectMcp ? { projectMcp: extra.projectMcp } : {}),
@@ -7088,7 +7091,7 @@ describe('started-session permission ceiling and applyStartedMode ordering', () 
       send: (id, text, from, now) => sessions.sendFromTool(id, text, from, now),
       stop: (id, cascade) => sessions.stopFromTool(id, cascade),
       started: (callerId) => sessions.startedBy(callerId),
-      limits: () => ({ working: 20, daily: 100, reports: 10 }),
+      limits: () => ({ working: 20, reports: 10, unarchived: null }),
       name: (id) => sessions.toolName(id),
       agentName: (id) => sessions.agentName(id),
       agentLabel: () => 'Claude Code',
@@ -14461,6 +14464,150 @@ describe('sub-session permission inheritance and per-agent mode memory (#3400)',
       expect((await sessions.toolMode(cappedExternalWork.sessionId))?.id).toBe('default'),
     )
 
+    // Personal owner bot_work at commands/write launches directly in native auto / acceptEdits (NOT default).
+    const ownerAutoWork = await sessions.createBotWorkSession({
+      projectPath: repo,
+      agentId: 'claude-code',
+      model: null,
+      prompt: 'owner auto dispatch',
+      title: 'Owner Auto Work',
+      level: 'commands',
+      worktree: false,
+      bot: {
+        botId: 'bot-1',
+        role: 'work',
+        requestId: 'req-owner-auto',
+        homeHostId: null,
+        botName: 'Ops',
+        botHandle: 'ops',
+        sourceKind: 'main',
+      },
+    })
+    await vi.waitFor(async () =>
+      expect((await sessions.toolMode(ownerAutoWork.sessionId))?.id).toBe('auto'),
+    )
+
+    // Remote sessions.create with owner bot permissionMode ('auto' / 'accept-edits' / 'ask') maps
+    // directly to native modes and derives worktree accurately (read-only 'ask' skips worktree).
+    const remoteAuto = await sessions.create({
+      agentId: 'claude-code',
+      projectPath: repo,
+      title: 'Remote Auto Work',
+      scope: { level: 'commands', web: true },
+      permissionMode: 'auto',
+      bot: {
+        botId: 'bot-1',
+        role: 'work',
+        requestId: 'req-remote-auto',
+        homeHostId: null,
+        botName: 'Ops',
+        botHandle: 'ops',
+        sourceKind: 'main',
+      },
+    })
+    await vi.waitFor(async () => expect((await sessions.toolMode(remoteAuto.id))?.id).toBe('auto'))
+
+    const remoteAsk = await sessions.create({
+      agentId: 'claude-code',
+      projectPath: repo,
+      title: 'Remote Ask Work',
+      scope: { level: 'read', web: true },
+      permissionMode: 'ask',
+      bot: {
+        botId: 'bot-1',
+        role: 'work',
+        requestId: 'req-remote-ask',
+        homeHostId: null,
+        botName: 'Ops',
+        botHandle: 'ops',
+        sourceKind: 'main',
+      },
+    })
+    await vi.waitFor(async () =>
+      expect((await sessions.toolMode(remoteAsk.id))?.id).toBe('default'),
+    )
+    expect(remoteAsk.branch).toBeNull()
+
+    // Personal Full-access bot_main inherits Full access directly into a local child sub-session
+    // via resolveStarterGrant, while an external group chat bot_main stays cross-scope.
+    const personalMain = await sessions.createBotMainSession({
+      bot: {
+        id: 'bot-1',
+        name: 'Ops',
+        handle: 'ops',
+        description: '',
+        avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
+        agentId: 'claude-code',
+        model: null,
+        effort: null,
+        grants: [],
+        limits: {
+          maxConcurrent: 3,
+          maxDaily: 50,
+          timeLimitMinutes: 60,
+          maxUnattendedRounds: 10,
+        },
+        paused: false,
+        mainSessionId: null,
+        createdAt: 1,
+        updatedAt: 1,
+      },
+      workspaceDir: repo,
+      workspaceScoped: true,
+      title: 'Personal Full Main',
+      level: 'full',
+    })
+    expect(sessions.inheritanceScope(personalMain.sessionId)).toBe('same-scope')
+    const mainChild = await sessions.startFromTool(personalMain.sessionId, {
+      agentId: 'codex',
+      prompt: 'sub-session from personal bot_main',
+      options: {},
+      report: false,
+    })
+    await vi.waitFor(async () =>
+      expect((await sessions.toolMode(mainChild))?.id).toBe('agent-full-access'),
+    )
+
+    const outsideMain = await sessions.createBotMainSession({
+      bot: {
+        id: 'bot-1',
+        name: 'Ops',
+        handle: 'ops',
+        description: '',
+        avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
+        agentId: 'claude-code',
+        model: null,
+        effort: null,
+        grants: [],
+        limits: {
+          maxConcurrent: 3,
+          maxDaily: 50,
+          timeLimitMinutes: 60,
+          maxUnattendedRounds: 10,
+        },
+        paused: false,
+        mainSessionId: null,
+        createdAt: 1,
+        updatedAt: 1,
+      },
+      workspaceDir: repo,
+      workspaceScoped: true,
+      title: 'Outside Group Main',
+      level: 'commands',
+      outside: true,
+    })
+    expect(sessions.inheritanceScope(outsideMain.sessionId)).toBe('cross-scope')
+    const outsideChild = await sessions.startFromTool(outsideMain.sessionId, {
+      agentId: 'codex',
+      mode: 'agent-full-access',
+      prompt: 'sub-session attempt from outside group chat',
+      options: {},
+      report: false,
+    })
+    await vi.waitFor(async () =>
+      expect((await sessions.toolMode(outsideChild))?.id).not.toBe('agent-full-access'),
+    )
+
     await sessions.flush()
     await optionsStore.flush()
     db.close()
@@ -14596,7 +14743,7 @@ describe('stop_session cascade teardown (#3505)', () => {
       send: (id, text, from, now) => sessions.sendFromTool(id, text, from, now),
       stop: (id, cascade) => sessions.stopFromTool(id, cascade),
       started: (callerId) => sessions.startedBy(callerId),
-      limits: () => ({ working: 20, daily: 100, reports: 10 }),
+      limits: () => ({ working: 20, reports: 10, unarchived: null }),
       name: (id) => sessions.toolName(id),
       agentName: (id) => sessions.agentName(id),
       agentLabel: () => 'Codex',
@@ -14962,7 +15109,7 @@ describe('stop_session cascade teardown (#3505)', () => {
 
     it('stays pending while its started session runs, until that session reported back', async () => {
       const fx = await setupStopHarness('repo-bot-done-rule', {
-        startedSessions: { working: 3, reports: 10 },
+        startedSessions: { working: null, reports: null, unarchived: null },
       })
       const work = await fx.sessions.createBotWorkSession({
         projectPath: fx.repo,
@@ -16823,6 +16970,77 @@ describe('listImportable cwd filtering (#4047) and Pi outside JSONL replay (#409
     }
   })
 
+  it('matches Windows Antigravity URL-pathname cwd in current-project and all-folders import (#4987)', async () => {
+    const project =
+      'D:\\projects\\datago-frontend-repository-v2\\apps\\datago-twin-isotope-separation'
+    const cjkProject = 'D:\\projects\\my app\\中文'
+    const agents = {
+      name: () => 'Google Antigravity',
+      ensureReady: async () => ({
+        init: { capabilities: { listSessions: true, listAllSessions: true } },
+        connection: {
+          listSessions: async () => ({
+            sessions: [
+              {
+                sessionId: 'agy-current-encoded',
+                title: 'Encoded Windows cwd',
+                updatedAt: '2026-12-10T01:00:00.000Z',
+                cwd: '/d%3A/projects/datago-frontend-repository-v2/apps/datago-twin-isotope-separation',
+              },
+              {
+                sessionId: 'agy-current-plain',
+                title: 'Leading slash Windows cwd',
+                updatedAt: '2026-12-10T02:00:00.000Z',
+                cwd: '/D:/projects/datago-frontend-repository-v2/apps/datago-twin-isotope-separation',
+              },
+              {
+                sessionId: 'agy-current-uri',
+                title: 'File URI Windows cwd',
+                updatedAt: '2026-12-10T03:00:00.000Z',
+                cwd: 'file:///d%3A/projects/datago-frontend-repository-v2/apps/datago-twin-isotope-separation',
+              },
+              {
+                sessionId: 'agy-other-cjk',
+                title: 'Other CJK folder',
+                updatedAt: '2026-12-10T04:00:00.000Z',
+                cwd: '/d%3A/projects/my%20app/%E4%B8%AD%E6%96%87',
+              },
+            ],
+            nextCursor: null,
+          }),
+        },
+      }),
+    }
+
+    const { sessions } = manager(
+      { resolveDirectory: async (value: string) => value },
+      { platform: 'win32', agents },
+    )
+    try {
+      const current = await sessions.listImportable('antigravity', project, null, false)
+      expect(current.sessions.map((s) => ({ id: s.acpSessionId, cwd: s.cwd }))).toEqual([
+        { id: 'agy-current-encoded', cwd: project },
+        { id: 'agy-current-plain', cwd: project },
+        { id: 'agy-current-uri', cwd: project },
+      ])
+
+      const all = await sessions.listImportable('antigravity', project, null, true)
+      expect(all.sessions.map((s) => ({ id: s.acpSessionId, cwd: s.cwd }))).toEqual([
+        { id: 'agy-current-encoded', cwd: project },
+        { id: 'agy-current-plain', cwd: project },
+        { id: 'agy-current-uri', cwd: project },
+        { id: 'agy-other-cjk', cwd: cjkProject },
+      ])
+
+      const cjk = await sessions.listImportable('antigravity', cjkProject, null, false)
+      expect(cjk.sessions.map((s) => ({ id: s.acpSessionId, cwd: s.cwd }))).toEqual([
+        { id: 'agy-other-cjk', cwd: cjkProject },
+      ])
+    } finally {
+      sessions.shutdown()
+    }
+  })
+
   it('导入的 Pi 会话归档释放后若外部 CLI 追加了新条目，恢复再打开时自动重放最新 JSONL (#4097)', async () => {
     const repo = path.join(dir, 'repo-pi-outside-replay')
     await mkdir(repo, { recursive: true })
@@ -18074,6 +18292,8 @@ describe('Antigravity duplicated/forked session approval & config mutations (#42
       emitReplies?: boolean
       /** 回复 chunk 是否携带 `messageId`（模拟未来原生消息点分叉）。 */
       replyWithMessageId?: boolean
+      /** Reject fork requests carrying a fork point with JSON-RPC -32602. */
+      rejectForkPoint?: boolean
     } = {},
   ) {
     const repo = path.join(dir, `repo-agy-fork-${Math.random().toString(36).slice(2, 8)}`)
@@ -18176,6 +18396,16 @@ describe('Antigravity duplicated/forked session approval & config mutations (#42
         if (opts.unpersistedUntilPrompt && !persisted.has(params.sessionId)) {
           throw new RequestError(-32002, `Session not found: ${params.sessionId}`)
         }
+        if (
+          opts.rejectForkPoint &&
+          (params._meta as { jetbrains?: { air?: { fork?: unknown } } } | undefined)?.jetbrains?.air
+            ?.fork
+        ) {
+          throw new RequestError(
+            -32602,
+            'fork point message "step-1" is not a message of this agent',
+          )
+        }
         const sessionId = `agy-fork-${++nextId}`
         const state: State = {
           model: 'gemini-default',
@@ -18202,6 +18432,16 @@ describe('Antigravity duplicated/forked session approval & config mutations (#42
         }
         if (opts.unpersistedUntilPrompt && !persisted.has(params.sessionId)) {
           throw new RequestError(-32002, `Session not found: ${params.sessionId}`)
+        }
+        if (
+          opts.rejectForkPoint &&
+          (params._meta as { jetbrains?: { air?: { fork?: unknown } } } | undefined)?.jetbrains?.air
+            ?.fork
+        ) {
+          throw new RequestError(
+            -32602,
+            'fork point message "step-1" is not a message of this agent',
+          )
         }
         const state: State = {
           model: 'gemini-default',
@@ -18568,6 +18808,79 @@ describe('Antigravity duplicated/forked session approval & config mutations (#42
       expect(nativeSnap.entries.filter((entry) => entry.kind === 'notice')).toHaveLength(0)
     } finally {
       await fx.cleanup()
+    }
+  })
+
+  it('uses native turn-level session/fork on agy 1.5.28 with standard fork: {} and falls back on -32602', async () => {
+    const fx = await setupAgyForkFixture({
+      version: '1.5.28',
+      forkCapability: {},
+      emitReplies: true,
+      replyWithMessageId: true,
+    })
+    try {
+      const source = await fx.sessions.create({
+        agentId: 'antigravity',
+        projectPath: fx.repo,
+        prompt: [{ type: 'text', text: 'first prompt' }],
+      })
+      await vi.waitFor(async () => {
+        expect((await fx.sessions.snapshot(source.id)).session.status).toBe('ready')
+      })
+      await fx.sessions.prompt(source.id, [{ type: 'text', text: 'second prompt' }])
+      await vi.waitFor(async () => {
+        expect((await fx.sessions.snapshot(source.id)).session.status).toBe('ready')
+      })
+
+      const firstReply = (await fx.sessions.snapshot(source.id)).entries.find(
+        (entry) => entry.kind === 'agent',
+      )!
+      fx.sent.length = 0
+      const nativeFork = await fx.sessions.fork(source.id, firstReply.id)
+      const forkCall = fx.sent.find((item) => item.method === 'fork')
+      expect(forkCall).toBeDefined()
+      expect(forkCall?.params._meta).toMatchObject({
+        jetbrains: { air: { fork: { version: 1, messageId: 'agy-msg-1', messageOccurrence: 1 } } },
+      })
+      const nativeSnap = await fx.sessions.snapshot(nativeFork.id)
+      expect(nativeSnap.session.status).toBe('ready')
+      expect(nativeSnap.entries.filter((entry) => entry.kind === 'notice')).toHaveLength(0)
+    } finally {
+      await fx.cleanup()
+    }
+
+    // When agy rejects an unknown/stale messageId with JSON-RPC -32602, fall back cleanly to carried fork.
+    const rejectedFx = await setupAgyForkFixture({
+      version: '1.5.28',
+      forkCapability: {},
+      emitReplies: true,
+      replyWithMessageId: true,
+      rejectForkPoint: true,
+    })
+    try {
+      const source = await rejectedFx.sessions.create({
+        agentId: 'antigravity',
+        projectPath: rejectedFx.repo,
+        prompt: [{ type: 'text', text: 'turn one' }],
+      })
+      await vi.waitFor(async () => {
+        expect((await rejectedFx.sessions.snapshot(source.id)).session.status).toBe('ready')
+      })
+      await rejectedFx.sessions.prompt(source.id, [{ type: 'text', text: 'turn two' }])
+      await vi.waitFor(async () => {
+        expect((await rejectedFx.sessions.snapshot(source.id)).session.status).toBe('ready')
+      })
+
+      const firstReply = (await rejectedFx.sessions.snapshot(source.id)).entries.find(
+        (entry) => entry.kind === 'agent',
+      )!
+      const fallbackFork = await rejectedFx.sessions.fork(source.id, firstReply.id)
+      const fallbackSnap = await rejectedFx.sessions.snapshot(fallbackFork.id)
+      expect(fallbackSnap.session.status).toBe('closed')
+      expect(fallbackSnap.entries.filter((entry) => entry.kind === 'agent')).toHaveLength(1)
+      expect(fallbackSnap.entries.filter((entry) => entry.kind === 'notice')).toHaveLength(1)
+    } finally {
+      await rejectedFx.cleanup()
     }
   })
 
@@ -23964,5 +24277,203 @@ describe('sessions.retry switchAgent & auto-switch backup account on plan limit 
     } finally {
       sessions.shutdown()
     }
+  })
+})
+
+describe('toolSkills and dsh slash commands', () => {
+  it('populates DSH built-in commands, DSH disk skills, and Kettu read_skill skills on prepare', async () => {
+    const repo = path.join(dir, 'repo-dsh-commands')
+    const dshHome = path.join(dir, 'dsh-home')
+    const agentsHome = path.join(dir, 'agents-home')
+    await mkdir(path.join(repo, '.dsh', 'skills', 'repo-helper'), { recursive: true })
+    await writeFile(
+      path.join(repo, '.dsh', 'skills', 'repo-helper', 'SKILL.md'),
+      '---\nname: repo-helper\ndescription: Repo helper skill\n---\n',
+      'utf8',
+    )
+    await mkdir(dshHome, { recursive: true })
+    await writeFile(
+      path.join(dshHome, 'cordis.patch.yml'),
+      '- id: llm-pi-ai\n  config:\n    providers:\n      custom:\n        displayName: Custom\n        models:\n          - id: deepseek-chat\n            name: DeepSeek Chat\n',
+      'utf8',
+    )
+
+    const connection = new DshConnection({
+      def: DEEPSEEK,
+      spec: {
+        command: 'dsh',
+        args: [],
+        env: {},
+        shell: false,
+        display: { command: 'dsh', args: [], env: {} },
+      },
+      env: { HOME: dir, DSH_HOME: dshHome, DSH_AGENTS_HOME: agentsHome },
+      spawn: () => {
+        throw new Error('should not spawn dsh process during prepare')
+      },
+      hooks: { log: () => {}, traffic: () => {}, ignored: () => {}, account: () => {} },
+    })
+
+    const runtime = {
+      connection,
+      init: {
+        name: 'DeepSeek Harness',
+        version: '0.2.2-rc.5',
+        capabilities: {
+          loadSession: false,
+          listSessions: false,
+          resumeSession: true,
+          closeSession: true,
+          deleteSession: false,
+          forkSession: false,
+          forkAtMessage: false,
+          ownTitles: null,
+          logout: false,
+          steering: false,
+          mcpHttp: true,
+          mcpSse: false,
+          mcpStdio: true,
+          prompt: { image: true, audio: false, embeddedContext: true },
+        },
+        authMethods: [],
+        raw: {},
+      },
+      kettu: true,
+    } as unknown as AgentRuntime
+
+    const { sessions } = manager(
+      {},
+      {
+        agents: {
+          ensureReady: async () => runtime,
+          start: async () => runtime,
+          runtime: () => runtime,
+          name: () => 'DeepSeek Harness',
+          signedIn: () => {},
+          status: () => ({ capabilities: runtime.init.capabilities }),
+        },
+        toolSkills: () => [
+          {
+            name: 'kettu-market-skill',
+            description: 'Installed from Kettu Marketplace',
+            dir: path.join(dir, 'skills', 'kettu-market-skill'),
+          },
+          {
+            name: 'repo-helper',
+            description: 'Duplicate shadowed by native DSH skill',
+            dir: path.join(dir, 'skills', 'repo-helper'),
+          },
+        ],
+      },
+    )
+    try {
+      await sessions.load()
+      const prepared = await sessions.prepare({ agentId: 'deepseek', projectPath: repo }, 'port-1')
+      expect(prepared.prepared?.commands?.map((c) => c.name)).toEqual([
+        'compact',
+        'plan',
+        'goal',
+        'permission',
+        'repo-helper',
+        'kettu-market-skill',
+      ])
+      expect(prepared.prepared?.commands?.find((c) => c.name === 'kettu-market-skill')).toEqual({
+        name: 'kettu-market-skill',
+        description: 'Installed from Kettu Marketplace',
+        kind: 'skill',
+        source: { kind: 'kettu' },
+      })
+    } finally {
+      connection.close()
+    }
+  })
+
+  it('seeds Kettu toolSkills on attach even when a connection never emits a commands update', async () => {
+    const repo = path.join(dir, 'repo-silent-commands')
+    await mkdir(repo, { recursive: true })
+    const silentConnection = {
+      isClosed: false,
+      closed: new Promise<void>(() => {}),
+      hiddenSessions: false,
+      unpromptedSessions: true,
+      newSession: async () => ({ sessionId: 'silent-1', config: [] }),
+      resumeSession: async () => ({ config: [] }),
+      loadSession: async () => ({ config: [] }),
+      forkSession: async () => ({ sessionId: 'silent-fork', config: [] }),
+      closeSession: async () => {},
+      deleteSession: async () => {},
+      listSessions: async () => ({ sessions: [], nextCursor: null }),
+      register: () => {},
+      unregister: () => {},
+      reopen: () => {},
+      rootOf: (id: string) => id,
+      prompt: async () => ({ stopReason: 'end_turn' as StopReason, tokens: null, models: [] }),
+      collect: async () => [],
+      steer: async () => 'promptRequired' as const,
+      injectHistory: async () => false,
+      cancel: async () => {},
+      setMode: async () => {},
+      setConfigOption: async () => [],
+      authenticate: async () => {},
+      logout: async () => {},
+      close: () => {},
+    } as unknown as AgentConnection
+    const runtime = {
+      connection: silentConnection,
+      init: {
+        name: 'Silent Agent',
+        version: '1.0.0',
+        capabilities: {
+          loadSession: false,
+          listSessions: false,
+          resumeSession: true,
+          closeSession: true,
+          deleteSession: false,
+          forkSession: false,
+          forkAtMessage: false,
+          ownTitles: null,
+          logout: false,
+          steering: false,
+          mcpHttp: true,
+          mcpSse: false,
+          mcpStdio: true,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+        authMethods: [],
+        raw: {},
+      },
+      kettu: true,
+    } as unknown as AgentRuntime
+
+    const { sessions } = manager(
+      {},
+      {
+        agents: {
+          ensureReady: async () => runtime,
+          start: async () => runtime,
+          runtime: () => runtime,
+          name: () => 'DeepSeek Harness',
+          signedIn: () => {},
+          status: () => ({ capabilities: runtime.init.capabilities }),
+        },
+        toolSkills: () => [
+          {
+            name: 'my-kettu-skill',
+            description: 'Loaded via read_skill',
+            dir: path.join(dir, 'skills', 'my-kettu-skill'),
+          },
+        ],
+      },
+    )
+    await sessions.load()
+    const prepared = await sessions.prepare({ agentId: 'deepseek', projectPath: repo }, 'port-1')
+    expect(prepared.prepared?.commands).toEqual([
+      {
+        name: 'my-kettu-skill',
+        description: 'Loaded via read_skill',
+        kind: 'skill',
+        source: { kind: 'kettu' },
+      },
+    ])
   })
 })

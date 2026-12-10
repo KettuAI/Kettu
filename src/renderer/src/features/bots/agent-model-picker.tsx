@@ -5,6 +5,7 @@
 import { useEffect, useMemo, useState, type KeyboardEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { AgentStatus } from '@shared/agent-host'
+import { harnessOf } from '@shared/agents'
 import type { AgentId, ConfigOption } from '@shared/thread'
 import { ModelPicker, Swap, type PickerModel } from '@renderer/components/affect/model-picker'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
@@ -169,6 +170,13 @@ export function AgentModelPicker({
 
   // The levels of the model in use, or of the one the viewed agent starts on.
   const levels = botPickerLevelsOn(options, current ? ownModel : resolveSavedModel(options, null))
+  const effortUnsupported = Boolean(
+    !reading &&
+    modelOption &&
+    modelOption.choices.length > 0 &&
+    !levels &&
+    (harnessOf(shownId) === 'claude-code' || Object.keys(options?.levels ?? {}).length > 0),
+  )
   const effortNow = current
     ? (value.effort ?? (levels?.value as string | undefined))
     : (viewEffort[shownId] ?? (levels?.value as string | undefined))
@@ -298,6 +306,10 @@ export function AgentModelPicker({
           effort={(current ? preview : null) ?? dial?.shown ?? ''}
           onEffortChange={pickEffort}
           effortLabel={levels?.name || tc('controls.effort')}
+          effortUnavailable={effortUnsupported ? tc('controls.effortUnsupported') : undefined}
+          effortUnavailableHint={
+            effortUnsupported ? tc('controls.effortUnsupportedHint') : undefined
+          }
           effortSlot={
             !reading && levels && dial && effortControl === 'dial' ? (
               <EffortDial

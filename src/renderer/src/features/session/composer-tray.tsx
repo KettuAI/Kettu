@@ -11,6 +11,7 @@ import {
 import type { AgentId, ComputerUseView, SessionView } from '@shared/thread'
 import { emitAppEvent } from '@renderer/app/events'
 import { useToastFloor } from '@renderer/components/ui/toast'
+import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { usePane } from '@renderer/features/split/pane-context'
 import { useBackLayer } from '@renderer/stores/back-layers'
 import { QueueStack } from './queue-stack'
@@ -144,9 +145,17 @@ export function ComposerTray(props: TrayProps) {
       setListMax((prev) => (prev === max ? prev : max))
     }
     measure()
-    const observer = new ResizeObserver(measure)
-    observer.observe(area ?? document.documentElement)
-    return () => observer.disconnect()
+    const target = area ?? document.documentElement
+    const resizeDefer = createShellResizeDeferrer(el, measure)
+    const observer = new ResizeObserver(() => {
+      if (resizeDefer.defer()) return
+      measure()
+    })
+    observer.observe(target)
+    return () => {
+      resizeDefer.dispose()
+      observer.disconnect()
+    }
   }, [open, restHeight])
 
   const forwardsSessionId = props.alone ? (props.sessionId ?? null) : props.session.id

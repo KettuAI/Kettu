@@ -368,15 +368,6 @@ export function TrayIconSection() {
   const contrast = evaluateTrayContrast(activeStyle, activeColor, sceneBgHex, scene.dark)
   const ratioText = contrast.ratio.toFixed(1)
 
-  const contrastLabel =
-    activeStyle === 'brand'
-      ? t('appearance.trayIcon.contrast.brand', { ratio: ratioText })
-      : activeStyle === 'app-icon'
-        ? t('appearance.trayIcon.contrast.appIcon')
-        : contrast.low
-          ? t('appearance.trayIcon.contrast.low', { ratio: ratioText })
-          : t('appearance.trayIcon.contrast.ok', { ratio: ratioText })
-
   const groupLabel = t(
     isMac
       ? 'appearance.trayIcon.nameMac'
@@ -384,32 +375,6 @@ export function TrayIconSection() {
         ? 'appearance.trayIcon.nameWindows'
         : 'appearance.trayIcon.nameLinux',
   )
-
-  const appIconLabel = t(`appearance.appIcon.options.${activeAppIcon}`)
-  const footnote = (() => {
-    switch (activeStyle) {
-      case 'auto':
-        return t(
-          isMac
-            ? 'appearance.trayIcon.notes.autoMac'
-            : isWindows
-              ? 'appearance.trayIcon.notes.autoWindows'
-              : 'appearance.trayIcon.notes.autoLinux',
-        )
-      case 'brand':
-        return t(
-          isMac ? 'appearance.trayIcon.notes.brandMac' : 'appearance.trayIcon.notes.brandOther',
-        )
-      case 'app-icon':
-        return t('appearance.trayIcon.notes.appIcon', { name: appIconLabel })
-      case 'white':
-        return t('appearance.trayIcon.notes.white')
-      case 'black':
-        return t('appearance.trayIcon.notes.black')
-      case 'color':
-        return t('appearance.trayIcon.notes.color', { color: activeColor })
-    }
-  })()
 
   const applyColor = (nextHex: string) => {
     const normalized = normalizeTrayIconColor(nextHex)
@@ -457,9 +422,9 @@ export function TrayIconSection() {
               </button>
             ))}
           </div>
-          <span className="k-tray-contrast" data-tone={contrast.low ? 'warn' : 'ok'}>
-            {contrastLabel}
-          </span>
+          {contrast.low && (
+            <span className="k-tray-contrast">{t('appearance.trayIcon.contrast.low')}</span>
+          )}
         </div>
 
         <SimulatedSystemBar
@@ -626,7 +591,6 @@ export function TrayIconSection() {
         </div>
       )}
 
-      <p className="k-tray-footnote">{footnote}</p>
       <ControlError error={applyError} />
     </div>
   )

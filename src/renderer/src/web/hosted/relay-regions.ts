@@ -137,8 +137,7 @@ export class HostedRelay {
       active: visible,
       measured: (region, rtt) => {
         if (!this.isOfficialRegion(region)) return
-        if (rtt === null) this.stats?.connected(region.id, false)
-        else this.stats?.sample(region.id, rtt)
+        if (rtt !== null) this.stats?.sample(region.id, rtt)
       },
       changed: () => {
         this.timesChanged()

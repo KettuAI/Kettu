@@ -8,7 +8,7 @@ import {
 } from '@shared/shortcuts'
 import { HISTORY_SHORTCUTS } from '@renderer/app/history'
 import { formatShortcut, shortcutKeys } from '@renderer/lib/platform'
-import { PROMPT_STASH_SHORTCUT } from '@renderer/stores/prompt-stash'
+import { PROMPT_STASH_PANEL_SHORTCUT, PROMPT_STASH_SHORTCUT } from '@renderer/stores/prompt-stash'
 
 export type ShortcutGroupName = 'general' | 'sessions' | 'composer' | 'terminal'
 
@@ -45,6 +45,7 @@ export type ShortcutAction =
   | 'sideChat'
   | 'addFiles'
   | 'addMenu'
+  | 'togglePromptStash'
   | 'stashPrompt'
   | 'toggleTerminal'
   | 'newTerminal'
@@ -109,6 +110,7 @@ export function shortcutList(
     { group: 'composer', action: 'sideChat', keys: keyOf('sideChat') },
     { group: 'composer', action: 'addFiles', keys: 'Mod+U' },
     { group: 'composer', action: 'addMenu', keys: 'Mod+Shift+A' },
+    { group: 'composer', action: 'togglePromptStash', keys: PROMPT_STASH_PANEL_SHORTCUT },
     { group: 'composer', action: 'stashPrompt', keys: PROMPT_STASH_SHORTCUT },
     { group: 'terminal', action: 'toggleTerminal', keys: keyOf('toggleTerminal') },
     { group: 'terminal', action: 'newTerminal', keys: 'Ctrl+Shift+`' },

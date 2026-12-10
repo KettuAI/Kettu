@@ -31,6 +31,7 @@ import {
   isSafeAgyAppDataDir,
   isSafeAgySessionId,
 } from '../../acp/agy-store'
+import { normalizeLocalPath } from '../../paths'
 import { eachLine, openLog, resumeOffset, tailHash, unchanged } from '../lines'
 import {
   normalizeModel,
@@ -193,22 +194,9 @@ function isMissing(error: unknown): boolean {
 export function decodeWorkspaceUri(uri: string, platform: Platform): string | null {
   const trimmed = uri.trim()
   if (!trimmed) return null
-  if (!/^file:\/\//i.test(trimmed)) return trimmed
-  try {
-    const parsed = new URL(trimmed)
-    if (parsed.protocol !== 'file:') return null
-    let pathname = decodeURIComponent(parsed.pathname)
-    if (platform === 'win32') {
-      if (parsed.host && parsed.host !== 'localhost') {
-        return `\\\\${parsed.host}${pathname.replace(/\//g, '\\')}`
-      }
-      if (/^\/[a-zA-Z]:/.test(pathname)) pathname = pathname.slice(1)
-      return pathname.replace(/\//g, '\\')
-    }
-    return pathname || null
-  } catch {
-    return null
-  }
+  const normalized = normalizeLocalPath(trimmed, platform)
+  if (/^file:\/\//i.test(normalized)) return null
+  return normalized || null
 }
 
 /** 解析 `conversation_summaries.workspace_uris` 列中的首个工作区目录。 */

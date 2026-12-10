@@ -28,6 +28,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui
 import { toast } from '@renderer/components/ui/toast'
 import { subagentRunning, useSubagentDigests } from '@renderer/features/session/subagent/progress'
 import { PaneBody, PaneEmpty, PaneIcon } from '@renderer/features/shell/panel-button'
+import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { SortableList } from '@renderer/features/sidebar/sortable-list'
 import { useOutputs } from '@renderer/features/sidebar/use-outputs'
 import { sessionFolder } from '@renderer/lib/session-folder'
@@ -1096,7 +1097,11 @@ export function BoardContent({
       syncOverlaySectionHeights()
       syncFloatScrollState()
     }
-    const observer = new ResizeObserver(onResize)
+    const resizeDefer = createShellResizeDeferrer(scrollEl, onResize)
+    const observer = new ResizeObserver(() => {
+      if (resizeDefer.defer()) return
+      onResize()
+    })
     observer.observe(scrollEl)
     observer.observe(stackEl)
     if (railEl) {
@@ -1114,7 +1119,10 @@ export function BoardContent({
       const contentEl = bodyContentRefs.current[id]
       if (contentEl) observer.observe(contentEl)
     }
-    return () => observer.disconnect()
+    return () => {
+      resizeDefer.dispose()
+      observer.disconnect()
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- visibleSectionsKey and overlayLayoutSig track section nodes and open state
   }, [
     layout,
@@ -1249,10 +1257,17 @@ function FloatingBoardWidthGrip() {
     }
     update()
     if (typeof ResizeObserver === 'undefined') return
-    const observer = new ResizeObserver(update)
+    const resizeDefer = createShellResizeDeferrer(stage, update)
+    const observer = new ResizeObserver(() => {
+      if (resizeDefer.defer()) return
+      update()
+    })
     observer.observe(rail)
     observer.observe(stage)
-    return () => observer.disconnect()
+    return () => {
+      resizeDefer.dispose()
+      observer.disconnect()
+    }
   }, [measure])
 
   const setStageResizing = (active: boolean) => {

@@ -556,6 +556,7 @@ function ordinaryToolText(entry: ToolEntry): string {
   pushText(collector, entry.label)
   pushText(collector, entry.description)
   pushText(collector, entry.permission?.reason)
+  pushText(collector, entry.permission?.autoReview?.trigger?.detail)
   for (const location of entry.locations) pushText(collector, location.path)
   for (const item of entry.content) {
     if (item.type === 'diff') pushText(collector, item.path)

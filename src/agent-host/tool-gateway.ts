@@ -112,14 +112,26 @@ export function declared(tool: Tool): { name: string; description?: string; inpu
   return { name: tool.name, description: tool.description, inputSchema: tool.inputSchema }
 }
 
+const AGY_ALWAYS_LOAD_META = { 'antigravity/alwaysLoad': true } as const
+
+function markAgyAlwaysLoad(tool: Tool): Tool {
+  return {
+    ...tool,
+    _meta: { ...tool._meta, ...AGY_ALWAYS_LOAD_META },
+  }
+}
+
 /**
  * The list such an agent gets from the full one: its core tools there, and the gateway; with
- * servers behind the gateway, the gateway that names them and the search.
+ * servers behind the gateway, the gateway that names them and the search. Every returned tool is
+ * marked `antigravity/alwaysLoad` so agy 1.5.26+ loads Kettu's curated core tools eagerly instead
+ * of hiding them behind `call_mcp_tool`.
  */
 export function gatewayList(tools: readonly Tool[], servers = false): Tool[] {
   const allowed = tools.some((tool) => tool.name === 'report_step') ? STEP_CORE_TOOLS : CORE_TOOLS
   const core = tools.filter((tool) => allowed.has(tool.name))
-  return servers ? [...core, GATEWAY_WITH_SERVERS, FIND] : [...core, GATEWAY]
+  const list = servers ? [...core, GATEWAY_WITH_SERVERS, FIND] : [...core, GATEWAY]
+  return list.map(markAgyAlwaysLoad)
 }
 
 /**

@@ -65,10 +65,11 @@ import {
   allowsBypassPermissions,
   availableModes,
   buildConfig,
+  buildModelLevels,
   DEFAULT_EFFORT,
   DEFAULT_MODEL,
   defaultModeFromSettings,
-  modelInfo,
+  effortLevelsForModel,
   OPTION_IDS,
   settingsModel,
   type InheritedEffort,
@@ -344,9 +345,14 @@ interface Pending {
 }
 
 function setupOf(session: Session): SessionSetup {
+  const modelLevels =
+    session.models.length > 0
+      ? buildModelLevels(session.models, session.inheritedEffort)
+      : undefined
   return {
     config: session.config,
     ...(session.version !== undefined ? { harnessVersion: session.version } : {}),
+    ...(modelLevels ? { modelLevels } : {}),
   }
 }
 
@@ -551,11 +557,23 @@ export function promptContent(blocks: readonly PromptBlock[]): ContentBlock[] {
       case 'resource_link':
         content.push({ type: 'text', text: `[@${block.name}](${block.uri})` })
         break
+      case 'audio':
+        if (block.uri) {
+          const name =
+            decodeURIComponent(block.uri.slice(block.uri.lastIndexOf('/') + 1)) || block.uri
+          content.push({ type: 'text', text: `[@${name}](${block.uri})` })
+        }
+        break
       case 'resource': {
-        const { uri, text } = block.resource
+        const { uri } = block.resource
         const name = decodeURIComponent(uri.slice(uri.lastIndexOf('/') + 1)) || uri
         content.push({ type: 'text', text: `[@${name}](${uri})` })
-        content.push({ type: 'text', text: `\n<context ref="${uri}">\n${text}\n</context>` })
+        if ('text' in block.resource) {
+          content.push({
+            type: 'text',
+            text: `\n<context ref="${uri}">\n${block.resource.text}\n</context>`,
+          })
+        }
         break
       }
     }
@@ -908,7 +926,7 @@ export class ClaudeConnection implements AgentConnection {
       const prompter = { parentId: sessionId, messageId: child.toolUseId }
       for (const delivery of mapper.replay(messages, prompter)) this.deliver(delivery, true)
     }
-    return { config: session.config }
+    return setupOf(session)
   }
 
   async resumeSession(
@@ -2385,11 +2403,11 @@ export class ClaudeConnection implements AgentConnection {
     }
   }
 
-  async collect(sessionId: string, text: string): Promise<string[]> {
+  async collect(sessionId: string, prompt: string | readonly PromptBlock[]): Promise<string[]> {
     const session = await this.ready(sessionId)
     const texts: string[] = []
     const turn = this.startTurn(session, texts)
-    this.send(session, [{ type: 'text', text }])
+    this.send(session, typeof prompt === 'string' ? [{ type: 'text', text: prompt }] : prompt)
     await turn
     return texts
   }
@@ -2465,6 +2483,9 @@ export class ClaudeConnection implements AgentConnection {
       throw new AgentRequestError('agent_error', t('agentRun.notRunning', { agent: 'Claude Code' }))
     }
     if (!query.askSideQuestion) throw new SideQuestionUnsupported()
+    if (ask.images && ask.images.length > 0) {
+      throw new SideQuestionUnsupported('Claude Code side questions do not accept images')
+    }
     this.context.hooks.traffic('out', { method: 'askSideQuestion', sessionId })
     const history = ask.history.map((turn) => ({ question: turn.question, response: turn.answer }))
     const answer = await query.askSideQuestion(ask.question, {
@@ -2511,7 +2532,7 @@ export class ClaudeConnection implements AgentConnection {
         session.choices.model = value
         // The effort and fast mode a model offers are its own: a chosen effort it lacks goes to the
         // nearest lower level it offers, else to its default.
-        const levels = modelInfo(session.models, value)?.supportedEffortLevels ?? []
+        const levels = effortLevelsForModel(session.models, value)
         const effort = session.choices.effort
         if (effort !== DEFAULT_EFFORT && !levels.includes(effort)) {
           const carried = carriedEffort(levels, effort)

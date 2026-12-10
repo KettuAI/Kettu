@@ -320,18 +320,21 @@
 .ks-user__meta[data-open] .ui-mac__item .ui-mac__tip {
   opacity: 0;
 }
-/* A turn cancelled before any reply: Edit stays in view after its end, in the primary blue. */
+/* A turn cancelled before any reply: Edit stays in view after its end, lifting into primary on hover. */
 .ks-user__edit {
   height: 24px;
   margin-left: -4px;
   padding: 0 8px;
   border-radius: 7px;
   font-size: 12px;
-  color: var(--primary-foreground);
-  transition: background-color 140ms ease;
+  color: var(--link);
+  transition:
+    background-color 140ms ease,
+    color 140ms ease;
 }
 .ks-user__edit:hover {
   background: var(--primary-from);
+  color: var(--primary-foreground);
 }
 .ks-user__edit:focus-visible {
   outline: 2px solid var(--focus-ring-color);
@@ -1463,12 +1466,69 @@
     transform: translateY(4px);
   }
 }
-/* The message Search went to, marked for a moment; the item's top spacing stays unmarked. */
-.ks-thread__column > [data-message-id][data-found] {
+/* The message Search or the outline went to, marked for a moment; the item's top spacing stays
+   unmarked. User messages mark their bubble (or card / attachment tiles when there is no bubble)
+   instead of flooding the full-width row and its hidden hover actions. */
+.ks-thread__column
+  > [data-message-id][data-found]:where(
+    :not(
+      :has(> .ks-user :is(.ks-user__bubble, .ks-from, .ks-genui-action__row, .ks-user__attachments))
+    )
+  ) {
   border-radius: var(--radius-md);
   background-clip: content-box;
   background-color: var(--match);
   animation: ks-found 1.8s var(--ease-standard) both;
+}
+.ks-thread__column > [data-message-id][data-found] > .ks-user > :is(.ks-user__bubble, .ks-from),
+.ks-thread__column
+  > [data-message-id][data-found]
+  > .ks-user
+  > .ks-genui-action
+  > .ks-genui-action__row,
+.ks-thread__column
+  > [data-message-id][data-found]
+  > .ks-user:where(:not(:has(> :is(.ks-user__bubble, .ks-from, .ks-genui-action))))
+  .ks-user__attachments
+  [data-attachment-tile] {
+  --ks-found-bg: color-mix(in srgb, var(--attention-dot) 16%, var(--ks-found-base));
+  --ks-found-ring:
+    0 0 0 1px color-mix(in srgb, var(--attention-dot) var(--attention-ring-strength), transparent),
+    0 0 0 3px color-mix(in srgb, var(--attention-dot) 10%, transparent);
+  --ks-found-ring-end: 0 0 0 1px transparent, 0 0 0 3px transparent;
+  background-color: var(--ks-found-bg);
+  box-shadow: var(--ks-found-ring);
+  animation: ks-user-found 1.8s var(--ease-standard) both;
+}
+.ks-thread__column > [data-message-id][data-found] > .ks-user > .ks-user__bubble {
+  --ks-found-base: var(--thread-chip);
+}
+.ks-thread__column > [data-message-id][data-found] > .ks-user > .ks-from {
+  --ks-found-base: var(--bg-subtle);
+}
+.ks-thread__column
+  > [data-message-id][data-found]
+  > .ks-user
+  > .ks-genui-action
+  > .ks-genui-action__row {
+  --ks-found-base: var(--bg-code-block);
+}
+.ks-thread__column
+  > [data-message-id][data-found]
+  > .ks-user:where(:not(:has(> :is(.ks-user__bubble, .ks-from, .ks-genui-action))))
+  .ks-user__attachments
+  [data-attachment-tile='file'] {
+  --ks-found-base: var(--bg-subtle);
+}
+.ks-thread__column
+  > [data-message-id][data-found]
+  > .ks-user:where(:not(:has(> :is(.ks-user__bubble, .ks-from, .ks-genui-action))))
+  .ks-user__attachments
+  [data-attachment-tile='image'] {
+  --ks-found-base: transparent;
+  --ks-found-ring:
+    0 0 0 1.5px color-mix(in srgb, var(--attention-dot) 55%, transparent), 0 0 0 3px var(--match);
+  --ks-found-ring-end: 0 0 0 1.5px transparent, 0 0 0 3px transparent;
 }
 @keyframes ks-found {
   0%,
@@ -1479,8 +1539,48 @@
     background-color: transparent;
   }
 }
+@keyframes ks-user-found {
+  0%,
+  40% {
+    background-color: var(--ks-found-bg);
+    box-shadow: var(--ks-found-ring);
+  }
+  100% {
+    background-color: var(--ks-found-base);
+    box-shadow: var(--ks-found-ring-end);
+  }
+}
 @media (prefers-reduced-motion: reduce) {
-  .ks-thread__column > [data-message-id][data-found] {
+  .ks-thread__column > [data-message-id][data-found],
+  .ks-thread__column > [data-message-id][data-found] > .ks-user > :is(.ks-user__bubble, .ks-from),
+  .ks-thread__column
+    > [data-message-id][data-found]
+    > .ks-user
+    > .ks-genui-action
+    > .ks-genui-action__row,
+  .ks-thread__column
+    > [data-message-id][data-found]
+    > .ks-user
+    .ks-user__attachments
+    [data-attachment-tile] {
+    animation: none;
+  }
+}
+:root[data-reduce-motion='always'] {
+  & .ks-thread__column > [data-message-id][data-found],
+  & .ks-thread__column > [data-message-id][data-found] > .ks-user > :is(.ks-user__bubble, .ks-from),
+  &
+    .ks-thread__column
+    > [data-message-id][data-found]
+    > .ks-user
+    > .ks-genui-action
+    > .ks-genui-action__row,
+  &
+    .ks-thread__column
+    > [data-message-id][data-found]
+    > .ks-user
+    .ks-user__attachments
+    [data-attachment-tile] {
     animation: none;
   }
 }
@@ -1748,6 +1848,78 @@
 }
 .ks-permission .ui-prc__why {
   margin: 6px 14px 0 52px !important;
+}
+.ks-permission__why-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  white-space: normal;
+}
+.ks-permission__reason-text {
+  white-space: pre-line;
+}
+.ks-permission__review {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  white-space: normal;
+}
+.ks-permission__review-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 6px;
+}
+.ks-permission__review-badge {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  min-height: 18px;
+  padding: 0 6px 0 5px;
+  border-radius: 4px;
+  background: var(--info-tint);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 16px;
+  color: var(--info);
+}
+.ks-permission__review[data-tone='escalated-hard'] .ks-permission__review-badge {
+  background: var(--warning-tint);
+  color: var(--warning);
+}
+.ks-permission__review[data-tone='approved'] .ks-permission__review-badge {
+  background: var(--success-tint);
+  color: var(--success);
+}
+.ks-permission__review-mode {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  min-height: 18px;
+  padding: 0 6px;
+  border-radius: 4px;
+  background: var(--bg-subtle);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 16px;
+  color: var(--thread-quiet);
+}
+.ks-permission__review-trigger {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--thread-prose);
+}
+.ks-permission__review-detail {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 16px;
+  color: var(--thread-muted);
+  overflow-wrap: anywhere;
 }
 .ks-permission .ui-prc__preview {
   margin-top: 10px;

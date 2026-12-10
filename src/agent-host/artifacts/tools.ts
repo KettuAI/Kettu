@@ -354,8 +354,8 @@ export const TOOLS: Tool[] = [
       places_more: PLACES_MORE,
     }),
     annotations: { ...ON_ARTIFACTS, destructiveHint: false, idempotentHint: false },
-    // Claude Code defers MCP tools behind a search; an entry tool must be listed from the start.
-    _meta: { 'anthropic/alwaysLoad': true },
+    // Claude Code and agy 1.5.26+ defer MCP tools; an entry tool must be listed from the start.
+    _meta: { 'anthropic/alwaysLoad': true, 'antigravity/alwaysLoad': true },
   },
   {
     name: 'read_artifact',

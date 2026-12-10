@@ -10,6 +10,7 @@ import type { PairedDevice } from '@shared/remote/device'
 import {
   DATA_LANE_IDLE_MS,
   FALLBACK_RATE_LIMIT_BYTES_PER_SEC,
+  formatInvalidDataLaneMessage,
   type CoreLaneService,
   type DataLaneControlMessage,
   type LaneTarget,
@@ -233,8 +234,10 @@ export class HostDataLane {
       },
       onIncoming: (request: MuxIncomingRequest) => this.handleIncoming(request),
       onActiveCountChange: (count) => this.handleActiveCount(count),
-      onInvalidMessage: () => {
-        this.log('warn', `Ignored malformed data lane message from device ${this.device.id}`)
+      onInvalidMessage: (_value, info) => {
+        const detail = formatInvalidDataLaneMessage(info)
+        const action = info.repliedAck ? 'Rejected unsupported' : 'Ignored malformed'
+        this.log('warn', `${action} data lane message from device ${this.device.id} (${detail})`)
       },
     })
 
@@ -397,8 +400,10 @@ export class ClientDataLane {
       },
       rateLimiter: options.rateLimiter,
       onActiveCountChange: (count) => this.handleActiveCount(count),
-      onInvalidMessage: () => {
-        this.log('warn', `Ignored malformed data lane message from host ${this.hostId}`)
+      onInvalidMessage: (_value, info) => {
+        const detail = formatInvalidDataLaneMessage(info)
+        const action = info.repliedAck ? 'Rejected unsupported' : 'Ignored malformed'
+        this.log('warn', `${action} data lane message from host ${this.hostId} (${detail})`)
       },
     })
 

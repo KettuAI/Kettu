@@ -26,12 +26,14 @@ import {
   type ConfigSyncResolveConflictInput,
   type ConfigSyncResolveGateInput,
   type ConfigSyncState,
+  type SyncBackendUnavailableReason,
   type SyncConflictCopy,
   type SyncOptionalDomains,
   type SyncPeerChangeNotification,
   type SyncPeerNotifier,
   type SyncStorageBackend,
 } from '@shared/config-sync'
+import { SYNC_FEATURE } from '@shared/remote/relay'
 import type {
   RemoteSyncHandoffConfirmPrompt,
   RemoteSyncHandoffResult,
@@ -96,8 +98,75 @@ export interface OwnRelaySyncConfig {
   url: string
   pin: string | null
   supportsSync: boolean
+  /** 当 `supportsSync === false` 时的结构化不可用原因（供设置页渲染禁用态选项与原因）。 */
+  unavailableReason?: SyncBackendUnavailableReason
   getAccessKey: () => Promise<string | null>
   fetch?: typeof fetch
+}
+
+/** 根据当前自建中继设置、访问密钥与能力缓存构造同步后端配置（未启用时返回 null；启用但暂不可用时保留禁用态原因）。 */
+export function resolveOwnRelaySyncConfig(input: {
+  ownRelayEnabled: boolean
+  ownRelay: { url: string; pin: string | null } | null
+  accessKey: string | null
+  features: readonly string[] | null
+  createFetch?: (pin: string | null) => typeof fetch
+}): OwnRelaySyncConfig | null {
+  const url = input.ownRelay?.url.trim() ?? ''
+  if (!input.ownRelayEnabled || !url) return null
+  const pin = input.ownRelay?.pin ?? null
+  const fetchImpl = input.createFetch ? input.createFetch(pin) : undefined
+
+  if (!input.accessKey) {
+    return {
+      url,
+      pin,
+      supportsSync: false,
+      unavailableReason: 'missing_access_key',
+      getAccessKey: async () => null,
+      ...(fetchImpl ? { fetch: fetchImpl } : {}),
+    }
+  }
+  if (input.features === null) {
+    return {
+      url,
+      pin,
+      supportsSync: false,
+      unavailableReason: 'probe_failed',
+      getAccessKey: async () => input.accessKey,
+      ...(fetchImpl ? { fetch: fetchImpl } : {}),
+    }
+  }
+  if (!input.features.includes(SYNC_FEATURE)) {
+    return {
+      url,
+      pin,
+      supportsSync: false,
+      unavailableReason: 'sync_unsupported',
+      getAccessKey: async () => input.accessKey,
+      ...(fetchImpl ? { fetch: fetchImpl } : {}),
+    }
+  }
+  return {
+    url,
+    pin,
+    supportsSync: true,
+    getAccessKey: async () => input.accessKey,
+    ...(fetchImpl ? { fetch: fetchImpl } : {}),
+  }
+}
+
+function unavailableBackendErrorMessage(option: ConfigSyncBackendOption): string {
+  switch (option.unavailableReason) {
+    case 'missing_access_key':
+      return 'Self-hosted relay sync backend requires an access key'
+    case 'sync_unsupported':
+      return 'Self-hosted relay does not advertise sync support'
+    case 'probe_failed':
+      return 'Could not reach self-hosted relay to verify sync support'
+    default:
+      return `Sync storage backend "${option.id}" is currently unavailable`
+  }
 }
 
 /** `ConfigSyncService` 的可注入外部依赖（便于主进程挂载与隔离单测）。 */
@@ -132,8 +201,10 @@ export interface ConfigSyncServiceDeps {
   createBackend?: (backendId: string, accountId: string) => SyncStorageBackend
   /** 可选：列出已安装的第三方同步后端插件选项。 */
   listPluginBackends?: () => ConfigSyncBackendOption[]
-  /** 可选：读取已启用且支持 `sync` 特性的自建 Relay 同步配置（支持本地模式 / 未登录同步）。 */
+  /** 可选：读取已启用自建 Relay 的同步配置（支持本地模式 / 未登录同步；暂不可用时返回 `supportsSync: false` 与原因）。 */
   getOwnRelaySyncConfig?: () => OwnRelaySyncConfig | null
+  /** 可选：打开云同步设置页或拉取状态时按需幂等重探自建 Relay 能力（缓存未命中或启动探测失败时恢复）。 */
+  ensureOwnRelaySyncCapabilities?: () => Promise<void>
   /** 可选：列出当前在线、可发起 Noise 密钥转交的已配对主机。 */
   listOnlinePeers?: () => ConfigSyncOnlinePeer[]
   /** 可选：将本机变更经 remote-host 热推给在线配对主机。 */
@@ -449,11 +520,25 @@ export class ConfigSyncService {
     void this.emitChanged()
   }
 
-  /** 返回完整的配置 E2EE 云同步状态快照。 */
+  /** 返回完整的配置 E2EE 云同步状态快照（若已启用自建中继且能力未缓存或探败，先按需幂等重探）。 */
   async getState(): Promise<ConfigSyncState> {
     await this.ensureLoaded()
+    await this.ensureOwnRelayCapabilitiesIfNeeded()
     await this.reconcileManager()
     return this.buildState()
+  }
+
+  private async ensureOwnRelayCapabilitiesIfNeeded(): Promise<void> {
+    if (!this.deps.ensureOwnRelaySyncCapabilities) return
+    const ownRelay = this.deps.getOwnRelaySyncConfig?.()
+    if (!ownRelay || ownRelay.supportsSync || ownRelay.unavailableReason === 'missing_access_key') {
+      return
+    }
+    try {
+      await this.deps.ensureOwnRelaySyncCapabilities()
+    } catch (error) {
+      this.deps.log?.warn(`On-demand own-relay capability probe failed: ${String(error)}`)
+    }
   }
 
   /** 首次开启全新同步（Free 与 Pro 登录账号均开放，自建 Relay / 插件后端支持本地模式）：生成 256-bit 主密钥并执行首轮推送。 */
@@ -711,12 +796,19 @@ export class ConfigSyncService {
     return this.emitChanged()
   }
 
-  /** 切换离线密文存储后端（官方 Kettu Cloud 或已安装的社区同步后端插件）。 */
+  /** 切换离线密文存储后端（官方 Kettu Cloud、自建 Relay 或已安装的社区同步后端插件）。 */
   async setBackend(backendId: string): Promise<ConfigSyncState> {
     await this.ensureLoaded()
+    if (backendId === OWN_RELAY_SYNC_BACKEND_ID) {
+      await this.ensureOwnRelayCapabilitiesIfNeeded()
+    }
     const available = this.listAvailableBackends()
-    if (!available.some((b) => b.id === backendId)) {
+    const target = available.find((b) => b.id === backendId)
+    if (!target) {
       throw new Error(`Unknown sync storage backend: ${backendId}`)
+    }
+    if (target.disabled) {
+      throw new Error(unavailableBackendErrorMessage(target))
     }
     this.config.backendId = backendId
     await this.saveConfig()
@@ -868,13 +960,19 @@ export class ConfigSyncService {
     const out: ConfigSyncBackendOption[] = [official]
     const seen = new Set<string>([official.id])
     const ownRelay = this.deps.getOwnRelaySyncConfig?.()
-    if (ownRelay?.supportsSync && ownRelay.url) {
+    if (ownRelay?.url) {
       out.push({
         id: OWN_RELAY_SYNC_BACKEND_ID,
         name: 'Self-hosted Relay',
         kind: 'own-relay',
         description: ownRelay.url,
         requiresPro: false,
+        ...(!ownRelay.supportsSync
+          ? {
+              disabled: true,
+              unavailableReason: ownRelay.unavailableReason ?? 'sync_unsupported',
+            }
+          : {}),
       })
       seen.add(OWN_RELAY_SYNC_BACKEND_ID)
     }
@@ -924,7 +1022,22 @@ export class ConfigSyncService {
   private async reconcileManager(forceRebuild = false): Promise<ConfigSyncManager | null> {
     const accountId = this.storageAccountId()
     const backendId = this.config.backendId
-    const key = `${accountId}\0${backendId}`
+    const ownRelay = this.deps.getOwnRelaySyncConfig?.()
+    if (
+      backendId === OWN_RELAY_SYNC_BACKEND_ID &&
+      this.deps.getOwnRelaySyncConfig &&
+      !ownRelay?.supportsSync
+    ) {
+      this.manager?.stopPeerListening()
+      this.manager = null
+      this.managerKey = null
+      return null
+    }
+    const ownRelaySuffix =
+      backendId === OWN_RELAY_SYNC_BACKEND_ID && ownRelay
+        ? `\0${ownRelay.url}\0${ownRelay.pin ?? ''}`
+        : ''
+    const key = `${accountId}\0${backendId}${ownRelaySuffix}`
     if (!forceRebuild && this.manager && this.managerKey === key) {
       this.manager.updateDomainConfig(
         enabledDomainsFromConfig(this.config),
@@ -934,7 +1047,6 @@ export class ConfigSyncService {
     }
 
     this.manager?.stopPeerListening()
-    const ownRelay = this.deps.getOwnRelaySyncConfig?.()
     const backend: SyncStorageBackend = this.deps.createBackend
       ? this.deps.createBackend(backendId, accountId)
       : backendId === OWN_RELAY_SYNC_BACKEND_ID && ownRelay?.supportsSync

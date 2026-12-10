@@ -123,16 +123,20 @@ const HOUR = 60 * MINUTE
 const contextTone = (share: number): UsageTone =>
   usageTone({ usedPercent: share * 100, state: 'ok' })
 
-/** The limit to warn about in the control row: a reached one first, then the fullest warning. */
-function warningLimit(limits: PlanLimit[], now: number): PlanLimit | null {
+/** Active model's tightest non-expired plan limit: reached first, then highest used, then soonest reset. */
+function activeModelLimit(limits: PlanLimit[], now: number): PlanLimit | null {
   const active = limits.filter((l) => l.resetsAt === null || l.resetsAt > now)
+  if (active.length === 0) return null
   const resets = (l: PlanLimit): number => l.resetsAt ?? Infinity
   const reached = active
     .filter((l) => l.state === 'reached')
     .sort((a, b) => resets(b) - resets(a))[0]
   if (reached) return reached
-  const warnings = active.filter((l) => l.state === 'warning')
-  return warnings.sort((a, b) => (b.usedPercent ?? 0) - (a.usedPercent ?? 0))[0] ?? null
+  return (
+    [...active].sort(
+      (a, b) => (b.usedPercent ?? -1) - (a.usedPercent ?? -1) || resets(a) - resets(b),
+    )[0] ?? null
+  )
 }
 
 const RING_TONE = {
@@ -533,8 +537,6 @@ function CacheHitPart({
 /** A usage level's place among the four colors the context ring and the plan bars share. */
 const METER = { low: 'ok', medium: 'mid', high: 'high', critical: 'full' } as const
 
-const LIMIT_METER = { ok: 'mid', warn: 'high', bad: 'full' } as const
-
 /**
  * How much of the context is used, as a ring and its percentage, and a plan limit nearing its end
  * before them, on the composer's tray. It opens a compact context usage card with a progress bar
@@ -589,15 +591,25 @@ export function ContextButton({
 }) {
   const { t } = useTranslation('composer')
   const limitView = useLimitView()
+  const tokenUnit = useTokenUnit()
+  const indicators = useSettingsStore((s) => s.settings.usage.indicators)
   const [open, setOpen] = useState(false)
   // The review dialog lives outside the popover, which would otherwise stack over it.
   const [reviewing, setReviewing] = useState<SessionMcpServer | null>(null)
   const now = useNow()
-  // The tray names a limit only from 70% on; below that it stays in the popover.
-  const nearest = warningLimit(holding, now)
-  const warning = nearest && limitLevel(nearest) !== 'ok' ? nearest : null
   // An account of another kind has no plan; an unknown one shows the limits the agent reports.
   const subscribed = account ? account.kind === 'account' : limits.length > 0
+  const activeLimit = subscribed ? activeModelLimit(holding, now) : null
+  const showContext = indicators.includes('context')
+  const showQuota = indicators.includes('quota')
+  const showReset = indicators.includes('reset')
+  const hasQuota = showQuota && activeLimit !== null && activeLimit.usedPercent !== null
+  const resetText =
+    showReset && activeLimit?.resetsAt && activeLimit.resetsAt > now
+      ? planResetShort(activeLimit.resetsAt, now)
+      : null
+  const hasReset = resetText !== null
+  const hasContext = showContext && usage !== null
   const cached = useUsageStore((s) => s.context[sessionId])
   const sidePanelAvailable = useViewStore(
     (s) => s.main.kind !== 'bot' && !isBotBoardPanel(s, sessionId),
@@ -615,10 +627,35 @@ export function ContextButton({
   useEffect(() => {
     if (readNow && key) loadContext(sessionId, key)
   }, [readNow, sessionId, key])
-  if (!usage && !warning) return null
+  if (!hasContext && !hasQuota && !hasReset) return null
   const share = !pending && shown && shown.size > 0 ? shown.used / shown.size : 0
   const tone = pending ? 'low' : contextTone(share)
   const percent = Math.round(share * 100)
+  const quotaPercent = hasQuota && activeLimit ? limitPercent(activeLimit, limitView) : null
+  const quotaLevel = activeLimit ? METER[usageTone(activeLimit)] : 'ok'
+  const contextTokensText =
+    !pending && shown && shown.size > 0
+      ? `${tokens(shown.used, tokenUnit)}/${tokens(shown.size, tokenUnit)}`
+      : null
+  const ariaParts: string[] = []
+  if (hasQuota && activeLimit && quotaPercent !== null) {
+    ariaParts.push(
+      t(limitView === 'left' ? 'usage.limits.left' : 'usage.limits.used', {
+        limit: `${limitShort(activeLimit)} ${quotaPercent}%`,
+      }),
+    )
+  }
+  if (hasReset && activeLimit?.resetsAt) {
+    ariaParts.push(t('usage.limits.resets', { time: fullTime(activeLimit.resetsAt) }))
+  }
+  if (hasContext) {
+    ariaParts.push(
+      pending
+        ? t('usage.contextPending')
+        : t(read?.error ? 'usage.contextPercentStale' : 'usage.contextPercent', { percent }),
+    )
+  }
+  const ariaLabel = ariaParts.length > 0 ? ariaParts.join(' · ') : t('usage.title')
   const onOpenChange = (next: boolean) => {
     setOpen(next)
     if (!next) return
@@ -644,38 +681,62 @@ export function ContextButton({
             <button
               type="button"
               data-pending={pending ? '' : undefined}
-              aria-label={
-                usage
-                  ? pending
-                    ? t('usage.contextPending')
-                    : t(read?.error ? 'usage.contextPercentStale' : 'usage.contextPercent', {
-                        percent,
-                      })
-                  : t('usage.title')
-              }
+              aria-label={ariaLabel}
               title={!pending && read?.error ? t('usage.breakdown.refreshFailed') : undefined}
               className="ui-as-tray-link kettu-tray-link--meter"
             />
           }
         >
-          {warning && (
+          {(hasQuota || hasReset) && activeLimit && (
             <span
-              key={`${warning.window}-${warning.usedPercent}`}
-              className="kettu-tray-limit"
-              data-level={LIMIT_METER[limitLevel(warning)]}
+              className="kettu-tray-quota"
+              data-level={quotaLevel}
+              data-alert={limitLevel(activeLimit) !== 'ok' ? '' : undefined}
             >
-              {limitShort(warning)}{' '}
-              {warning.usedPercent !== null && `${limitPercent(warning, limitView)}%`}
+              {hasQuota && quotaPercent !== null && (
+                <>
+                  <span className="kettu-tray-quota__bar" aria-hidden>
+                    <span
+                      className="kettu-tray-quota__fill"
+                      style={{
+                        transform: `scaleX(${Math.min(1, Math.max(0, quotaPercent / 100))})`,
+                      }}
+                    />
+                  </span>
+                  <span className="tabular kettu-tray-quota__percent">{quotaPercent}%</span>
+                </>
+              )}
+              {hasReset && resetText && (
+                <span className="tabular kettu-tray-quota__reset">
+                  <Glyph icon={Timer02Icon} size={11} />
+                  {resetText}
+                </span>
+              )}
             </span>
           )}
-          {usage && (
-            <>
+          {(hasQuota || hasReset) && hasContext && (
+            <span className="kettu-tray-usage__sep" aria-hidden />
+          )}
+          {hasContext && (
+            <span className="kettu-tray-context">
               <MeterRing share={share} level={METER[tone]} />
-              <span className="tabular kettu-tray-meter__percent">
-                {!pending && read?.error && '≈'}
-                {pending ? '—' : `${percent}%`}
-              </span>
-            </>
+              {pending ? (
+                <span className="tabular kettu-tray-meter__percent">—</span>
+              ) : (
+                <>
+                  {contextTokensText && (
+                    <span className="tabular kettu-tray-meter__tokens">
+                      {read?.error && '≈'}
+                      {contextTokensText}
+                    </span>
+                  )}
+                  <span className="tabular kettu-tray-meter__percent">
+                    {read?.error && '≈'}
+                    {`${percent}%`}
+                  </span>
+                </>
+              )}
+            </span>
           )}
         </PopoverTrigger>
         {/* A long list scrolls above the tray rather than flipping the card beside it. */}

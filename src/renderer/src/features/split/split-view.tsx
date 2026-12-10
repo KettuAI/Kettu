@@ -5,6 +5,7 @@ import {
   ResizablePanel,
   ResizablePanelGroup,
 } from '@renderer/components/ui/resizable'
+import { PromptStashDock } from '@renderer/features/session/composer/prompt-stash'
 import { SHEET_PANEL } from '@renderer/features/shell/sheet'
 import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
@@ -131,6 +132,7 @@ export function SplitView() {
   return (
     <div ref={box} data-split-root="" className="relative h-full min-h-0 w-full">
       {parts}
+      <PromptStashDock />
     </div>
   )
 }

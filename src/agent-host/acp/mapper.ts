@@ -23,6 +23,7 @@ import type {
 } from '@shared/thread'
 import type { ModelTokens } from '../connection'
 import { currentLocale, t } from '../i18n'
+import { parseAutoReview } from './agy-auto-review'
 import {
   appendContent,
   attachmentCount,
@@ -538,6 +539,8 @@ function mapToolCall(
   if (raw !== undefined) changes.rawInput = raw
   const description = commandDescription(update.rawInput)
   if (description !== undefined) changes.description = description
+  const autoReview = parseAutoReview(update._meta)
+  if (autoReview) changes.autoReview = autoReview
   if (question !== undefined) changes.question = question
   const effectiveTitle = changes.title ?? (existing?.kind === 'tool' ? existing.title : undefined)
   const effectiveStatus =
@@ -574,6 +577,7 @@ function mapToolCall(
     permissionResult: null,
     ...(raw !== undefined ? { rawInput: raw } : {}),
     ...(description !== undefined ? { description } : {}),
+    ...(autoReview ? { autoReview } : {}),
     ...(question !== undefined ? { question } : {}),
     ...(changes.structured ? { structured: changes.structured } : {}),
   }

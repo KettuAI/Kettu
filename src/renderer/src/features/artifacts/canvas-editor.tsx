@@ -46,6 +46,7 @@ import { Button } from '@renderer/components/affect/button'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Kbd } from '@renderer/components/ui/kbd'
 import { toast } from '@renderer/components/ui/toast'
+import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { useHostHas } from '@renderer/lib/host-features'
 import { cameraGlide, openGlide } from '@renderer/lib/motion'
 import { cn } from '@renderer/lib/utils'
@@ -689,9 +690,7 @@ export const CanvasEditor = memo(function CanvasEditor({
   useLayoutEffect(() => {
     const el = stage.current
     if (!el) return
-    const observer = new ResizeObserver(([entry]) => {
-      if (!entry) return
-      const { width, height } = entry.contentRect
+    const syncSize = (width: number, height: number) => {
       if (width === view.current.width && height === view.current.height) return
       view.current = { width, height }
       if (!fitted.current && width > 0) {
@@ -701,9 +700,20 @@ export const CanvasEditor = memo(function CanvasEditor({
       } else if (openedRef.current) setResized((n) => n + 1)
       else if (atFit.current) land(false)
       else draw()
+    }
+    const resizeDefer = createShellResizeDeferrer(el, () => {
+      syncSize(el.clientWidth, el.clientHeight)
+    })
+    const observer = new ResizeObserver(([entry]) => {
+      if (resizeDefer.defer()) return
+      if (!entry) return
+      syncSize(entry.contentRect.width, entry.contentRect.height)
     })
     observer.observe(el)
-    return () => observer.disconnect()
+    return () => {
+      resizeDefer.dispose()
+      observer.disconnect()
+    }
   }, [land, draw, restore])
 
   // A landed view lands again in the room a card that opened or closed leaves.

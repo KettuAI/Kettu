@@ -99,6 +99,8 @@ export function bestPaths(query: string, paths: readonly string[], limit: number
 export interface Folder {
   folders: string[]
   files: string[]
+  /** Direct symlinked folders pointing outside the project; rendered as non-expandable notices. */
+  externalSymlinks?: string[]
 }
 
 const byName = (a: string, b: string) => {
@@ -114,6 +116,7 @@ const byName = (a: string, b: string) => {
 export function indexFolders(
   paths: readonly string[],
   empty: readonly string[] = [],
+  externalSymlinks: readonly string[] = [],
 ): Map<string, Folder> {
   const index = new Map<string, Folder>([['', { folders: [], files: [] }]])
   const folder = (path: string): Folder => {
@@ -131,9 +134,24 @@ export function indexFolders(
     folder(slash < 0 ? '' : path.slice(0, slash)).files.push(path)
   }
   for (const path of empty) if (path !== '') folder(path)
+  for (const path of externalSymlinks) {
+    if (path === '') continue
+    const slash = path.lastIndexOf('/')
+    const parent = folder(slash < 0 ? '' : path.slice(0, slash))
+    if (
+      parent.files.includes(path) ||
+      parent.folders.includes(path) ||
+      parent.externalSymlinks?.includes(path)
+    ) {
+      continue
+    }
+    parent.externalSymlinks ??= []
+    parent.externalSymlinks.push(path)
+  }
   for (const entry of index.values()) {
     entry.folders.sort(byName)
     entry.files.sort(byName)
+    entry.externalSymlinks?.sort(byName)
   }
   return index
 }
@@ -154,6 +172,7 @@ export function ignoredOnly(
   index: ReadonlyMap<string, Folder>,
   files: readonly string[],
   empty: readonly string[],
+  externalSymlinks: readonly string[] = [],
 ): string[] {
   const holding = new Set<string>()
   // A folder already counted has every folder above it counted too.
@@ -164,6 +183,7 @@ export function ignoredOnly(
   }
   for (const path of files) hold(folderOf(path))
   for (const folder of empty) hold(folder)
+  for (const link of externalSymlinks) hold(folderOf(link))
   return [...index.keys()].filter((folder) => folder !== '' && !holding.has(folder))
 }
 
@@ -182,9 +202,13 @@ export function withReads(
   const ordered = [...reads].sort(([a], [b]) => a.length - b.length)
   for (const [folder, read] of ordered) {
     if (!out.has(folder) || !unread(folder)) continue
+    const externalSymlinks = read.externalSymlinks?.length
+      ? [...read.externalSymlinks].sort(byName)
+      : undefined
     out.set(folder, {
       folders: [...read.folders].sort(byName),
       files: [...read.files].sort(byName),
+      ...(externalSymlinks && { externalSymlinks }),
     })
     for (const inner of read.folders)
       if (!out.has(inner)) out.set(inner, { folders: [], files: [] })
@@ -196,9 +220,11 @@ export interface TreeRow {
   path: string
   depth: number
   folder: boolean
+  /** True for a symlinked folder pointing outside the workspace (non-expandable). */
+  externalSymlink?: boolean
 }
 
-/** The rows on screen: each folder's folders, then its files, and the insides of open folders. */
+/** The rows on screen: each folder's folders, external symlinks, then its files, and the insides of open folders. */
 export function treeRows(index: Map<string, Folder>, open: ReadonlySet<string>): TreeRow[] {
   const rows: TreeRow[] = []
   const walk = (path: string, depth: number) => {
@@ -207,6 +233,9 @@ export function treeRows(index: Map<string, Folder>, open: ReadonlySet<string>):
     for (const folder of entry.folders) {
       rows.push({ path: folder, depth, folder: true })
       if (open.has(folder)) walk(folder, depth + 1)
+    }
+    for (const link of entry.externalSymlinks ?? []) {
+      rows.push({ path: link, depth, folder: false, externalSymlink: true })
     }
     for (const file of entry.files) rows.push({ path: file, depth, folder: false })
   }
@@ -240,6 +269,7 @@ export function collectKnownFolders(
   folders: readonly string[] = [],
   ignored: readonly string[] = [],
   ignoredFolders: readonly string[] = [],
+  externalSymlinks: readonly string[] = [],
 ): ReadonlySet<string> {
   const knownFolders = new Set<string>()
   const addWithAncestors = (folder: string): void => {
@@ -255,6 +285,8 @@ export function collectKnownFolders(
   for (const folder of folders) addWithAncestors(folder)
   for (const file of ignored) addWithAncestors(folderOf(file))
   for (const folder of ignoredFolders) addWithAncestors(folder)
+  // Add only ancestor folders of external symlinks, never the non-expandable links themselves.
+  for (const link of externalSymlinks) addWithAncestors(folderOf(link))
   return knownFolders
 }
 

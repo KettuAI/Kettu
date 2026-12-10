@@ -19,7 +19,10 @@
     "resize": "调整侧边栏宽度",
     "openSidebar": "打开侧边栏",
     "hidePage": "从侧边栏隐藏",
-    "customize": "自定义侧边栏…"
+    "customize": "自定义侧边栏…",
+    "more": "更多",
+    "moreAria": "更多隐藏页面",
+    "hiddenMeta": "已隐藏"
   },
   "search": {
     "placeholder": "搜索会话、产物、定时任务等",
@@ -113,9 +116,9 @@
   "project": {
     "missing": "未找到",
     "newSessionIn": "在 {{name}} 中新建会话",
-    "noProject": "不属于项目",
+    "noProject": "无项目",
     "noProjectTooltip": "每个会话都在各自的临时文件夹中运行",
-    "newSessionNoProject": "新建不属于项目的会话",
+    "newSessionNoProject": "新建无项目会话",
     "importSessions": "导入会话…",
     "menu": {
       "newSession": "新建会话",
@@ -124,14 +127,20 @@
       "unpin": "取消置顶项目",
       "pinNoProject": "置顶",
       "unpinNoProject": "取消置顶",
+      "moveToGroup": "移入分组",
+      "removeFromGroup": "移出分组",
+      "newGroup": "新建分组…",
       "sortBy": "排序方式",
       "openInTerminal": "在终端中打开",
       "showIn": "在{{name}}中显示",
+      "archiveFinished": "归档已完成会话（{{count}}）",
       "showArchived": "显示已归档",
       "worktreeSettings": "工作树设置…",
       "archive": "归档项目…",
       "remove": "移除项目…"
     },
+    "archivedFinished": "已归档 {{count}} 个已完成会话",
+    "archivedFinishedUndo": "撤销",
     "edit": {
       "title": "编辑项目",
       "nameLabel": "显示名称",
@@ -167,7 +176,18 @@
       "iconButton": "更改项目图标",
       "iconTabIcons": "图标",
       "iconTabEmoji": "Emoji",
+      "iconTabImage": "图片",
       "iconReset": "重置",
+      "iconImageTitle": "自定义图片",
+      "iconImageHint": "支持 PNG、SVG、ICO、WebP",
+      "iconImageChoose": "选择图片…",
+      "iconImageChoosing": "处理中…",
+      "iconImageDetected": "项目内发现",
+      "iconImageDetecting": "正在扫描项目…",
+      "iconImageEmpty": "未在项目中发现常见 logo 或 favicon 文件。",
+      "iconImageErrorTooLarge": "图片文件过大（最大 2 MB）。",
+      "iconImageErrorUnsupported": "请选择 PNG、SVG、ICO 或 WebP 格式的图片。",
+      "iconImageErrorInvalid": "无法读取或处理该图片文件。",
       "mcp": {
         "label": "此项目的 MCP",
         "labelWithCount": "此项目的 MCP（已启用 {{count}}）",
@@ -293,6 +313,28 @@
       "moreClean_one": "+{{count}} 个无改动仓库",
       "moreClean_other": "+{{count}} 个无改动仓库",
       "clickToOpenGit": "点击仓库在 Git 面板打开"
+    }
+  },
+  "projectGroup": {
+    "createTitle": "新建项目分组",
+    "createAssignHint": "「{{project}}」将自动加入此分组。",
+    "nameLabel": "分组名称",
+    "namePlaceholder": "例如：AI 工具、游戏、模板",
+    "createConfirm": "创建",
+    "errorEmpty": "请输入分组名称。",
+    "errorTooLong": "分组名称最多 {{max}} 个字符。",
+    "dissolveTitle": "解散分组「{{name}}」？",
+    "dissolveBody_other": "组内的 {{count}} 个项目将移回主项目列表，不会删除或归档任何项目与会话。",
+    "dissolveConfirm": "解散分组",
+    "renameAria": "重命名项目分组",
+    "emptyHint": "将项目拖入此分组",
+    "dropToUngroup": "拖到此处移出分组",
+    "menu": {
+      "rename": "重命名",
+      "moveUp": "上移",
+      "moveDown": "下移",
+      "newGroup": "新建分组…",
+      "ungroup": "解散分组"
     }
   },
   "prs": {
@@ -581,11 +623,15 @@
     "runningCount_other": "{{count}} 个运行中",
     "backgroundCount_other": "{{count}} 个后台运行",
     "completedCount_other": "{{count}} 个刚完成",
+    "workflowNeedsApproval": "待确认",
+    "workflowNeedsApprovalStep": "待确认：{{step}}（{{completed}}/{{total}} 步）",
+    "workflowNeedsApprovalProgress": "待确认（{{completed}}/{{total}} 步）",
+    "workflowProgress": "{{completed}}/{{total}} 步",
+    "workflowCompleted": "{{completed}}/{{total}} 步已完成",
     "separator": " · ",
     "botLabel": "Bot",
     "emptyTitle": "当前没有活跃会话",
-    "emptyBody": "运行中、已中断、等你处理或刚完成的未读会话（含项目与 Bot）会集中显示在这里。",
-    "backToProjects": "回到项目列表"
+    "emptyBody": "运行中、已中断、等你处理或刚完成的未读会话（含项目与 Bot）会集中显示在这里。"
   },
   "hosts": {
     "all": "全部电脑",

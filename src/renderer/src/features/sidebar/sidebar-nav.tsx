@@ -1,8 +1,9 @@
 import type { ReactElement, ReactNode } from 'react'
-import { PencilEdit02Icon } from '@hugeicons/core-free-icons'
+import { MoreHorizontalIcon, PencilEdit02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { SidebarPage } from '@shared/settings'
+import { isHiddenSidebarPageActive, partitionSidebarPages } from '@shared/sidebar-nav-hidden'
 import { newSession } from '@renderer/app/actions'
 import type { AppShellProps, ShellNavItem } from '@renderer/components/affect/app-shell'
 import { useOverviewBadge } from '@renderer/features/overview/use-overview'
@@ -24,7 +25,7 @@ import {
   TodayCost,
   TodayTokens,
 } from './nav-ends'
-import { NavMenu } from './nav-menu'
+import { HiddenPagesMenu, NavMenu } from './nav-menu'
 import { OPEN_PAGE, PAGE_ICON } from './sidebar-pages'
 
 /**
@@ -37,6 +38,7 @@ export function useSidebarNav(): Pick<AppShellProps, 'nav' | 'active' | 'onNavig
   const { t: tu } = useTranslation('usage')
   const labels = {
     newSession: t('nav.newSession'),
+    more: t('nav.more'),
     overview: t('nav.overview'),
     artifacts: t('nav.artifacts'),
     routines: t('nav.routines'),
@@ -82,6 +84,9 @@ export function useSidebarNav(): Pick<AppShellProps, 'nav' | 'active' | 'onNavig
     marketplace: {},
     usage: { end: usageEnd },
   }
+  const { visible: visiblePages, hidden: hiddenPages } = partitionSidebarPages(order, hidden)
+  const activeSidebarPage: SidebarPage | null = active && active !== 'newSession' ? active : null
+  const moreActive = isHiddenSidebarPageActive(activeSidebarPage, hiddenPages)
   const nav: ShellNavItem[] = [
     {
       label: labels.newSession,
@@ -89,18 +94,34 @@ export function useSidebarNav(): Pick<AppShellProps, 'nav' | 'active' | 'onNavig
       end: <NavShortcut keys="Mod+N" />,
       wrap: (row) => <NavMenu row={row} />,
     },
-    ...order
-      .filter((page) => !hidden.includes(page))
-      .map((page) => ({
-        label: labels[page],
-        icon: PAGE_ICON[page],
-        ...ends[page],
-        wrap: (row: ReactElement) => <NavMenu row={row} page={page} />,
-      })),
+    ...visiblePages.map((page) => ({
+      label: labels[page],
+      icon: PAGE_ICON[page],
+      ...ends[page],
+      wrap: (row: ReactElement) => <NavMenu row={row} page={page} />,
+    })),
+    ...(hiddenPages.length > 0
+      ? [
+          {
+            label: labels.more,
+            icon: MoreHorizontalIcon,
+            ariaLabel: t('nav.moreAria'),
+            noNavigate: true,
+            wrap: (row: ReactElement) => (
+              <HiddenPagesMenu
+                row={row}
+                pages={hiddenPages}
+                labels={labels}
+                activePage={activeSidebarPage}
+              />
+            ),
+          },
+        ]
+      : []),
   ]
   return {
     nav,
-    active: active ? labels[active] : undefined,
+    active: moreActive ? labels.more : active ? labels[active] : undefined,
     onNavigate: (label) => {
       if (label === labels.newSession) return newSession()
       const page = order.find((p) => labels[p] === label)

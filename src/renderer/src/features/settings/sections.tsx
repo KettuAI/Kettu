@@ -239,6 +239,8 @@ export function GeneralSwitch({
     | 'localizeUpstreamTitles'
     | 'continueAfterLimit'
     | 'autoSwitchAccountOnLimit'
+    | 'autoArchiveFinishedSessions'
+    | 'autoArchiveFinishedBotWork'
     | 'promptSuggestions'
     | 'agentPasswords'
     | 'documentProjectFiles'
@@ -1105,6 +1107,23 @@ export function BoardPlacement() {
       ]}
       onChange={(v) => moveBoardPlacement(v)}
     />
+  )
+}
+
+export function AutoHideFloatingBoard({ label, disabled }: { label: string; disabled?: boolean }) {
+  const checked =
+    useSettings().thread.autoHideFloatingBoard ?? DEFAULT_SETTINGS.thread.autoHideFloatingBoard
+  const [apply, error] = useApply()
+  return (
+    <>
+      <ControlError error={error} />
+      <SettingSwitch
+        label={label}
+        checked={checked}
+        disabled={disabled}
+        onChange={(v) => apply({ thread: { autoHideFloatingBoard: v } })}
+      />
+    </>
   )
 }
 

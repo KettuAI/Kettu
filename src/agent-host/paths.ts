@@ -22,6 +22,66 @@ function trimTrailingSeparators(value: string, platform: Platform): string {
   return value.slice(0, end)
 }
 
+const FILE_URI = /^file:\/\//i
+const WINDOWS_URL_PATHNAME = /^\/[A-Za-z](?::|%3[aA])(?:[\\/]|%2[fF]|%5[cC]|$)/
+
+function safeDecodePercent(value: string): string {
+  if (!value.includes('%')) return value
+  return value.replace(/(?:%[0-9A-Fa-f]{2})+/g, (run) => {
+    try {
+      return decodeURIComponent(run)
+    } catch {
+      return run
+    }
+  })
+}
+
+function finalizeWindowsDrivePath(pathname: string): string {
+  let decoded = safeDecodePercent(pathname)
+  const drive = /^\/([A-Za-z]):(?:[\\/]|$)/.exec(decoded)
+  if (drive) {
+    decoded = `${drive[1]!.toUpperCase()}:${decoded.slice(3)}`
+  }
+  const winPath = decoded.replace(/\//g, '\\')
+  const rooted = /^[A-Za-z]:$/.test(winPath) ? `${winPath}\\` : winPath
+  return trimTrailingSeparators(path.win32.normalize(rooted), 'win32')
+}
+
+/**
+ * Converts a `file://` URI or Windows URL pathname (`/<drive>%3A/...`, `/<drive>:/...`) reported
+ * by an agent into a native path for `platform`. Native paths stay unchanged.
+ */
+export function normalizeLocalPath(value: string, platform: Platform): string {
+  if (!value) return value
+  if (FILE_URI.test(value)) {
+    try {
+      const parsed = new URL(value)
+      if (parsed.protocol !== 'file:') return value
+      if (platform === 'win32') {
+        if (parsed.host && parsed.host !== 'localhost') {
+          const decoded = safeDecodePercent(parsed.pathname)
+          if (!/^\/[^/\\]+/.test(decoded)) return value
+          const unc = `\\\\${parsed.host}${decoded.replace(/\//g, '\\')}`
+          return trimTrailingSeparators(path.win32.normalize(unc), 'win32')
+        }
+        if (WINDOWS_URL_PATHNAME.test(parsed.pathname)) {
+          return finalizeWindowsDrivePath(parsed.pathname)
+        }
+        return value
+      }
+      if (parsed.host && parsed.host !== 'localhost') return value
+      const decoded = safeDecodePercent(parsed.pathname)
+      return decoded ? trimTrailingSeparators(decoded, platform) : value
+    } catch {
+      return value
+    }
+  }
+  if (platform === 'win32' && WINDOWS_URL_PATHNAME.test(value)) {
+    return finalizeWindowsDrivePath(value)
+  }
+  return value
+}
+
 /**
  * A fully qualified path. On Windows that is a drive path (`C:\x`) or a UNC path; a path
  * rooted without a drive (`\x`) depends on the process's current drive, so it is refused.
@@ -52,12 +112,13 @@ export async function canonicalizePath(
  * exactly, because `realpath` already returned the on-disk case.
  */
 export function pathKey(value: string, platform: Platform): string {
+  const local = normalizeLocalPath(value, platform)
   const p = api(platform)
   if (platform === 'win32') {
-    const normalized = p.normalize(stripWindowsPrefix(value).replace(/\//g, '\\'))
+    const normalized = p.normalize(stripWindowsPrefix(local).replace(/\//g, '\\'))
     return trimTrailingSeparators(normalized, platform).toLowerCase()
   }
-  return trimTrailingSeparators(p.normalize(value), platform)
+  return trimTrailingSeparators(p.normalize(local), platform)
 }
 
 export function samePath(a: string, b: string, platform: Platform): boolean {

@@ -29,6 +29,7 @@ import {
   BOT_NAME_CHARS,
   BOT_ROLE_CHARS,
   BOT_TERMINAL_STATUSES,
+  canDeleteBotRequest,
   countsTowardBotDailyLimit,
   holdsBotSlot,
   BOT_APPROVAL_EXPIRE_MS,
@@ -163,6 +164,7 @@ import {
   hasBotMcpToolGrant,
   highestGrantLevel,
   isOwnerBotSource,
+  maxGrantLevel,
   minGrantLevel,
   normalizeBotGrants,
   removeBotMcpToolGrant,
@@ -170,6 +172,7 @@ import {
   scopeOfLevel,
   sshGrantsAt,
   widerGrantIndices,
+  workflowPermissionOfGrantLevel,
   type BotEntry,
   type BotGrantTarget,
 } from '@shared/bot-grants'
@@ -537,6 +540,10 @@ export interface BotSessionBridge {
   refreshRelease?(sessionId: string): void
   /** Permanently deletes all local work and main sessions owned by a Bot; returns deleted IDs. */
   deleteBotSessions?(botId: string): Promise<string[]>
+  /** Permanently deletes a single local `bot_work` session without affecting user sessions. */
+  deleteBotWorkSession?(sessionId: string): Promise<void>
+  /** Whether a local work session or its child work is still running. */
+  isWorkSessionActive?(sessionId: string): boolean
   /**
    * Lets go of a deleted Bot's local sessions: removes its chats and its work in `spaceDir`, and
    * turns its work sessions in projects into the user's own; returns the removed ids.
@@ -1465,6 +1472,8 @@ export class BotManager {
   /** 串行化跨 Bot 待恢复中断任务队列的补位拉起流程。 */
   private drainingQueuedResumes: Promise<void> | null = null
   private drainQueuedResumesAgain = false
+  /** Work session IDs currently being removed by `deleteRequests`, so session removal events skip duplicate work. */
+  private readonly deletingWorkSessions = new Set<string>()
 
   constructor(private readonly deps: BotManagerDeps) {
     this.storage = new BotStorage(deps.userDataPath, deps.log)
@@ -2522,6 +2531,20 @@ export class BotManager {
       if (req.status === 'received' || req.status === 'running' || req.status === 'waiting_user') {
         return true
       }
+    }
+    return false
+  }
+
+  /**
+   * Whether `sessionId` is linked to any non-superseded local `BotRequest` that has not finished
+   * yet (including queued, waiting, approval-pending, or actively delivering work).
+   */
+  hasUnfinishedRequestForWorkSession(sessionId: string): boolean {
+    for (const req of this.requests.values()) {
+      if (req.targetHostId !== null || req.sessionId !== sessionId || req.supersededBy) {
+        continue
+      }
+      if (!canDeleteBotRequest(req)) return true
     }
     return false
   }
@@ -8032,7 +8055,16 @@ export class BotManager {
     }
     const outside = this.outsideChatOf(bot, sessionId)
     if (outside) return minGrantLevel(grant, botChatCeiling(bot, outside))
-    return minGrantLevel(grant, entryCeiling(this.entryOf(bot, undefined, true)))
+    const fromMainChat = this.isMainChatSource(bot, { kind: 'main', sessionId })
+    const entry = this.entryOf(bot, { kind: 'main', sessionId }, fromMainChat)
+    const callerLevel = this.ownerCallerLevel(
+      entry,
+      { kind: 'main', sessionId },
+      undefined,
+      sessionId,
+    )
+    const effectiveGrant = callerLevel !== null ? maxGrantLevel(grant, callerLevel) : grant
+    return minGrantLevel(effectiveGrant, entryCeiling(entry))
   }
 
   /** How long a grant card waits: work from someone else waits a day, the owner's ten minutes. */
@@ -8055,6 +8087,26 @@ export class BotManager {
   private outsideChatOf(bot: Bot, sessionId: string | null | undefined): BotChat | null {
     const chat = botChatOfSession(bot, sessionId)
     return chat && isBotOutsideChat(chat) ? chat : null
+  }
+
+  /**
+   * 解析主人发起方当前的实时权限级别（用于将个人 Bot 对话的 Full access / Auto / Accept edits
+   * 自然带入已授权目标的工作会话与用户会话协作）；外部群聊、外部渠道、Webhook、受限交接与定时任务返回 null。
+   */
+  private ownerCallerLevel(
+    entry: BotEntry,
+    source: BotRequestSource | undefined,
+    parent: BotRequest | undefined,
+    callerSessionId: string | null | undefined,
+  ): BotGrantLevel | null {
+    if (entry.kind !== 'owner') return null
+    if (parent) {
+      if (this.isRequestFromOutside(parent) || parent.source.kind === 'routine') return null
+      return parent.level ?? grantLevelOfScope(parent.scope.level)
+    }
+    if (source?.kind === 'routine') return null
+    const callerRank = this.safeStarterRank(callerSessionId)
+    return callerRank !== null ? this.grantLevelOfModeRank(callerRank) : null
   }
 
   /** Who a dispatch comes from, for its ceiling; a main turn answering a hand-off is that hand-off. */
@@ -8272,9 +8324,12 @@ export class BotManager {
         { hostId: targetHostId, path: authorized.project.path, source: authorized.source },
         targetPlatform,
       ) ?? 'read'
+    const entry = this.entryOf(freshBot, source, fromMainChat)
+    const callerLevel = this.ownerCallerLevel(entry, source, parent, callerSessionId)
+    const effectiveGrant = callerLevel !== null ? maxGrantLevel(granted, callerLevel) : granted
     const level = minGrantLevel(
-      granted,
-      entryCeiling(this.entryOf(freshBot, source, fromMainChat)),
+      effectiveGrant,
+      entryCeiling(entry),
       params.level,
       parent ? (parent.level ?? grantLevelOfScope(parent.scope.level)) : null,
     )
@@ -8294,9 +8349,12 @@ export class BotManager {
       await this.assertUnattendedPlanQuota(bot, agentId, model, source, fromMain, parent)
     }
 
-    // Only the main conversation may narrow its session further with an explicit mode.
+    // Only the owner's personal conversation may narrow its session further with an explicit mode.
     const requestedMode =
-      fromMain && typeof params.mode === 'string' && params.mode.trim() !== ''
+      fromMain &&
+      !this.outsideChatOf(freshBot, source?.sessionId) &&
+      typeof params.mode === 'string' &&
+      params.mode.trim() !== ''
         ? params.mode.trim()
         : null
     const requestedServiceTier =
@@ -8704,7 +8762,7 @@ export class BotManager {
     ]
   }
 
-  /** Lowers a held request's level to what its grant allows now, in case it was lowered. */
+  /** Lowers a held request's level to what its grant (or live owner chat level) allows now. */
   private capRequestLevel(
     bot: Bot,
     request: BotRequest,
@@ -8718,7 +8776,22 @@ export class BotManager {
         { hostId: request.targetHostId, path: target.project.path, source: target.source },
         target.host.platform,
       ) ?? 'read'
-    const level = minGrantLevel(request.level ?? grantLevelOfScope(request.scope.level), granted)
+    let effectiveGrant = granted
+    if (!request.handedOff && !this.isRequestFromOutside(request)) {
+      const parent = request.parentRequestId
+        ? this.requests.get(request.parentRequestId)
+        : undefined
+      const fromMain = !parent && request.source.kind === 'main'
+      const fromMainChat = fromMain && this.isMainChatSource(bot, request.source)
+      const entry = this.entryOf(bot, request.source, fromMainChat)
+      const callerSessionId = request.source.sessionId ?? bot.mainSessionId
+      const callerLevel = this.ownerCallerLevel(entry, request.source, parent, callerSessionId)
+      if (callerLevel !== null) effectiveGrant = maxGrantLevel(granted, callerLevel)
+    }
+    const level = minGrantLevel(
+      request.level ?? grantLevelOfScope(request.scope.level),
+      effectiveGrant,
+    )
     request.level = level
     request.scope = scopeOfLevel(level === 'full' ? 'commands' : level)
     request.worktree = botWorktreeForLevel(level, {
@@ -9132,6 +9205,7 @@ export class BotManager {
     if (!options?.fromDispatch) {
       this.resetRequestForRestart(request)
     }
+    const fromOutside = this.isRequestFromOutside(request)
     const botRef: BotSessionRef = {
       botId: bot.id,
       role: 'work',
@@ -9139,7 +9213,7 @@ export class BotManager {
       homeHostId: null,
       botName: bot.name,
       botHandle: bot.handle,
-      sourceKind: request.source.kind,
+      sourceKind: fromOutside && request.source.kind === 'main' ? 'channel' : request.source.kind,
     }
     const level = request.level ?? grantLevelOfScope(request.scope.level)
     const launchScope = scopeOfLevel(level === 'full' ? 'commands' : level)
@@ -9149,7 +9223,7 @@ export class BotManager {
     })
     request.worktree = useWorktree
     const launchRequestedMode =
-      request.source.kind === 'main' ? (request.requestedMode ?? null) : null
+      botRef.sourceKind === 'main' ? (request.requestedMode ?? null) : null
     const writer = this.writesFiles(request)
     if (writer) this.launchingWriters.add(request.id)
     try {
@@ -9193,6 +9267,12 @@ export class BotManager {
         this.noteWaitOver(bot, request)
         this.deps.sessions.refreshRelease?.(created.sessionId)
       } else {
+        const remotePermissionMode =
+          botRef.sourceKind === 'main' && level !== 'read'
+            ? workflowPermissionOfGrantLevel(level)
+            : level === 'full'
+              ? ('full-access' as const)
+              : undefined
         const remoteRes = await this.callRemote({
           kind: 'dispatch_session',
           hostId: request.targetHostId,
@@ -9203,7 +9283,7 @@ export class BotManager {
           prompt: request.prompt,
           title: request.title,
           scope: launchScope,
-          ...(level === 'full' ? { permissionMode: 'full-access' as const } : {}),
+          ...(remotePermissionMode ? { permissionMode: remotePermissionMode } : {}),
           ...(launchRequestedMode ? { mode: launchRequestedMode } : {}),
           ...(request.serviceTier ? { serviceTier: request.serviceTier } : {}),
           worktree: useWorktree,
@@ -10366,6 +10446,257 @@ export class BotManager {
       }
     }
     return { requests: updated }
+  }
+
+  /** Clears transient in-memory trackers for a permanently removed `BotRequest`. */
+  private forgetRequestState(req: BotRequest): boolean {
+    this.heldAnswers.delete(req.id)
+    const releasedStartupSlot = this.releaseStartupAutoResumeSlot(req.id)
+    this.queuedResumeOptions.delete(req.id)
+    this.clocks.delete(req.id)
+    this.dropPendingReport(req.botId, req.id)
+    this.suppressedDeliveries.delete(req.id)
+    this.folderReported.delete(req.id)
+    this.readingWorkReply.delete(req.id)
+    this.deliveryCleaning.delete(req.id)
+    this.requests.delete(req.id)
+    return releasedStartupSlot
+  }
+
+  /**
+   * Permanently deletes finished Bot work records (expanding each target to its full task attempt
+   * group and any duplicate records sharing the same work session) together with their linked work
+   * sessions. Refuses deletion with `restricted` if any matched record or linked session is still
+   * running or unfinished.
+   */
+  async deleteRequests(
+    requestIds: readonly string[],
+  ): Promise<{ deletedRequestIds: string[]; deletedSessionIds: string[] }> {
+    await this.load()
+    const seeds: BotRequest[] = []
+    const seen = new Set<string>()
+    for (const id of requestIds) {
+      if (seen.has(id)) continue
+      seen.add(id)
+      const req = this.requests.get(id)
+      if (req) seeds.push(req)
+    }
+    if (seeds.length === 0) return { deletedRequestIds: [], deletedSessionIds: [] }
+
+    // Expand seeds to include every attempt of the same task and any sibling record pointing to
+    // the same work session so no superseded attempt resurrects and no dangling sessionId stays.
+    const toDelete = new Map<string, BotRequest>()
+    const taskKeys = new Set<string>()
+    const sessionKeys = new Set<string>()
+    const addRequest = (req: BotRequest): boolean => {
+      if (toDelete.has(req.id)) return false
+      toDelete.set(req.id, req)
+      taskKeys.add(`${req.botId}\0${botTaskIdOf(req)}`)
+      if (req.sessionId)
+        sessionKeys.add(`${req.botId}\0${req.targetHostId ?? ''}\0${req.sessionId}`)
+      return true
+    }
+    for (const req of seeds) addRequest(req)
+    let expanded = true
+    while (expanded) {
+      expanded = false
+      for (const req of this.requests.values()) {
+        if (toDelete.has(req.id)) continue
+        const matchesTask = taskKeys.has(`${req.botId}\0${botTaskIdOf(req)}`)
+        const matchesSession =
+          req.sessionId !== null &&
+          sessionKeys.has(`${req.botId}\0${req.targetHostId ?? ''}\0${req.sessionId}`)
+        if (matchesTask || matchesSession) {
+          if (addRequest(req)) expanded = true
+        }
+      }
+    }
+
+    // Validate before mutating: reject if any non-superseded record, child task, open work
+    // permission, or live local work session is still active.
+    for (const req of toDelete.values()) {
+      if (!req.supersededBy && !canDeleteBotRequest(req)) {
+        throw new HostError('restricted', t('session.botWork.deleteRunning'))
+      }
+      if (req.sessionId) {
+        for (const perm of this.workPermissions.values()) {
+          if (perm.snapshot.workSessionId === req.sessionId) {
+            throw new HostError('restricted', t('session.botWork.deleteRunning'))
+          }
+        }
+        if (req.targetHostId === null) {
+          const active =
+            this.deps.sessions.isWorkSessionActive?.(req.sessionId) ??
+            (this.deps.sessions.isSessionRunning(req.sessionId) ||
+              (this.deps.sessions.isSessionWaiting?.(req.sessionId) ?? false))
+          if (active) {
+            throw new HostError('restricted', t('session.botWork.deleteRunning'))
+          }
+        }
+      }
+    }
+    for (const other of this.requests.values()) {
+      if (toDelete.has(other.id)) continue
+      if (other.parentRequestId && toDelete.has(other.parentRequestId) && !other.supersededBy) {
+        if (!canDeleteBotRequest(other)) {
+          throw new HostError('restricted', t('session.botWork.deleteRunning'))
+        }
+      }
+    }
+
+    // Delete linked work sessions (local and remote) while suppressing duplicate removal callbacks.
+    const deletedSessionIds: string[] = []
+    const handledSessions = new Set<string>()
+    for (const req of toDelete.values()) {
+      if (!req.sessionId) continue
+      const key = `${req.targetHostId ?? ''}\0${req.sessionId}`
+      if (handledSessions.has(key)) continue
+      handledSessions.add(key)
+      if (req.targetHostId === null) {
+        this.deletingWorkSessions.add(req.sessionId)
+        try {
+          if (this.deps.sessions.deleteBotWorkSession) {
+            await this.deps.sessions.deleteBotWorkSession(req.sessionId)
+          } else {
+            await this.deps.sessions.deleteSession(req.sessionId).catch(() => {})
+          }
+          deletedSessionIds.push(req.sessionId)
+        } finally {
+          this.deletingWorkSessions.delete(req.sessionId)
+        }
+      } else {
+        const res = await this.callRemote({
+          kind: 'delete_session',
+          hostId: req.targetHostId,
+          sessionId: req.sessionId,
+        }).catch((error: unknown) => ({
+          ok: false as const,
+          code: 'failed' as const,
+          message: (error as Error).message,
+        }))
+        if (res.ok) {
+          deletedSessionIds.push(req.sessionId)
+        } else {
+          this.deps.log(
+            'warn',
+            `Could not delete remote work session ${req.sessionId} on ${req.targetHostId}: ${res.message}`,
+          )
+        }
+      }
+    }
+
+    const deletedByBot = new Map<string, string[]>()
+    const deletedRequestIds: string[] = []
+    let releasedStartupSlot = false
+    for (const req of toDelete.values()) {
+      if (this.forgetRequestState(req)) releasedStartupSlot = true
+      deletedRequestIds.push(req.id)
+      const list = deletedByBot.get(req.botId)
+      if (list) list.push(req.id)
+      else deletedByBot.set(req.botId, [req.id])
+    }
+
+    const updatedSiblings: BotRequest[] = []
+    for (const other of this.requests.values()) {
+      let changed = false
+      if (other.supersededBy && toDelete.has(other.supersededBy)) {
+        delete other.supersededBy
+        changed = true
+      }
+      if (other.waitsFor && toDelete.has(other.waitsFor)) {
+        delete other.waitsFor
+        changed = true
+      }
+      if (changed) updatedSiblings.push(other)
+    }
+
+    await this.persistRequests()
+    for (const sibling of updatedSiblings) this.emitRequest(sibling)
+    for (const [botId, ids] of deletedByBot) {
+      this.deps.emit({ type: 'bot.requestsRemoved', botId, requestIds: ids })
+      const bot = this.bots.get(botId)
+      if (bot) await this.emitBotChanged(bot)
+    }
+    if (releasedStartupSlot || this.hasQueuedResumeWork()) {
+      void this.drainQueuedResumes()
+    }
+    return { deletedRequestIds, deletedSessionIds }
+  }
+
+  /**
+   * Synchronizes work record cleanup after a finished work session is deleted directly (e.g. from
+   * Settings > Archived sessions), removing linked ended `BotRequest` entries so no orphan dead
+   * links remain.
+   */
+  async removeEndedRequestsForSession(
+    hostId: string | null,
+    sessionId: string,
+    excludeIds?: ReadonlySet<string>,
+  ): Promise<string[]> {
+    if (this.disposed) return []
+    if (hostId === null && this.deletingWorkSessions.has(sessionId)) return []
+    if (!this.loaded) await this.load()
+    if (this.disposed) return []
+
+    const toDelete = new Map<string, BotRequest>()
+    for (const req of this.requests.values()) {
+      if (excludeIds?.has(req.id)) continue
+      if (req.targetHostId !== hostId || req.sessionId !== sessionId) continue
+      if (canDeleteBotRequest(req) || Boolean(req.supersededBy)) {
+        toDelete.set(req.id, req)
+      }
+    }
+    if (toDelete.size === 0) return []
+
+    // Also drop any earlier superseded attempts that never owned a separate session so deleting
+    // the latest attempt's archived session does not resurrect a session-less predecessor.
+    let expanded = true
+    while (expanded) {
+      expanded = false
+      for (const req of this.requests.values()) {
+        if (toDelete.has(req.id)) continue
+        if (
+          req.supersededBy &&
+          toDelete.has(req.supersededBy) &&
+          req.sessionId === null &&
+          canDeleteBotRequest(req)
+        ) {
+          toDelete.set(req.id, req)
+          expanded = true
+        }
+      }
+    }
+
+    const deletedByBot = new Map<string, string[]>()
+    const deletedIds: string[] = []
+    let releasedStartupSlot = false
+    for (const req of toDelete.values()) {
+      if (this.forgetRequestState(req)) releasedStartupSlot = true
+      deletedIds.push(req.id)
+      const list = deletedByBot.get(req.botId)
+      if (list) list.push(req.id)
+      else deletedByBot.set(req.botId, [req.id])
+    }
+
+    const updatedSiblings: BotRequest[] = []
+    for (const other of this.requests.values()) {
+      if (other.supersededBy && toDelete.has(other.supersededBy)) {
+        delete other.supersededBy
+        updatedSiblings.push(other)
+      }
+    }
+
+    await this.persistRequests()
+    for (const sibling of updatedSiblings) this.emitRequest(sibling)
+    for (const [botId, ids] of deletedByBot) {
+      this.deps.emit({ type: 'bot.requestsRemoved', botId, requestIds: ids })
+      const bot = this.bots.get(botId)
+      if (bot) await this.emitBotChanged(bot)
+    }
+    if (releasedStartupSlot || this.hasQueuedResumeWork()) {
+      void this.drainQueuedResumes()
+    }
+    return deletedIds
   }
 
   // ---------------------------------------------------------------------------
@@ -11658,7 +11989,7 @@ export class BotManager {
     await this.emitBotChanged(updated)
   }
 
-  /** 本机工作会话在运行中被删除时，立即把关联的未终结任务结算为失败并释放并发槽位。 */
+  /** Settles active requests as failed if a local work session disappears mid-run, and drops already-ended records. */
   async onLocalSessionRemoved(sessionId: string): Promise<void> {
     if (!this.loaded || this.disposed) return
     const affected = [...this.requests.values()].filter(
@@ -11668,10 +11999,13 @@ export class BotManager {
         r.archivedAt === null &&
         !BOT_TERMINAL_STATUSES.has(r.status),
     )
+    const failedNow = new Set(affected.map((r) => r.id))
     for (const request of affected) {
       if (this.disposed) return
       await this.failMissingWork(request)
     }
+    if (this.disposed) return
+    await this.removeEndedRequestsForSession(null, sessionId, failedNow)
   }
 
   /** Handles local session status changes emitted by SessionManager. */
@@ -12183,6 +12517,10 @@ export class BotManager {
         t.hostId === event.hostId ? { ...t, online: false } : t,
       )
       await this.markCut(event.hostId)
+      return
+    }
+    if (event.kind === 'session_removed') {
+      await this.removeEndedRequestsForSession(event.hostId, event.sessionId)
       return
     }
     if (event.kind === 'session_update') {

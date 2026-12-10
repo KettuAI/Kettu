@@ -2064,4 +2064,59 @@ describe('extensions and helpers', () => {
       { type: 'resource_link', uri: 'file:///a', name: 'a' },
     ])
   })
+
+  it('maps _meta.antigravity.autoReview onto ToolEntry and preserves it across updates', () => {
+    const { entries } = run([
+      {
+        sessionUpdate: 'tool_call',
+        toolCallId: 'auto-1',
+        title: 'Edit app.ts',
+        kind: 'edit',
+        status: 'in_progress',
+        _meta: {
+          antigravity: {
+            autoReview: {
+              decision: 'approved',
+              mode: 'accept-edits',
+              trigger: { type: 'default_grant' },
+            },
+          },
+        },
+      } as SessionUpdate,
+      {
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'auto-1',
+        status: 'completed',
+      },
+      {
+        sessionUpdate: 'tool_call',
+        toolCallId: 'auto-bad',
+        title: 'Read foo.ts',
+        kind: 'read',
+        status: 'completed',
+        _meta: {
+          antigravity: {
+            autoReview: {
+              decision: 'unknown',
+            },
+          },
+        },
+      } as SessionUpdate,
+    ])
+
+    const approved = entries.find((e) => e.id === 't:auto-1')
+    expect(approved?.kind).toBe('tool')
+    if (approved?.kind === 'tool') {
+      expect(approved.autoReview).toEqual({
+        decision: 'approved',
+        mode: 'accept-edits',
+        trigger: { type: 'default_grant' },
+      })
+    }
+    const invalid = entries.find((e) => e.id === 't:auto-bad')
+    expect(invalid?.kind).toBe('tool')
+    if (invalid?.kind === 'tool') {
+      expect(invalid.autoReview).toBeUndefined()
+    }
+  })
 })

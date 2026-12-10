@@ -95,6 +95,15 @@ export function isWindowsElevationRequired(error: unknown): boolean {
   return /\b(?:740|0x2e4|requires elevation)\b/i.test(errorText(error))
 }
 
+/** Trims trailing path separators from a non-root Windows install directory for NSIS `/D=`. */
+function normalizeNsisInstallDir(dir: string): string {
+  const trimmed = dir.trim()
+  if (!trimmed) return ''
+  // Preserve bare drive roots (e.g. `D:\`) while trimming trailing slashes from normal folders.
+  if (/^[A-Za-z]:[\\/]+$/.test(trimmed)) return `${trimmed.slice(0, 2)}\\`
+  return trimmed.replace(/[\\/]+$/, '')
+}
+
 /** Builds the NSIS installer arguments matching electron-updater's NsisUpdater.doInstall. */
 export function buildNsisArgs(options: {
   isSilent: boolean
@@ -105,8 +114,13 @@ export function buildNsisArgs(options: {
   const args = ['--updated']
   if (options.isSilent) args.push('/S')
   if (options.isForceRunAfter) args.push('--force-run')
-  if (options.installDirectory) args.push(`/D=${options.installDirectory}`)
   if (options.packagePath) args.push(`--package-file=${options.packagePath}`)
+  // NSIS requires /D= to be the very last command-line argument (everything after /D= is parsed
+  // as the install path, including spaces, without quotes).
+  const installDir = options.installDirectory
+    ? normalizeNsisInstallDir(options.installDirectory)
+    : ''
+  if (installDir) args.push(`/D=${installDir}`)
   return args
 }
 

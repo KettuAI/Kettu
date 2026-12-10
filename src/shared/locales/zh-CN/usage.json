@@ -266,7 +266,7 @@
       "agent_other": "其他 {{count}} 个智能体"
     },
     "unknownModel": "未知模型",
-    "noProject": "不属于项目",
+    "noProject": "无项目",
     "share": "占比",
     "kinds_other": "{{count}} 类 token",
     "across": {
@@ -381,6 +381,14 @@
       "cost": "今日估算费用",
       "limit": "最紧的套餐限额",
       "off": "不显示"
+    },
+    "indicators": {
+      "name": "底栏用量指示器",
+      "description": "选择会话底栏常驻显示的实时用量指示项。",
+      "keywords": "用量 指示器 底栏 状态栏 上下文 窗口 模型 配额 剩余 重置 时间 usage indicators context quota reset",
+      "context": "上下文用量",
+      "quota": "模型配额",
+      "reset": "重置时间"
     },
     "tokenUnit": {
       "name": "Token 计量单位",

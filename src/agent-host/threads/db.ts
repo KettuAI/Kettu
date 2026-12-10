@@ -61,6 +61,7 @@ import { isDiskFullError } from '../disk-full'
 import { transaction } from '../sqlite'
 import { taskRecordOf, type TaskCall, type TaskCalls } from '../workflow/model'
 import type { AutoFixCall, AutoFixCalls } from '../autofix/calls'
+import { sideChatBlobs } from './side-chat'
 import {
   storedBlobs,
   EMPTY_SESSION,
@@ -2086,6 +2087,14 @@ export class ThreadDb {
       sql.insertSetAside.run(sessionId, pos, entry.id, this.storedJson(sql, sessionId, entry))
     }
     const kept = storedBlobs(next.map(({ entry }) => entry))
+    const storedRow = sql.thread.get(sessionId)
+    if (storedRow?.session_json) {
+      for (const hash of sideChatBlobs(
+        parseStoredSession(String(storedRow.session_json))?.sideChat,
+      )) {
+        kept.add(hash)
+      }
+    }
     for (const hash of storedBlobs(before.map(({ entry }) => entry))) {
       if (kept.has(hash) || sql.namesBlob.get(sessionId, hash)) continue
       sql.deleteBlob.run(sessionId, hash)
@@ -2136,7 +2145,18 @@ export class ThreadDb {
         const aside = change.setAside ?? []
         if (change.replace) {
           const named = [...change.entries, ...aside].map(({ entry }) => entry)
-          for (const hash of storedBlobs(named)) {
+          const hashes = storedBlobs(named)
+          const sideChat =
+            change.session !== undefined
+              ? change.session.sideChat
+              : (() => {
+                  const row = sql.thread.get(sessionId)
+                  return row?.session_json
+                    ? (parseStoredSession(String(row.session_json))?.sideChat ?? null)
+                    : null
+                })()
+          for (const hash of sideChatBlobs(sideChat)) hashes.add(hash)
+          for (const hash of hashes) {
             const row = sql.blob.get(sessionId, hash)
             if (row) kept.push({ hash, mime: String(row.mime), data: row.data as Uint8Array })
           }

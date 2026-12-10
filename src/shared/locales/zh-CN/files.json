@@ -315,6 +315,11 @@
     "failed": "没能修改文件：{{message}}",
     "readFailed": "没能读取 {{name}}：{{message}}",
     "readTruncated_other": "只显示 {{name}} 里的前 {{count, number}} 项。",
+    "externalSymlinkBadge": "外链",
+    "externalSymlinkTooltip": "指向工作区外的符号链接目录，按安全策略不展开。可将其作为独立项目打开，或在项目设置中添加为附加目录。",
+    "externalSymlinkCount_other": "{{count, number}} 个外部链接目录未展开",
+    "externalSymlinkHint": "指向工作区外的符号链接目录按安全策略不展开。可将其作为独立项目打开，或在项目设置中添加为附加目录。",
+    "externalSymlinkMore_other": "另有 {{count, number}} 项",
     "trash": {
       "mac": "废纸篓",
       "windows": "回收站",

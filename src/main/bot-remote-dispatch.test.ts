@@ -208,6 +208,63 @@ describe('dispatchRemoteBotSession', () => {
     expect(sentPayload?.options).toEqual({ model: 'o3', service_tier: 'fast' })
   })
 
+  it('derives worktree allocation from owner permissionMode tier and guards non-full tiers on older hosts', async () => {
+    const callHost = vi.fn<
+      (
+        hostId: string,
+        method: string,
+        payload: unknown,
+      ) => Promise<{ id: string; branch: string | null }>
+    >(async () => ({ id: 'remote-tier-1', branch: 'feat/tier' }))
+
+    // Owner 'auto' and 'accept-edits' forward permissionMode and allocate a worktree.
+    for (const tier of ['auto', 'accept-edits'] as const) {
+      callHost.mockClear()
+      const res = await dispatchRemoteBotSession({
+        call: makeCall({
+          scope: { level: tier === 'auto' ? 'commands' : 'edit', web: true },
+          permissionMode: tier,
+          worktree: true,
+        }),
+        host: makeHost([LOAD_FEATURE, SESSION_SCOPE_FEATURE]),
+        callHost,
+      })
+      expect(res.ok).toBe(true)
+      const payload = callHost.mock.calls[0]?.[2] as Record<string, unknown> | undefined
+      expect(payload?.permissionMode).toBe(tier)
+      expect(payload?.worktree).toEqual({ base: 'HEAD' })
+    }
+
+    // Owner 'ask' maps to read-only (no worktree even if scope/worktree hinted otherwise).
+    callHost.mockClear()
+    const askRes = await dispatchRemoteBotSession({
+      call: makeCall({
+        scope: { level: 'read', web: true },
+        permissionMode: 'ask',
+        worktree: true,
+      }),
+      host: makeHost([LOAD_FEATURE, SESSION_SCOPE_FEATURE]),
+      callHost,
+    })
+    expect(askRes.ok).toBe(true)
+    const askPayload = callHost.mock.calls[0]?.[2] as Record<string, unknown> | undefined
+    expect(askPayload?.permissionMode).toBe('ask')
+    expect(askPayload?.worktree).toBeUndefined()
+
+    // Older remote host lacking SESSION_SCOPE_FEATURE still fails closed for 'auto' / 'accept-edits' / 'ask'.
+    callHost.mockClear()
+    const oldAuto = await dispatchRemoteBotSession({
+      call: makeCall({
+        scope: { level: 'commands', web: true },
+        permissionMode: 'auto',
+      }),
+      host: makeHost([LOAD_FEATURE]),
+      callHost,
+    })
+    expect(oldAuto.ok).toBe(false)
+    expect(callHost).not.toHaveBeenCalled()
+  })
+
   it('forwards registerProject: false when dispatching to an extra authorized folder (#3472)', async () => {
     const callHost = vi.fn<
       (
