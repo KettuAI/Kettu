@@ -18,7 +18,7 @@ import { useFormattedShortcut } from '@renderer/lib/shortcuts'
 import { useBrowserStore } from '@renderer/stores/browser'
 import { isHostOnline, useOtherHost } from '@renderer/stores/hosts'
 import { PROMPT_STASH_SHORTCUT } from '@renderer/stores/prompt-stash'
-import { newSessionPanel, shownSidePane, useViewStore } from '@renderer/stores/view'
+import { shownSidePane, useViewStore } from '@renderer/stores/view'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { usePhoneWindow } from '@renderer/features/shell/narrow'
@@ -63,18 +63,7 @@ export function useAddMenu({
   const { t } = useTranslation('composer')
   const sideChatShortcut = useFormattedShortcut('sideChat')
   const phone = usePhoneWindow()
-  const {
-    disabled,
-    full,
-    hostId,
-    remote,
-    source,
-    editor,
-    update,
-    sessionId,
-    projectPath,
-    noProject,
-  } = box
+  const { disabled, full, hostId, remote, source, editor, update, sidePanel } = box
   const isRemoteFolderTarget = isWeb || remote
   const otherHost = useOtherHost(hostId)
   const webHost = useWebHostStore((s) => s.host)
@@ -85,8 +74,7 @@ export function useAddMenu({
   const targetOnline = isRemoteFolderTarget ? isHostOnline(targetConnection) : true
   const targetConnecting = targetConnection?.state === 'connecting'
   const webFolderSupported = !isWeb || webFolderAttachments !== false
-  const browserPanel =
-    sessionId ?? (!noProject && projectPath ? newSessionPanel(projectPath) : null)
+  const browserPanel = sidePanel
   const hasPage = useBrowserStore((s) => {
     const page = browserPanel ? s.bySession[browserPanel] : undefined
     // A released tab keeps its address for the pane, with no live page behind it.

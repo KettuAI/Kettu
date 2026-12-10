@@ -3,14 +3,18 @@ import { isWeb } from '@renderer/lib/platform'
 import { openBotBrowser } from '@renderer/stores/bot-panel'
 import { useBrowserStore } from '@renderer/stores/browser'
 import { devicesOf, selectDevice, useDevicesStore } from '@renderer/stores/devices'
+import { allowsTerminal } from '@renderer/stores/hosts'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { isSurfaceKind, kindOfKey, type SurfaceKind } from '@renderer/stores/surface-tabs'
 import { showTerminal, terminalsOf, useTerminalsStore } from '@renderer/stores/terminals'
 import {
+  botOfPanel,
   docKey,
   hasSessionSidePanel,
   isBoardFloatingNow,
   isDocKind,
+  isNewSessionPanel,
+  newSessionPanelHost,
   panelBrowserSession,
   panelSession,
   selectDoc,
@@ -19,6 +23,7 @@ import {
   toggleSidePane,
   toggleTerminal,
   useViewStore,
+  visibleSidePane,
   type BoardPlacement,
   type SidePane,
   type SidePanelFallback,
@@ -29,14 +34,28 @@ import {
  * Opens a closed side panel on the tab it showed last when the row still has it, else on any tab
  * the row has, else on the side panel's list. True when it opened on the list.
  */
-export function reopenSidePanel(panel: string, projectPath: string): boolean {
+export function reopenSidePanel(panel: string, projectPath: string | null): boolean {
   const view = useViewStore.getState()
-  if (view.sidePane[panel]) return view.sidePane[panel] === 'surfaces'
   const sessionId = panelSession(panel)
+  const isBotMain =
+    botOfPanel(panel) !== null ||
+    (sessionId ? useSessionsStore.getState().byId[sessionId]?.origin === 'bot_main' : false)
+  const hostId =
+    projectPath !== null
+      ? hostOfPath(projectPath)
+      : isNewSessionPanel(panel)
+        ? newSessionPanelHost(panel)
+        : null
+  const remote = hostId !== null
+  const terminalAllowed = projectPath !== null && allowsTerminal(hostId)
+  const shown = visibleSidePane(view, panel, { remote, terminalAllowed, botMain: isBotMain })
+  if (shown) return shown === 'surfaces'
   const browserSessionId = panelBrowserSession(panel)
   const order = (view.sideOrder[panel] ?? []).map(kindOfKey)
   const has: Record<SurfaceKind, boolean> = {
     terminal:
+      projectPath !== null &&
+      terminalAllowed &&
       view.terminalPlacement === 'side' &&
       terminalsOf(useTerminalsStore.getState().byId, panel).length > 0,
     // The row keeps the place of pages a restart is about to open again.
@@ -46,34 +65,58 @@ export function reopenSidePanel(panel: string, projectPath: string): boolean {
       (!!useBrowserStore.getState().bySession[browserSessionId]?.tabs.length ||
         order.includes('browser')),
     devices:
-      hostOfPath(projectPath) === null &&
-      devicesOf(useDevicesStore.getState().devices, sessionId).length > 0,
+      !remote && !!sessionId && devicesOf(useDevicesStore.getState().devices, sessionId).length > 0,
   }
   const tabs = view.sideTabs[panel] ?? []
   const docs = (view.sideDocs[panel] ?? []).map(docKey)
-  const isBotMain = sessionId
-    ? useSessionsStore.getState().byId[sessionId]?.origin === 'bot_main'
-    : false
   const boardFloating = !isBotMain && isBoardFloatingNow(view, panel)
+  const canShowKind = (kind: SidePane): boolean => {
+    if (
+      !projectPath &&
+      (kind === 'terminal' ||
+        kind === 'files' ||
+        kind === 'file' ||
+        kind === 'diff' ||
+        kind === 'git' ||
+        kind === 'gitGraph')
+    ) {
+      return false
+    }
+    if (kind === 'board' && !sessionId && !projectPath) return false
+    if (
+      !sessionId &&
+      (kind === 'devices' ||
+        kind === 'sideChat' ||
+        kind === 'requests' ||
+        kind === 'computer' ||
+        kind === 'swarm')
+    ) {
+      return false
+    }
+    return true
+  }
   // Whether the row still has the tab; a kind of one has an empty id.
   const held = (key: string): boolean => {
     const kind = kindOfKey(key)
+    if (!canShowKind(kind)) return false
     if (isDocKind(kind)) return docs.includes(key)
     if (kind === 'board' && boardFloating) return false
     return isSurfaceKind(kind) ? has[kind] : tabs.some((tab) => tab === kind)
   }
   const last =
     (view.terminalPlacement === 'bottom' && view.sideLast[panel] === 'terminal') ||
-    (boardFloating && view.sideLast[panel] === 'board')
+    (boardFloating && view.sideLast[panel] === 'board') ||
+    (view.sideLast[panel] && !canShowKind(view.sideLast[panel]))
       ? undefined
       : view.sideLast[panel]
-  const visibleTabs = boardFloating ? tabs.filter((tab) => tab !== 'board') : tabs
+  const visibleTabs = tabs.filter((tab) => (!boardFloating || tab !== 'board') && canShowKind(tab))
+  const visibleDocs = docs.filter((key) => canShowKind(kindOfKey(key)))
   const lastKey = last && (isDocKind(last) ? view.sideDoc[panel] : `${last}:`)
   const key =
     lastKey && kindOfKey(lastKey) === last && held(lastKey)
       ? lastKey
       : ((view.sideOrder[panel] ?? []).find(held) ??
-        (visibleTabs[0] ? `${visibleTabs[0]}:` : docs[0]))
+        (visibleTabs[0] ? `${visibleTabs[0]}:` : visibleDocs[0]))
   const pane = key ? kindOfKey(key) : 'surfaces'
   // A file, diff or artifact tab is shown by its key, since its kind has several.
   if (key && isDocKind(pane)) selectDoc(panel, key)

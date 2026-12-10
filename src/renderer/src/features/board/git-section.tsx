@@ -17,6 +17,7 @@ import type { SessionSummary } from '@shared/agent-host'
 import type { GitStatus, PullRequest } from '@shared/git'
 import { emitAppEvent } from '@renderer/app/events'
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '@renderer/components/ui/hover-card'
+import { currentComposerTarget } from '@renderer/features/files/mention-lines'
 import { BranchPopover } from '@renderer/features/git/branch-popover'
 import { BranchSwitcher } from '@renderer/features/git/branch-switcher'
 import { openGitPane, type OpenGitPane } from '@renderer/features/git/pane/open-pane'
@@ -42,6 +43,7 @@ import {
   selectProjectRepository,
   useGitStore,
 } from '@renderer/stores/git'
+import { isNewSessionPanel } from '@renderer/stores/view'
 
 /**
  * Compact Git status and quick-action block rendered inside the Board's `git` section:
@@ -156,6 +158,16 @@ export function BoardGitSectionContent({
 
   const handOff = (text: string): void => {
     setHoverOpen(false)
+    if (isNewSessionPanel(sessionId)) {
+      const target = currentComposerTarget(sessionId)
+      emitAppEvent({
+        kind: 'insert-into-composer',
+        sessionId: null,
+        paneId: target?.paneId ?? null,
+        text,
+      })
+      return
+    }
     emitAppEvent({ kind: 'insert-into-composer', sessionId, text })
   }
 

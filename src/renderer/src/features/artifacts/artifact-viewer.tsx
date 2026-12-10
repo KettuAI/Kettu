@@ -69,10 +69,14 @@ import {
 } from '@renderer/stores/artifacts'
 import { agentName } from '@renderer/stores/agents'
 import { useSessionsStore } from '@renderer/stores/sessions'
+import { currentComposerTarget } from '@renderer/features/files/mention-lines'
 import {
   artifactPageShown,
   closeArtifact,
+  isNewSessionNoProjectPanel,
+  isNewSessionPanel,
   keepDoc,
+  newSessionPanelHost,
   newSessionPanelPath,
   openArtifact,
   MAIN_ARTIFACT_PANEL,
@@ -156,7 +160,7 @@ import './viewer.css'
 /** Where the viewer shows: the main area, or a session's side panel beside its thread. */
 export type ViewerPlace =
   | { where: 'main'; id: string; history?: boolean }
-  | { where: 'panel'; id: string; panel: string; projectPath: string; maximized: boolean }
+  | { where: 'panel'; id: string; panel: string; projectPath: string | null; maximized: boolean }
 
 /** The editor's mode for the viewer's: View leaves a page live, Edit picks what to change. */
 function editorMode(mode: ViewerMode): EditorMode {
@@ -174,7 +178,13 @@ export default function ArtifactViewer(place: ViewerPlace) {
   const narrow = useNarrowWindow()
   const phone = usePhoneWindow()
   // A session's panel hints the host it runs on when the artifact's owner is not yet known.
-  const onHost = panel ? hostOfPath(panel.projectPath) : null
+  const onHost = panel
+    ? panel.projectPath !== null
+      ? hostOfPath(panel.projectPath)
+      : isNewSessionPanel(panel.panel)
+        ? newSessionPanelHost(panel.panel)
+        : null
+    : null
   hintArtifactHost(id, onHost)
 
   const opened = useRef(place.where === 'main' && place.history === true)
@@ -1842,9 +1852,12 @@ export default function ArtifactViewer(place: ViewerPlace) {
     panel && summary
       ? () => {
           const draft =
+            currentComposerTarget(panel.panel)?.draft ??
             panelSessionId ??
             newSessionDraftId({
               projectPath: newSessionPanelPath(panel.panel) ?? panel.projectPath,
+              noProject: isNewSessionNoProjectPanel(panel.panel),
+              hostId: onHost,
             })
           attachArtifactToDraft(draft, toAttachedArtifact(summary))
         }

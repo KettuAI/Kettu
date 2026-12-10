@@ -1232,6 +1232,14 @@
       "all": {
         "title": "No artifacts yet",
         "body": "What agents make on your computers shows up in this list."
+      },
+      "noSession": {
+        "title": "Session hasn’t started yet",
+        "body": "Send a message to create artifacts in this session, or switch to another scope."
+      },
+      "noProject": {
+        "title": "No project selected",
+        "body": "Choose a project on the New session screen to browse its artifacts."
       }
     },
     "showProject": "Show this project’s {{count}}",

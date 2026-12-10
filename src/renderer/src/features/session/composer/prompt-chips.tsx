@@ -37,7 +37,6 @@ import {
 import { revealSurface } from '@renderer/features/shell/open-surfaces'
 import {
   hasSessionSidePanel,
-  newSessionPanel,
   openBot,
   openSession,
   panelBrowserSession,
@@ -111,6 +110,7 @@ export function projectOf(
 export function usePromptChips({
   draft,
   sessionId,
+  sidePanel,
   hostId,
   source,
   attachments,
@@ -124,6 +124,7 @@ export function usePromptChips({
 }: {
   draft: string
   sessionId: string | null
+  sidePanel?: string | null
   hostId: string | null
   source: BoxText
   attachments: readonly DraftAttachment[]
@@ -180,7 +181,7 @@ export function usePromptChips({
     if (projectPath && mentions) ensureFiles(projectPath)
   }, [projectPath, mentions])
   const project = files ? projectOf(files.paths, files.known, files.folders) : null
-  const panel = sessionId ?? (projectPath ? newSessionPanel(projectPath) : null)
+  const panel = sidePanel !== undefined ? sidePanel : sessionId
   const surfaces = useMentionSurfaces(panel)
   const plugins = useDraftMentions(draft)
   const quotes = useDraftQuotes(draft)

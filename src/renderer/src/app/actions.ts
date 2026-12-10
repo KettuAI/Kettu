@@ -148,6 +148,7 @@ import {
   closeSplitPane,
   handDraftBrowserPanel,
   newSessionAt,
+  newSessionNoProjectPanel,
   newSessionPanel,
   openNewSession,
   openSession,
@@ -443,7 +444,8 @@ export async function createSession(
       // 用户仍停留在当前启动视图，先预加载线程与 Markdown 渲染器以实现无闪烁过渡。
       await Promise.all([focusSession(summary.id), loadMarkdown().catch(() => {})])
     }
-    const draftBrowserPanel = projectPath !== null ? newSessionPanel(projectPath) : null
+    const draftBrowserPanel =
+      projectPath !== null ? newSessionPanel(projectPath) : newSessionNoProjectPanel(hostId)
     const transferredBrowser =
       !isWeb && draftBrowserPanel !== null && hasDraftBrowser(draftBrowserPanel)
         ? await transferDraftBrowserToSession(draftBrowserPanel, summary.id, summary.projectPath)

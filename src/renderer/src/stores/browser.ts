@@ -40,7 +40,9 @@ import {
   clearDraftBrowserPanel,
   closeSidePanel,
   isNewSessionPanel,
+  newSessionNoProjectPanel,
   newSessionPanel,
+  newSessionPanelHost,
   newSessionPanelPath,
   panelOf,
   panelSession,
@@ -215,7 +217,7 @@ function activeDraftBrowserPanels(): string[] {
   const active = new Set<string>()
   if (sessionsShown(view.main)) {
     for (const pane of allPanes(view.layout)) {
-      if (pane.view.kind !== 'new' || pane.view.noProject) continue
+      if (pane.view.kind !== 'new') continue
       const panel = projectsState.loaded
         ? panelOf(pane.view, view.projectPath, projectsState.projects)
         : (panelOf(pane.view) ?? (view.projectPath ? newSessionPanel(view.projectPath) : null))
@@ -223,9 +225,11 @@ function activeDraftBrowserPanels(): string[] {
     }
   }
   for (const pending of Object.values(pendingById)) {
-    if (pending.projectPath !== null) {
-      active.add(newSessionPanel(pending.projectPath))
-    }
+    active.add(
+      pending.projectPath !== null
+        ? newSessionPanel(pending.projectPath)
+        : newSessionNoProjectPanel(pending.hostId ?? null),
+    )
   }
   return [...active].sort()
 }
@@ -385,7 +389,7 @@ function resolveDraftComposerForBrowser(
   const focused = focusedPane(view.layout)
   const candidates = [focused, ...allPanes(view.layout).filter((p) => p.id !== focused.id)]
   const pane = candidates.find((candidate) => {
-    if (candidate.view.kind !== 'new' || candidate.view.noProject) return false
+    if (candidate.view.kind !== 'new') return false
     const resolved = projectsState.loaded
       ? panelOf(candidate.view, view.projectPath, projectsState.projects)
       : (panelOf(candidate.view) ?? (view.projectPath ? newSessionPanel(view.projectPath) : null))
@@ -397,13 +401,14 @@ function resolveDraftComposerForBrowser(
     ? useSessionsStore.getState().byId[pane.view.parentId]
     : undefined
   const startPath = parent?.projectPath ?? newSessionPanelPath(panel)
-  const hostId = startPath === null ? (pane.view.hostId ?? null) : hostOfPath(startPath)
+  const hostId =
+    startPath === null ? (pane.view.hostId ?? newSessionPanelHost(panel)) : hostOfPath(startPath)
   return {
     status: 'ready',
     paneId: pane.id,
     draft: newSessionDraftId({
       projectPath: startPath,
-      noProject: !!parent?.scratch,
+      noProject: pane.view.noProject || !!parent?.scratch,
       hostId,
       parentId: pane.view.parentId ?? null,
     }),
@@ -705,8 +710,7 @@ export function initBrowser(): void {
         (view.sidePane[panel] === 'browser' ||
           useBrowserStore.getState().externalBySession[panel]?.engine === 'extension')
       ) {
-        const draftPath = newSessionPanelPath(panel)
-        const hostId = draftPath ? hostOfPath(draftPath) : null
+        const hostId = newSessionPanelHost(panel)
         const focusedView = focusedPane(view.layout).view
         const draftAgent = focusedView.kind === 'new' ? focusedView.agentId : null
         return {

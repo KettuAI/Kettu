@@ -1,8 +1,12 @@
 import { describe, expect, it } from 'vitest'
+import enArtifacts from './locales/en/artifacts.json'
+import zhArtifacts from './locales/zh-CN/artifacts.json'
 import enBrowser from './locales/en/browser.json'
 import zhBrowser from './locales/zh-CN/browser.json'
 import enSettings from './locales/en/settings.json'
 import zhSettings from './locales/zh-CN/settings.json'
+import enShell from './locales/en/shell.json'
+import zhShell from './locales/zh-CN/shell.json'
 import {
   BROWSER_EXTENSION_DOCS_URL,
   BROWSER_EXTENSION_DOCS_URL_ZH,
@@ -717,5 +721,42 @@ describe('isAgentOwnedBrowserTab 与页面尺寸禁用态文案 (#4708)', () => 
       active: [],
       stale: [draftA, draftB],
     })
+
+    // Project-less New session draft panels on local and remote hosts are also valid draft keys.
+    const localNoProject = `${DRAFT_BROWSER_PREFIX}no-project:local`
+    const remoteNoProject = `${DRAFT_BROWSER_PREFIX}no-project:host-1`
+    expect(isDraftBrowserSession(localNoProject)).toBe(true)
+    expect(isDraftBrowserSession(remoteNoProject)).toBe(true)
+    expect(
+      reconcileDraftBrowserSessions([localNoProject, remoteNoProject], [localNoProject]),
+    ).toEqual({
+      active: [localNoProject],
+      stale: [remoteNoProject],
+    })
+  })
+
+  it('keeps New session side-panel empty and unavailable copy aligned in en and zh-CN (#5047)', () => {
+    expect(Object.keys(zhShell.surfaces.list.off).sort()).toEqual(
+      Object.keys(enShell.surfaces.list.off).sort(),
+    )
+    expect(Object.keys(zhShell.surfaces.unavailable).sort()).toEqual(
+      Object.keys(enShell.surfaces.unavailable).sort(),
+    )
+    expect(Object.keys(zhArtifacts.sideList.empty).sort()).toEqual(
+      Object.keys(enArtifacts.sideList.empty).sort(),
+    )
+    for (const locale of [enShell, zhShell]) {
+      expect(locale.surfaces.list.off.noProject.trim().length).toBeGreaterThan(0)
+      expect(locale.surfaces.unavailable.noProjectTitle.trim().length).toBeGreaterThan(0)
+      expect(locale.surfaces.unavailable.noProjectText.trim().length).toBeGreaterThan(0)
+      expect(locale.surfaces.unavailable.firstMessageTitle.trim().length).toBeGreaterThan(0)
+      expect(locale.surfaces.unavailable.firstMessageText.trim().length).toBeGreaterThan(0)
+    }
+    for (const locale of [enArtifacts, zhArtifacts]) {
+      expect(locale.sideList.empty.noSession.title.trim().length).toBeGreaterThan(0)
+      expect(locale.sideList.empty.noSession.body.trim().length).toBeGreaterThan(0)
+      expect(locale.sideList.empty.noProject.title.trim().length).toBeGreaterThan(0)
+      expect(locale.sideList.empty.noProject.body.trim().length).toBeGreaterThan(0)
+    }
   })
 })

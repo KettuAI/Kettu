@@ -9,6 +9,8 @@ import { hostOfPath } from '@renderer/lib/host-paths'
 import { i18n } from '@renderer/lib/i18n'
 import { useProjectsStore } from '@renderer/stores/projects'
 import {
+  isNewSessionPanel,
+  newSessionPanelHost,
   openPluginPane,
   paneProjectPath,
   panelOf,
@@ -35,8 +37,14 @@ function showPane(
   const view = focusedPane(state.layout).view
   const panel = panelOf(view, state.projectPath, projects)
   const projectPath = paneProjectPath(view, state.projectPath, projects)
-  if (!panel || projectPath === null || !sessionsShown(state.main)) return false
-  if (hostOfPath(projectPath) !== target.hostId) return false
+  if (!panel || !sessionsShown(state.main)) return false
+  const hostId =
+    projectPath !== null
+      ? hostOfPath(projectPath)
+      : isNewSessionPanel(panel)
+        ? newSessionPanelHost(panel)
+        : null
+  if (hostId !== target.hostId) return false
   openPluginPane(panel, { pluginId: target.pluginId, viewId: pane.view, params: pane.params })
   return true
 }
