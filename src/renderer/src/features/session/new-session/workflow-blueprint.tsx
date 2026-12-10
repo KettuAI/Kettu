@@ -903,6 +903,9 @@ function DagViewport({
 
   const handlePointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (!isComplex && !fullHeight) return
+    // Ignore React events bubbled across portals (e.g. step popover or AgentMenu dropdown)
+    // so clicking non-button controls inside them does not capture the pointer onto the canvas.
+    if (!e.currentTarget.contains(e.target as Node)) return
     if ((e.target as HTMLElement).closest('button')) return
     dragRef.current = { startX: e.clientX, startY: e.clientY, ox: pan.x, oy: pan.y }
     e.currentTarget.setPointerCapture(e.pointerId)
@@ -924,6 +927,7 @@ function DagViewport({
   }
   const handleWheel = (e: ReactWheelEvent<HTMLDivElement>) => {
     if (!isComplex && !fullHeight) return
+    if (!e.currentTarget.contains(e.target as Node)) return
     if (!e.ctrlKey && !e.metaKey) return
     e.preventDefault()
     const delta = e.deltaY > 0 ? -0.08 : 0.08
