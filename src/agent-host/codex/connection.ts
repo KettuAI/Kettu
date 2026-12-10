@@ -234,6 +234,34 @@ const CLOSING = /is closing; retry/i
 const CLOSING_WAIT_MS = 10_000
 // `thread/closed` can come before the refusal, so it is not waited for alone.
 const CLOSING_RETRY_MS = 200
+const UNSUPPORTED_RPC_METHOD =
+  /\bmethod not found\b|\bunknown method\b|\bunhandled method\b|\bnot supported(?:\s+yet)?\b|\bunsupported\b|\bnot implemented\b/i
+const INVALID_TURN_REF =
+  /\b(?:before_?turn_?id|turn(?:_?id)?)\b.{0,48}\b(?:not found|unknown|invalid|missing|does not exist|no longer exists|not in thread|cannot be found|not belong)\b|\b(?:unknown|invalid|missing|no such|cannot find|could not find)\s+(?:before_?turn_?id|turn(?:_?id)?)\b/i
+const SCHEMA_MISMATCH_FIELD = /\b(?:unknown|unexpected|missing) field\b/i
+
+function isUnsupportedRpcError(error: unknown): boolean {
+  return (
+    error instanceof AgentRequestError &&
+    error.kind === 'agent_error' &&
+    (error.code === METHOD_NOT_FOUND || UNSUPPORTED_RPC_METHOD.test(error.message))
+  )
+}
+
+function isInvalidTurnRefError(error: unknown, ref: string): boolean {
+  if (!(error instanceof AgentRequestError) || error.kind !== 'agent_error') return false
+  if (isUnsupportedRpcError(error)) return false
+  if (NOT_FOUND.test(error.message)) return false
+  if (HELD_ELSEWHERE.test(error.message) || error.message === t('codex.heldElsewhere')) return false
+  if (INVALID_TURN_REF.test(error.message)) return true
+  if (error.code === INVALID_PARAMS && !SCHEMA_MISMATCH_FIELD.test(error.message)) return true
+  if (error.code === RESOURCE_NOT_FOUND) return true
+  return (
+    ref !== '' &&
+    error.message.includes(ref) &&
+    /\b(?:not found|unknown|invalid|missing|does not exist|no such)\b/i.test(error.message)
+  )
+}
 
 function totals(usage: TokenUsageBreakdown): TokenTotals {
   return {
@@ -1320,7 +1348,9 @@ export class CodexConnection implements AgentConnection {
         threadId,
         includeTurns: true,
       })
-      return thread.turns.flatMap((turn) => turn.items.map((item) => ({ turnId: turn.id, item })))
+      return (thread.turns ?? []).flatMap((turn) =>
+        turn.items.map((item) => ({ turnId: turn.id, item })),
+      )
     }
     // Legacy rollouts store history in one file and serve turns through `thread/read`.
     if (this.threads.get(threadId)?.historyMode === 'legacy') return readTurns()
@@ -1337,7 +1367,7 @@ export class CodexConnection implements AgentConnection {
       } while (cursor)
       return entries
     } catch (error) {
-      if (error instanceof AgentRequestError && error.code === METHOD_NOT_FOUND) {
+      if (isUnsupportedRpcError(error)) {
         return readTurns()
       }
       throw error
@@ -1465,8 +1495,33 @@ export class CodexConnection implements AgentConnection {
     if (!(await this.canRewind(sessionId))) {
       throw new AgentRequestError('agent_error', t('rewind.olderThread'))
     }
-    const beforeTurnId = await this.turnStartedBy(sessionId, point)
-    await this.call<ThreadRevertResponse>('thread/revert', { threadId: sessionId, beforeTurnId })
+    const target = await this.turnStartedBy(sessionId, point)
+    try {
+      await this.call<ThreadRevertResponse>('thread/revert', {
+        threadId: sessionId,
+        beforeTurnId: target.turnId,
+      })
+    } catch (error) {
+      if (!target.unverifiedRef || !isInvalidTurnRefError(error, target.turnId)) throw error
+      let fallbackTurnId: string
+      try {
+        fallbackTurnId = await this.turnByText(sessionId, point)
+      } catch (fallbackError) {
+        if (
+          fallbackError instanceof RewindPointMissingError ||
+          this.isClosed ||
+          (fallbackError instanceof AgentRequestError && fallbackError.kind === 'closed')
+        ) {
+          throw fallbackError
+        }
+        throw error
+      }
+      if (fallbackTurnId === target.turnId) throw error
+      await this.call<ThreadRevertResponse>('thread/revert', {
+        threadId: sessionId,
+        beforeTurnId: fallbackTurnId,
+      })
+    }
     const record = this.threads.get(sessionId)
     if (record) {
       record.contextTracker.reset()
@@ -1477,11 +1532,24 @@ export class CodexConnection implements AgentConnection {
   }
 
   /**
-   * The turn a prompt started: the one `turn/start` answered with, when the thread still has it,
-   * else the turn of the nth user message with the prompt's text.
+   * The turn a prompt started: the one `turn/start` answered with, when the thread still has it
+   * (or when the server cannot list turns, to be validated directly by `thread/revert`), else the
+   * turn of the nth user message with the prompt's text.
    */
-  private async turnStartedBy(threadId: string, point: RewindPoint): Promise<string> {
-    if (point.ref !== null && (await this.turnIds(threadId)).has(point.ref)) return point.ref
+  private async turnStartedBy(
+    threadId: string,
+    point: RewindPoint,
+  ): Promise<{ turnId: string; unverifiedRef: boolean }> {
+    const ref = point.ref !== null && point.ref.trim() !== '' ? point.ref : null
+    if (ref !== null) {
+      const ids = await this.turnIds(threadId)
+      if (ids === null) return { turnId: ref, unverifiedRef: true }
+      if (ids.has(ref)) return { turnId: ref, unverifiedRef: false }
+    }
+    return { turnId: await this.turnByText(threadId, point), unverifiedRef: false }
+  }
+
+  private async turnByText(threadId: string, point: RewindPoint): Promise<string> {
     const text = point.text.trim()
     const same = text
       ? (await this.items(threadId)).filter(
@@ -1498,18 +1566,51 @@ export class CodexConnection implements AgentConnection {
     throw new RewindPointMissingError(t('rewind.noPoint'))
   }
 
-  private async turnIds(threadId: string): Promise<Set<string>> {
-    const ids = new Set<string>()
-    let cursor: string | null = null
-    do {
-      const page: ThreadTurnsListResponse = await this.call<ThreadTurnsListResponse>(
-        'thread/turns/list',
-        { threadId, cursor, limit: 200, itemsView: 'notLoaded' },
-      )
-      for (const turn of page.data) ids.add(turn.id)
-      cursor = page.nextCursor
-    } while (cursor)
-    return ids
+  /**
+   * The thread's turn ids, or null when the server does not support listing turns via either
+   * `thread/turns/list` or `thread/read` (`turns`).
+   */
+  private async turnIds(threadId: string): Promise<Set<string> | null> {
+    try {
+      const ids = new Set<string>()
+      let cursor: string | null = null
+      do {
+        const page: ThreadTurnsListResponse = await this.call<ThreadTurnsListResponse>(
+          'thread/turns/list',
+          { threadId, cursor, limit: 200, itemsView: 'notLoaded' },
+        )
+        for (const turn of page.data) ids.add(turn.id)
+        cursor = page.nextCursor
+      } while (cursor)
+      return ids
+    } catch (error) {
+      if (!isUnsupportedRpcError(error)) throw error
+      return this.readTurnIds(threadId)
+    }
+  }
+
+  private async readTurnIds(threadId: string): Promise<Set<string> | null> {
+    try {
+      const { thread } = await this.call<ThreadReadResponse>('thread/read', {
+        threadId,
+        includeTurns: true,
+      })
+      const ids = new Set<string>()
+      for (const turn of thread.turns ?? []) {
+        if (typeof turn?.id === 'string' && turn.id !== '') ids.add(turn.id)
+      }
+      return ids.size > 0 ? ids : null
+    } catch (error) {
+      if (
+        isUnsupportedRpcError(error) ||
+        (error instanceof AgentRequestError &&
+          error.kind === 'agent_error' &&
+          error.code === INVALID_PARAMS)
+      ) {
+        return null
+      }
+      throw error
+    }
   }
 
   /**
