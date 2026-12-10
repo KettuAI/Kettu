@@ -113,7 +113,10 @@ async function setup(
   discovery.setEnabled(true)
   // What reached the agent host, and whether its port was closed.
   const forwarded: unknown[] = []
-  const agentPorts: { closed: boolean }[] = []
+  const agentPorts: {
+    closed: boolean
+    device: Parameters<RemoteServerOptions['openAgentPort']>[0]
+  }[] = []
   let changes = 0
   const relayKey = await importRelayKey(await newRelaySeed())
   const relayId = await relayHostId(relayKey.publicKey)
@@ -150,7 +153,7 @@ async function setup(
     openAgentPort: async (device) => {
       if (options.agentDown) return null
       const [remoteEnd, agentEnd] = memoryPorts()
-      const record = { closed: false }
+      const record = { closed: false, device }
       agentPorts.push(record)
       agentEnd.onClose(() => (record.closed = true))
       if (agent) {
@@ -299,6 +302,7 @@ describe('a paired device', () => {
         'bytes',
         'load',
         'tool-output-append',
+        'structured-diff',
         'session-list-delta',
         'session-scope',
         'response-stream',
@@ -531,6 +535,7 @@ describe("a device's notifications", () => {
         'bytes',
         'load',
         'tool-output-append',
+        'structured-diff',
         'session-list-delta',
         'session-scope',
         'response-stream',
@@ -573,6 +578,7 @@ describe("a device's notifications", () => {
         'bytes',
         'load',
         'tool-output-append',
+        'structured-diff',
         'session-list-delta',
         'session-scope',
         'response-stream',
@@ -592,6 +598,7 @@ describe("a device's notifications", () => {
         'bytes',
         'load',
         'tool-output-append',
+        'structured-diff',
         'session-list-delta',
         'session-scope',
         'response-stream',
@@ -2332,5 +2339,20 @@ describe('control lane file.read and file.archive', () => {
     const zipBuf = Buffer.from(await device.download(archive.bytes.$stream))
     expect(zipBuf.subarray(0, 4)).toEqual(Buffer.from([0x50, 0x4b, 0x03, 0x04]))
     expect(zipBuf.includes(sampleBytes)).toBe(true)
+  })
+})
+
+describe('structured-diff hello negotiation', () => {
+  it('forwards structuredDiff to openAgentPort only when hello advertises structured-diff', async () => {
+    const t = await setup()
+    const legacy = await t.connect(undefined, { features: ['image-refs'] })
+    await legacy.first
+    expect(t.agentPorts[0]!.device.structuredDiff).toBeUndefined()
+    await legacy.close()
+
+    const modern = await t.connect(undefined, { features: ['image-refs', 'structured-diff'] })
+    await modern.first
+    expect(t.agentPorts[1]!.device.structuredDiff).toBe(true)
+    await modern.close()
   })
 })

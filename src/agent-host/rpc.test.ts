@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { REMOVED_PLUGIN_METHODS } from '@shared/agent-host'
 import type { PortChannel } from '@shared/port-channel'
 import type { PortDevice } from '@shared/remote/device'
+import type { DiffContent, ToolEntry } from '@shared/thread'
 import {
   DEVICE_LIVE_RUNNING,
   DEVICE_RUNNING,
@@ -311,5 +312,219 @@ describe('market.openConnect on paired devices', () => {
     release()
     await settle()
     expect(port.answer(1)).toMatchObject({ type: 'response', id: 1 })
+  })
+})
+
+describe('structured-diff capability negotiation and legacy fallback', () => {
+  const SINGLE_HUNK: DiffContent = {
+    type: 'diff',
+    path: '/repo/single.ts',
+    oldText: 'ctx\nold1\nctx\n',
+    newText: 'ctx\nnew1\nctx\n',
+    oldStart: 40,
+    newStart: 40,
+    oldLineCount: 200,
+    newLineCount: 200,
+  }
+  const MULTI_HUNK: DiffContent = {
+    type: 'diff',
+    path: '/repo/multi.ts',
+    oldText: '',
+    newText: '',
+    hunks: [
+      { oldStart: 10, newStart: 10, oldText: 'a1\nb1\n', newText: 'a1\nB1\n' },
+      { oldStart: 150, newStart: 150, oldText: 'a2\nb2\n', newText: 'a2\nB2\n', atEnd: true },
+    ],
+    oldLineCount: 151,
+    newLineCount: 151,
+  }
+  const DIGEST_DIFF = {
+    type: 'digest' as const,
+    of: 'diff' as const,
+    path: '/repo/big.ts',
+    size: 10_000,
+    added: 3,
+    removed: 2,
+  }
+  const BLOB_HASH = 'a'.repeat(64)
+  const TOOL_WITH_STRUCTURED: ToolEntry = {
+    kind: 'tool',
+    id: 't:1',
+    title: 'Edit files',
+    toolKind: 'edit',
+    status: 'completed',
+    content: [
+      SINGLE_HUNK,
+      MULTI_HUNK,
+      { type: 'ref', ref: { kind: 'image', mimeType: 'image/png', blob: BLOB_HASH } },
+    ],
+    locations: [{ path: '/repo/single.ts' }, { path: '/repo/multi.ts' }],
+    permission: null,
+    permissionResult: null,
+  }
+
+  function hubWithResults(results: Record<string, unknown>): PortHub {
+    const handlers = new Proxy({} as Handlers, {
+      get: (_, method: string) => () => Promise.resolve(results[method]),
+    })
+    const validators = new Proxy({} as Validators, { get: () => (params: unknown) => params })
+    return new PortHub({ handlers, validators, closed: () => {}, log: () => {} })
+  }
+
+  it('keeps structured diffs intact for windows and capable devices, and expands them for legacy devices across RPC reads', async () => {
+    const digestedTool = {
+      ...TOOL_WITH_STRUCTURED,
+      id: 't:digested',
+      content: [MULTI_HUNK, DIGEST_DIFF],
+    }
+    const h = hubWithResults({
+      'sessions.open': { entries: [digestedTool] },
+      'sessions.snapshot': { entries: [TOOL_WITH_STRUCTURED] },
+      'sessions.page': { entries: [TOOL_WITH_STRUCTURED] },
+      'sessions.entry': TOOL_WITH_STRUCTURED,
+      'sessions.requests': { entries: [TOOL_WITH_STRUCTURED], askedAt: { 't:1': 1 } },
+    })
+
+    const win = new FakePort()
+    const modern = new FakePort()
+    const legacyWithRefs = new FakePort()
+    const legacyNoRefs = new FakePort()
+    h.add(win)
+    h.add(modern, { id: '1'.repeat(32), name: 'Modern', imageRefs: true, structuredDiff: true })
+    h.add(legacyWithRefs, { id: '2'.repeat(32), name: 'LegacyRefs', imageRefs: true })
+    h.add(legacyNoRefs, { id: '3'.repeat(32), name: 'LegacyOld' })
+
+    const methods = [
+      'sessions.open',
+      'sessions.snapshot',
+      'sessions.page',
+      'sessions.entry',
+      'sessions.requests',
+    ] as const
+    for (const [idx, method] of methods.entries()) {
+      const id = idx + 1
+      win.request(id, method, { sessionId: 's1', entryId: 't:1', before: 10 })
+      modern.request(id, method, { sessionId: 's1', entryId: 't:1', before: 10 })
+      legacyWithRefs.request(id, method, { sessionId: 's1', entryId: 't:1', before: 10 })
+      legacyNoRefs.request(id, method, { sessionId: 's1', entryId: 't:1', before: 10 })
+    }
+    await settle()
+
+    // Window and modern device receive structured fields untouched.
+    for (const port of [win, modern]) {
+      expect(port.answer(1)!.result).toEqual({ entries: [digestedTool] })
+      expect(port.answer(4)!.result).toEqual(TOOL_WITH_STRUCTURED)
+    }
+
+    // Legacy device with imageRefs gets expanded plain diffs while keeping digest items and blob refs intact.
+    expect(legacyWithRefs.answer(1)!.result).toEqual({
+      entries: [
+        {
+          ...digestedTool,
+          content: [
+            { type: 'diff', path: '/repo/multi.ts', oldText: 'a1\nb1\n', newText: 'a1\nB1\n' },
+            { type: 'diff', path: '/repo/multi.ts', oldText: 'a2\nb2\n', newText: 'a2\nB2\n' },
+            DIGEST_DIFF,
+          ],
+        },
+      ],
+    })
+
+    const expectedLegacyContent = [
+      {
+        type: 'diff',
+        path: '/repo/single.ts',
+        oldText: 'ctx\nold1\nctx\n',
+        newText: 'ctx\nnew1\nctx\n',
+      },
+      { type: 'diff', path: '/repo/multi.ts', oldText: 'a1\nb1\n', newText: 'a1\nB1\n' },
+      { type: 'diff', path: '/repo/multi.ts', oldText: 'a2\nb2\n', newText: 'a2\nB2\n' },
+      { type: 'ref', ref: { kind: 'image', mimeType: 'image/png', blob: BLOB_HASH } },
+    ]
+    for (const id of [2, 3, 5]) {
+      expect(legacyWithRefs.answer(id)!.result).toMatchObject({
+        entries: [{ id: 't:1', content: expectedLegacyContent }],
+      })
+    }
+    expect(legacyWithRefs.answer(4)!.result).toMatchObject({
+      id: 't:1',
+      content: expectedLegacyContent,
+    })
+
+    // Very old legacy device without imageRefs gets BOTH expanded plain diffs AND image ref downgrade.
+    expect(legacyNoRefs.answer(4)!.result).toMatchObject({
+      id: 't:1',
+      content: [
+        expectedLegacyContent[0],
+        expectedLegacyContent[1],
+        expectedLegacyContent[2],
+        { type: 'ref', ref: { kind: 'unsupported', label: 'image/png' } },
+      ],
+    })
+  })
+
+  it('expands structured diffs in session.patches events for legacy devices only', () => {
+    const h = hubWithResults({})
+    const win = new FakePort()
+    const modern = new FakePort()
+    const legacy = new FakePort()
+    const winId = h.add(win)
+    const modernId = h.add(modern, {
+      id: '4'.repeat(32),
+      name: 'Modern',
+      imageRefs: true,
+      structuredDiff: true,
+    })
+    const legacyId = h.add(legacy, { id: '5'.repeat(32), name: 'Legacy', imageRefs: true })
+
+    h.send([winId, modernId, legacyId], {
+      type: 'session.patches',
+      batch: {
+        sessionId: 's1',
+        seq: 1,
+        patches: [
+          { op: 'entry.add', entry: TOOL_WITH_STRUCTURED },
+          { op: 'entry.update', id: 't:1', changes: { content: [MULTI_HUNK] } },
+        ],
+      },
+    })
+
+    const eventOf = (port: FakePort) =>
+      (port.sent[0] as unknown as { event: { batch: { patches: unknown[] } } }).event.batch.patches
+
+    expect(eventOf(win)).toEqual([
+      { op: 'entry.add', entry: TOOL_WITH_STRUCTURED },
+      { op: 'entry.update', id: 't:1', changes: { content: [MULTI_HUNK] } },
+    ])
+    expect(eventOf(modern)).toEqual(eventOf(win))
+    expect(eventOf(legacy)).toEqual([
+      {
+        op: 'entry.add',
+        entry: {
+          ...TOOL_WITH_STRUCTURED,
+          content: [
+            {
+              type: 'diff',
+              path: '/repo/single.ts',
+              oldText: 'ctx\nold1\nctx\n',
+              newText: 'ctx\nnew1\nctx\n',
+            },
+            { type: 'diff', path: '/repo/multi.ts', oldText: 'a1\nb1\n', newText: 'a1\nB1\n' },
+            { type: 'diff', path: '/repo/multi.ts', oldText: 'a2\nb2\n', newText: 'a2\nB2\n' },
+            { type: 'ref', ref: { kind: 'image', mimeType: 'image/png', blob: BLOB_HASH } },
+          ],
+        },
+      },
+      {
+        op: 'entry.update',
+        id: 't:1',
+        changes: {
+          content: [
+            { type: 'diff', path: '/repo/multi.ts', oldText: 'a1\nb1\n', newText: 'a1\nB1\n' },
+            { type: 'diff', path: '/repo/multi.ts', oldText: 'a2\nb2\n', newText: 'a2\nB2\n' },
+          ],
+        },
+      },
+    ])
   })
 })

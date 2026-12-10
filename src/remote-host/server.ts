@@ -79,6 +79,7 @@ import {
   SESSION_LIST_DELTA_FEATURE,
   SESSION_SCOPE_FEATURE,
   STANDBY_FEATURE,
+  STRUCTURED_DIFF_FEATURE,
   TOOL_DIGESTS_FEATURE,
   TOOL_OUTPUT_APPEND_FEATURE,
   type Addresses,
@@ -1124,6 +1125,9 @@ class DeviceConnection {
       ...(hello.features?.includes(TOOL_OUTPUT_APPEND_FEATURE)
         ? { toolOutputAppend: true as const }
         : {}),
+      ...(hello.features?.includes(STRUCTURED_DIFF_FEATURE)
+        ? { structuredDiff: true as const }
+        : {}),
     })
     if (this.state !== 'opening') return port?.close()
     if (!port) return this.close('unavailable')
@@ -1777,6 +1781,7 @@ class DeviceSession {
         BYTES_FEATURE,
         LOAD_FEATURE,
         TOOL_OUTPUT_APPEND_FEATURE,
+        STRUCTURED_DIFF_FEATURE,
         SESSION_LIST_DELTA_FEATURE,
         SESSION_SCOPE_FEATURE,
         RESPONSE_STREAM_FEATURE,

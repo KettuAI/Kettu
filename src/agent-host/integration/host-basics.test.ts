@@ -604,5 +604,128 @@ describe('tool-output-append', () => {
       server.notify('turn/completed', { ...started, turn: turn(started.turnId!, 'completed') })
       await window.untilStatus(id, 'ready')
     })
+
+    it('delivers structured diffs to desktop and structured-diff devices while expanding them for legacy devices', async () => {
+      const EDIT_PROMPT = 'apply edits'
+      const server = new FakeAppServer()
+      const started: { threadId?: string; turnId?: string } = {}
+      server.on('turn/start', (params, self) => {
+        const turnId = self.nextTurnId()
+        const input = params.input as { text?: string }[]
+        if (input[0]?.text === EDIT_PROMPT) {
+          Object.assign(started, { threadId: params.threadId, turnId })
+        }
+        return { turn: turn(turnId) }
+      })
+
+      const host = await startTestHost({
+        fakeAppServer: server,
+        sessionTimings: { flushMs: 0, checkpointMs: 10 },
+      })
+      hosts.push(host)
+
+      const window = host.connect()
+      const modern = host.connect({
+        id: `${'0'.repeat(31)}3`,
+        name: 'Modern Client',
+        structuredDiff: true,
+      })
+      const legacy = host.connect({
+        id: `${'0'.repeat(31)}4`,
+        name: 'Legacy Client',
+      })
+
+      const { id } = await window.request('sessions.create', {
+        agentId: 'codex',
+        projectPath: host.project,
+      })
+      await window.open(id)
+      await modern.open(id)
+      await legacy.open(id)
+      await window.untilStatus(id, 'ready')
+
+      void window.request('sessions.prompt', {
+        sessionId: id,
+        content: [{ type: 'text', text: EDIT_PROMPT }],
+      })
+      await vi.waitFor(() => expect(started.turnId).toBeDefined())
+
+      const filePath = `${host.project}/example.ts`
+      const patchItem = {
+        type: 'fileChange',
+        id: 'fc-1',
+        status: 'completed',
+        changes: [
+          {
+            path: filePath,
+            kind: { type: 'update', move_path: null },
+            diff: '@@ -12,3 +12,3 @@\n line12\n-line13\n+LINE13\n line14\n',
+          },
+        ],
+      }
+      server.notify('item/completed', { ...started, item: patchItem })
+
+      await Promise.all([
+        window.untilEntry(id, (e) => e.id === 't:fc-1'),
+        modern.untilEntry(id, (e) => e.id === 't:fc-1'),
+        legacy.untilEntry(id, (e) => e.id === 't:fc-1'),
+      ])
+      server.notify('turn/completed', { ...started, turn: turn(started.turnId!, 'completed') })
+      await window.untilStatus(id, 'ready')
+
+      // Desktop window and structured-diff client receive real 1-based line starts.
+      for (const port of [window, modern]) {
+        const tool = port.entries(id).find((e) => e.id === 't:fc-1') as ToolEntry | undefined
+        expect(tool?.content).toEqual([
+          {
+            type: 'diff',
+            path: filePath,
+            oldStart: 12,
+            newStart: 12,
+            oldText: 'line12\nline13\nline14',
+            newText: 'line12\nLINE13\nline14',
+          },
+        ])
+      }
+
+      // Legacy client receives plain diffs stripped of structured fields, both live and via sessions.entry/open.
+      const legacyTool = legacy.entries(id).find((e) => e.id === 't:fc-1') as ToolEntry | undefined
+      expect(legacyTool?.content).toEqual([
+        {
+          type: 'diff',
+          path: filePath,
+          oldText: 'line12\nline13\nline14',
+          newText: 'line12\nLINE13\nline14',
+        },
+      ])
+
+      const legacyEntry = (await legacy.request('sessions.entry', {
+        sessionId: id,
+        entryId: 't:fc-1',
+      })) as ToolEntry
+      expect(legacyEntry.content).toEqual([
+        {
+          type: 'diff',
+          path: filePath,
+          oldText: 'line12\nline13\nline14',
+          newText: 'line12\nLINE13\nline14',
+        },
+      ])
+
+      const modernEntry = (await modern.request('sessions.entry', {
+        sessionId: id,
+        entryId: 't:fc-1',
+      })) as ToolEntry
+      expect(modernEntry.content).toEqual([
+        {
+          type: 'diff',
+          path: filePath,
+          oldStart: 12,
+          newStart: 12,
+          oldText: 'line12\nline13\nline14',
+          newText: 'line12\nLINE13\nline14',
+        },
+      ])
+    })
   })
 })
