@@ -45,7 +45,6 @@ import type { BotDeliveryAction } from '@shared/bot-delivery'
 import { isPermissionScope } from '@shared/routines'
 import type { UserContent } from '@shared/thread'
 import { botHost, errorMessage, fromHost, host, hostAt, learnBotHost } from '@renderer/lib/host'
-import { resolveHostLabel } from './hosts'
 import { useSessionsStore } from './sessions'
 
 /**
@@ -737,6 +736,9 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
     const seq = ++targetsSeq
     try {
       const res = await hostAt(home, 'bots.listTargets', undefined)
+      // Lazy-load `./hosts` so importing `stores/bots` in Node unit tests does not pull in
+      // `@renderer/lib/platform` (which reads `window.kettu.platform` at module load).
+      const { resolveHostLabel } = await import('./hosts')
       const targets = res.targets.map((target) => ({
         ...target,
         name: resolveHostLabel(target.hostId, target.name, { homeHostId: home }),
