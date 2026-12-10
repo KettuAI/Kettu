@@ -3,12 +3,14 @@
 import i18next from 'i18next'
 import { i18nOptions, type Locale } from '@shared/locale'
 import {
+  planPool as planPoolEn,
   planWindow as planWindowEn,
   planWindowInText as planWindowInTextEn,
 } from '@shared/locales/en/common.json'
 import islandEn from '@shared/locales/en/island.json'
 import en from '@shared/locales/en/main.json'
 import {
+  planPool as planPoolZhCN,
   planWindow as planWindowZhCN,
   planWindowInText as planWindowInTextZhCN,
 } from '@shared/locales/zh-CN/common.json'
@@ -33,13 +35,21 @@ void i18n.init(
         main: en,
         island: islandEn,
         session: { kettuTool: kettuToolEn },
-        common: { planWindow: planWindowEn, planWindowInText: planWindowInTextEn },
+        common: {
+          planPool: planPoolEn,
+          planWindow: planWindowEn,
+          planWindowInText: planWindowInTextEn,
+        },
       },
       'zh-CN': {
         main: zhCN,
         island: islandZhCN,
         session: { kettuTool: kettuToolZhCN },
-        common: { planWindow: planWindowZhCN, planWindowInText: planWindowInTextZhCN },
+        common: {
+          planPool: planPoolZhCN,
+          planWindow: planWindowZhCN,
+          planWindowInText: planWindowInTextZhCN,
+        },
       },
     },
     'main',

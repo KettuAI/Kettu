@@ -87,6 +87,12 @@
     "unlimited": "无限制",
     "scoped": "{{scope}} {{window}}"
   },
+  "planPool": {
+    "windowUsedUp": "{{pool}} {{window}}已用完",
+    "usedUp": "{{pool}} 已用完",
+    "manyUsedUp": "{{pools}} 已用完",
+    "separator": "、"
+  },
   "planView": {
     "label": "限额显示方式",
     "used": "已用",

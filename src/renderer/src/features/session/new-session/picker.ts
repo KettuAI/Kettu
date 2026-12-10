@@ -6,7 +6,7 @@ import {
   type Project,
   type SessionSummary,
 } from '@shared/agent-host'
-import { tightestLimit } from '@shared/session-groups'
+import { summarizeAgentPlanLimits } from '@shared/plan-limits'
 import { harnessProblem, programCopy, shortLabel } from '@renderer/features/agents/harness-problem'
 import { limitPhrase } from '@renderer/lib/format'
 import { i18n } from '@renderer/lib/i18n'
@@ -79,7 +79,10 @@ export function agentLine(
   const parts: string[] = []
   if (status.name !== status.harnessName) parts.push(status.harnessName)
   if (status.account?.label) parts.push(status.account.label)
-  const limit = tightestLimit(limits, now)
+  const limit = summarizeAgentPlanLimits(limits, {
+    harnessId: status.harnessId,
+    now,
+  }).primary
   if (limit) {
     parts.push(
       limit.usedPercent === null

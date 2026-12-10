@@ -1,5 +1,11 @@
 import type { PlanLimit } from '@shared/agent-host'
-import { windowParts, type WindowParts } from '@shared/plan-limits'
+import {
+  formatExhaustedSecondaryPools,
+  windowParts,
+  type SecondaryPoolExhaustion,
+  type WindowKind,
+  type WindowParts,
+} from '@shared/plan-limits'
 import type { TokenUnit } from '@shared/settings'
 import { useSettingsStore } from '@renderer/stores/settings-store'
 import { currentLocale, i18n } from './i18n'
@@ -318,6 +324,34 @@ export function limitLength(limit: Pick<PlanLimit, 'window' | 'label'>): string 
 export function limitShortScope(limit: Pick<PlanLimit, 'window' | 'label'>): string | null {
   const parts = windowParts(limit)
   return parts.kind ? shortScope(parts) : null
+}
+
+const IN_TEXT_WINDOW_KINDS: ReadonlySet<WindowKind> = new Set([
+  'five_hour',
+  'seven_day',
+  'daily',
+  'monthly',
+  'annual',
+  'minutes',
+  'hours',
+  'days',
+  'budget',
+  'usage',
+  'unlimited',
+])
+
+/** Concise notice naming exhausted secondary model pools, or null when none are exhausted. */
+export function exhaustedSecondaryText(
+  exhausted: readonly SecondaryPoolExhaustion[],
+): string | null {
+  return formatExhaustedSecondaryPools(exhausted, {
+    windowName: (kind, count) =>
+      IN_TEXT_WINDOW_KINDS.has(kind) ? windowName({ kind, count }, 'planWindowInText') : '',
+    windowUsedUp: (pool, window) => i18n.t('planPool.windowUsedUp', { pool, window }),
+    usedUp: (pool) => i18n.t('planPool.usedUp', { pool }),
+    manyUsedUp: (pools) => i18n.t('planPool.manyUsedUp', { pools }),
+    separator: i18n.t('planPool.separator'),
+  })
 }
 
 /** A count compactly in the current interface language: "980", "1.2K", "41.7B", or wan/yi in Chinese. */

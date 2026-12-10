@@ -1,9 +1,13 @@
 import type { AccountStatus } from '@shared/account'
 import type { AgentAccount, PlanLimit, ProviderBalance } from '@shared/agent-host'
-import type { AgentId } from '@shared/thread'
+import type { AgentId, HarnessId } from '@shared/thread'
 import type { UpdateStatus } from '@shared/updates'
 import { platformName } from '@shared/platform'
-import { windowParts } from '@shared/plan-limits'
+import {
+  summarizeAgentPlanLimits,
+  windowParts,
+  type SecondaryPoolExhaustion,
+} from '@shared/plan-limits'
 import { planName } from '@shared/session-groups'
 import type { UpdateItem } from '@renderer/features/updates/card-model'
 import { limitLevel, orderPlanWindows, type LimitLevel } from '@renderer/lib/plan-limit'
@@ -87,13 +91,18 @@ export interface PlanCard {
   /** Every host shown that the account is on. */
   hostIds: (string | null)[]
   agentId: AgentId
+  harnessId: HarnessId
   agentName: string
   /** The agent's name, or for OpenCode the provider's. */
   name: string
   /** The plan without its brand, such as "Ultra"; null when it is unknown. */
   tier: string | null
-  /** Display order, outermost ring first. */
+  /** Display order, outermost ring first, across every window for expanded cards. */
   windows: CardWindow[]
+  /** Windows drawn on the compact sidebar ring (primary summary window for Antigravity). */
+  ringWindows: CardWindow[]
+  /** Exhausted secondary model pools when the compact ring shows an available primary pool. */
+  exhaustedSecondary: SecondaryPoolExhaustion[]
   /** Every window and the plan, for the card's details. */
   limits: PlanLimit[]
   balances: ProviderBalance[]
@@ -140,6 +149,30 @@ function cardWindows(limits: readonly PlanLimit[], now: number): CardWindow[] {
   )
 }
 
+function ringSummaryFor(
+  harnessId: HarnessId,
+  limits: readonly PlanLimit[],
+  windows: readonly CardWindow[],
+  now: number,
+): { ringWindows: CardWindow[]; exhaustedSecondary: SecondaryPoolExhaustion[] } {
+  if (harnessId !== 'antigravity' || windows.length === 0) {
+    return { ringWindows: [...windows], exhaustedSecondary: [] }
+  }
+  const summary = summarizeAgentPlanLimits(limits, {
+    harnessId,
+    now,
+    keepExpired: true,
+  })
+  const primary = summary.primary
+  const matched = primary
+    ? (windows.find((w) => w.id === primary.window || w.id === RING_OF[primary.window]) ?? null)
+    : null
+  return {
+    ringWindows: matched ? [matched] : [...windows],
+    exhaustedSecondary: summary.primaryReached ? [] : summary.exhaustedSecondary,
+  }
+}
+
 /**
  * Rebuilds OpenCode provider cards from persisted `providerId:window` limits before the live
  * provider list has been refreshed after a restart.
@@ -169,10 +202,13 @@ function persistedOpenCodeCards(entry: AccountAgent, now: number): PlanCard[] {
       hostId: entry.hostId,
       hostIds: entry.hostIds,
       agentId: entry.agent.id,
+      harnessId: entry.agent.harnessId,
       agentName: entry.agent.name,
       name: planName(entry.agent.harnessName, name),
       tier: null,
       windows,
+      ringWindows: windows,
+      exhaustedSecondary: [],
       limits,
       balances: [],
       account: { kind: 'external', label: name, email: null },
@@ -205,10 +241,13 @@ export function planCards(accounts: readonly AccountAgent[], now: number): PlanC
             hostId,
             hostIds,
             agentId: agent.id,
+            harnessId: agent.harnessId,
             agentName: agent.name,
             name: planName(agent.harnessName, provider.name),
             tier: null,
             windows,
+            ringWindows: windows,
+            exhaustedSecondary: [],
             limits: providerLimits,
             balances,
             account: { kind: 'external', label: provider.name, email: null },
@@ -221,16 +260,25 @@ export function planCards(accounts: readonly AccountAgent[], now: number): PlanC
     const windows = cardWindows(limits, now)
     const balances = agent.balances ?? []
     if (windows.length === 0 && balances.length === 0) return []
+    const { ringWindows, exhaustedSecondary } = ringSummaryFor(
+      agent.harnessId,
+      limits,
+      windows,
+      now,
+    )
     return [
       {
         key,
         hostId,
         hostIds,
         agentId: agent.id,
+        harnessId: agent.harnessId,
         agentName: agent.name,
         name,
         tier: planTier(agent.account),
         windows,
+        ringWindows,
+        exhaustedSecondary,
         limits,
         balances,
         account: agent.account,
@@ -244,9 +292,10 @@ export function planCards(accounts: readonly AccountAgent[], now: number): PlanC
 const LEVEL_RANK: Record<LimitLevel, number> = { ok: 0, warn: 1, bad: 2 }
 const windowRank = (w: CardWindow): number => LEVEL_RANK[w.level] * 1000 + w.percent
 
-/** A card's tightest window, a reached or red one first, which orders the cards. */
+/** A card's tightest summary window, a reached or red one first, which orders the cards. */
 export function tightestWindow(card: PlanCard): CardWindow {
-  return card.windows.reduce((a, b) => (windowRank(b) > windowRank(a) ? b : a))
+  const pool = card.ringWindows.length > 0 ? card.ringWindows : card.windows
+  return pool.reduce((a, b) => (windowRank(b) > windowRank(a) ? b : a))
 }
 
 /** What the account row writes for an account that reports a balance and no plan windows. */

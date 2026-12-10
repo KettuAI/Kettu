@@ -456,3 +456,246 @@ export function limitLevel(limit: Pick<PlanLimit, 'usedPercent' | 'state'>): Lim
   if (used >= 70) return 'warn'
   return 'ok'
 }
+
+/** Concise model/pool scope name without a trailing "Model"/"Models" suffix; null when unscoped. */
+export function shortLimitScope(limit: Pick<PlanLimit, 'window' | 'label'>): string | null {
+  const scope = windowParts(limit).scope
+  if (!scope) return null
+  const stripped = scope.replace(/\s+models?$/i, '').trim()
+  return stripped || scope.trim() || null
+}
+
+/**
+ * Whether a plan limit window is currently exhausted: not covered by extra usage, not past its
+ * reset time, and either marked `reached` or rounded to 100% used.
+ */
+export function isLimitExhausted(
+  limit: Pick<PlanLimit, 'state' | 'usedPercent' | 'resetsAt' | 'extraUsage'>,
+  now: number,
+): boolean {
+  if (limit.extraUsage) return false
+  if (limit.resetsAt !== null && limit.resetsAt <= now) return false
+  if (limit.state === 'reached') return true
+  return limit.usedPercent !== null && Math.round(limit.usedPercent) >= 100
+}
+
+/** Options controlling how an agent's overall plan-limit summary is selected. */
+export interface PlanLimitSummaryOptions {
+  /** Harness identifier (e.g. `'antigravity'`, `'claude-code'`, `'codex'`). */
+  harnessId?: string | null
+  /** Current timestamp in epoch ms; windows with `resetsAt <= now` are treated as expired. */
+  now: number
+  /**
+   * Keep expired windows normalized to 0% used (`ok`) instead of dropping them, for compact
+   * surfaces such as the sidebar ring that stay visible while awaiting a fresh read.
+   */
+  keepExpired?: boolean
+}
+
+/** One secondary (non-primary) model pool whose quota is currently exhausted. */
+export interface SecondaryPoolExhaustion {
+  /** The representative exhausted window for this pool (prefers weekly / later reset). */
+  limit: PlanLimit
+  /** Concise pool label without trailing "models" (e.g. "Claude and GPT", "Claude"). */
+  pool: string
+  /** Recognized window kind (e.g. "seven_day", "five_hour"), or null when unknown. */
+  kind: WindowKind | null
+}
+
+/** Unified overall quota summary for one agent across settings, sidebar ring, and Dynamic Island. */
+export interface AgentPlanLimitSummary {
+  /**
+   * The headline window representing this agent:
+   * - For Antigravity: anchored to the Gemini primary pool, preferring its 5-hour window over
+   *   its weekly window (then any other window in that pool).
+   * - For all other harnesses: the tightest active window (exhausted first, then highest used%).
+   */
+  primary: PlanLimit | null
+  /** True when `primary` is active (not expired) and exhausted. */
+  primaryReached: boolean
+  /**
+   * Exhausted non-primary model pools (such as Claude / GPT on Antigravity), deduplicated to one
+   * entry per pool in upstream order. Always empty for non-Antigravity harnesses.
+   */
+  exhaustedSecondary: SecondaryPoolExhaustion[]
+}
+
+/** Text callbacks for formatting exhausted secondary pool hints in any i18n runtime. */
+export interface PlanPoolTextCatalog {
+  /** Localized window name for sentence context, or empty string when unsupported. */
+  windowName: (kind: WindowKind, count: number | null) => string
+  windowUsedUp: (pool: string, window: string) => string
+  usedUp: (pool: string) => string
+  manyUsedUp: (pools: string) => string
+  separator: string
+}
+
+function limitFamilies(limit: PlanLimit): Set<ModelFamily> {
+  const scope = windowParts(limit).scope
+  const listed = (limit.models ?? []).map((name) => name.trim()).filter(Boolean)
+  return modelFamilies(words(...listed, scope ?? undefined, limit.window, limit.label))
+}
+
+function pickTightestLimit(limits: readonly PlanLimit[], now: number): PlanLimit | null {
+  if (limits.length === 0) return null
+  const resets = (limit: PlanLimit): number => limit.resetsAt ?? Infinity
+  let reached: PlanLimit | null = null
+  for (const limit of limits) {
+    if (!isLimitExhausted(limit, now)) continue
+    if (!reached || resets(limit) > resets(reached)) reached = limit
+  }
+  if (reached) return reached
+
+  let fullest: PlanLimit | null = null
+  for (const limit of limits) {
+    if (limit.usedPercent === null) continue
+    if (!fullest || limit.usedPercent > (fullest.usedPercent ?? -1)) fullest = limit
+  }
+  return fullest ?? limits[0] ?? null
+}
+
+interface LimitPoolBucket {
+  key: string
+  scope: string | null
+  shortName: string
+  limits: PlanLimit[]
+  families: Set<ModelFamily>
+}
+
+function pickPoolSummaryLimit(limits: readonly PlanLimit[], now: number): PlanLimit | null {
+  const findKind = (target: WindowKind): PlanLimit | null => {
+    const matches = limits.filter((limit) => windowParts(limit).kind === target)
+    if (matches.length === 0) return null
+    return matches.find((limit) => limit.usedPercent !== null) ?? matches[0]!
+  }
+  return findKind('five_hour') ?? findKind('seven_day') ?? pickTightestLimit(limits, now)
+}
+
+function pickPrimaryAntigravityPool(pools: readonly LimitPoolBucket[]): LimitPoolBucket {
+  const pureGemini = pools.filter(
+    (pool) =>
+      pool.families.has('gemini') && !pool.families.has('claude') && !pool.families.has('gpt'),
+  )
+  if (pureGemini.length > 0) {
+    const broad = pureGemini.find((pool) => pool.shortName.toLowerCase() === 'gemini')
+    if (broad) return broad
+    const withFiveHour = pureGemini.find((pool) =>
+      pool.limits.some((limit) => windowParts(limit).kind === 'five_hour'),
+    )
+    return withFiveHour ?? pureGemini[0]!
+  }
+  const anyGemini = pools.find((pool) => pool.families.has('gemini'))
+  if (anyGemini) return anyGemini
+  const unscoped = pools.find((pool) => pool.scope === null)
+  return unscoped ?? pools[0]!
+}
+
+function pickSecondaryExhaustedLimit(exhausted: readonly PlanLimit[]): PlanLimit {
+  const weekly = exhausted.filter((limit) => windowParts(limit).kind === 'seven_day')
+  const candidates = weekly.length > 0 ? weekly : exhausted
+  let chosen = candidates[0]!
+  for (let i = 1; i < candidates.length; i += 1) {
+    const next = candidates[i]!
+    if ((next.resetsAt ?? Infinity) > (chosen.resetsAt ?? Infinity)) chosen = next
+  }
+  return chosen
+}
+
+/**
+ * Selects the unified overall quota summary for an agent.
+ *
+ * Antigravity exposes independent model pools (Gemini primary vs. Claude / GPT secondary). Its
+ * overall summary always anchors to the Gemini primary pool, preferring the 5-hour window over
+ * the weekly window within that pool, and reports exhausted secondary pools separately so an
+ * exhausted secondary pool never overwrites the overall summary with 0% / "Used up".
+ *
+ * Session-level checks continue to use `limitsForModel` / `holdingLimit` per active model.
+ */
+export function summarizeAgentPlanLimits(
+  limits: readonly PlanLimit[],
+  options: PlanLimitSummaryOptions,
+): AgentPlanLimitSummary {
+  const { harnessId = null, now, keepExpired = false } = options
+  const eligible: PlanLimit[] = []
+  for (const limit of limits) {
+    const expired = limit.resetsAt !== null && limit.resetsAt <= now
+    if (expired) {
+      if (!keepExpired) continue
+      eligible.push({
+        ...limit,
+        usedPercent: limit.usedPercent === null ? null : 0,
+        state: 'ok',
+      })
+      continue
+    }
+    eligible.push(limit)
+  }
+
+  if (eligible.length === 0) {
+    return { primary: null, primaryReached: false, exhaustedSecondary: [] }
+  }
+
+  if (harnessId !== 'antigravity') {
+    const primary = pickTightestLimit(eligible, now)
+    return {
+      primary,
+      primaryReached: primary !== null && isLimitExhausted(primary, now),
+      exhaustedSecondary: [],
+    }
+  }
+
+  const pools: LimitPoolBucket[] = []
+  const byKey = new Map<string, LimitPoolBucket>()
+  for (const limit of eligible) {
+    const scope = windowParts(limit).scope?.trim() || null
+    const key = scope ? scope.toLowerCase() : '__plan__'
+    let bucket = byKey.get(key)
+    if (!bucket) {
+      bucket = {
+        key,
+        scope,
+        shortName: shortLimitScope(limit) ?? scope ?? limit.label,
+        limits: [],
+        families: new Set(),
+      }
+      byKey.set(key, bucket)
+      pools.push(bucket)
+    }
+    bucket.limits.push(limit)
+    for (const family of limitFamilies(limit)) bucket.families.add(family)
+  }
+
+  const primaryPool = pickPrimaryAntigravityPool(pools)
+  const primary = pickPoolSummaryLimit(primaryPool.limits, now)
+  const primaryReached = primary !== null && isLimitExhausted(primary, now)
+
+  const exhaustedSecondary: SecondaryPoolExhaustion[] = []
+  for (const pool of pools) {
+    if (pool.key === primaryPool.key) continue
+    const exhausted = pool.limits.filter((limit) => isLimitExhausted(limit, now))
+    if (exhausted.length === 0) continue
+    const chosen = pickSecondaryExhaustedLimit(exhausted)
+    exhaustedSecondary.push({
+      limit: chosen,
+      pool: pool.shortName,
+      kind: windowParts(chosen).kind,
+    })
+  }
+
+  return { primary, primaryReached, exhaustedSecondary }
+}
+
+/** Formats exhausted secondary pool notices using localized templates from `catalog`. */
+export function formatExhaustedSecondaryPools(
+  exhausted: readonly SecondaryPoolExhaustion[],
+  catalog: PlanPoolTextCatalog,
+): string | null {
+  if (exhausted.length === 0) return null
+  if (exhausted.length === 1) {
+    const entry = exhausted[0]!
+    const parts = windowParts(entry.limit)
+    const windowText = parts.kind ? catalog.windowName(parts.kind, parts.count) : ''
+    return windowText ? catalog.windowUsedUp(entry.pool, windowText) : catalog.usedUp(entry.pool)
+  }
+  return catalog.manyUsedUp(exhausted.map((entry) => entry.pool).join(catalog.separator))
+}

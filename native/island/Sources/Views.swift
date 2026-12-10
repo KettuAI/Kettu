@@ -458,13 +458,14 @@ struct LimitPill: View {
 /// A plan limit window's use as the window's rings draw it: the used part on a tinted disc.
 struct UsageRing: View {
   let percent: Double
+  var color: Color = Theme.usageRed
 
   var body: some View {
     let share = min(1, max(0, percent / 100))
     ZStack {
-      Circle().fill(Theme.usageRed.opacity(0.18))
+      Circle().fill(color.opacity(0.18))
       Circle().trim(from: 0, to: share)
-        .stroke(Theme.usageRed, style: StrokeStyle(lineWidth: 2.2, lineCap: .butt))
+        .stroke(color, style: StrokeStyle(lineWidth: 2.2, lineCap: .butt))
         .rotationEffect(.degrees(-90))
         .padding(1.1)
     }
@@ -709,15 +710,31 @@ struct NoticeRow: View {
       .truncationMode(.tail)
       Spacer(minLength: 8)
       if let meter = notice.meter {
+        let color = meterColor(meter)
         HStack(spacing: 5) {
-          if meter.reached { LimitRing(size: 12) } else { UsageRing(percent: meter.percent) }
+          if meter.reached {
+            LimitRing(size: 12)
+          } else {
+            UsageRing(percent: meter.percent, color: color)
+          }
           Text(meter.text).monospacedDigit()
         }
         .font(Fonts.ui(11.5, .medium))
-        .foregroundColor(Theme.usageRed)
+        .foregroundColor(color)
         .fixedSize()
       }
-      if let trailing = notice.trailing { TimeText(text: trailing) }
+      if let trailing = notice.trailing {
+        if notice.trailingTone == "warn" {
+          Text(trailing)
+            .font(Fonts.ui(11.5))
+            .foregroundColor(Theme.warning)
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .layoutPriority(0.5)
+        } else {
+          TimeText(text: trailing)
+        }
+      }
       if let button = notice.button {
         Text(button)
           .font(Fonts.ui(11.5, .semibold))
@@ -744,6 +761,15 @@ struct NoticeRow: View {
     .onTapGesture { model.act(notice.key) }
     .accessibilityElement(children: .combine)
     .accessibilityAddTraits(.isButton)
+  }
+
+  private func meterColor(_ meter: IslandMeter) -> Color {
+    if meter.reached { return Theme.usageRed }
+    switch meter.level {
+    case "ok": return Theme.usageGreen
+    case "warn": return Theme.warning
+    default: return Theme.usageRed
+    }
   }
 
   @ViewBuilder private var lead: some View {

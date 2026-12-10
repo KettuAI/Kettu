@@ -88,6 +88,12 @@
     "unlimited": "unlimited",
     "scoped": "{{scope}} {{window}}"
   },
+  "planPool": {
+    "windowUsedUp": "{{pool}} {{window}} used up",
+    "usedUp": "{{pool}} used up",
+    "manyUsedUp": "{{pools}} used up",
+    "separator": ", "
+  },
   "planView": {
     "label": "Plan limit display",
     "used": "Used",
