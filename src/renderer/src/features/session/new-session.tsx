@@ -768,7 +768,17 @@ function DraftComposer({
     const taken = box.take()
     const base = gitStatus ? currentBase(gitStatus) : null
     const pins = Object.keys(draftStepPins).length > 0 ? draftStepPins : undefined
-    const { maxRounds, maxDurationMinutes } = useWorkflowChoice.getState()
+    const { maxRounds, maxDurationMinutes, stepModelMode, autoPoolOverride } =
+      useWorkflowChoice.getState()
+    const defaultStepAgent = useSettingsStore.getState().settings.workflow.defaultStepAgent
+    const usesAutoOverride = stepModelMode === 'auto' || autoPoolOverride !== undefined
+    const usesAutoMode = usesAutoOverride || defaultStepAgent?.mode === 'auto'
+    const stepModel = usesAutoOverride
+      ? ({
+          mode: 'auto',
+          ...(autoPoolOverride !== undefined ? { pool: autoPoolOverride } : {}),
+        } as const)
+      : undefined
     try {
       const view = await useTasksStore.getState().start(
         {
@@ -779,9 +789,10 @@ function DraftComposer({
             taken.artifacts,
           ),
           agentId,
-          autoAgent: false,
+          autoAgent: usesAutoMode,
           options,
           ...(pins ? { pins } : {}),
+          ...(stepModel ? { stepModel } : {}),
           ...(permissionMode ? { permissionMode } : {}),
           ...(maxRounds !== undefined ? { maxRounds } : {}),
           ...(maxDurationMinutes !== undefined ? { maxDurationMinutes } : {}),

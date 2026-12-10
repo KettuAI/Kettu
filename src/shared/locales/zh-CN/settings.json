@@ -2017,7 +2017,25 @@
         "switch": "Auto 能选 {{agent}}",
         "offByDefault": "默认关：按 token 付费",
         "reset": "恢复默认",
-        "readFailed": "无法读取工作流设置"
+        "readFailed": "无法读取工作流设置",
+        "pool": {
+          "name": "Auto 默认候选模型池",
+          "description": "限定 Auto 模式仅从指定的 Agent + Model 组合中挑选。新建 Auto 工作流任务将自动沿用该集合，支持任务级临时覆盖。",
+          "keywords": "auto 模型池 候选 默认 智能体 模型 限定 组合",
+          "unrestricted": "已允许智能体的全部模型",
+          "emptySummary": "已限定 · 尚未选择模型（Auto 步骤将暂停等待调整）",
+          "summary": "已限定 {{agents}} 个智能体下的 {{models}} 个模型",
+          "clearRestriction": "允许全部模型",
+          "configure": "配置候选…",
+          "done": "完成",
+          "agentAllModels": "全部模型",
+          "agentNoneInPool": "未加入候选池",
+          "agentSelectedCount": "已选 {{count}} 个模型",
+          "pickModels": "选模型…",
+          "selectedModelsBtn": "{{count}} 个模型",
+          "agentModelsTitle": "{{agent}} 参与 Auto 的候选模型",
+          "clearAgent": "清空"
+        }
       }
     },
     "bots": {

@@ -3405,6 +3405,103 @@ describe('worktree requests', () => {
     rejects(() => posix['tasks.ignorePlanLimits']({ taskId: 'bad-id' }))
     rejects(() => posix['tasks.ignorePlanLimits']({ taskId: 't-0123456789ab', stepId: 123 }))
     rejects(() => posix['tasks.ignorePlanLimits']({ taskId: 't-0123456789ab', note: 123 }))
+
+    // Auto model candidate pool settings, task start overrides, and runtime adjustments (#4935).
+    expect(
+      posix['workflows.setSettings']({
+        autoPick: { 'claude-code': true },
+        autoModelPool: [
+          { agentId: 'claude-code', model: 'sonnet' },
+          { agentId: 'claude-code', model: '  sonnet  ' },
+          { agentId: 'codex', model: 'gpt-5.4' },
+        ],
+      }),
+    ).toEqual({
+      autoPick: { 'claude-code': true },
+      autoModelPool: [
+        { agentId: 'claude-code', model: 'sonnet' },
+        { agentId: 'codex', model: 'gpt-5.4' },
+      ],
+    })
+    expect(posix['workflows.setSettings']({ autoModelPool: null })).toEqual({
+      autoModelPool: null,
+    })
+    expect(posix['workflows.setSettings']({ autoModelPool: [] })).toEqual({
+      autoModelPool: [],
+    })
+    rejects(() => posix['workflows.setSettings']({ autoModelPool: 'sonnet' }))
+    rejects(() =>
+      posix['workflows.setSettings']({
+        autoModelPool: [{ agentId: 'claude-code', model: '   ' }],
+      }),
+    )
+    rejects(() =>
+      posix['workflows.setSettings']({
+        autoModelPool: [{ agentId: 'not-an-agent!', model: 'sonnet' }],
+      }),
+    )
+
+    expect(
+      posix['tasks.start']({
+        projectPath: '/repo',
+        workflowId: 'reviewed',
+        text: 'Ship feature',
+        agentId: 'claude-code',
+        stepModel: {
+          mode: 'auto',
+          pool: [{ agentId: 'claude-code', model: 'sonnet' }],
+        },
+      }),
+    ).toMatchObject({
+      stepModel: {
+        mode: 'auto',
+        pool: [{ agentId: 'claude-code', model: 'sonnet' }],
+      },
+    })
+    expect(
+      posix['tasks.start']({
+        projectPath: '/repo',
+        workflowId: 'reviewed',
+        text: 'Ship feature',
+        agentId: 'claude-code',
+        stepModel: { mode: 'auto', pool: null },
+      }),
+    ).toMatchObject({
+      stepModel: { mode: 'auto', pool: null },
+    })
+    rejects(() =>
+      posix['tasks.start']({
+        projectPath: '/repo',
+        workflowId: 'reviewed',
+        text: 'Ship feature',
+        agentId: 'claude-code',
+        stepModel: { mode: 'auto', pool: [{ agentId: 'claude-code', model: '' }] },
+      }),
+    )
+
+    expect(
+      posix['tasks.setAutoPool']({
+        taskId: 't-0123456789ab',
+        pool: [{ agentId: 'codex', model: 'gpt-5.4' }],
+      }),
+    ).toEqual({
+      taskId: 't-0123456789ab',
+      pool: [{ agentId: 'codex', model: 'gpt-5.4' }],
+    })
+    expect(posix['tasks.setAutoPool']({ taskId: 't-0123456789ab', pool: null })).toEqual({
+      taskId: 't-0123456789ab',
+      pool: null,
+    })
+    rejects(() => posix['tasks.setAutoPool']({ taskId: 't-0123456789ab' }))
+    rejects(() => posix['tasks.setAutoPool']({ taskId: 'bad-id', pool: null }))
+
+    expect(
+      posix['tasks.allowSharedReview']({ taskId: 't-0123456789ab', stepId: 'review' }),
+    ).toEqual({
+      taskId: 't-0123456789ab',
+      stepId: 'review',
+    })
+    rejects(() => posix['tasks.allowSharedReview']({ taskId: 't-0123456789ab' }))
   })
 
   it('validates sessions.recordRemoteDelegation payloads strictly', () => {

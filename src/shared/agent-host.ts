@@ -300,6 +300,7 @@ import type {
   WorkflowSaveParams,
   WorkflowSaveResult,
   WireWorkflowEntry,
+  AutoModelCandidate,
   WorkflowSettings,
   WorkflowSettingsChange,
   WorkflowSuggestion,
@@ -2691,6 +2692,16 @@ export interface HostContract {
     params: { taskId: string; stepId?: string; note?: string }
     result: TaskView
   }
+  // Adjusts a running task's effective Auto candidate pool without modifying global settings.
+  'tasks.setAutoPool': {
+    params: { taskId: string; pool: AutoModelCandidate[] | null }
+    result: TaskView
+  }
+  // Explicitly permits same-model review for a step blocked by a review-separation pool conflict.
+  'tasks.allowSharedReview': {
+    params: { taskId: string; stepId: string }
+    result: TaskView
+  }
   'tasks.cancel': { params: { taskId: string }; result: TaskView }
   // A task that is not running, with its steps' sessions.
   'tasks.delete': { params: { taskId: string }; result: void }
@@ -4360,6 +4371,8 @@ export const HOST_METHODS = [
   'tasks.extendSendBackLimit',
   'tasks.extendCircuitBreaker',
   'tasks.ignorePlanLimits',
+  'tasks.setAutoPool',
+  'tasks.allowSharedReview',
   'tasks.cancel',
   'tasks.delete',
   'tasks.note',

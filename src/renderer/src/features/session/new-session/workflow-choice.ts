@@ -1,6 +1,11 @@
 import { create } from 'zustand'
 import type { WorkflowPermissionMode } from '@shared/permission-modes'
-import { usableWorkflow, type StepPick, type WireWorkflowEntry } from '@shared/workflow'
+import {
+  usableWorkflow,
+  type AutoModelCandidate,
+  type StepPick,
+  type WireWorkflowEntry,
+} from '@shared/workflow'
 import { readJson, writeJson } from '@renderer/lib/storage'
 
 // 新建会话页的启动模式（Chat / Workflow）、各项目选中的工作流目标、最近使用顺序、
@@ -75,6 +80,10 @@ interface WorkflowChoiceStore {
   permissionMode: WorkflowPermissionMode | null
   /** 启动前针对单步临时指定的 Agent / 模型 / 思考力度 / 跨主机覆写。 */
   stepPins: Record<string, StepPick>
+  /** Per-task step model strategy override on launch ('default' follows host setting, 'auto' forces Auto). */
+  stepModelMode: 'default' | 'auto'
+  /** Per-task temporary Auto candidate pool override (undefined inherits settings, null lifts restriction). */
+  autoPoolOverride: AutoModelCandidate[] | null | undefined
   /** 启动前临时覆盖的全局总轮数熔断上限（undefined 沿用流程定义，null 显式不限）。 */
   maxRounds: number | null | undefined
   /** 启动前临时覆盖的全局总时长熔断上限（分钟；undefined 沿用流程定义，null 显式不限）。 */
@@ -97,6 +106,8 @@ export const useWorkflowChoice = create<WorkflowChoiceStore>(() => ({
   recentIds: loadRecent(),
   permissionMode: null,
   stepPins: {},
+  stepModelMode: 'default',
+  autoPoolOverride: undefined,
   maxRounds: undefined,
   maxDurationMinutes: undefined,
   aiPrefs: { ...DEFAULT_AI_PREFS },
@@ -140,6 +151,8 @@ export function chooseWorkflow(projectPath: string, workflowId: string | null): 
       modes,
       recentIds,
       stepPins: {},
+      stepModelMode: 'default',
+      autoPoolOverride: undefined,
       maxRounds: undefined,
       maxDurationMinutes: undefined,
     }
@@ -163,6 +176,8 @@ export function chooseWorkflowSelection(projectPath: string, selection: Workflow
       selections: { ...s.selections, [projectPath]: selection },
       recentIds,
       stepPins: {},
+      stepModelMode: 'default',
+      autoPoolOverride: undefined,
       maxRounds: undefined,
       maxDurationMinutes: undefined,
     }
@@ -180,6 +195,8 @@ export function clearWorkflowSelection(projectPath: string): void {
       chosen,
       selections: { ...s.selections, [projectPath]: null },
       stepPins: {},
+      stepModelMode: 'default',
+      autoPoolOverride: undefined,
       maxRounds: undefined,
       maxDurationMinutes: undefined,
     }
@@ -223,11 +240,24 @@ export function setDraftCircuitBreaker(patch: {
   }))
 }
 
+export function setDraftStepModelMode(stepModelMode: 'default' | 'auto'): void {
+  useWorkflowChoice.setState((s) => ({
+    stepModelMode,
+    autoPoolOverride: stepModelMode === 'default' ? undefined : s.autoPoolOverride,
+  }))
+}
+
+export function setDraftAutoPool(autoPoolOverride: AutoModelCandidate[] | null | undefined): void {
+  useWorkflowChoice.setState({ autoPoolOverride })
+}
+
 /** 任务发出后重置一次性临时覆写。 */
 export function taskStarted(): void {
   useWorkflowChoice.setState({
     permissionMode: null,
     stepPins: {},
+    stepModelMode: 'default',
+    autoPoolOverride: undefined,
     maxRounds: undefined,
     maxDurationMinutes: undefined,
   })

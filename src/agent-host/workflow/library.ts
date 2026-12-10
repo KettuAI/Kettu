@@ -10,11 +10,14 @@ import { isAgentId } from '@shared/agents'
 import { HANDLE, LISTING_ID, VERSION } from '@shared/market-publish'
 import { PLUGIN_ID, PLUGIN_ITEM_NAME } from '@shared/plugins'
 import {
+  isAutoModelCandidate,
   isStepPick,
+  normalizeAutoModelPool,
   WORKFLOW_FILE_BYTES,
   WORKFLOW_ID_CHARS,
   usableWorkflow,
   type ApprovedWorkflow,
+  type AutoModelCandidate,
   type Workflow,
   type WorkflowAddSource,
   type WorkflowEntry,
@@ -22,6 +25,7 @@ import {
   type WorkflowProblem,
   type WorkflowSaveParams,
   type WorkflowSaveResult,
+  type WorkflowSettingsChange,
   type WorkflowSource,
   type StepPick,
 } from '@shared/workflow'
@@ -31,9 +35,35 @@ import { t } from '../i18n'
 import { JsonFile, writeFileAtomic, type LogFn, type Migration } from '../storage'
 import { fileProblem, parseWorkflow, problemText, workflowHash, toolProblems } from './format'
 
-export const WORKFLOWS_VERSION = 1
-// No older formats exist yet; each future version adds its step here, with a test.
-export const WORKFLOWS_MIGRATIONS: Readonly<Record<number, Migration>> = {}
+export const WORKFLOWS_VERSION = 2
+
+/** Upgrades v1 flat `autoPick: Record<AgentId, boolean>` to v2 `{ agents, pool }`. */
+export function migrateWorkflowsV1ToV2(data: Record<string, unknown>): Record<string, unknown> {
+  const rawAutoPick = data.autoPick
+  if (isRecord(rawAutoPick) && ('agents' in rawAutoPick || 'pool' in rawAutoPick)) {
+    return {
+      ...data,
+      autoPick: {
+        agents: isRecord(rawAutoPick.agents) ? rawAutoPick.agents : {},
+        pool: rawAutoPick.pool === undefined ? null : rawAutoPick.pool,
+      },
+    }
+  }
+  const agents: Partial<Record<AgentId, boolean>> = {}
+  if (isRecord(rawAutoPick)) {
+    for (const [agentId, allowed] of Object.entries(rawAutoPick)) {
+      if (isAgentId(agentId) && typeof allowed === 'boolean') agents[agentId] = allowed
+    }
+  }
+  return {
+    ...data,
+    autoPick: { agents, pool: null },
+  }
+}
+
+export const WORKFLOWS_MIGRATIONS: Readonly<Record<number, Migration>> = {
+  1: migrateWorkflowsV1ToV2,
+}
 const FETCH_TIMEOUT_MS = 15_000
 const MAX_LIBRARY = 200
 const ID = /^[a-z0-9][a-z0-9-]*$/
@@ -58,13 +88,23 @@ export interface LibraryRecord {
   disabled?: boolean
 }
 
+export interface AutoPickConfig {
+  /** Per-agent Auto permission override (`true` allow, `false` deny). */
+  agents: Partial<Record<AgentId, boolean>>
+  /**
+   * Default `(Agent, Model)` candidate pool when Auto is restricted.
+   * `null` keeps unrestricted Auto across all allowed agents.
+   */
+  pool: AutoModelCandidate[] | null
+}
+
 export interface WorkflowsFile {
-  version: 1
+  version: 2
   /** By workflow id; a file in the folder without a record is the user's own, unapproved. */
   entries: Record<string, LibraryRecord>
   pins: Record<string, Record<string, StepPick>>
   suggest: boolean
-  autoPick: Partial<Record<AgentId, boolean>>
+  autoPick: AutoPickConfig
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -191,23 +231,45 @@ export function parseWorkflowsFile(data: Record<string, unknown>): WorkflowsFile
       if (Object.keys(kept).length > 0) pins[workflowId] = kept
     }
   }
-  const autoPick: WorkflowsFile['autoPick'] = {}
+  const autoPickAgents: Partial<Record<AgentId, boolean>> = {}
+  let autoPickPool: AutoModelCandidate[] | null = null
   if (isRecord(data.autoPick)) {
-    for (const [agentId, allowed] of Object.entries(data.autoPick)) {
-      if (isAgentId(agentId) && typeof allowed === 'boolean') autoPick[agentId] = allowed
+    if ('agents' in data.autoPick || 'pool' in data.autoPick) {
+      if (isRecord(data.autoPick.agents)) {
+        for (const [agentId, allowed] of Object.entries(data.autoPick.agents)) {
+          if (isAgentId(agentId) && typeof allowed === 'boolean') {
+            autoPickAgents[agentId] = allowed
+          }
+        }
+      }
+      if (Array.isArray(data.autoPick.pool)) {
+        const valid = data.autoPick.pool.filter(isAutoModelCandidate)
+        autoPickPool = normalizeAutoModelPool(valid) ?? []
+      }
+    } else {
+      // Defensive upgrade if an unmigrated v1 map is passed directly to parseWorkflowsFile.
+      for (const [agentId, allowed] of Object.entries(data.autoPick)) {
+        if (isAgentId(agentId) && typeof allowed === 'boolean') autoPickAgents[agentId] = allowed
+      }
     }
   }
   return {
-    version: 1,
+    version: 2,
     entries,
     pins,
     suggest: typeof data.suggest === 'boolean' ? data.suggest : true,
-    autoPick,
+    autoPick: { agents: autoPickAgents, pool: autoPickPool },
   }
 }
 
 export function emptyWorkflowsFile(): WorkflowsFile {
-  return { version: 1, entries: {}, pins: {}, suggest: true, autoPick: {} }
+  return {
+    version: 2,
+    entries: {},
+    pins: {},
+    suggest: true,
+    autoPick: { agents: {}, pool: null },
+  }
 }
 
 export function workflowsFile(userDataPath: string, log: LogFn): JsonFile<WorkflowsFile> {
@@ -327,14 +389,26 @@ export class WorkflowLibrary {
   /** Whether Auto may pick the agent: the user's choice, else subscriptions yes and API keys no. */
   autoPick(agentId: AgentId, apiKey: boolean): { allowed: boolean; byDefault: boolean } {
     const byDefault = !apiKey
-    return { allowed: this.data.autoPick[agentId] ?? byDefault, byDefault }
+    return { allowed: this.data.autoPick.agents[agentId] ?? byDefault, byDefault }
   }
 
-  setSettings(change: { suggest?: boolean; autoPick?: Partial<Record<AgentId, boolean | null>> }) {
+  /** Persisted default `(Agent, Model)` candidate pool; null means unrestricted. */
+  autoModelPool(): AutoModelCandidate[] | null {
+    return this.data.autoPick.pool ? this.data.autoPick.pool.map((c) => ({ ...c })) : null
+  }
+
+  setSettings(change: WorkflowSettingsChange) {
     if (change.suggest !== undefined) this.data.suggest = change.suggest
     for (const [agentId, allowed] of Object.entries(change.autoPick ?? {})) {
-      if (allowed === null || allowed === undefined) delete this.data.autoPick[agentId as AgentId]
-      else this.data.autoPick[agentId as AgentId] = allowed
+      if (allowed === null || allowed === undefined) {
+        delete this.data.autoPick.agents[agentId as AgentId]
+      } else {
+        this.data.autoPick.agents[agentId as AgentId] = allowed
+      }
+    }
+    if (change.autoModelPool !== undefined) {
+      this.data.autoPick.pool =
+        change.autoModelPool === null ? null : (normalizeAutoModelPool(change.autoModelPool) ?? [])
     }
     this.save()
   }

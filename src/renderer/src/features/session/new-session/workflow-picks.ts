@@ -128,6 +128,7 @@ export function resolveEffectiveStepSpec(
     workflowPin: StepPick | null
     sessionPick: StepPick | null
     defaultStepAgent?: WorkflowDefaultStepAgent | null
+    autoMode?: boolean
   },
 ): EffectiveStepSpec {
   if (step.by === 'you') {
@@ -161,6 +162,17 @@ export function resolveEffectiveStepSpec(
       effort: options.workflowPin.effort,
       hostSpec: options.workflowPin.host ?? step.host ?? null,
       pinned: true,
+    }
+  }
+  if (options.autoMode || options.defaultStepAgent?.mode === 'auto' || step.role !== undefined) {
+    return {
+      kind: 'auto',
+      source: 'auto',
+      agentId: null,
+      model: null,
+      effort: null,
+      hostSpec: step.host ?? null,
+      pinned: false,
     }
   }
   if (options.defaultStepAgent?.mode === 'pinned') {

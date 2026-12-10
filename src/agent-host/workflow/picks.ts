@@ -6,12 +6,15 @@ import type { AgentAccount, PlanLimit, RoleSuggests } from '@shared/agent-host'
 import { harnessOf } from '@shared/agents'
 import { carriedEffort } from '@shared/effort'
 import {
+  isInAutoModelPool,
   WORKFLOW_STEP_HARNESSES,
+  type AutoModelCandidate,
   type BlockedReason,
   type CheckLine,
   type CustomModelTier,
   type Pace,
   type PickCheck,
+  type PoolCandidateDiagnostic,
   type WorkflowStep,
   type StepPick,
   type StepTools,
@@ -51,6 +54,8 @@ export interface WorkflowAgent {
   kettu: boolean
   /** The models it lists, or null before Kettu has read them. */
   models: WorkflowModel[] | null
+  /** Concrete default model resolved when a pick omits model (remembered valid model or agent default). */
+  defaultModel?: string | null
   /** The efforts it offers when it lists no models, or null for none. */
   efforts: string[] | null
   /** Its plan limits that hold back `model`. */
@@ -94,6 +99,8 @@ export interface PickFacts {
     paceReason: string | null
     /** The starting/main session agent, model and effort inherited when a pick omits them. */
     inherited?: StepPick | null
+    /** Locked `(Agent, Model)` candidate pool when Auto is restricted for this task. */
+    candidatePool?: AutoModelCandidate[]
   }
   agents: {
     id: AgentId
@@ -262,9 +269,126 @@ export interface PickInput {
   reason: string
 }
 
+/** Returns the effective locked Auto candidate pool for a task, or null when unrestricted. */
+export function effectiveAutoPool(
+  task: Pick<TaskRecord, 'stepModel' | 'autoPool'>,
+): readonly AutoModelCandidate[] | null {
+  if (task.stepModel?.mode === 'auto' && task.stepModel.pool !== undefined) {
+    return task.stepModel.pool
+  }
+  return task.autoPool ?? null
+}
+
+/**
+ * Resolves omitted model/effort through inherited session values and the agent's concrete default
+ * model so pool validation can never be bypassed by `model: null` or default-model fallback.
+ */
+export function resolveConcretePick(
+  pick: StepPick,
+  inherited: StepPick | null,
+  agent: WorkflowAgent | undefined,
+): StepPick {
+  const resolved = resolveStepPick(pick, inherited, agent)
+  if (resolved.model !== null) return resolved
+  const fallbackModel = agent?.defaultModel?.trim() || null
+  if (!fallbackModel) return resolved
+  let effort = resolved.effort
+  if (effort !== null && agent && !isCustomPassthroughModel(agent, fallbackModel)) {
+    const offered = effortsOf(agent, fallbackModel)
+    if (offered !== null) {
+      effort = offered.length > 0 ? carriedEffort(offered, effort) : null
+    }
+  }
+  return { ...resolved, model: fallbackModel, effort }
+}
+
+export interface EvaluatedPoolCandidate {
+  candidate: AutoModelCandidate
+  agent: WorkflowAgent
+  pick: StepPick
+}
+
+export interface PoolEvaluation {
+  usable: EvaluatedPoolCandidate[]
+  issues: PoolCandidateDiagnostic[]
+}
+
+/** Evaluates every `(Agent, Model)` pair in a restricted Auto pool for `step` at `now`. */
+export function evaluateAutoModelPool(
+  pool: readonly AutoModelCandidate[],
+  step: WorkflowStep,
+  agents: readonly WorkflowAgent[],
+  allowed: (agent: WorkflowAgent) => boolean,
+  now: number,
+  options?: { ignorePlanLimits?: boolean },
+): PoolEvaluation {
+  const usable: EvaluatedPoolCandidate[] = []
+  const issues: PoolCandidateDiagnostic[] = []
+  for (const candidate of pool) {
+    const agent = agents.find((a) => a.id === candidate.agentId)
+    if (!agent || agent.missing) {
+      issues.push({ agentId: candidate.agentId, model: candidate.model, why: 'removed' })
+      continue
+    }
+    if (agent.disabled) {
+      issues.push({ agentId: candidate.agentId, model: candidate.model, why: 'disabled' })
+      continue
+    }
+    if (!STEP_HARNESSES.has(agent.harness)) {
+      issues.push({ agentId: candidate.agentId, model: candidate.model, why: 'harness' })
+      continue
+    }
+    if (!allowed(agent)) {
+      issues.push({ agentId: candidate.agentId, model: candidate.model, why: 'not_allowed' })
+      continue
+    }
+    const model = candidate.model.trim()
+    if (!model || (agent.models !== null && !agent.models.some((entry) => entry.value === model))) {
+      issues.push({ agentId: candidate.agentId, model: candidate.model, why: 'model' })
+      continue
+    }
+    const missing = missingTools(agent, step.tools)
+    if (missing.length > 0) {
+      issues.push({
+        agentId: candidate.agentId,
+        model,
+        why: 'tools',
+        missingTools: missing,
+      })
+      continue
+    }
+    if (!options?.ignorePlanLimits) {
+      const reached = reachedLimit(agent.limits(model), now)
+      if (reached) {
+        issues.push({
+          agentId: candidate.agentId,
+          model,
+          why: 'limit',
+          resetsAt: reached.resetsAt,
+        })
+        continue
+      }
+    }
+    usable.push({
+      candidate: { agentId: agent.id, model },
+      agent,
+      pick: { agentId: agent.id, model, effort: null },
+    })
+  }
+  return { usable, issues }
+}
+
+export function poolUnavailableReason(
+  pool: readonly AutoModelCandidate[],
+  issues: PoolCandidateDiagnostic[],
+): Extract<BlockedReason, { kind: 'pool_unavailable' }> {
+  return { kind: 'pool_unavailable', empty: pool.length === 0, issues }
+}
+
 /**
  * Checks one pick. `allowed` says whether Auto may pick an agent; `inherited` is the task's
- * starting/main session pick used to fill omitted model/effort when offered by the chosen agent.
+ * starting/main session pick used to fill omitted model/effort when offered by the chosen agent;
+ * `pool` restricts Auto strictly to those `(agentId, model)` pairs when non-null.
  */
 export function checkPick(
   pick: PickInput,
@@ -274,6 +398,7 @@ export function checkPick(
   allowed: (agent: WorkflowAgent) => boolean,
   now: number,
   inherited: StepPick | null = null,
+  pool: readonly AutoModelCandidate[] | null = null,
 ): { lines: CheckLine<PickCheck>[]; reviewShared: boolean; resolved: StepPick } {
   const lines: CheckLine<PickCheck>[] = []
   const line = (check: PickCheck, ok: boolean, detail: string | null = null) =>
@@ -298,14 +423,41 @@ export function checkPick(
   }
   line('agent', true)
   line('allowed', allowed(agent), `The user does not let Auto pick ${agent.name}.`)
-  const resolved = resolveStepPick(raw, inherited, agent)
+  const resolved =
+    pool !== null
+      ? resolveConcretePick(raw, inherited, agent)
+      : resolveStepPick(raw, inherited, agent)
   const matchesInherited =
     inherited !== null && agent.id === inherited.agentId && pick.model === inherited.model
-  if (pick.model === null) {
-    // 省略 model 时继承发起会话模型（含自定义模型），否则回退到目标 Agent 自身默认模型。
+  if (pool !== null) {
+    const agentPoolModels = pool.filter((c) => c.agentId === agent.id).map((c) => c.model)
+    if (resolved.model === null) {
+      line(
+        'model',
+        false,
+        agentPoolModels.length > 0
+          ? `This task restricts Auto to a candidate pool; specify one of ${agent.name}'s allowed models: ${agentPoolModels.join(', ')}.`
+          : `${agent.name} has no models in this task's Auto candidate pool.`,
+      )
+    } else if (!isInAutoModelPool(pool, agent.id, resolved.model)) {
+      const allowedPairs = pool.map((c) => `${c.agentId}:${c.model}`).join(', ')
+      line(
+        'model',
+        false,
+        `${agent.name} with "${resolved.model}" is not in this task's Auto candidate pool` +
+          (allowedPairs ? ` (allowed: ${allowedPairs}).` : ' (candidate pool is empty).'),
+      )
+    } else if (agent.models !== null && !agent.models.some((m) => m.value === resolved.model)) {
+      const listed = agent.models.map((m) => m.value)
+      line('model', false, `${agent.name} lists these models: ${listed.join(', ')}.`)
+    } else {
+      line('model', true)
+    }
+  } else if (pick.model === null) {
+    // Omitting model inherits the starting session model or falls back to the agent's own default.
     line('model', true)
   } else if (matchesInherited) {
-    // 允许 Auto 显式复用发起会话的自定义/中转模型。
+    // Allow Auto to explicitly reuse the starting session's custom/gateway model.
     line('model', true)
   } else if (agent.models === null) {
     line('model', false, `Kettu does not know ${agent.name}'s models yet; leave model out.`)
@@ -320,7 +472,7 @@ export function checkPick(
   const passthrough = isCustomPassthroughModel(agent, resolved.model)
   const efforts = effortsOf(agent, resolved.model)
   if (pick.effort === null || passthrough) {
-    // 省略 effort 或使用自定义透传模型时直接放行，由目标 Harness 自行应用。
+    // Omitted effort or custom passthrough model is passed through directly.
     line('effort', true)
   } else if (efforts === null || efforts.length === 0) {
     line('effort', false, `${agent.name} offers no effort here; leave effort out.`)
@@ -343,31 +495,57 @@ export function checkPick(
       : null,
   )
   let reviewShared = false
-  const same = reviewed(task, step).filter(
+  const reviewedDone = reviewed(task, step)
+  const same = reviewedDone.filter(
     (done) => done.agentId === agent.id && done.model === resolved.model,
   )
   if (same.length > 0) {
-    // The one exception: no other agent and model may do it.
-    const others = agents.some(
-      (candidate) =>
-        allowed(candidate) &&
-        !candidate.disabled &&
-        !candidate.missing &&
-        STEP_HARNESSES.has(candidate.harness) &&
-        (candidate.models ?? [{ value: null as string | null }]).some(
-          (model) =>
-            !reviewed(task, step).some(
-              (done) => done.agentId === candidate.id && done.model === model.value,
+    if (pool !== null) {
+      if (task.allowSharedReviewSteps?.includes(step.id)) {
+        reviewShared = true
+        line('review', true)
+      } else {
+        const evaluation = evaluateAutoModelPool(pool, step, agents, allowed, now, {
+          ignorePlanLimits: task.ignorePlanLimits === true,
+        })
+        const distinct = evaluation.usable.filter(
+          (entry) =>
+            !reviewedDone.some(
+              (done) =>
+                done.agentId === entry.candidate.agentId && done.model === entry.candidate.model,
             ),
-        ),
-    )
-    reviewShared = !others
-    line(
-      'review',
-      reviewShared,
-      `${agent.name} with ${resolved.model ?? 'its default model'} did the step this one reviews; ` +
-        'pick another agent, or another model when no other agent is allowed.',
-    )
+        )
+        const detail =
+          distinct.length > 0
+            ? `${agent.name} with ${resolved.model ?? 'its default model'} did the step this one reviews; ` +
+              `pick another candidate in the Auto pool: ${distinct.map((d) => `${d.agent.id}:${d.candidate.model}`).join(', ')}.`
+            : `${agent.name} with ${resolved.model ?? 'its default model'} did the step this one reviews, ` +
+              "and no other usable candidate exists in this task's Auto candidate pool."
+        line('review', false, detail)
+      }
+    } else {
+      // Unrestricted Auto exception: share only when no other allowed agent and model may do it.
+      const others = agents.some(
+        (candidate) =>
+          allowed(candidate) &&
+          !candidate.disabled &&
+          !candidate.missing &&
+          STEP_HARNESSES.has(candidate.harness) &&
+          (candidate.models ?? [{ value: null as string | null }]).some(
+            (model) =>
+              !reviewedDone.some(
+                (done) => done.agentId === candidate.id && done.model === model.value,
+              ),
+          ),
+      )
+      reviewShared = !others
+      line(
+        'review',
+        reviewShared,
+        `${agent.name} with ${resolved.model ?? 'its default model'} did the step this one reviews; ` +
+          'pick another agent, or another model when no other agent is allowed.',
+      )
+    }
   } else {
     line('review', true)
   }
@@ -433,11 +611,57 @@ export function factsFor(
   history: (stepId: string) => PickFacts['history'],
   roles: ReadonlyMap<string, RoleHint> = new Map(),
   inherited: StepPick | null = null,
+  pool: readonly AutoModelCandidate[] | null = null,
 ): PickFacts {
-  const offered = agents.filter(
-    (agent) =>
-      !agent.disabled && !agent.missing && STEP_HARNESSES.has(agent.harness) && allowed(agent),
-  )
+  const modelsForAgent = (agent: WorkflowAgent): PickFacts['agents'][number]['models'] => {
+    const formatModel = (model: WorkflowModel) => {
+      const tierNote = model.tier
+        ? `Custom model (${model.tier} tier)`
+        : model.custom
+          ? 'Custom model'
+          : null
+      const note = [model.note?.note ?? null, tierNote].filter(Boolean).join(' · ') || null
+      return {
+        value: model.value,
+        name: model.name,
+        rank: model.note?.rank ?? null,
+        price: model.note?.price ?? null,
+        note,
+        efforts: model.efforts,
+      }
+    }
+    if (pool === null) return (agent.models ?? []).map(formatModel)
+    const allowedModels = pool.filter((c) => c.agentId === agent.id).map((c) => c.model)
+    if (allowedModels.length === 0) return []
+    if (agent.models === null) {
+      return allowedModels.map((value) => ({
+        value,
+        name: value,
+        rank: null,
+        price: null,
+        note: 'Allowed Auto pool model',
+        efforts: agent.efforts,
+      }))
+    }
+    const byValue = new Map(agent.models.map((m) => [m.value, m]))
+    return allowedModels.flatMap((value) => {
+      const found = byValue.get(value)
+      return found ? [formatModel(found)] : []
+    })
+  }
+  const offered = agents
+    .filter(
+      (agent) =>
+        !agent.disabled && !agent.missing && STEP_HARNESSES.has(agent.harness) && allowed(agent),
+    )
+    .map((agent) => ({ agent, models: modelsForAgent(agent) }))
+    .filter(({ models }) => pool === null || models.length > 0)
+  const shownInherited =
+    inherited !== null &&
+    (pool === null ||
+      (inherited.model !== null && isInAutoModelPool(pool, inherited.agentId, inherited.model)))
+      ? { ...inherited }
+      : undefined
   return {
     steps: steps.map((step) => ({
       id: step.id,
@@ -455,9 +679,10 @@ export function factsFor(
       text: task.text,
       pace: task.pace,
       paceReason: task.paceReason,
-      ...(inherited ? { inherited: { ...inherited } } : {}),
+      ...(shownInherited ? { inherited: shownInherited } : {}),
+      ...(pool !== null ? { candidatePool: pool.map((c) => ({ ...c })) } : {}),
     },
-    agents: offered.map((agent) => ({
+    agents: offered.map(({ agent, models }) => ({
       id: agent.id,
       name: agent.name,
       harness: agent.harness,
@@ -469,22 +694,7 @@ export function factsFor(
       account: agent.account
         ? [agent.account.label, agent.account.tier].filter(Boolean).join(' ')
         : null,
-      models: (agent.models ?? []).map((model) => {
-        const tierNote = model.tier
-          ? `Custom model (${model.tier} tier)`
-          : model.custom
-            ? 'Custom model'
-            : null
-        const note = [model.note?.note ?? null, tierNote].filter(Boolean).join(' · ') || null
-        return {
-          value: model.value,
-          name: model.name,
-          rank: model.note?.rank ?? null,
-          price: model.note?.price ?? null,
-          note,
-          efforts: model.efforts,
-        }
-      }),
+      models,
       efforts: agent.efforts,
       limits: agent.limits(null).map((limit) => ({
         label: limit.label,

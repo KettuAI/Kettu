@@ -6,9 +6,10 @@ import { useHostScope } from '@renderer/stores/host-scope'
 import { useHostWorkflows } from '@renderer/stores/workflows'
 import type { GroupDef, RowDef } from './model'
 import { EmptyRow, GroupNote } from './rows'
-import { changedAgents } from './workflow-data'
+import { hasAutoSettingsChanges } from './workflow-data'
 import {
   AgentsLoading,
+  AutoModelPoolRow,
   AutoPickRow,
   CustomModelsManager,
   DefaultStepAgentChoice,
@@ -29,7 +30,7 @@ export function useWorkflowRows(): RowDef[] {
   const autoGroup: GroupDef = {
     id: 'workflow-auto',
     label: t('agents.workflow.auto.group'),
-    actions: changedAgents(settings).length > 0 ? <ResetAuto /> : undefined,
+    actions: hasAutoSettingsChanges(settings) ? <ResetAuto /> : undefined,
     note: (
       <>
         <GroupNote>{t('agents.workflow.auto.note')}</GroupNote>
@@ -95,6 +96,18 @@ export function useWorkflowRows(): RowDef[] {
     })
     return rows
   }
+  rows.push({
+    id: 'workflow-auto-pool',
+    setting: 'agents.workflow-auto',
+    item: {
+      name: t('agents.workflow.auto.pool.name'),
+      description: t('agents.workflow.auto.pool.description'),
+      keywords: t('agents.workflow.auto.pool.keywords'),
+    },
+    group: autoGroup,
+    layout: 'custom',
+    render: () => <AutoModelPoolRow pool={settings.autoModelPool ?? null} />,
+  })
   for (const agent of settings.agents) {
     const status = byId[agent.agentId]
     const name = status?.name ?? agent.agentId
@@ -115,6 +128,7 @@ export function useWorkflowRows(): RowDef[] {
           account={status?.account?.kind === 'none' ? null : (status?.account ?? null)}
           allowed={agent.allowed}
           byDefault={agent.byDefault}
+          pool={settings.autoModelPool ?? null}
         />
       ),
     })

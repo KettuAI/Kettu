@@ -9,14 +9,19 @@ import {
   DELIVERABLE_TITLE_CHARS,
   DELIVERABLE_URL_CHARS,
   MAX_STEP_DELIVERABLES,
+  isAutoModelPool,
   isPace,
   isPickedBy,
   isStepPick,
   isTaskCircuitBreaker,
   isTaskStepModelPolicy,
+  type AutoModelCandidate,
+  type AutoPoolSource,
   type BlockedReason,
   type Pace,
   type PickedBy,
+  type PoolCandidateDiagnostic,
+  type PoolCandidateIssue,
   type RoundState,
   type SentBack,
   type StepDeliverable,
@@ -144,6 +149,14 @@ export interface TaskRecord {
   permission?: TaskPermissionPolicy | null
   /** Task-level step model policy overriding host defaults; absent from records stored before it. */
   stepModel?: TaskStepModelPolicy | null
+  /** Snapshotted effective Auto candidate pool locked for this task; null means unrestricted. */
+  autoPool?: AutoModelCandidate[] | null
+  /** Whether this task's effective Auto pool came from host settings or a per-task override. */
+  autoPoolSource?: AutoPoolSource | null
+  /** Step ids whose workflow-level pin was explicitly cleared back to Auto for this task. */
+  ignoredWorkflowPins?: string[]
+  /** Step ids where the user explicitly approved same-model review after a pool conflict. */
+  allowSharedReviewSteps?: string[]
   /** 本次工作流级跳过本地套餐限额预检标记；缺省表示保留默认限额保护等待。 */
   ignorePlanLimits?: boolean
   /** Optional global circuit breaker config and pause state; absent on older records. */
@@ -247,6 +260,27 @@ function isSentBack(value: unknown): value is SentBack {
   )
 }
 
+const POOL_ISSUES: ReadonlySet<unknown> = new Set<PoolCandidateIssue>([
+  'disabled',
+  'removed',
+  'harness',
+  'not_allowed',
+  'model',
+  'tools',
+  'limit',
+])
+
+function isPoolCandidateDiagnostic(value: unknown): value is PoolCandidateDiagnostic {
+  return (
+    isRecord(value) &&
+    isAgentId(value.agentId) &&
+    isString(value.model) &&
+    POOL_ISSUES.has(value.why) &&
+    (value.missingTools === undefined || isStringList(value.missingTools)) &&
+    (value.resetsAt === undefined || isNullableTime(value.resetsAt))
+  )
+}
+
 function isBlocked(value: unknown): value is BlockedReason {
   if (!isRecord(value)) return false
   switch (value.kind) {
@@ -265,6 +299,19 @@ function isBlocked(value: unknown): value is BlockedReason {
       return isString(value.host) && isNullableString(value.hostId)
     case 'host_unknown':
       return isString(value.host)
+    case 'pool_unavailable':
+      return (
+        typeof value.empty === 'boolean' &&
+        Array.isArray(value.issues) &&
+        value.issues.every(isPoolCandidateDiagnostic)
+      )
+    case 'pool_conflict':
+      return (
+        (value.conflict === 'pin' || value.conflict === 'review') &&
+        (value.agentId === undefined || isAgentId(value.agentId)) &&
+        (value.model === undefined || isNullableString(value.model)) &&
+        (value.reviewedSteps === undefined || isStringList(value.reviewedSteps))
+      )
     default:
       return false
   }
@@ -457,6 +504,13 @@ export function taskRecordOf(value: unknown): TaskRecord | null {
     (value.stepModel === undefined ||
       value.stepModel === null ||
       isTaskStepModelPolicy(value.stepModel)) &&
+    (value.autoPool === undefined || value.autoPool === null || isAutoModelPool(value.autoPool)) &&
+    (value.autoPoolSource === undefined ||
+      value.autoPoolSource === null ||
+      value.autoPoolSource === 'settings' ||
+      value.autoPoolSource === 'override') &&
+    (value.ignoredWorkflowPins === undefined || isStringList(value.ignoredWorkflowPins)) &&
+    (value.allowSharedReviewSteps === undefined || isStringList(value.allowSharedReviewSteps)) &&
     (value.ignorePlanLimits === undefined || typeof value.ignorePlanLimits === 'boolean') &&
     (value.circuitBreaker === undefined ||
       value.circuitBreaker === null ||

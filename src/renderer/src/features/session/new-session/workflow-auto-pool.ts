@@ -1,0 +1,179 @@
+import { useMemo } from 'react'
+import { useShallow } from 'zustand/react/shallow'
+import type { AgentId } from '@shared/thread'
+import {
+  canRunWorkflowSteps,
+  isInAutoModelPool,
+  type AutoModelCandidate,
+  type StepPick,
+  type Workflow,
+  type WorkflowSettings,
+} from '@shared/workflow'
+import { agentKey, optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
+import { agentsOn, menuAgents, useAgentsStore } from '@renderer/stores/agents'
+import { hostScope, LOCAL_SCOPE } from '@renderer/stores/host-scope'
+import { useHostWorkflows } from '@renderer/stores/workflows'
+
+const EMPTY_CUSTOM_MODELS: Partial<Record<AgentId, string[]>> = {}
+
+export type PoolCandidateStatus = 'ok' | 'disabled' | 'removed' | 'not_allowed' | 'model_missing'
+
+export interface CandidateModelEntry {
+  value: string
+  name: string
+  custom: boolean
+}
+
+export interface AgentPoolCatalog {
+  agentId: AgentId
+  name: string
+  allowed: boolean
+  byDefault: boolean
+  disabled: boolean
+  removed: boolean
+  reading: boolean
+  models: CandidateModelEntry[]
+}
+
+export interface AutoPoolPreflight {
+  usableCount: number
+  unavailable: { candidate: AutoModelCandidate; status: Exclude<PoolCandidateStatus, 'ok'> }[]
+  pinConflicts: { stepId: string; stepName: string; agentId: AgentId; model: string | null }[]
+  reviewConflict: boolean
+}
+
+/** Collects enabled/step-capable agents, their Auto permissions, and selectable models on `hostId`. */
+export function useAutoPoolCatalog(hostId: string | null): {
+  catalog: AgentPoolCatalog[]
+  settings: WorkflowSettings | null
+  statusOf: (candidate: AutoModelCandidate) => PoolCandidateStatus
+  modelLabel: (agentId: AgentId, model: string) => string
+} {
+  const { settings } = useHostWorkflows(hostId)
+  const scope = hostId === null ? LOCAL_SCOPE : hostScope(hostId)
+  const { order, byId } = useAgentsStore(useShallow((s) => agentsOn(s, hostId)))
+  const options = useAgentOptionsStore((s) => optionsOn(s, hostId))
+  const firstReads = useAgentOptionsStore((s) => s.firstReads)
+  const customModels = scope.useSettingsStore(
+    (s) => s.settings.workflow.customModels ?? EMPTY_CUSTOM_MODELS,
+  )
+
+  const catalog = useMemo<AgentPoolCatalog[]>(() => {
+    const allowedMap = new Map(
+      (settings?.agents ?? []).map((entry) => [
+        entry.agentId,
+        { allowed: entry.allowed, byDefault: entry.byDefault },
+      ]),
+    )
+    const stepAgents = menuAgents(order, byId).filter(
+      (agent) => !agent.uninstalled && agent.id !== 'fake-agent' && canRunWorkflowSteps(agent.id),
+    )
+    return stepAgents.map((agent) => {
+      const apiKey = agent.account?.kind === 'api_key' || agent.apiKey?.set === true
+      const perm = allowedMap.get(agent.id) ?? { allowed: !apiKey, byDefault: !apiKey }
+      const entry = options[agent.id]
+      const modelOpt = entry?.config.find((o) => o.category === 'model' && o.type === 'select')
+      const discovered: CandidateModelEntry[] = (modelOpt?.choices ?? []).map((choice) => ({
+        value: choice.value,
+        name: choice.name || choice.value,
+        custom: false,
+      }))
+      const saved = (customModels[agent.id] ?? [])
+        .map((id) => id.trim())
+        .filter((id) => id.length > 0 && !discovered.some((m) => m.value === id))
+      const customEntries: CandidateModelEntry[] = [...new Set(saved)].map((value) => ({
+        value,
+        name: value,
+        custom: true,
+      }))
+      return {
+        agentId: agent.id,
+        name: agent.name,
+        allowed: perm.allowed,
+        byDefault: perm.byDefault,
+        disabled: agent.disabled === true,
+        removed: false,
+        reading: firstReads[agentKey(hostId, agent.id)]?.reading === true,
+        models: [...customEntries, ...discovered],
+      }
+    })
+  }, [settings, order, byId, options, firstReads, hostId, customModels])
+
+  const statusOf = useMemo(() => {
+    const byAgent = new Map(catalog.map((item) => [item.agentId, item]))
+    return (candidate: AutoModelCandidate): PoolCandidateStatus => {
+      const status = byId[candidate.agentId]
+      if (!status || status.uninstalled || status.state === 'not-installed') return 'removed'
+      if (status.disabled) return 'disabled'
+      const item = byAgent.get(candidate.agentId)
+      if (!item) return 'removed'
+      if (!item.allowed) return 'not_allowed'
+      const entry = options[candidate.agentId]
+      const modelOpt = entry?.config.find((o) => o.category === 'model' && o.type === 'select')
+      const hasKnownCatalog =
+        (modelOpt?.choices?.length ?? 0) > 0 || (customModels[candidate.agentId]?.length ?? 0) > 0
+      if (hasKnownCatalog && !item.models.some((m) => m.value === candidate.model)) {
+        return 'model_missing'
+      }
+      return 'ok'
+    }
+  }, [catalog, byId, options, customModels])
+
+  const modelLabel = useMemo(() => {
+    const map = new Map<string, string>()
+    for (const item of catalog) {
+      for (const m of item.models) {
+        map.set(`${item.agentId}\0${m.value}`, m.name)
+      }
+    }
+    return (agentId: AgentId, model: string) => map.get(`${agentId}\0${model}`) ?? model
+  }, [catalog])
+
+  return { catalog, settings, statusOf, modelLabel }
+}
+
+/** Evaluates pre-launch availability and conflicts for a restricted Auto candidate pool. */
+export function computeAutoPoolPreflight(params: {
+  pool: readonly AutoModelCandidate[] | null
+  statusOf: (candidate: AutoModelCandidate) => PoolCandidateStatus
+  workflow?: Workflow | null
+  workflowPins?: Record<string, StepPick>
+  draftPins?: Record<string, StepPick>
+}): AutoPoolPreflight {
+  const { pool, statusOf, workflow, workflowPins, draftPins } = params
+  if (pool === null) {
+    return {
+      usableCount: Number.POSITIVE_INFINITY,
+      unavailable: [],
+      pinConflicts: [],
+      reviewConflict: false,
+    }
+  }
+  let usableCount = 0
+  const unavailable: AutoPoolPreflight['unavailable'] = []
+  for (const candidate of pool) {
+    const status = statusOf(candidate)
+    if (status === 'ok') usableCount += 1
+    else unavailable.push({ candidate, status })
+  }
+  const pinConflicts: AutoPoolPreflight['pinConflicts'] = []
+  if (workflow) {
+    for (const step of workflow.steps) {
+      if (step.by !== 'agent') continue
+      const pin = draftPins?.[step.id] ?? workflowPins?.[step.id] ?? null
+      if (!pin) continue
+      if (pin.model !== null && !isInAutoModelPool(pool, pin.agentId, pin.model)) {
+        pinConflicts.push({
+          stepId: step.id,
+          stepName: step.name,
+          agentId: pin.agentId,
+          model: pin.model,
+        })
+      }
+    }
+  }
+  const hasReview =
+    workflow?.steps.some((step) => step.by === 'agent' && step.reviewOf.length > 0) ?? false
+  const reviewConflict = hasReview && usableCount > 0 && usableCount < 2
+  return { usableCount, unavailable, pinConflicts, reviewConflict }
+}
