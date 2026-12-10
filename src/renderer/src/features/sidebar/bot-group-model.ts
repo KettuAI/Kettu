@@ -2,6 +2,7 @@
 
 import type { TFunction } from 'i18next'
 import { isActivelyRunning, type SessionSummary } from '@shared/agent-host'
+import { shouldShowBotsSectionRunningBadge } from '@shared/bot-sidebar-state'
 import {
   botChannelConnection,
   botChatOfSession,
@@ -151,6 +152,8 @@ export function botSidebarSubtitle(
   }
 }
 
+export { shouldShowBotsSectionRunningBadge }
+
 /** 多机「全部电脑」视图下某台主机顶部 Bot 分区的展示状态。 */
 export interface HostBotsSectionState {
   /** 是否显示该主机的 Bot 分区（至少存在 1 个 Bot 时显示）。 */
@@ -165,6 +168,8 @@ export interface HostBotsSectionState {
   title: string
   /** 是否展示下方 Bot 卡片列表及分隔间距。 */
   showList: boolean
+  /** Whether to show the collapsed running-count summary badge in the section header. */
+  showRunningBadge: boolean
 }
 
 /**
@@ -175,6 +180,7 @@ export function resolveHostBotsSection(params: {
   hostId: string | null
   botCount: number
   open: boolean
+  runningCount?: number
   formatTitle: (count: number) => string
 }): HostBotsSectionState {
   const count = Math.max(0, params.botCount)
@@ -186,6 +192,12 @@ export function resolveHostBotsSection(params: {
     open: params.open,
     title: visible ? params.formatTitle(count) : '',
     showList: visible && params.open,
+    showRunningBadge:
+      visible &&
+      shouldShowBotsSectionRunningBadge({
+        open: params.open,
+        runningCount: params.runningCount ?? 0,
+      }),
   }
 }
 
