@@ -39,6 +39,7 @@ import {
   TOKEN_UNITS,
   TRAY_ICON_STYLES,
   ZOOM_LEVELS,
+  type AgentProxySettings,
   type SidebarPage,
   type ToolbarHideableItem,
   type SettingsFile,
@@ -2216,6 +2217,57 @@ const ENTRIES = {
     get: (file, item) => file.startModes[item as AgentId] ?? null,
     patch: (value, _, item) => ({ startModes: { [item as AgentId]: value as string | null } }),
   },
+  'agents.proxy': {
+    section: 'agents',
+    row: 'proxy',
+    name: 'agents.proxy.name',
+    description: 'agents.proxy.catalogDescription',
+    keywords: 'agents.proxy.keywords',
+    part: 'host',
+    access: 'ask',
+    warning: 'agentSettings.warning.agentProxy',
+    item: 'agent',
+    on: isAgent,
+    kind: 'text',
+    chars: 2048,
+    normalize: normalizeBrowserProxyCatalogValue,
+    check: (value) =>
+      value === 'follow' ||
+      value === 'direct' ||
+      (!hasCredentials(value) && checkCustomProxyUrl(value) === null),
+    valueLabel: (value) =>
+      value === 'follow'
+        ? 'agents.proxy.follow'
+        : value === 'direct'
+          ? 'agents.proxy.direct'
+          : null,
+    get: (file, item) => {
+      const proxy = item ? file.agentProxies?.[item as AgentId] : undefined
+      if (proxy?.mode === 'direct') return 'direct'
+      if (proxy?.mode === 'custom') return redactProxyCredentials(proxy.url)
+      return 'follow'
+    },
+    patch: (value, file, item): SettingsPatch => {
+      const agentId = item as AgentId
+      const normalized = normalizeBrowserProxyCatalogValue(typeof value === 'string' ? value : '')
+      if (normalized === 'follow') {
+        const next: AgentProxySettings = { mode: 'follow' }
+        return { agentProxies: { [agentId]: next } }
+      }
+      if (normalized === 'direct') {
+        const next: AgentProxySettings = { mode: 'direct' }
+        return { agentProxies: { [agentId]: next } }
+      }
+      const existing = file.agentProxies?.[agentId]
+      const noProxy = existing?.mode === 'custom' ? existing.noProxy : ''
+      const next: AgentProxySettings = {
+        mode: 'custom',
+        url: normalized,
+        noProxy,
+      }
+      return { agentProxies: { [agentId]: next } }
+    },
+  },
   'agents.kettu-mcp': {
     section: 'agents',
     row: 'mcp-servers',
@@ -3664,12 +3716,16 @@ export function redactProxyCredentials(url: string): string {
 }
 
 /** 判断某条设置当前是否因包含凭据而被锁定（智能体不可直接改写）。 */
-export function lockedNow(id: SettingId, file: SettingsFile): boolean {
+export function lockedNow(id: SettingId, file: SettingsFile, item?: string | null): boolean {
   if (id === 'advanced.proxy') {
     return file.proxy.mode === 'custom' && hasCredentials(file.proxy.url)
   }
   if (id === 'browser.proxy') {
     return file.browser.proxy.mode === 'custom' && hasCredentials(file.browser.proxy.url)
+  }
+  if (id === 'agents.proxy' && item) {
+    const proxy = file.agentProxies?.[item as AgentId]
+    return proxy?.mode === 'custom' && hasCredentials(proxy.url)
   }
   return false
 }
@@ -3686,8 +3742,9 @@ function deepMerge(
   const out: Record<string, unknown> = { ...a }
   for (const [key, value] of Object.entries(b)) {
     const held = out[key]
-    // `browser.proxy` 是判别联合对象，切换模式时必须整体替换，禁止残留旧模式的 `url`/`noProxy`。
-    const replaceWhole = parentKey === 'browser' && key === 'proxy'
+    // Discriminated union proxy configs must replace whole so switching modes leaves no stale fields.
+    const replaceWhole =
+      (parentKey === 'browser' && key === 'proxy') || parentKey === 'agentProxies'
     out[key] =
       !replaceWhole && isRecord(held) && isRecord(value) ? deepMerge(held, value, key) : value
   }

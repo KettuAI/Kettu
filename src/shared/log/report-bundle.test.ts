@@ -413,6 +413,54 @@ describe('settingsForReport', () => {
     } as never) as { status: { name: string } }
     expect(unchanged.status.name).toBe('Claude Code')
   })
+
+  it('redacts proxy credentials in per-agent agentProxies and browser.proxy', () => {
+    const redacted = settingsForReport({
+      ...settings,
+      browser: {
+        ...settings.browser,
+        proxy: {
+          mode: 'custom',
+          url: 'http://bob:b0bsecret@browser-proxy.example.com:8899',
+          noProxy: '.internal',
+        },
+      },
+      agentProxies: {
+        'claude-code': {
+          mode: 'custom',
+          url: 'http://alice:supersecret@agent-proxy.example.com:8080',
+          noProxy: '.corp',
+        },
+        deepseek: { mode: 'direct' },
+        'antigravity~work': {
+          mode: 'custom',
+          url: 'socks5://127.0.0.1:1080',
+          noProxy: '',
+        },
+      },
+    }) as SettingsFile
+    const shown = JSON.stringify(redacted)
+    expect(shown).not.toContain('supersecret')
+    expect(shown).not.toContain('b0bsecret')
+    expect(redacted.browser.proxy).toEqual({
+      mode: 'custom',
+      url: 'http://<redacted>@browser-proxy.example.com:8899',
+      noProxy: '.internal',
+    })
+    expect(redacted.agentProxies).toEqual({
+      'claude-code': {
+        mode: 'custom',
+        url: 'http://<redacted>@agent-proxy.example.com:8080',
+        noProxy: '.corp',
+      },
+      deepseek: { mode: 'direct' },
+      'antigravity~work': {
+        mode: 'custom',
+        url: 'socks5://127.0.0.1:1080',
+        noProxy: '',
+      },
+    })
+  })
 })
 
 describe('parseReportRequest', () => {

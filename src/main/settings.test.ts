@@ -14,17 +14,22 @@ import {
   checkCustomProxyUrl,
   CODE_SIZES,
   CONVERSATION_WIDTHS,
+  DEFAULT_AGENT_PROXY,
   DEFAULT_BROWSER_PROXY,
   DEFAULT_INBOX_MIN_FREE_BYTES,
   DEFAULT_REMOTE_INBOX_SETTINGS,
   DEFAULT_SETTINGS,
+  hasUnsupportedSocksAgentProxyCredentials,
   hasUnsupportedSocksBrowserProxyCredentials,
   hasUnsupportedSocksProxyCredentials,
   INBOX_MIN_FREE_BYTES_MAX,
+  resolveEffectiveAgentProxy,
   stepZoom,
   TOKEN_UNITS,
 } from '@shared/settings'
-import { asksAlways, CATALOG, coerce, mergePatches } from '@shared/settings-catalog'
+import { asksAlways, CATALOG, coerce, lockedNow, mergePatches } from '@shared/settings-catalog'
+import enSettingsLocale from '@shared/locales/en/settings.json'
+import zhSettingsLocale from '@shared/locales/zh-CN/settings.json'
 import { extractPortableSettings } from './sync/provider'
 import { setLocale } from './i18n'
 import { SettingsStore } from './settings'
@@ -4370,5 +4375,234 @@ describe('usage.indicators setting', () => {
     })
     const loaded = await SettingsStore.load(dir)
     expect(loaded.get().usage.indicators).toEqual(['context', 'reset'])
+  })
+})
+
+describe('agentProxies per-agent proxy settings (#3108)', () => {
+  it('defaults to empty, loads legacy files cleanly, and sanitizes invalid entries on load', async () => {
+    expect((await SettingsStore.load(dir)).get().agentProxies).toEqual({})
+
+    // Legacy files without agentProxies stay 100% compatible.
+    await save({ version: 1, proxy: { mode: 'custom', url: 'http://127.0.0.1:7890', noProxy: '' } })
+    expect((await SettingsStore.load(dir)).get().agentProxies).toEqual({})
+
+    // Lenient load drops invalid agent ids / invalid entries, strips follow entries, trims custom values.
+    await save({
+      version: 1,
+      agentProxies: {
+        'not-an-agent': { mode: 'direct' },
+        'claude-code': { mode: 'follow' },
+        deepseek: { mode: 'direct' },
+        'antigravity~work': {
+          mode: 'custom',
+          url: '  socks5://127.0.0.1:1080  ',
+          noProxy: '  .internal  ',
+        },
+        codex: { mode: 'custom', url: 'not-a-url', noProxy: '' },
+        opencode: { mode: 'direct', extra: true },
+        glm: { mode: 'custom', url: 'socks5://user:pass@127.0.0.1:1080', noProxy: '' },
+      },
+    })
+    const loaded = (await SettingsStore.load(dir)).get()
+    expect(loaded.agentProxies).toEqual({
+      deepseek: { mode: 'direct' },
+      'antigravity~work': {
+        mode: 'custom',
+        url: 'socks5://127.0.0.1:1080',
+        noProxy: '.internal',
+      },
+      // Hand-edited SOCKS credentials stay loaded leniently so the UI can surface the warning.
+      glm: { mode: 'custom', url: 'socks5://user:pass@127.0.0.1:1080', noProxy: '' },
+    })
+    expect(hasUnsupportedSocksAgentProxyCredentials(loaded.agentProxies.glm)).toBe(true)
+    expect(hasUnsupportedSocksAgentProxyCredentials(loaded.agentProxies.deepseek)).toBe(false)
+  })
+
+  it('validates, normalizes, persists, cleans up on agent removal, and enforces host/sync/catalog boundaries', async () => {
+    // 1. Patch validation & normalization for default and added instances.
+    const patch = validateSettingsPatch({
+      agentProxies: {
+        deepseek: { mode: 'direct' },
+        'antigravity~work': {
+          mode: 'custom',
+          url: '  http://127.0.0.1:7890  ',
+          noProxy: '  .corp, 10.0.0.0/8  ',
+        },
+      },
+    })
+    const merged = mergeSettings(DEFAULT_SETTINGS, patch)
+    expect(merged.agentProxies).toEqual({
+      deepseek: { mode: 'direct' },
+      'antigravity~work': {
+        mode: 'custom',
+        url: 'http://127.0.0.1:7890',
+        noProxy: '.corp, 10.0.0.0/8',
+      },
+    })
+
+    // Effective proxy resolution covers follow/direct/custom cleanly.
+    const globalCustom = {
+      mode: 'custom' as const,
+      url: 'http://global:8080',
+      noProxy: '.global',
+    }
+    expect(resolveEffectiveAgentProxy(globalCustom, DEFAULT_AGENT_PROXY)).toEqual({
+      kind: 'custom',
+      source: 'global',
+      url: 'http://global:8080',
+      noProxy: '.global',
+    })
+    expect(resolveEffectiveAgentProxy(globalCustom, { mode: 'direct' })).toEqual({ kind: 'direct' })
+    expect(
+      resolveEffectiveAgentProxy(globalCustom, merged.agentProxies['antigravity~work']),
+    ).toEqual({
+      kind: 'custom',
+      source: 'agent',
+      url: 'http://127.0.0.1:7890',
+      noProxy: '.corp, 10.0.0.0/8',
+    })
+
+    // 2. Persistence & clearing via follow or null.
+    const store = await SettingsStore.load(dir)
+    store.update(patch)
+    await store.flush()
+    expect((await SettingsStore.load(dir)).get().agentProxies).toEqual(merged.agentProxies)
+
+    store.update(validateSettingsPatch({ agentProxies: { deepseek: { mode: 'follow' } } }))
+    await store.flush()
+    expect((await SettingsStore.load(dir)).get().agentProxies).toEqual({
+      'antigravity~work': {
+        mode: 'custom',
+        url: 'http://127.0.0.1:7890',
+        noProxy: '.corp, 10.0.0.0/8',
+      },
+    })
+
+    store.update(validateSettingsPatch({ agentProxies: { 'antigravity~work': null } }))
+    await store.flush()
+    expect((await SettingsStore.load(dir)).get().agentProxies).toEqual({})
+
+    // 3. Rejects invalid agent IDs, SOCKS credentials, bad URLs, and unknown fields.
+    for (const bad of [
+      null,
+      'direct',
+      { 'not-an-agent': { mode: 'direct' } },
+      { deepseek: { mode: 'environment' } },
+      { deepseek: { mode: 'direct', noProxy: '' } },
+      { deepseek: { mode: 'follow', url: 'http://127.0.0.1:7890' } },
+      { deepseek: { mode: 'custom', url: 'not-a-url', noProxy: '' } },
+      { deepseek: { mode: 'custom', url: 'socks5://user:pass@127.0.0.1:1080', noProxy: '' } },
+      { deepseek: { mode: 'custom', url: 'http://127.0.0.1:7890', noProxy: '', extra: 1 } },
+    ]) {
+      expect(() => validateSettingsPatch({ agentProxies: bad })).toThrow()
+    }
+
+    // Allows unauthenticated SOCKS5 and authenticated HTTP/HTTPS.
+    for (const okUrl of [
+      'socks5://127.0.0.1:1080',
+      'http://alice:secret@127.0.0.1:7890',
+      'https://alice:secret@proxy.example.com:8443',
+    ]) {
+      expect(
+        validateSettingsPatch({
+          agentProxies: { codex: { mode: 'custom', url: okUrl, noProxy: '' } },
+        }).agentProxies?.codex,
+      ).toEqual({ mode: 'custom', url: okUrl, noProxy: '' })
+    }
+
+    // 4. Removing an agent cleans up its per-agent proxy entry without affecting other agents.
+    const withAgents = withAddedAgent(
+      mergeSettings(merged, { agents: { deepseek: { enabled: true } } }),
+      {
+        id: 'antigravity~work',
+        name: 'Work',
+        configDir: join(dir, 'agy-work'),
+        created: true,
+      },
+    )
+    const afterRemoveAdded = withoutAgent(withAgents, 'antigravity~work')
+    expect(afterRemoveAdded.agentProxies).toEqual({ deepseek: { mode: 'direct' } })
+    const afterRemoveDefault = withoutAgent(afterRemoveAdded, 'deepseek')
+    expect(afterRemoveDefault.agentProxies).toEqual({})
+
+    // 5. Host & daemon & remote scope + cloud sync isolation.
+    expect(reachesHost(new Set(['agentProxies']))).toBe(true)
+    expect(hostSettings(merged, 'en').agentProxies).toEqual(merged.agentProxies)
+    expect(splitSettingsPatch(patch)).toEqual({ host: patch, client: null })
+    const part = hostSettingsPart(merged)
+    expect(part.agentProxies).toEqual(merged.agentProxies)
+    expect(withHostSettings(DEFAULT_SETTINGS, part).agentProxies).toEqual(merged.agentProxies)
+    // Older hosts omitting agentProxies fall back cleanly to {}.
+    const legacyPart = { ...part }
+    delete legacyPart.agentProxies
+    expect(withHostSettings(merged, legacyPart).agentProxies).toEqual({})
+    // Cloud sync never exports machine-local agentProxies.
+    expect('agentProxies' in extractPortableSettings(merged)).toBe(false)
+
+    // 6. mergePatches replaces discriminated union whole per agent.
+    expect(
+      mergePatches([
+        {
+          agentProxies: {
+            codex: { mode: 'custom', url: 'http://127.0.0.1:7890', noProxy: '.local' },
+            deepseek: { mode: 'direct' },
+          },
+        },
+        { agentProxies: { codex: { mode: 'direct' } } },
+      ]),
+    ).toEqual({
+      agentProxies: {
+        codex: { mode: 'direct' },
+        deepseek: { mode: 'direct' },
+      },
+    })
+
+    // 7. Settings catalog & credential lock per agent item.
+    const entry = CATALOG['agents.proxy']
+    const ctx = {
+      platform: 'darwin' as const,
+      desktop: true,
+      cloud: true,
+      agents: [
+        { id: 'codex' as const, name: 'Codex', harnessId: 'codex' as const },
+        { id: 'deepseek' as const, name: 'DeepSeek', harnessId: 'deepseek' as const },
+      ],
+      harnesses: [],
+      modes: {},
+      plugins: [],
+    }
+    const withCreds = mergeSettings(DEFAULT_SETTINGS, {
+      agentProxies: {
+        codex: { mode: 'custom', url: 'http://alice:secret@127.0.0.1:7890', noProxy: '.corp' },
+        deepseek: { mode: 'direct' },
+      },
+    })
+    expect(entry.get?.(withCreds, 'codex')).toBe('http://•••@127.0.0.1:7890')
+    expect(entry.get?.(withCreds, 'deepseek')).toBe('direct')
+    expect(entry.get?.(withCreds, 'claude-code')).toBe('follow')
+    expect(lockedNow('agents.proxy', withCreds, 'codex')).toBe(true)
+    expect(lockedNow('agents.proxy', withCreds, 'deepseek')).toBe(false)
+    expect(asksAlways(entry, 'follow', 'direct')).toBe(true)
+    expect(coerce(entry, ctx, 'deepseek', 'http://alice:secret@127.0.0.1:7890')).toHaveProperty(
+      'error',
+    )
+    expect(coerce(entry, ctx, 'deepseek', 'http://127.0.0.1:7890')).toEqual({
+      value: 'http://127.0.0.1:7890',
+    })
+    expect(entry.patch?.('direct', withCreds, 'deepseek')).toEqual({
+      agentProxies: { deepseek: { mode: 'direct' } },
+    })
+
+    // 8. Locale parity between en and zh-CN for agents.proxy and warning.
+    expect(Object.keys(zhSettingsLocale.agents.proxy).sort()).toEqual(
+      Object.keys(enSettingsLocale.agents.proxy).sort(),
+    )
+    for (const locale of [enSettingsLocale, zhSettingsLocale]) {
+      expect(locale.agents.proxy.followGlobalCustomNote).toContain('{{url}}')
+      expect(locale.agents.proxy.followGlobalCustomNote).toContain('<link>')
+      expect(locale.agents.proxy.followEnvironmentNote).toContain('<link>')
+      expect(locale.agents.proxy.addFollowCustomHint).toContain('{{url}}')
+      expect(locale.agentSettings.warning.agentProxy.trim().length).toBeGreaterThan(0)
+    }
   })
 })

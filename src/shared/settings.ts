@@ -317,6 +317,8 @@ export interface SettingsFile {
   addedAgents: AddedAgent[] // in the order they were added
   disabledAgents: AgentId[] // turned off: never started, kept with everything they have
   proxy: ProxySettings
+  // Per-agent proxy overrides; absent or 'follow' inherits the global proxy setting.
+  agentProxies: Partial<Record<AgentId, AgentProxySettings>>
   terminal: {
     shellPath?: string // picked in a native dialog; the platform default when absent
     fontSize: 12 | 13 | 14
@@ -687,6 +689,35 @@ export type BrowserProxySettings =
 /** 内置浏览器默认代理配置：跟随全局设置（兼容历史行为，无需迁移）。 */
 export const DEFAULT_BROWSER_PROXY: BrowserProxySettings = { mode: 'follow' }
 
+/** Per-agent proxy mode: follow global (default), no proxy (direct), or custom proxy URL. */
+export const AGENT_PROXY_MODES = ['follow', 'direct', 'custom'] as const
+export type AgentProxyMode = (typeof AGENT_PROXY_MODES)[number]
+
+/** Per-agent proxy override applied only to that agent instance's runtime environment. */
+export type AgentProxySettings =
+  | { mode: 'follow' }
+  | { mode: 'direct' }
+  | {
+      mode: 'custom'
+      url: string
+      noProxy: string
+    }
+
+/** Default per-agent proxy setting: follow the global proxy configuration. */
+export const DEFAULT_AGENT_PROXY: AgentProxySettings = { mode: 'follow' }
+
+/** Effective proxy decision for a single agent instance after merging global and per-agent rules. */
+export type EffectiveAgentProxy =
+  | { kind: 'environment' }
+  | { kind: 'direct' }
+  | {
+      kind: 'custom'
+      /** Whether the custom proxy came from this agent's override or the global proxy setting. */
+      source: 'agent' | 'global'
+      url: string
+      noProxy: string
+    }
+
 /** 内置浏览器经三态策略合并后的最终代理决策。 */
 export type EffectiveBrowserProxy =
   | { kind: 'system' }
@@ -748,6 +779,45 @@ export function hasUnsupportedSocksBrowserProxyCredentials(
   return (
     browserProxy?.mode === 'custom' && checkCustomProxyUrl(browserProxy.url) === 'socks-credentials'
   )
+}
+
+/** Whether a per-agent custom proxy URL carries unsupported SOCKS credentials. */
+export function hasUnsupportedSocksAgentProxyCredentials(
+  agentProxy: AgentProxySettings | undefined,
+): boolean {
+  return (
+    agentProxy?.mode === 'custom' && checkCustomProxyUrl(agentProxy.url) === 'socks-credentials'
+  )
+}
+
+/**
+ * Resolves the effective proxy policy for an agent instance:
+ * - `direct`: strip all proxy variables and connect directly regardless of global/OS proxy;
+ * - `custom`: use this agent's custom proxy URL and bypass list;
+ * - `follow` (default): inherit the global proxy setting.
+ */
+export function resolveEffectiveAgentProxy(
+  globalProxy: ProxySettings,
+  agentProxy: AgentProxySettings = DEFAULT_AGENT_PROXY,
+): EffectiveAgentProxy {
+  if (agentProxy.mode === 'direct') return { kind: 'direct' }
+  if (agentProxy.mode === 'custom') {
+    return {
+      kind: 'custom',
+      source: 'agent',
+      url: agentProxy.url,
+      noProxy: agentProxy.noProxy,
+    }
+  }
+  if (globalProxy.mode === 'custom') {
+    return {
+      kind: 'custom',
+      source: 'global',
+      url: globalProxy.url,
+      noProxy: globalProxy.noProxy,
+    }
+  }
+  return { kind: 'environment' }
 }
 
 /** Whether a proxy setting routes Kettu's built-in browser through the custom proxy. */
@@ -882,6 +952,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
   addedAgents: [],
   disabledAgents: [],
   proxy: { mode: 'environment' },
+  agentProxies: {},
   terminal: { fontSize: 13, ctrlCopyPaste: false },
   git: {
     backgroundFetch: false,
@@ -994,6 +1065,7 @@ export interface SettingsPatch {
     >
   >
   proxy?: ProxySettings
+  agentProxies?: Partial<Record<AgentId, AgentProxySettings | null>> // merged by agent; null or follow clears one
   terminal?: {
     shellPath?: null
     fontSize?: SettingsFile['terminal']['fontSize']
@@ -1075,6 +1147,8 @@ export interface HostSettings {
   addedAgents: AddedAgent[]
   disabledAgents: AgentId[]
   proxy: ProxySettings
+  /** Per-agent proxy overrides; absent from older hosts or test fixtures, which follow global. */
+  agentProxies?: SettingsFile['agentProxies']
   git: SettingsFile['git']
   mcp: SettingsFile['mcp']
   marketplace: SettingsFile['marketplace']

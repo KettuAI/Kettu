@@ -35,9 +35,14 @@ import {
   AGENT_COLORS,
   AGENT_NAME_CHARS,
   agentColor,
+  checkCustomProxyUrl,
+  DEFAULT_SETTINGS,
   isAgentColor,
   type AgentColor,
+  type AgentProxyMode,
+  type AgentProxySettings,
 } from '@shared/settings'
+import { redactProxyCredentials } from '@shared/settings-catalog'
 import { MULTI_AGENT_HARNESSES, type AgentId, type HarnessId } from '@shared/thread'
 import { AgentMark, AgentTile } from '@renderer/components/agents/agent-mark'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -133,6 +138,7 @@ import { AntigravityLoginDialog } from './antigravity-login-dialog'
 import { consumePendingAgyLogin, requestAgyLoginDialog } from './antigravity-login-state'
 import { AutoCompactRows } from './auto-compact-rows'
 import { AgentCapabilitiesGroup } from './agent-capabilities'
+import { AgentProxyRow } from './agent-proxy-row'
 import { ClaudeSettingsRows } from './claude-settings-rows'
 import { CodebuddySettingsRows } from './codebuddy-settings-rows'
 import { FavoriteModelsGroup } from './favorite-models'
@@ -391,11 +397,16 @@ function AddAgentDialog({
   const [site, setSite] = useState<CodebuddySite>('international')
   const [key, setKey] = useState<KeyValue>({ key: '' })
   const [agyConfigMode, setAgyConfigMode] = useState<AgyConfigMode>('isolated')
+  const [proxyMode, setProxyMode] = useState<AgentProxyMode>('follow')
+  const [proxyUrl, setProxyUrl] = useState('')
+  const [proxyNoProxy, setProxyNoProxy] = useState('')
+  const [proxyTouched, setProxyTouched] = useState(false)
   const [folderProbe, setFolderProbe] = useState<AgyFolderProbe | null>(null)
   const [probingFolder, setProbingFolder] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const folderProbeSeq = useRef(0)
+  const globalProxy = useSettingsStore((s) => s.settings.proxy ?? DEFAULT_SETTINGS.proxy)
   const chosen = harnesses.find((h) => h.harnessId === harness) ?? harnesses[0]
   const canUseDefault = chosen?.registered === false
   const multiple = !!chosen && MULTI_AGENT_HARNESSES.includes(chosen.harnessId)
@@ -412,6 +423,14 @@ function AddAgentDialog({
   // A harness Kettu hands no key to, such as Google Antigravity, signs in on the agent's page.
   const takesKey = !!chosen?.apiKey
   const loginMode: Login = keyOnly ? 'api-key' : takesKey ? login : 'terminal'
+  const trimmedProxyUrl = proxyUrl.trim()
+  const proxyUrlIssue = proxyMode === 'custom' ? checkCustomProxyUrl(trimmedProxyUrl) : null
+  const shownProxyIssue =
+    proxyUrlIssue === 'socks-credentials'
+      ? 'socks-credentials'
+      : proxyTouched
+        ? proxyUrlIssue
+        : null
   const valid =
     !!chosen &&
     !agyTooOld &&
@@ -419,7 +438,8 @@ function AddAgentDialog({
     !tooLong &&
     (useDefault || multiple) &&
     (selectedFolder !== 'existing' || picked !== null) &&
-    (useDefault || loginMode === 'terminal' || key.key.trim().length > 0)
+    (useDefault || loginMode === 'terminal' || key.key.trim().length > 0) &&
+    (proxyMode !== 'custom' || proxyUrlIssue === null)
 
   const runFolderProbe = (folderPath: string): void => {
     const seq = ++folderProbeSeq.current
@@ -448,6 +468,10 @@ function AddAgentDialog({
     setSite('international')
     setKey({ key: '' })
     setAgyConfigMode('isolated')
+    setProxyMode('follow')
+    setProxyUrl('')
+    setProxyNoProxy('')
+    setProxyTouched(false)
     setFolderProbe(null)
     setProbingFolder(false)
     setError(null)
@@ -473,6 +497,12 @@ function AddAgentDialog({
     setBusy(true)
     setError(null)
     try {
+      const agentProxy: AgentProxySettings | null =
+        proxyMode === 'direct'
+          ? { mode: 'direct' }
+          : proxyMode === 'custom'
+            ? { mode: 'custom', url: trimmedProxyUrl, noProxy: proxyNoProxy.trim() }
+            : null
       const id = useDefault
         ? chosen.harnessId
         : await api.settings.addAgent(
@@ -484,9 +514,17 @@ function AddAgentDialog({
       if (useDefault) {
         await useSettingsStore.getState().update({
           agents: { [chosen.harnessId]: { enabled: true, hidden: false } },
+          ...(agentProxy ? { agentProxies: { [chosen.harnessId]: agentProxy } } : {}),
         })
-      } else if (colorTouched) {
-        await api.settings.setAgentColor(id, pickedColor).catch(() => {})
+      } else {
+        if (agentProxy) {
+          await useSettingsStore.getState().update({
+            agentProxies: { [id]: agentProxy },
+          })
+        }
+        if (colorTouched) {
+          await api.settings.setAgentColor(id, pickedColor).catch(() => {})
+        }
       }
       await listed(useAgentsStore, id)
       if (keyOnly) {
@@ -931,6 +969,75 @@ function AddAgentDialog({
                     }
                   />
                 </RadioGroup>
+              </SettingsField>
+            )}
+
+            {!agyTooOld && (
+              <SettingsField
+                label={t('agents.proxy.name')}
+                hint={
+                  shownProxyIssue ? (
+                    <span className="kettu-sd__error">
+                      {t(
+                        shownProxyIssue === 'socks-credentials'
+                          ? 'agents.proxy.socksCredentials'
+                          : 'agents.proxy.invalid',
+                      )}
+                    </span>
+                  ) : proxyMode === 'follow' ? (
+                    globalProxy.mode === 'custom' ? (
+                      t('agents.proxy.addFollowCustomHint', {
+                        url: redactProxyCredentials(globalProxy.url),
+                      })
+                    ) : (
+                      t('agents.proxy.addFollowEnvironmentHint')
+                    )
+                  ) : proxyMode === 'direct' ? (
+                    t('agents.proxy.addDirectHint')
+                  ) : (
+                    t('agents.proxy.addCustomHint')
+                  )
+                }
+              >
+                <div className="kettu-sd__stack">
+                  <Segmented<AgentProxyMode>
+                    label={t('agents.proxy.name')}
+                    value={proxyMode}
+                    options={[
+                      { value: 'follow', label: t('agents.proxy.follow') },
+                      { value: 'direct', label: t('agents.proxy.direct') },
+                      { value: 'custom', label: t('agents.proxy.custom') },
+                    ]}
+                    onChange={(next) => {
+                      setProxyMode(next)
+                      setProxyTouched(false)
+                    }}
+                  />
+                  {proxyMode === 'custom' && (
+                    <>
+                      <input
+                        value={proxyUrl}
+                        autoComplete="off"
+                        spellCheck={false}
+                        aria-label={t('agents.proxy.url')}
+                        aria-invalid={shownProxyIssue !== null || undefined}
+                        placeholder="http://proxy.example.com:8080"
+                        className={DIALOG_MONO_FIELD}
+                        onChange={(event) => setProxyUrl(event.target.value)}
+                        onBlur={() => setProxyTouched(true)}
+                      />
+                      <input
+                        value={proxyNoProxy}
+                        autoComplete="off"
+                        spellCheck={false}
+                        aria-label={t('agents.proxy.noProxyFor')}
+                        placeholder="localhost, 127.0.0.1, .internal"
+                        className={DIALOG_MONO_FIELD}
+                        onChange={(event) => setProxyNoProxy(event.target.value)}
+                      />
+                    </>
+                  )}
+                </div>
               </SettingsField>
             )}
 
@@ -1778,6 +1885,7 @@ function ConfigurationGroup({ status }: { status: AgentStatus }) {
         {takesStartMode(status.id) && (
           <StartModeRow key={`start-mode-${status.id}`} status={status} />
         )}
+        <AgentProxyRow key={`proxy-${status.id}`} status={status} />
         {takesAutoCompact(status.id) && (
           <AutoCompactRows key={`auto-compact-${status.id}`} status={status} />
         )}

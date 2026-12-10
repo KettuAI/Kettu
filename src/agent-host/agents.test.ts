@@ -2,11 +2,15 @@
 
 import { chmod, writeFile } from 'node:fs/promises'
 import path from 'node:path'
+import { PassThrough } from 'node:stream'
 import { describe, expect, it } from 'vitest'
 import type { AgentStatus } from '@shared/agent-host'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
-import type { ConfigOption } from '@shared/thread'
+import type { AgentId, ConfigOption } from '@shared/thread'
 import { AgentManager } from './agents'
+import type { ExitInfo, SpawnedAgent } from './agent-process'
+import type { AgentConnection, AgentInit } from './connection'
+import type { Env } from './find-command'
 import { setLocale } from './i18n'
 import { KIMI } from './agents/kimi'
 import { MINIMAX } from './agents/minimax'
@@ -424,6 +428,216 @@ describe('AgentManager 能力缓存防闪烁与跨目录降级持久化 (#4778)'
       expect(agents.restoreConfig('minimax', legacyOmpConfig)).toEqual(legacyOmpConfig)
     } finally {
       setLocale('en')
+      await agents.stopAll()
+    }
+  })
+})
+
+describe('AgentManager per-agent proxy lifecycle (#3108)', () => {
+  it('launches agents with per-agent proxy env, recycles idle processes, and defers busy ones', async () => {
+    const root = await tempFolder('kettu-agents-proxy-')
+    const program = path.join(root, process.platform === 'win32' ? 'agent.cmd' : 'agent')
+    await writeFile(program, '')
+    await chmod(program, 0o755)
+    const platform = process.platform === 'win32' ? 'win32' : process.platform
+    const nodeRuntime = { command: process.execPath, env: {} }
+
+    const env = new EnvironmentService({
+      platform,
+      nodeRuntime,
+      baseEnv: {
+        PATH: '',
+        HOME: root,
+        HTTP_PROXY: 'http://shell-proxy:8080',
+        HTTPS_PROXY: 'http://shell-proxy:8080',
+      },
+      resolve: async ({ baseEnv }) => ({
+        env: baseEnv,
+        source: 'inherited',
+        shell: null,
+        durationMs: 0,
+        warning: null,
+      }),
+      probe: async () => ({ nodeVersion: null, npmPath: null, nodePath: null }),
+    })
+
+    let currentSettings = makeSettings({
+      agents: {
+        omp: { enabled: true },
+        minimax: { enabled: true },
+      },
+      proxy: { mode: 'custom', url: 'http://global:7890', noProxy: '.global' },
+      agentProxies: {
+        omp: { mode: 'custom', url: 'http://omp-proxy:9001', noProxy: '.omp' },
+        minimax: { mode: 'direct' },
+      },
+    })
+    env.setProxy(currentSettings.proxy)
+    env.setAgentProxies(currentSettings.agentProxies ?? {})
+
+    const launches: Array<{ agentId: AgentId; env: Env; stopped: boolean }> = []
+    const agents = new AgentManager({
+      catalog: [OMP, MINIMAX],
+      platform,
+      nodeRuntime,
+      appVersion: '0.0.0-test',
+      env,
+      diagnostics: new Diagnostics(),
+      launcher: {
+        launch: (def, _spec, launchEnv) => {
+          let resolveExit!: (info: ExitInfo) => void
+          const exited = new Promise<ExitInfo>((resolve) => {
+            resolveExit = resolve
+          })
+          const record = { agentId: def.id, env: launchEnv, stopped: false }
+          launches.push(record)
+          const spawned: SpawnedAgent = {
+            pid: 1000 + launches.length,
+            startedAt: Date.now(),
+            exited,
+            get hasExited() {
+              return record.stopped
+            },
+            stop: async () => {
+              record.stopped = true
+              const info: ExitInfo = { code: 0, signal: null }
+              resolveExit(info)
+              return info
+            },
+            kill: async () => {
+              record.stopped = true
+              resolveExit({ code: 0, signal: 'SIGKILL' })
+            },
+            transport: {
+              kind: 'stdio',
+              stdin: new PassThrough(),
+              stdout: new PassThrough(),
+            },
+            child: {} as SpawnedAgent['child'],
+          }
+          return spawned
+        },
+      },
+      drivers: {
+        acp: {
+          kind: 'process',
+          connect: () =>
+            ({
+              initialize: async (): Promise<AgentInit> => ({
+                name: 'fake',
+                version: '1.0.0',
+                authMethods: [],
+                raw: {},
+                capabilities: {
+                  loadSession: true,
+                  listSessions: false,
+                  resumeSession: true,
+                  closeSession: false,
+                  deleteSession: false,
+                  forkSession: false,
+                  forkAtMessage: false,
+                  ownTitles: null,
+                  logout: false,
+                  steering: false,
+                  mcpHttp: false,
+                  mcpSse: false,
+                  mcpStdio: false,
+                  prompt: { image: false, audio: false, embeddedContext: false },
+                },
+              }),
+              close: () => {},
+            }) as unknown as AgentConnection,
+        },
+      },
+      settings: () => currentSettings,
+      reportsDir: path.join(root, 'reports'),
+      adaptersDir: root,
+      detect: async () => availableBinaryDetection(program),
+      probeCli: async () => ({ version: '1.0.0' }),
+      status: () => {},
+      processes: () => {},
+      authCommands: () => {},
+    })
+
+    let liveCounts: Partial<Record<AgentId, number>> = {}
+    let busyCounts: Partial<Record<AgentId, number>> = {}
+    agents.hooks = {
+      liveSessions: (id) => liveCounts[id] ?? 0,
+      busySessions: (id) => busyCounts[id] ?? 0,
+      agentExited: () => {},
+      signedIn: () => {},
+      accountChanged: (id) => {
+        if ((busyCounts[id] ?? 0) === 0) liveCounts[id] = 0
+      },
+      optionsKnown: () => true,
+      optionsSeen: () => {},
+      configChanged: () => {},
+    }
+
+    try {
+      await agents.detectAll()
+
+      // 1. Both agents launch with their own per-agent proxy env, isolated from global proxy.
+      await agents.ensureReady('omp')
+      await agents.ensureReady('minimax')
+      expect(launches).toHaveLength(2)
+      expect(launches[0]!.env.HTTPS_PROXY).toBe('http://omp-proxy:9001')
+      expect(launches[0]!.env.NO_PROXY).toBe('.omp,localhost,127.0.0.1,::1')
+      expect(launches[1]!.env.HTTPS_PROXY).toBeUndefined()
+      expect(launches[1]!.env.HTTP_PROXY).toBeUndefined()
+      expect(launches[1]!.env.NO_PROXY).toBeUndefined()
+
+      // 2. Changing omp's proxy while omp is idle stops omp's process immediately, leaving minimax running.
+      const prev1 = currentSettings
+      currentSettings = {
+        ...currentSettings,
+        agentProxies: {
+          ...currentSettings.agentProxies,
+          omp: { mode: 'custom', url: 'socks5://127.0.0.1:1080', noProxy: '' },
+        },
+      }
+      env.setAgentProxies(currentSettings.agentProxies ?? {})
+      await agents.settingsChanged(prev1, currentSettings)
+      expect(launches[0]!.stopped).toBe(true)
+      expect(launches[1]!.stopped).toBe(false)
+
+      // Next start of omp picks up the new SOCKS5 proxy.
+      await agents.ensureReady('omp')
+      expect(launches).toHaveLength(3)
+      expect(launches[2]!.env.ALL_PROXY).toBe('socks5://127.0.0.1:1080')
+      expect(launches[2]!.env.NO_PROXY).toBe('localhost,127.0.0.1,::1')
+
+      // 3. Changing minimax's proxy while minimax has a busy turn defers stop until idle.
+      liveCounts = { minimax: 1 }
+      busyCounts = { minimax: 1 }
+      const prev2 = currentSettings
+      currentSettings = {
+        ...currentSettings,
+        agentProxies: {
+          ...currentSettings.agentProxies,
+          minimax: { mode: 'follow' },
+        },
+      }
+      env.setAgentProxies(currentSettings.agentProxies ?? {})
+      await agents.settingsChanged(prev2, currentSettings)
+      // Must NOT interrupt the running turn.
+      expect(launches[1]!.stopped).toBe(false)
+
+      // Once the turn finishes (busy drops to 0), sessionActivityChanged flushes the pending restart.
+      busyCounts = { minimax: 0 }
+      agents.sessionActivityChanged('minimax')
+      // Wait a microtask/tick for the async pending flush to finish stopping.
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(launches[1]!.stopped).toBe(true)
+      // Unaffected omp stays running.
+      expect(launches[2]!.stopped).toBe(false)
+
+      // Next start of minimax inherits the global custom proxy.
+      await agents.ensureReady('minimax')
+      expect(launches).toHaveLength(4)
+      expect(launches[3]!.env.HTTPS_PROXY).toBe('http://global:7890')
+      expect(launches[3]!.env.NO_PROXY).toBe('.global,localhost,127.0.0.1,::1')
+    } finally {
       await agents.stopAll()
     }
   })

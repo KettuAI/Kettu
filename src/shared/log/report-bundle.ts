@@ -63,6 +63,13 @@ function count(value: unknown): unknown {
   return isObject(value) ? { count: Object.keys(value).length } : value
 }
 
+function redactProxyObject(value: unknown): unknown {
+  if (!isObject(value) || typeof value['url'] !== 'string') return value
+  const url = URL.parse(value['url'])
+  const credentials = url && (url.username || url.password) ? '<redacted>@' : ''
+  return { ...value, url: url ? `${url.protocol}//${credentials}${url.host}` : SET }
+}
+
 /**
  * Settings without what says who the user is or what they visit: the sites links open in, this
  * computer's name and own addresses, the own relay's address, the agents' given names and a
@@ -71,9 +78,12 @@ function count(value: unknown): unknown {
  */
 export function settingsForReport(settings: SettingsFile | Record<string, unknown>): unknown {
   const copy = structuredClone(settings) as Record<string, unknown>
-  const { thread, agents, addedAgents, proxy, remote } = copy
+  const { thread, browser, agents, addedAgents, proxy, agentProxies, remote } = copy
   if (isObject(thread) && 'alwaysOpenIn' in thread) {
     copy['thread'] = { ...thread, alwaysOpenIn: count(thread['alwaysOpenIn']) }
+  }
+  if (isObject(browser) && 'proxy' in browser) {
+    copy['browser'] = { ...browser, proxy: redactProxyObject(browser['proxy']) }
   }
   if (isObject(agents)) {
     const nextAgents: Record<string, unknown> = {}
@@ -89,9 +99,14 @@ export function settingsForReport(settings: SettingsFile | Record<string, unknow
     )
   }
   if (isObject(proxy) && typeof proxy['url'] === 'string') {
-    const url = URL.parse(proxy['url'])
-    const credentials = url && (url.username || url.password) ? '<redacted>@' : ''
-    copy['proxy'] = { ...proxy, url: url ? `${url.protocol}//${credentials}${url.host}` : SET }
+    copy['proxy'] = redactProxyObject(proxy)
+  }
+  if (isObject(agentProxies)) {
+    const nextAgentProxies: Record<string, unknown> = {}
+    for (const [id, entry] of Object.entries(agentProxies)) {
+      nextAgentProxies[id] = redactProxyObject(entry)
+    }
+    copy['agentProxies'] = nextAgentProxies
   }
   if (isObject(remote)) {
     const next = { ...remote }

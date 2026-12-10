@@ -1516,6 +1516,28 @@
       "unoffered": "{{mode}}（已不再提供）",
       "readFailed": "读取这个智能体的模式失败。"
     },
+    "proxy": {
+      "name": "代理",
+      "description": "仅作用于这个智能体，不影响 Kettu、其他智能体、npx 和更新。",
+      "catalogDescription": "单独设置这个智能体的代理，不影响 Kettu、其他智能体、npx 与更新。可设为 \"follow\"（跟随全局）、\"direct\"（不使用代理）或自定义代理 URL（如 http://proxy.example.com:8080）。",
+      "keywords": "代理 网络 智能体 直连 绕过 proxy http https socks5 network direct bypass",
+      "follow": "跟随全局",
+      "direct": "不使用代理",
+      "custom": "自定义",
+      "url": "URL",
+      "noProxyFor": "不使用代理的地址",
+      "invalid": "请输入 URL，例如 http://proxy.example.com:8080",
+      "socksCredentials": "不支持带用户名密码的 SOCKS 代理。请改用 HTTP/HTTPS 代理、「跟随全局」/「不使用代理」，或本地无认证 SOCKS 桥接。",
+      "draftNote": "填入有效代理 URL 后保存，在该智能体下次启动时生效。",
+      "customActiveNote": "仅作用于这个智能体，在下次启动时生效；本机回环地址始终保持直连。",
+      "directNote": "这个智能体将始终直连网络，忽略全局代理与环境变量代理，在下次启动时生效。",
+      "followGlobalCustomNote": "当前跟随全局自定义代理（{{url}}）。<link>查看全局代理</link>",
+      "followEnvironmentNote": "当前跟随全局代理（环境变量与系统代理）。<link>查看全局代理</link>",
+      "addFollowCustomHint": "跟随「高级 › 代理」（{{url}}）。",
+      "addFollowEnvironmentHint": "跟随「高级 › 代理」（环境变量与系统代理）。",
+      "addDirectHint": "直连网络，忽略全局代理与环境变量代理。",
+      "addCustomHint": "仅作用于这个智能体，本机回环地址始终保持直连。"
+    },
     "claudeSettings": {
       "auto": "Auto",
       "compact": {
@@ -3921,6 +3943,7 @@
       "discoverable": "登录同一个 Kettu 账号的设备将能找到这台电脑并请求添加。",
       "relay": "会改变设备从别的网络经哪个中继连到这台电脑。",
       "proxy": "智能体、npx 和更新都会经过这个代理。",
+      "agentProxy": "这个智能体的网络请求会按此代理策略路由。",
       "browserProxy": "Kettu 内置浏览器的网络请求会按此代理策略路由。",
       "source": "会改变 Kettu 下载更新的来源。",
       "startedLimits": "智能体将能开更多会话，也会多用你的套餐。"

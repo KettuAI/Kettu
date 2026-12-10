@@ -97,6 +97,7 @@ export const HOST_SETTING_KEYS = {
   addedAgents: 'all',
   disabledAgents: 'all',
   proxy: 'all',
+  agentProxies: 'all',
   terminal: ['shellPath'],
   git: 'all',
   mcp: 'all',
@@ -175,6 +176,8 @@ export interface HostSettingsPart {
   addedAgents: SettingsFile['addedAgents']
   disabledAgents: SettingsFile['disabledAgents']
   proxy: SettingsFile['proxy']
+  /** Per-agent proxy overrides; absent from older hosts, which follow global. */
+  agentProxies?: SettingsFile['agentProxies']
   terminal: Pick<SettingsFile['terminal'], 'shellPath'>
   git: SettingsFile['git']
   mcp: SettingsFile['mcp']
