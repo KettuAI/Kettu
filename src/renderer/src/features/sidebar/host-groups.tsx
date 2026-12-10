@@ -161,12 +161,12 @@ export function HostHeading({
         if (event.key === 'ArrowRight' && !open) onToggle()
         else if (event.key === 'ArrowLeft' && open) onToggle()
       }}
-      className="ui-as-side__label kettu-host-label kettu-side-label"
+      className="ui-as-side__label kettu-host-label kettu-host-label--computer kettu-side-label"
     >
-      <HostIcon platform={platform} className="size-[13px] shrink-0" />
+      <HostIcon platform={platform} className="size-[13.5px] shrink-0" />
       <span className="kettu-host-label__name">{name}</span>
       <span className="kettu-side-label__arrow" aria-hidden>
-        <Glyph icon={ArrowRight01Icon} size={12} />
+        <Glyph icon={ArrowRight01Icon} size={11.5} />
       </span>
       <span className="min-w-2 flex-1" />
       {state}

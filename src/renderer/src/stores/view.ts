@@ -2130,12 +2130,12 @@ export function cycleBotDensity(): void {
   })
 }
 
-/** 生成指定主机侧边栏 Bot 分区在 `collapsedProjects` 中的持久化折叠键。 */
+/** Generates the `collapsedProjects` persistence key for a host's Bots section. */
 export function botsGroupKey(hostId: string | null): string {
   return `bots:${hostId ?? THIS_COMPUTER}`
 }
 
-/** 判断指定主机的侧边栏 Bot 分区当前是否处于展开状态（默认展开）。 */
+/** Whether a host's sidebar Bots section is currently expanded (expanded by default). */
 export function isBotsGroupOpen(
   collapsedProjects: Readonly<Record<string, true>>,
   hostId: string | null,
@@ -2143,9 +2143,33 @@ export function isBotsGroupOpen(
   return !collapsedProjects[botsGroupKey(hostId)]
 }
 
-/** 切换指定主机侧边栏 Bot 分区的展开/收起状态，并复用 `collapsedProjects` 自动持久化。 */
+/** Toggles a host's sidebar Bots section and persists it in `collapsedProjects`. */
 export function toggleBotsGroup(hostId: string | null): void {
   const key = botsGroupKey(hostId)
+  useViewStore.setState((s) => {
+    const collapsedProjects = { ...s.collapsedProjects }
+    if (collapsedProjects[key]) delete collapsedProjects[key]
+    else collapsedProjects[key] = true
+    return { collapsedProjects }
+  })
+}
+
+/** Generates the `collapsedProjects` persistence key for a host's nested Projects subsection. */
+export function projectsGroupKey(hostId: string | null): string {
+  return `projects:${hostId ?? THIS_COMPUTER}`
+}
+
+/** Whether a host's nested Projects subsection is currently expanded (expanded by default). */
+export function isProjectsGroupOpen(
+  collapsedProjects: Readonly<Record<string, true>>,
+  hostId: string | null,
+): boolean {
+  return !collapsedProjects[projectsGroupKey(hostId)]
+}
+
+/** Toggles a host's nested Projects subsection and persists it in `collapsedProjects`. */
+export function toggleProjectsGroup(hostId: string | null): void {
+  const key = projectsGroupKey(hostId)
   useViewStore.setState((s) => {
     const collapsedProjects = { ...s.collapsedProjects }
     if (collapsedProjects[key]) delete collapsedProjects[key]
