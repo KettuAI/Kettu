@@ -408,6 +408,7 @@ function PlanCard({ card, named, now }: { card: UsageCard; named: boolean; now: 
     }`
   // 统一规划单卡内各窗口与底栏的重置时间归宿，确保同一窗口倒计时整卡只展示一次。
   const resetPlan = planCardResetPlan(card.rings, now)
+  const hasInlineReset = resetPlan.windows.some((slot) => slot.resetPlacement === 'inline-wide')
   const footerReset = resetPlan.footerReset
   const next = footerReset.kind === 'compact-next' ? footerReset.ring.limit : null
   const nextText =
@@ -492,6 +493,7 @@ function PlanCard({ card, named, now }: { card: UsageCard; named: boolean; now: 
           <div
             className="k-u-plan__lines"
             data-two={card.rings.length <= PLAN_CARD_DETAIL_WINDOW_LIMIT || undefined}
+            data-inline-reset={hasInlineReset || undefined}
           >
             {resetPlan.windows.map((slot) => (
               <WindowLine key={slot.ring.limit.window} slot={slot} now={now} />

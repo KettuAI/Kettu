@@ -728,6 +728,12 @@
   color: var(--faint);
 }
 @container (min-width: 400px) {
+  /* Keep every window row's percentage vertically aligned when any row shows an inline reset,
+     reserving the 140px reset slot on rows with an exhaustion warning or no resetsAt. */
+  .k-u-plan__lines[data-inline-reset] .k-u-plan__line {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto 140px;
+  }
   .k-u-plan__line small {
     display: block;
   }

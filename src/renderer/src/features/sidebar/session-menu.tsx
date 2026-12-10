@@ -1428,8 +1428,9 @@ function DeleteSessionDialogInner({
         <AlertDialogFooter className="pt-1">
           {canArchive && (
             <Button
-              variant="ghost"
-              className="mr-auto text-secondary"
+              variant="outline"
+              size="dialog"
+              className="sm:mr-auto"
               onClick={() => {
                 onOpenChange(false)
                 clearSelection()
