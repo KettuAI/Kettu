@@ -83,23 +83,27 @@ function useProjectHostVersion(hostId: string | null): string | null {
 export function ProjectMenuItems({
   project,
   away,
+  finishedCount = 0,
   onEdit,
   onPin,
   onAssignGroup,
   onNewGroupForProject,
   onSortChange,
   onImport,
+  onArchiveFinished,
   onArchive,
   onRemove,
 }: {
   project: Project
   away: boolean
+  finishedCount?: number
   onEdit: () => void
   onPin: (pinned: boolean) => Promise<void>
   onAssignGroup?: (groupId: string | null) => void
   onNewGroupForProject?: () => void
   onSortChange?: (sort: SessionSortMode) => void
   onImport: () => void
+  onArchiveFinished?: () => void
   onArchive: () => void
   onRemove: () => void
 }) {
@@ -134,6 +138,7 @@ export function ProjectMenuItems({
     canPin: project.pinnedAt !== undefined,
     canGroup,
     canSort: Boolean(onSortChange) && canSortProjectSessions(project),
+    finishedCount: onArchiveFinished ? finishedCount : 0,
     canArchive: canArchiveProject(project),
     gone,
     away,
@@ -225,6 +230,13 @@ export function ProjectMenuItems({
             {t('project.menu.worktreeSettings')}
           </DropdownMenuItem>
         )
+      case 'archiveFinished':
+        return (
+          <DropdownMenuItem key={item} disabled={disabled} onClick={onArchiveFinished}>
+            <MenuGlyph icon={Archive01Icon} />
+            {t('project.menu.archiveFinished', { count: finishedCount })}
+          </DropdownMenuItem>
+        )
       case 'showArchived':
         return (
           <DropdownMenuItem
@@ -274,17 +286,21 @@ export function NoProjectMenuItems({
   pinned,
   sortMode,
   canSort = false,
+  finishedCount = 0,
   away,
   onPin,
   onSortChange,
+  onArchiveFinished,
 }: {
   hostId: string | null
   pinned: boolean | undefined
   sortMode?: SessionSortMode
   canSort?: boolean
+  finishedCount?: number
   away: boolean
   onPin: (pinned: boolean) => Promise<void>
   onSortChange?: (sort: SessionSortMode) => void
+  onArchiveFinished?: () => void
 }) {
   const { t } = useTranslation('sidebar')
   const newSessionShortcut = useFormattedShortcut('newSession')
@@ -292,6 +308,7 @@ export function NoProjectMenuItems({
     local: hostId === null,
     canPin: pinned !== undefined,
     canSort: Boolean(onSortChange) && canSort,
+    finishedCount: onArchiveFinished ? finishedCount : 0,
     away,
   })
 
@@ -325,6 +342,13 @@ export function NoProjectMenuItems({
             disabled={disabled}
             onChange={(next) => onSortChange?.(next)}
           />
+        )
+      case 'archiveFinished':
+        return (
+          <DropdownMenuItem key={item} disabled={disabled} onClick={onArchiveFinished}>
+            <MenuGlyph icon={Archive01Icon} />
+            {t('project.menu.archiveFinished', { count: finishedCount })}
+          </DropdownMenuItem>
         )
       case 'showArchived':
         return (

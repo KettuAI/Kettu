@@ -133,11 +133,14 @@
       "sortBy": "排序方式",
       "openInTerminal": "在终端中打开",
       "showIn": "在{{name}}中显示",
+      "archiveFinished": "归档已完成会话（{{count}}）",
       "showArchived": "显示已归档",
       "worktreeSettings": "工作树设置…",
       "archive": "归档项目…",
       "remove": "移除项目…"
     },
+    "archivedFinished": "已归档 {{count}} 个已完成会话",
+    "archivedFinishedUndo": "撤销",
     "edit": {
       "title": "编辑项目",
       "nameLabel": "显示名称",

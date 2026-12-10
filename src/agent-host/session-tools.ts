@@ -32,6 +32,11 @@ import type {
   RemoteToolUnarchiveResult,
 } from '@shared/host-dispatch'
 import type { Platform } from '@shared/platform'
+import {
+  autoArchiveRefusalMessage,
+  checkAutoArchivePolicy,
+  type AutoArchiveSettings,
+} from '@shared/session-auto-archive'
 import { DEFAULT_UNARCHIVED_CHILD_LIMIT, type StartedSessionLimits } from '@shared/started-sessions'
 import {
   isAgentId,
@@ -167,6 +172,10 @@ export interface SessionToolsDeps {
   archiveAfterTurn(sessionId: string, agentName: string): void
   /** Archives a session, not working, at once; its waiting reports go too. */
   archiveNow(sessionId: string, agentName: string): Promise<void>
+  /** Whether the session (or any descendant) is currently open in a client view. */
+  isShowing?(sessionId: string): boolean
+  /** User auto-archive preferences from Settings › Conversation. */
+  autoArchiveSettings?(): AutoArchiveSettings
   /** Restores an archived session back to the active session list (idempotent when unarchived). */
   unarchive(sessionId: string): Promise<void>
   /** 受控清除目标会话的未读标记（仅清未读，不清除待审批或错误状态）。 */
@@ -2754,6 +2763,10 @@ export class SessionTools {
       if (botId) {
         const { session } = await this.inspectForBot(remoteHost, targetId, caller)
         await this.guardBot(caller, botId, session, remoteHost, 'manage')
+        const remotePolicy = this.checkAutoArchiveAllowed(session, false)
+        if (!remotePolicy.allowed) {
+          throw notAllowed(autoArchiveRefusalMessage(remotePolicy.reason, titleOf(session)))
+        }
       }
       try {
         await this.deps.dispatcher!.archiveRemoteSession(
@@ -2774,6 +2787,13 @@ export class SessionTools {
     const session = this.localTarget(caller, id(o))
     this.ensureExternalOwnership(caller, session, 'archive')
     if (session.id === caller.sessionId) {
+      const policy = this.checkAutoArchiveAllowed(
+        session,
+        this.deps.isShowing?.(session.id) ?? false,
+      )
+      if (!policy.allowed) {
+        throw notAllowed(autoArchiveRefusalMessage(policy.reason, titleOf(session)))
+      }
       const running = workNames(this.deps.work(session.id), session.id, true)
       if (running.length > 0) throw stillRunningHere(running)
       this.deps.archiveAfterTurn(session.id, agentName)
@@ -2789,20 +2809,47 @@ export class SessionTools {
     if (isAncestorOf(caller.sessionId, session.id, (sid) => this.deps.info(sid))) {
       throw notAllowed('You cannot archive an ancestor session.')
     }
+    const policy = this.checkAutoArchiveAllowed(session, this.deps.isShowing?.(session.id) ?? false)
+    if (!policy.allowed) {
+      throw notAllowed(autoArchiveRefusalMessage(policy.reason, titleOf(session)))
+    }
     const running = workNames(this.deps.work(session.id), session.id, false)
     if (running.length > 0) throw stillRunning(session, running)
     if (WORKING.has(session.status)) throw busy(session)
-    await this.deps.archiveNow(session.id, agentName)
+    try {
+      await this.deps.archiveNow(session.id, agentName)
+    } catch (error) {
+      mapHostError(error)
+    }
     return result(`Archived "${titleOf(session)}" (id: ${session.id}).`, {
       id: session.id,
       archived: 'now',
     })
   }
 
+  /** Evaluates auto-archive policy for `archive_session`; omitted settings stay permissive in isolated unit tests. */
+  private checkAutoArchiveAllowed(session: ToolSession, inView: boolean) {
+    const settings: AutoArchiveSettings = this.deps.autoArchiveSettings?.() ?? {
+      finishedSessions: true,
+      finishedBotWork: true,
+    }
+    return checkAutoArchivePolicy({
+      origin: session.origin,
+      parentId: session.parentId,
+      startedBy: session.startedBy,
+      inView,
+      settings,
+    })
+  }
+
   /** 返回指定发起会话下属的本地非 subagent 子会话列表，用于未归档子会话数上限校验。 */
   private localStartedChildren(starterId: string): ToolSession[] {
+    const keepFinishedBotWork = this.deps.autoArchiveSettings?.().finishedBotWork === false
     return (this.deps.started?.(starterId) ?? []).filter(
-      (item) => item.startedBy === starterId && item.origin !== 'subagent',
+      (item) =>
+        item.startedBy === starterId &&
+        item.origin !== 'subagent' &&
+        !(keepFinishedBotWork && item.origin === 'bot_work' && !WORKING.has(item.status)),
     )
   }
 
@@ -3116,9 +3163,7 @@ export class SessionTools {
     }
 
     // 校验同时工作数与单父会话未归档子会话数上限。
-    const localStarted = this.deps
-      .started(ownerId)
-      .filter((session) => session.startedBy === ownerId && session.origin !== 'subagent')
+    const localStarted = this.localStartedChildren(ownerId)
     const candidates: StartCandidate[] = [
       ...localStarted,
       ...(this.deps.dispatcher?.remoteStartedCandidates(ownerId) ?? []),

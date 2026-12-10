@@ -139,11 +139,15 @@
       "sortBy": "Sort by",
       "openInTerminal": "Open in terminal",
       "showIn": "Show in {{name}}",
+      "archiveFinished": "Archive finished sessions ({{count}})",
       "showArchived": "Show archived",
       "worktreeSettings": "Worktree settings…",
       "archive": "Archive project…",
       "remove": "Remove project…"
     },
+    "archivedFinished_one": "Archived {{count}} finished session",
+    "archivedFinished_other": "Archived {{count}} finished sessions",
+    "archivedFinishedUndo": "Undo",
     "edit": {
       "title": "Edit project",
       "nameLabel": "Display name",

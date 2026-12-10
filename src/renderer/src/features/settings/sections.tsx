@@ -239,6 +239,8 @@ export function GeneralSwitch({
     | 'localizeUpstreamTitles'
     | 'continueAfterLimit'
     | 'autoSwitchAccountOnLimit'
+    | 'autoArchiveFinishedSessions'
+    | 'autoArchiveFinishedBotWork'
     | 'promptSuggestions'
     | 'agentPasswords'
     | 'documentProjectFiles'

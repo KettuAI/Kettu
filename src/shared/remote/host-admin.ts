@@ -81,6 +81,8 @@ export const HOST_SETTING_KEYS = {
     'promptSuggestions',
     'continueAfterLimit',
     'autoSwitchAccountOnLimit',
+    'autoArchiveFinishedSessions',
+    'autoArchiveFinishedBotWork',
     'agentPasswords',
     'documentProjectFiles',
     'lightModel',
@@ -161,6 +163,10 @@ export interface HostSettingsPart {
     scratchRoot?: SettingsFile['general']['scratchRoot']
     /** 遇限额时自动切换至同 Harness 同模型就绪备用账号；旧版主机缺省时关闭。 */
     autoSwitchAccountOnLimit?: SettingsFile['general']['autoSwitchAccountOnLimit']
+    /** 允许智能体在完成后自动归档普通顶层会话；旧版主机缺省时关闭。 */
+    autoArchiveFinishedSessions?: SettingsFile['general']['autoArchiveFinishedSessions']
+    /** 允许自动归档已完成的 Bot 工作会话；旧版主机缺省时关闭。 */
+    autoArchiveFinishedBotWork?: SettingsFile['general']['autoArchiveFinishedBotWork']
   }
   /** 模型与智能体菜单中的思考强度控件样式；旧版主机缺省时回退为分段选择器。 */
   appearance?: Pick<SettingsFile['appearance'], 'effortControl'>

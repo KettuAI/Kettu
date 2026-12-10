@@ -24,6 +24,12 @@ import type {
   RemoteToolMarkReadResult,
 } from '@shared/host-dispatch'
 import type { PermissionRelay } from '@shared/plugin-channels'
+import {
+  autoArchiveRefusalMessage,
+  checkAutoArchivePolicy,
+  type AutoArchiveBlockReason,
+  type AutoArchiveSettings,
+} from '@shared/session-auto-archive'
 import { deriveSwarmBadgeSummary } from '@shared/swarm'
 import { createHash, randomUUID } from 'node:crypto'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
@@ -14132,6 +14138,48 @@ export class SessionManager {
     return [...ports]
   }
 
+  /** Whether this session or any descendant archived alongside it is currently open in view. */
+  isShowingSubtree(sessionId: string): boolean {
+    if (this.showing(sessionId).length > 0) return true
+    for (const child of this.descendants(sessionId)) {
+      if (this.showing(child.id).length > 0) return true
+    }
+    return false
+  }
+
+  /** User settings controlling agent/Bot auto-archiving (Settings › Conversation). */
+  private autoArchiveSettings(): AutoArchiveSettings {
+    const settings = this.deps.settings()
+    return {
+      finishedSessions: settings.autoArchiveFinishedSessions === true,
+      finishedBotWork: settings.autoArchiveFinishedBotWork === true,
+    }
+  }
+
+  /** Evaluates host-side auto-archive guardrails (in-view protection + user preferences). */
+  private checkAgentArchiveAllowed(
+    sessionId: string,
+    subSessions = true,
+  ): { allowed: true } | { allowed: false; reason: AutoArchiveBlockReason; title: string } {
+    const record = this.recordOf(sessionId)
+    const inView = subSessions
+      ? this.isShowingSubtree(sessionId)
+      : this.showing(sessionId).length > 0
+    const decision = checkAutoArchivePolicy({
+      origin: record.origin,
+      parentId: record.parentId ?? null,
+      startedBy: record.startedBy ?? null,
+      inView,
+      settings: this.autoArchiveSettings(),
+    })
+    if (decision.allowed) return decision
+    return {
+      allowed: false,
+      reason: decision.reason,
+      title: record.title ?? t('session.untitled'),
+    }
+  }
+
   /** The ports that watch or show the session now, each listed once. */
   audience(sessionId: string): string[] {
     return [...new Set([...(this.watchers.get(sessionId) ?? []), ...this.showing(sessionId)])]
@@ -24437,23 +24485,29 @@ export class SessionManager {
     const byAgent = live.archiveAfterTurn
     if (byAgent !== null) {
       live.archiveAfterTurn = null
-      // Nothing but this turn ran when the agent asked; what runs now, the turn started, and the
-      // archive would stop it unseen.
-      const left = this.workLeft(live)
-      // After the turn's own entries, so the notice and the close come once it has ended. A
-      // session being closed or deleted already is left as the user asked.
-      if (left && !live.closing) queueMicrotask(() => this.notArchivedNotice(live, byAgent, left))
-      else if (!live.closing) {
-        // The archive would cancel the next prompt's turn, so it waits for Resume, as after Stop.
-        this.pauseQueue(live)
-        queueMicrotask(() => {
-          void this.archiveByAgent(live.id, byAgent).catch((error: unknown) => {
-            this.deps.diagnostics.log(
-              'warn',
-              `Could not archive session ${live.id}: ${(error as Error).message}`,
-            )
+      // Never auto-archive a session the user is actively viewing or when auto-archive is off.
+      const policy = this.checkAgentArchiveAllowed(live.id, true)
+      if (!policy.allowed && !live.closing) {
+        queueMicrotask(() => this.notArchivedPolicyNotice(live, byAgent, policy.reason))
+      } else {
+        // Nothing but this turn ran when the agent asked; what runs now, the turn started, and the
+        // archive would stop it unseen.
+        const left = this.workLeft(live)
+        // After the turn's own entries, so the notice and the close come once it has ended. A
+        // session being closed or deleted already is left as the user asked.
+        if (left && !live.closing) queueMicrotask(() => this.notArchivedNotice(live, byAgent, left))
+        else if (!live.closing) {
+          // The archive would cancel the next prompt's turn, so it waits for Resume, as after Stop.
+          this.pauseQueue(live)
+          queueMicrotask(() => {
+            void this.archiveByAgent(live.id, byAgent).catch((error: unknown) => {
+              this.deps.diagnostics.log(
+                'warn',
+                `Could not archive session ${live.id}: ${(error as Error).message}`,
+              )
+            })
           })
-        })
+        }
       }
     }
     if (!stopReason) return null
@@ -30934,6 +30988,11 @@ export class SessionManager {
       live.archiveAfterTurn = byAgent
       return
     }
+    const policy = this.checkAgentArchiveAllowed(sessionId, true)
+    if (!policy.allowed) {
+      if (live && !live.closing) this.notArchivedPolicyNotice(live, byAgent, policy.reason)
+      return
+    }
     void this.archiveByAgent(sessionId, byAgent).catch((error: unknown) => {
       this.deps.diagnostics.log(
         'warn',
@@ -30945,6 +31004,13 @@ export class SessionManager {
   /** Archives a session at once, as the session menu's Archive does; a sub-session, on its own. */
   async archiveByAgent(sessionId: string, byAgent: string): Promise<void> {
     const record = this.recordOf(sessionId)
+    // Hard guardrail: never let an automated/agent archive yank a currently viewed session.
+    if (this.isShowingSubtree(sessionId)) {
+      throw new HostError(
+        'conflict',
+        autoArchiveRefusalMessage('in_view', record.title ?? t('session.untitled')),
+      )
+    }
     // A session that is not in memory gets its stored thread back, so the notice stays with it.
     if (!this.live.has(sessionId) && this.deps.threads) {
       const stored = await this.readHead(record).catch(() => null)
@@ -30952,6 +31018,15 @@ export class SessionManager {
     }
     this.archiveNotice(sessionId, byAgent)
     await this.archive(sessionId)
+  }
+
+  /** Tool/remote-initiated archive enforcing both in-view protection and auto-archive settings. */
+  async archiveFromTool(sessionId: string, subSessions = true): Promise<void> {
+    const policy = this.checkAgentArchiveAllowed(sessionId, subSessions)
+    if (!policy.allowed) {
+      throw new HostError('conflict', autoArchiveRefusalMessage(policy.reason, policy.title))
+    }
+    await this.archive(sessionId, subSessions)
   }
 
   /**
@@ -31047,6 +31122,31 @@ export class SessionManager {
           severity: 'info',
           title: t('notice.notArchivedByAgent.title', { agent: byAgent }),
           description: t('notice.notArchivedByAgent.description', { work }),
+          after: agentEntryBefore(live.thread),
+        },
+      },
+    ])
+  }
+
+  /** The archive an agent asked for did not happen because the user is viewing it or auto-archive is off. */
+  private notArchivedPolicyNotice(
+    live: Live,
+    byAgent: string,
+    reason: AutoArchiveBlockReason,
+  ): void {
+    if (this.live.get(live.id) !== live) return
+    this.emit(live, [
+      {
+        op: 'entry.add',
+        entry: {
+          kind: 'notice',
+          id: this.nextId(live),
+          severity: 'info',
+          title: t('notice.notArchivedByAgent.title', { agent: byAgent }),
+          description:
+            reason === 'in_view'
+              ? t('notice.notArchivedByAgent.inViewDescription')
+              : t('notice.notArchivedByAgent.disabledDescription'),
           after: agentEntryBefore(live.thread),
         },
       },

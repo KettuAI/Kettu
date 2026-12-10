@@ -3,7 +3,8 @@
 
 import { create } from 'zustand'
 import type { HostParams, SessionSummary } from '@shared/agent-host'
-import type { TaskStepSummary, TaskSummary, TaskView } from '@shared/workflow'
+import type { TaskSummary, TaskView } from '@shared/workflow'
+import { buildWorkflowStepRows, type WorkflowStepRow } from '@shared/workflow-step-rows'
 import { errorMessage, hostAt, learnTaskHost, taskHost } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
 import { useSessionsStore } from './sessions'
@@ -57,6 +58,24 @@ function sameTaskSummary(a: TaskSummary | undefined, b: TaskSummary): boolean {
       s1.sessionId !== s2.sessionId
     ) {
       return false
+    }
+    const r1 = s1.roundSessions
+    const r2 = s2.roundSessions
+    if ((r1?.length ?? 0) !== (r2?.length ?? 0)) return false
+    if (r1 && r2) {
+      for (let j = 0; j < r1.length; j++) {
+        const aRef = r1[j]!
+        const bRef = r2[j]!
+        if (
+          aRef.roundId !== bRef.roundId ||
+          aRef.n !== bRef.n ||
+          aRef.sessionId !== bRef.sessionId ||
+          aRef.agentId !== bRef.agentId ||
+          aRef.hostId !== bRef.hostId
+        ) {
+          return false
+        }
+      }
     }
   }
   for (let i = 0; i < a.agents.length; i++) {
@@ -200,17 +219,11 @@ export function needingTasks(summaries: Record<string, TaskSummary>): TaskSummar
 }
 
 /** A started step under its task's row: its session's id, or the step's own for a person's step. */
-export interface StepRow {
-  id: string
-  step: TaskStepSummary
-}
+export type StepRow = WorkflowStepRow
 
-/** The steps that started, in the order they started, as rows under their task. */
+/** The steps that started (including distinct historical round sessions), in order under their task. */
 export function startedSteps(task: TaskSummary): StepRow[] {
-  return task.steps
-    .filter((step) => step.rounds > 0 && step.startedAt !== null)
-    .sort((a, b) => (a.startedAt ?? 0) - (b.startedAt ?? 0))
-    .map((step) => ({ id: step.sessionId ?? `${task.id}/${step.id}`, step }))
+  return buildWorkflowStepRows(task)
 }
 
 /**

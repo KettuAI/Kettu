@@ -159,13 +159,13 @@ export const TaskRow = memo(function TaskRow({
   const setExpanded = (value: boolean) =>
     useViewStore.setState((s) => ({ expandedParents: { ...s.expandedParents, [task.id]: value } }))
 
-  const sessionIds = steps.flatMap((row) => (row.step.sessionId ? [row.step.sessionId] : []))
+  const sessionIds = steps.flatMap((row) => (row.sessionId ? [row.sessionId] : []))
   const sessions = useSessionsStore(useShallow((s) => sessionIds.map((id) => s.byId[id])))
   const missing = steps
     .flatMap((row) => {
-      if (row.step.hostId || !row.step.sessionId) return []
-      const idx = sessionIds.indexOf(row.step.sessionId)
-      return idx >= 0 && sessions[idx] ? [] : [row.step.sessionId]
+      if (row.hostId || !row.sessionId) return []
+      const idx = sessionIds.indexOf(row.sessionId)
+      return idx >= 0 && sessions[idx] ? [] : [row.sessionId]
     })
     .join(',')
   useTaskSessions(task.id, missing, !away)
@@ -537,11 +537,7 @@ export const TaskRow = memo(function TaskRow({
                 task={task}
                 view={view}
                 row={step}
-                summary={
-                  step.step.sessionId
-                    ? sessions[sessionIds.indexOf(step.step.sessionId)]
-                    : undefined
-                }
+                summary={step.sessionId ? sessions[sessionIds.indexOf(step.sessionId)] : undefined}
                 tabStopId={tabStopId}
                 base={base}
                 indent={indent}
@@ -729,8 +725,10 @@ function StepRowItem({
 }) {
   const { t } = useTranslation('tasks')
   const { step } = row
-  const hostId = step.hostId ?? hostOfPath(task.projectPath)
-  const sessionId = summary?.id ?? step.sessionId ?? null
+  const hostId = row.hostId ?? step.hostId ?? hostOfPath(task.projectPath)
+  const hostName = row.hostName ?? (row.isLatestRound ? step.hostName : undefined)
+  const rowProjectPath = row.projectPath ?? step.projectPath
+  const sessionId = summary?.id ?? row.sessionId ?? null
   const current = useViewStore(
     (s) =>
       !s.settings.open &&
@@ -742,14 +740,24 @@ function StepRowItem({
   const cache = useSessionCache(summary)
   const gone = useGoneLabel(cache)
   const expiring = cache?.state === 'ending' ? cache.cache : null
-  const status = stepRowStatus(step, summary, latestRound(view, step.id))
-  const name = stepTitle(view?.workflow, step.id, step.name)
-  const hasEndContent = Boolean(step.hostName) || (!away && hasSessionIndicator(status, expiring))
+  const status = stepRowStatus(
+    row.isLatestRound ? step : { ...step, state: 'done' },
+    summary,
+    row.isLatestRound ? latestRound(view, step.id) : undefined,
+  )
+  const baseName = stepTitle(view?.workflow, step.id, step.name)
+  const name = row.roundNumber !== null ? `${baseName} #${row.roundNumber}` : baseName
+  const hasEndContent = Boolean(hostName) || (!away && hasSessionIndicator(status, expiring))
   const open = () =>
     summary
       ? openSession(summary.id, summary.projectPath)
-      : step.sessionId && step.hostId
-        ? openStepSession(step.sessionId, task.projectPath, step.hostId, step.projectPath)
+      : row.sessionId && (row.hostId ?? step.hostId)
+        ? openStepSession(
+            row.sessionId,
+            task.projectPath,
+            (row.hostId ?? step.hostId)!,
+            rowProjectPath,
+          )
         : openTask(task.id)
 
   return (
@@ -797,7 +805,7 @@ function StepRowItem({
               <span className="ui-as-chat-row__logo relative">
                 {(() => {
                   // 优先读取实时会话的 agentId，确保步骤切换 Agent 接手后侧栏图标即时同步。
-                  const agentId = summary?.agentId ?? step.agentId
+                  const agentId = summary?.agentId ?? row.agentId ?? step.agentId
                   return agentId ? (
                     <AgentMark
                       agent={agentId}
@@ -818,9 +826,9 @@ function StepRowItem({
               </span>
               {gone && <span className="sr-only">{gone}</span>}
               <RowEnd empty={!hasEndContent}>
-                {step.hostName && (
+                {hostName && (
                   <span className="max-w-20 shrink-0 truncate text-[11px] font-normal text-(--faint)">
-                    {step.hostName}
+                    {hostName}
                   </span>
                 )}
                 {!away && <SessionIndicator status={status} expiring={expiring} />}
