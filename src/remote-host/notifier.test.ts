@@ -852,3 +852,156 @@ describe('Notifier away catch-up window and stale alert guards', () => {
     notifier.stop()
   })
 })
+
+describe('Notifier foreground and background suppression', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('pushes approval alerts to a backgrounded device even when stale attention.devices still lists it', () => {
+    vi.useFakeTimers()
+    let inForeground = true
+    const shown = new Set(['s-1'])
+    const device = makeDevice()
+    const jobs: PushJob[] = []
+    const notifier = new Notifier({
+      devices: () => [device],
+      showing: (id, sessionId) => id === device.id && inForeground && shown.has(sessionId),
+      foreground: (id) => id === device.id && inForeground,
+      send: (job) => jobs.push(job),
+      mergeMs: 10,
+    })
+
+    // While foregrounded on `s-1`, the device sees the approval inline and gets no push alert.
+    notifier.attention({
+      kind: 'permission',
+      sessionId: 's-1',
+      title: 'Deploy server',
+      body: 'Wants to run whoami',
+      requestId: 'req-fg-before-bg',
+      inFront: true,
+      devices: [device.id],
+    })
+    notifier.setWaiting({ 's-1': ['req-fg-before-bg'] })
+    vi.advanceTimersByTime(20)
+    expect(jobs.filter((job) => job.type === 'alert')).toEqual([])
+
+    // Simulates iOS entering background with `pace`: `foreground` and `showing` become false,
+    // while `shown` stays retained for Live Activity and agent-host still reports stale `devices`.
+    inForeground = false
+    notifier.attention({
+      kind: 'permission',
+      sessionId: 's-1',
+      title: 'Deploy server',
+      body: 'Wants to run ssh prod',
+      requestId: 'req-bg-1',
+      inFront: true,
+      devices: [device.id],
+    })
+    notifier.setWaiting({ 's-1': ['req-fg-before-bg', 'req-bg-1'] })
+    vi.advanceTimersByTime(20)
+
+    const alerts = jobs.filter((job) => job.type === 'alert')
+    expect(alerts).toHaveLength(1)
+    expect(alerts[0]).toMatchObject({
+      deviceId: device.id,
+      subject: 's-1',
+      type: 'alert',
+      title: 'Deploy server',
+      body: 'Wants to run ssh prod',
+      event: { kind: 'permission', sessionId: 's-1', requestId: 'req-bg-1' },
+    })
+
+    // Also verifies away catch-up delivers to a backgrounded device with stale attention.devices.
+    const awayDevice = makeDevice({ choices: { ...DEFAULT_CHOICES, onlyAway: true } }, 'phone-away')
+    const awayJobs: PushJob[] = []
+    const awayNotifier = new Notifier({
+      devices: () => [awayDevice],
+      showing: () => false,
+      foreground: () => false,
+      send: (job) => awayJobs.push(job),
+      mergeMs: 10,
+    })
+    awayNotifier.setPresent(true)
+    awayNotifier.attention({
+      kind: 'permission',
+      sessionId: 's-2',
+      title: 'Run migration',
+      body: 'Wants to run pnpm migrate',
+      requestId: 'req-bg-2',
+      inFront: true,
+      devices: [awayDevice.id],
+    })
+    awayNotifier.setWaiting({ 's-2': ['req-bg-2'] })
+    vi.advanceTimersByTime(20)
+    expect(awayJobs.filter((job) => job.type === 'alert')).toEqual([])
+
+    awayNotifier.setPresent(false)
+    vi.advanceTimersByTime(20)
+    expect(awayJobs.filter((job) => job.type === 'alert')).toMatchObject([
+      {
+        deviceId: awayDevice.id,
+        subject: 's-2',
+        type: 'alert',
+        event: { kind: 'permission', sessionId: 's-2', requestId: 'req-bg-2' },
+      },
+    ])
+
+    notifier.stop()
+    awayNotifier.stop()
+  })
+
+  it('suppresses approval alerts while a device is foregrounded and viewing the session', () => {
+    vi.useFakeTimers()
+    const inForeground = true
+    const shown = new Set(['s-1'])
+    const phone = makeDevice({}, 'phone')
+    const tablet = makeDevice({}, 'tablet')
+    const jobs: PushJob[] = []
+    const notifier = new Notifier({
+      devices: () => [phone, tablet],
+      showing: (id, sessionId) => id === phone.id && inForeground && shown.has(sessionId),
+      foreground: (id) => (id === phone.id || id === tablet.id) && inForeground,
+      send: (job) => jobs.push(job),
+      mergeMs: 10,
+    })
+
+    // `phone` is foregrounded and showing `s-1` (both `showing()` and `attention.devices` match);
+    // `tablet` is foregrounded and present in `attention.devices` (e.g. viewing via `bots.show`).
+    notifier.attention({
+      kind: 'permission',
+      sessionId: 's-1',
+      title: 'Deploy server',
+      body: 'Wants to run ssh prod',
+      requestId: 'req-fg-1',
+      inFront: true,
+      devices: [phone.id, tablet.id],
+    })
+    notifier.setWaiting({ 's-1': ['req-fg-1'] })
+    vi.advanceTimersByTime(20)
+    expect(jobs.filter((job) => job.type === 'alert')).toEqual([])
+
+    // Live `showing()` also suppresses even when `attention.devices` has not caught up yet.
+    notifier.attention({
+      kind: 'permission',
+      sessionId: 's-1',
+      title: 'Deploy server',
+      body: 'Wants to run ls',
+      requestId: 'req-fg-2',
+      inFront: false,
+      devices: [],
+    })
+    notifier.setWaiting({ 's-1': ['req-fg-1', 'req-fg-2'] })
+    vi.advanceTimersByTime(20)
+    expect(jobs.filter((job) => job.type === 'alert')).toMatchObject([
+      {
+        deviceId: tablet.id,
+        subject: 's-1',
+        type: 'alert',
+        event: { kind: 'permission', sessionId: 's-1', requestId: 'req-fg-2' },
+      },
+    ])
+
+    notifier.stop()
+  })
+})
