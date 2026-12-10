@@ -376,6 +376,44 @@ describe('the remote host’s relay regions', () => {
     expect(answers.posted).toHaveLength(1)
   })
 
+  it('does not count failed background RTT probes as connection failures in daily reports', async () => {
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'setInterval', 'clearTimeout', 'clearInterval', 'Date'],
+    })
+    vi.setSystemTime(new Date(2026, 10, 14, 12))
+    const HK = 'https://hk-1.relay.kettu.sh'
+    const SH = 'https://sh-1.relay.kettu.sh'
+    answers.signedList = signedList(20, [
+      { id: 'main', name: 'Global', url: MAIN, state: 'active' },
+      { id: 'hk-1', name: 'Hong Kong', url: HK, state: 'active' },
+      { id: 'sh-1', name: 'Shanghai', url: SH, state: 'active' },
+    ])
+    answers.onPing = (origin) => {
+      if (origin === HK) throw new Error('probe timeout')
+    }
+    const t = await regions({
+      features: ['regions', 'relay-tokens', 'reports'],
+      relayToken: 'relay-token',
+      device: true,
+    })
+    await waitForCondition(() => t.regions.source.list !== null)
+    await vi.advanceTimersByTimeAsync(2_000)
+
+    // Real dial failure on sh-1 counts, while failed RTT probe on hk-1 does not.
+    t.regions.dialed(SH, 'unreachable')
+    t.regions.dialed(MAIN, 'joined')
+
+    vi.setSystemTime(new Date(2026, 10, 15, 9))
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(answers.posted).toHaveLength(1)
+    const body = answers.posted[0]!.body as {
+      regions: { id: string; connects: number; failures: number }[]
+    }
+    expect(body.regions.find((r) => r.id === 'hk-1')).toBeUndefined()
+    expect(body.regions.find((r) => r.id === 'sh-1')).toMatchObject({ connects: 0, failures: 1 })
+    expect(body.regions.find((r) => r.id === 'main')).toMatchObject({ connects: 1, failures: 0 })
+  })
+
   it('sends no report without a relay token', async () => {
     vi.useFakeTimers({
       toFake: ['setTimeout', 'setInterval', 'clearTimeout', 'clearInterval', 'Date'],
