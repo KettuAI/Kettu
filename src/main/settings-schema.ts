@@ -602,6 +602,7 @@ const SECTION_FIELDS = {
     outlineSummaries: isBoolean,
     promptCacheDropNotice: isBoolean,
     guidedQuestions: isBoolean,
+    autoHideFloatingBoard: isBoolean,
     autoExpandTools: oneOf(...AUTO_EXPAND_TOOLS),
     autoExpandDepth: oneOf(...AUTO_EXPAND_DEPTHS),
     thoughtExpand: oneOf(...THOUGHT_EXPAND_MODES),

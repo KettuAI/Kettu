@@ -143,6 +143,7 @@ import {
 import { focusSession, forgetSession } from '@renderer/stores/threads'
 import {
   chooseNewSessionHost,
+  clearFloatingBoardAutoHidden,
   closeLayoutSession,
   closeSplitPane,
   handDraftBrowserPanel,
@@ -824,7 +825,10 @@ export async function archiveSession(sessionId: string, subSessions = true): Pro
     throw error
   }
   settle(true)
-  for (const id of archived) forgetSession(id)
+  for (const id of archived) {
+    forgetSession(id)
+    clearFloatingBoardAutoHidden(id)
+  }
   const { main, layout } = useViewStore.getState()
   // In a split every pane of an archived session closes; in the only pane, New session takes it.
   if (!isSplit(layout) && main.kind === 'session' && archived.includes(main.sessionId)) {
@@ -849,7 +853,10 @@ export async function archiveProject(path: string): Promise<void> {
     .filter((summary) => !summary.scratch && findProjectForSession(before, summary)?.path === path)
     .map((summary) => summary.id)
   await useProjectsStore.getState().archive(path)
-  for (const id of ownIds) forgetSession(id)
+  for (const id of ownIds) {
+    forgetSession(id)
+    clearFloatingBoardAutoHidden(id)
+  }
   const ownSet = new Set(ownIds)
   const remaining = activeProjects(useProjectsStore.getState().projects)
   const hostId = hostOfPath(path)
@@ -935,6 +942,7 @@ export async function deleteSession(
   settle(true)
   for (const id of removed) {
     forgetSession(id)
+    clearFloatingBoardAutoHidden(id)
     setDraftArtifactAttachments(id, [])
     setDraftBrowserAnnotations(id, [])
     setDraftQuotes(id, [])
@@ -948,6 +956,7 @@ export async function deleteSession(
 export function sessionRemoved(sessionId: string): void {
   useSessionsStore.getState().remove(sessionId)
   forgetSession(sessionId)
+  clearFloatingBoardAutoHidden(sessionId)
   setDraftArtifactAttachments(sessionId, [])
   setDraftBrowserAnnotations(sessionId, [])
   setDraftQuotes(sessionId, [])

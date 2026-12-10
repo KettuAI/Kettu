@@ -821,6 +821,17 @@ const ENTRIES = {
     part: 'desktop',
     kind: 'info',
   },
+  'conversation.auto-hide-floating-board': {
+    section: 'conversation',
+    row: 'auto-hide-floating-board',
+    group: 'conversation.groups.board',
+    name: 'conversation.autoHideFloatingBoard.name',
+    description: 'conversation.autoHideFloatingBoard.description',
+    keywords: 'conversation.autoHideFloatingBoard.keywords',
+    part: 'desktop',
+    access: 'change',
+    ...flag('thread', 'autoHideFloatingBoard', (file) => file.thread.autoHideFloatingBoard),
+  },
   'conversation.new-session-board': {
     section: 'conversation',
     row: 'new-session-board',
