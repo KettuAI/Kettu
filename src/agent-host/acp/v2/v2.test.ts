@@ -981,6 +981,97 @@ describe('ACP v2 connection end-to-end', () => {
     await conn.removeHidden(forked.sessionId, () => {})
     conn.close()
   })
+
+  it('guards Antigravity v2 newSession, setConfigOption, and prompt against empty or placeholder models (#4960)', async () => {
+    const setCalls: Array<{ sessionId: string; configId: string; value: unknown }> = []
+    const promptCalls: string[] = []
+    let nextId = 0
+    let sessionConfigOptions: Array<{
+      configId: string
+      name: string
+      category: 'model'
+      type: 'select'
+      currentValue: string
+      options: Array<{ value: string; name: string }>
+    }> = []
+
+    const app = v2Agent({ name: 'agy-v2-model-guard' })
+      .onRequest(v2Methods.agent.initialize, () => ({
+        protocolVersion: 2,
+        info: { name: 'Antigravity ACP Server', version: '1.6.0' },
+        capabilities: { session: {} },
+      }))
+      .onRequest(v2Methods.agent.session.new, () => {
+        nextId += 1
+        return { sessionId: `v2-agy-${nextId}`, configOptions: [...sessionConfigOptions] }
+      })
+      .onRequest(v2Methods.agent.session.setConfigOption, (ctx) => {
+        const { sessionId, configId, value } = ctx.params
+        setCalls.push({ sessionId, configId, value })
+        sessionConfigOptions = sessionConfigOptions.map((option) =>
+          option.configId === configId ? { ...option, currentValue: String(value) } : option,
+        )
+        return { configOptions: [...sessionConfigOptions] }
+      })
+      .onRequest(v2Methods.agent.session.prompt, (ctx) => {
+        promptCalls.push(ctx.params.sessionId)
+        void ctx.client.notify(v2Methods.client.session.update, {
+          sessionId: ctx.params.sessionId,
+          update: { sessionUpdate: 'state_update', state: 'idle', stopReason: 'end_turn' },
+        })
+        return { messageId: 'u-1' }
+      })
+
+    const { hooks } = makeHooks({ agentId: 'antigravity', name: 'Google Antigravity' })
+    const conn = AcpV2Connection.connect(inProcessTransport(app), hooks)
+    await conn.initialize('1.0.0')
+
+    // 1. newSession 返回空模型值时自动回落到首个有效可选模型。
+    sessionConfigOptions = [
+      {
+        configId: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        currentValue: '',
+        options: [
+          { value: 'MODEL_PLACEHOLDER_M999', name: 'Placeholder' },
+          { value: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+        ],
+      },
+    ]
+    const opened = await conn.newSession('/repo')
+    expect(setCalls).toEqual([
+      { sessionId: opened.sessionId, configId: 'model', value: 'gemini-4-neon' },
+    ])
+    expect(opened.config.find((option) => option.id === 'model')?.value).toBe('gemini-4-neon')
+
+    // 2. setConfigOption 拒绝空串与占位模型 ID。
+    await expect(conn.setConfigOption(opened.sessionId, 'model', '')).rejects.toThrow()
+    await expect(
+      conn.setConfigOption(opened.sessionId, 'model', 'MODEL_PLACEHOLDER_M999'),
+    ).rejects.toThrow()
+    expect(setCalls).toHaveLength(1)
+
+    // 3. 无有效模型可选时 prompt 前置报错且不发往底层 agy。
+    sessionConfigOptions = [
+      {
+        configId: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        currentValue: 'MODEL_UNSPECIFIED',
+        options: [{ value: '', name: 'None' }],
+      },
+    ]
+    const empty = await conn.newSession('/repo')
+    await expect(conn.prompt(empty.sessionId, [{ type: 'text', text: 'hi' }])).rejects.toThrow(
+      /plan model not specified/i,
+    )
+    expect(promptCalls).toEqual([])
+
+    conn.close()
+  })
 })
 
 describe('DualAcpConnection protocol negotiation', () => {

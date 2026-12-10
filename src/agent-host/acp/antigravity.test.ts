@@ -6448,4 +6448,113 @@ describe("agy's binary media reads", () => {
     })
     connection.close()
   })
+
+  it('guards Antigravity newSession, setConfigOption, and prompt against empty or placeholder models (#4960)', async () => {
+    const setCalls: Array<{ sessionId: string; configId: string; value: unknown }> = []
+    const promptCalls: string[] = []
+    let nextSessionId = 0
+    let sessionModelOptions: Array<{
+      id: string
+      name: string
+      category: 'model'
+      type: 'select'
+      currentValue: string
+      options: Array<{ value: string; name: string }>
+    }> = []
+
+    const fakeAgy = agent({ name: 'agy' })
+      .onRequest(methods.agent.initialize, () => ({
+        protocolVersion: 1,
+        agentInfo: { name: 'agy', version: '1.5.26' },
+        agentCapabilities: { loadSession: true },
+      }))
+      .onRequest(methods.agent.session.new, () => {
+        nextSessionId += 1
+        return {
+          sessionId: `agy-model-${nextSessionId}`,
+          configOptions: [...sessionModelOptions],
+        }
+      })
+      .onRequest(methods.agent.session.setConfigOption, (ctx) => {
+        const { sessionId, configId, value } = ctx.params
+        setCalls.push({ sessionId, configId, value })
+        sessionModelOptions = sessionModelOptions.map((option) =>
+          option.id === configId ? { ...option, currentValue: String(value) } : option,
+        )
+        return { configOptions: [...sessionModelOptions] }
+      })
+      .onRequest(methods.agent.session.prompt, (ctx) => {
+        promptCalls.push(ctx.params.sessionId)
+        return { stopReason: 'end_turn' as const }
+      })
+
+    const connection = AcpConnection.connect(inProcessTransport(fakeAgy), {
+      agentId: 'antigravity',
+      name: 'Google Antigravity',
+      log: () => {},
+      traffic: () => {},
+      ignored: () => {},
+      account: () => {},
+    })
+    await connection.initialize('1.0.0')
+
+    // 1. newSession 返回未解析占位枚举且列表含有效模型时，自动回落到映射/首个有效模型并过滤非法选项。
+    sessionModelOptions = [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        currentValue: 'MODEL_PLACEHOLDER_M532',
+        options: [
+          { value: '', name: 'None' },
+          { value: 'MODEL_PLACEHOLDER_M999', name: 'Broken' },
+          { value: 'gemini-3-flash', name: 'Gemini 3 Flash' },
+          { value: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+        ],
+      },
+    ]
+    const openedFallback = await connection.newSession('/repo')
+    expect(setCalls).toEqual([
+      { sessionId: openedFallback.sessionId, configId: 'model', value: 'gemini-4-neon' },
+    ])
+    const fallbackModelOpt = openedFallback.config.find((option) => option.id === 'model')
+    expect(fallbackModelOpt?.value).toBe('gemini-4-neon')
+    expect(fallbackModelOpt?.choices?.map((choice) => choice.value)).toEqual([
+      'gemini-3-flash',
+      'gemini-4-neon',
+    ])
+
+    // 2. setConfigOption 拒绝空串、缺省哨兵与未解析占位模型 ID，绝不发往底层 agy。
+    const beforeSetCount = setCalls.length
+    for (const bad of ['', '   ', 'none', 'MODEL_UNSPECIFIED', 'MODEL_PLACEHOLDER_M999']) {
+      await expect(
+        connection.setConfigOption(openedFallback.sessionId, 'model', bad),
+      ).rejects.toThrow(AgentRequestError)
+    }
+    expect(setCalls).toHaveLength(beforeSetCount)
+
+    // 3. 当会话没有可用默认模型（空值且无有效可选模型）时，prompt 前置清晰报错且不发出 session/prompt。
+    sessionModelOptions = [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        currentValue: '',
+        options: [{ value: 'MODEL_PLACEHOLDER_M999', name: 'Placeholder' }],
+      },
+    ]
+    const openedEmpty = await connection.newSession('/repo')
+    await expect(
+      connection.prompt(openedEmpty.sessionId, [{ type: 'text', text: 'hello' }]),
+    ).rejects.toThrow(/plan model not specified/i)
+    expect(promptCalls).toEqual([])
+
+    // 4. 有效模型会话可正常发起 prompt。
+    await connection.prompt(openedFallback.sessionId, [{ type: 'text', text: 'hello' }])
+    expect(promptCalls).toEqual([openedFallback.sessionId])
+
+    connection.close()
+  })
 })

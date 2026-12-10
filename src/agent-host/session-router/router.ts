@@ -126,6 +126,30 @@ const SESSION_PROCESS_META = 'sh.kettu/session-process'
 // Safe single-segment value for per-session value flags (no path traversal or shell metacharacters).
 const SAFE_SESSION_ARG_VALUE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
 
+const BROKEN_PIPE_CODES = new Set([
+  'EPIPE',
+  'ERR_STREAM_DESTROYED',
+  'ERR_STREAM_WRITE_AFTER_END',
+  'ECONNRESET',
+])
+
+/** 判断流错误是否属于对端管道已关闭/销毁导致的断管异常。 */
+function isBrokenPipeError(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null || !('code' in error)) return false
+  const code = (error as { code?: unknown }).code
+  return typeof code === 'string' && BROKEN_PIPE_CODES.has(code)
+}
+
+/** 安全向标准错误输出写入诊断信息，避免宿主 stderr 管道已断开时二次抛出 EPIPE。 */
+function writeProcessStderr(text: string): void {
+  if (process.stderr.destroyed || process.stderr.writableEnded || !process.stderr.writable) return
+  try {
+    process.stderr.write(text, () => {})
+  } catch {
+    // 宿主 stderr 管道已关闭时忽略写入失败。
+  }
+}
+
 /** Takes the ask for the session flag out of a request: the request to pass on, and the ask. */
 function takeFlag(params: unknown): { params: unknown; flagged: boolean } {
   if (typeof params !== 'object' || params === null) return { params, flagged: false }
@@ -327,6 +351,8 @@ export class SessionRouter {
   private nextId = 1
   private stopping = false
   private stopped = false
+  private hostStdoutClosed = false
+  private hostInput: ReturnType<typeof createInterface> | null = null
 
   constructor(
     command: string,
@@ -348,9 +374,41 @@ export class SessionRouter {
   }
 
   start(): void {
+    process.stdout.on('error', (error: NodeJS.ErrnoException) => {
+      if (isBrokenPipeError(error)) {
+        this.hostStdoutClosed = true
+        this.stop()
+        return
+      }
+      writeProcessStderr(`session-router: stdout error: ${error.message}\n`)
+      this.finish(1)
+    })
+    if (process.stderr.listenerCount('error') === 0) {
+      process.stderr.on('error', (error: NodeJS.ErrnoException) => {
+        if (isBrokenPipeError(error)) return
+        throw error
+      })
+    }
+    process.stdin.on('error', (error: NodeJS.ErrnoException) => {
+      if (isBrokenPipeError(error)) {
+        this.stop()
+        return
+      }
+      writeProcessStderr(`session-router: stdin error: ${error.message}\n`)
+      this.finish(1)
+    })
     const input = createInterface({ input: process.stdin })
+    this.hostInput = input
     input.on('line', (line) => this.receiveHost(line))
     input.on('close', () => this.stop())
+    input.on('error', (error: NodeJS.ErrnoException) => {
+      if (isBrokenPipeError(error)) {
+        this.stop()
+        return
+      }
+      writeProcessStderr(`session-router: stdin error: ${error.message}\n`)
+      this.finish(1)
+    })
   }
 
   // The host's messages.
@@ -850,7 +908,9 @@ export class SessionRouter {
         if (help.length < HELP_CHARS) help += data.toString()
       }
       proc.stdout?.on('data', read)
+      proc.stdout?.on('error', () => {})
       proc.stderr?.on('data', read)
+      proc.stderr?.on('error', () => {})
       const timer = setTimeout(() => {
         timedOut = true
         proc.kill()
@@ -936,21 +996,24 @@ export class SessionRouter {
     const child = new Child(proc, startedAt)
     this.children.add(child)
     if (proc.stdout) {
+      proc.stdout.on('error', () => {})
       const lines = createInterface({ input: proc.stdout })
       lines.on('line', (line) => this.receiveChild(child, line))
+      lines.on('error', () => {})
     }
     if (proc.stderr) {
       const errors = createInterface({ input: proc.stderr })
-      errors.on('line', (line) => process.stderr.write(`${line}\n`))
+      errors.on('line', (line) => writeProcessStderr(`${line}\n`))
+      errors.on('error', () => {})
       child.stderrDone = new Promise<void>((resolve) => {
         errors.once('close', resolve)
-        proc.stderr?.once('error', resolve)
+        proc.stderr?.on('error', () => resolve())
       })
     }
     proc.stdin?.on('error', () => {})
     proc.on('exit', (code, signal) => this.childGone(child, code, signal))
     proc.on('error', (error) => {
-      process.stderr.write(`session-router: ${error.message}\n`)
+      writeProcessStderr(`session-router: ${error.message}\n`)
       this.childGone(child, null, null)
     })
     return child
@@ -1018,20 +1081,36 @@ export class SessionRouter {
 
   private send(child: Child, message: RpcMessage): void {
     const input = child.proc.stdin
-    if (!input || input.destroyed) return
+    if (!input || input.destroyed || input.writableEnded || !input.writable) return
     try {
-      input.write(`${JSON.stringify(message)}\n`)
+      input.write(`${JSON.stringify(message)}\n`, () => {
+        // A write to an exited child fails with EPIPE; its exit is what reports it.
+      })
     } catch {
       // A write to an exited child fails with EPIPE; its exit is what reports it.
     }
   }
 
   private sendHost(message: RpcMessage): void {
-    if (this.stopped) return
+    if (this.stopped || this.hostStdoutClosed) return
+    if (process.stdout.destroyed || process.stdout.writableEnded || !process.stdout.writable) {
+      this.hostStdoutClosed = true
+      this.stop()
+      return
+    }
     try {
-      process.stdout.write(`${JSON.stringify(message)}\n`)
-    } catch {
-      // The host ended its input; the stop below takes over.
+      process.stdout.write(`${JSON.stringify(message)}\n`, (error) => {
+        if (!error) return
+        if (isBrokenPipeError(error)) {
+          this.hostStdoutClosed = true
+          this.stop()
+        }
+      })
+    } catch (error) {
+      if (isBrokenPipeError(error)) {
+        this.hostStdoutClosed = true
+        this.stop()
+      }
     }
   }
 
@@ -1046,7 +1125,13 @@ export class SessionRouter {
   /** Ends a child without waiting: its stdin closes, and it may be killed after a limit. */
   private endChild(child: Child): void {
     child.ending = true
-    child.proc.stdin?.end()
+    const input = child.proc.stdin
+    if (!input || input.destroyed || input.writableEnded) return
+    try {
+      input.end()
+    } catch {
+      // 忽略向已退出子进程关闭 stdin 时的断管错误。
+    }
   }
 
   /** Gracefully ends a child and arms a fallback SIGKILL timer in case it ignores EOF. */
@@ -1129,7 +1214,7 @@ export class SessionRouter {
       child.stderrDone,
       new Promise<void>((resolve) => setTimeout(resolve, 50).unref?.()),
     ]).finally(() => {
-      if (signal) process.stderr.write(`session-router: process stopped by ${signal}\n`)
+      if (signal) writeProcessStderr(`session-router: process stopped by ${signal}\n`)
       this.finish(exitCode)
     })
   }
@@ -1138,6 +1223,7 @@ export class SessionRouter {
   private stop(): void {
     if (this.stopping) return
     this.stopping = true
+    this.hostInput?.close()
     this.clearControlIdle()
     if (this.children.size === 0) {
       this.finish(0)
@@ -1216,6 +1302,18 @@ function parse(line: string): RpcMessage | null {
     : null
 }
 
+const onEarlyStdoutError = (error: NodeJS.ErrnoException): void => {
+  if (isBrokenPipeError(error)) {
+    process.exit(0)
+  }
+  throw error
+}
+process.stdout.on('error', onEarlyStdoutError)
+process.stderr.on('error', (error: NodeJS.ErrnoException) => {
+  if (isBrokenPipeError(error)) return
+  throw error
+})
+
 // The host starts this file as
 // `<node> <router> [--folder-per-session] [--session-flag=<flag>] [--session-arg=<flag>...] [--control-idle-ms=<ms>] <command> <args>`;
 // it is never imported.
@@ -1243,7 +1341,7 @@ for (;;) {
 }
 const command = words[0]
 if (!command || sessionFlag === '' || emptySessionArg || invalidControlIdle) {
-  process.stderr.write(
+  writeProcessStderr(
     `session-router: ${
       !command
         ? 'no agent command line'
@@ -1254,6 +1352,7 @@ if (!command || sessionFlag === '' || emptySessionArg || invalidControlIdle) {
   )
   process.exit(1)
 }
+process.stdout.off('error', onEarlyStdoutError)
 new SessionRouter(command, words.slice(1), {
   folderPerSession,
   sessionFlag,

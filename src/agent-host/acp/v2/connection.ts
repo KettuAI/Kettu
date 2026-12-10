@@ -58,7 +58,15 @@ import { t } from '../../i18n'
 import { addTokenTotals, isStopReason, mergeConfig } from '../../session-updates'
 import { AcpMetrics } from '../acp-metrics'
 import type { Platform } from '@shared/platform'
-import { HELD_MODE, offersFullAccess, SESSION_FLAG_META } from '../agy-access'
+import { HELD_MODE, mergePreservedConfig, offersFullAccess, SESSION_FLAG_META } from '../agy-access'
+import {
+  agyModelOptionOf,
+  isAgyModelOptionId,
+  isValidAgyModelId,
+  pickFallbackAgyModel,
+  sanitizeAgyModelChoices,
+  withAgyModelValue,
+} from '../agy-model'
 import { AgyUserAskRules } from '../agy-auto-policy'
 import {
   agyDirectCli,
@@ -334,6 +342,8 @@ export class AcpV2Connection implements AgentConnection {
   private readonly agyCleaner: AgySessionCleaner | null = null
   private readonly agyAppDataDirs = new Map<string, string>()
   private readonly agyModes = new Map<string, ConfigOption>()
+  /** 按会话缓存 Antigravity 最新已知配置，用于 `prompt` / `setConfigOption` 模型前置校验。 */
+  private readonly agyConfigs = new Map<string, ConfigOption[]>()
   private version: string | null = null
   private fullAccess = false
   private agyAppDataDirRouting = false
@@ -499,7 +509,9 @@ export class AcpV2Connection implements AgentConnection {
 
   private mapConfig(options: Parameters<typeof mapV2Config>[0]): ConfigOption[] {
     const mapped = mapV2Config(options)
-    return this.cursor ? normalizeCursorConfig(mapped, this.cursorBooleanSelects) : mapped
+    if (this.cursor) return normalizeCursorConfig(mapped, this.cursorBooleanSelects)
+    if (this.agy) return sanitizeAgyModelChoices(mapped)
+    return mapped
   }
 
   private mapUpdate(
@@ -508,16 +520,18 @@ export class AcpV2Connection implements AgentConnection {
     target: SessionTarget,
     run: SessionRunState,
   ) {
-    if (this.cursor && SessionUpdate.isConfigOptionUpdate(update)) {
+    if ((this.cursor || this.agy) && SessionUpdate.isConfigOptionUpdate(update)) {
+      const next = mergeConfig(
+        target.context().thread.session.config,
+        this.mapConfig(update.configOptions),
+      )
+      if (this.agy) this.agyConfigs.set(sessionId, next)
       return {
         patches: [
           {
             op: 'session.update' as const,
             changes: {
-              config: mergeConfig(
-                target.context().thread.session.config,
-                this.mapConfig(update.configOptions),
-              ),
+              config: next,
             },
           },
         ],
@@ -925,6 +939,7 @@ export class AcpV2Connection implements AgentConnection {
   close(): void {
     this.cancelTraces.clear()
     this.cursorBooleanSelects.clear()
+    this.agyConfigs.clear()
     this.acpMetrics.stop()
     this.terminals.clearAll()
     this.connection.close()
@@ -1116,6 +1131,93 @@ export class AcpV2Connection implements AgentConnection {
     if (mode) this.agyModes.set(sessionId, mode)
   }
 
+  /** 返回 Antigravity 会话当前已知的合并配置快照（优先以最新目标状态覆盖缓存）。 */
+  private knownAgyConfig(sessionId: string): ConfigOption[] {
+    const cached = this.agyConfigs.get(sessionId) ?? []
+    const live = this.targets.get(sessionId)?.context().thread.session.config ?? []
+    return mergePreservedConfig(cached, live)
+  }
+
+  /**
+   * 校验并兜底 Antigravity 会话初始/恢复后的模型配置：
+   * 若 `model` 选项为空串、缺省哨兵或未解析占位符且存在有效可选模型，自动回落至可用默认模型。
+   */
+  private async ensureAgyModelForSession(
+    sessionId: string,
+    config: ConfigOption[],
+    options: { applyRemote: boolean; preferredModel?: unknown },
+  ): Promise<ConfigOption[]> {
+    if (!this.agy) return config
+    let current = sanitizeAgyModelChoices(config)
+    const modelOption = agyModelOptionOf(current)
+    if (!modelOption || isValidAgyModelId(modelOption.value)) {
+      this.agyConfigs.set(sessionId, current)
+      return current
+    }
+    const fallback = pickFallbackAgyModel(modelOption, options.preferredModel)
+    if (fallback === null) {
+      this.hooks.log(
+        'warn',
+        `agy session ${sessionId} reported invalid model (${JSON.stringify(modelOption.value)}) with no valid fallback choice`,
+      )
+      this.agyConfigs.set(sessionId, current)
+      return current
+    }
+    if (!options.applyRemote) {
+      current = withAgyModelValue(current, modelOption.id, fallback)
+      this.agyConfigs.set(sessionId, current)
+      return current
+    }
+    this.hooks.log(
+      'warn',
+      `agy session ${sessionId} reported invalid model (${JSON.stringify(modelOption.value)}); falling back to ${fallback}`,
+    )
+    try {
+      const updated = await this.setConfigOption(sessionId, modelOption.id, fallback)
+      current = mergePreservedConfig(current, updated)
+    } catch (error) {
+      this.hooks.log(
+        'warn',
+        `agy session ${sessionId} failed to apply fallback model ${fallback}: ${(error as Error).message}`,
+      )
+    }
+    this.agyConfigs.set(sessionId, current)
+    return current
+  }
+
+  /** 在向 Antigravity 发送 `session/prompt` 前核验模型参数，避免透传空/占位 `plan model`。 */
+  private async ensureAgyModelBeforePrompt(sessionId: string): Promise<void> {
+    if (!this.agy) return
+    const current = this.knownAgyConfig(sessionId)
+    const modelOption = agyModelOptionOf(current)
+    if (!modelOption || isValidAgyModelId(modelOption.value)) return
+    const fallback = pickFallbackAgyModel(modelOption)
+    if (fallback !== null) {
+      try {
+        const updated = await this.setConfigOption(sessionId, modelOption.id, fallback)
+        const merged = mergePreservedConfig(current, updated)
+        this.agyConfigs.set(sessionId, merged)
+        const afterModel = agyModelOptionOf(merged)
+        if (!afterModel || isValidAgyModelId(afterModel.value)) {
+          this.targets.get(sessionId)?.apply({
+            patches: [{ op: 'session.update', changes: { config: merged } }],
+            effects: [],
+          })
+          return
+        }
+      } catch (error) {
+        this.hooks.log(
+          'warn',
+          `agy session ${sessionId} pre-prompt fallback model ${fallback} failed: ${(error as Error).message}`,
+        )
+      }
+    }
+    throw new AgentRequestError(
+      'agent_error',
+      t('antigravity.model.notSpecified', { agent: this.hooks.name ?? 'Google Antigravity' }),
+    )
+  }
+
   private extraDirectories(
     options: SessionOptions,
   ): { additionalDirectories: string[] } | Record<string, never> {
@@ -1168,7 +1270,11 @@ export class AcpV2Connection implements AgentConnection {
     }
     // In v2, setup responses carry the authoritative `availableCommands` (omitted means none).
     this.applySetupCommands(response.sessionId, mapV2Commands(response.availableCommands))
-    const config = this.mapConfig(response.configOptions)
+    const config = await this.ensureAgyModelForSession(
+      response.sessionId,
+      this.mapConfig(response.configOptions),
+      { applyRemote: options.hidden !== 'options' && options.hidden !== 'limits' },
+    )
     if (!options.hidden) this.rememberAgyMode(response.sessionId, config)
     return {
       sessionId: response.sessionId,
@@ -1211,7 +1317,11 @@ export class AcpV2Connection implements AgentConnection {
       }
     }
     this.applySetupCommands(sessionId, mapV2Commands(response.availableCommands))
-    const config = this.mapConfig(response.configOptions)
+    const config = await this.ensureAgyModelForSession(
+      sessionId,
+      this.mapConfig(response.configOptions),
+      { applyRemote: options.hidden !== 'options' && options.hidden !== 'limits' },
+    )
     if (!options.hidden) this.rememberAgyMode(sessionId, config)
     return { config }
   }
@@ -1236,7 +1346,17 @@ export class AcpV2Connection implements AgentConnection {
       }),
     )
     this.applySetupCommands(sessionId, mapV2Commands(response.availableCommands))
-    const config = this.mapConfig(response.configOptions)
+    const previousModel = this.agy
+      ? agyModelOptionOf(this.knownAgyConfig(sessionId))?.value
+      : undefined
+    const config = await this.ensureAgyModelForSession(
+      sessionId,
+      this.mapConfig(response.configOptions),
+      {
+        applyRemote: options.hidden !== 'options' && options.hidden !== 'limits',
+        preferredModel: previousModel,
+      },
+    )
     if (!options.hidden) this.rememberAgyMode(sessionId, config)
     return { config }
   }
@@ -1318,7 +1438,17 @@ export class AcpV2Connection implements AgentConnection {
       }
     }
     this.applySetupCommands(response.sessionId, mapV2Commands(response.availableCommands))
-    let config = this.mapConfig(response.configOptions)
+    const sourceModel = this.agy
+      ? agyModelOptionOf(this.knownAgyConfig(sessionId))?.value
+      : undefined
+    let config = await this.ensureAgyModelForSession(
+      response.sessionId,
+      this.mapConfig(response.configOptions),
+      {
+        applyRemote: options.hidden !== 'options' && options.hidden !== 'limits',
+        preferredModel: sourceModel,
+      },
+    )
     if (
       this.agy &&
       !options.hidden &&
@@ -1375,6 +1505,7 @@ export class AcpV2Connection implements AgentConnection {
     this.agyDirtyHidden.delete(sessionId)
     this.agyAppDataDirs.delete(sessionId)
     this.agyModes.delete(sessionId)
+    this.agyConfigs.delete(sessionId)
     this.terminals.clearSession(sessionId)
     this.clearChildrenOf(sessionId)
     this.gooseCalls.delete(sessionId)
@@ -1413,6 +1544,7 @@ export class AcpV2Connection implements AgentConnection {
     if (this.agy && this.agyHidden.has(sessionId)) {
       this.agyDirtyHidden.add(sessionId)
     }
+    await this.ensureAgyModelBeforePrompt(sessionId)
     const run = this.runOf(sessionId)
     this.cancelTraces.delete(sessionId)
     this.gooseCalls.delete(sessionId)
@@ -1646,6 +1778,16 @@ export class AcpV2Connection implements AgentConnection {
     optionId: string,
     value: string | boolean,
   ): Promise<ConfigOption[]> {
+    if (
+      this.agy &&
+      isAgyModelOptionId(optionId, this.knownAgyConfig(sessionId)) &&
+      !isValidAgyModelId(value)
+    ) {
+      throw new AgentRequestError(
+        'agent_error',
+        t('antigravity.model.invalid', { model: String(value) }),
+      )
+    }
     const wireValue = this.cursor
       ? encodeCursorConfigValue(optionId, value, this.cursorBooleanSelects)
       : value
@@ -1657,7 +1799,14 @@ export class AcpV2Connection implements AgentConnection {
           : { sessionId, configId: optionId, type: 'id' as const, value: wireValue },
       ),
     )
-    return this.mapConfig(response.configOptions)
+    const mapped = this.mapConfig(response.configOptions)
+    if (this.agy) {
+      this.agyConfigs.set(
+        sessionId,
+        mergePreservedConfig(this.agyConfigs.get(sessionId) ?? [], mapped),
+      )
+    }
+    return mapped
   }
 
   async authenticate(methodId: string, client?: SignInClient): Promise<void> {
