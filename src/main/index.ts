@@ -2342,7 +2342,10 @@ async function start(): Promise<void> {
   applyDiagnostics(settings.get().diagnostics.verboseUntil)
   settings.onChange((next, changed) => {
     broadcast('settings:changed', next)
-    if (changed.has('appearance') || changed.has('general')) browserViews.lookChanged()
+    if (changed.has('appearance') || changed.has('general')) {
+      browserViews.lookChanged()
+      externalBrowser.lookChanged()
+    }
     if (changed.has('browser')) externalBrowser.settingsChanged()
     if (changed.has('diagnostics')) applyDiagnostics(next.diagnostics.verboseUntil)
     hostAdmin?.settingsChanged(next)

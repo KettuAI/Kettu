@@ -5,6 +5,7 @@ import { useCallback, useEffect, useState } from 'react'
 import {
   Alert02Icon,
   ArrowDown01Icon,
+  ArrowTurnBackwardIcon,
   ArrowUpRight01Icon,
   Cancel01Icon,
   Cursor02Icon,
@@ -356,6 +357,7 @@ export function ExternalBrowserPanel({
                 size="sm"
                 onClick={() => void window.kettu.browser.takeOver(sessionId)}
               >
+                <PaneIcon icon={Cursor02Icon} size={14} />
                 {t('external.takeOver')}
               </Button>
             </div>
@@ -383,6 +385,7 @@ export function ExternalBrowserPanel({
                 size="sm"
                 onClick={() => void window.kettu.browser.handBack(sessionId)}
               >
+                <PaneIcon icon={ArrowTurnBackwardIcon} size={14} />
                 {t('external.handBack')}
               </Button>
               {activeTab && (
