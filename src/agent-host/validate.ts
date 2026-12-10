@@ -3383,6 +3383,7 @@ export function createValidators(platform: Platform): Validators {
         settings: worktreeSettings(o.settings, platform),
       }
     },
+    'projects.mcp': folder,
     'paths.complete': (params) => {
       const value = string(fields(params), 'path', PATH_CHARS)
       if (value.includes('\0')) throw invalidParams('path contains a NUL character')

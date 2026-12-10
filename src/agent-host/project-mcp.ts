@@ -43,6 +43,31 @@ export class ProjectMcpAnswers {
   }
 
   /**
+   * Read-only version of `allowed` that evaluates stored decisions (including legacy `earlier` and
+   * `named` entries) without migrating or writing to disk.
+   */
+  peekAllowed(folder: string, server: AnsweredServer): boolean | null {
+    const answers = this.of(folder)
+    if (!answers) return null
+    if (Object.hasOwn(answers.servers, server.digest)) {
+      if (answers.servers[server.digest] === false) return false
+      return true
+    }
+    if (
+      server.namesDigest !== undefined &&
+      answers.earlier &&
+      Object.hasOwn(answers.earlier, server.namesDigest)
+    ) {
+      return answers.earlier[server.namesDigest]!
+    }
+    if (answers.named) {
+      if (answers.named.skip.includes(server.name)) return false
+      if (answers.named.use.includes(server.name)) return true
+    }
+    return answers.all ? true : null
+  }
+
+  /**
    * An answer an older version kept, by the server's names alone or by its name, stands for the
    * server as it is now and is kept by its digest from then on.
    */

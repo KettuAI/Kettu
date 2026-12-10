@@ -2096,6 +2096,14 @@ describe('computer use requests', () => {
     expect(posix['sessions.allowProjectConfig']({ sessionId: 's-1' })).toEqual({
       sessionId: 's-1',
     })
+    expect(posix['projects.mcp']({ path: '/repo/web-app' })).toEqual({ path: '/repo/web-app' })
+    expect(windows['projects.mcp']({ path: 'C:\\repo\\web-app' })).toEqual({
+      path: 'C:\\repo\\web-app',
+    })
+    rejects(() => posix['projects.mcp']({}))
+    rejects(() => posix['projects.mcp']({ path: 'relative/path' }))
+    rejects(() => posix['projects.mcp']({ path: '/bad\0path' }))
+    rejects(() => windows['projects.mcp']({ path: '/posix' }))
     for (const method of ['projectConfig.allow', 'projectConfig.reset'] as const) {
       rejects(() => posix[method]({}))
       rejects(() => posix[method]({ folder: '' }))
