@@ -3,14 +3,15 @@
 // for an agent without a side question of its own, and the side chat as the thread stores it.
 
 import { harnessOf } from '@shared/agents'
-import { loweredLevel } from '@shared/effort'
-import type {
-  AgentId,
-  ConfigOption,
-  SideChatEntry,
-  SideChatQueuedItem,
-  SideChatRoute,
-  SideChatSaw,
+import { carriedLevel, loweredLevel } from '@shared/effort'
+import {
+  booleanConfigValue,
+  type AgentId,
+  type ConfigOption,
+  type SideChatEntry,
+  type SideChatQueuedItem,
+  type SideChatRoute,
+  type SideChatSaw,
 } from '@shared/thread'
 import { removesHiddenSessions, removesHiddenSessionsForVersion } from './acp/hidden-sessions'
 import type { CarriedContext } from './carried-context'
@@ -20,6 +21,7 @@ import {
   type PromptBlock,
   type PromptImageBlock,
   type SideQuestion,
+  type SideQuestionOverrides,
 } from './connection'
 import { LocalizedError } from './localized-error'
 import type { HiddenRuntime } from './reports'
@@ -303,6 +305,67 @@ export function copySaw(
   return { source: 'copy', compacted, copy, fellBackFrom }
 }
 
+const FAST_ALIASES = new Set(['fast', 'priority'])
+const STANDARD_SPEED_ALIASES = new Set(['default', 'standard', 'off', 'normal'])
+
+const isFastBooleanOption = (option: ConfigOption): boolean =>
+  option.type === 'boolean' &&
+  (option.id === 'fast-mode' || option.id === 'fast' || /fast/i.test(option.id))
+
+const isSpeedSelectOption = (option: ConfigOption): boolean =>
+  option.category === 'model_config' && option.type === 'select' && option.id === 'service-tier'
+
+/** The active `thought_level` value of a session's config, or null when absent. */
+export function effortOf(config: readonly ConfigOption[]): string | null {
+  const option = config.find((o) => o.category === 'thought_level' && o.type === 'select')
+  return typeof option?.value === 'string' ? option.value : null
+}
+
+/** The active fast-mode state of a session's config, or null when absent or non-binary (e.g. ultrafast). */
+export function fastOf(config: readonly ConfigOption[]): boolean | null {
+  const boolOption = config.find(isFastBooleanOption)
+  if (boolOption) return booleanConfigValue(boolOption) ?? null
+  const speedOption = config.find(isSpeedSelectOption)
+  if (speedOption && typeof speedOption.value === 'string') {
+    const normalized = speedOption.value.trim().toLowerCase()
+    if (STANDARD_SPEED_ALIASES.has(normalized)) return false
+    if (FAST_ALIASES.has(normalized)) return true
+  }
+  return null
+}
+
+/**
+ * Whether any requested side-chat override (`model`, `effort`, `fast`) differs from the session's
+ * active configuration (treating a model choice's `shownAs` alias as matching the active model).
+ */
+export function sideOverridesDiffer(
+  config: readonly ConfigOption[],
+  overrides: SideQuestionOverrides | undefined,
+): boolean {
+  if (!overrides) return false
+  const wantedModel =
+    typeof overrides.model === 'string' && overrides.model.trim() !== '' ? overrides.model : null
+  if (wantedModel !== null) {
+    const modelOption = config.find((o) => o.category === 'model' && o.type === 'select')
+    if (!modelOption || typeof modelOption.value !== 'string') return true
+    const activeChoice = modelOption.choices?.find((choice) => choice.value === modelOption.value)
+    if (wantedModel !== modelOption.value && wantedModel !== activeChoice?.shownAs) return true
+  }
+  const wantedEffort =
+    typeof overrides.effort === 'string' && overrides.effort.trim() !== '' ? overrides.effort : null
+  if (wantedEffort !== null) {
+    const activeEffort = effortOf(config)
+    if (activeEffort === null || wantedEffort !== activeEffort) return true
+  }
+  if (typeof overrides.fast === 'boolean') {
+    if (config.length === 0) return true
+    const fastOption = config.find(isFastBooleanOption) ?? config.find(isSpeedSelectOption)
+    const activeFast = fastOption ? fastOf(config) : false
+    if (activeFast === null || overrides.fast !== activeFast) return true
+  }
+  return false
+}
+
 /** Sets the model on a session the agent opened when it offers it, so it answers as the session does. */
 async function useModel(
   connection: HiddenRuntime['connection'],
@@ -317,9 +380,92 @@ async function useModel(
     option.choices?.some((choice) => choice.value === model)
   ) {
     const updated = await connection.setConfigOption(setup.sessionId, option.id, model)
-    return Array.isArray(updated) ? updated : setup.config
+    return Array.isArray(updated) && updated.length > 0 ? updated : setup.config
   }
   return setup.config
+}
+
+/**
+ * Sets `thought_level` on an opened hidden/forked session to `effort` (falling back to the nearest
+ * lower supported level via `carriedLevel` when the model lacks that exact tier). Best-effort: an
+ * adapter that refuses the override still answers at its active effort.
+ */
+async function useEffort(
+  connection: HiddenRuntime['connection'],
+  sessionId: string,
+  config: readonly ConfigOption[],
+  effort: string | null,
+  signal: AbortSignal,
+  log: (message: string) => void,
+): Promise<readonly ConfigOption[]> {
+  if (!effort) return config
+  const option = config.find((o) => o.category === 'thought_level' && o.type === 'select')
+  if (!option) return config
+  const target = option.choices?.some((choice) => choice.value === effort)
+    ? effort
+    : carriedLevel(option, effort)
+  if (target === null || target === option.value) return config
+  try {
+    const updated = await connection.setConfigOption(sessionId, option.id, target)
+    return Array.isArray(updated) && updated.length > 0 ? updated : config
+  } catch (error) {
+    if (signal.aborted) throw error
+    log(
+      `Could not set thinking effort on ${sessionId} to ${target}: ${error instanceof Error ? error.message : String(error)}`,
+    )
+    return config
+  }
+}
+
+/**
+ * Sets fast mode on an opened hidden/forked session when it exposes a boolean fast toggle
+ * (`fast-mode` / `fast`) or a multi-tier `service-tier` select with Fast and Standard choices.
+ */
+async function useFast(
+  connection: HiddenRuntime['connection'],
+  sessionId: string,
+  config: readonly ConfigOption[],
+  fast: boolean | null,
+  signal: AbortSignal,
+  log: (message: string) => void,
+): Promise<readonly ConfigOption[]> {
+  if (typeof fast !== 'boolean') return config
+  const boolOption = config.find(isFastBooleanOption)
+  if (boolOption) {
+    if (booleanConfigValue(boolOption) === fast) return config
+    try {
+      const updated = await connection.setConfigOption(sessionId, boolOption.id, fast)
+      return Array.isArray(updated) && updated.length > 0 ? updated : config
+    } catch (error) {
+      if (signal.aborted) throw error
+      log(
+        `Could not set fast mode on ${sessionId} to ${String(fast)}: ${error instanceof Error ? error.message : String(error)}`,
+      )
+      return config
+    }
+  }
+  const speedOption = config.find(isSpeedSelectOption)
+  if (!speedOption?.choices) return config
+  const targetChoice = fast
+    ? speedOption.choices.find(
+        (choice) =>
+          FAST_ALIASES.has(choice.value.trim().toLowerCase()) ||
+          FAST_ALIASES.has(choice.name.trim().toLowerCase()),
+      )
+    : speedOption.choices.find((choice) =>
+        STANDARD_SPEED_ALIASES.has(choice.value.trim().toLowerCase()),
+      )
+  if (!targetChoice || targetChoice.value === speedOption.value) return config
+  try {
+    const updated = await connection.setConfigOption(sessionId, speedOption.id, targetChoice.value)
+    return Array.isArray(updated) && updated.length > 0 ? updated : config
+  } catch (error) {
+    if (signal.aborted) throw error
+    log(
+      `Could not set speed tier on ${sessionId} to ${targetChoice.value}: ${error instanceof Error ? error.message : String(error)}`,
+    )
+    return config
+  }
 }
 
 /**
@@ -354,8 +500,12 @@ export interface HiddenAnswerRequest {
   prompt: string
   /** Optional image blocks attached to the side question. */
   images?: readonly PromptImageBlock[]
-  /** The session's model, set on the hidden session when the agent offers it. */
+  /** The model to set on the hidden session when the agent offers it. */
   model: string | null
+  /** Optional reasoning effort to apply on the hidden session when offered. */
+  effort?: string | null
+  /** Optional fast mode to apply on the hidden session when offered. */
+  fast?: boolean | null
   signal: AbortSignal
   text(answer: string): void
   log(message: string): void
@@ -383,7 +533,18 @@ export async function answerHidden(
         answer += delta
         request.text(answer)
       }
-      return await connection.answerQuestion(request.dir, blocks, grow, signal)
+      const overrides: SideQuestionOverrides = {
+        ...(typeof request.model === 'string' && request.model !== ''
+          ? { model: request.model }
+          : {}),
+        ...(typeof request.effort === 'string' && request.effort !== ''
+          ? { effort: request.effort }
+          : {}),
+        ...(typeof request.fast === 'boolean' ? { fast: request.fast } : {}),
+      }
+      return Object.keys(overrides).length > 0
+        ? await connection.answerQuestion(request.dir, blocks, grow, signal, overrides)
+        : await connection.answerQuestion(request.dir, blocks, grow, signal)
     } catch (error) {
       if (timeout.aborted) {
         throw new LocalizedError(
@@ -411,7 +572,35 @@ export async function answerHidden(
     const setup = await opening
     sessionId = setup.sessionId
     signal.throwIfAborted()
-    await useModel(connection, setup, request.model)
+    const afterModel = await useModel(connection, setup, request.model)
+    if (timeout.aborted) {
+      throw new LocalizedError({ key: 'light.noAnswer', params: { seconds: timeoutMs / 1000 } })
+    }
+    signal.throwIfAborted()
+    const afterEffort = await useEffort(
+      connection,
+      setup.sessionId,
+      afterModel,
+      request.effort ?? null,
+      signal,
+      request.log,
+    )
+    if (timeout.aborted) {
+      throw new LocalizedError({ key: 'light.noAnswer', params: { seconds: timeoutMs / 1000 } })
+    }
+    signal.throwIfAborted()
+    await useFast(
+      connection,
+      setup.sessionId,
+      afterEffort,
+      request.fast ?? null,
+      signal,
+      request.log,
+    )
+    if (timeout.aborted) {
+      throw new LocalizedError({ key: 'light.noAnswer', params: { seconds: timeoutMs / 1000 } })
+    }
+    signal.throwIfAborted()
     const messages = await connection.collect(
       setup.sessionId,
       request.images && request.images.length > 0 ? blocks : request.prompt,
@@ -441,8 +630,12 @@ export interface ForkAnswerRequest {
   prompt: string
   /** Optional image blocks attached to the side question. */
   images?: readonly PromptImageBlock[]
-  /** The session's model, set on the fork when the agent offers it. */
+  /** The model to set on the fork when the agent offers it. */
   model: string | null
+  /** Optional reasoning effort to apply on the fork when offered. */
+  effort?: string | null
+  /** Optional fast mode to apply on the fork when offered. */
+  fast?: boolean | null
   /**
    * Lowers thinking effort on the fork to its lowest safer offered level after syncing the model,
    * used for lightweight background next-message suggestions.
@@ -522,13 +715,34 @@ export async function answerFork(
     }
     sessionId = setup.sessionId
     signal.throwIfAborted()
-    const config = await useModel(connection, setup, request.model)
-    if (request.minimizeEffort) {
+    const afterModel = await useModel(connection, setup, request.model)
+    let currentConfig: readonly ConfigOption[] = afterModel
+    if (typeof request.effort === 'string' && request.effort !== '') {
       if (timeout.aborted) {
         throw new LocalizedError({ key: 'light.noAnswer', params: { seconds: timeoutMs / 1000 } })
       }
       signal.throwIfAborted()
-      await useLowestEffort(connection, setup.sessionId, config, signal, request.log)
+      currentConfig = await useEffort(
+        connection,
+        setup.sessionId,
+        currentConfig,
+        request.effort,
+        signal,
+        request.log,
+      )
+    } else if (request.minimizeEffort) {
+      if (timeout.aborted) {
+        throw new LocalizedError({ key: 'light.noAnswer', params: { seconds: timeoutMs / 1000 } })
+      }
+      signal.throwIfAborted()
+      await useLowestEffort(connection, setup.sessionId, currentConfig, signal, request.log)
+    }
+    if (typeof request.fast === 'boolean') {
+      if (timeout.aborted) {
+        throw new LocalizedError({ key: 'light.noAnswer', params: { seconds: timeoutMs / 1000 } })
+      }
+      signal.throwIfAborted()
+      await useFast(connection, setup.sessionId, currentConfig, request.fast, signal, request.log)
     }
     if (timeout.aborted) {
       throw new LocalizedError({ key: 'light.noAnswer', params: { seconds: timeoutMs / 1000 } })

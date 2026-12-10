@@ -279,8 +279,18 @@ export class RewindPointMissingError extends AgentRequestError {
   }
 }
 
+/** Optional per-question model, reasoning effort, and fast-mode overrides for side chat. */
+export interface SideQuestionOverrides {
+  /** Optional model override (unset follows the session's model or target agent default). */
+  model?: string | null
+  /** Optional reasoning effort override (unset follows the session's effort or target default). */
+  effort?: string | null
+  /** Optional fast-mode override (unset follows the session's fast mode or target default). */
+  fast?: boolean | null
+}
+
 /** A side question as a connection answers it. */
-export interface SideQuestion {
+export interface SideQuestion extends SideQuestionOverrides {
   /** The question, with the passage it is about quoted before it. */
   question: string
   /** Optional image blocks attached to the side question. */
@@ -816,6 +826,7 @@ export interface AgentConnection {
     prompt: readonly PromptBlock[],
     onText: (text: string) => void,
     signal: AbortSignal,
+    options?: SideQuestionOverrides,
   ): Promise<string>
 
   /**

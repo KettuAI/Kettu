@@ -357,8 +357,14 @@ export interface SideChatQueuedItem {
   quote: string | null
   /** Optional images attached to this queued side question. */
   images?: SideChatImage[]
-  /** The agent picked to answer when the session's own agent cannot, if specified. */
+  /** The agent picked to answer when overriding or when the session's own agent cannot. */
   agentId?: AgentId | null
+  /** Optional model override for this queued side question. */
+  model?: string | null
+  /** Optional reasoning effort override for this queued side question. */
+  effort?: string | null
+  /** Optional fast-mode override for this queued side question. */
+  fast?: boolean | null
   queuedAt: number
 }
 
@@ -381,6 +387,12 @@ export interface SideChatEntry {
   images?: SideChatImage[]
   /** The agent that answers it, which is another one for a session whose route is `none`. */
   agentId: AgentId
+  /** Optional model override requested for this side question. */
+  model?: string | null
+  /** Optional reasoning effort override requested for this side question. */
+  effort?: string | null
+  /** Optional fast-mode override requested for this side question. */
+  fast?: boolean | null
   route: Exclude<SideChatRoute, 'none'>
   status: 'answering' | 'answered' | 'failed' | 'stopped'
   /** Markdown; grows while a streamed answer arrives. */

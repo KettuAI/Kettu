@@ -77,7 +77,7 @@ import {
 } from '@renderer/stores/view'
 import { isSwarmBoardCommand } from '@renderer/features/swarm/swarm-model'
 import { useSwarmContext } from '@renderer/features/swarm/use-swarm'
-import { askSide, openSideChat, sideQuestionOf } from '@renderer/stores/side-chat'
+import { askSide, openSideChat, sideOverride, sideQuestionOf } from '@renderer/stores/side-chat'
 import {
   commentsOf,
   keepComments,
@@ -535,7 +535,21 @@ export function Composer({
     const taken = box.take()
     openSideChat(sessionId)
     if (question !== '') {
-      askSide(sessionId, question, null).catch((reason: unknown) => box.restore(taken)(reason))
+      const override = sideOverride(sessionId)
+      const askOverrides = {
+        ...(override.model ? { model: override.model } : {}),
+        ...(override.effort ? { effort: override.effort } : {}),
+        ...(override.fast !== null ? { fast: override.fast } : {}),
+      }
+      askSide(
+        sessionId,
+        question,
+        null,
+        override.agentId ?? undefined,
+        undefined,
+        undefined,
+        Object.keys(askOverrides).length > 0 ? askOverrides : undefined,
+      ).catch((reason: unknown) => box.restore(taken)(reason))
     }
     return true
   }

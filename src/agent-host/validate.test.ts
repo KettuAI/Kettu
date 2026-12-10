@@ -235,6 +235,9 @@ describe('createValidators', () => {
         question: 'Why?',
         quote: 'This line',
         agentId: 'claude-code',
+        model: 'haiku',
+        effort: 'low',
+        fast: true,
         mode: 'steer',
       }),
     ).toEqual({
@@ -242,7 +245,15 @@ describe('createValidators', () => {
       question: 'Why?',
       quote: 'This line',
       agentId: 'claude-code',
+      model: 'haiku',
+      effort: 'low',
+      fast: true,
       mode: 'steer',
+    })
+    expect(posix['sessions.sideAsk']({ sessionId: 's', question: 'Why?', fast: false })).toEqual({
+      sessionId: 's',
+      question: 'Why?',
+      fast: false,
     })
     expect(posix['sessions.sideAsk']({ sessionId: 's', question: 'Why?', mode: 'queue' })).toEqual({
       sessionId: 's',
@@ -250,6 +261,16 @@ describe('createValidators', () => {
       mode: 'queue',
     })
     rejects(() => posix['sessions.sideAsk']({ sessionId: 's', question: 'Why?', mode: 'now' }))
+    rejects(() => posix['sessions.sideAsk']({ sessionId: 's', question: 'Why?', model: '' }))
+    rejects(() => posix['sessions.sideAsk']({ sessionId: 's', question: 'Why?', model: '   ' }))
+    rejects(() => posix['sessions.sideAsk']({ sessionId: 's', question: 'Why?', model: 123 }))
+    rejects(() =>
+      posix['sessions.sideAsk']({ sessionId: 's', question: 'Why?', model: 'm'.repeat(257) }),
+    )
+    rejects(() => posix['sessions.sideAsk']({ sessionId: 's', question: 'Why?', effort: '' }))
+    rejects(() => posix['sessions.sideAsk']({ sessionId: 's', question: 'Why?', effort: '  ' }))
+    rejects(() => posix['sessions.sideAsk']({ sessionId: 's', question: 'Why?', effort: 123 }))
+    rejects(() => posix['sessions.sideAsk']({ sessionId: 's', question: 'Why?', fast: 'true' }))
     rejects(() => posix['sessions.sideAsk']({ sessionId: 's', question: '  \n ' }))
     rejects(() => posix['sessions.sideAsk']({ sessionId: 's', question: 'x'.repeat(32_001) }))
     rejects(() => posix['sessions.sideAsk']({ sessionId: 's', question: 'Why?', quote: '' }))

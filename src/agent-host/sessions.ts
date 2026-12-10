@@ -487,6 +487,7 @@ import {
   type SideAnswer,
   type SideAnswerEvents,
   type SideQuestion,
+  type SideQuestionOverrides,
   type SideTurnSteerHandle,
 } from './connection'
 import type { Diagnostics } from './diagnostics'
@@ -669,11 +670,14 @@ import {
   answerHidden,
   answersForOthers,
   copySaw,
+  effortOf,
+  fastOf,
   forkPrompt,
   hiddenPrompt,
   ownSaw,
   questionText,
   sideHistory,
+  sideOverridesDiffer,
   sideRoute,
   sideRouteWith,
 } from './side-chat'
@@ -2874,6 +2878,10 @@ export class SessionManager {
     {
       controller: AbortController
       entryId: string
+      agentId: AgentId
+      model: string | null
+      effort: string | null
+      fast: boolean | null
       steerHandle: SideTurnSteerHandle | null
       pendingSteers: Set<Promise<unknown>>
     }
@@ -27989,19 +27997,46 @@ export class SessionManager {
     return blocks
   }
 
+  private normalizeSideOverrides(overrides?: SideQuestionOverrides): {
+    model?: string
+    effort?: string
+    fast?: boolean
+  } {
+    if (!overrides) return {}
+    const model =
+      typeof overrides.model === 'string' && overrides.model.trim() !== ''
+        ? overrides.model
+        : undefined
+    const effort =
+      typeof overrides.effort === 'string' && overrides.effort.trim() !== ''
+        ? overrides.effort
+        : undefined
+    const fast = typeof overrides.fast === 'boolean' ? overrides.fast : undefined
+    return {
+      ...(model !== undefined ? { model } : {}),
+      ...(effort !== undefined ? { effort } : {}),
+      ...(fast !== undefined ? { fast } : {}),
+    }
+  }
+
   private enqueueSide(
     live: Live,
     question: string,
     quote: string | null,
     agentId: AgentId | null,
     images?: SideChatImage[],
+    overrides?: SideQuestionOverrides,
   ): SideChatQueuedItem {
+    const normalized = this.normalizeSideOverrides(overrides)
     const item: SideChatQueuedItem = {
       id: randomUUID(),
       question,
       quote,
       ...(images && images.length > 0 ? { images } : {}),
       ...(agentId !== null ? { agentId } : {}),
+      ...(normalized.model !== undefined ? { model: normalized.model } : {}),
+      ...(normalized.effort !== undefined ? { effort: normalized.effort } : {}),
+      ...(normalized.fast !== undefined ? { fast: normalized.fast } : {}),
       queuedAt: this.now(),
     }
     try {
@@ -28026,6 +28061,10 @@ export class SessionManager {
     run: {
       controller: AbortController
       entryId: string
+      agentId: AgentId
+      model: string | null
+      effort: string | null
+      fast: boolean | null
       steerHandle: SideTurnSteerHandle | null
       pendingSteers: Set<Promise<unknown>>
     },
@@ -28087,6 +28126,7 @@ export class SessionManager {
     agentId: AgentId | null,
     mode: 'queue' | 'steer' = 'queue',
     images?: readonly SideChatImageInput[],
+    overrides?: SideQuestionOverrides,
   ): Promise<SideChatAskResult> {
     const record = this.recordOf(sessionId)
     if (record.origin === 'subagent') throw new HostError('restricted', t('session.side.subagent'))
@@ -28103,8 +28143,8 @@ export class SessionManager {
     }
     const live = await this.revive(sessionId)
     const side = this.sideOf(live)!
-    const answerAgent = borrowed ? agentId : side.answerAgent
-    const answering = borrowed || own === 'none' ? answerAgent : record.agentId
+    const answerAgent = own === 'none' ? (borrowed ? agentId : side.answerAgent) : side.answerAgent
+    const answering = borrowed ? agentId : own === 'none' ? answerAgent : record.agentId
     if (answering === null) {
       throw new HostError(
         'agent_unavailable',
@@ -28118,10 +28158,16 @@ export class SessionManager {
       images,
     )
     const resolvedImages = await this.resolveSideImages(live, images, question, quote)
+    const normalized = this.normalizeSideOverrides(overrides)
 
     const active = this.sideRuns.get(sessionId)
     if (active) {
-      if (mode === 'steer' && active.steerHandle !== null) {
+      const sameTarget =
+        answering === active.agentId &&
+        (normalized.model ?? null) === active.model &&
+        (normalized.effort ?? null) === active.effort &&
+        (normalized.fast ?? null) === active.fast
+      if (mode === 'steer' && active.steerHandle !== null && sameTarget) {
         const steered = await this.trySteerActiveSide(live, active, question, quote, resolvedImages)
         if (steered) return { outcome: 'steered' }
         if (
@@ -28132,21 +28178,35 @@ export class SessionManager {
           return { outcome: 'queued' }
         }
         if (this.sideRuns.has(sessionId)) {
-          const queued = this.enqueueSide(live, question, quote, agentId, resolvedImages)
+          const queued = this.enqueueSide(
+            live,
+            question,
+            quote,
+            agentId,
+            resolvedImages,
+            normalized,
+          )
           return { outcome: 'queued', itemId: queued.id }
         }
         if (this.sideQueues.has(sessionId)) {
-          const queued = this.enqueueSide(live, question, quote, agentId, resolvedImages)
+          const queued = this.enqueueSide(
+            live,
+            question,
+            quote,
+            agentId,
+            resolvedImages,
+            normalized,
+          )
           void this.drainSideQueue(live)
           return { outcome: 'queued', itemId: queued.id }
         }
-        return this.startSideQuestion(live, question, quote, agentId, resolvedImages)
+        return this.startSideQuestion(live, question, quote, agentId, resolvedImages, normalized)
       }
-      const queued = this.enqueueSide(live, question, quote, agentId, resolvedImages)
+      const queued = this.enqueueSide(live, question, quote, agentId, resolvedImages, normalized)
       return { outcome: 'queued', itemId: queued.id }
     }
 
-    return this.startSideQuestion(live, question, quote, agentId, resolvedImages)
+    return this.startSideQuestion(live, question, quote, agentId, resolvedImages, normalized)
   }
 
   private async startSideQuestion(
@@ -28155,8 +28215,10 @@ export class SessionManager {
     quote: string | null,
     agentId: AgentId | null,
     images?: SideChatImage[],
+    overrides?: SideQuestionOverrides,
   ): Promise<SideChatAskResult> {
     const sessionId = live.id
+    const normalized = this.normalizeSideOverrides(overrides)
     // The side question sees the conversation as the thread shows it, cut where an edit went.
     if (live.record.rewound) {
       await this.applyRewind(live).catch((error: unknown) => {
@@ -28165,14 +28227,14 @@ export class SessionManager {
     }
     // Another request may have started one while rewind was applied.
     if (this.sideRuns.has(sessionId)) {
-      const queued = this.enqueueSide(live, question, quote, agentId, images)
+      const queued = this.enqueueSide(live, question, quote, agentId, images, normalized)
       return { outcome: 'queued', itemId: queued.id }
     }
     const own = this.sideRouteOf(live.record.agentId)
     const borrowed = agentId !== null && agentId !== live.record.agentId
     const side = this.sideOf(live)!
-    const answerAgent = borrowed ? agentId : side.answerAgent
-    const answering = borrowed || own === 'none' ? answerAgent : live.record.agentId
+    const answerAgent = own === 'none' ? (borrowed ? agentId : side.answerAgent) : side.answerAgent
+    const answering = borrowed ? agentId : own === 'none' ? answerAgent : live.record.agentId
     if (answering === null) {
       throw new HostError(
         'agent_unavailable',
@@ -28192,6 +28254,9 @@ export class SessionManager {
       quote,
       ...(images && images.length > 0 ? { images } : {}),
       agentId: answering,
+      ...(normalized.model !== undefined ? { model: normalized.model } : {}),
+      ...(normalized.effort !== undefined ? { effort: normalized.effort } : {}),
+      ...(normalized.fast !== undefined ? { fast: normalized.fast } : {}),
       route,
       status: 'answering',
       answer: '',
@@ -28206,6 +28271,10 @@ export class SessionManager {
     const run = {
       controller: new AbortController(),
       entryId: entry.id,
+      agentId: answering,
+      model: normalized.model ?? null,
+      effort: normalized.effort ?? null,
+      fast: normalized.fast ?? null,
       steerHandle: null as SideTurnSteerHandle | null,
       pendingSteers: new Set<Promise<unknown>>(),
     }
@@ -28253,6 +28322,11 @@ export class SessionManager {
         next.quote,
         next.agentId ?? null,
         next.images,
+        {
+          ...(next.model !== undefined ? { model: next.model } : {}),
+          ...(next.effort !== undefined ? { effort: next.effort } : {}),
+          ...(next.fast !== undefined ? { fast: next.fast } : {}),
+        },
       )
     } catch (error) {
       this.deps.diagnostics.log(
@@ -28270,6 +28344,10 @@ export class SessionManager {
     run: {
       controller: AbortController
       entryId: string
+      agentId: AgentId
+      model: string | null
+      effort: string | null
+      fast: boolean | null
       steerHandle: SideTurnSteerHandle | null
       pendingSteers: Set<Promise<unknown>>
     },
@@ -28314,10 +28392,16 @@ export class SessionManager {
     }
     try {
       const imageBlocks = await this.loadSideImageBlocks(live, entry.images)
-      const ask: Pick<SideQuestion, 'question' | 'history' | 'images'> = {
+      const ask: Pick<
+        SideQuestion,
+        'question' | 'history' | 'images' | 'model' | 'effort' | 'fast'
+      > = {
         question: questionText(entry.question, entry.quote),
         history: sideHistory(earlier),
         ...(imageBlocks ? { images: imageBlocks } : {}),
+        ...(entry.model ? { model: entry.model } : {}),
+        ...(entry.effort ? { effort: entry.effort } : {}),
+        ...(typeof entry.fast === 'boolean' ? { fast: entry.fast } : {}),
       }
       const result = await this.sideAnswer(live, entry, ask, events, signal)
       if (signal.aborted) {
@@ -28346,12 +28430,12 @@ export class SessionManager {
   private async sideAnswer(
     live: Live,
     entry: SideChatEntry,
-    ask: Pick<SideQuestion, 'question' | 'history' | 'images'>,
+    ask: Pick<SideQuestion, 'question' | 'history' | 'images' | 'model' | 'effort' | 'fast'>,
     events: SideAnswerEvents,
     signal: AbortSignal,
   ): Promise<SideAnswer> {
     let fellBackFrom: SideChatSaw['fellBackFrom'] = null
-    for (const way of await this.sideWays(live, entry)) {
+    for (const way of await this.sideWays(live, entry, ask)) {
       try {
         if (way !== entry.route) {
           this.patchSideEntry(live, entry.id, {
@@ -28379,8 +28463,13 @@ export class SessionManager {
   private async sideWays(
     live: Live,
     entry: SideChatEntry,
+    overrides?: SideQuestionOverrides,
   ): Promise<('claude' | 'codex' | 'fork')[]> {
-    if (entry.route === 'claude') return ['claude', 'fork']
+    if (entry.route === 'claude') {
+      return sideOverridesDiffer(live.thread.session.config, overrides)
+        ? ['fork']
+        : ['claude', 'fork']
+    }
     if (entry.route === 'codex') return ['codex']
     if (entry.route === 'fork') return ['fork']
     // An agent not known yet to fork may turn out to when it runs.
@@ -28392,7 +28481,10 @@ export class SessionManager {
   private async sideOwn(
     live: Live,
     route: 'claude' | 'codex',
-    ask: Pick<SideQuestion, 'question' | 'history' | 'images' | 'lightweight'>,
+    ask: Pick<
+      SideQuestion,
+      'question' | 'history' | 'images' | 'model' | 'effort' | 'fast' | 'lightweight'
+    >,
     events: SideAnswerEvents,
     signal: AbortSignal,
     options?: { attach?: boolean; runtime?: AgentRuntime },
@@ -28429,7 +28521,7 @@ export class SessionManager {
   /** Answers in a fork of the session that the agent makes and Kettu removes after. */
   private async sideFork(
     live: Live,
-    ask: Pick<SideQuestion, 'question' | 'history' | 'images'>,
+    ask: Pick<SideQuestion, 'question' | 'history' | 'images' | 'model' | 'effort' | 'fast'>,
     events: SideAnswerEvents,
     signal: AbortSignal,
     options?: {
@@ -28465,7 +28557,9 @@ export class SessionManager {
           hidden: options?.hidden ?? 'side',
           ...(openSignal ? { signal: openSignal } : {}),
         }),
-      model: modelOf(live.thread.session.config),
+      model: ask.model ?? modelOf(live.thread.session.config),
+      effort: options?.minimizeEffort ? null : (ask.effort ?? effortOf(live.thread.session.config)),
+      fast: options?.minimizeEffort ? null : (ask.fast ?? fastOf(live.thread.session.config)),
       ...(options?.minimizeEffort ? { minimizeEffort: true } : {}),
       prompt: forkPrompt(ask),
       ...(ask.images ? { images: ask.images } : {}),
@@ -28480,7 +28574,7 @@ export class SessionManager {
   private async sideHidden(
     live: Live,
     entry: SideChatEntry,
-    ask: Pick<SideQuestion, 'question' | 'history' | 'images'>,
+    ask: Pick<SideQuestion, 'question' | 'history' | 'images' | 'model' | 'effort' | 'fast'>,
     events: SideAnswerEvents,
     signal: AbortSignal,
     fellBackFrom: SideChatSaw['fellBackFrom'],
@@ -28504,7 +28598,9 @@ export class SessionManager {
       dir: this.deps.reportsDir,
       prompt: hiddenPrompt(carried?.text ?? null, ask),
       ...(ask.images ? { images: ask.images } : {}),
-      model: own ? modelOf(live.thread.session.config) : null,
+      model: ask.model ?? (own ? modelOf(live.thread.session.config) : null),
+      effort: ask.effort ?? (own ? effortOf(live.thread.session.config) : null),
+      fast: ask.fast ?? (own ? fastOf(live.thread.session.config) : null),
       signal,
       text: events.text,
       log: (message) => this.deps.diagnostics.log('warn', message),
@@ -28557,7 +28653,18 @@ export class SessionManager {
     if (!item) throw notFound(t('session.noQueued'))
     const live = await this.revive(sessionId)
     const run = this.sideRuns.get(sessionId)
-    if (!run || !run.steerHandle) {
+    const itemAgent =
+      item.agentId ??
+      (this.sideRouteOf(record.agentId) === 'none'
+        ? this.sideOf(live)?.answerAgent
+        : record.agentId)
+    const sameTarget =
+      run !== undefined &&
+      itemAgent === run.agentId &&
+      (item.model ?? null) === run.model &&
+      (item.effort ?? null) === run.effort &&
+      (item.fast ?? null) === run.fast
+    if (!run || !run.steerHandle || !sameTarget) {
       this.sideQueues.moveToFront(sessionId, itemId)
       this.syncSide(live)
       if (!this.sideRuns.has(sessionId) && !live.closing && !live.removing) {

@@ -355,6 +355,45 @@ export function suggestionSettings(settings: Settings, models: readonly Model[])
   }
 }
 
+/**
+ * Derives settings for an ephemeral Codex side-chat fork with optional per-question model, effort
+ * and fast-mode overrides without mutating the parent session's settings.
+ */
+export function sideQuestionSettings(
+  settings: Settings,
+  models: readonly Model[],
+  overrides: {
+    model?: string | null
+    effort?: string | null
+    fast?: boolean | null
+  },
+): Settings {
+  const wantedModel =
+    typeof overrides.model === 'string' && overrides.model.trim() !== '' ? overrides.model : null
+  const nextModel = wantedModel ?? settings.model
+  const targetModel = findModel(models, nextModel)
+  const wantedEffort =
+    typeof overrides.effort === 'string' && overrides.effort.trim() !== '' ? overrides.effort : null
+  const nextEffort =
+    wantedEffort !== null
+      ? effortFor(targetModel, wantedEffort)
+      : wantedModel !== null
+        ? effortFor(targetModel, settings.effort)
+        : settings.effort
+  let nextServiceTier = settings.serviceTier
+  if (overrides.fast === true) {
+    nextServiceTier = fastTier(targetModel) ?? 'priority'
+  } else if (overrides.fast === false) {
+    nextServiceTier = null
+  }
+  return {
+    ...settings,
+    model: nextModel,
+    effort: nextEffort,
+    serviceTier: nextServiceTier,
+  }
+}
+
 const FAMILY_ID = /^gpt-(\d+(?:\.\d+)*)-([a-z]+)$/i
 
 /** Dotted versions compared part by part, so 6.10 is newer than 6.9. */

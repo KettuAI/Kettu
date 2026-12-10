@@ -2636,7 +2636,33 @@
       "count_other": "{{count}} 张图片"
     },
     "seconds": "{{n}} 秒",
-    "by": "由 {{agent}} 回答"
+    "by": "由 {{agent}} 回答",
+    "controls": {
+      "followSession": "跟随当前会话",
+      "followSessionShort": "跟随会话",
+      "followSessionValue": "跟随会话（{{value}}）",
+      "agentDefault": "智能体默认",
+      "model": "模型",
+      "modelAria": "侧聊模型：{{value}}",
+      "modelFollowTip": "模型：{{model}}（跟随当前会话）",
+      "modelOverrideTip": "模型：{{agent}} · {{model}}",
+      "modelCrossAgentTip": "{{agent}} · {{model}}（临时会话）",
+      "moreModels": "更多模型",
+      "otherAgents": "其他智能体",
+      "otherAgentsNote": "临时会话",
+      "effort": "思考深度",
+      "effortAria": "思考深度：{{value}}",
+      "effortAuto": "默认",
+      "effortFollowTip": "思考深度：{{value}}（跟随当前会话）",
+      "effortOverrideTip": "思考深度：{{value}}",
+      "fast": "快速",
+      "fastOffBadge": "标准",
+      "fastAria": "快速模式",
+      "fastOnTip": "快速模式：已开启",
+      "fastOffTip": "快速模式：已关闭",
+      "fastFollowOnTip": "快速模式：已开启（跟随当前会话）",
+      "fastFollowOffTip": "快速模式：已关闭（跟随当前会话）"
+    }
   },
   "genui": {
     "waiting": "等待确认",

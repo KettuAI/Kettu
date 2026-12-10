@@ -8648,8 +8648,26 @@ export class AgentHost {
         }
         return result
       },
-      'sessions.sideAsk': ({ sessionId, question, quote, agentId, mode, images }) => {
+      'sessions.sideAsk': ({
+        sessionId,
+        question,
+        quote,
+        agentId,
+        model,
+        effort,
+        fast,
+        mode,
+        images,
+      }) => {
         sessions.assertUserWritable(sessionId)
+        const overrides =
+          model !== undefined || effort !== undefined || fast !== undefined
+            ? {
+                ...(model !== undefined ? { model } : {}),
+                ...(effort !== undefined ? { effort } : {}),
+                ...(fast !== undefined ? { fast } : {}),
+              }
+            : undefined
         return sessions.sideAsk(
           sessionId,
           question,
@@ -8657,6 +8675,7 @@ export class AgentHost {
           agentId ?? null,
           mode ?? 'queue',
           images,
+          overrides,
         )
       },
       'sessions.sideUnqueue': ({ sessionId, itemId }) => {
