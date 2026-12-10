@@ -110,7 +110,8 @@ export interface LinuxDesktopCheckOptions {
   env?: Record<string, string | undefined>
 }
 
-// 表明 macOS `.app` 包具备桌面图形界面、菜单栏入口或桌面图标的顶层 Info.plist 键。
+// Top-level Info.plist keys indicating a macOS `.app` bundle has a desktop GUI, menu-bar entry,
+// scene manifest, or desktop icon.
 const MAC_GUI_PRESENCE_KEYS = [
   'NSPrincipalClass',
   'NSMainNibFile',
@@ -118,7 +119,21 @@ const MAC_GUI_PRESENCE_KEYS = [
   'CFBundleIconFile',
   'CFBundleIconName',
   'CFBundleIcons',
+  'UIApplicationSceneManifest',
 ] as const
+
+// Additional desktop-app Info.plist keys (document/URL handlers, Retina UI) that disqualify a
+// bundle without `LSBackgroundOnly` from being treated as a headless CLI wrapper.
+const MAC_DESKTOP_APP_EXTRA_KEYS = [
+  'CFBundleDocumentTypes',
+  'CFBundleURLTypes',
+  'NSHighResolutionCapable',
+] as const
+
+// Known headless macOS CLI `.app` bundle identifiers whose Info.plist intentionally omits
+// `LSBackgroundOnly` (for example OpenAI's provisioned `CodexCLI.app`, packaged as a minimal
+// `.app` bundle for `keychain-access-groups` and notarization).
+const KNOWN_HEADLESS_CLI_MAC_BUNDLE_IDS = new Set(['com.openai.codex.cli'])
 
 type PlistValue =
   { kind: 'boolean'; value: boolean } | { kind: 'string'; value: string } | { kind: 'other' }
@@ -138,6 +153,25 @@ export function macAppBundleRoot(file: string): string | null {
  */
 export function isMacAppBundleExecutable(file: string): boolean {
   return macAppBundleRoot(file) !== null
+}
+
+/**
+ * Whether `bundleRoot` is a `.app` bundle nested directly under an enclosing `.app` bundle's
+ * `Contents/Resources/` tree (such as
+ * `/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app`), with no intermediate
+ * `.app` bundle in between.
+ */
+export function isNestedResourcesMacAppBundle(bundleRoot: string): boolean {
+  const normalized = path.posix.normalize(bundleRoot).replace(/\/+$/, '')
+  const match = /^(.*\/)?([^/]+\.app)\/Contents\/Resources\/(.+\.app)$/i.exec(normalized)
+  if (!match) return false
+  const relativeInner = match[3]!
+  const segments = relativeInner.split('/')
+  const innerBundle = segments.at(-1) ?? ''
+  if (innerBundle.length <= 4) return false
+  return segments
+    .slice(0, -1)
+    .every((seg) => seg.length > 0 && seg !== '..' && !seg.toLowerCase().endsWith('.app'))
 }
 
 function decodeXmlEntities(text: string): string {
@@ -307,20 +341,67 @@ function hasNonEmptyPlistValue(entry: PlistValue | undefined): boolean {
   return true
 }
 
+function nonEmptyPlistString(entry: PlistValue | undefined): string | null {
+  if (!entry || entry.kind !== 'string') return null
+  const trimmed = entry.value.trim()
+  return trimmed.length > 0 ? trimmed : null
+}
+
+function hasMacGuiPresenceKeys(entries: ReadonlyMap<string, PlistValue>): boolean {
+  for (const key of MAC_GUI_PRESENCE_KEYS) {
+    if (hasNonEmptyPlistValue(entries.get(key))) return true
+  }
+  return false
+}
+
+function hasMacDesktopAppExtraKeys(entries: ReadonlyMap<string, PlistValue>): boolean {
+  for (const key of MAC_DESKTOP_APP_EXTRA_KEYS) {
+    if (hasNonEmptyPlistValue(entries.get(key))) return true
+  }
+  return false
+}
+
+function isBackgroundOnlyMacPlistEntries(entries: ReadonlyMap<string, PlistValue>): boolean {
+  if (!isPlistTruthy(entries.get('LSBackgroundOnly'))) return false
+  if (isPlistTruthy(entries.get('LSUIElement'))) return false
+  return !hasMacGuiPresenceKeys(entries)
+}
+
+function isHeadlessCliMacPlistEntries(entries: ReadonlyMap<string, PlistValue>): boolean {
+  if (!nonEmptyPlistString(entries.get('CFBundleExecutable'))) return false
+  if (isPlistTruthy(entries.get('LSUIElement'))) return false
+  if (hasMacGuiPresenceKeys(entries)) return false
+  if (hasMacDesktopAppExtraKeys(entries)) return false
+  return true
+}
+
 /**
- * 判断 XML `Info.plist` 是否声明了一个纯后台无界面（faceless background-only）的 macOS `.app` 包。
- * 仅当 `LSBackgroundOnly` 为真，且不包含任何桌面 GUI 类 / 界面入口 / 桌面图标 / `LSUIElement` 声明时
- * 返回 true；缺失、畸形或包含任意 GUI 特征时一律保守返回 false。
+ * Whether an XML `Info.plist` declares a faceless background-only macOS `.app` bundle.
+ * Returns true only when `LSBackgroundOnly` is truthy and no GUI, icon, or `LSUIElement`
+ * markers are present; missing, malformed, or GUI-bearing plists fail closed (false).
  */
 export function isBackgroundOnlyMacPlist(xml: string): boolean {
   const entries = parsePlistTopLevelDict(xml)
+  return entries !== null && isBackgroundOnlyMacPlistEntries(entries)
+}
+
+/**
+ * Whether `bundleRoot` with the given XML `Info.plist` is a genuine headless CLI `.app` bundle
+ * rather than a desktop GUI app or UI helper:
+ * 1. Explicit `LSBackgroundOnly` bundle without GUI markers (e.g. Claude Code `claude.app`).
+ * 2. Minimal headless bundle (`CFBundleExecutable` set, no `LSUIElement` or GUI/document/URL/
+ *    Retina markers) nested directly under an enclosing `.app`'s `Contents/Resources/` tree
+ *    (e.g. `ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app`) or matching a known headless
+ *    CLI bundle identifier (`com.openai.codex.cli`).
+ */
+export function isHeadlessCliMacBundlePlist(xml: string, bundleRoot: string): boolean {
+  const entries = parsePlistTopLevelDict(xml)
   if (!entries) return false
-  if (!isPlistTruthy(entries.get('LSBackgroundOnly'))) return false
-  if (isPlistTruthy(entries.get('LSUIElement'))) return false
-  for (const key of MAC_GUI_PRESENCE_KEYS) {
-    if (hasNonEmptyPlistValue(entries.get(key))) return false
-  }
-  return true
+  if (isBackgroundOnlyMacPlistEntries(entries)) return true
+  if (!isHeadlessCliMacPlistEntries(entries)) return false
+  if (isNestedResourcesMacAppBundle(bundleRoot)) return true
+  const bundleId = nonEmptyPlistString(entries.get('CFBundleIdentifier'))?.toLowerCase()
+  return bundleId !== undefined && KNOWN_HEADLESS_CLI_MAC_BUNDLE_IDS.has(bundleId)
 }
 
 /**
@@ -357,16 +438,26 @@ async function readBundleInfoPlistXml(bundleRoot: string): Promise<string | null
 }
 
 /**
- * 判断位于 macOS `.app/Contents/MacOS/` 下的路径是否为桌面 GUI 应用二进制。
- * 若所在 `.app` 包的 `Contents/Info.plist` 明确声明为纯后台无界面程序包则放行，其余情况（包括
- * `Info.plist` 缺失或无法解析）均按桌面应用拦截。
+ * Whether a path under a macOS `.app/Contents/MacOS/` directory is a desktop GUI app binary.
+ * Allows genuine headless CLI `.app` bundles (explicit `LSBackgroundOnly` bundles or minimal
+ * headless CLI bundles under `Contents/Resources/` / known CLI bundle IDs) and fails closed on
+ * missing, unreadable, or GUI-bearing bundles.
  */
 async function isMacDesktopBundleExecutable(file: string): Promise<boolean> {
   const bundleRoot = macAppBundleRoot(file)
   if (!bundleRoot) return false
   const plistXml = await readBundleInfoPlistXml(bundleRoot)
   if (plistXml === null) return true
-  return !isBackgroundOnlyMacPlist(plistXml)
+  if (isHeadlessCliMacBundlePlist(plistXml, bundleRoot)) return false
+  const realBundleRoot = await realpath(bundleRoot).catch(() => null)
+  if (
+    realBundleRoot !== null &&
+    realBundleRoot !== bundleRoot &&
+    isHeadlessCliMacBundlePlist(plistXml, realBundleRoot)
+  ) {
+    return false
+  }
+  return true
 }
 
 /**
