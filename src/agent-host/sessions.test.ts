@@ -17041,6 +17041,167 @@ describe('listImportable cwd filtering (#4047) and Pi outside JSONL replay (#409
     }
   })
 
+  it('lists, imports, and loads Antigravity Desktop sessions across AGY_APP_DATA_DIRS without -32002 (#4986)', async () => {
+    const repo = path.join(dir, 'repo-agy-desktop-current')
+    const other = path.join(dir, 'repo-agy-desktop-other')
+    const agyHome = path.join(dir, 'agy-home-4986')
+    await mkdir(repo, { recursive: true })
+    await mkdir(other, { recursive: true })
+    await mkdir(path.join(agyHome, '.gemini', 'antigravity-cli', 'conversations'), {
+      recursive: true,
+    })
+    await mkdir(path.join(agyHome, '.gemini', 'antigravity', 'conversations'), { recursive: true })
+    await writeFile(
+      path.join(agyHome, '.gemini', 'antigravity-cli', 'conversations', 'cli-cur.db'),
+      'trajectory',
+    )
+    await writeFile(
+      path.join(agyHome, '.gemini', 'antigravity', 'conversations', 'desk-cur.db'),
+      'trajectory',
+    )
+    await writeFile(
+      path.join(agyHome, '.gemini', 'antigravity', 'conversations', 'desk-other.db'),
+      'trajectory',
+    )
+
+    const probedStores: string[] = []
+    const loadedStores: Array<{ sessionId: string; store: string }> = []
+    const storeOf = (meta: unknown): string =>
+      (
+        (meta as Record<string, unknown> | undefined)?.['sh.kettu/session-args'] as
+          Record<string, string> | undefined
+      )?.['--app-data-dir'] ?? 'antigravity-cli'
+
+    // Mimics agy 1.5.27: session/list hides other stores and session/load rejects wrong store with -32002.
+    const app = agent({ name: 'agy-1.5.27-import' })
+      .onRequest(methods.agent.initialize, () => ({
+        protocolVersion: 1,
+        agentInfo: { name: 'Antigravity ACP Server', version: '1.5.27' },
+        agentCapabilities: {
+          loadSession: true,
+          sessionCapabilities: { list: {}, load: {}, resume: {} },
+        },
+        authMethods: [],
+        _meta: { 'sh.kettu/session-args': ['--app-data-dir'] },
+      }))
+      .onRequest(methods.agent.session.list, ({ params }) => {
+        const store = storeOf(params._meta)
+        probedStores.push(store)
+        if (store === 'antigravity') {
+          return {
+            sessions: [
+              {
+                sessionId: 'desk-cur',
+                title: 'Desktop current project',
+                updatedAt: '2026-12-10T12:00:00.000Z',
+                cwd: repo,
+              },
+              {
+                sessionId: 'desk-other',
+                title: 'Desktop other project',
+                updatedAt: '2026-12-10T11:00:00.000Z',
+                cwd: other,
+              },
+            ],
+            nextCursor: null,
+          }
+        }
+        return {
+          sessions: [
+            {
+              sessionId: 'cli-cur',
+              title: 'CLI current project',
+              updatedAt: '2026-12-10T10:00:00.000Z',
+              cwd: repo,
+            },
+          ],
+          nextCursor: null,
+        }
+      })
+      .onRequest(methods.agent.session.load, async ({ params, client }) => {
+        const store = storeOf(params._meta)
+        loadedStores.push({ sessionId: params.sessionId, store })
+        const expected = params.sessionId.startsWith('desk-') ? 'antigravity' : 'antigravity-cli'
+        if (store !== expected) {
+          throw new RequestError(-32002, 'Resource not found')
+        }
+        await client.notify(methods.client.session.update, {
+          sessionId: params.sessionId,
+          update: {
+            sessionUpdate: 'user_message_chunk',
+            content: { type: 'text', text: 'hello from desktop' },
+          },
+        })
+        await client.notify(methods.client.session.update, {
+          sessionId: params.sessionId,
+          update: {
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text: 'replayed reply' },
+          },
+        })
+        return {}
+      })
+
+    const connection = AcpConnection.connect(inProcessTransport(app), {
+      traffic: () => {},
+      account: () => {},
+      ignored: () => {},
+      log: () => {},
+      agentId: 'antigravity',
+      name: 'Google Antigravity',
+      home: agyHome,
+    })
+    const init = await connection.initialize('1.0.0')
+    const runtime = { init, connection } as unknown as AgentRuntime
+    const agents = {
+      has: () => true,
+      hasContext: () => false,
+      isDisabled: () => false,
+      assertEnabled: () => {},
+      signedIn: () => {},
+      authRequired: () => {},
+      name: () => 'Google Antigravity',
+      status: () => ({ state: 'ready', capabilities: init.capabilities, limits: [] }),
+      ensureReady: async () => runtime,
+      runtime: () => runtime,
+      runningConfig: () => ({ folder: null, chosen: null }),
+      environmentConfig: () => null,
+      sessionsChanged: () => {},
+      restoreConfig: (_agentId: string, config: unknown) => config,
+    }
+
+    const { sessions } = manager({}, { agents })
+    try {
+      const current = await sessions.listImportable('antigravity', repo, null, false)
+      expect(current.sessions.map((s) => s.acpSessionId)).toEqual(['desk-cur', 'cli-cur'])
+
+      const all = await sessions.listImportable('antigravity', repo, null, true)
+      expect(all.sessions.map((s) => s.acpSessionId)).toEqual(['desk-cur', 'desk-other', 'cli-cur'])
+      // Absent antigravity-ide and antigravity-idea stores are never probed.
+      expect(new Set(probedStores)).toEqual(new Set(['antigravity-cli', 'antigravity']))
+
+      const imported = await sessions.importSession({
+        agentId: 'antigravity',
+        projectPath: repo,
+        acpSessionId: 'desk-cur',
+      })
+      const opened = await sessions.open(imported.id)
+      expect(opened.session.status).toBe('ready')
+      expect(loadedStores).toEqual([{ sessionId: 'desk-cur', store: 'antigravity' }])
+      const texts = opened.entries.map((entry) =>
+        entry.kind === 'user'
+          ? entry.content.map((b) => (b.type === 'text' ? b.text : '')).join('')
+          : entry.kind === 'agent'
+            ? entry.markdown
+            : '',
+      )
+      expect(texts).toEqual(['hello from desktop', 'replayed reply'])
+    } finally {
+      sessions.shutdown()
+      connection.close()
+    }
+  })
+
   it('导入的 Pi 会话归档释放后若外部 CLI 追加了新条目，恢复再打开时自动重放最新 JSONL (#4097)', async () => {
     const repo = path.join(dir, 'repo-pi-outside-replay')
     await mkdir(repo, { recursive: true })
