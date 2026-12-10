@@ -327,6 +327,9 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
     case 'bot.request':
       useBotsStore.getState().receiveRequest(event.request, hostId)
       return
+    case 'bot.requestsRemoved':
+      useBotsStore.getState().receiveRequestsRemoved(event.botId, event.requestIds, hostId)
+      return
     case 'bot.memoryProposals':
       useBotsStore.getState().receiveMemoryProposals(event.botId, event.proposals, hostId)
       return

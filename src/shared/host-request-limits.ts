@@ -304,6 +304,7 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'bots.archiveRequests': HOST_MS,
   'bots.cleanupRequests': AGENT_MS,
   'bots.unarchiveRequests': HOST_MS,
+  'bots.deleteRequests': AGENT_MS,
   'bots.dismissIdle': HOST_MS,
   'bots.answerChange': AGENT_MS,
   'bots.uploadAvatar': HOST_MS,

@@ -4442,4 +4442,19 @@ describe('static model provider requests', () => {
     rejects(() => posix['sessions.pin']({ sessionId: 's1', pinned: true, scope: 'invalid' }))
     rejects(() => posix['sessions.pin']({ sessionId: 's1', pinned: true, scope: 1 }))
   })
+
+  it('validates bots.deleteRequests requestIds array (#4936)', () => {
+    expect(posix['bots.deleteRequests']({ requestIds: [' req-1 ', 'req-2'] })).toEqual({
+      requestIds: ['req-1', 'req-2'],
+    })
+    expect(posix['bots.deleteRequests']({ requestIds: [] })).toEqual({ requestIds: [] })
+    rejects(() => posix['bots.deleteRequests']({ requestIds: 'req-1' }))
+    rejects(() => posix['bots.deleteRequests']({ requestIds: [''] }))
+    rejects(() => posix['bots.deleteRequests']({ requestIds: ['   '] }))
+    rejects(() =>
+      posix['bots.deleteRequests']({
+        requestIds: Array.from({ length: 201 }, (_, i) => `req-${i}`),
+      }),
+    )
+  })
 })

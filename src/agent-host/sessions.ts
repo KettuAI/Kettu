@@ -1255,6 +1255,8 @@ export interface SessionManagerDeps {
   botMainHasActiveWork?(sessionId: string): boolean
   /** Whether `sessionId` is a local `bot_work` session owned by an active unfinished `BotRequest`. */
   botWorkHasActiveRequest?(sessionId: string): boolean
+  /** Whether `sessionId` is linked to any non-deletable unfinished `BotRequest`. */
+  botWorkHasUnfinishedRequest?(sessionId: string): boolean
   /** 该本地会话是否正处于运行中的工作流步骤（阻止 idle in view 误释放引发失步）。 */
   workflowStepActive?(sessionId: string): boolean
   /** Resolves Bot `FromSession` metadata for attributing prompts inside its work sessions. */
@@ -9121,6 +9123,35 @@ export class SessionManager {
   /** True when `sessionId` is a Bot-owned work session (`origin: 'bot_work'`). */
   isBotWork(sessionId: string): boolean {
     return this.records.get(sessionId)?.origin === 'bot_work'
+  }
+
+  /** Whether a local session (or its active turns, subagents, or background work) is currently running. */
+  isWorkSessionActive(sessionId: string): boolean {
+    const own = this.live.get(sessionId)
+    if (own?.opening != null) return true
+    return this.familyBusy(sessionId, true)
+  }
+
+  /**
+   * Validates whether a user may permanently delete `sessionId`:
+   * regular sessions and Bot main chats keep existing rules; Bot work sessions (`bot_work`) are
+   * deletable only once finished and archived, while running, approval-pending, or unarchived
+   * Bot work sessions stay protected.
+   */
+  assertUserDeletable(sessionId: string): void {
+    const record = this.records.get(sessionId)
+    if (!record) return
+    if (record.origin !== 'bot_work') return
+    if (
+      this.isWorkSessionActive(sessionId) ||
+      this.deps.botWorkHasActiveRequest?.(sessionId) ||
+      this.deps.botWorkHasUnfinishedRequest?.(sessionId)
+    ) {
+      throw new HostError('restricted', t('session.botWork.deleteRunning'))
+    }
+    if (!this.isArchived(record)) {
+      throw new HostError('restricted', t('session.botWork.readOnly'))
+    }
   }
 
   /** 拒绝用户对 Bot 所属工作会话执行写操作（发消息、改配置、重命名、删除等）。 */

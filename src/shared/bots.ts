@@ -1779,6 +1779,47 @@ export interface BotRequest {
   delivery?: BotDelivery
 }
 
+/**
+ * Whether a Bot work request has ended and may be permanently deleted along with its work
+ * session(s). Queued, running, waiting, approval-pending, or actively delivering requests stay
+ * protected.
+ */
+export function canDeleteBotRequest(request: Pick<BotRequest, 'status' | 'delivery'>): boolean {
+  if (!BOT_TERMINAL_STATUSES.has(request.status)) return false
+  if (request.delivery?.steps?.some((step) => step.state === 'running')) return false
+  return true
+}
+
+/**
+ * Whether a user may manually delete an archived session from Settings > Archived sessions.
+ * Non-Bot-work sessions follow regular deletion rules; Bot work sessions require both archived
+ * state and finished execution (no active turn, pending sub-work, pending permissions, or active
+ * Bot request).
+ */
+export function canUserDeleteBotWorkSession(
+  session: {
+    origin?: string
+    bot?: { role?: string } | null
+    status?: string
+    archivedAt?: number | null
+    workPending?: boolean
+    permissionCount?: number
+  },
+  linkedRequest?: Pick<BotRequest, 'status' | 'delivery'> | null,
+): boolean {
+  if (!isBotWorkSession(session)) return true
+  if (!session.archivedAt) return false
+  if (
+    isWorkingSessionStatus(session.status) ||
+    session.workPending === true ||
+    (session.permissionCount ?? 0) > 0
+  ) {
+    return false
+  }
+  if (linkedRequest && !canDeleteBotRequest(linkedRequest)) return false
+  return true
+}
+
 /** Whether a session is a Bot-owned work session (read-only to the user). */
 export function isBotWorkSession(
   session: { origin?: string; bot?: { role?: string } | null } | null | undefined,
@@ -2315,6 +2356,7 @@ export type BotRemoteEvent =
       /** When the work session last reported its change ready to deliver. */
       deliveryAt?: number | null
     }
+  | { kind: 'session_removed'; hostId: string; sessionId: string }
 
 /** What a session looks like to the Bot that started it, read again after its computer came back. */
 export interface BotWorkSessionState {

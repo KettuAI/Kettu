@@ -92,6 +92,7 @@
     "botWork": {
       "readOnly": "This work session belongs to a Bot and is read-only. Tell the Bot or copy it as your own session to take over.",
       "archiveRunning": "Stop this Bot work session before archiving it.",
+      "deleteRunning": "Stop this Bot work session before deleting it.",
       "permissionInBot": "Respond to this request in the Bot's chat.",
       "notBotWork": "This is not a Bot work session",
       "autoEscalated": "This work session needs your decision before it can continue.",

@@ -3080,6 +3080,8 @@ export class AgentHost {
         this.bots?.hasActiveWorkForMainSession(sessionId) ?? false,
       botWorkHasActiveRequest: (sessionId) =>
         this.bots?.hasActiveRequestForWorkSession(sessionId) ?? false,
+      botWorkHasUnfinishedRequest: (sessionId) =>
+        this.bots?.hasUnfinishedRequestForWorkSession(sessionId) ?? false,
       workflowStepActive: (sessionId) => this.tasks?.isActiveStepSession(sessionId) ?? false,
       botWorkPermissionRequested: (snapshot) => {
         void this.bots?.onWorkPermissionRequested(snapshot).catch((error: unknown) => {
@@ -3370,6 +3372,11 @@ export class AgentHost {
           }
           return deleted
         },
+        deleteBotWorkSession: async (sessionId) => {
+          await this.sessions.deleteBotWorkSession(sessionId)
+          this.options.send({ type: 'host:media-revoke', sessionId })
+        },
+        isWorkSessionActive: (sessionId) => this.sessions.isWorkSessionActive(sessionId),
         syncBotIdentity: (botId, identity) => {
           this.sessions.syncBotIdentity(botId, identity)
         },
@@ -8832,8 +8839,9 @@ export class AgentHost {
         return sessions.dismissReference(sessionId, url)
       },
       'sessions.delete': async ({ sessionId }) => {
-        sessions.assertUserWritable(sessionId)
+        sessions.assertUserDeletable(sessionId)
         await sessions.delete(sessionId)
+        await this.bots.removeEndedRequestsForSession(null, sessionId)
         this.options.send({ type: 'host:media-revoke', sessionId })
       },
       'sessions.removeEmpty': ({ keep }) => sessions.removeEmptyOnce(keep),
@@ -8900,6 +8908,7 @@ export class AgentHost {
       'bots.archiveRequests': ({ requestIds }) => this.bots.archiveRequests(requestIds),
       'bots.cleanupRequests': ({ requestIds }) => this.bots.cleanupRequests(requestIds),
       'bots.unarchiveRequests': ({ requestIds }) => this.bots.unarchiveRequests(requestIds),
+      'bots.deleteRequests': ({ requestIds }) => this.bots.deleteRequests(requestIds),
       'bots.answerChange': (
         { sessionId, entryId, decision, keepSessions, createdBotId },
         { device },
