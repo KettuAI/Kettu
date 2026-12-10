@@ -2113,6 +2113,9 @@ export class AgentHost {
           suggest: (sessionId, input) => this.workflowSuggestions.suggest(sessionId, input),
           draft: (sessionId, text) => this.workflowSuggestions.draft(sessionId, text),
           keep: (sessionId, text) => this.workflowSuggestions.keep(sessionId, text),
+          revoke: (id, by, options) => this.workflowSuggestions.revoke(id, by, options),
+          revokeSession: (sessionId, by, reason) =>
+            this.workflowSuggestions.revokeSession(sessionId, by, reason),
         },
         isStep: (sessionId) => (this.tasks?.refOf(sessionId) ?? null) !== null,
         agentOf: (sessionId) => this.sessions.sessionAgent(sessionId),
@@ -9033,7 +9036,18 @@ export class AgentHost {
         text: await this.workflowSuggestions.file(id),
       }),
       'workflows.answerSuggestion': async (
-        { id, answer, agentId, options, permissionMode, stepModel, language },
+        {
+          id,
+          answer,
+          reason,
+          agentId,
+          options,
+          permissionMode,
+          stepModel,
+          maxRounds,
+          maxDurationMinutes,
+          language,
+        },
         { device },
       ) => {
         const from = fromDevice(device)
@@ -9044,6 +9058,8 @@ export class AgentHost {
               ...(options ? { options } : {}),
               ...(permissionMode ? { permissionMode } : {}),
               ...(stepModel ? { stepModel } : {}),
+              ...(maxRounds !== undefined ? { maxRounds } : {}),
+              ...(maxDurationMinutes !== undefined ? { maxDurationMinutes } : {}),
               ...(language ? { language } : {}),
             }
             const { view, done } = await this.workflowSuggestions.start(id, first, from)
@@ -9064,6 +9080,11 @@ export class AgentHost {
             return this.workflowSuggestions.save(id, from)
           case 'not_save':
             return this.workflowSuggestions.notSave(id, from)
+          case 'revoke':
+            return this.workflowSuggestions.revoke(id, 'user', {
+              ...(reason !== undefined ? { reason } : {}),
+              device: from,
+            })
         }
       },
       'workflows.pin': async ({ workflowId, stepId, pick }) => {
@@ -9106,6 +9127,13 @@ export class AgentHost {
       'tasks.runLocal': ({ taskId, stepId }) => this.tasks.runLocal(taskId, stepId),
       'tasks.extendSendBackLimit': ({ taskId, stepId }) =>
         this.tasks.extendSendBackLimit(taskId, stepId),
+      'tasks.extendCircuitBreaker': ({ taskId, addRounds, addDurationMinutes, unlimited, note }) =>
+        this.tasks.extendCircuitBreaker(taskId, {
+          ...(addRounds !== undefined ? { addRounds } : {}),
+          ...(addDurationMinutes !== undefined ? { addDurationMinutes } : {}),
+          ...(unlimited !== undefined ? { unlimited } : {}),
+          ...(note !== undefined ? { note } : {}),
+        }),
       'tasks.ignorePlanLimits': ({ taskId, stepId, note }) =>
         this.tasks.ignorePlanLimits(taskId, stepId ?? null, note ?? null),
       'tasks.cancel': ({ taskId }) => this.tasks.cancel(taskId),

@@ -262,6 +262,7 @@ async function harness(
     usesStructuredReport?: (sessionId: string) => boolean
     optionsOf?: TaskEngineDeps['optionsOf']
     pickOf?: TaskEngineDeps['pickOf']
+    now?: () => number
   } = {},
 ) {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'kettu-tasks-'))
@@ -432,7 +433,7 @@ async function harness(
     log: (level, message) => {
       logs.push({ level, message })
     },
-    now: () => 1_000,
+    now: options.now ?? (() => 1_000),
     random: () => (++ids).toString(16).padStart(12, '0'),
   }
   const engine = new TaskEngine(deps)
@@ -5497,5 +5498,213 @@ describe('workflow activityViews (#4753)', () => {
     expect(hs.events.removed.length).toBeGreaterThan(removedBefore)
 
     hs.engine.close()
+  })
+})
+
+describe('workflow global circuit breaker (#4410)', () => {
+  const LOOP_FLOW = `format: 1
+name: Loop Flow
+send_back_limit: 10
+max_rounds: 2
+steps:
+  - id: build
+    name: Build
+    prompt: Build it.
+    outcomes:
+      - name: Done
+        to: review
+  - id: review
+    name: Review
+    hand_in: outcome
+    prompt: Review it.
+    outcomes:
+      - name: Pass
+        end: done
+      - name: Fix
+        to: build
+`
+
+  it('trips max_rounds before starting the (N+1)th round, converges to needs_you, and resumes after extension', async () => {
+    let clock = 10_000
+    const hs = await harness({
+      workflows: { loop: LOOP_FLOW },
+      now: () => clock,
+    })
+
+    const task = await hs.start('loop')
+    expect(task.circuitBreaker).toEqual({
+      maxRounds: 2,
+      maxDurationMinutes: null,
+      tripped: null,
+      pausedMs: 0,
+    })
+
+    // Round 1 (build) -> Round 2 (review)
+    const sBuild = hs.sessionOf(task.id, 'build')
+    await hs.engine.report(sBuild, { outcome: 'Done', note: 'Built v1', artifactId: null })
+    await hs.engine.pick(sBuild, [
+      { step: 'review', agent: 'codex', model: 'gpt', effort: null, reason: 'ok' },
+    ])
+    await hs.settle()
+    expect(hs.engine.get(task.id).rounds).toHaveLength(2)
+
+    // Review sends back to build -> would be round 3, which exceeds max_rounds=2 -> trips breaker.
+    clock += 60_000
+    const sReview = hs.sessionOf(task.id, 'review')
+    await hs.engine.report(sReview, { outcome: 'Fix', note: 'Fix edge case', artifactId: null })
+    await hs.settle()
+
+    const paused = hs.engine.get(task.id)
+    expect(paused.status).toBe('running')
+    expect(paused.needsYou).toBe(true)
+    expect(paused.error).toBe(false)
+    expect(paused.running).toBe(false)
+    expect(paused.rounds).toHaveLength(2)
+    expect(paused.waiting.map((w) => w.stepId)).toEqual(['build'])
+    expect(paused.circuitBreaker?.tripped).toMatchObject({
+      kind: 'max_rounds',
+      rounds: 2,
+      limit: 2,
+    })
+    expect(paused.needs).toContainEqual(
+      expect.objectContaining({
+        kind: 'circuit_breaker',
+        reason: 'max_rounds',
+        rounds: 2,
+        limit: 2,
+      }),
+    )
+
+    // Extending by +2 rounds clears the pause and launches round 3 cleanly.
+    clock += 120_000
+    const resumed = await hs.engine.extendCircuitBreaker(task.id, {
+      addRounds: 2,
+      note: 'Carry on for two more rounds',
+    })
+    await hs.settle()
+
+    expect(resumed.circuitBreaker?.tripped).toBeNull()
+    expect(resumed.circuitBreaker?.maxRounds).toBe(4)
+    expect(resumed.circuitBreaker?.pausedMs).toBe(120_000)
+    expect(hs.engine.get(task.id).rounds).toHaveLength(3)
+    expect(hs.engine.get(task.id).rounds[2]!.stepId).toBe('build')
+
+    // Round 3 (build) -> Round 4 (review) -> Pass -> Done without re-tripping.
+    const sBuild2 = hs.sessionOf(task.id, 'build')
+    await hs.engine.report(sBuild2, { outcome: 'Done', note: 'Built v2', artifactId: null })
+    await hs.settle()
+    const sReview2 = hs.sessionOf(task.id, 'review')
+    await hs.engine.report(sReview2, { outcome: 'Pass', note: 'LGTM', artifactId: null })
+    await hs.settle()
+    expect(hs.engine.get(task.id).status).toBe('done')
+
+    hs.engine.close()
+  })
+
+  it('safely pauses in-flight rounds on max_duration without marking stuck, accounts for pausedMs, and resumes or cancels cleanly', async () => {
+    let clock = 1_000_000
+    const hs = await harness({
+      workflows: { loop: LOOP_FLOW },
+      now: () => clock,
+    })
+
+    // Start options override workflow YAML: clear maxRounds (null) and enforce maxDurationMinutes=10.
+    const task = await hs.engine.start({
+      projectPath: '/repo',
+      workflowId: hs.workflowIds.loop!,
+      text: 'Long running task',
+      pace: 'balanced',
+      agentId: 'claude-code',
+      options: { model: 'opus' },
+      maxRounds: null,
+      maxDurationMinutes: 10,
+    })
+    await hs.settle()
+    expect(task.circuitBreaker).toEqual({
+      maxRounds: null,
+      maxDurationMinutes: 10,
+      tripped: null,
+      pausedMs: 0,
+    })
+    const sBuild = hs.sessionOf(task.id, 'build')
+
+    // Advance virtual clock by 10 minutes and trigger breaker check while step 1 is still working.
+    clock += 10 * 60_000
+    hs.engine.checkCircuitBreakers()
+    await hs.settle()
+
+    // Active session must have been cancelled to stop token burn immediately.
+    expect(hs.cancelled).toContain(sBuild)
+
+    // Asynchronous cancelled turnEnded event from the harness must NOT mark the paused round stuck.
+    hs.engine.turnEnded(sBuild, { byUser: false, cancelled: true })
+    await hs.settle()
+
+    const paused = hs.engine.get(task.id)
+    expect(paused.status).toBe('running')
+    expect(paused.needsYou).toBe(true)
+    expect(paused.error).toBe(false)
+    expect(paused.running).toBe(false)
+    expect(paused.rounds[0]!.state).toBe('working')
+    expect(paused.rounds[0]!.pausedByCircuitBreaker).toBe(true)
+    expect(paused.rounds[0]!.stuck).toBeNull()
+    expect(hs.engine.isActiveStepSession(sBuild)).toBe(false)
+    expect(paused.circuitBreaker?.tripped).toMatchObject({
+      kind: 'max_duration',
+      limit: 10,
+      elapsedMs: 10 * 60_000,
+    })
+
+    // Late report_step while paused is refused cleanly with next: stop.
+    const refused = await hs.engine.report(sBuild, {
+      outcome: 'Done',
+      note: 'Late report',
+      artifactId: null,
+    })
+    expect(refused.accepted).toBe(false)
+    expect(refused.next).toEqual({ kind: 'stop' })
+
+    // Persist and reload across host restart: must stay safely paused without auto-resuming.
+    const persisted = hs.store.get(task.id)!
+    expect(taskRecordOf(persisted)).not.toBeNull()
+    hs.engine.close()
+
+    // User stays away for 2 hours before extending by +15 minutes.
+    clock += 120 * 60_000
+    const hs2 = await harness({
+      workflows: { loop: LOOP_FLOW },
+      stored: [persisted],
+      live: [sBuild],
+      now: () => clock,
+    })
+    expect(hs2.sent).toHaveLength(0)
+    expect(hs2.engine.get(task.id).circuitBreaker?.tripped?.kind).toBe('max_duration')
+
+    const resumed = await hs2.engine.extendCircuitBreaker(task.id, { addDurationMinutes: 15 })
+    await hs2.settle()
+
+    expect(resumed.circuitBreaker?.tripped).toBeNull()
+    // 10 min active + 15 min extension = 25 min cap, with the 2h pause excluded via pausedMs.
+    expect(resumed.circuitBreaker?.maxDurationMinutes).toBe(25)
+    expect(resumed.circuitBreaker?.pausedMs).toBe(120 * 60_000)
+    expect(resumed.rounds[0]!.pausedByCircuitBreaker).toBeUndefined()
+    expect(hs2.sent.some((m) => m.sessionId === sBuild)).toBe(true)
+
+    // 10 more minutes active (20 min total active < 25 min cap) does NOT re-trip.
+    clock += 10 * 60_000
+    hs2.engine.checkCircuitBreakers()
+    await hs2.settle()
+    expect(hs2.engine.get(task.id).circuitBreaker?.tripped).toBeNull()
+
+    // Another 5 minutes active (25 min total active >= 25 min cap) trips again; cancel ends cleanly.
+    clock += 5 * 60_000
+    hs2.engine.checkCircuitBreakers()
+    await hs2.settle()
+    expect(hs2.engine.get(task.id).circuitBreaker?.tripped?.kind).toBe('max_duration')
+
+    const cancelled = await hs2.engine.cancel(task.id)
+    expect(cancelled.status).toBe('cancelled')
+    expect(cancelled.circuitBreaker?.tripped).toBeNull()
+    hs2.engine.close()
   })
 })

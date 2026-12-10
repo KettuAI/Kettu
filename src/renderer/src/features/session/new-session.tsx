@@ -769,6 +769,7 @@ function DraftComposer({
     const taken = box.take()
     const base = gitStatus ? currentBase(gitStatus) : null
     const pins = Object.keys(draftStepPins).length > 0 ? draftStepPins : undefined
+    const { maxRounds, maxDurationMinutes } = useWorkflowChoice.getState()
     try {
       const view = await useTasksStore.getState().start(
         {
@@ -783,6 +784,8 @@ function DraftComposer({
           options,
           ...(pins ? { pins } : {}),
           ...(permissionMode ? { permissionMode } : {}),
+          ...(maxRounds !== undefined ? { maxRounds } : {}),
+          ...(maxDurationMinutes !== undefined ? { maxDurationMinutes } : {}),
           ...(base ? { worktree: { base } } : {}),
         },
         hostId,

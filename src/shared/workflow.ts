@@ -14,6 +14,14 @@ export const MAX_OUTCOMES = 8
 export const MAX_TOOLS = 20
 export const DEFAULT_SEND_BACK_LIMIT = 3
 export const MAX_SEND_BACK_LIMIT = 20
+/** Upper bound for optional global max_rounds circuit breaker in workflow definitions / start options. */
+export const MAX_WORKFLOW_ROUNDS = 500
+/** Upper bound for optional global max_duration_minutes circuit breaker (7 days). */
+export const MAX_WORKFLOW_DURATION_MINUTES = 10_080
+/** Default incremental rounds granted when resuming from a global round circuit breaker. */
+export const DEFAULT_EXTEND_ROUNDS = 5
+/** Default incremental minutes granted when resuming from a global duration circuit breaker. */
+export const DEFAULT_EXTEND_DURATION_MINUTES = 30
 /** Step sessions working at once in one task, so one task never holds every free session. */
 export const MAX_TASK_STEPS = 3
 /** Step sessions working at once across every task of the host, as the user may set it. */
@@ -136,6 +144,10 @@ export interface Workflow {
   when?: string
   locales: Record<string, WorkflowLocale>
   sendBackLimit: number
+  /** Optional global circuit breaker: max total step rounds across a task; omitted = unlimited. */
+  maxRounds?: number
+  /** Optional global circuit breaker: max total active duration in minutes; omitted = unlimited. */
+  maxDurationMinutes?: number
   /** In forward order; the first is the start. An arrow to itself or an earlier step sends back. */
   steps: WorkflowStep[]
 }
@@ -415,6 +427,8 @@ export interface RoundView {
   asking: boolean
   /** 仅交互式步骤：Agent 已正常结束本轮回复，正在等待用户在会话内继续多轮对话。 */
   awaitingUser?: boolean
+  /** True while this round is gracefully paused because the task's global circuit breaker tripped. */
+  pausedByCircuitBreaker?: boolean
   /** Branches still to merge at a join, and the files that conflict. */
   merge: { branches: string[]; conflicts: string[]; error: string | null } | null
 }
@@ -443,6 +457,28 @@ export interface WaitingView {
   pick: { by: StepPick; pickedBy: PickedBy; reason: string | null } | null
 }
 
+/** Which global circuit breaker limit paused a task. */
+export type CircuitBreakerKind = 'max_rounds' | 'max_duration'
+
+export interface CircuitBreakerTripped {
+  kind: CircuitBreakerKind
+  at: number
+  rounds: number
+  elapsedMs: number
+  limit: number
+}
+
+export interface TaskCircuitBreaker {
+  /** Effective max total step rounds for this task; null means unlimited. */
+  maxRounds: number | null
+  /** Effective max total active duration in minutes; null means unlimited. */
+  maxDurationMinutes: number | null
+  /** Non-null while the task is gracefully paused awaiting user extension or cancellation. */
+  tripped: CircuitBreakerTripped | null
+  /** Cumulative milliseconds spent paused in circuit-breaker wait, excluded from active runtime. */
+  pausedMs: number
+}
+
 /** What waits for the person on a task, newest last; the sidebar's amber. */
 export type TaskNeed =
   | { kind: 'person'; stepId: string; roundId: string }
@@ -459,6 +495,16 @@ export type TaskNeed =
   | { kind: 'blocked'; stepId: string; reason: BlockedReason }
   | { kind: 'stuck'; stepId: string; roundId: string; reason: StuckReason; detail: string | null }
   | { kind: 'end_merge'; stepId: string; conflicts: string[]; error: string | null }
+  | {
+      kind: 'circuit_breaker'
+      stepId: string
+      reason: CircuitBreakerKind
+      rounds: number
+      elapsedMs: number
+      limit: number
+      maxRounds: number | null
+      maxDurationMinutes: number | null
+    }
 
 /** An arrow the task took: solid lines on the flowchart; a send back counts its trips. */
 export interface ArrowView {
@@ -549,6 +595,8 @@ export interface TaskView extends TaskSummary {
   stepModel?: TaskStepModelPolicy | null
   /** 本次工作流是否已标记跳过本地套餐限额预检；旧宿主或未开启时省略。 */
   ignorePlanLimits?: boolean
+  /** Optional global circuit breaker config and pause state; absent from an older host. */
+  circuitBreaker?: TaskCircuitBreaker | null
   /** What it delivered so far; absent from an older host. */
   deliverables?: TaskDeliverable[]
 }
@@ -578,6 +626,10 @@ export interface TaskStart {
   stepModel?: TaskStepModelPolicy
   /** 为本次工作流跳过本地套餐限额预检（默认关闭，保留套餐耗尽时的保护等待）。 */
   ignorePlanLimits?: boolean
+  /** Optional global circuit breaker override: max total rounds (`null` clears workflow default). */
+  maxRounds?: number | null
+  /** Optional global circuit breaker override: max active duration in minutes (`null` clears workflow default). */
+  maxDurationMinutes?: number | null
   /** The task's worktree in a Git repository: the ref to cut from and its branch's name. */
   worktree?: { base: string; branch?: string; repositories?: string[] }
   /** Optional BCP 47 UI language tag of the client starting the task, for auto-generated titles. */
@@ -638,6 +690,8 @@ export type SuggestionAnswer =
   | { kind: 'starting' | 'failed'; items: StartProgress[] }
   | { kind: 'started'; taskId: string; items: StartProgress[] }
   | { kind: 'declined' }
+  | { kind: 'superseded'; replacedBy: string; at: number }
+  | { kind: 'revoked'; by: 'user' | 'agent'; reason?: string | null; at: number }
   | { kind: 'saved'; workflowId: string }
   | { kind: 'not_saved' }
 
@@ -863,4 +917,32 @@ export function isTaskStepModelPolicy(value: unknown): value is TaskStepModelPol
   if (policy.mode === 'auto') return true
   if (policy.mode === 'locked') return isStepPick(policy.pick)
   return false
+}
+
+/** Validates a persisted `TaskCircuitBreaker` object. */
+export function isTaskCircuitBreaker(value: unknown): value is TaskCircuitBreaker {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const cb = value as Record<string, unknown>
+  const positiveIntOrNull = (v: unknown): boolean =>
+    v === null || (typeof v === 'number' && Number.isSafeInteger(v) && v >= 1)
+  const nonNegFinite = (v: unknown): boolean =>
+    typeof v === 'number' && Number.isFinite(v) && v >= 0
+  if (!positiveIntOrNull(cb.maxRounds) || !positiveIntOrNull(cb.maxDurationMinutes)) return false
+  if (!nonNegFinite(cb.pausedMs)) return false
+  if (cb.tripped === null) return true
+  if (typeof cb.tripped !== 'object' || cb.tripped === null || Array.isArray(cb.tripped)) {
+    return false
+  }
+  const tripped = cb.tripped as Record<string, unknown>
+  return (
+    (tripped.kind === 'max_rounds' || tripped.kind === 'max_duration') &&
+    nonNegFinite(tripped.at) &&
+    typeof tripped.rounds === 'number' &&
+    Number.isSafeInteger(tripped.rounds) &&
+    tripped.rounds >= 0 &&
+    nonNegFinite(tripped.elapsedMs) &&
+    typeof tripped.limit === 'number' &&
+    Number.isSafeInteger(tripped.limit) &&
+    tripped.limit >= 1
+  )
 }

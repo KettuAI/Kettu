@@ -127,6 +127,7 @@ const TARGETS = {
   marketplace_delete: ['listing'],
   list_workflows: [],
   suggest_workflow: ['title'],
+  revoke_workflow_suggestion: ['suggestion_id'],
   create_workflow: [],
   report_step: ['outcome'],
   pick_step_agents: [],

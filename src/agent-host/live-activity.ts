@@ -200,7 +200,12 @@ function buildTaskPlan(
 }
 
 function isRoundActivelyWorking(round: RoundView, limitedStepIds: ReadonlySet<string>): boolean {
-  return WORKING.has(round.state) && !round.awaitingUser && !limitedStepIds.has(round.stepId)
+  return (
+    WORKING.has(round.state) &&
+    !round.awaitingUser &&
+    !round.pausedByCircuitBreaker &&
+    !limitedStepIds.has(round.stepId)
+  )
 }
 
 function taskErrorNeed(
@@ -395,11 +400,14 @@ export function buildHostActivitySnapshot(input: HostActivitySnapshotInput): Hos
         .filter((need) => need.kind === 'blocked' && need.reason.kind === 'limit')
         .map((need) => need.stepId),
     )
-    const workingRounds = task.rounds.filter((r) => isRoundActivelyWorking(r, limitedStepIds))
-    const queuedRounds = task.rounds.filter((r) => r.state === 'queued')
-    const transitionWaitings = task.waiting.filter(
-      (w) => w.blocked === null || w.blocked.kind === 'picking',
-    )
+    const circuitBreakerNeed = task.needs.find((need) => need.kind === 'circuit_breaker')
+    const workingRounds = circuitBreakerNeed
+      ? []
+      : task.rounds.filter((r) => isRoundActivelyWorking(r, limitedStepIds))
+    const queuedRounds = circuitBreakerNeed ? [] : task.rounds.filter((r) => r.state === 'queued')
+    const transitionWaitings = circuitBreakerNeed
+      ? []
+      : task.waiting.filter((w) => w.blocked === null || w.blocked.kind === 'picking')
     const blockedWaitings = task.waiting.filter(
       (w) => w.blocked !== null && w.blocked.kind !== 'picking',
     )
@@ -422,6 +430,7 @@ export function buildHostActivitySnapshot(input: HostActivitySnapshotInput): Hos
     const hasActiveWork =
       workingRounds.length > 0 || queuedRounds.length > 0 || transitionWaitings.length > 0
     const hasHumanOrBlockedWait =
+      Boolean(circuitBreakerNeed) ||
       askingRounds.length > 0 ||
       reviewingRounds.length > 0 ||
       personRounds.length > 0 ||
@@ -494,7 +503,9 @@ export function buildHostActivitySnapshot(input: HostActivitySnapshotInput): Hos
     let activityKind: string | undefined
     let body: string | undefined
 
-    if (focusRound && workingRounds.includes(focusRound)) {
+    if (circuitBreakerNeed) {
+      body = t('tasks.liveCircuitBreaker')
+    } else if (focusRound && workingRounds.includes(focusRound)) {
       if (focusRound.hostId) {
         phase = 'working'
         if (focusRound.hostName?.trim()) {
@@ -550,7 +561,8 @@ export function buildHostActivitySnapshot(input: HostActivitySnapshotInput): Hos
       ...awaitingUserRounds,
       ...limitedWorkingRounds,
     ]
-    let hasSessionlessWait = personRounds.length > 0 || blockedWaitings.length > 0
+    let hasSessionlessWait =
+      Boolean(circuitBreakerNeed) || personRounds.length > 0 || blockedWaitings.length > 0
     for (const round of waitingRounds) {
       const localSid = usableLocalSessionId(round)
       if (!localSid) {

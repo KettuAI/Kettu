@@ -188,6 +188,7 @@ import { DEFAULT_REPORT_TIMEOUT_MS } from '../workflow/engine'
 import {
   isWorkflowToolName,
   REPORT_TOOL as WORKFLOW_REPORT_TOOL,
+  REVOKE_WORKFLOW_SUGGESTION_TOOL,
   STEP_TOOL_NAMES,
   WORKFLOW_TOOL_NAMES,
   WORKFLOW_TOOLS,
@@ -355,6 +356,7 @@ const EXTERNAL_EXCLUDED_TOOLS: ReadonlySet<string> = new Set([
   'open_settings',
   'browser_ask_user',
   'suggest_workflow',
+  REVOKE_WORKFLOW_SUGGESTION_TOOL,
   'create_workflow',
   ...STEP_TOOL_NAMES,
   'answer_work_request',
