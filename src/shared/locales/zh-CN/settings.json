@@ -1489,7 +1489,9 @@
         "codex": "跟随 Codex（自动审查）",
         "deepseek": "跟随 DeepSeek Harness",
         "antigravity": "跟随 Antigravity（默认）",
-        "grok": "跟随 Grok（编辑前询问）"
+        "grok": "跟随 Grok（编辑前询问）",
+        "pi": "跟随 Pi（自动）",
+        "omp": "跟随 OMP（自动）"
       },
       "unused": "这个智能体用过之后才能选择。",
       "unoffered": "{{mode}}（已不再提供）",

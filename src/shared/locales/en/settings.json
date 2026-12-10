@@ -1494,7 +1494,9 @@
         "codex": "Follow Codex (Auto review)",
         "deepseek": "Follow DeepSeek Harness",
         "antigravity": "Follow Antigravity (Default)",
-        "grok": "Follow Grok (Ask before edits)"
+        "grok": "Follow Grok (Ask before edits)",
+        "pi": "Follow Pi (Auto)",
+        "omp": "Follow OMP (Auto)"
       },
       "unused": "Available once this agent has been used.",
       "unoffered": "{{mode}} (no longer offered)",
