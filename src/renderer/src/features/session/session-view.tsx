@@ -313,6 +313,8 @@ function SessionBody({
 
   const { forwards: hostSshForwards } = useHostSshState(hostId)
   const hasSessionSshForwards = hostSshForwards.some((item) => item.sessionId === sessionId)
+  const hasPendingInterSession =
+    !archived && !away && (session?.pendingInterSession?.length ?? 0) > 0
 
   // Where the session takes a message, its state is the composer tray's top row.
   const takesMessages =
@@ -947,15 +949,17 @@ function SessionBody({
             >
               <div className="ks-composer-gutter__inner px-8 pb-6">
                 <div className="ks-composer-column mx-auto flex w-full max-w-(--thread-column) flex-col gap-2">
-                  {!takesMessages && (stateRow || hasSessionSshForwards) && (
-                    <ComposerTray
-                      key={sessionId}
-                      alone
-                      state={stateRow}
-                      sessionId={sessionId}
-                      hostId={hostId}
-                    />
-                  )}
+                  {!takesMessages &&
+                    (stateRow || hasSessionSshForwards || hasPendingInterSession) && (
+                      <ComposerTray
+                        key={sessionId}
+                        alone
+                        state={stateRow}
+                        session={hasPendingInterSession ? session : undefined}
+                        sessionId={sessionId}
+                        hostId={hostId}
+                      />
+                    )}
                   <ExtensionWidgets
                     sessionId={sessionId}
                     placement="aboveEditor"

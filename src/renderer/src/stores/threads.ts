@@ -496,7 +496,7 @@ function mayHaveMutatedMedia(
 /** 判断后台批次是否包含需要立即感知的状态跃迁或待用户交互请求。 */
 function isUrgentBackgroundPatch(patch: Patch): boolean {
   if (patch.op === 'session.update') {
-    return patch.changes.status !== undefined
+    return patch.changes.status !== undefined || patch.changes.pendingInterSession !== undefined
   }
   if (patch.op === 'entry.add') {
     const { entry } = patch

@@ -207,6 +207,11 @@ export interface SessionView {
   queue: QueuedPrompt[] // prompts waiting for the running turn to end, oldest first
   queuePaused: boolean // after Stop, a failed turn or a restart, until the user resumes it
   /**
+   * Read-only tasks sent from another session (such as a parent/main session) waiting in
+   * `pendingInterSession` in FIFO order; absent or empty when none. Kept separate from `queue`.
+   */
+  pendingInterSession?: PendingInterSessionTask[]
+  /**
    * Ephemeral: the library's MCP servers added or changed since the agent attached, by name, which
    * reach the session once it attaches again; absent or empty when none.
    */
@@ -487,6 +492,29 @@ export interface ComputerUseView {
   window?: { id: number; title: string | null } | null
   /** Its latest action in that window, where the pane draws its pointer. */
   act?: ComputerAct | null
+}
+
+/** Maximum code points kept in a pending inter-session task preview summary. */
+export const PENDING_INTER_SESSION_SUMMARY_CHARS = 240
+
+/**
+ * Read-only view of a task queued on a session's `pendingInterSession` channel (for example, a
+ * follow-up task dispatched by a parent/main session while a child session is running).
+ */
+export interface PendingInterSessionTask {
+  id: string
+  /** 1-based FIFO position in the waiting inter-session task queue. */
+  order: number
+  /** Concise single-line task preview (whitespace collapsed and bounded in length). */
+  summary: string
+  /** Epoch ms when the task was enqueued. */
+  enqueuedAt: number
+  /** Display label of the sending session or Bot, when available. */
+  sourceLabel: string | null
+  /** Origin session id, when dispatched by another session. */
+  sourceSessionId?: string
+  /** Origin host display name, when dispatched from another paired host. */
+  sourceHostName?: string
 }
 
 export interface QueuedPrompt {
@@ -4799,4 +4827,97 @@ export function sessionReportFrom(source: {
     return parseLegacyBotWorkReport(source.content, source.at)
   }
   return null
+}
+
+/**
+ * Builds a concise single-line preview summary from prompt content, stripping any legacy Bot
+ * context preamble, collapsing whitespace, and capping length without splitting surrogate pairs.
+ */
+export function summarizePendingInterSessionContent(content: readonly UserContent[]): string {
+  const parts: string[] = []
+  for (const part of content) {
+    if (part.type === 'text') {
+      const text = stripLegacyBotContext(part.text).trim()
+      if (text) parts.push(text)
+    } else if (part.ref.kind === 'link') {
+      const link = part.ref.name.trim() || part.ref.uri.trim()
+      if (link) parts.push(link)
+    } else if (part.ref.kind === 'attachment') {
+      const name = part.ref.attachment.name.trim()
+      if (name) parts.push(name)
+    }
+  }
+  const collapsed = parts.join(' ').replace(/\s+/g, ' ').trim()
+  if (!collapsed) return ''
+  const chars = Array.from(collapsed)
+  if (chars.length <= PENDING_INTER_SESSION_SUMMARY_CHARS) return collapsed
+  return `${chars
+    .slice(0, PENDING_INTER_SESSION_SUMMARY_CHARS - 1)
+    .join('')
+    .trimEnd()}\u2026`
+}
+
+/**
+ * Projects internal `pendingInterSession` items into read-only `PendingInterSessionTask` entries
+ * in FIFO order. Internal completion reports (`ended` / `handoff`) and Kettu system events are
+ * excluded so only incoming executable tasks are shown.
+ */
+export function toPendingInterSessionTasks(
+  items: readonly QueuedPrompt[],
+  resolveSourceTitle?: (sessionId: string) => string | null,
+): PendingInterSessionTask[] {
+  const out: PendingInterSessionTask[] = []
+  for (const item of items) {
+    if (
+      item.from?.ended !== undefined ||
+      item.from?.handoff !== undefined ||
+      item.from?.event !== undefined ||
+      sessionReportFrom(item) !== null
+    ) {
+      continue
+    }
+    const sourceSessionId = item.from?.sessionId?.trim() || undefined
+    const rawLabel =
+      item.from?.bot?.name?.trim() ||
+      item.from?.title?.trim() ||
+      (sourceSessionId ? resolveSourceTitle?.(sourceSessionId)?.trim() : null) ||
+      null
+    const sourceHostName = item.from?.hostName?.trim() || undefined
+    out.push({
+      id: item.id,
+      order: out.length + 1,
+      summary: summarizePendingInterSessionContent(item.content),
+      enqueuedAt: item.at,
+      sourceLabel: rawLabel,
+      ...(sourceSessionId ? { sourceSessionId } : {}),
+      ...(sourceHostName ? { sourceHostName } : {}),
+    })
+  }
+  return out
+}
+
+/** Structural equality check for two read-only pending inter-session task lists. */
+export function samePendingInterSessionTasks(
+  a: readonly PendingInterSessionTask[] | undefined,
+  b: readonly PendingInterSessionTask[] | undefined,
+): boolean {
+  const left = a ?? []
+  const right = b ?? []
+  if (left.length !== right.length) return false
+  for (let i = 0; i < left.length; i++) {
+    const x = left[i]!
+    const y = right[i]!
+    if (
+      x.id !== y.id ||
+      x.order !== y.order ||
+      x.summary !== y.summary ||
+      x.enqueuedAt !== y.enqueuedAt ||
+      x.sourceLabel !== y.sourceLabel ||
+      x.sourceSessionId !== y.sourceSessionId ||
+      x.sourceHostName !== y.sourceHostName
+    ) {
+      return false
+    }
+  }
+  return true
 }

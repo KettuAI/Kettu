@@ -1202,6 +1202,25 @@
     "commentsTag_one": "{{count}} comment",
     "commentsTag_other": "{{count}} comments"
   },
+  "interSessionQueue": {
+    "label": "Waiting tasks: {{count}}",
+    "header": "Waiting to run ({{count}})",
+    "headerRunningNote": "Runs in order after the current task finishes",
+    "headerIdleNote": "Queued in order from another session",
+    "runningNow": "Running now",
+    "runningFallback": "Current task in progress",
+    "next": "Next",
+    "queued": "Queued",
+    "fromSource": "From {{source}}",
+    "emptySummary": "Untitled task",
+    "details": "Details",
+    "showAll": "Show all",
+    "hide": "Hide",
+    "above_one": "{{count}} more above",
+    "above_other": "{{count}} more above",
+    "below_one": "{{count}} more below",
+    "below_other": "{{count}} more below"
+  },
   "agentStart": {
     "installing": "Installing {{agent}}…",
     "installingSdk": "Installing Claude Agent SDK…",
