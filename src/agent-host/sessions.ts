@@ -15390,6 +15390,16 @@ export class SessionManager {
       this.deps.prepared?.remove(agentId, setup.sessionId)
       throw removedWhileStarting()
     }
+    if (
+      live.prepared &&
+      harnessOf(agentId) === 'antigravity' &&
+      runtime.connection.offersFullAccess?.() === true
+    ) {
+      const openedMode = setup.config.find(
+        (item) => item.category === 'mode' && item.type === 'select',
+      )?.value
+      live.prepared.fullAccess = typeof openedMode === 'string' && isFullAccessMode(openedMode)
+    }
     live.record.acpSessionId = setup.sessionId
     this.noteSystemPrompt(live.record, attach, setup.sessionId, runtime)
     this.stampConfig(live.record)
@@ -30206,11 +30216,12 @@ export class SessionManager {
     const openedMode = setup.config.find((item) => item.id === modeOption.id)?.value
     if (wantFull && !(typeof openedMode === 'string' && isFullAccessMode(openedMode))) {
       await this.removeUnlisted(live.id, runtime, setup.sessionId)
-      this.update(live, { config: beforeConfig })
+      if (!gone()) this.update(live, { config: beforeConfig })
       throw new HostError('agent_error', t('antigravity.fullAccess.enterFailed'))
     }
 
     if (live.prepared) {
+      live.prepared.fullAccess = wantFull
       this.deps.prepared?.add({ agentId, acpSessionId: setup.sessionId, cwd })
     }
     if (oldAcpSessionId) {
@@ -30226,7 +30237,7 @@ export class SessionManager {
 
     if (oldAcpSessionId && oldAcpSessionId !== setup.sessionId) {
       await this.removeUnlisted(live.id, runtime, oldAcpSessionId)
-      if (live.prepared) {
+      if (wasPrepared) {
         this.deps.prepared?.remove(agentId, oldAcpSessionId)
       }
     }
