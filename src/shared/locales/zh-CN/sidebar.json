@@ -113,9 +113,9 @@
   "project": {
     "missing": "未找到",
     "newSessionIn": "在 {{name}} 中新建会话",
-    "noProject": "不属于项目",
+    "noProject": "无项目",
     "noProjectTooltip": "每个会话都在各自的临时文件夹中运行",
-    "newSessionNoProject": "新建不属于项目的会话",
+    "newSessionNoProject": "新建无项目会话",
     "importSessions": "导入会话…",
     "menu": {
       "newSession": "新建会话",

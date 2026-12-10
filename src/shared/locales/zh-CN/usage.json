@@ -266,7 +266,7 @@
       "agent_other": "其他 {{count}} 个智能体"
     },
     "unknownModel": "未知模型",
-    "noProject": "不属于项目",
+    "noProject": "无项目",
     "share": "占比",
     "kinds_other": "{{count}} 类 token",
     "across": {
