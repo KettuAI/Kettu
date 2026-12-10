@@ -188,9 +188,11 @@ import {
   botTurnLevel,
   botWorktreeForLevel,
   grantLevelOfScope,
+  grantLevelOfWorkflowPermission,
   minGrantLevel,
   scopeLevelOf,
   scopeOfLevel,
+  workflowPermissionOfGrantLevel,
 } from '@shared/bot-grants'
 import type { PermissionScope } from '@shared/routines'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
@@ -8841,10 +8843,7 @@ export class SessionManager {
 
   /** 将 Bot 权限级别映射为通用工作流权限档位，供具备原生模式分级的 Agent 使用。 */
   private workflowPermissionOfBotLevel(level: BotGrantLevel): WorkflowPermissionMode {
-    if (level === 'full') return 'full-access'
-    if (level === 'commands') return 'auto'
-    if (level === 'write') return 'accept-edits'
-    return 'ask'
+    return workflowPermissionOfGrantLevel(level)
   }
 
   /** 计算 Bot 对话在指定权限级别下应使用的 Kettu 作用域把关与 Agent 原生权限模式。 */
@@ -14486,7 +14485,7 @@ export class SessionManager {
     } else if (params.bot !== undefined) {
       const botLevel: BotGrantLevel =
         ownerBotTier !== null
-          ? 'full'
+          ? grantLevelOfWorkflowPermission(ownerBotTier)
           : params.scope
             ? grantLevelOfScope(params.scope.level)
             : 'read'
@@ -15906,11 +15905,13 @@ export class SessionManager {
       return
     }
     const finalConfig = live.thread.session.config
-    // Clear the startup-only mode hold once a user session's, Bot main chat's, or policy-resolved
-    // task step's initial mode is settled so later resumes preserve the effective mode directly.
+    // Clear the startup-only mode hold once a user session's, Bot main/work session's, or
+    // policy-resolved task step's initial mode is settled so later resumes preserve the effective mode directly.
     if (
       live.record.origin === 'user' ||
-      ((live.record.origin === 'task' || live.record.origin === 'bot_main') &&
+      ((live.record.origin === 'task' ||
+        live.record.origin === 'bot_main' ||
+        live.record.origin === 'bot_work') &&
         live.startedMode?.scope === 'same-scope')
     ) {
       live.startedMode = null
@@ -16245,7 +16246,8 @@ export class SessionManager {
   /**
    * 按 Bot 权限级别配置会话初始模式与作用域：
    * - full：启用完全访问；
-   * - Claude Code / Codex：保持询问模式并由 Kettu 在对应作用域内自动放行；
+   * - 主人个人对话发起的 bot_work（write/commands）：支持原生模式分级的 Agent 直接走对应原生模式（不再把 Claude Code / Codex / Pi 锁回 default 询问模式）；
+   * - 其他场景（bot_main、外部渠道/Webhook/交接 bot_work、read 只读）下 Claude Code / Codex / Pi 保持询问模式并由 Kettu 在对应作用域内把关；
    * - 其他具备原生模式分级的 Agent（如 Antigravity、DeepSeek）：映射到对应原生模式（read→ask、write→accept-edits、commands→auto）；
    * - 无分级 Agent：回退至默认询问模式。
    */
@@ -16265,6 +16267,17 @@ export class SessionManager {
       return
     }
     const harness = harnessOf(agentId)
+    const isOwnerMainWork =
+      live.record.origin === 'bot_work' && live.record.bot?.sourceKind === 'main'
+    if (isOwnerMainWork && level !== 'read' && isRanked(harness)) {
+      this.configureScopedOrTieredPermission(live, {
+        agentId,
+        scope: scopeOfLevel(level),
+        permissionMode: this.workflowPermissionOfBotLevel(level),
+        requestedMode,
+      })
+      return
+    }
     if (BOT_GATED_HARNESSES.has(harness)) {
       this.configureScopedOrTieredPermission(live, {
         agentId,
@@ -16381,7 +16394,9 @@ export class SessionManager {
       starterRecord.origin === 'user' &&
       starterRecord.startedBy === undefined &&
       starterRecord.remoteStartedBy === undefined
-    if (isTopUser) {
+    const isPersonalBotMain =
+      starterRecord.origin === 'bot_main' && starterRecord.bot?.sourceKind !== 'channel'
+    if (isTopUser || isPersonalBotMain) {
       return {
         scope: 'same-scope',
         starter: this.starterRank(starterRecord.id),
@@ -28412,10 +28427,8 @@ export class SessionManager {
     if (request.plan !== undefined || request.elicitation || request.questions) return null
     const entry = live.thread.byId[request.toolEntryId]
     if (entry?.kind !== 'tool') return null
-    if (live.record.origin === 'bot_work') {
-      const heuristicRisky = riskyRequest(entry.toolKind, entry.rawInput, request.shell)
-      const computedRisk = request.risk ?? (heuristicRisky ? 'risky' : 'safe')
-      if (computedRisk !== 'safe') return null
+    if (live.record.origin === 'bot_work' && request.risk === 'destructive') {
+      return null
     }
     const { readRoots, writeRoots } = this.scopeExtraRoots(live)
     const allowOutsideReads = this.routineAllowsOutsideReads(live)

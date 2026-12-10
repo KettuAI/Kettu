@@ -31,6 +31,7 @@ import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import {
   isThreadEntry,
   type BotWorkRequestEntry,
+  type ConfigOption,
   type PermissionOption,
   type StopReason,
   type ToolEntry,
@@ -247,6 +248,23 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
     let releasePrompt: (() => void) | null = null
     let rejectPrompt: ((error: Error) => void) | null = null
     let promptCalls = 0
+    const configs = new Map<string, ConfigOption[]>()
+    const makeClaudeConfig = (): ConfigOption[] => [
+      {
+        id: 'mode',
+        name: 'Mode',
+        category: 'mode',
+        type: 'select',
+        value: 'default',
+        choices: [
+          { value: 'default', name: 'Ask' },
+          { value: 'acceptEdits', name: 'Accept edits' },
+          { value: 'plan', name: 'Plan' },
+          { value: 'auto', name: 'Auto' },
+          { value: 'bypassPermissions', name: 'Full access' },
+        ],
+      },
+    ]
     const connection = {
       isClosed: false,
       closed: new Promise<void>(() => {}),
@@ -256,12 +274,27 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
       unregister: (acpId: string) => {
         targets.delete(acpId)
       },
-      newSession: async () => ({
-        sessionId: `acp-${acpSeq++}`,
-        config: [],
+      newSession: async () => {
+        const sessionId = `acp-${acpSeq++}`
+        const config = makeClaudeConfig()
+        configs.set(sessionId, config)
+        return {
+          sessionId,
+          config: structuredClone(config),
+          commands: [],
+        }
+      },
+      loadSession: async (sessionId: string) => ({
+        config: structuredClone(configs.get(sessionId) ?? makeClaudeConfig()),
         commands: [],
       }),
-      loadSession: async () => ({ config: [], commands: [] }),
+      setConfigOption: async (acpSessionId: string, optionId: string, value: string | boolean) => {
+        const next = (configs.get(acpSessionId) ?? makeClaudeConfig()).map((opt) =>
+          opt.id === optionId ? ({ ...opt, value } as ConfigOption) : opt,
+        )
+        configs.set(acpSessionId, next)
+        return structuredClone(next)
+      },
       prompt: () => {
         promptCalls++
         return new Promise<{ stopReason: StopReason; tokens: null; models: [] }>(

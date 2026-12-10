@@ -7,10 +7,12 @@ import {
   callerLevelOfRank,
   entryCeiling,
   grantLevelForTarget,
+  grantLevelOfWorkflowPermission,
   grantNotHeldBy,
   grantsFromAuthorizedHosts,
   hasBotMcpToolGrant,
   highestGrantLevel,
+  maxGrantLevel,
   mcpToolGrantsOf,
   minGrantLevel,
   normalizeBotGrants,
@@ -18,6 +20,7 @@ import {
   scopeOfLevel,
   sshGrantsAt,
   widerGrantIndices,
+  workflowPermissionOfGrantLevel,
 } from './bot-grants'
 import {
   isBotGrant,
@@ -32,6 +35,17 @@ describe('Bot grant levels', () => {
     expect(minGrantLevel('full', 'commands')).toBe('commands')
     expect(minGrantLevel('write', 'full', 'read')).toBe('read')
     expect(minGrantLevel('commands', null, undefined)).toBe('commands')
+    expect(maxGrantLevel('read', 'commands')).toBe('commands')
+    expect(maxGrantLevel('write', null, undefined, 'full')).toBe('full')
+    expect(maxGrantLevel('commands', 'read')).toBe('commands')
+    expect(grantLevelOfWorkflowPermission('full-access')).toBe('full')
+    expect(grantLevelOfWorkflowPermission('auto')).toBe('commands')
+    expect(grantLevelOfWorkflowPermission('accept-edits')).toBe('write')
+    expect(grantLevelOfWorkflowPermission('ask')).toBe('read')
+    expect(workflowPermissionOfGrantLevel('full')).toBe('full-access')
+    expect(workflowPermissionOfGrantLevel('commands')).toBe('auto')
+    expect(workflowPermissionOfGrantLevel('write')).toBe('accept-edits')
+    expect(workflowPermissionOfGrantLevel('read')).toBe('ask')
 
     // The owner and the owner's Routines go up to the grant.
     expect(minGrantLevel('full', entryCeiling({ kind: 'owner' }))).toBe('full')

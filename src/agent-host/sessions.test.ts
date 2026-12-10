@@ -14461,6 +14461,150 @@ describe('sub-session permission inheritance and per-agent mode memory (#3400)',
       expect((await sessions.toolMode(cappedExternalWork.sessionId))?.id).toBe('default'),
     )
 
+    // Personal owner bot_work at commands/write launches directly in native auto / acceptEdits (NOT default).
+    const ownerAutoWork = await sessions.createBotWorkSession({
+      projectPath: repo,
+      agentId: 'claude-code',
+      model: null,
+      prompt: 'owner auto dispatch',
+      title: 'Owner Auto Work',
+      level: 'commands',
+      worktree: false,
+      bot: {
+        botId: 'bot-1',
+        role: 'work',
+        requestId: 'req-owner-auto',
+        homeHostId: null,
+        botName: 'Ops',
+        botHandle: 'ops',
+        sourceKind: 'main',
+      },
+    })
+    await vi.waitFor(async () =>
+      expect((await sessions.toolMode(ownerAutoWork.sessionId))?.id).toBe('auto'),
+    )
+
+    // Remote sessions.create with owner bot permissionMode ('auto' / 'accept-edits' / 'ask') maps
+    // directly to native modes and derives worktree accurately (read-only 'ask' skips worktree).
+    const remoteAuto = await sessions.create({
+      agentId: 'claude-code',
+      projectPath: repo,
+      title: 'Remote Auto Work',
+      scope: { level: 'commands', web: true },
+      permissionMode: 'auto',
+      bot: {
+        botId: 'bot-1',
+        role: 'work',
+        requestId: 'req-remote-auto',
+        homeHostId: null,
+        botName: 'Ops',
+        botHandle: 'ops',
+        sourceKind: 'main',
+      },
+    })
+    await vi.waitFor(async () => expect((await sessions.toolMode(remoteAuto.id))?.id).toBe('auto'))
+
+    const remoteAsk = await sessions.create({
+      agentId: 'claude-code',
+      projectPath: repo,
+      title: 'Remote Ask Work',
+      scope: { level: 'read', web: true },
+      permissionMode: 'ask',
+      bot: {
+        botId: 'bot-1',
+        role: 'work',
+        requestId: 'req-remote-ask',
+        homeHostId: null,
+        botName: 'Ops',
+        botHandle: 'ops',
+        sourceKind: 'main',
+      },
+    })
+    await vi.waitFor(async () =>
+      expect((await sessions.toolMode(remoteAsk.id))?.id).toBe('default'),
+    )
+    expect(remoteAsk.branch).toBeNull()
+
+    // Personal Full-access bot_main inherits Full access directly into a local child sub-session
+    // via resolveStarterGrant, while an external group chat bot_main stays cross-scope.
+    const personalMain = await sessions.createBotMainSession({
+      bot: {
+        id: 'bot-1',
+        name: 'Ops',
+        handle: 'ops',
+        description: '',
+        avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
+        agentId: 'claude-code',
+        model: null,
+        effort: null,
+        grants: [],
+        limits: {
+          maxConcurrent: 3,
+          maxDaily: 50,
+          timeLimitMinutes: 60,
+          maxUnattendedRounds: 10,
+        },
+        paused: false,
+        mainSessionId: null,
+        createdAt: 1,
+        updatedAt: 1,
+      },
+      workspaceDir: repo,
+      workspaceScoped: true,
+      title: 'Personal Full Main',
+      level: 'full',
+    })
+    expect(sessions.inheritanceScope(personalMain.sessionId)).toBe('same-scope')
+    const mainChild = await sessions.startFromTool(personalMain.sessionId, {
+      agentId: 'codex',
+      prompt: 'sub-session from personal bot_main',
+      options: {},
+      report: false,
+    })
+    await vi.waitFor(async () =>
+      expect((await sessions.toolMode(mainChild))?.id).toBe('agent-full-access'),
+    )
+
+    const outsideMain = await sessions.createBotMainSession({
+      bot: {
+        id: 'bot-1',
+        name: 'Ops',
+        handle: 'ops',
+        description: '',
+        avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
+        agentId: 'claude-code',
+        model: null,
+        effort: null,
+        grants: [],
+        limits: {
+          maxConcurrent: 3,
+          maxDaily: 50,
+          timeLimitMinutes: 60,
+          maxUnattendedRounds: 10,
+        },
+        paused: false,
+        mainSessionId: null,
+        createdAt: 1,
+        updatedAt: 1,
+      },
+      workspaceDir: repo,
+      workspaceScoped: true,
+      title: 'Outside Group Main',
+      level: 'commands',
+      outside: true,
+    })
+    expect(sessions.inheritanceScope(outsideMain.sessionId)).toBe('cross-scope')
+    const outsideChild = await sessions.startFromTool(outsideMain.sessionId, {
+      agentId: 'codex',
+      mode: 'agent-full-access',
+      prompt: 'sub-session attempt from outside group chat',
+      options: {},
+      report: false,
+    })
+    await vi.waitFor(async () =>
+      expect((await sessions.toolMode(outsideChild))?.id).not.toBe('agent-full-access'),
+    )
+
     await sessions.flush()
     await optionsStore.flush()
     db.close()

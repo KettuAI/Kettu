@@ -164,6 +164,7 @@ import {
   hasBotMcpToolGrant,
   highestGrantLevel,
   isOwnerBotSource,
+  maxGrantLevel,
   minGrantLevel,
   normalizeBotGrants,
   removeBotMcpToolGrant,
@@ -171,6 +172,7 @@ import {
   scopeOfLevel,
   sshGrantsAt,
   widerGrantIndices,
+  workflowPermissionOfGrantLevel,
   type BotEntry,
   type BotGrantTarget,
 } from '@shared/bot-grants'
@@ -8053,7 +8055,16 @@ export class BotManager {
     }
     const outside = this.outsideChatOf(bot, sessionId)
     if (outside) return minGrantLevel(grant, botChatCeiling(bot, outside))
-    return minGrantLevel(grant, entryCeiling(this.entryOf(bot, undefined, true)))
+    const fromMainChat = this.isMainChatSource(bot, { kind: 'main', sessionId })
+    const entry = this.entryOf(bot, { kind: 'main', sessionId }, fromMainChat)
+    const callerLevel = this.ownerCallerLevel(
+      entry,
+      { kind: 'main', sessionId },
+      undefined,
+      sessionId,
+    )
+    const effectiveGrant = callerLevel !== null ? maxGrantLevel(grant, callerLevel) : grant
+    return minGrantLevel(effectiveGrant, entryCeiling(entry))
   }
 
   /** How long a grant card waits: work from someone else waits a day, the owner's ten minutes. */
@@ -8076,6 +8087,26 @@ export class BotManager {
   private outsideChatOf(bot: Bot, sessionId: string | null | undefined): BotChat | null {
     const chat = botChatOfSession(bot, sessionId)
     return chat && isBotOutsideChat(chat) ? chat : null
+  }
+
+  /**
+   * 解析主人发起方当前的实时权限级别（用于将个人 Bot 对话的 Full access / Auto / Accept edits
+   * 自然带入已授权目标的工作会话与用户会话协作）；外部群聊、外部渠道、Webhook、受限交接与定时任务返回 null。
+   */
+  private ownerCallerLevel(
+    entry: BotEntry,
+    source: BotRequestSource | undefined,
+    parent: BotRequest | undefined,
+    callerSessionId: string | null | undefined,
+  ): BotGrantLevel | null {
+    if (entry.kind !== 'owner') return null
+    if (parent) {
+      if (this.isRequestFromOutside(parent) || parent.source.kind === 'routine') return null
+      return parent.level ?? grantLevelOfScope(parent.scope.level)
+    }
+    if (source?.kind === 'routine') return null
+    const callerRank = this.safeStarterRank(callerSessionId)
+    return callerRank !== null ? this.grantLevelOfModeRank(callerRank) : null
   }
 
   /** Who a dispatch comes from, for its ceiling; a main turn answering a hand-off is that hand-off. */
@@ -8293,9 +8324,12 @@ export class BotManager {
         { hostId: targetHostId, path: authorized.project.path, source: authorized.source },
         targetPlatform,
       ) ?? 'read'
+    const entry = this.entryOf(freshBot, source, fromMainChat)
+    const callerLevel = this.ownerCallerLevel(entry, source, parent, callerSessionId)
+    const effectiveGrant = callerLevel !== null ? maxGrantLevel(granted, callerLevel) : granted
     const level = minGrantLevel(
-      granted,
-      entryCeiling(this.entryOf(freshBot, source, fromMainChat)),
+      effectiveGrant,
+      entryCeiling(entry),
       params.level,
       parent ? (parent.level ?? grantLevelOfScope(parent.scope.level)) : null,
     )
@@ -8315,9 +8349,12 @@ export class BotManager {
       await this.assertUnattendedPlanQuota(bot, agentId, model, source, fromMain, parent)
     }
 
-    // Only the main conversation may narrow its session further with an explicit mode.
+    // Only the owner's personal conversation may narrow its session further with an explicit mode.
     const requestedMode =
-      fromMain && typeof params.mode === 'string' && params.mode.trim() !== ''
+      fromMain &&
+      !this.outsideChatOf(freshBot, source?.sessionId) &&
+      typeof params.mode === 'string' &&
+      params.mode.trim() !== ''
         ? params.mode.trim()
         : null
     const requestedServiceTier =
@@ -8725,7 +8762,7 @@ export class BotManager {
     ]
   }
 
-  /** Lowers a held request's level to what its grant allows now, in case it was lowered. */
+  /** Lowers a held request's level to what its grant (or live owner chat level) allows now. */
   private capRequestLevel(
     bot: Bot,
     request: BotRequest,
@@ -8739,7 +8776,22 @@ export class BotManager {
         { hostId: request.targetHostId, path: target.project.path, source: target.source },
         target.host.platform,
       ) ?? 'read'
-    const level = minGrantLevel(request.level ?? grantLevelOfScope(request.scope.level), granted)
+    let effectiveGrant = granted
+    if (!request.handedOff && !this.isRequestFromOutside(request)) {
+      const parent = request.parentRequestId
+        ? this.requests.get(request.parentRequestId)
+        : undefined
+      const fromMain = !parent && request.source.kind === 'main'
+      const fromMainChat = fromMain && this.isMainChatSource(bot, request.source)
+      const entry = this.entryOf(bot, request.source, fromMainChat)
+      const callerSessionId = request.source.sessionId ?? bot.mainSessionId
+      const callerLevel = this.ownerCallerLevel(entry, request.source, parent, callerSessionId)
+      if (callerLevel !== null) effectiveGrant = maxGrantLevel(granted, callerLevel)
+    }
+    const level = minGrantLevel(
+      request.level ?? grantLevelOfScope(request.scope.level),
+      effectiveGrant,
+    )
     request.level = level
     request.scope = scopeOfLevel(level === 'full' ? 'commands' : level)
     request.worktree = botWorktreeForLevel(level, {
@@ -9153,6 +9205,7 @@ export class BotManager {
     if (!options?.fromDispatch) {
       this.resetRequestForRestart(request)
     }
+    const fromOutside = this.isRequestFromOutside(request)
     const botRef: BotSessionRef = {
       botId: bot.id,
       role: 'work',
@@ -9160,7 +9213,7 @@ export class BotManager {
       homeHostId: null,
       botName: bot.name,
       botHandle: bot.handle,
-      sourceKind: request.source.kind,
+      sourceKind: fromOutside && request.source.kind === 'main' ? 'channel' : request.source.kind,
     }
     const level = request.level ?? grantLevelOfScope(request.scope.level)
     const launchScope = scopeOfLevel(level === 'full' ? 'commands' : level)
@@ -9170,7 +9223,7 @@ export class BotManager {
     })
     request.worktree = useWorktree
     const launchRequestedMode =
-      request.source.kind === 'main' ? (request.requestedMode ?? null) : null
+      botRef.sourceKind === 'main' ? (request.requestedMode ?? null) : null
     const writer = this.writesFiles(request)
     if (writer) this.launchingWriters.add(request.id)
     try {
@@ -9214,6 +9267,12 @@ export class BotManager {
         this.noteWaitOver(bot, request)
         this.deps.sessions.refreshRelease?.(created.sessionId)
       } else {
+        const remotePermissionMode =
+          botRef.sourceKind === 'main' && level !== 'read'
+            ? workflowPermissionOfGrantLevel(level)
+            : level === 'full'
+              ? ('full-access' as const)
+              : undefined
         const remoteRes = await this.callRemote({
           kind: 'dispatch_session',
           hostId: request.targetHostId,
@@ -9224,7 +9283,7 @@ export class BotManager {
           prompt: request.prompt,
           title: request.title,
           scope: launchScope,
-          ...(level === 'full' ? { permissionMode: 'full-access' as const } : {}),
+          ...(remotePermissionMode ? { permissionMode: remotePermissionMode } : {}),
           ...(launchRequestedMode ? { mode: launchRequestedMode } : {}),
           ...(request.serviceTier ? { serviceTier: request.serviceTier } : {}),
           worktree: useWorktree,
