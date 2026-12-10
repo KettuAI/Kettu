@@ -1079,6 +1079,9 @@
   .kettu-host-label__state,
   .kettu-project-pin-mark,
   .kettu-side-label__arrow,
+  .kettu-host-label--computer,
+  .kettu-host-sub__btn,
+  .kettu-host-sub__new,
   .kettu-pg-head,
   .kettu-pg-head__arrow,
   .kettu-pg-head__status,
@@ -1104,6 +1107,9 @@
     .kettu-host-label__state,
     .kettu-project-pin-mark,
     .kettu-side-label__arrow,
+    .kettu-host-label--computer,
+    .kettu-host-sub__btn,
+    .kettu-host-sub__new,
     .kettu-pg-head,
     .kettu-pg-head__arrow,
     .kettu-pg-head__status,
@@ -1279,7 +1285,7 @@ li[data-row-exit='dust'] > * {
     color var(--duration-fast) ease;
 }
 .kettu-projects-label:is(:hover, :has(:focus-visible), [data-menu]) .kettu-projects-sort,
-.kettu-projects-host-head:is(:hover, :has(:focus-visible), [data-menu]) .kettu-projects-sort,
+.kettu-host-sub__head:is(:hover, :has(:focus-visible), [data-menu]) .kettu-projects-sort,
 .kettu-projects-sort[data-active] {
   opacity: 1;
 }
@@ -1291,50 +1297,142 @@ li[data-row-exit='dust'] > * {
   background: var(--shell-accent-soft);
   color: var(--shell-accent);
 }
-.kettu-projects-host-head {
-  position: relative;
+/* Multi-host computer header: elevated ink heading with subtle inter-host hairline. */
+.kettu-side-list .kettu-side-hosts > .kettu-host-section + .kettu-host-section {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: var(--hairline) solid var(--border-subtle);
+}
+.kettu-side-hosts > .kettu-host-section[data-dragging] {
+  border-top-color: transparent;
+}
+.ui-as.ui-as .kettu-host-label--computer.ui-as-side__label {
+  padding: 4px 6px;
+  border-radius: 7px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+  transition: background-color var(--duration-fast) ease;
+}
+.ui-as.ui-as .kettu-host-label--computer.ui-as-side__label:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+.kettu-host-label--computer .kettu-host-label__name {
+  color: var(--ink);
 }
 .kettu-host-label__state {
   display: inline-flex;
   min-width: 0;
   flex-shrink: 1;
-  transition: opacity var(--duration-fast) ease;
+  font-size: 11px;
+  font-weight: 450;
+  color: var(--faint);
 }
-.kettu-host-sort {
-  margin: -4px 2px -4px 0;
+.kettu-host-body {
+  display: flex;
+  flex-direction: column;
 }
-.kettu-projects-host-head > .kettu-host-sort:last-child {
-  margin-right: 4px;
+.kettu-host-sub {
+  display: flex;
+  flex-direction: column;
+}
+.kettu-host-sub + .kettu-host-sub {
+  margin-top: 6px;
+}
+.kettu-host-sub__head {
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: 24px;
+  padding-right: 4px;
+}
+.kettu-host-sub__btn {
+  display: flex;
+  flex: 1 1 0;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  height: 24px;
+  padding: 0 6px;
+  border-radius: var(--radius-sm);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1;
+  text-align: left;
+  color: var(--faint);
+  transition: color var(--duration-fast) ease;
+}
+button.kettu-host-sub__btn:hover {
+  color: var(--muted);
+}
+.kettu-host-sub__btn--static {
+  cursor: default;
+}
+.kettu-host-sub__title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kettu-host-sub__count {
+  flex: none;
+  font-size: 11px;
+  font-weight: 450;
+  opacity: 0.85;
+}
+.kettu-host-sub__empty {
+  flex: none;
+  font-size: 11px;
+  font-weight: 400;
+  opacity: 0.72;
+}
+.kettu-host-sub__tools {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 1px;
+}
+.kettu-host-sub__tools > .ui-as-chat-row__tool {
+  width: 22px;
+  height: 22px;
+  margin: 0;
+}
+.kettu-host-sub__add {
+  flex: none;
+  color: var(--faint);
+}
+.kettu-host-sub__head:is(:hover, :has(:focus-visible), [data-menu]) .kettu-host-sub__add {
+  color: var(--muted);
+}
+.kettu-host-sub__add:hover {
+  color: var(--ink);
+}
+.kettu-host-sub__new {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 3px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--faint);
+  transition:
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+.kettu-host-sub__head:is(:hover, :has(:focus-visible)) .kettu-host-sub__new {
+  color: var(--muted);
+}
+.kettu-host-sub__new:hover {
+  background: var(--hover);
+  color: var(--ink);
 }
 @media (hover: none), (pointer: coarse), (max-width: 719px) {
   .kettu-projects-sort {
     opacity: 1;
-  }
-}
-@media (hover: hover) and (pointer: fine) and (min-width: 720px) {
-  .kettu-projects-host-head > .kettu-host-sort:not([data-active]),
-  .kettu-projects-host-head > .kettu-host-sort:not([data-active]):last-child {
-    position: absolute;
-    top: 50%;
-    right: 4px;
-    margin: 0;
-    translate: 0 -50%;
-    pointer-events: none;
-  }
-  .kettu-projects-host-head:has(> .kettu-add-project) > .kettu-host-sort:not([data-active]) {
-    right: 30px;
-  }
-  .kettu-projects-host-head:is(:hover, :has(:focus-visible), [data-menu])
-    > .kettu-host-sort:not([data-active]) {
-    pointer-events: auto;
-  }
-  .kettu-projects-host-head:has(> .kettu-host-sort:not([data-active])):is(
-      :hover,
-      :has(:focus-visible),
-      [data-menu]
-    )
-    .kettu-host-label__state {
-    opacity: 0;
   }
 }
 .kettu-host-head {
@@ -1342,6 +1440,10 @@ li[data-row-exit='dust'] > * {
 }
 .kettu-side-list .ui-as-side__group > .kettu-host-head:first-child {
   margin-top: 6px;
+}
+.kettu-host-head.kettu-host-head--computer,
+.kettu-side-list .ui-as-side__group > .kettu-host-head.kettu-host-head--computer:first-child {
+  margin: 0 0 2px;
 }
 .kettu-host-head > .kettu-host-label {
   flex: 1 1 0;
@@ -1359,13 +1461,16 @@ li[data-row-exit='dust'] > * {
 .ui-as-app[data-collapsed] .kettu-projects-sort,
 .ui-as-app[data-collapsed] .kettu-bot-size-tool,
 .ui-as-app[data-collapsed] .kettu-bot-section-running,
-.ui-as-app[data-collapsed] .kettu-host-bots__head,
+.ui-as-app[data-collapsed] .kettu-host-sub__head,
 .ui-as-app[data-collapsed] .kettu-bot-row__expand,
 .ui-as-app[data-collapsed] .kettu-bot-subchats,
 .ui-as-app[data-collapsed] .kettu-pg-head-row,
 .ui-as-app[data-collapsed] .kettu-pg-empty,
 .ui-as-app[data-collapsed] .kettu-pg-ungroup-drop {
   display: none;
+}
+.ui-as-app[data-collapsed] .kettu-host-sub + .kettu-host-sub {
+  margin-top: 0;
 }
 .ui-as-app[data-collapsed] .kettu-pg-body {
   padding-left: 0;
@@ -1394,7 +1499,8 @@ li[data-row-exit='dust'] > * {
     background-color var(--duration-fast) ease,
     color var(--duration-fast) ease;
 }
-.kettu-host-head:is(:hover, :has(:focus-visible), [data-menu]) .kettu-bot-size-tool {
+.kettu-host-head:is(:hover, :has(:focus-visible), [data-menu]) .kettu-bot-size-tool,
+.kettu-host-sub__head:is(:hover, :has(:focus-visible), [data-menu]) .kettu-bot-size-tool {
   opacity: 1;
 }
 @media (hover: none), (pointer: coarse), (max-width: 719px) {
@@ -1402,18 +1508,10 @@ li[data-row-exit='dust'] > * {
     opacity: 1;
   }
 }
-/* 多主机「全部电脑」视图下每台电脑内嵌套的 Bot 折叠标题：紧凑贴合所属主机，收起后仅占单行。 */
-.kettu-host-head.kettu-host-bots__head {
-  margin: 2px 0 4px;
-}
-.kettu-host-bots__head > .kettu-bot-size-tool:last-child {
-  margin-right: 4px;
-}
-/* Overlay the hover-only size button on fine-pointer desktops so the collapsed running pill aligns
-   flush with the trailing action or right edge instead of leaving a dead 26px gap at rest. */
+/* Overlay the hover-only size button on fine-pointer desktops in single-host Bots header so the
+   collapsed running pill aligns flush with the trailing action instead of leaving a 26px gap. */
 @media (hover: hover) and (pointer: fine) and (min-width: 720px) {
-  .kettu-host-head.kettu-bots-head > .kettu-bot-size-tool,
-  .kettu-host-bots__head > .kettu-bot-size-tool:last-child {
+  .kettu-host-head.kettu-bots-head > .kettu-bot-size-tool {
     position: absolute;
     top: 50%;
     right: 4px;
@@ -1435,10 +1533,6 @@ li[data-row-exit='dust'] > * {
     .kettu-bot-section-running {
     opacity: 0;
   }
-}
-/* 多主机视图下 Bot 与下方项目列表的间隔。 */
-.kettu-bots-split {
-  height: 8px;
 }
 /*
  * Bots in the sidebar: flat two-line rows drawn like session rows. The avatar (sized in

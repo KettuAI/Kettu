@@ -111,14 +111,17 @@ import {
 } from '@renderer/stores/sessions'
 import { registerSidebarSortGroup } from '@renderer/features/split/sidebar-reorder'
 import { listedTasks, pinnedTasks, useTasksStore } from '@renderer/stores/tasks'
-import { botsOn, useBotsStore } from '@renderer/stores/bots'
+import { useBotsStore } from '@renderer/stores/bots'
 import {
+  isProjectsGroupOpen,
   openAgentSettings,
   openSettings,
   PINNED_GROUP,
+  projectsGroupKey,
   setProjectSort,
   showAllRows,
   THIS_COMPUTER,
+  toggleProjectsGroup,
   useViewStore,
 } from '@renderer/stores/view'
 import { dismissSignIn } from '@renderer/stores/sign-in-notice'
@@ -127,7 +130,7 @@ import { IdleBotsCard } from '@renderer/features/bots/idle-bots-card'
 import { useIdleBots } from '@renderer/features/bots/use-idle-bots'
 import { projectNameHints } from '@renderer/features/session/project-names'
 import { ActivityView } from './activity-view'
-import { AddProjectButton, HostAddButton } from './add-project'
+import { AddProjectButton } from './add-project'
 import { ArchiveProjectDialog } from './archive-project'
 import { EditProjectDialog } from './edit-project'
 import { BotsGroup, HostBots } from './bot-group'
@@ -846,7 +849,7 @@ function SingleHostProjects({
   )
 }
 
-/** Multi-host section for one host (collapsible heading, Bots, No project, and projects). */
+/** Multi-host section for one host (elevated computer heading + symmetric Bots and Projects subsections). */
 function HostSection({
   hostId,
   index,
@@ -876,6 +879,10 @@ function HostSection({
     () => projects.filter((project) => hostOfPath(project.path) === hostId),
     [projects, hostId],
   )
+  const unpinnedCount = useMemo(
+    () => own.reduce((count, project) => count + (project.pinnedAt == null ? 1 : 0), 0),
+    [own],
+  )
   const groups = useProjectsStore((s) => hostProjectGroups(s.projectGroups, hostId))
   const canManageGroups = useProjectsStore((s) => canManageProjectGroups(s.projectGroups, hostId))
   const projectSort = useViewStore((s) => s.projectSort)
@@ -886,11 +893,94 @@ function HostSection({
   const pinned = useProjectsStore((s) => noProjectPinned(s.noProjects, hostId))
   const key = hostGroup(hostId)
   const open = useViewStore((s) => !s.collapsedProjects[key])
+  const projectsKey = projectsGroupKey(hostId)
+  const projectsOpen = useViewStore((s) => isProjectsGroupOpen(s.collapsedProjects, hostId))
   const label = useHostLabel(hostId)
-  const hasBots = useBotsStore((s) => botsOn(s.byId, s.homes, hostId).length > 0)
-  const showSortControl = own.length > 0 || scratch || groups.length > 0 || projectSort !== 'manual'
+  const hasScratch = scratch && !pinned
+  const hasProjectContent = unpinnedCount > 0 || groups.length > 0 || hasScratch
+  const showSortControl = hasProjectContent || projectSort !== 'manual'
   const canCreateGroup = !away && canManageGroups
   const hasContextMenu = showSortControl || canCreateGroup
+
+  const projectsHeaderLeft = hasProjectContent ? (
+    <button
+      type="button"
+      data-sidebar-row=""
+      data-projects-group-toggle={projectsKey}
+      tabIndex={stop?.kind === 'group' && stop.key === projectsKey ? 0 : -1}
+      aria-expanded={projectsOpen}
+      onClick={() => toggleProjectsGroup(hostId)}
+      onKeyDown={(event) => {
+        if (event.key === 'ArrowRight' && !projectsOpen) toggleProjectsGroup(hostId)
+        else if (event.key === 'ArrowLeft' && projectsOpen) toggleProjectsGroup(hostId)
+      }}
+      className="kettu-host-sub__btn kettu-side-label"
+    >
+      <span className="kettu-host-sub__title">{t('nav.projects')}</span>
+      {unpinnedCount > 0 && (
+        <span className="kettu-host-sub__count tabular-nums">{unpinnedCount}</span>
+      )}
+      <span className="kettu-side-label__arrow" aria-hidden>
+        <Glyph icon={ArrowRight01Icon} size={11} />
+      </span>
+    </button>
+  ) : (
+    <div className="kettu-host-sub__btn kettu-host-sub__btn--static">
+      <span className="kettu-host-sub__title">{t('nav.projects')}</span>
+      <span className="kettu-host-sub__empty">{t('nav.emptyInline')}</span>
+    </div>
+  )
+
+  const projectsHead = (
+    <div
+      className="kettu-host-sub__head kettu-host-projects__head"
+      data-menu={sortOpen || ctxOpen || undefined}
+    >
+      {hasContextMenu ? (
+        <ContextMenu
+          onOpenChange={(next) => {
+            setCtxOpen(next)
+            if (next) setCtxMounted(true)
+          }}
+          onOpenChangeComplete={(next) => {
+            if (!next) setCtxMounted(false)
+          }}
+        >
+          <ContextMenuTrigger render={projectsHeaderLeft} />
+          {ctxMounted && (
+            <ContextMenuContent>
+              {showSortControl && (
+                <ProjectSortMenuItems value={projectSort} onChange={setProjectSort} />
+              )}
+              {showSortControl && canCreateGroup && <DropdownMenuSeparator />}
+              {canCreateGroup && (
+                <DropdownMenuItem onClick={() => onCreateGroup(hostId)}>
+                  <MenuGlyph icon={Layers01Icon} />
+                  {t('projectGroup.menu.newGroup')}
+                </DropdownMenuItem>
+              )}
+            </ContextMenuContent>
+          )}
+        </ContextMenu>
+      ) : (
+        projectsHeaderLeft
+      )}
+      <span className="kettu-host-sub__tools">
+        {showSortControl && (
+          <ProjectSortButton
+            value={projectSort}
+            onChange={setProjectSort}
+            onOpenChange={setSortOpen}
+            className="kettu-host-sub__sort"
+          />
+        )}
+        {!away && (
+          <AddProjectButton hostId={hostId} variant={hasProjectContent ? 'nested' : 'inline'} />
+        )}
+      </span>
+    </div>
+  )
+
   return (
     <SortableGroup
       id={key}
@@ -898,14 +988,11 @@ function HostSection({
       disabled={false}
       as="section"
       label={label}
-      className="ui-as-side__group"
+      className="ui-as-side__group kettu-host-section"
     >
-      {(handleRef) => {
-        const hostHead = (
-          <div
-            className="kettu-host-head kettu-projects-host-head"
-            data-menu={sortOpen || ctxOpen || undefined}
-          >
+      {(handleRef) => (
+        <>
+          <div className="kettu-host-head kettu-host-head--computer">
             <HostHeading
               hostId={hostId}
               open={open}
@@ -913,77 +1000,37 @@ function HostSection({
               onToggle={() => toggleGroup(key)}
               handleRef={handleRef}
             />
-            {showSortControl && (
-              <ProjectSortButton
-                value={projectSort}
-                onChange={setProjectSort}
-                onOpenChange={setSortOpen}
-                className="kettu-host-sort"
-              />
-            )}
-            {!away && (
-              <HostAddButton
-                hostId={hostId}
-                hostName={label}
-                onCreateGroup={canManageGroups ? () => onCreateGroup(hostId) : undefined}
-              />
-            )}
           </div>
-        )
-        return (
-          <>
-            {hasContextMenu ? (
-              <ContextMenu
-                onOpenChange={(next) => {
-                  setCtxOpen(next)
-                  if (next) setCtxMounted(true)
-                }}
-                onOpenChangeComplete={(next) => {
-                  if (!next) setCtxMounted(false)
-                }}
+          {open && (
+            <div className="kettu-host-body">
+              <HostBots hostId={hostId} away={away} />
+              <div
+                className="kettu-host-sub kettu-host-projects"
+                role="group"
+                aria-label={t('nav.projects')}
               >
-                <ContextMenuTrigger render={hostHead} />
-                {ctxMounted && (
-                  <ContextMenuContent>
-                    {showSortControl && (
-                      <ProjectSortMenuItems value={projectSort} onChange={setProjectSort} />
-                    )}
-                    {showSortControl && canCreateGroup && <DropdownMenuSeparator />}
-                    {canCreateGroup && (
-                      <DropdownMenuItem onClick={() => onCreateGroup(hostId)}>
-                        <MenuGlyph icon={Layers01Icon} />
-                        {t('projectGroup.menu.newGroup')}
-                      </DropdownMenuItem>
-                    )}
-                  </ContextMenuContent>
+                {projectsHead}
+                {hasProjectContent && projectsOpen && (
+                  <ProjectList
+                    projects={own}
+                    noProjectPinned={pinned}
+                    projectSort={projectSort}
+                    stop={stop}
+                    onEdit={onEdit}
+                    onImport={onImport}
+                    onArchive={onArchive}
+                    onRemove={onRemove}
+                    onCreateGroup={onCreateGroup}
+                    onDissolveGroup={onDissolveGroup}
+                    hostId={hostId}
+                    away={away}
+                  />
                 )}
-              </ContextMenu>
-            ) : (
-              hostHead
-            )}
-            {open && (
-              <>
-                <HostBots hostId={hostId} away={away} />
-                <ProjectList
-                  projects={own}
-                  noProjectPinned={pinned}
-                  projectSort={projectSort}
-                  stop={stop}
-                  onEdit={onEdit}
-                  onImport={onImport}
-                  onArchive={onArchive}
-                  onRemove={onRemove}
-                  onCreateGroup={onCreateGroup}
-                  onDissolveGroup={onDissolveGroup}
-                  hostId={hostId}
-                  away={away}
-                />
-                {own.length === 0 && groups.length === 0 && !scratch && !hasBots && <HostEmpty />}
-              </>
-            )}
-          </>
-        )
-      }}
+              </div>
+            </div>
+          )}
+        </>
+      )}
     </SortableGroup>
   )
 }
@@ -1323,6 +1370,10 @@ function ProjectGroup({
       }
       const group = pinned ? PINNED_GROUP : hostGroup(hostId)
       if (useViewStore.getState().collapsedProjects[group]) toggleGroup(group)
+      if (!pinned) {
+        const projectsSubKey = projectsGroupKey(hostId)
+        if (useViewStore.getState().collapsedProjects[projectsSubKey]) toggleGroup(projectsSubKey)
+      }
       if (!pinned && project?.groupId) {
         const pgKey = projectGroupCollapseKey(hostId, project.groupId)
         if (useViewStore.getState().collapsedProjects[pgKey]) toggleGroup(pgKey)

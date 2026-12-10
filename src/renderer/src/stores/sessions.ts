@@ -45,7 +45,13 @@ import {
   type PinnedFolder,
 } from './projects'
 import { listedTasks, needingTasks, pinnedTasks, startedSteps, taskExpanded } from './tasks'
-import { NO_PROJECT_GROUP, PINNED_GROUP, THIS_COMPUTER, type MainView } from './view'
+import {
+  NO_PROJECT_GROUP,
+  PINNED_GROUP,
+  THIS_COMPUTER,
+  projectsGroupKey,
+  type MainView,
+} from './view'
 
 interface SessionsStore {
   byId: Record<string, SessionSummary>
@@ -1889,7 +1895,13 @@ export function visibleOrder(
           ),
         ]),
     ...hosts.flatMap((hostId) => {
-      if (hasHostHeadings(view) && view.collapsedProjects[hostGroup(hostId)]) return []
+      if (
+        hasHostHeadings(view) &&
+        (view.collapsedProjects[hostGroup(hostId)] ||
+          view.collapsedProjects[projectsGroupKey(hostId)])
+      ) {
+        return []
+      }
       const own = visibleProjects.filter((p) => p.pinnedAt == null && hostOfPath(p.path) === hostId)
       const groups = hostProjectGroups(projectGroups, hostId)
       const entries = hostOrderedSidebarEntries({
@@ -1950,7 +1962,14 @@ function isFastVisibleSession(
   if (s.scratch) {
     const pinned = noProjectPinned(noProjects, hostId)
     if (pinned && view.collapsedProjects[PINNED_GROUP]) return false
-    if (!pinned && hasHostHeadings(view) && view.collapsedProjects[hostGroup(hostId)]) return false
+    if (
+      !pinned &&
+      hasHostHeadings(view) &&
+      (view.collapsedProjects[hostGroup(hostId)] ||
+        view.collapsedProjects[projectsGroupKey(hostId)])
+    ) {
+      return false
+    }
     return !view.collapsedProjects[noProjectGroup(hostId)]
   }
   const project = findProjectForSession(projects, s)
@@ -1958,7 +1977,11 @@ function isFastVisibleSession(
   if (project.pinnedAt != null) {
     if (view.collapsedProjects[PINNED_GROUP]) return false
   } else {
-    if (hasHostHeadings(view) && view.collapsedProjects[hostGroup(hostId)]) {
+    if (
+      hasHostHeadings(view) &&
+      (view.collapsedProjects[hostGroup(hostId)] ||
+        view.collapsedProjects[projectsGroupKey(hostId)])
+    ) {
       return false
     }
     if (
@@ -2045,6 +2068,10 @@ export function sidebarTabStop(
       byId,
       tasks,
     })
+    if (hasHostHeadings(view) && view.collapsedProjects[projectsGroupKey(hostId)]) {
+      if (entries.length > 0) return { kind: 'group', key: projectsGroupKey(hostId) }
+      continue
+    }
     for (const entry of entries) {
       if (entry.kind === 'no-project') {
         return { kind: 'group', key: entry.key }
