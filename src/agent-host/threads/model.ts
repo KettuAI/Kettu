@@ -421,7 +421,9 @@ export function settled(entry: ThreadEntry, now?: number): ThreadEntry {
     case 'market_publish':
       // A card still waiting ended with the turn that asked; one on its way never heard back.
       if (entry.outcome === null) return { ...entry, outcome: { kind: 'ended' } }
-      return entry.outcome.kind === 'publishing' || entry.outcome.kind === 'unlisting'
+      return entry.outcome.kind === 'publishing' ||
+        entry.outcome.kind === 'unlisting' ||
+        entry.outcome.kind === 'deleting'
         ? { ...entry, outcome: { kind: 'interrupted' } }
         : entry
     case 'settings_change':

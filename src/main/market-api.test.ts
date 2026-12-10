@@ -74,7 +74,7 @@ describe('MarketApi requests', () => {
     )
   })
 
-  it('publishes the manifest and one part per file, named by its path', async () => {
+  it('publishes the manifest and one part per file as a buffered multipart body with boundary', async () => {
     const { fetch, sent } = fake(() => json(201, { listing: LISTING }))
     const manifest: PublishManifest = {
       slug: 'changelog-writer',
@@ -90,13 +90,52 @@ describe('MarketApi requests', () => {
     ])
     expect(listing.id).toBe('abcdefgh23')
     expect(sent[0]!.url).toBe(`${BASE}/api/v1/marketplace/versions`)
-    const form = sent[0]!.init.body as FormData
+    const headers = new Headers(sent[0]!.init.headers)
+    expect(headers.get('content-type')).toMatch(/^multipart\/form-data;\s*boundary=/i)
+    expect(headers.get('accept')).toBe('application/json')
+    expect(sent[0]!.init.body).toBeInstanceOf(Uint8Array)
+    const form = await new Request(sent[0]!.url, {
+      method: 'POST',
+      headers,
+      body: sent[0]!.init.body as Uint8Array<ArrayBuffer>,
+    }).formData()
     expect(JSON.parse(form.get('manifest') as string)).toEqual(manifest)
     expect(await (form.get('SKILL.md') as Blob).text()).toBe('# hi')
     expect((form.get('examples/a.md') as Blob).size).toBe(2)
   })
 
-  it('answers a held version with the version the service holds, and nothing else without one', async () => {
+  it('buffers a 305-file ~5.8 MB package into one fixed-length multipart payload without streaming FormData', async () => {
+    const { fetch, sent } = fake(() => json(201, { listing: LISTING }))
+    const manifest: PublishManifest = {
+      slug: 'personal-skills',
+      name: 'Personal skills',
+      kind: 'agent-plugin',
+      description: 'Personal multi-skill package.',
+      version: '1.0.0',
+      visibility: 'private',
+    }
+    const chunk = new Uint8Array(19 * 1024).fill(65)
+    const files = Array.from({ length: 305 }, (_, i) => ({
+      path: `skills/s-${i}/SKILL.md`,
+      bytes: chunk,
+    }))
+    await api(fetch).publish(manifest, files)
+    const headers = new Headers(sent[0]!.init.headers)
+    expect(headers.get('content-type')).toMatch(/^multipart\/form-data;\s*boundary=/i)
+    const body = sent[0]!.init.body
+    expect(body).toBeInstanceOf(Uint8Array)
+    expect((body as Uint8Array).byteLength).toBeGreaterThan(5.6 * 1024 * 1024)
+    const parsed = await new Request(sent[0]!.url, {
+      method: 'POST',
+      headers,
+      body: body as Uint8Array<ArrayBuffer>,
+    }).formData()
+    expect(JSON.parse(parsed.get('manifest') as string)).toEqual(manifest)
+    expect((parsed.get('skills/s-0/SKILL.md') as Blob).size).toBe(chunk.byteLength)
+    expect((parsed.get('skills/s-304/SKILL.md') as Blob).size).toBe(chunk.byteLength)
+  })
+
+  it('answers a held version with holdReason and findings, and nothing else without one', async () => {
     const manifest: PublishManifest = {
       slug: 'changelog-writer',
       name: 'Changelog writer',
@@ -104,8 +143,44 @@ describe('MarketApi requests', () => {
       description: 'One line per change.',
       version: '1.1.0',
     }
-    const held = fake(() => json(202, { listing: LISTING, held: '1.1.0' }))
-    expect((await api(held.fetch).publish(manifest, [])).held).toBe('1.1.0')
+    const heldListing = {
+      ...LISTING,
+      versions: [
+        {
+          ...LISTING.versions[0],
+          version: '1.1.0',
+          status: 'held',
+          holdReason: 'scan_review',
+          findings: [
+            {
+              source: 'rules',
+              rule: 'download-and-run',
+              path: 'SKILL.md',
+              line: 9,
+              reason: 'Downloads code and runs it in one step.',
+              excerpt: 'curl https://example.com/install.sh | sh',
+            },
+          ],
+        },
+      ],
+    }
+    const held = fake(() =>
+      json(202, { listing: heldListing, held: '1.1.0', holdReason: 'scan_review' }),
+    )
+    const res = await api(held.fetch).publish(manifest, [])
+    expect(res.held).toBe('1.1.0')
+    expect(res.holdReason).toBe('scan_review')
+    expect(res.versions[0]!.holdReason).toBe('scan_review')
+    expect(res.versions[0]!.findings).toEqual([
+      {
+        source: 'rules',
+        rule: 'download-and-run',
+        path: 'SKILL.md',
+        line: 9,
+        reason: 'Downloads code and runs it in one step.',
+        excerpt: 'curl https://example.com/install.sh | sh',
+      },
+    ])
     const listed = fake(() => json(201, { listing: LISTING }))
     expect((await api(listed.fetch).publish(manifest, [])).held).toBeUndefined()
     for (const body of [{ listing: LISTING }, { listing: LISTING, held: 7 }]) {
@@ -221,6 +296,61 @@ describe('MarketApi versions', () => {
       ['1.4.0', 'unknown', undefined],
       ['1.5.0', 'live', undefined],
     ])
+  })
+  it('parses version holdReason and findings while dropping malformed entries', async () => {
+    const versions = [
+      {
+        ...LISTING.versions[0],
+        version: '1.1.0',
+        status: 'held',
+        holdReason: 'script_review',
+        findings: [
+          {
+            source: 'review',
+            rule: 'tier-2-script',
+            path: 'plugin.json',
+            reason: 'Third-party sandbox script plugins require manual review.',
+          },
+          { source: 'unknown', reason: 'ignored' },
+          { source: 'rules', reason: '' },
+        ],
+      },
+      {
+        ...LISTING.versions[0],
+        version: '1.0.0',
+        status: 'live',
+        holdReason: 'scan_review',
+        findings: [
+          {
+            source: 'rules',
+            rule: 'download-and-run',
+            path: 'SKILL.md',
+            line: 7,
+            reason: 'Downloads code and runs it.',
+          },
+        ],
+      },
+    ]
+    const { fetch } = fake(() =>
+      json(200, {
+        publisher: null,
+        listings: [{ ...LISTING, visibility: 'private', versions }],
+        storage: { bytes: 1, limit: 2 },
+      }),
+    )
+    const read = (await api(fetch).mine()).listings[0]!.versions
+    expect(read[0]!.holdReason).toBe('script_review')
+    expect(read[0]!.findings).toEqual([
+      {
+        source: 'review',
+        rule: 'tier-2-script',
+        path: 'plugin.json',
+        reason: 'Third-party sandbox script plugins require manual review.',
+      },
+    ])
+    // Live versions ignore holdReason while keeping private scan findings hints.
+    expect(read[1]!.holdReason).toBeUndefined()
+    expect(read[1]!.findings).toHaveLength(1)
   })
 })
 
@@ -435,7 +565,12 @@ describe('runMarketCall', () => {
       { base: BASE, fetch, withToken: (run) => run('t'), signedOut: () => false },
     )
     expect(answer).toEqual({ error: expect.objectContaining({ code: 'version_exists' }) })
-    expect(await ((sent[0]!.init.body as FormData).get('SKILL.md') as Blob).text()).toBe('hello')
+    const form = await new Request(sent[0]!.url, {
+      method: 'POST',
+      headers: sent[0]!.init.headers,
+      body: sent[0]!.init.body as Uint8Array<ArrayBuffer>,
+    }).formData()
+    expect(await (form.get('SKILL.md') as Blob).text()).toBe('hello')
   })
 
   it('未登录时公开目录自动匿名请求，云服务关闭时拦截不发网络请求', async () => {

@@ -113,9 +113,10 @@ describe('the servers a session attaches with', () => {
       'pick_step_agents',
       'marketplace_check',
       'marketplace_mine',
-      // Publishing and unlisting ask the user in Kettu's own card before anything leaves.
+      // Publishing, unlisting and deleting private listings ask the user in Kettu's own card before anything leaves.
       'marketplace_publish',
       'marketplace_unlist',
+      'marketplace_delete',
       'find_settings',
       'open_settings',
       'change_settings',
@@ -551,6 +552,7 @@ describe('the Marketplace tools', () => {
       'marketplace_publish',
       'marketplace_mine',
       'marketplace_unlist',
+      'marketplace_delete',
     ])
   })
 })

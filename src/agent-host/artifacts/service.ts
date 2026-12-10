@@ -71,6 +71,7 @@ import type { MarketServer } from '@shared/marketplace'
 import {
   isMarketToolName,
   MARKET_AUTO_ALLOW,
+  MARKET_DELETE,
   MARKET_PUBLISH,
   MARKET_TOOLS,
   MARKET_UNLIST,
@@ -328,6 +329,7 @@ const TOPIC_GROUPS: Partial<Record<GuideTopic, McpToolGroup>> = {
 const ASKING_TOOLS: ReadonlySet<string> = new Set([
   MARKET_PUBLISH,
   MARKET_UNLIST,
+  MARKET_DELETE,
   CHANGE_SETTINGS,
   ...ROUTINE_ASKING_TOOLS,
   ...MCP_ASKING_TOOLS,

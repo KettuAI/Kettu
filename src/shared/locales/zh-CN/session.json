@@ -190,6 +190,7 @@
     "marketplace_publish": "发布到市场",
     "marketplace_mine": "列出已发布的",
     "marketplace_unlist": "从市场下架",
+    "marketplace_delete": "删除私有条目",
     "list_workflows": "列出工作流",
     "suggest_workflow": "推荐工作流",
     "create_workflow": "创建工作流",
@@ -2307,12 +2308,14 @@
     "title": {
       "new": "发布到 Kettu 市场？",
       "version": "发布 {{name}} 的 {{version}}？",
-      "unlist": "把 {{name}} 从 Kettu 市场下架？"
+      "unlist": "把 {{name}} 从 Kettu 市场下架？",
+      "delete": "删除私有条目 {{name}}？"
     },
     "description": {
       "new": "点发布之前什么都不上传。以后的新版本还会再问你。",
       "version_other": "{{count}} 人装着它，他们下次更新时拿到 {{version}}。",
-      "unlist": "它会从市场里去掉。已经装了的人照常能用，也照常收到新版本。"
+      "unlist": "它会从市场里去掉。已经装了的人照常能用，也照常收到新版本。",
+      "delete": "这个私有条目及其上传的文件会被永久删除，并释放对应的云端存储空间。"
     },
     "notes": "更新说明 · {{agent}} 写的，能改",
     "notesYours": "更新说明",
@@ -2323,21 +2326,29 @@
     "publish": "发布",
     "publishVersion": "发布 {{version}}",
     "unlist": "下架",
+    "delete": "删除",
     "notNow": "以后再说",
     "keptDraft": "已留成草稿",
     "heldMeta": "审核通过后才会上架",
     "heldStays": "{{previous}} 照常在架",
     "showProblems_other": "显示 {{count}} 个问题",
     "hideProblems": "收起问题",
+    "showFindings_other": "查看 {{count}} 条风控提示",
+    "hideFindings": "收起风控提示",
     "outcome": {
       "publishing": "正在发布 {{name}}…",
       "unlisting": "正在下架 {{name}}…",
+      "deleting": "正在删除 {{name}}…",
       "published": "已发布 {{name}} {{version}}",
       "held": "{{name}} {{version}} 等待审核",
       "unlisted": "已下架 {{name}}",
+      "deleted": "已删除 {{name}}",
       "failed": "没能发布 {{name}}",
       "unlistFailed": "没能下架 {{name}}",
+      "deleteFailed": "没能删除 {{name}}",
       "later": "没有发布",
+      "unlistLater": "保持在架",
+      "deleteLater": "没有删除",
       "expired": "没有及时回答",
       "ended": "这一轮先结束了",
       "interrupted": "市场回复之前 Kettu 停止了"
@@ -2354,7 +2365,7 @@
     "script": {
       "label": "脚本",
       "noPermissions": "不要任何权限。",
-      "onlyKettu": "带脚本的插件暂时只有 Kettu 自己的发布者能发布。"
+      "onlyKettu": "私有脚本插件通过基础校验后直接放行给本人使用；公开发布需要人工审核。"
     },
     "converted": {
       "label": "转换",
@@ -2382,7 +2393,7 @@
       }
     },
     "reviewNoticePublic": "公开发布的条目会先经过自动安全扫描与后台审核，通过后将在 Discover 市场中展示。",
-    "reviewNoticePrivate": "仅自己可见的条目仅供你的 Kettu 账号在已配对电脑间私有同步，不会对外公开。"
+    "reviewNoticePrivate": "仅自己可见的条目通过基础格式、密钥与硬性恶意检查后即直接放行给本人多机安装；后续转为公开时才会触发审核。"
   },
   "sideChat": {
     "title": "侧聊",

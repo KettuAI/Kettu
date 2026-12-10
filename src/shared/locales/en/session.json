@@ -206,6 +206,7 @@
     "marketplace_publish": "Publish to Marketplace",
     "marketplace_mine": "List published",
     "marketplace_unlist": "Unlist from Marketplace",
+    "marketplace_delete": "Delete private listing",
     "list_workflows": "List workflows",
     "suggest_workflow": "Suggest workflow",
     "create_workflow": "Create workflow",
@@ -2403,13 +2404,15 @@
     "title": {
       "new": "Publish to the Kettu Marketplace?",
       "version": "Publish version {{version}} of {{name}}?",
-      "unlist": "Unlist {{name}} from the Kettu Marketplace?"
+      "unlist": "Unlist {{name}} from the Kettu Marketplace?",
+      "delete": "Delete private listing {{name}}?"
     },
     "description": {
       "new": "Nothing is uploaded until you publish. Later versions ask you again.",
       "version_one": "{{count}} person has it. They get {{version}} at their next update.",
       "version_other": "{{count}} people have it. They get {{version}} at their next update.",
-      "unlist": "It leaves the Marketplace. People who have it keep it and its updates."
+      "unlist": "It leaves the Marketplace. People who have it keep it and its updates.",
+      "delete": "This private listing and its uploaded files will be permanently deleted, freeing your cloud storage."
     },
     "notes": "What’s new · Written by {{agent}}, editable",
     "notesYours": "What’s new",
@@ -2420,6 +2423,7 @@
     "publish": "Publish",
     "publishVersion": "Publish {{version}}",
     "unlist": "Unlist",
+    "delete": "Delete",
     "notNow": "Not now",
     "keptDraft": "Kept as a draft",
     "heldMeta": "Not listed until it’s been reviewed",
@@ -2427,15 +2431,23 @@
     "showProblems_one": "Show {{count}} problem",
     "showProblems_other": "Show {{count}} problems",
     "hideProblems": "Hide problems",
+    "showFindings_one": "Show {{count}} review finding",
+    "showFindings_other": "Show {{count}} review findings",
+    "hideFindings": "Hide findings",
     "outcome": {
       "publishing": "Publishing {{name}}…",
       "unlisting": "Unlisting {{name}}…",
+      "deleting": "Deleting {{name}}…",
       "published": "Published {{name}} {{version}}",
       "held": "{{name}} {{version}} is waiting for review",
       "unlisted": "Unlisted {{name}}",
+      "deleted": "Deleted {{name}}",
       "failed": "Couldn’t publish {{name}}",
       "unlistFailed": "Couldn’t unlist {{name}}",
+      "deleteFailed": "Couldn’t delete {{name}}",
       "later": "Not published",
+      "unlistLater": "Kept listed",
+      "deleteLater": "Not deleted",
       "expired": "No answer in time",
       "ended": "The turn ended first",
       "interrupted": "Kettu stopped before the Marketplace answered"
@@ -2452,7 +2464,7 @@
     "script": {
       "label": "Script",
       "noPermissions": "Asks for no permissions.",
-      "onlyKettu": "Only Kettu’s own publisher may publish a plugin with a script for now."
+      "onlyKettu": "Private script plugins go live for your computers right away; public ones require manual review."
     },
     "converted": {
       "label": "Converted",
@@ -2488,7 +2500,7 @@
       }
     },
     "reviewNoticePublic": "Public listings go through automated safety checks and background review before appearing in Discover.",
-    "reviewNoticePrivate": "Only me listings stay private to your Kettu account and sync across your paired computers."
+    "reviewNoticePrivate": "Only me listings go live for your own computers right away after basic format, secret and hard-malicious checks; switching to public later triggers review."
   },
   "sideChat": {
     "title": "Side chat",
