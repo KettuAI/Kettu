@@ -3,11 +3,16 @@
 // colored code, code blocks' heads, drawn diagrams and the captions under pictures. It also keeps the section an agent
 // is writing from being typed in.
 
-import { Copy01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
+import {
+  ArrowExpand01Icon,
+  Copy01Icon,
+  SourceCodeIcon,
+  Tick02Icon,
+} from '@hugeicons/core-free-icons'
 import type { IconSvgElement } from '@hugeicons/react'
 import { Extension } from '@tiptap/core'
 import type { Node as PMNode } from '@tiptap/pm/model'
-import { Plugin, PluginKey, type EditorState } from '@tiptap/pm/state'
+import { NodeSelection, Plugin, PluginKey, TextSelection, type EditorState } from '@tiptap/pm/state'
 import {
   Decoration,
   DecorationSet,
@@ -448,7 +453,31 @@ export function codeHighlight(highlight: Highlight): Extension {
 /** Draws a diagram's picture into `into`, from its Mermaid source. */
 export type DrawDiagram = (code: string, into: HTMLElement) => void
 
-const pictureKey = new PluginKey<DecorationSet>('kdPictures')
+/** Optional interactive preview actions for rendered Mermaid diagrams and embedded images. */
+export interface PictureOptions {
+  openDiagram?: {
+    label: string
+    editLabel?: string
+    onOpen: (code: string, from: HTMLElement) => void
+    /** Whether clicking the rendered diagram itself opens it (false in comment mode). */
+    canClick?: () => boolean
+  }
+  openImage?: {
+    label: string
+    onOpen: (src: string, alt: string, from: HTMLElement) => void
+    /** Whether single-clicking the image opens it (e.g. view mode). */
+    canSingleClick?: () => boolean
+    /** Whether double-clicking the image opens it (false in comment mode). */
+    canDoubleClick?: () => boolean
+  }
+}
+
+interface PicturePluginState {
+  active: number
+  set: DecorationSet
+}
+
+const pictureKey = new PluginKey<PicturePluginState>('kdPictures')
 const mathCodeRenderable = new WeakMap<PMNode, boolean>()
 
 /** 缓存判断 `math`/`latex`/`tex` 围栏代码块能否通过 KaTeX 成功渲染，失败时保留原代码块源码。 */
@@ -462,15 +491,135 @@ function canRenderMathCode(node: PMNode): boolean {
   return ok
 }
 
+function isSpecialCodeBlock(node: PMNode): boolean {
+  if (node.type.name !== 'codeBlock') return false
+  const language = String(node.attrs.language ?? '')
+  return language === 'mermaid' || (isMathCodeLanguage(language) && canRenderMathCode(node))
+}
+
+/**
+ * Position of the mermaid/math code block that currently holds the whole selection while editing,
+ * or -1 otherwise. Avoiding full decoration rebuilds unless this changes keeps drag-selection
+ * across prose and diagrams free of widget reconciliation churn.
+ */
+function activeSpecialCodePos(state: EditorState, editable: boolean): number {
+  if (!editable) return -1
+  const { selection } = state
+  if (selection instanceof NodeSelection && isSpecialCodeBlock(selection.node)) {
+    return selection.from
+  }
+  const { $from, from, to } = selection
+  for (let depth = $from.depth; depth >= 1; depth--) {
+    const node = $from.node(depth)
+    if (!isSpecialCodeBlock(node)) continue
+    const pos = $from.before(depth)
+    if (from >= pos && to <= pos + node.nodeSize) return pos
+  }
+  return -1
+}
+
+function hasTextSelection(): boolean {
+  const selection = window.getSelection()
+  return Boolean(selection && !selection.isCollapsed && selection.toString().trim() !== '')
+}
+
+class ImageView implements NodeView {
+  readonly dom: HTMLElement
+  private readonly img: HTMLImageElement
+  private readonly button: HTMLButtonElement
+  private node: PMNode
+
+  constructor(
+    node: PMNode,
+    private readonly openImage: NonNullable<PictureOptions['openImage']>,
+  ) {
+    this.node = node
+    this.dom = document.createElement('div')
+    this.dom.className = 'kd-image'
+    this.dom.contentEditable = 'false'
+    this.img = document.createElement('img')
+    this.img.addEventListener('click', (event) => {
+      if (event.defaultPrevented || event.button !== 0) return
+      if (this.openImage.canSingleClick && !this.openImage.canSingleClick()) return
+      if (hasTextSelection()) return
+      event.preventDefault()
+      event.stopPropagation()
+      this.open()
+    })
+    this.img.addEventListener('dblclick', (event) => {
+      if (event.defaultPrevented || event.button !== 0) return
+      if (this.openImage.canDoubleClick && !this.openImage.canDoubleClick()) return
+      event.preventDefault()
+      event.stopPropagation()
+      this.open()
+    })
+    const actions = el('div', 'kd-diagram-actions')
+    this.button = document.createElement('button')
+    this.button.type = 'button'
+    this.button.className = 'kd-diagram-btn'
+    this.button.setAttribute('aria-label', openImage.label)
+    this.button.title = openImage.label
+    this.button.append(glyph(ArrowExpand01Icon))
+    this.button.addEventListener('mousedown', (event) => event.preventDefault())
+    this.button.addEventListener('click', (event) => {
+      event.preventDefault()
+      event.stopPropagation()
+      this.open()
+    })
+    actions.append(this.button)
+    this.dom.append(this.img, actions)
+    this.render()
+  }
+
+  private render(): void {
+    const src = this.node.attrs.src
+    if (typeof src === 'string' && src) this.img.setAttribute('src', src)
+    else this.img.removeAttribute('src')
+    const alt = this.node.attrs.alt
+    if (typeof alt === 'string') this.img.alt = alt
+    else this.img.removeAttribute('alt')
+    const title = this.node.attrs.title
+    if (typeof title === 'string' && title) this.img.title = title
+    else this.img.removeAttribute('title')
+  }
+
+  private open(): void {
+    const src = typeof this.node.attrs.src === 'string' ? this.node.attrs.src : ''
+    if (!src) return
+    const alt = typeof this.node.attrs.alt === 'string' ? this.node.attrs.alt : ''
+    this.openImage.onOpen(src, alt, this.img)
+  }
+
+  update(node: PMNode): boolean {
+    if (node.type !== this.node.type) return false
+    this.node = node
+    this.render()
+    return true
+  }
+
+  stopEvent(event: Event): boolean {
+    return event.target instanceof Node && this.button.contains(event.target)
+  }
+
+  ignoreMutation(): boolean {
+    return true
+  }
+}
+
 /**
  * Diagrams drawn under their Mermaid source, KaTeX math blocks drawn under `math`/`latex`/`tex`
  * fences (which show their source only while the caret is in them or when KaTeX cannot render),
  * and the words under a picture from its title.
  */
-export function pictures(draw: DrawDiagram, theme: () => string): Extension {
+export function pictures(
+  draw: DrawDiagram,
+  theme: () => string,
+  options?: PictureOptions,
+): Extension {
   const decorate = (state: EditorState, editable: boolean): DecorationSet => {
     const out: Decoration[] = []
     const { from, to } = state.selection
+    let diagramIndex = 0
     state.doc.descendants((node, pos) => {
       if (node.type.name === 'codeBlock') {
         const language = String(node.attrs.language ?? '')
@@ -478,17 +627,93 @@ export function pictures(draw: DrawDiagram, theme: () => string): Extension {
         const end = pos + node.nodeSize
         const inside = editable && from >= pos && to <= end
         if (language === 'mermaid') {
+          const index = diagramIndex++
           if (!inside) out.push(Decoration.node(pos, end, { 'data-source-hidden': '' }))
           out.push(
             Decoration.widget(
               end,
-              () => {
+              (view) => {
+                const wrap = el('div', 'kd-diagram-wrap')
+                wrap.dataset.pos = String(pos)
                 const box = el('div', 'kd-diagram')
                 box.dataset.pos = String(pos)
+                if (options?.openDiagram) box.dataset.interactive = ''
                 draw(code, box)
-                return box
+                wrap.append(box)
+                if (options?.openDiagram) {
+                  const open = options.openDiagram
+                  const trigger = () => {
+                    if (box.dataset.state !== 'drawn') return
+                    open.onOpen(code, box)
+                  }
+                  box.addEventListener('click', (event) => {
+                    if (event.defaultPrevented || event.button !== 0) return
+                    if (open.canClick && !open.canClick()) return
+                    if (hasTextSelection()) return
+                    event.preventDefault()
+                    event.stopPropagation()
+                    trigger()
+                  })
+                  const actions = el('div', 'kd-diagram-actions')
+                  if (editable && open.editLabel) {
+                    const editButton = document.createElement('button')
+                    editButton.type = 'button'
+                    editButton.className = 'kd-diagram-btn'
+                    editButton.setAttribute('aria-label', open.editLabel)
+                    editButton.title = open.editLabel
+                    editButton.append(glyph(SourceCodeIcon))
+                    editButton.addEventListener('mousedown', (event) => event.preventDefault())
+                    editButton.addEventListener('click', (event) => {
+                      event.preventDefault()
+                      event.stopPropagation()
+                      // Locate the nth mermaid block dynamically in case edits shifted earlier positions.
+                      let seen = 0
+                      let found = -1
+                      view.state.doc.descendants((candidate, at) => {
+                        if (found >= 0) return false
+                        if (
+                          candidate.type.name === 'codeBlock' &&
+                          String(candidate.attrs.language ?? '') === 'mermaid'
+                        ) {
+                          if (seen === index) found = at
+                          seen += 1
+                          return false
+                        }
+                        return true
+                      })
+                      if (found < 0) return
+                      const target = Math.min(found + 1, view.state.doc.content.size)
+                      view.dispatch(
+                        view.state.tr.setSelection(
+                          TextSelection.near(view.state.doc.resolve(target)),
+                        ),
+                      )
+                      view.focus()
+                    })
+                    actions.append(editButton)
+                  }
+                  const expandButton = document.createElement('button')
+                  expandButton.type = 'button'
+                  expandButton.className = 'kd-diagram-btn'
+                  expandButton.setAttribute('aria-label', open.label)
+                  expandButton.title = open.label
+                  expandButton.append(glyph(ArrowExpand01Icon))
+                  expandButton.addEventListener('mousedown', (event) => event.preventDefault())
+                  expandButton.addEventListener('click', (event) => {
+                    event.preventDefault()
+                    event.stopPropagation()
+                    trigger()
+                  })
+                  actions.append(expandButton)
+                  wrap.append(actions)
+                }
+                return wrap
               },
-              { side: -1, key: `diagram-${theme()}-${code}`, ignoreSelection: true },
+              {
+                side: -1,
+                key: `diagram-${theme()}-${editable ? 'e' : 'v'}-${index}-${code}`,
+                ignoreSelection: true,
+              },
             ),
           )
           return false
@@ -541,13 +766,24 @@ export function pictures(draw: DrawDiagram, theme: () => string): Extension {
         new Plugin({
           key: pictureKey,
           state: {
-            init: (_, state) => decorate(state, editor.isEditable),
-            apply: (tr, set, old, state) =>
-              tr.docChanged || !old.selection.eq(state.selection) || tr.getMeta(pictureKey)
-                ? decorate(state, editor.isEditable)
-                : set,
+            init: (_, state) => ({
+              active: activeSpecialCodePos(state, editor.isEditable),
+              set: decorate(state, editor.isEditable),
+            }),
+            apply: (tr, value, _old, state) => {
+              const active = activeSpecialCodePos(state, editor.isEditable)
+              if (tr.docChanged || active !== value.active || tr.getMeta(pictureKey)) {
+                return { active, set: decorate(state, editor.isEditable) }
+              }
+              return value
+            },
           },
-          props: { decorations: (state) => pictureKey.getState(state) },
+          props: {
+            decorations: (state) => pictureKey.getState(state)?.set,
+            ...(options?.openImage
+              ? { nodeViews: { image: (node) => new ImageView(node, options.openImage!) } }
+              : {}),
+          },
         }),
       ]
     },

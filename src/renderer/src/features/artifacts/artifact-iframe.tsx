@@ -1,7 +1,7 @@
 // Unified sandboxed iframe for artifacts: renders a direct iframe on desktop and host-served
 // web clients, and mounts an isolated static shell over the virtual frame host on hosted/relay web.
 
-import { useEffect, useRef, useState, type CSSProperties } from 'react'
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react'
 import { ARTIFACT_FRAME_SANDBOX, WEB_ARTIFACT_FRAME_SANDBOX } from '@shared/artifacts'
 import { isWeb } from '@renderer/lib/platform'
 import type { PreparedSandboxFrame } from '@renderer/web/virtual-frames'
@@ -83,6 +83,7 @@ export function ArtifactIframe({
   const deliveredRef = useRef(false)
   const portReadyRef = useRef(false)
   const loadedRef = useRef(false)
+  const iframeRefRef = useRef(iframeRef)
   const onLoadRef = useRef(onLoad)
   const onPortReadyRef = useRef(onPortReady)
   const onNavigateRef = useRef(onNavigate)
@@ -91,6 +92,7 @@ export function ArtifactIframe({
   const shownDirectSrc = useRef(src)
 
   useEffect(() => {
+    iframeRefRef.current = iframeRef
     onLoadRef.current = onLoad
     onPortReadyRef.current = onPortReady
     onNavigateRef.current = onNavigate
@@ -221,10 +223,11 @@ export function ArtifactIframe({
     }
   }, [host, effectiveSrc, src, reloadSeq, strictSeq])
 
-  const bindRef = (el: HTMLIFrameElement | null): void => {
+  // Keep a stable ref callback so host re-renders do not detach and re-attach the iframe node.
+  const bindRef = useCallback((el: HTMLIFrameElement | null): void => {
     frameEl.current = el
-    iframeRef?.(el)
-  }
+    iframeRefRef.current?.(el)
+  }, [])
 
   if (!host) {
     return (

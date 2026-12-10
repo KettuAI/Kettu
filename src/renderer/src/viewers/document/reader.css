@@ -427,11 +427,23 @@ html:not([data-print]) .kd-prose .tableWrapper:has(col:nth-child(4)) :is(th, td)
 .kd-prose .kd-code-block[data-source-hidden] {
   display: none;
 }
+.kd-diagram-wrap {
+  position: relative;
+  margin: 8px 0 22px;
+}
 .kd-diagram {
   display: flex;
   justify-content: center;
   margin: 8px 0 22px;
   min-height: 48px;
+}
+.kd-diagram-wrap > .kd-diagram {
+  margin: 0;
+}
+.kd-page[data-driven]
+  .kd-doc:not([data-mode='comment'])
+  .kd-diagram[data-state='drawn'][data-interactive] {
+  cursor: zoom-in;
 }
 .kd-diagram img {
   display: block;
@@ -443,6 +455,99 @@ html:not([data-print]) .kd-prose .tableWrapper:has(col:nth-child(4)) :is(th, td)
   align-items: center;
   border-radius: var(--radius-card);
   background: var(--bg-subtle);
+}
+.kd-diagram-actions {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-raised);
+  box-shadow: var(--elevation-control);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--duration-fast) var(--ease-standard);
+}
+.kd-diagram-wrap:has(> .kd-diagram[data-state='drawn']):hover > .kd-diagram-actions,
+.kd-diagram-wrap:has(> .kd-diagram[data-state='drawn']):focus-within > .kd-diagram-actions,
+.kd-image:hover > .kd-diagram-actions,
+.kd-image:focus-within > .kd-diagram-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+/* Undriven copies (such as thumbnails/exports) have no host viewer to open. */
+.kd-page:not([data-driven]) .kd-diagram-actions {
+  display: none;
+}
+@media (hover: none), (pointer: coarse) {
+  .kd-diagram-wrap:has(> .kd-diagram[data-state='drawn']) > .kd-diagram-actions,
+  .kd-image > .kd-diagram-actions {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+.kd-diagram-btn {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-tile);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard);
+}
+.kd-diagram-btn svg {
+  width: 14px;
+  height: 14px;
+}
+.kd-diagram-btn:hover,
+.kd-diagram-btn:focus-visible {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.kd-diagram-btn:focus-visible {
+  outline: 1.5px solid var(--focus-ring-color);
+  outline-offset: 2px;
+}
+.kd-prose .kd-image {
+  position: relative;
+  display: flex;
+  justify-content: center;
+  margin: 8px 0 0;
+}
+.kd-prose .kd-image:not(:has(+ .kd-caption)) {
+  margin-bottom: 20px;
+}
+.kd-prose .kd-image > img {
+  margin: 0;
+}
+.kd-page[data-driven] .kd-doc[data-mode='view'] .kd-prose .kd-image > img {
+  cursor: zoom-in;
+}
+.kd-prose .kd-image:has(> img:not([src])) {
+  display: none;
+}
+.kd-doc[data-still] .kd-diagram-actions,
+.kd-doc[data-still] .kd-diagram-btn,
+:root[data-reduce-motion='always'] .kd-diagram-actions,
+:root[data-reduce-motion='always'] .kd-diagram-btn {
+  transition: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .kd-diagram-actions,
+  .kd-diagram-btn {
+    transition: none;
+  }
 }
 
 .kd-prose div[data-callout] {

@@ -26,7 +26,7 @@ export function openPicture({
   xml: string
   name: string | null
   alt: string
-  from: HTMLElement
+  from: HTMLElement | null
   paper?: boolean
 }): void {
   openViewer({
