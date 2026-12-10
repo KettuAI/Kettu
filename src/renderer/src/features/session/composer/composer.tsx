@@ -91,6 +91,12 @@ import { TrayStyles } from './affect-styles'
 import { formatAttachedArtifactsPrompt } from './artifact-attachments'
 import { attachmentContent, attachmentsBlock, type AttachmentsBlock } from './attachments'
 import { formatBrowserAnnotationsPrompt } from './browser-annotations'
+import {
+  cancelTurnWithRestore,
+  markComposerSendQueued,
+  trackComposerSend,
+  untrackComposerSend,
+} from './cancel-restore'
 import { mentionResolver, NO_SURFACES, pluginRefs, surfaceRefs } from './chips'
 import { composerRunState } from './composer-state'
 import { CrossHostDelegateDialog } from './cross-host-delegate-dialog'
@@ -838,6 +844,7 @@ export function Composer({
     const now = useAgentSwitchStore.getState().pending[sessionId]
     if (!now) return
     const { taken, sent, content, commentIds } = takeContent()
+    const trackedId = trackComposerSend(sessionId, { taken, content, hostId })
     useSuggestionsStore.getState().stopEditing(sessionId)
     const releaseSuggestion = suppressSuggestion(sessionId)
     const options = Object.keys(now.values).length > 0 ? { options: now.values } : {}
@@ -858,6 +865,7 @@ export function Composer({
         removeComments(sessionId, commentIds)
       })
       .catch((reason: unknown) => {
+        untrackComposerSend(sessionId, trackedId)
         releaseSuggestion(true)
         if (sent) setPaneSelection(sent)
         captureProviderDownError(reason)
@@ -886,6 +894,7 @@ export function Composer({
   const providerHandoffNow = () => {
     if (!providerSwitch || providerSwitch.mode !== 'handoff') return
     const { taken, sent, content, commentIds } = takeContent()
+    const trackedId = trackComposerSend(sessionId, { taken, content, hostId })
     useSuggestionsStore.getState().stopEditing(sessionId)
     const releaseSuggestion = suppressSuggestion(sessionId)
     const language = i18n.language || undefined
@@ -916,6 +925,7 @@ export function Composer({
         removeComments(sessionId, commentIds)
       })
       .catch((reason: unknown) => {
+        untrackComposerSend(sessionId, trackedId)
         releaseSuggestion(true)
         if (sent) setPaneSelection(sent)
         captureProviderDownError(reason)
@@ -1174,6 +1184,12 @@ export function Composer({
   /** With `shown`, the session is free, so the message shows in the thread as it goes. */
   const queue = (steer: boolean, shown = false) => {
     const { taken, sent, content, commentIds, summary } = takeContent()
+    const trackedId = trackComposerSend(sessionId, {
+      taken,
+      content,
+      hostId,
+      queuedItemId: shown ? null : 'pending',
+    })
     useSuggestionsStore.getState().stopEditing(sessionId)
     const unshow = shown ? showSending(sessionId, content) : null
     const releaseSuggestion = shown ? null : suppressSuggestion(sessionId)
@@ -1185,6 +1201,7 @@ export function Composer({
       ...(language ? { language } : {}),
     })
       .then(({ itemId }) => {
+        markComposerSendQueued(sessionId, trackedId, itemId ?? null)
         removeComments(sessionId, commentIds)
         releaseSuggestion?.(false)
         // 仅在消息立即发送而非排队等待时清掉空闲同协议提示，避免运行中排队发送冲掉预约展示。
@@ -1194,12 +1211,13 @@ export function Composer({
         if (itemId) unshow?.()
         // Once queued, a failed steer leaves the message in the queue, not lost.
         if (steer && itemId) {
-          host('sessions.steer', { sessionId, itemId }).catch((e: unknown) =>
-            setError(errorMessage(e)),
-          )
+          host('sessions.steer', { sessionId, itemId })
+            .then(() => markComposerSendQueued(sessionId, trackedId, null))
+            .catch((e: unknown) => setError(errorMessage(e)))
         }
       })
       .catch((reason: unknown) => {
+        untrackComposerSend(sessionId, trackedId)
         unshow?.({ restoreSuggestion: true })
         releaseSuggestion?.(true)
         if (sent) setPaneSelection(sent)
@@ -1209,7 +1227,14 @@ export function Composer({
   }
 
   const cancel = () => {
-    host('sessions.cancel', { sessionId }).catch((e: unknown) => setError(errorMessage(e)))
+    cancelTurnWithRestore({
+      sessionId,
+      hostId,
+      projectPath: folder,
+      sessionActive: activeRunning,
+      liveText: box.editor.current?.text() ?? box.source.text,
+      onError: (e) => setError(errorMessage(e)),
+    })
   }
 
   const sendQueuedNow = (item: QueuedPrompt) => {

@@ -698,5 +698,12 @@
       "thinkingFormatTitle": "Can’t switch to this provider mid-turn",
       "thinkingFormatBody": "{{target}} cannot read reasoning blocks from the current session and requires handing off to a new native session. Wait for the current turn to finish, or start a new session."
     }
+  },
+  "cancelRestore": {
+    "stashed": "Draft kept · interrupted prompt stashed",
+    "stashedMemoryOnly": "Draft kept · interrupted prompt stashed for this session",
+    "restore": "Restore",
+    "attachmentsSkipped_one": "{{count}} attachment couldn’t be restored",
+    "attachmentsSkipped_other": "{{count}} attachments couldn’t be restored"
   }
 }

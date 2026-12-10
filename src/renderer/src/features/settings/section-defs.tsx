@@ -23,7 +23,7 @@ import type { AgentStatus } from '@shared/agent-host'
 import type { ArtifactConsentRow } from '@shared/artifact-capabilities'
 import { originLabel } from '@shared/browser'
 import { hostDisplayName } from '@shared/remote/hosts'
-import { USER_FONT_ROLES } from '@shared/settings'
+import { DEFAULT_SETTINGS, USER_FONT_ROLES } from '@shared/settings'
 import type { AgentId, HarnessId } from '@shared/thread'
 import { useFormattedShortcut } from '@renderer/lib/shortcuts'
 import { programHere } from '@renderer/features/agents/harness-problem'
@@ -198,6 +198,8 @@ import {
   PromptCacheDropNotice,
   ReduceMotion,
   RememberedSitesList,
+  RestoreAttachmentsOnCancel,
+  RestorePromptOnCancel,
   RunningSend,
   SendKey,
   ShellPicker,
@@ -413,7 +415,11 @@ export function useGeneralSection(): SectionDef {
 export function useConversationSection(): SectionDef {
   const { t } = useTranslation('settings')
   const board = group('board', t('conversation.groups.board'))
+  const composer = group('composer', t('conversation.groups.composer'))
   const boardPlacement = useViewStore((s) => s.boardPlacement)
+  const restorePromptOnCancel = useHostScope().useSettingsStore(
+    (s) => s.settings.thread.restorePromptOnCancel ?? DEFAULT_SETTINGS.thread.restorePromptOnCancel,
+  )
   return {
     id: 'conversation',
     title: t('sections.conversation'),
@@ -452,6 +458,28 @@ export function useConversationSection(): SectionDef {
         setting: 'conversation.guided-questions',
         group: group('question', t('conversation.groups.question')),
         render: () => <GuidedQuestions label={t('conversation.guidedQuestions.name')} />,
+      },
+      {
+        id: 'restore-prompt-on-cancel',
+        setting: 'conversation.restore-prompt-on-cancel',
+        group: composer,
+        render: () => (
+          <RestorePromptOnCancel label={t('conversation.restorePromptOnCancel.name')} />
+        ),
+      },
+      {
+        id: 'restore-attachments-on-cancel',
+        setting: 'conversation.restore-attachments-on-cancel',
+        description: restorePromptOnCancel
+          ? undefined
+          : t('conversation.restoreAttachmentsOnCancel.descriptionDisabled'),
+        group: composer,
+        render: () => (
+          <RestoreAttachmentsOnCancel
+            label={t('conversation.restoreAttachmentsOnCancel.name')}
+            disabled={!restorePromptOnCancel}
+          />
+        ),
       },
       {
         id: 'auto-switch-account-on-limit',

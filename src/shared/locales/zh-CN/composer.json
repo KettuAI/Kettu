@@ -670,5 +670,11 @@
       "thinkingFormatTitle": "当前回合运行中，暂不支持切换到该模型服务商",
       "thinkingFormatBody": "{{target}} 无法兼容当前会话的思考格式，需要交接并新建原生会话，请等待当前回合结束，或新建会话后再切换。"
     }
+  },
+  "cancelRestore": {
+    "stashed": "已保留当前草稿，上一条提示词已暂存",
+    "stashedMemoryOnly": "已保留当前草稿，上一条提示词已暂存到本次会话",
+    "restore": "恢复",
+    "attachmentsSkipped_other": "有 {{count}} 个附件无法恢复"
   }
 }

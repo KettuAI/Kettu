@@ -1161,6 +1161,46 @@ export function GuidedQuestions({ label }: { label: string }) {
   )
 }
 
+export function RestorePromptOnCancel({ label }: { label: string }) {
+  const checked =
+    useSettings().thread.restorePromptOnCancel ?? DEFAULT_SETTINGS.thread.restorePromptOnCancel
+  const [apply, error] = useApply()
+  return (
+    <>
+      <ControlError error={error} />
+      <SettingSwitch
+        label={label}
+        checked={checked}
+        onChange={(v) => apply({ thread: { restorePromptOnCancel: v } })}
+      />
+    </>
+  )
+}
+
+export function RestoreAttachmentsOnCancel({
+  label,
+  disabled,
+}: {
+  label: string
+  disabled?: boolean
+}) {
+  const checked =
+    useSettings().thread.restoreAttachmentsOnCancel ??
+    DEFAULT_SETTINGS.thread.restoreAttachmentsOnCancel
+  const [apply, error] = useApply()
+  return (
+    <>
+      <ControlError error={error} />
+      <SettingSwitch
+        label={label}
+        checked={checked}
+        disabled={disabled}
+        onChange={(v) => apply({ thread: { restoreAttachmentsOnCancel: v } })}
+      />
+    </>
+  )
+}
+
 export function ReduceMotion() {
   const { t } = useTranslation('settings')
   const value = useSettings().appearance.reduceMotion

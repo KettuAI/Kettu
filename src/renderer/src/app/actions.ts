@@ -15,6 +15,10 @@ import {
   type UserContent,
 } from '@shared/thread'
 import {
+  clearSessionCancelRestore,
+  trackNewSessionSend,
+} from '@renderer/features/session/composer/cancel-restore'
+import {
   clearDraft,
   draftedSessions,
   flushDraft,
@@ -452,6 +456,18 @@ export async function createSession(
       }
     }
     useSessionsStore.getState().upsert(summary)
+    if (prompt !== null) {
+      trackNewSessionSend(summary.id, {
+        prompt,
+        hostId,
+        held,
+        heldText,
+        heldMentions,
+        heldQuotes,
+        heldArtifacts,
+        heldBrowserAnnotations,
+      })
+    }
     if (paneOfPending(pendingId) !== null) {
       // 用户仍停留在当前启动视图，先预加载线程与 Markdown 渲染器以实现无闪烁过渡。
       await Promise.all([focusSession(summary.id), loadMarkdown().catch(() => {})])
@@ -969,6 +985,7 @@ export async function deleteSession(
     setDraftBrowserAnnotations(id, [])
     setDraftQuotes(id, [])
     clearDraft(id)
+    clearSessionCancelRestore(id)
     dropAttachments(id)
     closeSessionInSplit(id)
   }
@@ -983,6 +1000,7 @@ export function sessionRemoved(sessionId: string): void {
   setDraftBrowserAnnotations(sessionId, [])
   setDraftQuotes(sessionId, [])
   clearDraft(sessionId)
+  clearSessionCancelRestore(sessionId)
   dropAttachments(sessionId)
   closeSessionInSplit(sessionId)
 }

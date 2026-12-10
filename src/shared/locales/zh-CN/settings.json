@@ -263,6 +263,7 @@
     "groups": {
       "board": "看板",
       "question": "问答",
+      "composer": "输入框",
       "limits": "限额与接力",
       "archive": "会话归档"
     },
@@ -291,6 +292,17 @@
       "name": "单选自动推进并汇总确认",
       "description": "多题问答中选择预设单选项后自动跳到下一题，并在最后一题后先进入汇总确认页再提交。",
       "keywords": "问答 卡片 单选 自动 下一题 汇总 确认 回顾 ask question auto advance review"
+    },
+    "restorePromptOnCancel": {
+      "name": "打断输出后回填上一条提示词到输入框",
+      "description": "默认关闭。主动停止当前输出后，将刚刚发出的提示词放回输入框方便修改重发，不会自动发送。若输入框已有未发送草稿，会保留当前草稿并将被打断的提示词收入暂存草稿箱。",
+      "keywords": "输入框 打断 停止 取消 回填 回退 上一条 提示词 草稿保护 暂存 composer stop cancel interrupt restore prompt"
+    },
+    "restoreAttachmentsOnCancel": {
+      "name": "同时回填附件",
+      "description": "默认关闭。打断回填时一并恢复刚刚发出的图片和文件附件；关闭可避免不需要重传大图时造成冗余。",
+      "descriptionDisabled": "仅在上方开启「打断输出后回填上一条提示词到输入框」时生效。",
+      "keywords": "输入框 打断 停止 取消 回填 附件 图片 文件 composer stop cancel interrupt restore attachments"
     },
     "autoSwitchAccountOnLimit": {
       "name": "遇限额自动切换同模型备用账号",

@@ -264,6 +264,7 @@
     "groups": {
       "board": "Board",
       "question": "Questions",
+      "composer": "Composer",
       "limits": "Plan limits",
       "archive": "Session archiving"
     },
@@ -292,6 +293,17 @@
       "name": "Auto-advance and review questions",
       "description": "Picking a single choice advances to the next question, and multi-question cards open a final review before submitting.",
       "keywords": "question card ask single select auto advance next review summary"
+    },
+    "restorePromptOnCancel": {
+      "name": "Restore last prompt to composer after interrupting",
+      "description": "Off by default. When you stop a running turn, puts the prompt you just sent back into the composer for quick editing without resending. If the composer already has a draft, keeps your draft and saves the interrupted prompt to Prompt Stash.",
+      "keywords": "composer stop cancel interrupt restore prompt refill draft protect stash edit resend"
+    },
+    "restoreAttachmentsOnCancel": {
+      "name": "Also restore attachments",
+      "description": "Off by default. Re-attaches images and files sent with the interrupted prompt when restoring it to the composer or Prompt Stash.",
+      "descriptionDisabled": "Applies only when restoring the last prompt after interrupting is turned on.",
+      "keywords": "composer stop cancel interrupt restore attachments images files refill"
     },
     "autoSwitchAccountOnLimit": {
       "name": "Auto-switch to a same-model backup account on limit",
