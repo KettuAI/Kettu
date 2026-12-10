@@ -453,6 +453,16 @@ export async function cancelAgentSignIn(hostId: string | null, agentId: AgentId)
   await hostAt(hostId, 'agents.cancelSignIn', { agentId })
 }
 
+/** Explicitly clears expired local credentials for an agent so the user can sign in cleanly. */
+export async function clearAgentCredentials(
+  hostId: string | null,
+  agentId: AgentId,
+): Promise<void> {
+  const key = signInKey(hostId, agentId)
+  setStarted(key, (current) => (current ? { ...current, cancelled: true } : null))
+  await hostAt(hostId, 'agents.clearCredentials', { agentId })
+}
+
 /** `agents.signInLink`: opens the page in this device's browser, if this window asked for it. */
 export function receiveSignInLink(hostId: string | null, agentId: AgentId, url: string): void {
   const key = signInKey(hostId, agentId)

@@ -8043,6 +8043,7 @@ export class AgentHost {
       'agents.cancelAgyLogin': ({ agentId }) => agents.cancelAntigravityLogin(agentId),
       'agents.probeAgyFolder': ({ folder }) => agents.probeAntigravityFolder(folder),
       'agents.logout': ({ agentId }) => agents.logout(agentId),
+      'agents.clearCredentials': ({ agentId }) => agents.clearCredentials(agentId),
       'agents.providerAction': (input) => agents.providerAction(input),
       'agents.retry': ({ agentId }) => agents.retry(agentId),
       'agents.reinstall': ({ agentId }) => agents.reinstall(agentId),

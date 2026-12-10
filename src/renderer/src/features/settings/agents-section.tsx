@@ -76,9 +76,11 @@ import {
   readHostAgentOptions,
   useAgentOptionsStore,
 } from '@renderer/stores/agent-options'
+import { resolveSignInRecovery } from '@shared/sign-in-recovery'
 import {
   addableHarnesses,
   cancelAgentSignIn,
+  clearAgentCredentials,
   signInAgent,
   usePlanReadings,
   useSignInPage,
@@ -1176,6 +1178,7 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
   const refreshAccount = useRefresh()
   const [accountError, setAccountError] = useState<string | null>(null)
   const [signingOut, setSigningOut] = useState(false)
+  const [credentialsClearedFor, setCredentialsClearedFor] = useState<AgentId | null>(null)
   const isAntigravity = status.harnessId === 'antigravity'
   const [agyLoginOpen, setAgyLoginOpen] = useState(
     () => isAntigravity && consumePendingAgyLogin(status.id),
@@ -1249,20 +1252,46 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
         )}
         {!providerMode &&
           r.kind === 'sign-in' &&
-          (status.authMethods.length > 0 || isAntigravity) && (
+          (status.authMethods.length > 0 || isAntigravity || status.credentialExpired) && (
             <div>
               <SignInNotice
                 status={status}
                 busy={busy}
                 page={signInPage}
                 remote={isWeb || hostId !== null}
+                credentialsCleared={credentialsClearedFor === status.id}
                 {...(hostId === null && {
                   onTerminal: (command: string) => signInTerminal(status, command),
                 })}
                 {...(isAntigravity && {
                   onAgyLogin: () => setAgyLoginOpen(true),
                 })}
-                onAuthenticate={(methodId) => act(() => signInAgent(hostId, status.id, methodId))}
+                onAuthenticate={(methodId) =>
+                  act(async () => {
+                    setCredentialsClearedFor(null)
+                    await signInAgent(hostId, status.id, methodId)
+                  })
+                }
+                {...(status.canClearCredentials && {
+                  onClearCredentials: () =>
+                    act(async () => {
+                      const recovery = resolveSignInRecovery({
+                        status,
+                        methods: status.authMethods,
+                        remote: isWeb || hostId !== null,
+                        canRunTerminal: hostId === null,
+                        keyOnly: signsInWithKeyOnly(status.id),
+                        modelProviders: modelProviderMode,
+                      })
+                      await clearAgentCredentials(hostId, status.id)
+                      setCredentialsClearedFor(status.id)
+                      if (recovery.postClearAction.kind === 'authenticate') {
+                        await signInAgent(hostId, status.id, recovery.postClearAction.method.id)
+                      } else if (recovery.postClearAction.kind === 'terminal' && hostId === null) {
+                        signInTerminal(status, recovery.postClearAction.command)
+                      }
+                    }),
+                })}
                 onCancel={() => act(() => cancelAgentSignIn(hostId, status.id))}
               />
             </div>

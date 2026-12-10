@@ -17,6 +17,7 @@ import { MISTRAL_VIBE } from '../agents/mistral-vibe'
 import { PI } from '../agents/pi'
 import { PI_SIGN_IN_METHOD } from '../pi/connection'
 import { ZCODE } from '../agents/zcode'
+import { codebuddyCredentialFile, codebuddyLogoutMarkerFile } from '../codebuddy/credentials'
 import {
   ZCODE_CREDENTIAL_KEYS,
   zcodeCredentialsFile,
@@ -103,6 +104,7 @@ async function createTestHarness(options: {
   const baseEnv: Record<string, string> = {
     PATH: '',
     HOME: root,
+    USERPROFILE: root,
     ...(options.env ?? {}),
   }
 
@@ -192,6 +194,7 @@ async function createTestHarness(options: {
     settings: () => settings,
     reportsDir: path.join(root, 'reports'),
     adaptersDir: path.join(root, 'adapters'),
+    homeDir: root,
     bundled: {
       registry: parseRegistry({ agents: [] })!,
       kettu: new Map(),
@@ -503,6 +506,141 @@ describe('Cross-harness sign-in callback and refresh flows', () => {
     expect(userInfoCalls).toBe(3)
     expect(agents.status('codebuddy').signIn).toBe('required')
     expect(agents.status('codebuddy').account).toBeNull()
+  })
+
+  it('keeps CodeBuddy in required + credentialExpired after 401 across unverified session/new and stale getUserInfo, and supports explicit clearCredentials', async () => {
+    const staleUser = { userId: 'u-stale', userName: 'stale@example.com', userNickname: 'Stale' }
+    let currentUser: Record<string, unknown> | null = staleUser
+    let authCompleted = false
+
+    const { agents, root, stops, signedInEvents, accountChangedEvents } = await createTestHarness({
+      def: CODEBUDDY,
+      version: '2.189.0',
+      addedAgents: [
+        {
+          id: 'codebuddy~work',
+          name: 'CodeBuddy Work',
+          configDir: '/tmp/cb-work',
+          created: true,
+        },
+      ],
+      createConnection: () =>
+        ({
+          closed: new Promise<void>(() => {}),
+          isClosed: false,
+          initialize: async () => ({
+            name: 'CodeBuddy',
+            version: '2.189.0',
+            capabilities: BASE_CAPS,
+            authMethods: [
+              {
+                id: 'external',
+                name: 'Login with Google/Github',
+                type: 'agent',
+                args: [],
+                env: {},
+              },
+              { id: 'internal', name: 'Login with WeChat', type: 'agent', args: [], env: {} },
+            ],
+            raw: {},
+          }),
+          authenticate: async () => {
+            authCompleted = true
+            currentUser = {
+              userId: 'u-fresh',
+              userName: 'fresh@example.com',
+              userNickname: 'Fresh',
+            }
+          },
+          logout: async () => {},
+          close: () => {},
+          request: async <T>(method: string): Promise<T> => {
+            if (method === '_codebuddy.ai/getUserInfo') {
+              return (currentUser ? { userInfo: currentUser } : {}) as T
+            }
+            throw new Error(`unexpected ${method}`)
+          },
+        }) as unknown as AgentConnection,
+    })
+
+    const platform = process.platform === 'win32' ? 'win32' : process.platform
+    const authFile = codebuddyCredentialFile({}, root, platform)
+    const markerFile = codebuddyLogoutMarkerFile(authFile)
+    const siblingWorkbuddy = path.join(path.dirname(authFile), 'workbuddy-desktop.info')
+    await mkdir(path.dirname(authFile), { recursive: true })
+    await writeFile(authFile, '{"auth":{"accessToken":"expired"}}', 'utf8')
+    await writeFile(markerFile, 'marker', 'utf8')
+    await writeFile(siblingWorkbuddy, '{"keep":true}', 'utf8')
+
+    // Initial startup reads cached local user info -> signed-in, not expired.
+    await agents.ensureReady('codebuddy')
+    expect(agents.status('codebuddy').signIn).toBe('signed-in')
+    expect(agents.status('codebuddy').credentialExpired).toBeUndefined()
+    expect(agents.status('codebuddy').canClearCredentials).toBeUndefined()
+
+    // Non-expired state strictly rejects explicit local credential cleanup.
+    await expect(agents.clearCredentials('codebuddy')).rejects.toThrow(/not marked as expired/i)
+
+    // 401 auth_required marks credentialExpired and reverts signIn to required.
+    agents.authRequired('codebuddy', { credentialExpired: true })
+    expect(agents.status('codebuddy').signIn).toBe('required')
+    expect(agents.status('codebuddy').credentialExpired).toBe(true)
+    expect(agents.status('codebuddy').canClearCredentials).toBe(true)
+
+    // Unverified session/new (signedIn without verified: true) MUST NOT restore signed-in.
+    agents.signedIn('codebuddy')
+    expect(agents.status('codebuddy').signIn).toBe('required')
+    expect(agents.status('codebuddy').credentialExpired).toBe(true)
+    expect(signedInEvents).toEqual([])
+
+    // Refreshing account (e.g. opening Settings) while getUserInfo still returns cached user MUST NOT restore signed-in.
+    await agents.refreshAccount('codebuddy', { force: true })
+    expect(agents.status('codebuddy').signIn).toBe('required')
+    expect(agents.status('codebuddy').credentialExpired).toBe(true)
+    expect(signedInEvents).toEqual([])
+
+    // Key-only added CodeBuddy agent never offers local credential cleanup and rejects clearCredentials.
+    agents.authRequired('codebuddy~work', { credentialExpired: true })
+    expect(agents.status('codebuddy~work').canClearCredentials).toBeUndefined()
+    await expect(agents.clearCredentials('codebuddy~work')).rejects.toThrow(
+      /does not support clearing local credentials/i,
+    )
+
+    // Explicit clearCredentials stops idle process, removes only CLI auth file + marker, preserves sibling files.
+    await agents.clearCredentials('codebuddy')
+    expect(stops()).toBe(1)
+    expect(accountChangedEvents).toContain('codebuddy')
+    await expect(stat(authFile)).rejects.toThrow()
+    await expect(stat(markerFile)).rejects.toThrow()
+    await expect(stat(siblingWorkbuddy)).resolves.toBeTruthy()
+    expect(agents.status('codebuddy').signIn).toBe('required')
+    expect(agents.status('codebuddy').credentialExpired).toBeUndefined()
+    expect(agents.status('codebuddy').canClearCredentials).toBeUndefined()
+    expect(agents.status('codebuddy').account).toBeNull()
+
+    // Real authentication restores signed-in and clears expiry.
+    agents.authRequired('codebuddy', { credentialExpired: true })
+    await agents.authenticate('codebuddy', 'external', {
+      device: false,
+      openLink: () => {},
+    })
+    expect(authCompleted).toBe(true)
+    expect(agents.status('codebuddy').signIn).toBe('signed-in')
+    expect(agents.status('codebuddy').credentialExpired).toBeUndefined()
+    expect(agents.status('codebuddy').account).toEqual({
+      kind: 'account',
+      label: 'Fresh',
+      email: 'fresh@example.com',
+    })
+    expect(signedInEvents).toEqual(['codebuddy'])
+
+    // Verified prompt completion also clears credentialExpired and notifies signedIn hooks.
+    agents.authRequired('codebuddy', { credentialExpired: true })
+    expect(agents.status('codebuddy').signIn).toBe('required')
+    agents.signedIn('codebuddy', { verified: true })
+    expect(agents.status('codebuddy').signIn).toBe('signed-in')
+    expect(agents.status('codebuddy').credentialExpired).toBeUndefined()
+    expect(signedInEvents).toEqual(['codebuddy', 'codebuddy'])
   })
 
   it('refreshes Grok account and plan limits immediately after browser authenticate()', async () => {

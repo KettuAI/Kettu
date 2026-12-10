@@ -14781,7 +14781,10 @@ export class SessionManager {
       const mapped = agentError(error)
       // 第三方模型服务商会话鉴权失败仅影响本会话，严禁调用 agents.authRequired 锁死全局官方登录态。
       if (mapped.code === 'auth_required' && !live.record.provider) {
-        this.deps.agents.authRequired(agentId)
+        this.deps.agents.authRequired(
+          agentId,
+          isCredentialExpiredError(error, mapped) ? { credentialExpired: true } : undefined,
+        )
       }
       throw mapped
     }
@@ -16081,7 +16084,10 @@ export class SessionManager {
     live.failure = failure
     // 单会话使用第三方模型服务商鉴权失败时，绝不调用 agents.authRequired 锁死整个智能体。
     if (mapped.code === 'auth_required' && !live.record.provider) {
-      this.deps.agents.authRequired(live.record.agentId)
+      this.deps.agents.authRequired(
+        live.record.agentId,
+        isCredentialExpiredError(error, mapped) ? { credentialExpired: true } : undefined,
+      )
       this.update(live, { status: 'auth_required', error: null })
     } else {
       this.update(live, { status: 'failed', error: { message: mapped.message } })
@@ -22929,7 +22935,9 @@ export class SessionManager {
           return
         }
         turn.markerSuggestion = result.markerSuggestion ?? null
-        if (!live.record.provider) this.deps.agents.signedIn(live.record.agentId)
+        if (!live.record.provider) {
+          this.deps.agents.signedIn(live.record.agentId, { verified: true })
+        }
         this.endTurn(live, turn, result.stopReason, result.tokens, result.models)
         return
       } catch (error) {
@@ -24886,7 +24894,7 @@ export class SessionManager {
             entryId: turn.entryId,
             ...(turn.interSession ? { interSession: true } : {}),
           }
-      this.deps.agents.authRequired(live.record.agentId)
+      this.deps.agents.authRequired(live.record.agentId, { credentialExpired: true })
       this.update(live, {
         status: 'auth_required',
         turnStartedAt: null,
@@ -34398,4 +34406,19 @@ function downgradeSetAsideImages(
     const downgraded = downgradeEntryImages(item.entry, savedDataToHash)
     if (downgraded !== item.entry) setAside[i] = { pos: item.pos, entry: downgraded }
   }
+}
+
+/** Detects whether an `auth_required` error explicitly reports HTTP 401 or expired credentials. */
+function isCredentialExpiredError(raw: unknown, mapped: HostError): boolean {
+  const has401Data = (value: unknown): boolean => {
+    if (typeof value !== 'object' || value === null) return false
+    const record = value as Record<string, unknown>
+    return record.statusCode === 401 || record.httpStatusCode === 401 || record.status === 401
+  }
+  if (raw instanceof AgentRequestError && has401Data(raw.data)) return true
+  if (has401Data(mapped.data)) return true
+  const text = `${raw instanceof Error ? raw.message : ''} ${mapped.message}`
+  return /\b401\b|token\s+expired|credentials?\s+(?:expired|invalid)|invalid\s+token|unauthorized/i.test(
+    text,
+  )
 }

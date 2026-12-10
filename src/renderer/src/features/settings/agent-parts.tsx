@@ -7,11 +7,14 @@ import {
   Cancel01Icon,
   ComputerTerminal01Icon,
   Copy01Icon,
+  Delete02Icon,
   RefreshIcon,
   Tick02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { AgentStatus, AgentTask, PlanLimit } from '@shared/agent-host'
+import { signsInWithKeyOnly } from '@shared/agents'
+import { resolveSignInRecovery } from '@shared/sign-in-recovery'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { useRefresh } from '@renderer/components/refresh'
 import { FIX_URLS, type ProblemFix } from '@renderer/features/agents/harness-problem'
@@ -197,9 +200,11 @@ export function SignInNotice({
   busy,
   page,
   remote,
+  credentialsCleared = false,
   onTerminal,
   onAgyLogin,
   onAuthenticate,
+  onClearCredentials,
   onCancel,
 }: {
   status: AgentStatus
@@ -208,10 +213,14 @@ export function SignInNotice({
   page: string | null
   /** This window is a device of the agent's host, which sees no browser the agent opens there. */
   remote: boolean
+  /** True after the user cleared local expired credentials and is picking a sign-in method. */
+  credentialsCleared?: boolean
   onTerminal?: (command: string) => void
   /** Opens Kettu's in-app Google OAuth login dialog for Google Antigravity. */
   onAgyLogin?: () => void
   onAuthenticate: (methodId: string) => void
+  /** Explicitly clears expired local credentials for this agent before re-signing in. */
+  onClearCredentials?: () => void
   onCancel: () => void
 }) {
   const { t } = useTranslation(['settings', 'session', 'common'])
@@ -279,12 +288,29 @@ export function SignInNotice({
       ? status.authMethods.find((m) => m.type === 'env' && m.description)
       : undefined
   const modelProviders = usesModelProviders(status)
+  const recovery = resolveSignInRecovery({
+    status,
+    methods: status.authMethods,
+    remote,
+    canRunTerminal: Boolean(onTerminal),
+    keyOnly: signsInWithKeyOnly(status.id),
+    modelProviders,
+  })
+  const showClear = recovery.canClearCredentials && Boolean(onClearCredentials)
   return (
     <Notice
       variant="warning"
-      title={t(modelProviders ? 'agents.addProviderTitle' : 'agents.signInTitle', {
-        name: status.name,
-      })}
+      title={t(
+        recovery.credentialExpired
+          ? 'session:signIn.expiredTitle'
+          : modelProviders
+            ? 'agents.addProviderTitle'
+            : 'agents.signInTitle',
+        {
+          name: status.name,
+          agent: status.name,
+        },
+      )}
       action={
         first?.command &&
         onTerminal && (
@@ -293,15 +319,21 @@ export function SignInNotice({
             icon={<Icon icon={ComputerTerminal01Icon} size={14} />}
             onClick={() => onTerminal(first.command!)}
           >
-            {t(modelProviders ? 'session:signIn.configureInTerminal' : 'session:signIn.inTerminal')}
+            {t(
+              modelProviders
+                ? 'session:signIn.configureInTerminal'
+                : recovery.credentialExpired
+                  ? 'session:signIn.reSignInInTerminal'
+                  : 'session:signIn.inTerminal',
+            )}
           </SetButton>
         )
       }
       more={
-        (first?.command || others.length > 0) && (
+        (first?.command || others.length > 0 || showClear) && (
           <>
             {first?.command && <CommandLine command={first.command} />}
-            {others.length > 0 && (
+            {(others.length > 0 || showClear) && (
               <span className="k-end k-wrap">
                 {others.map((method) =>
                   method.type === 'terminal' && method.command ? (
@@ -320,14 +352,41 @@ export function SignInNotice({
                     </SetButton>
                   ),
                 )}
+                {showClear && onClearCredentials && (
+                  <SetButton
+                    variant="destructive"
+                    disabled={busy}
+                    icon={<Icon icon={Delete02Icon} size={14} />}
+                    onClick={onClearCredentials}
+                  >
+                    {t('session:signIn.clearCredentialsAndReSignIn')}
+                  </SetButton>
+                )}
               </span>
             )}
           </>
         )
       }
     >
-      {(first?.description || envFallback?.description || elsewhere) && (
+      {(recovery.credentialExpired ||
+        credentialsCleared ||
+        first?.description ||
+        envFallback?.description ||
+        elsewhere) && (
         <>
+          {recovery.credentialExpired && (
+            <div>
+              {t(
+                showClear
+                  ? 'session:signIn.expiredDescriptionWithClear'
+                  : 'session:signIn.expiredDescription',
+                { agent: status.name },
+              )}
+            </div>
+          )}
+          {credentialsCleared && (
+            <div>{t('session:signIn.credentialsClearedHint', { agent: status.name })}</div>
+          )}
           {(first?.description || envFallback?.description) && (
             <div>{first?.description ?? envFallback?.description}</div>
           )}

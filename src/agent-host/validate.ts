@@ -2481,6 +2481,7 @@ export function createValidators(platform: Platform): Validators {
       return { folder: absolutePath(o, 'folder', platform) }
     },
     'agents.logout': agent,
+    'agents.clearCredentials': agent,
     'agents.providerAction': (params) => {
       const o = fields(params)
       const providerId = string(o, 'providerId', ID_CHARS)
