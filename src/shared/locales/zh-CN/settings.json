@@ -4788,12 +4788,33 @@
     "recordingHint": "请按下新的快捷键组合，或按 Esc 取消",
     "conflictBadge": "冲突",
     "groups": {
+      "global": "全局",
       "general": "通用",
       "sessions": "会话",
       "composer": "输入框",
       "terminal": "终端"
     },
+    "global": {
+      "groupDescription": "在任意应用界面下均生效，默认关闭以避免抢占系统或其他工具热键。",
+      "notSet": "未设置",
+      "clear": "清除",
+      "clearTitle": "关闭全局快捷键",
+      "retry": "重试",
+      "conflictBadge": "注册冲突",
+      "unavailableBadge": "不可用",
+      "waylandBadge": "Wayland 受限",
+      "conflict": "无法注册该全局快捷键，可能已被系统或其他应用占用，请更换其他组合。",
+      "conflictWayland": "无法注册该全局快捷键，可能已被其他应用占用，或当前 Linux Wayland 合成器限制了全局快捷键。",
+      "error": "当前系统无法注册该全局快捷键，请更换其他组合。",
+      "waylandHint": "在 Linux Wayland 会话中，桌面合成器可能会限制后台应用的全局快捷键。",
+      "waylandLimited": "已注册，但当前 Linux Wayland 合成器可能会在其他应用聚焦时拦截全局快捷键。"
+    },
     "items": {
+      "toggleWindow": {
+        "name": "呼出或隐藏 Kettu",
+        "description": "在任意应用中将 Kettu 主窗口呼出到最前；窗口已聚焦时再次按下可快速隐藏。",
+        "keywords": "全局 快捷键 热键 呼出 唤起 隐藏 切换 主窗口 global shortcut toggle window"
+      },
       "newSession": {
         "name": "新建会话",
         "description": "在当前项目中发起新会话。"
@@ -4864,12 +4885,15 @@
       "invalid": "该按键组合不可作为快捷键。",
       "missingModifier": "请配合 Ctrl 或 Alt 使用，或直接使用功能键（F1–F12）。",
       "missingModifierMac": "请配合 ⌘、⌃ 或 ⌥ 使用，或直接使用功能键（F1–F12）。",
+      "globalMissingModifier": "请至少包含一个修饰键（Ctrl 或 Alt）。",
+      "globalMissingModifierMac": "请至少包含一个修饰键（⌘、⌃ 或 ⌥）。",
       "reservedSystem": "系统保留快捷键不可覆盖，请改用其他按键组合。",
       "unsupported": "当前不支持该按键，请勿使用 Win/Super 键或输入法候选态。",
       "unsupportedMac": "当前不支持该按键，请先结束输入法组合态后再录制。",
       "conflictCustom": "与“{{name}}”冲突，请先修改该项或改用其他按键。",
       "conflictBuiltin": "与内置快捷键“{{name}}”冲突，请改用其他按键。",
-      "conflictStopShortcut": "与 Computer use 紧急停止快捷键冲突，请改用其他按键。"
+      "conflictStopShortcut": "与 Computer use 紧急停止快捷键冲突，请改用其他按键。",
+      "conflictToggleWindow": "与全局“呼出或隐藏 Kettu”快捷键冲突，请改用其他按键。"
     }
   },
   "systemPermissions": {

@@ -33,6 +33,7 @@
     "settings": "Settings",
     "toggleSidebar": "Toggle sidebar",
     "toggleAlwaysOnTop": "Toggle always on top",
+    "toggleWindow": "Show or hide Kettu",
     "back": "Back",
     "forward": "Forward",
     "history": "Show all history",

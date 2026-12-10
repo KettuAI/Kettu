@@ -33,6 +33,7 @@
     "settings": "设置",
     "toggleSidebar": "显示或隐藏侧边栏",
     "toggleAlwaysOnTop": "切换窗口置顶",
+    "toggleWindow": "呼出或隐藏 Kettu",
     "back": "后退",
     "forward": "前进",
     "history": "显示所有历史记录",

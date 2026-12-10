@@ -4857,12 +4857,33 @@
     "recordingHint": "Press the new shortcut, or Esc to cancel",
     "conflictBadge": "Conflict",
     "groups": {
+      "global": "Global",
       "general": "General",
       "sessions": "Sessions",
       "composer": "Composer",
       "terminal": "Terminal"
     },
+    "global": {
+      "groupDescription": "Works from any app even while Kettu is in the background. Off by default.",
+      "notSet": "Not set",
+      "clear": "Clear",
+      "clearTitle": "Disable global shortcut",
+      "retry": "Retry",
+      "conflictBadge": "Conflict",
+      "unavailableBadge": "Unavailable",
+      "waylandBadge": "Wayland",
+      "conflict": "Could not register this global shortcut. The system or another app may already be using it — try a different combination.",
+      "conflictWayland": "Could not register this global shortcut. Another app may be using it, or your Linux Wayland compositor restricts global shortcuts.",
+      "error": "Could not register this global shortcut on this system. Try a different combination.",
+      "waylandHint": "On Linux Wayland, compositors may restrict global shortcuts while other apps are focused.",
+      "waylandLimited": "Registered, though Linux Wayland compositors may block global shortcuts while another app is focused."
+    },
     "items": {
+      "toggleWindow": {
+        "name": "Show or hide Kettu",
+        "description": "Bring Kettu’s main window to the front from any app, or hide it when already focused.",
+        "keywords": "global shortcut hotkey toggle show hide summon bring front window"
+      },
       "newSession": {
         "name": "New session",
         "description": "Start a new session in the active project."
@@ -4933,12 +4954,15 @@
       "invalid": "That key combination cannot be used as a shortcut.",
       "missingModifier": "Include Ctrl or Alt with a key, or use a function key (F1–F12).",
       "missingModifierMac": "Include ⌘, ⌃ or ⌥ with a key, or use a function key (F1–F12).",
+      "globalMissingModifier": "Include at least one modifier key (Ctrl or Alt) with a key.",
+      "globalMissingModifierMac": "Include at least one modifier key (⌘, ⌃ or ⌥) with a key.",
       "reservedSystem": "System shortcuts cannot be overwritten. Choose another combination.",
       "unsupported": "That key is not supported here. Avoid the Windows/Super key or IME input.",
       "unsupportedMac": "That key is not supported here. Finish IME input before recording.",
       "conflictCustom": "Conflicts with “{{name}}”. Change it first or pick another shortcut.",
       "conflictBuiltin": "Conflicts with built-in shortcut “{{name}}”. Pick another shortcut.",
-      "conflictStopShortcut": "Conflicts with the Computer use emergency stop shortcut."
+      "conflictStopShortcut": "Conflicts with the Computer use emergency stop shortcut.",
+      "conflictToggleWindow": "Conflicts with the global “Show or hide Kettu” shortcut."
     }
   },
   "systemPermissions": {

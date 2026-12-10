@@ -28,7 +28,7 @@ import {
   type SettingsPatch,
 } from '@shared/settings'
 import { readTrayWidgets } from '@shared/tray-widgets'
-import { sanitizeShortcutOverrides } from '@shared/shortcuts'
+import { sanitizeShortcutOverrides, sanitizeToggleWindowShortcut } from '@shared/shortcuts'
 import type { LinkState } from '@shared/remote/link'
 
 const KEY = 'kettu.settings'
@@ -309,8 +309,13 @@ function merge(settings: SettingsFile, patch: SettingsPatch): SettingsFile {
     !Array.isArray(patch.shortcuts.overrides)
       ? patch.shortcuts.overrides
       : settings.shortcuts.overrides
+  const givenToggleWindow =
+    typeof patch.shortcuts?.toggleWindow === 'string'
+      ? patch.shortcuts.toggleWindow
+      : settings.shortcuts.toggleWindow
   next.shortcuts = {
     overrides: sanitizeShortcutOverrides(givenOverrides),
+    toggleWindow: sanitizeToggleWindowShortcut(givenToggleWindow),
   }
   return next
 }

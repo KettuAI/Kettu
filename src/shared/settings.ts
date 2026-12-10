@@ -419,8 +419,8 @@ export interface SettingsFile {
   }
   // 本机桌面应用控制设置；本机窗口与已配对主人设备均可读写（系统级权限授权仍在本机完成）
   computerUse: ComputerUseSettings
-  // 本机/客户端可自定义快捷键覆写表，仅保存偏离默认值的绑定（整体替换）。
-  shortcuts: { overrides: CustomShortcutOverrides }
+  // Local/client customizable shortcut overrides and desktop global toggle-window shortcut (off by default).
+  shortcuts: { overrides: CustomShortcutOverrides; toggleWindow: string }
   // Kettu's own services: the account, relay, push, sharing to Kettu and problem reports. Off is
   // the self-hosted mode, in which no process of this computer reaches them.
   cloud: { enabled: boolean }
@@ -1010,7 +1010,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     inbox: { ...DEFAULT_REMOTE_INBOX_SETTINGS },
   },
   computerUse: { enabled: false, allowedApps: [], pauseOnUse: true, stopShortcut: '' },
-  shortcuts: { overrides: {} },
+  shortcuts: { overrides: {}, toggleWindow: '' },
   cloud: { enabled: true },
   onboarding: { done: false, step: 'welcome' },
 }

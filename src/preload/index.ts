@@ -96,6 +96,7 @@ ipcRenderer.on('window:focus', (_, focused: boolean) => {
 })
 
 const onSettingsChanged = subscribe('settings:changed')
+const onGlobalShortcutStatusChanged = subscribe('shortcuts:global-status-changed')
 const onThemesChanged = subscribe('themes:changed')
 
 function systemLocale(): Locale {
@@ -378,6 +379,11 @@ const api: KettuApi = {
     setAgentSharedConfig: (agentId, sharedConfig) =>
       invoke('settings:set-agent-shared-config', agentId, sharedConfig),
     removeAgent: (agentId, trash) => invoke('settings:remove-agent', agentId, trash),
+  },
+  shortcuts: {
+    globalStatus: () => invoke('shortcuts:global-status'),
+    retryGlobal: () => invoke('shortcuts:retry-global'),
+    onGlobalStatusChanged: onGlobalShortcutStatusChanged,
   },
   themes: {
     get: () => invoke('themes:get'),

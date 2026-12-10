@@ -96,7 +96,9 @@ import {
   CUSTOMIZABLE_SHORTCUT_MAP,
   isCustomizableShortcutId,
   sanitizeShortcutOverrides,
+  sanitizeToggleWindowShortcut,
   validateCustomShortcut,
+  validateGlobalShortcut,
   type CustomShortcutOverrides,
 } from '@shared/shortcuts'
 import {
@@ -349,6 +351,20 @@ const isStopShortcutValue: Check = (value, path) =>
   isStopShortcut(value)
     ? null
     : `"${path}" must be empty or two or more modifiers and a key, such as Control+Alt+Command+.`
+
+/** Validates the optional desktop global toggle-window shortcut (empty = disabled). */
+const isToggleWindowShortcut: Check = (value, path) => {
+  if (value === '') return null
+  const checked = validateGlobalShortcut(value)
+  if (checked.ok) return null
+  if (checked.reason === 'missing-modifier') {
+    return `"${path}" must include at least one modifier key (Mod, Ctrl or Alt)`
+  }
+  if (checked.reason === 'reserved-system') {
+    return `"${path}" uses a reserved system shortcut`
+  }
+  return `"${path}" must be empty or a valid shortcut such as Alt+Space`
+}
 
 /** 校验用户自定义快捷键覆写表：仅接受已知动作 ID 及合法、非系统保留的快捷键字符串。 */
 const isShortcutOverrides: Check = (value, path) => {
@@ -739,6 +755,7 @@ const SECTION_FIELDS = {
   },
   shortcuts: {
     overrides: isShortcutOverrides,
+    toggleWindow: isToggleWindowShortcut,
   },
   cloud: { enabled: isBoolean },
   onboarding: { done: isBoolean, step: oneOf(...ONBOARDING_STEPS) },
@@ -2133,6 +2150,9 @@ export function mergeSettings(
   if (patch.shortcuts?.overrides !== undefined) {
     next.shortcuts.overrides = sanitizeShortcutOverrides(patch.shortcuts.overrides)
   }
+  if (patch.shortcuts?.toggleWindow !== undefined) {
+    next.shortcuts.toggleWindow = sanitizeToggleWindowShortcut(patch.shortcuts.toggleWindow)
+  }
   if (patch.proxy) next.proxy = normalizeProxy(patch.proxy)
   if (patch.agentProxies) {
     for (const [id, entry] of Object.entries(patch.agentProxies) as [
@@ -2570,6 +2590,12 @@ export function parseSettingsFile(raw: unknown): LoadedSettings {
       if (section === 'appearance' && TOOLBAR_APPEARANCE_KEYS.has(key)) continue
       if (section === 'shortcuts' && key === 'overrides') {
         target[key] = readShortcutOverrides(value[key], problems)
+        continue
+      }
+      if (section === 'shortcuts' && key === 'toggleWindow') {
+        const problem = isToggleWindowShortcut(value[key], 'shortcuts.toggleWindow')
+        if (problem) problems.push(problem)
+        else target[key] = sanitizeToggleWindowShortcut(value[key])
         continue
       }
       if (section === 'browser' && key === 'proxy') {

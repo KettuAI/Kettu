@@ -677,6 +677,11 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
         done(admin('settings.setAgentSharedConfig', { agentId, sharedConfig })),
       removeAgent: (agentId, trash) => done(admin('settings.removeAgent', { agentId, trash })),
     },
+    shortcuts: {
+      globalStatus: async () => ({ shortcut: '', state: 'disabled', wayland: false }),
+      retryGlobal: async () => ({ shortcut: '', state: 'disabled', wayland: false }),
+      onGlobalStatusChanged: () => () => {},
+    },
     themes: webThemes({
       admin,
       onHostChanged: (listener) => adminEvent('themes.changed', ({ themes }) => listener(themes)),
