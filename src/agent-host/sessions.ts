@@ -82,6 +82,7 @@ import {
   captureTaskPermissionFromConfig,
   CODEX_COLLABORATION_OPTION_ID,
   effectiveModeOf,
+  effectiveTaskPermissionLevel,
   explicitTaskPermission,
   KETTU_ALLOW_BOT_MCP_OPTION_ID,
   KETTU_ALLOW_SESSION_OPTION_ID,
@@ -89,6 +90,7 @@ import {
   resolveInheritedParentMode,
   resolveSessionAlwaysAllowAction,
   resolveWorkflowStepPermission,
+  workflowPermissionForRank,
   workflowPermissionRank,
   type SessionAlwaysAllowAction,
   type TaskPermissionPolicy,
@@ -12125,7 +12127,7 @@ export class SessionManager {
       routineTurnEnded: false,
       botTurn: false,
       startedMode: null,
-      taskPermission: null,
+      taskPermission: record.permissionPolicy ? { ...record.permissionPolicy } : null,
       stepStructuredReport: false,
       stepFallbackPrompt: null,
       sessionAlwaysAllow: record.sessionAlwaysAllow === true,
@@ -14663,11 +14665,32 @@ export class SessionManager {
         requestedMode: rawRequestedMode,
       })
     }
+    if (params.remoteStartedBy !== undefined && !params.bot && params.permissionMode) {
+      const effectiveLevel: WorkflowPermissionMode =
+        params.permissionMode === 'full-access' && !this.allowsAgentFullAccess(params.agentId)
+          ? 'auto'
+          : params.permissionMode
+      const policy: TaskPermissionPolicy = { source: 'explicit', level: effectiveLevel }
+      live.taskPermission = policy
+      live.record.permissionPolicy = { ...policy }
+    }
     if (params.startedMode) {
       live.startedMode = this.resolveStartedHold(
         { ...params, startedMode: params.startedMode },
         projectPath,
       )
+      if (
+        live.startedMode.scope === 'same-scope' &&
+        !isRanked(harnessOf(params.agentId)) &&
+        live.startedMode.starter !== null
+      ) {
+        const level = workflowPermissionForRank(live.startedMode.starter)
+        const effectiveLevel: WorkflowPermissionMode =
+          level === 'full-access' && !this.allowsAgentFullAccess(params.agentId) ? 'auto' : level
+        const policy: TaskPermissionPolicy = { source: 'inherited', level: effectiveLevel }
+        live.taskPermission = policy
+        live.record.permissionPolicy = { ...policy }
+      }
     }
     // The message shows at once and goes out as the session's first turn, so it never enters the
     // index without it.
@@ -14901,10 +14924,11 @@ export class SessionManager {
           allowFullAccess,
         })
       : { mode: null, fullAccess: false }
-    // Fall back to Settings > Harness > New session mode when the task carries no policy (or an
-    // unranked policy from another harness that cannot map to this step's ranked harness).
+    // Fall back to Settings > Harness > New session mode (or remembered mode) when the task
+    // carries no policy or an unranked policy from another harness that cannot map to a ranked step.
     const fallbackPermission =
-      givenResolved.mode === null && (givenPermission === null || isRanked(harness))
+      givenResolved.mode === null &&
+      (givenPermission === null || (givenPermission.level === null && isRanked(harness)))
         ? this.workflowDefaultPermission(params.agentId)
         : null
     const effectivePermission = fallbackPermission ?? givenPermission
@@ -15988,6 +16012,7 @@ export class SessionManager {
     const config = await this.applyStartOptions(live, runtime.connection, live.startValues, {
       remember:
         live.record.startedBy === undefined &&
+        live.record.remoteStartedBy === undefined &&
         live.record.origin !== 'task' &&
         live.record.origin !== 'bot_work' &&
         live.routineScope === null &&
@@ -16523,11 +16548,32 @@ export class SessionManager {
     }
     const live = this.live.get(starterRecord.id)
     const policy = live?.taskPermission ?? starterRecord.permissionPolicy ?? null
+    if (starterRecord.origin === 'task') {
+      const liveConfig = live?.thread.session.config ?? []
+      const liveEffective =
+        liveConfig.length > 0 && !isSyntheticOnlyConfig(liveConfig)
+          ? effectiveModeOf(starterRecord.agentId, liveConfig)
+          : null
+      if (liveEffective?.planning) {
+        return { scope: 'same-scope', starter: 1, inheritsFromPolicy: true }
+      }
+      if (policy?.level) {
+        return {
+          scope: 'same-scope',
+          starter: workflowPermissionRank(policy.level),
+          inheritsFromPolicy: true,
+        }
+      }
+      const liveRank = this.starterRank(starterRecord.id)
+      if (liveRank !== null) {
+        return { scope: 'same-scope', starter: liveRank, inheritsFromPolicy: true }
+      }
+      return { scope: 'cross-scope', starter: null, inheritsFromPolicy: false }
+    }
     const canInheritPolicy =
       policy !== null &&
       policy.level !== null &&
-      (starterRecord.origin === 'task' ||
-        (starterRecord.origin === 'routine' && starterRecord.routineAllowSubsessions === true) ||
+      ((starterRecord.origin === 'routine' && starterRecord.routineAllowSubsessions === true) ||
         starterRecord.origin === 'bot_work')
     if (canInheritPolicy && policy?.level) {
       const policyRank = workflowPermissionRank(policy.level)
@@ -19581,19 +19627,28 @@ export class SessionManager {
     })
   }
 
-  /** Returns the session's saved permission mode from `own` config or `record.config`. */
+  /** Returns the session's saved permission mode from `own` config, `record.config`, or task policy. */
   private savedModeOf(live: Live, own: readonly ConfigOption[]): string | undefined {
     const mode = own.find((option) => option.category === 'mode')?.value
     if (typeof mode === 'string') return mode
     const saved = live.record.config
-    if (!saved) return undefined
-    const knownId = modeOptionId(live.record.agentId)
-    if (knownId !== null && typeof saved[knownId] === 'string') return saved[knownId]
-    if (typeof saved[SYNTHETIC_MODE_ID] === 'string') return saved[SYNTHETIC_MODE_ID]
-    const cached = this.deps.options?.get(live.record.agentId)?.config ?? []
-    const cachedMode = cached.find((option) => option.category === 'mode')
-    const cachedValue = cachedMode ? saved[cachedMode.id] : undefined
-    if (typeof cachedValue === 'string') return cachedValue
+    if (saved) {
+      const knownId = modeOptionId(live.record.agentId)
+      if (knownId !== null && typeof saved[knownId] === 'string') return saved[knownId]
+      if (typeof saved[SYNTHETIC_MODE_ID] === 'string') return saved[SYNTHETIC_MODE_ID]
+      const cached = this.deps.options?.get(live.record.agentId)?.config ?? []
+      const cachedMode = cached.find((option) => option.category === 'mode')
+      const cachedValue = cachedMode ? saved[cachedMode.id] : undefined
+      if (typeof cachedValue === 'string') return cachedValue
+    }
+    const policy = live.taskPermission ?? live.record.permissionPolicy ?? null
+    if (policy && live.record.origin === 'task') {
+      return resolveWorkflowStepPermission({
+        policy,
+        targetAgentId: live.record.agentId,
+        allowFullAccess: this.allowsAgentFullAccess(live.record.agentId),
+      }).mode?.value
+    }
     return undefined
   }
 
@@ -28728,11 +28783,78 @@ export class SessionManager {
     }
   }
 
-  /** The `allow_once` option a step's scope allows in its folder, or null to ask the user. */
+  /**
+   * Resolves the automatic `allow_once` answer for a workflow step (or policy-governed unranked
+   * sub/remote session) according to its unified `WorkflowPermissionMode`:
+   * - `full-access`: auto-approves all plain tool requests across every harness.
+   * - `auto`: auto-approves non-risky in-workspace edits, commands and web fetches only when the
+   *   harness is unranked or clamped below rank 3; native rank-3 harnesses keep their own boundary.
+   * - `accept-edits`: auto-approves non-risky in-workspace reads/edits only when the harness is
+   *   unranked or clamped below rank 2; never auto-approves shell commands.
+   * - `ask`: never auto-approves; always prompts the user.
+   * - `null` (legacy task without a policy): falls back to non-risky in-workspace `STEP_SCOPE`.
+   */
   private stepAnswer(live: Live, request: PermissionRequest): string | null {
-    if (request.plan !== undefined || request.elicitation || request.questions) return null
+    if (
+      request.plan !== undefined ||
+      request.elicitation ||
+      request.questions ||
+      request.nonBlocking
+    ) {
+      return null
+    }
     const entry = live.thread.byId[request.toolEntryId]
+    if (entry?.kind === 'tool' && entry.question !== undefined) return null
+    const policy = live.taskPermission ?? live.record.permissionPolicy ?? null
+    const level = effectiveTaskPermissionLevel({
+      agentId: live.record.agentId,
+      config: live.thread.session.config,
+      policy,
+    })
+    if (level === 'full-access') {
+      return request.options.find((option) => option.kind === 'allow_once')?.id ?? null
+    }
+    if (level === 'ask') return null
     if (entry?.kind !== 'tool') return null
+    const heuristicRisky = riskyRequest(entry.toolKind, entry.rawInput, request.shell)
+    if (request.risk === 'destructive' || request.risk === 'risky' || heuristicRisky) {
+      return null
+    }
+    const harness = harnessOf(live.record.agentId)
+    const liveEffective = effectiveModeOf(live.record.agentId, live.thread.session.config)
+    const liveRank =
+      isRanked(harness) && liveEffective && !liveEffective.planning
+        ? modeRank(harness, liveEffective.value)
+        : null
+    if (level === 'auto') {
+      if (liveRank !== null && liveRank >= 3) return null
+      return scopeAnswer(
+        { level: 'commands', web: true },
+        workDir(live.record),
+        {
+          toolKind: entry.toolKind,
+          locations: entry.locations.map((location) => location.path),
+          options: request.options,
+        },
+        this.deps.platform,
+      )
+    }
+    if (level === 'accept-edits') {
+      if (liveRank !== null && liveRank >= 2) return null
+      return scopeAnswer(
+        { level: 'edit', web: false },
+        workDir(live.record),
+        {
+          toolKind: entry.toolKind,
+          locations: entry.locations.map((location) => location.path),
+          options: request.options,
+        },
+        this.deps.platform,
+      )
+    }
+    if (live.record.origin !== 'task' || !this.deps.task?.current?.working(live.id)) {
+      return null
+    }
     return scopeAnswer(
       STEP_SCOPE,
       workDir(live.record),
@@ -29013,8 +29135,17 @@ export class SessionManager {
         }
       }
     }
-    // A step answers inside its scope until it reports; anything else waits for the user.
-    if (live.record.origin === 'task' && this.deps.task?.current?.working(live.id)) {
+    // Workflow step sessions (and policy-governed unranked sub/remote sessions) apply their
+    // unified permission level before prompting the user.
+    const policyForGate = live.taskPermission ?? live.record.permissionPolicy ?? null
+    const hasPolicyGate =
+      live.routineScope === null &&
+      !this.autoFixSessions.has(live.id) &&
+      (live.record.origin === 'task' ||
+        ((live.record.startedBy !== undefined || live.record.remoteStartedBy !== undefined) &&
+          !isRanked(harnessOf(live.record.agentId)) &&
+          policyForGate?.level != null))
+    if (hasPolicyGate) {
       const optionId = this.stepAnswer(live, request)
       if (optionId !== null) {
         this.emit(live, [
@@ -29023,7 +29154,11 @@ export class SessionManager {
             id: request.toolEntryId,
             changes: {
               permission: null,
-              permissionResult: { optionId, kind: 'allow_once', by: 'task' },
+              permissionResult: {
+                optionId,
+                kind: 'allow_once',
+                ...(live.record.origin === 'task' ? { by: 'task' as const } : {}),
+              },
             },
           },
         ])
@@ -30019,6 +30154,13 @@ export class SessionManager {
             ? { context: { key: '', breakdown: null, loading: false, error: null } }
             : {}),
         })
+        if (
+          live.record.origin === 'task' &&
+          option.category === 'mode' &&
+          typeof value === 'string'
+        ) {
+          this.syncTaskModeOverride(live, value)
+        }
         if (live.saved) this.persist(live)
         this.touch(live.id)
         if (opts.remember && this.shouldRememberOption(live, option)) {
@@ -30042,6 +30184,9 @@ export class SessionManager {
           supportsOmpPlanMode(live.thread.session.config),
         )
         this.update(live, { config: this.withPendingModel(live, next) })
+        if (live.record.origin === 'task') {
+          this.syncTaskModeOverride(live, value)
+        }
         if (live.saved) this.persist(live)
         if (!opts.fromBotLevel && live.record.origin === 'bot_main') {
           live.routineScope = null
@@ -30140,6 +30285,14 @@ export class SessionManager {
             this.deps.options?.chose(live.record.agentId, option, value, next)
           }
         }
+        // Keep workflow step permission policy synchronized when the user switches mode directly.
+        if (
+          live.record.origin === 'task' &&
+          option.category === 'mode' &&
+          typeof value === 'string'
+        ) {
+          this.syncTaskModeOverride(live, value)
+        }
         // Bot 对话由用户主动切换原生权限模式后，解除历史 routineScope/routineMode 束缚并持久化。
         if (
           !opts.fromBotLevel &&
@@ -30175,6 +30328,24 @@ export class SessionManager {
         throw agentError(error)
       }
     })
+  }
+
+  /** Syncs `taskPermission` and `permissionPolicy` after a user manually changes a step's mode. */
+  private syncTaskModeOverride(live: Live, mode: string): void {
+    const updated = explicitTaskPermission({ agentId: live.record.agentId, mode })
+    live.taskPermission = updated ? { ...updated } : null
+    if (updated) live.record.permissionPolicy = { ...updated }
+    else delete live.record.permissionPolicy
+    if (harnessOf(live.record.agentId) === 'pi') {
+      if (isFullAccessMode(mode)) {
+        live.sessionAlwaysAllow = true
+        live.record.sessionAlwaysAllow = true
+      } else {
+        live.sessionAlwaysAllow = false
+        delete live.record.sessionAlwaysAllow
+      }
+    }
+    if (live.saved) this.save(live)
   }
 
   /**
@@ -30849,10 +31020,12 @@ export class SessionManager {
             })()
           : this.starterRankFromConfig(record.agentId, config)
     const policy = live?.taskPermission ?? record.permissionPolicy ?? null
-    if (
-      policy?.level &&
-      (record.origin === 'task' || record.origin === 'routine' || record.origin === 'bot_work')
-    ) {
+    if (record.origin === 'task') {
+      if (hasLiveConfig && effectiveModeOf(record.agentId, config)?.planning) return 1
+      if (policy?.level) return workflowPermissionRank(policy.level)
+      return liveRank
+    }
+    if (policy?.level && (record.origin === 'routine' || record.origin === 'bot_work')) {
       const policyRank = workflowPermissionRank(policy.level)
       return liveRank !== null ? (Math.min(policyRank, liveRank) as ModeRank) : policyRank
     }
@@ -30918,13 +31091,18 @@ export class SessionManager {
   } {
     const record = this.records.get(sessionId) ?? this.live.get(sessionId)?.record
     if (!record) return { mode: 'unknown', unattended: true, agentName: 'Agent' }
+    const live = this.live.get(sessionId)
     const agentName = this.deps.agents.name(record.agentId)
     const unattended = record.origin === 'routine'
     const harness = harnessOf(record.agentId)
-    const config = this.live.get(sessionId)?.thread.session.config ?? []
+    const config = live?.thread.session.config ?? []
     const effective = effectiveModeOf(record.agentId, config)
     if (effective?.planning) return { mode: 'plan', unattended, agentName }
-    const rank = starterRank(harness, effective?.value, false)
+    const policy = live?.taskPermission ?? record.permissionPolicy ?? null
+    const liveRank =
+      isRanked(harness) && effective !== null ? starterRank(harness, effective.value, false) : null
+    const rank: ModeRank | null =
+      liveRank ?? (policy?.level ? workflowPermissionRank(policy.level) : null)
     const mode: SshSessionMode =
       rank === 4
         ? 'full_access'
@@ -30938,16 +31116,23 @@ export class SessionManager {
 
   /**
    * What a session's mode lets its agent do with a terminal the user opened: Full access uses it
-   * without asking, planning only reads it. A mode Kettu cannot rank asks.
+   * without asking, planning only reads it. Unranked or policy-governed sessions honor their
+   * persisted task permission policy when no live ranked mode is active.
    */
   surfaceAccessOf(sessionId: string): { fullAccess: boolean; planning: boolean } {
     const record = this.recordOf(sessionId)
+    const live = this.live.get(sessionId)
     const harness = harnessOf(record.agentId)
-    const config = this.live.get(sessionId)?.thread.session.config ?? []
+    const config = live?.thread.session.config ?? []
     const effective = effectiveModeOf(record.agentId, config)
     const planning = effective?.planning === true
-    const rank = starterRank(harness, effective?.value, planning)
-    return { fullAccess: rank === 4, planning }
+    if (planning) return { fullAccess: false, planning: true }
+    if (isRanked(harness) && effective !== null) {
+      const rank = starterRank(harness, effective.value, false)
+      return { fullAccess: rank === 4, planning: false }
+    }
+    const policy = live?.taskPermission ?? record.permissionPolicy ?? null
+    return { fullAccess: policy?.level === 'full-access', planning: false }
   }
 
   /** A session's options, from memory or its stored thread (falling back to `record.config`). */
@@ -31353,13 +31538,35 @@ export class SessionManager {
   }
 
   /**
-   * Resolves the Settings > Harness > New session mode (`settings.startModes[agentId]`) as an
-   * inherited `TaskPermissionPolicy` for workflow steps when no parent or explicit mode applies.
+   * Resolves the agent's default permission mode as an inherited `TaskPermissionPolicy` for
+   * workflow steps when no parent or explicit mode applies: Settings > Harness > New session mode
+   * first, then the last non-plan mode remembered for that agent.
    */
   workflowDefaultPermission(agentId: AgentId): TaskPermissionPolicy | null {
-    const mode = startModeIn(this.deps.settings(), agentId)
-    if (mode === undefined) return null
-    const policy = explicitTaskPermission({ agentId, mode })
+    const configured = startModeIn(this.deps.settings(), agentId)
+    if (configured !== undefined) {
+      const policy = explicitTaskPermission({ agentId, mode: configured })
+      return policy ? { ...policy, source: 'inherited' } : null
+    }
+    const remembered = this.deps.options?.rememberedOf(agentId)
+    if (!remembered) return null
+    const knownId = modeOptionIdFor(agentId)
+    const cachedModeId =
+      knownId === null
+        ? this.deps.options?.get(agentId)?.config.find((o) => o.category === 'mode')?.id
+        : null
+    const rawMode =
+      (knownId !== null && typeof remembered[knownId] === 'string'
+        ? remembered[knownId]
+        : undefined) ??
+      (typeof remembered[SYNTHETIC_MODE_ID] === 'string'
+        ? remembered[SYNTHETIC_MODE_ID]
+        : undefined) ??
+      (cachedModeId && typeof remembered[cachedModeId] === 'string'
+        ? remembered[cachedModeId]
+        : undefined)
+    if (rawMode === undefined || rawMode === 'plan') return null
+    const policy = explicitTaskPermission({ agentId, mode: rawMode })
     return policy ? { ...policy, source: 'inherited' } : null
   }
 

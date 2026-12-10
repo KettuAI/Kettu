@@ -145,29 +145,43 @@ export function fullAccessModeId(harness: RankedHarness): string {
   }
 }
 
-const FULL_ACCESS_ALIASES: ReadonlySet<string> = new Set([
-  'full-access',
-  'full_access',
-  'full access',
-  'fullaccess',
-  'bypasspermissions',
-  'always-approve',
-  'always_approve',
-  'agent-full-access',
-  'danger-full-access',
-])
+const MODE_TIER_ALIASES: Readonly<Record<string, WorkflowPermissionMode>> = {
+  ask: 'ask',
+  default: 'ask',
+  'read-only': 'ask',
+  read_only: 'ask',
+  readonly: 'ask',
+  'accept-edits': 'accept-edits',
+  accept_edits: 'accept-edits',
+  'accept edits': 'accept-edits',
+  acceptedits: 'accept-edits',
+  'workspace-write': 'accept-edits',
+  workspace_write: 'accept-edits',
+  auto: 'auto',
+  agent: 'auto',
+  'full-access': 'full-access',
+  full_access: 'full-access',
+  'full access': 'full-access',
+  fullaccess: 'full-access',
+  bypasspermissions: 'full-access',
+  'always-approve': 'full-access',
+  always_approve: 'full-access',
+  'agent-full-access': 'full-access',
+  'danger-full-access': 'full-access',
+}
 
 /**
- * 将跨 Harness 常用的模式别名归一化为目标 Harness 的原生模式 ID（例如把任意 Full access
- * 别名自动映射为目标 Harness 对应的真实 Full access 模式 ID）。
+ * Normalizes cross-harness permission mode aliases (ask, accept-edits, auto, full-access, and
+ * common native synonyms) to the target ranked harness's equivalent non-plan mode id. Exact native
+ * mode ids on `harness` are preserved unchanged.
  */
 export function normalizeModeAlias(harness: RankedHarness, value: string): string {
   const trimmed = value.trim()
   if (permissionModeRank(harness, trimmed) !== null) return trimmed
-  if (FULL_ACCESS_ALIASES.has(trimmed.toLowerCase())) {
-    return fullAccessModeId(harness)
-  }
-  return trimmed
+  const tier = MODE_TIER_ALIASES[trimmed.toLowerCase()]
+  if (!tier) return trimmed
+  if (tier === 'full-access') return fullAccessModeId(harness)
+  return widestAllowedRankedMode(harness, WORKFLOW_MODE_RANKS[tier], false, null) ?? trimmed
 }
 
 /** A mode's rank on `harness`, or null when Kettu does not rank that mode id. */
@@ -372,6 +386,41 @@ export function workflowPermissionRank(mode: WorkflowPermissionMode): ModeRank {
 
 export function workflowPermissionForRank(rank: ModeRank): WorkflowPermissionMode {
   return RANK_TO_WORKFLOW_MODE[rank]
+}
+
+/**
+ * Resolves the effective permission policy for an individual workflow step:
+ * an explicit per-step `permissionMode` override takes precedence (including narrowing from a
+ * wider task policy such as full-access -> auto); otherwise the task's policy is inherited.
+ */
+export function resolveStepPermissionPolicy(
+  taskPolicy: TaskPermissionPolicy | null,
+  stepOverride?: WorkflowPermissionMode | null,
+): TaskPermissionPolicy | null {
+  if (stepOverride !== undefined && stepOverride !== null) {
+    return { source: 'explicit', level: stepOverride }
+  }
+  return taskPolicy
+}
+
+/**
+ * Computes the effective cross-harness permission level governing a workflow step session from its
+ * live config and persisted task policy. Plan mode always clamps to `'ask'`.
+ */
+export function effectiveTaskPermissionLevel(input: {
+  agentId: AgentId
+  config?: readonly ConfigOption[]
+  policy?: TaskPermissionPolicy | null
+}): WorkflowPermissionMode | null {
+  const harness = harnessOf(input.agentId)
+  const effective = input.config ? effectiveModeOf(input.agentId, input.config) : null
+  if (effective?.planning) return 'ask'
+  if (input.policy?.level) return input.policy.level
+  if (effective && isRankedHarness(harness)) {
+    const rank = permissionModeRank(harness, effective.value)
+    if (rank !== null) return workflowPermissionForRank(rank)
+  }
+  return null
 }
 
 /** Validates a persisted `TaskPermissionPolicy` record. */

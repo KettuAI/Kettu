@@ -220,6 +220,8 @@
     "notYet": "已固定，但 {{agent}} 现在还接不了这一步。",
     "host": "主机",
     "thisComputer": "这台电脑",
+    "permission": "权限模式",
+    "permissionFollow": "跟随工作流",
     "customModelPlaceholder": "或手填自定义模型 ID…",
     "saveCustom": "保存到常用自定义模型"
   },
@@ -286,6 +288,10 @@
     "modelAndEffort": "模型与力度",
     "host": "执行主机",
     "roundAndTime": "轮次 / 用时",
+    "permission": "权限模式",
+    "permissionDefault": "智能体默认",
+    "permissionStepOverride": "单步覆盖 · {{mode}}",
+    "permissionHint": "对后续新启动的步骤生效",
     "remoteBanner": "跨主机桥接 · {{host}}",
     "reassign": "改派",
     "autoPool": {

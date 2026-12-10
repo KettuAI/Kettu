@@ -9,6 +9,11 @@ import {
 import { useTranslation } from 'react-i18next'
 import type { AgentOptions } from '@shared/agent-host'
 import { modelHasNoLevels } from '@shared/effort'
+import {
+  isWorkflowPermissionMode,
+  WORKFLOW_PERMISSION_MODES,
+  type WorkflowPermissionMode,
+} from '@shared/permission-modes'
 import type { AgentId, ConfigOption } from '@shared/thread'
 import { isLocalHostAlias, type StepPick, type WorkflowStep } from '@shared/workflow'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
@@ -44,6 +49,7 @@ function pickFromOptions(
   agentId: AgentId,
   values: OptionValues,
   hostSpec: string | null,
+  permissionMode: WorkflowPermissionMode | null | undefined,
 ): StepPick {
   const model = modelOption(entry)
   const chosen = model ? values[model.id] : undefined
@@ -57,6 +63,7 @@ function pickFromOptions(
     effort:
       typeof effort === 'string' ? effort : typeof level?.value === 'string' ? level.value : null,
     ...(hostSpec ? { host: hostSpec } : {}),
+    ...(permissionMode !== undefined ? { permissionMode } : {}),
   }
 }
 
@@ -117,6 +124,9 @@ export function WorkflowStepInspector({
 
   const [mode, setMode] = useState<'follow' | 'pin'>(currentPin ? 'pin' : 'follow')
   const [targetHost, setTargetHost] = useState<string>(matchedInitialHost)
+  const [stepPermission, setStepPermission] = useState<WorkflowPermissionMode | ''>(
+    currentPin?.permissionMode ?? '',
+  )
   const effectiveHostId =
     targetHost === '' ? hostId : otherHosts.some((h) => h.id === targetHost) ? targetHost : hostId
 
@@ -134,14 +144,24 @@ export function WorkflowStepInspector({
   const showHostPicker =
     hostId === null && (otherHosts.length > 0 || Boolean(step.host && !isLocalHostAlias(step.host)))
 
-  const applyPin = (nextAgentId: AgentId | null, nextValues: OptionValues, nextHost: string) => {
+  const applyPin = (
+    nextAgentId: AgentId | null,
+    nextValues: OptionValues,
+    nextHost: string,
+    nextPermission: WorkflowPermissionMode | '' = stepPermission,
+  ) => {
     if (!nextAgentId) return
     const resolvedHostId =
       nextHost === '' ? hostId : otherHosts.some((h) => h.id === nextHost) ? nextHost : hostId
     const entry = optionsOn(useAgentOptionsStore.getState(), resolvedHostId)[nextAgentId]
     const hostSpec =
       nextHost !== '' ? nextHost : step.host && !isLocalHostAlias(step.host) ? 'local' : null
-    setDraftStepPin(step.id, pickFromOptions(entry, nextAgentId, nextValues, hostSpec))
+    const permissionSpec =
+      nextPermission !== '' ? nextPermission : workflowPin?.permissionMode ? null : undefined
+    setDraftStepPin(
+      step.id,
+      pickFromOptions(entry, nextAgentId, nextValues, hostSpec, permissionSpec),
+    )
   }
 
   const switchToPin = () => {
@@ -149,13 +169,14 @@ export function WorkflowStepInspector({
     const fallbackAgent = agentId ?? sessionPick?.agentId ?? null
     if (fallbackAgent) {
       setAgentId(fallbackAgent)
-      applyPin(fallbackAgent, values, targetHost)
+      applyPin(fallbackAgent, values, targetHost, stepPermission)
     }
   }
 
   const switchToFollow = () => {
     setMode('follow')
     setTargetHost('')
+    setStepPermission('')
     setDraftStepPin(step.id, null)
   }
 
@@ -343,6 +364,40 @@ export function WorkflowStepInspector({
             </div>
           </div>
         )}
+
+        {/* Step-level permission override (inherits workflow policy when left on Follow) */}
+        <div className="flex flex-col gap-1.5">
+          <span className="text-small font-medium text-tertiary">
+            {t('newSession.workflow.stepPermissionLabel')}
+          </span>
+          <select
+            aria-label={t('newSession.workflow.stepPermissionLabel')}
+            value={stepPermission}
+            onChange={(event) => {
+              const raw = event.target.value
+              const next: WorkflowPermissionMode | '' = isWorkflowPermissionMode(raw) ? raw : ''
+              setStepPermission(next)
+              if (next !== '' && mode === 'follow') {
+                setMode('pin')
+                const nextAgent = agentId ?? sessionPick?.agentId ?? null
+                if (nextAgent) {
+                  setAgentId(nextAgent)
+                  applyPin(nextAgent, values, targetHost, next)
+                }
+              } else if (mode === 'pin' && agentId) {
+                applyPin(agentId, values, targetHost, next)
+              }
+            }}
+            className="h-7.5 w-full rounded-lg bg-subtle px-2 text-small text-primary shadow-[inset_0_0_0_0.5px_var(--border-subtle)] outline-none focus-visible:ring-[1.5px] focus-visible:ring-(--focus)"
+          >
+            <option value="">{t('newSession.workflow.stepPermissionFollow')}</option>
+            {WORKFLOW_PERMISSION_MODES.map((level) => (
+              <option key={level} value={level}>
+                {t(`workflow.permission.modes.${level}.name`)}
+              </option>
+            ))}
+          </select>
+        </div>
 
         {/* 步骤提示预览（如有） */}
         {step.hint && (

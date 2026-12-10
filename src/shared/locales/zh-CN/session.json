@@ -1484,6 +1484,8 @@
       "stepPinOption": "单独指定",
       "stepFollowCurrentLabel": "当前跟随任务所选模型：",
       "runOnHostLabel": "执行电脑：",
+      "stepPermissionLabel": "权限模式：",
+      "stepPermissionFollow": "跟随工作流",
       "stepHintHeading": "步骤说明",
       "zoomIn": "放大",
       "zoomOut": "缩小",
@@ -2106,7 +2108,7 @@
       "modes": {
         "ask": {
           "name": "每次询问",
-          "description": "工作区之外的改动和命令需要确认"
+          "description": "文件修改和命令执行前均需确认"
         },
         "accept-edits": {
           "name": "自动接受编辑",

@@ -220,6 +220,8 @@
     "notYet": "Pinned, but {{agent}} can’t take the step yet.",
     "host": "Host",
     "thisComputer": "This computer",
+    "permission": "Permission mode",
+    "permissionFollow": "Follow workflow",
     "customModelPlaceholder": "Or enter custom model ID (e.g. relay/gpt-5.4)…",
     "saveCustom": "Save to custom models"
   },
@@ -286,6 +288,10 @@
     "modelAndEffort": "Model & effort",
     "host": "Host",
     "roundAndTime": "Round / Time",
+    "permission": "Permission",
+    "permissionDefault": "Agent default",
+    "permissionStepOverride": "Step override · {{mode}}",
+    "permissionHint": "Applies to upcoming step rounds",
     "remoteBanner": "Cross-host bridge · {{host}}",
     "reassign": "Reassign",
     "autoPool": {

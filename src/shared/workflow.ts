@@ -4,7 +4,11 @@
 
 import { HARNESS_IDS, harnessOf, isAgentId } from './agents'
 import type { CatalogServer, SkillSource } from './marketplace'
-import type { TaskPermissionPolicy, WorkflowPermissionMode } from './permission-modes'
+import {
+  isWorkflowPermissionMode,
+  type TaskPermissionPolicy,
+  type WorkflowPermissionMode,
+} from './permission-modes'
 import type { AgentId, HarnessId } from './thread'
 
 export const WORKFLOW_FORMAT = 1
@@ -216,6 +220,8 @@ export interface StepPick {
   host?: string | null
   /** 可选：固定或覆盖该步骤在目标主机上的项目路径或项目名。 */
   project?: string | null
+  /** Optional per-step permission mode override; omitted or null inherits the task policy. */
+  permissionMode?: WorkflowPermissionMode | null
 }
 
 export interface WorkflowEntry {
@@ -972,7 +978,10 @@ export function isStepPick(value: unknown): value is StepPick {
     name(pick.model) &&
     name(pick.effort) &&
     optionalText(pick.host, STEP_HOST_CHARS) &&
-    optionalText(pick.project, STEP_PROJECT_CHARS)
+    optionalText(pick.project, STEP_PROJECT_CHARS) &&
+    (pick.permissionMode === undefined ||
+      pick.permissionMode === null ||
+      isWorkflowPermissionMode(pick.permissionMode))
   )
 }
 

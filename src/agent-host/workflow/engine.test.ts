@@ -4,6 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { SessionSummary } from '@shared/agent-host'
+import type { HostBridgeCall } from '@shared/host-dispatch'
 import type { TaskPermissionPolicy } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
 import {
@@ -256,6 +257,8 @@ async function harness(
     sourcePermission?: TaskEngineDeps['sourcePermission']
     /** Default permission policy resolved from Settings > Harness > New session mode. */
     defaultPermission?: TaskEngineDeps['defaultPermission']
+    /** Optional remote host bridge for testing cross-host workflow step dispatch. */
+    remote?: TaskEngineDeps['remote']
     /** Host-level default agent strategy for unpinned steps. */
     defaultStepAgent?: TaskEngineDeps['defaultStepAgent']
     /** 为 true 时使用宿主真实默认策略（Follow session），否则沿用 Auto 兼容既有测试矩阵。 */
@@ -418,6 +421,7 @@ async function harness(
     ...(options.sourceOptions ? { sourceOptions: options.sourceOptions } : {}),
     ...(options.sourcePermission ? { sourcePermission: options.sourcePermission } : {}),
     ...(options.defaultPermission ? { defaultPermission: options.defaultPermission } : {}),
+    ...(options.remote ? { remote: options.remote } : {}),
     events: {
       changed: (view) => events.changed.push(view),
       removed: (taskId) => events.removed.push(taskId),
@@ -2464,6 +2468,197 @@ steps:
     await h.settle()
     expect(withoutFrom.permission).toEqual(settingsFull)
     expect(h.created[2]!.permission).toEqual(settingsFull)
+  })
+
+  it('honors per-step StepPick.permissionMode overrides (including downward full-access -> auto), task updates, and remote step forwarding', async () => {
+    const remoteCalls: HostBridgeCall[] = []
+    const remoteWorkflow = [
+      'format: 1',
+      'name: Remote reviewed',
+      'steps:',
+      '  - id: design',
+      '    name: Design',
+      '    by: agent',
+      '    prompt: Design the change',
+      '    outcomes:',
+      '      - name: Done',
+      '        to: build',
+      '  - id: build',
+      '    name: Build',
+      '    by: agent',
+      '    host: mac-mini',
+      '    prompt: Build remotely',
+      '    outcomes:',
+      '      - name: Done',
+      '        to: verify',
+      '  - id: verify',
+      '    name: Verify',
+      '    by: agent',
+      '    prompt: Verify locally',
+      '    outcomes:',
+      '      - name: Done',
+      '        end: done',
+    ].join('\n')
+
+    const h = await harness({
+      workflows: { remoteFlow: remoteWorkflow },
+      agents: [agent('claude-code', ['opus']), agent('codex', ['gpt'])],
+      remote: {
+        selfHostId: () => 'host-local',
+        selfHostName: () => 'Local',
+        call: async (call) => {
+          remoteCalls.push(call)
+          if (call.kind === 'list_targets') {
+            return {
+              ok: true,
+              data: [
+                {
+                  hostId: 'host-mini',
+                  name: 'mac-mini',
+                  platform: 'darwin',
+                  online: true,
+                  self: false,
+                  projects: [{ path: '/remote/repo', name: 'repo' }],
+                  agents: [
+                    {
+                      id: 'codex',
+                      name: 'Codex',
+                      harnessId: 'codex',
+                      harnessName: 'Codex',
+                      ready: true,
+                      status: 'ready',
+                      mcp: true,
+                    },
+                  ],
+                  load: null,
+                },
+              ],
+            }
+          }
+          if (call.kind === 'list_agents') {
+            return {
+              ok: true,
+              data: {
+                agents: [
+                  {
+                    id: 'codex',
+                    name: 'Codex',
+                    harnessId: 'codex',
+                    harnessName: 'Codex',
+                    status: 'ready',
+                    offersFullAccess: true,
+                    models: [{ id: 'gpt', name: 'GPT', efforts: null }],
+                    efforts: null,
+                  },
+                ],
+                roles: [],
+              },
+            }
+          }
+          if (call.kind === 'create_session') {
+            return {
+              ok: true,
+              data: { id: 'remote-s-1', status: 'running', projectPath: '/remote/repo' },
+            }
+          }
+          if (call.kind === 'inspect_session') {
+            return {
+              ok: true,
+              data: {
+                summary: {
+                  id: 'remote-s-1',
+                  status: 'idle',
+                  permissionCount: 0,
+                  projectPath: '/remote/repo',
+                  lastTurn: { endedAt: 2_000 },
+                },
+                lastReply: '```kettu-step-report\n{"outcome":"Done","note":"Built remotely"}\n```',
+                mode: null,
+                choices: { model: null, effort: null },
+                held: false,
+              },
+            }
+          }
+          return { ok: true, data: {} }
+        },
+      },
+    })
+
+    const [wf] = await h.library.list()
+    const wfId = wf!.id
+
+    // Workflow-level pin sets 'accept-edits' on design and 'auto' on build (narrowing a full-access task).
+    await h.library.setPin(wfId, 'design', {
+      agentId: 'claude-code',
+      model: 'opus',
+      effort: null,
+      permissionMode: 'accept-edits',
+    })
+    await h.library.setPin(wfId, 'build', {
+      agentId: 'codex',
+      model: 'gpt',
+      effort: null,
+      host: 'mac-mini',
+      permissionMode: 'auto',
+    })
+
+    // Task starts in full-access, with task pin explicitly clearing design's workflow pin back to follow (null).
+    const task = await h.engine.start({
+      projectPath: '/repo',
+      workflowId: wfId,
+      text: 'Ship cross-host work',
+      pace: 'balanced',
+      agentId: 'claude-code',
+      options: { model: 'opus' },
+      permissionMode: 'full-access',
+      pins: {
+        design: { agentId: 'claude-code', model: 'opus', effort: null, permissionMode: null },
+        verify: { agentId: 'claude-code', model: 'opus', effort: null },
+      },
+    })
+    await h.settle()
+
+    // 1. Task pin permissionMode: null clears workflow pin override -> inherits task full-access.
+    expect(h.created[0]!.permission).toEqual({ source: 'explicit', level: 'full-access' })
+
+    // 2. Advance to remote step 'build': workflow pin permissionMode: 'auto' narrows full-access -> auto
+    //    and forwards both permissionMode and Codex's mapped native mode ('agent') to create_session.
+    await h.engine.report(h.sessionOf(task.id, 'design'), {
+      outcome: 'Done',
+      note: 'Design ready',
+      artifactId: null,
+    })
+    await h.settle()
+
+    const createCall = remoteCalls.find(
+      (call): call is Extract<HostBridgeCall, { kind: 'create_session' }> =>
+        call.kind === 'create_session',
+    )
+    expect(createCall).toBeDefined()
+    expect(createCall!.params.permissionMode).toBe('auto')
+    expect(createCall!.params.options).toMatchObject({ mode: 'agent' })
+
+    // 3. Updating task permission via engine.update() applies to upcoming steps.
+    const updated = await h.engine.update(task.id, { permissionMode: 'accept-edits' })
+    expect(updated.permission).toEqual({ source: 'explicit', level: 'accept-edits' })
+    expect(h.store.get(task.id)?.permission).toEqual({ source: 'explicit', level: 'accept-edits' })
+
+    // Complete remote build step via remote idle event -> verify step starts with updated 'accept-edits'.
+    h.engine.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'host-mini',
+      summary: {
+        id: 'remote-s-1',
+        status: 'idle',
+        permissionCount: 0,
+        projectPath: '/remote/repo',
+        lastTurn: { endedAt: 2_000 },
+      } as unknown as SessionSummary,
+    })
+    await h.settle()
+    await h.settle()
+    const verifyStart = h.created.find((c) => c.task.stepId === 'verify')
+    expect(verifyStart?.permission).toEqual({ source: 'explicit', level: 'accept-edits' })
   })
 })
 

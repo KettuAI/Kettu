@@ -1216,7 +1216,10 @@ export class ClaudeConnection implements AgentConnection {
     const settings = await this.settings(cwd, sources)
     const allowBypass = allowsBypassPermissions(this.env)
     const modes = availableModes(allowBypass)
-    const mode = defaultModeFromSettings(settings.values, allowBypass)
+    const mode =
+      options.fullAccess === true && allowBypass && !hidden
+        ? 'bypassPermissions'
+        : defaultModeFromSettings(settings.values, allowBypass)
     const input = new Input()
     const windowOf = (model: string): number | null =>
       contextWindow(session.compact, model, ownWindow(session.totals, model))

@@ -15,12 +15,12 @@ import type { KettuRole, Project, SessionSummary, StartNotice } from '@shared/ag
 import { harnessOf } from '@shared/agents'
 import { checkHarnessProviderCompatibility, supportsModelProviders } from '@shared/agent-providers'
 import {
-  effectiveModeOf,
+  captureTaskPermissionFromConfig,
+  CODEX_COLLABORATION_OPTION_ID,
   explicitTaskPermission,
-  isRankedHarness,
   isWorkflowPermissionMode,
+  modeOptionIdFor,
   resolveInheritedParentMode,
-  resolveWorkflowStepPermission,
   WORKFLOW_PERMISSION_MODES,
   type WorkflowPermissionMode,
 } from '@shared/permission-modes'
@@ -812,7 +812,7 @@ function DraftComposer({
   const startTask = async (
     entry: WireWorkflowEntry,
     options: Record<string, string | boolean>,
-    permissionMode?: WorkflowPermissionMode,
+    permissionMode?: WorkflowPermissionMode | 'inherit',
   ) => {
     if (!agentId || !taskPath) return
     displacedRef.current = null
@@ -842,6 +842,7 @@ function DraftComposer({
           agentId,
           autoAgent: usesAutoMode,
           options,
+          ...(parent ? { from: { sessionId: parent.id } } : {}),
           ...(pins ? { pins } : {}),
           ...(stepModel ? { stepModel } : {}),
           ...(permissionMode ? { permissionMode } : {}),
@@ -887,20 +888,24 @@ function DraftComposer({
             })
           : null
       if (startingTask && (workflow || marketTarget)) {
-        const sourceConfig = preparedList ?? entry?.config
+        const sourceConfig = preparedList ?? entry?.config ?? config ?? undefined
+        const settledConfig = sourceConfig
+          ? sourceConfig.map((opt) =>
+              options && opt.id in options ? { ...opt, value: options[opt.id]! } : opt,
+            )
+          : undefined
         const explicitPermission = useWorkflowChoice.getState().permissionMode
-        const effective =
-          explicitPermission === null && sourceConfig
-            ? effectiveModeOf(activeAgentId, sourceConfig)
-            : null
-        const resolvedPermission =
-          explicitPermission ?? (effective?.planning ? ('ask' as const) : undefined)
+        const derivedLevel = settledConfig
+          ? (captureTaskPermissionFromConfig(activeAgentId, settledConfig)?.level ?? undefined)
+          : (inheritedWorkflowLevel ?? undefined)
+        const resolvedPermission: WorkflowPermissionMode | 'inherit' | undefined =
+          explicitPermission ?? (parent ? 'inherit' : derivedLevel)
         const kept = Object.fromEntries(
-          Object.entries(options ?? {}).filter(
-            ([id]) =>
-              resolvedPermission === undefined ||
-              sourceConfig?.find((o) => o.id === id)?.category !== 'mode',
-          ),
+          Object.entries(options ?? {}).filter(([id]) => {
+            if (resolvedPermission === undefined) return true
+            if (id === CODEX_COLLABORATION_OPTION_ID) return false
+            return sourceConfig?.find((o) => o.id === id)?.category !== 'mode'
+          }),
         )
         if (resolvedPermission === undefined && rawMode && !(rawMode.id in kept)) {
           kept[rawMode.id] = rawMode.value
@@ -1152,6 +1157,27 @@ function DraftComposer({
   }
 
   const workflowPermissionMode = useWorkflowChoice((s) => s.permissionMode)
+  const inheritedWorkflowLevel: WorkflowPermissionMode | null = (() => {
+    if (parent && parentConfig) {
+      const fromParent = captureTaskPermissionFromConfig(parent.agentId, parentConfig)?.level
+      if (fromParent) return fromParent
+    }
+    if (!agentId) return null
+    if (config) {
+      const fromConfig = captureTaskPermissionFromConfig(agentId, config)?.level
+      if (fromConfig) return fromConfig
+    }
+    if (cachedEntry?.startMode) {
+      const fromStart = explicitTaskPermission({ agentId, mode: cachedEntry.startMode })?.level
+      if (fromStart) return fromStart
+    }
+    const modeId = modeOptionIdFor(agentId) ?? 'mode'
+    const remembered = cachedEntry?.remembered[modeId]
+    if (typeof remembered === 'string' && remembered !== 'plan') {
+      return explicitTaskPermission({ agentId, mode: remembered })?.level ?? null
+    }
+    return null
+  })()
   // New session's picks only change what the session starts with, which the send reads.
   const pick = (optionId: string, value: string | boolean) => {
     if (agentId) setOption(hostId, agentId, optionId, value)
@@ -1161,59 +1187,22 @@ function DraftComposer({
   const mode: SelectOption | undefined = useMemo(() => {
     if (!agentId) return undefined
     if (!startingTask) return rawMode
-    if (rawMode) {
-      const choices = rawMode.choices.filter((c) => c.value !== 'plan')
-      if (choices.length > 0) {
-        if (!isRankedHarness(harnessOf(agentId))) {
-          const value = choices.some((c) => c.value === rawMode.value)
-            ? rawMode.value
-            : choices[0]!.value
-          return { ...rawMode, value, choices }
-        }
-        const planning = effectiveModeOf(agentId, config ?? [rawMode])?.planning === true
-        const mapped =
-          workflowPermissionMode !== null
-            ? resolveWorkflowStepPermission({
-                policy: explicitTaskPermission({ permissionMode: workflowPermissionMode }),
-                targetAgentId: agentId,
-                targetConfig: [rawMode],
-              }).mode?.value
-            : planning
-              ? resolveWorkflowStepPermission({
-                  policy: explicitTaskPermission({ permissionMode: 'ask' }),
-                  targetAgentId: agentId,
-                  targetConfig: [rawMode],
-                }).mode?.value
-              : rawMode.value
-        const value = mapped && choices.some((c) => c.value === mapped) ? mapped : choices[0]!.value
-        return { ...rawMode, value, choices }
-      }
-    }
     return {
       id: 'workflow_permission',
       name: t('workflow.permission.label'),
       category: 'mode',
       type: 'select',
-      value: workflowPermissionMode ?? 'ask',
+      value: workflowPermissionMode ?? inheritedWorkflowLevel ?? 'ask',
       choices: WORKFLOW_PERMISSION_MODES.map((level) => ({
         value: level,
         name: t(`workflow.permission.modes.${level}.name`),
         description: t(`workflow.permission.modes.${level}.description`),
       })),
     }
-  }, [agentId, startingTask, rawMode, config, workflowPermissionMode, t])
+  }, [agentId, startingTask, rawMode, workflowPermissionMode, inheritedWorkflowLevel, t])
   const pickMode = (optionId: string, value: string | boolean) => {
-    if (startingTask && agentId && typeof value === 'string') {
-      if (rawMode && !isRankedHarness(harnessOf(agentId))) {
-        chooseWorkflowPermissionMode(null)
-        return pick(optionId, value)
-      }
-      if (isWorkflowPermissionMode(value)) {
-        chooseWorkflowPermissionMode(value)
-        return Promise.resolve(true)
-      }
-      const level = explicitTaskPermission({ agentId, mode: value })?.level ?? 'ask'
-      chooseWorkflowPermissionMode(level)
+    if (startingTask && agentId && typeof value === 'string' && isWorkflowPermissionMode(value)) {
+      chooseWorkflowPermissionMode(value)
       return Promise.resolve(true)
     }
     return pick(optionId, value)

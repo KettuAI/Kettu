@@ -1191,7 +1191,7 @@ export class WorkflowSuggestions {
       ...(record.paceReason ? { paceReason: record.paceReason } : {}),
       agentId,
       options,
-      ...(first.permissionMode ? { permissionMode: first.permissionMode } : {}),
+      permissionMode: first.permissionMode ?? 'inherit',
       ...(first.stepModel ? { stepModel: first.stepModel } : {}),
       ...(first.maxRounds !== undefined ? { maxRounds: first.maxRounds } : {}),
       ...(first.maxDurationMinutes !== undefined

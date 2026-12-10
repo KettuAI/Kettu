@@ -22,6 +22,7 @@ import type { AgentOptions } from '@shared/agent-host'
 import { isFullAccessMode } from '@shared/agents'
 import { modelHasNoLevels } from '@shared/effort'
 import {
+  CODEX_COLLABORATION_OPTION_ID,
   effectiveModeOf,
   isWorkflowPermissionMode,
   WORKFLOW_PERMISSION_MODES,
@@ -487,6 +488,7 @@ function Pending({ card, agent }: { card: WorkflowSuggestion; agent: string }) {
               .filter(
                 (o) =>
                   o.category !== 'mode' &&
+                  o.id !== CODEX_COLLABORATION_OPTION_ID &&
                   (stepModel?.mode !== 'locked' ||
                     (o.category !== 'model' && o.category !== 'thought_level')),
               )

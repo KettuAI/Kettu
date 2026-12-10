@@ -3268,6 +3268,55 @@ describe('worktree requests', () => {
         }),
       )
     }
+
+    // tasks.update and StepPick.permissionMode accept only the 4 concrete tiers (plus null on StepPick).
+    for (const permissionMode of ['ask', 'accept-edits', 'auto', 'full-access']) {
+      expect(
+        posix['tasks.update']({
+          taskId: 't-0123456789ab',
+          permissionMode,
+        }),
+      ).toEqual({ taskId: 't-0123456789ab', permissionMode })
+      expect(
+        posix['tasks.pin']({
+          taskId: 't-0123456789ab',
+          stepId: 'build',
+          pick: { agentId: 'codex', model: 'gpt-5', effort: null, permissionMode },
+        }),
+      ).toMatchObject({
+        pick: { agentId: 'codex', model: 'gpt-5', effort: null, permissionMode },
+      })
+    }
+    expect(
+      posix['tasks.pin']({
+        taskId: 't-0123456789ab',
+        stepId: 'build',
+        pick: { agentId: 'codex', model: 'gpt-5', effort: null, permissionMode: null },
+      }),
+    ).toMatchObject({
+      pick: { agentId: 'codex', model: 'gpt-5', effort: null, permissionMode: null },
+    })
+    for (const bad of ['inherit', 'plan', 'bypassPermissions', '', 42]) {
+      rejects(() =>
+        posix['tasks.update']({
+          taskId: 't-0123456789ab',
+          permissionMode: bad,
+        }),
+      )
+      rejects(() =>
+        posix['tasks.pin']({
+          taskId: 't-0123456789ab',
+          stepId: 'build',
+          pick: { agentId: 'codex', model: 'gpt-5', effort: null, permissionMode: bad },
+        }),
+      )
+    }
+    rejects(() =>
+      posix['tasks.update']({
+        taskId: 't-0123456789ab',
+        permissionMode: null,
+      }),
+    )
   })
 
   it('validates optional stepModel on tasks.start and workflows.answerSuggestion (#4621)', () => {

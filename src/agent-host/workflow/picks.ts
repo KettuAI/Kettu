@@ -213,6 +213,7 @@ export function resolveStepPick(
     effort,
     ...(pick.host !== undefined ? { host: pick.host } : {}),
     ...(pick.project !== undefined ? { project: pick.project } : {}),
+    ...(pick.permissionMode !== undefined ? { permissionMode: pick.permissionMode } : {}),
   }
 }
 
