@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
+  CONFIG_SYNC_COLLECTION_DOMAINS,
+  CONFIG_SYNC_DOMAINS,
   decodeSyncItemId,
   encodeSyncItemId,
   isValidSyncItemId,
@@ -18,13 +20,31 @@ import {
   type SyncRemoteStatus,
   type SyncStorageBackend,
 } from '@shared/config-sync'
+import type {
+  HostSyncMemoryEntry,
+  HostSyncProjectMetaItem,
+  SyncUnavailableScope,
+} from '@shared/config-sync-bridge'
 import type { MarketServer, MarketSkill } from '@shared/marketplace'
 import type { InstalledKettuPlugin } from '@shared/plugins'
 import type { Routine } from '@shared/routines'
+import type { ManagedSshServer, SshCredentialSecret } from '@shared/ssh-vault'
+import { portableProjectKeyForLabel } from '../../agent-host/sync-bridge'
 import { KettuCloudSyncBackend, SyncBackendError } from './cloud-backend'
 import { encryptSyncJson, InMemorySyncKeyStore } from './crypto'
 import { ConfigSyncManager, type LocalSyncAdapter, type SyncApplyBatch } from './manager'
-import { applyPortableSettings, type ExportedSyncItems, type LocalSyncInput } from './provider'
+import {
+  applyPortableSettings,
+  type ExportedSyncItems,
+  type LocalHostsNetworkInput,
+  type LocalSecretsVaultInput,
+  type LocalSyncInput,
+  type PortableClientPrefsItem,
+  type PortableHostsNetworkItem,
+  type PortableMemoryItem,
+  type PortableSecretItem,
+  type PortableTasksBoardItem,
+} from './provider'
 
 const tempDirs: string[] = []
 
@@ -270,6 +290,11 @@ class InMemoryHostAdapter implements LocalSyncAdapter {
   mcpServers = new Map<string, MarketServer>()
   plugins = new Map<string, InstalledKettuPlugin>()
   routines = new Map<string, Routine>()
+  memories = new Map<string, HostSyncMemoryEntry>()
+  secretsVault: LocalSecretsVaultInput | undefined = undefined
+  hostsNetwork: LocalHostsNetworkInput | undefined = undefined
+  tasksBoard = new Map<string, HostSyncProjectMetaItem>()
+  unavailableScopes: SyncUnavailableScope[] = []
   appliedBatches: SyncApplyBatch[] = []
 
   async readLocalInput(): Promise<LocalSyncInput> {
@@ -286,6 +311,17 @@ class InMemoryHostAdapter implements LocalSyncAdapter {
       optional: {
         routines: [...this.routines.values()].map((r) => structuredClone(r)),
       },
+      ...(this.memories.size > 0
+        ? { memories: [...this.memories.values()].map((m) => structuredClone(m)) }
+        : {}),
+      ...(this.secretsVault ? { secretsVault: structuredClone(this.secretsVault) } : {}),
+      ...(this.hostsNetwork ? { hostsNetwork: structuredClone(this.hostsNetwork) } : {}),
+      ...(this.tasksBoard.size > 0
+        ? { tasksBoard: [...this.tasksBoard.values()].map((t) => structuredClone(t)) }
+        : {}),
+      ...(this.unavailableScopes.length > 0
+        ? { unavailableScopes: [...this.unavailableScopes] }
+        : {}),
     }
   }
 
@@ -384,6 +420,67 @@ class InMemoryHostAdapter implements LocalSyncAdapter {
         if (val.kind === 'routine') {
           this.routines.set(u.itemId, val)
         }
+      } else if (u.domain === 'memory') {
+        const val = u.value as PortableMemoryItem
+        this.memories.set(u.itemId, structuredClone(val))
+      } else if (u.domain === 'secrets') {
+        const val = u.value as PortableSecretItem
+        this.secretsVault ??= {}
+        if (val.kind === 'provider_key') {
+          this.secretsVault.providerKeys ??= {}
+          this.secretsVault.providerKeys[val.providerId] = val.apiKey
+        } else if (val.kind === 'ssh_secret') {
+          this.secretsVault.sshSecrets ??= {}
+          this.secretsVault.sshSecrets[val.credentialId] = structuredClone(val.secret)
+        } else if (val.kind === 'own_relay_key') {
+          this.secretsVault.ownRelayKey = val.accessKey
+        } else if (val.kind === 'cloudflare_token') {
+          this.secretsVault.cloudflareToken = val.apiToken
+        }
+      } else if (u.domain === 'hosts-network') {
+        const val = u.value as PortableHostsNetworkItem
+        this.hostsNetwork ??= {}
+        if (val.kind === 'ssh_bookmark') {
+          const list: ManagedSshServer[] = this.hostsNetwork.sshBookmarks
+            ? [...this.hostsNetwork.sshBookmarks]
+            : []
+          const next: ManagedSshServer = {
+            id: val.id,
+            alias: val.alias,
+            host: val.host,
+            port: val.port,
+            username: val.username,
+            groups: [...val.groups],
+            tier: val.tier,
+            note: val.note,
+            ...(val.jumpServerId ? { jumpServerId: val.jumpServerId } : {}),
+            ...(val.hostKey ? { hostKey: structuredClone(val.hostKey) } : {}),
+            updatedAt: 2000,
+          }
+          const idx = list.findIndex((s) => s.id === next.id)
+          if (idx >= 0) list[idx] = next
+          else list.push(next)
+          this.hostsNetwork.sshBookmarks = list
+        } else if (val.kind === 'relay_prefs') {
+          this.hostsNetwork.relayPrefs = {
+            relayRegions: val.relayRegions ? [...val.relayRegions] : null,
+            ownRelayEnabled: val.ownRelayEnabled,
+            ownRelayUrl: val.ownRelayUrl,
+            ownRelayPin: val.ownRelayPin,
+            allowUserForwards: val.allowUserForwards,
+            allowLanForwards: val.allowLanForwards,
+            inboxRequireConfirm: val.inboxRequireConfirm,
+            inboxMinFreeBytes: val.inboxMinFreeBytes,
+          }
+        }
+      } else if (u.domain === 'tasks-board') {
+        const val = u.value as PortableTasksBoardItem
+        this.tasksBoard.set(u.itemId, structuredClone(val))
+      } else if (u.domain === 'client-prefs') {
+        const val = u.value as PortableClientPrefsItem
+        if (val.kind === 'client_prefs') {
+          this.settings = applyPortableSettings(this.settings, val.fields)
+        }
       }
     }
     for (const d of batch.deletes) {
@@ -394,6 +491,25 @@ class InMemoryHostAdapter implements LocalSyncAdapter {
       if (d.domain === 'mcp') this.mcpServers.delete(d.itemId)
       if (d.domain === 'plugins') this.plugins.delete(d.itemId)
       if (d.domain === 'optional') this.routines.delete(d.itemId)
+      if (d.domain === 'memory') this.memories.delete(d.itemId)
+      if (d.domain === 'secrets' && this.secretsVault) {
+        if (d.itemId.startsWith('provider-key:') && this.secretsVault.providerKeys) {
+          delete this.secretsVault.providerKeys[d.itemId.slice('provider-key:'.length)]
+        } else if (d.itemId.startsWith('ssh-secret:') && this.secretsVault.sshSecrets) {
+          delete this.secretsVault.sshSecrets[d.itemId.slice('ssh-secret:'.length)]
+        } else if (d.itemId === 'service:own-relay-key') {
+          this.secretsVault.ownRelayKey = null
+        } else if (d.itemId === 'service:cloudflare-token') {
+          this.secretsVault.cloudflareToken = null
+        }
+      }
+      if (d.domain === 'hosts-network' && this.hostsNetwork) {
+        if (d.itemId.startsWith('ssh-bookmark:') && this.hostsNetwork.sshBookmarks) {
+          const id = d.itemId.slice('ssh-bookmark:'.length)
+          this.hostsNetwork.sshBookmarks = this.hostsNetwork.sshBookmarks.filter((s) => s.id !== id)
+        }
+      }
+      if (d.domain === 'tasks-board') this.tasksBoard.delete(d.itemId)
     }
   }
 
@@ -1082,5 +1198,489 @@ describe('ConfigSyncManager end-to-end two-device sync', () => {
     expect(afterDelete.deleted).toBe(1)
     expect(legacyBackend.store.get(`mcp\0${legacyLogicalId}`)?.deleted).toBe(true)
     expect(decodeSyncItemId(encodeSyncItemId(legacyLogicalId))).toBe(legacyLogicalId)
+  })
+
+  it('覆盖全部 CONFIG_SYNC_DOMAINS（含 5 个新域）的冷启动建档、推送、拉取与幂等再同步，并防止未来新增域遗漏（#4912）', async () => {
+    const dirA = await makeTempDir('kettu-all-domains-a-')
+    const dirB = await makeTempDir('kettu-all-domains-b-')
+    const vault = new FakeSyncVaultServer('kettu-cloud', { strictItemIdValidation: true })
+    let clock = 1_700_300_000_000
+
+    const adapterA = new InMemoryHostAdapter()
+    adapterA.settings = {
+      appearance: { theme: 'dark', zoom: 1.1 },
+      general: { language: 'zh-CN', sendKey: 'mod-enter' },
+    }
+    adapterA.themes.set('nord', { id: 'nord', catalogVersion: '1.0.0' })
+    adapterA.skillRefs.set('ref:kettu:demo-skill', {
+      id: 'kettu:demo-skill',
+      name: 'demo-skill',
+      description: 'Demo skill',
+      source: 'kettu',
+      origin: 'kettu:demo-skill',
+      version: '1.0.0',
+      agents: 'all',
+      on: true,
+    })
+    adapterA.mcpServers.set('server:remote-http', {
+      id: 'remote-http',
+      name: 'remote-http',
+      title: 'Remote HTTP',
+      source: 'manual',
+      version: null,
+      on: true,
+      agents: 'all',
+      spec: {
+        type: 'http',
+        transport: 'streamable-http',
+        url: 'https://mcp.example.com/v1',
+        headers: [],
+      },
+    })
+    adapterA.workflows.set('daily-check', {
+      id: 'daily-check',
+      name: 'daily-check',
+      content: 'steps:\n  - lint\n',
+    })
+    adapterA.commandsRoles.set('command:review', {
+      id: 'review',
+      kind: 'command',
+      name: 'review',
+      content: '# Review',
+    })
+    adapterA.plugins.set('kettu:demo-plugin', {
+      id: 'p111111111111',
+      source: { kind: 'kettu', id: 'demo-plugin' },
+      development: false,
+      enabled: true,
+      installedAt: 1000,
+      updatedAt: 2000,
+      revision: null,
+      origin: 'kettu:demo-plugin',
+      contents: {
+        name: 'demo-plugin',
+        title: 'Demo Plugin',
+        description: '',
+        version: '1.0.0',
+        author: null,
+        homepage: null,
+        repository: null,
+        license: null,
+        titles: {},
+        descriptions: {},
+        kettu: null,
+        icon: null,
+        skills: [],
+        servers: [],
+        commands: [],
+        roles: [],
+        workflows: [],
+        themes: [],
+        templates: [],
+        script: null,
+        permissions: [],
+        events: [],
+        settings: [],
+        tools: [],
+        views: [],
+        mentions: [],
+        links: [],
+        hooks: false,
+        warnings: [],
+      },
+      kept: { skills: [], servers: [], workflows: [] },
+      previous: null,
+      held: null,
+      updateError: null,
+      values: {},
+      secretsSet: [],
+    })
+    adapterA.routines.set('routine:r-all-1', {
+      id: 'r-all-1',
+      name: 'Nightly Check',
+      prompt: 'Check status',
+      agentId: 'claude-code',
+      projectPath: null,
+      options: [],
+      trigger: { kind: 'schedule', schedule: { kind: 'cron', expression: '0 22 * * *' } },
+      scope: { level: 'read', web: false },
+      timeLimitMinutes: 30,
+      keptRunSessions: 25,
+      enabled: true,
+      createdAt: 100,
+      updatedAt: 200,
+      checkedThrough: 200,
+    })
+    // 新增 5 个同步域：memory / secrets / hosts-network / tasks-board / client-prefs（由 settings 自动派生）
+    adapterA.memories.set('global:pref-style', {
+      kind: 'memory',
+      layer: 'global',
+      id: 'pref-style',
+      title: 'Coding Style',
+      description: 'Prefer concise comments',
+      body: 'Always keep code clean.',
+      source: { agentId: null, sessionId: null },
+      updatedAt: 1000,
+    })
+    adapterA.secretsVault = {
+      providerKeys: { deepseek: 'sk-deepseek-test-key-000000000001' },
+      ownRelayKey: 'relay-access-key-0001',
+    }
+    adapterA.hostsNetwork = {
+      sshBookmarks: [
+        {
+          id: 'ssh-prod-1',
+          alias: 'prod-1',
+          host: '10.0.0.10',
+          port: 22,
+          username: 'ops',
+          groups: ['prod'],
+          tier: 'standard',
+          note: 'Primary host',
+          updatedAt: 2000,
+        },
+      ],
+      relayPrefs: {
+        relayRegions: ['sg', 'jp'],
+        ownRelayEnabled: false,
+        ownRelayUrl: null,
+        ownRelayPin: null,
+        allowUserForwards: true,
+        allowLanForwards: false,
+        inboxRequireConfirm: true,
+        inboxMinFreeBytes: 512 * 1024 * 1024,
+      },
+    }
+    adapterA.tasksBoard.set('project:kettu', {
+      kind: 'project_meta',
+      key: 'kettu',
+      name: 'Kettu',
+      folderName: 'kettu',
+      pinnedAt: 1700000000000,
+    })
+
+    const adapterB = new InMemoryHostAdapter()
+    const managerA = new ConfigSyncManager({
+      accountId: 'acc_all_domains',
+      deviceId: 'dev_a',
+      dataDir: dirA,
+      keyStore: new InMemorySyncKeyStore(),
+      backend: vault,
+      adapter: adapterA,
+      optionalDomains: { routines: true },
+      requireExecutableGate: false,
+      now: () => (clock += 100),
+    })
+    const managerB = new ConfigSyncManager({
+      accountId: 'acc_all_domains',
+      deviceId: 'dev_b',
+      dataDir: dirB,
+      keyStore: new InMemorySyncKeyStore(),
+      backend: vault,
+      adapter: adapterB,
+      optionalDomains: { routines: true },
+      requireExecutableGate: false,
+      now: () => (clock += 100),
+    })
+
+    const { recoveryCode } = await managerA.initializeNewKey()
+    await managerB.importRecoveryCode(recoveryCode)
+
+    // 1. 设备 A 首次推送：全部 CONFIG_SYNC_DOMAINS（13 域）均必须落入云端密文库且所有 wire itemId 合法
+    const pushA = await managerA.sync()
+    expect(pushA.status).toBe('ok')
+    expect(pushA.conflicts).toEqual([])
+    const pushedDomains = new Set<ConfigSyncDomain>()
+    for (const stored of vault.store.values()) {
+      expect(isValidSyncItemId(stored.itemId)).toBe(true)
+      pushedDomains.add(stored.domain)
+    }
+    for (const domain of CONFIG_SYNC_DOMAINS) {
+      expect(pushedDomains.has(domain), `missing pushed domain "${domain}"`).toBe(true)
+    }
+    expect(CONFIG_SYNC_COLLECTION_DOMAINS).toHaveLength(CONFIG_SYNC_DOMAINS.length - 1)
+    expect((await managerA.getObjectStats()).syncedDomainCount).toBe(CONFIG_SYNC_DOMAINS.length)
+
+    // 2. 设备 A 无改动幂等再同步（首轮推进游标不重写本地，再同步零拉取零推送零删除）
+    const resyncA = await managerA.sync()
+    expect(resyncA.status).toBe('ok')
+    expect(resyncA.pushed).toBe(0)
+    expect(resyncA.deleted).toBe(0)
+    expect(adapterA.appliedBatches).toEqual([])
+    const resyncA2 = await managerA.sync()
+    expect(resyncA2.status).toBe('ok')
+    expect(resyncA2.pulled).toBe(0)
+    expect(resyncA2.pushed).toBe(0)
+    expect(resyncA2.deleted).toBe(0)
+
+    // 3. 设备 B 冷启动拉取并验证全部 5 个新域及旧域完整对齐，随后幂等再同步零推送/零删除
+    const pullB = await managerB.sync()
+    expect(pullB.status).toBe('ok')
+    expect(adapterB.memories.get('global:pref-style')?.body).toBe('Always keep code clean.')
+    expect(adapterB.secretsVault?.providerKeys?.deepseek).toBe('sk-deepseek-test-key-000000000001')
+    expect(adapterB.secretsVault?.ownRelayKey).toBe('relay-access-key-0001')
+    expect(adapterB.hostsNetwork?.sshBookmarks?.map((s) => s.id)).toEqual(['ssh-prod-1'])
+    expect(adapterB.hostsNetwork?.relayPrefs?.relayRegions).toEqual(['sg', 'jp'])
+    expect(adapterB.tasksBoard.get('project:kettu')?.pinnedAt).toBe(1700000000000)
+    expect((adapterB.settings.appearance as Record<string, unknown>).theme).toBe('dark')
+    expect((await managerB.getObjectStats()).syncedDomainCount).toBe(CONFIG_SYNC_DOMAINS.length)
+
+    const resyncB = await managerB.sync()
+    expect(resyncB.status).toBe('ok')
+    expect(resyncB.pushed).toBe(0)
+    expect(resyncB.deleted).toBe(0)
+  })
+
+  it('5 个新增域端到端 CRUD、墓碑删除、冲突检测、unavailableScopes 防护及与 #4933/#4941 协同（#4912）', async () => {
+    const dirA = await makeTempDir('kettu-five-domains-a-')
+    const dirB = await makeTempDir('kettu-five-domains-b-')
+    const vault = new FakeSyncVaultServer('kettu-cloud', { strictItemIdValidation: true })
+    let clock = 1_700_400_000_000
+
+    // 使用 #4941 portableProjectKeyForLabel 生成含中文与空格的项目稳定键
+    const cnProjectKey = portableProjectKeyForLabel('我的项目 App')
+    const cnProjectMemId = `project:${cnProjectKey}:arch-decision`
+    const botMemId = 'bot:bot-arch:tone-rule'
+    const cnTaskId = `project:${cnProjectKey}`
+    const sshCred: SshCredentialSecret = { password: 'ssh-secret-password-v1' }
+
+    const adapterA = new InMemoryHostAdapter()
+    adapterA.settings = {
+      appearance: { theme: 'dark', zoom: 1.0 },
+      general: { language: 'zh-CN', sendKey: 'enter' },
+    }
+    adapterA.memories.set('global:pref-v1', {
+      kind: 'memory',
+      layer: 'global',
+      id: 'pref-v1',
+      title: 'Global Pref',
+      description: 'Global description',
+      body: 'Global body v1',
+      source: { agentId: null, sessionId: null },
+      updatedAt: 1000,
+    })
+    adapterA.memories.set(cnProjectMemId, {
+      kind: 'memory',
+      layer: 'project',
+      id: 'arch-decision',
+      projectKey: cnProjectKey,
+      projectName: '我的项目 App',
+      folderName: '我的项目 App',
+      title: '架构约定',
+      description: '中文目录项目记忆',
+      body: '优先复用单一真源。',
+      source: { agentId: 'claude-code', sessionId: null },
+      updatedAt: 1000,
+    })
+    adapterA.memories.set(botMemId, {
+      kind: 'memory',
+      layer: 'bot',
+      id: 'tone-rule',
+      botId: 'bot-arch',
+      title: 'Bot 语气',
+      description: '简明直接',
+      body: '先给结论再给细节。',
+      source: { agentId: null, sessionId: null },
+      updatedAt: 1000,
+    })
+    adapterA.secretsVault = {
+      providerKeys: { openai: 'sk-openai-test-key-000000000001' },
+      sshSecrets: { 'cred-prod': sshCred },
+      ownRelayKey: 'relay-key-v1',
+    }
+    adapterA.hostsNetwork = {
+      sshBookmarks: [
+        {
+          id: 'ssh-edge',
+          alias: 'edge',
+          host: '10.1.0.2',
+          port: 2222,
+          username: 'admin',
+          groups: ['edge'],
+          tier: 'standard',
+          note: 'v1',
+          updatedAt: 2000,
+        },
+      ],
+      relayPrefs: {
+        relayRegions: ['us'],
+        ownRelayEnabled: false,
+        ownRelayUrl: null,
+        ownRelayPin: null,
+        allowUserForwards: true,
+        allowLanForwards: false,
+        inboxRequireConfirm: true,
+        inboxMinFreeBytes: 100 * 1024 * 1024,
+      },
+    }
+    adapterA.tasksBoard.set(cnTaskId, {
+      kind: 'project_meta',
+      key: cnProjectKey,
+      name: '我的项目 App',
+      folderName: '我的项目 App',
+      pinnedAt: 1111,
+    })
+
+    const adapterB = new InMemoryHostAdapter()
+    const enabledFiveDomains: ConfigSyncDomain[] = [
+      'memory',
+      'secrets',
+      'hosts-network',
+      'tasks-board',
+      'client-prefs',
+    ]
+    const managerA = new ConfigSyncManager({
+      accountId: 'acc_five_domains',
+      deviceId: 'dev_a',
+      dataDir: dirA,
+      keyStore: new InMemorySyncKeyStore(),
+      backend: vault,
+      adapter: adapterA,
+      enabledDomains: enabledFiveDomains,
+      requireExecutableGate: false,
+      now: () => (clock += 100),
+    })
+    const managerB = new ConfigSyncManager({
+      accountId: 'acc_five_domains',
+      deviceId: 'dev_b',
+      dataDir: dirB,
+      keyStore: new InMemorySyncKeyStore(),
+      backend: vault,
+      adapter: adapterB,
+      enabledDomains: enabledFiveDomains,
+      requireExecutableGate: false,
+      now: () => (clock += 100),
+    })
+
+    const { recoveryCode } = await managerA.initializeNewKey()
+    await managerB.importRecoveryCode(recoveryCode)
+
+    // 1. 新增推送：全部 5 个域经 encodeSyncItemId 编码合法落库，B 机完整拉取还原
+    const pushA = await managerA.sync()
+    expect(pushA.status).toBe('ok')
+    expect(pushA.pushed).toBe(10) // 3 memory + 3 secrets + 2 hosts-network + 1 tasks-board + 1 client-prefs
+    for (const stored of vault.store.values()) {
+      expect(isValidSyncItemId(stored.itemId)).toBe(true)
+      expect(decodeSyncItemId(stored.itemId)).not.toBeNull()
+    }
+    expect(vault.store.has(`memory\0${encodeSyncItemId(cnProjectMemId)}`)).toBe(true)
+    expect(vault.store.has(`secrets\0${encodeSyncItemId('provider-key:openai')}`)).toBe(true)
+    expect(vault.store.has(`hosts-network\0${encodeSyncItemId('relay-prefs:default')}`)).toBe(true)
+    expect(vault.store.has(`tasks-board\0${encodeSyncItemId(cnTaskId)}`)).toBe(true)
+    expect(vault.store.has(`client-prefs\0${encodeSyncItemId('prefs:default')}`)).toBe(true)
+
+    const pullB = await managerB.sync()
+    expect(pullB.status).toBe('ok')
+    expect(adapterB.memories.get(cnProjectMemId)?.projectName).toBe('我的项目 App')
+    expect(adapterB.memories.get(botMemId)?.body).toBe('先给结论再给细节。')
+    expect(adapterB.secretsVault?.providerKeys?.openai).toBe('sk-openai-test-key-000000000001')
+    expect(adapterB.secretsVault?.sshSecrets?.['cred-prod']?.password).toBe(
+      'ssh-secret-password-v1',
+    )
+    expect(adapterB.secretsVault?.ownRelayKey).toBe('relay-key-v1')
+    expect(adapterB.hostsNetwork?.sshBookmarks?.[0]?.note).toBe('v1')
+    expect(adapterB.hostsNetwork?.relayPrefs?.relayRegions).toEqual(['us'])
+    expect(adapterB.tasksBoard.get(cnTaskId)?.name).toBe('我的项目 App')
+    expect((adapterB.settings.appearance as Record<string, unknown>).theme).toBe('dark')
+
+    // 2. 幂等再同步：无变更时双端均零推送零删除
+    expect((await managerA.sync()).pushed).toBe(0)
+    expect((await managerB.sync()).pushed).toBe(0)
+
+    // 3. 修改推送：5 个域全部原地修改 -> A 推送 -> B 收到全部更新
+    adapterA.memories.get('global:pref-v1')!.body = 'Global body v2'
+    adapterA.secretsVault!.providerKeys!.openai = 'sk-openai-test-key-000000000002'
+    adapterA.hostsNetwork!.relayPrefs!.relayRegions = ['sg', 'eu']
+    adapterA.tasksBoard.get(cnTaskId)!.pinnedAt = 2222
+    ;(adapterA.settings.appearance as Record<string, unknown>).theme = 'light'
+
+    const updateA = await managerA.sync()
+    expect(updateA.status).toBe('ok')
+    expect(updateA.pushed).toBe(5)
+
+    const updateB = await managerB.sync()
+    expect(updateB.status).toBe('ok')
+    expect(adapterB.memories.get('global:pref-v1')?.body).toBe('Global body v2')
+    expect(adapterB.secretsVault?.providerKeys?.openai).toBe('sk-openai-test-key-000000000002')
+    expect(adapterB.hostsNetwork?.relayPrefs?.relayRegions).toEqual(['sg', 'eu'])
+    expect(adapterB.tasksBoard.get(cnTaskId)?.pinnedAt).toBe(2222)
+    expect((adapterB.settings.appearance as Record<string, unknown>).theme).toBe('light')
+
+    // 4. 并发冲突检测：A/B 同时修改同一条 memory -> B 检出冲突且保留双副本，解决后收敛
+    adapterA.memories.get(botMemId)!.body = 'A 机修改版本'
+    adapterB.memories.get(botMemId)!.body = 'B 机修改版本'
+    expect((await managerA.sync()).pushed).toBe(1)
+    const conflictB = await managerB.sync()
+    expect(conflictB.status).toBe('ok')
+    expect(conflictB.conflicts).toHaveLength(1)
+    expect(conflictB.conflicts[0]?.domain).toBe('memory')
+    expect(conflictB.conflicts[0]?.itemId).toBe(botMemId)
+    await managerB.resolveConflict(conflictB.conflicts[0]!.id, 'remote')
+    expect(adapterB.memories.get(botMemId)?.body).toBe('A 机修改版本')
+    expect(await managerB.listConflicts()).toEqual([])
+
+    // 5. unavailableScopes 故障隔离：钥匙串或 agent-host 不可用时绝不误发删除墓碑
+    const savedMemories = new Map(adapterA.memories)
+    const savedTasks = new Map(adapterA.tasksBoard)
+    const savedSecrets = structuredClone(adapterA.secretsVault)
+    adapterA.memories.clear()
+    adapterA.tasksBoard.clear()
+    adapterA.secretsVault = { ownRelayKey: savedSecrets.ownRelayKey }
+    adapterA.unavailableScopes = ['memory', 'tasksBoard', 'secrets.marketKeys', 'secrets.ssh']
+    const protectedSync = await managerA.sync()
+    expect(protectedSync.status).toBe('ok')
+    expect(protectedSync.deleted).toBe(0)
+    expect(vault.store.get(`memory\0${encodeSyncItemId(cnProjectMemId)}`)?.deleted).toBe(false)
+    expect(vault.store.get(`secrets\0${encodeSyncItemId('provider-key:openai')}`)?.deleted).toBe(
+      false,
+    )
+    expect(vault.store.get(`secrets\0${encodeSyncItemId('ssh-secret:cred-prod')}`)?.deleted).toBe(
+      false,
+    )
+    expect(vault.store.get(`tasks-board\0${encodeSyncItemId(cnTaskId)}`)?.deleted).toBe(false)
+    // 恢复本地状态
+    adapterA.memories = savedMemories
+    adapterA.tasksBoard = savedTasks
+    adapterA.secretsVault = savedSecrets
+    adapterA.unavailableScopes = []
+
+    // 6. 墓碑删除同步：A 删除 memory（含中文项目记忆）、secrets（provider/ssh/ownRelayKey）、hosts-network SSH 书签与 tasks-board 条目 -> B 同步删除
+    adapterA.memories.delete('global:pref-v1')
+    adapterA.memories.delete(cnProjectMemId)
+    delete adapterA.secretsVault!.providerKeys!.openai
+    delete adapterA.secretsVault!.sshSecrets!['cred-prod']
+    adapterA.secretsVault!.ownRelayKey = null
+    adapterA.hostsNetwork!.sshBookmarks = []
+    adapterA.tasksBoard.delete(cnTaskId)
+
+    const delA = await managerA.sync()
+    expect(delA.status).toBe('ok')
+    expect(delA.deleted).toBe(7)
+    expect(vault.store.get(`memory\0${encodeSyncItemId('global:pref-v1')}`)?.deleted).toBe(true)
+    expect(vault.store.get(`memory\0${encodeSyncItemId(cnProjectMemId)}`)?.deleted).toBe(true)
+    expect(vault.store.get(`secrets\0${encodeSyncItemId('provider-key:openai')}`)?.deleted).toBe(
+      true,
+    )
+    expect(vault.store.get(`secrets\0${encodeSyncItemId('ssh-secret:cred-prod')}`)?.deleted).toBe(
+      true,
+    )
+    expect(vault.store.get(`secrets\0${encodeSyncItemId('service:own-relay-key')}`)?.deleted).toBe(
+      true,
+    )
+    expect(
+      vault.store.get(`hosts-network\0${encodeSyncItemId('ssh-bookmark:ssh-edge')}`)?.deleted,
+    ).toBe(true)
+    expect(vault.store.get(`tasks-board\0${encodeSyncItemId(cnTaskId)}`)?.deleted).toBe(true)
+
+    const delB = await managerB.sync()
+    expect(delB.status).toBe('ok')
+    expect(adapterB.memories.has('global:pref-v1')).toBe(false)
+    expect(adapterB.memories.has(cnProjectMemId)).toBe(false)
+    expect(adapterB.memories.has(botMemId)).toBe(true)
+    expect(adapterB.secretsVault?.providerKeys?.openai).toBeUndefined()
+    expect(adapterB.secretsVault?.sshSecrets?.['cred-prod']).toBeUndefined()
+    expect(adapterB.secretsVault?.ownRelayKey).toBeNull()
+    expect(adapterB.hostsNetwork?.sshBookmarks).toEqual([])
+    expect(adapterB.tasksBoard.has(cnTaskId)).toBe(false)
   })
 })

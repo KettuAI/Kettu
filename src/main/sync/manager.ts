@@ -4,7 +4,9 @@
 import { join } from 'node:path'
 import type { SyncUnavailableScope } from '@shared/config-sync-bridge'
 import {
+  CONFIG_SYNC_COLLECTION_DOMAINS,
   CONFIG_SYNC_DOMAINS,
+  CONFIG_SYNC_OPTIONAL_KEYS,
   CONFIG_SYNC_SCHEMA_VERSION,
   decodeSyncItemId,
   DEFAULT_SYNC_OPTIONAL_DOMAINS,
@@ -447,7 +449,7 @@ export class ConfigSyncManager {
       }
     }
     if (!newlyEnabled) {
-      for (const key of ['botPersonas', 'routines', 'sshBookmarks', 'modelProviders'] as const) {
+      for (const key of CONFIG_SYNC_OPTIONAL_KEYS) {
         if (optionalDomains[key] && !this.optionalDomains[key]) {
           newlyEnabled = true
           break
@@ -868,8 +870,7 @@ export class ConfigSyncManager {
           wireToLogical.set(itemKey(recDomain, entry.remoteItemId), recLogical)
         }
       }
-      for (const domain of CONFIG_SYNC_DOMAINS) {
-        if (domain === 'settings') continue
+      for (const domain of CONFIG_SYNC_COLLECTION_DOMAINS) {
         const localMap = exportedLocal[domain] as Record<string, unknown>
         for (const localLogical of Object.keys(localMap)) {
           const mapKey = itemKey(domain, encodeSyncItemId(localLogical))
@@ -1486,17 +1487,8 @@ export class ConfigSyncManager {
   private reconcileLocalCollections(exported: ExportedSyncItems, now: number): Set<string> {
     const dirtyKeys = new Set<string>()
     const unavailableScopes = new Set<SyncUnavailableScope>(exported.unavailableScopes ?? [])
-    const collectionDomains: Array<Exclude<ConfigSyncDomain, 'settings'>> = [
-      'themes',
-      'skills',
-      'mcp',
-      'workflows',
-      'commands-roles',
-      'plugins',
-      'optional',
-    ]
 
-    for (const domain of collectionDomains) {
+    for (const domain of CONFIG_SYNC_COLLECTION_DOMAINS) {
       if (!this.enabledDomains.has(domain)) continue
       const currentMap = exported[domain] as Record<string, unknown>
       const seenItemIds = new Set<string>()

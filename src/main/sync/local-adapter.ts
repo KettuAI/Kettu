@@ -8,6 +8,7 @@
 import { mkdir, readdir, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
+  CONFIG_SYNC_COLLECTION_DOMAINS,
   CONFIG_SYNC_DOMAINS,
   decodeSyncItemId,
   SYNC_HASHED_ITEM_ID_PREFIX,
@@ -479,6 +480,8 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       secret: import('@shared/ssh-vault').SshCredentialSecret
     }> = []
     const sshSecretsDeletes: string[] = []
+    let nextOwnRelay: { url: string; pin: string | null } | undefined = undefined
+    let desiredOwnRelayEnabled: boolean | undefined = undefined
     let nextOwnRelayKey: string | null | undefined = undefined
     let nextCloudflareToken: string | null | undefined = undefined
 
@@ -700,12 +703,13 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
             remotePatch.relayRegions = item.relayRegions ? [...item.relayRegions] : null
           }
           if (typeof item.ownRelayEnabled === 'boolean') {
-            remotePatch.ownRelayEnabled = item.ownRelayEnabled
+            desiredOwnRelayEnabled = item.ownRelayEnabled
           }
-          if (item.ownRelayUrl !== undefined) {
-            remotePatch.ownRelay = item.ownRelayUrl
-              ? { url: item.ownRelayUrl, pin: item.ownRelayPin ?? null }
-              : null
+          if (typeof item.ownRelayUrl === 'string' && item.ownRelayUrl.trim().length > 0) {
+            nextOwnRelay = {
+              url: item.ownRelayUrl.trim(),
+              pin: typeof item.ownRelayPin === 'string' ? item.ownRelayPin : null,
+            }
           }
           if (typeof item.allowUserForwards === 'boolean') {
             remotePatch.allowUserForwards = item.allowUserForwards
@@ -921,6 +925,24 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       }
     }
 
+    if (nextOwnRelay) {
+      try {
+        this.deps.settings.useOwnRelay(nextOwnRelay)
+      } catch (error: unknown) {
+        this.deps.log?.warn(`Failed to apply synced own-relay address: ${errorMessage(error)}`)
+      }
+    }
+    if (desiredOwnRelayEnabled !== undefined) {
+      const hasOwnRelay = this.deps.settings.get().remote.ownRelay !== null
+      if (!desiredOwnRelayEnabled || hasOwnRelay) {
+        const remotePatch: Record<string, unknown> = isRecord(settingsPatch.remote)
+          ? { ...settingsPatch.remote }
+          : {}
+        remotePatch.ownRelayEnabled = desiredOwnRelayEnabled
+        settingsPatch.remote = remotePatch
+      }
+    }
+
     if (Object.keys(settingsPatch).length > 0) {
       this.deps.settings.update(settingsPatch)
     }
@@ -1047,22 +1069,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       deletes: [],
     }
 
-    const collectionDomains = [
-      'themes',
-      'skills',
-      'mcp',
-      'workflows',
-      'commands-roles',
-      'plugins',
-      'optional',
-      'memory',
-      'secrets',
-      'hosts-network',
-      'tasks-board',
-      'client-prefs',
-    ] as const
-
-    for (const domain of collectionDomains) {
+    for (const domain of CONFIG_SYNC_COLLECTION_DOMAINS) {
       if (!restoreDomains.has(domain)) continue
       const targetMap = (snapshotState[domain] ?? {}) as Record<string, unknown>
       const currentMap = (currentExported[domain] ?? {}) as Record<string, unknown>

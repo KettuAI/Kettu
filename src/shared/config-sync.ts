@@ -22,6 +22,15 @@ export const CONFIG_SYNC_DOMAINS = [
 
 export type ConfigSyncDomain = (typeof CONFIG_SYNC_DOMAINS)[number]
 
+/** 除标量 `settings` 外的所有集合同步域类型。 */
+export type ConfigSyncCollectionDomain = Exclude<ConfigSyncDomain, 'settings'>
+
+/** 除标量 `settings` 外的全部集合同步域（由 `CONFIG_SYNC_DOMAINS` 单一真源动态派生）。 */
+export const CONFIG_SYNC_COLLECTION_DOMAINS: readonly ConfigSyncCollectionDomain[] =
+  CONFIG_SYNC_DOMAINS.filter(
+    (domain): domain is ConfigSyncCollectionDomain => domain !== 'settings',
+  )
+
 /** 当前配置同步条目的默认协议版本。 */
 export const CONFIG_SYNC_SCHEMA_VERSION = 1
 
