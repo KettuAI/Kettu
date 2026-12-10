@@ -1,24 +1,27 @@
 // Where a sheet's rows, columns and cells lie, so the grid draws only what is in view.
 
+import {
+  SHEET_ZOOM_DEFAULT,
+  buildScaledAxis,
+  scaleSheetSize,
+  sheetZoomMetrics,
+  type ScaledAxis,
+  type SheetZoomMetrics,
+} from '@shared/sheet-zoom'
 import type { SheetData } from './sheet-data'
 
 /** One axis of the grid: the sizes of its rows or columns, and where each starts. */
-export interface Axis {
-  count: number
-  /** The size of a row or column the sheet sets none for. */
-  fallback: number
-  /** Where each starts, `count + 1` long, when sizes vary; null when all are the fallback. */
-  offsets: Float64Array | null
-  total: number
-}
+export type Axis = ScaledAxis
 
-export function makeAxis(count: number, sizes: Float32Array | null, fallback: number): Axis {
-  if (!sizes) return { count, fallback, offsets: null, total: count * fallback }
-  const offsets = new Float64Array(count + 1)
-  for (let i = 0; i < count; i++) {
-    offsets[i + 1] = offsets[i]! + (i < sizes.length ? sizes[i]! : fallback)
-  }
-  return { count, fallback, offsets, total: offsets[count]! }
+export { scaleSheetSize, sheetZoomMetrics, type SheetZoomMetrics }
+
+export function makeAxis(
+  count: number,
+  sizes: Float32Array | null,
+  fallback: number,
+  zoom = SHEET_ZOOM_DEFAULT,
+): Axis {
+  return buildScaledAxis(count, sizes, fallback, zoom)
 }
 
 export function startOf(axis: Axis, index: number): number {

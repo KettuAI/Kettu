@@ -407,7 +407,11 @@ export function useKeyboardShortcuts(): void {
 
       // 14. 以下为固定内置的 Mod 组合快捷键（缩放、分屏 1-9、查找、关闭、历史、附件等）。
       if (!isMod(event) || event.altKey) return
-      const zoom = pageHandlesZoomKeys(platform, client) ? zoomStep(event.key) : null
+      const inSheetZoom =
+        closestMatch(event.target, '[data-sheet-zoom]') ||
+        closestMatch(document.activeElement, '[data-sheet-zoom]')
+      const zoom =
+        pageHandlesZoomKeys(platform, client) && !inSheetZoom ? zoomStep(event.key) : null
       if (zoom !== null) return run(event, () => zoomBy(zoom))
 
       if (inTerminal && !isMac) {
