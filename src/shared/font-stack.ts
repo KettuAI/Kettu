@@ -18,9 +18,11 @@ export function fontStack(family: string | undefined, fallback: string): string 
  * primary face nor an optional Chinese face is configured (preserving the theme stack unchanged).
  *
  * Ordering:
- * - Primary only: `"<primary>", var(--theme-<role>-face)` (identical to the single-font behavior).
- * - Primary + Chinese: `"<primary>", "<cjk>", var(--theme-<role>-face)` so Latin/digits use the
- *   primary face, CJK glyphs fall through to the Chinese face, and the theme stack fills the rest.
+ * - Primary only: `"<primary>", var(--user-<role>-fallback)` so when the user explicitly sets a
+ *   non-default primary font without a custom Chinese face, CJK glyphs fall back to the neutral
+ *   system Chinese stack instead of a theme's stylized stack (such as Paper's `source-serif-4`).
+ * - Primary + Chinese: `"<primary>", "<cjk>", var(--user-<role>-fallback)` so Latin/digits use the
+ *   primary face, CJK glyphs use the chosen Chinese face, and remaining glyphs fall back cleanly.
  * - Chinese only: `var(--theme-<role>-latin), "<cjk>", var(--theme-<role>-face)` so the theme's
  *   Latin face still draws ASCII/digits while the chosen Chinese face precedes `Platform Chinese`
  *   and `system-ui` (avoiding Chromium's `system-ui` cascade intercepting Chinese glyphs).
@@ -30,13 +32,12 @@ export function userFontStack(role: UserFontRole, fonts: UserFonts): string | nu
   const rawCjk = fonts[cjkFontKey(role)]
   const primary = rawPrimary && isFontFamilyName(rawPrimary) ? rawPrimary : undefined
   const cjk = rawCjk && isFontFamilyName(rawCjk) ? rawCjk : undefined
-  const themeFallback = `var(--theme-${role}-face)`
   if (!primary && !cjk) return null
   if (primary && cjk) {
-    return `${quoteFontFamily(primary)}, ${quoteFontFamily(cjk)}, ${themeFallback}`
+    return `${quoteFontFamily(primary)}, ${quoteFontFamily(cjk)}, var(--user-${role}-fallback)`
   }
   if (primary) {
-    return `${quoteFontFamily(primary)}, ${themeFallback}`
+    return `${quoteFontFamily(primary)}, var(--user-${role}-fallback)`
   }
-  return `var(--theme-${role}-latin), ${quoteFontFamily(cjk!)}, ${themeFallback}`
+  return `var(--theme-${role}-latin), ${quoteFontFamily(cjk!)}, var(--theme-${role}-face)`
 }
