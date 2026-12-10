@@ -2,8 +2,9 @@
 
 import { normalizeDeviceName } from '@shared/remote/device'
 import type { DiscoveryEnd, DiscoveryRequestEvent } from '@shared/remote/discovery'
-import type { ControlClient } from './control'
+import { callControl, ControlError, type ControlClient } from './control'
 import { deviceLine, type PairTerminal } from './pair'
+import { requestReport } from './report'
 
 const CLOSED_REASONS: Record<Exclude<DiscoveryEnd, 'added'>, string> = {
   rejected: 'turned down',
@@ -121,7 +122,11 @@ export function watchRequests(
       }
     }
 
-    const handleEvent = (event: DiscoveryRequestEvent, alreadyAdded = false): void => {
+    const handleEvent = (
+      event: DiscoveryRequestEvent,
+      alreadyAdded = false,
+      addedName?: string,
+    ): void => {
       if (settled) return
       if (event.request.state === 'closed') {
         closed.add(event.requestId)
@@ -141,10 +146,9 @@ export function watchRequests(
       }
       if (alreadyAdded) {
         seen.add(event.requestId)
-        approved.set(event.requestId, event.request.device.name)
-        terminal.write(
-          `Already approved ${event.request.device.name}; waiting for it to confirm the code…\n`,
-        )
+        const name = addedName ?? event.request.device.name
+        approved.set(event.requestId, name)
+        terminal.write(`Already approved ${name}; waiting for it to confirm the code…\n`)
         return
       }
       if (seen.has(event.requestId) || prompting) return
@@ -169,7 +173,7 @@ export function watchRequests(
       .then((pending) => {
         if (settled) return
         if (pending) {
-          handleEvent(pending.event, pending.added)
+          handleEvent(pending.event, pending.added, pending.addedName)
         } else {
           terminal.write(
             'Waiting for pairing requests from devices on your Kettu account… Press Ctrl-C to stop.\n',
@@ -178,4 +182,57 @@ export function watchRequests(
       })
       .catch(fail)
   })
+}
+
+export type RequestCommand =
+  { kind: 'requests' } | { kind: 'requests-add'; name: string | null } | { kind: 'requests-reject' }
+
+/**
+ * Runs one-shot `kettu requests`, `kettu requests add [<name>]`, or `kettu requests reject`.
+ * When the owner already approved the pending request, re-running `requests add <name>` updates
+ * the device name before the device confirms the verification code.
+ */
+export async function runRequestCommand(
+  socket: string,
+  command: RequestCommand,
+  write: (text: string) => void,
+  now: () => number = Date.now,
+): Promise<number> {
+  const pending = await callControl(socket, 'requests.get', undefined)
+  const request = pending?.event.request
+  if (command.kind === 'requests' || !pending || request?.state !== 'confirm') {
+    write(requestReport(pending, now()))
+    return command.kind === 'requests' ? 0 : 1
+  }
+  const add = command.kind === 'requests-add'
+  if (pending.added && (!add || command.name === null)) {
+    write(requestReport(pending, now()))
+    return 1
+  }
+  const name = add
+    ? command.name !== null
+      ? normalizeDeviceName(command.name)
+      : request.device.name
+    : ''
+  if (name === null) {
+    throw new ControlError('invalid_params', 'The name must not be empty')
+  }
+  const answer = await callControl(socket, 'requests.answer', {
+    requestId: pending.event.requestId,
+    add,
+    name,
+  })
+  if (answer === 'gone') {
+    throw new ControlError('not_found', 'The request was already answered, or it ended.')
+  }
+  write(
+    add
+      ? pending.added
+        ? `Updated name to ${name}; waiting for ${request.device.name} to confirm the code.\n`
+        : request.deviceConfirmed
+          ? `Adding ${name}.\n`
+          : `${name} is added once its user confirms the code.\n`
+      : `Turned down ${request.device.name}.\n`,
+  )
+  return 0
 }

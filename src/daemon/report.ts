@@ -166,7 +166,7 @@ export function devicesReport(devices: DeviceSummary[], now: number): string {
  * owner said add and only the device's confirmation is left.
  */
 export function requestReport(
-  pending: { event: DiscoveryRequestEvent; added: boolean } | null,
+  pending: { event: DiscoveryRequestEvent; added: boolean; addedName?: string } | null,
   now: number,
 ): string {
   const request = pending?.event.request
@@ -182,16 +182,17 @@ export function requestReport(
     .join(', ')
   const seconds = Math.max(0, Math.ceil((expiresAt - now) / 1000))
   const left = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`
+  const addedAs = pending.addedName ?? device.name
   return [
     `${device.name}${about ? ` (${about})` : ''} asks to be added to this computer.`,
     `Code: ${code.slice(0, 3)} ${code.slice(3)}`,
     pending.added
-      ? `Added, waiting for ${device.name} to confirm the code.`
+      ? `Added as ${addedAs}, waiting for ${device.name} to confirm the code.`
       : deviceConfirmed
         ? 'Its user confirmed the code.'
         : 'Its user has not confirmed the code yet.',
     pending.added
-      ? ''
+      ? 'You can still rename it before confirmation: kettu requests add <name>.'
       : `Answer within ${left}: kettu requests add [<name>], or kettu requests reject.`,
     device.known ? 'This device was added before.' : '',
   ]

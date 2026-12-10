@@ -1461,6 +1461,33 @@ describe('pairing with a device of the account', () => {
     expect(messages).toEqual([{ type: 'closing', reason: 'rejected' }])
     expect(t.devices.list()).toHaveLength(1)
   })
+
+  it('lets the same approver correct the device name before confirmation while still rejecting other approvers', async () => {
+    const t = await setup()
+    const laptopKey = await generateKeyPair()
+    const exchange = await deviceDiscovery(await t.discover(laptopKey))
+    if (!('code' in exchange)) throw new Error('The host refused the exchange')
+    const messages = heard(exchange.channel)
+    await exchange.channel.send(LAPTOP_HELLO)
+    await expect.poll(() => t.discoveryEvents.length).toBe(1)
+
+    expect(t.discovery.answer(1, true, 'Mistyped laptop')).toBe(true)
+    // Another device or a rejection after owner approval still does not override the first answer.
+    expect(t.discovery.answer(1, true, 'Other device name', 'Phone')).toBe(false)
+    expect(t.discovery.answer(1, false, '')).toBe(false)
+    // Re-running `kettu requests add <name>` from the host updates the pending name.
+    expect(t.discovery.answer(1, true, 'Corrected laptop')).toBe(true)
+
+    await exchange.channel.send({ type: 'pair-confirm' })
+    const id = await deviceId(laptopKey.publicKey)
+    await expect
+      .poll(() => messages[0])
+      .toMatchObject({
+        type: 'welcome',
+        device: { id, name: 'Corrected laptop' },
+      })
+    expect(t.devices.get(id)?.name).toBe('Corrected laptop')
+  })
 })
 
 describe('a device name', () => {
@@ -1488,6 +1515,37 @@ describe('a device name', () => {
     ])
     // A rename does not reach the agent host.
     expect(t.forwarded).toEqual([])
+  })
+
+  it('updates open and resumed sessions when an already-paired device is re-added under a new name', async () => {
+    const t = await setup()
+    const device = await t.connect(undefined, { protocol: { min: 1, max: PROTOCOL_VERSION } })
+    const { resume: token } = (await device.first) as { resume: string }
+
+    const readded = await t.server.addDevice(
+      {
+        publicKey: t.phone.publicKey,
+        name: 'Corrected phone',
+        kind: t.phone.kind,
+        platform: t.phone.platform,
+        model: t.phone.model,
+      },
+      'account',
+    )
+    expect(readded?.name).toBe('Corrected phone')
+    await expect.poll(() => device.notices).toEqual([{ type: 'renamed', name: 'Corrected phone' }])
+
+    // Dropping and resuming the session must carry the updated name, never the stale pre-readd name.
+    device.close()
+    const resumed = await t.connect(undefined, {
+      protocol: { min: 1, max: PROTOCOL_VERSION },
+      resume: { token, received: device.received() },
+    })
+    expect(await resumed.first).toMatchObject({
+      type: 'welcome',
+      resumed: { request: 0 },
+      device: { id: t.phone.id, name: 'Corrected phone' },
+    })
   })
 
   it('stays when the new one is empty once cleaned up', async () => {

@@ -11,6 +11,7 @@ import type { ComputerUseStatus } from '@shared/computer-use'
 import type { GitTools } from '@shared/git'
 import type { AppInfo, KettuApi } from '@shared/ipc'
 import type { Platform } from '@shared/platform'
+import { normalizeDeviceName } from '@shared/remote/device'
 import {
   hostSettingsPart,
   isHostAdminEvent,
@@ -225,6 +226,7 @@ interface OtherScope {
   scope: HostScope
   part: UseBoundStore<StoreApi<{ part: HostSettingsPart | null }>>
   remote: UseBoundStore<StoreApi<RemoteStore>>
+  remoteSync: { rev: number }
   usage: UseBoundStore<StoreApi<{ status: UsageStatus | null }>>
   info: UseBoundStore<StoreApi<{ info: HostInfo | null }>>
   diagnostics: UseBoundStore<StoreApi<DiagnosticsStore>>
@@ -406,8 +408,10 @@ export function hostScopeOpened(hostId: string): void {
 
 function adminEvent(other: OtherScope, event: HostAdminEvent): void {
   if (event.type === 'settings.changed') other.part.setState({ part: event.settings })
-  else if (event.type === 'remote.changed') other.remote.setState({ status: event.status })
-  else if (event.type === 'sharing.changed') {
+  else if (event.type === 'remote.changed') {
+    other.remoteSync.rev += 1
+    other.remote.setState({ status: event.status })
+  } else if (event.type === 'sharing.changed') {
     other.scope.sharing.useSharingStore.setState({ status: event.status })
   } else if (event.type === 'diagnostics.changed') {
     other.diagnostics.setState({ status: event.status })
@@ -455,7 +459,12 @@ async function load(other: OtherScope): Promise<void> {
       }
     }),
     scope.useAgentsStore.getState().refresh(),
-    admin('remote.status').then((status) => other.remote.setState({ status })),
+    (() => {
+      const remoteAt = other.remoteSync.rev
+      return admin('remote.status').then((status) => {
+        if (other.remoteSync.rev === remoteAt) other.remote.setState({ status })
+      })
+    })(),
     scope.request('usage.status', undefined).then((status) => other.usage.setState({ status })),
     scope.loadGitTools(),
   ]
@@ -525,6 +534,7 @@ function createScope(hostId: string): OtherScope {
   const request: HostRequest = (method, params) => hostAt(hostId, method, params)
   const part = create<{ part: HostSettingsPart | null }>()(() => ({ part: null }))
   const remote = create<RemoteStore>()(() => ({ status: null }))
+  const remoteSync = { rev: 0 }
   const usage = create<{ status: UsageStatus | null }>()(() => ({ status: null }))
   const info = create<{ info: HostInfo | null }>()(() => ({ info: null }))
   const diagnostics = create<DiagnosticsStore>()(() => ({ status: null }))
@@ -634,7 +644,49 @@ function createScope(hostId: string): OtherScope {
     offer: () => Promise.resolve(null),
     answerOffer: () => Promise.reject(new Error('Answered on the host itself')),
     onOffer: () => () => {},
-    renameDevice: (id, name) => admin('remote.renameDevice', { id, name }),
+    renameDevice: async (id, name) => {
+      const failed = await admin('remote.renameDevice', { id, name })
+      if (failed === null) {
+        const renamed = normalizeDeviceName(name)
+        const at = ++remoteSync.rev
+        if (renamed) {
+          const current = remote.getState().status
+          if (current) {
+            remote.setState({
+              status: {
+                ...current,
+                devices: current.devices.map((device) =>
+                  device.id === id ? { ...device, name: renamed } : device,
+                ),
+              },
+            })
+          }
+        }
+        void admin('remote.status')
+          .then((status) => {
+            if (remoteSync.rev !== at) return
+            // An older daemon may reply before its remote-host flushes devices.json; preserve the
+            // renamed value until remote.changed delivers the persisted state.
+            if (
+              renamed &&
+              !status.devices.some((device) => device.id === id && device.name === renamed)
+            ) {
+              remote.setState({
+                status: {
+                  ...status,
+                  devices: status.devices.map((device) =>
+                    device.id === id ? { ...device, name: renamed } : device,
+                  ),
+                },
+              })
+              return
+            }
+            remote.setState({ status })
+          })
+          .catch(() => {})
+      }
+      return failed
+    },
     removeDevice: (id) => admin('remote.removeDevice', { id }),
     activity: (id) => admin('remote.activity', { id }),
     reset: () => done(admin('remote.reset')),
@@ -797,7 +849,7 @@ function createScope(hostId: string): OtherScope {
     ),
     useMcpStore: createMcpStore(request),
   }
-  return { scope, part, remote, usage, info, diagnostics, adminListeners }
+  return { scope, part, remote, remoteSync, usage, info, diagnostics, adminListeners }
 }
 
 /** Which host Settings' host sections show; null for this computer. */

@@ -1141,7 +1141,8 @@ export type MainToRemoteHost =
   // The computer woke from sleep, maybe on another network: the direct addresses are read again
   // and the hosts not connected are tried at once.
   | { type: 'remote-host:resume' }
-  | { type: 'remote-host:rename-device'; id: string; name: string }
+  // Renames a paired device; answered by remote-host:device-renamed when requestId is given.
+  | { type: 'remote-host:rename-device'; requestId?: number; id: string; name: string }
   // Opens a pairing code for the asker `codeId` names, voiding any code still open; its progress
   // comes back as remote-host:pairing under the same id.
   | { type: 'remote-host:pair'; codeId: number }
@@ -1398,6 +1399,8 @@ export type RemoteHostToMain =
   | { type: 'remote-host:discovered'; requestId: number; result: DiscoveredHosts }
   // Whether the answer to remote-host:discovery-answer was the first and counted.
   | { type: 'remote-host:discovery-answer'; requestId: number; counted: boolean }
+  // Whether remote-host:rename-device persisted the new name (sent after the updated status).
+  | { type: 'remote-host:device-renamed'; requestId: number; renamed: boolean }
   // A device was added, by any path.
   | { type: 'remote-host:device-joined'; device: JoinedDevice; via: JoinedVia }
   // The answer to remote-host:add-reverse-host: this computer's device, or null when it could not.

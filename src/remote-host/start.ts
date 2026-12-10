@@ -1903,15 +1903,35 @@ export function startRemoteHost(
         })
         withRunning(() => client?.resume())
         break
-      case 'remote-host:rename-device':
-        if (typeof message.id === 'string') {
-          withServing(async ({ server: s }) => {
-            if (!(await s.renameDevice(message.id, message.name, 'owner'))) {
-              log('warn', 'A device to rename was not there or its name was not one')
-            }
-          })
+      case 'remote-host:rename-device': {
+        const { requestId, id, name } = message
+        const reply = (renamed: boolean): void => {
+          if (typeof requestId === 'number' && Number.isSafeInteger(requestId)) {
+            send({ type: 'remote-host:device-renamed', requestId, renamed })
+          }
         }
+        if (typeof id !== 'string') {
+          reply(false)
+          break
+        }
+        const started = withServing(
+          async ({ server: s }) => {
+            try {
+              const renamed = await s.renameDevice(id, name, 'owner')
+              if (!renamed) {
+                log('warn', 'A device to rename was not there or its name was not one')
+              }
+              reply(renamed !== null)
+            } catch (error) {
+              log('warn', `Could not rename device ${id}: ${(error as Error).message}`)
+              reply(false)
+            }
+          },
+          () => reply(false),
+        )
+        if (!started) reply(false)
         break
+      }
       case 'remote-host:pair':
         if (Number.isSafeInteger(message.codeId)) {
           withServing(({ server: s }) => s.options.pairing.open(message.codeId))
