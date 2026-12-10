@@ -2938,8 +2938,8 @@ export class SessionManager {
       optionsFingerprintSeen: (agentId, fingerprint) => {
         deps.options?.setConfigFingerprint(agentId, fingerprint)
       },
-      optionsSeen: (agentId, config, folder) => {
-        deps.options?.started(agentId, config, pathKey(folder, deps.platform))
+      optionsSeen: (agentId, config, folder, modelLevels) => {
+        deps.options?.started(agentId, config, pathKey(folder, deps.platform), modelLevels)
       },
       dropPrepared: (agentId) => this.dropPreparedFor(agentId),
       configChanged: (agentId) => this.configChanged(agentId),
@@ -15186,6 +15186,7 @@ export class SessionManager {
         agentId,
         own,
         pathKey(live.record.projectPath, this.deps.platform),
+        setup.modelLevels,
       ) ?? []
     if (own.length > 0)
       void this.deps.agents.noteOptionsObserved?.(agentId, live.record.projectPath)
@@ -15694,6 +15695,7 @@ export class SessionManager {
         agentId,
         own,
         pathKey(live.record.projectPath, this.deps.platform),
+        setup.modelLevels,
       ) ?? []
     if (own.length > 0)
       void this.deps.agents.noteOptionsObserved?.(agentId, live.record.projectPath)
@@ -16779,6 +16781,7 @@ export class SessionManager {
     const kept = useLoad ? await this.keptOrigins(live.id) : []
     this.attach(live, connection)
     let config: ConfigOption[]
+    let modelLevels: Record<string, ConfigOption | null> | undefined
     let resumed = false
     let renewed = false
     try {
@@ -16793,10 +16796,12 @@ export class SessionManager {
         }
         this.finishReplay(live, true, kept)
         config = setup.config
+        modelLevels = setup.modelLevels
         resumed = !takeover
       } else {
         const setup = await connection.resumeSession(acpSessionId, projectPath, attach)
         config = setup.config
+        modelLevels = setup.modelLevels
         resumed = !takeover
       }
       if (live.record.promptPrefixSnapshot?.acpSessionId !== acpSessionId) {
@@ -16820,7 +16825,9 @@ export class SessionManager {
           connection.unregister(acpSessionId, live.target)
           live.partial = false
           const freshAttach = await this.freshAttachForRenew(live, runtime, attach)
-          config = await this.renew(live, connection, freshAttach, runtime)
+          const renewedSetup = await this.renew(live, connection, freshAttach, runtime)
+          config = renewedSetup.config
+          modelLevels = renewedSetup.modelLevels
           this.attach(live, connection)
           renewed = true
         } catch (renewError) {
@@ -16849,7 +16856,7 @@ export class SessionManager {
       config = restored.config
       wanted = restored.wanted
     }
-    this.opened(live, config)
+    this.opened(live, config, modelLevels)
     if (useLoad && !renewed) {
       this.seedCache(live)
       await this.noteOutsideTail(live.record)
@@ -17987,6 +17994,7 @@ export class SessionManager {
             agentId,
             setup.config,
             pathKey(live.record.projectPath, this.deps.platform),
+            setup.modelLevels,
           )
           if (setup.config.length > 0) {
             void this.deps.agents.noteOptionsObserved?.(agentId, live.record.projectPath)
@@ -19017,6 +19025,7 @@ export class SessionManager {
     if (record.acpSessionId !== '') connection.reopen(record.acpSessionId)
     await this.refuseHeld(record.agentId, record.acpSessionId, record.configDir ?? null)
     let config: ConfigOption[]
+    let modelLevels: Record<string, ConfigOption | null> | undefined
     let version: string | undefined
     let resumed = false
     const afterCleanIdleRelease = this.cleanIdleReleased.delete(live.id)
@@ -19024,11 +19033,14 @@ export class SessionManager {
       // An agent taking the session over that never had it, or a carried fork awaiting its first turn.
       let attach = await this.attachOptions(live.id, record, runtime, { freshPrefix: true })
       if (resumeFullAccess) attach = { ...attach, fullAccess: true }
-      config = await this.renew(live, connection, attach, runtime, resolvedCwd)
+      const renewedSetup = await this.renew(live, connection, attach, runtime, resolvedCwd)
+      config = renewedSetup.config
+      modelLevels = renewedSetup.modelLevels
       this.deps.options?.started(
         record.agentId,
         config,
         pathKey(record.projectPath, this.deps.platform),
+        modelLevels,
       )
       if (config.length > 0) {
         void this.deps.agents.noteOptionsObserved?.(record.agentId, record.projectPath)
@@ -19044,6 +19056,7 @@ export class SessionManager {
           attach,
         )
         config = setup.config
+        modelLevels = setup.modelLevels
         version = setup.harnessVersion
         resumed = !takeover
         if (record.promptPrefixSnapshot?.acpSessionId !== record.acpSessionId) {
@@ -19060,12 +19073,15 @@ export class SessionManager {
           // The session it had is gone, so it starts over with the whole conversation.
           carry.fromTurn = 1
           const freshAttach = await this.freshAttachForRenew(live, runtime, attach)
-          config = await this.renew(live, connection, freshAttach, runtime, resolvedCwd)
+          const renewedSetup = await this.renew(live, connection, freshAttach, runtime, resolvedCwd)
+          config = renewedSetup.config
+          modelLevels = renewedSetup.modelLevels
           if (takeover) {
             this.deps.options?.started(
               record.agentId,
               config,
               pathKey(record.projectPath, this.deps.platform),
+              modelLevels,
             )
             if (config.length > 0) {
               void this.deps.agents.noteOptionsObserved?.(record.agentId, record.projectPath)
@@ -19077,7 +19093,9 @@ export class SessionManager {
           const unanswered = this.neverAnswered(live, error)
           if (!unanswered && options?.recoverMissingHistory === false) throw error
           const freshAttach = await this.freshAttachForRenew(live, runtime, attach)
-          config = await this.renew(live, connection, freshAttach, runtime, resolvedCwd)
+          const renewedSetup = await this.renew(live, connection, freshAttach, runtime, resolvedCwd)
+          config = renewedSetup.config
+          modelLevels = renewedSetup.modelLevels
           if (!unanswered) {
             // The agent no longer has this session's transcript in the same config folder (for
             // example, a turn hung and was stopped before Claude Code flushed its history). Renew
@@ -19099,7 +19117,9 @@ export class SessionManager {
       if (resumeFullAccess) attach = { ...attach, fullAccess: true }
       if (afterCleanIdleRelease) attach = { ...attach, afterCleanIdleRelease: true }
       try {
-        config = (await this.loadQuietly(live, connection, attach)).config
+        const loaded = await this.loadQuietly(live, connection, attach)
+        config = loaded.config
+        modelLevels = loaded.modelLevels
         resumed = !takeover
         if (record.promptPrefixSnapshot?.acpSessionId !== record.acpSessionId) {
           this.freezePromptPrefix(
@@ -19137,7 +19157,7 @@ export class SessionManager {
     this.attach(live, connection)
     this.attachedOn(live, version, resumed)
     this.checkRewind(live, connection)
-    this.opened(live, config)
+    this.opened(live, config, modelLevels)
     await this.takeOutside(live, connection)
     for (const child of this.descendants(live.id, 'subagent')) {
       const childLive = this.live.get(child.id)
@@ -19397,12 +19417,16 @@ export class SessionManager {
   }
 
   /** A loaded or resumed session's options, which New session also learns from. */
-  private opened(live: Live, config: ConfigOption[]): void {
+  private opened(
+    live: Live,
+    config: ConfigOption[],
+    modelLevels?: Record<string, ConfigOption | null>,
+  ): void {
     const { agentId } = live.record
     live.refreshedModels.clear()
     this.update(live, { config })
     if (live.saved) this.persist(live)
-    this.deps.options?.opened(agentId, config)
+    this.deps.options?.opened(agentId, config, modelLevels)
   }
 
   /** Attaches a closed session for something only its agent can do, such as a setting or a fork. */
@@ -19513,7 +19537,7 @@ export class SessionManager {
     attach: SessionOptions,
     runtime?: AgentRuntime | null,
     cwd?: string,
-  ): Promise<ConfigOption[]> {
+  ): Promise<{ config: ConfigOption[]; modelLevels?: Record<string, ConfigOption | null> }> {
     delete live.record.promptPrefixSnapshot
     const setup = await connection.newSession(cwd ?? (await this.cwdOf(live)), attach)
     live.record.acpSessionId = setup.sessionId
@@ -19523,7 +19547,10 @@ export class SessionManager {
     live.sessionDirty = true
     this.update(live, { acpSessionId: setup.sessionId })
     this.save(live)
-    return setup.config
+    return {
+      config: setup.config,
+      ...(setup.modelLevels ? { modelLevels: setup.modelLevels } : {}),
+    }
   }
 
   /** `session/load` with its replay going nowhere, since the thread is already here. */
@@ -19531,7 +19558,7 @@ export class SessionManager {
     live: Live,
     connection: AgentConnection,
     attach: SessionOptions,
-  ): Promise<{ config: ConfigOption[] }> {
+  ): Promise<{ config: ConfigOption[]; modelLevels?: Record<string, ConfigOption | null> }> {
     const { record } = live
     const scratch = threadFromSnapshot({ session: live.thread.session, entries: [], seq: 0 })
     let counter = 0

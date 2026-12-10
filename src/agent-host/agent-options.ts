@@ -174,32 +174,46 @@ export function resolveStartOption(
   return null
 }
 
-/** 根据最新会话配置同步更新每个模型的思考等级缓存与无思考等级列表。 */
+/** 根据最新会话配置（及可选按模型预上报的思考等级映射）同步更新每个模型的思考等级缓存与无思考等级列表。 */
 function updateModelLevels(
   levels: Record<string, ConfigOption>,
   noLevels: readonly string[] | undefined,
   config: readonly ConfigOption[],
+  modelLevels?: Readonly<Record<string, ConfigOption | null>>,
 ): { levels: Record<string, ConfigOption>; noLevels: string[] } {
-  const model = config.find((o) => o.category === 'model' && o.type === 'select')
-  if (!model || typeof model.value !== 'string') {
-    return { levels, noLevels: noLevels ? [...noLevels] : [] }
-  }
-  const level = config.find((o) => o.category === 'thought_level' && o.type === 'select')
   const nextLevels = { ...levels }
-  if (level) {
-    // 最近观测到的模型放至末尾，便于按最久未见顺序淘汰；同时从无思考等级列表中移除。
-    delete nextLevels[model.value]
-    nextLevels[model.value] = level
-    const keys = Object.keys(nextLevels)
-    for (const key of keys.slice(0, Math.max(0, keys.length - MAX_LEVELS))) delete nextLevels[key]
-    return {
-      levels: nextLevels,
-      noLevels: (noLevels ?? []).filter((m) => m !== model.value),
+  let nextNoLevels = noLevels ? [...noLevels] : []
+
+  if (modelLevels) {
+    for (const [modelValue, option] of Object.entries(modelLevels)) {
+      if (option) {
+        delete nextLevels[modelValue]
+        nextLevels[modelValue] = option
+        nextNoLevels = nextNoLevels.filter((m) => m !== modelValue)
+      } else {
+        delete nextLevels[modelValue]
+        nextNoLevels = [...nextNoLevels.filter((m) => m !== modelValue), modelValue]
+      }
     }
   }
-  // 当前模型明确不含思考等级：清理旧缓存并记录到 noLevels，防止回退展示默认模型的思考等级。
-  delete nextLevels[model.value]
-  const nextNoLevels = [...(noLevels ?? []).filter((m) => m !== model.value), model.value]
+
+  const model = config.find((o) => o.category === 'model' && o.type === 'select')
+  if (model && typeof model.value === 'string') {
+    const level = config.find((o) => o.category === 'thought_level' && o.type === 'select')
+    if (level) {
+      // 最近观测到的模型放至末尾，便于按最久未见顺序淘汰；同时从无思考等级列表中移除。
+      delete nextLevels[model.value]
+      nextLevels[model.value] = level
+      nextNoLevels = nextNoLevels.filter((m) => m !== model.value)
+    } else {
+      // 当前模型明确不含思考等级：清理旧缓存并记录到 noLevels，防止回退展示默认模型的思考等级。
+      delete nextLevels[model.value]
+      nextNoLevels = [...nextNoLevels.filter((m) => m !== model.value), model.value]
+    }
+  }
+
+  const keys = Object.keys(nextLevels)
+  for (const key of keys.slice(0, Math.max(0, keys.length - MAX_LEVELS))) delete nextLevels[key]
   return {
     levels: nextLevels,
     noLevels: nextNoLevels.slice(Math.max(0, nextNoLevels.length - MAX_LEVELS)),
@@ -210,8 +224,9 @@ function updateModelLevels(
 function withModelLevels<T extends Pick<AgentOptions, 'levels' | 'noLevels'>>(
   entry: T,
   config: readonly ConfigOption[],
+  modelLevels?: Readonly<Record<string, ConfigOption | null>>,
 ): T {
-  const { levels, noLevels } = updateModelLevels(entry.levels, entry.noLevels, config)
+  const { levels, noLevels } = updateModelLevels(entry.levels, entry.noLevels, config, modelLevels)
   const next = { ...entry, levels }
   if (noLevels.length > 0) next.noLevels = noLevels
   else delete next.noLevels
@@ -277,7 +292,12 @@ export class AgentOptionsStore {
    * it was last seen there is dropped and returned: the change outside Kettu came after the
    * user's choice, so it wins.
    */
-  started(agentId: AgentId, config: readonly ConfigOption[], folderKey?: string): ReplacedValue[] {
+  started(
+    agentId: AgentId,
+    config: readonly ConfigOption[],
+    folderKey?: string,
+    modelLevels?: Readonly<Record<string, ConfigOption | null>>,
+  ): ReplacedValue[] {
     if (config.length === 0) return []
     const current = this.byAgent.get(agentId)
     const remembered = { ...current?.remembered }
@@ -309,6 +329,7 @@ export class AgentOptionsStore {
           observedAt: this.now(),
         },
         config,
+        modelLevels,
       ),
     )
     return replaced
@@ -325,7 +346,11 @@ export class AgentOptionsStore {
    * reports the agent's defaults; a mode and the other options are left out until a real new
    * session reports the agent's own mode list. They also add the model's levels.
    */
-  opened(agentId: AgentId, config: readonly ConfigOption[]): void {
+  opened(
+    agentId: AgentId,
+    config: readonly ConfigOption[],
+    modelLevels?: Readonly<Record<string, ConfigOption | null>>,
+  ): void {
     const current = this.byAgent.get(agentId)
     if (current) {
       // The models it lists are what the agent offers now; the values stay its own.
@@ -337,6 +362,7 @@ export class AgentOptionsStore {
             observedAt: this.now(),
           },
           config,
+          modelLevels,
         ),
       )
       return
@@ -354,6 +380,7 @@ export class AgentOptionsStore {
           provisional: true,
         },
         config,
+        modelLevels,
       ),
     )
   }

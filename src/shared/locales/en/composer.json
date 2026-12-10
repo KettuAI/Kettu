@@ -61,6 +61,8 @@
     "cancelModeSwitch": "Cancel",
     "selected": "{{label}} selected",
     "effortHint": "Higher thinks longer, uses more of your plan · {{shortcut}}",
+    "effortUnsupported": "Not supported by this model",
+    "effortUnsupportedHint": "This model does not support adjustable effort levels.",
     "modelSettings": "Model settings",
     "speed": "Speed",
     "quality": "Quality",

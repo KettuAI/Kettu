@@ -61,6 +61,8 @@
     "cancelModeSwitch": "取消",
     "selected": "已选择 {{label}}",
     "effortHint": "强度越高，思考越久，消耗的套餐额度也越多 · {{shortcut}}",
+    "effortUnsupported": "当前模型不支持",
+    "effortUnsupportedHint": "当前模型不支持调整思考强度。",
     "modelSettings": "模型设置",
     "speed": "速度",
     "quality": "质量",

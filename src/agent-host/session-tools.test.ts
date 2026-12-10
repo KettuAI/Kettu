@@ -1236,6 +1236,56 @@ describe('list_agents models', () => {
     expect(agents[0]!.models).toHaveLength(2)
   })
 
+  it('exposes effort levels for Claude aliases even when cached levels only recorded default', async () => {
+    const claudeCached: AgentOptions = {
+      agentId: 'claude-code',
+      config: [
+        {
+          id: 'model',
+          name: 'Model',
+          category: 'model',
+          type: 'select',
+          value: 'default',
+          choices: [
+            {
+              value: 'default',
+              name: 'Default (recommended)',
+              modelId: 'claude-opus-5-5',
+              shownAs: 'opus',
+            },
+            { value: 'opus', name: 'Opus 5.5', modelId: 'claude-opus-5-5' },
+            { value: 'sonnet', name: 'Sonnet 5.5', modelId: 'claude-sonnet-5-5' },
+            { value: 'haiku', name: 'Haiku 5.5', modelId: 'claude-haiku-5-5' },
+            { value: 'claude-haiku-4-5', name: 'Haiku 4.5', modelId: 'claude-haiku-4-5' },
+          ],
+        },
+        select('effort', 'thought_level', 'medium', ['low', 'medium', 'high']),
+      ],
+      levels: {
+        default: select('effort', 'thought_level', 'medium', ['low', 'medium', 'high']),
+      },
+      remembered: {},
+      observedAt: 0,
+    }
+    const { tools: t } = starting({
+      agent: { id: 'claude-code', name: 'Claude Code' },
+      cached: claudeCached,
+    })
+    const out = await t.call(caller, 'list_agents', { agent: 'claude-code' })
+    const agents = (out.structuredContent as { agents: unknown[] }).agents
+    expect(agents[0]).toMatchObject({
+      models: [
+        { id: 'default', efforts: ['low', 'medium', 'high'] },
+        // `opus` inherits `default`'s observed levels via `shownAs` rather than widening past SDK cap.
+        { id: 'opus', efforts: ['low', 'medium', 'high'] },
+        { id: 'sonnet', efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
+        { id: 'haiku', efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
+        { id: 'claude-haiku-4-5', efforts: [] },
+      ],
+      efforts: null,
+    })
+  })
+
   it('refuses an agent that cannot be started here', async () => {
     const { tools: t } = starting()
     const out = await t.call(caller, 'list_agents', { agent: 'gemini' })
