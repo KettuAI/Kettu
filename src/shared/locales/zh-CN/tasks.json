@@ -183,7 +183,7 @@
     "notYet": "已固定，但 {{agent}} 现在还接不了这一步。",
     "host": "主机",
     "thisComputer": "这台电脑",
-    "customModelPlaceholder": "或手填自定义模型 ID（如 xingchiapi/gpt-6.1-sol）…",
+    "customModelPlaceholder": "或手填自定义模型 ID…",
     "saveCustom": "保存到常用自定义模型"
   },
   "flow": {
