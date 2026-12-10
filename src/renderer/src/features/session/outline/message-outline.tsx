@@ -74,9 +74,16 @@ const LONGEST = OPEN_LENGTHS[0]!
 // While a find is open, at rest: a dash by how many matches its turns hold, one, two or more.
 const FOUND_LENGTHS = [10, 14, 20]
 const QUIET_LENGTH = 5
+// Compact dash lengths when outer gutter room is tight so the docked rail stays clear of prose.
+const COMPACT_REST_LENGTH = 6
+const COMPACT_READING_LENGTH = 11
+const COMPACT_OPEN_LENGTHS = [15, 11, 9]
+const COMPACT_OPEN_LENGTH = 7
+const COMPACT_FOUND_LENGTHS = [7, 10, 14]
+const COMPACT_QUIET_LENGTH = 4
 // The keyboard's focus ring reaches this far around the rail at rest.
 const KEYS_INSET = 6
-// The card keeps this far inside the thread's top edge, and its left edge when the rail is hidden.
+// The card keeps this far inside the thread's top edge, and its left edge if the rail is unmounted.
 const CARD_INSET = 8
 const CARD_GAP = 4
 
@@ -85,16 +92,24 @@ function dashLength(
   distance: number | null,
   reading: boolean,
   hits: number | null,
+  compact: boolean,
 ): number {
+  const rest = compact ? COMPACT_REST_LENGTH : REST_LENGTH
+  const readingLength = compact ? COMPACT_READING_LENGTH : READING_LENGTH
+  const openLengths = compact ? COMPACT_OPEN_LENGTHS : OPEN_LENGTHS
+  const openLength = compact ? COMPACT_OPEN_LENGTH : OPEN_LENGTH
+  const foundLengths = compact ? COMPACT_FOUND_LENGTHS : FOUND_LENGTHS
+  const quietLength = compact ? COMPACT_QUIET_LENGTH : QUIET_LENGTH
+
   if (!open && hits !== null) {
-    return hits === 0 ? QUIET_LENGTH : FOUND_LENGTHS[Math.min(hits, FOUND_LENGTHS.length) - 1]!
+    return hits === 0 ? quietLength : foundLengths[Math.min(hits, foundLengths.length) - 1]!
   }
   const length = !open
-    ? REST_LENGTH
+    ? rest
     : distance === null
-      ? OPEN_LENGTH
-      : (OPEN_LENGTHS[distance] ?? OPEN_LENGTH)
-  return reading ? Math.max(length, READING_LENGTH) : length
+      ? openLength
+      : (openLengths[distance] ?? openLength)
+  return reading ? Math.max(length, readingLength) : length
 }
 
 /** Where the list opens: anchored to the rail, shifted by `offset` and scrolled to `scroll`. */
@@ -165,8 +180,9 @@ interface PromptMenuState {
 /**
  * The message outline: a rail of dashes at the thread's left edge, one per user message with the
  * reading position marked. It spreads when the pointer comes onto it and opens the list of them
- * beside the pointed dash; a click on a dash or a row jumps there. Mod+Shift+J and the keyboard
- * open the list as a card with a filter field, which also opens when the rail has no room.
+ * beside the pointed dash; a click on a dash or a row jumps there. At narrow widths it docks in
+ * compact mode along the left edge instead of hiding. Mod+Shift+J and the keyboard open the list
+ * as a card with a filter field.
  */
 export const MessageOutline = memo(function MessageOutline({
   sessionId,
@@ -184,7 +200,7 @@ export const MessageOutline = memo(function MessageOutline({
 }) {
   const { t } = useTranslation('session')
   const { rows, opened } = useOutline(sessionId)
-  const { height, room } = useRailBox(viewport, content)
+  const { height, density } = useRailBox(viewport, content)
   const { jumpTo, waiting } = useJumpToMessage(sessionId, viewport, content, jumps)
   const focused = usePaneFocused()
 
@@ -446,7 +462,8 @@ export const MessageOutline = memo(function MessageOutline({
     closeList()
   }
 
-  const visible = rows.length >= 2 && room && height > 0
+  const visible = rows.length >= 2 && height > 0
+  const compact = density === 'compact'
   const maxList = Math.round(height * 0.6)
 
   function closeCard(): void {
@@ -455,8 +472,8 @@ export const MessageOutline = memo(function MessageOutline({
     setCardAt(null)
     onCard.current = false
   }
-  // Beside the rail and centered on it at its full height, or inside the thread's top left
-  // corner when the rail has no room.
+  // Beside the rail and centered on it at its full height, or inside the thread's top left corner
+  // if the rail is not mounted yet.
   const placeCard = (): CardAnchor => {
     const view = viewport.current?.getBoundingClientRect()
     const top = (view?.top ?? 0) + CARD_INSET
@@ -776,6 +793,7 @@ export const MessageOutline = memo(function MessageOutline({
         <div
           ref={rail}
           data-open={spread || undefined}
+          data-compact={compact || undefined}
           className="ks-outline absolute top-1/2 left-0 z-10"
           onPointerEnter={onPointerEnter}
           onPointerMove={onPointerMove}
@@ -803,7 +821,7 @@ export const MessageOutline = memo(function MessageOutline({
                 <span
                   className="ks-outline__dash"
                   style={{
-                    transform: `scaleX(${dashLength(spread, distance, i === readingDash, hits) / LONGEST})`,
+                    transform: `scaleX(${dashLength(spread, distance, i === readingDash, hits, compact) / LONGEST})`,
                   }}
                 />
               </span>
@@ -847,7 +865,7 @@ export const MessageOutline = memo(function MessageOutline({
             sideOffset={4}
             collisionPadding={LIST_EDGE_INSET}
             collisionAvoidance={LIST_COLLISION}
-            className="relative w-70 overflow-y-auto p-1.25"
+            className="relative w-70 max-w-(--available-width) overflow-y-auto p-1.25"
             style={{ maxHeight: maxList }}
             onPointerEnter={() => {
               onList.current = true

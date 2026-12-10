@@ -1,20 +1,35 @@
 // The rail's geometry and the reading position, apart from React so they can be tested.
 
-// .ks-outline spans 0..36px from the viewport's left edge (hovered dashes reach 34px), and
-// .ks-width-grip[data-side='left'] sits at column.left + 16px with a 14px hit zone (9..23px).
+// .ks-outline spans 0..36px from the viewport's left edge in full mode (hovered dashes reach
+// 34px), and 0..22px in compact mode (hovered dashes reach 20px). .ks-width-grip[data-side='left']
+// sits at column.left + 16px with a 14px hit zone (9..23px).
 export const RAIL_WIDTH_PX = 36
+export const COMPACT_RAIL_WIDTH_PX = 22
 export const RAIL_CLEARANCE_PX = 4
 export const ROOM_PX = RAIL_WIDTH_PX + RAIL_CLEARANCE_PX
+export const COMPACT_ROOM_PX = COMPACT_RAIL_WIDTH_PX + RAIL_CLEARANCE_PX
 export const LEFT_GRIP_INSET_PX = 9
 
+export type RailDensity = 'full' | 'compact'
+
 /**
- * Whether the space left of the thread column fits the outline rail without crowding or
- * overlapping either the column's text or the left width grip's hit zone.
+ * Whether the space left of the thread column fits the full outline rail alongside the left width
+ * grip without crowding either the column's text or the grip's hit zone. When false, the outline
+ * rail docks in compact mode at the viewport's left edge and the left width grip yields to it.
  */
 export function hasRailRoom(columnLeft: number, inset: number): boolean {
   const safeInset = Number.isFinite(inset) ? Math.max(0, inset) : 0
   const nearest = columnLeft + Math.min(safeInset, LEFT_GRIP_INSET_PX)
   return nearest >= ROOM_PX
+}
+
+/**
+ * Picks the outline rail's density for the measured left gutter: full when the outer margin fits
+ * both the standard rail and the left width grip, and compact when the stage narrows so the rail
+ * stays docked at the left edge instead of disappearing.
+ */
+export function railDensity(columnLeft: number, inset: number): RailDensity {
+  return hasRailRoom(columnLeft, inset) ? 'full' : 'compact'
 }
 
 const DASH_HEIGHT = 2
