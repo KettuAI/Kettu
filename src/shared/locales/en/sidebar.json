@@ -637,8 +637,7 @@
     "separator": " · ",
     "botLabel": "Bot",
     "emptyTitle": "No active sessions",
-    "emptyBody": "Active, interrupted, waiting, or recently completed unread sessions across projects and Bots appear here.",
-    "backToProjects": "Back to projects"
+    "emptyBody": "Active, interrupted, waiting, or recently completed unread sessions across projects and Bots appear here."
   },
   "hosts": {
     "all": "All hosts",
