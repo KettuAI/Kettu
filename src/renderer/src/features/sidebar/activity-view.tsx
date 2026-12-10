@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { AnimatePresence } from 'motion/react'
 import { useTranslation } from 'react-i18next'
+import { formatActivityWorkflowSummary, summarizeActivityWorkflow } from '@shared/activity-workflow'
 import type { SessionSummary } from '@shared/agent-host'
 import { botChatOfSession } from '@shared/bots'
 import type { TaskSummary } from '@shared/workflow'
@@ -17,6 +18,7 @@ import {
   dismissInterruptedSessions,
   markSessionsRead,
   resumeInterruptedSession,
+  useSessionsStore,
 } from '@renderer/stores/sessions'
 import { setSidebarView, useViewStore } from '@renderer/stores/view'
 import {
@@ -325,8 +327,23 @@ function ActivityTaskItem({
 }) {
   const { t } = useTranslation('sidebar')
   const hostName = useHostLabel(item.hostId)
+  const byId = useSessionsStore((s) => s.byId)
+  const workflowSummary = useMemo(
+    () => summarizeActivityWorkflow(item.task, item.stepSessions, byId),
+    [byId, item.stepSessions, item.task],
+  )
+  const progressText = formatActivityWorkflowSummary(workflowSummary, item.task.status, {
+    needsApproval: t('activity.workflowNeedsApproval'),
+    needsApprovalStep: (step, completed, total) =>
+      t('activity.workflowNeedsApprovalStep', { step, completed, total }),
+    needsApprovalProgress: (completed, total) =>
+      t('activity.workflowNeedsApprovalProgress', { completed, total }),
+    progress: (completed, total) => t('activity.workflowProgress', { completed, total }),
+    completed: (completed, total) => t('activity.workflowCompleted', { completed, total }),
+  })
   const context = activityContextText(item, {
     noProjectLabel: t('project.noProject'),
+    progressText,
     hostName,
     showHost,
     separator: t('activity.separator'),
@@ -343,6 +360,7 @@ function ActivityTaskItem({
       context={context}
       footer={footer}
       onOpen={onOpen}
+      flat
     />
   )
 }
