@@ -175,6 +175,10 @@ export interface HostSyncMemoryEntry {
   layer: 'global' | 'project' | 'bot'
   id: string
   projectKey?: string | null
+  /** 项目层记忆对应的原始项目名（不含本机绝对路径），供跨机精确匹配。 */
+  projectName?: string | null
+  /** 项目层记忆对应的原始目录基名（不含本机绝对路径），供跨机精确匹配。 */
+  folderName?: string | null
   botId?: string | null
   title: string
   description: string
@@ -188,6 +192,8 @@ export interface HostSyncProjectMetaItem {
   kind: 'project_meta'
   key: string
   name: string
+  /** 原始目录基名（不含本机绝对路径），供跨机精确匹配与还原。 */
+  folderName?: string | null
   icon?: ProjectIcon | null
   scripts?: ProjectScript[]
   pinnedAt?: number | null
