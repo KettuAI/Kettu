@@ -70,6 +70,7 @@ function listed(projectPath: string, path: string): boolean {
     files.folders.includes(path) ||
     files.ignored.includes(path) ||
     files.ignoredFolders.includes(path) ||
+    files.externalSymlinks.includes(path) ||
     files.paths.some((listedPath) => listedPath.startsWith(prefix))
   )
 }
