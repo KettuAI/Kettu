@@ -14168,7 +14168,7 @@ export class SessionManager {
     const decision = checkAutoArchivePolicy({
       origin: record.origin,
       parentId: record.parentId ?? null,
-      startedBy: record.startedBy ?? record.remoteStartedBy ?? null,
+      startedBy: record.startedBy ?? record.remoteStartedBy?.sessionId ?? null,
       inView,
       settings: this.autoArchiveSettings(),
     })
