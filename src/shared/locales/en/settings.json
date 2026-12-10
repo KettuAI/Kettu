@@ -1001,6 +1001,15 @@
       "connectedSummary": "Connected to {{browser}} ({{version}}) · port {{port}}",
       "readySummary": "Found DevToolsActivePort on port {{port}} · click Test connection to authorize",
       "notReadySummary": "No active DevToolsActivePort found. Open Chrome 144+ and enable remote debugging above.",
+      "errors": {
+        "notConnected": "External Chrome is not connected. Open Chrome 144+ and enable remote debugging at chrome://inspect/#remote-debugging.",
+        "authTimeout": "Timed out waiting for Chrome remote debugging authorization. Click Allow in Chrome and try again.",
+        "connectionClosed": "Chrome closed or rejected the remote debugging connection. Click Test connection again and choose Allow in Chrome.",
+        "connectFailed": "Could not connect to Chrome’s remote debugging port. Make sure Chrome 144+ is open with remote debugging enabled, then try again.",
+        "timeout": "Chrome remote debugging timed out before responding. Make sure Chrome is running and try again.",
+        "protocolError": "Chrome remote debugging handshake failed. Confirm you are using Chrome 144+ and re-enable remote debugging.",
+        "unknown": "Could not connect to Chrome: {{detail}}"
+      },
       "extensionComingSoon": "The Kettu Chrome/Edge extension (Native Messaging + orange Kettu tab groups) is coming soon. Use Chrome direct above today.",
       "detectedBrowsers": "Detected Chromium browsers",
       "portReady": "Remote debugging on",

@@ -837,6 +837,16 @@ export class ExternalBrowserManager {
       this.discoverPort(),
     ])
     const autoConnected = this.client?.isConnected() ?? false
+    // Clear stale direct-connection errors when a fresh port probe contradicts them.
+    if (
+      !autoConnected &&
+      this.lastError !== null &&
+      ((discovered !== null && this.lastError === EXTERNAL_UNAVAILABLE) ||
+        (discovered === null && this.lastError !== EXTERNAL_UNAVAILABLE))
+    ) {
+      this.lastError = null
+      this.emitAllSessions()
+    }
     const defaultId = this.extensionServer.getDefaultInstanceId()
     const extensionInstances: ExternalExtensionInstance[] = this.extensionServer
       .listConnections()

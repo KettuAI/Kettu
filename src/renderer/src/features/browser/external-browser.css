@@ -101,8 +101,9 @@
 }
 
 .k-ext-banner__text {
-  display: inline-flex;
-  align-items: center;
+  display: flex;
+  flex: 1;
+  align-items: flex-start;
   gap: 8px;
   min-width: 0;
 }
@@ -658,7 +659,7 @@
 
 .k-ext-card-note {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 8px;
   padding: 10px 16px;
   background: var(--bg-sidebar);

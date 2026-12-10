@@ -16,8 +16,10 @@ import {
   browserExtensionDownloadUrl,
   canonicalBrowserUrl,
   canonicalExternalBrowserName,
+  classifyExternalChromeError,
   desktopViewportFor,
   DRAFT_BROWSER_PREFIX,
+  EXTERNAL_CHROME_ERROR_CODES,
   extensionInstanceMatchesBrowser,
   filterRemainingInstalledBrowsers,
   fitPageViewport,
@@ -757,6 +759,59 @@ describe('isAgentOwnedBrowserTab 与页面尺寸禁用态文案 (#4708)', () => 
       expect(locale.sideList.empty.noSession.body.trim().length).toBeGreaterThan(0)
       expect(locale.sideList.empty.noProject.title.trim().length).toBeGreaterThan(0)
       expect(locale.sideList.empty.noProject.body.trim().length).toBeGreaterThan(0)
+    }
+  })
+})
+
+describe('classifyExternalChromeError (#4212)', () => {
+  it('classifies common Chrome direct-connection errors into stable locale keys', () => {
+    expect(
+      classifyExternalChromeError(
+        'External Chrome is not connected. Open Chrome 144+, enable remote debugging at chrome://inspect/#remote-debugging, or switch this session back to Kettu built-in browser.',
+      ),
+    ).toBe('notConnected')
+    expect(classifyExternalChromeError('External Chrome is not connected.')).toBe('notConnected')
+    expect(
+      classifyExternalChromeError(
+        'Timed out waiting for Chrome remote debugging authorization. Click Allow in Chrome and try again.',
+      ),
+    ).toBe('authTimeout')
+    expect(
+      classifyExternalChromeError('Chrome closed the remote debugging connection (code 1006).'),
+    ).toBe('connectionClosed')
+    expect(classifyExternalChromeError('External Chrome connection closed: closed (1006)')).toBe(
+      'connectionClosed',
+    )
+    expect(
+      classifyExternalChromeError(
+        'Could not connect to Chrome remote debugging: Unexpected server response: 403',
+      ),
+    ).toBe('connectionClosed')
+    expect(
+      classifyExternalChromeError(
+        'Could not connect to Chrome remote debugging: connect ECONNREFUSED 127.0.0.1:9222',
+      ),
+    ).toBe('connectFailed')
+    expect(
+      classifyExternalChromeError('CDP command Browser.getVersion timed out after 20000 ms.'),
+    ).toBe('timeout')
+    expect(classifyExternalChromeError('CDP error -32601')).toBe('protocolError')
+    expect(classifyExternalChromeError('Unexpected custom failure')).toBeNull()
+    expect(classifyExternalChromeError('')).toBeNull()
+    expect(classifyExternalChromeError('   ')).toBeNull()
+    expect(classifyExternalChromeError(null)).toBeNull()
+    expect(classifyExternalChromeError(undefined)).toBeNull()
+  })
+
+  it('keeps browser.engine.errors aligned in en and zh-CN settings catalogs', () => {
+    const expectedKeys = [...EXTERNAL_CHROME_ERROR_CODES, 'unknown'].sort()
+    expect(Object.keys(enSettings.browser.engine.errors).sort()).toEqual(expectedKeys)
+    expect(Object.keys(zhSettings.browser.engine.errors).sort()).toEqual(expectedKeys)
+    for (const locale of [enSettings, zhSettings]) {
+      for (const code of EXTERNAL_CHROME_ERROR_CODES) {
+        expect(locale.browser.engine.errors[code].trim().length).toBeGreaterThan(0)
+      }
+      expect(locale.browser.engine.errors.unknown).toContain('{{detail}}')
     }
   })
 })

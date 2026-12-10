@@ -1189,6 +1189,62 @@ export interface ExternalBrowserStatus {
   ipcPath: string | null
 }
 
+/** Known Chrome direct-connection error categories mapped to localized UI copy. */
+export const EXTERNAL_CHROME_ERROR_CODES = [
+  'notConnected',
+  'authTimeout',
+  'connectionClosed',
+  'connectFailed',
+  'timeout',
+  'protocolError',
+] as const
+
+export type ExternalChromeErrorCode = (typeof EXTERNAL_CHROME_ERROR_CODES)[number]
+
+/**
+ * Classifies a raw Chrome direct-connection error string from main/CDP into a stable localization
+ * key, or null when the message does not match a known category.
+ */
+export function classifyExternalChromeError(
+  rawError: string | null | undefined,
+): ExternalChromeErrorCode | null {
+  if (typeof rawError !== 'string') return null
+  const msg = rawError.trim()
+  if (!msg) return null
+  const lower = msg.toLowerCase()
+
+  if (lower.includes('external chrome is not connected') || lower.includes('devtoolsactiveport')) {
+    return 'notConnected'
+  }
+  if (
+    lower.includes('timed out waiting for chrome remote debugging authorization') ||
+    (lower.includes('authorization') && lower.includes('timed out'))
+  ) {
+    return 'authTimeout'
+  }
+  if (
+    lower.includes('chrome closed the remote debugging connection') ||
+    lower.includes('external chrome connection closed') ||
+    /unexpected server response:\s*40[13]\b/.test(lower) ||
+    lower.includes('remote debugging authorization denied')
+  ) {
+    return 'connectionClosed'
+  }
+  if (
+    lower.includes('could not connect to chrome remote debugging') ||
+    /\b(?:econnrefused|econnreset|ehostunreach|eaddrnotavail)\b/.test(lower)
+  ) {
+    return 'connectFailed'
+  }
+  if (lower.includes('timed out') || /\betimedout\b/.test(lower)) {
+    return 'timeout'
+  }
+  if (lower.startsWith('cdp error') || lower.includes('protocol error')) {
+    return 'protocolError'
+  }
+  return null
+}
+
 /** A user Chrome tab listed strictly for the user's own "share tab" picker UI (never for agents). */
 export interface ExternalChromeTabChoice {
   targetId: string
