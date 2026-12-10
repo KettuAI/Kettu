@@ -1855,7 +1855,7 @@ export interface HostContract {
       error: string | null
       language: string
     }
-    result: { draft: string | null; agent: string | null }
+    result: { draft: string | null; agent: string | null; fallbackFrom?: string | null }
   }
   // For Marketplace › Installed: Kettu's own server and each agent's own file.
   // Neither starts an agent, and neither reads an agent's configuration file.
@@ -2831,7 +2831,12 @@ export interface HostContract {
       text: string
       language: string
     }
-    result: { translation: string; agent: string; model?: string | null }
+    result: {
+      translation: string
+      agent: string
+      model?: string | null
+      fallbackFrom?: string | null
+    }
   }
   'sessions.watch': { params: { sessionId: string }; result: void }
   'sessions.unwatch': { params: { sessionId: string }; result: void }
@@ -3156,7 +3161,7 @@ export interface HostContract {
   // context in `language` (or the host's UI language when omitted), overriding any previous title.
   'sessions.regenerateTitle': {
     params: { sessionId: string; language?: string }
-    result: { title: string }
+    result: { title: string; agent?: string; fallbackFrom?: string }
   }
   'sessions.close': { params: { sessionId: string }; result: void }
   'sessions.pin': {
@@ -3230,7 +3235,7 @@ export interface HostContract {
   // project's preferred agent from the branch's commits and files.
   'git.pullRequestDraft': {
     params: { projectPath: string; base: string }
-    result: { title: string; body: string }
+    result: { title: string; body: string; agent?: string; fallbackFrom?: string }
   }
   'git.incoming': {
     params: { projectPath: string; from: 'upstream' | 'base' }

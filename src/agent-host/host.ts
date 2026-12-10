@@ -219,11 +219,15 @@ import { writePullRequestDraft } from './pull-request-draft'
 import {
   COMMIT_MESSAGE_ERROR_KEYS,
   formatHiddenLightTargetError,
+  formatLightFallbackFrom,
   HiddenLightExecutionError,
   HiddenLightTargetError,
+  inspectLightAgent,
   PULL_REQUEST_DRAFT_ERROR_KEYS,
   REPORT_DRAFT_ERROR_KEYS,
   runHiddenLightTask,
+  supportsHiddenCandidate,
+  THOUGHT_TRANSLATION_ERROR_KEYS,
   type LightAgentCandidateInfo,
 } from './light-model'
 import { reportDraftPrompt, writeReportDraft } from './report-draft'
@@ -869,7 +873,7 @@ export class AgentHost {
   private readonly mcpChecking = new Map<string, Promise<McpCheck>>()
   private readonly inFlightThoughtTranslations = new Map<
     string,
-    Promise<{ translation: string; agent: string; model: string | null }>
+    Promise<{ translation: string; agent: string; model: string | null; fallbackFrom?: string }>
   >()
   /** When each server was last checked after a failed call. */
   private readonly failureChecks = new Map<string, number>()
@@ -6845,27 +6849,12 @@ export class AgentHost {
     return agentId
   }
 
-  /** 查询智能体参与后台轻量隐藏任务筛选所需的可用性、版本和运行时清理能力。 */
+  /** Inspects an agent's usability, version, and hidden-session capability for lightweight tasks. */
   private inspectLightAgent(agentId: AgentId): LightAgentCandidateInfo | null {
-    if (!this.agents.has(agentId) || this.agents.isDisabled(agentId)) return null
-    const status = this.agents.status(agentId)
-    const usable =
-      status.registered !== false &&
-      !status.uninstalled &&
-      !status.hidden &&
-      status.state !== 'not-installed' &&
-      status.state !== 'node-missing' &&
-      status.state !== 'node-outdated'
-    const runtime = this.agents.runtime(agentId)
-    return {
-      agentId,
-      usable,
-      version: status.version ?? null,
-      runtimeHiddenSessions: runtime ? runtime.connection.hiddenSessions : null,
-    }
+    return inspectLightAgent(this.agents, agentId)
   }
 
-  /** 返回指定项目在自动选择轻量智能体时的备选列表：优先该项目最近会话智能体，其次宿主机其他智能体。 */
+  /** Ordered fallback candidates for a project: extra hints, latest session agent, then host agents. */
   private lightCandidates(project: string | null, extra?: readonly (AgentId | null)[]): AgentId[] {
     const ordered: AgentId[] = []
     if (extra) {
@@ -6881,8 +6870,8 @@ export class AgentHost {
   }
 
   /**
-   * 为指定变更文件列表生成 Git 提交信息：自动跳过不支持临时会话无痕清理的智能体并按序回退；
-   * 若用户固定了轻量任务模型则严格遵循，并在不支持时返回清晰不误导的提示。
+   * Generates a Git commit message for the given paths, automatically falling back across
+   * hidden-capable lightweight agents when a pinned target is unavailable or fails to start.
    */
   private async commitMessage(projectPath: string, paths: string[]): Promise<string> {
     const context = await this.gitProjectCall(projectPath, (g, p) => g.commitContext(p, paths))
@@ -6926,16 +6915,17 @@ export class AgentHost {
   }
 
   /**
-   * 为当前分支起草 Pull Request 标题与正文：自动跳过不支持临时会话无痕清理的智能体并回退。
+   * Drafts a Pull Request title and body for the current branch, automatically falling back across
+   * hidden-capable lightweight agents when a pinned target is unavailable or fails to start.
    */
   private async pullRequestDraft(
     projectPath: string,
     base: string,
-  ): Promise<{ title: string; body: string }> {
+  ): Promise<{ title: string; body: string; agent?: string; fallbackFrom?: string }> {
     const context = await this.gitProjectCall(projectPath, (g, p) => g.pullRequestContext(p, base))
     const dir = path.join(this.options.userDataPath, 'agent-reports')
     try {
-      const { value } = await runHiddenLightTask({
+      const { target, value, fallback } = await runHiddenLightTask({
         setting: this.settings.lightModel,
         preferredAgentId: this.preferredAgent(projectPath),
         candidates: this.lightCandidates(projectPath),
@@ -6943,17 +6933,24 @@ export class AgentHost {
         ensureReady: (agentId) => this.agents.ensureReady(agentId),
         agentName: (agentId) => this.agents.name(agentId),
         log: (line) => this.diagnostics.log('warn', line),
-        run: async (runtime, target) => {
+        run: async (runtime, chosen) => {
           await mkdir(dir, { recursive: true })
           return writePullRequestDraft(runtime, {
             dir,
             context,
-            model: target.model,
+            model: chosen.model,
             log: (line) => this.diagnostics.log('warn', line),
           })
         },
       })
-      return value
+      const agentName = (id: AgentId): string => this.agents.name(id)
+      return fallback
+        ? {
+            ...value,
+            agent: agentName(target.agentId),
+            fallbackFrom: formatLightFallbackFrom(fallback, target.agentId, agentName),
+          }
+        : value
     } catch (error) {
       if (error instanceof HiddenLightTargetError) {
         throw new HostError(
@@ -6973,11 +6970,12 @@ export class AgentHost {
   }
 
   /**
-   * 为问题报告起草描述：优先使用报告关联智能体，不支持临时会话无痕清理时自动回退。
+   * Drafts a problem report description, preferring the report's related agent and automatically
+   * falling back when a pinned or preferred lightweight target is unavailable or fails to start.
    */
   private async draftReport(
     params: HostParams<'agents.draftReport'>,
-  ): Promise<{ draft: string | null; agent: string | null }> {
+  ): Promise<{ draft: string | null; agent: string | null; fallbackFrom?: string }> {
     const session =
       params.sessionId !== null && this.sessions.has(params.sessionId)
         ? this.sessions.summary(params.sessionId)
@@ -7000,11 +6998,15 @@ export class AgentHost {
     const reportProject = session && !session.scratch ? session.projectPath : null
     const preferred = this.preferredAgent(reportProject)
     const agentId = known && !this.agents.isDisabled(about) ? about : preferred
-    // 仅当最终命中的是原会话所属智能体时沿用该会话的模型，避免跨智能体传入不存在的模型名。
+    // Keep the session's model only when the final target matches the session's own agent.
     const model = session && session.agentId === agentId ? session.model : null
     const dir = path.join(this.options.userDataPath, 'agent-reports')
     try {
-      const { target, value: draft } = await runHiddenLightTask({
+      const {
+        target,
+        value: draft,
+        fallback,
+      } = await runHiddenLightTask({
         setting: this.settings.lightModel,
         preferredAgentId: agentId,
         preferredModel: model,
@@ -7023,7 +7025,14 @@ export class AgentHost {
           })
         },
       })
-      return { draft, agent: this.agents.name(target.agentId) }
+      const agentName = (id: AgentId): string => this.agents.name(id)
+      return {
+        draft,
+        agent: agentName(target.agentId),
+        ...(fallback
+          ? { fallbackFrom: formatLightFallbackFrom(fallback, target.agentId, agentName) }
+          : {}),
+      }
     } catch (error) {
       if (error instanceof HiddenLightTargetError) {
         throw new HostError(
@@ -7037,7 +7046,7 @@ export class AgentHost {
       const cause = error instanceof HiddenLightExecutionError ? error.cause : error
       const agent = failedId ? this.agents.name(failedId) : ''
       const reason = cause instanceof Error ? cause.message : String(cause)
-      // 使用 info 级别：防止起草失败自身再次被后续问题报告日志采样当作故障。
+      // Log at info level so a report-draft failure is not sampled as a new fault in later reports.
       this.diagnostics.log('info', `${agent}: could not draft a problem report: ${logText(cause)}`)
       throw new HostError('agent_error', t('report.draftFailed', { agent, reason }))
     }
@@ -7050,7 +7059,7 @@ export class AgentHost {
    */
   private translateThought(
     params: HostParams<'sessions.translateThought'>,
-  ): Promise<{ translation: string; agent: string; model: string | null }> {
+  ): Promise<{ translation: string; agent: string; model: string | null; fallbackFrom?: string }> {
     if (!this.sessions.has(params.sessionId)) {
       return Promise.reject(notFound(t('session.notFound')))
     }
@@ -7070,14 +7079,17 @@ export class AgentHost {
 
   private async runThoughtTranslation(
     params: HostParams<'sessions.translateThought'>,
-  ): Promise<{ translation: string; agent: string; model: string | null }> {
+  ): Promise<{ translation: string; agent: string; model: string | null; fallbackFrom?: string }> {
     const session = this.sessions.summary(params.sessionId)
+    const project = session.scratch ? null : session.projectPath
+    const preferred = this.preferredAgent(project)
     const lightAgents = this.sessions.lightAgents()
     const override =
       this.settings.thinkingTranslationModel ?? DEFAULT_SETTINGS.general.thinkingTranslationModel
+    const overrideInfo =
+      override.mode === 'pinned' ? this.inspectLightAgent(override.agentId) : null
     const overrideAvailable =
-      override.mode === 'pinned' &&
-      lightAgents.some((candidate) => candidate.agentId === override.agentId)
+      overrideInfo !== null && overrideInfo.usable && supportsHiddenCandidate(overrideInfo)
     const dir = path.join(this.options.userDataPath, 'agent-reports')
     let activeAgentId: AgentId | null = null
     try {
@@ -7086,11 +7098,15 @@ export class AgentHost {
         thinkingTranslationModel: override,
         thinkingTranslationAgentAvailable: overrideAvailable,
         sessionAgentId: session.agentId,
-        sessionAgentAvailable:
-          this.agents.has(session.agentId) && !this.agents.isDisabled(session.agentId),
+        sessionAgentAvailable: this.inspectLightAgent(session.agentId)?.usable ?? false,
         sessionModel: session.model,
-        preferredAgentId: this.preferredAgent(session.scratch ? null : session.projectPath),
+        preferredAgentId: preferred,
         fallbackLightAgentId: lightAgents[0]?.agentId ?? null,
+        fallbackCandidates: this.lightCandidates(project, [
+          preferred,
+          ...lightAgents.map((candidate) => candidate.agentId),
+        ]),
+        inspect: (agentId) => this.inspectLightAgent(agentId),
         dir,
         text: params.text,
         language: params.language,
@@ -7102,15 +7118,29 @@ export class AgentHost {
         agentName: (agentId) => this.agents.name(agentId),
         log: (line) => this.diagnostics.log('warn', line),
       })
-      if (result === null) throw new HostError('agent_error', t('thought.translateNoAgent'))
-      return { translation: result.translation, agent: result.agent, model: result.model }
+      return {
+        translation: result.translation,
+        agent: result.agent,
+        model: result.model,
+        ...(result.fallbackFrom ? { fallbackFrom: result.fallbackFrom } : {}),
+      }
     } catch (error) {
       if (error instanceof HostError) throw error
-      const agent = activeAgentId ? this.agents.name(activeAgentId) : ''
-      const reason = error instanceof Error ? error.message : String(error)
+      if (error instanceof HiddenLightTargetError) {
+        throw new HostError(
+          'agent_error',
+          formatHiddenLightTargetError(error, THOUGHT_TRANSLATION_ERROR_KEYS, (id) =>
+            this.agents.name(id),
+          ),
+        )
+      }
+      const failedId = error instanceof HiddenLightExecutionError ? error.agentId : activeAgentId
+      const cause = error instanceof HiddenLightExecutionError ? error.cause : error
+      const agent = failedId ? this.agents.name(failedId) : ''
+      const reason = cause instanceof Error ? cause.message : String(cause)
       this.diagnostics.log(
         'warn',
-        `${agent}: could not translate a thinking summary: ${logText(error)}`,
+        `${agent}: could not translate a thinking summary: ${logText(cause)}`,
       )
       throw new HostError('agent_error', t('thought.translateFailed', { agent, reason }))
     }

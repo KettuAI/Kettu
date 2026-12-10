@@ -58,6 +58,7 @@ function useThoughtTranslationState({
     record.translation !== null
   const translationAgent = record.agent?.trim() || null
   const translationModel = record.model?.trim() || null
+  const translationFallbackFrom = record.fallbackFrom?.trim() || null
   const translationAttribution =
     translationAgent && translationModel
       ? translationAgent.toLowerCase() === translationModel.toLowerCase()
@@ -65,7 +66,12 @@ function useThoughtTranslationState({
         : `${translationAgent} · ${translationModel}`
       : (translationAgent ?? translationModel)
   const translationSource = translationAttribution
-    ? t('thoughtTranslation.translatedBy', { agent: translationAttribution })
+    ? translationFallbackFrom
+      ? t('thoughtTranslation.translatedByFallback', {
+          agent: translationAttribution,
+          from: translationFallbackFrom,
+        })
+      : t('thoughtTranslation.translatedBy', { agent: translationAttribution })
     : null
   const displayedMarkdown = showingTranslation ? record.translation! : markdown
 

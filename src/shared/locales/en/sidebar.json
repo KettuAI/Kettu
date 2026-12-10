@@ -383,6 +383,7 @@
     "renameTitle": "Rename session",
     "regenerateTitle": "Regenerate title with AI",
     "regeneratingTitle": "Regenerating title…",
+    "regenerateTitleFallback": "{{from}} is unavailable; regenerated title with {{agent}}",
     "newSubSession": "New sub-session",
     "subagents": "Sub-agents",
     "delete": "Delete",

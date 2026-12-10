@@ -119,7 +119,7 @@
       "pinned": "指定模型",
       "reading": "正在读取模型…",
       "noModels": "还没读到模型",
-      "unavailable": "{{agent}} 现在用不了",
+      "unavailable": "{{agent}} 当前不可用，将自动回退到其他可用轻量模型",
       "hiddenAgentsNote": "仅显示能清理临时会话、不留历史记录的智能体。",
       "hiddenAgentsList": "未显示：{{agents}}"
     },

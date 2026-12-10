@@ -609,7 +609,7 @@ import {
   type RequestFacts,
 } from './plugin-runtime/hooks'
 import { askingModeForScope, scopeAnswer, withinScope } from './routines/scope'
-import { CONTEXT_REPORT, runReport } from './reports'
+import { CONTEXT_REPORT, runReport, type HiddenRuntime } from './reports'
 import type { ScratchFolders } from './scratch'
 import type { WorktreeBranchRemoval, WorktreeInspection } from './worktrees/api'
 import type { PrepareState, SetupLog, WorktreeManager } from './worktrees/manager'
@@ -644,7 +644,18 @@ import {
   type WorktreeRecord,
 } from './storage'
 import { SUMMARY_RETRY_MS, writeTitles } from './outline-titles'
-import { lightTarget, type LightTarget } from './light-model'
+import {
+  formatHiddenLightTargetError,
+  formatLightFallbackFrom,
+  HiddenLightExecutionError,
+  HiddenLightTargetError,
+  inspectLightAgent,
+  runHiddenLightTask,
+  SESSION_TITLE_ERROR_KEYS,
+  type LightTarget,
+  type PinnedLightFallback,
+  type RunHiddenLightTaskResult,
+} from './light-model'
 import {
   SIDE_ANSWER_CHARS,
   SIDE_STEPS,
@@ -2882,7 +2893,10 @@ export class SessionManager {
   private readonly titling = new Set<string>()
   private readonly summaryFailedAt = new Map<string, number>()
   /** In-flight manual AI title regenerations, coalesced per session id. */
-  private readonly regeneratingTitles = new Map<string, Promise<{ title: string }>>()
+  private readonly regeneratingTitles = new Map<
+    string,
+    Promise<{ title: string; agent?: string; fallbackFrom?: string }>
+  >()
   /** Monotonic per-session counter bumped on explicit title mutations to prevent stale AI overwrites. */
   private readonly titleMutationSeq = new Map<string, number>()
   /** The last `seq` of sessions that are not live, so a reopened session continues it. */
@@ -11928,15 +11942,19 @@ export class SessionManager {
       const { rows, model } = await this.outlineRows(sessionId)
       const untitled = rows.filter((row) => row.title === null && row.text.trim() !== '')
       if (untitled.length === 0) return { titles: [] }
-      const target = lightTarget(this.deps.settings().lightModel, record.agentId, model)
-      writer = target.agentId
-      const runtime = await this.deps.agents.ensureReady(target.agentId)
-      await mkdir(this.deps.reportsDir, { recursive: true })
-      const titles = await writeTitles(runtime, {
-        dir: this.deps.reportsDir,
-        model: target.model,
-        messages: untitled,
-        log: (message) => this.deps.diagnostics.log('warn', message),
+      const { value: titles } = await this.runLightTask({
+        preferredAgentId: record.agentId,
+        preferredModel: model,
+        run: async (runtime, target) => {
+          writer = target.agentId
+          await mkdir(this.deps.reportsDir, { recursive: true })
+          return writeTitles(runtime, {
+            dir: this.deps.reportsDir,
+            model: target.model,
+            messages: untitled,
+            log: (message) => this.deps.diagnostics.log('warn', message),
+          })
+        },
       })
       this.summaryFailedAt.delete(sessionId)
       await this.deps.threads?.setOutlineTitles(sessionId, titles).catch((error: unknown) => {
@@ -11948,9 +11966,11 @@ export class SessionManager {
       return { titles }
     } catch (error) {
       this.summaryFailedAt.set(sessionId, this.now())
+      const failedId = error instanceof HiddenLightExecutionError ? error.agentId : writer
+      const cause = error instanceof HiddenLightExecutionError ? error.cause : error
       this.deps.diagnostics.log(
         'warn',
-        `${this.deps.agents.name(writer)}: could not title the outline of session ${sessionId}: ${logText(error)}`,
+        `${this.deps.agents.name(failedId)}: could not title the outline of session ${sessionId}: ${logText(cause)}`,
       )
       return { titles: [] }
     } finally {
@@ -22528,7 +22548,39 @@ export class SessionManager {
     void this.writeTitle(live, message, live.titleLanguage, startSeq)
   }
 
-  /** Asks the agent's hidden session for a title and applies it, unless another came meanwhile. */
+  /** Ordered fallback candidates when the preferred or pinned lightweight agent is unavailable. */
+  private lightFallbackCandidates(): AgentId[] {
+    const ordered: AgentId[] = []
+    const defaultAgent = this.deps.settings().defaultAgent
+    if (defaultAgent) ordered.push(defaultAgent)
+    if (typeof this.deps.agents.ids === 'function') {
+      ordered.push(...this.deps.agents.ids())
+    }
+    return ordered
+  }
+
+  /** Runs a hidden lightweight task with unified pinned-target validation and automatic fallback. */
+  private runLightTask<T>(options: {
+    preferredAgentId: AgentId | null
+    preferredModel?: string | null
+    ensureReady?: (agentId: AgentId) => Promise<HiddenRuntime>
+    inspect?: (agentId: AgentId) => ReturnType<typeof inspectLightAgent>
+    run(runtime: HiddenRuntime, target: LightTarget): Promise<T>
+  }): Promise<RunHiddenLightTaskResult<T>> {
+    return runHiddenLightTask({
+      setting: this.deps.settings().lightModel,
+      preferredAgentId: options.preferredAgentId,
+      preferredModel: options.preferredModel ?? null,
+      candidates: this.lightFallbackCandidates(),
+      inspect: options.inspect ?? ((agentId) => inspectLightAgent(this.deps.agents, agentId)),
+      ensureReady: options.ensureReady ?? ((agentId) => this.deps.agents.ensureReady(agentId)),
+      agentName: (agentId) => this.deps.agents.name(agentId),
+      log: (line) => this.deps.diagnostics.log('warn', line),
+      run: options.run,
+    })
+  }
+
+  /** Asks the lightweight model's hidden session for a title and applies it, unless another came meanwhile. */
   private async writeTitle(
     live: Live,
     message: UserContent[],
@@ -22536,12 +22588,6 @@ export class SessionManager {
     startSeq: number,
   ): Promise<void> {
     const { agentId } = live.record
-    const target = lightTarget(
-      this.deps.settings().lightModel,
-      agentId,
-      modelOf(live.thread.session.config),
-    )
-    const name = this.deps.agents.name(target.agentId)
     try {
       const runtime = await this.deps.agents.ensureReady(agentId)
       if (this.stopped) return
@@ -22551,17 +22597,32 @@ export class SessionManager {
         live.titlePrompt = null
         return
       }
-      const writer =
-        target.agentId === agentId ? runtime : await this.deps.agents.ensureReady(target.agentId)
-      if (this.stopped) return
-      const title = await this.askTitle(writer, target.model, message, language)
-      if (this.stopped) return
+      const { value: title } = await this.runLightTask({
+        preferredAgentId: agentId,
+        preferredModel: modelOf(live.thread.session.config),
+        inspect: (id) => {
+          const info = inspectLightAgent(this.deps.agents, id)
+          if (info !== null && id === agentId) {
+            return { ...info, runtimeHiddenSessions: runtime.connection.hiddenSessions }
+          }
+          return info
+        },
+        ensureReady: (id) =>
+          id === agentId ? Promise.resolve(runtime) : this.deps.agents.ensureReady(id),
+        run: async (writer, chosen) => {
+          if (this.stopped) return null
+          return this.askTitle(writer, chosen.model, message, language)
+        },
+      })
+      if (this.stopped || title === null) return
       this.applyWrittenTitle(live, title, startSeq)
     } catch (error) {
       live.titleFailedAt = this.now()
+      const failedId = error instanceof HiddenLightExecutionError ? error.agentId : agentId
+      const cause = error instanceof HiddenLightExecutionError ? error.cause : error
       this.deps.diagnostics.log(
         'warn',
-        `${name}: could not title session ${live.id}: ${logText(error)}`,
+        `${this.deps.agents.name(failedId)}: could not title session ${live.id}: ${logText(cause)}`,
       )
     } finally {
       live.titleWriting = false
@@ -22578,21 +22639,20 @@ export class SessionManager {
       return listedTitle(listedTitle(title, text), firstLine)
     }
     if (source && this.deps.settings().sessionTitles && firstLine) {
-      const target = lightTarget(
-        this.deps.settings().lightModel,
-        source.agentId,
-        live
-          ? (modelOf(live.thread.session.config) ?? source.model ?? null)
-          : (source.model ?? null),
-      )
+      const preferredModel = live
+        ? (modelOf(live.thread.session.config) ?? source.model ?? null)
+        : (source.model ?? null)
       try {
-        const writer = await this.deps.agents.ensureReady(target.agentId)
-        const title = usableTitle(
-          await this.askTitle(writer, target.model, message, language ?? null),
-        )
+        const { value: title } = await this.runLightTask({
+          preferredAgentId: source.agentId,
+          preferredModel,
+          run: async (writer, chosen) =>
+            usableTitle(await this.askTitle(writer, chosen.model, message, language ?? null)),
+        })
         if (title) return title
       } catch (error) {
-        this.deps.diagnostics.log('warn', `Could not title a task: ${logText(error)}`)
+        const cause = error instanceof HiddenLightExecutionError ? error.cause : error
+        this.deps.diagnostics.log('warn', `Could not title a task: ${logText(cause)}`)
       }
     }
     return usableTitle(this.title(sessionId) ?? null)
@@ -22672,40 +22732,43 @@ export class SessionManager {
     startSeq: number,
   ): Promise<void> {
     const { agentId } = live.record
-    const target = lightTarget(
-      this.deps.settings().lightModel,
-      agentId,
-      modelOf(live.thread.session.config),
-    )
-    if (!this.deps.agents.has(target.agentId) || this.deps.agents.isDisabled?.(target.agentId)) {
-      return
-    }
-    const existingRuntime = this.deps.agents.runtime(target.agentId)
-    if (existingRuntime && !existingRuntime.connection.hiddenSessions) return
-    const name = this.deps.agents.name(target.agentId)
     try {
-      const writer = existingRuntime ?? (await this.deps.agents.ensureReady(target.agentId))
-      if (this.stopped || !writer.connection.hiddenSessions) return
-      await mkdir(this.deps.reportsDir, { recursive: true })
-      const constraints = this.sessionTitleConstraints()
-      const localized = await localizeSessionTitle(writer, {
-        dir: this.deps.reportsDir,
-        model: target.model,
-        title: upstreamTitle,
-        language,
-        ...(constraints ? { constraints } : {}),
-        log: (line) => this.deps.diagnostics.log('warn', line),
+      const { value: localized } = await this.runLightTask({
+        preferredAgentId: agentId,
+        preferredModel: modelOf(live.thread.session.config),
+        run: async (writer, chosen) => {
+          if (this.stopped) return null
+          await mkdir(this.deps.reportsDir, { recursive: true })
+          const constraints = this.sessionTitleConstraints()
+          return localizeSessionTitle(writer, {
+            dir: this.deps.reportsDir,
+            model: chosen.model,
+            title: upstreamTitle,
+            language,
+            ...(constraints ? { constraints } : {}),
+            log: (line) => this.deps.diagnostics.log('warn', line),
+          })
+        },
       })
-      if (this.stopped) return
+      if (this.stopped || localized === null) return
       const cleaned = titleWithoutAhead(localized).trim()
       if (!cleaned) return
       if (cleaned.toLowerCase() === upstreamTitle.trim().toLowerCase()) return
       if (expectsNonLatinScript(language) && shouldLocalizeUpstreamTitle(cleaned, language)) return
       this.applyLocalizedTitle(live, cleaned, startSeq)
     } catch (error) {
+      if (error instanceof HiddenLightTargetError) {
+        this.deps.diagnostics.log(
+          'warn',
+          `Could not localize title of session ${live.id}: ${error.kind}`,
+        )
+        return
+      }
+      const failedId = error instanceof HiddenLightExecutionError ? error.agentId : agentId
+      const cause = error instanceof HiddenLightExecutionError ? error.cause : error
       this.deps.diagnostics.log(
         'warn',
-        `${name}: could not localize title of session ${live.id}: ${logText(error)}`,
+        `${this.deps.agents.name(failedId)}: could not localize title of session ${live.id}: ${logText(cause)}`,
       )
     }
   }
@@ -22732,51 +22795,14 @@ export class SessionManager {
   }
 
   /**
-   * Resolves the lightweight model target for manual session title regeneration.
-   * Honors a pinned lightweight model strictly; otherwise prefers the session's own hidden-capable
-   * agent and falls back to an available hidden-capable agent when the session's agent is disabled
-   * or cannot remove hidden sessions cleanly.
-   */
-  private resolveRegenerateTitleTarget(
-    record: SessionRecord,
-    sessionModel: string | null,
-  ): LightTarget | null {
-    const { lightModel } = this.deps.settings()
-    if (lightModel.mode === 'pinned') {
-      const target = lightTarget(lightModel, record.agentId, sessionModel)
-      if (!this.deps.agents.has(target.agentId) || this.deps.agents.isDisabled?.(target.agentId)) {
-        return null
-      }
-      return target
-    }
-    const sessionAgentAvailable =
-      this.deps.agents.has(record.agentId) && !this.deps.agents.isDisabled?.(record.agentId)
-    if (sessionAgentAvailable) {
-      const existingRuntime = this.deps.agents.runtime(record.agentId)
-      if (existingRuntime) {
-        if (existingRuntime.connection.hiddenSessions) {
-          return lightTarget(lightModel, record.agentId, sessionModel)
-        }
-      } else if (
-        answersForOthers(record.agentId, this.deps.agents.status?.(record.agentId)?.version ?? null)
-      ) {
-        return lightTarget(lightModel, record.agentId, sessionModel)
-      }
-    }
-    const fallback =
-      typeof this.deps.agents.ids === 'function' ? (this.lightAgents()[0]?.agentId ?? null) : null
-    if (fallback !== null) {
-      return lightTarget(lightModel, fallback, null)
-    }
-    return null
-  }
-
-  /**
    * Manually regenerates a session's title with the configured lightweight model from its latest
    * conversation context without inserting any messages into the main thread. Concurrent calls for
    * the same session share one in-flight run.
    */
-  regenerateTitle(sessionId: string, language?: string): Promise<{ title: string }> {
+  regenerateTitle(
+    sessionId: string,
+    language?: string,
+  ): Promise<{ title: string; agent?: string; fallbackFrom?: string }> {
     const existing = this.regeneratingTitles.get(sessionId)
     if (existing) return existing
     const run = this.runRegenerateTitle(sessionId, language).finally(() => {
@@ -22791,7 +22817,7 @@ export class SessionManager {
   private async runRegenerateTitle(
     sessionId: string,
     language?: string,
-  ): Promise<{ title: string }> {
+  ): Promise<{ title: string; agent?: string; fallbackFrom?: string }> {
     const live = this.live.get(sessionId)
     const record = live?.record ?? this.recordOf(sessionId)
     let entries: ThreadEntry[] = []
@@ -22821,35 +22847,52 @@ export class SessionManager {
     const sessionModel = live
       ? (modelOf(live.thread.session.config) ?? record.model ?? null)
       : (record.model ?? null)
-    const target = this.resolveRegenerateTitleTarget(record, sessionModel)
-    if (target === null) {
-      throw new HostError('agent_error', t('session.title.noAgent'))
-    }
     const startSeq = this.titleMutationSeq.get(sessionId) ?? 0
-    const agent = this.deps.agents.name(target.agentId)
     let rawTitle: string
+    let usedAgentId: AgentId
+    let fallback: PinnedLightFallback | null
     try {
-      const writer = await this.deps.agents.ensureReady(target.agentId)
-      if (this.stopped) throw new HostError('agent_error', t('session.title.noAgent'))
-      await mkdir(this.deps.reportsDir, { recursive: true })
-      const constraints = this.sessionTitleConstraints()
-      rawTitle = await regenerateSessionTitle(writer, {
-        dir: this.deps.reportsDir,
-        model: target.model,
-        context,
-        language: language ?? this.hostTitleLanguage(),
-        ...(constraints ? { constraints } : {}),
-        log: (line) => this.deps.diagnostics.log('warn', line),
+      const result = await this.runLightTask({
+        preferredAgentId: record.agentId,
+        preferredModel: sessionModel,
+        run: async (writer, chosen) => {
+          if (this.stopped) throw new HostError('agent_error', t('session.title.noAgent'))
+          await mkdir(this.deps.reportsDir, { recursive: true })
+          const constraints = this.sessionTitleConstraints()
+          return regenerateSessionTitle(writer, {
+            dir: this.deps.reportsDir,
+            model: chosen.model,
+            context,
+            language: language ?? this.hostTitleLanguage(),
+            ...(constraints ? { constraints } : {}),
+            log: (line) => this.deps.diagnostics.log('warn', line),
+          })
+        },
       })
+      rawTitle = result.value
+      usedAgentId = result.target.agentId
+      fallback = result.fallback
     } catch (error) {
       if (error instanceof HostError) throw error
-      const reason = error instanceof Error ? error.message : String(error)
+      if (error instanceof HiddenLightTargetError) {
+        throw new HostError(
+          'agent_error',
+          formatHiddenLightTargetError(error, SESSION_TITLE_ERROR_KEYS, (id) =>
+            this.deps.agents.name(id),
+          ),
+        )
+      }
+      const failedId = error instanceof HiddenLightExecutionError ? error.agentId : null
+      const cause = error instanceof HiddenLightExecutionError ? error.cause : error
+      const agent = failedId ? this.deps.agents.name(failedId) : ''
+      const reason = cause instanceof Error ? cause.message : String(cause)
       this.deps.diagnostics.log(
         'warn',
-        `${agent}: could not regenerate title of session ${sessionId}: ${logText(error)}`,
+        `${agent}: could not regenerate title of session ${sessionId}: ${logText(cause)}`,
       )
       throw new HostError('agent_error', t('session.title.failed', { agent, reason }))
     }
+    const agent = this.deps.agents.name(usedAgentId)
     const cleaned = titleWithoutAhead(rawTitle).trim()
     if (!cleaned) {
       const reason = t('light.noTitle')
@@ -22880,7 +22923,17 @@ export class SessionManager {
       currentRecord.title = cleaned
       this.saveRecord(sessionId)
     }
-    return { title: cleaned }
+    return {
+      title: cleaned,
+      ...(fallback
+        ? {
+            agent,
+            fallbackFrom: formatLightFallbackFrom(fallback, usedAgentId, (id) =>
+              this.deps.agents.name(id),
+            ),
+          }
+        : {}),
+    }
   }
 
   private commitWrittenTitle(
@@ -33785,12 +33838,13 @@ export class SessionManager {
       manager.settings(projectPath).waitForSetup &&
       titleMessageText(message).trim() !== ''
     ) {
-      const target = lightTarget(
-        this.deps.settings().lightModel,
-        first.agentId,
-        this.startModel(first.agentId, first.options ?? {}),
+      const naming = new BranchNaming(
+        this.writeBranchSlug(
+          first.agentId,
+          this.startModel(first.agentId, first.options ?? {}),
+          message,
+        ),
       )
-      const naming = new BranchNaming(this.writeBranchSlug(target, message))
       const { type, issue } = request
       this.branchNames.set(pathKey(worktree.path, this.deps.platform), {
         naming,
@@ -33803,24 +33857,37 @@ export class SessionManager {
     return worktree
   }
 
-  /** The slug the agent's hidden session writes for a branch, or null when it writes none. */
+  /** The slug the lightweight model's hidden session writes for a branch, or null when it writes none. */
   private async writeBranchSlug(
-    target: LightTarget,
+    preferredAgentId: AgentId,
+    preferredModel: string | null,
     message: UserContent[],
   ): Promise<string | null> {
     try {
-      const runtime = await this.deps.agents.ensureReady(target.agentId)
-      await mkdir(this.deps.reportsDir, { recursive: true })
-      return await writeBranchSlug(runtime, {
-        dir: this.deps.reportsDir,
-        model: target.model,
-        message,
-        log: (line) => this.deps.diagnostics.log('warn', line),
+      const { value } = await this.runLightTask({
+        preferredAgentId,
+        preferredModel,
+        run: async (runtime, target) => {
+          await mkdir(this.deps.reportsDir, { recursive: true })
+          return writeBranchSlug(runtime, {
+            dir: this.deps.reportsDir,
+            model: target.model,
+            message,
+            log: (line) => this.deps.diagnostics.log('warn', line),
+          })
+        },
       })
+      return value
     } catch (error) {
+      if (error instanceof HiddenLightTargetError) {
+        this.deps.diagnostics.log('warn', `Could not name a branch: ${error.kind}`)
+        return null
+      }
+      const failedId = error instanceof HiddenLightExecutionError ? error.agentId : preferredAgentId
+      const cause = error instanceof HiddenLightExecutionError ? error.cause : error
       this.deps.diagnostics.log(
         'warn',
-        `${this.deps.agents.name(target.agentId)}: could not name a branch: ${logText(error)}`,
+        `${this.deps.agents.name(failedId)}: could not name a branch: ${logText(cause)}`,
       )
       return null
     }
