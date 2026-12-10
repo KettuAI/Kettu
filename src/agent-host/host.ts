@@ -4534,6 +4534,7 @@ export class AgentHost {
     }
     if (setLocale(next.locale)) {
       this.broadcast({ type: 'environment.changed', info: this.env.info() })
+      this.sessions.localeChanged()
       this.pluginEvent('app.locale', { locale: next.locale })
       this.pushPluginState()
     }

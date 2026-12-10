@@ -2241,7 +2241,7 @@ export class AgentManager {
     // stored threads remain readable without throwing Unknown agent.
     const slot = this.slots.get(agentId) ?? this.slots.get(harnessOf(agentId))
     if (!slot) return [...config]
-    return this.driver(slot).restoreConfig?.(config, legacy) ?? [...config]
+    return this.driver(slot).restoreConfig?.(config, legacy, agentId) ?? [...config]
   }
 
   private driver(slot: Slot): AgentDriver {

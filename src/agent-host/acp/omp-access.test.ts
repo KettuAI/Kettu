@@ -24,7 +24,9 @@ import type {
   SessionTarget,
 } from '../connection'
 import { newTurnScope } from '../session-updates'
+import { setLocale } from '../i18n'
 import { AcpConnection, inProcessTransport, v1ClientCapabilities } from './connection'
+import { ACP_DRIVER, ACP_FOLDERS_DRIVER } from './driver'
 import {
   OMP_AUTO_MODE,
   OMP_DEFAULT_MODE,
@@ -35,7 +37,10 @@ import {
   OmpSessionGrants,
   evaluateOmpPermission,
   hasNativeOmpFullMode,
+  isManagedOmpModeOption,
   ompPermissionOptions,
+  resolveStoredOmpMode,
+  restoreOmpConfig,
   withOmpMode,
 } from './omp-access'
 import {
@@ -529,6 +534,181 @@ describe('OMP permission helpers', () => {
     )
     expect(merged[0]?.choices?.map((c) => c.value)).toEqual(['default', 'auto', 'full-access'])
     expect(merged[1]?.id).toBe('model')
+  })
+
+  it('restores legacy 2-option English OMP snapshots into localized 4-option Kettu modes and maps legacy values', () => {
+    const legacyDefault: ConfigOption[] = [
+      {
+        id: 'mode',
+        name: 'Mode',
+        category: 'mode',
+        type: 'select',
+        value: 'default',
+        choices: [
+          { value: 'default', name: 'Default', description: 'Standard ACP headless mode' },
+          {
+            value: 'plan',
+            name: 'Plan',
+            description:
+              'Read-only planning mode that drafts a plan to a markdown file before any code changes',
+          },
+        ],
+      },
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: 'anthropic/claude-sonnet-4-5',
+        choices: [{ value: 'anthropic/claude-sonnet-4-5', name: 'Claude Sonnet 4.5' }],
+      },
+      {
+        id: 'thinking',
+        name: 'Thinking',
+        category: 'thought_level',
+        type: 'select',
+        value: 'auto',
+        choices: [{ value: 'auto', name: 'Auto' }],
+      },
+    ]
+
+    try {
+      setLocale('zh-CN')
+      const upgradedZh = restoreOmpConfig(legacyDefault)
+      expect(upgradedZh[0]).toMatchObject({
+        id: 'mode',
+        name: '权限模式',
+        category: 'mode',
+        type: 'select',
+        value: 'default',
+        choices: [
+          { value: 'default', name: '默认' },
+          { value: 'auto', name: '自动' },
+          { value: 'plan', name: '计划' },
+          { value: 'full-access', name: '完全访问' },
+        ],
+      })
+      expect(isManagedOmpModeOption(upgradedZh[0]!)).toBe(true)
+      expect(upgradedZh.slice(1)).toEqual(legacyDefault.slice(1))
+
+      // Re-localizes already-managed OMP mode options when UI language switches zh-CN -> en -> zh-CN.
+      setLocale('en')
+      const relocalizedEn = restoreOmpConfig(
+        upgradedZh.map((o) => (o.id === 'mode' ? { ...o, value: 'auto' } : o)),
+      )
+      expect(relocalizedEn[0]).toMatchObject({
+        id: 'mode',
+        name: 'Permission mode',
+        value: 'auto',
+        choices: [
+          { value: 'default', name: 'Default' },
+          { value: 'auto', name: 'Auto' },
+          { value: 'plan', name: 'Plan' },
+          { value: 'full-access', name: 'Full access' },
+        ],
+      })
+
+      setLocale('zh-CN')
+      const relocalizedZh = restoreOmpConfig(relocalizedEn)
+      expect(relocalizedZh[0]?.value).toBe('auto')
+      expect(relocalizedZh[0]?.choices?.map((c) => c.name)).toEqual([
+        '默认',
+        '自动',
+        '计划',
+        '完全访问',
+      ])
+
+      // Preserves recorded plan mode and respects sessions without plan mode support.
+      const legacyPlan = legacyDefault.map((o) => (o.id === 'mode' ? { ...o, value: 'plan' } : o))
+      expect(restoreOmpConfig(legacyPlan)[0]?.value).toBe('plan')
+
+      const withoutPlan: ConfigOption[] = [
+        {
+          id: 'mode',
+          name: 'Mode',
+          category: 'mode',
+          type: 'select',
+          value: 'default',
+          choices: [{ value: 'default', name: 'Default' }],
+        },
+      ]
+      const upgradedNoPlan = restoreOmpConfig(withoutPlan)
+      expect(upgradedNoPlan[0]?.choices?.map((c) => c.value)).toEqual([
+        'default',
+        'auto',
+        'full-access',
+      ])
+      expect(upgradedNoPlan[0]?.value).toBe('default')
+
+      // Legacy mode alias mapping and legacy __mode / record.config fallback.
+      expect(resolveStoredOmpMode('bypassPermissions')).toBe('full-access')
+      expect(resolveStoredOmpMode('yolo')).toBe('full-access')
+      expect(resolveStoredOmpMode('always-approve')).toBe('full-access')
+      expect(resolveStoredOmpMode('dangerously-skip-permissions')).toBe('full-access')
+      expect(resolveStoredOmpMode('full_access')).toBe('full-access')
+      expect(resolveStoredOmpMode('ask')).toBe('default')
+      expect(resolveStoredOmpMode('Default')).toBe('default')
+      expect(resolveStoredOmpMode('read-only', true)).toBe('plan')
+      expect(resolveStoredOmpMode('read-only', false)).toBe('default')
+      expect(resolveStoredOmpMode('unknown-legacy-mode')).toBe('default')
+      expect(resolveStoredOmpMode(undefined)).toBe('auto')
+
+      const syntheticLegacy: ConfigOption[] = [
+        {
+          id: '__mode',
+          name: 'Mode',
+          category: 'mode',
+          type: 'select',
+          value: 'bypassPermissions',
+          choices: [
+            { value: 'default', name: 'Default' },
+            { value: 'plan', name: 'Plan' },
+          ],
+        },
+      ]
+      expect(restoreOmpConfig(syntheticLegacy)[0]).toMatchObject({
+        id: 'mode',
+        value: 'full-access',
+      })
+
+      const missingMode = legacyDefault.slice(1)
+      expect(restoreOmpConfig(missingMode, { config: { mode: 'plan' } })[0]).toMatchObject({
+        id: 'mode',
+        value: 'plan',
+      })
+
+      // Empty stored config remains empty so attach-time record.config fallback keeps working.
+      expect(restoreOmpConfig([])).toEqual([])
+
+      // Future upstream native Full access mode is preserved untouched.
+      const nativeFull: ConfigOption[] = [
+        {
+          id: 'mode',
+          name: 'Mode',
+          category: 'mode',
+          type: 'select',
+          value: 'default',
+          choices: [
+            { value: 'default', name: 'Default' },
+            { value: 'plan', name: 'Plan' },
+            { value: 'full-access', name: 'Full access' },
+          ],
+        },
+      ]
+      expect(isManagedOmpModeOption(nativeFull[0]!)).toBe(false)
+      expect(restoreOmpConfig(nativeFull)).toEqual(nativeFull)
+
+      // ACP drivers apply restoreOmpConfig for omp only and leave other ACP harnesses untouched.
+      expect(ACP_DRIVER.restoreConfig?.(legacyDefault, undefined, 'omp')[0]?.choices).toHaveLength(
+        4,
+      )
+      expect(
+        ACP_FOLDERS_DRIVER.restoreConfig?.(legacyDefault, undefined, 'omp')[0]?.choices,
+      ).toHaveLength(4)
+      expect(ACP_DRIVER.restoreConfig?.(legacyDefault, undefined, 'gemini')).toEqual(legacyDefault)
+    } finally {
+      setLocale('en')
+    }
   })
 })
 

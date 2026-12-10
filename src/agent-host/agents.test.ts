@@ -5,7 +5,9 @@ import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import type { AgentStatus } from '@shared/agent-host'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
+import type { ConfigOption } from '@shared/thread'
 import { AgentManager } from './agents'
+import { setLocale } from './i18n'
 import { KIMI } from './agents/kimi'
 import { MINIMAX } from './agents/minimax'
 import { OMP } from './agents/omp'
@@ -355,6 +357,73 @@ describe('AgentManager 能力缓存防闪烁与跨目录降级持久化 (#4778)'
         await restarted.agents.stopAll()
       }
     } finally {
+      await agents.stopAll()
+    }
+  })
+
+  it('通过 AgentManager.restoreConfig 在不启动 omp 进程时按当前语言升级旧版 2 项英文权限模式 (#4917)', async () => {
+    const { agents, program } = await createManager({
+      catalog: [OMP, MINIMAX],
+      settings: () => makeSettings({ agents: { omp: { enabled: true } } }),
+      detect: async () => availableBinaryDetection(program),
+    })
+
+    const legacyOmpConfig: ConfigOption[] = [
+      {
+        id: 'mode',
+        name: 'Mode',
+        category: 'mode',
+        type: 'select',
+        value: 'default',
+        choices: [
+          { value: 'default', name: 'Default', description: 'Standard ACP headless mode' },
+          { value: 'plan', name: 'Plan', description: 'Read-only planning mode' },
+        ],
+      },
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: 'anthropic/claude-sonnet-4-5',
+        choices: [{ value: 'anthropic/claude-sonnet-4-5', name: 'Claude Sonnet 4.5' }],
+      },
+    ]
+
+    try {
+      setLocale('zh-CN')
+      const zhRestored = agents.restoreConfig('omp', legacyOmpConfig)
+      expect(zhRestored[0]).toMatchObject({
+        id: 'mode',
+        name: '权限模式',
+        value: 'default',
+        choices: [
+          { value: 'default', name: '默认' },
+          { value: 'auto', name: '自动' },
+          { value: 'plan', name: '计划' },
+          { value: 'full-access', name: '完全访问' },
+        ],
+      })
+      expect(zhRestored[1]).toEqual(legacyOmpConfig[1])
+
+      setLocale('en')
+      const enRestored = agents.restoreConfig('omp', zhRestored)
+      expect(enRestored[0]).toMatchObject({
+        id: 'mode',
+        name: 'Permission mode',
+        value: 'default',
+        choices: [
+          { value: 'default', name: 'Default' },
+          { value: 'auto', name: 'Auto' },
+          { value: 'plan', name: 'Plan' },
+          { value: 'full-access', name: 'Full access' },
+        ],
+      })
+
+      // 非 OMP 的 ACP 智能体配置保持原样不被覆盖。
+      expect(agents.restoreConfig('minimax', legacyOmpConfig)).toEqual(legacyOmpConfig)
+    } finally {
+      setLocale('en')
       await agents.stopAll()
     }
   })
