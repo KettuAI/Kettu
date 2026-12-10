@@ -654,6 +654,12 @@
     "switchedToCustom": "Switched {{name}} to custom order",
     "undo": "Undo"
   },
+  "projectSort": {
+    "label": "Sort projects",
+    "activeLabel": "Sort projects: Active & recent",
+    "manual": "Manual order",
+    "activity": "Active & recent"
+  },
   "needsYou": {
     "label": "Needs you"
   },
