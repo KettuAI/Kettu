@@ -7832,17 +7832,11 @@ li[data-row-exit='dust'] > * {
   height: 22px;
   padding: 0 8px;
   border-radius: 999px;
+  background: var(--warning-tint);
+  color: var(--warning);
   font-size: 11.5px;
   font-weight: 500;
   white-space: nowrap;
-}
-:is(.kettu-settings, .kettu-sd) .k-tray-contrast[data-tone='ok'] {
-  background: var(--success-tint);
-  color: var(--success);
-}
-:is(.kettu-settings, .kettu-sd) .k-tray-contrast[data-tone='warn'] {
-  background: var(--warning-tint);
-  color: var(--warning);
 }
 :is(.kettu-settings, .kettu-sd) .k-tray-sim {
   position: relative;
@@ -8195,12 +8189,6 @@ li[data-row-exit='dust'] > * {
 }
 :is(.kettu-settings, .kettu-sd) .k-tray-hex-input:focus {
   border-color: var(--control-on);
-}
-:is(.kettu-settings, .kettu-sd) .k-tray-footnote {
-  margin: 0;
-  font-size: 12px;
-  line-height: 17px;
-  color: var(--muted);
 }
 :is(.kettu-settings, .kettu-sd) .k-tray-hidden-card {
   display: flex;

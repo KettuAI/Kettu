@@ -454,25 +454,11 @@
         "hex": "十六进制颜色"
       },
       "contrast": {
-        "brand": "清晰 · 峰值 {{ratio}}:1",
-        "appIcon": "含 0.5px 外框保底",
-        "ok": "对比度 {{ratio}}:1 · 清晰",
-        "low": "对比度 {{ratio}}:1 · 偏低",
+        "low": "对比度偏低",
         "warning": "当前颜色 {{color}} 与此背景对比度仅 {{ratio}}:1，可能不易看清。",
         "suggestFox": "改用狐狸橙",
         "suggestWhite": "改用纯白",
         "suggestBlack": "改用纯黑"
-      },
-      "notes": {
-        "autoMac": "使用 macOS 模板图像，系统随壁纸明暗自动着色为黑或白。",
-        "autoWindows": "同时检测任务栏浅/深模式与主题强调色亮度，自动切换黑白分层狐狸。",
-        "autoLinux": "遵循桌面色彩方案，GNOME 深色顶栏始终使用白色分层狐狸。",
-        "brandMac": "以固定原色在菜单栏绘制狐狸橙图标，不随壁纸反色。",
-        "brandOther": "推荐默认：在浅色、深色、深蓝强调色与半透明任务栏上均保持高辨识度。",
-        "appIcon": "同步上方应用图标（当前：{{name}}），并在相近底色下自动添加 0.5px 柔和外框防隐形。",
-        "white": "强制显示纯白分层狐狸，适合深色、强调色或半透明任务栏。",
-        "black": "强制显示纯黑分层狐狸，适合浅色任务栏。",
-        "color": "以固定单色 {{color}} 绘制分层狐狸，保留 100 / 85 / 55 / 62% 明暗层次。"
       },
       "hidden": {
         "titleMac": "菜单栏图标已隐藏",
@@ -484,7 +470,7 @@
     },
     "textSize": {
       "name": "文字大小",
-      "description": "输入框：14、15 或 16 px，对话比它小 1 px。",
+      "description": "对话正文和输入框的文字大小。",
       "keywords": "字体 字号 font",
       "small": "小",
       "default": "默认",
@@ -494,7 +480,7 @@
     },
     "codeSize": {
       "name": "代码字号",
-      "description": "代码块、行内代码、编辑器和差异对比的字号。小与大相对默认增减 1 px。",
+      "description": "代码块、行内代码、编辑器和差异对比的字号。",
       "keywords": "代码字号 代码大小 字体 字号 等宽 代码块 行内代码 编辑器 差异 diff code font size monospace",
       "small": "小",
       "default": "默认",

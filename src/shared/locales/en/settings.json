@@ -455,25 +455,11 @@
         "hex": "Hex color"
       },
       "contrast": {
-        "brand": "Clear · peak {{ratio}}:1",
-        "appIcon": "0.5 px edge guard",
-        "ok": "Contrast {{ratio}}:1 · Clear",
-        "low": "Contrast {{ratio}}:1 · Low",
+        "low": "Low contrast",
         "warning": "Color {{color}} has {{ratio}}:1 contrast on this bar and may be hard to spot.",
         "suggestFox": "Use fox orange",
         "suggestWhite": "Use white",
         "suggestBlack": "Use black"
-      },
-      "notes": {
-        "autoMac": "Uses a macOS template image tinted automatically for light or dark wallpapers.",
-        "autoWindows": "Reads taskbar light/dark mode and accent color luminance to switch between white and black.",
-        "autoLinux": "Follows your desktop color scheme and keeps white on GNOME's dark top bar.",
-        "brandMac": "Draws the fox orange mark in fixed colors without macOS template tinting.",
-        "brandOther": "Recommended: stays crisp on light, dark, colored accent and translucent bars.",
-        "appIcon": "Mirrors your chosen app icon ({{name}}) with an automatic 0.5 px edge guard on matching bars.",
-        "white": "Always draws the layered white fox—handy for dark, colored or translucent bars.",
-        "black": "Always draws the layered black fox—handy for light bars.",
-        "color": "Draws the layered fox in fixed {{color}} while keeping its four-level shading."
       },
       "hidden": {
         "titleMac": "Menu bar icon is hidden",
@@ -485,7 +471,7 @@
     },
     "textSize": {
       "name": "Text size",
-      "description": "The composer: 14, 15 or 16 px. The thread is a pixel smaller.",
+      "description": "Thread messages and the composer.",
       "keywords": "font",
       "small": "Small",
       "default": "Default",
@@ -495,7 +481,7 @@
     },
     "codeSize": {
       "name": "Code size",
-      "description": "Code blocks, inline code, the editor and diffs. Small and Large adjust by 1 px.",
+      "description": "Code blocks, inline code, the editor and diffs.",
       "keywords": "code font size monospace editor diff block inline",
       "small": "Small",
       "default": "Default",
