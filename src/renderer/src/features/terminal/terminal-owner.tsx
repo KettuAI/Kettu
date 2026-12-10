@@ -12,6 +12,7 @@ import { SurfacePill } from '@renderer/components/control/surface-pill'
 import { useControlAgent } from '@renderer/components/control/use-control-agent'
 import { useHeldBubble } from '@renderer/components/control/use-held-bubble'
 import { addressText } from '@renderer/features/browser/address'
+import { openLinkIn } from '@renderer/features/session/open-link'
 import { PaneIcon } from '@renderer/features/shell/panel-button'
 import { longAgo } from '@renderer/lib/format'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
@@ -27,8 +28,6 @@ import {
   type TerminalOwner,
   type TerminalState,
 } from '@renderer/stores/terminals'
-import { openBotBrowser } from '@renderer/stores/bot-panel'
-import { hasSessionSidePanel, toggleSidePane } from '@renderer/stores/view'
 import { onHeld } from './xterm-registry'
 
 /** Over a terminal an agent started: who started it and when, with its address and Stop. */
@@ -46,9 +45,7 @@ export function OwnerBar({ terminal, owner }: { terminal: TerminalState; owner: 
 
   const openInBrowser = () => {
     if (!sessionId || !url || readOnly) return
-    void window.kettu.browser.navigate(sessionId, url)
-    if (!hasSessionSidePanel(sessionId)) openBotBrowser(sessionId)
-    else toggleSidePane(sessionId, 'browser', true)
+    openLinkIn(url, 'session', sessionId)
   }
 
   return (

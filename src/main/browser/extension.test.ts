@@ -33,6 +33,7 @@ class MockExtensionClient {
   readonly commands: { tabId: number; method: string; params?: Record<string, unknown> }[] = []
   readonly overlayUpdates: { tabId: number; kind: string }[] = []
   readonly overlayInjecting: { tabId: number; active: boolean }[] = []
+  readonly focusedTabs: number[] = []
   readonly receivedStates: unknown[] = []
   private nextTabId = 100
   screenshotPayload = 'iVBORw0KGgo='
@@ -128,6 +129,7 @@ class MockExtensionClient {
       return
     }
     if (method === 'tabs.focus') {
+      this.focusedTabs.push(Number(params.tabId))
       this.send({ type: 'reply', id, ok: true, result: { ok: true } })
       return
     }
@@ -335,7 +337,14 @@ describe('ExtensionServer + ExternalBrowserManager (MV3 Native Messaging)', () =
       log: vi.fn(),
     })
     toolsRef.current = tools
-    return { external, tools, opened, onExternalNotice, server: external.getExtensionServer() }
+    return {
+      external,
+      tools,
+      views,
+      opened,
+      onExternalNotice,
+      server: external.getExtensionServer(),
+    }
   }
 
   it('rejects unauthenticated TCP connections and accepts authenticated extension with >1 MiB chunked payloads', async () => {
@@ -986,5 +995,78 @@ describe('ExtensionServer + ExternalBrowserManager (MV3 Native Messaging)', () =
       { isolated: true },
     )
     expect('error' in botUpload && botUpload.error.code).toBe('not_allowed')
+  })
+
+  it('opens user-clicked session links in the connected extension, reuses matching session tabs, isolates private tabs, and falls back when offline (#4976)', async () => {
+    const { external, views, server } = await setup({ transport: 'tcp' })
+
+    // Offline extension: returns false so the caller can fall back to the system browser.
+    await expect(external.openLink('s-link', 'https://example.com/docs')).resolves.toBe(false)
+    expect(external.sessionState('s-link').tabs).toEqual([])
+
+    // Invalid or non-http(s) URLs must be rejected before touching any external browser.
+    for (const bad of [
+      'javascript:alert(1)',
+      'chrome://settings',
+      'file:///etc/passwd',
+      'not-a-url',
+    ]) {
+      await expect(external.openLink('s-link', bad)).rejects.toThrow(/http or https/)
+    }
+
+    const ext = new MockExtensionClient()
+    ext.tabs.set(1, {
+      tabId: 1,
+      windowId: 1,
+      title: 'Private Inbox',
+      url: 'https://mail.google.com/',
+      active: false,
+      groupId: -1,
+      inKettuGroup: false,
+    })
+    await ext.connectTcp(server.port!, server.authToken!)
+    cleanups.push(() => ext.close())
+    ext.hello('prof-work', 'Work')
+    await vi.waitFor(() => {
+      expect(external.getExtensionServer().listConnections()).toHaveLength(1)
+    })
+
+    // First click with no linked Chrome tab opens a new tab in the Kettu group and focuses it
+    // without attaching the debugger or triggering an agent origin prompt.
+    await expect(external.openLink('s-link', 'https://example.com/docs/')).resolves.toBe(true)
+    const afterFirst = external.sessionState('s-link')
+    expect(afterFirst.tabs).toHaveLength(1)
+    expect(afterFirst.tabs[0]?.url).toBe('https://example.com/docs/')
+    expect(afterFirst.tabs[0]?.inKettuGroup).toBe(true)
+    expect(afterFirst.agentTab).toBe(afterFirst.tabs[0]?.id)
+    expect(ext.attached.size).toBe(0)
+    expect(views.checkOrigin).not.toHaveBeenCalled()
+    expect(ext.focusedTabs).toHaveLength(1)
+
+    const firstNumericTabId = ext.focusedTabs[0]!
+
+    // Re-clicking the same canonical URL focuses the existing session tab without creating a duplicate.
+    await expect(external.openLink('s-link', 'https://example.com/docs')).resolves.toBe(true)
+    expect(external.sessionState('s-link').tabs).toHaveLength(1)
+    expect(ext.focusedTabs).toEqual([firstNumericTabId, firstNumericTabId])
+
+    // Clicking a URL already open in an unshared private tab must open a new Kettu tab instead of
+    // focusing or exposing the private tab, and must not disturb the session's existing agentTab.
+    await expect(external.openLink('s-link', 'https://mail.google.com/')).resolves.toBe(true)
+    const afterSecond = external.sessionState('s-link')
+    expect(afterSecond.tabs).toHaveLength(2)
+    expect(afterSecond.agentTab).toBe(afterFirst.agentTab)
+    expect(afterSecond.tabs.some((tab) => tab.id.endsWith(':1'))).toBe(false)
+    expect(ext.focusedTabs[2]).not.toBe(1)
+
+    // Read-only focused Bot work sessions must never drive the external browser.
+    external.setActiveSession({
+      sessionId: 'bot-work-ro',
+      title: 'Bot work',
+      agentName: 'Claude',
+      readOnly: true,
+    })
+    await expect(external.openLink('bot-work-ro', 'https://example.com')).resolves.toBe(false)
+    expect(external.sessionState('bot-work-ro').tabs).toEqual([])
   })
 })

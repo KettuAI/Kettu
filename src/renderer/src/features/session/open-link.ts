@@ -2,6 +2,7 @@
 
 import { createContext, useContext, type MouseEvent } from 'react'
 import { create } from 'zustand'
+import { isBotWorkSession } from '@shared/bots'
 import { isDraftBrowserSession } from '@shared/browser'
 import type { LinkDestination } from '@shared/settings'
 import { toast } from '@renderer/components/ui/toast'
@@ -109,6 +110,7 @@ function hasSessionTarget(sessionId: string | null): boolean {
     )
   }
   const summary = useSessionsStore.getState().byId[sessionId]
+  if (isBotWorkSession(summary)) return false
   if (summary?.origin === 'bot_main') {
     return summary.archivedAt === null
   }
@@ -119,9 +121,9 @@ function hasSessionTarget(sessionId: string | null): boolean {
 }
 
 /**
- * Opens a link in the default browser, or in the session's browser in Kettu (selecting a matching
- * tab without reloading or opening a new tab), which the session's side panel or Bot browser
- * drawer then shows.
+ * Opens a link in the default browser, or in the session's browser (built-in or connected external
+ * browser, falling back to the system browser when external is offline). Only reveals Kettu's
+ * built-in browser side panel or Bot browser drawer when the link opened in the built-in browser.
  */
 export function openLinkIn(url: string, destination: LinkDestination, sessionId: string | null) {
   // Either place makes the site one opened from Kettu, which is not asked about as new again.
@@ -130,34 +132,47 @@ export function openLinkIn(url: string, destination: LinkDestination, sessionId:
     .catch((e: unknown) => console.warn(`Could not record the link's site: ${errorMessage(e)}`))
   if (destination === 'session' && !isWeb && sessionId && hasSessionTarget(sessionId)) {
     if (isDraftBrowserSession(sessionId)) {
-      toggleSidePane(sessionId, 'browser', true)
-      window.kettu.browser
+      void window.kettu.browser
         .openLink(sessionId, url)
+        .then((where) => {
+          if (where === 'builtin') toggleSidePane(sessionId, 'browser', true)
+        })
         .catch((e: unknown) => toast(i18n.t('session:link.openFailed', { error: errorMessage(e) })))
       return
     }
     const { main } = useViewStore.getState()
     const summary = useSessionsStore.getState().byId[sessionId]
     if (summary?.origin === 'bot_main' && summary.bot?.botId) {
-      if (main.kind !== 'bot' || main.botId !== summary.bot.botId) {
-        openBotChat(summary.bot.botId, sessionId, null)
-      }
-      openBotBrowser(sessionId, summary.bot.botId)
-      window.kettu.browser
+      const botId = summary.bot.botId
+      void window.kettu.browser
         .openLink(sessionId, url)
+        .then((where) => {
+          if (where !== 'builtin') return
+          const currentMain = useViewStore.getState().main
+          if (currentMain.kind !== 'bot' || currentMain.botId !== botId) {
+            openBotChat(botId, sessionId, null)
+          }
+          openBotBrowser(sessionId, botId)
+        })
         .catch((e: unknown) => toast(i18n.t('session:link.openFailed', { error: errorMessage(e) })))
       return
     }
-    if (main.kind !== 'session' || main.sessionId !== sessionId) {
-      if (!summary) {
-        window.open(url, '_blank', 'noreferrer')
-        return
-      }
-      openSession(sessionId, summary.projectPath)
+    if ((main.kind !== 'session' || main.sessionId !== sessionId) && !summary) {
+      window.open(url, '_blank', 'noreferrer')
+      return
     }
-    toggleSidePane(sessionId, 'browser', true)
-    window.kettu.browser
+    void window.kettu.browser
       .openLink(sessionId, url)
+      .then((where) => {
+        if (where !== 'builtin') return
+        const currentMain = useViewStore.getState().main
+        if (currentMain.kind !== 'session' || currentMain.sessionId !== sessionId) {
+          const currentSummary = useSessionsStore.getState().byId[sessionId]
+          if (!currentSummary) return
+          openSession(sessionId, currentSummary.projectPath)
+        }
+        toggleSidePane(sessionId, 'browser', true)
+      })
       .catch((e: unknown) => toast(i18n.t('session:link.openFailed', { error: errorMessage(e) })))
     return
   }
