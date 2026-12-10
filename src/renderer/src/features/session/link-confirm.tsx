@@ -234,9 +234,17 @@ export function LinkConfirmHost() {
  * A web link that opens as a reply's does, through the "Open link?" dialog when it asks: a link
  * in a reply, a remote image's, or a web address in a notice's text.
  */
-export function ConfirmedLink({ url, children }: { url: string; children?: ReactNode }) {
+export function ConfirmedLink({
+  url,
+  preserveText,
+  children,
+}: {
+  url: string
+  preserveText?: boolean
+  children?: ReactNode
+}) {
   return (
-    <WebLink url={url} confirm={LinkConfirm}>
+    <WebLink url={url} preserveText={preserveText} confirm={LinkConfirm}>
       {children}
     </WebLink>
   )

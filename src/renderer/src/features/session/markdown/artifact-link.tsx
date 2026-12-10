@@ -37,6 +37,7 @@ import {
   openArtifact,
   openArtifactTab,
 } from '@renderer/stores/view'
+import { InsideLink } from './live'
 
 /** The kind a place belongs to, for a link whose artifact is not listed. */
 const PLACE_KIND = {
@@ -99,7 +100,13 @@ export function ArtifactLink({
   const resolved = place && outline ? resolvePlace(place, outline) : null
   const placeGone = !!place && outline !== undefined && outline !== null && resolved === null
 
-  if (hidden) return <span>{children}</span>
+  if (hidden) {
+    return (
+      <span>
+        <InsideLink value>{children}</InsideLink>
+      </span>
+    )
+  }
 
   const open = (): void => {
     if (erased) return
@@ -174,7 +181,7 @@ export function ArtifactLink({
             aria-hidden
             className="relative -top-[1.5px] mr-1 inline-block size-[15px] align-middle text-secondary"
           />
-          {children}
+          <InsideLink value>{children}</InsideLink>
         </span>
       </HoverCardTrigger>
       <HoverCardContent side="top" align="start" className="grid w-64 gap-1 p-3">
@@ -186,7 +193,7 @@ export function ArtifactLink({
           shown={hovered && !menuOpen && !erased}
         />
         <b className="truncate text-sm font-medium text-foreground">
-          {name ?? summary?.title ?? children}
+          {name ?? summary?.title ?? <InsideLink value>{children}</InsideLink>}
         </b>
         <span className="flex min-w-0 gap-1.5 text-xs text-muted-foreground">
           <span className="truncate">{summary?.title ?? t('link.unknown')}</span>

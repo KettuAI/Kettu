@@ -28,6 +28,7 @@ import {
   type ExtraProps,
 } from 'streamdown'
 import { githubIssueUrl } from '@shared/git'
+import { parseInlineCodeWebUrl } from '@shared/inline-code-url'
 import { Kbd } from '@renderer/components/ui/kbd'
 import { AgentFileLink, FileLink } from '@renderer/features/files/file-link'
 import {
@@ -65,7 +66,7 @@ import { rehypePlugins } from './rehype'
 import { cjkPlugin, remarkDocumentPlugins, remarkPlugins } from './remark'
 import { BlockCode } from './code-frame'
 import { MarkdownTable } from './markdown-table'
-import { LiveContext } from './live'
+import { InsideLink, LiveContext } from './live'
 import type { MarkdownProps } from './index'
 
 // KaTeX, its styles and fonts load with the first formula, not with every reply.
@@ -111,6 +112,16 @@ function isWebLink(href: string): boolean {
   return protocol === 'http:' || protocol === 'https:'
 }
 
+function hasCodeElement(node: ExtraProps['node']): boolean {
+  if (!node?.children) return false
+  for (const child of node.children) {
+    if (child.type === 'element' && (child.tagName === 'code' || hasCodeElement(child))) {
+      return true
+    }
+  }
+  return false
+}
+
 /** A `#12` in a reply: an issue or pull request of the project's own GitHub repository. */
 function BareReference({ number, children }: { number: number; children: ReactNode }) {
   const repo = useProjectRepository()
@@ -130,17 +141,45 @@ export function Link(props: ComponentProps<'a'> & ExtraProps) {
   if (file) return <FileLink file={file} />
   if (own) return <AgentFileLink file={own} />
   // Any other local path has nowhere to go, and main opens nothing but web links.
-  if (local !== null) return <span title={local}>{props.children}</span>
+  if (local !== null) {
+    return (
+      <span title={local}>
+        <InsideLink value>{props.children}</InsideLink>
+      </span>
+    )
+  }
   const unopened = unopenedTarget(raw)
   const artifact = unopened !== null ? parseArtifactLink(unopened) : null
   if (artifact) return <ArtifactLink location={artifact}>{props.children}</ArtifactLink>
-  if (unopened !== null) return <span title={unopened}>{props.children}</span>
+  if (unopened !== null) {
+    return (
+      <span title={unopened}>
+        <InsideLink value>{props.children}</InsideLink>
+      </span>
+    )
+  }
   // A link still streaming in, drawn as a link that opens nothing.
-  if (raw === INCOMPLETE_LINK) return <span className="thread-link">{props.children}</span>
+  if (raw === INCOMPLETE_LINK) {
+    return (
+      <span className="thread-link">
+        <InsideLink value>{props.children}</InsideLink>
+      </span>
+    )
+  }
   const bare = bareReferenceNumber(raw)
   if (bare !== null) return <BareReference number={bare}>{props.children}</BareReference>
-  if (!isWebLink(raw)) return <span title={raw}>{props.children}</span>
-  return <ConfirmedLink url={raw}>{props.children}</ConfirmedLink>
+  if (!isWebLink(raw)) {
+    return (
+      <span title={raw}>
+        <InsideLink value>{props.children}</InsideLink>
+      </span>
+    )
+  }
+  return (
+    <ConfirmedLink url={raw} preserveText={hasCodeElement(props.node)}>
+      {props.children}
+    </ConfirmedLink>
+  )
 }
 
 /**
@@ -188,10 +227,12 @@ function MarkdownImage(props: ComponentProps<'img'> & ExtraProps) {
   return <span title={src}>{props.alt}</span>
 }
 
-/** Inline code, which is a file chip when it is a path in the project, or a formula. */
+/** Inline code: a formula, a project file chip, a full-span web URL, or plain code (plain inside links). */
 function InlineCode({ className, children }: ComponentProps<'code'> & ExtraProps) {
   const math = !!className?.includes('language-math')
-  const file = useFileRef(typeof children === 'string' && !math ? children : null)
+  const insideLink = useContext(InsideLink)
+  const raw = typeof children === 'string' && !math && !insideLink ? children : null
+  const file = useFileRef(raw)
   if (math) {
     const tex = textOf(children)
     return (
@@ -201,6 +242,14 @@ function InlineCode({ className, children }: ComponentProps<'code'> & ExtraProps
     )
   }
   if (file) return <FileLink file={file} />
+  const webUrl = raw !== null ? parseInlineCodeWebUrl(raw) : null
+  if (webUrl !== null) {
+    return (
+      <ConfirmedLink url={webUrl} preserveText>
+        {raw!.trim()}
+      </ConfirmedLink>
+    )
+  }
   return (
     <code className={className} data-streamdown="inline-code">
       {children}
