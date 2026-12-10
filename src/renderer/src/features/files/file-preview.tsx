@@ -32,6 +32,7 @@ import { useTranslation } from 'react-i18next'
 import { officeFormatOf } from '@shared/artifact-office-file'
 import { isLargeHtmlPreview } from '@shared/files'
 import type { ChangeStatus } from '@shared/git'
+import { selectMarkdownFileTarget, type ResolvedMarkdownFileLink } from '@shared/markdown-file-link'
 import { compareVersions } from '@shared/market-publish'
 import {
   DOCX_TYPE,
@@ -95,8 +96,10 @@ import {
   getBuffer,
   isSvgFile,
   keepEdits,
+  openFile,
   readAgain,
   renewOpenFile,
+  revealFolder,
   saveFile,
   showMarkdownRendered,
   showSvgSource,
@@ -1129,6 +1132,34 @@ function FileReader({
     [file.agent, fileRoot, relPath],
   )
   const send = usePassageSend(projectPath, panel, file)
+  const handleOpenFileLink = useCallback(
+    (resolved: ResolvedMarkdownFileLink) => {
+      const state = useFilesStore.getState()
+      const projectFiles = state.byProject[fileRoot]
+      const openPaths = new Set(
+        (state.open[projectPath] ?? [])
+          .filter((item) => (item.root ?? projectPath) === fileRoot && !item.agent)
+          .map((item) => item.relativePath ?? item.path),
+      )
+      const target = selectMarkdownFileTarget(resolved, {
+        known: projectFiles?.known,
+        knownFolders: projectFiles?.knownFolders,
+        ignored: projectFiles?.ignored,
+        ignoredFolders: projectFiles?.ignoredFolders,
+        openPaths,
+      })
+      if (target.kind === 'folder') {
+        revealFolder(projectPath, target.path, { fromPanel: true, root: file.root })
+        return
+      }
+      openFile(projectPath, target.path, target.line, {
+        fromPanel: true,
+        root: file.root,
+        preview: false,
+      })
+    },
+    [file.root, fileRoot, projectPath],
+  )
   return (
     <Suspense fallback={<Lines />}>
       <MarkdownReader
@@ -1136,6 +1167,7 @@ function FileReader({
         text={text}
         preview={preview}
         sessionId={send.sessionId}
+        onOpenFile={handleOpenFileLink}
         {...send.actions}
       />
     </Suspense>
