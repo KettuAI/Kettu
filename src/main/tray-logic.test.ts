@@ -175,7 +175,11 @@ describe('shared tray icon defaults, normalization & WCAG contrast', () => {
   it('evaluates WCAG contrast ratios accurately for low-contrast warnings', () => {
     expect(contrastRatio('#FFFFFF', '#000000')).toBeCloseTo(21, 1)
     expect(evaluateTrayContrast('color', '#143E85', '#0C3272', true).low).toBe(true)
+    expect(evaluateTrayContrast('white', '#FA5615', '#EEF3F9', false).low).toBe(true)
+    expect(evaluateTrayContrast('black', '#FA5615', '#1E1F22', true).low).toBe(true)
     expect(evaluateTrayContrast('color', '#FA5615', '#0C3272', true).low).toBe(false)
+    expect(evaluateTrayContrast('auto', '#FA5615', '#0C3272', true).low).toBe(false)
     expect(evaluateTrayContrast('brand', '#FA5615', '#0C3272', true).low).toBe(false)
+    expect(evaluateTrayContrast('app-icon', '#FA5615', '#0C3272', true).low).toBe(false)
   })
 })
