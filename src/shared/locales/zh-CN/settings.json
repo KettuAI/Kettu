@@ -1464,6 +1464,14 @@
       "not-yet-supported": "Kettu 暂时还不能读取这个智能体的套餐用量。",
       "console-managed": "用这种方式登录时，用量在 Google AI Studio 或 Google Cloud 里查看。"
     },
+    "verifyAccount": {
+      "antigravityTitle": "需要先验证 Google 账号",
+      "antigravityBody": "Google 要求先完成账号验证，才能继续使用 Antigravity 并读取套餐限额。验证通过后再点「查看套餐限额」。",
+      "title": "需要先验证账号",
+      "body": "服务商要求先完成账号验证，才能读取套餐限额。验证通过后再试一次。",
+      "verify": "验证账号",
+      "learnMore": "了解更多"
+    },
     "configuration": "配置",
     "config": {
       "folder": "目录",

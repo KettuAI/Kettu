@@ -415,6 +415,15 @@ export type LimitsReason =
   // Signed in with an API key or a cloud project, whose use the provider's console shows.
   | 'console-managed'
 
+/** Structured recovery details paired with a failed plan limits read. */
+export interface LimitsErrorAction {
+  kind: 'verify-account'
+  /** Optional vendor account verification URL (validated https URL). */
+  url?: string
+  /** Optional vendor help URL (validated https URL). */
+  learnMoreUrl?: string
+}
+
 export interface ProviderBalance {
   label: string
   amount: number
@@ -804,6 +813,8 @@ export interface AgentStatus {
   movedAccounts?: { to: HarnessId; audience: string; refused: boolean }
   limits: PlanLimit[] // subscription windows, see plan limits in the session model
   limitsError?: string // why the last limits read failed, until one succeeds; `limits` stay
+  /** Structured recovery action paired with `limitsError`, such as vendor account verification. */
+  limitsErrorAction?: LimitsErrorAction
   /** Codex's reset credits on a ChatGPT sign-in; absent when none were read or it holds none. */
   resets?: PlanResets
   resetsError?: ResetsError
