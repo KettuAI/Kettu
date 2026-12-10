@@ -631,6 +631,176 @@ describe('computeSessionRevealPlan', () => {
       expandCollapsedKeys: ['/workspace/alpha'],
     })
   })
+
+  it('preserves a collapsed online project folder when preserveCollapsedFolder is enabled while still expanding outer containers and parent chains', () => {
+    const group: ProjectGroup = { id: 'grp-work', name: 'Work', order: 0 }
+    const project = makeProject({ path: '/workspace/alpha', groupId: 'grp-work' })
+    const sessionsById: Record<string, SessionSummary> = {
+      root: makeSession({ id: 'root', updatedAt: 100 }),
+      child: makeSession({ id: 'child', parentId: 'root', updatedAt: 90 }),
+    }
+    for (let i = 0; i < 6; i++) {
+      sessionsById[`newer-${i}`] = makeSession({ id: `newer-${i}`, updatedAt: 5000 - i * 10 })
+    }
+
+    const plan = computeSessionRevealPlan({
+      sessionId: 'child',
+      sessionsById,
+      projects: [project],
+      projectGroups: { '': [group] },
+      collapsedProjects: {
+        [projectGroupCollapseKey(null, 'grp-work')]: true,
+        '/workspace/alpha': true,
+      },
+      preserveCollapsedFolder: true,
+    })
+
+    expect(plan).toEqual({
+      ok: true,
+      targetSessionId: 'child',
+      resolvedViaParent: false,
+      hostId: null,
+      expandCollapsedKeys: [projectGroupCollapseKey(null, 'grp-work')],
+      expandParentIds: ['root'],
+      showAllRowsKey: null,
+    })
+
+    // When the project is already open, truncation still requests showAllRowsKey.
+    const expandedProjectPlan = computeSessionRevealPlan({
+      sessionId: 'child',
+      sessionsById,
+      projects: [project],
+      projectGroups: { '': [group] },
+      collapsedProjects: {},
+      preserveCollapsedFolder: true,
+    })
+    expect(expandedProjectPlan).toMatchObject({
+      ok: true,
+      expandCollapsedKeys: [projectGroupCollapseKey(null, 'grp-work'), '/workspace/alpha'],
+      expandParentIds: ['root'],
+      showAllRowsKey: '/workspace/alpha',
+    })
+  })
+
+  it('expands a collapsed project on an away host even when preserveCollapsedFolder is enabled, and preserves collapsed No-project and task-step folders online', () => {
+    const remotePath = onRemoteHost('/srv/repo')
+    const remoteProject = makeProject({ path: remotePath })
+    const localProject = makeProject({ path: '/workspace/alpha' })
+    const remoteSession = makeSession({ id: 'rs1', projectPath: remotePath })
+    const scratchSession = makeSession({ id: 'sc1', projectPath: '/tmp/s', scratch: true })
+    const stepSession = makeSession({
+      id: 'step-s1',
+      origin: 'task',
+      task: { taskId: 'task-1', stepId: 'plan', roundId: 'r1' },
+    })
+    const stepSubagent = makeSession({
+      id: 'step-agent',
+      origin: 'subagent',
+      parentId: 'step-s1',
+    })
+    const task = makeTask({
+      id: 'task-1',
+      projectPath: '/workspace/alpha',
+      steps: [
+        {
+          id: 'plan',
+          name: 'Plan',
+          state: 'running',
+          rounds: 1,
+          startedAt: 1000,
+          endedAt: null,
+          sessionId: 'step-s1',
+          agentId: 'claude-code',
+        },
+      ],
+    })
+    const sessionsById = {
+      rs1: remoteSession,
+      sc1: scratchSession,
+      'step-s1': stepSession,
+      'step-agent': stepSubagent,
+    }
+
+    // Offline (away) host does not surface collapsed rows, so its project folder must still expand.
+    expect(
+      computeSessionRevealPlan({
+        sessionId: 'rs1',
+        sessionsById,
+        projects: [remoteProject],
+        hosts: [null, REMOTE_HOST_ID],
+        away: [REMOTE_HOST_ID],
+        collapsedProjects: { [remotePath]: true },
+        preserveCollapsedFolder: true,
+      }),
+    ).toMatchObject({
+      ok: true,
+      expandCollapsedKeys: [
+        hostGroupKey(REMOTE_HOST_ID),
+        projectsSubgroupKey(REMOTE_HOST_ID),
+        remotePath,
+      ],
+    })
+
+    // Online collapsed No-project folder stays collapsed while expanding Pinned if pinned.
+    expect(
+      computeSessionRevealPlan({
+        sessionId: 'sc1',
+        sessionsById,
+        projects: [],
+        noProjects: { '': { pinnedAt: 100 } },
+        collapsedProjects: { [SIDEBAR_PINNED_GROUP]: true, [noProjectGroupKey(null)]: true },
+        preserveCollapsedFolder: true,
+      }),
+    ).toEqual({
+      ok: true,
+      targetSessionId: 'sc1',
+      resolvedViaParent: false,
+      hostId: null,
+      expandCollapsedKeys: [SIDEBAR_PINNED_GROUP],
+      expandParentIds: [],
+      showAllRowsKey: null,
+    })
+
+    // Online collapsed project with an active workflow step stays collapsed while expanding the task.
+    expect(
+      computeSessionRevealPlan({
+        sessionId: 'step-s1',
+        sessionsById,
+        projects: [localProject],
+        tasks: { 'task-1': task },
+        collapsedProjects: { '/workspace/alpha': true },
+        preserveCollapsedFolder: true,
+      }),
+    ).toEqual({
+      ok: true,
+      targetSessionId: 'step-s1',
+      resolvedViaParent: false,
+      hostId: null,
+      expandCollapsedKeys: [],
+      expandParentIds: ['task-1'],
+      showAllRowsKey: null,
+    })
+
+    // A subagent of a task step resolves via parent, so the leaf project still expands.
+    expect(
+      computeSessionRevealPlan({
+        sessionId: 'step-agent',
+        sessionsById,
+        projects: [localProject],
+        tasks: { 'task-1': task },
+        collapsedProjects: { '/workspace/alpha': true },
+        preserveCollapsedFolder: true,
+      }),
+    ).toEqual({
+      ok: true,
+      targetSessionId: 'step-s1',
+      resolvedViaParent: true,
+      hostId: null,
+      expandCollapsedKeys: ['/workspace/alpha'],
+      expandParentIds: ['task-1'],
+      showAllRowsKey: null,
+    })
+  })
 })
 
 describe('applyRevealPlanToViewState', () => {

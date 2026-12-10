@@ -97,11 +97,13 @@ import {
   hostsWithNoProjectSessions,
   keepSameNodes,
   noProjectGroup,
+  partitionCollapsedRows,
   pinnedSummaries,
   pinnedTree,
   projectGroupSummaries,
   groupSessionTree,
   reorderRowIds,
+  resolveOpenSidebarIds,
   sidebarTabStop,
   sortedSidebarRows,
   type SessionNode,
@@ -113,9 +115,11 @@ import { registerSidebarSortGroup } from '@renderer/features/split/sidebar-reord
 import { listedTasks, pinnedTasks, useTasksStore } from '@renderer/stores/tasks'
 import { useBotsStore } from '@renderer/stores/bots'
 import {
+  EMPTY_OPEN_SESSIONS,
   isProjectsGroupOpen,
   openAgentSettings,
   openSettings,
+  openSplitSessionIds,
   PINNED_GROUP,
   projectsGroupKey,
   setProjectSort,
@@ -189,6 +193,7 @@ export function SidebarList() {
   // list follows its Tab stop, and each group follows its own sessions.
   const tasks = useTasksStore((s) => s.summaries)
   const main = useViewStore((s) => s.main)
+  const openSessionIds = useViewStore(useShallow(openSplitSessionIds))
   const sidebarView = useViewStore((s) => s.sidebarView)
   const collapsedProjects = useViewStore((s) => s.collapsedProjects)
   const projectSort = useViewStore((s) => s.projectSort)
@@ -209,7 +214,7 @@ export function SidebarList() {
   const stopKey = useSessionsStore((s) =>
     tabStopKey(
       sidebarTabStop(
-        { main, collapsedProjects, expandedParents, hosts, away, projectSort },
+        { main, collapsedProjects, expandedParents, openSessionIds, hosts, away, projectSort },
         s.byId,
         projects,
         tasks,
@@ -1093,6 +1098,15 @@ function ProjectGroup({
   const shownId = useViewStore((s) =>
     s.main.kind === 'session' ? s.main.sessionId : s.main.kind === 'task' ? s.main.taskId : null,
   )
+  const splitOpenIds = useViewStore(
+    useShallow((s) =>
+      !s.collapsedProjects[key] || away ? EMPTY_OPEN_SESSIONS : openSplitSessionIds(s),
+    ),
+  )
+  const openIds = useMemo(
+    () => resolveOpenSidebarIds(shownId, splitOpenIds),
+    [shownId, splitOpenIds],
+  )
   const [moreOpen, setMoreOpen] = useState(false)
   const [moreMounted, setMoreMounted] = useState(false)
   if (moreOpen && !moreMounted) setMoreMounted(true)
@@ -1243,15 +1257,25 @@ function ProjectGroup({
     registerSidebarSortGroup(key, { element, onReorder: handleReorder })
     return () => registerSidebarSortGroup(key, null)
   }, [key, open, canSort, rows.length, handleReorder])
+  const collapsedPartition = useMemo(
+    () => partitionCollapsedRows(rows, { open, away, shown: openIds }),
+    [rows, open, away, openIds],
+  )
   const folderSummary = useMemo(
-    () => collapsedFolderStatus(tree, { collapsed: !open, away, tasks }),
-    [tree, open, away, tasks],
+    () =>
+      collapsedFolderStatus(collapsedPartition.hiddenNodes, {
+        collapsed: !open,
+        away,
+        tasks: collapsedPartition.hiddenTasks,
+      }),
+    [collapsedPartition.hiddenNodes, collapsedPartition.hiddenTasks, open, away],
   )
   const folderLabel = folderSummary ? folderStatusText(t, folderSummary.counts) : undefined
   if (!project && tree.length === 0) return null
   const keepRow = (row: SidebarRow) => rowInSight(row, shownId)
   const limited = limitRows(rows, allShown, keepRow)
   const collapsible = allShown ? limitRows(rows, false, keepRow).hidden > 0 : limited.hidden > 0
+  const shownRows = open ? limited.rows : collapsedPartition.surfaced
   const toggle = () => toggleGroup(key)
   const groupStop = stop?.kind === 'group' && stop.key === key
   const tabStopId = stop?.kind === 'session' ? stop.id : null
@@ -1521,22 +1545,26 @@ function ProjectGroup({
           )}
         </span>
       </div>
-      {open && rows.length > 0 && (
-        <ul ref={listRef} className="ui-as-chat-folder__chats">
+      {shownRows.length > 0 && (
+        <ul
+          ref={listRef}
+          className="ui-as-chat-folder__chats"
+          data-collapsed-running={!open ? '' : undefined}
+        >
           <RenameScope value={key}>
             <AnimatePresence initial={false}>
-              {limited.rows.map((row) => (
+              {shownRows.map((row) => (
                 <GroupRow
                   key={row.id}
                   row={row}
                   tabStopId={tabStopId}
                   indent
-                  sortGroupKey={canSort && rows.length > 1 ? key : undefined}
+                  sortGroupKey={open && canSort && rows.length > 1 ? key : undefined}
                 />
               ))}
             </AnimatePresence>
           </RenameScope>
-          {collapsible && rows.length > ROWS_SHOWN && (
+          {open && collapsible && rows.length > ROWS_SHOWN && (
             <li className="flex">
               <button
                 type="button"

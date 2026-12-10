@@ -90,6 +90,16 @@ export interface SidebarRevealInput {
    * reported as `'host-filtered'` so user-selected host filters are never silently overwritten.
    */
   hosts?: readonly (string | null)[] | null
+  /** Remote hosts currently offline; collapsed folders on away hosts never surface rows. */
+  away?: readonly string[]
+  /** Current collapsed folder keys, used when `preserveCollapsedFolder` keeps a leaf folder folded. */
+  collapsedProjects?: Readonly<Record<string, true>>
+  /**
+   * When true, leaves an already-collapsed online project or No-project folder collapsed (and
+   * omits `showAllRowsKey`) because the open session row is already surfaced beneath its header,
+   * while still expanding collapsed outer containers and ancestor parent/task rows.
+   */
+  preserveCollapsedFolder?: boolean
   rowsShown?: number
   fallbackTitle?: string
   locale?: string
@@ -616,7 +626,17 @@ export function computeSessionRevealPlan(input: SidebarRevealInput): SidebarReve
   const expandParentIds: string[] = []
   let showAllRowsKey: string | null = null
 
-  const expandProjectFolder = (project: Project, hostId: string | null) => {
+  const shouldKeepLeafCollapsed = (folderKey: string, hostId: string | null): boolean => {
+    if (!input.preserveCollapsedFolder) return false
+    if (hostId !== null && input.away?.includes(hostId)) return false
+    return Boolean(input.collapsedProjects?.[folderKey])
+  }
+
+  const expandProjectFolder = (
+    project: Project,
+    hostId: string | null,
+    keepLeafCollapsed: boolean,
+  ) => {
     if (project.pinnedAt != null) {
       pushUnique(expandCollapsedKeys, pinnedGroup)
     } else {
@@ -631,7 +651,9 @@ export function computeSessionRevealPlan(input: SidebarRevealInput): SidebarReve
         }
       }
     }
-    pushUnique(expandCollapsedKeys, project.path)
+    if (!keepLeafCollapsed) {
+      pushUnique(expandCollapsedKeys, project.path)
+    }
   }
 
   switch (resolved.kind) {
@@ -640,8 +662,12 @@ export function computeSessionRevealPlan(input: SidebarRevealInput): SidebarReve
       if (resolved.task.pinnedAt != null) {
         pushUnique(expandCollapsedKeys, pinnedGroup)
       } else if (resolved.project) {
-        expandProjectFolder(resolved.project, resolved.hostId)
+        const keepLeafCollapsed =
+          !resolved.resolvedViaParent &&
+          shouldKeepLeafCollapsed(resolved.project.path, resolved.hostId)
+        expandProjectFolder(resolved.project, resolved.hostId, keepLeafCollapsed)
         if (
+          !keepLeafCollapsed &&
           isTopRowTruncatedInProject({
             topRowId: resolved.task.id,
             project: resolved.project,
@@ -667,15 +693,19 @@ export function computeSessionRevealPlan(input: SidebarRevealInput): SidebarReve
     case 'scratch-session': {
       const noProject = noProjects[getNoProjectKey(resolved.hostId)]
       const groupKey = getNoProjectGroup(resolved.hostId)
+      const keepLeafCollapsed = shouldKeepLeafCollapsed(groupKey, resolved.hostId)
       if (noProject?.pinnedAt != null) {
         pushUnique(expandCollapsedKeys, pinnedGroup)
       } else if (hasHostHeadings) {
         pushUnique(expandCollapsedKeys, getHostGroup(resolved.hostId))
         pushUnique(expandCollapsedKeys, getProjectsGroup(resolved.hostId))
       }
-      pushUnique(expandCollapsedKeys, groupKey)
+      if (!keepLeafCollapsed) {
+        pushUnique(expandCollapsedKeys, groupKey)
+      }
       for (const parentId of resolved.ancestorSessionIds) pushUnique(expandParentIds, parentId)
       if (
+        !keepLeafCollapsed &&
         isTopRowTruncatedInNoProject({
           topRowId: resolved.rootSession.id,
           hostId: resolved.hostId,
@@ -692,11 +722,13 @@ export function computeSessionRevealPlan(input: SidebarRevealInput): SidebarReve
       break
     }
     case 'project-session': {
-      expandProjectFolder(resolved.project, resolved.hostId)
+      const keepLeafCollapsed = shouldKeepLeafCollapsed(resolved.project.path, resolved.hostId)
+      expandProjectFolder(resolved.project, resolved.hostId, keepLeafCollapsed)
       if (resolved.adoptingTask) pushUnique(expandParentIds, resolved.adoptingTask.id)
       for (const parentId of resolved.ancestorSessionIds) pushUnique(expandParentIds, parentId)
       const topRowId = resolved.adoptingTask?.id ?? resolved.rootSession.id
       if (
+        !keepLeafCollapsed &&
         isTopRowTruncatedInProject({
           topRowId,
           project: resolved.project,
