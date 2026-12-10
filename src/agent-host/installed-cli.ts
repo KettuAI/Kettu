@@ -5,7 +5,7 @@
 import { open, readFile, realpath, stat } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import type { InstalledCli } from '@shared/agent-host'
+import type { InstalledCli, InstalledCliProblem } from '@shared/agent-host'
 import type { Platform } from '@shared/platform'
 import { programFailure, runProgram, type ProgramOptions, type ProgramRun } from './adapter-install'
 import { codexBinary, npmCodexEnv } from './codex-binary'
@@ -79,6 +79,11 @@ export interface AdapterCli {
    * is also the oldest that SDK runs.
    */
   pinsVersion: boolean
+  /**
+   * On Windows, requires a native `.exe`/`.com` binary rather than a `.cmd`/`.bat` script shim
+   * (such as npm's `claude.cmd` wrapping `cli.js`).
+   */
+  requiresNativeWindowsBinary?: true
   /**
    * The file that runs without a shell, or null when there is none. `node` is the user's Node.js,
    * for a script that runs on it.
@@ -201,6 +206,7 @@ export const CLAUDE_CLI: AdapterCli = {
   manifestId: 'claude-cli',
   variable: 'CLAUDE_CODE_EXECUTABLE',
   pinsVersion: false,
+  requiresNativeWindowsBinary: true,
   oldest: '2.1.50',
   installedAt: (env, platform) => {
     if (platform !== 'win32') {
@@ -226,6 +232,7 @@ export const CODEX_CLI: AdapterCli = {
   command: 'codex',
   variable: 'CODEX_PATH',
   pinsVersion: false,
+  requiresNativeWindowsBinary: true,
   // The app-server protocol the mapping is written against.
   oldest: '0.166.0',
   installedAt: (env, platform) => {
@@ -256,6 +263,7 @@ export const CODEX_CLI: AdapterCli = {
 export const AGY_CLI: AdapterCli = {
   command: 'agy',
   pinsVersion: false,
+  requiresNativeWindowsBinary: true,
   // The version whose ACP mode was checked: session folders, sign-in, options and MCP.
   oldest: '1.5.9',
   resolve: async (found, platform, files) => {
@@ -611,9 +619,13 @@ async function askCli(
     ctx.env,
   )
   if (!resolved) {
+    const problem: InstalledCliProblem =
+      cli.requiresNativeWindowsBinary && needsShell(found, ctx.platform)
+        ? { kind: 'unsupported', reason: 'windows-shim' }
+        : { kind: 'unsupported' }
     return {
       found: {
-        installed: { path: found, version: null, variable: null, problem: { kind: 'unsupported' } },
+        installed: { path: found, version: null, variable: null, problem },
         env: {},
       },
       desktopApp: false,

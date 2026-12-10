@@ -82,6 +82,7 @@ import {
   type FoundCli,
 } from './installed-cli'
 import { orderInstalls, type VersionChoice } from './harness-versions'
+import { formatCommand, quotePowerShell } from './quote'
 import { satisfiesNode, type ConfigFolder, type NodeProbe } from './shell-env'
 import { readUvxVersion } from './uvx-install'
 import { compareVersions } from './versions'
@@ -839,6 +840,27 @@ function cliProblem(
   const { path: file, version } = installed
   switch (problem.kind) {
     case 'unsupported':
+      if (problem.reason === 'windows-shim') {
+        const exe = `${cli.command}.exe`
+        const winget = def.installs?.winget
+          ? formatCommand({ command: 'winget', args: ['install', def.installs.winget] }, 'win32')
+          : null
+        const script = def.installs?.scriptWin
+          ? `irm ${quotePowerShell(def.installs.scriptWin)} | iex`
+          : null
+        const detail =
+          winget && script
+            ? t('detect.cliWindowsShimBoth', { agent, path: file, exe, winget, script })
+            : winget
+              ? t('detect.cliWindowsShimWinget', { agent, path: file, exe, winget })
+              : script
+                ? t('detect.cliWindowsShimScript', { agent, path: file, exe, script })
+                : t('detect.cliWindowsShim', { agent, path: file, exe })
+        return {
+          detail,
+          reason: { kind: 'cannot-run', why: t('detect.why.windowsShim', { path: file, exe }) },
+        }
+      }
       return {
         detail: t('detect.cliUnsupported', { agent, path: file }),
         reason: { kind: 'cannot-run', why: t('detect.why.needsShell', { path: file }) },
