@@ -8201,7 +8201,8 @@ export class SessionManager {
       newWorktree = worktree !== undefined
     }
     const now = this.now()
-    const projectOwner = this.projectOwnerOf(projectPath)
+    const projectOwner =
+      params.registerProject === false ? undefined : this.projectOwnerOf(projectPath)
     const folders = worktree ? undefined : await this.sessionFoldersOf(projectPath, projectOwner)
     const record: SessionRecord = {
       id: randomUUID(),
@@ -9244,8 +9245,7 @@ export class SessionManager {
     if (record.parentId !== null) {
       throw new HostError('restricted', t('session.botWork.readOnly'))
     }
-    const status = this.live.get(sessionId)?.thread.session.status
-    if (status === 'starting' || status === 'running' || status === 'awaiting_permission') {
+    if (this.isWorkSessionActive(sessionId) || this.deps.botWorkHasActiveRequest?.(sessionId)) {
       throw new HostError('restricted', t('session.botWork.archiveRunning'))
     }
   }
@@ -14548,9 +14548,11 @@ export class SessionManager {
       await projects.add(projectPath)
     }
     const projectOwner =
-      params.parentId !== undefined
-        ? (this.recordOf(params.parentId).projectOwner ?? this.projectOwnerOf(projectPath))
-        : this.projectOwnerOf(projectPath)
+      params.registerProject === false
+        ? undefined
+        : params.parentId !== undefined
+          ? (this.recordOf(params.parentId).projectOwner ?? this.projectOwnerOf(projectPath))
+          : this.projectOwnerOf(projectPath)
     const ownerBotTier = params.bot?.sourceKind === 'main' ? (params.permissionMode ?? null) : null
     let worktree: WorktreeRecord | undefined
     let newWorktree = false
@@ -33898,7 +33900,8 @@ export class SessionManager {
       const owner =
         projects.find(projectPath) ??
         (record.projectOwner !== undefined ? projects.findPrimary(record.projectOwner) : undefined)
-      if (!owner && !this.isScratchRecord(record)) {
+      // Never auto-register a Bot workspace or extra folder as a sidebar project on unarchive.
+      if (!owner && !this.isScratchRecord(record) && record.origin !== 'bot_work') {
         await this.deps.projects.add(projectPath)
       } else if (
         owner &&
@@ -33917,7 +33920,7 @@ export class SessionManager {
             (record.projectOwner !== undefined &&
               samePath(project.path, record.projectOwner, platform)),
         )
-      if (!listed && !this.isScratchRecord(record)) {
+      if (!listed && !this.isScratchRecord(record) && record.origin !== 'bot_work') {
         await this.deps.projects.add(projectPath)
       }
     }

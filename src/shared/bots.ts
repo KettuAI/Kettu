@@ -1827,6 +1827,21 @@ export function isBotWorkSession(
   return Boolean(session && (session.origin === 'bot_work' || session.bot?.role === 'work'))
 }
 
+/**
+ * Whether a linked Bot work request is still actively executing or awaiting approval, so its
+ * work session must stay protected from user-initiated archiving.
+ */
+export function isActiveBotRequest(
+  request: Pick<BotRequest, 'status' | 'archivedAt'> | null | undefined,
+): boolean {
+  if (!request || request.archivedAt !== null) return false
+  return (
+    request.status === 'received' ||
+    request.status === 'running' ||
+    request.status === 'waiting_user'
+  )
+}
+
 /** 判断一条 Bot 工作请求是否正处于等待用户审批状态（含审批超时释放槽位但卡片仍开启的情形）。 */
 export function isBotRequestAwaitingApproval(
   request: Pick<BotRequest, 'status' | 'archivedAt' | 'escalatedEntryId'>,

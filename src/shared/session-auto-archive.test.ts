@@ -181,5 +181,10 @@ describe('session auto-archive policy & in-view guard (#4923)', () => {
       'done-bot',
       'parent-with-done-child',
     ])
+    expect(
+      collectFinishedArchivableIds(nodes, {
+        isActiveBotWork: (id) => id === 'done-bot',
+      }),
+    ).toEqual(['done-user', 'parent-with-done-child'])
   })
 })

@@ -393,6 +393,8 @@
     "pullRequests": "Pull requests",
     "showIn": "Show in {{name}}",
     "archive": "Archive",
+    "archiveBotWorkRunningHint": "Stop first",
+    "archiveBotWorkRunningTooltip": "Stop this Bot work session before archiving it.",
     "archived": "Archived “{{title}}”",
     "undo": "Undo",
     "openInSplit": "Open in split view",

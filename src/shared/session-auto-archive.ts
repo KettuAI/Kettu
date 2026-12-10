@@ -146,12 +146,24 @@ function hasActiveSubtree(node: FinishedCandidateNode): boolean {
   return node.children.some((child) => hasActiveSubtree(child))
 }
 
+export interface FinishedArchiveOptions {
+  /** Returns true when a Bot work session still has an active linked BotRequest. */
+  isActiveBotWork?: (sessionId: string) => boolean
+}
+
 /**
  * Whether a single session is finished and safe to include in a user-triggered
  * "Archive finished sessions" batch sweep (excludes pinned, active, waiting, or untouched blank sessions).
  */
-export function isFinishedArchivableSession(summary: FinishedCandidateSummary): boolean {
-  if (!canArchiveSession(summary)) return false
+export function isFinishedArchivableSession(
+  summary: FinishedCandidateSummary,
+  options?: FinishedArchiveOptions,
+): boolean {
+  const activeBotRequest =
+    summary.origin === 'bot_work' && options?.isActiveBotWork?.(summary.id) === true
+  if (!canArchiveSession(activeBotRequest ? { ...summary, activeBotRequest } : summary)) {
+    return false
+  }
   if (summary.pinnedAt != null) return false
   if (isBusyOrWaitingSummary(summary)) return false
   return (
@@ -166,10 +178,13 @@ export function isFinishedArchivableSession(summary: FinishedCandidateSummary): 
  * Collects top-level finished archivable session IDs from a project/group session tree.
  * Skips any session that is pinned, untouched, active, waiting for input, or has active descendants.
  */
-export function collectFinishedArchivableIds(nodes: readonly FinishedCandidateNode[]): string[] {
+export function collectFinishedArchivableIds(
+  nodes: readonly FinishedCandidateNode[],
+  options?: FinishedArchiveOptions,
+): string[] {
   const ids: string[] = []
   for (const node of nodes) {
-    if (!isFinishedArchivableSession(node.summary)) continue
+    if (!isFinishedArchivableSession(node.summary, options)) continue
     if (hasActiveSubtree(node)) continue
     ids.push(node.summary.id)
   }

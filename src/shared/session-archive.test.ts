@@ -33,6 +33,22 @@ describe('canArchiveSession', () => {
       false,
     )
     expect(
+      canArchiveSession(summary({ origin: 'bot_work', status: 'ready', workPending: true })),
+    ).toBe(false)
+    expect(
+      canArchiveSession(
+        summary({
+          origin: 'bot_work',
+          status: 'ready',
+          stillRunning: { commands: 1, subagents: 0, reportsBack: false },
+        }),
+      ),
+    ).toBe(false)
+    expect(
+      canArchiveSession(summary({ origin: 'bot_work', status: 'ready', activeBotRequest: true })),
+    ).toBe(false)
+    expect(canArchiveSession(summary({ origin: 'bot_work', status: 'failed' }))).toBe(true)
+    expect(
       canArchiveSession(summary({ origin: 'bot_work', status: 'ready', parentId: 'parent-1' })),
     ).toBe(false)
     expect(canArchiveSession(summary({ origin: 'bot_work', status: 'ready', archivedAt: 1 }))).toBe(
