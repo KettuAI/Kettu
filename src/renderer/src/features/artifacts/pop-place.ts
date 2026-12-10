@@ -2,10 +2,9 @@
 // that sends from it.
 
 import { useLayoutEffect, useRef, useState, type RefObject } from 'react'
-import { isMod } from '@renderer/lib/platform'
 import {
   computePopPlacement,
-  POP_EDGE,
+  computeSafeX,
   pointBox,
   unionRects,
   intersectRect,
@@ -16,11 +15,17 @@ import {
   type PopPlacementInput,
   type PopPlacementResult,
   type Rect,
-} from './pop-place-layout'
+  type SafeXBounds,
+  type SafeXInput,
+  type SideCardDock,
+  type SideCardFootprint,
+} from '@shared/artifact-pop-place'
+import { isMod } from '@renderer/lib/platform'
 import { useShell } from './viewer-shell-context'
 
 export {
   computePopPlacement,
+  computeSafeX,
   intersectRect,
   offscreenEdge,
   pointBox,
@@ -31,6 +36,10 @@ export {
   type PopPlacementInput,
   type PopPlacementResult,
   type Rect,
+  type SafeXBounds,
+  type SafeXInput,
+  type SideCardDock,
+  type SideCardFootprint,
 }
 
 /** Live anchor source that pushes scroll/resize updates without forcing parent re-renders. */
@@ -57,7 +66,7 @@ export function usePopPlace(
     live?: LiveAnchor | null
   },
 ): OffscreenEdge | null {
-  const { tier, targets } = useShell()
+  const { tier, chrome, cards } = useShell()
   const clip = options?.clip ?? null
   const live = options?.live ?? null
   const [offscreen, setOffscreen] = useState<OffscreenEdge | null>(null)
@@ -81,15 +90,17 @@ export function usePopPlace(
       const area = parent.getBoundingClientRect()
       if (area.width <= 0 || area.height <= 0) return
       const height = el.offsetHeight
-      // The cards may lie over the area, as over a canvas, or beside it, as beside a page.
-      const leftCard = targets.left?.getBoundingClientRect()
-      const rightCard = targets.right?.getBoundingClientRect()
-      const lo =
-        POP_EDGE + (leftCard && leftCard.width > 0 ? Math.max(0, leftCard.right - area.left) : 0)
-      const hi =
-        area.width -
-        POP_EDGE -
-        (rightCard && rightCard.width > 0 ? Math.max(0, area.right - rightCard.left) : 0)
+      // Cards may float over the stage (as over a canvas) or sit beside it (as beside a page);
+      // read both the mounted card container (covering right.body and slots) and chrome insets,
+      // ignoring bottom-docked cards on narrow viewports.
+      const leftCard = readCardFootprint(cards.left, 'left')
+      const rightCard = readCardFootprint(cards.right, 'right')
+      const safeX = computeSafeX({
+        area,
+        leftCard,
+        rightCard,
+        chrome,
+      })
 
       const liveState = live?.get() ?? null
       const activeBox = liveState?.box ?? at
@@ -117,7 +128,7 @@ export function usePopPlace(
         clip: localClip,
         area: { width: area.width, height: area.height },
         popover: { width, height },
-        safeX: { lo, hi },
+        safeX,
         narrow: tier === 'narrow',
       })
       place(el, placed.left, placed.top, placed.width)
@@ -144,6 +155,8 @@ export function usePopPlace(
       typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => schedule()) : null
     resizeObserver?.observe(el)
     resizeObserver?.observe(parent)
+    if (cards.left) resizeObserver?.observe(cards.left)
+    if (cards.right) resizeObserver?.observe(cards.right)
     window.addEventListener('resize', schedule, { passive: true })
     window.addEventListener('scroll', schedule, { capture: true, passive: true })
 
@@ -156,9 +169,22 @@ export function usePopPlace(
     }
     // `key` and `clipKey` capture static box coordinates; `live` drives dynamic updates directly.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, clipKey, live, tier, targets.left, targets.right, width, enabled])
+  }, [key, clipKey, live, tier, chrome.left, chrome.right, cards.left, cards.right, width, enabled])
 
   return enabled ? offscreen : null
+}
+
+function readCardFootprint(
+  el: HTMLElement | null,
+  fallbackSide: 'left' | 'right',
+): SideCardFootprint | null {
+  if (!el) return null
+  const rawSide = el.dataset.side ?? el.closest<HTMLElement>('[data-side]')?.dataset.side
+  const side: SideCardDock =
+    rawSide === 'left' || rawSide === 'right' || rawSide === 'bottom' ? rawSide : fallbackSide
+  const rect = el.getBoundingClientRect()
+  if (rect.width <= 0 || rect.height <= 0) return null
+  return { rect, side }
 }
 
 function place(el: HTMLElement, left: number, top: number, width: number): void {
