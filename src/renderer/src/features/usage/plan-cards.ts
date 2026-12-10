@@ -431,7 +431,7 @@ export interface PlanCardResetPlan {
   footerReset: FooterResetSlot
 }
 
-/** 判断两个未来重置时刻是否会格式化为同一个倒计时或重置时刻，用于避免同批次多模型窗口重复刷屏。 */
+/** Whether two future resets format to the same countdown bucket, deduplicating batch windows. */
 function sameResetBucket(a: number, b: number, now: number): boolean {
   if (a === b) return true
   const leftA = a - now
@@ -439,7 +439,10 @@ function sameResetBucket(a: number, b: number, now: number): boolean {
   if (leftA < DAY && leftB < DAY) {
     return Math.max(1, Math.floor(leftA / MINUTE)) === Math.max(1, Math.floor(leftB / MINUTE))
   }
-  return Math.floor(a / MINUTE) === Math.floor(b / MINUTE)
+  if (leftA >= DAY && leftB >= DAY) {
+    return Math.floor(leftA / HOUR) === Math.floor(leftB / HOUR)
+  }
+  return false
 }
 
 /**

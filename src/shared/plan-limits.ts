@@ -422,7 +422,9 @@ export function holdingLimit(
   return near ? { limit: near, reached: false } : null
 }
 
-const DAY = 24 * 60 * 60_000
+const MINUTE = 60_000
+const HOUR = 60 * MINUTE
+const DAY = 24 * HOUR
 
 /** When a window resets: the clock time today, with the weekday within six days, else the date. */
 export function resetTimeText(at: number, now: number, locale: string): string {
@@ -437,6 +439,59 @@ export function resetTimeText(at: number, now: number, locale: string): string {
         ? { ...clock, weekday: 'short' }
         : { ...clock, month: 'short', day: 'numeric' }
   return new Intl.DateTimeFormat(locale, options).format(at)
+}
+
+/** Localized templates for two-largest-unit relative plan-limit reset countdowns. */
+export interface CountdownTextCatalog {
+  minutes: (count: number) => string
+  hours: (count: number) => string
+  hoursMinutes: (hours: number, minutes: number) => string
+  days: (count: number) => string
+  daysHours: (days: number, hours: number) => string
+}
+
+/**
+ * Formats a positive duration in its two largest units ("42m", "4h 46m", "5d 19h"), clamping
+ * sub-minute positive durations to 1 minute; returns null when non-positive or non-finite.
+ */
+export function formatCountdown(ms: number, catalog: CountdownTextCatalog): string | null {
+  if (!Number.isFinite(ms) || ms <= 0) return null
+  if (ms < HOUR) {
+    return catalog.minutes(Math.max(1, Math.floor(ms / MINUTE)))
+  }
+  if (ms < DAY) {
+    const hours = Math.floor(ms / HOUR)
+    const minutes = Math.floor((ms % HOUR) / MINUTE)
+    return minutes ? catalog.hoursMinutes(hours, minutes) : catalog.hours(hours)
+  }
+  const days = Math.floor(ms / DAY)
+  const hours = Math.floor((ms % DAY) / HOUR)
+  return hours ? catalog.daysHours(days, hours) : catalog.days(days)
+}
+
+/**
+ * Formats a plan-limit reset timestamp as a compact two-largest-unit relative countdown
+ * ("5d 19h", "4h 46m", "42m"); returns null once the reset has passed.
+ */
+export function formatPlanResetShort(
+  at: number,
+  now: number,
+  catalog: CountdownTextCatalog,
+): string | null {
+  return formatCountdown(at - now, catalog)
+}
+
+/**
+ * Formats a plan-limit reset timestamp with a localized prefix/suffix ("Resets in 5d 19h");
+ * returns null once the reset has passed.
+ */
+export function formatPlanReset(
+  at: number,
+  now: number,
+  catalog: CountdownTextCatalog & { resetsIn: (time: string) => string },
+): string | null {
+  const time = formatPlanResetShort(at, now, catalog)
+  return time === null ? null : catalog.resetsIn(time)
 }
 
 /** A plan limit notice: a window at 90%, used up, or reset after it was used up. */
