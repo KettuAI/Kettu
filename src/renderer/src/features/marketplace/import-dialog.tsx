@@ -18,7 +18,15 @@ import { currentLocale } from '@renderer/lib/i18n'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { importExternalSkillAction } from './actions'
 import { useAgentName } from './hooks'
-import { buildAgentImportSummary } from './import-model'
+import {
+  buildAgentImportSummary,
+  createImportSelectionOverrides,
+  invertImportSelection,
+  isImportKeySelected,
+  resolveImportSelection,
+  toggleAllImportKeys,
+  toggleImportKey,
+} from './import-model'
 import { McpFileErrors, McpImportDialog } from './mcp-review'
 import { serverSubject, skillSubject } from './tile-art'
 import { ItemTile } from './tiles'
@@ -65,49 +73,25 @@ function ImportDialogInner({ onClose }: { onClose: () => void }) {
     [discovery, skillsData?.own, keptSkills, agentName, t, locale],
   )
 
-  const defaultSelected = useMemo(() => {
-    const keys = new Set<string>()
-    for (const item of summary.mcp) {
-      if (!item.needsReview) keys.add(item.key)
-    }
-    const seenSkillNames = new Set<string>()
-    for (const item of summary.skills) {
-      if (seenSkillNames.has(item.name)) continue
-      seenSkillNames.add(item.name)
-      keys.add(item.key)
-    }
-    return keys
-  }, [summary])
-
-  const [unchecked, setUnchecked] = useState<Set<string>>(() => new Set())
-  const [checkedExtra, setCheckedExtra] = useState<Set<string>>(() => new Set())
+  const [selectionOverrides, setSelectionOverrides] = useState(createImportSelectionOverrides)
   const [busy, setBusy] = useState(false)
   const [advancedTarget, setAdvancedTarget] = useState<string | null>(null)
 
+  const selection = useMemo(
+    () => resolveImportSelection(summary, selectionOverrides),
+    [summary, selectionOverrides],
+  )
+
   const isSelected = (key: string): boolean =>
-    defaultSelected.has(key) ? !unchecked.has(key) : checkedExtra.has(key)
+    isImportKeySelected(key, selection.defaultSelected, selectionOverrides)
 
   const toggleKey = (key: string, next: boolean) => {
-    if (defaultSelected.has(key)) {
-      setUnchecked((prev) => {
-        const copy = new Set(prev)
-        if (next) copy.delete(key)
-        else copy.add(key)
-        return copy
-      })
-    } else {
-      setCheckedExtra((prev) => {
-        const copy = new Set(prev)
-        if (next) copy.add(key)
-        else copy.delete(key)
-        return copy
-      })
-    }
+    setSelectionOverrides((prev) =>
+      toggleImportKey(prev, key, next, selection.defaultSelected, selection.selectableKeySet),
+    )
   }
 
-  const selectedMcp = summary.mcp.filter((item) => !item.needsReview && isSelected(item.key))
-  const selectedSkills = summary.skills.filter((item) => isSelected(item.key))
-  const selectedCount = selectedMcp.length + selectedSkills.length
+  const { selectedMcp, selectedSkills, selectedCount } = selection
   const hasReviewItems = summary.mcp.some((item) => item.needsReview)
   const fileErrors = discovery?.errors ?? []
 
@@ -165,10 +149,62 @@ function ImportDialogInner({ onClose }: { onClose: () => void }) {
           <p className="k-mkt-section-note">{t('marketplace:redesign.import.empty')}</p>
         ) : (
           <div className="mx-import-list">
+            {selection.showSelectionBar && (
+              <div
+                className="mx-import-toolbar"
+                role="toolbar"
+                aria-label={t('marketplace:redesign.import.selectionToolbar')}
+              >
+                <span className="mx-import-toolbar__count">
+                  {t('marketplace:redesign.import.selectionSummary', {
+                    selected: selection.selectedCount,
+                    total: selection.selectableCount,
+                  })}
+                </span>
+                <div className="mx-import-toolbar__actions">
+                  <SetButton
+                    size="sm"
+                    variant="ghost"
+                    disabled={busy}
+                    onClick={() =>
+                      setSelectionOverrides((prev) =>
+                        toggleAllImportKeys(
+                          prev,
+                          selection.selectableKeys,
+                          selection.defaultSelected,
+                        ),
+                      )
+                    }
+                  >
+                    {t(
+                      selection.allSelected
+                        ? 'marketplace:redesign.import.deselectAll'
+                        : 'marketplace:redesign.import.selectAll',
+                    )}
+                  </SetButton>
+                  <SetButton
+                    size="sm"
+                    variant="ghost"
+                    disabled={busy}
+                    onClick={() =>
+                      setSelectionOverrides((prev) =>
+                        invertImportSelection(
+                          prev,
+                          selection.selectableKeys,
+                          selection.defaultSelected,
+                        ),
+                      )
+                    }
+                  >
+                    {t('marketplace:redesign.import.invertSelection')}
+                  </SetButton>
+                </div>
+              </div>
+            )}
             {summary.mcp.map((item) => {
               const checked = !item.needsReview && isSelected(item.key)
-              return (
-                <div key={item.key} className="mx-import-row">
+              const content = (
+                <>
                   <Checkbox
                     checked={checked}
                     disabled={item.needsReview || busy}
@@ -193,7 +229,12 @@ function ImportDialogInner({ onClose }: { onClose: () => void }) {
                       })}
                     </small>
                   </span>
-                  {item.needsReview && (
+                </>
+              )
+              if (item.needsReview) {
+                return (
+                  <div key={item.key} className="mx-import-row">
+                    {content}
                     <SetButton
                       size="sm"
                       variant="secondary"
@@ -201,8 +242,13 @@ function ImportDialogInner({ onClose }: { onClose: () => void }) {
                     >
                       {t('marketplace:mcp.review')}
                     </SetButton>
-                  )}
-                </div>
+                  </div>
+                )
+              }
+              return (
+                <label key={item.key} className="mx-import-row mx-import-row--clickable">
+                  {content}
+                </label>
               )
             })}
             {summary.skills.map((skill) => {
