@@ -1,9 +1,12 @@
 // ACP over the stdio of the agent's process: the driver of every agent that speaks ACP.
 // Negotiates ACP v2 automatically and falls back to ACP v1 for v1-only agents.
 
+import { harnessOf } from '@shared/agents'
+import type { AgentId, ConfigOption } from '@shared/thread'
 import type { AgentTransport, DriverContext, HostedDriver, ProcessDriver } from '../driver'
 import { FolderConnections } from '../folder-connections'
 import { DualAcpConnection } from './negotiate'
+import { restoreOmpConfig } from './omp-access'
 
 function connect(transport: AgentTransport, context: DriverContext): DualAcpConnection {
   const { def, hooks, spec, env, home, platform, process } = context
@@ -20,7 +23,18 @@ function connect(transport: AgentTransport, context: DriverContext): DualAcpConn
   })
 }
 
-export const ACP_DRIVER: ProcessDriver = { kind: 'process', connect }
+function restoreConfig(
+  config: readonly ConfigOption[],
+  legacy?: unknown,
+  agentId?: AgentId,
+): ConfigOption[] {
+  if (agentId && harnessOf(agentId) === 'omp') {
+    return restoreOmpConfig(config, legacy)
+  }
+  return [...config]
+}
+
+export const ACP_DRIVER: ProcessDriver = { kind: 'process', connect, restoreConfig }
 
 /**
  * ACP for a harness whose process applies a folder's own config to every session and turns it off
@@ -29,6 +43,7 @@ export const ACP_DRIVER: ProcessDriver = { kind: 'process', connect }
  */
 export const ACP_FOLDERS_DRIVER: HostedDriver = {
   kind: 'hosted',
+  restoreConfig,
   connect: (context) => {
     const off = context.folderConfigOff ?? {}
     return new FolderConnections({

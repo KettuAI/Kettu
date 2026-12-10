@@ -16,6 +16,7 @@
 
 import type * as acp from '@agentclientprotocol/sdk/unstable'
 import { isFullAccessMode } from '@shared/agents'
+import { normalizeModeAlias } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
 import type { ConfigOption, PermissionOption } from '@shared/thread'
 import { t } from '../i18n'
@@ -125,6 +126,98 @@ export function withOmpMode(
     return config.map((option, i) => (i === index ? modeOption : option))
   }
   return [modeOption, ...config]
+}
+
+/**
+ * Returns true if `option` is Kettu's managed OMP permission mode select (either the 4-mode set
+ * with `plan` or the 3-mode set without `plan`), as opposed to an upstream native mode list.
+ */
+export function isManagedOmpModeOption(option: ConfigOption): boolean {
+  if (option.id !== OMP_MODE_OPTION || option.category !== 'mode' || option.type !== 'select') {
+    return false
+  }
+  const values = option.choices?.map((choice) => choice.value)
+  if (!values || values.length === 0) return false
+  const expected = values.includes(OMP_PLAN_MODE)
+    ? OMP_MODES
+    : OMP_MODES.filter((mode) => mode !== OMP_PLAN_MODE)
+  return (
+    values.length === expected.length && expected.every((mode, index) => values[index] === mode)
+  )
+}
+
+/**
+ * Maps a persisted or legacy OMP permission mode value to a Kettu-managed `OmpMode`:
+ * preserves valid recorded modes (`default`, `auto`, `plan`, `full-access`), maps known legacy
+ * aliases (e.g. `bypassPermissions`, `yolo`, `always-approve`, `ask`, `read-only`), falls back to
+ * `default` for unrecognized non-empty values so permissions never silently widen, and uses
+ * `DEFAULT_OMP_MODE` when no recorded mode exists.
+ */
+export function resolveStoredOmpMode(raw: unknown, supportsPlan = true): OmpMode {
+  if (typeof raw !== 'string') return DEFAULT_OMP_MODE
+  const trimmed = raw.trim()
+  if (trimmed === '') return DEFAULT_OMP_MODE
+  if (trimmed === OMP_PLAN_MODE) return supportsPlan ? OMP_PLAN_MODE : OMP_DEFAULT_MODE
+  if (isOmpMode(trimmed)) return trimmed
+  const lower = trimmed.toLowerCase()
+  if (lower === OMP_PLAN_MODE || lower === 'read-only' || lower === 'readonly') {
+    return supportsPlan ? OMP_PLAN_MODE : OMP_DEFAULT_MODE
+  }
+  if (lower === OMP_DEFAULT_MODE || lower === 'ask' || lower === 'standard') {
+    return OMP_DEFAULT_MODE
+  }
+  if (lower === OMP_AUTO_MODE) {
+    return OMP_AUTO_MODE
+  }
+  if (
+    isFullAccessMode(trimmed) ||
+    isFullAccessMode(lower) ||
+    normalizeModeAlias('omp', trimmed) === OMP_FULL_ACCESS_MODE
+  ) {
+    return OMP_FULL_ACCESS_MODE
+  }
+  return OMP_DEFAULT_MODE
+}
+
+function legacyOmpModeValue(legacy: unknown): unknown {
+  const record = asRecord(legacy)
+  const saved = asRecord(record?.config)
+  if (!saved) return undefined
+  return saved[OMP_MODE_OPTION] ?? saved.__mode
+}
+
+/**
+ * Upgrades and re-localizes a persisted unattached OMP session's config options via `withOmpMode()`
+ * without spawning `omp acp`:
+ * - Keeps empty configs empty so attach-time `record.config` fallback continues to work.
+ * - Defers to upstream when a future OMP release natively advertises a non-managed Full access mode.
+ * - Upgrades pre-v0.1.61 2-option English snapshots and re-localizes Kettu-managed mode options
+ *   into the current host UI language while preserving the session's recorded mode value.
+ */
+export function restoreOmpConfig(
+  config: readonly ConfigOption[],
+  legacy?: unknown,
+): ConfigOption[] {
+  if (config.length === 0) return []
+  const modeOption = config.find(
+    (option) => option.id === OMP_MODE_OPTION || option.category === 'mode',
+  )
+  if (modeOption && hasNativeOmpFullMode([modeOption]) && !isManagedOmpModeOption(modeOption)) {
+    return [...config]
+  }
+  const rawMode =
+    modeOption && typeof modeOption.value === 'string'
+      ? modeOption.value
+      : legacyOmpModeValue(legacy)
+  const rawLower = typeof rawMode === 'string' ? rawMode.trim().toLowerCase() : ''
+  const supportsPlan =
+    supportsOmpPlanMode(config) ||
+    rawLower === OMP_PLAN_MODE ||
+    rawLower === 'read-only' ||
+    rawLower === 'readonly' ||
+    modeOption === undefined
+  const current = resolveStoredOmpMode(rawMode, supportsPlan)
+  return withOmpMode(config, current, supportsPlan)
 }
 
 export type OmpPolicyDecision =

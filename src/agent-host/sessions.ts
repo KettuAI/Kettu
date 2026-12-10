@@ -395,7 +395,13 @@ import {
 import type { BotAnswer, BotAsk, BotTargetAccessAnswer, BotTargetAccessAsk } from './bots/tools'
 import { MODE_OPTION as AGY_MODE_OPTION } from './acp/agy-plan'
 import { GROK_MODE_OPTION } from './acp/grok-access'
-import { OMP_MODE_OPTION } from './acp/omp-access'
+import {
+  isManagedOmpModeOption,
+  isOmpMode,
+  OMP_MODE_OPTION,
+  supportsOmpPlanMode,
+  withOmpMode,
+} from './acp/omp-access'
 import { CONFIG as PI_CONFIG } from './pi/options'
 import { parseContextReport } from './acp/claude-reports'
 import { workflowToolStructured } from './workflow/tools'
@@ -11131,6 +11137,54 @@ export class SessionManager {
     return head.agentId === record.agentId && head.acpSessionId === record.acpSessionId
   }
 
+  /** Re-localizes Kettu-managed OMP mode labels on an unattached in-memory session when needed. */
+  private refreshLocalizedOmpConfig(live: Live): void {
+    if (live.connection || harnessOf(live.record.agentId) !== 'omp') return
+    const current = live.thread.session.config
+    if (current.length === 0) return
+    const restored = this.deps.agents.restoreConfig(live.record.agentId, current, live.record)
+    const next = this.withPendingModel(live, restored)
+    if (JSON.stringify(next) === JSON.stringify(current)) return
+    this.update(live, { config: next })
+  }
+
+  /** Re-localizes cached Kettu-managed OMP mode options on unattached sessions after a locale change. */
+  localeChanged(): void {
+    for (const live of this.live.values()) {
+      this.refreshLocalizedOmpConfig(live)
+    }
+    for (const [sessionId, ports] of this.watchers) {
+      if (ports.size === 0 || this.live.has(sessionId)) continue
+      const record = this.records.get(sessionId)
+      if (!record || harnessOf(record.agentId) !== 'omp') continue
+      void this.readHead(record)
+        .catch(() => null)
+        .then((stored) => {
+          if (this.stopped || !stored || this.live.has(sessionId) || !this.records.has(sessionId)) {
+            return
+          }
+          const activePorts = this.watchers.get(sessionId)
+          if (!activePorts || activePorts.size === 0) return
+          const restored = this.deps.agents.restoreConfig(
+            record.agentId,
+            stored.session.config,
+            record,
+          )
+          if (!restored.some((option) => isManagedOmpModeOption(option))) return
+          const seq = (this.seqs.get(sessionId) ?? 0) + 1
+          this.seqs.set(sessionId, seq)
+          this.deps.events.patches(
+            {
+              sessionId,
+              seq,
+              patches: [{ op: 'session.update', changes: { config: restored } }],
+            },
+            [...activePorts],
+          )
+        })
+    }
+  }
+
   /** `images`: `inline` for a client that reads only the bytes of the images the thread holds. */
   async snapshot(
     sessionId: string,
@@ -11141,6 +11195,7 @@ export class SessionManager {
     const live = this.live.get(sessionId)
     if (live) {
       this.reconcileBotTargetAccess(live)
+      this.refreshLocalizedOmpConfig(live)
       if (this.reachesBack(live, from)) {
         const page = await this.readBack(live, (store) =>
           from === undefined
@@ -29528,6 +29583,7 @@ export class SessionManager {
         await live.detaching.catch(() => {})
         if (live.closing || this.live.get(sessionId) !== live) return
       }
+      this.refreshLocalizedOmpConfig(live)
       const status = live.thread.session.status
       if (live.opening || live.rewinding) {
         throw busyError(status)
@@ -29625,6 +29681,38 @@ export class SessionManager {
             : {}),
         })
         if (live.saved) this.persist(live)
+        this.touch(live.id)
+        if (opts.remember && this.shouldRememberOption(live, option)) {
+          this.deps.options?.chose(live.record.agentId, option, value, next)
+        }
+        return
+      }
+      // 未附着的 OMP 历史会话使用 Kettu 托管权限模式时，发消息前切换模式仅在本地更新并落盘，不提前触发 attachClosed。
+      if (
+        !live.connection &&
+        !isWorktreeUnreadable(live.record.worktree) &&
+        harnessOf(live.record.agentId) === 'omp' &&
+        option.category === 'mode' &&
+        typeof value === 'string' &&
+        isManagedOmpModeOption(option) &&
+        isOmpMode(value)
+      ) {
+        const next = withOmpMode(
+          live.thread.session.config,
+          value,
+          supportsOmpPlanMode(live.thread.session.config),
+        )
+        this.update(live, { config: this.withPendingModel(live, next) })
+        if (live.saved) this.persist(live)
+        if (!opts.fromBotLevel && live.record.origin === 'bot_main') {
+          live.routineScope = null
+          live.routineMode = null
+          if (!live.record.botModeChosen) {
+            live.record.botModeChosen = true
+            if (live.saved) this.save(live)
+          }
+        }
+        if (live.saved) await this.flushed(live)
         this.touch(live.id)
         if (opts.remember && this.shouldRememberOption(live, option)) {
           this.deps.options?.chose(live.record.agentId, option, value, next)
@@ -30525,9 +30613,11 @@ export class SessionManager {
   /** A session's options, from memory or its stored thread (falling back to `record.config`). */
   private async toolConfig(record: SessionRecord): Promise<ConfigOption[]> {
     const live = this.live.get(record.id)
+    if (live) this.refreshLocalizedOmpConfig(live)
+    const storedConfig = live ? [] : ((await this.readHead(record))?.session.config ?? [])
     const config = live
       ? live.thread.session.config
-      : ((await this.readHead(record))?.session.config ?? [])
+      : this.deps.agents.restoreConfig(record.agentId, storedConfig, record)
     if (config.length > 0 && !isSyntheticOnlyConfig(config)) return config
     if (!record.config) return config
     const cached = this.deps.options?.get(record.agentId)?.config ?? []
