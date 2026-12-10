@@ -773,8 +773,26 @@
   background: var(--thread-fox);
   box-shadow: 0 0 0 1.5px var(--bg-sidebar);
 }
+/* Subtle neutral pill variant for collapsed section headers (e.g. sidebar Bots header). */
+.kettu-nav-running.kettu-nav-running--subtle {
+  height: 18px;
+  padding: 0 6px;
+  border: 1px solid var(--border-default);
+  background: var(--bg-subtle);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+.kettu-nav-running--subtle .kettu-nav-running__dot {
+  width: 5px;
+  height: 5px;
+  background: var(--control-on);
+  box-shadow: none;
+}
 .kettu-bot-section-running {
-  margin-right: 2px;
+  margin-block: -1px;
+  margin-right: 0;
+  transition: opacity var(--duration-fast) ease;
 }
 .ui-as.ui-as .ui-as-side__item:is(:hover, [aria-current='page'], [data-drop]) {
   color: var(--ink);
@@ -1084,6 +1102,8 @@
   .ui-as-chat-folder__arrow,
   .kettu-host-pill,
   .kettu-bot-tag,
+  .kettu-bot-section-running,
+  .kettu-bot-size-tool,
   .kettu-project-pin-mark,
   .kettu-side-label__arrow {
     transition: none !important;
@@ -1101,6 +1121,8 @@
     .ui-as-chat-folder__arrow,
     .kettu-host-pill,
     .kettu-bot-tag,
+    .kettu-bot-section-running,
+    .kettu-bot-size-tool,
     .kettu-project-pin-mark,
     .kettu-side-label__arrow
   ) {
@@ -1285,6 +1307,9 @@ li[data-row-exit='dust'] > * {
   display: none;
 }
 /* Bots 分区标题栏右侧的行尺寸切换按钮，交互与 Pinned 排序按钮一致：平时隐身，悬停或开菜单时浮现。 */
+.kettu-bots-head {
+  position: relative;
+}
 .kettu-bot-size-tool {
   flex: none;
   margin: -4px 2px -4px 0;
@@ -1308,6 +1333,33 @@ li[data-row-exit='dust'] > * {
 }
 .kettu-host-bots__head > .kettu-bot-size-tool:last-child {
   margin-right: 4px;
+}
+/* Overlay the hover-only size button on fine-pointer desktops so the collapsed running pill aligns
+   flush with the trailing action or right edge instead of leaving a dead 26px gap at rest. */
+@media (hover: hover) and (pointer: fine) and (min-width: 720px) {
+  .kettu-host-head.kettu-bots-head > .kettu-bot-size-tool,
+  .kettu-host-bots__head > .kettu-bot-size-tool:last-child {
+    position: absolute;
+    top: 50%;
+    right: 4px;
+    margin: 0;
+    translate: 0 -50%;
+    pointer-events: none;
+  }
+  .kettu-host-head.kettu-bots-head:has(> .kettu-add-project) > .kettu-bot-size-tool {
+    right: 30px;
+  }
+  .kettu-host-head.kettu-bots-head:is(:hover, :has(:focus-visible), [data-menu])
+    > .kettu-bot-size-tool {
+    pointer-events: auto;
+  }
+  .kettu-bots-head:has(> .kettu-add-project) .kettu-bot-section-running {
+    margin-right: -2px;
+  }
+  .kettu-bots-head:has(> .kettu-bot-size-tool):is(:hover, :has(:focus-visible), [data-menu])
+    .kettu-bot-section-running {
+    opacity: 0;
+  }
 }
 /* 多主机视图下 Bot 与下方项目列表的间隔。 */
 .kettu-bots-split {

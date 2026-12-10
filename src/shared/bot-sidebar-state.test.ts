@@ -6,6 +6,7 @@ import {
   collectBotWorkflowTasks,
   resolveBotLiveSidebarState,
   resolveTaskBotOwner,
+  shouldShowBotsSectionRunningBadge,
 } from './bot-sidebar-state'
 
 function makeBot(overrides: Partial<BotView> = {}): BotView {
@@ -210,5 +211,21 @@ describe('bot sidebar live working state & workflow attribution (#3981)', () => 
         requestsById,
       ),
     ).toBeNull()
+  })
+
+  it('shows the Bots section header running badge only when collapsed with active runs (#4940)', () => {
+    expect(shouldShowBotsSectionRunningBadge({ open: true, runningCount: 0 })).toBe(false)
+    expect(shouldShowBotsSectionRunningBadge({ open: true, runningCount: 1 })).toBe(false)
+    expect(shouldShowBotsSectionRunningBadge({ open: true, runningCount: 4 })).toBe(false)
+
+    expect(shouldShowBotsSectionRunningBadge({ open: false, runningCount: 1 })).toBe(true)
+    expect(shouldShowBotsSectionRunningBadge({ open: false, runningCount: 3 })).toBe(true)
+
+    expect(shouldShowBotsSectionRunningBadge({ open: false, runningCount: 0 })).toBe(false)
+    expect(shouldShowBotsSectionRunningBadge({ open: false, runningCount: -1 })).toBe(false)
+    expect(shouldShowBotsSectionRunningBadge({ open: false, runningCount: Number.NaN })).toBe(false)
+    expect(
+      shouldShowBotsSectionRunningBadge({ open: false, runningCount: Number.POSITIVE_INFINITY }),
+    ).toBe(false)
   })
 })

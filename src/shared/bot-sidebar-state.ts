@@ -192,3 +192,15 @@ export function resolveTaskBotOwner(
 
   return null
 }
+
+/**
+ * Determines whether a sidebar Bots section header should display its running-count badge.
+ * Hidden while expanded so individual Bot rows show live status without duplicating the count;
+ * shown only when the section is collapsed and at least one Bot session is actively running.
+ */
+export function shouldShowBotsSectionRunningBadge(params: {
+  open: boolean
+  runningCount: number
+}): boolean {
+  return !params.open && Number.isFinite(params.runningCount) && params.runningCount > 0
+}
