@@ -30,6 +30,55 @@ export function listingIdOf(id: string): string | null {
   return LISTING_ID.test(rest) ? rest : null
 }
 
+const ASCII_WORD_RE = /[A-Za-z]+/g
+const HAN_CHAR_RE = /\p{Script=Han}/gu
+const KANA_CHAR_RE = /[\p{Script=Hiragana}\p{Script=Katakana}]/gu
+const HANGUL_CHAR_RE = /\p{Script=Hangul}/gu
+
+/** 社区本地化字段命中的来源层级。 */
+export type CommunityLocaleMatch = 'exact' | 'prefix' | 'en' | 'raw'
+
+/** 解析后的社区本地化文本及其回退来源信息。 */
+export interface ResolvedCommunityText {
+  text: string
+  source: CommunityLocaleMatch
+  /** 在非英文界面下因缺少译文而回退展示英文原文时为 true。 */
+  englishFallback: boolean
+}
+
+function normalizeLocale(locale: string): {
+  normalized: string
+  short: string
+  isEnglish: boolean
+} {
+  const normalized = locale.trim().replace(/_/g, '-')
+  const short = normalized.split('-')[0] ?? normalized
+  return {
+    normalized,
+    short,
+    isEnglish: short.toLowerCase() === 'en',
+  }
+}
+
+/** 判断原始文本是否已主要采用目标非英文文字体系（避免把中文作者直接写的中文简介误标为 EN）。 */
+function matchesTargetScript(text: string, shortLocale: string): boolean {
+  const lang = shortLocale.toLowerCase()
+  const latinWords = text.match(ASCII_WORD_RE)?.length ?? 0
+  if (lang === 'zh') {
+    const hanChars = text.match(HAN_CHAR_RE)?.length ?? 0
+    return hanChars > 0 && hanChars >= latinWords
+  }
+  if (lang === 'ja') {
+    const kanaChars = text.match(KANA_CHAR_RE)?.length ?? 0
+    return kanaChars > 0 && kanaChars >= latinWords
+  }
+  if (lang === 'ko') {
+    const hangulChars = text.match(HANGUL_CHAR_RE)?.length ?? 0
+    return hangulChars > 0 && hangulChars >= latinWords
+  }
+  return false
+}
+
 /** 安全读取纯对象映射中的语言条目，避免命中原型链属性并兼容大小写差异。 */
 function ownLocaleText(
   locales: Record<string, MarketLocaleText> | undefined,
@@ -46,22 +95,21 @@ function ownLocaleText(
 
 /**
  * 按「精确 locale -> 语言前缀 -> 默认英文（en）」顺序解析社区条目的本地化字段，
- * 跳过空字符串或仅含空白的值。
+ * 跳过空字符串或仅含空白的值，并返回命中的层级。
  */
 function pickCommunityLocaleField(
   locales: Record<string, MarketLocaleText> | undefined,
   locale: string,
-  field: 'title' | 'description',
-): string | null {
-  const normalized = locale.trim().replace(/_/g, '-')
-  const short = normalized.split('-')[0] ?? normalized
-  const candidates: string[] = []
-  if (normalized) candidates.push(normalized)
-  if (short && short !== normalized) candidates.push(short)
-  if (short.toLowerCase() !== 'en') candidates.push('en')
-  for (const key of candidates) {
+  field: keyof MarketLocaleText,
+): { text: string; source: Exclude<CommunityLocaleMatch, 'raw'> } | null {
+  const { normalized, short, isEnglish } = normalizeLocale(locale)
+  const candidates: Array<{ key: string; source: Exclude<CommunityLocaleMatch, 'raw'> }> = []
+  if (normalized) candidates.push({ key: normalized, source: 'exact' })
+  if (short && short !== normalized) candidates.push({ key: short, source: 'prefix' })
+  if (!isEnglish) candidates.push({ key: 'en', source: 'en' })
+  for (const { key, source } of candidates) {
     const value = ownLocaleText(locales, key)?.[field]?.trim()
-    if (value) return value
+    if (value) return { text: value, source }
   }
   return null
 }
@@ -71,7 +119,7 @@ export function communityName(
   item: Pick<CommunityItem, 'name' | 'locales'>,
   locale: string,
 ): string {
-  return pickCommunityLocaleField(item.locales, locale, 'title') ?? item.name
+  return pickCommunityLocaleField(item.locales, locale, 'title')?.text ?? item.name
 }
 
 /** 返回社区条目在指定语言下的展示简介（精确 locale -> 语言前缀 -> 默认英文 -> 原始 description；无则返回 null）。 */
@@ -80,9 +128,125 @@ export function communityDescription(
   locale: string,
 ): string | null {
   return (
-    pickCommunityLocaleField(item.locales, locale, 'description') ??
+    pickCommunityLocaleField(item.locales, locale, 'description')?.text ??
     (item.description.trim() || null)
   )
+}
+
+/**
+ * 解析社区条目在指定语言下的长简介（精确 locale -> 语言前缀 -> 默认英文 -> 原始 about），
+ * 并标明在非英文界面下是否因缺少对应译文而回退展示了英文原文。
+ */
+export function resolveCommunityAbout(
+  item: Pick<MarketListing, 'about' | 'locales'>,
+  locale: string,
+): ResolvedCommunityText | null {
+  const { normalized, short, isEnglish } = normalizeLocale(locale)
+  const picked = pickCommunityLocaleField(item.locales, locale, 'about')
+  if (picked) {
+    return {
+      text: picked.text,
+      source: picked.source,
+      englishFallback: !isEnglish && Boolean(normalized) && picked.source === 'en',
+    }
+  }
+  const raw = item.about?.trim()
+  if (!raw) return null
+  const hasLatinWords = (raw.match(ASCII_WORD_RE)?.length ?? 0) > 0
+  return {
+    text: raw,
+    source: 'raw',
+    englishFallback:
+      !isEnglish && Boolean(normalized) && hasLatinWords && !matchesTargetScript(raw, short),
+  }
+}
+
+/** 返回社区条目在指定语言下的长简介文本（精确 locale -> 语言前缀 -> 默认英文 -> 原始 about；无则返回 null）。 */
+export function communityAbout(
+  item: Pick<MarketListing, 'about' | 'locales'>,
+  locale: string,
+): string | null {
+  return resolveCommunityAbout(item, locale)?.text ?? null
+}
+
+/**
+ * 将本地补充的多语言文本（如已安装工作流/插件包自带的 locales）合入社区条目的 locales，
+ * 仅补齐缺失或空白字段，不覆盖云端已返回的本地化 title / description / about。
+ */
+export function mergeCommunityLocales<T extends { locales?: Record<string, MarketLocaleText> }>(
+  item: T,
+  extra: Record<string, MarketLocaleText> | undefined,
+): T {
+  if (!extra) return item
+  const entries = Object.entries(extra)
+  if (entries.length === 0) return item
+  const merged: Record<string, MarketLocaleText> = { ...(item.locales ?? {}) }
+  let changed = false
+  for (const [lang, incoming] of entries) {
+    const existingKey = Object.keys(merged).find(
+      (candidate) => candidate.toLowerCase() === lang.toLowerCase(),
+    )
+    const targetKey = existingKey ?? lang
+    const existing = merged[targetKey]
+    const title = existing?.title?.trim() ? existing.title : incoming.title?.trim() || undefined
+    const description = existing?.description?.trim()
+      ? existing.description
+      : incoming.description?.trim() || undefined
+    const about = existing?.about?.trim() ? existing.about : incoming.about?.trim() || undefined
+    if (
+      title !== existing?.title ||
+      description !== existing?.description ||
+      about !== existing?.about
+    ) {
+      merged[targetKey] = {
+        ...(title !== undefined ? { title } : {}),
+        ...(description !== undefined ? { description } : {}),
+        ...(about !== undefined ? { about } : {}),
+      }
+      changed = true
+    }
+  }
+  return changed ? { ...item, locales: merged } : item
+}
+
+/** 将工作流 locales 映射转为 MarketLocaleText 映射。 */
+export function workflowLocalesToMarket(
+  locales: Record<string, { name?: string; description?: string }> | null | undefined,
+): Record<string, MarketLocaleText> | undefined {
+  if (!locales) return undefined
+  const out: Record<string, MarketLocaleText> = {}
+  for (const [lang, text] of Object.entries(locales)) {
+    const title = text.name?.trim() || undefined
+    const description = text.description?.trim() || undefined
+    if (title !== undefined || description !== undefined) {
+      out[lang] = {
+        ...(title !== undefined ? { title } : {}),
+        ...(description !== undefined ? { description } : {}),
+      }
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined
+}
+
+/** 将已安装插件包自带的多语言 titles / descriptions 转为 MarketLocaleText 映射。 */
+export function pluginContentsLocales(
+  contents:
+    { titles?: Record<string, string>; descriptions?: Record<string, string> } | null | undefined,
+): Record<string, MarketLocaleText> | undefined {
+  if (!contents) return undefined
+  const out: Record<string, MarketLocaleText> = {}
+  for (const [lang, value] of Object.entries(contents.titles ?? {})) {
+    const trimmed = value.trim()
+    if (trimmed) out[lang] = { ...(out[lang] ?? {}), title: trimmed }
+  }
+  for (const [lang, value] of Object.entries(contents.descriptions ?? {})) {
+    const trimmed = value.trim()
+    if (!trimmed) continue
+    const existingKey = Object.keys(out).find((k) => k.toLowerCase() === lang.toLowerCase())
+    const key = existingKey ?? lang
+    out[key] = { ...(out[key] ?? {}), description: trimmed }
+  }
+  return Object.keys(out).length > 0 ? out : undefined
 }
 
 /** One row of the directory's Community or Yours section. */

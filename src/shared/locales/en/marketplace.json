@@ -2079,6 +2079,8 @@
       "runs": "Runs",
       "remoteServer": "Remote server",
       "about": "About",
+      "originalEnglish": "EN",
+      "originalLanguageHint": "Showing the original English text because no translation is available in your language.",
       "beforeYouInstall": "Before you install",
       "whatItNeeds": "What it needs",
       "sourceCode": "Source code",

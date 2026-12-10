@@ -23,6 +23,9 @@ import {
   communityDescription,
   communityName,
   kettuId,
+  mergeCommunityLocales,
+  pluginContentsLocales,
+  resolveCommunityAbout,
   type BundleRef,
   type CommunityWorkflow,
 } from '@shared/market-community'
@@ -34,7 +37,6 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui
 import { backTo } from '@renderer/app/history'
 import { mediumAgo } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
-import { currentLocale } from '@renderer/lib/i18n'
 import { isWeb } from '@renderer/lib/platform'
 import { useCloudOffHere } from '@renderer/features/settings/use-cloud-off-here'
 import { cancelSignIn, signIn, useAccountStore } from '@renderer/stores/account'
@@ -387,7 +389,7 @@ function ListingProblem({
 
 /** A listing taken down or gone: what is installed of it stays, with its controls. */
 function Unlisted({ id, takenDown, back }: { id: string; takenDown: boolean; back: () => void }) {
-  const { t } = useTranslation('marketplace')
+  const { t, i18n } = useTranslation('marketplace')
   const { useSettingsStore } = useHostScope()
   const key = kettuId(id)
   const skill = useSettingsStore((s) => s.settings.marketplace.skills.find((x) => x.id === key))
@@ -396,7 +398,7 @@ function Unlisted({ id, takenDown, back }: { id: string; takenDown: boolean; bac
   const name = skill
     ? displayTitle(skill.name)
     : plugin
-      ? pluginTitle(plugin.contents, currentLocale())
+      ? pluginTitle(plugin.contents, i18n.language)
       : (server?.title ?? null)
   return (
     <>
@@ -481,6 +483,9 @@ function Listed({
 
   // Load workflow YAML preview when viewing a workflow listing so Facts & Flow stay in sync.
   const workflowPreview = useListingFlow(listing, listing.kind === 'workflow')
+  const installedPlugin = usePluginOfListing(
+    !preview && listing.kind === 'agent-plugin' ? listing.id : null,
+  )
 
   if (keptPage) {
     const standing = {
@@ -529,14 +534,19 @@ function Listed({
   const pluginAddItems = pluginAddsList(listing.adds, t)
 
   const wf = workflowPreview.flow?.workflow ?? null
+  const localizedListing =
+    !preview && listing.kind === 'agent-plugin'
+      ? mergeCommunityLocales(listing, pluginContentsLocales(installedPlugin?.contents))
+      : listing
   const localizedName =
     listing.kind === 'workflow'
       ? communityWorkflowName(listing, wf, locale)
-      : communityName(listing, locale)
+      : communityName(localizedListing, locale)
   const localizedDescription =
     listing.kind === 'workflow'
       ? communityWorkflowDescription(listing, wf, locale)
-      : communityDescription(listing, locale)
+      : communityDescription(localizedListing, locale)
+  const resolvedAbout = resolveCommunityAbout(localizedListing, locale)
   const wfStepCount = wf ? wf.steps.length : ofAdds('steps').length
   const wfWaitCount = wf ? wf.steps.filter(waitsForYou).length : ofAdds('waits').length
   const wfTools = [...ofAdds('servers'), ...ofAdds('skills')]
@@ -749,20 +759,32 @@ function Listed({
             </>
           )}
 
-          {listing.about && (
+          {resolvedAbout && (
             <>
-              <h2>{t('redesign.item.about')}</h2>
-              <p className="mx-prose mx-prose--pre">{listing.about}</p>
+              <div className="mx-about-head">
+                <h2>{t('redesign.item.about')}</h2>
+                {resolvedAbout.englishFallback && (
+                  <span className="mx-pill" title={t('redesign.item.originalLanguageHint')}>
+                    {t('redesign.item.originalEnglish')}
+                  </span>
+                )}
+              </div>
+              <p
+                className="mx-prose mx-prose--pre"
+                lang={resolvedAbout.englishFallback ? 'en' : undefined}
+              >
+                {resolvedAbout.text}
+              </p>
             </>
           )}
 
           {listing.kind === 'mcp-server' &&
             (server ? (
-              <div style={{ marginTop: listing.about ? 24 : 0 }}>
+              <div style={{ marginTop: resolvedAbout ? 24 : 0 }}>
                 <ServerRuns listing={listing} server={server} />
               </div>
             ) : bundle ? (
-              <div style={{ marginTop: listing.about ? 24 : 0 }}>
+              <div style={{ marginTop: resolvedAbout ? 24 : 0 }}>
                 <BundleRuns listing={listing} bundle={bundle} />
               </div>
             ) : (

@@ -8,6 +8,8 @@ import {
   communityDescription,
   communityName,
   kettuId,
+  mergeCommunityLocales,
+  pluginContentsLocales,
   type CommunityItem,
 } from '@shared/market-community'
 import type { PublishKind } from '@shared/market-publish'
@@ -19,7 +21,6 @@ import { Button } from '@renderer/components/affect/button'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { toast } from '@renderer/components/ui/toast'
 import { errorMessage } from '@renderer/lib/host'
-import { currentLocale } from '@renderer/lib/i18n'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { busyKey } from '@renderer/stores/marketplace'
 import { openMarketplace, type MarketplaceTab } from '@renderer/stores/view'
@@ -43,7 +44,12 @@ import { usePluginInstall, usePluginOfListing, useSourceReading } from './plugin
 import { communitySubject, serverSubject, skillSubject, workflowSubject } from './tile-art'
 import { ItemTile } from './tiles'
 import { addCommunityWorkflow, useListingWorkflow } from './workflow-actions'
-import { kettuPublisher, workflowName } from './workflow-model'
+import {
+  communityWorkflowDescription,
+  communityWorkflowName,
+  kettuPublisher,
+  workflowName,
+} from './workflow-model'
 
 /** Blue verified badge shown beside a verified publisher's item name. */
 export function VerifiedBadge() {
@@ -331,13 +337,16 @@ function WorkflowDiscoverCard({
       verified={kettu !== null}
       publisher={publisher}
       kindLabel={hideKind ? null : t('kind.workflow')}
-      description={entryDescription({
-        kind: 'workflow',
-        key: entry.id,
-        title: name,
-        subject: workflowSubject(entry),
-        workflow: entry,
-      })}
+      description={entryDescription(
+        {
+          kind: 'workflow',
+          key: entry.id,
+          title: name,
+          subject: workflowSubject(entry),
+          workflow: entry,
+        },
+        i18n.language,
+      )}
       onOpen={open}
       action={<CardInstalled />}
     />
@@ -363,8 +372,20 @@ export function CommunityDiscoverCard({
 }) {
   const { t, i18n } = useTranslation('marketplace')
   const locale = i18n.language
-  const name = communityName(item, locale)
-  const description = communityDescription(item, locale)
+  const addedWorkflow = useListingWorkflow(item.kind === 'workflow' ? item.id : null)
+  const installedPlugin = usePluginOfListing(item.kind === 'agent-plugin' ? item.id : null)
+  const localizedItem =
+    item.kind === 'agent-plugin'
+      ? mergeCommunityLocales(item, pluginContentsLocales(installedPlugin?.contents))
+      : item
+  const name =
+    item.kind === 'workflow'
+      ? communityWorkflowName(item, addedWorkflow?.workflow, locale)
+      : communityName(localizedItem, locale)
+  const description =
+    item.kind === 'workflow'
+      ? communityWorkflowDescription(item, addedWorkflow?.workflow, locale)
+      : communityDescription(localizedItem, locale)
   const installsLabel = useInstallsLabel()
   const open = () => openMarketplace({ item: itemKey({ kind: 'community', id: item.id }), tab })
   const publisher = formatPublisherLabel(item.handle, item.official)
@@ -520,8 +541,8 @@ function NativePluginDiscoverCard({
   tab: MarketplaceTab
   hideKind?: boolean
 }) {
-  const { t } = useTranslation('marketplace')
-  const locale = currentLocale()
+  const { t, i18n } = useTranslation('marketplace')
+  const locale = i18n.language
   const [busy, setBusy] = useState(false)
   const text = nativePluginLocaleText(plugin.manifest, locale)
   const open = () => openMarketplace({ item: nativePluginItemKey(plugin.id), tab, hostId: null })

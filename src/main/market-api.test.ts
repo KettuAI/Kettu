@@ -625,6 +625,58 @@ describe('runMarketCall', () => {
     })
     expect(sent[0]!.url).toBe(`${BASE}/api/v1/marketplace/listings/standings`)
   })
+
+  it('解析 listing 与 directory 的 locales 时保留 about 并过滤非字符串字段 (#4709)', async () => {
+    const rawListing = {
+      id: 'abcdefgh23',
+      handle: 'kettu-labs',
+      slug: 'telegram-bot',
+      name: 'Telegram Bot',
+      kind: 'agent-plugin',
+      description: 'Direct long polling Telegram Bot.',
+      about: 'Bidirectional Telegram Bot channel for Kettu Bots.',
+      locales: {
+        'zh-CN': {
+          title: 'Telegram Bot',
+          description: '通过本机直连长轮询接入 Kettu Bots。',
+          about: '基于本机直连长轮询的双向 Telegram Bot 渠道插件。',
+        },
+        zh: {
+          about: '通用中文长简介。',
+        },
+        en: {
+          about: 123,
+        },
+      },
+      visibility: 'public',
+      official: true,
+      version: '1.0.0',
+      versions: ['1.0.0'],
+      installs: 42,
+      updatedAt: '2026-12-09T00:00:00Z',
+      mine: false,
+    }
+    const { fetch } = fake((sent) =>
+      sent.url.includes('/directory')
+        ? json(200, { items: [rawListing], next: null })
+        : json(200, { listing: rawListing }),
+    )
+
+    const listing = await api(fetch).listing('abcdefgh23')
+    expect(listing.locales).toEqual({
+      'zh-CN': {
+        title: 'Telegram Bot',
+        description: '通过本机直连长轮询接入 Kettu Bots。',
+        about: '基于本机直连长轮询的双向 Telegram Bot 渠道插件。',
+      },
+      zh: {
+        about: '通用中文长简介。',
+      },
+    })
+
+    const dir = await api(fetch).directory({})
+    expect(dir.items[0]?.locales).toEqual(listing.locales)
+  })
 })
 
 describe('marketCallOf', () => {
