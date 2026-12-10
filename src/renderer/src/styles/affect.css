@@ -14230,11 +14230,17 @@ body[data-sidebar-sorting] .kettu-bot-row :is(.kettu-bot-row__head, .kettu-bot-r
 :is(.kettu-settings, .kettu-sd) .ui-ss-select.k-select.k-custom-models__agent {
   width: 168px;
 }
-:is(.kettu-settings, .kettu-sd) .k-input.ui-sg-input.k-custom-models__input {
+:is(.kettu-settings, .kettu-sd) .k-custom-models__combobox {
   flex: 1 1 200px;
-  width: auto;
   min-width: 0;
-  height: 32px;
+}
+:is(.kettu-settings, .kettu-sd) .k-custom-models__combobox-input input {
+  font-family: var(--code-face);
+  font-size: 12.5px;
+}
+:is(.kettu-settings, .kettu-sd) .k-custom-models__combobox-input input::placeholder {
+  font-family: var(--ui-face);
+  font-size: 13px;
 }
 :is(.kettu-settings, .kettu-sd) .k-custom-models__list {
   gap: 4px;
@@ -14274,6 +14280,11 @@ body[data-sidebar-sorting] .kettu-bot-row :is(.kettu-bot-row__head, .kettu-bot-r
   border-radius: 6px;
   font-size: 12.5px;
 }
+:is(.kettu-settings, .kettu-sd)
+  .ui-ss-select.k-select.k-custom-models__tier--unset
+  > .k-select__value {
+  color: var(--muted);
+}
 @container ui-as-main (max-width: 600px) {
   :is(.kettu-settings, .kettu-sd) .k-custom-models__form > .ui-as-anchor {
     width: 100%;
@@ -14281,7 +14292,7 @@ body[data-sidebar-sorting] .kettu-bot-row :is(.kettu-bot-row__head, .kettu-bot-r
   :is(.kettu-settings, .kettu-sd) .ui-ss-select.k-select.k-custom-models__agent {
     width: 100%;
   }
-  :is(.kettu-settings, .kettu-sd) .k-input.ui-sg-input.k-custom-models__input {
+  :is(.kettu-settings, .kettu-sd) .k-custom-models__combobox {
     flex-basis: 140px;
   }
   :is(.kettu-settings, .kettu-sd) .k-custom-models__item {
