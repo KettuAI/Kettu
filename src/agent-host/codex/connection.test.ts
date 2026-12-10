@@ -2645,6 +2645,53 @@ describe('side questions', () => {
     server.notify('turn/completed', { threadId: start.threadId, turn: turn('turn-1', 'completed') })
     expect(await asking).toMatchObject({ text: 'Done.', synthetic: false })
   })
+
+  it('forwards image PromptBlocks in sideQuestion turn/start and turn/steer', async () => {
+    const { server, connection } = await connect()
+    const opened = await connection.newSession('/project')
+    let activeHandle: SideTurnSteerHandle | null = null
+    const img = { type: 'image' as const, mimeType: 'image/png', data: 'iVBORw0KGgo=' }
+
+    const asking = connection.sideQuestion!(
+      opened.sessionId,
+      { question: 'Explain this UI', images: [img], history: [] },
+      {
+        text: () => {},
+        step: () => {},
+        steerHandle: (handle) => {
+          activeHandle = handle
+        },
+      },
+      new AbortController().signal,
+    )
+    await until(() => activeHandle !== null)
+
+    const start = server.sent('turn/start')[0] as {
+      threadId: string
+      input: Array<{ type: string; text?: string; url?: string }>
+    }
+    expect(start.input).toContainEqual({
+      type: 'image',
+      url: 'data:image/png;base64,iVBORw0KGgo=',
+    })
+
+    expect(await activeHandle!.steer('Check this second shot', [img])).toBe('injected')
+    const steer = server.sent('turn/steer')[0] as {
+      input: Array<{ type: string; text?: string; url?: string }>
+    }
+    expect(steer.input).toEqual([
+      { type: 'text', text: 'Check this second shot', text_elements: [] },
+      { type: 'image', url: 'data:image/png;base64,iVBORw0KGgo=' },
+    ])
+
+    server.notify('item/completed', {
+      threadId: start.threadId,
+      turnId: 'turn-1',
+      item: { type: 'agentMessage', id: 'm', text: 'Checked both screenshots.', phase: null },
+    })
+    server.notify('turn/completed', { threadId: start.threadId, turn: turn('turn-1', 'completed') })
+    expect(await asking).toMatchObject({ text: 'Checked both screenshots.', synthetic: false })
+  })
 })
 
 describe('limits and subagents', () => {

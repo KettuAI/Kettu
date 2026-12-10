@@ -1679,12 +1679,15 @@ export class OpenCodeConnection implements AgentConnection {
     }
   }
 
-  async collect(sessionId: string, text: string): Promise<string[]> {
+  async collect(sessionId: string, prompt: string | readonly PromptBlock[]): Promise<string[]> {
     const session = this.require(sessionId)
     const texts: string[] = []
     session.collected = texts
     try {
-      await this.prompt(sessionId, [{ type: 'text', text }])
+      await this.prompt(
+        sessionId,
+        typeof prompt === 'string' ? [{ type: 'text', text: prompt }] : prompt,
+      )
     } finally {
       session.collected = null
     }

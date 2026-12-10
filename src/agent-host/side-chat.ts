@@ -16,6 +16,7 @@ import {
   SideQuestionUnsupported,
   type OpenedSession,
   type PromptBlock,
+  type PromptImageBlock,
   type SideQuestion,
 } from './connection'
 import { LocalizedError } from './localized-error'
@@ -82,8 +83,19 @@ export const SIDE_INSTRUCTIONS = [
 ].join('\n')
 
 /** The whole prompt of a fork of the session: what it is for, then the turn. */
-export function forkPrompt(ask: Pick<SideQuestion, 'question' | 'history'>): string {
+export function forkPrompt(ask: Pick<SideQuestion, 'question' | 'history' | 'images'>): string {
   return [SIDE_INSTRUCTIONS, sideTurnText(ask)].join('\n\n')
+}
+
+/** Builds the `PromptBlock[]` sent for a side question or steered turn with optional images. */
+export function sidePromptBlocks(
+  text: string,
+  images?: readonly PromptImageBlock[],
+): PromptBlock[] {
+  const blocks: PromptBlock[] = []
+  if (text !== '') blocks.push({ type: 'text', text })
+  if (images && images.length > 0) blocks.push(...images)
+  return blocks
 }
 
 /** For a hidden session given carried context instead of the session's own history. */
@@ -187,17 +199,30 @@ export function questionText(question: string, quote: string | null): string {
     .split('\n')
     .map((line) => `> ${line}`)
     .join('\n')
-  return `${quoted}\n\n${question}`
+  return question !== '' ? `${quoted}\n\n${question}` : quoted
+}
+
+function questionWithImagesNote(
+  question: string,
+  quote: string | null,
+  images?: readonly { name: string }[],
+): string {
+  const base = questionText(question, quote)
+  if (!images || images.length === 0) return base
+  const note = `[Attached ${images.length === 1 ? 'image' : 'images'}: ${images.map((img) => img.name).join(', ')}]`
+  return base !== '' ? `${base}\n${note}` : note
 }
 
 /** Full question text of a side-chat entry, including any guidance steered into its turn. */
 export function entryQuestionText(
-  entry: Pick<SideChatEntry, 'question' | 'quote' | 'steers'>,
+  entry: Pick<SideChatEntry, 'question' | 'quote' | 'images' | 'steers'>,
 ): string {
-  const base = questionText(entry.question, entry.quote)
+  const base = questionWithImagesNote(entry.question, entry.quote, entry.images)
   if (!entry.steers || entry.steers.length === 0) return base
-  const steered = entry.steers.map((item) => questionText(item.question, item.quote))
-  return [base, ...steered].join('\n\n')
+  const steered = entry.steers.map((item) =>
+    questionWithImagesNote(item.question, item.quote, item.images),
+  )
+  return [base, ...steered].filter(Boolean).join('\n\n')
 }
 
 /** The answered side questions a follow-up carries, oldest first. */
@@ -222,21 +247,26 @@ export function sideHistory(
  * session runs on, then the question. A fork told only in its instructions ran the interrupted
  * command again and finished the session's task.
  */
-export function sideTurnText(ask: Pick<SideQuestion, 'question' | 'history'>): string {
+export function sideTurnText(ask: Pick<SideQuestion, 'question' | 'history' | 'images'>): string {
   const parts: string[] = []
   if (ask.history.length > 0) {
     const earlier = ask.history.map((turn) => `Q: ${turn.question}\nA: ${turn.answer}`)
     parts.push(`<earlier_side_questions>\n${earlier.join('\n\n')}\n</earlier_side_questions>`)
   }
   parts.push(SIDE_TURN_REMINDER)
-  parts.push(`Side question:\n${ask.question}`)
+  const question = ask.question.trim()
+  parts.push(
+    question !== ''
+      ? `Side question:\n${ask.question}`
+      : 'Side question:\n(See the attached image(s).)',
+  )
   return parts.join('\n\n')
 }
 
 /** The whole prompt of a hidden session: what it is for, the carried conversation and the turn. */
 export function hiddenPrompt(
   carried: string | null,
-  ask: Pick<SideQuestion, 'question' | 'history'>,
+  ask: Pick<SideQuestion, 'question' | 'history' | 'images'>,
 ): string {
   return [
     HIDDEN_INSTRUCTIONS,
@@ -292,6 +322,8 @@ export interface HiddenAnswerRequest {
   /** The folder the hidden session runs in: Kettu's own, never the project's. */
   dir: string
   prompt: string
+  /** Optional image blocks attached to the side question. */
+  images?: readonly PromptImageBlock[]
   /** The session's model, set on the hidden session when the agent offers it. */
   model: string | null
   signal: AbortSignal
@@ -311,7 +343,7 @@ export async function answerHidden(
 ): Promise<string> {
   const { connection } = runtime
   const timeoutMs = request.timeoutMs ?? SIDE_TIMEOUT_MS
-  const blocks: PromptBlock[] = [{ type: 'text', text: request.prompt }]
+  const blocks = sidePromptBlocks(request.prompt, request.images)
   const timeout = AbortSignal.timeout(timeoutMs)
   const signal = AbortSignal.any([request.signal, timeout])
   if (connection.answerQuestion) {
@@ -350,7 +382,10 @@ export async function answerHidden(
     sessionId = setup.sessionId
     signal.throwIfAborted()
     await useModel(connection, setup, request.model)
-    const messages = await connection.collect(setup.sessionId, request.prompt)
+    const messages = await connection.collect(
+      setup.sessionId,
+      request.images && request.images.length > 0 ? blocks : request.prompt,
+    )
     if (timeout.aborted) {
       throw new LocalizedError({ key: 'light.noAnswer', params: { seconds: timeoutMs / 1000 } })
     }
@@ -374,6 +409,8 @@ export interface ForkAnswerRequest {
   /** Forks the session where no thread shows the fork; rejects when the agent cannot. */
   open(signal?: AbortSignal): Promise<OpenedSession>
   prompt: string
+  /** Optional image blocks attached to the side question. */
+  images?: readonly PromptImageBlock[]
   /** The session's model, set on the fork when the agent offers it. */
   model: string | null
   signal: AbortSignal
@@ -451,7 +488,12 @@ export async function answerFork(
     sessionId = setup.sessionId
     signal.throwIfAborted()
     await useModel(connection, setup, request.model)
-    const messages = await connection.collect(setup.sessionId, request.prompt)
+    const messages = await connection.collect(
+      setup.sessionId,
+      request.images && request.images.length > 0
+        ? sidePromptBlocks(request.prompt, request.images)
+        : request.prompt,
+    )
     if (timeout.aborted) {
       throw new LocalizedError({ key: 'light.noAnswer', params: { seconds: timeoutMs / 1000 } })
     }

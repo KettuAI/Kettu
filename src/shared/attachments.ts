@@ -4,6 +4,9 @@
 /** Attachments in one prompt. */
 export const ATTACHMENT_LIMIT = 20
 
+/** Images attached to a single side-chat question or steered follow-up. */
+export const SIDE_IMAGE_LIMIT = 10
+
 /** 单条消息随 prompt 内联发送的字节上限（含文本、内联小文本与 base64 图片；链接型大文件不计入）。 */
 export const PROMPT_BYTES = 20 * 1024 * 1024
 

@@ -3719,7 +3719,7 @@ export class AcpConnection implements AgentConnection {
     }
   }
 
-  async collect(sessionId: string, text: string): Promise<string[]> {
+  async collect(sessionId: string, prompt: string | readonly PromptBlock[]): Promise<string[]> {
     const messages: { id: string | null; text: string }[] = []
     this.pending.delete(sessionId)
     this.collectors.set(sessionId, (update) => {
@@ -3730,7 +3730,10 @@ export class AcpConnection implements AgentConnection {
       else messages.push({ id, text: update.content.text })
     })
     try {
-      await this.prompt(sessionId, [{ type: 'text', text }])
+      await this.prompt(
+        sessionId,
+        typeof prompt === 'string' ? [{ type: 'text', text: prompt }] : prompt,
+      )
     } finally {
       this.collectors.delete(sessionId)
       this.unregister(sessionId)

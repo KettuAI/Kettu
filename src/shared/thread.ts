@@ -329,12 +329,29 @@ export interface SideChatView {
   canSteer?: boolean
 }
 
+/** An image attached to a side-chat question, queued item, or steered follow-up. */
+export interface SideChatImage {
+  /** Unique id within the side chat, for rendering keys and media viewer lookup. */
+  id: string
+  /** Display name, such as "Image 1" or the chosen file's name. */
+  name: string
+  mimeType: string
+  /** Raw image byte size (after any client-side scaling). */
+  size: number
+  /** 224 px WebP/PNG/JPEG data URL thumbnail for instant preview without fetching the blob. */
+  thumb: string | null
+  /** SHA-256 hex hash of the bytes stored in the session's thread blob store. */
+  blob: string
+}
+
 /** A side question waiting for the currently running side question to finish. */
 export interface SideChatQueuedItem {
   id: string
   question: string
   /** A passage of a reply the question is about. */
   quote: string | null
+  /** Optional images attached to this queued side question. */
+  images?: SideChatImage[]
   /** The agent picked to answer when the session's own agent cannot, if specified. */
   agentId?: AgentId | null
   queuedAt: number
@@ -345,6 +362,8 @@ export interface SideChatSteer {
   id: string
   question: string
   quote: string | null
+  /** Optional images attached to this steered follow-up. */
+  images?: SideChatImage[]
   at: number
 }
 
@@ -353,6 +372,8 @@ export interface SideChatEntry {
   question: string
   /** A passage of a reply the question is about. */
   quote: string | null
+  /** Optional images attached to this side question (stored in the session's blob store). */
+  images?: SideChatImage[]
   /** The agent that answers it, which is another one for a session whose route is `none`. */
   agentId: AgentId
   route: Exclude<SideChatRoute, 'none'>

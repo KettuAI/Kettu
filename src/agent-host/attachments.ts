@@ -188,7 +188,7 @@ export function textOf(data: Uint8Array): string | null {
 }
 
 /** One of the image types every model takes, by its signature, not its name. */
-function modelImageType(data: Uint8Array): string | null {
+export function modelImageType(data: Uint8Array): string | null {
   const ascii = (start: number, end: number) =>
     Buffer.from(data.subarray(start, end)).toString('latin1')
   if (data[0] === 0x89 && ascii(1, 8) === 'PNG\r\n\x1a\n') return 'image/png'

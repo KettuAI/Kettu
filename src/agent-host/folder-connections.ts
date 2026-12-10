@@ -281,8 +281,8 @@ export class FolderConnections<C extends AgentConnection> implements AgentConnec
     return this.of(sessionId).prompt(sessionId, prompt, heard, options)
   }
 
-  collect(sessionId: string, text: string): Promise<string[]> {
-    return this.of(sessionId).collect(sessionId, text)
+  collect(sessionId: string, prompt: string | readonly PromptBlock[]): Promise<string[]> {
+    return this.of(sessionId).collect(sessionId, prompt)
   }
 
   steer(

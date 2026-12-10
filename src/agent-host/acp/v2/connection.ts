@@ -1475,7 +1475,7 @@ export class AcpV2Connection implements AgentConnection {
     }
   }
 
-  async collect(sessionId: string, text: string): Promise<string[]> {
+  async collect(sessionId: string, prompt: string | readonly PromptBlock[]): Promise<string[]> {
     const order: string[] = []
     const byId = new Map<string, string>()
     this.pending.delete(sessionId)
@@ -1498,7 +1498,10 @@ export class AcpV2Connection implements AgentConnection {
       }
     })
     try {
-      await this.prompt(sessionId, [{ type: 'text', text }])
+      await this.prompt(
+        sessionId,
+        typeof prompt === 'string' ? [{ type: 'text', text: prompt }] : prompt,
+      )
     } finally {
       this.collectors.delete(sessionId)
       this.unregister(sessionId)

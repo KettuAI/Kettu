@@ -51,7 +51,7 @@ import {
   type MapperEffect,
   type MapperOutput,
 } from '../session-updates'
-import { SIDE_INSTRUCTIONS, sideTurnText } from '../side-chat'
+import { SIDE_INSTRUCTIONS, sidePromptBlocks, sideTurnText } from '../side-chat'
 import { projectRoots } from '../project-settings'
 import {
   chatGptPlanLabel,
@@ -1661,7 +1661,7 @@ export class CodexConnection implements AgentConnection {
     let closed = false
     const answer = (): string => [...done, ...(current ? [current] : [])].join('\n\n')
     const steerHandle: SideTurnSteerHandle = {
-      steer: async (text: string) => {
+      steer: async (text: string, images) => {
         if (closed || signal.aborted) return 'promptRequired'
         const currentRecord = this.threads.get(threadId)
         if (!currentRecord || (!currentRecord.running && !currentRecord.prompting)) {
@@ -1672,7 +1672,7 @@ export class CodexConnection implements AgentConnection {
         try {
           await this.rpc.request('turn/steer', {
             threadId,
-            input: userInputs([{ type: 'text', text }]),
+            input: userInputs(sidePromptBlocks(text, images)),
             expectedTurnId: turnId,
           })
           return 'injected'
@@ -1714,7 +1714,7 @@ export class CodexConnection implements AgentConnection {
       signal.throwIfAborted()
       const result = await this.prompt(
         threadId,
-        [{ type: 'text', text: sideTurnText(ask) }],
+        sidePromptBlocks(sideTurnText(ask), ask.images),
         (turnId) => {
           activeTurnId = turnId
           if (!closed && !signal.aborted) events.steerHandle?.(steerHandle)
@@ -2585,7 +2585,7 @@ export class CodexConnection implements AgentConnection {
     return done
   }
 
-  async collect(sessionId: string, text: string): Promise<string[]> {
+  async collect(sessionId: string, prompt: string | readonly PromptBlock[]): Promise<string[]> {
     const messages: string[] = []
     this.pending.delete(sessionId)
     this.collectors.set(sessionId, ({ method, params }) => {
@@ -2595,7 +2595,10 @@ export class CodexConnection implements AgentConnection {
       }
     })
     try {
-      await this.prompt(sessionId, [{ type: 'text', text }])
+      await this.prompt(
+        sessionId,
+        typeof prompt === 'string' ? [{ type: 'text', text: prompt }] : prompt,
+      )
     } finally {
       this.collectors.delete(sessionId)
       this.unregister(sessionId)

@@ -254,6 +254,123 @@ describe('createValidators', () => {
     rejects(() => posix['sessions.sideAsk']({ sessionId: 's', question: 'x'.repeat(32_001) }))
     rejects(() => posix['sessions.sideAsk']({ sessionId: 's', question: 'Why?', quote: '' }))
     rejects(() => posix['sessions.sideAsk']({ sessionId: 's', question: 'Why?', agentId: 'nope!' }))
+
+    const validThumb = 'data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA='
+    const validBlob = 'a'.repeat(64)
+    expect(
+      posix['sessions.sideAsk']({
+        sessionId: 's',
+        question: '',
+        images: [
+          {
+            mimeType: 'IMAGE/PNG',
+            data: 'iVBORw0KGgo=',
+            name: 'shot.png',
+            thumb: validThumb,
+            extra: 1,
+          },
+          {
+            mimeType: 'image/webp',
+            blob: validBlob,
+            thumb: null,
+          },
+        ],
+      }),
+    ).toEqual({
+      sessionId: 's',
+      question: '',
+      images: [
+        { mimeType: 'image/png', data: 'iVBORw0KGgo=', name: 'shot.png', thumb: validThumb },
+        { mimeType: 'image/webp', blob: validBlob, thumb: null },
+      ],
+    })
+    expect(posix['sessions.sideAsk']({ sessionId: 's', question: 'Why?', images: [] })).toEqual({
+      sessionId: 's',
+      question: 'Why?',
+    })
+    rejects(() => posix['sessions.sideAsk']({ sessionId: 's', question: '   ', images: [] }))
+    rejects(() =>
+      posix['sessions.sideAsk']({ sessionId: 's', question: 'Why?', images: 'not-an-array' }),
+    )
+    rejects(() =>
+      posix['sessions.sideAsk']({
+        sessionId: 's',
+        question: 'Why?',
+        images: Array.from({ length: 11 }, () => ({ mimeType: 'image/png', data: 'AAAA' })),
+      }),
+    )
+    rejects(() =>
+      posix['sessions.sideAsk']({
+        sessionId: 's',
+        question: 'Why?',
+        images: [{ mimeType: 'image/svg+xml', data: 'AAAA' }],
+      }),
+    )
+    rejects(() =>
+      posix['sessions.sideAsk']({
+        sessionId: 's',
+        question: 'Why?',
+        images: [{ mimeType: 'application/pdf', data: 'AAAA' }],
+      }),
+    )
+    rejects(() =>
+      posix['sessions.sideAsk']({
+        sessionId: 's',
+        question: 'Why?',
+        images: [{ mimeType: 'image/png', data: 'not base64!' }],
+      }),
+    )
+    rejects(() =>
+      posix['sessions.sideAsk']({
+        sessionId: 's',
+        question: 'Why?',
+        images: [{ mimeType: 'image/png', data: '' }],
+      }),
+    )
+    rejects(() =>
+      posix['sessions.sideAsk']({
+        sessionId: 's',
+        question: 'Why?',
+        images: [{ mimeType: 'image/png', blob: 'not-a-sha256' }],
+      }),
+    )
+    rejects(() =>
+      posix['sessions.sideAsk']({
+        sessionId: 's',
+        question: 'Why?',
+        images: [{ mimeType: 'image/png', data: 'AAAA', blob: validBlob }],
+      }),
+    )
+    rejects(() =>
+      posix['sessions.sideAsk']({
+        sessionId: 's',
+        question: 'Why?',
+        images: [{ mimeType: 'image/png' }],
+      }),
+    )
+    rejects(() =>
+      posix['sessions.sideAsk']({
+        sessionId: 's',
+        question: 'Why?',
+        images: [{ mimeType: 'image/png', data: 'A'.repeat(5 * 1024 * 1024 + 4) }],
+      }),
+    )
+    // Exceeds total 20 MB PROMPT_BYTES across 5 images of ~4.5 MB base64 each
+    const bigImage = 'A'.repeat(4_600_000)
+    rejects(() =>
+      posix['sessions.sideAsk']({
+        sessionId: 's',
+        question: 'Why?',
+        images: Array.from({ length: 5 }, () => ({ mimeType: 'image/png', data: bigImage })),
+      }),
+    )
+    rejects(() =>
+      posix['sessions.sideAsk']({
+        sessionId: 's',
+        question: 'Why?',
+        images: [{ mimeType: 'image/png', data: 'AAAA', thumb: 'https://evil.example/a.png' }],
+      }),
+    )
     expect(posix['sessions.sideUnqueue']({ sessionId: 's', itemId: 'item-1', extra: 1 })).toEqual({
       sessionId: 's',
       itemId: 'item-1',

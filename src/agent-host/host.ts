@@ -8537,7 +8537,7 @@ export class AgentHost {
         }
         return result
       },
-      'sessions.sideAsk': ({ sessionId, question, quote, agentId, mode }) => {
+      'sessions.sideAsk': ({ sessionId, question, quote, agentId, mode, images }) => {
         sessions.assertUserWritable(sessionId)
         return sessions.sideAsk(
           sessionId,
@@ -8545,6 +8545,7 @@ export class AgentHost {
           quote ?? null,
           agentId ?? null,
           mode ?? 'queue',
+          images,
         )
       },
       'sessions.sideUnqueue': ({ sessionId, itemId }) => {

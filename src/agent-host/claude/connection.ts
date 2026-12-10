@@ -2385,11 +2385,11 @@ export class ClaudeConnection implements AgentConnection {
     }
   }
 
-  async collect(sessionId: string, text: string): Promise<string[]> {
+  async collect(sessionId: string, prompt: string | readonly PromptBlock[]): Promise<string[]> {
     const session = await this.ready(sessionId)
     const texts: string[] = []
     const turn = this.startTurn(session, texts)
-    this.send(session, [{ type: 'text', text }])
+    this.send(session, typeof prompt === 'string' ? [{ type: 'text', text: prompt }] : prompt)
     await turn
     return texts
   }
@@ -2465,6 +2465,9 @@ export class ClaudeConnection implements AgentConnection {
       throw new AgentRequestError('agent_error', t('agentRun.notRunning', { agent: 'Claude Code' }))
     }
     if (!query.askSideQuestion) throw new SideQuestionUnsupported()
+    if (ask.images && ask.images.length > 0) {
+      throw new SideQuestionUnsupported('Claude Code side questions do not accept images')
+    }
     this.context.hooks.traffic('out', { method: 'askSideQuestion', sessionId })
     const history = ask.history.map((turn) => ({ question: turn.question, response: turn.answer }))
     const answer = await query.askSideQuestion(ask.question, {
