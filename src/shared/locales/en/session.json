@@ -1035,7 +1035,9 @@
     "more_one": "Show {{count}} more file",
     "more_other": "Show {{count}} more files",
     "fewer": "Show fewer files",
-    "openInFiles": "Open in Files"
+    "openInFiles": "Open in Files",
+    "openInFilesShort": "Open file",
+    "openGroupInFiles": "Open file in {{name}} in Files"
   },
   "workspace": {
     "title": "Workspace",
