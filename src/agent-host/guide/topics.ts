@@ -737,9 +737,12 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
       'unregistered local folder). To propose registering a newly created or cloned local folder ' +
       'as a sidebar project, call `register_project`, which ALWAYS waits for an explicit ' +
       'confirmation card even in Full access mode.\n' +
-      '- A Bot work session with write access automatically isolates in a git worktree (ignoring ' +
-      '`worktree: false`). In multi-repo projects with more than 8 repositories, pass `repositories` ' +
-      '(relative or full paths) to `start_session` to pick which sub-repositories to include.\n' +
+      '- A Bot work session with write access in a registered project automatically isolates in a ' +
+      'git worktree (overriding `worktree: false` with a note in the `start_session` result; to ' +
+      'run directly in place without a worktree, use a read-only grant, an authorized extra ' +
+      'folder, or a regular user session). In multi-repo projects with more than 8 repositories, ' +
+      'pass `repositories` (relative or full paths) to `start_session` to pick which ' +
+      'sub-repositories to include.\n' +
       '- A Bot work session that changed code in its own worktree runs the checks ROLE.md names ' +
       "(else the project's type check, related tests and build), then calls `report_delivery`; " +
       'Kettu shows the delivery card in the chat that handed the work out, its answer says what ' +

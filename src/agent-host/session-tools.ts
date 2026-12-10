@@ -141,6 +141,8 @@ export interface BotDispatchBridgeResult {
   targetHostName: string
   projectName: string
   branch: string | null
+  /** Whether Kettu scheduled/started this Bot work session in an isolated git worktree. */
+  worktree?: boolean
   error: string | null
   /** The earlier work it waits for while queued. */
   waitsFor?: string | null
@@ -603,7 +605,8 @@ const PROJECT_TARGET: Schema = {
 const WORKTREE: Schema = {
   type: 'boolean',
   default: false,
-  description: 'Create new git worktree (write-capable Bot work always isolates in a worktree).',
+  description:
+    'Create new git worktree (write-capable Bot work in projects always isolates in a worktree).',
 }
 const REPOSITORIES: Schema = {
   type: 'array',
@@ -1088,6 +1091,7 @@ export const SESSION_TOOLS: Tool[] = [
           {
             ...INFO,
             mode_lowered: { type: 'boolean' },
+            worktree_forced: { type: 'boolean' },
             held: { type: 'boolean' },
             role: { type: 'string' },
             request_id: { type: 'string' },
@@ -3063,6 +3067,10 @@ export class SessionTools {
         ? botFolderId
         : null)
 
+    if (repositories && explicitWorktreeFalse) {
+      throw new SessionToolError('invalid', 'repositories cannot be combined with worktree: false.')
+    }
+
     // Bot main conversations share `start_session`, routing through Bot quotas, offline queue, and ledger.
     if (botDispatchId && this.deps.botDispatch) {
       return this.startForBotMain(caller, botDispatchId, {
@@ -3077,6 +3085,7 @@ export class SessionTools {
         mode: rawWantedMode,
         serviceTier: pick.serviceTier,
         worktree: useWorktree,
+        explicitWorktreeFalse,
         ...(repositories ? { repositories } : {}),
         ...(retryOf ? { retryOf } : {}),
         ...(after ? { after } : {}),
@@ -3087,9 +3096,6 @@ export class SessionTools {
     }
     if (after) {
       throw new SessionToolError('invalid', 'after applies only to work a Bot starts.')
-    }
-    if (repositories && explicitWorktreeFalse) {
-      throw new SessionToolError('invalid', 'repositories cannot be combined with worktree: false.')
     }
     const effectiveWorktree = useWorktree || repositories !== undefined
 
@@ -3365,6 +3371,7 @@ export class SessionTools {
       mode?: string
       serviceTier?: string
       worktree: boolean
+      explicitWorktreeFalse: boolean
       repositories?: string[]
       fromFolderWork?: true
       retryOf?: string
@@ -3459,7 +3466,19 @@ export class SessionTools {
     }
     const sessionId = outcome.sessionId ?? outcome.requestId
     const nowIso = iso(this.now())
-    const message =
+    const isPending = outcome.status === 'waiting_host' || outcome.status === 'queued'
+    const isolatedInWorktree =
+      typeof outcome.branch === 'string' && outcome.branch !== ''
+        ? true
+        : isPending && outcome.worktree === true
+    const worktreeForced = params.explicitWorktreeFalse && isolatedInWorktree
+    const worktreeNote = worktreeForced
+      ? (outcome.branch
+          ? ` Note: worktree: false was overridden because write-capable Bot work in registered projects always isolates in a git worktree (branch: ${outcome.branch}).`
+          : ' Note: worktree: false was overridden because write-capable Bot work in registered projects always isolates in a git worktree.') +
+        ' To run directly in the project folder without a worktree, use a read-only grant, an authorized extra folder, or a regular user session.'
+      : ''
+    const baseMessage =
       outcome.status === 'waiting_host'
         ? `Target computer "${outcome.targetHostName}" is offline. Saved request ${outcome.requestId} for "${dispatchTitle}" on ${outcome.projectName} as waiting for the computer: it starts by itself once the computer is back online, or expires if it is not back within 24 hours, and the user is notified once at each. Kettu will report back when it finishes.`
         : outcome.status === 'queued' && outcome.waitsFor
@@ -3467,13 +3486,12 @@ export class SessionTools {
           : outcome.status === 'queued'
             ? `Concurrency limit reached. Queued request ${outcome.requestId} for "${dispatchTitle}" on ${outcome.targetHostName} / ${outcome.projectName}.`
             : `Started "${dispatchTitle}" (id: ${sessionId}, request: ${outcome.requestId}) on "${outcome.targetHostName}" / ${outcome.projectName}. Kettu will report back when it finishes.`
-    return result(message, {
+    return result(`${baseMessage}${worktreeNote}`, {
       id: sessionId,
       request_id: outcome.requestId,
       title: dispatchTitle,
       agent: params.agentId ?? 'auto',
-      status:
-        outcome.status === 'waiting_host' || outcome.status === 'queued' ? 'starting' : 'running',
+      status: isPending ? 'starting' : 'running',
       updated_at: nowIso,
       parent_id: null,
       started_by_you: true,
@@ -3482,6 +3500,7 @@ export class SessionTools {
       host_id: targetHost.hostId,
       host_name: outcome.targetHostName,
       project: projectPath,
+      ...(worktreeForced ? { worktree_forced: true } : {}),
     })
   }
 
