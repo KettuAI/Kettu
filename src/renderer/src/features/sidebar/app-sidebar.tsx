@@ -17,8 +17,9 @@ import type {
   SessionSortMode,
 } from '@shared/agent-host'
 import { projectGroupCollapseKey } from '@shared/project-groups'
+import { collectFinishedArchivableIds } from '@shared/session-auto-archive'
 import { isProjectPinned, reorderSectionRowIds } from '@shared/session-pin'
-import { newSession } from '@renderer/app/actions'
+import { archiveSession, newSession, unarchiveSession } from '@renderer/app/actions'
 import { retryHostState } from '@renderer/app/bootstrap'
 import {
   ContextMenu,
@@ -791,6 +792,42 @@ function ProjectGroup({
     () => sortedSidebarRows(tree, tasks, sortMode, customOrder, 'top'),
     [tree, tasks, sortMode, customOrder],
   )
+  const finishedIds = useMemo(() => collectFinishedArchivableIds(tree), [tree])
+
+  const handleArchiveFinished = useCallback(() => {
+    if (finishedIds.length === 0) return
+    const targets = [...finishedIds]
+    void Promise.allSettled(targets.map((id) => archiveSession(id, true))).then((results) => {
+      const done: string[] = []
+      let firstError: string | null = null
+      results.forEach((res, idx) => {
+        if (res.status === 'fulfilled') done.push(targets[idx]!)
+        else if (firstError === null) firstError = errorMessage(res.reason)
+      })
+      if (done.length === 0) {
+        if (firstError) toast(firstError, undefined, { tone: 'warning' })
+        return
+      }
+      const message = firstError
+        ? t('row.archivedSome', { done: done.length, total: targets.length, error: firstError })
+        : t('project.archivedFinished', { count: done.length })
+      toast(
+        message,
+        {
+          label: t('project.archivedFinishedUndo'),
+          onClick: () => {
+            void Promise.allSettled(done.map((id) => unarchiveSession(id))).then((undoRes) => {
+              const failed = undoRes.find(
+                (item): item is PromiseRejectedResult => item.status === 'rejected',
+              )
+              if (failed) toast(errorMessage(failed.reason), undefined, { tone: 'warning' })
+            })
+          },
+        },
+        firstError ? { tone: 'warning' } : undefined,
+      )
+    })
+  }, [finishedIds, t])
 
   const persistSort = useCallback(
     (nextSort: SessionSortMode, order?: readonly string[]) => {
@@ -1010,12 +1047,14 @@ function ProjectGroup({
         <ProjectMenuItems
           project={project}
           away={away}
+          finishedCount={finishedIds.length}
           onEdit={() => onEdit(project)}
           onPin={pin}
           onAssignGroup={assignGroup}
           onNewGroupForProject={() => onCreateGroup(hostId, project)}
           onSortChange={handleSortChange}
           onImport={() => onImport(project)}
+          onArchiveFinished={handleArchiveFinished}
           onArchive={() => onArchive(project)}
           onRemove={() => onRemove(project)}
         />
@@ -1025,9 +1064,11 @@ function ProjectGroup({
           pinned={noProject ? noProject.pinnedAt !== null : undefined}
           sortMode={sortMode}
           canSort={canSortNoProjectSessions(noProject)}
+          finishedCount={finishedIds.length}
           away={away}
           onPin={pin}
           onSortChange={handleSortChange}
+          onArchiveFinished={handleArchiveFinished}
         />
       )
     ) : null

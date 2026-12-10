@@ -263,7 +263,8 @@
     "groups": {
       "board": "看板",
       "question": "问答",
-      "limits": "限额与接力"
+      "limits": "限额与接力",
+      "archive": "会话归档"
     },
     "boardPlacement": {
       "name": "看板显示位置",
@@ -295,6 +296,16 @@
       "name": "遇限额自动切换同模型备用账号",
       "description": "默认关闭。触发套餐限额时，仅限同 Harness 且支持相同模型 ID 的就绪备用账号自动接力，并在对话中写入系统提示。",
       "keywords": "套餐 限额 备用账号 自动切换 自动接力 多账号 同模型 重试 plan limit quota backup account auto switch handoff relay"
+    },
+    "autoArchiveFinishedBotWork": {
+      "name": "自动归档已完成的 Bot 工作会话",
+      "description": "默认关闭。关闭后已完成的 Bot 工作会话会保留在侧栏并标记为已完成，由你手动单项归档或一键归档已完成；正处于打开视野内的会话永不自动归档。",
+      "keywords": "归档 自动归档 Bot 工作会话 已完成 侧栏 保留 手动 archive auto archive bot work finished"
+    },
+    "autoArchiveFinishedSessions": {
+      "name": "允许智能体自动归档已完成会话",
+      "description": "默认关闭。关闭后已完成的普通会话会保留在侧栏直到你手动归档；即使开启，正处于打开视野内的会话也绝不会自动归档。",
+      "keywords": "归档 自动归档 智能体 已完成 会话 侧栏 保留 手动 archive auto archive finished session"
     }
   },
   "appearance": {

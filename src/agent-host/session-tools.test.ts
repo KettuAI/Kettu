@@ -421,6 +421,88 @@ describe('archive_session', () => {
     expect(out.isError).toBeUndefined()
     expect(archiveNow).toHaveBeenCalledWith('started', 'Claude Code')
   })
+
+  it('refuses to auto-archive any session currently open in view (#4923)', async () => {
+    const sessions: ToolSession[] = [
+      { ...session('starter', null), status: 'running' },
+      { ...session('started', 'starter'), status: 'ready' },
+    ]
+    const archiveAfterTurn = vi.fn<SessionToolsDeps['archiveAfterTurn']>()
+    const archiveNow = vi.fn<SessionToolsDeps['archiveNow']>(async () => {})
+    const t = new SessionTools({
+      info: (id: string) => sessions.find((item) => item.id === id) ?? null,
+      agentName: () => 'Claude Code',
+      work: () => [],
+      archiveAfterTurn,
+      archiveNow,
+      isShowing: () => true,
+      autoArchiveSettings: () => ({ finishedSessions: true, finishedBotWork: true }),
+    } as unknown as SessionToolsDeps)
+
+    const selfBlocked = await t.call(caller, 'archive_session', {})
+    expect(selfBlocked.isError).toBe(true)
+    expect(text(selfBlocked)).toContain('open in view')
+    expect(archiveAfterTurn).not.toHaveBeenCalled()
+
+    const childBlocked = await t.call(caller, 'archive_session', { id: 'started' })
+    expect(childBlocked.isError).toBe(true)
+    expect(text(childBlocked)).toContain('open in view')
+    expect(archiveNow).not.toHaveBeenCalled()
+  })
+
+  it('respects Settings > Conversation toggles for top-level user and bot_work auto-archiving (#4923)', async () => {
+    const sessions: ToolSession[] = [
+      { ...session('starter', null), status: 'running', origin: 'user' },
+      { ...session('started', 'starter'), status: 'ready', origin: 'user' },
+      {
+        ...session('bot-work-1', 'starter'),
+        parentId: null,
+        status: 'ready',
+        origin: 'bot_work',
+      },
+    ]
+    let finishedSessions = false
+    let finishedBotWork = false
+    const archiveAfterTurn = vi.fn<SessionToolsDeps['archiveAfterTurn']>()
+    const archiveNow = vi.fn<SessionToolsDeps['archiveNow']>(async () => {})
+    const t = new SessionTools({
+      info: (id: string) => sessions.find((item) => item.id === id) ?? null,
+      agentName: () => 'Claude Code',
+      work: () => [],
+      archiveAfterTurn,
+      archiveNow,
+      isShowing: () => false,
+      autoArchiveSettings: () => ({ finishedSessions, finishedBotWork }),
+    } as unknown as SessionToolsDeps)
+
+    // Both off: blocks top-level user self-archive and bot_work, allows delegated child
+    const selfBlocked = await t.call(caller, 'archive_session', {})
+    expect(selfBlocked.isError).toBe(true)
+    expect(text(selfBlocked)).toContain('Settings > Conversation')
+
+    const botBlocked = await t.call(caller, 'archive_session', { id: 'bot-work-1' })
+    expect(botBlocked.isError).toBe(true)
+    expect(text(botBlocked)).toContain('Bot work')
+
+    const childAllowed = await t.call(caller, 'archive_session', { id: 'started' })
+    expect(childAllowed.isError).toBeUndefined()
+    expect(archiveNow).toHaveBeenCalledWith('started', 'Claude Code')
+
+    // Turn on bot_work only -> bot_work succeeds while top-level user stays blocked
+    finishedBotWork = true
+    const botAllowed = await t.call(caller, 'archive_session', { id: 'bot-work-1' })
+    expect(botAllowed.isError).toBeUndefined()
+    expect(archiveNow).toHaveBeenCalledWith('bot-work-1', 'Claude Code')
+
+    const stillBlocked = await t.call(caller, 'archive_session', {})
+    expect(stillBlocked.isError).toBe(true)
+
+    // Turn on finishedSessions -> top-level user self-archive succeeds when not in view
+    finishedSessions = true
+    const selfAllowed = await t.call(caller, 'archive_session', {})
+    expect(selfAllowed.isError).toBeUndefined()
+    expect(archiveAfterTurn).toHaveBeenCalledWith('starter', 'Claude Code')
+  })
 })
 
 function select(

@@ -15,6 +15,7 @@ import {
   type WaitingView,
 } from '@shared/workflow'
 import type { AgentId, TaskDeliveryEntry } from '@shared/thread'
+import { collectStepRoundSessions } from '@shared/workflow-step-rows'
 import { arrowKey, stepOf } from './graph'
 import type { LaneRecord, RoundRecord, TaskRecord } from './model'
 
@@ -142,16 +143,24 @@ export function summaryOf(task: TaskRecord): TaskSummary {
   const steps: TaskStepSummary[] = task.workflow.steps.map((step) => {
     const rounds = task.rounds.filter((round) => round.stepId === step.id)
     const last = rounds.at(-1)
+    const roundSessions = collectStepRoundSessions(rounds)
+    const latestWithSession = roundSessions.at(-1)
+    const effectiveSessionId = last?.sessionId ?? latestWithSession?.sessionId ?? null
+    const effectiveHostId = last?.hostId ?? latestWithSession?.hostId
+    const effectiveHostName = last?.hostName ?? latestWithSession?.hostName
+    const effectiveProjectPath =
+      last?.projectPath !== undefined ? last.projectPath : latestWithSession?.projectPath
     return {
       id: step.id,
       name: step.name,
       state: stepState(task, step.id),
       rounds: rounds.length,
-      agentId: last?.by?.agentId ?? null,
-      sessionId: last?.sessionId ?? null,
-      ...(last?.hostId ? { hostId: last.hostId } : {}),
-      ...(last?.hostName ? { hostName: last.hostName } : {}),
-      ...(last?.projectPath !== undefined ? { projectPath: last.projectPath } : {}),
+      agentId: last?.by?.agentId ?? latestWithSession?.agentId ?? null,
+      sessionId: effectiveSessionId,
+      ...(roundSessions.length > 0 ? { roundSessions } : {}),
+      ...(effectiveHostId ? { hostId: effectiveHostId } : {}),
+      ...(effectiveHostName ? { hostName: effectiveHostName } : {}),
+      ...(effectiveProjectPath !== undefined ? { projectPath: effectiveProjectPath } : {}),
       startedAt: rounds[0]?.startedAt ?? null,
       endedAt: last?.endedAt ?? null,
     }

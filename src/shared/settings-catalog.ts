@@ -864,6 +864,36 @@ const ENTRIES = {
     access: 'change',
     ...flag('general', 'autoSwitchAccountOnLimit', (file) => file.general.autoSwitchAccountOnLimit),
   },
+  'conversation.auto-archive-finished-bot-work': {
+    section: 'conversation',
+    row: 'auto-archive-finished-bot-work',
+    group: 'conversation.groups.archive',
+    name: 'conversation.autoArchiveFinishedBotWork.name',
+    description: 'conversation.autoArchiveFinishedBotWork.description',
+    keywords: 'conversation.autoArchiveFinishedBotWork.keywords',
+    part: 'host',
+    access: 'change',
+    ...flag(
+      'general',
+      'autoArchiveFinishedBotWork',
+      (file) => file.general.autoArchiveFinishedBotWork,
+    ),
+  },
+  'conversation.auto-archive-finished-sessions': {
+    section: 'conversation',
+    row: 'auto-archive-finished-sessions',
+    group: 'conversation.groups.archive',
+    name: 'conversation.autoArchiveFinishedSessions.name',
+    description: 'conversation.autoArchiveFinishedSessions.description',
+    keywords: 'conversation.autoArchiveFinishedSessions.keywords',
+    part: 'host',
+    access: 'change',
+    ...flag(
+      'general',
+      'autoArchiveFinishedSessions',
+      (file) => file.general.autoArchiveFinishedSessions,
+    ),
+  },
 
   // ---- Appearance
   'appearance.theme': {

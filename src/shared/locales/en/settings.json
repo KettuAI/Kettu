@@ -264,7 +264,8 @@
     "groups": {
       "board": "Board",
       "question": "Questions",
-      "limits": "Plan limits"
+      "limits": "Plan limits",
+      "archive": "Session archiving"
     },
     "boardPlacement": {
       "name": "Board placement",
@@ -296,6 +297,16 @@
       "name": "Auto-switch to a same-model backup account on limit",
       "description": "Off by default. When a plan limit is reached, automatically hands off only to a ready account on the same harness with the same model ID and posts a notice in the thread.",
       "keywords": "plan limit quota backup account auto switch handoff relay multi-account same model retry"
+    },
+    "autoArchiveFinishedBotWork": {
+      "name": "Auto-archive finished Bot work sessions",
+      "description": "Off by default. Keep finished Bot work sessions in the sidebar until you archive them manually or use Archive finished sessions. Sessions currently open in view are never auto-archived.",
+      "keywords": "archive auto archive bot work finished sidebar keep manual"
+    },
+    "autoArchiveFinishedSessions": {
+      "name": "Allow agents to auto-archive finished sessions",
+      "description": "Off by default. Keep finished sessions in the sidebar until you archive them yourself. Sessions currently open in view are never auto-archived even when turned on.",
+      "keywords": "archive auto archive finished session sidebar keep manual agent"
     }
   },
   "appearance": {

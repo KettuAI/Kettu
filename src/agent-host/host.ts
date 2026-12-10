@@ -2289,6 +2289,11 @@ export class AgentHost {
         archiveAfterTurn: (sessionId, agentName) =>
           this.sessions.archiveWhenIdle(sessionId, agentName),
         archiveNow: (sessionId, agentName) => this.sessions.archiveStarted(sessionId, agentName),
+        isShowing: (sessionId) => this.sessions.isShowingSubtree(sessionId),
+        autoArchiveSettings: () => ({
+          finishedSessions: this.settings.autoArchiveFinishedSessions === true,
+          finishedBotWork: this.settings.autoArchiveFinishedBotWork === true,
+        }),
         unarchive: (sessionId) => this.sessions.unarchive(sessionId),
         markRead: (sessionId, options) => this.sessions.markReadFromTool(sessionId, options),
         start: async (callerId, params) => {
@@ -8734,7 +8739,7 @@ export class AgentHost {
         return outcome
       },
       'sessions.toolArchive': ({ sessionId, subSessions }) =>
-        sessions.archive(sessionId, subSessions ?? true),
+        sessions.archiveFromTool(sessionId, subSessions ?? true),
       'sessions.toolRename': ({ sessionId, title }) => sessions.rename(sessionId, title),
       'sessions.toolMarkRead': ({ sessionId }) =>
         sessions.markReadFromTool(sessionId, { allowBotMain: false }),

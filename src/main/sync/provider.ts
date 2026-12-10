@@ -82,6 +82,8 @@ export const PORTABLE_SETTINGS_KEYS = [
   'general.promptSuggestions',
   'general.continueAfterLimit',
   'general.autoSwitchAccountOnLimit',
+  'general.autoArchiveFinishedSessions',
+  'general.autoArchiveFinishedBotWork',
   'general.documentProjectFiles',
   'general.lightModel',
   'general.localizeUpstreamTitles',
