@@ -2856,6 +2856,78 @@ describe('auto-hide floating board setting', () => {
   })
 })
 
+describe('restore prompt on cancel settings', () => {
+  it('defaults both toggles to false, loads stored booleans, and falls back to false on invalid values', async () => {
+    const initial = (await SettingsStore.load(dir)).get().thread
+    expect(initial.restorePromptOnCancel).toBe(false)
+    expect(initial.restoreAttachmentsOnCancel).toBe(false)
+
+    await save({
+      version: 1,
+      thread: { restorePromptOnCancel: true, restoreAttachmentsOnCancel: true },
+    })
+    const loaded = (await SettingsStore.load(dir)).get().thread
+    expect(loaded.restorePromptOnCancel).toBe(true)
+    expect(loaded.restoreAttachmentsOnCancel).toBe(true)
+
+    for (const bad of ['yes', 1, null, {}]) {
+      await save({
+        version: 1,
+        thread: { restorePromptOnCancel: bad, restoreAttachmentsOnCancel: bad },
+      })
+      const fallback = (await SettingsStore.load(dir)).get().thread
+      expect(fallback.restorePromptOnCancel).toBe(false)
+      expect(fallback.restoreAttachmentsOnCancel).toBe(false)
+    }
+  })
+
+  it('validates, merges, persists, stays client-side, and exposes settings catalog entries', async () => {
+    const patch = validateSettingsPatch({
+      thread: { restorePromptOnCancel: true, restoreAttachmentsOnCancel: true },
+    })
+    expect(patch).toEqual({
+      thread: { restorePromptOnCancel: true, restoreAttachmentsOnCancel: true },
+    })
+    const next = mergeSettings(DEFAULT_SETTINGS, patch)
+    expect(next.thread.restorePromptOnCancel).toBe(true)
+    expect(next.thread.restoreAttachmentsOnCancel).toBe(true)
+    expect(splitSettingsPatch(patch)).toEqual({ host: null, client: patch })
+    const withHost = withHostSettings(next, hostSettingsPart(DEFAULT_SETTINGS))
+    expect(withHost.thread.restorePromptOnCancel).toBe(true)
+    expect(withHost.thread.restoreAttachmentsOnCancel).toBe(true)
+
+    const promptEntry = CATALOG['conversation.restore-prompt-on-cancel']
+    expect(promptEntry.section).toBe('conversation')
+    expect(promptEntry.part).toBe('desktop')
+    expect(promptEntry.kind).toBe('switch')
+    expect(promptEntry.get?.(DEFAULT_SETTINGS, null)).toBe(false)
+    expect(promptEntry.patch?.(true, DEFAULT_SETTINGS, null)).toEqual({
+      thread: { restorePromptOnCancel: true },
+    })
+
+    const attachmentsEntry = CATALOG['conversation.restore-attachments-on-cancel']
+    expect(attachmentsEntry.section).toBe('conversation')
+    expect(attachmentsEntry.part).toBe('desktop')
+    expect(attachmentsEntry.kind).toBe('switch')
+    expect(attachmentsEntry.get?.(DEFAULT_SETTINGS, null)).toBe(false)
+    expect(attachmentsEntry.patch?.(true, DEFAULT_SETTINGS, null)).toEqual({
+      thread: { restoreAttachmentsOnCancel: true },
+    })
+
+    const store = await SettingsStore.load(dir)
+    store.update(patch)
+    await store.flush()
+    const reloaded = (await SettingsStore.load(dir)).get().thread
+    expect(reloaded.restorePromptOnCancel).toBe(true)
+    expect(reloaded.restoreAttachmentsOnCancel).toBe(true)
+
+    for (const bad of ['true', 1, null, []]) {
+      expect(() => validateSettingsPatch({ thread: { restorePromptOnCancel: bad } })).toThrow()
+      expect(() => validateSettingsPatch({ thread: { restoreAttachmentsOnCancel: bad } })).toThrow()
+    }
+  })
+})
+
 describe('legacy Antigravity plan limits off-list setting', () => {
   it('ignores retired usage.antigravityLimitsOff keys on load without errors and omits them from host sync', async () => {
     await save({

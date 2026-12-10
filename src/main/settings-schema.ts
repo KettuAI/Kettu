@@ -624,6 +624,8 @@ const SECTION_FIELDS = {
     promptCacheDropNotice: isBoolean,
     guidedQuestions: isBoolean,
     autoHideFloatingBoard: isBoolean,
+    restorePromptOnCancel: isBoolean,
+    restoreAttachmentsOnCancel: isBoolean,
     autoExpandTools: oneOf(...AUTO_EXPAND_TOOLS),
     autoExpandDepth: oneOf(...AUTO_EXPAND_DEPTHS),
     thoughtExpand: oneOf(...THOUGHT_EXPAND_MODES),

@@ -238,6 +238,8 @@ export interface SettingsFile {
     promptCacheDropNotice: boolean // warn after a turn when measured prompt cache hits drop sharply
     guidedQuestions: boolean // single-select advances questions and multi-question cards open a review step
     autoHideFloatingBoard: boolean // temporarily collapse the floating board rail while the right side panel is open
+    restorePromptOnCancel: boolean // restore the last sent prompt into the composer when stopping a turn
+    restoreAttachmentsOnCancel: boolean // also restore the last sent attachments when restoring on cancel
     autoExpandTools: AutoExpandTools // which tool steps and runs open by default
     autoExpandDepth: AutoExpandDepth // how far auto-expanded steps open
     thoughtExpand: ThoughtExpandMode // whether thinking blocks start collapsed or expanded
@@ -823,6 +825,8 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     promptCacheDropNotice: false,
     guidedQuestions: false,
     autoHideFloatingBoard: true,
+    restorePromptOnCancel: false,
+    restoreAttachmentsOnCancel: false,
     autoExpandTools: 'none',
     autoExpandDepth: 'details',
     thoughtExpand: 'collapsed',

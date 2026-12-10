@@ -1,0 +1,474 @@
+import { Archive02Icon, ArrowTurnBackwardIcon } from '@hugeicons/core-free-icons'
+import {
+  serializeSessionMentionsPrompt,
+  type SessionMentionRef,
+} from '@shared/bot-session-mentions'
+import type { BrowserElementAnnotation } from '@shared/browser'
+import {
+  decideRestorePlacement,
+  EMPTY_SESSION_CANCEL_RESTORE_STATE,
+  inspectActiveTurnUserEntry,
+  latestTurnEndId,
+  markTrackedPromptQueued,
+  recordSentPrompt,
+  removeTrackedPrompt,
+  resolveCancelRestoreTarget,
+  userContentAttachmentIds,
+  userContentText,
+  type CancelRestorePayload,
+  type ComposerDraftPresence,
+  type SessionCancelRestoreState,
+  type UserThreadEntry,
+} from '@shared/composer-restore'
+import type { PluginMentionRef } from '@shared/plugin-refs'
+import { DEFAULT_SETTINGS } from '@shared/settings'
+import { stripLegacyBotContext, type UserContent } from '@shared/thread'
+import { emitAppEvent } from '@renderer/app/events'
+import { toast } from '@renderer/components/ui/toast'
+import { host } from '@renderer/lib/host'
+import { i18n } from '@renderer/lib/i18n'
+import { draftAttachments, type DraftAttachment } from '@renderer/stores/attachments'
+import {
+  setPromptStashDrawerOpen,
+  stashPrompt,
+  usePromptStashStore,
+} from '@renderer/stores/prompt-stash'
+import { commentsOf } from '@renderer/stores/reply-comments'
+import { useSettingsStore } from '@renderer/stores/settings'
+import { useThreadsStore } from '@renderer/stores/threads'
+import {
+  draftArtifactAttachments,
+  setDraftArtifactAttachments,
+  splitAttachedArtifactsPrompt,
+} from './artifact-attachments'
+import {
+  attachClonedRestoreToDraft,
+  cloneSentAttachmentsForRestore,
+  contentAttachments,
+  releaseUnusedSavedAttachments,
+  savedAttachmentsOf,
+} from './attachments'
+import {
+  draftBrowserAnnotations,
+  setDraftBrowserAnnotations,
+  splitBrowserAnnotationsPrompt,
+} from './browser-annotations'
+import { referencedDraftQuotes, setDraftQuotes } from './draft-quotes'
+import {
+  flushDraft,
+  readDraft,
+  writeDraft,
+  type AttachedArtifact,
+  type DraftQuote,
+  type SavedAttachment,
+} from './drafts'
+import { contentMentions, setDraftMentions } from './plugin-mentions'
+import { setDraftSessionMentions } from './session-mentions'
+import type { Taken } from './use-prompt-box'
+
+export interface ComposerRestoreExtras {
+  mentions: readonly PluginMentionRef[]
+  quotes: readonly DraftQuote[]
+  sessionMentions: readonly SessionMentionRef[]
+  artifacts: readonly AttachedArtifact[]
+  browserAnnotations: readonly BrowserElementAnnotation[]
+}
+
+type TrackedSessionState = SessionCancelRestoreState<SavedAttachment, ComposerRestoreExtras>
+type RestorePayload = CancelRestorePayload<SavedAttachment, ComposerRestoreExtras>
+
+const MAX_TRACKED_SESSIONS = 100
+const EMPTY_EXTRAS: ComposerRestoreExtras = {
+  mentions: [],
+  quotes: [],
+  sessionMentions: [],
+  artifacts: [],
+  browserAnnotations: [],
+}
+
+const sessionStates = new Map<string, TrackedSessionState>()
+const inFlightCancels = new Set<string>()
+let nextSnapshotSeq = 1
+
+function getSessionState(sessionId: string): TrackedSessionState {
+  return sessionStates.get(sessionId) ?? EMPTY_SESSION_CANCEL_RESTORE_STATE
+}
+
+function setSessionState(sessionId: string, next: TrackedSessionState): void {
+  sessionStates.delete(sessionId)
+  sessionStates.set(sessionId, next)
+  if (sessionStates.size > MAX_TRACKED_SESSIONS) {
+    const oldest = sessionStates.keys().next().value
+    if (oldest !== undefined) sessionStates.delete(oldest)
+  }
+}
+
+function hasExtraContent(extras: ComposerRestoreExtras | undefined): boolean {
+  return Boolean(extras && (extras.artifacts.length > 0 || extras.browserAnnotations.length > 0))
+}
+
+function readCurrentDraftPresence(sessionId: string, liveText?: string): ComposerDraftPresence {
+  return {
+    text: liveText ?? readDraft(sessionId),
+    attachmentCount: draftAttachments(sessionId).length,
+    artifactCount: draftArtifactAttachments(sessionId).length,
+    browserAnnotationCount: draftBrowserAnnotations(sessionId).length,
+    commentCount: commentsOf(sessionId).length,
+  }
+}
+
+function payloadFromThreadEntry(entry: UserThreadEntry, hostId: string | null): RestorePayload {
+  const raw = stripLegacyBotContext(userContentText(entry.content))
+  const parsedArtifacts = splitAttachedArtifactsPrompt(raw)
+  const afterArtifacts = parsedArtifacts ? parsedArtifacts.text : raw
+  const parsedBrowser = splitBrowserAnnotationsPrompt(afterArtifacts)
+  const text = parsedBrowser ? parsedBrowser.text : afterArtifacts
+  const attachments: SavedAttachment[] = contentAttachments(entry.content).map((attachment) => ({
+    attachment,
+    pixels: null,
+    scaled: null,
+    ...(hostId !== null ? { hostId } : {}),
+  }))
+  return {
+    text,
+    attachments,
+    extras: {
+      mentions: contentMentions(entry.content),
+      quotes: [],
+      sessionMentions: [],
+      artifacts: parsedArtifacts ? parsedArtifacts.artifacts : [],
+      browserAnnotations: parsedBrowser ? parsedBrowser.annotations : [],
+    },
+  }
+}
+
+function mergeEntryMetadata(
+  tracked: RestorePayload,
+  entry: UserThreadEntry,
+  hostId: string | null,
+): RestorePayload {
+  if (tracked.attachments.length === 0) return tracked
+  const byId = new Map(contentAttachments(entry.content).map((att) => [att.id, att]))
+  const merged = tracked.attachments.map((item) => {
+    const committed = byId.get(item.attachment.id)
+    if (!committed) return item
+    const itemHostId = item.hostId ?? hostId
+    return {
+      ...item,
+      attachment: committed,
+      ...(itemHostId !== null ? { hostId: itemHostId } : {}),
+    }
+  })
+  return { ...tracked, attachments: merged }
+}
+
+function savedWithHost(held: readonly DraftAttachment[], hostId: string | null): SavedAttachment[] {
+  return savedAttachmentsOf(held).map((item) =>
+    item.hostId !== undefined || hostId === null ? item : { ...item, hostId },
+  )
+}
+
+/**
+ * Records a prompt sent from the session composer so cancelling its active turn can restore the
+ * exact composer text, inline quotes, mentions, artifacts, annotations, and attachments.
+ */
+export function trackComposerSend(
+  sessionId: string,
+  input: {
+    taken: Taken
+    content: readonly UserContent[]
+    hostId: string | null
+    queuedItemId?: string | null
+  },
+): string {
+  const id = `cr-${nextSnapshotSeq++}`
+  const wireText = userContentText(input.content)
+  // Fall back to formatted wire text when the user sent only reply comments with an empty box.
+  const text = input.taken.prompt.trim().length > 0 ? input.taken.prompt : wireText
+  const quotes = referencedDraftQuotes(text, input.taken.quotes)
+  const afterTurnEndId = latestTurnEndId(useThreadsStore.getState().replicas[sessionId]?.state)
+
+  const next = recordSentPrompt(getSessionState(sessionId), {
+    id,
+    wireText,
+    attachmentIds: userContentAttachmentIds(input.content),
+    payload: {
+      text,
+      attachments: savedWithHost(input.taken.held, input.hostId),
+      extras: {
+        mentions: input.taken.mentions,
+        quotes,
+        sessionMentions: input.taken.sessionMentions,
+        artifacts: input.taken.artifacts,
+        browserAnnotations: input.taken.browserAnnotations,
+      },
+    },
+    queuedItemId: input.queuedItemId ?? null,
+    afterTurnEndId,
+    sentAt: Date.now(),
+  })
+  setSessionState(sessionId, next)
+  return id
+}
+
+/** Removes a tracked send record when its host request failed and was restored immediately. */
+export function untrackComposerSend(sessionId: string, trackedId: string): void {
+  const current = sessionStates.get(sessionId)
+  if (!current) return
+  setSessionState(sessionId, removeTrackedPrompt(current, trackedId))
+}
+
+/** Updates a tracked send's queued item ID so queued follow-ups do not hijack active cancels. */
+export function markComposerSendQueued(
+  sessionId: string,
+  trackedId: string,
+  queuedItemId: string | null,
+): void {
+  const current = sessionStates.get(sessionId)
+  if (!current) return
+  setSessionState(sessionId, markTrackedPromptQueued(current, trackedId, queuedItemId))
+}
+
+/** Records the initial prompt sent when creating a new session so cancelling Turn 1 can restore it. */
+export function trackNewSessionSend(
+  sessionId: string,
+  input: {
+    prompt: readonly UserContent[]
+    hostId: string | null
+    held: readonly DraftAttachment[] | null
+    heldText: string
+    heldMentions: readonly PluginMentionRef[]
+    heldQuotes: readonly DraftQuote[]
+    heldArtifacts: readonly AttachedArtifact[]
+    heldBrowserAnnotations: readonly BrowserElementAnnotation[]
+  },
+): void {
+  const id = `cr-${nextSnapshotSeq++}`
+  const wireText = userContentText(input.prompt)
+  let payload: RestorePayload
+  if (input.held !== null) {
+    const text = input.heldText
+    payload = {
+      text,
+      attachments: savedWithHost(input.held, input.hostId),
+      extras: {
+        mentions: input.heldMentions,
+        quotes: referencedDraftQuotes(text, input.heldQuotes),
+        sessionMentions: [],
+        artifacts: input.heldArtifacts,
+        browserAnnotations: input.heldBrowserAnnotations,
+      },
+    }
+  } else {
+    const raw = stripLegacyBotContext(wireText)
+    const parsedArtifacts = splitAttachedArtifactsPrompt(raw)
+    const afterArtifacts = parsedArtifacts ? parsedArtifacts.text : raw
+    const parsedBrowser = splitBrowserAnnotationsPrompt(afterArtifacts)
+    const text = parsedBrowser ? parsedBrowser.text : afterArtifacts
+    payload = {
+      text,
+      attachments: contentAttachments(input.prompt).map((attachment) => ({
+        attachment,
+        pixels: null,
+        scaled: null,
+        ...(input.hostId !== null ? { hostId: input.hostId } : {}),
+      })),
+      extras: {
+        mentions: contentMentions(input.prompt),
+        quotes: [],
+        sessionMentions: [],
+        artifacts: parsedArtifacts ? parsedArtifacts.artifacts : [],
+        browserAnnotations: parsedBrowser ? parsedBrowser.annotations : [],
+      },
+    }
+  }
+
+  const next = recordSentPrompt(getSessionState(sessionId), {
+    id,
+    wireText,
+    attachmentIds: userContentAttachmentIds(input.prompt),
+    payload,
+    queuedItemId: null,
+    afterTurnEndId: null,
+    sentAt: Date.now(),
+  })
+  setSessionState(sessionId, next)
+}
+
+/** Clears tracked cancel-restore state for a deleted session. */
+export function clearSessionCancelRestore(sessionId: string): void {
+  sessionStates.delete(sessionId)
+  inFlightCancels.delete(sessionId)
+}
+
+function notifySkippedAttachments(skipped: number): void {
+  if (skipped <= 0) return
+  toast(i18n.t('composer:cancelRestore.attachmentsSkipped', { count: skipped }), undefined, {
+    tone: 'warning',
+  })
+}
+
+function applyRestoreToComposer(
+  sessionId: string,
+  payload: RestorePayload,
+  cloneHandle: ReturnType<typeof cloneSentAttachmentsForRestore> | null,
+): void {
+  const extras = payload.extras ?? EMPTY_EXTRAS
+  setDraftQuotes(sessionId, referencedDraftQuotes(payload.text, extras.quotes))
+  setDraftMentions(sessionId, extras.mentions)
+  setDraftSessionMentions(sessionId, extras.sessionMentions)
+  setDraftArtifactAttachments(sessionId, extras.artifacts)
+  setDraftBrowserAnnotations(sessionId, extras.browserAnnotations)
+  writeDraft(sessionId, payload.text)
+  if (cloneHandle) {
+    attachClonedRestoreToDraft(
+      sessionId,
+      payload.attachments,
+      cloneHandle,
+      notifySkippedAttachments,
+    )
+  }
+  flushDraft(sessionId)
+  emitAppEvent({ kind: 'draft-written', draft: sessionId, focus: true })
+}
+
+async function applyStashPreservingDraft(
+  payload: RestorePayload,
+  cloneHandle: ReturnType<typeof cloneSentAttachmentsForRestore> | null,
+): Promise<void> {
+  const extras = payload.extras ?? EMPTY_EXTRAS
+  const cloned = cloneHandle ? await cloneHandle.promise : { restored: [], skipped: 0 }
+  const stashText =
+    extras.sessionMentions.length > 0
+      ? serializeSessionMentionsPrompt(payload.text, extras.sessionMentions)
+      : payload.text
+  const { entry, evicted, persisted } = stashPrompt({
+    text: stashText,
+    attachments: cloned.restored,
+    mentions: extras.mentions,
+    quotes: referencedDraftQuotes(stashText, extras.quotes),
+    artifacts: extras.artifacts,
+    browserAnnotations: extras.browserAnnotations,
+  })
+  if (evicted.length > 0) {
+    releaseUnusedSavedAttachments(evicted.flatMap((item) => item.attachments))
+  }
+  if (!entry) {
+    if (cloned.skipped > 0) notifySkippedAttachments(cloned.skipped)
+    return
+  }
+
+  const entryId = entry.id
+  const skippedLine =
+    cloned.skipped > 0
+      ? i18n.t('composer:cancelRestore.attachmentsSkipped', { count: cloned.skipped })
+      : undefined
+  toast(
+    i18n.t(
+      persisted ? 'composer:cancelRestore.stashed' : 'composer:cancelRestore.stashedMemoryOnly',
+    ),
+    {
+      label: i18n.t('composer:cancelRestore.restore'),
+      icon: ArrowTurnBackwardIcon,
+      onClick: () => {
+        const target = usePromptStashStore.getState().activeTarget
+        if (target && !target.disabled) target.restoreEntry(entryId)
+        else setPromptStashDrawerOpen(true)
+      },
+    },
+    skippedLine
+      ? { description: skippedLine, tone: 'warning' }
+      : persisted
+        ? { icon: Archive02Icon }
+        : { tone: 'warning' },
+  )
+}
+
+/**
+ * Cancels the active turn via `sessions.cancel` and, when opted in via Settings > Conversation,
+ * restores the interrupted prompt (and optional attachments) into the composer without overwriting
+ * any existing unsent draft. Never alters the underlying `sessions.cancel` protocol.
+ */
+export function cancelTurnWithRestore(params: {
+  sessionId: string
+  hostId: string | null
+  projectPath: string | null
+  sessionActive: boolean
+  liveText?: string
+  allowRestore?: boolean
+  onError: (error: unknown) => void
+}): void {
+  const {
+    sessionId,
+    hostId,
+    projectPath,
+    sessionActive,
+    liveText,
+    allowRestore = true,
+    onError,
+  } = params
+
+  const threadSettings = useSettingsStore.getState().settings.thread
+  const settings = {
+    restorePrompt:
+      threadSettings.restorePromptOnCancel ?? DEFAULT_SETTINGS.thread.restorePromptOnCancel,
+    restoreAttachments:
+      threadSettings.restoreAttachmentsOnCancel ??
+      DEFAULT_SETTINGS.thread.restoreAttachmentsOnCancel,
+  }
+
+  if (!allowRestore || !settings.restorePrompt || inFlightCancels.has(sessionId)) {
+    host('sessions.cancel', { sessionId }).catch(onError)
+    return
+  }
+
+  const currentState = getSessionState(sessionId)
+  const threadState = useThreadsStore.getState().replicas[sessionId]?.state
+  const activeTurn = inspectActiveTurnUserEntry(threadState)
+  const currentDraft = readCurrentDraftPresence(sessionId, liveText)
+
+  const decision = resolveCancelRestoreTarget({
+    settings,
+    sessionActive,
+    state: currentState,
+    activeTurn,
+    currentDraft,
+    fallbackFromEntry: (entry) => payloadFromThreadEntry(entry, hostId),
+    mergeEntryPayload: (tracked, entry) => mergeEntryMetadata(tracked, entry, hostId),
+    hasExtraContent,
+  })
+
+  if (decision.action === 'skip') {
+    if (decision.nextState !== currentState) setSessionState(sessionId, decision.nextState)
+    host('sessions.cancel', { sessionId }).catch(onError)
+    return
+  }
+
+  inFlightCancels.add(sessionId)
+  // Kick off attachment cloning before dispatching `sessions.cancel` (without delaying cancel) so
+  // byte-backed attachment reads reach the host before turn cleanup releases the turn's records.
+  const cloneHandle =
+    decision.includeAttachments && decision.payload.attachments.length > 0
+      ? cloneSentAttachmentsForRestore(sessionId, decision.payload.attachments, hostId, projectPath)
+      : null
+
+  host('sessions.cancel', { sessionId })
+    .then(() => {
+      inFlightCancels.delete(sessionId)
+      setSessionState(sessionId, decision.nextState)
+      // Re-check live draft presence right as cancel settles to guarantee no draft overwrite.
+      const placement = decideRestorePlacement(readCurrentDraftPresence(sessionId))
+      if (placement === 'restore_to_composer') {
+        applyRestoreToComposer(sessionId, decision.payload, cloneHandle)
+      } else {
+        void applyStashPreservingDraft(decision.payload, cloneHandle)
+      }
+    })
+    .catch((error: unknown) => {
+      inFlightCancels.delete(sessionId)
+      if (cloneHandle) {
+        void cloneHandle.promise.then(({ restored }) => releaseUnusedSavedAttachments(restored))
+      }
+      onError(error)
+    })
+}

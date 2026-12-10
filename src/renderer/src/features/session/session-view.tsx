@@ -46,7 +46,7 @@ import { usePane } from '@renderer/features/split/pane-context'
 import { StepSentBack } from '@renderer/features/tasks/step-crumb'
 import { ProjectConfigSkippedBanner } from './project-config-banner'
 import { useScrollbarGutter } from '@renderer/hooks/use-scrollbar-gutter'
-import { errorMessage, host } from '@renderer/lib/host'
+import { errorMessage } from '@renderer/lib/host'
 import { isMac, isWeb } from '@renderer/lib/platform'
 import { usesModelProviders } from '@renderer/features/agents/readiness'
 import { useMissingCopy } from '@renderer/features/settings/harness-install'
@@ -79,6 +79,7 @@ import { markSwarmAutoRevealed, useSwarmUiStore } from '@renderer/features/swarm
 import { SwarmWorkerBar } from '@renderer/features/swarm/swarm-worker-bar'
 import { DropOverlay } from './attachments/drop-overlay'
 import { useFileDrop } from './attachments/use-file-drop'
+import { cancelTurnWithRestore } from './composer/cancel-restore'
 import { Composer } from './composer/composer'
 import { readDraft } from './composer/drafts'
 import { ExtensionStatusBar, ExtensionWidgets } from './extension-ui'
@@ -281,7 +282,6 @@ function SessionBody({
   const composerGutterRef = useRef<HTMLDivElement>(null)
   useToastFloor('composer', composerGutterRef, focused)
   usePermissionKeys(sessionId, focused, sessionRootRef)
-  useEscapeToCancel(sessionId, !!session && running, focused, fail, sessionRootRef)
   useEffect(
     () =>
       onAppEvent((event) => {
@@ -323,6 +323,17 @@ function SessionBody({
     !archivedProject &&
     !unreadableWorktree &&
     !!session
+
+  useEscapeToCancel({
+    sessionId,
+    running: !!session && running,
+    focused,
+    hostId,
+    projectPath: folder,
+    allowRestore: takesMessages && !lockedBar,
+    onError: fail,
+    containerRef: sessionRootRef,
+  })
   // One state at a time, the one that most stands in the way first.
   const stateRow =
     session && status === 'failed' && movedTo && agentStatus?.movedAccounts?.refused ? (
@@ -1204,13 +1215,25 @@ function usePermissionKeys(
  * Esc cancels the running turn from anywhere in the session, unless something else takes it; while
  * a card waits for the user it takes Esc as its Deny, as its button shows, and the turn goes on.
  */
-function useEscapeToCancel(
-  sessionId: string,
-  running: boolean,
-  focused: boolean,
-  onError: (error: unknown) => void,
-  containerRef: RefObject<HTMLElement | null>,
-): void {
+function useEscapeToCancel({
+  sessionId,
+  running,
+  focused,
+  hostId,
+  projectPath,
+  allowRestore,
+  onError,
+  containerRef,
+}: {
+  sessionId: string
+  running: boolean
+  focused: boolean
+  hostId: string | null
+  projectPath: string | null
+  allowRestore: boolean
+  onError: (error: unknown) => void
+  containerRef: RefObject<HTMLElement | null>
+}): void {
   useEffect(() => {
     if (!running || !focused) return
     const onKeyDown = (event: KeyboardEvent) => {
@@ -1226,9 +1249,16 @@ function useEscapeToCancel(
         pressWaitingCard(sessionId, 'escape')
         return
       }
-      host('sessions.cancel', { sessionId }).catch(onError)
+      cancelTurnWithRestore({
+        sessionId,
+        hostId,
+        projectPath,
+        sessionActive: running,
+        allowRestore,
+        onError,
+      })
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [sessionId, running, focused, onError, containerRef])
+  }, [sessionId, running, focused, hostId, projectPath, allowRestore, onError, containerRef])
 }

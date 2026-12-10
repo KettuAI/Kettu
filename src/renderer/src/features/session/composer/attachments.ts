@@ -14,7 +14,9 @@ import {
   type GrantedAttachment,
 } from '@shared/attachments'
 import { resolveRemoteFolderAttachmentPath } from '@shared/composer-attachments'
+import { resolveProjectRelativeAttachmentPath } from '@shared/composer-restore'
 import type { Attachment, UserContent } from '@shared/thread'
+import { fileUrlPath } from '@renderer/lib/format'
 import {
   attachmentHost,
   errorCode,
@@ -23,7 +25,9 @@ import {
   hostAt,
   learnAttachmentHost,
 } from '@renderer/lib/host'
+import { hostPath } from '@renderer/lib/host-paths'
 import { i18n } from '@renderer/lib/i18n'
+import { hostPlatform } from '@renderer/lib/platform'
 import {
   draftAttachments,
   findAttachmentDraft,
@@ -33,6 +37,7 @@ import {
   type DraftAttachment,
 } from '@renderer/stores/attachments'
 import { useBrowserStore } from '@renderer/stores/browser'
+import { useHostsStore } from '@renderer/stores/hosts'
 import { stashedAttachmentIdsByHost, stashedPrompts } from '@renderer/stores/prompt-stash'
 import { base64Bytes } from '../media/carried'
 import {
@@ -45,6 +50,21 @@ import { prepareImage } from './image-work'
 import { contentMentions, restoreDraftMentions, setDraftMentions } from './plugin-mentions'
 
 let nextKey = 1
+
+type AttachmentSourceHint =
+  { kind: 'mention'; projectPath: string; path: string } | { kind: 'file'; file: File }
+
+const MAX_SOURCE_HINTS = 32
+const attachmentSourceHints = new Map<string, AttachmentSourceHint>()
+
+function rememberAttachmentSourceHint(id: string, hint: AttachmentSourceHint): void {
+  attachmentSourceHints.delete(id)
+  attachmentSourceHints.set(id, hint)
+  if (attachmentSourceHints.size > MAX_SOURCE_HINTS) {
+    const oldest = attachmentSourceHints.keys().next().value
+    if (oldest !== undefined) attachmentSourceHints.delete(oldest)
+  }
+}
 
 /** A request on the host named, null being this computer's, which `host` routes to. */
 const on: typeof hostAt = (hostId, method, params) =>
@@ -553,6 +573,15 @@ async function addFromHost(
       void host('attachments.remove', { id: attachment.id }).catch(() => {})
       return
     }
+    if ('projectPath' in source) {
+      rememberAttachmentSourceHint(attachment.id, {
+        kind: 'mention',
+        projectPath: source.projectPath,
+        path: source.path,
+      })
+    } else if (file !== null && attachment.type === 'file') {
+      rememberAttachmentSourceHint(attachment.id, { kind: 'file', file })
+    }
     patchDraftAttachment(latestDraft, item.key, {
       status: 'ready',
       attachment,
@@ -598,6 +627,7 @@ export function removeAttachment(draft: string, key: string): void {
 function removeRecord(item: DraftAttachment): void {
   const id = item.attachment?.id
   if (!id) return
+  attachmentSourceHints.delete(id)
   void host('attachments.remove', { id }).catch((error: unknown) =>
     console.warn(`Could not remove attachment ${id}`, error),
   )
@@ -746,6 +776,257 @@ export function restoreSavedAttachments(
   const ids = tiles.flatMap((item) => (item.attachment ? [item.attachment.id] : []))
   if (ids.length > 0) void checkHeld(hostId, ids)
   return saved.length - taken.length
+}
+
+function platformForHost(hostId: string | null) {
+  if (hostId !== null) {
+    const remote = useHostsStore.getState().status?.hosts?.find((item) => item.id === hostId)
+    if (remote) return remote.platform
+  }
+  return hostPlatform()
+}
+
+function imageThumbOf(attachment: Attachment): string | null {
+  return attachment.type === 'image' && attachment.thumb?.startsWith('data:image/')
+    ? attachment.thumb
+    : null
+}
+
+/**
+ * Clones one sent attachment into a fresh host attachment record so cancelling a turn (which
+ * releases the original turn's attachment records on finish) never invalidates the restored tile.
+ * Returns null if the attachment cannot be re-attached from client-visible sources.
+ */
+async function cloneSentAttachment(
+  sessionId: string,
+  item: SavedAttachment,
+  hostId: string | null,
+  projectPath: string | null,
+): Promise<SavedAttachment | null> {
+  const { attachment } = item
+  const targetHostId = item.hostId ?? hostId
+  const hint = attachmentSourceHints.get(attachment.id)
+
+  const wrapFresh = (fresh: Attachment, nextHint?: AttachmentSourceHint): SavedAttachment => {
+    if (nextHint) rememberAttachmentSourceHint(fresh.id, nextHint)
+    return {
+      attachment: fresh,
+      pixels: item.pixels,
+      scaled: item.scaled,
+      ...(targetHostId !== null ? { hostId: targetHostId } : {}),
+    }
+  }
+
+  try {
+    if (attachment.type === 'image' || attachment.type === 'text') {
+      let data: { mimeType: string; bytes: ArrayBuffer } | null = null
+      if (attachment.blob) {
+        data = await host('sessions.blob', { sessionId, hash: attachment.blob }).catch(() => null)
+      }
+      if (!data) {
+        data = await on(targetHostId, 'attachments.read', { id: attachment.id }).catch(() => null)
+      }
+      if (!data) return null
+      const mimeType =
+        data.mimeType ||
+        attachment.mimeType ||
+        (attachment.type === 'text' ? 'text/plain' : 'image/png')
+      const fresh = await on(targetHostId, 'attachments.add', {
+        source: { bytes: data.bytes, mimeType, name: attachment.name },
+        thumb: imageThumbOf(attachment),
+      })
+      return wrapFresh(fresh)
+    }
+
+    if (hint?.kind === 'mention') {
+      const fresh = await on(targetHostId, 'attachments.add', {
+        source: { projectPath: hint.projectPath, path: hint.path },
+        thumb: null,
+      })
+      return wrapFresh(fresh, hint)
+    }
+
+    const platform = platformForHost(targetHostId)
+
+    if (attachment.type === 'folder') {
+      if (!attachment.uri) return null
+      const folderPath = fileUrlPath(attachment.uri, platform)
+      if (!folderPath) return null
+      const fresh = await on(targetHostId, 'attachments.add', {
+        source: { folderPath },
+        thumb: null,
+      })
+      return wrapFresh(fresh)
+    }
+
+    // `attachment.type === 'file'`: prefer project-relative re-attach, then byte-backed read,
+    // then dropped/pasted File re-grant.
+    if (attachment.uri && projectPath) {
+      const filePath = fileUrlPath(attachment.uri, platform)
+      const rootPath = hostPath(projectPath)
+      const rel = filePath
+        ? resolveProjectRelativeAttachmentPath(filePath, rootPath, platform)
+        : null
+      if (rel) {
+        const fresh = await on(targetHostId, 'attachments.add', {
+          source: { projectPath: rootPath, path: rel },
+          thumb: null,
+        })
+        return wrapFresh(fresh, { kind: 'mention', projectPath: rootPath, path: rel })
+      }
+    }
+
+    // Byte-uploaded files (web / remote host) still have saved bytes until the host finishes turn.
+    const storedBytes = await on(targetHostId, 'attachments.read', { id: attachment.id }).catch(
+      () => null,
+    )
+    if (storedBytes) {
+      const fresh = await on(targetHostId, 'attachments.add', {
+        source: {
+          bytes: storedBytes.bytes,
+          mimeType: storedBytes.mimeType || attachment.mimeType || 'application/octet-stream',
+          name: attachment.name,
+        },
+        thumb: null,
+      })
+      return wrapFresh(fresh)
+    }
+
+    if (hint?.kind === 'file') {
+      if (targetHostId === null && !onWeb()) {
+        const [grant] = await window.kettu.attachments.fromFiles([hint.file])
+        if (!grant) return null
+        const fresh = await host('attachments.add', {
+          source: { grantId: grant.grantId },
+          thumb: null,
+        })
+        return wrapFresh(fresh, hint)
+      }
+      const fresh = await on(targetHostId, 'attachments.add', {
+        source: {
+          bytes: await hint.file.arrayBuffer(),
+          mimeType: hint.file.type || attachment.mimeType || 'application/octet-stream',
+          name: attachment.name,
+        },
+        thumb: null,
+      })
+      return wrapFresh(fresh, hint)
+    }
+
+    return null
+  } catch (error) {
+    console.warn(`Could not restore attachment ${attachment.name}`, error)
+    return null
+  }
+}
+
+export interface ClonedAttachmentsResult {
+  restored: SavedAttachment[]
+  skipped: number
+}
+
+/**
+ * Starts cloning sent attachments into fresh host attachment records in parallel. Call before
+ * dispatching `sessions.cancel` so byte-backed reads reach the host before turn cleanup runs.
+ */
+export function cloneSentAttachmentsForRestore(
+  sessionId: string,
+  items: readonly SavedAttachment[],
+  hostId: string | null,
+  projectPath: string | null,
+): {
+  settled: () => ClonedAttachmentsResult | null
+  promise: Promise<ClonedAttachmentsResult>
+} {
+  const taken = items.slice(0, ATTACHMENT_LIMIT)
+  let result: ClonedAttachmentsResult | null = null
+  const promise = Promise.all(
+    taken.map((item) => cloneSentAttachment(sessionId, item, hostId, projectPath)),
+  ).then((cloned) => {
+    const restored: SavedAttachment[] = []
+    let skipped = items.length - taken.length
+    for (const item of cloned) {
+      if (item) restored.push(item)
+      else skipped++
+    }
+    result = { restored, skipped }
+    return result
+  })
+  return { settled: () => result, promise }
+}
+
+/**
+ * Restores attachments into `draft` from an already-started clone handle: inserts immediately if
+ * ready, or displays placeholder `adding` tiles while cloning completes so Send waits cleanly.
+ */
+export function attachClonedRestoreToDraft(
+  draft: string,
+  sourceItems: readonly SavedAttachment[],
+  clone: {
+    settled: () => ClonedAttachmentsResult | null
+    promise: Promise<ClonedAttachmentsResult>
+  },
+  onSkipped?: (skipped: number) => void,
+): void {
+  const ready = clone.settled()
+  if (ready) {
+    if (ready.restored.length > 0) {
+      const room = attachmentRoom(draft)
+      const taken = ready.restored.slice(0, room)
+      const overflow = ready.restored.slice(room)
+      if (taken.length > 0) {
+        setDraftAttachments(draft, [...draftAttachments(draft), ...taken.map(readyTile)])
+      }
+      if (overflow.length > 0) releaseUnusedSavedAttachments(overflow)
+      const totalSkipped = ready.skipped + overflow.length
+      if (totalSkipped > 0) onSkipped?.(totalSkipped)
+    } else if (ready.skipped > 0) {
+      onSkipped?.(ready.skipped)
+    }
+    return
+  }
+
+  const room = attachmentRoom(draft)
+  const expected = sourceItems.slice(0, room)
+  const placeholders: DraftAttachment[] = expected.map((item) => ({
+    key: `a${nextKey++}`,
+    name: item.attachment.name,
+    kind: item.attachment.type,
+    status: 'adding',
+    attachment: null,
+    thumb: item.attachment.thumb,
+    size: item.attachment.size,
+    pixels: item.pixels,
+    scaled: item.scaled,
+    error: null,
+  }))
+  if (placeholders.length > 0) {
+    setDraftAttachments(draft, [...draftAttachments(draft), ...placeholders])
+  }
+  const placeholderKeys = new Set(placeholders.map((item) => item.key))
+
+  void clone.promise.then(({ restored, skipped }) => {
+    const current = draftAttachments(draft)
+    const remainingKeys = new Set(
+      current.filter((item) => placeholderKeys.has(item.key)).map((item) => item.key),
+    )
+    const withoutPlaceholders = current.filter((item) => !placeholderKeys.has(item.key))
+
+    // If the user already cleared or removed all placeholder tiles (for example, sent or cleared
+    // the draft), release the freshly cloned records instead of re-inserting them.
+    if (placeholders.length > 0 && remainingKeys.size === 0) {
+      releaseUnusedSavedAttachments(restored)
+      return
+    }
+
+    const available = Math.max(0, ATTACHMENT_LIMIT - withoutPlaceholders.length)
+    const taken = restored.slice(0, available)
+    const overflow = restored.slice(available)
+    setDraftAttachments(draft, [...withoutPlaceholders, ...taken.map(readyTile)])
+    if (overflow.length > 0) releaseUnusedSavedAttachments(overflow)
+    const totalSkipped = skipped + overflow.length
+    if (totalSkipped > 0) onSkipped?.(totalSkipped)
+  })
 }
 
 /** 清理已不再被任何草稿或暂存条目引用的主机端附件记录，避免孤儿文件残留。 */
