@@ -18,6 +18,10 @@
 .ks-thread__column {
   max-width: calc(var(--thread-column) + 64px);
 }
+/* Reserve at least the compact outline rail's clearance on the left edge even if rem scales down. */
+.ks-thread .ks-thread__column {
+  padding-left: max(2rem, 26px);
+}
 
 /* The handles on the column's side edges, in the room the column's padding leaves: a small pill
    that rises into view only while one is pointed at, focused or dragged. */
@@ -5021,6 +5025,9 @@
   width: 36px;
   height: 0;
 }
+.ks-outline[data-compact] {
+  width: 22px;
+}
 .ks-outline__row {
   position: absolute;
   top: -5px;
@@ -5033,7 +5040,11 @@
   cursor: pointer;
   transition: transform 260ms var(--ease-out-quint);
 }
+.ks-outline[data-compact] > .ks-outline__row {
+  padding-left: 5px;
+}
 .ks-outline__dash {
+  flex-shrink: 0;
   width: 20px;
   height: 2px;
   border-radius: 1px;
@@ -5071,6 +5082,13 @@
   width: 26px;
   border-radius: var(--radius-sm);
   pointer-events: none;
+}
+.ks-outline[data-compact] > .ks-outline__keys {
+  left: 3px;
+  width: 17px;
+}
+.ks-outline[data-compact] > .ks-outline__keys:focus-visible {
+  outline-offset: 1px;
 }
 /* The ring is drawn around the packed rail, so the pointer spreading it hides the ring. */
 .ks-outline[data-open] > .ks-outline__keys {
