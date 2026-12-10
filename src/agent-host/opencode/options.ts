@@ -65,6 +65,8 @@ export function configOptions(offer: Offer, chosen: Chosen): ConfigOption[] {
       choices: models.map((model) => ({
         value: modelValue(model),
         name: `${model.providerID}/${model.name || model.id}`,
+        ...(model.canonicalId ? { canonicalId: model.canonicalId } : {}),
+        ...(model.family ? { family: model.family } : {}),
       })),
     })
   }
