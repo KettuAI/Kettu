@@ -121,6 +121,8 @@ export interface UsageLogStatus {
   last: number | null
   syncedAt: number | null
   error: string | null
+  /** Present when an earlier instance of the same harness already scans these canonical folders. */
+  sharedWith?: AgentId
 }
 
 export interface UsageStatus {

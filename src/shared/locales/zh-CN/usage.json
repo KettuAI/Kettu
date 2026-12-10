@@ -365,6 +365,7 @@
     },
     "notFound": "没有找到日志",
     "notRead": "尚未读取",
+    "sharedWith": "与 {{agent}} 共用日志目录",
     "covers_other": "{{date}} 起 · {{requests}} 次请求",
     "coversNone": "还没有请求",
     "synced": "{{ago}}同步",

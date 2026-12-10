@@ -924,13 +924,14 @@ export function useAccountSection(): SectionDef {
 export function useUsageSection(): SectionDef {
   const { t } = useTranslation('usage')
   const onHost = useHostContext()
-  const { hostId, useSettingsStore, useUsageStore } = useHostScope()
+  const { hostId, useAgentsStore, useSettingsStore, useUsageStore } = useHostScope()
   const fromComputer = useSettingsStore((s) => s.settings.usage.fromComputer)
   // Strings only: the status is a new object at every step of a scan.
   const logIds = useUsageStore(useShallow((s) => (s.status?.logs ?? []).map((log) => log.agentId)))
   const logPlaces = useUsageStore(
     useShallow((s) => (s.status?.logs ?? []).map((log) => log.locations.join(' '))),
   )
+  const logLiveNames = useAgentsStore(useShallow((s) => logIds.map((id) => s.byId[id]?.name ?? '')))
   const sources = group('sources', t('settings.groups.sources'))
   const rows: RowDef[] = [
     {
@@ -950,7 +951,10 @@ export function useUsageSection(): SectionDef {
       ...logIds.map((agentId, i): RowDef => ({
         id: `logs-${agentId}`,
         setting: 'usage.logs',
-        item: { name: agentName(agentId, hostId), description: logPlaces[i] ?? '' },
+        item: {
+          name: logLiveNames[i] || agentName(agentId, hostId),
+          description: logPlaces[i] ?? '',
+        },
         group: logGroup,
         layout: 'custom',
         render: () => <LogRow agentId={agentId} />,

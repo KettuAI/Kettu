@@ -2,6 +2,8 @@
 // Requests are answered in order; a scan runs in the background, so queries keep being answered
 // while the logs are read.
 
+import { harnessOf } from '@shared/agents'
+import type { AgentId } from '@shared/thread'
 import type { ScanProgress } from '@shared/usage'
 import { UsageDb } from './db'
 import type { LogReader, ScanContext } from './model'
@@ -67,6 +69,17 @@ export function startUsageService(
   let scanning: AbortController | null = null
   // Scans run one after another; a request during one waits for it.
   let queue: Promise<unknown> = Promise.resolve()
+  const readerCache = new Map<AgentId, LogReader>(readers.map((reader) => [reader.agentId, reader]))
+
+  function resolveReader(agentId: AgentId): LogReader | null {
+    const cached = readerCache.get(agentId)
+    if (cached) return cached
+    const base = readers.find((reader) => reader.agentId === harnessOf(agentId))
+    if (!base?.forAgent) return null
+    const derived = base.forAgent(agentId)
+    readerCache.set(agentId, derived)
+    return derived
+  }
 
   async function scan(store: UsageDb, request: ScanRequest): Promise<ScanOutcome> {
     const controller = new AbortController()
@@ -77,7 +90,7 @@ export function startUsageService(
     let cancelled = false
     try {
       for (const agentId of request.agents) {
-        const reader = readers.find((r) => r.agentId === agentId)
+        const reader = resolveReader(agentId)
         if (!reader) continue
         const context: ScanContext = {
           env: request.envs[agentId] ?? {},
@@ -152,7 +165,13 @@ export function startUsageService(
           request.op === 'scan'
             ? () => scan(store, request)
             : async () => {
-                store.removeLogs(request.agentId)
+                store.removeLogs(request.agentId, request.includeAdded)
+                // Reset cached reader state (such as Codex deferred rollouts) before re-import.
+                const base = readers.find((reader) => reader.agentId === harnessOf(request.agentId))
+                if (request.agentId !== base?.agentId) readerCache.delete(request.agentId)
+                else if (base?.forAgent) {
+                  readerCache.set(request.agentId, base.forAgent(request.agentId))
+                }
                 changed.call()
                 return null
               }

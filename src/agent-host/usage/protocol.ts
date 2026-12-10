@@ -40,7 +40,7 @@ export type UsageRequest =
   | { id: number; op: 'stats' }
   | ({ id: number; op: 'scan' } & ScanRequest)
   | { id: number; op: 'cancel' }
-  | { id: number; op: 'removeLogs'; agentId: AgentId }
+  | { id: number; op: 'removeLogs'; agentId: AgentId; includeAdded?: boolean }
   | { id: number; op: 'clearRecord' }
   | { id: number; op: 'close' }
 
