@@ -74,6 +74,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/renderer/src/web/hosted/hosts.test.ts',
   'src/renderer/src/web/relay/start.test.ts',
   'src/renderer/src/web/sandbox-html.test.ts',
+  'src/renderer/src/web/sandbox-shim.test.ts',
   'src/shared/artifact-runtime/runtime.test.ts',
   'src/shared/log/requests.test.ts',
   'src/shared/remote/noise.test.ts',

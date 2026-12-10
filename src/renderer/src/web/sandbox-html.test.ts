@@ -1,15 +1,24 @@
 import { describe, expect, it, vi } from 'vitest'
-import { ARTIFACT_CDNS, sandboxFrameCsp } from '@shared/artifact-policy'
+import { ARTIFACT_CDNS, SANDBOX_DIRECTIVE, sandboxFrameCsp } from '@shared/artifact-policy'
+import { WEB_ARTIFACT_FRAME_SANDBOX } from '@shared/artifacts'
 import { SOURCE_ATTRIBUTE } from '@shared/artifact-source'
 import { assembleHtml, assembleViewerHtml, resolveArtifactPath } from './sandbox-html'
 import { createVirtualFrames } from './virtual-frames'
 import type { HostLink } from '@shared/remote/link'
 
 describe('sandboxFrameCsp', () => {
-  it('forces opaque origin without allow-same-origin on every sandbox mode', () => {
+  it('forces opaque origin without allow-same-origin and aligns downloads with WEB_ARTIFACT_FRAME_SANDBOX', () => {
+    const iframeTokens = WEB_ARTIFACT_FRAME_SANDBOX.split(/\s+/)
+    expect(SANDBOX_DIRECTIVE).toContain('allow-downloads')
     for (const mode of ['default', 'strict', 'viewer'] as const) {
       const csp = sandboxFrameCsp(mode)
+      const sandboxDirective = csp.split('; ')[0]!
+      expect(sandboxDirective).toBe(SANDBOX_DIRECTIVE)
       expect(csp).toContain('sandbox allow-scripts')
+      expect(csp).toContain('allow-downloads')
+      for (const token of iframeTokens) {
+        expect(sandboxDirective.split(/\s+/)).toContain(token)
+      }
       expect(csp).not.toContain('allow-same-origin')
       expect(csp).toContain("frame-ancestors 'self'")
       expect(csp).toContain("default-src 'none'")

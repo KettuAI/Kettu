@@ -13,7 +13,11 @@ import { pipeline } from 'node:stream/promises'
 import { WebSocketServer, type WebSocket } from 'ws'
 import { ARTIFACT_ENTRY, artifactFileType, isHtmlPath } from '@shared/artifact-files'
 import { parseServed, servedHtml } from '@shared/artifact-page'
-import { ARTIFACT_PERMISSIONS_POLICY, artifactCsp } from '@shared/artifact-policy'
+import {
+  ARTIFACT_PERMISSIONS_POLICY,
+  SANDBOX_DIRECTIVE,
+  artifactCsp,
+} from '@shared/artifact-policy'
 import { VIEWER_PREFIX, viewerBase, viewerPage } from '@shared/artifact-types'
 import { t } from '@shared/hosts-text'
 import { matchLocale, type Locale } from '@shared/locale'
@@ -96,7 +100,7 @@ const HOST = /^(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(?::[0-9]{1,5})?$/
 export function frameCsp(host: string, folder: string, strict = false): string {
   const own = host.startsWith('[') ? "'self'" : `${host}${folder}`
   return [
-    'sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox allow-forms allow-modals',
+    SANDBOX_DIRECTIVE,
     "frame-ancestors 'self'",
     ...artifactCsp(strict)
       .split('; ')
