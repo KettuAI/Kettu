@@ -493,7 +493,7 @@
 }
 
 .ks-genui-tone--accent {
-  color: var(--primary-foreground);
+  color: var(--info);
 }
 
 .ks-genui-tone--ok {
@@ -542,7 +542,7 @@
 }
 
 .ks-genui-metric__delta.ks-genui-tone--accent {
-  color: var(--primary-foreground);
+  color: var(--info);
 }
 
 .ks-genui-metric__delta.ks-genui-tone--ok {

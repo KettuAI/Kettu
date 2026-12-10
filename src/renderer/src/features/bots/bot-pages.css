@@ -4192,7 +4192,7 @@
   color: var(--text-secondary);
 }
 .kbm-layer-item[data-current] .kbm-layer-item__rank {
-  color: var(--primary-foreground);
+  color: var(--text-primary);
 }
 .kbm-layer-item__name {
   min-width: 0;

@@ -4,7 +4,7 @@
 .mx {
   --mx-gap: 12px;
   --mx-blue: var(--focus);
-  --mx-link: var(--primary-foreground);
+  --mx-link: var(--link);
   padding-bottom: 72px;
   color: var(--text);
 }
@@ -1536,7 +1536,7 @@
 
 /* Unified Import from agents dialog */
 .mx-import-dialog.kettu-sd {
-  --mx-link: var(--primary-foreground);
+  --mx-link: var(--link);
   display: flex;
   flex-direction: column;
   overflow: hidden;
