@@ -711,11 +711,11 @@ html[data-theme='dark'] {
   color: inherit;
   font: inherit;
   height: 42px;
-  padding: 0 5px;
+  padding: 0 4px;
   border-radius: 8px;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   text-align: left;
   min-width: 0;
   cursor: pointer;
@@ -772,28 +772,45 @@ html[data-theme='dark'] {
   text-overflow: ellipsis;
 }
 .tray-limit-stat {
-  display: block;
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  min-width: 0;
   font-size: 11.5px;
   line-height: 1.32;
   white-space: nowrap;
+  overflow: hidden;
+}
+.tray-limit-stat > :only-child {
+  flex: 0 1 auto;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .tray-limit-pct {
   font-weight: 620;
   color: var(--tray-ink);
+  flex-shrink: 0;
 }
 .tray-limit-pct--warn {
   color: var(--tray-warn-ink);
   font-weight: 620;
+  flex-shrink: 0;
 }
 .tray-limit-pct--bad {
   color: var(--tray-danger);
   font-weight: 560;
+  flex-shrink: 0;
 }
 .tray-limit-win {
-  margin-left: 4px;
   color: var(--tray-ink-3);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tray-limit-cell .tray-limit-win {
+  font-size: 10.5px;
 }
 
 .tray-limits-bars {
@@ -1383,7 +1400,9 @@ body.is-tray-dragging * {
 .tray-tip {
   position: fixed;
   z-index: 80;
-  width: 232px;
+  min-width: 248px;
+  max-width: 316px;
+  width: max-content;
   padding: 8px 10px;
   border-radius: 9px;
   background: var(--tray-tip-bg);
@@ -1410,9 +1429,11 @@ body.is-tray-dragging * {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  height: 19px;
+  min-height: 19px;
 }
 .tray-tip-label {
+  flex: 1 1 auto;
+  min-width: 0;
   opacity: 0.82;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1421,11 +1442,15 @@ body.is-tray-dragging * {
 .tray-tip-val {
   font-weight: 620;
   margin-left: auto;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .tray-tip-time {
   opacity: 0.6;
   min-width: 56px;
   text-align: right;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .tray-tip-foot {
   margin-top: 5px;

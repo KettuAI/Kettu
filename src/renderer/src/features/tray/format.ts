@@ -1,7 +1,7 @@
 // The panel's words for times, windows and amounts, in the language it shows.
 
 import type { PlanLimit } from '@shared/agent-host'
-import { windowParts } from '@shared/plan-limits'
+import { formatCompactWindowLabel, windowParts, type WindowKind } from '@shared/plan-limits'
 import type { TokenUnit } from '@shared/settings'
 import { panelI18n, t } from './i18n'
 
@@ -11,16 +11,30 @@ const DAY = 24 * HOUR
 
 const locale = (): string => panelI18n.language
 
+function windowName(
+  table: 'window' | 'windowCompact',
+  kind: WindowKind,
+  count: number | null,
+): string {
+  return count === null ? t(`${table}.${kind}`) : t(`${table}.${kind}`, { count })
+}
+
 /** A window's name: Kettu's for the windows it knows, else the agent's own. */
 export function windowLabel(limit: Pick<PlanLimit, 'window' | 'label'>): string {
   const parts = windowParts(limit)
   if (!parts.kind) return limit.label
-  const name =
-    parts.count === null
-      ? t(`window.${parts.kind}`)
-      : t(`window.${parts.kind}`, { count: parts.count })
+  const name = windowName('window', parts.kind, parts.count)
   const scoped = parts.scope ? t('window.scoped', { window: name, scope: parts.scope }) : name
   return parts.provider ? `${parts.provider} · ${scoped}` : scoped
+}
+
+/** Compact window label for narrow 2-column plan-limit cards so model group names stay readable. */
+export function compactWindowLabel(limit: Pick<PlanLimit, 'window' | 'label'>): string {
+  return formatCompactWindowLabel(limit, {
+    windowName: (kind, count) => windowName('window', kind, count),
+    compactWindowName: (kind, count) => windowName('windowCompact', kind, count),
+    compactScoped: (window, scope) => t('windowCompact.scoped', { window, scope }),
+  })
 }
 
 /** When `at` comes: its time today, its weekday within a week, else its date. */

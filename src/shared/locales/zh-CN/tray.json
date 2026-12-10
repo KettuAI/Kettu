@@ -218,6 +218,26 @@
     "unlimited": "无限制",
     "scoped": "{{window}} · {{scope}}"
   },
+  "windowCompact": {
+    "five_hour": "5h",
+    "seven_day": "周",
+    "daily": "日",
+    "monthly": "月",
+    "annual": "年",
+    "minutes": "{{count}}m",
+    "hours": "{{count}}h",
+    "days": "{{count}}d",
+    "overage": "额外",
+    "auto": "自动",
+    "other_models": "其他",
+    "on_demand": "按需",
+    "budget": "预算",
+    "tool_calls": "调用",
+    "tokens": "Token",
+    "usage": "用量",
+    "unlimited": "无限",
+    "scoped": "{{window}}·{{scope}}"
+  },
   "duration": {
     "minutes": "{{m}} 分钟",
     "hours": "{{h}} 小时 {{m}} 分钟"

@@ -473,6 +473,44 @@ export function shortLimitScope(limit: Pick<PlanLimit, 'window' | 'label'>): str
   return stripped || scope.trim() || null
 }
 
+/** Ultra-compact scope name for narrow cards: strips trailing "Models" and shortens " and " to "/". */
+export function compactLimitScope(limit: Pick<PlanLimit, 'window' | 'label'>): string | null {
+  const short = shortLimitScope(limit)
+  if (!short) return null
+  return short.replace(/\s+and\s+/gi, '/')
+}
+
+/** Localized window naming callbacks for compact plan-limit surfaces. */
+export interface CompactWindowTextCatalog {
+  /** Full localized window name for unscoped limits without a provider prefix. */
+  windowName: (kind: WindowKind, count: number | null) => string
+  /** Compact period prefix used when paired with a model scope or provider. */
+  compactWindowName: (kind: WindowKind, count: number | null) => string
+  /** Joins a compact prefix and model scope with a tight separator. */
+  compactScoped: (window: string, scope: string) => string
+}
+
+/**
+ * Formats a plan limit window for narrow 2-column cards:
+ * - Unscoped limits without a provider keep the full localized window name.
+ * - Scoped limits pair a compact period prefix with a compacted model group name so the model
+ *   group stays readable instead of truncating after the period prefix.
+ * - Provider-prefixed limits use compact period names as well.
+ * - Unknown window kinds fall back to the agent's own label.
+ */
+export function formatCompactWindowLabel(
+  limit: Pick<PlanLimit, 'window' | 'label'>,
+  catalog: CompactWindowTextCatalog,
+): string {
+  const parts = windowParts(limit)
+  if (!parts.kind) return limit.label
+  const scope = compactLimitScope(limit)
+  if (!scope && !parts.provider) return catalog.windowName(parts.kind, parts.count)
+  const compact = catalog.compactWindowName(parts.kind, parts.count)
+  const base = scope ? catalog.compactScoped(compact, scope) : compact
+  return parts.provider ? catalog.compactScoped(parts.provider, base) : base
+}
+
 /**
  * Whether a plan limit window is currently exhausted: not covered by extra usage, not past its
  * reset time, and either marked `reached` or rounded to 100% used.
