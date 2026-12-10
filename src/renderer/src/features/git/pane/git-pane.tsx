@@ -65,6 +65,7 @@ import { Note } from './pane-ui'
 import { PaneTools, PaneTop, SyncStrip, type PaneTopRepoContext } from './pane-top'
 import { PullRequestPage } from './pr-page'
 import { formatDeepScanProgress, notifyDeepScanResult } from './repo-discovery'
+import { StashSection } from './stash-section'
 
 /**
  * The side panel's Git pane: the repository & branch switcher, where the branch stands against its
@@ -272,6 +273,7 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
   const [cancellingDeepScan, setCancellingDeepScan] = useState(false)
   const [pickingFolder, setPickingFolder] = useState(false)
   const [browsingRemote, setBrowsingRemote] = useState(false)
+  const [stashTrigger, setStashTrigger] = useState(0)
   const deepScanProgress = useGitStore((s) => (ownerPath ? (s.deepScan[ownerPath] ?? null) : null))
   const isDeepScanning = deepScanPending || deepScanProgress !== null
   const ownerRemoteHostId = ownerPath ? hostOfPath(ownerPath) : null
@@ -519,6 +521,7 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
                   status={status}
                   changes={changes}
                   textarea={textarea}
+                  onRequestStash={() => setStashTrigger((n) => n + 1)}
                 />
               </TabsContent>
               <TabsContent value="commits" className={PAGE}>
@@ -534,6 +537,9 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
                   onHandOff={handOff}
                 />
               </TabsContent>
+              {tab === 'changes' && (
+                <StashSection key={status.projectPath} status={status} saveTrigger={stashTrigger} />
+              )}
               {tab === 'changes' && tickable > 0 && (
                 <CommitBox
                   status={status}

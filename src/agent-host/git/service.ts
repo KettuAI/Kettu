@@ -31,6 +31,7 @@ import {
   type ReferenceErrorKind,
   type ReferenceLookup,
   type RepositoryReferenceSearchResult,
+  type StashEntry,
 } from '@shared/git'
 import type {
   BranchPullRequest,
@@ -87,6 +88,7 @@ import {
   switchBranch,
 } from './operations'
 import { readUnpushedTags } from './push-tags'
+import { readStashes, stashApply, stashDrop, stashPop, stashPush } from './stash'
 import { createReferenceWatcher, REFERENCE_REFRESH_MS } from './references'
 import { checkStarred, starRepository } from './star'
 import { createRepositorySummaries } from './repositories'
@@ -211,6 +213,7 @@ interface ProjectState {
   } | null
   branchesLoads: Map<string, Promise<BranchList>>
   branchesCache: { refsEpoch: number; configSignature: string; value: BranchList } | null
+  stashesLoads: Map<string, Promise<StashEntry[]>>
   graphRefsLoads: Map<string, Promise<BranchGraphRefsSnapshot>>
   graphLoads: Map<string, Promise<BranchGraphPage>>
   graphCache: {
@@ -642,6 +645,7 @@ export function createGitService(
       changesCache: null,
       branchesLoads: new Map(),
       branchesCache: null,
+      stashesLoads: new Map(),
       graphRefsLoads: new Map(),
       graphLoads: new Map(),
       graphCache: { refsEpoch: -1, refs: null, pages: new Map() },
@@ -2144,6 +2148,44 @@ export function createGitService(
       return exclusive(projectFor(projectPath), projectPath, async (status) => {
         const root = checkWorkingTree(status)
         return discardFiles(exec, root, await selectChanges(status, paths))
+      })
+    },
+
+    async stashes(projectPath) {
+      const state = projectFor(projectPath)
+      const status = await knownStatus(state)
+      const active = resolveState(state)
+      if (!status.repo) return []
+      const root = status.repo.root
+      return dedupeInFlight(active.stashesLoads, root, () => readStashes(exec, root))
+    },
+
+    stashPush(projectPath, options = {}) {
+      return exclusive(projectFor(projectPath), projectPath, (status) => {
+        const root = checkWorkingTree(status)
+        if (status.head.oid === null) throw new Error(t('git.stashNoCommits'))
+        return stashPush(exec, root, options)
+      })
+    },
+
+    stashApply(projectPath, ref) {
+      return exclusive(projectFor(projectPath), projectPath, (status) => {
+        const root = checkWorkingTree(status)
+        return stashApply(exec, root, ref)
+      })
+    },
+
+    stashPop(projectPath, ref) {
+      return exclusive(projectFor(projectPath), projectPath, (status) => {
+        const root = checkWorkingTree(status)
+        return stashPop(exec, root, ref)
+      })
+    },
+
+    stashDrop(projectPath, ref) {
+      return exclusive(projectFor(projectPath), projectPath, (status) => {
+        if (!status.repo) throw new Error(t('git.notRepository'))
+        return stashDrop(exec, status.repo.root, ref)
       })
     },
 

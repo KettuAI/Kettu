@@ -20,7 +20,11 @@
       "publish": "正在发布",
       "switch": "正在切换分支",
       "commit": "正在提交",
-      "discard": "正在丢弃更改"
+      "discard": "正在丢弃更改",
+      "stashPush": "正在暂存更改",
+      "stashApply": "正在应用 Stash",
+      "stashPop": "正在弹出 Stash",
+      "stashDrop": "正在删除 Stash"
     },
     "chipHint": "分支、同步与拉取请求 · {{alt}} 点按切换分支",
     "ahead_one": "{{count}} 个提交待推送",
@@ -191,6 +195,27 @@
       "truncated": "仅展示前 {{shown}} / {{total}} 行差异。",
       "truncatedGeneric": "差异预览已截断。"
     },
+    "stash": {
+      "title": "Stash",
+      "save": "暂存",
+      "saveTooltip": "将未提交的更改暂存到 Stash",
+      "saveAction": "暂存",
+      "messageLabel": "暂存备注",
+      "messagePlaceholder": "备注信息（可选）…",
+      "includeUntracked": "包含未跟踪文件",
+      "includeUntrackedCount": "包含未跟踪文件（{{count}}）",
+      "needUntracked": "勾选“包含未跟踪文件”后才能暂存新文件",
+      "noChanges": "没有可暂存的未提交更改",
+      "noCommits": "请先完成首次提交再暂存",
+      "refresh": "刷新 Stash 列表",
+      "empty": "暂无 Stash 记录。",
+      "apply": "应用",
+      "applyTooltip": "应用 Stash（保留记录）",
+      "pop": "弹出",
+      "popTooltip": "弹出 Stash（应用并移除）",
+      "drop": "删除…",
+      "dropTooltip": "删除 Stash"
+    },
     "box": {
       "tickFiles": "勾选要提交的文件",
       "writeMessage": "先写提交信息",
@@ -310,7 +335,11 @@
       "publish": "发布",
       "switch": "切换",
       "commit": "提交",
-      "discard": "丢弃"
+      "discard": "丢弃",
+      "stash": "暂存",
+      "stashApply": "应用 Stash",
+      "stashPop": "弹出 Stash",
+      "stashDrop": "删除 Stash"
     },
     "atomicUnsupported": "{{operation}}失败：远程仓库不支持原子推送，请改用仅推送分支。",
     "rejected": "{{operation}}被拒绝：远程仓库有新提交。",
@@ -378,6 +407,23 @@
       "description_other": "文件会恢复到上次提交时的样子，新文件会被删除。此操作无法撤销。",
       "action": "丢弃"
     },
+    "dropStash": {
+      "title": "删除 {{ref}}？",
+      "description": "这会永久删除该条 Stash 及其中暂存的更改，且无法撤销。",
+      "descriptionWithMessage": "“{{message}}”将被永久删除，且无法撤销。",
+      "action": "删除"
+    },
+    "dirtyConflict": {
+      "switchTitle": "本地更改阻止切换到 {{branch}}",
+      "pullTitle": "本地更改阻止拉取",
+      "description": "Git 检测到未提交的更改会被覆盖，已中止操作。你可以一键 Stash 暂存这些更改并继续，稍后随时在 Stash 区域恢复。",
+      "messageLabel": "Stash 备注（可选）",
+      "messagePlaceholder": "留空将使用 Git 默认备注",
+      "alreadyStashed": "之前的更改已安全暂存到 Stash，但后续操作仍未能完成：",
+      "stashAndContinue": "一键 Stash 并继续",
+      "stashing": "正在暂存…",
+      "continuing": "正在继续…"
+    },
     "commit": {
       "message": "提交信息",
       "placeholder": "用一行说明改了什么\n\n为什么改",
@@ -439,6 +485,13 @@
     "discardedOne": "已丢弃 {{name}} 的更改",
     "discarded_one": "已丢弃 {{count}} 个文件的更改",
     "discarded_other": "已丢弃 {{count}} 个文件的更改",
+    "stashed": "已将更改暂存到 Stash",
+    "stashApplied": "已应用 {{ref}}",
+    "stashPopped": "已弹出 {{ref}}",
+    "stashDropped": "已删除 {{ref}}",
+    "stashedAndSwitched": "已暂存更改并切换到 {{branch}}",
+    "stashedAndCreated": "已暂存更改并新建 {{branch}}",
+    "stashedAndPulled": "已暂存更改并完成拉取",
     "pushRejected": "推送被拒绝 · {{remote}} 上有新提交",
     "prCreated": "已创建拉取请求 #{{number}}",
     "createPr": "创建 PR",

@@ -2499,6 +2499,58 @@ describe('computer use requests', () => {
     )
   })
 
+  it('validates git stash RPCs and rejects option injection or unsafe stash refs', () => {
+    expect(posix['git.stashes']({ projectPath: '/p', extra: 1 })).toEqual({ projectPath: '/p' })
+    rejects(() => posix['git.stashes']({ projectPath: 'relative' }))
+    rejects(() => windows['git.stashes']({ projectPath: '/posix' }))
+
+    expect(posix['git.stashPush']({ projectPath: '/p' })).toEqual({ projectPath: '/p' })
+    expect(
+      posix['git.stashPush']({
+        projectPath: '/p',
+        message: '  --keep-dash  ',
+        includeUntracked: true,
+        extra: 'drop',
+      }),
+    ).toEqual({
+      projectPath: '/p',
+      message: '--keep-dash',
+      includeUntracked: true,
+    })
+    expect(posix['git.stashPush']({ projectPath: '/p', message: '   ' })).toEqual({
+      projectPath: '/p',
+    })
+    expect(posix['git.stashPush']({ projectPath: '/p', message: '' })).toEqual({
+      projectPath: '/p',
+    })
+    rejects(() => posix['git.stashPush']({ projectPath: '/p', message: 'a\nb' }))
+    rejects(() => posix['git.stashPush']({ projectPath: '/p', message: 'a\rb' }))
+    rejects(() => posix['git.stashPush']({ projectPath: '/p', message: 'a\0b' }))
+    rejects(() => posix['git.stashPush']({ projectPath: '/p', message: 'x'.repeat(501) }))
+    rejects(() => posix['git.stashPush']({ projectPath: '/p', includeUntracked: 'yes' }))
+
+    for (const method of ['git.stashApply', 'git.stashPop', 'git.stashDrop'] as const) {
+      expect(posix[method]({ projectPath: '/p', ref: 'stash@{0}', extra: true })).toEqual({
+        projectPath: '/p',
+        ref: 'stash@{0}',
+      })
+      expect(posix[method]({ projectPath: '/p', ref: 'stash@{12}' })).toEqual({
+        projectPath: '/p',
+        ref: 'stash@{12}',
+      })
+      rejects(() => posix[method]({ projectPath: '/p' }))
+      rejects(() => posix[method]({ projectPath: '/p', ref: '' }))
+      rejects(() => posix[method]({ projectPath: '/p', ref: '--index' }))
+      rejects(() => posix[method]({ projectPath: '/p', ref: '-q' }))
+      rejects(() => posix[method]({ projectPath: '/p', ref: 'HEAD' }))
+      rejects(() => posix[method]({ projectPath: '/p', ref: 'refs/stash' }))
+      rejects(() => posix[method]({ projectPath: '/p', ref: 'stash@{-1}' }))
+      rejects(() => posix[method]({ projectPath: '/p', ref: 'stash@{01}' }))
+      rejects(() => posix[method]({ projectPath: '/p', ref: 'stash@{0}..HEAD' }))
+      rejects(() => posix[method]({ projectPath: 'relative', ref: 'stash@{0}' }))
+    }
+  })
+
   it('takes what became of a drafted problem report', () => {
     const sent = { kind: 'sent', reportId: 'R-7K2F' }
     expect(

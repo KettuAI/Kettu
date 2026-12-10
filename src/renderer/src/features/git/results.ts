@@ -11,7 +11,18 @@ export type NextStep =
   'pull' | 'push' | 'pushBranchOnly' | 'createPr' | 'openPr' | 'pullAndRetry' | 'showLog'
 
 /** A git write as the failure sentences name it, a key under `failure.operation`. */
-export type OperationName = 'fetch' | 'pull' | 'push' | 'publish' | 'switch' | 'commit' | 'discard'
+export type OperationName =
+  | 'fetch'
+  | 'pull'
+  | 'push'
+  | 'publish'
+  | 'switch'
+  | 'commit'
+  | 'discard'
+  | 'stash'
+  | 'stashApply'
+  | 'stashPop'
+  | 'stashDrop'
 
 export type ResultKey =
   | 'result.fetched'
@@ -31,6 +42,10 @@ export type ResultKey =
   | 'result.committedDetached'
   | 'result.discardedOne'
   | 'result.discarded'
+  | 'result.stashed'
+  | 'result.stashApplied'
+  | 'result.stashPopped'
+  | 'result.stashDropped'
   | 'result.pushRejected'
   | `failure.${FailureKind}`
 
@@ -144,6 +159,14 @@ export function successNote(
       return request.paths.length === 1
         ? note('result.discardedOne', { name: fileName(request.paths[0]!) }, 'success')
         : note('result.discarded', { count: request.paths.length }, 'success')
+    case 'stashPush':
+      return note('result.stashed', {}, 'success')
+    case 'stashApply':
+      return note('result.stashApplied', { ref: request.ref }, 'success')
+    case 'stashPop':
+      return note('result.stashPopped', { ref: request.ref }, 'success')
+    case 'stashDrop':
+      return note('result.stashDropped', { ref: request.ref }, 'success')
   }
 }
 
@@ -157,6 +180,10 @@ export const OPERATION: Record<GitOperationRequest['kind'], OperationName> = {
   switch: 'switch',
   commit: 'commit',
   discard: 'discard',
+  stashPush: 'stash',
+  stashApply: 'stashApply',
+  stashPop: 'stashPop',
+  stashDrop: 'stashDrop',
 }
 
 export function failureNote(request: GitOperationRequest, log: string, busy: boolean): ResultNote {

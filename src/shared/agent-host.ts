@@ -259,6 +259,7 @@ import type {
   RepositorySummary,
   RepositoryVisibility,
   SessionWorktree,
+  StashEntry,
   WorktreeInspection,
 } from './git'
 import type { PortConnectionState } from './port-rpc'
@@ -3269,6 +3270,19 @@ export interface HostContract {
   }
   // Puts the files back as HEAD has them; an untracked or added file is removed.
   'git.discardChanges': { params: { projectPath: string; paths: string[] }; result: GitOperation }
+  // Lists stash entries, newest first (`stash@{0}` first).
+  'git.stashes': { params: { projectPath: string }; result: StashEntry[] }
+  // Saves working tree changes onto the stash stack.
+  'git.stashPush': {
+    params: { projectPath: string; message?: string; includeUntracked?: boolean }
+    result: GitOperation
+  }
+  // Applies a stash entry onto the working tree while keeping it on the stack.
+  'git.stashApply': { params: { projectPath: string; ref: string }; result: GitOperation }
+  // Applies a stash entry and removes it from the stack when it applies cleanly.
+  'git.stashPop': { params: { projectPath: string; ref: string }; result: GitOperation }
+  // Permanently removes a stash entry from the stack.
+  'git.stashDrop': { params: { projectPath: string; ref: string }; result: GitOperation }
   'git.pullRequest': { params: { url: string; fresh?: boolean }; result: PullRequest }
   // A github.com issue URL, which may turn out to be a pull request.
   'git.issue': { params: { url: string; fresh?: boolean }; result: IssueLookup }
@@ -4411,6 +4425,11 @@ export const HOST_METHODS = [
   'git.publishBranch',
   'git.commitChanges',
   'git.discardChanges',
+  'git.stashes',
+  'git.stashPush',
+  'git.stashApply',
+  'git.stashPop',
+  'git.stashDrop',
   'git.pullRequest',
   'git.issue',
   'git.stack',

@@ -356,6 +356,34 @@ export interface GitOperation {
   log: string
 }
 
+/** A single stash entry returned by `git stash list`. */
+export interface StashEntry {
+  /** Zero-based index on the stash stack matching `ref` (`stash@{<index>}`). */
+  index: number
+  /** Canonical stash ref (`stash@{0}`, `stash@{1}`, ...). */
+  ref: string
+  /** Full commit OID of the stash entry. */
+  oid: string
+  /** Branch parsed from git's `On <branch>:` / `WIP on <branch>:` prefix, or null. */
+  branch: string | null
+  /** Human-readable stash summary. */
+  message: string
+  /** Creation time in Unix milliseconds. */
+  createdAt: number
+}
+
+export const MAX_STASH_MESSAGE_LENGTH = 500
+export const MAX_STASH_ENTRIES = 200
+export const STASH_REF_RE = /^stash@\{(?:0|[1-9]\d{0,5})\}$/
+
+/**
+ * Validates a canonical git stash reference (`stash@{0}`, `stash@{1}`, ...),
+ * rejecting leading dashes, arbitrary revisions, ranges, and whitespace.
+ */
+export function isValidStashRef(ref: string): boolean {
+  return STASH_REF_RE.test(ref)
+}
+
 /** A local tag pointing to an unpushed commit that does not yet exist on the target remote. */
 export interface PushTag {
   name: string

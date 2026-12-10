@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   Alert02Icon,
   CancelCircleIcon,
@@ -9,6 +9,7 @@ import {
   GitPullRequestIcon,
   LinkSquare02Icon,
   MagicWand01Icon,
+  Tick02Icon,
   UserCheck01Icon,
 } from '@hugeicons/core-free-icons'
 import type { IconSvgElement } from '@hugeicons/react'
@@ -302,18 +303,49 @@ function PullRequestView({
           <Glyph icon={LinkSquare02Icon} size={14} />
           {t(mr ? 'pr.openOnGitLab' : 'pr.openOnGitHub')}
         </a>
-        <CopyLink url={pr.url} />
+        <CopyLink key={pr.url} url={pr.url} />
       </div>
     </div>
   )
 }
 
 function CopyLink({ url }: { url: string }) {
-  const { t } = useTranslation('git')
+  const { t } = useTranslation(['git', 'common'])
+  const [copied, setCopied] = useState(false)
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (timer.current !== null) clearTimeout(timer.current)
+    }
+  }, [])
+
+  const copy = (): void => {
+    void navigator.clipboard.writeText(url).then(
+      () => {
+        setCopied(true)
+        if (timer.current !== null) clearTimeout(timer.current)
+        timer.current = setTimeout(() => {
+          setCopied(false)
+          timer.current = null
+        }, 1500)
+      },
+      () => {},
+    )
+  }
+
   return (
-    <Button variant="outline" size="sm" onClick={() => void navigator.clipboard.writeText(url)}>
-      <Glyph icon={Copy01Icon} size={14} />
-      {t('pane.pr.copyLink')}
+    <Button variant="outline" size="sm" onClick={copy}>
+      <Glyph
+        icon={copied ? Tick02Icon : Copy01Icon}
+        size={14}
+        className={
+          copied
+            ? 'animate-in text-success animation-duration-(--duration-fast) fade-in zoom-in-75 motion-reduce:animate-none'
+            : undefined
+        }
+      />
+      {copied ? t('common:actions.copied') : t('pane.pr.copyLink')}
     </Button>
   )
 }
