@@ -9,6 +9,9 @@ contact_links:
   - name: HarmonyOS NEXT app · 鸿蒙应用
     url: https://github.com/KettuAI/harmonyos/issues/new/choose
     about: Report a bug or request a feature for the HarmonyOS NEXT app in KettuAI/harmonyos. · 鸿蒙端问题反馈与功能建议，请前往 KettuAI/harmonyos 提交。
+  - name: Community & WeChat group · 社区与微信交流群
+    url: https://www.kettu.sh/community/
+    about: Ask questions, share tips, or get the latest WeChat group QR code, Discord, and Telegram links. · 日常提问、经验交流，或获取最新微信交流群二维码、Discord 与 Telegram 入口。
   - name: Security problem · 安全问题
     url: https://github.com/KettuAI/Kettu/security/advisories/new
     about: Report it privately, never in a public issue. · 请私下报告，不要公开提。
