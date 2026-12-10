@@ -10,6 +10,7 @@ import { WORKTREE_ICON } from '@renderer/features/session/worktree/worktree-icon
 import { NO_PROJECT_ICON } from '@renderer/features/shell/no-project-icon'
 import { PaneIcon } from '@renderer/features/shell/panel-button'
 import { ProjectMark } from '@renderer/features/shell/project-icon'
+import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { useTokenUnit } from '@renderer/hooks/use-token-unit'
 import { basename, exactCount, tokens } from '@renderer/lib/format'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
@@ -170,12 +171,19 @@ export function ProjectCard({
 
     measure()
     if (typeof ResizeObserver === 'undefined') return
-    const observer = new ResizeObserver(measure)
+    const resizeDefer = createShellResizeDeferrer(row1, measure)
+    const observer = new ResizeObserver(() => {
+      if (resizeDefer.defer()) return
+      measure()
+    })
     observer.observe(row1)
     observer.observe(nameTrack)
     observer.observe(tags)
     observer.observe(end)
-    return () => observer.disconnect()
+    return () => {
+      resizeDefer.dispose()
+      observer.disconnect()
+    }
   }, [projectName, scopeText, branch, ctx?.percent, ctxPending])
 
   const nameStyle =

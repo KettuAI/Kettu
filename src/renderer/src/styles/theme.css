@@ -413,6 +413,8 @@
   --top-bar: 52px;
   /* The desk around the sheets: from the window's edges and between two sheets. */
   --sheet-gap: 8px;
+  /* Interactive pointer hit strip centered on the outer right-panel divider; visible line stays 1px. */
+  --panel-resizer-hit: 14px;
   /* Windows and Linux: the band across the window's top, where the window controls sit;
      main's title bar overlay has the same height. */
   --title-bar: 40px;
