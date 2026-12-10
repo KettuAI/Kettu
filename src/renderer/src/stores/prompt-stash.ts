@@ -11,6 +11,15 @@ import {
   type BrowserElementAnnotation,
 } from '@shared/browser'
 import { PLUGIN_REF_LIMITS, type PluginMentionRef } from '@shared/plugin-refs'
+import {
+  MAX_STASH_BYTES,
+  MAX_STASHED_PROMPTS,
+  PROMPT_STASH_PANEL_SHORTCUT,
+  PROMPT_STASH_SHORTCUT,
+  PROMPT_STASH_STORAGE_KEY,
+  selectActivePromptStashTarget,
+  type RegisteredPromptStashTarget,
+} from '@shared/prompt-stash'
 import { readJson, removeKey, writeRaw } from '@renderer/lib/storage'
 import {
   hasMessage,
@@ -28,17 +37,13 @@ import {
 } from '@renderer/features/session/composer/draft-quotes'
 import { normalizeLineBreaks } from '@renderer/features/session/composer/editor-selection'
 
-/** 本地持久化存储键（Desktop 与 Web 共用）。 */
-export const PROMPT_STASH_STORAGE_KEY = 'kettu.prompt-stash.v1'
-
-/** 无冲突暂存快捷键（避开 Swarm 的 Alt+S 与浏览器/编辑器保存快捷键 Mod+S）。 */
-export const PROMPT_STASH_SHORTCUT = 'Alt+Shift+S'
-
-/** 暂存草稿箱最多保留的条目数，超出时自动淘汰最旧条目。 */
-export const MAX_STASHED_PROMPTS = 50
-
-/** 本地存储体积上限（UTF-16 字节估算），避免挤占 localStorage 配额。 */
-export const MAX_STASH_BYTES = 2 * 1024 * 1024
+export {
+  MAX_STASH_BYTES,
+  MAX_STASHED_PROMPTS,
+  PROMPT_STASH_PANEL_SHORTCUT,
+  PROMPT_STASH_SHORTCUT,
+  PROMPT_STASH_STORAGE_KEY,
+}
 
 /** 单条已暂存提示词的完整快照。 */
 export interface StashedPrompt {
@@ -67,9 +72,22 @@ interface PersistedPromptStash {
   items: StashedPrompt[]
 }
 
+/** 当前聚焦输入框暴露给右侧悬浮抽屉的实时操作句柄。 */
+export interface ActivePromptStashTarget {
+  key: string
+  canStash: boolean
+  disabled: boolean
+  stashCurrent: () => boolean
+  restoreEntry: (id: string) => void
+}
+
 interface PromptStashStore {
   /** 按暂存时间倒序排列（最新在最前）。 */
   items: readonly StashedPrompt[]
+  /** 右侧悬浮 Prompt Stash 抽屉展开状态。 */
+  drawerOpen: boolean
+  /** 当前聚焦输入框的桥接控制句柄；无活跃可编辑输入框时为 null。 */
+  activeTarget: ActivePromptStashTarget | null
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -266,13 +284,18 @@ export function partitionAttachmentsForHost(
   return { compatible, otherHost }
 }
 
-/** 生成列表项的紧凑预览文本，将内联引用 token 展开为可读摘录。 */
+/** 生成列表项的紧凑预览文本，将内联引用 token 展开为可读摘录（单行折叠空白）。 */
 export function formatStashedPromptPreview(entry: Pick<StashedPrompt, 'text' | 'quotes'>): string {
+  return formatStashedPromptFullText(entry).replace(/\s+/g, ' ').trim()
+}
+
+/** 生成保留换行的完整可读预览文本，将内联引用 token 展开为可读摘录。 */
+export function formatStashedPromptFullText(entry: Pick<StashedPrompt, 'text' | 'quotes'>): string {
   const raw = entry.text
   if (!raw.trim()) return ''
   const byId = new Map(entry.quotes.map((quote) => [quote.id, quote]))
   const tokens = findQuoteTokens(raw, (id) => byId.get(id) ?? null)
-  if (tokens.length === 0) return raw.replace(/\s+/g, ' ').trim()
+  if (tokens.length === 0) return raw
   const parts: string[] = []
   let cursor = 0
   for (const token of tokens) {
@@ -281,7 +304,7 @@ export function formatStashedPromptPreview(entry: Pick<StashedPrompt, 'text' | '
     cursor = token.to
   }
   parts.push(raw.slice(cursor))
-  return parts.join('').replace(/\s+/g, ' ').trim()
+  return parts.join('')
 }
 
 /** 统计暂存提示词中包含的 `@` 提及数量（文件/上下文/Bot 与插件引用合并去重）。 */
@@ -329,9 +352,62 @@ function persistItems(items: readonly StashedPrompt[]): {
   return { kept, evicted, persisted: false }
 }
 
+const registeredTargets = new Map<string, RegisteredPromptStashTarget<ActivePromptStashTarget>>()
+let targetOrderSeq = 0
+
+function syncActiveTarget(): void {
+  const next = selectActivePromptStashTarget([...registeredTargets.values()])
+  const prev = usePromptStashStore.getState().activeTarget
+  if (
+    prev === next ||
+    (prev !== null &&
+      next !== null &&
+      prev.key === next.key &&
+      prev.canStash === next.canStash &&
+      prev.disabled === next.disabled &&
+      prev.stashCurrent === next.stashCurrent &&
+      prev.restoreEntry === next.restoreEntry)
+  ) {
+    return
+  }
+  usePromptStashStore.setState({ activeTarget: next })
+}
+
 export const usePromptStashStore = create<PromptStashStore>()(() => ({
   items: loadFromStorage(),
+  drawerOpen: false,
+  activeTarget: null,
 }))
+
+/** 读取右侧悬浮 Prompt Stash 抽屉当前是否展开。 */
+export function isPromptStashDrawerOpen(): boolean {
+  return usePromptStashStore.getState().drawerOpen
+}
+
+/** 显式展开或收起右侧悬浮 Prompt Stash 抽屉。 */
+export function setPromptStashDrawerOpen(open: boolean): void {
+  if (usePromptStashStore.getState().drawerOpen === open) return
+  usePromptStashStore.setState({ drawerOpen: open })
+}
+
+/** 切换右侧悬浮 Prompt Stash 抽屉的展开状态。 */
+export function togglePromptStashDrawer(): void {
+  usePromptStashStore.setState((state) => ({ drawerOpen: !state.drawerOpen }))
+}
+
+/** 注册或更新当前挂载的 Composer 暂存桥接句柄（仅聚焦态成为活跃插入目标）。 */
+export function registerPromptStashTarget(target: ActivePromptStashTarget, focused: boolean): void {
+  const existing = registeredTargets.get(target.key)
+  const order = !existing || (!existing.focused && focused) ? ++targetOrderSeq : existing.order
+  registeredTargets.set(target.key, { target, focused, order })
+  syncActiveTarget()
+}
+
+/** 注销卸载的 Composer 暂存桥接句柄。 */
+export function unregisterPromptStashTarget(key: string): void {
+  if (!registeredTargets.delete(key)) return
+  syncActiveTarget()
+}
 
 /** 读取当前全部暂存条目（按时间倒序）。 */
 export function stashedPrompts(): readonly StashedPrompt[] {
@@ -458,6 +534,59 @@ export function removeStashedPrompt(id: string): RemoveStashResult {
   const { kept, persisted } = persistItems(remaining)
   usePromptStashStore.setState({ items: kept })
   return { removed, persisted }
+}
+
+/** 在抽屉中直接创建一条纯文本暂存提示词并置顶持久化。 */
+export function createStashedPrompt(text: string, now = Date.now()): StashPromptResult {
+  return stashPrompt(
+    {
+      text,
+      attachments: [],
+      mentions: [],
+      quotes: [],
+      artifacts: [],
+      browserAnnotations: [],
+    },
+    now,
+  )
+}
+
+export interface UpdateStashResult {
+  entry: StashedPrompt | null
+  evicted: StashedPrompt[]
+  persisted: boolean
+}
+
+/** 原地更新指定 ID 暂存提示词的文本内容（保留既有附件/产物/元素引用与列表顺序）。 */
+export function updateStashedPrompt(id: string, nextText: string): UpdateStashResult {
+  const current = usePromptStashStore.getState().items
+  const index = current.findIndex((item) => item.id === id)
+  if (index === -1) return { entry: null, evicted: [], persisted: true }
+  const target = current[index]!
+  const text = normalizeLineBreaks(nextText)
+  const mentions = dedupeMentions(target.mentions, text)
+  const quotes = referencedDraftQuotes(text, target.quotes)
+  if (
+    !hasStashableContent({
+      text,
+      attachments: target.attachments,
+      artifacts: target.artifacts,
+      browserAnnotations: target.browserAnnotations,
+    })
+  ) {
+    return { entry: null, evicted: [], persisted: true }
+  }
+  const updated: StashedPrompt = {
+    ...target,
+    text,
+    mentions,
+    quotes,
+  }
+  const nextItems = [...current]
+  nextItems[index] = updated
+  const { kept, evicted, persisted } = persistItems(nextItems)
+  usePromptStashStore.setState({ items: kept })
+  return { entry: updated, evicted, persisted }
 }
 
 /** 清空全部暂存条目，返回被删条目列表以便清理孤儿附件。 */

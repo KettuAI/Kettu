@@ -141,7 +141,6 @@ import { useAddMenu } from './composer/add-menu'
 import { StartStyles, TrayStyles } from './composer/affect-styles'
 import { COMPOSER_EDITOR_SIZE } from './composer/box-height'
 import { PromptBox, type SlashNote } from './composer/prompt-box'
-import { PromptStashControls } from './composer/prompt-stash'
 import { usePromptStash } from './composer/use-prompt-stash'
 import { useBlockedEnter } from './composer/use-blocked-enter'
 import { useSlashCommands } from './composer/use-slash-commands'
@@ -1254,7 +1253,6 @@ function DraftComposer({
           addDisabled={add.disabled}
           addRequest={box.addRequest}
           {...modeControl}
-          extra={<PromptStashControls stash={stash} />}
           models={[]}
           modelSlot={
             !hasModelMenu || !agentId ? (

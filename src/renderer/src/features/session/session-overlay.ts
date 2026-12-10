@@ -1,7 +1,7 @@
 import { useViewStore } from '@renderer/stores/view'
 
 const SHELL_OVERLAY_SELECTOR =
-  '.ui-as-app[data-drawer], .ui-as-app[data-overlay], .ui-as-app[data-overlay-closing], .ui-as-guide[data-open], [data-side-panel][data-maximized]'
+  '.ui-as-app[data-drawer], .ui-as-app[data-overlay], .ui-as-app[data-overlay-closing], .ui-as-guide[data-open], [data-side-panel][data-maximized], [data-prompt-stash-drawer="open"]'
 
 const ARIA_OVERLAY_SELECTOR =
   '[role="menu"], [role="dialog"]:not(.ui-prc__card), [role="alertdialog"], [role="listbox"]'

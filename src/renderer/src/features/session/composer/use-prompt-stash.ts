@@ -1,8 +1,8 @@
 // 输入框提示词暂存与草稿箱（Prompt Stash）交互 Hook：
-// 绑定当前 Composer 的暂存、一键恢复（含非空自动互换，绝不自动发送）、单条删除、清空
-// 以及 `Alt+Shift+S` 快捷键事件。
+// 绑定当前 Composer 的暂存、一键恢复（含非空自动互换，绝不自动发送）、单条删除、清空、
+// 活跃输入框桥接注册（供右侧悬浮抽屉调用）以及 `Alt+Shift+S` 快速暂存事件。
 
-import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
+import { useCallback, useEffect, useEffectEvent, useId, useRef } from 'react'
 import { Archive02Icon, ArrowTurnBackwardIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { onAppEvent } from '@renderer/app/events'
@@ -14,12 +14,15 @@ import {
   hasStashableContent,
   partitionAttachmentsForHost,
   PROMPT_STASH_STORAGE_KEY,
+  registerPromptStashTarget,
   reloadStashedPrompts,
   removeStashedPrompt,
-  stashedPrompts,
+  setPromptStashDrawerOpen,
   stashPrompt,
   swapStashedPrompt,
   takeStashedPrompt,
+  togglePromptStashDrawer,
+  unregisterPromptStashTarget,
   usePromptStashStore,
   type StashedPrompt,
   type StashedPromptInput,
@@ -36,6 +39,21 @@ import { flushDraft, hasMessage } from './drafts'
 import { draftMentions, setDraftMentions } from './plugin-mentions'
 import { useBoxText, type PromptBoxState } from './use-prompt-box'
 
+/** 单条删除指定暂存条目并清理不再被引用的宿主机附件。 */
+export function removeStashedPromptEntry(id: string): void {
+  const { removed } = removeStashedPrompt(id)
+  if (!removed) return
+  releaseUnusedSavedAttachments(removed.attachments)
+}
+
+/** 清空全部暂存条目并清理不再被引用的宿主机附件。 */
+export function clearAllStashedPromptEntries(): void {
+  const { removed } = clearStashedPrompts()
+  if (removed.length > 0) {
+    releaseUnusedSavedAttachments(removed.flatMap((item) => item.attachments))
+  }
+}
+
 export interface PromptStashController {
   items: readonly StashedPrompt[]
   canStash: boolean
@@ -48,7 +66,7 @@ export interface PromptStashController {
   clearAll: () => void
 }
 
-/** 绑定当前 Composer 的暂存、恢复、删除逻辑以及 `Alt+Shift+S` 全局快捷键事件。 */
+/** 绑定当前 Composer 的暂存、恢复、删除逻辑、活跃桥接句柄以及 `Alt+Shift+S` 快速暂存事件。 */
 export function usePromptStash({
   box,
   hostId,
@@ -59,8 +77,9 @@ export function usePromptStash({
   disabled?: boolean
 }): PromptStashController {
   const { t } = useTranslation('composer')
+  const targetKey = useId()
   const items = usePromptStashStore((s) => s.items)
-  const [open, setOpen] = useState(false)
+  const open = usePromptStashStore((s) => s.drawerOpen)
   const effectiveDisabled = disabled || box.disabled
   const canStash = useBoxText(box, (text) =>
     hasMessage(text, box.attachments, box.artifacts, box.browserAnnotations),
@@ -151,7 +170,7 @@ export function usePromptStash({
       box.update(restored.text, restored.text.length)
       box.setError(null)
       flushDraft(box.draft)
-      setOpen(false)
+      setPromptStashDrawerOpen(false)
       requestAnimationFrame(() => box.focus())
 
       if (otherHost.length > 0) {
@@ -184,7 +203,6 @@ export function usePromptStash({
     if (evicted.length > 0) {
       releaseUnusedSavedAttachments(evicted.flatMap((item) => item.attachments))
     }
-    setOpen(false)
     requestAnimationFrame(() => box.focus())
 
     const entryId = entry.id
@@ -200,19 +218,35 @@ export function usePromptStash({
     return true
   }, [box, effectiveDisabled, readCurrentSnapshot, t])
 
+  const stashCurrentRef = useRef(stashCurrent)
+  useEffect(() => {
+    stashCurrentRef.current = stashCurrent
+  }, [stashCurrent])
+
+  const stableStashCurrent = useCallback(() => stashCurrentRef.current(), [])
+  const stableRestoreEntry = useCallback((id: string) => restoreRef.current(id), [])
+
+  useEffect(() => {
+    registerPromptStashTarget(
+      {
+        key: targetKey,
+        canStash,
+        disabled: effectiveDisabled,
+        stashCurrent: stableStashCurrent,
+        restoreEntry: stableRestoreEntry,
+      },
+      paneFocused,
+    )
+  }, [targetKey, canStash, effectiveDisabled, paneFocused, stableStashCurrent, stableRestoreEntry])
+
+  useEffect(() => () => unregisterPromptStashTarget(targetKey), [targetKey])
+
   const removeEntry = useCallback((id: string) => {
-    const { removed } = removeStashedPrompt(id)
-    if (!removed) return
-    releaseUnusedSavedAttachments(removed.attachments)
-    if (stashedPrompts().length === 0) setOpen(false)
+    removeStashedPromptEntry(id)
   }, [])
 
   const clearAll = useCallback(() => {
-    const { removed } = clearStashedPrompts()
-    if (removed.length > 0) {
-      releaseUnusedSavedAttachments(removed.flatMap((item) => item.attachments))
-    }
-    setOpen(false)
+    clearAllStashedPromptEntries()
   }, [])
 
   const onShortcut = useEffectEvent(() => {
@@ -228,9 +262,7 @@ export function usePromptStash({
       stashCurrent()
       return
     }
-    if (stashedPrompts().length > 0) {
-      setOpen((prev) => !prev)
-    }
+    togglePromptStashDrawer()
   })
 
   useEffect(
@@ -245,8 +277,8 @@ export function usePromptStash({
     items,
     canStash,
     disabled: effectiveDisabled,
-    open: open && items.length > 0,
-    setOpen,
+    open,
+    setOpen: setPromptStashDrawerOpen,
     stashCurrent,
     restoreEntry,
     removeEntry,

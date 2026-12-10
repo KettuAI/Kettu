@@ -57,6 +57,7 @@
     "focusComposer": "聚焦输入框",
     "addFiles": "添加文件或照片",
     "addMenu": "打开 + 菜单",
+    "togglePromptStash": "打开或收起暂存提示词",
     "stashPrompt": "暂存当前提示词",
     "toggleTerminal": "显示或隐藏终端",
     "newTerminal": "新建终端",
