@@ -2382,9 +2382,11 @@
 }
 .kbp-chip {
   display: inline-flex;
+  flex: 0 1 auto;
   align-items: center;
   gap: 4px;
-  max-width: 140px;
+  min-width: 0;
+  max-width: min(100%, 280px);
   height: 20px;
   padding: 0 6px;
   overflow: hidden;
@@ -2394,11 +2396,17 @@
   font-size: 11px;
   color: var(--text-secondary);
   white-space: nowrap;
-  text-overflow: ellipsis;
+  transition: background-color var(--duration-fast) ease;
 }
 .kbp-chip svg {
   flex: none;
   color: var(--text-tertiary);
+}
+.kbp-chip__text {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 .kbp-pill {
   display: inline-flex;
@@ -3207,7 +3215,7 @@
   overflow-wrap: anywhere;
 }
 .kbp-fact-row .kbp-chip {
-  max-width: 210px;
+  max-width: 100%;
 }
 .kbp-td__sec {
   margin: 12px 0 7px;
@@ -5447,7 +5455,9 @@
   transition: background-color var(--duration-fast) ease;
 }
 .kbp-it[data-clickable]:hover .kbp-it__tile,
-.kbp-it--btn:hover .kbp-it__tile {
+.kbp-it--btn:hover .kbp-it__tile,
+.kbp-it[data-clickable]:hover .kbp-chip,
+.kbp-it--btn:hover .kbp-chip {
   background: var(--bg-app);
 }
 .kbp-it__tile[data-tone='done'] {
@@ -5489,6 +5499,7 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 5px;
+  min-width: 0;
   font-size: 12px;
   line-height: 17px;
   color: var(--text-tertiary);
