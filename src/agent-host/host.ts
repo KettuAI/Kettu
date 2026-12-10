@@ -7897,12 +7897,12 @@ export class AgentHost {
             `Git service did not stop cleanly: ${(error as Error).message}`,
           )
         }),
+        this.autofix.dispose(),
+        this.computer?.shutdown(),
       ])
-      await this.autofix.dispose()
       await Promise.all([
         this.artifactService.stop(),
         this.htmlPreviews.stop(),
-        this.computer?.shutdown(),
         this.providerLibrary.flush(),
         this.projects.flush(),
         this.projects.dispose(),
