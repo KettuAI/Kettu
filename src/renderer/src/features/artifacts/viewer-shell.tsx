@@ -105,6 +105,9 @@ export function ArtifactShell({
   const [width, setWidth] = useState(0)
   const [bottomH, setBottomH] = useState(0)
   const [targets, setTargets] = useState<Record<Slot, HTMLElement | null>>(NO_SHELL.targets)
+  const [cards, setCards] = useState<{ left: HTMLElement | null; right: HTMLElement | null }>(
+    NO_SHELL.cards,
+  )
   const tier = tierOf(width || (where === 'panel' ? 560 : 1280))
   const narrow = tier === 'narrow'
 
@@ -178,6 +181,10 @@ export function ArtifactShell({
 
   const setTarget = (slot: Slot, el: HTMLElement | null) =>
     setTargets((was) => (was[slot] === el ? was : { ...was, [slot]: el }))
+  const setCard = (side: 'left' | 'right', el: HTMLElement | null) =>
+    setCards((was) => (was[side] === el ? was : { ...was, [side]: el }))
+  const leftCardEl = useCallback((el: HTMLDivElement | null) => setCard('left', el), [])
+  const rightCardEl = useCallback((el: HTMLDivElement | null) => setCard('right', el), [])
   const leftTarget = useCallback((el: HTMLElement | null) => setTarget('left', el), [])
   const leftHeadTarget = useCallback((el: HTMLElement | null) => setTarget('leftHead', el), [])
   const rightTarget = useCallback((el: HTMLElement | null) => setTarget('right', el), [])
@@ -198,6 +205,8 @@ export function ArtifactShell({
   }, [])
   const tight = width > 0 && width < TIGHT_PX
   const labelled = (width || 1280) >= LABELLED_PX
+  const activeLeftCard = leftShown ? cards.left : null
+  const activeRightCard = rightShown && !narrow ? cards.right : null
   const value = useMemo<ShellValue>(
     () => ({
       where,
@@ -205,6 +214,8 @@ export function ArtifactShell({
       tight,
       labelled,
       insets: { left: insetLeft, right: insetRight },
+      chrome: { left: chromeLeft, right: chromeRight },
+      cards: { left: activeLeftCard, right: activeRightCard },
       targets,
       leftCard: hasLeft ? { shown: leftShown, popped: leftPops, setShown: setLeft } : null,
     }),
@@ -215,6 +226,10 @@ export function ArtifactShell({
       labelled,
       insetLeft,
       insetRight,
+      chromeLeft,
+      chromeRight,
+      activeLeftCard,
+      activeRightCard,
       targets,
       leftShown,
       leftPops,
@@ -302,6 +317,7 @@ export function ArtifactShell({
             {leftShown && left && (
               <motion.div
                 key="left"
+                ref={leftCardEl}
                 className="avs-card"
                 data-side="left"
                 data-pop={leftPops || undefined}
@@ -328,7 +344,7 @@ export function ArtifactShell({
             {right && (
               <motion.div
                 key={narrow ? 'bottom' : 'right'}
-                ref={narrow ? measureBottom : undefined}
+                ref={narrow ? measureBottom : rightCardEl}
                 className="avs-card"
                 data-side={narrow ? 'bottom' : 'right'}
                 {...slide(narrow ? 'bottom' : 'right')}
