@@ -2415,6 +2415,7 @@ export class AgentHost {
             targetHostName: req.targetHostName,
             projectName: req.projectName,
             branch: req.branch,
+            worktree: req.worktree,
             error: req.error,
             waitsFor: req.waitsFor ?? null,
           }

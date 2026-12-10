@@ -4065,6 +4065,157 @@ describe('get_session and send_message failure reason surfacing (#4623)', () => 
     })
     expect(conflictRes.isError).toBe(true)
     expect(text(conflictRes)).toContain('worktree: false')
+
+    // 4. Bot 主对话组合 repositories 与 worktree: false 同样被拦截，不会派发。
+    botDispatchCalls.length = 0
+    const botConflictRes = await tools.call(
+      { sessionId: 'bot-main', project: '/bot' },
+      'start_session',
+      {
+        prompt: 'Bad bot',
+        project: '/work/Projects',
+        worktree: false,
+        repositories: ['kettu'],
+      },
+    )
+    expect(botConflictRes.isError).toBe(true)
+    expect(botConflictRes.structuredContent).toMatchObject({ code: 'invalid' })
+    expect(text(botConflictRes)).toContain('worktree: false')
+    expect(botDispatchCalls).toHaveLength(0)
+  })
+
+  it('Bot start_session 显式传 worktree: false 命中写权限强制隔离时返回明确说明与 worktree_forced 标记 (#4942)', async () => {
+    const botMain: ToolSession = {
+      ...session('bot-main', null),
+      origin: 'bot_main',
+    }
+    const schemaValidator = new AjvJsonSchemaValidator()
+    const startSchema = SESSION_TOOLS.find((t) => t.name === 'start_session')?.outputSchema
+    const validateStart = schemaValidator.getValidator(startSchema as Record<string, unknown>)
+
+    let nextOutcome = {
+      status: 'running',
+      requestId: 'req-wt-1',
+      sessionId: 'work-wt-1' as string | null,
+      targetHostName: 'This PC',
+      projectName: 'agent',
+      branch: 'kettu/fix-skills' as string | null,
+      worktree: true,
+      error: null as string | null,
+    }
+
+    const tools = new SessionTools({
+      info: (id: string) => (id === 'bot-main' ? botMain : null),
+      agents: () => [
+        {
+          id: 'antigravity',
+          name: 'Antigravity',
+          harnessId: 'antigravity',
+          harnessName: 'Antigravity',
+          state: 'ready',
+          signIn: 'signed-in',
+        } as unknown as AgentStatus,
+      ],
+      started: () => [],
+      limits: () => ({ working: 3, reports: 10 }),
+      carried: () => ({}),
+      agentOptions: () => null,
+      readOptions: async () => {},
+      mode: async () => null,
+      choices: async () => ({ model: null, effort: null }),
+      held: () => false,
+      starterRank: () => 4,
+      inheritanceScope: () => 'same-scope',
+      offersFullAccess: () => true,
+      startMode: () => undefined,
+      botIdOfSession: (id: string) => (id === 'bot-main' ? 'b1' : null),
+      botDispatch: async () => nextOutcome,
+      dispatcher: {
+        listTargets: async () => [
+          {
+            hostId: null,
+            name: 'This PC',
+            platform: 'win32',
+            online: true,
+            projects: [{ path: 'C:\\work\\agent', name: 'agent' }],
+            agents: [],
+          },
+        ],
+        resolveProject: () => ({ path: 'C:\\work\\agent', name: 'agent' }),
+        remoteStartedCandidates: () => [],
+      } as unknown as SessionDispatcher,
+    } as unknown as SessionToolsDeps)
+
+    const botCaller: Caller = { sessionId: 'bot-main', project: 'C:\\bot' }
+
+    // 1. 写权限工作会话已进入 git worktree 时，显式 worktree: false 必须返回清晰说明与 worktree_forced: true。
+    const forcedRes = await tools.call(botCaller, 'start_session', {
+      prompt: 'Check project skills',
+      project: 'agent',
+      worktree: false,
+    })
+    expect(forcedRes.isError).toBeUndefined()
+    expect(text(forcedRes)).toContain('worktree: false was overridden')
+    expect(text(forcedRes)).toContain('kettu/fix-skills')
+    expect(text(forcedRes)).toContain('read-only grant')
+    expect(forcedRes.structuredContent).toMatchObject({ worktree_forced: true })
+    expect(validateStart(forcedRes.structuredContent).valid).toBe(true)
+
+    // 2. 离线等待或排队中的写权限工作会话（branch 尚为 null 但 worktree: true）同样返回说明。
+    nextOutcome = {
+      ...nextOutcome,
+      requestId: 'req-wt-2',
+      sessionId: null,
+      status: 'waiting_host',
+      branch: null,
+      worktree: true,
+    }
+    const pendingRes = await tools.call(botCaller, 'start_session', {
+      prompt: 'Offline task',
+      project: 'agent',
+      worktree: false,
+    })
+    expect(pendingRes.isError).toBeUndefined()
+    expect(text(pendingRes)).toContain('worktree: false was overridden')
+    expect(pendingRes.structuredContent).toMatchObject({ worktree_forced: true })
+    expect(validateStart(pendingRes.structuredContent).valid).toBe(true)
+
+    // 3. 实际未隔离（只读授权、额外目录或无 Git 仓普通目录：running 且 branch 为 null）时不误报覆盖。
+    nextOutcome = {
+      ...nextOutcome,
+      requestId: 'req-wt-3',
+      sessionId: 'work-wt-3',
+      status: 'running',
+      branch: null,
+      worktree: false,
+    }
+    const inPlaceRes = await tools.call(botCaller, 'start_session', {
+      prompt: 'Read-only inspect',
+      project: 'agent',
+      worktree: false,
+    })
+    expect(inPlaceRes.isError).toBeUndefined()
+    expect(text(inPlaceRes)).not.toContain('worktree: false was overridden')
+    expect(inPlaceRes.structuredContent).not.toHaveProperty('worktree_forced')
+    expect(validateStart(inPlaceRes.structuredContent).valid).toBe(true)
+
+    // 4. 调用方未显式传 worktree: false 时不附加覆盖提示。
+    nextOutcome = {
+      ...nextOutcome,
+      requestId: 'req-wt-4',
+      sessionId: 'work-wt-4',
+      status: 'running',
+      branch: 'kettu/default-wt',
+      worktree: true,
+    }
+    const omittedRes = await tools.call(botCaller, 'start_session', {
+      prompt: 'Regular Bot task',
+      project: 'agent',
+    })
+    expect(omittedRes.isError).toBeUndefined()
+    expect(text(omittedRes)).not.toContain('worktree: false was overridden')
+    expect(omittedRes.structuredContent).not.toHaveProperty('worktree_forced')
+    expect(validateStart(omittedRes.structuredContent).valid).toBe(true)
   })
 })
 
