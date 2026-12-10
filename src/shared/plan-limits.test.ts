@@ -7,6 +7,7 @@ import {
   limitsForModel,
   modelOptionForValue,
   shortLimitScope,
+  shownPercent,
   summarizeAgentPlanLimits,
   type PlanPoolTextCatalog,
 } from './plan-limits'
@@ -422,5 +423,14 @@ describe('per-model session limit isolation on Antigravity', () => {
       reached: true,
       limit: { window: 'seven_day_claude_and_gpt_models' },
     })
+  })
+})
+
+describe('shownPercent', () => {
+  it('returns used or remaining percentage and floors remaining at 0', () => {
+    expect(shownPercent(92, 'used')).toBe(92)
+    expect(shownPercent(92, 'left')).toBe(8)
+    expect(shownPercent(100, 'left')).toBe(0)
+    expect(shownPercent(105, 'left')).toBe(0)
   })
 })

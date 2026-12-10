@@ -49,6 +49,7 @@ const {
   isValidBrowserSessionId,
   mayUse,
   notificationSoundPresetArg,
+  openSessionBrowserLink,
   registerTrayIpc,
   whenSettled,
 } = await import('./ipc')
@@ -441,5 +442,81 @@ describe('isValidBrowserSessionId', () => {
     for (const bad of ['', null, undefined, 123, 'new-session:/bad\0path', 's\0id']) {
       expect(isValidBrowserSessionId(bad)).toBe(false)
     }
+  })
+})
+
+describe('openSessionBrowserLink', () => {
+  it('routes built-in, connected external, offline external fallback, read-only, and invalid URLs (#4976)', async () => {
+    const builtinOpen = vi.fn()
+    const externalOpen = vi.fn(async () => true)
+    const systemOpen = vi.fn(async () => {})
+
+    // Built-in engine delegates to BrowserViews.openLink.
+    await expect(
+      openSessionBrowserLink('s1', 'https://example.com/a', {
+        browserViews: { isReadOnly: () => false, openLink: builtinOpen },
+        externalBrowser: { engineOf: () => 'builtin', openLink: externalOpen },
+        openExternal: systemOpen,
+      }),
+    ).resolves.toBe('builtin')
+    expect(builtinOpen).toHaveBeenCalledWith('s1', 'https://example.com/a')
+    expect(externalOpen).not.toHaveBeenCalled()
+    expect(systemOpen).not.toHaveBeenCalled()
+
+    builtinOpen.mockClear()
+
+    // Connected Desktop extension or Chrome direct opens in the external browser.
+    await expect(
+      openSessionBrowserLink('s2', 'https://example.com/b', {
+        browserViews: { isReadOnly: () => false, openLink: builtinOpen },
+        externalBrowser: { engineOf: () => 'extension', openLink: externalOpen },
+        openExternal: systemOpen,
+      }),
+    ).resolves.toBe('external')
+    expect(externalOpen).toHaveBeenCalledWith('s2', 'https://example.com/b')
+    expect(builtinOpen).not.toHaveBeenCalled()
+    expect(systemOpen).not.toHaveBeenCalled()
+
+    externalOpen.mockReset().mockResolvedValue(false)
+
+    // Offline external browser cleanly falls back to the system browser instead of a hidden built-in view.
+    await expect(
+      openSessionBrowserLink('s3', 'http://localhost:5173', {
+        browserViews: { isReadOnly: () => false, openLink: builtinOpen },
+        externalBrowser: { engineOf: () => 'autoconnect', openLink: externalOpen },
+        openExternal: systemOpen,
+      }),
+    ).resolves.toBe('system')
+    expect(externalOpen).toHaveBeenCalledWith('s3', 'http://localhost:5173/')
+    expect(systemOpen).toHaveBeenCalledWith('http://localhost:5173/')
+    expect(builtinOpen).not.toHaveBeenCalled()
+
+    externalOpen.mockClear()
+    systemOpen.mockClear()
+
+    // Read-only Bot work sessions ignore browser:open-link without touching built-in or external drivers.
+    await expect(
+      openSessionBrowserLink('bot-ro', 'https://example.com', {
+        browserViews: { isReadOnly: () => true, openLink: builtinOpen },
+        externalBrowser: { engineOf: () => 'extension', openLink: externalOpen },
+        openExternal: systemOpen,
+      }),
+    ).resolves.toBe('ignored')
+    expect(builtinOpen).not.toHaveBeenCalled()
+    expect(externalOpen).not.toHaveBeenCalled()
+    expect(systemOpen).not.toHaveBeenCalled()
+
+    // Non-http(s) URLs are rejected before touching any driver or shell.openExternal.
+    for (const bad of ['javascript:alert(1)', 'file:///etc/passwd', 'chrome://settings']) {
+      await expect(
+        openSessionBrowserLink('s4', bad, {
+          browserViews: { isReadOnly: () => false, openLink: builtinOpen },
+          externalBrowser: { engineOf: () => 'extension', openLink: externalOpen },
+          openExternal: systemOpen,
+        }),
+      ).rejects.toThrow(/http or https/)
+    }
+    expect(externalOpen).not.toHaveBeenCalled()
+    expect(systemOpen).not.toHaveBeenCalled()
   })
 })

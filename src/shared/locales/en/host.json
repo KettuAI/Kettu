@@ -30,7 +30,10 @@
       "queueFull": "At most {{max}} side questions can be queued at once",
       "pickAgent": "{{agent}} cannot answer side questions; pick an agent to answer them",
       "cannotAnswer": "{{agent}} cannot answer side questions for another session",
-      "noAnswer": "{{agent}} gave no answer to this question"
+      "noAnswer": "{{agent}} gave no answer to this question",
+      "noImages": "{{agent}} does not support image attachments in side chat",
+      "imageGone": "An attached image is no longer available",
+      "invalidImage": "Unsupported or invalid image attachment"
     },
     "delegate": {
       "notUserSession": "Only a user session can delegate tasks to another agent",
@@ -89,6 +92,7 @@
     "botWork": {
       "readOnly": "This work session belongs to a Bot and is read-only. Tell the Bot or copy it as your own session to take over.",
       "archiveRunning": "Stop this Bot work session before archiving it.",
+      "deleteRunning": "Stop this Bot work session before deleting it.",
       "permissionInBot": "Respond to this request in the Bot's chat.",
       "notBotWork": "This is not a Bot work session",
       "autoEscalated": "This work session needs your decision before it can continue.",
@@ -248,7 +252,9 @@
     "archivedByAgent": "{{agent}} archived this session",
     "notArchivedByAgent": {
       "title": "{{agent}} did not archive this session",
-      "description": "It asked to once its turn ended, but the turn left work running: {{work}}."
+      "description": "It asked to once its turn ended, but the turn left work running: {{work}}.",
+      "inViewDescription": "It asked to once its turn ended, but the session is currently open in view.",
+      "disabledDescription": "It asked to once its turn ended, but automatic archiving of finished sessions is turned off in Settings."
     },
     "scheduledJobs_one": "{{count}} scheduled job",
     "scheduledJobs_other": "{{count}} scheduled jobs",
@@ -415,12 +421,15 @@
     "modeFailed": "{{agent}} would not set the mode for this routine's permissions",
     "pausedTitle": "Routines paused for {{agent}}",
     "pausedUsed": "{{limit}} limit {{percent}}% used · resets {{time}}",
+    "pausedLeft": "{{limit}} limit {{percent}}% left · resets {{time}}",
     "pausedReached": "{{limit}} limit reached · resets {{time}}",
     "pausedUsedNoReset": "{{limit}} limit {{percent}}% used",
+    "pausedLeftNoReset": "{{limit}} limit {{percent}}% left",
     "pausedReachedNoReset": "{{limit}} limit reached"
   },
   "planLimitNotice": {
     "near": "{{limit}} limit {{percent}}% used",
+    "nearLeft": "{{limit}} limit {{percent}}% left",
     "reached": "{{limit}} limit reached",
     "reset": "{{limit}} limit reset",
     "resets": "{{account}} · resets {{time}}",
@@ -845,6 +854,10 @@
     "toolCall": "Tool call"
   },
   "antigravity": {
+    "model": {
+      "invalid": "Invalid model \"{{model}}\" for Google Antigravity: empty or unresolved placeholder model IDs cannot be used.",
+      "notSpecified": "{{agent}} has no valid model selected (plan model not specified). Select an available model or refresh the agent and try again."
+    },
     "plan": {
       "title": "Plan"
     },
@@ -1259,6 +1272,23 @@
     "auth": {
       "account": "DeepSeek account",
       "accountDescription": "Run `dsh web` and sign in to DeepSeek in its page"
+    },
+    "command": {
+      "compact": {
+        "description": "Compact older conversation history"
+      },
+      "plan": {
+        "description": "Enter or leave plan mode",
+        "hint": "[off|message]"
+      },
+      "goal": {
+        "description": "Set or view the goal for a long-running task",
+        "hint": "[<objective>|clear|edit <objective>|pause|resume]"
+      },
+      "permission": {
+        "description": "Switch the permission preset",
+        "hint": "<read-only|workspace-write|danger-full-access>"
+      }
     },
     "account": {
       "account": "DeepSeek account",
@@ -1974,6 +2004,8 @@
     "manySkills": "{{url}} holds {{count}} skills; give the folder of one of them",
     "notFolder": "{{folder}} is not a folder",
     "folderNoSkillFile": "{{folder}} has no {{file}}",
+    "folderChildSkills_one": "{{folder}} has no {{file}}, but contains 1 skill subfolder; choose a subfolder containing {{file}}",
+    "folderChildSkills_other": "{{folder}} has no {{file}}, but contains {{count}} skill subfolders; choose a subfolder containing {{file}}",
     "noFile": "The skill has no {{file}}",
     "outside": "The skill names a file outside it: {{path}}",
     "link": "The skill holds a link, which Kettu does not copy: {{path}}",
@@ -2277,7 +2309,11 @@
     "nameTooLong": "Project name must be at most {{max}} characters",
     "repositoryOutsideProject": "Selected folder must be inside this project",
     "repositoryNotGit": "{{path}} is not a Git repository",
-    "tooManyRepositories": "A project can remember at most {{max}} nested repositories"
+    "tooManyRepositories": "A project can remember at most {{max}} nested repositories",
+    "groupNameEmpty": "Group name cannot be empty",
+    "groupNameTooLong": "Group name must be at most {{max}} characters",
+    "tooManyGroups": "You can create at most {{max}} project groups on this host",
+    "noGroup": "Project group not found"
   },
   "paths": {
     "alreadyExists": "A folder or file named \"{{name}}\" already exists here",

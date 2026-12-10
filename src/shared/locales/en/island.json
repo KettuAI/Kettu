@@ -157,6 +157,7 @@
     "agentTwo": "{{first}} and {{second}} have updates",
     "agentMany": "{{name}} and {{others}} others have updates",
     "view": "View",
+    "left": "{{percent}}% left",
     "usedUp": "Used up",
     "resets": "Resets {{time}}"
   },
@@ -164,6 +165,8 @@
     "appReady": "Kettu {{version}} is ready",
     "appReadyBody": "Restart to update; sessions resume",
     "appAvailable": "Kettu {{version}} is available",
-    "appAvailableBody": "Update it in Kettu"
+    "appAvailableBody": "Update it in Kettu",
+    "limitNearUsed": "{{limit}} limit {{percent}}% used",
+    "limitNearLeft": "{{limit}} limit {{percent}}% left"
   }
 }

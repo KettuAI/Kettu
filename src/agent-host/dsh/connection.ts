@@ -37,6 +37,15 @@ import {
   type MapperOutput,
   type SubagentState,
 } from '../session-updates'
+import {
+  catalogSkillsFromEvent,
+  commandList,
+  parseQueryCommand,
+  queryContentBlocks,
+  scanDshSkills,
+  type DshCommand,
+  type DshSkill,
+} from './commands'
 import { SessionMapper, tokenTotals } from './mapper'
 import {
   CONFIG,
@@ -54,12 +63,15 @@ import {
 import type {
   ApprovalOutcome,
   ApprovalRequestParams,
+  CommandResult,
   EventData,
   PromptContent,
+  QueryResult,
   QuestionRequest,
   QuestionResult,
   SessionEvent,
   SessionEventNotification,
+  SessionQueryCompletedNotification,
   SessionStatusNotification,
   SubagentFinishedNotification,
   SubagentStartedNotification,
@@ -125,6 +137,20 @@ interface Turn {
   model: string | null
   /** Started by dsh itself between Kettu's turns, such as when a subagent's result came back. */
   own: boolean
+  /** Canonical command name when dispatched through `session/query`. */
+  command?: DshCommand
+  /** Active `session/query` command id awaiting `session.query.completed`. */
+  commandId?: string
+  /** Immediate command result returned by `session/query` before completion arrives. */
+  commandResult?: CommandResult
+  /** Whether a compaction event was observed during this turn. */
+  sawCompaction?: boolean
+  /** Whether a model turn started during this command query. */
+  sawTurn?: boolean
+  /** Turn failure observed before `session.query.completed` settled the command. */
+  lastError?: Error
+  /** `turn/end` reason if it arrived before a fallback `session/query` response returned. */
+  earlyEnd?: EventData['turn/end']['reason']
 }
 
 interface Proc {
@@ -158,6 +184,16 @@ interface Session {
   questions: Map<string, AbortController>
   /** 当前进程中正阻塞等待用户确认的审批请求数，用于避免切到完全访问时与 session/query 互锁。 */
   openApprovals: number
+  /** Local filesystem skills discovered from DSH's project and user skill roots. */
+  diskSkills: DshSkill[]
+  /** Local filesystem skill names explicitly marked `user-invocable: false`. */
+  nonUserInvocable: Set<string>
+  /** Skills reported by DSH's runtime `skill-catalog` message event. */
+  catalogSkills: DshSkill[]
+  /** Serialized last emitted slash-command list for deduplication. */
+  commandsKey: string | null
+  /** `session.query.completed` notices that arrived ahead of their `session/query` response. */
+  completedQueries: Map<string, SessionQueryCompletedNotification>
 }
 
 type Deferred = (ctx: MapperContext) => MapperOutput | null
@@ -193,10 +229,16 @@ export function promptContent(blocks: readonly PromptBlock[]): PromptContent[] {
         // dsh opens a path with its own tools; a link reads as one in the message.
         content.push({ type: 'text', text: `@${fileOf(block.uri)}` })
         break
+      case 'audio':
+        if (block.uri) content.push({ type: 'text', text: fileOf(block.uri) })
+        break
       case 'resource':
         content.push({
           type: 'text',
-          text: `<file path="${fileOf(block.resource.uri)}">\n${block.resource.text}\n</file>`,
+          text:
+            'text' in block.resource
+              ? `<file path="${fileOf(block.resource.uri)}">\n${block.resource.text}\n</file>`
+              : fileOf(block.resource.uri),
         })
         break
     }
@@ -215,6 +257,20 @@ function fileOf(uri: string): string {
 
 function stopReason(reason: EventData['turn/end']['reason']): StopReason {
   switch (reason.kind) {
+    case 'aborted':
+    case 'interrupted':
+      return 'cancelled'
+    case 'max-tokens':
+      return 'max_tokens'
+    case 'blocked':
+      return 'refusal'
+    default:
+      return 'end_turn'
+  }
+}
+
+function queryStopReason(reason: string | undefined): StopReason {
+  switch (reason) {
     case 'aborted':
     case 'interrupted':
       return 'cancelled'
@@ -700,9 +756,42 @@ export class DshConnection implements AgentConnection {
       cancelling: false,
       questions: new Map(),
       openApprovals: 0,
+      diskSkills: [],
+      nonUserInvocable: new Set(),
+      catalogSkills: [],
+      commandsKey: null,
+      completedQueries: new Map(),
     }
     this.sessions.set(sessionId, session)
     return session
+  }
+
+  private announceCommands(session: Session, force = false): void {
+    if (session.options.hidden) return
+    const commands = commandList(
+      session.diskSkills,
+      session.catalogSkills,
+      session.nonUserInvocable,
+    )
+    const key = JSON.stringify(commands)
+    if (!force && session.commandsKey === key) return
+    session.commandsKey = key
+    this.deliver(session.id, {
+      patches: [{ op: 'session.update', changes: { commands } }],
+      effects: [],
+    })
+  }
+
+  private async loadSkillsAndAnnounce(session: Session, force = false): Promise<void> {
+    if (session.options.hidden) return
+    const scanned = await scanDshSkills(session.cwd, this.context.env).catch(() => ({
+      skills: [] as DshSkill[],
+      nonUserInvocable: new Set<string>(),
+    }))
+    if (this.done || this.sessions.get(session.id) !== session) return
+    session.diskSkills = scanned.skills
+    session.nonUserInvocable = scanned.nonUserInvocable
+    this.announceCommands(session, force)
   }
 
   async newSession(cwd: string, options: SessionOptions = {}): Promise<OpenedSession> {
@@ -720,6 +809,7 @@ export class DshConnection implements AgentConnection {
     // dsh makes the id a folder name, so it stays short and plain.
     const sessionId = `kettu-${randomUUID().replace(/-/g, '')}`
     const session = this.open(sessionId, cwd, options, false)
+    await this.loadSkillsAndAnnounce(session, true)
     return { sessionId, config: this.options(session) }
   }
 
@@ -737,9 +827,12 @@ export class DshConnection implements AgentConnection {
     const existing = this.sessions.get(sessionId)
     if (existing) {
       existing.options = options
+      await this.loadSkillsAndAnnounce(existing, true)
       return { config: this.options(existing) }
     }
-    return { config: this.options(this.open(sessionId, cwd, options, true)) }
+    const session = this.open(sessionId, cwd, options, true)
+    await this.loadSkillsAndAnnounce(session, true)
+    return { config: this.options(session) }
   }
 
   loadSession(): Promise<SessionSetup> {
@@ -810,23 +903,116 @@ export class DshConnection implements AgentConnection {
     if (session.turn) throw new AgentRequestError('agent_error', t('agentRun.turnRunning'))
     const proc = await this.ready(session)
     session.cancelling = false
+    const command = parseQueryCommand(prompt)
+    let resolveTurn!: (result: PromptResult) => void
+    let rejectTurn!: (error: Error) => void
     const result = new Promise<PromptResult>((resolve, reject) => {
-      session.turn = { resolve, reject, tokens: null, model: this.modelId(session), own: false }
+      resolveTurn = resolve
+      rejectTurn = reject
     })
+    const turn: Turn = {
+      resolve: resolveTurn,
+      reject: rejectTurn,
+      tokens: null,
+      model: this.modelId(session),
+      own: false,
+      ...(command ? { command } : {}),
+    }
+    session.turn = turn
     try {
-      await proc.rpc.request('session/prompt', {
-        sessionId,
-        contentBlocks: promptContent(prompt),
-      })
-      session.persisted = true
+      if (command) {
+        const response = await proc.rpc.request<QueryResult | undefined>('session/query', {
+          sessionId,
+          contentBlocks: queryContentBlocks(promptContent(prompt)),
+        })
+        session.persisted = true
+        if (response?.kind === 'command' && response.execution) {
+          const { commandId, result: cmdResult } = response.execution
+          const completed = session.completedQueries.get(commandId)
+          if (completed) {
+            session.completedQueries.delete(commandId)
+            this.finishQueryCommand(session, turn, command, cmdResult, completed)
+          } else if (cmdResult?.kind === 'error') {
+            this.finishQueryCommand(session, turn, command, cmdResult, null)
+          } else {
+            turn.commandId = commandId
+            turn.commandResult = cmdResult
+          }
+        } else {
+          turn.command = undefined
+          if (turn.earlyEnd && session.turn === turn) {
+            const early = turn.earlyEnd
+            session.turn = null
+            if (early.kind === 'error') turn.reject(turnError(early.error))
+            else turn.resolve(this.result(turn, stopReason(early)))
+          }
+        }
+      } else {
+        await proc.rpc.request('session/prompt', {
+          sessionId,
+          contentBlocks: promptContent(prompt),
+        })
+        session.persisted = true
+      }
     } catch (error) {
-      session.turn = null
+      if (session.turn === turn) session.turn = null
       throw this.requestError(error)
     }
     return result
   }
 
-  async collect(sessionId: string, text: string): Promise<string[]> {
+  private finishQueryCommand(
+    session: Session,
+    turn: Turn,
+    command: DshCommand,
+    cmdResult: CommandResult | undefined,
+    completed: SessionQueryCompletedNotification | null,
+  ): void {
+    if (session.turn === turn) session.turn = null
+    if (cmdResult?.kind === 'error') {
+      const message = cmdResult.text || completed?.finalResponse || ''
+      if (command === 'compact') {
+        turn.reject(new AgentRequestError('agent_error', message || 'Compaction failed'))
+      } else {
+        if (message.trim()) this.say(session, message.trim())
+        turn.resolve(this.result(turn, 'end_turn'))
+      }
+      return
+    }
+    if (completed?.finishReason === 'error') {
+      if (turn.lastError) turn.reject(turn.lastError)
+      else {
+        turn.reject(
+          new AgentRequestError(
+            'agent_error',
+            completed.finalResponse ||
+              (command === 'compact' ? 'Compaction failed' : 'Command failed'),
+          ),
+        )
+      }
+      return
+    }
+    const reason = queryStopReason(completed?.finishReason)
+    if (reason === 'cancelled') {
+      turn.resolve(this.result(turn, 'cancelled'))
+      return
+    }
+    const text =
+      (cmdResult?.kind === 'success' ? cmdResult.text : undefined) || completed?.finalResponse || ''
+    if (!turn.sawTurn && !(command === 'compact' && turn.sawCompaction) && text.trim()) {
+      this.say(session, text.trim())
+    }
+    turn.resolve(this.result(turn, reason))
+  }
+
+  private say(session: Session, markdown: string): void {
+    if (session.options.hidden) return
+    const target = this.targets.get(session.id)
+    if (target) target.apply(session.mapper.say(target.context(), markdown))
+    else this.hold(session.id, (ctx) => session.mapper.say(ctx, markdown))
+  }
+
+  async collect(sessionId: string, prompt: string | readonly PromptBlock[]): Promise<string[]> {
     const texts: string[] = []
     const session = this.requireSession(sessionId)
     const proc = await this.ready(session)
@@ -843,7 +1029,8 @@ export class DshConnection implements AgentConnection {
     try {
       await proc.rpc.request('session/prompt', {
         sessionId,
-        contentBlocks: [{ type: 'text', text }],
+        contentBlocks:
+          typeof prompt === 'string' ? [{ type: 'text', text: prompt }] : promptContent(prompt),
       })
       session.persisted = true
       await done
@@ -965,10 +1152,13 @@ export class DshConnection implements AgentConnection {
 
   private async command(session: Session, text: string): Promise<void> {
     const proc = await this.ready(session)
-    await proc.rpc.request('session/query', {
+    const response = await proc.rpc.request<QueryResult | undefined>('session/query', {
       sessionId: session.id,
       contentBlocks: [{ type: 'text', text }],
     })
+    if (response?.kind === 'command' && response.execution?.commandId) {
+      session.completedQueries.delete(response.execution.commandId)
+    }
     session.persisted = true
   }
 
@@ -1120,10 +1310,13 @@ export class DshConnection implements AgentConnection {
         ? ['/plan']
         : []
     for (const text of commands) {
-      await proc.rpc.request('session/query', {
+      const response = await proc.rpc.request<QueryResult | undefined>('session/query', {
         sessionId: session.id,
         contentBlocks: [{ type: 'text', text }],
       })
+      if (response?.kind === 'command' && response.execution?.commandId) {
+        session.completedQueries.delete(response.execution.commandId)
+      }
     }
   }
 
@@ -1160,6 +1353,7 @@ export class DshConnection implements AgentConnection {
   private exited(session: Session, proc: Proc): void {
     void this.cleanFolder(proc)
     if (session.proc === proc) session.proc = null
+    session.completedQueries.clear()
     const turn = session.turn
     if (!turn) return
     session.turn = null
@@ -1187,6 +1381,21 @@ export class DshConnection implements AgentConnection {
             state: status === 'running' ? { kind: 'running' } : undefined,
           })
         }
+        break
+      }
+      case 'session.query.completed': {
+        const completed = params as SessionQueryCompletedNotification
+        if (completed.sessionId !== session.id) break
+        const turn = session.turn
+        if (turn?.commandId === completed.commandId && turn.command) {
+          this.finishQueryCommand(session, turn, turn.command, turn.commandResult, completed)
+          break
+        }
+        if (session.completedQueries.size >= 64) {
+          const oldest = session.completedQueries.keys().next().value
+          if (oldest !== undefined) session.completedQueries.delete(oldest)
+        }
+        session.completedQueries.set(completed.commandId, completed)
         break
       }
       case 'subagent.started': {
@@ -1305,17 +1514,36 @@ export class DshConnection implements AgentConnection {
             own: true,
           }
           this.deliver(session.id, agentTurn('started'))
+        } else {
+          session.turn.sawTurn = true
         }
         break
       case 'turn/end': {
         const turn = session.turn
         if (!turn) break
-        session.turn = null
         const { reason } = event.data as EventData['turn/end']
+        if (turn.command) {
+          if (reason.kind === 'error') turn.lastError = turnError(reason.error)
+          if (!turn.commandId) turn.earlyEnd = reason
+          break
+        }
+        session.turn = null
         if (reason.kind === 'error') turn.reject(turnError(reason.error))
         else turn.resolve(this.result(turn, stopReason(reason)))
         break
       }
+      case 'user/message': {
+        const skills = catalogSkillsFromEvent(event)
+        if (skills) {
+          session.catalogSkills = skills
+          this.announceCommands(session)
+        }
+        break
+      }
+      case 'compaction/start':
+      case 'compaction/end':
+        if (session.turn) session.turn.sawCompaction = true
+        break
       case 'assistant/message': {
         const data = event.data as EventData['assistant/message']
         const tokens = tokenTotals(data.usage)

@@ -16,7 +16,7 @@ import {
   type BotSshGrantLevel,
   type BotTemporaryGrant,
 } from './bots'
-import type { ModeRank } from './permission-modes'
+import type { ModeRank, WorkflowPermissionMode } from './permission-modes'
 import type { Platform } from './platform'
 import type { PermissionScope } from './routines'
 
@@ -41,8 +41,36 @@ export function minGrantLevel(
   return low
 }
 
+/** The highest of the given levels; null and undefined are skipped. */
+export function maxGrantLevel(
+  first: BotGrantLevel,
+  ...rest: (BotGrantLevel | null | undefined)[]
+): BotGrantLevel {
+  let high = first
+  for (const level of rest) {
+    if (level && RANK[level] > RANK[high]) high = level
+  }
+  return high
+}
+
 function maxLevel(a: BotGrantLevel | null, b: BotGrantLevel): BotGrantLevel {
   return a === null || RANK[b] > RANK[a] ? b : a
+}
+
+/** Maps a 4-tier workflow permission mode to the corresponding Bot grant level. */
+export function grantLevelOfWorkflowPermission(mode: WorkflowPermissionMode): BotGrantLevel {
+  if (mode === 'full-access') return 'full'
+  if (mode === 'auto') return 'commands'
+  if (mode === 'accept-edits') return 'write'
+  return 'read'
+}
+
+/** Maps a Bot grant level to the corresponding 4-tier workflow permission mode. */
+export function workflowPermissionOfGrantLevel(level: BotGrantLevel): WorkflowPermissionMode {
+  if (level === 'full') return 'full-access'
+  if (level === 'commands') return 'auto'
+  if (level === 'write') return 'accept-edits'
+  return 'ask'
 }
 
 /** A Routines-style scope level for a non-full level. */

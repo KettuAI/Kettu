@@ -15,6 +15,7 @@ import { botSessionTitle } from '@shared/bots'
 import type { BrowserOriginDecision } from '@shared/browser'
 import type { ComputerAppDecision } from '@shared/computer-use'
 import type { PendingRequest, PendingTool } from '@shared/pending-requests'
+import type { LimitView } from '@shared/plan-limits'
 import { endingWindow, expiryOf, knownExpiry } from '@shared/prompt-cache'
 import {
   groupSessions,
@@ -726,7 +727,7 @@ export function buildView(
   hosts: readonly HostState[],
   now: number,
   update: UpdateStatus | null = null,
-  limitView: 'used' | 'left' = 'used',
+  limitView: LimitView = 'used',
 ): BuiltView {
   const owners = new Map<SessionSummary, HostState>()
   const hostsById = new Map<string, HostState>()

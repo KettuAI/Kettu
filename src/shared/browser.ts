@@ -1225,6 +1225,9 @@ export interface ExternalBrowserSessionState {
   error: string | null
 }
 
+/** Where `browser:open-link` opened a session link so the renderer knows whether to reveal the built-in pane. */
+export type BrowserOpenLinkResult = 'builtin' | 'external' | 'system' | 'ignored'
+
 /** 渲染进程当前聚焦的会话摘要，用于桌面浏览器扩展定位默认共享目标并展示会话标题。 */
 export interface ExternalActiveSession {
   sessionId: string

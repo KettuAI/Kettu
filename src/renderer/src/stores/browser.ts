@@ -46,6 +46,7 @@ import {
   panelSession,
   sessionsShown,
   shownPanel,
+  showPanelSidePane,
   toggleSidePane,
   useViewStore,
   type SidePane,
@@ -507,9 +508,7 @@ export function initBrowser(): void {
       shouldAutoOpenBotBrowserOnState(prev, state, origin)
     ) {
       if (useViewStore.getState().sidePane[state.sessionId] !== 'browser') {
-        useViewStore.setState((s) => ({
-          sidePane: { ...s.sidePane, [state.sessionId]: 'browser' },
-        }))
+        showPanelSidePane(state.sessionId, 'browser')
       }
     } else if (shouldAutoCloseBotBrowserOnState(prev, state, origin, ext?.engine)) {
       if (useViewStore.getState().sidePane[state.sessionId] === 'browser') {
@@ -561,17 +560,13 @@ export function initBrowser(): void {
     if (byId[sessionId]?.origin === 'bot_main') {
       // Bot workbench does not mount SidePanelArea; opening the browser drawer directly reveals the
       // live page so the user can inspect it or take over manual sign-in (#4751).
-      useViewStore.setState((s) =>
-        s.sidePane[sessionId] === 'browser'
-          ? s
-          : { sidePane: { ...s.sidePane, [sessionId]: 'browser' } },
-      )
+      showPanelSidePane(sessionId, 'browser')
       return
     }
     const shown = useViewStore.getState().sidePane[sessionId]
     if (shown === undefined || shown === 'surfaces') {
       // Nothing else in the session's panel: show the browser, without taking the focus.
-      useViewStore.setState((s) => ({ sidePane: { ...s.sidePane, [sessionId]: 'browser' } }))
+      showPanelSidePane(sessionId, 'browser')
       return
     }
     // A terminal or a device showing has the page's tab beside its own in the row.

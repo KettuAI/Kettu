@@ -371,9 +371,16 @@ export function promptMessage(blocks: readonly PromptBlock[]): {
       case 'resource_link':
         line(fileLink(block.name, block.uri))
         break
+      case 'audio':
+        if (block.uri) line(fileLink(null, block.uri))
+        break
       case 'resource': {
-        const { uri, text } = block.resource
-        line(`${fileLink(null, uri)}\n<context ref="${uri}">\n${text}\n</context>`)
+        const { uri } = block.resource
+        line(
+          'text' in block.resource
+            ? `${fileLink(null, uri)}\n<context ref="${uri}">\n${block.resource.text}\n</context>`
+            : fileLink(null, uri),
+        )
         break
       }
     }
@@ -1554,14 +1561,16 @@ export class PiConnection implements AgentConnection {
     return turn.started || session.turn !== turn || state?.isStreaming === true
   }
 
-  async collect(sessionId: string, text: string): Promise<string[]> {
+  async collect(sessionId: string, prompt: string | readonly PromptBlock[]): Promise<string[]> {
     const session = this.requireSession(sessionId)
     if (session.turn) throw new AgentRequestError('agent_error', t('agentRun.turnRunning'))
     const proc = await this.ready(session)
     const texts: string[] = []
     session.collected = texts
+    const { message, images } =
+      typeof prompt === 'string' ? { message: prompt, images: [] } : promptMessage(prompt)
     try {
-      await this.run(session, proc, text, [])
+      await this.run(session, proc, message, images)
     } finally {
       session.collected = null
     }

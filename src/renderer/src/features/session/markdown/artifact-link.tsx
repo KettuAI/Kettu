@@ -1,9 +1,16 @@
 import { useContext, useEffect, useState, type ReactNode } from 'react'
+import { FolderOpenIcon, Link01Icon, LinkSquare02Icon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { resolvePlace, type ArtifactLocation } from '@shared/artifact-links'
 import type { ThumbnailPart } from '@shared/artifacts'
 import { useDark } from '@renderer/hooks/use-dark'
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuTrigger,
+} from '@renderer/components/ui/context-menu'
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '@renderer/components/ui/hover-card'
 import { usePartThumbnails } from '@renderer/features/artifacts/artifact-host'
 import { KIND_ICON } from '@renderer/features/artifacts/kinds'
@@ -11,8 +18,16 @@ import { artifactKind, type ArtifactKind } from '@renderer/features/artifacts/mo
 import { landingPlace } from '@renderer/features/artifacts/change-walk'
 import { readPlaceOutline, usePlaceOutline } from '@renderer/features/artifacts/place-outline'
 import { usePartThumbnail, useThumbnail } from '@renderer/features/artifacts/thumbnails'
+import { fileLinkActions } from '@renderer/features/files/file-link-actions'
+import {
+  copyFilePathText,
+  hostFilePath,
+  openFileInDefaultApp,
+  showFileInManager,
+} from '@renderer/features/files/operations'
 import { SessionIdContext } from '@renderer/features/session/media/grants'
 import { hintArtifactHost, sessionHost } from '@renderer/lib/host'
+import { fileManagerName, isWeb } from '@renderer/lib/platform'
 import { landArtifact } from '@renderer/stores/artifact-walk'
 import { artifactListShown, artifactStanding, useArtifactsStore } from '@renderer/stores/artifacts'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
@@ -46,7 +61,7 @@ export function ArtifactLink({
   location: ArtifactLocation
   children: ReactNode
 }) {
-  const { t } = useTranslation('artifacts')
+  const { t } = useTranslation(['artifacts', 'files'])
   const sessionId = useContext(SessionIdContext)
   const { artifactId, place } = location
   const sessionSummaryHost = useSessionsStore((s) => {
@@ -73,6 +88,7 @@ export function ArtifactLink({
       ? PLACE_KIND[place.kind]
       : null
   const [hovered, setHovered] = useState(false)
+  const [menuOpen, setMenuOpen] = useState(false)
   const outlineKind = kind === 'canvas' || kind === 'document' || kind === 'slides' ? kind : null
   const outline = usePlaceOutline(
     artifactId,
@@ -120,21 +136,37 @@ export function ArtifactLink({
         : null
 
   const icon = kind ? KIND_ICON[kind] : KIND_ICON.web
-  return (
-    <HoverCard onOpenChange={setHovered}>
-      <HoverCardTrigger
-        delay={400}
-        render={
-          <button
-            type="button"
-            data-artifact-ref=""
-            data-gone={erased || summary?.deletedAt != null || placeGone || undefined}
-            aria-disabled={erased || undefined}
-            onClick={open}
-            className="select-auto text-left data-[gone]:opacity-70 aria-disabled:cursor-default"
-          />
-        }
-      >
+  const linkedRelativePath =
+    !erased && summary?.deletedAt == null
+      ? (summary?.officeFile?.path ?? summary?.projectFile ?? null)
+      : null
+  const linkedHostFile =
+    summary?.project && linkedRelativePath
+      ? hostFilePath(summary.project, linkedRelativePath)
+      : null
+  const localLinkedFile =
+    summary?.project && linkedHostFile
+      ? fileLinkActions({ projectPath: summary.project, hostFile: linkedHostFile, web: isWeb })
+          .localFile
+      : null
+  const button = (
+    <button
+      type="button"
+      data-artifact-ref=""
+      data-gone={erased || summary?.deletedAt != null || placeGone || undefined}
+      aria-disabled={erased || undefined}
+      onClick={open}
+      className="select-auto text-left data-[gone]:opacity-70 aria-disabled:cursor-default"
+    />
+  )
+  const trigger = localLinkedFile ? (
+    <ContextMenuTrigger className="select-auto" render={button} />
+  ) : (
+    button
+  )
+  const card = (
+    <HoverCard open={hovered && !menuOpen} onOpenChange={(next) => setHovered(next && !menuOpen)}>
+      <HoverCardTrigger delay={400} render={trigger}>
         <span className="thread-link">
           <HugeiconsIcon
             icon={icon}
@@ -151,7 +183,7 @@ export function ArtifactLink({
           version={summary?.version ?? null}
           place={resolved}
           kind={kind}
-          shown={hovered && !erased}
+          shown={hovered && !menuOpen && !erased}
         />
         <b className="truncate text-sm font-medium text-foreground">
           {name ?? summary?.title ?? children}
@@ -165,6 +197,32 @@ export function ArtifactLink({
         {state && <span className="text-xs text-muted-foreground">{state}</span>}
       </HoverCardContent>
     </HoverCard>
+  )
+  if (!localLinkedFile || !linkedHostFile) return card
+  return (
+    <ContextMenu
+      open={menuOpen}
+      onOpenChange={(next) => {
+        setMenuOpen(next)
+        if (next) setHovered(false)
+      }}
+    >
+      {card}
+      <ContextMenuContent className="min-w-56">
+        <ContextMenuItem onClick={() => openFileInDefaultApp(localLinkedFile)}>
+          <HugeiconsIcon icon={LinkSquare02Icon} strokeWidth={1.9} aria-hidden />
+          {t('files:preview.openWithDefault')}
+        </ContextMenuItem>
+        <ContextMenuItem onClick={() => showFileInManager(localLinkedFile)}>
+          <HugeiconsIcon icon={FolderOpenIcon} strokeWidth={1.9} aria-hidden />
+          {t('files:preview.showIn', { name: fileManagerName() })}
+        </ContextMenuItem>
+        <ContextMenuItem onClick={() => copyFilePathText(linkedHostFile)}>
+          <HugeiconsIcon icon={Link01Icon} strokeWidth={1.9} aria-hidden />
+          {t('files:tree.copyPath')}
+        </ContextMenuItem>
+      </ContextMenuContent>
+    </ContextMenu>
   )
 }
 

@@ -51,7 +51,8 @@ export function isLoopbackHost(hostname: string): boolean {
   return family !== 0 && LOOPBACK.check(host, family === 4 ? 'ipv4' : 'ipv6')
 }
 
-function readEnvVar(env: Env, name: string, platform: Platform): string | undefined {
+function readEnvVar(env: Env | undefined, name: string, platform: Platform): string | undefined {
+  if (!env) return undefined
   const value = getEnv(env, name, platform)?.trim() || getEnv(env, name.toLowerCase(), platform)
   return value?.trim() || undefined
 }
@@ -221,13 +222,16 @@ export function parsePacProxyResult(pac: string | null | undefined): string | nu
  */
 export function resolveProxyFromEnv(
   url: URL,
-  env: Env,
+  env: Env | undefined,
   platform: Platform,
 ): { resolved: ResolvedProxy; bypassedByNoProxy: boolean } {
   if (url.protocol !== 'https:' && url.protocol !== 'http:') {
     return { resolved: { url: null, source: 'direct' }, bypassedByNoProxy: false }
   }
   if (isLoopbackHost(url.hostname)) {
+    return { resolved: { url: null, source: 'direct' }, bypassedByNoProxy: false }
+  }
+  if (!env) {
     return { resolved: { url: null, source: 'direct' }, bypassedByNoProxy: false }
   }
 
@@ -260,7 +264,7 @@ export function resolveProxyFromEnv(
  */
 export async function resolveProxyForUrl(
   url: URL,
-  env: Env,
+  env: Env | undefined,
   platform: Platform,
   resolveSystemProxy?: SystemProxyResolver,
 ): Promise<ResolvedProxy> {

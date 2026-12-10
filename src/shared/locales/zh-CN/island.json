@@ -155,6 +155,7 @@
     "agentTwo": "{{first}} 和 {{second}} 有更新",
     "agentMany": "{{name}} 等 {{count}} 个有更新",
     "view": "查看",
+    "left": "剩 {{percent}}%",
     "usedUp": "用完了",
     "resets": "{{time}} 重置"
   },
@@ -162,6 +163,8 @@
     "appReady": "Kettu {{version}} 已就绪",
     "appReadyBody": "重启后更新，会话会自动恢复",
     "appAvailable": "Kettu {{version}} 可以更新了",
-    "appAvailableBody": "在 Kettu 里更新"
+    "appAvailableBody": "在 Kettu 里更新",
+    "limitNearUsed": "{{limit}}限额已用 {{percent}}%",
+    "limitNearLeft": "{{limit}}限额剩余 {{percent}}%"
   }
 }

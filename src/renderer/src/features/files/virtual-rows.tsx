@@ -6,6 +6,7 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from 'react'
+import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { cn } from '@renderer/lib/utils'
 
 // Rows are --control-height tall, as the tree's rows, read once from the theme.
@@ -84,11 +85,21 @@ export function VirtualRows({
   useEffect(() => {
     const el = box.current
     if (!el) return
-    const observer = new ResizeObserver(() =>
-      setView({ top: el.scrollTop, height: el.clientHeight }),
-    )
+    const sync = () => {
+      const top = el.scrollTop
+      const height = el.clientHeight
+      setView((prev) => (prev.top === top && prev.height === height ? prev : { top, height }))
+    }
+    const resizeDefer = createShellResizeDeferrer(el, sync)
+    const observer = new ResizeObserver(() => {
+      if (resizeDefer.defer()) return
+      sync()
+    })
     observer.observe(el)
-    return () => observer.disconnect()
+    return () => {
+      resizeDefer.dispose()
+      observer.disconnect()
+    }
   }, [])
 
   useEffect(() => {

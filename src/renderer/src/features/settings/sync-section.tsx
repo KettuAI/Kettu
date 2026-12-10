@@ -8,6 +8,7 @@ import {
   RefreshIcon,
   Shield01Icon,
 } from '@hugeicons/core-free-icons'
+import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { isWeb } from '@renderer/lib/platform'
@@ -25,6 +26,7 @@ import {
   summarizePendingApprovals,
   useConfigSyncStore,
   useSyncDialogStore,
+  type SyncBackendUnavailableReason,
 } from '@renderer/stores/config-sync'
 import { closeSettings, openMarketplace, openSettings } from '@renderer/stores/view'
 import {
@@ -379,6 +381,16 @@ export function SyncSnapshotsRow() {
   )
 }
 
+function ownRelayUnavailableHintMap(
+  t: TFunction<'settings'>,
+): Record<SyncBackendUnavailableReason, string> {
+  return {
+    missing_access_key: t('sync.backend.ownRelayMissingKey'),
+    sync_unsupported: t('sync.backend.ownRelayUnsupported'),
+    probe_failed: t('sync.backend.ownRelayProbeFailed'),
+  }
+}
+
 /** 存储后端下拉选择行。 */
 export function SyncBackendRow() {
   const { t } = useTranslation('settings')
@@ -387,11 +399,22 @@ export function SyncBackendRow() {
   const setBackend = useConfigSyncStore((s) => s.setBackend)
   if (!state) return null
 
+  const ownRelayUnavailableHints = ownRelayUnavailableHintMap(t)
   const usingPlugin = isUsingPluginSyncBackend(state)
   const usingOwnRelay = isUsingOwnRelaySyncBackend(state)
+  const ownRelayBackend = state.availableBackends.find(
+    (item) => item.id === OWN_RELAY_SYNC_BACKEND_ID,
+  )
+  const selectedOwnRelayUnavailable =
+    state.backendId === OWN_RELAY_SYNC_BACKEND_ID && ownRelayBackend?.disabled
+      ? ownRelayBackend.unavailableReason
+        ? ownRelayUnavailableHints[ownRelayBackend.unavailableReason]
+        : null
+      : null
   const options = buildSyncBackendOptions(state, {
     officialOption: t('sync.backend.officialOption'),
     ownRelayOption: t('sync.backend.ownRelayOption'),
+    ownRelayUnavailableHints,
   })
   const activeValue = options.some((option) => option.value === state.backendId)
     ? state.backendId
@@ -402,11 +425,13 @@ export function SyncBackendRow() {
       <span className="ui-sg-label">
         <b>{t('sync.backend.storageName')}</b>
         <small>
-          {usingOwnRelay
-            ? t('sync.backend.ownRelayStorageDesc')
-            : usingPlugin
-              ? t('sync.backend.pluginStorageDesc')
-              : t('sync.backend.storageDesc')}
+          {selectedOwnRelayUnavailable
+            ? selectedOwnRelayUnavailable
+            : usingOwnRelay
+              ? t('sync.backend.ownRelayStorageDesc')
+              : usingPlugin
+                ? t('sync.backend.pluginStorageDesc')
+                : t('sync.backend.storageDesc')}
         </small>
       </span>
       <span className="ui-sg-control">
@@ -560,8 +585,13 @@ export function SyncFreeHeroCard() {
   const state = useConfigSyncStore((s) => s.state)
   const busy = useConfigSyncStore((s) => s.busy)
   const setBackend = useConfigSyncStore((s) => s.setBackend)
-  const hasOwnRelay =
-    state?.availableBackends.some((item) => item.id === OWN_RELAY_SYNC_BACKEND_ID) ?? false
+  const ownRelayBackend =
+    state?.availableBackends.find((item) => item.id === OWN_RELAY_SYNC_BACKEND_ID) ?? null
+  const ownRelayUnavailableHints = ownRelayUnavailableHintMap(t)
+  const ownRelayUnavailableReason =
+    ownRelayBackend?.disabled && ownRelayBackend.unavailableReason
+      ? ownRelayUnavailableHints[ownRelayBackend.unavailableReason]
+      : null
 
   return (
     <div className="ui-sg-card">
@@ -579,20 +609,29 @@ export function SyncFreeHeroCard() {
           <SetButton variant="primary" size="md" onClick={() => openSettings('account')}>
             {t('sync.free.signInAction')}
           </SetButton>
-          {hasOwnRelay && (
+          {ownRelayBackend && (
             <SetButton
               variant="secondary"
               size="md"
+              disabled={ownRelayBackend.disabled}
               loading={busy === 'set-backend'}
               onClick={() => void setBackend(OWN_RELAY_SYNC_BACKEND_ID)}
             >
               {t('sync.free.useOwnRelay')}
             </SetButton>
           )}
+          {ownRelayBackend?.disabled && (
+            <SetButton variant="ghost" size="md" onClick={() => openSettings('remote')}>
+              {t('sync.backend.manageRelay')}
+            </SetButton>
+          )}
           <SetButton variant="secondary" size="md" onClick={openSyncPluginsInMarketplace}>
             {t('sync.free.browsePlugins')}
           </SetButton>
         </div>
+        {ownRelayUnavailableReason && (
+          <p className="ks-onboard__desc">{ownRelayUnavailableReason}</p>
+        )}
       </div>
     </div>
   )

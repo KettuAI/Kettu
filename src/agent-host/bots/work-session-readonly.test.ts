@@ -9,7 +9,12 @@ import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { ALREADY_ANSWERED, type AgentStatus, type SessionSummary } from '@shared/agent-host'
+import {
+  ALREADY_ANSWERED,
+  type AgentStatus,
+  type HostEvent,
+  type SessionSummary,
+} from '@shared/agent-host'
 import {
   DEFAULT_BOT_LIMITS,
   defaultBotAuthorizedHosts,
@@ -26,6 +31,7 @@ import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import {
   isThreadEntry,
   type BotWorkRequestEntry,
+  type ConfigOption,
   type PermissionOption,
   type StopReason,
   type ToolEntry,
@@ -242,6 +248,23 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
     let releasePrompt: (() => void) | null = null
     let rejectPrompt: ((error: Error) => void) | null = null
     let promptCalls = 0
+    const configs = new Map<string, ConfigOption[]>()
+    const makeClaudeConfig = (): ConfigOption[] => [
+      {
+        id: 'mode',
+        name: 'Mode',
+        category: 'mode',
+        type: 'select',
+        value: 'default',
+        choices: [
+          { value: 'default', name: 'Ask' },
+          { value: 'acceptEdits', name: 'Accept edits' },
+          { value: 'plan', name: 'Plan' },
+          { value: 'auto', name: 'Auto' },
+          { value: 'bypassPermissions', name: 'Full access' },
+        ],
+      },
+    ]
     const connection = {
       isClosed: false,
       closed: new Promise<void>(() => {}),
@@ -251,12 +274,27 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
       unregister: (acpId: string) => {
         targets.delete(acpId)
       },
-      newSession: async () => ({
-        sessionId: `acp-${acpSeq++}`,
-        config: [],
+      newSession: async () => {
+        const sessionId = `acp-${acpSeq++}`
+        const config = makeClaudeConfig()
+        configs.set(sessionId, config)
+        return {
+          sessionId,
+          config: structuredClone(config),
+          commands: [],
+        }
+      },
+      loadSession: async (sessionId: string) => ({
+        config: structuredClone(configs.get(sessionId) ?? makeClaudeConfig()),
         commands: [],
       }),
-      loadSession: async () => ({ config: [], commands: [] }),
+      setConfigOption: async (acpSessionId: string, optionId: string, value: string | boolean) => {
+        const next = (configs.get(acpSessionId) ?? makeClaudeConfig()).map((opt) =>
+          opt.id === optionId ? ({ ...opt, value } as ConfigOption) : opt,
+        )
+        configs.set(acpSessionId, next)
+        return structuredClone(next)
+      },
       prompt: () => {
         promptCalls++
         return new Promise<{ stopReason: StopReason; tokens: null; models: [] }>(
@@ -307,6 +345,7 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
         },
       },
     )
+    let unfinishedWorkSession = false
     const sessions = new SessionManager({
       platform: 'darwin',
       agents: {
@@ -340,6 +379,7 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
       git: () => null,
       events,
       settings: () => ({ startModes: {} }) as never,
+      botWorkHasUnfinishedRequest: () => unfinishedWorkSession,
       botWorkFrom: (botId) => ({
         sessionId: 'main-linked',
         title: 'Dev',
@@ -374,6 +414,9 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
       finishPrompt: () => releasePrompt?.(),
       failPrompt: (error: Error) => rejectPrompt?.(error),
       promptCallCount: () => promptCalls,
+      setUnfinishedWorkSession: (value: boolean) => {
+        unfinishedWorkSession = value
+      },
     }
   }
 
@@ -751,6 +794,49 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
       expect((error as HostError).data).toBeUndefined()
     }
   })
+
+  it('enforces assertUserDeletable boundaries for bot_work: blocks running/unarchived, allows finished+archived (#4936)', async () => {
+    const h = createSessionHarness()
+    await h.sessions.load()
+    const bot = makeBot()
+    const { sessionId: workId } = await h.sessions.createBotWorkSession({
+      projectPath: projectDir,
+      agentId: 'claude-code',
+      model: null,
+      prompt: 'Audit repository',
+      title: 'Audit repository',
+      level: 'read',
+      bot: {
+        botId: bot.id,
+        role: 'work',
+        botName: bot.name,
+        botHandle: bot.handle,
+        sourceKind: 'main',
+      },
+    })
+
+    // 1. Running bot_work session is blocked by assertUserDeletable.
+    await vi.waitFor(() => expect(h.hasPendingPrompt()).toBe(true))
+    expect(() => h.sessions.assertUserDeletable(workId)).toThrowError(HostError)
+
+    // 2. Finished but unarchived bot_work session stays read-only and blocked.
+    h.finishPrompt()
+    await vi.waitFor(() => expect(h.sessions.summary(workId).status).toBe('ready'))
+    expect(() => h.sessions.assertUserDeletable(workId)).toThrowError(HostError)
+
+    // 3. Archived bot_work session still linked to an unfinished BotRequest stays blocked.
+    await h.sessions.archive(workId, true)
+    h.setUnfinishedWorkSession(true)
+    expect(() => h.sessions.assertUserDeletable(workId)).toThrowError(HostError)
+
+    // 4. Finished + archived bot_work session is deletable while remaining non-writable for other mutations.
+    h.setUnfinishedWorkSession(false)
+    expect(() => h.sessions.assertUserWritable(workId)).toThrowError(HostError)
+    expect(() => h.sessions.assertUserDeletable(workId)).not.toThrow()
+
+    await h.sessions.delete(workId)
+    expect(h.sessions.has(workId)).toBe(false)
+  })
 })
 
 describe('BotManager work-request routing, escalation, and copyAsMySession (#3901)', () => {
@@ -787,6 +873,10 @@ describe('BotManager work-request routing, escalation, and copyAsMySession (#390
     }> = []
     const copiedCalls: string[] = []
     const stoppedCalls: string[] = []
+    const deletedWorkSessions: string[] = []
+    const activeWorkSessions = new Set<string>()
+    const emittedEvents: HostEvent[] = []
+    const remoteCalls: Array<{ kind: string; hostId?: string; sessionId?: string }> = []
 
     const bridge: BotSessionBridge = {
       createMainSession: vi.fn(async () => ({ sessionId: `main-${seq++}` })),
@@ -799,7 +889,13 @@ describe('BotManager work-request routing, escalation, and copyAsMySession (#390
       }),
       readLatestReply: vi.fn(async () => 'Finished cleanly'),
       archiveSession: vi.fn(async () => {}),
-      deleteSession: vi.fn(async () => {}),
+      deleteSession: vi.fn(async (sessionId) => {
+        deletedWorkSessions.push(sessionId)
+      }),
+      deleteBotWorkSession: vi.fn(async (sessionId) => {
+        deletedWorkSessions.push(sessionId)
+      }),
+      isWorkSessionActive: (sessionId) => activeWorkSessions.has(sessionId),
       stopSession: vi.fn(async (sessionId) => {
         stoppedCalls.push(sessionId)
       }),
@@ -874,7 +970,14 @@ describe('BotManager work-request routing, escalation, and copyAsMySession (#390
       projects: () => [{ path: '/Users/dev/app', name: 'app', missing: false, lastOpenedAt: 1 }],
       agents: () => [fakeAgent('claude-code', 'Claude Code')],
       sessions: bridge,
-      emit: () => {},
+      emit: (event) => {
+        emittedEvents.push(event)
+      },
+      remote: async (call) => {
+        remoteCalls.push(call as { kind: string; hostId?: string; sessionId?: string })
+        if (call.kind === 'delete_session') return { ok: true, data: null }
+        return { ok: false, code: 'failed', message: 'unhandled' }
+      },
       now: () => ++clock,
       reportDebounceMs: 10,
       log: () => {},
@@ -889,6 +992,10 @@ describe('BotManager work-request routing, escalation, and copyAsMySession (#390
       forwardedAnswers,
       copiedCalls,
       stoppedCalls,
+      deletedWorkSessions,
+      activeWorkSessions,
+      emittedEvents,
+      remoteCalls,
     }
   }
 
@@ -1234,6 +1341,250 @@ describe('BotManager work-request routing, escalation, and copyAsMySession (#390
         optionId: 'allow-once',
       }),
     ).resolves.toBeNull()
+  })
+
+  it('protects running work records and links deletion between Bot work records and sessions (#4936)', async () => {
+    const h = createManagerHarness()
+    await h.manager.load()
+    const bot = await h.manager.create({
+      name: 'Yunxiao Reviewer',
+      handle: 'yunxiao',
+      agentId: 'claude-code',
+      grants: [{ kind: 'computer', hostId: null, level: 'commands' }],
+      roleMarkdown: '# Reviewer',
+    })
+
+    // Seed requests covering running, superseded retry chain, local ended, and remote ended work.
+    const runningReq: BotRequest = {
+      id: 'req-running',
+      botId: bot.id,
+      title: 'Running review',
+      prompt: 'Review PR #10',
+      source: { kind: 'main' },
+      targetHostId: null,
+      targetHostName: 'MacBook Pro',
+      targetPlatform: 'darwin',
+      projectPath: '/Users/dev/app',
+      projectName: 'app',
+      agentId: 'claude-code',
+      model: null,
+      scope: { level: 'commands', web: true },
+      worktree: false,
+      branch: null,
+      sessionId: 'work-running',
+      status: 'running',
+      summary: null,
+      error: null,
+      dedupKey: null,
+      createdAt: 1_765_000_000_000,
+      updatedAt: 1_765_000_000_100,
+      startedAt: 1_765_000_000_050,
+      endedAt: null,
+      archivedAt: null,
+    }
+    const attempt1: BotRequest = {
+      ...runningReq,
+      id: 'req-a1',
+      title: 'Retryable review',
+      sessionId: 'work-a1',
+      status: 'failed',
+      error: 'Timeout',
+      endedAt: 1_765_000_000_200,
+      archivedAt: 1_765_000_000_250,
+      supersededBy: 'req-a2',
+    }
+    const attempt2: BotRequest = {
+      ...runningReq,
+      id: 'req-a2',
+      title: 'Retryable review',
+      taskId: 'req-a1',
+      attempt: 2,
+      sessionId: 'work-a2',
+      status: 'delivered',
+      summary: 'Done',
+      endedAt: 1_765_000_000_400,
+      archivedAt: 1_765_000_000_450,
+    }
+    const remoteEnded: BotRequest = {
+      ...runningReq,
+      id: 'req-remote',
+      title: 'Remote check',
+      targetHostId: 'host-linux',
+      targetHostName: 'Linux Box',
+      sessionId: 'work-remote-1',
+      status: 'cancelled',
+      endedAt: 1_765_000_000_500,
+      archivedAt: 1_765_000_000_550,
+    }
+    const archivedForSessionDelete: BotRequest = {
+      ...runningReq,
+      id: 'req-from-archive',
+      title: 'Deleted from archive page',
+      sessionId: 'work-from-archive',
+      status: 'delivered',
+      endedAt: 1_765_000_000_600,
+      archivedAt: 1_765_000_000_650,
+    }
+    const remoteForEventDelete: BotRequest = {
+      ...runningReq,
+      id: 'req-remote-event',
+      title: 'Deleted on remote archive page',
+      targetHostId: 'host-linux',
+      targetHostName: 'Linux Box',
+      sessionId: 'work-remote-2',
+      status: 'expired',
+      endedAt: 1_765_000_000_700,
+      archivedAt: 1_765_000_000_750,
+    }
+
+    const reqMap = (h.manager as unknown as { requests: Map<string, BotRequest> }).requests
+    for (const r of [
+      runningReq,
+      attempt1,
+      attempt2,
+      remoteEnded,
+      archivedForSessionDelete,
+      remoteForEventDelete,
+    ]) {
+      reqMap.set(r.id, r)
+    }
+
+    // 1. Running request is strictly protected (even if mixed in a batch with ended records).
+    expect(h.manager.hasUnfinishedRequestForWorkSession('work-running')).toBe(true)
+    expect(h.manager.hasUnfinishedRequestForWorkSession('work-a2')).toBe(false)
+    await expect(h.manager.deleteRequests(['req-running'])).rejects.toMatchObject({
+      code: 'restricted',
+    })
+    await expect(h.manager.deleteRequests(['req-a2', 'req-running'])).rejects.toMatchObject({
+      code: 'restricted',
+    })
+    expect(reqMap.has('req-a2')).toBe(true)
+    expect(h.deletedWorkSessions).toEqual([])
+
+    // 2. Ended record whose local session is still active is also rejected.
+    h.activeWorkSessions.add('work-a2')
+    await expect(h.manager.deleteRequests(['req-a2'])).rejects.toMatchObject({
+      code: 'restricted',
+    })
+    h.activeWorkSessions.delete('work-a2')
+
+    // 3. Batch deleting ended local (retry chain) + remote records removes all attempts & sessions.
+    h.emittedEvents.length = 0
+    const res = await h.manager.deleteRequests(['req-a2', 'req-remote'])
+    expect(new Set(res.deletedRequestIds)).toEqual(new Set(['req-a1', 'req-a2', 'req-remote']))
+    expect(new Set(res.deletedSessionIds)).toEqual(new Set(['work-a1', 'work-a2', 'work-remote-1']))
+    expect(new Set(h.deletedWorkSessions)).toEqual(new Set(['work-a1', 'work-a2']))
+    expect(
+      h.remoteCalls.some(
+        (c) =>
+          c.kind === 'delete_session' &&
+          c.hostId === 'host-linux' &&
+          c.sessionId === 'work-remote-1',
+      ),
+    ).toBe(true)
+    expect(
+      h.emittedEvents.some(
+        (e) =>
+          e.type === 'bot.requestsRemoved' &&
+          e.botId === bot.id &&
+          e.requestIds.includes('req-a1') &&
+          e.requestIds.includes('req-a2') &&
+          e.requestIds.includes('req-remote'),
+      ),
+    ).toBe(true)
+
+    // 4. Direct deletion of an archived work session removes its linked BotRequest cleanly.
+    const removedLocal = await h.manager.removeEndedRequestsForSession(null, 'work-from-archive')
+    expect(removedLocal).toEqual(['req-from-archive'])
+    expect(reqMap.has('req-from-archive')).toBe(false)
+
+    // 5. Remote session_removed event removes the linked ended remote BotRequest.
+    await h.manager.onRemoteEvent({
+      kind: 'session_removed',
+      hostId: 'host-linux',
+      sessionId: 'work-remote-2',
+    })
+    expect(reqMap.has('req-remote-event')).toBe(false)
+
+    // 6. Unexpected removal of a running session marks it failed instead of deleting the record.
+    await h.manager.onLocalSessionRemoved('work-running')
+    const failedRunning = reqMap.get('req-running')
+    expect(failedRunning).toBeDefined()
+    expect(failedRunning?.status).toBe('failed')
+
+    // 7. Deletion persists across reload from disk.
+    const reloaded = new BotManager({
+      userDataPath: tmpDir,
+      platform: 'darwin',
+      hostName: () => 'MacBook Pro',
+      settings: () => makeSettings(),
+      projects: () => [{ path: '/Users/dev/app', name: 'app', missing: false, lastOpenedAt: 1 }],
+      agents: () => [fakeAgent('claude-code', 'Claude Code')],
+      sessions: h.bridge,
+      emit: () => {},
+      log: () => {},
+    })
+    managers.push(reloaded)
+    const persisted = await reloaded.workOf(bot.id)
+    expect(persisted.map((r) => r.id)).toEqual(['req-running'])
+  })
+
+  it('clears supersededBy when deleting only the latest attempt session while an earlier attempt still owns its own session (#4936)', async () => {
+    const h = createManagerHarness()
+    await h.manager.load()
+    const bot = await h.manager.create({
+      name: 'Attempt Keeper',
+      handle: 'keeper',
+      agentId: 'claude-code',
+      grants: [{ kind: 'computer', hostId: null, level: 'read' }],
+      roleMarkdown: '# Keeper',
+    })
+    const base: BotRequest = {
+      id: 'req-k1',
+      botId: bot.id,
+      title: 'Two-session retry',
+      prompt: 'Check logs',
+      source: { kind: 'main' },
+      targetHostId: null,
+      targetHostName: 'MacBook Pro',
+      targetPlatform: 'darwin',
+      projectPath: '/Users/dev/app',
+      projectName: 'app',
+      agentId: 'claude-code',
+      model: null,
+      scope: { level: 'read', web: true },
+      worktree: false,
+      branch: null,
+      sessionId: 'work-k1',
+      status: 'failed',
+      summary: null,
+      error: 'Err',
+      dedupKey: null,
+      createdAt: 1_765_000_000_000,
+      updatedAt: 1_765_000_000_100,
+      startedAt: 1_765_000_000_050,
+      endedAt: 1_765_000_000_100,
+      archivedAt: 1_765_000_000_120,
+      supersededBy: 'req-k2',
+    }
+    const latest: BotRequest = {
+      ...base,
+      id: 'req-k2',
+      taskId: 'req-k1',
+      attempt: 2,
+      sessionId: 'work-k2',
+      status: 'delivered',
+      error: null,
+      supersededBy: undefined,
+    }
+    const reqMap = (h.manager as unknown as { requests: Map<string, BotRequest> }).requests
+    reqMap.set(base.id, base)
+    reqMap.set(latest.id, latest)
+
+    const removed = await h.manager.removeEndedRequestsForSession(null, 'work-k2')
+    expect(removed).toEqual(['req-k2'])
+    expect(reqMap.has('req-k2')).toBe(false)
+    expect(reqMap.get('req-k1')?.supersededBy).toBeUndefined()
   })
 })
 

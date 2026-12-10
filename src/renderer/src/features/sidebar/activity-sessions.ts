@@ -1,4 +1,5 @@
 import type { TFunction } from 'i18next'
+import { collectWorkflowStepSessions, hasWorkflowSessionWaiting } from '@shared/activity-workflow'
 import { isActivelyRunning, type Project, type SessionSummary } from '@shared/agent-host'
 import {
   botChatOfSession,
@@ -88,11 +89,7 @@ export interface ActivityCounts {
 }
 
 function hasWaitingSummary(summary: SessionSummary): boolean {
-  return (
-    summary.permissionCount > 0 ||
-    summary.attention === 'permission' ||
-    summary.status === 'awaiting_permission'
-  )
+  return hasWorkflowSessionWaiting(summary)
 }
 
 function hasRunningSubagent(node: SessionNode): boolean {
@@ -153,28 +150,12 @@ function isTaskInArchivedProject(task: TaskSummary, projects: readonly Project[]
   return project !== undefined && isProjectArchived(project)
 }
 
-/** 收集与该 Workflow 任务关联的所有未归档步骤会话（按 sessionId 去重）。 */
+/** 收集与该 Workflow 任务关联的所有未归档步骤会话及其嵌套子会话（按 sessionId 去重）。 */
 function collectTaskStepSessions(
   task: TaskSummary,
   byId: Record<string, SessionSummary>,
 ): SessionSummary[] {
-  const seen = new Set<string>()
-  const sessions: SessionSummary[] = []
-  for (const step of task.steps) {
-    if (!step.sessionId || seen.has(step.sessionId)) continue
-    const summary = byId[step.sessionId]
-    if (summary && summary.archivedAt == null) {
-      seen.add(step.sessionId)
-      sessions.push(summary)
-    }
-  }
-  for (const summary of Object.values(byId)) {
-    if (summary.task?.taskId === task.id && summary.archivedAt == null && !seen.has(summary.id)) {
-      seen.add(summary.id)
-      sessions.push(summary)
-    }
-  }
-  return sessions
+  return collectWorkflowStepSessions(task, byId)
 }
 
 /** 计算 Workflow 任务及所属步骤会话中的最近活跃时间。 */
@@ -622,7 +603,7 @@ export function activityItems(
     })
   }
 
-  // 双重防重：步骤会话本就因 origin='task' 被 activeActivityTree 排除，此处再按已认领集合兜底过滤，绝不重复计数。
+  // 双重防重：步骤会话及其派生子会话全部聚合进对应工作流主条目，绝不在活动视图单独刷屏或重复计数。
   const sessionItems = activitySessions(byId, projects, {
     hosts,
     away,
@@ -630,7 +611,21 @@ export function activityItems(
     bots: options?.bots,
     requestsById: options?.requestsById,
     escalatedWorkIds: options?.escalatedWorkIds,
-  }).filter((item) => !claimedStepSessionIds.has(item.id))
+  })
+    .filter((item) => !claimedStepSessionIds.has(item.id))
+    .map((item) =>
+      item.node.children.some((child) => claimedStepSessionIds.has(child.summary.id))
+        ? {
+            ...item,
+            node: {
+              ...item.node,
+              children: item.node.children.filter(
+                (child) => !claimedStepSessionIds.has(child.summary.id),
+              ),
+            },
+          }
+        : item,
+    )
 
   const items: ActivityItem[] = [...sessionItems, ...taskItems]
 
@@ -777,7 +772,7 @@ export function activityButtonTone(counts: ActivityCounts): ActivityBucket | nul
   return null
 }
 
-/** 格式化活动视图条目的次要上下文副标题：区分普通项目会话、Bot 对话（含外部渠道）与 Bot 工作会话。 */
+/** 格式化活动视图条目的次要上下文副标题：区分普通项目会话、工作流进度、Bot 对话（含外部渠道）与 Bot 工作会话。 */
 export function activityContextText(
   item: Pick<ActivitySession, 'projectName'> &
     Partial<Pick<ActivitySession, 'botRole' | 'botName'>>,
@@ -785,6 +780,7 @@ export function activityContextText(
     noProjectLabel: string
     botLabel?: string
     channelLabel?: string | null
+    progressText?: string | null
     hostName?: string | null
     showHost: boolean
     separator: string
@@ -799,6 +795,9 @@ export function activityContextText(
     parts.push(item.projectName ?? options.noProjectLabel)
   } else {
     parts.push(item.projectName ?? options.noProjectLabel)
+  }
+  if (options.progressText) {
+    parts.push(options.progressText)
   }
   if (options.showHost && options.hostName) {
     parts.push(options.hostName)

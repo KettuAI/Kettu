@@ -2289,6 +2289,11 @@ export class AgentHost {
         archiveAfterTurn: (sessionId, agentName) =>
           this.sessions.archiveWhenIdle(sessionId, agentName),
         archiveNow: (sessionId, agentName) => this.sessions.archiveStarted(sessionId, agentName),
+        isShowing: (sessionId) => this.sessions.isShowingSubtree(sessionId),
+        autoArchiveSettings: () => ({
+          finishedSessions: this.settings.autoArchiveFinishedSessions === true,
+          finishedBotWork: this.settings.autoArchiveFinishedBotWork === true,
+        }),
         unarchive: (sessionId) => this.sessions.unarchive(sessionId),
         markRead: (sessionId, options) => this.sessions.markReadFromTool(sessionId, options),
         start: async (callerId, params) => {
@@ -2415,6 +2420,7 @@ export class AgentHost {
             targetHostName: req.targetHostName,
             projectName: req.projectName,
             branch: req.branch,
+            worktree: req.worktree,
             error: req.error,
             waitsFor: req.waitsFor ?? null,
           }
@@ -3079,6 +3085,8 @@ export class AgentHost {
         this.bots?.hasActiveWorkForMainSession(sessionId) ?? false,
       botWorkHasActiveRequest: (sessionId) =>
         this.bots?.hasActiveRequestForWorkSession(sessionId) ?? false,
+      botWorkHasUnfinishedRequest: (sessionId) =>
+        this.bots?.hasUnfinishedRequestForWorkSession(sessionId) ?? false,
       workflowStepActive: (sessionId) => this.tasks?.isActiveStepSession(sessionId) ?? false,
       botWorkPermissionRequested: (snapshot) => {
         void this.bots?.onWorkPermissionRequested(snapshot).catch((error: unknown) => {
@@ -3286,6 +3294,7 @@ export class AgentHost {
       resolveProject: (value) => this.projects.resolveDirectory(value),
       timings: options.routineTimings,
       ...(options.routineClock ? { clock: options.routineClock } : {}),
+      limitView: () => this.settings.usage.limits ?? 'used',
       events: {
         changed: (routine) => this.broadcast({ type: 'routine.changed', routine }),
         removed: (routineId) => this.broadcast({ type: 'routine.removed', routineId }),
@@ -3369,6 +3378,11 @@ export class AgentHost {
           }
           return deleted
         },
+        deleteBotWorkSession: async (sessionId) => {
+          await this.sessions.deleteBotWorkSession(sessionId)
+          this.options.send({ type: 'host:media-revoke', sessionId })
+        },
+        isWorkSessionActive: (sessionId) => this.sessions.isWorkSessionActive(sessionId),
         syncBotIdentity: (botId, identity) => {
           this.sessions.syncBotIdentity(botId, identity)
         },
@@ -3849,8 +3863,8 @@ export class AgentHost {
       closed: (portId) => this.portClosed(portId),
       log,
     })
-    this.projects.onChange((projects, noProject) => {
-      this.broadcast({ type: 'projects.changed', projects, noProject })
+    this.projects.onChange((projects, noProject, projectGroups) => {
+      this.broadcast({ type: 'projects.changed', projects, noProject, projectGroups })
       this.sendFolders()
       this.system.forgetMounts()
     })
@@ -3884,12 +3898,22 @@ export class AgentHost {
       providers: this.providerLibrary,
       memory: this.memory,
       listProjects: () => this.projects.list(),
+      listProjectGroups: () => this.projects.listGroups(),
       applyProjectMeta: async (projectPath, patch) => {
         const record = this.projects.match(projectPath)
+        let groupId: string | null | undefined
+        if (patch.groupName !== undefined) {
+          if (patch.groupName === null || patch.groupName.trim() === '') {
+            groupId = null
+          } else {
+            groupId = this.projects.ensureGroupByName(patch.groupName).id
+          }
+        }
         await this.projects.update(record, {
           ...(patch.name !== undefined ? { name: patch.name } : {}),
           ...(patch.icon !== undefined ? { icon: patch.icon } : {}),
           ...(patch.scripts !== undefined ? { scripts: patch.scripts } : {}),
+          ...(groupId !== undefined ? { groupId } : {}),
         })
         if (patch.pinnedAt !== undefined) {
           this.projects.pin(record, patch.pinnedAt !== null)
@@ -4348,7 +4372,12 @@ export class AgentHost {
     }
     const summary =
       sessionId && this.sessions.has(sessionId) ? this.sessions.summary(sessionId) : null
-    const { title, body } = limitNoticeText(notice, summary?.title ?? null, now)
+    const { title, body } = limitNoticeText(
+      notice,
+      summary?.title ?? null,
+      now,
+      this.settings.usage.limits ?? 'used',
+    )
     this.attend({
       type: 'host:attention',
       kind: 'plan-limit',
@@ -4534,6 +4563,7 @@ export class AgentHost {
     }
     if (setLocale(next.locale)) {
       this.broadcast({ type: 'environment.changed', info: this.env.info() })
+      this.sessions.localeChanged()
       this.pluginEvent('app.locale', { locale: next.locale })
       this.pushPluginState()
     }
@@ -8323,15 +8353,17 @@ export class AgentHost {
         return projects.listScanned()
       },
       'projects.add': ({ path }) => projects.add(path),
-      'projects.update': ({ path, name, folders, icon, ignoreRepositories, scripts }) =>
+      'projects.update': ({ path, name, folders, icon, ignoreRepositories, scripts, groupId }) =>
         projects.update(projects.matchPrimary(path), {
           ...(name !== undefined ? { name } : {}),
           ...(folders !== undefined ? { folders } : {}),
           ...(icon !== undefined ? { icon } : {}),
           ...(ignoreRepositories !== undefined ? { ignoreRepositories } : {}),
           ...(scripts !== undefined ? { scripts } : {}),
+          ...(groupId !== undefined ? { groupId } : {}),
         }),
       'projects.rescan': ({ path }) => projects.rescan(projects.matchPrimary(path)),
+      'projects.detectIcons': ({ path }) => projects.detectIcons(projects.matchPrimary(path)),
       'projects.deepScan': ({ path, scanId }) =>
         projects.deepScan(projects.matchPrimary(path), {
           ...(scanId !== undefined ? { scanId } : {}),
@@ -8359,11 +8391,17 @@ export class AgentHost {
         path === null
           ? projects.pinNoProject(pinned)
           : projects.pin(projects.matchPrimary(path), pinned),
-      'projects.move': ({ path, before }) =>
+      'projects.move': ({ path, before, groupId }) =>
         projects.move(
           projects.matchPrimary(path),
           before === null ? null : projects.matchPrimary(before),
+          groupId,
         ),
+      'projects.groups': () => projects.listGroups(),
+      'projects.createGroup': ({ name }) => projects.createGroup(name),
+      'projects.renameGroup': ({ id, name }) => projects.renameGroup(id, name),
+      'projects.deleteGroup': ({ id }) => projects.deleteGroup(id),
+      'projects.reorderGroups': ({ ids }) => projects.reorderGroups(ids),
       'projects.setPinnedOrder': ({ order }) => projects.setPinnedProjectOrder(order),
       'projects.setSessionSort': ({ path, pinned, sort, order }) => {
         if (pinned) {
@@ -8537,7 +8575,7 @@ export class AgentHost {
         }
         return result
       },
-      'sessions.sideAsk': ({ sessionId, question, quote, agentId, mode }) => {
+      'sessions.sideAsk': ({ sessionId, question, quote, agentId, mode, images }) => {
         sessions.assertUserWritable(sessionId)
         return sessions.sideAsk(
           sessionId,
@@ -8545,6 +8583,7 @@ export class AgentHost {
           quote ?? null,
           agentId ?? null,
           mode ?? 'queue',
+          images,
         )
       },
       'sessions.sideUnqueue': ({ sessionId, itemId }) => {
@@ -8706,7 +8745,7 @@ export class AgentHost {
         return outcome
       },
       'sessions.toolArchive': ({ sessionId, subSessions }) =>
-        sessions.archive(sessionId, subSessions ?? true),
+        sessions.archiveFromTool(sessionId, subSessions ?? true),
       'sessions.toolRename': ({ sessionId, title }) => sessions.rename(sessionId, title),
       'sessions.toolMarkRead': ({ sessionId }) =>
         sessions.markReadFromTool(sessionId, { allowBotMain: false }),
@@ -8829,8 +8868,9 @@ export class AgentHost {
         return sessions.dismissReference(sessionId, url)
       },
       'sessions.delete': async ({ sessionId }) => {
-        sessions.assertUserWritable(sessionId)
+        sessions.assertUserDeletable(sessionId)
         await sessions.delete(sessionId)
+        await this.bots.removeEndedRequestsForSession(null, sessionId)
         this.options.send({ type: 'host:media-revoke', sessionId })
       },
       'sessions.removeEmpty': ({ keep }) => sessions.removeEmptyOnce(keep),
@@ -8897,6 +8937,7 @@ export class AgentHost {
       'bots.archiveRequests': ({ requestIds }) => this.bots.archiveRequests(requestIds),
       'bots.cleanupRequests': ({ requestIds }) => this.bots.cleanupRequests(requestIds),
       'bots.unarchiveRequests': ({ requestIds }) => this.bots.unarchiveRequests(requestIds),
+      'bots.deleteRequests': ({ requestIds }) => this.bots.deleteRequests(requestIds),
       'bots.answerChange': (
         { sessionId, entryId, decision, keepSessions, createdBotId },
         { device },

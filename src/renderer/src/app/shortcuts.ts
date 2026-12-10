@@ -1,4 +1,8 @@
 import { useEffect } from 'react'
+import {
+  canTriggerPromptStashPanelShortcut,
+  isPromptStashPanelShortcutEvent,
+} from '@shared/prompt-stash'
 import { stepZoom, type ZoomStep } from '@shared/settings'
 import {
   isCustomizedShortcut,
@@ -14,6 +18,7 @@ import { recordAction } from '@renderer/lib/action-log'
 import { errorMessage } from '@renderer/lib/host'
 import { isMac, isMod, platform } from '@renderer/lib/platform'
 import { isShortcutRecordingActive } from '@renderer/lib/shortcuts'
+import { isPromptStashDrawerOpen, togglePromptStashDrawer } from '@renderer/stores/prompt-stash'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { awayHosts, sidebarHosts } from '@renderer/stores/hosts'
 import { useSessionsStore, visibleOrder } from '@renderer/stores/sessions'
@@ -390,7 +395,27 @@ export function useKeyboardShortcuts(): void {
         return run(event, () => emitAppEvent({ kind: 'toggle-outline' }))
       }
 
-      // 13.5 固定内置：暂存当前聚焦输入框提示词（Alt+Shift+S），严格隔离内置终端、代码编辑器与表单输入焦点。
+      // 13.5 固定内置：开关右侧 Prompt Stash 抽屉（Cmd+Shift+S / Ctrl+Shift+S）与快速暂存（Alt+Shift+S）。
+      const stashDrawerOpen = isPromptStashDrawerOpen()
+      const inStashDrawer =
+        closestMatch(event.target, '[data-prompt-stash-drawer]') ||
+        closestMatch(document.activeElement, '[data-prompt-stash-drawer]')
+      if (
+        isPromptStashPanelShortcutEvent(event, platform) &&
+        canTriggerPromptStashPanelShortcut({
+          drawerOpen: stashDrawerOpen,
+          inTerminal: focus.inTerminal,
+          inCodeEditor: focus.inCodeEditor,
+          inTextInput: focus.inTextInput,
+          inStashDrawer,
+          settingsOpen: view.settings.open,
+          layerOpen: layerOpen(),
+          composerVisible: sessionsShown(view.main) || view.main.kind === 'bot',
+        })
+      ) {
+        return run(event, togglePromptStashDrawer)
+      }
+
       if (
         isPromptStashKey(event) &&
         canTriggerPromptStashShortcut({
@@ -782,12 +807,14 @@ function stepSession(delta: -1 | 1): void {
   const view = useViewStore.getState()
   const { byId } = useSessionsStore.getState()
   const tasks = useTasksStore.getState().summaries
+  const projectsState = useProjectsStore.getState()
   const order = visibleOrder(
     { ...view, hosts: sidebarHosts(), away: awayHosts() },
     byId,
-    useProjectsStore.getState().projects,
+    projectsState.projects,
     tasks,
-    useProjectsStore.getState().noProjects,
+    projectsState.noProjects,
+    projectsState.projectGroups,
   )
   if (!order.length) return
   const currentId =

@@ -8,6 +8,7 @@ import { isConfigValue, type ConfigOption, type PendingConfig } from '@shared/th
 import { t } from '../i18n'
 import { compareVersions } from '../versions'
 import { MODE_OPTION } from './agy-plan'
+import { isValidAgyModelId } from './agy-model'
 
 export const FULL_ACCESS = ANTIGRAVITY_FULL_ACCESS
 export const FULL_ACCESS_VERSION = '1.5.9'
@@ -151,6 +152,7 @@ export function lacks(config: readonly ConfigOption[], option: ConfigOption): bo
  * we should still attempt to restore the previously selected value.
  */
 export function needsRestore(config: readonly ConfigOption[], option: ConfigOption): boolean {
+  if (option.category === 'model' && !isValidAgyModelId(option.value)) return false
   const now = config.find((candidate) => candidate.id === option.id)
   if (!now) return true
   return now.value !== option.value && isConfigValue(now, option.value)

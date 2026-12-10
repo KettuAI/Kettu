@@ -267,6 +267,26 @@
   },
   "permission": {
     "outsideScope": "Outside this routine's permissions: {{level}}.",
+    "autoReview": {
+      "escalated": "Auto review · Escalated",
+      "approved": "Auto review · Approved",
+      "approvedNote": "Auto-approved",
+      "mode": {
+        "default": "Default",
+        "acceptEdits": "Accept edits",
+        "auto": "Auto",
+        "plan": "Plan"
+      },
+      "trigger": {
+        "effective_grant": "Matched a permission ask rule",
+        "default_grant": "Default permission policy",
+        "cross_project_isolation": "Cross-project isolation boundary",
+        "secure_mode": "Blocked by secure mode",
+        "default_fallback": "No auto-approval rule matched",
+        "force_ask_hook": "Pre-tool hook forced confirmation",
+        "unknown": "Policy trigger: {{type}}"
+      }
+    },
     "answer": {
       "allowOnce": "Allowed once",
       "allowAlways": "Always allowed",
@@ -1035,7 +1055,9 @@
     "more_one": "Show {{count}} more file",
     "more_other": "Show {{count}} more files",
     "fewer": "Show fewer files",
-    "openInFiles": "Open in Files"
+    "openInFiles": "Open in Files",
+    "openInFilesShort": "Open file",
+    "openGroupInFiles": "Open file in {{name}} in Files"
   },
   "workspace": {
     "title": "Workspace",
@@ -1662,10 +1684,11 @@
     "unsupported": "This computer can't find in a session yet"
   },
   "continueLimit": {
-    "planned": "Continues {{time}} · {{limit}} limit",
-    "off": "Won't carry on by itself",
-    "cancel": "Don't continue",
-    "cancelFailed": "Couldn't stop the continuation"
+    "planned": "Will continue automatically at {{time}} after limit resets",
+    "plannedWithLimit": "Will continue automatically at {{time}} after limit resets · {{limit}} limit",
+    "off": "Won't continue automatically",
+    "cancel": "Cancel auto-continue",
+    "cancelFailed": "Couldn't cancel auto-continue"
   },
   "limitReached": {
     "title": "{{limit}} limit reached",
@@ -2658,6 +2681,19 @@
     "send": "Ask",
     "quoted": "Quoted passage",
     "removeQuote": "Remove the quote",
+    "images": {
+      "add": "Add image",
+      "list": "Attached images",
+      "remove": "Remove {{name}}",
+      "dropTitle": "Drop images to attach",
+      "dropHint": "Up to {{count}} images",
+      "limit": "At most {{max}} images per side question",
+      "onlyImages": "Side chat supports image attachments only",
+      "unsupported": "{{agent}} does not support image input in side chat",
+      "unsupportedHint": "{{agent}} does not support image input. Remove the image to ask.",
+      "count_one": "1 image",
+      "count_other": "{{count}} images"
+    },
     "seconds": "{{n}} s",
     "by": "Answered by {{agent}}"
   },

@@ -5,8 +5,11 @@ import { createHash } from 'node:crypto'
 import type { ForkPoint } from '../connection'
 import { compareVersions } from '../versions'
 
-// The first version of each agent seen to honour it: the fake agent, in the adapters' old form.
-const FORK_POINT_SINCE: ReadonlyMap<string, string> = new Map([['fake-agent', '0.1.0']])
+// The first version of each agent seen to honour it: the fake agent and agy 1.5.28+.
+const FORK_POINT_SINCE: ReadonlyMap<string, string> = new Map([
+  ['fake-agent', '0.1.0'],
+  ['Antigravity ACP Server', '1.5.28'],
+])
 
 /** Whether the agent `initialize` names forks at a fork point rather than ignoring it. */
 export function forksAtMessage(

@@ -138,8 +138,22 @@ import type {
 import type { HostLoad, HostLoadWatch } from './host-load'
 import type { IdleReleaseState } from './idle-release'
 import type { WorkflowPermissionMode } from './permission-modes'
-import type { ProjectIcon } from './project-icon'
-export type { ProjectIcon, ProjectIconColor, ProjectIconName } from './project-icon'
+import type { ProjectGroup } from './project-groups'
+export {
+  MAX_PROJECT_GROUP_ID,
+  MAX_PROJECT_GROUP_NAME,
+  MAX_PROJECT_GROUPS,
+  type ProjectGroup,
+} from './project-groups'
+import type { DetectedProjectIcon, ProjectIcon } from './project-icon'
+export type {
+  DetectedProjectIcon,
+  ProjectIcon,
+  ProjectIconColor,
+  ProjectIconImageMimeType,
+  ProjectIconName,
+  ProjectIconSourceMimeType,
+} from './project-icon'
 import type { ProjectScript } from './project-scripts'
 export type { ProjectScript, ProjectScriptIcon } from './project-scripts'
 export type { SessionInterrupted, SessionInterruptedReason } from './thread'
@@ -898,6 +912,8 @@ export interface PromptCapabilities {
   image: boolean
   audio: boolean
   embeddedContext: boolean
+  /** Accepts embedded binary media resources (`application/pdf`, `video/*`, `audio/*`), e.g. agy 1.5.27+. */
+  embeddedMedia?: boolean
 }
 
 /**
@@ -1139,7 +1155,7 @@ export interface Project {
   name: string
   /** True when `name` is a user-defined display name rather than the folder basename. */
   customName?: true
-  /** Custom sidebar icon (built-in icon with optional color, or emoji). Absent for the default folder. */
+  /** Custom sidebar icon (built-in icon with optional color, emoji, or cached image). Absent for the default folder. */
   icon?: ProjectIcon
   /**
    * All associated source folders for the project, starting with `path`, when the project has
@@ -1155,6 +1171,8 @@ export interface Project {
   // Its place in the host's order: null until the user moves a project there, absent on hosts
   // that cannot reorder projects. `projects.list` already gives them in this order.
   order?: number | null
+  /** Optional sidebar project group ID on this host (omitted when ungrouped). */
+  groupId?: string
   /** How this project's sessions and tasks are ordered; absent on hosts that lack session sorting. */
   sessionSort?: SessionSortMode
   /** Ordered row IDs (sessions and tasks) kept for `custom` sort (absent until custom-ordered). */
@@ -1450,6 +1468,23 @@ export interface SideChatAgent {
   agentId: AgentId
   name: string
 }
+
+/** An image attached to `sessions.sideAsk`: base64 bytes, or a session blob hash for retry/undo. */
+export type SideChatImageInput =
+  | {
+      mimeType: string
+      /** Base64-encoded image bytes without a data URL prefix. */
+      data: string
+      name?: string
+      thumb?: string | null
+    }
+  | {
+      /** SHA-256 hex hash of an image already kept in this session's thread blob store. */
+      blob: string
+      mimeType: string
+      name?: string
+      thumb?: string | null
+    }
 
 /** How `sessions.sideAsk` handled a side question. */
 export interface SideChatAskResult {
@@ -2034,11 +2069,15 @@ export interface HostContract {
       ignoreRepositories?: string[]
       // 项目级自定义一键脚本列表；传空数组表示清空全部自定义脚本。
       scripts?: ProjectScript[]
+      // Optional sidebar project group ID on this host; null ungroups the project.
+      groupId?: string | null
     }
     result: Project
   }
   // Looks for the project's repositories again now, instead of waiting for a folder to change.
   'projects.rescan': { params: { path: string }; result: Project }
+  // Scans common logo and favicon paths inside a project folder and returns safe candidates.
+  'projects.detectIcons': { params: { path: string }; result: DetectedProjectIcon[] }
   // Runs an on-demand bounded deep scan (up to 6 levels / 500 directories) inside the project
   // folder and persists newly discovered nested repositories on the project.
   'projects.deepScan': { params: { path: string; scanId?: string }; result: ProjectDeepScanResult }
@@ -2058,8 +2097,19 @@ export interface HostContract {
   'projects.touch': { params: { path: string }; result: void }
   // A null path pins the No project group.
   'projects.pin': { params: { path: string | null; pinned: boolean }; result: void }
-  // Puts a project just before another of the same host, or last with a null `before`.
-  'projects.move': { params: { path: string; before: string | null }; result: void }
+  // Puts a project just before another of the same host, or last with a null `before`,
+  // optionally assigning or clearing its sidebar project group atomically.
+  'projects.move': {
+    params: { path: string; before: string | null; groupId?: string | null }
+    result: void
+  }
+  // Named sidebar project groups on this host, ordered by display position.
+  'projects.groups': { params: void; result: ProjectGroup[] }
+  'projects.createGroup': { params: { name: string }; result: ProjectGroup }
+  'projects.renameGroup': { params: { id: string; name: string }; result: ProjectGroup }
+  // Dissolves a group without deleting or archiving any projects inside it.
+  'projects.deleteGroup': { params: { id: string }; result: void }
+  'projects.reorderGroups': { params: { ids: string[] }; result: ProjectGroup[] }
   // Saves the custom order of pinned projects and No project groups in the sidebar's Pinned group.
   'projects.setPinnedOrder': { params: { order: string[] }; result: void }
   // Updates how a project, No project (`path: null`), or the Pinned group (`pinned: true`)
@@ -2261,6 +2311,11 @@ export interface HostContract {
   'bots.unarchiveRequests': {
     params: { requestIds: string[] }
     result: { requests: BotRequest[] }
+  }
+  /** Permanently deletes ended Bot work records and their linked work sessions. */
+  'bots.deleteRequests': {
+    params: { requestIds: string[] }
+    result: { deletedRequestIds: string[]; deletedSessionIds: string[] }
   }
   'bots.answerChange': {
     params: {
@@ -2807,6 +2862,7 @@ export interface HostContract {
       quote?: string
       agentId?: AgentId
       mode?: 'queue' | 'steer'
+      images?: SideChatImageInput[]
     }
     result: SideChatAskResult
   }
@@ -4042,6 +4098,7 @@ export const HOST_METHODS = [
   'projects.add',
   'projects.update',
   'projects.rescan',
+  'projects.detectIcons',
   'projects.deepScan',
   'projects.cancelDeepScan',
   'projects.addRepository',
@@ -4051,6 +4108,11 @@ export const HOST_METHODS = [
   'projects.touch',
   'projects.pin',
   'projects.move',
+  'projects.groups',
+  'projects.createGroup',
+  'projects.renameGroup',
+  'projects.deleteGroup',
+  'projects.reorderGroups',
   'projects.setPinnedOrder',
   'projects.setSessionSort',
   'projects.noProject',
@@ -4202,6 +4264,7 @@ export const HOST_METHODS = [
   'bots.archiveRequests',
   'bots.cleanupRequests',
   'bots.unarchiveRequests',
+  'bots.deleteRequests',
   'bots.answerChange',
   'bots.dismissIdle',
   'bots.uploadAvatar',
@@ -4521,8 +4584,14 @@ export type HostEvent =
   | { type: 'ssh.forwards'; forwards: SshPortForward[] }
   // To the port whose `agents.authenticate` runs: the agent's sign-in page, for its device to open.
   | { type: 'agents.signInLink'; agentId: AgentId; url: string }
-  // `noProject` is absent from hosts that cannot pin No project.
-  | { type: 'projects.changed'; projects: Project[]; noProject?: NoProject }
+  // `noProject` is absent from hosts that cannot pin No project; `projectGroups` is absent from
+  // older hosts that do not support named project groups.
+  | {
+      type: 'projects.changed'
+      projects: Project[]
+      noProject?: NoProject
+      projectGroups?: ProjectGroup[]
+    }
   | { type: 'projects.deepScanProgress'; progress: ProjectDeepScanProgress }
   | { type: 'environment.changed'; info: EnvironmentInfo }
   | { type: 'git.changed'; status: GitStatus }
@@ -4603,6 +4672,7 @@ export type HostEvent =
   | { type: 'bot.changed'; bot: BotView } // Bot definition, role, channels or aggregate status changed
   | { type: 'bot.removed'; botId: string }
   | { type: 'bot.request'; request: BotRequest } // Dispatched work or offline pending item updated
+  | { type: 'bot.requestsRemoved'; botId: string; requestIds: string[] }
   | { type: 'bot.memoryProposals'; botId: string; proposals: BotMemoryProposal[] } // Bot memories waiting for the user
   | { type: 'bot.channelsChanged'; channels: BotChannelView[] } // Plugin Bot channel states or config changed
   | { type: 'bot.targetsChanged' } // This computer's target metadata (such as its display name) changed

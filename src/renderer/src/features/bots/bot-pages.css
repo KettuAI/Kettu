@@ -4192,7 +4192,7 @@
   color: var(--text-secondary);
 }
 .kbm-layer-item[data-current] .kbm-layer-item__rank {
-  color: var(--primary-foreground);
+  color: var(--text-primary);
 }
 .kbm-layer-item__name {
   min-width: 0;
@@ -4467,6 +4467,13 @@
 
 /* ---------- The work record, in the Bot page's place ---------- */
 
+.kbr-page {
+  display: flex;
+  flex-direction: column;
+}
+.kbr-page > .kbs-back {
+  align-self: flex-start;
+}
 .kbr-toolbar {
   display: flex;
   align-items: center;
@@ -4476,11 +4483,62 @@
 .kbr-toolbar .kbp-search {
   height: 30px;
 }
+.kbr-dayhead-end {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
 .kbr-dayfacts {
   font-size: 12px;
   font-weight: 400;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
+}
+.kbr-row.is-sel > .k-hit {
+  background: var(--bg-hover);
+}
+.kbr-lead {
+  position: relative;
+}
+.kbr-lead__mark {
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+}
+.kbr-lead__cbx {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  opacity: 0;
+  pointer-events: none;
+}
+.kbr-row.is-deletable:hover .kbr-lead__mark,
+.kbr-row.is-deletable:has(.kbr-lead__cbx :focus-visible) .kbr-lead__mark,
+.kbr-row.is-deletable.is-selecting .kbr-lead__mark,
+.kbr-row.is-deletable.is-sel .kbr-lead__mark {
+  opacity: 0;
+}
+.kbr-row.is-deletable:hover .kbr-lead__cbx,
+.kbr-row.is-deletable:has(.kbr-lead__cbx :focus-visible) .kbr-lead__cbx,
+.kbr-row.is-deletable.is-selecting .kbr-lead__cbx,
+.kbr-row.is-deletable.is-sel .kbr-lead__cbx {
+  opacity: 1;
+  pointer-events: auto;
+}
+.kbr-row.is-deletable .kbr-lead__cbx [role='checkbox'] {
+  pointer-events: auto;
+}
+.kbr-row__del {
+  display: inline-flex;
+  align-items: center;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 140ms ease;
+}
+.kbr-row.is-deletable:not(.is-selecting):is(:hover, :focus-within) .kbr-row__del {
+  opacity: 1;
+  pointer-events: auto;
 }
 .kbr-more {
   margin: 8px 2px 0;
@@ -4498,6 +4556,9 @@
   font-size: 13px;
   color: var(--muted);
   text-align: center;
+}
+:root[data-reduce-motion='always'] .kbr-row__del {
+  transition: none;
 }
 
 /* ---------- Bot v3: 原生融合侧栏、工作区预览、720px 文档记忆编辑器与四栏配置中心 ---------- */
@@ -5016,6 +5077,7 @@
   min-height: 0;
 }
 .kbp-chat__body {
+  position: relative;
   display: flex;
   flex: 1;
   flex-direction: column;

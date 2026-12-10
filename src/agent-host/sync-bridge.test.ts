@@ -367,8 +367,10 @@ async function createTestHarness(options?: {
       icon?: Project['icon'] | null
       scripts?: Project['scripts']
       pinnedAt?: number | null
+      groupName?: string | null
     }
   }> = []
+  const projectGroups: Array<{ id: string; name: string; order: number }> = []
 
   const bridge = new AgentHostSyncBridge({
     plugins,
@@ -378,6 +380,7 @@ async function createTestHarness(options?: {
     providers,
     memory,
     listProjects: () => projects,
+    listProjectGroups: () => projectGroups,
     applyProjectMeta: (projectPath, patch) => {
       appliedProjectMetas.push({ projectPath, patch: structuredClone(patch) })
       const target = projects.find((project) => project.path === projectPath)
@@ -386,6 +389,24 @@ async function createTestHarness(options?: {
       if (patch.icon !== undefined) target.icon = patch.icon ?? undefined
       if (patch.scripts !== undefined) target.scripts = structuredClone(patch.scripts)
       if (patch.pinnedAt !== undefined) target.pinnedAt = patch.pinnedAt ?? undefined
+      if (patch.groupName !== undefined) {
+        if (patch.groupName === null || patch.groupName.trim() === '') {
+          delete target.groupId
+        } else {
+          let existing = projectGroups.find(
+            (g) => g.name.toLowerCase() === patch.groupName!.trim().toLowerCase(),
+          )
+          if (!existing) {
+            existing = {
+              id: `grp-${projectGroups.length + 1}`,
+              name: patch.groupName.trim(),
+              order: projectGroups.length,
+            }
+            projectGroups.push(existing)
+          }
+          target.groupId = existing.id
+        }
+      }
     },
     onCustomSkillsChanged: () => {
       customSkillsChangedCalls.push(Date.now())
@@ -406,6 +427,7 @@ async function createTestHarness(options?: {
     providers,
     memory,
     projects,
+    projectGroups,
     appliedProjectMetas,
     bridge,
     events,
@@ -1596,6 +1618,55 @@ describe('AgentHostSyncBridge', () => {
     } finally {
       await macHost.dispose()
       await linuxHost.dispose()
+    }
+  }, 15_000)
+
+  it('syncs portable project groupName across devices and omits groupName when ungrouped', async () => {
+    const devA = await createTestHarness({
+      projects: [
+        {
+          path: '/Users/alice/work/Kettu',
+          name: 'Kettu',
+          missing: false,
+          lastOpenedAt: 2000,
+          groupId: 'local-grp-ai',
+        },
+        { path: '/Users/alice/work/Blog', name: 'Blog', missing: false, lastOpenedAt: 1000 },
+      ],
+    })
+    devA.projectGroups.push({ id: 'local-grp-ai', name: 'AI Tools', order: 0 })
+
+    const devB = await createTestHarness({
+      projects: [
+        { path: '/home/bob/src/Kettu', name: 'Kettu', missing: false, lastOpenedAt: 2000 },
+        { path: '/home/bob/src/Blog', name: 'Blog', missing: false, lastOpenedAt: 1000 },
+      ],
+    })
+    try {
+      const snapA = await devA.bridge.readSnapshot()
+      const kettuMeta = snapA.projectMetas?.find((m) => m.key === 'kettu')
+      const blogMeta = snapA.projectMetas?.find((m) => m.key === 'blog')
+      expect(kettuMeta?.groupName).toBe('AI Tools')
+      expect(blogMeta?.groupName).toBeUndefined()
+
+      const res = await devB.bridge.applyChanges({
+        projectMetaUpserts: snapA.projectMetas ?? [],
+      })
+      expect(res.warnings).toEqual([])
+      expect(devB.projectGroups).toEqual([{ id: 'grp-1', name: 'AI Tools', order: 0 }])
+      expect(devB.projects.find((p) => p.path === '/home/bob/src/Kettu')?.groupId).toBe('grp-1')
+      expect(devB.projects.find((p) => p.path === '/home/bob/src/Blog')?.groupId).toBeUndefined()
+
+      // Explicitly clearing groupName ungroups the project on the receiving host.
+      await devB.bridge.applyChanges({
+        projectMetaUpserts: [
+          { kind: 'project_meta', key: 'kettu', name: 'Kettu', groupName: null },
+        ],
+      })
+      expect(devB.projects.find((p) => p.path === '/home/bob/src/Kettu')?.groupId).toBeUndefined()
+    } finally {
+      await devA.dispose()
+      await devB.dispose()
     }
   }, 15_000)
 })

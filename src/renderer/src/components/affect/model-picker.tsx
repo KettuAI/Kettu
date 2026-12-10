@@ -180,6 +180,10 @@ export type ModelPickerProps = {
   effortLabel?: string;
   /** Kettu: what the last row says while the effort control is pointed at */
   effortHint?: string;
+  /** Kettu: short note shown in place of the effort control when the chosen model lacks effort levels */
+  effortUnavailable?: string;
+  /** Kettu: footer caption shown while pointing at the unavailable effort row */
+  effortUnavailableHint?: string;
   /** Kettu: your own effort control in place of the levels */
   effortSlot?: ReactNode;
   /** Kettu: the agent's switches in place of Extended thinking and Web search */
@@ -600,6 +604,8 @@ export function ModelPicker({
   efforts,
   effortLabel = "Effort",
   effortHint,
+  effortUnavailable,
+  effortUnavailableHint,
   effortSlot,
   toggles,
   onToggle,
@@ -999,6 +1005,11 @@ export function ModelPicker({
     caption = effortHint;
     captionKey = "effort";
     spoken = effortHint;
+  } else if (hint === "effortUnavailable" && (effortUnavailableHint || effortUnavailable)) {
+    const text = effortUnavailableHint ?? effortUnavailable ?? "";
+    caption = text;
+    captionKey = "effort-unavailable";
+    spoken = text;
   } else if (hint === "search") {
     caption = isSearching ? "Looks things up on the web when it helps" : "Answers from what it already knows";
     captionKey = `search-${isSearching}`;
@@ -1273,49 +1284,65 @@ export function ModelPicker({
                 >
                   {effortSlot}
                 </div>
+              ) : ownEffort ? (
+                <div
+                  className="ui-mdpc__effort ui-mdpc__effort--own"
+                  onPointerEnter={(e) => e.pointerType === "mouse" && setHint("effort")}
+                  onPointerLeave={() => setHint(null)}
+                >
+                  <span className="ui-mdpc__effort-label" id={`${uid}-effort`}>
+                    {effortLabel}
+                  </span>
+                  <div
+                    ref={segRef}
+                    className="ui-mdpc__segmented"
+                    role="radiogroup"
+                    aria-labelledby={`${uid}-effort`}
+                    style={
+                      thumb
+                        ? {
+                            ["--x" as string]: `${thumb.x}px`,
+                            ["--y" as string]: `${thumb.y}px`,
+                            ["--w" as string]: `${thumb.w}px`,
+                            ["--h" as string]: `${thumb.h}px`,
+                          }
+                        : undefined
+                    }
+                    onKeyDown={onEffortKey}
+                  >
+                    <span className="ui-mdpc__thumb" aria-hidden="true" />
+                    {levels.map((x) => (
+                      <button
+                        key={x.id}
+                        type="button"
+                        role="radio"
+                        aria-checked={x.id === effortNow}
+                        tabIndex={x.id === effortNow ? 0 : -1}
+                        data-effort={x.id}
+                        className="ui-mdpc__seg-btn"
+                        onClick={() => chooseEffort(x.id)}
+                      >
+                        {x.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
               ) : (
-                ownEffort && (
+                effortUnavailable && (
                   <div
                     className="ui-mdpc__effort ui-mdpc__effort--own"
-                    onPointerEnter={(e) => e.pointerType === "mouse" && setHint("effort")}
+                    onPointerEnter={(e) => e.pointerType === "mouse" && setHint("effortUnavailable")}
                     onPointerLeave={() => setHint(null)}
                   >
-                    <span className="ui-mdpc__effort-label" id={`${uid}-effort`}>
-                      {effortLabel}
+                    <span className="ui-mdpc__select-head">
+                      <span className="ui-mdpc__effort-label">{effortLabel}</span>
+                      <span
+                        className="ui-mdpc__select-hint"
+                        title={effortUnavailableHint ?? effortUnavailable}
+                      >
+                        {effortUnavailable}
+                      </span>
                     </span>
-                    <div
-                      ref={segRef}
-                      className="ui-mdpc__segmented"
-                      role="radiogroup"
-                      aria-labelledby={`${uid}-effort`}
-                      style={
-                        thumb
-                          ? {
-                              ["--x" as string]: `${thumb.x}px`,
-                              ["--y" as string]: `${thumb.y}px`,
-                              ["--w" as string]: `${thumb.w}px`,
-                              ["--h" as string]: `${thumb.h}px`,
-                            }
-                          : undefined
-                      }
-                      onKeyDown={onEffortKey}
-                    >
-                      <span className="ui-mdpc__thumb" aria-hidden="true" />
-                      {levels.map((x) => (
-                        <button
-                          key={x.id}
-                          type="button"
-                          role="radio"
-                          aria-checked={x.id === effortNow}
-                          tabIndex={x.id === effortNow ? 0 : -1}
-                          data-effort={x.id}
-                          className="ui-mdpc__seg-btn"
-                          onClick={() => chooseEffort(x.id)}
-                        >
-                          {x.label}
-                        </button>
-                      ))}
-                    </div>
                   </div>
                 )
               )}

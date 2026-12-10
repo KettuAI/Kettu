@@ -2,7 +2,17 @@
 // and safe container cleanup for worktree sessions.
 
 import { constants } from 'node:fs'
-import { copyFile, lstat, mkdir, readdir, rm, symlink, unlink } from 'node:fs/promises'
+import {
+  copyFile,
+  lstat,
+  mkdir,
+  readdir,
+  realpath,
+  rm,
+  stat,
+  symlink,
+  unlink,
+} from 'node:fs/promises'
 import path from 'node:path'
 import { WORKTREE_DEFAULT_REPO_LIMIT } from '@shared/git'
 import type { Platform } from '@shared/platform'
@@ -512,23 +522,113 @@ export interface ShareEntriesResult {
 }
 
 /**
+ * 已知的项目级轻量 Agent 配置与技能目录名（小写匹配）。
+ * 在 Windows 多仓工作树装配中，这些目录优先做带上限护栏的实体复制而非 NTFS Junction，
+ * 避免 Antigravity 等 CLI 的目录扫描器跳过 Junction 导致项目级 Skills 漏扫。
+ */
+export const LIGHTWEIGHT_AGENT_CONFIG_DIRS: ReadonlySet<string> = new Set([
+  '.agents',
+  '.agent',
+  '.claude',
+  '.opencode',
+  '.codex',
+  '.gemini',
+  '.kilo',
+  '.cursor',
+  '.qwen',
+  '.pi',
+  '.grok',
+  '.factory',
+  '.kimi',
+  '.qoder',
+  '.codebuddy',
+  '.cline',
+  '.windsurf',
+  '.vibe',
+])
+
+export function isLightweightAgentConfigDir(name: string): boolean {
+  return LIGHTWEIGHT_AGENT_CONFIG_DIRS.has(name.toLowerCase())
+}
+
+export interface AgentDirCopyLimits {
+  /** 单个代理配置目录允许实体复制的最大总字节数（默认 10 MiB）。 */
+  maxBytes?: number
+  /** 单个代理配置目录允许实体复制的最大文件数（默认 500）。 */
+  maxFiles?: number
+  /** 实体复制允许递归的最大目录深度（默认 16）。 */
+  maxDepth?: number
+}
+
+export const DEFAULT_AGENT_DIR_MAX_BYTES = 10 * 1024 * 1024
+export const DEFAULT_AGENT_DIR_MAX_FILES = 500
+export const DEFAULT_AGENT_DIR_MAX_DEPTH = 16
+
+interface ResolvedAgentDirCopyLimits {
+  maxBytes: number
+  maxFiles: number
+  maxDepth: number
+}
+
+interface PlannedAgentFile {
+  src: string
+  relParts: string[]
+}
+
+type AgentDirCopyPlan =
+  | {
+      ok: true
+      dirs: string[][]
+      files: PlannedAgentFile[]
+      totalBytes: number
+      skippedSymlinks: string[]
+    }
+  | {
+      ok: false
+      reason: 'max_bytes' | 'max_files' | 'max_depth'
+      detail: string
+    }
+
+/**
  * Shares non-repository top-level files and folders from a plain project directory into its
- * mapped location inside a task folder. Uses symlinks on POSIX, and directory junctions + file
- * copies on Windows. Failures are logged and never abort worktree creation.
+ * mapped location inside a task folder. Uses symlinks on POSIX; on Windows, materializes known
+ * lightweight agent config/skill directories (within size/file-count/depth guardrails, falling
+ * back to directory junctions if exceeded) and uses directory junctions + file copies for the
+ * rest. Failures are logged and never abort worktree creation.
  */
 export async function sharePlainProjectEntries(input: {
   sourceDir: string
   targetDir: string
   repositoryRoots: readonly string[]
   platform: Platform
+  /**
+   * 覆盖共享策略（默认与 `platform` 一致：`win32` 实体复制轻量代理配置目录 + 其他目录 Junction +
+   * 文件复制，非 Windows 走符号链接）；便于在 POSIX CI 环境下覆盖 Windows 实体化与护栏回落逻辑。
+   */
+  shareMode?: 'posix' | 'win32'
+  /** 实体复制单个代理配置目录的安全上限，超限时回落为 Junction 并记录诊断日志。 */
+  agentDirCopyLimits?: AgentDirCopyLimits
   log?: (level: 'warn', message: string) => void
 }): Promise<ShareEntriesResult> {
+  const p = api(input.platform)
+  const shareMode = input.shareMode ?? (input.platform === 'win32' ? 'win32' : 'posix')
+  const limits: ResolvedAgentDirCopyLimits = {
+    maxBytes: input.agentDirCopyLimits?.maxBytes ?? DEFAULT_AGENT_DIR_MAX_BYTES,
+    maxFiles: input.agentDirCopyLimits?.maxFiles ?? DEFAULT_AGENT_DIR_MAX_FILES,
+    maxDepth: input.agentDirCopyLimits?.maxDepth ?? DEFAULT_AGENT_DIR_MAX_DEPTH,
+  }
+  const canonicalProjectRoot = await realpath(input.sourceDir).catch(() =>
+    p.resolve(input.sourceDir),
+  )
   const result: ShareEntriesResult = { linked: [], copied: [], failed: [] }
   await shareDirEntries(
     input.sourceDir,
     input.targetDir,
+    canonicalProjectRoot,
     input.repositoryRoots,
     input.platform,
+    shareMode,
+    limits,
     0,
     result,
     input.log,
@@ -539,8 +639,11 @@ export async function sharePlainProjectEntries(input: {
 async function shareDirEntries(
   sourceDir: string,
   targetDir: string,
+  canonicalProjectRoot: string,
   repositoryRoots: readonly string[],
   platform: Platform,
+  shareMode: 'posix' | 'win32',
+  limits: ResolvedAgentDirCopyLimits,
   depth: number,
   result: ShareEntriesResult,
   log?: (level: 'warn', message: string) => void,
@@ -572,7 +675,18 @@ async function shareDirEntries(
     const containsRepo = repositoryRoots.some((repo) => isInside(repo, src, platform))
     if (containsRepo) {
       if (depth < MAX_SHARE_DEPTH && entry.isDirectory()) {
-        await shareDirEntries(src, dst, repositoryRoots, platform, depth + 1, result, log)
+        await shareDirEntries(
+          src,
+          dst,
+          canonicalProjectRoot,
+          repositoryRoots,
+          platform,
+          shareMode,
+          limits,
+          depth + 1,
+          result,
+          log,
+        )
       }
       continue
     }
@@ -581,7 +695,28 @@ async function shareDirEntries(
     if (await pathExists(dst)) continue
 
     try {
-      if (platform === 'win32') {
+      if (shareMode === 'win32') {
+        if (isLightweightAgentConfigDir(entry.name)) {
+          const outcome = await shareLightweightAgentDirWindows({
+            src,
+            dst,
+            isSymlink: entry.isSymbolicLink(),
+            isDirectory: entry.isDirectory(),
+            canonicalProjectRoot,
+            platform,
+            limits,
+            log,
+          })
+          if (outcome === 'copied') {
+            result.copied.push(dst)
+            continue
+          }
+          if (outcome === 'linked') {
+            result.linked.push(dst)
+            continue
+          }
+          if (outcome === 'handled') continue
+        }
         if (entry.isDirectory()) {
           await symlink(src, dst, 'junction')
           result.linked.push(dst)
@@ -598,6 +733,248 @@ async function shareDirEntries(
       result.failed.push(src)
     }
   }
+}
+
+async function shareLightweightAgentDirWindows(input: {
+  src: string
+  dst: string
+  isSymlink: boolean
+  isDirectory: boolean
+  canonicalProjectRoot: string
+  platform: Platform
+  limits: ResolvedAgentDirCopyLimits
+  log?: (level: 'warn', message: string) => void
+}): Promise<'copied' | 'linked' | 'handled' | 'not_dir'> {
+  const { src, dst, isSymlink, isDirectory, canonicalProjectRoot, platform, limits, log } = input
+  const p = api(platform)
+
+  let rootReal: string
+  if (isDirectory) {
+    rootReal = await realpath(src).catch(() => p.resolve(src))
+  } else if (isSymlink) {
+    let resolved: string
+    try {
+      resolved = await realpath(src)
+    } catch {
+      log?.('warn', `Skipping broken agent config symlink ${src} while assembling worktree.`)
+      return 'handled'
+    }
+    const targetInfo = await stat(resolved).catch(() => null)
+    if (!targetInfo?.isDirectory()) return 'not_dir'
+    if (samePath(resolved, canonicalProjectRoot, platform)) {
+      log?.('warn', `Skipping self-referential agent config symlink ${src} -> ${resolved}.`)
+      return 'handled'
+    }
+    if (!insideRoot(canonicalProjectRoot, resolved, platform)) {
+      log?.(
+        'warn',
+        `Agent config symlink ${src} resolves outside project root (${resolved}); falling back to directory junction at ${dst}.`,
+      )
+      await symlink(src, dst, 'junction')
+      return 'linked'
+    }
+    rootReal = resolved
+  } else {
+    return 'not_dir'
+  }
+
+  const plan = await planAgentDirCopy(rootReal, canonicalProjectRoot, platform, limits)
+  if (!plan.ok) {
+    log?.(
+      'warn',
+      `Materializing agent config directory ${src} exceeded ${plan.reason} (${plan.detail}); falling back to directory junction at ${dst}.`,
+    )
+    await symlink(src, dst, 'junction')
+    return 'linked'
+  }
+
+  for (const warning of plan.skippedSymlinks) {
+    log?.('warn', warning)
+  }
+
+  try {
+    await mkdir(dst, { recursive: true })
+    for (const relParts of plan.dirs) {
+      await mkdir(p.join(dst, ...relParts), { recursive: true })
+    }
+    for (const file of plan.files) {
+      const targetFile = p.join(dst, ...file.relParts)
+      await mkdir(p.dirname(targetFile), { recursive: true })
+      await copyFile(file.src, targetFile, constants.COPYFILE_EXCL)
+    }
+    return 'copied'
+  } catch (error) {
+    await rm(dst, { recursive: true, force: true }).catch(() => {})
+    log?.(
+      'warn',
+      `Could not materialize agent config directory ${src} into ${dst} (${messageOf(error)}); falling back to directory junction.`,
+    )
+    await symlink(src, dst, 'junction')
+    return 'linked'
+  }
+}
+
+async function planAgentDirCopy(
+  rootReal: string,
+  canonicalProjectRoot: string,
+  platform: Platform,
+  limits: ResolvedAgentDirCopyLimits,
+): Promise<AgentDirCopyPlan> {
+  const p = api(platform)
+  const dirs: string[][] = []
+  const files: PlannedAgentFile[] = []
+  const skippedSymlinks: string[] = []
+  let totalBytes = 0
+  let totalFiles = 0
+
+  async function walk(
+    currentDir: string,
+    relParts: string[],
+    depth: number,
+    ancestors: ReadonlySet<string>,
+  ): Promise<Extract<AgentDirCopyPlan, { ok: false }> | null> {
+    let entries
+    try {
+      entries = await readdir(currentDir, { withFileTypes: true })
+    } catch (error) {
+      skippedSymlinks.push(
+        `Could not read directory ${currentDir} while materializing agent config: ${messageOf(error)}`,
+      )
+      return null
+    }
+    entries.sort((a, b) => a.name.localeCompare(b.name))
+
+    for (const entry of entries) {
+      if (entry.name.toLowerCase() === '.git') continue
+      const childSrc = p.join(currentDir, entry.name)
+      const childRel = [...relParts, entry.name]
+
+      if (entry.isSymbolicLink()) {
+        let resolved: string
+        try {
+          resolved = await realpath(childSrc)
+        } catch {
+          skippedSymlinks.push(
+            `Skipped broken symlink ${childSrc} while materializing agent config directory.`,
+          )
+          continue
+        }
+        if (!insideRoot(canonicalProjectRoot, resolved, platform)) {
+          skippedSymlinks.push(
+            `Skipped symlink ${childSrc} -> ${resolved} resolving outside project root ${canonicalProjectRoot}.`,
+          )
+          continue
+        }
+        if (hasDotGitSegment(canonicalProjectRoot, resolved, platform)) {
+          skippedSymlinks.push(
+            `Skipped symlink ${childSrc} -> ${resolved} pointing into git metadata.`,
+          )
+          continue
+        }
+        const resolvedKey = pathKey(resolved, platform)
+        if (ancestors.has(resolvedKey)) {
+          skippedSymlinks.push(
+            `Skipped cyclic symlink ${childSrc} -> ${resolved} while materializing agent config directory.`,
+          )
+          continue
+        }
+        const targetInfo = await stat(resolved).catch(() => null)
+        if (!targetInfo) {
+          skippedSymlinks.push(
+            `Skipped unreadable symlink ${childSrc} while materializing agent config directory.`,
+          )
+          continue
+        }
+        if (targetInfo.isDirectory()) {
+          if (p.basename(resolved).toLowerCase() === '.git') continue
+          if (depth >= limits.maxDepth) {
+            return {
+              ok: false,
+              reason: 'max_depth',
+              detail: `depth > ${limits.maxDepth} at ${childSrc}`,
+            }
+          }
+          dirs.push(childRel)
+          const nextAncestors = new Set(ancestors)
+          nextAncestors.add(resolvedKey)
+          const failed = await walk(resolved, childRel, depth + 1, nextAncestors)
+          if (failed) return failed
+        } else if (targetInfo.isFile()) {
+          totalFiles += 1
+          if (totalFiles > limits.maxFiles) {
+            return {
+              ok: false,
+              reason: 'max_files',
+              detail: `${totalFiles} files > limit ${limits.maxFiles}`,
+            }
+          }
+          totalBytes += targetInfo.size
+          if (totalBytes > limits.maxBytes) {
+            return {
+              ok: false,
+              reason: 'max_bytes',
+              detail: `${totalBytes} bytes > limit ${limits.maxBytes}`,
+            }
+          }
+          files.push({ src: resolved, relParts: childRel })
+        }
+        continue
+      }
+
+      if (entry.isDirectory()) {
+        if (depth >= limits.maxDepth) {
+          return {
+            ok: false,
+            reason: 'max_depth',
+            detail: `depth > ${limits.maxDepth} at ${childSrc}`,
+          }
+        }
+        const childReal = await realpath(childSrc).catch(() => childSrc)
+        const childKey = pathKey(childReal, platform)
+        if (ancestors.has(childKey)) {
+          skippedSymlinks.push(
+            `Skipped cyclic directory ${childSrc} -> ${childReal} while materializing agent config directory.`,
+          )
+          continue
+        }
+        dirs.push(childRel)
+        const nextAncestors = new Set(ancestors)
+        nextAncestors.add(childKey)
+        const failed = await walk(childReal, childRel, depth + 1, nextAncestors)
+        if (failed) return failed
+        continue
+      }
+
+      if (entry.isFile()) {
+        const info = await lstat(childSrc).catch(() => null)
+        if (!info?.isFile()) continue
+        totalFiles += 1
+        if (totalFiles > limits.maxFiles) {
+          return {
+            ok: false,
+            reason: 'max_files',
+            detail: `${totalFiles} files > limit ${limits.maxFiles}`,
+          }
+        }
+        totalBytes += info.size
+        if (totalBytes > limits.maxBytes) {
+          return {
+            ok: false,
+            reason: 'max_bytes',
+            detail: `${totalBytes} bytes > limit ${limits.maxBytes}`,
+          }
+        }
+        files.push({ src: childSrc, relParts: childRel })
+      }
+    }
+
+    return null
+  }
+
+  const initialAncestors = new Set<string>([pathKey(rootReal, platform)])
+  const failed = await walk(rootReal, [], 0, initialAncestors)
+  if (failed) return failed
+  return { ok: true, dirs, files, totalBytes, skippedSymlinks }
 }
 
 const RETRYABLE_RM_CODES = new Set(['EBUSY', 'EPERM', 'ENOTEMPTY', 'EACCES'])
@@ -679,6 +1056,11 @@ async function pathExists(target: string): Promise<boolean> {
     if (code === 'ENOENT' || code === 'ENOTDIR') return false
     throw error
   }
+}
+
+function hasDotGitSegment(root: string, target: string, platform: Platform): boolean {
+  const rel = api(platform).relative(root, target)
+  return rel.split(/[\\/]+/).some((segment) => segment.toLowerCase() === '.git')
 }
 
 function messageOf(error: unknown): string {

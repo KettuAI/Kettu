@@ -59,21 +59,28 @@ export function SidebarRunningPill({
   count,
   label,
   railDot = false,
+  tone = 'accent',
   className,
 }: {
   count: number
   label: string
   railDot?: boolean
+  tone?: 'accent' | 'subtle'
   className?: string
 }) {
   if (count <= 0) return null
   return (
     <>
       <span
-        className={cn('kettu-nav-running', className)}
+        className={cn(
+          'kettu-nav-running',
+          tone === 'subtle' && 'kettu-nav-running--subtle',
+          className,
+        )}
         title={label}
         aria-label={label}
         data-running-count={count}
+        data-tone={tone}
       >
         <span aria-hidden className="kettu-nav-running__dot" />
         <span className="kettu-nav-running__count">{formatBadgeCount(count)}</span>

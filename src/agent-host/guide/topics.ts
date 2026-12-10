@@ -6,7 +6,6 @@ import type { KettuBuiltinGroup } from '@shared/kettu-builtin'
 import { CANVAS_FILE } from '@shared/canvas-doc'
 import { TERMINAL_QUIET_MS, TERMINAL_WAIT_MS } from '@shared/terminal-agent'
 import { DEFAULT_SEND_BACK_LIMIT, MAX_WORKFLOW_STEPS, WORKFLOW_FILE_BYTES } from '@shared/workflow'
-import { DEFAULT_STARTED_LIMITS, DEFAULT_UNARCHIVED_CHILD_LIMIT } from '@shared/started-sessions'
 import { WORKING_RUNS } from '@shared/routines'
 
 export const GUIDE_TOPICS = [
@@ -220,9 +219,8 @@ After you took a session over from another agent, \`read_session_history\` also 
 ## Limits
 
 - Maximum dispatch depth is 1: a session started by another session cannot start further sessions (preventing cross-host loops).
-- At most ${DEFAULT_UNARCHIVED_CHILD_LIMIT} unarchived child sessions may stay open per parent session. When this cap is reached, \`start_session\` refuses and returns summaries of the current idle child sessions (ID, title, agent, and context usage) so you can reuse one with \`send_message\` or archive finished ones with \`archive_session\` before starting a new session.
-- By default, at most ${DEFAULT_STARTED_LIMITS.working} of the sessions you started work at once (local + remote combined); the user can change this in Settings.
-- By default, after ${DEFAULT_STARTED_LIMITS.reports} reports since the user last wrote in your session, further reports no longer reach you.
+- Concurrent working child sessions (local + remote combined), reports per user message, and unarchived child sessions per parent session are all unlimited by default. The user can optionally configure any of these guardrails in Settings › Agents › Sessions agents start.
+- When an unarchived child session cap is configured and reached, \`start_session\` (and \`unarchive_session\`) refuses and returns summaries of the current idle child sessions (ID, title, agent, and context usage) so you can reuse one with \`send_message\` or archive finished ones with \`archive_session\` before starting a new session.
 
 ## Asking the user to pick between visual options (\`request_decision\`)
 
@@ -235,7 +233,7 @@ Use \`request_decision\` when the user must choose between 2-4 visible options (
 
 ## Tidying up
 
-\`rename_session\`, \`mark_session_read\`, \`archive_session\`, and \`unarchive_session\` work locally or on a paired \`host\`. Use \`mark_session_read\` after consuming a long-lived child session's output to clear its unread badge without archiving it, or omit \`id\` locally to keep your own session read when the current turn finishes normally; it is idempotent when already read and refuses sessions waiting for user input/permission or requiring error attention. Archive your own session only when the user asked you to or your work is clearly done. Archive a finished session once you have its result (call \`stop_session\` first if it or its subagents are still running). Use \`unarchive_session\` (idempotent when already unarchived) to restore an archived session found via \`list_sessions(include_archived: true)\`.`
+\`rename_session\`, \`mark_session_read\`, \`archive_session\`, and \`unarchive_session\` work locally or on a paired \`host\`. Use \`mark_session_read\` after consuming a long-lived child session's output to clear its unread badge without archiving it, or omit \`id\` locally to keep your own session read when the current turn finishes normally; it is idempotent when already read and refuses sessions waiting for user input/permission or requiring error attention. Never archive a session the user is currently viewing, and respect the user's Settings > Conversation auto-archive preferences: leave finished user sessions and finished Bot work sessions in the sidebar unless the user enabled auto-archiving for them or explicitly asked you to archive. For ordinary delegated sub-sessions you started, archive them once you have their result (call \`stop_session\` first if still running). Use \`unarchive_session\` (idempotent when already unarchived) to restore an archived session found via \`list_sessions(include_archived: true)\`.`
 
 /** A workflow an agent can copy, which the tests check the format accepts. */
 export const WORKFLOW_EXAMPLE = `format: 1
@@ -737,9 +735,12 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
       'unregistered local folder). To propose registering a newly created or cloned local folder ' +
       'as a sidebar project, call `register_project`, which ALWAYS waits for an explicit ' +
       'confirmation card even in Full access mode.\n' +
-      '- A Bot work session with write access automatically isolates in a git worktree (ignoring ' +
-      '`worktree: false`). In multi-repo projects with more than 8 repositories, pass `repositories` ' +
-      '(relative or full paths) to `start_session` to pick which sub-repositories to include.\n' +
+      '- A Bot work session with write access in a registered project automatically isolates in a ' +
+      'git worktree (overriding `worktree: false` with a note in the `start_session` result; to ' +
+      'run directly in place without a worktree, use a read-only grant, an authorized extra ' +
+      'folder, or a regular user session). In multi-repo projects with more than 8 repositories, ' +
+      'pass `repositories` (relative or full paths) to `start_session` to pick which ' +
+      'sub-repositories to include.\n' +
       '- A Bot work session that changed code in its own worktree runs the checks ROLE.md names ' +
       "(else the project's type check, related tests and build), then calls `report_delivery`; " +
       'Kettu shows the delivery card in the chat that handed the work out, its answer says what ' +

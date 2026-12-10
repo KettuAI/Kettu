@@ -4,6 +4,7 @@
 // origin approval, natural desktop sizing, orange Kettu tab groups, and idle CDP detachment.
 
 import {
+  canonicalBrowserUrl,
   idleDetachMs,
   inferExternalBrowserIdFromName,
   MAX_SESSION_TABS,
@@ -49,7 +50,7 @@ import {
   EXTERNAL_ISOLATED_WORLD,
 } from './external-overlay'
 import { registerNativeMessagingHosts, type NativeHostRegistrationResult } from './native-messaging'
-import { isAllowedNavigation, isNeverOpened } from './policy'
+import { isAllowedNavigation, isHttp, isNeverOpened } from './policy'
 import { listTabs, tabsText, type ListedTab } from './tabs'
 import type { CdpTarget } from './transport'
 
@@ -1112,6 +1113,156 @@ export class ExternalBrowserManager {
     await client.activateTarget(targetId)
   }
 
+  /**
+   * Opens a user-clicked http(s) link in the session's connected external desktop browser:
+   * focuses an already-linked session tab on the same canonical URL without reloading it, else
+   * opens and focuses a new tab linked to this session without attaching a debugger session or
+   * disturbing an active agent tab. Returns false when the external browser is offline,
+   * unavailable, or at the session tab limit so the caller can fall back cleanly.
+   */
+  async openLink(sessionId: string, url: string): Promise<boolean> {
+    let parsed: URL
+    try {
+      parsed = new URL(url)
+    } catch {
+      throw new Error('A browser page opens an http or https address only')
+    }
+    if (!isHttp(url) || isNeverOpened(parsed) || !isAllowedNavigation(url)) {
+      throw new Error('A browser page opens an http or https address only')
+    }
+    if (this.focusedSession?.sessionId === sessionId && this.focusedSession.readOnly) {
+      return false
+    }
+
+    const engine = this.engineOf(sessionId)
+    if (engine === 'builtin') return false
+    const targetUrl = canonicalBrowserUrl(url)
+
+    if (engine === 'extension') {
+      const existing = this.sessions.get(sessionId)
+      const conn = this.extensionServer.getConnection(existing?.extensionInstanceId)
+      if (!conn || !conn.alive) return false
+      try {
+        await this.refreshExtensionTabs(conn)
+        this.clearIdleTimer(sessionId)
+        const session = this.ensureSession(sessionId)
+        session.extensionInstanceId = conn.instanceId
+        session.allowedTargets.add(conn.instanceId)
+        this.activeExtensionSessionId = sessionId
+        this.pruneDeadTabs(session, true)
+
+        const match =
+          targetUrl !== null
+            ? ([...session.ownedTabs, ...session.sharedTabs].find((id) => {
+                if (parseExtensionTabId(id)?.instanceId !== conn.instanceId) return false
+                const known = this.extKnownTabs.get(id)
+                const target = this.extTargets.get(id)
+                const currentUrl = target?.getURL() || known?.url || null
+                return canonicalBrowserUrl(currentUrl) === targetUrl
+              }) ?? null)
+            : null
+        if (match) {
+          try {
+            await this.focusTab(match)
+            this.emitSession(sessionId)
+            this.syncExtensionStates()
+            return true
+          } catch {
+            // The tab may have closed concurrently; fall through to open a fresh one.
+          }
+        }
+
+        if (session.ownedTabs.length + session.sharedTabs.length >= MAX_SESSION_TABS) {
+          return false
+        }
+
+        const tabId = await this.createExtensionTab(conn, url)
+        if (!session.ownedTabs.includes(tabId)) {
+          session.ownedTabs.push(tabId)
+        }
+        if (
+          !session.agentTab ||
+          parseExtensionTabId(session.agentTab)?.instanceId !== conn.instanceId
+        ) {
+          this.setAgentTab(session, tabId)
+        }
+        await this.focusTab(tabId).catch(() => {})
+        this.emitSession(sessionId)
+        this.syncExtensionStates()
+        return true
+      } catch (err) {
+        this.deps.log(
+          'warn',
+          `openLink via extension failed: ${err instanceof Error ? err.message : String(err)}`,
+        )
+        return false
+      }
+    }
+
+    try {
+      const client = await this.ensureConnected()
+      const pages = await client.listPageTargets()
+      this.allKnownPageTargets.clear()
+      for (const info of pages) {
+        this.allKnownPageTargets.set(info.targetId, info)
+      }
+      this.clearIdleTimer(sessionId)
+      const session = this.ensureSession(sessionId)
+      session.allowedTargets.add('autoconnect')
+      this.pruneDeadTabs(session, false)
+
+      const match =
+        targetUrl !== null
+          ? ([...session.ownedTabs, ...session.sharedTabs].find((id) => {
+              if (parseExtensionTabId(id) !== null) return false
+              const info = this.directTargetInfo(id, client)
+              const target = client.attachedTarget(id)
+              const currentUrl = target?.getURL() || info?.url || null
+              return canonicalBrowserUrl(currentUrl) === targetUrl
+            }) ?? null)
+          : null
+      if (match) {
+        try {
+          await client.activateTarget(match)
+          this.emitSession(sessionId)
+          return true
+        } catch {
+          // The tab may have closed concurrently; fall through to open a fresh one.
+        }
+      }
+
+      if (session.ownedTabs.length + session.sharedTabs.length >= MAX_SESSION_TABS) {
+        return false
+      }
+
+      const tabId = await client.createTarget(url)
+      const known = this.allKnownPageTargets.get(tabId)
+      if (!known || !known.url || known.url === 'about:blank') {
+        this.allKnownPageTargets.set(tabId, {
+          targetId: tabId,
+          type: 'page',
+          title: known?.title ?? '',
+          url,
+        })
+      }
+      if (!session.ownedTabs.includes(tabId)) {
+        session.ownedTabs.push(tabId)
+      }
+      if (!session.agentTab || parseExtensionTabId(session.agentTab) !== null) {
+        this.setAgentTab(session, tabId)
+      }
+      await client.activateTarget(tabId).catch(() => {})
+      this.emitSession(sessionId)
+      return true
+    } catch (err) {
+      this.deps.log(
+        'warn',
+        `openLink via Chrome direct failed: ${err instanceof Error ? err.message : String(err)}`,
+      )
+      return false
+    }
+  }
+
   /** Closes a tab that belongs to `sessionId` (or unshares it if it is a user-shared tab). */
   async closeSessionTab(sessionId: string, targetId: string): Promise<ExternalBrowserSessionState> {
     const session = this.sessions.get(sessionId)
@@ -1603,7 +1754,7 @@ export class ExternalBrowserManager {
     if (session) {
       for (const id of session.ownedTabs) {
         if (parseExtensionTabId(id)) continue
-        const info = this.client?.knownTarget(id)
+        const info = this.directTargetInfo(id)
         const target = this.client?.attachedTarget(id)
         visibleIds.add(id)
         tabs.push({
@@ -1617,7 +1768,7 @@ export class ExternalBrowserManager {
       }
       for (const id of session.sharedTabs) {
         if (visibleIds.has(id) || parseExtensionTabId(id)) continue
-        const info = this.client?.knownTarget(id)
+        const info = this.directTargetInfo(id)
         const target = this.client?.attachedTarget(id)
         visibleIds.add(id)
         tabs.push({
@@ -1712,7 +1863,7 @@ export class ExternalBrowserManager {
       throw new ToolFailure('unavailable', 'Browser extension failed to create a new tab.')
     }
     const id = formatExtensionTabId(conn.instanceId, tab.tabId)
-    this.extKnownTabs.set(id, { ...tab, instanceId: conn.instanceId })
+    this.extKnownTabs.set(id, { ...tab, url: tab.url || url, instanceId: conn.instanceId })
     return id
   }
 
@@ -1810,8 +1961,10 @@ export class ExternalBrowserManager {
 
   private handleExtensionTabUpdated(conn: ExtensionConnection, tab: ExtensionTabRecord): void {
     const extId = formatExtensionTabId(conn.instanceId, tab.tabId)
-    this.extKnownTabs.set(extId, { ...tab, instanceId: conn.instanceId })
-    this.extTargets.get(extId)?.updateMeta({ url: tab.url, title: tab.title })
+    const prev = this.extKnownTabs.get(extId)
+    const url = tab.url || prev?.url || ''
+    this.extKnownTabs.set(extId, { ...tab, url, instanceId: conn.instanceId })
+    this.extTargets.get(extId)?.updateMeta({ url, title: tab.title })
     this.emitAllSessions()
   }
 
@@ -2636,9 +2789,23 @@ export class ExternalBrowserManager {
     this.emitAllSessions()
   }
 
+  private directTargetInfo(
+    targetId: string,
+    client: ExternalCdpClient | null = this.client,
+  ): RemoteTargetInfo | null {
+    const clientInfo = client?.knownTarget(targetId) ?? null
+    const fallbackInfo = this.allKnownPageTargets.get(targetId) ?? null
+    if (clientInfo && clientInfo.url && clientInfo.url !== 'about:blank') return clientInfo
+    return fallbackInfo ?? clientInfo
+  }
+
   private handleTargetInfoChanged(info: RemoteTargetInfo): void {
     if (info.type !== 'page') return
-    this.allKnownPageTargets.set(info.targetId, info)
+    const prev = this.allKnownPageTargets.get(info.targetId)
+    this.allKnownPageTargets.set(
+      info.targetId,
+      info.url || !prev?.url ? info : { ...info, url: prev.url },
+    )
     this.emitAllSessions()
   }
 

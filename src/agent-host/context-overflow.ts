@@ -80,6 +80,7 @@ export function supportsCompactCommand(
   ) {
     return true
   }
+  if (harnessOf(agentId) === 'deepseek') return true
   return harnessOf(agentId) === 'antigravity' && compactsAgy(version ?? null)
 }
 

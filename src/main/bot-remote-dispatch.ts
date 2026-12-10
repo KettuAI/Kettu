@@ -19,7 +19,11 @@ import {
   type BotRemoteEvent,
   type BotWorkSessionState,
 } from '@shared/bots'
-import { botWorktreeForLevel, grantLevelOfScope } from '@shared/bot-grants'
+import {
+  botWorktreeForLevel,
+  grantLevelOfScope,
+  grantLevelOfWorkflowPermission,
+} from '@shared/bot-grants'
 import type { Platform } from '@shared/platform'
 import { isPortError } from '@shared/port-rpc'
 import type { PathCompletion } from '@shared/remote/host-admin'
@@ -117,7 +121,7 @@ export async function dispatchRemoteBotSession(params: {
   const hostLabel = host ? hostDisplayName(host) : call.hostId
 
   const ownerTier = call.bot.sourceKind === 'main' ? (call.permissionMode ?? null) : null
-  const needsScopeGuard = ownerTier === null && isRestrictedBotScope(call.scope)
+  const needsScopeGuard = ownerTier !== 'full-access' && isRestrictedBotScope(call.scope)
   if (needsScopeGuard && !remoteHostSupportsSessionScope(host)) {
     return {
       ok: false,
@@ -131,7 +135,10 @@ export async function dispatchRemoteBotSession(params: {
   if (call.effort) options.thought_level = call.effort
   if (call.bot.sourceKind === 'main' && call.mode) options.mode = call.mode
   if (call.serviceTier) options.service_tier = call.serviceTier
-  const effectiveLevel = ownerTier !== null ? 'full' : grantLevelOfScope(call.scope.level)
+  const effectiveLevel =
+    ownerTier !== null
+      ? grantLevelOfWorkflowPermission(ownerTier)
+      : grantLevelOfScope(call.scope.level)
   const useWorktree = botWorktreeForLevel(effectiveLevel, { extraFolder: call.extraFolder })
   const targetPlatform: Platform = host?.platform ?? 'linux'
   const resolvedRepositories =

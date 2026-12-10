@@ -251,6 +251,26 @@
   },
   "permission": {
     "outsideScope": "超出此定时任务的权限：{{level}}。",
+    "autoReview": {
+      "escalated": "自动审查 · 已升级确认",
+      "approved": "自动审查 · 已自动放行",
+      "approvedNote": "自动审查已放行",
+      "mode": {
+        "default": "默认模式",
+        "acceptEdits": "接受编辑",
+        "auto": "自动模式",
+        "plan": "计划模式"
+      },
+      "trigger": {
+        "effective_grant": "命中权限询问规则",
+        "default_grant": "默认权限策略要求确认",
+        "cross_project_isolation": "触发跨项目隔离边界",
+        "secure_mode": "安全模式要求人工确认",
+        "default_fallback": "未命中自动放行规则，回退到人工确认",
+        "force_ask_hook": "前置工具钩子强制要求确认",
+        "unknown": "策略触发：{{type}}"
+      }
+    },
     "answer": {
       "allowOnce": "已允许一次",
       "allowAlways": "已始终允许",
@@ -989,7 +1009,9 @@
     "commitRepo": "提交 {{repo}} 的改动",
     "more_other": "再显示 {{count}} 个文件",
     "fewer": "收起",
-    "openInFiles": "在文件面板中打开"
+    "openInFiles": "在文件面板中打开",
+    "openInFilesShort": "打开文件",
+    "openGroupInFiles": "在文件面板中打开 {{name}} 中的文件"
   },
   "workspace": {
     "title": "工作区",
@@ -1161,7 +1183,7 @@
     "openProject": "打开项目…",
     "agent": "智能体",
     "chooseAgentShort": "选择智能体",
-    "noProject": "不属于项目",
+    "noProject": "无项目",
     "searchProjects": "搜索项目…",
     "searchProjectsLabel": "搜索项目",
     "recent": "最近",
@@ -1600,9 +1622,10 @@
     "unsupported": "这台电脑还不能在会话中查找"
   },
   "continueLimit": {
-    "planned": "{{time}} 自动继续 · {{limit}}限额",
+    "planned": "将在 {{time}} 限额重置后自动继续",
+    "plannedWithLimit": "将在 {{time}} 限额重置后自动继续 · {{limit}}限额",
     "off": "不会自动继续",
-    "cancel": "不继续",
+    "cancel": "取消自动继续",
     "cancelFailed": "没能取消自动继续"
   },
   "limitReached": {
@@ -2546,6 +2569,18 @@
     "send": "问",
     "quoted": "引用的段落",
     "removeQuote": "去掉引用",
+    "images": {
+      "add": "添加图片",
+      "list": "已添加的图片",
+      "remove": "移除 {{name}}",
+      "dropTitle": "松开以添加图片",
+      "dropHint": "单次最多 {{count}} 张图片",
+      "limit": "单条侧聊问题最多附带 {{max}} 张图片",
+      "onlyImages": "侧聊仅支持添加图片附件",
+      "unsupported": "{{agent}} 暂不支持在侧聊中接收图片",
+      "unsupportedHint": "{{agent}} 不支持图片输入，请移除图片后再发送。",
+      "count_other": "{{count}} 张图片"
+    },
     "seconds": "{{n}} 秒",
     "by": "由 {{agent}} 回答"
   },

@@ -64,6 +64,7 @@ const MAX_DEVICE_FIELD_CHARS = 128
 const KNOWN_PORT_ERROR_CODES: ReadonlySet<string> = new Set<PortErrorCode>([
   'invalid_params',
   'unknown_method',
+  'unsupported',
   'not_found',
   'busy',
   'restricted',

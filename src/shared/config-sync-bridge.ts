@@ -197,6 +197,8 @@ export interface HostSyncProjectMetaItem {
   icon?: ProjectIcon | null
   scripts?: ProjectScript[]
   pinnedAt?: number | null
+  /** 所属侧栏项目分组名称（跨机可移植，不含本机分组 UUID；未分组时省略）。 */
+  groupName?: string | null
 }
 
 /** agent-host 返回给主进程的真实状态快照。 */

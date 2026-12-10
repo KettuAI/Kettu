@@ -339,12 +339,14 @@ export const SessionRow = memo(function SessionRow({
     }
     if (event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey) {
       const view = useViewStore.getState()
+      const projectsState = useProjectsStore.getState()
       const order = visibleOrder(
         { ...view, hosts: sidebarHosts(), away: awayHosts() },
         useSessionsStore.getState().byId,
-        useProjectsStore.getState().projects,
+        projectsState.projects,
         {},
-        useProjectsStore.getState().noProjects,
+        projectsState.noProjects,
+        projectsState.projectGroups,
       )
       selectRange(summary.id, current, order)
       return true

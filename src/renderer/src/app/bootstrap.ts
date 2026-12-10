@@ -267,6 +267,9 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
     case 'projects.changed':
       useProjectsStore.getState().setAll(event.projects, hostId)
       if (event.noProject) useProjectsStore.getState().setNoProject(hostId, event.noProject)
+      if (event.projectGroups !== undefined) {
+        useProjectsStore.getState().setProjectGroups(hostId, event.projectGroups)
+      }
       return
     case 'projects.deepScanProgress':
       receiveProjectDeepScanProgress(event.progress)
@@ -326,6 +329,9 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
       return
     case 'bot.request':
       useBotsStore.getState().receiveRequest(event.request, hostId)
+      return
+    case 'bot.requestsRemoved':
+      useBotsStore.getState().receiveRequestsRemoved(event.botId, event.requestIds, hostId)
       return
     case 'bot.memoryProposals':
       useBotsStore.getState().receiveMemoryProposals(event.botId, event.proposals, hostId)

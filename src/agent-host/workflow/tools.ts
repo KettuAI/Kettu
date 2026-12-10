@@ -259,7 +259,7 @@ export const WORKFLOW_TOOLS: Tool[] = [
       required: ['accepted', 'checks', 'next', 'facts'],
     },
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
-    _meta: { 'anthropic/alwaysLoad': true },
+    _meta: { 'anthropic/alwaysLoad': true, 'antigravity/alwaysLoad': true },
   },
   {
     name: PICK_TOOL,
@@ -321,7 +321,7 @@ export const WORKFLOW_TOOLS: Tool[] = [
       required: ['accepted', 'checks', 'next'],
     },
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
-    _meta: { 'anthropic/alwaysLoad': true },
+    _meta: { 'anthropic/alwaysLoad': true, 'antigravity/alwaysLoad': true },
   },
 ]
 

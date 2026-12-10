@@ -1185,4 +1185,118 @@ createInterface({ input: process.stdin }).on('line', (line) => {
       expect(stillAlive._meta.pid).toBe(live._meta.pid)
     },
   )
+
+  it.skipIf(process.platform === 'win32')(
+    'exits cleanly on host stdout EPIPE without crashing and tears down active child processes (#4960)',
+    async () => {
+      const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'kettu-router-epipe-')))
+      dirs.push(dir)
+      const chattyChild = path.join(dir, 'chatty-adapter.mjs')
+      await writeFile(
+        chattyChild,
+        `
+import { createInterface } from 'node:readline'
+const keepAlive = setInterval(() => {}, 60_000)
+createInterface({ input: process.stdin }).on('line', (line) => {
+  const message = JSON.parse(line)
+  if (message.method === 'initialize') {
+    process.stdout.write(JSON.stringify({
+      jsonrpc: '2.0',
+      id: message.id,
+      result: { protocolVersion: 1, agentCapabilities: {}, _meta: { pid: process.pid } },
+    }) + '\\n')
+    return
+  }
+  if (message.method === 'session/new') {
+    process.stdout.write(JSON.stringify({
+      jsonrpc: '2.0',
+      id: message.id,
+      result: { sessionId: 'epipe-session', _meta: { pid: process.pid } },
+    }) + '\\n')
+    return
+  }
+  if (message.method === 'session/prompt') {
+    // 持续向 router stdout 刷出多条通知，确保在宿主关闭 stdout 后触发真实异步 EPIPE。
+    let count = 0
+    const burst = setInterval(() => {
+      count += 1
+      process.stdout.write(JSON.stringify({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: { sessionId: 'epipe-session', chunk: 'x'.repeat(16_384), seq: count },
+      }) + '\\n')
+      if (count >= 20) clearInterval(burst)
+    }, 10)
+  }
+})
+process.stdin.on('end', () => {
+  clearInterval(keepAlive)
+  process.exit(0)
+})
+`,
+      )
+      const router = spawn(process.execPath, [ROUTER, process.execPath, chattyChild], {
+        cwd: dir,
+        stdio: ['pipe', 'pipe', 'pipe'],
+      })
+      routers.push(router)
+      let stderr = ''
+      router.stderr?.setEncoding('utf8').on('data', (chunk: string) => {
+        stderr += chunk
+      })
+      const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
+        (resolve) => router.once('exit', (code, signal) => resolve({ code, signal })),
+      )
+      const waiters = new Map<number, (msg: Record<string, unknown>) => void>()
+      const reader = createInterface({ input: router.stdout! })
+      reader.on('line', (line) => {
+        const msg = JSON.parse(line) as Record<string, unknown>
+        if (typeof msg.id === 'number') {
+          const fn = waiters.get(msg.id)
+          if (fn) {
+            waiters.delete(msg.id)
+            fn(msg)
+          }
+        }
+      })
+      const send = (id: number, method: string, params: unknown) =>
+        new Promise<Record<string, unknown>>((resolve) => {
+          waiters.set(id, resolve)
+          router.stdin!.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`)
+        })
+
+      await send(1, 'initialize', { protocolVersion: 1 })
+      const opened = await send(2, 'session/new', { cwd: dir, mcpServers: [] })
+      const childPid = (opened.result as { _meta: { pid: number } })._meta.pid
+      expect(childPid).toBeGreaterThan(0)
+
+      // 保持 router.stdin 打开，主动销毁 router.stdout 读端，然后触发高频写入以产生异步 EPIPE。
+      reader.close()
+      router.stdout!.destroy()
+      router.stdin!.write(
+        `${JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'session/prompt', params: { sessionId: 'epipe-session', prompt: [] } })}\n`,
+      )
+
+      const outcome = await exited
+      expect(outcome.code).toBe(0)
+      expect(outcome.signal).toBeNull()
+      expect(stderr).not.toContain('Unhandled')
+      expect(stderr).not.toContain('EPIPE')
+
+      const isAlive = (pid: number): boolean => {
+        try {
+          process.kill(pid, 0)
+          return true
+        } catch {
+          return false
+        }
+      }
+      const deadline = Date.now() + 3_000
+      while (Date.now() < deadline && isAlive(childPid)) {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      expect(isAlive(childPid)).toBe(false)
+    },
+    10_000,
+  )
 })

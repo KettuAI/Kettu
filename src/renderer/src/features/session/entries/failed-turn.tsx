@@ -8,6 +8,7 @@ import { Button } from '@renderer/components/ui/button'
 import { toast } from '@renderer/components/ui/toast'
 import { limitPhrase, resetTime } from '@renderer/lib/format'
 import { errorMessage, host } from '@renderer/lib/host'
+import { cn } from '@renderer/lib/utils'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { FailedActions } from '../session-states'
@@ -74,6 +75,12 @@ export function LimitContinueLine({ sessionId, entryId }: { sessionId: string; e
   const at = lastTurn?.reason === 'limit' ? lastTurn.continuesAt : undefined
   if (!latest || at === undefined) return null
   const limit = lastTurn?.limit ? limitPhrase(lastTurn.limit) : ''
+  const planned = typeof at === 'number'
+  const statusText = planned
+    ? limit
+      ? t('continueLimit.plannedWithLimit', { time: resetTime(at), limit })
+      : t('continueLimit.planned', { time: resetTime(at) })
+    : t('continueLimit.off')
   const stop = (): void => {
     setStopping(true)
     host('sessions.cancelContinue', { sessionId })
@@ -81,19 +88,25 @@ export function LimitContinueLine({ sessionId, entryId }: { sessionId: string; e
       .finally(() => setStopping(false))
   }
   return (
-    <div className="ks-settings-line col-start-2 mt-1" data-selectable="">
-      <HugeiconsIcon icon={Clock01Icon} strokeWidth={1.9} aria-hidden className="size-3 shrink-0" />
-      {typeof at === 'number' ? (
-        <>
-          <span className="min-w-0 truncate">
-            {t('continueLimit.planned', { time: resetTime(at), limit })}
-          </span>
-          <Button variant="quiet" size="xs" disabled={stopping} onClick={stop}>
-            {t('continueLimit.cancel')}
-          </Button>
-        </>
-      ) : (
-        <span className="min-w-0 truncate">{t('continueLimit.off')}</span>
+    <div
+      className={cn(
+        'col-start-2 mt-2 flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-small',
+        planned ? 'text-foreground' : 'text-secondary',
+      )}
+    >
+      <span className="inline-flex min-w-0 items-start gap-1.5" data-selectable="">
+        <HugeiconsIcon
+          icon={Clock01Icon}
+          strokeWidth={1.9}
+          aria-hidden
+          className="mt-0.5 size-3.5 shrink-0"
+        />
+        <span className={cn('min-w-0 tabular', planned && 'font-medium')}>{statusText}</span>
+      </span>
+      {planned && (
+        <Button type="button" variant="outline" size="xs" disabled={stopping} onClick={stop}>
+          {t('continueLimit.cancel')}
+        </Button>
       )}
     </div>
   )

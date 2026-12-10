@@ -6323,7 +6323,83 @@ describe('Antigravity /swarm 集成（状态同步、死文案剥离与 Worker �
     await expect(standardConn.forkSession('s-1', '/repo')).rejects.toThrow(/1\.5\.23/)
     standardConn.close()
 
-    // 3. 若未来版本在 _meta.antigravity.forkAtMessage 声明原生消息点分叉，自动开启 forkAtMessage。
+    // 3. agy 1.5.28 advertises standard `fork: {}` and honors `_meta.jetbrains.air.fork` natively.
+    const v28App = agent({ name: 'agy-1.5.28' }).onRequest(methods.agent.initialize, () => ({
+      protocolVersion: 1,
+      agentCapabilities: {
+        loadSession: true,
+        sessionCapabilities: { resume: {}, close: {}, fork: {} },
+      },
+      agentInfo: { name: 'Antigravity ACP Server', version: '1.5.28' },
+      authMethods: [],
+    }))
+    const v28Conn = AcpConnection.connect(inProcessTransport(v28App), {
+      traffic: () => {},
+      account: () => {},
+      ignored: () => {},
+      log: () => {},
+      agentId: 'antigravity',
+      name: 'Google Antigravity',
+    })
+    const v28Init = await v28Conn.initialize('1.0.0')
+    expect(v28Init.capabilities.forkSession).toBe(true)
+    expect(v28Init.capabilities.forkAtMessage).toBe(true)
+    v28Conn.close()
+
+    // 3b. agy 1.5.27+ advertises promptCapabilities.audio + embeddedContext: enables embeddedMedia
+    //     and forwards inline audio blocks plus PDF/video blob resources over session/prompt.
+    const promptsReceived: unknown[] = []
+    const mediaApp = agent({ name: 'agy-1.5.27-media' })
+      .onRequest(methods.agent.initialize, () => ({
+        protocolVersion: 1,
+        agentCapabilities: {
+          loadSession: true,
+          promptCapabilities: { image: true, audio: true, embeddedContext: true },
+          sessionCapabilities: { resume: {}, close: {}, fork: {} },
+        },
+        agentInfo: { name: 'Antigravity ACP Server', version: '1.5.27' },
+        authMethods: [],
+      }))
+      .onRequest(methods.agent.session.new, () => ({ sessionId: 'media-s1', configOptions: [] }))
+      .onRequest(methods.agent.session.prompt, (ctx) => {
+        promptsReceived.push((ctx.params as { prompt: unknown }).prompt)
+        return { stopReason: 'end_turn' as const }
+      })
+    const mediaConn = AcpConnection.connect(inProcessTransport(mediaApp), {
+      traffic: () => {},
+      account: () => {},
+      ignored: () => {},
+      log: () => {},
+      agentId: 'antigravity',
+      name: 'Google Antigravity',
+    })
+    const mediaInit = await mediaConn.initialize('1.0.0')
+    expect(mediaInit.capabilities.prompt).toEqual({
+      image: true,
+      audio: true,
+      embeddedContext: true,
+      embeddedMedia: true,
+    })
+    await mediaConn.newSession('/repo')
+    await mediaConn.prompt('media-s1', [
+      { type: 'text', text: 'inspect these' },
+      { type: 'audio', mimeType: 'audio/wav', data: 'UklGRg==', uri: 'file:///tmp/a.wav' },
+      {
+        type: 'resource',
+        resource: { uri: 'file:///tmp/doc.pdf', mimeType: 'application/pdf', blob: 'JVBERi0=' },
+      },
+    ])
+    expect(promptsReceived[0]).toEqual([
+      { type: 'text', text: 'inspect these' },
+      { type: 'audio', mimeType: 'audio/wav', data: 'UklGRg==' },
+      {
+        type: 'resource',
+        resource: { uri: 'file:///tmp/doc.pdf', mimeType: 'application/pdf', blob: 'JVBERi0=' },
+      },
+    ])
+    mediaConn.close()
+
+    // 4. 若未来版本在 _meta.antigravity.forkAtMessage 声明原生消息点分叉，自动开启 forkAtMessage。
     const futureApp = agent({ name: 'agy-future' }).onRequest(methods.agent.initialize, () => ({
       protocolVersion: 1,
       agentCapabilities: {
@@ -6446,6 +6522,303 @@ describe("agy's binary media reads", () => {
     expect(byId['t:read-failed']).toMatchObject({
       content: [{ type: 'markdown', markdown: 'Showing binary file of type image/png' }],
     })
+    connection.close()
+  })
+
+  it('guards Antigravity newSession, setConfigOption, and prompt against empty or placeholder models (#4960)', async () => {
+    const setCalls: Array<{ sessionId: string; configId: string; value: unknown }> = []
+    const promptCalls: string[] = []
+    let nextSessionId = 0
+    let sessionModelOptions: Array<{
+      id: string
+      name: string
+      category: 'model'
+      type: 'select'
+      currentValue: string
+      options: Array<{ value: string; name: string }>
+    }> = []
+
+    const fakeAgy = agent({ name: 'agy' })
+      .onRequest(methods.agent.initialize, () => ({
+        protocolVersion: 1,
+        agentInfo: { name: 'agy', version: '1.5.26' },
+        agentCapabilities: { loadSession: true },
+      }))
+      .onRequest(methods.agent.session.new, () => {
+        nextSessionId += 1
+        return {
+          sessionId: `agy-model-${nextSessionId}`,
+          configOptions: [...sessionModelOptions],
+        }
+      })
+      .onRequest(methods.agent.session.setConfigOption, (ctx) => {
+        const { sessionId, configId, value } = ctx.params
+        setCalls.push({ sessionId, configId, value })
+        sessionModelOptions = sessionModelOptions.map((option) =>
+          option.id === configId ? { ...option, currentValue: String(value) } : option,
+        )
+        return { configOptions: [...sessionModelOptions] }
+      })
+      .onRequest(methods.agent.session.prompt, (ctx) => {
+        promptCalls.push(ctx.params.sessionId)
+        return { stopReason: 'end_turn' as const }
+      })
+
+    const connection = AcpConnection.connect(inProcessTransport(fakeAgy), {
+      agentId: 'antigravity',
+      name: 'Google Antigravity',
+      log: () => {},
+      traffic: () => {},
+      ignored: () => {},
+      account: () => {},
+    })
+    await connection.initialize('1.0.0')
+
+    // 1. newSession 返回未解析占位枚举且列表含有效模型时，自动回落到映射/首个有效模型并过滤非法选项。
+    sessionModelOptions = [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        currentValue: 'MODEL_PLACEHOLDER_M532',
+        options: [
+          { value: '', name: 'None' },
+          { value: 'MODEL_PLACEHOLDER_M999', name: 'Broken' },
+          { value: 'gemini-3-flash', name: 'Gemini 3 Flash' },
+          { value: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+        ],
+      },
+    ]
+    const openedFallback = await connection.newSession('/repo')
+    expect(setCalls).toEqual([
+      { sessionId: openedFallback.sessionId, configId: 'model', value: 'gemini-4-neon' },
+    ])
+    const fallbackModelOpt = openedFallback.config.find((option) => option.id === 'model')
+    expect(fallbackModelOpt?.value).toBe('gemini-4-neon')
+    expect(fallbackModelOpt?.choices?.map((choice) => choice.value)).toEqual([
+      'gemini-3-flash',
+      'gemini-4-neon',
+    ])
+
+    // 2. setConfigOption 拒绝空串、缺省哨兵与未解析占位模型 ID，绝不发往底层 agy。
+    const beforeSetCount = setCalls.length
+    for (const bad of ['', '   ', 'none', 'MODEL_UNSPECIFIED', 'MODEL_PLACEHOLDER_M999']) {
+      await expect(
+        connection.setConfigOption(openedFallback.sessionId, 'model', bad),
+      ).rejects.toThrow(AgentRequestError)
+    }
+    expect(setCalls).toHaveLength(beforeSetCount)
+
+    // 3. 当会话没有可用默认模型（空值且无有效可选模型）时，prompt 前置清晰报错且不发出 session/prompt。
+    sessionModelOptions = [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        currentValue: '',
+        options: [{ value: 'MODEL_PLACEHOLDER_M999', name: 'Placeholder' }],
+      },
+    ]
+    const openedEmpty = await connection.newSession('/repo')
+    await expect(
+      connection.prompt(openedEmpty.sessionId, [{ type: 'text', text: 'hello' }]),
+    ).rejects.toThrow(/plan model not specified/i)
+    expect(promptCalls).toEqual([])
+
+    // 4. 有效模型会话可正常发起 prompt。
+    await connection.prompt(openedFallback.sessionId, [{ type: 'text', text: 'hello' }])
+    expect(promptCalls).toEqual([openedFallback.sessionId])
+
+    connection.close()
+  })
+})
+
+describe('agy 1.5.25+ autoReview approval metadata', () => {
+  const autoReviewOptions = [
+    { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
+    { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
+  ]
+
+  it('forwards autoReview metadata and enforces hard escalations in Auto mode', async () => {
+    const requestsSeen: PermissionRequest[] = []
+    const outcomes: Record<string, unknown> = {}
+    const { connection } = connect('1.5.28', async (client, sessionId) => {
+      // 1. Auto-approved tool_call carries autoReview decision onto ToolEntry without prompting.
+      await client.notify(
+        methods.client.session.update,
+        update(sessionId, {
+          sessionUpdate: 'tool_call',
+          toolCallId: 'tc-auto-approved',
+          name: 'read_file',
+          kind: 'read',
+          status: 'completed',
+          title: 'Read README.md',
+          _meta: {
+            antigravity: {
+              autoReview: {
+                decision: 'approved',
+                mode: 'auto',
+                trigger: { type: 'default_grant' },
+              },
+            },
+          },
+        } as never),
+      )
+
+      const ask = async (
+        toolCallId: string,
+        rawInput: Record<string, unknown>,
+        paramsMeta?: Record<string, unknown>,
+        toolMeta?: Record<string, unknown>,
+      ) => {
+        const tc = {
+          sessionUpdate: 'tool_call',
+          toolCallId,
+          name: 'edit_file',
+          kind: 'edit',
+          status: 'pending',
+          title: 'Run edit_file',
+          rawInput,
+          ...(toolMeta ? { _meta: toolMeta } : {}),
+        }
+        await client.notify(methods.client.session.update, update(sessionId, tc as never))
+        outcomes[toolCallId] = await client.request(methods.client.session.requestPermission, {
+          sessionId,
+          toolCall: tc,
+          options: autoReviewOptions,
+          ...(paramsMeta ? { _meta: paramsMeta } : {}),
+        } as never)
+      }
+
+      // 2. Soft default_fallback in managed Auto mode still auto-allows a safe workspace edit.
+      await ask(
+        'tc-soft-default',
+        { Path: '/repo/src/safe.ts' },
+        {
+          antigravity: {
+            autoReview: {
+              decision: 'escalated',
+              mode: 'default',
+              trigger: { type: 'default_fallback' },
+            },
+          },
+        },
+      )
+
+      // 3. Hard force_ask_hook escalation on a workspace edit MUST prompt (never silently bypassed)
+      //    and must not synthesize a session-wide allow option.
+      await ask(
+        'tc-hook-ask',
+        { Path: '/repo/src/deploy.ts' },
+        {
+          antigravity: {
+            autoReview: {
+              decision: 'escalated',
+              mode: 'auto',
+              trigger: { type: 'force_ask_hook', detail: 'deploy-guard: confirm prod edit' },
+            },
+          },
+        },
+      )
+
+      // 4. Hard secure_mode escalation carried only on toolCall._meta is still read and enforced.
+      await ask('tc-secure-mode', { Path: '/repo/src/config.ts' }, undefined, {
+        antigravity: {
+          autoReview: {
+            decision: 'escalated',
+            mode: 'auto',
+            trigger: { type: 'secure_mode' },
+          },
+        },
+      })
+
+      // 5. Hard cross_project_isolation escalation prompts and retains autoReview metadata.
+      await ask(
+        'tc-cross-project',
+        { Path: '/repo/src/symlinked.ts' },
+        {
+          antigravity: {
+            autoReview: {
+              decision: 'escalated',
+              mode: 'accept-edits',
+              trigger: { type: 'cross_project_isolation', detail: '/other-repo/file.ts' },
+            },
+          },
+        },
+      )
+    })
+
+    await connection.initialize('1.0.0')
+    const { sessionId, config } = await connection.newSession('/repo')
+    const base = threadTarget()
+    const target: SessionTarget = {
+      ...base.target,
+      requestPermission: async (req) => {
+        requestsSeen.push(req)
+        base.target.apply(req.output)
+        return { optionId: 'deny' }
+      },
+    }
+    target.apply({ patches: [{ op: 'session.update', changes: { config } }], effects: [] })
+    connection.register(sessionId, target)
+    await connection.setConfigOption(sessionId, 'mode', 'auto')
+    await connection.prompt(sessionId, [{ type: 'text', text: 'go' }])
+
+    // Auto-approved tool_call kept autoReview metadata on ToolEntry.
+    const approvedEntry = base.entries().find((e) => e.id === 't:tc-auto-approved')
+    expect(approvedEntry?.kind).toBe('tool')
+    if (approvedEntry?.kind === 'tool') {
+      expect(approvedEntry.autoReview).toEqual({
+        decision: 'approved',
+        mode: 'auto',
+        trigger: { type: 'default_grant' },
+      })
+    }
+
+    // Soft default_fallback auto-allowed in managed Auto mode; all 3 hard escalations prompted.
+    expect(outcomes['tc-soft-default']).toEqual({
+      outcome: { outcome: 'selected', optionId: 'allow' },
+    })
+    expect(requestsSeen.map((r) => r.toolCallId)).toEqual([
+      'tc-hook-ask',
+      'tc-secure-mode',
+      'tc-cross-project',
+    ])
+
+    // force_ask_hook: elevated to risky, no session-allow shortcut, full autoReview forwarded.
+    expect(requestsSeen[0]).toMatchObject({
+      risk: 'risky',
+      autoReview: {
+        decision: 'escalated',
+        mode: 'auto',
+        trigger: { type: 'force_ask_hook', detail: 'deploy-guard: confirm prod edit' },
+      },
+    })
+    expect(requestsSeen[0]!.options.some((o) => o.kind === 'allow_always')).toBe(false)
+
+    // secure_mode from toolCall._meta: elevated to risky, no session-allow shortcut.
+    expect(requestsSeen[1]).toMatchObject({
+      risk: 'risky',
+      autoReview: {
+        decision: 'escalated',
+        mode: 'auto',
+        trigger: { type: 'secure_mode' },
+      },
+    })
+    expect(requestsSeen[1]!.options.some((o) => o.kind === 'allow_always')).toBe(false)
+
+    // cross_project_isolation: elevated to risky, autoReview forwarded with detail.
+    expect(requestsSeen[2]).toMatchObject({
+      risk: 'risky',
+      autoReview: {
+        decision: 'escalated',
+        mode: 'accept-edits',
+        trigger: { type: 'cross_project_isolation', detail: '/other-repo/file.ts' },
+      },
+    })
+
     connection.close()
   })
 })

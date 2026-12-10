@@ -30,7 +30,7 @@ import { parseWorkflow, problemText } from '../workflow/format'
 import { frontmatter } from './frontmatter'
 import { problem, problemOf, problemWith } from './localized-error'
 import { catalogServer } from './registry'
-import { SKILL_NAME } from './skills'
+import { isIgnoredSkillEntry, SKILL_NAME } from './skills'
 
 export interface CheckedFile {
   /** From the folder, with `/` between its parts. */
@@ -81,8 +81,6 @@ export interface IconNote {
   note: string
 }
 
-// Never uploaded: a repository's own data and the Finder's.
-const SKIPPED = new Set(['.git', '.DS_Store'])
 const MANIFEST_BYTES = 1024 * 1024
 const MAX_PATH = 512
 const MAX_NAME = 255
@@ -220,7 +218,7 @@ async function walk(root: string, problems: MarketProblem[]): Promise<CheckedFil
     const entries = await readdir(dir, { withFileTypes: true })
     entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
     for (const entry of entries) {
-      if (SKIPPED.has(entry.name)) continue
+      if (isIgnoredSkillEntry(entry)) continue
       const relative = prefix === '' ? entry.name : `${prefix}/${entry.name}`
       const full = path.join(dir, entry.name)
       if (entry.isSymbolicLink()) {

@@ -1,15 +1,7 @@
 import type { PlanLimit } from '@shared/agent-host'
-import type { LimitLevel } from '@shared/plan-limits'
+import { shownPercent, type LimitLevel, type LimitView } from '@shared/plan-limits'
 
-export { limitLevel, type LimitLevel } from '@shared/plan-limits'
-
-/** Whether plan limits show the share used or the share left. */
-export type LimitView = 'used' | 'left'
-
-/** The percentage a window shows, from its whole percentage used; used and left add up to 100. */
-export function shownPercent(used: number, view: LimitView): number {
-  return view === 'left' ? Math.max(0, 100 - used) : used
-}
+export { limitLevel, shownPercent, type LimitLevel, type LimitView } from '@shared/plan-limits'
 
 /** A window's percentage as the view shows it; null when the window reports none. */
 export function limitPercent(

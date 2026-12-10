@@ -638,8 +638,8 @@ export class DualAcpConnection implements AgentConnection {
     return this.requireDelegate().prompt(sessionId, prompt, sent, options)
   }
 
-  collect(sessionId: string, text: string): Promise<string[]> {
-    return this.requireDelegate().collect(sessionId, text)
+  collect(sessionId: string, prompt: string | readonly PromptBlock[]): Promise<string[]> {
+    return this.requireDelegate().collect(sessionId, prompt)
   }
 
   steer(

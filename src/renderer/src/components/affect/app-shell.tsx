@@ -129,7 +129,7 @@ export const Flag = ({ code }: { code: "gb" | "de" | "fr" | "es" }) => (
   </svg>
 );
 
-export type ShellNavItem = { label: string; icon: IconSvgElement; /** Small number at the end, e.g. unread items */ count?: number; /** Your own mark at the row's end, in place of the count */ end?: ReactNode; /** The row's name for screen readers, when its end says more than the label */ ariaLabel?: string; /** Your own element around the row's button, e.g. a context menu whose trigger renders it */ wrap?: (row: ReactElement) => ReactNode };
+export type ShellNavItem = { label: string; icon: IconSvgElement; /** Small number at the end, e.g. unread items */ count?: number; /** Your own mark at the row's end, in place of the count */ end?: ReactNode; /** The row's name for screen readers, when its end says more than the label */ ariaLabel?: string; /** Skip shell navigation click when `wrap` handles clicks (e.g. a dropdown menu trigger) */ noNavigate?: boolean; /** Your own element around the row's button, e.g. a context menu whose trigger renders it */ wrap?: (row: ReactElement) => ReactNode };
 /** A labelled list under the menu – replaces Projects when given */
 export type ShellGroup = { label: string; items: ShellNavItem[]; /** Text shown while the list is empty */ empty?: string };
 
@@ -840,7 +840,7 @@ export function AppShell({
                   aria-current={active === item.label ? "page" : undefined}
                   aria-label={item.ariaLabel}
                   title={rail ? item.label : undefined}
-                  onClick={() => go(item.label)}
+                  onClick={item.noNavigate ? undefined : () => go(item.label)}
                 >
                   <Icon icon={item.icon} size={16} />
                   <span className="ui-as-side__text" title={item.label}>

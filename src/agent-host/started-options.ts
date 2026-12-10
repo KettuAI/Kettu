@@ -2,8 +2,10 @@
 // from the option cache, and the start values a pick becomes once checked against it.
 
 import type { AgentOptions } from '@shared/agent-host'
+import { harnessOf } from '@shared/agents'
 import { carriedLevel, modelHasNoLevels } from '@shared/effort'
 import type { AgentId, ConfigOption } from '@shared/thread'
+import { fallbackClaudeEffortOption, isKnownUnsupportedClaudeModel } from './claude/config'
 import { modelOption } from './workflow/host-agents'
 
 /** A model an agent offers; `efforts` is null when Kettu has not yet seen the ones it offers. */
@@ -177,7 +179,8 @@ export function matchServiceTier(
 
 /**
  * The effort option of the model `value`: its own as last seen, or the cached one when the model
- * is the agent's own, whose options the cache was read at. Undefined when it is not known.
+ * is the agent's own (or linked to it via `shownAs`), or for Claude Code a documented family
+ * fallback when the cache has not yet recorded that alias. Undefined when it is not known.
  */
 function levelOf(
   options: AgentOptions | null,
@@ -186,7 +189,37 @@ function levelOf(
 ): ConfigOption | undefined {
   if (!model) return genericLevel(options)
   if (value === null || modelHasNoLevels(options?.noLevels, value)) return undefined
-  return options?.levels[value] ?? (value === model.value ? genericLevel(options) : undefined)
+  const direct = options?.levels[value]
+  if (direct) return direct
+  if (value === model.value) {
+    const generic = genericLevel(options)
+    if (generic) return generic
+  }
+  const choice = model.choices?.find((c) => c.value === value)
+  const peer = choice?.shownAs ?? model.choices?.find((c) => c.shownAs === value)?.value
+  if (peer && !modelHasNoLevels(options?.noLevels, peer)) {
+    const peerLevel =
+      options?.levels[peer] ?? (peer === model.value ? genericLevel(options) : undefined)
+    if (peerLevel) return peerLevel
+  }
+  if (options && harnessOf(options.agentId) === 'claude-code') {
+    return fallbackClaudeEffortOption(choice ?? { value, name: value })
+  }
+  return undefined
+}
+
+function isKnownUnsupportedChoice(
+  options: AgentOptions | null,
+  choice: NonNullable<ConfigOption['choices']>[number],
+): boolean {
+  if (modelHasNoLevels(options?.noLevels, choice.value)) return true
+  if (!options || harnessOf(options.agentId) !== 'claude-code') return false
+  return isKnownUnsupportedClaudeModel({
+    value: choice.value,
+    ...(choice.modelId ? { resolvedModel: choice.modelId } : {}),
+    displayName: choice.name,
+    ...(choice.description ? { description: choice.description } : {}),
+  })
 }
 
 export function offered(options: AgentOptions | null): Offered {
@@ -200,14 +233,15 @@ export function offered(options: AgentOptions | null): Offered {
     }
   }
   return {
-    models: model.choices.map((choice) => ({
-      id: choice.value,
-      name: choice.name,
-      // 明确已知无思考等级的模型返回空数组 []，区分于未知（null）。
-      efforts: modelHasNoLevels(options?.noLevels, choice.value)
-        ? []
-        : choicesOf(levelOf(options, model, choice.value)),
-    })),
+    models: model.choices.map((choice) => {
+      const level = levelOf(options, model, choice.value)
+      return {
+        id: choice.value,
+        name: choice.name,
+        // 明确已知无思考等级的模型返回空数组 []，区分于未知（null）。
+        efforts: level ? choicesOf(level) : isKnownUnsupportedChoice(options, choice) ? [] : null,
+      }
+    }),
     efforts: null,
     serviceTiers,
   }
@@ -276,7 +310,19 @@ export function pickedValues(
       }
     }
     values[level.id] = pick.effort
-  } else if (modelHasNoLevels(options?.noLevels, modelValue)) {
+  } else if (
+    modelHasNoLevels(options?.noLevels, modelValue) ||
+    (options &&
+      modelValue !== null &&
+      harnessOf(options.agentId) === 'claude-code' &&
+      isKnownUnsupportedChoice(
+        options,
+        model?.choices?.find((c) => c.value === modelValue) ?? {
+          value: modelValue,
+          name: modelValue,
+        },
+      ))
+  ) {
     const whose = modelValue === null ? agent.name : `${agent.name}'s model ${modelValue}`
     return { error: `${whose} offers no choice of effort. Leave effort out.` }
   } else {

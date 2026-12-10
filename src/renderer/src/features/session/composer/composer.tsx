@@ -126,7 +126,6 @@ import { useAddMenu } from './add-menu'
 import { COMPOSER_EDITOR_SIZE } from './box-height'
 import { builtinCommands } from './builtin-commands'
 import { PromptBox } from './prompt-box'
-import { PromptStashControls } from './prompt-stash'
 import { usePromptStash } from './use-prompt-stash'
 import {
   CACHE_NOTICE_MIN_TOKENS,
@@ -1814,14 +1813,13 @@ export function Composer({
           )
         }
         extra={
-          !starting && (
+          !starting && rightOthers.length > 0 ? (
             <>
               {rightOthers.map((o) => (
                 <OptionMenu key={o.id} option={o} onSelect={set} align="end" />
               ))}
-              <PromptStashControls stash={stash} />
             </>
-          )
+          ) : undefined
         }
         modelSlot={
           !starting &&

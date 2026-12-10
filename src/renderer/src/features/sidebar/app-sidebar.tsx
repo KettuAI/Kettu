@@ -3,6 +3,7 @@ import {
   Add01Icon,
   ArrowRight01Icon,
   ArrowUpDownIcon,
+  Layers01Icon,
   MoreHorizontalIcon,
 } from '@hugeicons/core-free-icons'
 import { AnimatePresence } from 'motion/react'
@@ -12,10 +13,13 @@ import type {
   AgentStatus,
   PinnedSessionSortMode,
   Project,
+  ProjectGroup,
   SessionSortMode,
 } from '@shared/agent-host'
+import { projectGroupCollapseKey } from '@shared/project-groups'
+import { collectFinishedArchivableIds } from '@shared/session-auto-archive'
 import { isProjectPinned, reorderSectionRowIds } from '@shared/session-pin'
-import { newSession } from '@renderer/app/actions'
+import { archiveSession, newSession, unarchiveSession } from '@renderer/app/actions'
 import { retryHostState } from '@renderer/app/bootstrap'
 import {
   ContextMenu,
@@ -25,6 +29,7 @@ import {
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
 import { Button } from '@renderer/components/ui/button'
@@ -33,7 +38,7 @@ import { Skeleton } from '@renderer/components/ui/skeleton'
 import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { HostSwitchBar } from '@renderer/features/account/host-switch'
-import { Glyph } from '@renderer/features/shell/glyph'
+import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { NO_PROJECT_ICON } from '@renderer/features/shell/no-project-icon'
 import { ProjectMark } from '@renderer/features/shell/project-icon'
 import { UpdateCardView } from '@renderer/features/updates/update-card'
@@ -57,11 +62,13 @@ import {
 import { useInsecureState } from '@renderer/stores/insecure-notice'
 import {
   activeProjects,
+  canManageProjectGroups,
   canReorderPinnedProjects,
   canSortNoProjectSessions,
   canSortPinnedSessions,
   canSortProjectSessions,
   findProjectForPath,
+  hostProjectGroups,
   isProjectArchived,
   isSessionInArchivedProject,
   noProjectKey,
@@ -127,6 +134,8 @@ import { signInLabel, useNotices } from './notices'
 import { SignInEndCard } from './sign-in-end-card'
 import { SignInAgentMark, SignInMarkStack } from './sign-in-mark'
 import { NoProjectMenuItems, PinnedSortMenuItems, ProjectMenuItems } from './project-menu'
+import { CreateProjectGroupDialog, DissolveProjectGroupDialog } from './project-group-dialog'
+import { GroupedProjectList } from './project-group-list'
 import { ProjectReposCard, ProjectRepoSummaryBadge } from './project-repos-card'
 import { RemoveProjectDialog } from './remove-project'
 import { GroupRenameHints } from './rename-hints'
@@ -149,6 +158,7 @@ export function SidebarList() {
   const projects = useProjectsStore((s) => s.projects)
   const visibleProjects = useMemo(() => activeProjects(projects), [projects])
   const noProjects = useProjectsStore((s) => s.noProjects)
+  const projectGroups = useProjectsStore((s) => s.projectGroups)
   const projectsLoaded = useProjectsStore((s) => s.loaded)
   const sessionsLoaded = useSessionsStore((s) => s.loaded)
   const loaded = projectsLoaded && sessionsLoaded
@@ -182,6 +192,7 @@ export function SidebarList() {
         projects,
         tasks,
         noProjects,
+        projectGroups,
       ),
     ),
   )
@@ -191,10 +202,25 @@ export function SidebarList() {
   const [editing, setEditing] = useState<{ path: string; open: boolean } | null>(null)
   const [archiving, setArchiving] = useState<{ project: Project; open: boolean } | null>(null)
   const [removing, setRemoving] = useState<{ project: Project; open: boolean } | null>(null)
+  const [creatingGroup, setCreatingGroup] = useState<{
+    hostId: string | null
+    assignProject?: Project
+    open: boolean
+  } | null>(null)
+  const [dissolvingGroup, setDissolvingGroup] = useState<{
+    hostId: string | null
+    group: ProjectGroup
+    projectCount: number
+    open: boolean
+  } | null>(null)
   const importSessions = (project: Project) => setImporting({ project, open: true })
   const editProject = (project: Project) => setEditing({ path: project.path, open: true })
   const archiveProject = (project: Project) => setArchiving({ project, open: true })
   const removeProject = (project: Project) => setRemoving({ project, open: true })
+  const createGroup = (hostId: string | null, assignProject?: Project) =>
+    setCreatingGroup({ hostId, assignProject, open: true })
+  const dissolveGroup = (hostId: string | null, group: ProjectGroup, projectCount: number) =>
+    setDissolvingGroup({ hostId, group, projectCount, open: true })
   const editingProject = editing
     ? (projects.find((item) => item.path === editing.path) ?? null)
     : null
@@ -250,6 +276,7 @@ export function SidebarList() {
               onImport={importSessions}
               onArchive={archiveProject}
               onRemove={removeProject}
+              onCreateGroup={createGroup}
             />
             {hosts.length === 1 ? (
               <SingleHostProjects
@@ -260,6 +287,8 @@ export function SidebarList() {
                 onImport={importSessions}
                 onArchive={archiveProject}
                 onRemove={removeProject}
+                onCreateGroup={createGroup}
+                onDissolveGroup={dissolveGroup}
               />
             ) : (
               <SortableList
@@ -278,6 +307,8 @@ export function SidebarList() {
                     onImport={importSessions}
                     onArchive={archiveProject}
                     onRemove={removeProject}
+                    onCreateGroup={createGroup}
+                    onDissolveGroup={dissolveGroup}
                   />
                 ))}
               </SortableList>
@@ -294,6 +325,7 @@ export function SidebarList() {
               onImport={importSessions}
               onArchive={archiveProject}
               onRemove={removeProject}
+              onCreateGroup={createGroup}
             />
             <SingleHostProjects
               hostId={null}
@@ -303,6 +335,8 @@ export function SidebarList() {
               onImport={importSessions}
               onArchive={archiveProject}
               onRemove={removeProject}
+              onCreateGroup={createGroup}
+              onDissolveGroup={dissolveGroup}
             />
           </>
         )}
@@ -336,6 +370,23 @@ export function SidebarList() {
           onOpenChange={(open) => setRemoving({ ...removing, open })}
         />
       )}
+      {creatingGroup && (
+        <CreateProjectGroupDialog
+          hostId={creatingGroup.hostId}
+          assignProject={creatingGroup.assignProject}
+          open={creatingGroup.open}
+          onOpenChange={(open) => setCreatingGroup({ ...creatingGroup, open })}
+        />
+      )}
+      {dissolvingGroup && (
+        <DissolveProjectGroupDialog
+          hostId={dissolvingGroup.hostId}
+          group={dissolvingGroup.group}
+          projectCount={dissolvingGroup.projectCount}
+          open={dissolvingGroup.open}
+          onOpenChange={(open) => setDissolvingGroup({ ...dissolvingGroup, open })}
+        />
+      )}
     </div>
   )
 }
@@ -362,6 +413,8 @@ function ProjectList({
   onImport,
   onArchive,
   onRemove,
+  onCreateGroup,
+  onDissolveGroup,
   hostId = null,
   away = false,
 }: {
@@ -371,10 +424,41 @@ function ProjectList({
   onImport: (project: Project) => void
   onArchive: (project: Project) => void
   onRemove: (project: Project) => void
+  onCreateGroup: (hostId: string | null, assignProject?: Project) => void
+  onDissolveGroup: (hostId: string | null, group: ProjectGroup, projectCount: number) => void
   hostId?: string | null
   away?: boolean
 }) {
+  const groups = useProjectsStore((s) => hostProjectGroups(s.projectGroups, hostId))
   const shown = projects.filter((project) => project.pinnedAt == null)
+  if (groups.length > 0) {
+    return (
+      <GroupedProjectList
+        hostId={hostId}
+        projects={shown}
+        groups={groups}
+        stop={stop}
+        away={away}
+        onToggleCollapse={toggleGroup}
+        onCreateGroup={(targetHost) => onCreateGroup(targetHost)}
+        onDissolveGroup={onDissolveGroup}
+        renderProject={(project, handleRef) => (
+          <ProjectGroup
+            project={project}
+            stop={stop}
+            onEdit={onEdit}
+            onImport={onImport}
+            onArchive={onArchive}
+            onRemove={onRemove}
+            onCreateGroup={onCreateGroup}
+            hostId={hostId}
+            away={away}
+            handleRef={handleRef}
+          />
+        )}
+      />
+    )
+  }
   const movable = !away && shown.length > 1 && shown.every((p) => p.order !== undefined)
   const move = (from: number, to: number) => {
     const order = shown.map((project) => project.path)
@@ -397,6 +481,7 @@ function ProjectList({
               onImport={onImport}
               onArchive={onArchive}
               onRemove={onRemove}
+              onCreateGroup={onCreateGroup}
               hostId={hostId}
               away={away}
               handleRef={handleRef}
@@ -420,6 +505,8 @@ function SingleHostProjects({
   onImport,
   onArchive,
   onRemove,
+  onCreateGroup,
+  onDissolveGroup,
 }: {
   hostId: string | null
   projects: readonly Project[]
@@ -428,6 +515,8 @@ function SingleHostProjects({
   onImport: (project: Project) => void
   onArchive: (project: Project) => void
   onRemove: (project: Project) => void
+  onCreateGroup: (hostId: string | null, assignProject?: Project) => void
+  onDissolveGroup: (hostId: string | null, group: ProjectGroup, projectCount: number) => void
 }) {
   const { t } = useTranslation('sidebar')
   const remoteHost = useOtherHost(hostId)
@@ -436,22 +525,52 @@ function SingleHostProjects({
     () => projects.filter((project) => hostOfPath(project.path) === hostId),
     [projects, hostId],
   )
+  const groups = useProjectsStore((s) => hostProjectGroups(s.projectGroups, hostId))
+  const canManageGroups = useProjectsStore(
+    (s) => !away && canManageProjectGroups(s.projectGroups, hostId),
+  )
+  const [labelMenuMounted, setLabelMenuMounted] = useState(false)
   const scratch = useHasNoProjectSessions(hostId)
   const pinned = useProjectsStore((s) => noProjectPinned(s.noProjects, hostId))
   const showState = remoteHost !== null && remoteHost.connection.state !== 'online'
+  const headerBar = (
+    <div className="ui-as-side__label kettu-projects-label">
+      <span>{t('nav.projects')}</span>
+      {showState ? (
+        <span className="kettu-projects-state">
+          <HostStateText host={remoteHost} />
+        </span>
+      ) : (
+        !away && <AddProjectButton hostId={hostId} />
+      )}
+    </div>
+  )
   return (
     <div className="ui-as-side__group" role="group" aria-label={t('nav.projects')}>
-      <div className="ui-as-side__label kettu-projects-label">
-        <span>{t('nav.projects')}</span>
-        {showState ? (
-          <span className="kettu-projects-state">
-            <HostStateText host={remoteHost} />
-          </span>
-        ) : (
-          !away && <AddProjectButton hostId={hostId} />
-        )}
-      </div>
+      {canManageGroups ? (
+        <ContextMenu
+          onOpenChange={(open) => {
+            if (open) setLabelMenuMounted(true)
+          }}
+          onOpenChangeComplete={(open) => {
+            if (!open) setLabelMenuMounted(false)
+          }}
+        >
+          <ContextMenuTrigger render={headerBar} />
+          {labelMenuMounted && (
+            <ContextMenuContent>
+              <DropdownMenuItem onClick={() => onCreateGroup(hostId)}>
+                <MenuGlyph icon={Layers01Icon} />
+                {t('projectGroup.menu.newGroup')}
+              </DropdownMenuItem>
+            </ContextMenuContent>
+          )}
+        </ContextMenu>
+      ) : (
+        headerBar
+      )}
       {own.length === 0 &&
+        groups.length === 0 &&
         !scratch &&
         (hostId === null ? (
           <span className="ui-as-side__empty">{t('nav.empty')}</span>
@@ -466,6 +585,7 @@ function SingleHostProjects({
           onImport={onImport}
           onArchive={onArchive}
           onRemove={onRemove}
+          onCreateGroup={onCreateGroup}
           hostId={hostId}
           away={away}
         />
@@ -477,6 +597,8 @@ function SingleHostProjects({
         onImport={onImport}
         onArchive={onArchive}
         onRemove={onRemove}
+        onCreateGroup={onCreateGroup}
+        onDissolveGroup={onDissolveGroup}
         hostId={hostId}
         away={away}
       />
@@ -494,6 +616,8 @@ function HostSection({
   onImport,
   onArchive,
   onRemove,
+  onCreateGroup,
+  onDissolveGroup,
 }: {
   hostId: string | null
   index: number
@@ -503,9 +627,13 @@ function HostSection({
   onImport: (project: Project) => void
   onArchive: (project: Project) => void
   onRemove: (project: Project) => void
+  onCreateGroup: (hostId: string | null, assignProject?: Project) => void
+  onDissolveGroup: (hostId: string | null, group: ProjectGroup, projectCount: number) => void
 }) {
   const away = isAway(useOtherHost(hostId)?.connection ?? null)
   const own = projects.filter((project) => hostOfPath(project.path) === hostId)
+  const groups = useProjectsStore((s) => hostProjectGroups(s.projectGroups, hostId))
+  const canManageGroups = useProjectsStore((s) => canManageProjectGroups(s.projectGroups, hostId))
   const scratch = useHasNoProjectSessions(hostId)
   const pinned = useProjectsStore((s) => noProjectPinned(s.noProjects, hostId))
   const key = hostGroup(hostId)
@@ -531,7 +659,13 @@ function HostSection({
               onToggle={() => toggleGroup(key)}
               handleRef={handleRef}
             />
-            {!away && <HostAddButton hostId={hostId} hostName={label} />}
+            {!away && (
+              <HostAddButton
+                hostId={hostId}
+                hostName={label}
+                onCreateGroup={canManageGroups ? () => onCreateGroup(hostId) : undefined}
+              />
+            )}
           </div>
           {open && (
             <>
@@ -544,6 +678,7 @@ function HostSection({
                   onImport={onImport}
                   onArchive={onArchive}
                   onRemove={onRemove}
+                  onCreateGroup={onCreateGroup}
                   hostId={hostId}
                   away={away}
                 />
@@ -555,10 +690,12 @@ function HostSection({
                 onImport={onImport}
                 onArchive={onArchive}
                 onRemove={onRemove}
+                onCreateGroup={onCreateGroup}
+                onDissolveGroup={onDissolveGroup}
                 hostId={hostId}
                 away={away}
               />
-              {own.length === 0 && !scratch && !hasBots && <HostEmpty />}
+              {own.length === 0 && groups.length === 0 && !scratch && !hasBots && <HostEmpty />}
             </>
           )}
         </>
@@ -578,6 +715,7 @@ function ProjectGroup({
   onImport,
   onArchive,
   onRemove,
+  onCreateGroup,
   hostId = null,
   away = false,
   showHost = false,
@@ -589,6 +727,7 @@ function ProjectGroup({
   onImport: (project: Project) => void
   onArchive: (project: Project) => void
   onRemove: (project: Project) => void
+  onCreateGroup: (hostId: string | null, assignProject?: Project) => void
   hostId?: string | null
   away?: boolean
   showHost?: boolean
@@ -653,6 +792,42 @@ function ProjectGroup({
     () => sortedSidebarRows(tree, tasks, sortMode, customOrder, 'top'),
     [tree, tasks, sortMode, customOrder],
   )
+  const finishedIds = useMemo(() => collectFinishedArchivableIds(tree), [tree])
+
+  const handleArchiveFinished = useCallback(() => {
+    if (finishedIds.length === 0) return
+    const targets = [...finishedIds]
+    void Promise.allSettled(targets.map((id) => archiveSession(id, true))).then((results) => {
+      const done: string[] = []
+      let firstError: string | null = null
+      results.forEach((res, idx) => {
+        if (res.status === 'fulfilled') done.push(targets[idx]!)
+        else if (firstError === null) firstError = errorMessage(res.reason)
+      })
+      if (done.length === 0) {
+        if (firstError) toast(firstError, undefined, { tone: 'warning' })
+        return
+      }
+      const message = firstError
+        ? t('row.archivedSome', { done: done.length, total: targets.length, error: firstError })
+        : t('project.archivedFinished', { count: done.length })
+      toast(
+        message,
+        {
+          label: t('project.archivedFinishedUndo'),
+          onClick: () => {
+            void Promise.allSettled(done.map((id) => unarchiveSession(id))).then((undoRes) => {
+              const failed = undoRes.find(
+                (item): item is PromiseRejectedResult => item.status === 'rejected',
+              )
+              if (failed) toast(errorMessage(failed.reason), undefined, { tone: 'warning' })
+            })
+          },
+        },
+        firstError ? { tone: 'warning' } : undefined,
+      )
+    })
+  }, [finishedIds, t])
 
   const persistSort = useCallback(
     (nextSort: SessionSortMode, order?: readonly string[]) => {
@@ -846,6 +1021,10 @@ function ProjectGroup({
       }
       const group = pinned ? PINNED_GROUP : hostGroup(hostId)
       if (useViewStore.getState().collapsedProjects[group]) toggleGroup(group)
+      if (!pinned && project?.groupId) {
+        const pgKey = projectGroupCollapseKey(hostId, project.groupId)
+        if (useViewStore.getState().collapsedProjects[pgKey]) toggleGroup(pgKey)
+      }
       // The row moved between groups, so it is a new element; focus follows it there.
       requestAnimationFrame(() => {
         if (document.activeElement !== document.body) return
@@ -855,16 +1034,27 @@ function ProjectGroup({
       toast(errorMessage(error), undefined, { tone: 'warning' })
     }
   }
+  const assignGroup = (groupId: string | null) => {
+    if (!project) return
+    useProjectsStore
+      .getState()
+      .update(project.path, { groupId })
+      .catch((error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' }))
+  }
   const menuItems =
     menuMounted || moreMounted ? (
       project ? (
         <ProjectMenuItems
           project={project}
           away={away}
+          finishedCount={finishedIds.length}
           onEdit={() => onEdit(project)}
           onPin={pin}
+          onAssignGroup={assignGroup}
+          onNewGroupForProject={() => onCreateGroup(hostId, project)}
           onSortChange={handleSortChange}
           onImport={() => onImport(project)}
+          onArchiveFinished={handleArchiveFinished}
           onArchive={() => onArchive(project)}
           onRemove={() => onRemove(project)}
         />
@@ -874,9 +1064,11 @@ function ProjectGroup({
           pinned={noProject ? noProject.pinnedAt !== null : undefined}
           sortMode={sortMode}
           canSort={canSortNoProjectSessions(noProject)}
+          finishedCount={finishedIds.length}
           away={away}
           onPin={pin}
           onSortChange={handleSortChange}
+          onArchiveFinished={handleArchiveFinished}
         />
       )
     ) : null
@@ -1088,6 +1280,7 @@ function PinnedGroup({
   onImport,
   onArchive,
   onRemove,
+  onCreateGroup,
 }: {
   projects: readonly Project[]
   allProjects: readonly Project[]
@@ -1098,6 +1291,7 @@ function PinnedGroup({
   onImport: (project: Project) => void
   onArchive: (project: Project) => void
   onRemove: (project: Project) => void
+  onCreateGroup: (hostId: string | null, assignProject?: Project) => void
 }) {
   const { t } = useTranslation('sidebar')
   const open = useViewStore((s) => !s.collapsedProjects[PINNED_GROUP])
@@ -1315,6 +1509,7 @@ function PinnedGroup({
                         onImport={onImport}
                         onArchive={onArchive}
                         onRemove={onRemove}
+                        onCreateGroup={onCreateGroup}
                         hostId={hostId}
                         away={hostId !== null && away?.includes(hostId)}
                         showHost={showHost}

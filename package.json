@@ -184,6 +184,7 @@
       "node-pty"
     ],
     "patchedDependencies": {
+      "app-builder-lib@26.18.0": "patches/app-builder-lib@26.18.0.patch",
       "@pierre/theming@1.0.1": "patches/@pierre__theming@1.0.1.patch",
       "@electron/notarize@2.5.0": "patches/@electron__notarize@2.5.0.patch",
       "@expo/serve-sim@0.13.3": "patches/@expo__serve-sim@0.13.3.patch",

@@ -30,7 +30,10 @@
       "queueFull": "侧聊最多同时排队 {{max}} 条问题",
       "pickAgent": "{{agent}} 不能侧聊，请选一个智能体来答",
       "cannotAnswer": "{{agent}} 不能替别的会话回答侧聊",
-      "noAnswer": "{{agent}} 没有答上这个问题"
+      "noAnswer": "{{agent}} 没有答上这个问题",
+      "noImages": "{{agent}} 暂不支持在侧聊中接收图片附件",
+      "imageGone": "附带的图片已不可用，请重新添加",
+      "invalidImage": "不支持或已损坏的图片附件"
     },
     "delegate": {
       "notUserSession": "只有普通用户会话才能把任务委派给其他智能体",
@@ -89,6 +92,7 @@
     "botWork": {
       "readOnly": "这段工作会话归 Bot 所有，仅可查看。请告诉 Bot，或复制为你的会话来接手。",
       "archiveRunning": "请先停止这段正在运行的 Bot 工作会话，再进行归档。",
+      "deleteRunning": "请先停止这段正在运行的 Bot 工作会话，再进行删除。",
       "permissionInBot": "请在 Bot 的主对话里处理这个请求。",
       "notBotWork": "这不是一段 Bot 工作会话",
       "autoEscalated": "这段工作会话需要你决定后才能继续。",
@@ -248,7 +252,9 @@
     "archivedByAgent": "{{agent}} 已归档此会话",
     "notArchivedByAgent": {
       "title": "{{agent}} 没有归档此会话",
-      "description": "它要求这一轮结束后归档，但这一轮留下了仍在运行的工作：{{work}}。"
+      "description": "它要求这一轮结束后归档，但这一轮留下了仍在运行的工作：{{work}}。",
+      "inViewDescription": "它要求这一轮结束后归档，但你正在查看此会话，已为你保留在侧栏。",
+      "disabledDescription": "它要求这一轮结束后归档，但你已关闭「自动归档已完成会话」，已为你保留在侧栏。"
     },
     "scheduledJobs_other": "{{count}} 个定时唤醒",
     "backgroundWork": "后台任务",
@@ -408,12 +414,15 @@
     "modeFailed": "{{agent}} 无法设置符合这组权限的模式",
     "pausedTitle": "{{agent}} 的定时任务已暂停",
     "pausedUsed": "{{limit}}限额已用 {{percent}}% · {{time}} 重置",
+    "pausedLeft": "{{limit}}限额剩余 {{percent}}% · {{time}} 重置",
     "pausedReached": "{{limit}}限额已用完 · {{time}} 重置",
     "pausedUsedNoReset": "{{limit}}限额已用 {{percent}}%",
+    "pausedLeftNoReset": "{{limit}}限额剩余 {{percent}}%",
     "pausedReachedNoReset": "{{limit}}限额已用完"
   },
   "planLimitNotice": {
     "near": "{{limit}}限额已用 {{percent}}%",
+    "nearLeft": "{{limit}}限额剩余 {{percent}}%",
     "reached": "{{limit}}限额已用完",
     "reset": "{{limit}}限额已重置",
     "resets": "{{account}} · {{time}} 重置",
@@ -836,6 +845,10 @@
     "toolCall": "工具调用"
   },
   "antigravity": {
+    "model": {
+      "invalid": "Google Antigravity 模型参数无效（\"{{model}}\"）：不允许传入空字符串或未解析的占位模型 ID。",
+      "notSpecified": "{{agent}} 尚未指定有效模型（plan model not specified）。请先选择可用模型或刷新智能体后重试。"
+    },
     "plan": {
       "title": "计划"
     },
@@ -1249,6 +1262,23 @@
     "auth": {
       "account": "DeepSeek 账号",
       "accountDescription": "运行 `dsh web`，在它的网页里登录 DeepSeek"
+    },
+    "command": {
+      "compact": {
+        "description": "压缩较早的对话历史"
+      },
+      "plan": {
+        "description": "进入或退出计划模式",
+        "hint": "[off|消息]"
+      },
+      "goal": {
+        "description": "设定或查看长任务的目标",
+        "hint": "[<目标>|clear|edit <目标>|pause|resume]"
+      },
+      "permission": {
+        "description": "切换权限预设",
+        "hint": "<read-only|workspace-write|danger-full-access>"
+      }
     },
     "account": {
       "account": "DeepSeek 账号",
@@ -1961,6 +1991,7 @@
     "manySkills": "{{url}} 里有 {{count}} 个技能，请指定其中一个的文件夹",
     "notFolder": "{{folder}} 不是文件夹",
     "folderNoSkillFile": "{{folder}} 里没有 {{file}}",
+    "folderChildSkills_other": "{{folder}} 里没有 {{file}}，但包含 {{count}} 个技能子目录，请选择包含 {{file}} 的具体子目录",
     "noFile": "这个技能没有 {{file}}",
     "outside": "技能引用了它自己文件夹之外的文件：{{path}}",
     "link": "技能里有一个链接，Kettu 不会复制链接：{{path}}",
@@ -2264,7 +2295,11 @@
     "nameTooLong": "项目名称最多 {{max}} 个字符",
     "repositoryOutsideProject": "请选择当前项目内的文件夹",
     "repositoryNotGit": "{{path}} 不是 Git 仓库",
-    "tooManyRepositories": "单个项目最多记住 {{max}} 个深层子仓库"
+    "tooManyRepositories": "单个项目最多记住 {{max}} 个深层子仓库",
+    "groupNameEmpty": "分组名称不能为空",
+    "groupNameTooLong": "分组名称最多 {{max}} 个字符",
+    "tooManyGroups": "每台电脑最多创建 {{max}} 个项目分组",
+    "noGroup": "未找到该项目分组"
   },
   "paths": {
     "alreadyExists": "这里已经存在名为“{{name}}”的文件夹或文件",

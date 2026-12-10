@@ -1,8 +1,16 @@
+import {
+  agent,
+  methods,
+  type AgentContext,
+  type PermissionOption as AcpPermissionOption,
+} from '@agentclientprotocol/sdk/unstable'
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { AgentId, ConfigOption, StopReason } from '@shared/thread'
+import type { AgentId, ConfigOption, PatchBatch, StopReason } from '@shared/thread'
+import { AcpConnection, inProcessTransport } from '../acp/connection'
+import { restoreOmpConfig } from '../acp/omp-access'
 import type { AgentManager } from '../agents'
 import { restoreConfig as restoreClaudeConfig } from '../claude/stored-config'
 import {
@@ -14,6 +22,7 @@ import {
   type SessionTarget,
 } from '../connection'
 import { Diagnostics } from '../diagnostics'
+import { setLocale } from '../i18n'
 import type { OutsideReader } from '../outside-sessions'
 import { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
@@ -414,8 +423,10 @@ function buildManager(
     threads?: ThreadStore | null
     outside?: OutsideReader
     timings?: Partial<NonNullable<ConstructorParameters<typeof SessionManager>[0]['timings']>>
+    onPatches?: (batch: PatchBatch, ports: readonly string[]) => void
   } = {},
 ) {
+  const ensureReadyCalls: AgentId[] = []
   const log = () => {}
   const diagnostics = new Diagnostics()
   const projects = {
@@ -457,7 +468,8 @@ function buildManager(
     has: (agentId: AgentId) => agentId in runtimes,
     isDisabled: () => false,
     assertEnabled: () => {},
-    name: (agentId: AgentId) => (agentId === 'codex' ? 'Codex' : 'Claude Code'),
+    name: (agentId: AgentId) =>
+      agentId === 'codex' ? 'Codex' : agentId === 'omp' ? 'OMP' : 'Claude Code',
     status: (agentId: AgentId) => ({
       id: agentId,
       state: 'ready',
@@ -465,7 +477,10 @@ function buildManager(
       limits: [],
     }),
     runtime: (agentId: AgentId) => (agentId in runtimes ? makeRuntime(agentId) : null),
-    ensureReady: async (agentId: AgentId) => makeRuntime(agentId),
+    ensureReady: async (agentId: AgentId) => {
+      ensureReadyCalls.push(agentId)
+      return makeRuntime(agentId)
+    },
     runningConfig: () => ({ folder: '/home/ada/.claude', chosen: null }),
     environmentConfig: () => '/home/ada/.claude',
     signedIn: () => {},
@@ -473,14 +488,26 @@ function buildManager(
     sessionsChanged: () => {},
     whileOpening: <T>(_agentId: AgentId, p: Promise<T>) => p,
     restoreConfig: (agentId: AgentId, config: ConfigOption[], record?: unknown) =>
-      agentId === 'claude-code' ? restoreClaudeConfig(config, record) : config,
+      agentId === 'claude-code'
+        ? restoreClaudeConfig(config, record)
+        : agentId === 'omp'
+          ? restoreOmpConfig(config, record)
+          : config,
     hasContext: () => false,
     onExit: () => () => {},
     onSignedIn: () => () => {},
     onAccountChanged: () => () => {},
   } as unknown as AgentManager
 
-  const events = new Proxy({}, { get: () => () => {} }) as SessionEvents
+  const events = new Proxy(
+    {},
+    {
+      get: (_target, prop) =>
+        prop === 'patches'
+          ? (batch: PatchBatch, ports: readonly string[]) => extra.onPatches?.(batch, ports)
+          : () => {},
+    },
+  ) as SessionEvents
 
   const sessions = new SessionManager({
     file,
@@ -498,7 +525,7 @@ function buildManager(
         startModes: {},
         sessionTitles: false,
         promptSuggestions: false,
-        startedSessions: { working: 5, reports: 10 },
+        startedSessions: { working: 5, reports: 10, unarchived: null },
       }) as ReturnType<ConstructorParameters<typeof SessionManager>[0]['settings']>,
     portOpen: () => true,
     threads: extra.threads ?? null,
@@ -506,7 +533,7 @@ function buildManager(
     ...(extra.timings ? { timings: extra.timings } : {}),
   })
   managers.push(sessions)
-  return { sessions, file }
+  return { sessions, file, ensureReadyCalls }
 }
 
 describe('waking a closed session preserves mode, model, and effort', () => {
@@ -966,5 +993,544 @@ describe('waking a closed session preserves mode, model, and effort', () => {
     expect(optionValue(claude.promptConfigs[0]!.config, 'model')).toBe('opus')
     expect(optionValue(claude.promptConfigs[0]!.config, 'effort')).toBe('xhigh')
     expect(optionValue(claude.promptConfigs[0]!.config, 'fast')).toBe(true)
+  })
+})
+
+function legacyOmpStoredConfig(mode: string = 'default'): ConfigOption[] {
+  return [
+    {
+      id: 'mode',
+      name: 'Mode',
+      category: 'mode',
+      type: 'select',
+      value: mode,
+      choices: [
+        { value: 'default', name: 'Default', description: 'Standard ACP headless mode' },
+        {
+          value: 'plan',
+          name: 'Plan',
+          description:
+            'Read-only planning mode that drafts a plan to a markdown file before any code changes',
+        },
+      ],
+    },
+    {
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      value: 'anthropic/claude-sonnet-4-5',
+      choices: [
+        { value: 'anthropic/claude-sonnet-4-5', name: 'Claude Sonnet 4.5' },
+        { value: 'openai/gpt-5.2', name: 'GPT-5.2' },
+      ],
+    },
+    {
+      id: 'thinking',
+      name: 'Thinking',
+      category: 'thought_level',
+      type: 'select',
+      value: 'auto',
+      choices: [
+        { value: 'off', name: 'Off' },
+        { value: 'auto', name: 'Auto' },
+      ],
+    },
+  ]
+}
+
+async function createInProcessOmpConnection(
+  opts: {
+    initialMode?: string
+    permissionCommand?: string
+  } = {},
+) {
+  const OMP_ACP_OPTIONS: AcpPermissionOption[] = [
+    { optionId: 'allow_once', name: 'Allow once', kind: 'allow_once' },
+    { optionId: 'allow_always', name: 'Always allow', kind: 'allow_always' },
+    { optionId: 'reject_once', name: 'Reject', kind: 'reject_once' },
+    { optionId: 'reject_always', name: 'Always reject', kind: 'reject_always' },
+  ]
+  let currentMode = opts.initialMode ?? 'default'
+  let currentModel = 'anthropic/claude-sonnet-4-5'
+  const setModes: { sessionId: string; modeId: string }[] = []
+  const resumeCalls: string[] = []
+  const permissionOutcomes: unknown[] = []
+  let agentCtx: AgentContext | null = null
+
+  const rawConfig = () => [
+    {
+      id: 'mode',
+      name: 'Mode',
+      category: 'mode' as const,
+      type: 'select' as const,
+      currentValue: currentMode,
+      options: [
+        { value: 'default', name: 'Default', description: 'Standard ACP headless mode' },
+        {
+          value: 'plan',
+          name: 'Plan',
+          description:
+            'Read-only planning mode that drafts a plan to a markdown file before any code changes',
+        },
+      ],
+    },
+    {
+      id: 'model',
+      name: 'Model',
+      category: 'model' as const,
+      type: 'select' as const,
+      currentValue: currentModel,
+      options: [
+        { value: 'anthropic/claude-sonnet-4-5', name: 'Claude Sonnet 4.5' },
+        { value: 'openai/gpt-5.2', name: 'GPT-5.2' },
+      ],
+    },
+    {
+      id: 'thinking',
+      name: 'Thinking',
+      category: 'thought_level' as const,
+      type: 'select' as const,
+      currentValue: 'auto',
+      options: [
+        { value: 'off', name: 'Off' },
+        { value: 'auto', name: 'Auto' },
+      ],
+    },
+  ]
+
+  const app = agent({ name: 'omp-closed-test' })
+    .onRequest(methods.agent.initialize, (ctx) => {
+      agentCtx = ctx.client
+      return {
+        protocolVersion: 1,
+        agentInfo: { name: 'omp', title: 'omp', version: '19.4.9' },
+        agentCapabilities: {
+          loadSession: true,
+          sessionCapabilities: { resume: {}, close: {}, fork: {} },
+        },
+      }
+    })
+    .onRequest(methods.agent.session.resume, (ctx) => {
+      agentCtx = ctx.client
+      resumeCalls.push(ctx.params.sessionId)
+      return { configOptions: rawConfig() }
+    })
+    .onRequest(methods.agent.session.load, (ctx) => {
+      agentCtx = ctx.client
+      return { configOptions: rawConfig() }
+    })
+    .onRequest(methods.agent.session.setMode, (ctx) => {
+      setModes.push({ sessionId: ctx.params.sessionId, modeId: ctx.params.modeId })
+      currentMode = ctx.params.modeId
+      return {}
+    })
+    .onRequest(methods.agent.session.setConfigOption, (ctx) => {
+      if (ctx.params.configId === 'model' && typeof ctx.params.value === 'string') {
+        currentModel = ctx.params.value
+      }
+      return { configOptions: rawConfig() }
+    })
+    .onRequest(methods.agent.session.prompt, async (ctx) => {
+      if (opts.permissionCommand) {
+        const res = await agentCtx!.request(methods.client.session.requestPermission, {
+          sessionId: ctx.params.sessionId,
+          toolCall: {
+            toolCallId: 'omp-tc-1',
+            title: opts.permissionCommand,
+            kind: 'execute',
+            rawInput: { command: opts.permissionCommand },
+          },
+          options: OMP_ACP_OPTIONS,
+        })
+        permissionOutcomes.push(res)
+      }
+      await agentCtx!.notify(methods.client.session.update, {
+        sessionId: ctx.params.sessionId,
+        update: {
+          sessionUpdate: 'agent_message_chunk',
+          content: { type: 'text', text: 'OMP reply' },
+        },
+      })
+      return { stopReason: 'end_turn' as const }
+    })
+
+  const connection = AcpConnection.connect(inProcessTransport(app), {
+    agentId: 'omp',
+    name: 'OMP',
+    platform: 'darwin',
+    home: '/Users/tester',
+    traffic: () => {},
+    account: () => {},
+    ignored: () => {},
+    log: () => {},
+  })
+  await connection.initialize('0.1.61')
+  return { connection, setModes, resumeCalls, permissionOutcomes }
+}
+
+describe('closed OMP historical sessions (#4917)', () => {
+  it('cold-restores legacy 2-option English OMP sessions into 4 localized modes and refreshes on zh-CN <-> en switch without attaching', async () => {
+    const omp = await createInProcessOmpConnection()
+    const threads = createMemoryThreadStore()
+    const patched: PatchBatch[] = []
+    const file = sessionsFile(dir, () => {})
+    file.save({
+      version: 1,
+      sessions: [
+        {
+          id: 'omp-legacy-default',
+          agentId: 'omp',
+          acpSessionId: 'omp-acp-1',
+          projectPath: repo,
+          title: 'Legacy OMP session',
+          createdAt: 1,
+          updatedAt: 1,
+          lastViewedAt: null,
+          parentId: null,
+          origin: 'user',
+          description: null,
+          branch: null,
+          config: { mode: 'default', model: 'anthropic/claude-sonnet-4-5', thinking: 'auto' },
+        },
+        {
+          id: 'omp-legacy-plan',
+          agentId: 'omp',
+          acpSessionId: 'omp-acp-2',
+          projectPath: repo,
+          title: 'Legacy OMP plan session',
+          createdAt: 2,
+          updatedAt: 2,
+          lastViewedAt: null,
+          parentId: null,
+          origin: 'user',
+          description: null,
+          branch: null,
+          config: { mode: 'plan', model: 'anthropic/claude-sonnet-4-5', thinking: 'auto' },
+        },
+      ],
+    })
+    await file.flush()
+
+    for (const [id, acpSessionId, mode] of [
+      ['omp-legacy-default', 'omp-acp-1', 'default'],
+      ['omp-legacy-plan', 'omp-acp-2', 'plan'],
+    ] as const) {
+      await threads.store.write(id, {
+        head: { agentId: 'omp', acpSessionId },
+        session: {
+          title: id,
+          config: legacyOmpStoredConfig(mode),
+          commands: [],
+          usage: null,
+          subagent: null,
+          context: null,
+          sideChat: null,
+          speed: null,
+          lastRequest: null,
+        },
+        entries: [
+          {
+            pos: 0,
+            entry: {
+              kind: 'user',
+              id: 'e:1',
+              content: [{ type: 'text', text: 'Previous question' }],
+              at: 1,
+            },
+          },
+          {
+            pos: 1,
+            entry: {
+              kind: 'agent',
+              id: 'e:2',
+              markdown: 'Previous answer',
+              attachments: [],
+              streaming: false,
+            },
+          },
+        ],
+      })
+    }
+
+    try {
+      setLocale('zh-CN')
+      const { sessions, ensureReadyCalls } = buildManager(
+        { omp: { connection: omp.connection } },
+        {
+          threads: threads.store,
+          onPatches: (batch) => patched.push(batch),
+        },
+      )
+      await sessions.load()
+
+      const snapDefault = await sessions.open('omp-legacy-default')
+      expect(snapDefault.session.status).toBe('closed')
+      expect(ensureReadyCalls).toEqual([])
+      expect(omp.resumeCalls).toEqual([])
+      expect(snapDefault.session.config[0]).toMatchObject({
+        id: 'mode',
+        name: '权限模式',
+        value: 'default',
+        choices: [
+          { value: 'default', name: '默认' },
+          { value: 'auto', name: '自动' },
+          { value: 'plan', name: '计划' },
+          { value: 'full-access', name: '完全访问' },
+        ],
+      })
+      expect(optionValue(snapDefault.session.config, 'model')).toBe('anthropic/claude-sonnet-4-5')
+
+      const snapPlan = await sessions.open('omp-legacy-plan')
+      expect(snapPlan.session.status).toBe('closed')
+      expect(snapPlan.session.config[0]).toMatchObject({
+        id: 'mode',
+        value: 'plan',
+        choices: [
+          { value: 'default', name: '默认' },
+          { value: 'auto', name: '自动' },
+          { value: 'plan', name: '计划' },
+          { value: 'full-access', name: '完全访问' },
+        ],
+      })
+
+      // Watching a closed session and switching UI language pushes freshly localized mode options without attaching.
+      sessions.watch('omp-legacy-default', 'port-1')
+      setLocale('en')
+      sessions.localeChanged()
+      await vi.waitFor(() =>
+        expect(
+          patched.some(
+            (batch) =>
+              batch.sessionId === 'omp-legacy-default' &&
+              batch.patches.some(
+                (patch) =>
+                  patch.op === 'session.update' &&
+                  patch.changes.config?.[0]?.choices?.map((c) => c.name).join(',') ===
+                    'Default,Auto,Plan,Full access',
+              ),
+          ),
+        ).toBe(true),
+      )
+
+      const snapEn = await sessions.open('omp-legacy-default')
+      expect(snapEn.session.config[0]).toMatchObject({
+        id: 'mode',
+        name: 'Permission mode',
+        value: 'default',
+        choices: [
+          { value: 'default', name: 'Default' },
+          { value: 'auto', name: 'Auto' },
+          { value: 'plan', name: 'Plan' },
+          { value: 'full-access', name: 'Full access' },
+        ],
+      })
+      expect(ensureReadyCalls).toEqual([])
+      expect(omp.resumeCalls).toEqual([])
+    } finally {
+      setLocale('en')
+      omp.connection.close()
+    }
+  })
+
+  it('switches closed OMP session modes without attaching, persists across restart, refreshes locale, and enforces the chosen mode on attach', async () => {
+    const omp1 = await createInProcessOmpConnection({ permissionCommand: 'rm -rf dist' })
+    const omp2 = await createInProcessOmpConnection({ permissionCommand: 'git status' })
+    const threads = createMemoryThreadStore()
+    const file = sessionsFile(dir, () => {})
+    file.save({
+      version: 1,
+      sessions: [
+        {
+          id: 'omp-full',
+          agentId: 'omp',
+          acpSessionId: 'omp-acp-full',
+          projectPath: repo,
+          title: 'OMP full-access test',
+          createdAt: 1,
+          updatedAt: 1,
+          lastViewedAt: null,
+          parentId: null,
+          origin: 'user',
+          description: null,
+          branch: null,
+          config: { mode: 'default', model: 'anthropic/claude-sonnet-4-5', thinking: 'auto' },
+        },
+        {
+          id: 'omp-auto',
+          agentId: 'omp',
+          acpSessionId: 'omp-acp-auto',
+          projectPath: repo,
+          title: 'OMP auto test',
+          createdAt: 2,
+          updatedAt: 2,
+          lastViewedAt: null,
+          parentId: null,
+          origin: 'user',
+          description: null,
+          branch: null,
+          config: { mode: 'default', model: 'anthropic/claude-sonnet-4-5', thinking: 'auto' },
+        },
+        {
+          id: 'omp-plan',
+          agentId: 'omp',
+          acpSessionId: 'omp-acp-plan',
+          projectPath: repo,
+          title: 'OMP plan test',
+          createdAt: 3,
+          updatedAt: 3,
+          lastViewedAt: null,
+          parentId: null,
+          origin: 'user',
+          description: null,
+          branch: null,
+          config: { mode: 'default', model: 'anthropic/claude-sonnet-4-5', thinking: 'auto' },
+        },
+      ],
+    })
+    await file.flush()
+
+    for (const [id, acpSessionId] of [
+      ['omp-full', 'omp-acp-full'],
+      ['omp-auto', 'omp-acp-auto'],
+      ['omp-plan', 'omp-acp-plan'],
+    ] as const) {
+      await threads.store.write(id, {
+        head: { agentId: 'omp', acpSessionId },
+        session: {
+          title: id,
+          config: legacyOmpStoredConfig('default'),
+          commands: [],
+          usage: null,
+          subagent: null,
+          context: null,
+          sideChat: null,
+          speed: null,
+          lastRequest: null,
+        },
+        entries: [
+          {
+            pos: 0,
+            entry: { kind: 'user', id: 'e:1', content: [{ type: 'text', text: 'Hi' }], at: 1 },
+          },
+          {
+            pos: 1,
+            entry: {
+              kind: 'agent',
+              id: 'e:2',
+              markdown: 'Hello',
+              attachments: [],
+              streaming: false,
+            },
+          },
+        ],
+      })
+    }
+
+    try {
+      setLocale('zh-CN')
+      const first = buildManager(
+        { omp: { connection: omp1.connection } },
+        { threads: threads.store },
+      )
+      await first.sessions.load()
+
+      // 1. Switch closed sessions to auto, full-access, and plan before sending any message: zero attach calls.
+      await first.sessions.setConfigOption('omp-full', 'mode', 'auto')
+      expect(first.ensureReadyCalls).toEqual([])
+      expect(omp1.resumeCalls).toEqual([])
+      expect(optionValue(threads.stored.get('omp-full')!.session.config, 'mode')).toBe('auto')
+
+      // Switching UI language while the closed session is in memory refreshes labels without losing value.
+      setLocale('en')
+      first.sessions.localeChanged()
+      const midSnap = await first.sessions.open('omp-full')
+      expect(midSnap.session.status).toBe('closed')
+      expect(midSnap.session.config[0]).toMatchObject({
+        id: 'mode',
+        value: 'auto',
+        choices: [
+          { value: 'default', name: 'Default' },
+          { value: 'auto', name: 'Auto' },
+          { value: 'plan', name: 'Plan' },
+          { value: 'full-access', name: 'Full access' },
+        ],
+      })
+
+      setLocale('zh-CN')
+      await first.sessions.setConfigOption('omp-full', 'mode', 'full-access')
+      await first.sessions.setConfigOption('omp-auto', 'mode', 'auto')
+      await first.sessions.setConfigOption('omp-plan', 'mode', 'plan')
+      expect(first.ensureReadyCalls).toEqual([])
+      expect(omp1.resumeCalls).toEqual([])
+      expect(optionValue(threads.stored.get('omp-full')!.session.config, 'mode')).toBe(
+        'full-access',
+      )
+      expect(optionValue(threads.stored.get('omp-auto')!.session.config, 'mode')).toBe('auto')
+      expect(optionValue(threads.stored.get('omp-plan')!.session.config, 'mode')).toBe('plan')
+
+      await first.file.flush()
+      first.sessions.shutdown()
+
+      // 2. Restart host and reopen: persisted modes survive cold restart without attaching.
+      const second = buildManager(
+        { omp: { connection: omp1.connection } },
+        { threads: threads.store },
+      )
+      await second.sessions.load()
+
+      const reopenedFull = await second.sessions.open('omp-full')
+      expect(reopenedFull.session.status).toBe('closed')
+      expect(reopenedFull.session.config[0]).toMatchObject({
+        id: 'mode',
+        value: 'full-access',
+        choices: [
+          { value: 'default', name: '默认' },
+          { value: 'auto', name: '自动' },
+          { value: 'plan', name: '计划' },
+          { value: 'full-access', name: '完全访问' },
+        ],
+      })
+      expect(second.ensureReadyCalls).toEqual([])
+
+      // 3. Sending a prompt attaches OMP and enforces full-access (auto-approves destructive rm -rf dist).
+      await second.sessions.prompt('omp-full', [{ type: 'text', text: 'Clean dist' }])
+      await vi.waitFor(() => expect(omp1.permissionOutcomes).toHaveLength(1))
+      expect(omp1.permissionOutcomes[0]).toEqual({
+        outcome: { outcome: 'selected', optionId: 'allow_once' },
+      })
+      expect(second.ensureReadyCalls).toEqual(['omp'])
+      expect(omp1.resumeCalls).toEqual(['omp-acp-full'])
+      const afterFull = await second.sessions.open('omp-full')
+      expect(optionValue(afterFull.session.config, 'mode')).toBe('full-access')
+
+      // 4. Sending a prompt on the plan session attaches OMP and sends upstream session/set_mode('plan').
+      await second.sessions.prompt('omp-plan', [{ type: 'text', text: 'Draft a plan' }])
+      await vi.waitFor(() =>
+        expect(omp1.setModes).toContainEqual({ sessionId: 'omp-acp-plan', modeId: 'plan' }),
+      )
+      const afterPlan = await second.sessions.open('omp-plan')
+      expect(optionValue(afterPlan.session.config, 'mode')).toBe('plan')
+
+      second.sessions.shutdown()
+
+      // 5. Sending a prompt on the auto session attaches OMP and enforces auto mode (auto-allows safe git status).
+      const third = buildManager(
+        { omp: { connection: omp2.connection } },
+        { threads: threads.store },
+      )
+      await third.sessions.load()
+      await third.sessions.prompt('omp-auto', [{ type: 'text', text: 'Check git status' }])
+      await vi.waitFor(() => expect(omp2.permissionOutcomes).toHaveLength(1))
+      expect(omp2.permissionOutcomes[0]).toEqual({
+        outcome: { outcome: 'selected', optionId: 'allow_once' },
+      })
+      const afterAuto = await third.sessions.open('omp-auto')
+      expect(optionValue(afterAuto.session.config, 'mode')).toBe('auto')
+    } finally {
+      setLocale('en')
+      omp1.connection.close()
+      omp2.connection.close()
+    }
   })
 })

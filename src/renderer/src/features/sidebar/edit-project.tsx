@@ -334,6 +334,7 @@ function EditProjectForm({
             <InputGroupAddon className="self-stretch cursor-default p-0 has-[>button]:ml-0">
               <ProjectIconPicker
                 value={icon}
+                projectPath={project.path}
                 repo={isProjectRepository(project)}
                 disabled={saving}
                 onChange={(next) => {

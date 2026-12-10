@@ -297,6 +297,20 @@ export class SessionMapper {
     return found
   }
 
+  /** Adds a short command reply directly to the thread when no model turn ran. */
+  say(ctx: MapperContext, markdown: string): MapperOutput {
+    const out = output()
+    addEntry(ctx, out, {
+      kind: 'agent',
+      id: ctx.nextId(),
+      markdown,
+      attachments: [],
+      streaming: false,
+      at: ctx.now,
+    })
+    return out
+  }
+
   /** Maps one event; null for one this mapper does not take. */
   event(event: SessionEvent, ctx: MapperContext): MapperOutput | null {
     const out = output()

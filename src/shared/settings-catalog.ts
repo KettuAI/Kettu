@@ -432,18 +432,22 @@ function notificationSoundScenario(scenario: NotificationSoundScenario): Catalog
   }
 }
 
-/** A limit on the sessions agents start: raising one lets agents use more of the plan. */
+/** An optional guardrail limit on the sessions agents start (null = unlimited). */
 function startedLimit(
   key: StartedLimitKey,
-): Pick<CatalogEntry, 'access' | 'warning' | 'kind' | 'min' | 'max' | 'get' | 'patch'> {
+): Pick<
+  CatalogEntry,
+  'access' | 'warning' | 'kind' | 'min' | 'max' | 'nullable' | 'get' | 'patch'
+> {
   return {
     access: 'raise',
     warning: 'agentSettings.warning.startedLimits',
     kind: 'number',
     min: STARTED_LIMIT_MIN,
     max: STARTED_LIMIT_MAX,
+    nullable: true,
     get: (file) => file.startedSessions[key],
-    patch: (value) => ({ startedSessions: { [key]: Number(value) } }),
+    patch: (value) => ({ startedSessions: { [key]: value === null ? null : Number(value) } }),
   }
 }
 
@@ -821,6 +825,17 @@ const ENTRIES = {
     part: 'desktop',
     kind: 'info',
   },
+  'conversation.auto-hide-floating-board': {
+    section: 'conversation',
+    row: 'auto-hide-floating-board',
+    group: 'conversation.groups.board',
+    name: 'conversation.autoHideFloatingBoard.name',
+    description: 'conversation.autoHideFloatingBoard.description',
+    keywords: 'conversation.autoHideFloatingBoard.keywords',
+    part: 'desktop',
+    access: 'change',
+    ...flag('thread', 'autoHideFloatingBoard', (file) => file.thread.autoHideFloatingBoard),
+  },
   'conversation.new-session-board': {
     section: 'conversation',
     row: 'new-session-board',
@@ -852,6 +867,36 @@ const ENTRIES = {
     part: 'host',
     access: 'change',
     ...flag('general', 'autoSwitchAccountOnLimit', (file) => file.general.autoSwitchAccountOnLimit),
+  },
+  'conversation.auto-archive-finished-bot-work': {
+    section: 'conversation',
+    row: 'auto-archive-finished-bot-work',
+    group: 'conversation.groups.archive',
+    name: 'conversation.autoArchiveFinishedBotWork.name',
+    description: 'conversation.autoArchiveFinishedBotWork.description',
+    keywords: 'conversation.autoArchiveFinishedBotWork.keywords',
+    part: 'host',
+    access: 'change',
+    ...flag(
+      'general',
+      'autoArchiveFinishedBotWork',
+      (file) => file.general.autoArchiveFinishedBotWork,
+    ),
+  },
+  'conversation.auto-archive-finished-sessions': {
+    section: 'conversation',
+    row: 'auto-archive-finished-sessions',
+    group: 'conversation.groups.archive',
+    name: 'conversation.autoArchiveFinishedSessions.name',
+    description: 'conversation.autoArchiveFinishedSessions.description',
+    keywords: 'conversation.autoArchiveFinishedSessions.keywords',
+    part: 'host',
+    access: 'change',
+    ...flag(
+      'general',
+      'autoArchiveFinishedSessions',
+      (file) => file.general.autoArchiveFinishedSessions,
+    ),
   },
 
   // ---- Appearance
@@ -2297,6 +2342,16 @@ const ENTRIES = {
     part: 'host',
     ...startedLimit('reports'),
   },
+  'agents.started-unarchived': {
+    section: 'agents',
+    row: 'started-unarchived',
+    group: 'agents.started.group',
+    name: 'agents.started.unarchived.name',
+    description: 'agents.started.unarchived.description',
+    keywords: 'agents.started.keywords',
+    part: 'host',
+    ...startedLimit('unarchived'),
+  },
   'agents.workflow-auto': {
     section: 'agents',
     row: 'workflow-auto',
@@ -2534,6 +2589,16 @@ const ENTRIES = {
       (file) => file.usage.sidebar,
       choices(['today', 'cost', 'limit', 'off'], (end) => `usage:settings.sidebar.${end}`),
     ),
+  },
+  'usage.indicators': {
+    section: 'usage',
+    row: 'indicators',
+    group: 'usage:settings.groups.display',
+    name: 'usage:settings.indicators.name',
+    description: 'usage:settings.indicators.description',
+    keywords: 'usage:settings.indicators.keywords',
+    part: 'desktop',
+    kind: 'list',
   },
   'usage.token-unit': {
     section: 'usage',

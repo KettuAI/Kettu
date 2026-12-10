@@ -70,6 +70,7 @@ export const muse = {
       args: def.launch.args,
       bare: true,
       platform: process.platform,
+      env: process.env,
       timeoutMs: 15 * 60_000,
     })
     const program = ctx.kettu.programPath(install.dir, cmd, process.platform)

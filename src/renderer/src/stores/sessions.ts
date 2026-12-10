@@ -5,8 +5,10 @@ import {
   type NoProject,
   type PinnedSessionSortMode,
   type Project,
+  type ProjectGroup,
   type SessionSummary,
 } from '@shared/agent-host'
+import { partitionProjectsByGroup, projectGroupCollapseKey } from '@shared/project-groups'
 import { harnessOf, type HarnessId } from '@shared/thread'
 import { compareSortableSidebarRows, isGloballyPinned, isProjectPinned } from '@shared/session-pin'
 import type { TaskSummary } from '@shared/workflow'
@@ -22,6 +24,7 @@ import {
   activeProjects,
   findProjectForPath,
   findProjectForSession,
+  hostProjectGroups,
   isProjectArchived,
   isSessionInArchivedProject,
   noProjectPinned,
@@ -1746,6 +1749,7 @@ export function visibleOrder(
   projects: readonly Project[],
   tasks: Record<string, TaskSummary> = {},
   noProjects: Readonly<Record<string, NoProject>> = {},
+  projectGroups: Readonly<Record<string, ProjectGroup[]>> = {},
 ): string[] {
   const expanded = (id: string) => view.expandedParents[id] ?? false
   const hosts = view.hosts ?? [null]
@@ -1825,16 +1829,29 @@ export function visibleOrder(
             ),
           ),
         ]),
-    ...hosts.flatMap((hostId) =>
-      hasHostHeadings(view) && view.collapsedProjects[hostGroup(hostId)]
-        ? []
-        : [
-            ...(noProjectPinned(noProjects, hostId) ? [] : noProjectRows(hostId)),
-            ...visibleProjects
-              .filter((p) => p.pinnedAt == null && hostOfPath(p.path) === hostId)
-              .flatMap(projectRows),
-          ],
-    ),
+    ...hosts.flatMap((hostId) => {
+      if (hasHostHeadings(view) && view.collapsedProjects[hostGroup(hostId)]) return []
+      const own = visibleProjects.filter((p) => p.pinnedAt == null && hostOfPath(p.path) === hostId)
+      const groups = hostProjectGroups(projectGroups, hostId)
+      const hostProjectRows =
+        groups.length === 0
+          ? own.flatMap(projectRows)
+          : (() => {
+              const { grouped, ungrouped } = partitionProjectsByGroup(own, groups)
+              return [
+                ...grouped.flatMap(({ group, projects: list }) =>
+                  view.collapsedProjects[projectGroupCollapseKey(hostId, group.id)]
+                    ? []
+                    : list.flatMap(projectRows),
+                ),
+                ...ungrouped.flatMap(projectRows),
+              ]
+            })()
+      return [
+        ...(noProjectPinned(noProjects, hostId) ? [] : noProjectRows(hostId)),
+        ...hostProjectRows,
+      ]
+    }),
   ]
   // A row Needs you lists is listed in its project as well; the keys visit it once.
   return [...new Set(order)]
@@ -1851,6 +1868,7 @@ function isFastVisibleSession(
   tasks: Record<string, TaskSummary>,
   noProjects: Readonly<Record<string, NoProject>>,
   sessionId: string,
+  projectGroups: Readonly<Record<string, ProjectGroup[]>> = {},
 ): boolean {
   const s = byId[sessionId]
   if (
@@ -1882,8 +1900,17 @@ function isFastVisibleSession(
   if (!project || isProjectArchived(project)) return false
   if (project.pinnedAt != null) {
     if (view.collapsedProjects[PINNED_GROUP]) return false
-  } else if (hasHostHeadings(view) && view.collapsedProjects[hostGroup(hostId)]) {
-    return false
+  } else {
+    if (hasHostHeadings(view) && view.collapsedProjects[hostGroup(hostId)]) {
+      return false
+    }
+    if (
+      project.groupId &&
+      hostProjectGroups(projectGroups, hostId).some((group) => group.id === project.groupId) &&
+      view.collapsedProjects[projectGroupCollapseKey(hostId, project.groupId)]
+    ) {
+      return false
+    }
   }
   return !view.collapsedProjects[project.path]
 }
@@ -1898,14 +1925,23 @@ export function sidebarTabStop(
   projects: readonly Project[],
   tasks: Record<string, TaskSummary> = {},
   noProjects: Readonly<Record<string, NoProject>> = {},
+  projectGroups: Readonly<Record<string, ProjectGroup[]>> = {},
 ): SidebarTabStop | null {
   if (
     view.main.kind === 'session' &&
-    isFastVisibleSession(view, byId, projects, tasks, noProjects, view.main.sessionId)
+    isFastVisibleSession(
+      view,
+      byId,
+      projects,
+      tasks,
+      noProjects,
+      view.main.sessionId,
+      projectGroups,
+    )
   ) {
     return { kind: 'session', id: view.main.sessionId }
   }
-  const order = visibleOrder(view, byId, projects, tasks, noProjects)
+  const order = visibleOrder(view, byId, projects, tasks, noProjects, projectGroups)
   const front =
     view.main.kind === 'session'
       ? view.main.sessionId
@@ -1934,7 +1970,7 @@ export function sidebarTabStop(
   ) {
     return { kind: 'group', key: PINNED_GROUP }
   }
-  let firstProject: Project | undefined
+  let firstStopKey: string | undefined
   for (const hostId of hosts) {
     if (hasHostHeadings(view) && view.collapsedProjects[hostGroup(hostId)]) {
       return { kind: 'group', key: hostGroup(hostId) }
@@ -1943,15 +1979,46 @@ export function sidebarTabStop(
       return { kind: 'group', key: noProjectGroup(hostId) }
     }
     const own = visibleProjects.filter((p) => p.pinnedAt == null && hostOfPath(p.path) === hostId)
-    firstProject ??= own[0]
-    const project = own.find(
+    const groups = hostProjectGroups(projectGroups, hostId)
+    if (groups.length === 0) {
+      firstStopKey ??= own[0]?.path
+      const project = own.find(
+        (p) =>
+          projectSessionTree(byId, p, projects).length > 0 ||
+          listedTasks(tasks, projectFolders(p)).length > 0,
+      )
+      if (project) return { kind: 'group', key: project.path }
+      continue
+    }
+    const { grouped, ungrouped } = partitionProjectsByGroup(own, groups)
+    for (const { group, projects: list } of grouped) {
+      const groupKey = projectGroupCollapseKey(hostId, group.id)
+      firstStopKey ??= groupKey
+      if (view.collapsedProjects[groupKey]) {
+        const hasActivity = list.some(
+          (p) =>
+            projectSessionTree(byId, p, projects).length > 0 ||
+            listedTasks(tasks, projectFolders(p)).length > 0,
+        )
+        if (hasActivity) return { kind: 'group', key: groupKey }
+        continue
+      }
+      const project = list.find(
+        (p) =>
+          projectSessionTree(byId, p, projects).length > 0 ||
+          listedTasks(tasks, projectFolders(p)).length > 0,
+      )
+      if (project) return { kind: 'group', key: project.path }
+    }
+    firstStopKey ??= ungrouped[0]?.path
+    const project = ungrouped.find(
       (p) =>
         projectSessionTree(byId, p, projects).length > 0 ||
         listedTasks(tasks, projectFolders(p)).length > 0,
     )
     if (project) return { kind: 'group', key: project.path }
   }
-  return firstProject ? { kind: 'group', key: firstProject.path } : null
+  return firstStopKey ? { kind: 'group', key: firstStopKey } : null
 }
 
 export function sessionTitle(summary: Pick<SessionSummary, 'title'>): string {

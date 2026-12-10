@@ -329,12 +329,29 @@ export interface SideChatView {
   canSteer?: boolean
 }
 
+/** An image attached to a side-chat question, queued item, or steered follow-up. */
+export interface SideChatImage {
+  /** Unique id within the side chat, for rendering keys and media viewer lookup. */
+  id: string
+  /** Display name, such as "Image 1" or the chosen file's name. */
+  name: string
+  mimeType: string
+  /** Raw image byte size (after any client-side scaling). */
+  size: number
+  /** 224 px WebP/PNG/JPEG data URL thumbnail for instant preview without fetching the blob. */
+  thumb: string | null
+  /** SHA-256 hex hash of the bytes stored in the session's thread blob store. */
+  blob: string
+}
+
 /** A side question waiting for the currently running side question to finish. */
 export interface SideChatQueuedItem {
   id: string
   question: string
   /** A passage of a reply the question is about. */
   quote: string | null
+  /** Optional images attached to this queued side question. */
+  images?: SideChatImage[]
   /** The agent picked to answer when the session's own agent cannot, if specified. */
   agentId?: AgentId | null
   queuedAt: number
@@ -345,6 +362,8 @@ export interface SideChatSteer {
   id: string
   question: string
   quote: string | null
+  /** Optional images attached to this steered follow-up. */
+  images?: SideChatImage[]
   at: number
 }
 
@@ -353,6 +372,8 @@ export interface SideChatEntry {
   question: string
   /** A passage of a reply the question is about. */
   quote: string | null
+  /** Optional images attached to this side question (stored in the session's blob store). */
+  images?: SideChatImage[]
   /** The agent that answers it, which is another one for a session whose route is `none`. */
   agentId: AgentId
   route: Exclude<SideChatRoute, 'none'>
@@ -2554,6 +2575,21 @@ export interface ToolEntry {
   structured?: Record<string, unknown>
   /** True once the file changes produced by this tool call have been undone via turn undo. */
   undone?: boolean
+  /** Upstream auto-review decision metadata (e.g. Antigravity CLI 1.5.25+ `autoReview`). */
+  autoReview?: ToolAutoReview
+}
+
+/** Structured trigger reported by an agent's automatic permission review (e.g. agy 1.5.25+). */
+export interface ToolAutoReviewTrigger {
+  type: string
+  detail?: string
+}
+
+/** Approval metadata emitted by an agent's automatic permission review (e.g. agy 1.5.25+). */
+export interface ToolAutoReview {
+  decision: 'approved' | 'escalated'
+  mode?: string
+  trigger?: ToolAutoReviewTrigger
 }
 
 /** 结构化 Diff 中的单个变更块（含自适应唯一上下文与精确 1-based 行号）。 */
@@ -2627,6 +2663,8 @@ export interface PendingPermission {
   risk?: 'safe' | 'risky' | 'destructive'
   /** 主进程给出的拦截原因说明（例如 Auto 模式下解释为何需要确认）。 */
   reason?: string
+  /** Upstream auto-review escalation metadata attached to this permission request. */
+  autoReview?: ToolAutoReview
 }
 
 export interface PermissionOption {
@@ -3635,6 +3673,17 @@ function isSurfaceAccessBrowserUpload(value: unknown): value is SurfaceAccessBro
   )
 }
 
+export function isToolAutoReview(value: unknown): value is ToolAutoReview {
+  if (!isRecord(value)) return false
+  if (value.decision !== 'approved' && value.decision !== 'escalated') return false
+  if (value.mode !== undefined && typeof value.mode !== 'string') return false
+  if (value.trigger !== undefined) {
+    if (!isRecord(value.trigger) || typeof value.trigger.type !== 'string') return false
+    if (value.trigger.detail !== undefined && typeof value.trigger.detail !== 'string') return false
+  }
+  return true
+}
+
 /**
  * Whether a value has the shape of a thread entry: a known kind, an id, and the fields the
  * renderer reads without checking. Entries read back from disk pass through it.
@@ -3668,8 +3717,12 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         isListOf(value.locations, isRecord) &&
         (value.description === undefined || typeof value.description === 'string') &&
         (value.undone === undefined || typeof value.undone === 'boolean') &&
+        (value.autoReview === undefined || isToolAutoReview(value.autoReview)) &&
         (value.permission == null ||
-          (isRecord(value.permission) && isListOf(value.permission.options, isRecord)))
+          (isRecord(value.permission) &&
+            isListOf(value.permission.options, isRecord) &&
+            (value.permission.autoReview === undefined ||
+              isToolAutoReview(value.permission.autoReview))))
       )
     case 'subagent':
       return typeof value.sessionId === 'string'
@@ -3965,7 +4018,10 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         typeof value.toolKind === 'string' &&
         isListOf(value.locations, isRecord) &&
         (value.permission == null ||
-          (isRecord(value.permission) && isListOf(value.permission.options, isRecord))) &&
+          (isRecord(value.permission) &&
+            isListOf(value.permission.options, isRecord) &&
+            (value.permission.autoReview === undefined ||
+              isToolAutoReview(value.permission.autoReview)))) &&
         (value.permissionResult === null ||
           value.permissionResult === 'cancelled' ||
           value.permissionResult === 'withdrawn' ||

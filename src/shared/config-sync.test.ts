@@ -23,6 +23,7 @@ import {
   SYNC_ITEM_ID_PATTERN,
   type ConfigSyncBackendOption,
   type ConfigSyncState,
+  type SyncBackendUnavailableReason,
 } from './config-sync'
 
 const OFFICIAL_BACKEND: ConfigSyncBackendOption = {
@@ -198,6 +199,47 @@ describe('配置云同步设置页三态推导与多后端选择（Free/Pro 全�
       { value: PLUGIN_S3.id, label: PLUGIN_S3.name, hint: PLUGIN_S3.description },
       { value: PLUGIN_WEBDAV.id, label: PLUGIN_WEBDAV.name, hint: PLUGIN_WEBDAV.description },
     ])
+  })
+
+  it('自建 Relay 因缺 Access Key、不支持 sync 或探败不可选时保留禁用态选项与原因（KR-K0DVJW）', () => {
+    const hints: Record<SyncBackendUnavailableReason, string> = {
+      missing_access_key: '缺少访问密钥，请在中继设置中填写',
+      sync_unsupported: '当前自建中继不支持同步，请升级 kettu-relay',
+      probe_failed: '无法连接自建中继，未能检测同步能力',
+    }
+    for (const reason of ['missing_access_key', 'sync_unsupported', 'probe_failed'] as const) {
+      const disabledOwn: ConfigSyncBackendOption = {
+        ...OWN_RELAY_BACKEND,
+        disabled: true,
+        unavailableReason: reason,
+      }
+      const signedOutState = makeState({
+        plan: 'signedOut',
+        cloudOff: true,
+        enabled: false,
+        keyInitialized: false,
+        backendId: OWN_RELAY_SYNC_BACKEND_ID,
+        availableBackends: [OFFICIAL_BACKEND, disabledOwn],
+      })
+      expect(isUsingOwnRelaySyncBackend(signedOutState)).toBe(false)
+      expect(resolveSyncPageMode(signedOutState)).toBe('free')
+      expect(shouldShowOnboardingBackendRow(signedOutState)).toBe(true)
+
+      const options = buildSyncBackendOptions(signedOutState, {
+        officialOption: 'Kettu Cloud（官方）',
+        ownRelayOption: '自建 Relay',
+        ownRelayUnavailableHints: hints,
+      })
+      expect(options).toEqual([
+        { value: OFFICIAL_SYNC_BACKEND_ID, label: 'Kettu Cloud（官方）' },
+        {
+          value: OWN_RELAY_SYNC_BACKEND_ID,
+          label: '自建 Relay',
+          hint: hints[reason],
+          disabled: true,
+        },
+      ])
+    }
   })
 })
 

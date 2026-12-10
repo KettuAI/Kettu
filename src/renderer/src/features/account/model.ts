@@ -441,6 +441,30 @@ export function hasModelGroups(card: PlanCard): boolean {
   return card.windows.some((w) => w.model !== null && w.window === 'five_hour')
 }
 
+/**
+ * Whether each card in the two-column popover grid spans the full row: model-group cards always
+ * do, and any single-column card left alone in its row expands to fill it so no empty half column
+ * remains.
+ */
+export function fullWidthCards(cards: readonly PlanCard[]): boolean[] {
+  const wide = cards.map(hasModelGroups)
+  let pending: number | null = null
+  for (let i = 0; i < wide.length; i++) {
+    if (wide[i]) {
+      if (pending !== null) {
+        wide[pending] = true
+        pending = null
+      }
+    } else if (pending === null) {
+      pending = i
+    } else {
+      pending = null
+    }
+  }
+  if (pending !== null) wide[pending] = true
+  return wide
+}
+
 /** 解析当前生效的主机筛选值：单台主机、本机、`ONLINE_HOSTS`（在线电脑）或 `null`（全部电脑）。 */
 export function chosenHost(filter: string | null, hostIds: readonly string[]): string | null {
   if (filter === null || filter === THIS_COMPUTER || filter === ONLINE_HOSTS) return filter

@@ -36,11 +36,13 @@ export type ProjectMenuItem =
   | 'newSession'
   | 'edit'
   | 'pin'
+  | 'group'
   | 'sortBy'
   | 'importSessions'
   | 'openInTerminal'
   | 'showInFileManager'
   | 'worktreeSettings'
+  | 'archiveFinished'
   | 'showArchived'
   | 'archive'
   | 'remove'
@@ -56,8 +58,12 @@ export interface ProjectMenuContext {
   worktreeSettings: boolean
   /** Whether the project's host supports pinning projects. */
   canPin: boolean
+  /** Whether the project's host supports named sidebar project groups. */
+  canGroup?: boolean
   /** Whether the project's host supports per-project session sorting. */
   canSort?: boolean
+  /** Count of finished, archivable sessions in this project (enables one-click Archive finished). */
+  finishedCount?: number
   /** Whether the project's host supports archiving projects. */
   canArchive: boolean
   /** Whether the project's folder is missing on disk. */
@@ -72,7 +78,12 @@ export interface ProjectMenuContext {
  */
 export function projectMenuGroups(ctx: ProjectMenuContext): ProjectMenuItem[][] {
   const groups: ProjectMenuItem[][] = [
-    ['newSession', 'edit', ...(ctx.canPin ? (['pin'] as const) : [])],
+    [
+      'newSession',
+      'edit',
+      ...(ctx.canPin ? (['pin'] as const) : []),
+      ...(ctx.canGroup ? (['group'] as const) : []),
+    ],
     ...(ctx.canSort ? [['sortBy' as const]] : []),
     [
       'importSessions',
@@ -80,7 +91,7 @@ export function projectMenuGroups(ctx: ProjectMenuContext): ProjectMenuItem[][] 
       ...(ctx.revealable ? (['showInFileManager'] as const) : []),
     ],
     ctx.git && ctx.worktreeSettings ? ['worktreeSettings'] : [],
-    ['showArchived'],
+    [...((ctx.finishedCount ?? 0) > 0 ? (['archiveFinished'] as const) : []), 'showArchived'],
     [...(ctx.canArchive ? (['archive'] as const) : []), 'remove'],
   ]
   return groups.filter((group) => group.length > 0)
@@ -104,7 +115,9 @@ export function isProjectMenuItemDisabled(
       return ctx.gone || ctx.away
     case 'edit':
     case 'pin':
+    case 'group':
     case 'sortBy':
+    case 'archiveFinished':
     case 'showArchived':
     case 'archive':
     case 'remove':
@@ -112,7 +125,7 @@ export function isProjectMenuItemDisabled(
   }
 }
 
-export type NoProjectMenuItem = 'newSession' | 'pin' | 'sortBy' | 'showArchived'
+export type NoProjectMenuItem = 'newSession' | 'pin' | 'sortBy' | 'archiveFinished' | 'showArchived'
 
 export interface NoProjectMenuContext {
   /** True when the No project group belongs to this computer. */
@@ -121,6 +134,8 @@ export interface NoProjectMenuContext {
   canPin: boolean
   /** Whether the host supports sorting sessions inside the No project group. */
   canSort?: boolean
+  /** Count of finished, archivable sessions in the No project group. */
+  finishedCount?: number
   /** Whether the remote host is offline / unreachable. */
   away: boolean
 }
@@ -130,7 +145,7 @@ export function noProjectMenuGroups(ctx: NoProjectMenuContext): NoProjectMenuIte
   const groups: NoProjectMenuItem[][] = [
     ['newSession', ...(ctx.canPin ? (['pin'] as const) : [])],
     ...(ctx.canSort ? [['sortBy' as const]] : []),
-    ['showArchived'],
+    [...((ctx.finishedCount ?? 0) > 0 ? (['archiveFinished'] as const) : []), 'showArchived'],
   ]
   return groups.filter((group) => group.length > 0)
 }
@@ -144,6 +159,7 @@ export function isNoProjectMenuItemDisabled(
     case 'newSession':
     case 'pin':
     case 'sortBy':
+    case 'archiveFinished':
     case 'showArchived':
       return ctx.away
   }

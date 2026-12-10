@@ -272,13 +272,25 @@ describe('an added Google Antigravity agent', () => {
     expect(oldStatus.capabilities.forkAtMessageFallback).toBeUndefined()
     expect(oldStatus.capabilities.rewind).toBeUndefined()
 
-    // agy 1.5.23+：未启动前即可感知原生分叉能力及历史消息点延续降级，Rewind 保持未支持。
+    // agy 1.5.23-1.5.27：未启动前即可感知原生分叉能力及历史消息点延续降级，Rewind 保持未支持。
     const newRun = await manager(program, folder, { version: '1.5.26' })
     await newRun.agents.detectAll()
     for (const id of ['antigravity', 'antigravity~work'] as const) {
       const status = newRun.agents.status(id)
       expect(status.capabilities.forkSession).toBe(true)
       expect(status.capabilities.forkAtMessage).toBe(false)
+      expect(status.capabilities.forkAtMessageFallback).toBe(true)
+      expect(status.capabilities.rewind).toBeUndefined()
+    }
+
+    // agy 1.5.28+: pre-init status enables native turn-level forkAtMessage while retaining
+    // fallback for legacy cached replies without messageIds.
+    const v28Run = await manager(program, folder, { version: '1.5.28' })
+    await v28Run.agents.detectAll()
+    for (const id of ['antigravity', 'antigravity~work'] as const) {
+      const status = v28Run.agents.status(id)
+      expect(status.capabilities.forkSession).toBe(true)
+      expect(status.capabilities.forkAtMessage).toBe(true)
       expect(status.capabilities.forkAtMessageFallback).toBe(true)
       expect(status.capabilities.rewind).toBeUndefined()
     }

@@ -53,6 +53,7 @@ import {
   isToolbarHiddenList,
   isToolbarItemList,
   isToolbarPartition,
+  isUsageIndicator,
   normalizeToolbarSettings,
   TOOLBAR_HIDEABLE_ITEMS,
   TOOLBAR_ITEMS,
@@ -60,6 +61,7 @@ import {
   isValidInboxMinFreeBytes,
   readSidebarOrder,
   readSidebarPages,
+  readUsageIndicators,
   LIGHT_MODEL_CHARS,
   MAX_LINK_SITES,
   MAX_SESSION_TITLE_CONSTRAINTS_CHARS,
@@ -69,6 +71,7 @@ import {
   SIDEBAR_PAGES,
   THOUGHT_EXPAND_MODES,
   TOKEN_UNITS,
+  USAGE_INDICATORS,
   type AddedAgent,
   type BrowserProxySettings,
   type HostSettings,
@@ -131,7 +134,11 @@ import {
   parseRelayPreference,
   serializeRelayPreference,
 } from '@shared/remote/relay-regions'
-import { isStartedLimit, STARTED_LIMIT_MAX, STARTED_LIMIT_MIN } from '@shared/started-sessions'
+import {
+  isStartedLimitOrNull,
+  STARTED_LIMIT_MAX,
+  STARTED_LIMIT_MIN,
+} from '@shared/started-sessions'
 import { THEME_ID } from '@shared/themes'
 import {
   canRunWorkflowSteps,
@@ -180,9 +187,9 @@ const isBoolean: Check = (value, path) =>
   typeof value === 'boolean' ? null : `"${path}" must be a boolean`
 
 const isStartedLimitValue: Check = (value, path) =>
-  isStartedLimit(value)
+  isStartedLimitOrNull(value)
     ? null
-    : `"${path}" must be a whole number from ${STARTED_LIMIT_MIN} to ${STARTED_LIMIT_MAX}`
+    : `"${path}" must be null or a whole number from ${STARTED_LIMIT_MIN} to ${STARTED_LIMIT_MAX}`
 
 /** Detailed records may be turned on for a day at most; a time in the past means off. */
 export const VERBOSE_FOR_MS = 24 * 60 * 60 * 1000
@@ -489,12 +496,23 @@ const isToolbarHidden: Check = (value, path) =>
 
 const TOOLBAR_APPEARANCE_KEYS = new Set(['toolbarLeft', 'toolbarRight', 'toolbarHidden'])
 
+const USAGE_INDICATORS_LIST = USAGE_INDICATORS.map((item) => JSON.stringify(item)).join(', ')
+
+/** Live composer usage indicators, each at most once. */
+const isUsageIndicators: Check = (value, path) =>
+  Array.isArray(value) && value.every(isUsageIndicator) && new Set(value).size === value.length
+    ? null
+    : `"${path}" must list indicators of ${USAGE_INDICATORS_LIST}, each at most once`
+
 // Stored values read leniently, so a file a later version wrote keeps what this one knows.
 const LENIENT_FIELDS: Partial<Record<FieldSection, Record<string, (value: unknown) => unknown>>> = {
   appearance: {
     sidebarOrder: readSidebarOrder,
     sidebarHidden: readSidebarPages,
     trayWidgets: readTrayWidgets,
+  },
+  usage: {
+    indicators: readUsageIndicators,
   },
 }
 
@@ -590,6 +608,8 @@ const SECTION_FIELDS = {
     promptSuggestions: isBoolean,
     continueAfterLimit: isBoolean,
     autoSwitchAccountOnLimit: isBoolean,
+    autoArchiveFinishedSessions: isBoolean,
+    autoArchiveFinishedBotWork: isBoolean,
     agentPasswords: isBoolean,
     documentProjectFiles: isBoolean,
     lightModel: isLightModel,
@@ -602,6 +622,7 @@ const SECTION_FIELDS = {
     outlineSummaries: isBoolean,
     promptCacheDropNotice: isBoolean,
     guidedQuestions: isBoolean,
+    autoHideFloatingBoard: isBoolean,
     autoExpandTools: oneOf(...AUTO_EXPAND_TOOLS),
     autoExpandDepth: oneOf(...AUTO_EXPAND_DEPTHS),
     thoughtExpand: oneOf(...THOUGHT_EXPAND_MODES),
@@ -672,6 +693,7 @@ const SECTION_FIELDS = {
     sidebar: oneOf('today', 'cost', 'limit', 'off'),
     limits: oneOf('used', 'left'),
     tokenUnit: oneOf(...TOKEN_UNITS),
+    indicators: isUsageIndicators,
   },
   idleSessions: {
     release: oneOf(...IDLE_RELEASE_MODES),
@@ -689,6 +711,7 @@ const SECTION_FIELDS = {
   startedSessions: {
     working: isStartedLimitValue,
     reports: isStartedLimitValue,
+    unarchived: isStartedLimitValue,
   },
   bots: {
     maxConcurrent: (value: unknown, path: string): string | null =>
@@ -2484,6 +2507,9 @@ export function parseSettingsFile(raw: unknown): LoadedSettings {
   if (raw.remoteDirectVersion !== undefined && raw.remoteDirectVersion !== 1) {
     problems.push('"remoteDirectVersion" must be 1')
   }
+  if (raw.startedSessionsLimitsVersion !== undefined && raw.startedSessionsLimitsVersion !== 1) {
+    problems.push('"startedSessionsLimitsVersion" must be 1')
+  }
   for (const section of FIELD_SECTIONS) {
     const value = raw[section]
     if (value === undefined) continue
@@ -2981,11 +3007,14 @@ export function hostSettings(settings: SettingsFile, systemLocale: Locale): Host
     bots: { ...(settings.bots ?? DEFAULT_BOT_GLOBAL_SETTINGS) },
     usage: {
       fromComputer: settings.usage.fromComputer,
+      limits: settings.usage.limits,
     },
     sessionTitles: settings.general.sessionTitles,
     promptSuggestions: settings.general.promptSuggestions,
     continueAfterLimit: settings.general.continueAfterLimit,
     autoSwitchAccountOnLimit: settings.general.autoSwitchAccountOnLimit,
+    autoArchiveFinishedSessions: settings.general.autoArchiveFinishedSessions,
+    autoArchiveFinishedBotWork: settings.general.autoArchiveFinishedBotWork,
     agentPasswords: settings.general.agentPasswords,
     documentProjectFiles: settings.general.documentProjectFiles,
     lightModel: structuredClone(settings.general.lightModel),
@@ -3052,6 +3081,7 @@ const SETTINGS_MARKERS: ReadonlySet<string> = new Set([
   'version',
   'agentRegistrationVersion',
   'remoteDirectVersion',
+  'startedSessionsLimitsVersion',
 ])
 
 function isSection(key: keyof SettingsFile): key is SettingsSection {
@@ -3060,7 +3090,7 @@ function isSection(key: keyof SettingsFile): key is SettingsSection {
 
 export type SettingsSection = Exclude<
   keyof SettingsFile,
-  'version' | 'agentRegistrationVersion' | 'remoteDirectVersion'
+  'version' | 'agentRegistrationVersion' | 'remoteDirectVersion' | 'startedSessionsLimitsVersion'
 >
 
 /** The sections whose values differ, so each consumer is told only about what it uses. */

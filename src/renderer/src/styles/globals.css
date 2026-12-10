@@ -1036,7 +1036,7 @@ span[data-slot='spinner'] {
 
   /* A GitHub alert is a quote whose bar and title take the alert's color (alert.tsx). */
   & [data-alert] {
-    --alert-color: var(--primary-foreground);
+    --alert-color: var(--info);
     margin-block: 0.9333em;
     box-shadow: inset 2px 0 0 var(--alert-color);
     padding: 2px 0 2px 14px;

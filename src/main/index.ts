@@ -31,13 +31,7 @@ import {
 import { restartWaitsFor, type UpdateStatus } from '@shared/updates'
 import { hostDisplayName, HOSTS_FILE, type HostsStatus } from '@shared/remote/hosts'
 import { PUSH_URL, PUSH_URL_ENV, pushUrlFrom } from '@shared/remote/push'
-import {
-  RELAY_TOKENS_FEATURE,
-  RELAY_URL,
-  RELAY_URL_ENV,
-  relayUrlFrom,
-  SYNC_FEATURE,
-} from '@shared/remote/relay'
+import { RELAY_TOKENS_FEATURE, RELAY_URL, RELAY_URL_ENV, relayUrlFrom } from '@shared/remote/relay'
 import type { RemoteStatus } from '@shared/remote/status'
 import type { HostInboxStatus, InboxRecentItem } from '@shared/remote/inbox'
 import type { UserForwardsStatus } from '@shared/remote/user-forwards'
@@ -173,7 +167,12 @@ import { watchPresence } from './presence'
 import { watchClockJump, type ClockJumpWatcher } from './clock-jump'
 import { RelayFeatures, RelayToken, readRelayFeatures } from './relay-token'
 import { useOwnRelay } from './own-relay'
-import { OwnRelayCapabilities, resolveBotWebhookRoute } from './webhook-route'
+import {
+  OWN_RELAY_ON_DEMAND_PROBE_WAIT_MS,
+  OwnRelayCapabilities,
+  resolveBotWebhookRoute,
+  sameRelayFeatureList,
+} from './webhook-route'
 import { checkRelayHere, createPinnedRelayFetch } from '../remote-host/relay-net'
 import { accessKeyEnd, relayChoiceInit } from '@shared/remote/own-relay'
 import { relayReport } from '@shared/remote/status'
@@ -188,6 +187,7 @@ import {
   DesktopLocalSyncAdapter,
   KettuCloudSyncBackend,
   PluginSyncStorageBackend,
+  resolveOwnRelaySyncConfig,
 } from './sync'
 import { installDiscoveredMcp } from './mcp-install'
 import { MarketUnauthorized, runMarketCall } from './market-api'
@@ -941,14 +941,34 @@ async function start(): Promise<void> {
       webhookRoute: resolved.info,
     }
   }
-  const refreshOwnRelayCapabilities = (): void => {
+  const refreshOwnRelayCapabilities = (): Promise<readonly string[] | null> => {
     const file = settings.get()
     const own = file.remote.ownRelay
-    if (!file.remote.ownRelayEnabled || !own) return
-    void ownRelayCaps.ensure(own.url, own.pin).then(() => {
+    if (!file.remote.ownRelayEnabled || !own) return Promise.resolve(null)
+    return ownRelayCaps.ensure(own.url, own.pin).then((features) => {
       agentHost.pushSettings(buildHostSettings())
       void configSyncRef?.onAccountChanged()
+      return features
     })
+  }
+  const ensureOwnRelaySyncCapabilities = async (): Promise<void> => {
+    const file = settings.get()
+    const own = file.remote.ownRelay
+    if (!file.remote.ownRelayEnabled || !own?.url || !ownRelayKeyRef()) return
+    const before = ownRelayCaps.peek(own.url, own.pin)
+    await ownRelayCaps.ensureWithin(
+      own.url,
+      own.pin,
+      OWN_RELAY_ON_DEMAND_PROBE_WAIT_MS,
+      (features, timedOut) => {
+        if (!sameRelayFeatureList(before, features)) {
+          agentHost.pushSettings(buildHostSettings())
+          if (timedOut) {
+            void configSyncRef?.onAccountChanged()
+          }
+        }
+      },
+    )
   }
   const agentHost = new AgentHost({
     settings: () => buildHostSettings(),
@@ -1488,12 +1508,21 @@ async function start(): Promise<void> {
             summary: s,
           })
         }
-      } else if (typed?.type === 'session.removed' && wantsBridge) {
-        agentHost.pushHostBridgeEvent({
-          kind: 'session_removed',
-          hostId,
-          sessionId: typed.sessionId,
-        })
+      } else if (typed?.type === 'session.removed') {
+        if (wantsBot) {
+          agentHost.pushBotRemoteEvent({
+            kind: 'session_removed',
+            hostId,
+            sessionId: typed.sessionId,
+          })
+        }
+        if (wantsBridge) {
+          agentHost.pushHostBridgeEvent({
+            kind: 'session_removed',
+            hostId,
+            sessionId: typed.sessionId,
+          })
+        }
       }
     },
     resync: (hostId) => {
@@ -1629,6 +1658,7 @@ async function start(): Promise<void> {
           remoteHost.directChanged()
           remoteChanged()
           agentHost.pushSettings(buildHostSettings())
+          void configSyncRef?.onAccountChanged()
         },
         check: async (opts) => {
           const checked = await checkRelayHere(opts)
@@ -1806,16 +1836,13 @@ async function start(): Promise<void> {
   }
   const ownRelaySyncConfig = () => {
     const { ownRelayEnabled, ownRelay } = settings.get().remote
-    if (!ownRelayEnabled || !ownRelay?.url || !ownRelayKey) return null
-    const features = ownRelayCaps.peek(ownRelay.url, ownRelay.pin)
-    if (!features || !features.includes(SYNC_FEATURE)) return null
-    return {
-      url: ownRelay.url,
-      pin: ownRelay.pin,
-      supportsSync: true,
-      getAccessKey: async () => ownRelayKey,
-      fetch: createPinnedRelayFetch(ownRelay.pin),
-    }
+    return resolveOwnRelaySyncConfig({
+      ownRelayEnabled,
+      ownRelay,
+      accessKey: ownRelayKey,
+      features: ownRelay ? ownRelayCaps.peek(ownRelay.url, ownRelay.pin) : null,
+      createFetch: createPinnedRelayFetch,
+    })
   }
   const configSync = new ConfigSyncService({
     userDataPath,
@@ -1842,6 +1869,14 @@ async function start(): Promise<void> {
           } else {
             ownRelayKey = null
           }
+          remoteHost.relayChanged()
+          remoteChanged()
+          agentHost.pushSettings(buildHostSettings())
+          if (settings.get().remote.ownRelayEnabled && settings.get().remote.ownRelay) {
+            void refreshOwnRelayCapabilities()
+          } else {
+            void configSyncRef?.onAccountChanged()
+          }
         },
       },
       agentHost: {
@@ -1851,6 +1886,7 @@ async function start(): Promise<void> {
       log: configSyncLog,
     }),
     getOwnRelaySyncConfig: ownRelaySyncConfig,
+    ensureOwnRelaySyncCapabilities,
     listPluginBackends: (): ConfigSyncBackendOption[] =>
       agentHost.listPluginSyncBackends().map((backend) => ({
         id: backend.id,
@@ -1871,7 +1907,7 @@ async function start(): Promise<void> {
       }
       if (backendId === OWN_RELAY_SYNC_BACKEND_ID) {
         const own = ownRelaySyncConfig()
-        if (!own) {
+        if (!own || !own.supportsSync) {
           throw new Error('Self-hosted relay sync backend is not available or lacks sync support')
         }
         return new KettuCloudSyncBackend({
@@ -2349,7 +2385,11 @@ async function start(): Promise<void> {
     }
     if (changed.has('marketplace')) marketKeys.prune()
     if (changed.has('remote')) {
-      refreshOwnRelayCapabilities()
+      if (next.remote.ownRelayEnabled && next.remote.ownRelay) {
+        void refreshOwnRelayCapabilities()
+      } else {
+        void configSyncRef?.onAccountChanged()
+      }
       remoteHost.directChanged()
       remoteHost.terminalChanged()
       remoteHost.relayChanged()

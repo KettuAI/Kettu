@@ -70,6 +70,7 @@ describe('RelayHost auth refusal and resume recovery', () => {
       return socket
     }
 
+    const connected: boolean[] = []
     const host = new RelayHost({
       main: MAIN,
       id,
@@ -78,6 +79,7 @@ describe('RelayHost auth refusal and resume recovery', () => {
       fetchInfo: relays.fetchInfo,
       accepted: () => {},
       changed: () => {},
+      connected: (_region, ok) => connected.push(ok),
       unauthorized: (_region, token) => unauthorized.push(token),
       log,
       timings: { refusedMs: 60_000 },
@@ -89,6 +91,62 @@ describe('RelayHost auth refusal and resume recovery', () => {
 
     await expect.poll(() => host.status[0]?.connection.state).toBe('connected')
     expect(unauthorized).toEqual([])
+    expect(connected).toEqual([true])
+  })
+
+  it('counts consecutive backoff or refusal retries at most once per outage episode per local day', async () => {
+    const relays = new FakeRelays()
+    const key = await importRelayKey(await newRelaySeed())
+    const id = await relayHostId(key.publicKey)
+    let clock = new Date(2026, 11, 9, 10, 0).getTime()
+    let attempts = 0
+    const connected: boolean[] = []
+    const failedCalls: string[] = []
+
+    const host = new RelayHost({
+      main: MAIN,
+      id,
+      key,
+      openSocket: (url, pin) => {
+        attempts++
+        return relays.openSocket(url, pin)
+      },
+      fetchInfo: relays.fetchInfo,
+      accepted: () => {},
+      changed: () => {},
+      connected: (_region, ok) => connected.push(ok),
+      failed: (region) => failedCalls.push(region.id),
+      log,
+      now: () => clock,
+      timings: { retryMs: 10, maxRetryMs: 10, refusedMs: 10 },
+    })
+    cleanups.push(() => host.stop())
+
+    // Repeated 4401 refusals on the same day only record one failure.
+    host.start()
+    host.setToken('bad-token')
+    await expect.poll(() => attempts).toBeGreaterThanOrEqual(4)
+    expect(connected).toEqual([false])
+
+    // If the outage spans into the next local day, it records one failure for that new day.
+    const beforeNextDay = attempts
+    clock += 24 * 60 * 60_000
+    await expect.poll(() => attempts).toBeGreaterThanOrEqual(beforeNextDay + 3)
+    expect(connected).toEqual([false, false])
+
+    // Once sign-in succeeds, the episode resets so a later failure is counted again.
+    relays.accounts.set('good-token', 'account-1')
+    host.setToken('good-token')
+    await expect.poll(() => host.status[0]?.connection.state).toBe('connected')
+    expect(connected).toEqual([false, false, true])
+
+    // Revoke token and drop the active socket: the next failed episode counts once even across retries.
+    relays.accounts.delete('good-token')
+    relays.relay(MAIN).drop(id)
+    const afterDrop = attempts
+    await expect.poll(() => attempts).toBeGreaterThanOrEqual(afterDrop + 3)
+    expect(connected).toEqual([false, false, true, false])
+    expect(failedCalls).toEqual([])
   })
 
   it('probes half-open connected sockets on resume() and retries waiting sockets immediately', async () => {

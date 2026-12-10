@@ -522,6 +522,11 @@ export function AgentMenu({
                     hostId={hostId}
                     hostLabel={hostLabel}
                     config={shown ? (configs.get(shown) ?? null) : null}
+                    agentSupportsEffort={Boolean(
+                      shownStatus &&
+                      (shownStatus.harnessId === 'claude-code' ||
+                        Object.keys(entries[shownStatus.id]?.levels ?? {}).length > 0),
+                    )}
                     loaded={loaded}
                     opening={
                       liveOwn && shown === agentId
@@ -847,6 +852,7 @@ function Pane({
   hostId,
   hostLabel,
   config,
+  agentSupportsEffort,
   loaded,
   opening,
   failure,
@@ -863,6 +869,8 @@ function Pane({
   hostId: string | null
   hostLabel: string
   config: ConfigOption[] | null
+  /** Whether the agent supports adjustable effort on at least some models. */
+  agentSupportsEffort: boolean
   loaded: boolean
   /** The agent's prepared session, or its first read of options, is under way. */
   opening: boolean
@@ -879,6 +887,7 @@ function Pane({
   onOption: (agentId: AgentId, optionId: string, value: string | boolean) => void
 }) {
   const { t } = useTranslation('session')
+  const { t: tc } = useTranslation('composer')
   if (!status) return null
   const name = status.name
   const need = agentNeed(status)
@@ -887,6 +896,13 @@ function Pane({
   const loading = !loaded || startingUp
   const model = config?.find((o) => o.category === 'model')
   const effort = config?.find((o) => o.category === 'thought_level')
+  const effortUnsupported = Boolean(
+    !loading &&
+    isSelect(model) &&
+    model.choices.length > 0 &&
+    !isSelect(effort) &&
+    agentSupportsEffort,
+  )
   const modelSelects =
     config?.filter((o): o is SelectOption => o.category === 'model_config' && isSelect(o)) ?? []
   const switches = config?.filter((o) => o.type === 'boolean') ?? []
@@ -1070,11 +1086,26 @@ function Pane({
       )}
       {!searching &&
         config &&
-        (isSelect(effort) || modelSelects.length > 0 || switches.length > 0) && (
+        (isSelect(effort) ||
+          effortUnsupported ||
+          modelSelects.length > 0 ||
+          switches.length > 0) && (
           <div className="kettu-am-settings">
             {isSelect(model) && <ComboboxSeparator />}
-            {isSelect(effort) && (
+            {isSelect(effort) ? (
               <PaneEffort effort={effort} onPick={(v) => onOption(status.id, effort.id, v)} />
+            ) : (
+              effortUnsupported && (
+                <div className="flex h-7 items-center justify-between gap-2 px-2 text-xs">
+                  <span className="font-medium text-muted-foreground">{tc('controls.effort')}</span>
+                  <span
+                    className="min-w-0 truncate text-[11px] text-muted-foreground"
+                    title={tc('controls.effortUnsupportedHint')}
+                  >
+                    {tc('controls.effortUnsupported')}
+                  </span>
+                </div>
+              )
             )}
             {modelSelects.map((option) => (
               <PaneSelect

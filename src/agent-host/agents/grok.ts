@@ -20,18 +20,25 @@ export const GROK: AgentDefinition = {
     url: 'https://nodejs.org/en/download',
     guide: 'https://docs.x.ai/build/overview',
   },
-  // The one route its docs list, checked on 2026-11-21. The script links `~/.grok/bin/grok` to a
-  // download beside it.
+  // The official install script routes: Unix bash script on macOS/Linux and PowerShell script on
+  // Windows. Each installs `grok` into `~/.grok/bin`.
   installs: {
     script: 'https://x.ai/cli/install.sh',
+    scriptWin: 'https://grok.com/product/build/install.ps1',
     scriptBin: ['.grok', 'bin'],
     scriptHome: ['.grok'],
-    // The same stable version endpoints the official install.sh probes.
+    // The same stable version endpoints the official installers probe.
     versionCheck: {
-      urls: () => [
-        'https://x.ai/cli/stable',
-        'https://storage.googleapis.com/grok-build-public-artifacts/cli/stable',
-      ],
+      urls: (platform) =>
+        platform === 'win32'
+          ? [
+              'https://x.ai/cli/unified/latest-windows',
+              'https://storage.googleapis.com/grok-build-public-artifacts/cli/unified/latest-windows',
+            ]
+          : [
+              'https://x.ai/cli/stable',
+              'https://storage.googleapis.com/grok-build-public-artifacts/cli/stable',
+            ],
       parse: parsePlainVersion,
     },
   },

@@ -10,11 +10,7 @@ import type {
 } from '@shared/agent-host'
 import type { BotHostTarget } from '@shared/bots'
 import type { HostBridgeTarget } from '@shared/host-dispatch'
-import {
-  DEFAULT_STARTED_LIMITS,
-  DEFAULT_UNARCHIVED_CHILD_LIMIT,
-  type StartedSessionLimits,
-} from '@shared/started-sessions'
+import { DEFAULT_STARTED_LIMITS, type StartedSessionLimits } from '@shared/started-sessions'
 import type { ConfigOption, SessionUsage, ThreadEntry } from '@shared/thread'
 import type { Caller } from './artifacts/tools'
 import { historyPage, threadTurns, type RenderedTurn } from './carried-context'
@@ -421,6 +417,88 @@ describe('archive_session', () => {
     expect(out.isError).toBeUndefined()
     expect(archiveNow).toHaveBeenCalledWith('started', 'Claude Code')
   })
+
+  it('refuses to auto-archive any session currently open in view (#4923)', async () => {
+    const sessions: ToolSession[] = [
+      { ...session('starter', null), status: 'running' },
+      { ...session('started', 'starter'), status: 'ready' },
+    ]
+    const archiveAfterTurn = vi.fn<SessionToolsDeps['archiveAfterTurn']>()
+    const archiveNow = vi.fn<SessionToolsDeps['archiveNow']>(async () => {})
+    const t = new SessionTools({
+      info: (id: string) => sessions.find((item) => item.id === id) ?? null,
+      agentName: () => 'Claude Code',
+      work: () => [],
+      archiveAfterTurn,
+      archiveNow,
+      isShowing: () => true,
+      autoArchiveSettings: () => ({ finishedSessions: true, finishedBotWork: true }),
+    } as unknown as SessionToolsDeps)
+
+    const selfBlocked = await t.call(caller, 'archive_session', {})
+    expect(selfBlocked.isError).toBe(true)
+    expect(text(selfBlocked)).toContain('open in view')
+    expect(archiveAfterTurn).not.toHaveBeenCalled()
+
+    const childBlocked = await t.call(caller, 'archive_session', { id: 'started' })
+    expect(childBlocked.isError).toBe(true)
+    expect(text(childBlocked)).toContain('open in view')
+    expect(archiveNow).not.toHaveBeenCalled()
+  })
+
+  it('respects Settings > Conversation toggles for top-level user and bot_work auto-archiving (#4923)', async () => {
+    const sessions: ToolSession[] = [
+      { ...session('starter', null), status: 'running', origin: 'user' },
+      { ...session('started', 'starter'), status: 'ready', origin: 'user' },
+      {
+        ...session('bot-work-1', 'starter'),
+        parentId: null,
+        status: 'ready',
+        origin: 'bot_work',
+      },
+    ]
+    let finishedSessions = false
+    let finishedBotWork = false
+    const archiveAfterTurn = vi.fn<SessionToolsDeps['archiveAfterTurn']>()
+    const archiveNow = vi.fn<SessionToolsDeps['archiveNow']>(async () => {})
+    const t = new SessionTools({
+      info: (id: string) => sessions.find((item) => item.id === id) ?? null,
+      agentName: () => 'Claude Code',
+      work: () => [],
+      archiveAfterTurn,
+      archiveNow,
+      isShowing: () => false,
+      autoArchiveSettings: () => ({ finishedSessions, finishedBotWork }),
+    } as unknown as SessionToolsDeps)
+
+    // Both off: blocks top-level user self-archive and bot_work, allows delegated child
+    const selfBlocked = await t.call(caller, 'archive_session', {})
+    expect(selfBlocked.isError).toBe(true)
+    expect(text(selfBlocked)).toContain('Settings > Conversation')
+
+    const botBlocked = await t.call(caller, 'archive_session', { id: 'bot-work-1' })
+    expect(botBlocked.isError).toBe(true)
+    expect(text(botBlocked)).toContain('Bot work')
+
+    const childAllowed = await t.call(caller, 'archive_session', { id: 'started' })
+    expect(childAllowed.isError).toBeUndefined()
+    expect(archiveNow).toHaveBeenCalledWith('started', 'Claude Code')
+
+    // Turn on bot_work only -> bot_work succeeds while top-level user stays blocked
+    finishedBotWork = true
+    const botAllowed = await t.call(caller, 'archive_session', { id: 'bot-work-1' })
+    expect(botAllowed.isError).toBeUndefined()
+    expect(archiveNow).toHaveBeenCalledWith('bot-work-1', 'Claude Code')
+
+    const stillBlocked = await t.call(caller, 'archive_session', {})
+    expect(stillBlocked.isError).toBe(true)
+
+    // Turn on finishedSessions -> top-level user self-archive succeeds when not in view
+    finishedSessions = true
+    const selfAllowed = await t.call(caller, 'archive_session', {})
+    expect(selfAllowed.isError).toBeUndefined()
+    expect(archiveAfterTurn).toHaveBeenCalledWith('starter', 'Claude Code')
+  })
 })
 
 function select(
@@ -584,6 +662,22 @@ describe('start_session limits', () => {
     ...change,
   })
 
+  it('leaves concurrent working and unarchived child counts unlimited by default', async () => {
+    const manyWorking = working(12)
+    const allowedWorking = starting({ started: manyWorking })
+    const okWorking = await allowedWorking.tools.call(caller, 'start_session', { prompt: 'x' })
+    expect(okWorking.isError).toBeUndefined()
+    expect(allowedWorking.start).toHaveBeenCalled()
+
+    const manyUnarchived = Array.from({ length: 12 }, (_, i) => child(`u${i}`))
+    const allowedUnarchived = starting({ started: manyUnarchived })
+    const okUnarchived = await allowedUnarchived.tools.call(caller, 'start_session', {
+      prompt: 'x',
+    })
+    expect(okUnarchived.isError).toBeUndefined()
+    expect(allowedUnarchived.start).toHaveBeenCalled()
+  })
+
   it('stops at the number working at once the settings set, naming it', async () => {
     const held = starting({ started: working(5), limits: limits({ working: 5 }) })
     const out = await held.tools.call(caller, 'start_session', { prompt: 'x' })
@@ -605,7 +699,8 @@ describe('start_session limits', () => {
     expect(allowed.start).toHaveBeenCalled()
   })
 
-  it('caps unarchived child sessions at the default limit and returns idle summaries with context usage', async () => {
+  it('caps unarchived child sessions when configured and returns idle summaries with context usage', async () => {
+    const unarchivedCap = 8
     const children: ToolSession[] = [
       child('c-old', {
         title: 'Old closed task',
@@ -671,6 +766,7 @@ describe('start_session limits', () => {
 
     const capped = starting({
       started: children,
+      limits: limits({ unarchived: unarchivedCap }),
       usages: {
         'c-new': usageOf(48_000, 200_000),
         'c-pending': usageOf(0, 200_000, true),
@@ -685,7 +781,7 @@ describe('start_session limits', () => {
     expect(capped.start).not.toHaveBeenCalled()
 
     const msg = text(out)
-    expect(msg).toContain(`8 unarchived child sessions (limit: ${DEFAULT_UNARCHIVED_CHILD_LIMIT}`)
+    expect(msg).toContain(`8 unarchived child sessions (limit: ${unarchivedCap}`)
     expect(msg).toContain('send_message')
     expect(msg).toContain('archive_session')
     expect(msg).toContain(
@@ -725,7 +821,7 @@ describe('start_session limits', () => {
       }[]
     }
     expect(payload.code).toBe('limit')
-    expect(payload.limit).toBe(DEFAULT_UNARCHIVED_CHILD_LIMIT)
+    expect(payload.limit).toBe(unarchivedCap)
     expect(payload.unarchived_count).toBe(8)
     // Ordered newest first, excluding working, archived, subagent, and foreign sessions.
     expect(payload.idle_children.map((item) => item.id)).toEqual([
@@ -751,24 +847,29 @@ describe('start_session limits', () => {
     })
   })
 
-  it('allows starting once unarchived children drop below the cap via archiving', async () => {
+  it('allows starting once unarchived children drop below the configured cap via archiving', async () => {
+    const unarchivedCap = 8
     const sevenUnarchived = [
-      ...Array.from({ length: DEFAULT_UNARCHIVED_CHILD_LIMIT - 1 }, (_, i) => child(`u${i}`)),
+      ...Array.from({ length: unarchivedCap - 1 }, (_, i) => child(`u${i}`)),
       ...Array.from({ length: 4 }, (_, i) => child(`a${i}`, { archived: true })),
     ]
-    const allowed = starting({ started: sevenUnarchived })
+    const allowed = starting({
+      started: sevenUnarchived,
+      limits: limits({ unarchived: unarchivedCap }),
+    })
     const ok = await allowed.tools.call(caller, 'start_session', { prompt: 'x' })
     expect(ok.isError).toBeUndefined()
     expect(allowed.start).toHaveBeenCalled()
   })
 
   it('handles all unarchived children currently working and tolerates usage lookup errors', async () => {
-    const allWorking = Array.from({ length: DEFAULT_UNARCHIVED_CHILD_LIMIT }, (_, i) =>
+    const unarchivedCap = 8
+    const allWorking = Array.from({ length: unarchivedCap }, (_, i) =>
       child(`w${i}`, { status: 'running' }),
     )
     const busy = starting({
       started: allWorking,
-      limits: limits({ working: DEFAULT_UNARCHIVED_CHILD_LIMIT + 2 }),
+      limits: limits({ working: unarchivedCap + 2, unarchived: unarchivedCap }),
     })
     const busyOut = await busy.tools.call(caller, 'start_session', { prompt: 'x' })
     expect(busyOut.isError).toBe(true)
@@ -776,16 +877,15 @@ describe('start_session limits', () => {
     expect(text(busyOut)).toContain('stop_session')
     expect(busyOut.structuredContent).toMatchObject({
       code: 'limit',
-      limit: DEFAULT_UNARCHIVED_CHILD_LIMIT,
-      unarchived_count: DEFAULT_UNARCHIVED_CHILD_LIMIT,
+      limit: unarchivedCap,
+      unarchived_count: unarchivedCap,
       idle_children: [],
     })
 
-    const eightIdle = Array.from({ length: DEFAULT_UNARCHIVED_CHILD_LIMIT }, (_, i) =>
-      child(`i${i}`),
-    )
+    const eightIdle = Array.from({ length: unarchivedCap }, (_, i) => child(`i${i}`))
     const failingUsage = starting({
       started: eightIdle,
+      limits: limits({ unarchived: unarchivedCap }),
       usages: async () => {
         throw new Error('db unavailable')
       },
@@ -796,24 +896,24 @@ describe('start_session limits', () => {
     const fallbackPayload = fallbackOut.structuredContent as {
       idle_children: { context_usage: unknown }[]
     }
-    expect(fallbackPayload.idle_children).toHaveLength(DEFAULT_UNARCHIVED_CHILD_LIMIT)
+    expect(fallbackPayload.idle_children).toHaveLength(unarchivedCap)
     expect(fallbackPayload.idle_children.every((item) => item.context_usage === null)).toBe(true)
   })
 
-  it('only enforces the unarchived cap in startLimit when configured', () => {
-    const eightIdle = Array.from({ length: DEFAULT_UNARCHIVED_CHILD_LIMIT }, (_, i) =>
-      child(`i${i}`),
-    )
+  it('only enforces working and unarchived caps in startLimit when configured', () => {
+    const unarchivedCap = 8
+    const eightIdle = Array.from({ length: unarchivedCap }, (_, i) => child(`i${i}`))
     expect(startLimit('starter', eightIdle, DEFAULT_STARTED_LIMITS)).toBeNull()
+    expect(startLimit('starter', working(10), DEFAULT_STARTED_LIMITS)).toBeNull()
     expect(
       startLimit('starter', eightIdle, {
         ...DEFAULT_STARTED_LIMITS,
-        unarchived: DEFAULT_UNARCHIVED_CHILD_LIMIT,
+        unarchived: unarchivedCap,
       }),
     ).toEqual({
       kind: 'unarchived',
-      limit: DEFAULT_UNARCHIVED_CHILD_LIMIT,
-      count: DEFAULT_UNARCHIVED_CHILD_LIMIT,
+      limit: unarchivedCap,
+      count: unarchivedCap,
     })
   })
 })
@@ -1234,6 +1334,56 @@ describe('list_agents models', () => {
     expect(readOptions).toHaveBeenCalledWith('codex')
     const agents = (out.structuredContent as { agents: { models: unknown[] }[] }).agents
     expect(agents[0]!.models).toHaveLength(2)
+  })
+
+  it('exposes effort levels for Claude aliases even when cached levels only recorded default', async () => {
+    const claudeCached: AgentOptions = {
+      agentId: 'claude-code',
+      config: [
+        {
+          id: 'model',
+          name: 'Model',
+          category: 'model',
+          type: 'select',
+          value: 'default',
+          choices: [
+            {
+              value: 'default',
+              name: 'Default (recommended)',
+              modelId: 'claude-opus-5-5',
+              shownAs: 'opus',
+            },
+            { value: 'opus', name: 'Opus 5.5', modelId: 'claude-opus-5-5' },
+            { value: 'sonnet', name: 'Sonnet 5.5', modelId: 'claude-sonnet-5-5' },
+            { value: 'haiku', name: 'Haiku 5.5', modelId: 'claude-haiku-5-5' },
+            { value: 'claude-haiku-4-5', name: 'Haiku 4.5', modelId: 'claude-haiku-4-5' },
+          ],
+        },
+        select('effort', 'thought_level', 'medium', ['low', 'medium', 'high']),
+      ],
+      levels: {
+        default: select('effort', 'thought_level', 'medium', ['low', 'medium', 'high']),
+      },
+      remembered: {},
+      observedAt: 0,
+    }
+    const { tools: t } = starting({
+      agent: { id: 'claude-code', name: 'Claude Code' },
+      cached: claudeCached,
+    })
+    const out = await t.call(caller, 'list_agents', { agent: 'claude-code' })
+    const agents = (out.structuredContent as { agents: unknown[] }).agents
+    expect(agents[0]).toMatchObject({
+      models: [
+        { id: 'default', efforts: ['low', 'medium', 'high'] },
+        // `opus` inherits `default`'s observed levels via `shownAs` rather than widening past SDK cap.
+        { id: 'opus', efforts: ['low', 'medium', 'high'] },
+        { id: 'sonnet', efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
+        { id: 'haiku', efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
+        { id: 'claude-haiku-4-5', efforts: [] },
+      ],
+      efforts: null,
+    })
   })
 
   it('refuses an agent that cannot be started here', async () => {
@@ -3214,7 +3364,7 @@ describe('SESSION_TOOLS outputSchema validation', () => {
       status: 'ready',
       archived: true,
     }
-    const idleChildren = Array.from({ length: DEFAULT_UNARCHIVED_CHILD_LIMIT }, (_, idx) => ({
+    const idleChildren = Array.from({ length: 8 }, (_, idx) => ({
       ...session(`idle-${idx + 1}`, 'starter'),
       status: 'ready' as const,
       updatedAt: 1_000 + idx,
@@ -3349,7 +3499,7 @@ describe('SESSION_TOOLS outputSchema validation', () => {
         { sessionId: 'idle-1', usage: { used: 1000, size: 10000, cost: null, tokens: null } },
       ],
       unarchive: async () => {},
-      limits: () => DEFAULT_STARTED_LIMITS,
+      limits: () => ({ ...DEFAULT_STARTED_LIMITS, unarchived: 8 }),
       now: () => 1_700_000_000_000,
     } as unknown as SessionToolsDeps)
     const limitErr = await limited.call(caller, 'start_session', { prompt: 'another' })
@@ -3455,6 +3605,7 @@ describe('mark_session_read (#4309)', () => {
     sessions?: ToolSession[]
     markRead?: SessionToolsDeps['markRead']
     dispatcher?: Partial<SessionDispatcher>
+    limits?: StartedSessionLimits
     botIdOfSession?: SessionToolsDeps['botIdOfSession']
     botUserSessionLevel?: SessionToolsDeps['botUserSessionLevel']
   }) {
@@ -4015,6 +4166,157 @@ describe('get_session and send_message failure reason surfacing (#4623)', () => 
     })
     expect(conflictRes.isError).toBe(true)
     expect(text(conflictRes)).toContain('worktree: false')
+
+    // 4. Bot 主对话组合 repositories 与 worktree: false 同样被拦截，不会派发。
+    botDispatchCalls.length = 0
+    const botConflictRes = await tools.call(
+      { sessionId: 'bot-main', project: '/bot' },
+      'start_session',
+      {
+        prompt: 'Bad bot',
+        project: '/work/Projects',
+        worktree: false,
+        repositories: ['kettu'],
+      },
+    )
+    expect(botConflictRes.isError).toBe(true)
+    expect(botConflictRes.structuredContent).toMatchObject({ code: 'invalid' })
+    expect(text(botConflictRes)).toContain('worktree: false')
+    expect(botDispatchCalls).toHaveLength(0)
+  })
+
+  it('Bot start_session 显式传 worktree: false 命中写权限强制隔离时返回明确说明与 worktree_forced 标记 (#4942)', async () => {
+    const botMain: ToolSession = {
+      ...session('bot-main', null),
+      origin: 'bot_main',
+    }
+    const schemaValidator = new AjvJsonSchemaValidator()
+    const startSchema = SESSION_TOOLS.find((t) => t.name === 'start_session')?.outputSchema
+    const validateStart = schemaValidator.getValidator(startSchema as Record<string, unknown>)
+
+    let nextOutcome = {
+      status: 'running',
+      requestId: 'req-wt-1',
+      sessionId: 'work-wt-1' as string | null,
+      targetHostName: 'This PC',
+      projectName: 'agent',
+      branch: 'kettu/fix-skills' as string | null,
+      worktree: true,
+      error: null as string | null,
+    }
+
+    const tools = new SessionTools({
+      info: (id: string) => (id === 'bot-main' ? botMain : null),
+      agents: () => [
+        {
+          id: 'antigravity',
+          name: 'Antigravity',
+          harnessId: 'antigravity',
+          harnessName: 'Antigravity',
+          state: 'ready',
+          signIn: 'signed-in',
+        } as unknown as AgentStatus,
+      ],
+      started: () => [],
+      limits: () => ({ working: 3, reports: 10 }),
+      carried: () => ({}),
+      agentOptions: () => null,
+      readOptions: async () => {},
+      mode: async () => null,
+      choices: async () => ({ model: null, effort: null }),
+      held: () => false,
+      starterRank: () => 4,
+      inheritanceScope: () => 'same-scope',
+      offersFullAccess: () => true,
+      startMode: () => undefined,
+      botIdOfSession: (id: string) => (id === 'bot-main' ? 'b1' : null),
+      botDispatch: async () => nextOutcome,
+      dispatcher: {
+        listTargets: async () => [
+          {
+            hostId: null,
+            name: 'This PC',
+            platform: 'win32',
+            online: true,
+            projects: [{ path: 'C:\\work\\agent', name: 'agent' }],
+            agents: [],
+          },
+        ],
+        resolveProject: () => ({ path: 'C:\\work\\agent', name: 'agent' }),
+        remoteStartedCandidates: () => [],
+      } as unknown as SessionDispatcher,
+    } as unknown as SessionToolsDeps)
+
+    const botCaller: Caller = { sessionId: 'bot-main', project: 'C:\\bot' }
+
+    // 1. 写权限工作会话已进入 git worktree 时，显式 worktree: false 必须返回清晰说明与 worktree_forced: true。
+    const forcedRes = await tools.call(botCaller, 'start_session', {
+      prompt: 'Check project skills',
+      project: 'agent',
+      worktree: false,
+    })
+    expect(forcedRes.isError).toBeUndefined()
+    expect(text(forcedRes)).toContain('worktree: false was overridden')
+    expect(text(forcedRes)).toContain('kettu/fix-skills')
+    expect(text(forcedRes)).toContain('read-only grant')
+    expect(forcedRes.structuredContent).toMatchObject({ worktree_forced: true })
+    expect(validateStart(forcedRes.structuredContent).valid).toBe(true)
+
+    // 2. 离线等待或排队中的写权限工作会话（branch 尚为 null 但 worktree: true）同样返回说明。
+    nextOutcome = {
+      ...nextOutcome,
+      requestId: 'req-wt-2',
+      sessionId: null,
+      status: 'waiting_host',
+      branch: null,
+      worktree: true,
+    }
+    const pendingRes = await tools.call(botCaller, 'start_session', {
+      prompt: 'Offline task',
+      project: 'agent',
+      worktree: false,
+    })
+    expect(pendingRes.isError).toBeUndefined()
+    expect(text(pendingRes)).toContain('worktree: false was overridden')
+    expect(pendingRes.structuredContent).toMatchObject({ worktree_forced: true })
+    expect(validateStart(pendingRes.structuredContent).valid).toBe(true)
+
+    // 3. 实际未隔离（只读授权、额外目录或无 Git 仓普通目录：running 且 branch 为 null）时不误报覆盖。
+    nextOutcome = {
+      ...nextOutcome,
+      requestId: 'req-wt-3',
+      sessionId: 'work-wt-3',
+      status: 'running',
+      branch: null,
+      worktree: false,
+    }
+    const inPlaceRes = await tools.call(botCaller, 'start_session', {
+      prompt: 'Read-only inspect',
+      project: 'agent',
+      worktree: false,
+    })
+    expect(inPlaceRes.isError).toBeUndefined()
+    expect(text(inPlaceRes)).not.toContain('worktree: false was overridden')
+    expect(inPlaceRes.structuredContent).not.toHaveProperty('worktree_forced')
+    expect(validateStart(inPlaceRes.structuredContent).valid).toBe(true)
+
+    // 4. 调用方未显式传 worktree: false 时不附加覆盖提示。
+    nextOutcome = {
+      ...nextOutcome,
+      requestId: 'req-wt-4',
+      sessionId: 'work-wt-4',
+      status: 'running',
+      branch: 'kettu/default-wt',
+      worktree: true,
+    }
+    const omittedRes = await tools.call(botCaller, 'start_session', {
+      prompt: 'Regular Bot task',
+      project: 'agent',
+    })
+    expect(omittedRes.isError).toBeUndefined()
+    expect(text(omittedRes)).not.toContain('worktree: false was overridden')
+    expect(omittedRes.structuredContent).not.toHaveProperty('worktree_forced')
+    expect(validateStart(omittedRes.structuredContent).valid).toBe(true)
   })
 })
 
@@ -4035,6 +4337,7 @@ describe('unarchive_session (#4647)', () => {
     unarchive?: SessionToolsDeps['unarchive']
     usages?: SessionToolsDeps['usages']
     dispatcher?: Partial<SessionDispatcher>
+    limits?: StartedSessionLimits
     botIdOfSession?: SessionToolsDeps['botIdOfSession']
     botUserSessionLevel?: SessionToolsDeps['botUserSessionLevel']
   }) {
@@ -4092,6 +4395,7 @@ describe('unarchive_session (#4647)', () => {
       info: (id: string) => list.find((item) => item.id === id) ?? null,
       list: () => list,
       started: (callerId: string) => list.filter((item) => item.startedBy === callerId),
+      limits: () => options?.limits ?? DEFAULT_STARTED_LIMITS,
       unarchive,
       ...(options?.usages ? { usages: options.usages } : {}),
       ...(options?.dispatcher ? { dispatcher: options.dispatcher as SessionDispatcher } : {}),
@@ -4261,16 +4565,14 @@ describe('unarchive_session (#4647)', () => {
     expect(unarchive).toHaveBeenCalledWith('bot-work-own-arch')
   })
 
-  it('恢复父会话子会话时遵循 DEFAULT_UNARCHIVED_CHILD_LIMIT 上限，已未归档与非子会话不受限', async () => {
-    const activeChildren: ToolSession[] = Array.from(
-      { length: DEFAULT_UNARCHIVED_CHILD_LIMIT },
-      (_, idx) => ({
-        ...session(`child-${idx + 1}`, 'starter'),
-        status: 'ready',
-        updatedAt: 1_000 + idx,
-        archived: false,
-      }),
-    )
+  it('默认不限制恢复父会话子会话，仅在配置 startedSessions.unarchived 上限时拦截（已未归档与非子会话不受限）', async () => {
+    const unarchivedCap = 8
+    const activeChildren: ToolSession[] = Array.from({ length: unarchivedCap }, (_, idx) => ({
+      ...session(`child-${idx + 1}`, 'starter'),
+      status: 'ready',
+      updatedAt: 1_000 + idx,
+      archived: false,
+    }))
     const archivedChild: ToolSession = {
       ...session('child-archived-9', 'starter'),
       status: 'ready',
@@ -4281,6 +4583,21 @@ describe('unarchive_session (#4647)', () => {
       status: 'ready',
       archived: true,
     }
+
+    // 默认未配置 unarchived 上限时，可直接恢复第 9 个子会话。
+    const unlimited = setup({
+      sessions: [
+        { ...session('starter', null), status: 'running' },
+        ...activeChildren.map((item) => ({ ...item })),
+        { ...archivedChild },
+      ],
+    })
+    const unlimitedRes = await unlimited.tools.call(caller, 'unarchive_session', {
+      id: 'child-archived-9',
+    })
+    expect(unlimitedRes.isError).toBeUndefined()
+    expect(unlimitedRes.structuredContent).toEqual({ id: 'child-archived-9', unarchived: true })
+
     const { tools, unarchive } = setup({
       sessions: [
         { ...session('starter', null), status: 'running' },
@@ -4288,18 +4605,19 @@ describe('unarchive_session (#4647)', () => {
         archivedChild,
         archivedTopLevel,
       ],
+      limits: { ...DEFAULT_STARTED_LIMITS, unarchived: unarchivedCap },
       usages: async () => [
         { sessionId: 'child-8', usage: { used: 2048, size: 10000, cost: null, tokens: null } },
       ],
     })
 
-    // 已有 8 个未归档子会话时，恢复第 9 个已归档子会话被 limit 拒绝并返回空闲子会话摘要。
+    // 配置上限为 8 且已有 8 个未归档子会话时，恢复第 9 个已归档子会话被 limit 拒绝并返回空闲子会话摘要。
     const refused = await tools.call(caller, 'unarchive_session', { id: 'child-archived-9' })
     expect(refused.isError).toBe(true)
     expect(refused.structuredContent).toMatchObject({
       code: 'limit',
-      limit: DEFAULT_UNARCHIVED_CHILD_LIMIT,
-      unarchived_count: DEFAULT_UNARCHIVED_CHILD_LIMIT,
+      limit: unarchivedCap,
+      unarchived_count: unarchivedCap,
     })
     expect(text(refused)).toContain('before calling unarchive_session again')
     expect(unarchive).not.toHaveBeenCalled()
@@ -4472,15 +4790,38 @@ describe('unarchive_session (#4647)', () => {
     expect(botOwn.isError).toBeUndefined()
     expect(botOwn.structuredContent).toEqual({ id: 'remote-bot-own', unarchived: true })
 
-    // 5. 本地已达未归档子会话上限时，禁止再恢复自己发起的已归档远端子会话。
-    const fullChildren = Array.from({ length: DEFAULT_UNARCHIVED_CHILD_LIMIT }, (_, idx) => ({
+    // 5. 本地已达配置的未归档子会话上限时，禁止再恢复自己发起的已归档远端子会话；默认不限制时放行。
+    const unarchivedCap = 8
+    const fullChildren = Array.from({ length: unarchivedCap }, (_, idx) => ({
       ...session(`local-${idx + 1}`, 'starter'),
       status: 'ready' as const,
       archived: false,
     }))
     unarchiveRemoteSession.mockClear()
+    const unlimitedRemote = setup({
+      sessions: [{ ...session('starter', null), status: 'running' }, ...fullChildren],
+      dispatcher: {
+        resolveHost,
+        unarchiveRemoteSession,
+        inspectRemoteSession:
+          inspectRemoteSession as unknown as SessionDispatcher['inspectRemoteSession'],
+        isRemoteStartedBy: (_ownerId, _hostId, sessionId) => sessionId === 'remote-owned-arch',
+      },
+    })
+    const unlimitedRemoteRes = await unlimitedRemote.tools.call(caller, 'unarchive_session', {
+      host: 'remote-linux',
+      id: 'remote-owned-arch',
+    })
+    expect(unlimitedRemoteRes.isError).toBeUndefined()
+    expect(unlimitedRemoteRes.structuredContent).toEqual({
+      id: 'remote-owned-arch',
+      unarchived: true,
+    })
+
+    unarchiveRemoteSession.mockClear()
     const capped = setup({
       sessions: [{ ...session('starter', null), status: 'running' }, ...fullChildren],
+      limits: { ...DEFAULT_STARTED_LIMITS, unarchived: unarchivedCap },
       dispatcher: {
         resolveHost,
         unarchiveRemoteSession,
@@ -4496,8 +4837,8 @@ describe('unarchive_session (#4647)', () => {
     expect(cappedRes.isError).toBe(true)
     expect(cappedRes.structuredContent).toMatchObject({
       code: 'limit',
-      limit: DEFAULT_UNARCHIVED_CHILD_LIMIT,
-      unarchived_count: DEFAULT_UNARCHIVED_CHILD_LIMIT,
+      limit: unarchivedCap,
+      unarchived_count: unarchivedCap,
     })
     expect(unarchiveRemoteSession).not.toHaveBeenCalled()
   })
