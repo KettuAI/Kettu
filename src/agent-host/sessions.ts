@@ -265,6 +265,8 @@ import {
   hasTrailingRetryableNotice,
   isSkillCommand,
   retryableTurn,
+  samePendingInterSessionTasks,
+  toPendingInterSessionTasks,
   trailingRetryableNotice,
   trailingSameErrorNotice,
   stripLegacyBotContext,
@@ -286,6 +288,7 @@ import {
   type PatchBatch,
   type PluginAttached,
   type PendingElicitation,
+  type PendingInterSessionTask,
   type PendingQuestion,
   type PendingSessionProvider,
   type PermissionOption,
@@ -11979,6 +11982,7 @@ export class SessionManager {
   }
 
   private closedView(record: SessionRecord): SessionView {
+    const pendingInterSession = this.pendingInterSessionTasksFor(record.pendingInterSession)
     return {
       id: record.id,
       agentId: record.agentId,
@@ -12011,6 +12015,7 @@ export class SessionManager {
       queue: record.queue ?? [],
       // A queue from before a close or a restart waits until the user resumes it.
       queuePaused: (record.queue?.length ?? 0) > 0,
+      ...(pendingInterSession.length > 0 ? { pendingInterSession } : {}),
       ...(record.rewound ? { rewound: { turns: record.rewound.turns } } : {}),
       ...(record.noRewind ? { noRewind: true } : {}),
       ...(record.interrupted ? { interrupted: { ...record.interrupted } } : {}),
@@ -31471,6 +31476,7 @@ export class SessionManager {
     if (nextPending.length !== target.pendingInterSession.length) {
       dropped += target.pendingInterSession.length - nextPending.length
       target.pendingInterSession = nextPending
+      this.syncPendingInterSessionView(target)
       if (nextPending.length === 0 && target.interSessionTimer) {
         clearTimeout(target.interSessionTimer)
         target.interSessionTimer = null
@@ -32151,6 +32157,26 @@ export class SessionManager {
     return [...(this.records.get(sessionId)?.pendingInterSession ?? [])]
   }
 
+  /** Projects queued inter-session items into read-only task previews for SessionView. */
+  private pendingInterSessionTasksFor(
+    items: readonly QueuedPrompt[] | undefined,
+  ): PendingInterSessionTask[] {
+    if (!items || items.length === 0) return []
+    return toPendingInterSessionTasks(items, (sessionId) => {
+      const live = this.live.get(sessionId)
+      const record = live?.record ?? this.records.get(sessionId)
+      if (!record) return null
+      return sanitizedTitle(live?.thread.session.title ?? record.title)
+    })
+  }
+
+  /** Emits a live `session.update` patch whenever the read-only pending task list changes. */
+  private syncPendingInterSessionView(live: Live): void {
+    const next = this.pendingInterSessionTasksFor(live.pendingInterSession)
+    if (samePendingInterSessionTasks(live.thread.session.pendingInterSession, next)) return
+    this.update(live, { pendingInterSession: next })
+  }
+
   /**
    * Whether a stored user entry belongs to an inter-session follow-up or completion report rather
    * than a human prompt or a child session's initial task prompt.
@@ -32233,6 +32259,7 @@ export class SessionManager {
     live.pendingInterSession = front
       ? [item, ...live.pendingInterSession]
       : [...live.pendingInterSession, item]
+    this.syncPendingInterSessionView(live)
     this.persist(live)
     this.touch(live.id)
   }
@@ -32297,6 +32324,7 @@ export class SessionManager {
     if (bot && plan === null) {
       // The agent or its modes changed since the Bot sent it: nothing can hold it to its level.
       live.pendingInterSession = live.pendingInterSession.filter((item) => !batchIds.has(item.id))
+      this.syncPendingInterSessionView(live)
       this.persist(live)
       this.deps.diagnostics.log(
         'warn',
@@ -32305,6 +32333,7 @@ export class SessionManager {
       return this.drainInterSessionSync(live)
     }
     live.pendingInterSession = live.pendingInterSession.filter((item) => !batchIds.has(item.id))
+    this.syncPendingInterSessionView(live)
     if (plan && plan.mode !== null) {
       this.persist(live)
       void this.startBotTurn(live, batch[0]!, plan)
@@ -32355,6 +32384,7 @@ export class SessionManager {
     if (botContext) this.dirtyBotContextSessions.delete(live.id)
     const batchIds = new Set(batch.map((item) => item.id))
     live.pendingInterSession = live.pendingInterSession.filter((item) => !batchIds.has(item.id))
+    this.syncPendingInterSessionView(live)
     const now = this.now()
     let lastEntryId: string | null = null
     for (const item of batch) {
@@ -33002,7 +33032,10 @@ export class SessionManager {
       clearTimeout(live.interSessionTimer)
       live.interSessionTimer = null
     }
-    if (interCount > 0) live.pendingInterSession = []
+    if (interCount > 0) {
+      live.pendingInterSession = []
+      this.syncPendingInterSessionView(live)
+    }
     if (queueCount > 0 || live.thread.session.queuePaused) {
       this.update(live, { queue: [], queuePaused: false })
     }

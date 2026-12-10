@@ -1142,6 +1142,23 @@
     "below_other": "下面还有 {{count}} 条",
     "commentsTag_other": "{{count}} 条评论"
   },
+  "interSessionQueue": {
+    "label": "等待执行的任务：{{count}} 项",
+    "header": "等待执行 ({{count}})",
+    "headerRunningNote": "当前任务完成后按顺序自动执行",
+    "headerIdleNote": "来自其他会话的按顺序排队任务",
+    "runningNow": "正在执行",
+    "runningFallback": "当前任务执行中",
+    "next": "下一项",
+    "queued": "排队中",
+    "fromSource": "来自 {{source}}",
+    "emptySummary": "未命名任务",
+    "details": "查看",
+    "showAll": "查看全部",
+    "hide": "收起",
+    "above_other": "上面还有 {{count}} 项",
+    "below_other": "下面还有 {{count}} 项"
+  },
   "agentStart": {
     "installing": "正在安装 {{agent}}…",
     "installingSdk": "正在安装 Claude Agent SDK…",
