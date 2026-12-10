@@ -33,7 +33,9 @@ import {
   primarySidebarId,
   resolveOpenSidebarIds,
 } from '@shared/sidebar-collapsed'
+import { prioritizeDraftRows } from '@shared/sidebar-drafts'
 import type { TaskSummary } from '@shared/workflow'
+import { draftedIds as getDraftedIds } from '@renderer/features/session/composer/drafts'
 import { errorMessage, host } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { i18n } from '@renderer/lib/i18n'
@@ -1749,6 +1751,8 @@ export interface SidebarView {
   away?: readonly string[]
   /** How each host's non-pinned projects and No project group are ordered. */
   projectSort?: ProjectSortMode
+  /** Session IDs holding unsent composer drafts; defaults to live `draftedIds()` when omitted. */
+  draftedIds?: ReadonlySet<string>
 }
 
 export {
@@ -1849,6 +1853,7 @@ export function visibleOrder(
   projectGroups: Readonly<Record<string, ProjectGroup[]>> = {},
 ): string[] {
   const hosts = view.hosts ?? [null]
+  const activeDraftedIds = view.draftedIds ?? getDraftedIds()
   const visibleProjects = activeProjects(projects)
   const isArchivedPath = (path: string) => {
     const owner = findProjectForPath(projects, path)
@@ -1895,22 +1900,34 @@ export function visibleOrder(
         tasks,
       })
     },
-    projectRows: (project) =>
-      sortedSidebarRows(
-        projectSessionTree(byId, project, projects),
-        listedTasks(tasks, projectFolders(project)),
-        projectSessionSort(project),
-        project.sessionOrder,
-        'top',
-      ),
-    noProjectRows: (hostId) =>
-      sortedSidebarRows(
-        sessionTree(byId, null, hostId),
-        [],
-        noProjectSessionSort(noProjects, hostId),
-        noProjectSessionOrder(noProjects, hostId),
-        'top',
-      ),
+    projectRows: (project) => {
+      const sortMode = projectSessionSort(project)
+      return prioritizeDraftRows(
+        sortedSidebarRows(
+          projectSessionTree(byId, project, projects),
+          listedTasks(tasks, projectFolders(project)),
+          sortMode,
+          project.sessionOrder,
+          'top',
+        ),
+        activeDraftedIds,
+        { sortMode },
+      )
+    },
+    noProjectRows: (hostId) => {
+      const sortMode = noProjectSessionSort(noProjects, hostId)
+      return prioritizeDraftRows(
+        sortedSidebarRows(
+          sessionTree(byId, null, hostId),
+          [],
+          sortMode,
+          noProjectSessionOrder(noProjects, hostId),
+          'top',
+        ),
+        activeDraftedIds,
+        { sortMode },
+      )
+    },
     isTaskExpanded: (row) => taskExpanded(view, row.id, byId, row.origin?.summary.id),
     hostOfPath,
     keys: {

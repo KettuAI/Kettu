@@ -491,7 +491,9 @@
     "swarmUntitled": "Untitled Swarm",
     "swarmTooltip": "{{title}} · {{active}}/{{total}} active · {{posts}} posts",
     "botBadgeFallback": "Bot",
-    "botWorkTooltip": "Run by {{bot}}"
+    "botWorkTooltip": "Run by {{bot}}",
+    "draft": "Draft",
+    "draftTooltip": "Unsent draft"
   },
   "export": {
     "menu": "Export conversation…",
@@ -611,6 +613,8 @@
     "starting_other": "{{count}} sessions starting",
     "unread_one": "{{count}} unread session",
     "unread_other": "{{count}} unread sessions",
+    "draft_one": "{{count}} session with an unsent draft",
+    "draft_other": "{{count}} sessions with unsent drafts",
     "short": {
       "waiting_one": "{{count}} waiting for you",
       "waiting_other": "{{count}} waiting for you",
@@ -623,7 +627,9 @@
       "starting_one": "{{count}} starting",
       "starting_other": "{{count}} starting",
       "unread_one": "{{count}} unread",
-      "unread_other": "{{count}} unread"
+      "unread_other": "{{count}} unread",
+      "draft_one": "{{count}} draft",
+      "draft_other": "{{count}} drafts"
     },
     "separator": " · "
   },

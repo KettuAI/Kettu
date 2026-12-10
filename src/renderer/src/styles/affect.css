@@ -1046,7 +1046,7 @@
   }
   /* 悬停普通行出现工具按钮时，行尾远端主机轻胶囊与低调 Bot 徽标直接隐去，避免被 50px 渐变遮罩截出残缺左半截。 */
   .ui-as-chat-row[data-has-tools]:is(:hover, :has(:focus-visible), [data-menu])
-    :is(.kettu-host-pill, .kettu-bot-tag, .kettu-project-pin-mark) {
+    :is(.kettu-host-pill, .kettu-bot-tag, .kettu-draft-tag, .kettu-project-pin-mark) {
     opacity: 0;
     transition: none;
   }
@@ -1073,6 +1073,7 @@
   .ui-as-chat-folder__arrow,
   .kettu-host-pill,
   .kettu-bot-tag,
+  .kettu-draft-tag,
   .kettu-bot-section-running,
   .kettu-bot-size-tool,
   .kettu-projects-sort,
@@ -1101,6 +1102,7 @@
     .ui-as-chat-folder__arrow,
     .kettu-host-pill,
     .kettu-bot-tag,
+    .kettu-draft-tag,
     .kettu-bot-section-running,
     .kettu-bot-size-tool,
     .kettu-projects-sort,

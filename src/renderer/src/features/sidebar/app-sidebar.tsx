@@ -25,6 +25,7 @@ import {
 } from '@shared/project-sort'
 import { collectFinishedArchivableIds } from '@shared/session-auto-archive'
 import { isProjectPinned, reorderSectionRowIds } from '@shared/session-pin'
+import { countDraftedRows, draftedIdsKeyForRows, prioritizeDraftRows } from '@shared/sidebar-drafts'
 import { archiveSession, newSession, unarchiveSession } from '@renderer/app/actions'
 import { retryHostState } from '@renderer/app/bootstrap'
 import {
@@ -132,6 +133,7 @@ import { dismissSignIn } from '@renderer/stores/sign-in-notice'
 import { StarCard } from '@renderer/features/github-star/star-prompts'
 import { IdleBotsCard } from '@renderer/features/bots/idle-bots-card'
 import { useIdleBots } from '@renderer/features/bots/use-idle-bots'
+import { useDraftedSelector } from '@renderer/features/session/composer/drafts'
 import { projectNameHints } from '@renderer/features/session/project-names'
 import { ActivityView } from './activity-view'
 import { AddProjectButton } from './add-project'
@@ -171,6 +173,8 @@ import { RowEnd, SessionIndicator } from './session-indicator'
 import { SessionRow } from './session-row'
 import { SortableGroup, SortableList } from './sortable-list'
 import { TaskRow } from './task-row'
+
+const EMPTY_DRAFTED_IDS: ReadonlySet<string> = new Set()
 
 /**
  * The sidebar's list under its menu, in App Shell's look: Pinned, then No project and the projects
@@ -1138,9 +1142,18 @@ function ProjectGroup({
     ),
   )
   const tasks = useTasksStore(useShallow((s) => (project ? listedTasks(s.summaries, folders) : [])))
-  const rows = useMemo(
+  const baseRows = useMemo(
     () => sortedSidebarRows(tree, tasks, sortMode, customOrder, 'top'),
     [tree, tasks, sortMode, customOrder],
+  )
+  const projectDraftKey = useDraftedSelector((ids) => draftedIdsKeyForRows(baseRows, ids), '')
+  const projectDraftedIds = useMemo(
+    () => (projectDraftKey ? new Set(projectDraftKey.split('\0')) : EMPTY_DRAFTED_IDS),
+    [projectDraftKey],
+  )
+  const rows = useMemo(
+    () => prioritizeDraftRows(baseRows, projectDraftedIds, { sortMode }),
+    [baseRows, projectDraftedIds, sortMode],
   )
   const hasBotWork = useMemo(() => tree.some((node) => node.summary.origin === 'bot_work'), [tree])
   const activeBotWorkIds = useBotsStore(
@@ -1270,9 +1283,19 @@ function ProjectGroup({
       }),
     [collapsedPartition.hiddenNodes, collapsedPartition.hiddenTasks, open, away],
   )
-  const folderLabel = folderSummary ? folderStatusText(t, folderSummary.counts) : undefined
+  const hiddenDraftCount = useMemo(
+    () => (open ? 0 : countDraftedRows(collapsedPartition.hidden, projectDraftedIds)),
+    [open, collapsedPartition.hidden, projectDraftedIds],
+  )
+  const hasHiddenDraft = hiddenDraftCount > 0
+  const folderLabel = useMemo(() => {
+    const statusText = folderSummary ? folderStatusText(t, folderSummary.counts) : null
+    if (!hasHiddenDraft) return statusText ?? undefined
+    if (!statusText) return t('folderStatus.draft', { count: hiddenDraftCount })
+    return `${statusText}${t('folderStatus.separator')}${t('folderStatus.short.draft', { count: hiddenDraftCount })}`
+  }, [folderSummary, hasHiddenDraft, hiddenDraftCount, t])
   if (!project && tree.length === 0) return null
-  const keepRow = (row: SidebarRow) => rowInSight(row, shownId)
+  const keepRow = (row: SidebarRow) => rowInSight(row, shownId, projectDraftedIds)
   const limited = limitRows(rows, allShown, keepRow)
   const collapsible = allShown ? limitRows(rows, false, keepRow).hidden > 0 : limited.hidden > 0
   const shownRows = open ? limited.rows : collapsedPartition.surfaced
@@ -1282,6 +1305,7 @@ function ProjectGroup({
   const newLabel = project ? t('project.newSessionIn', { name }) : t('project.newSessionNoProject')
   const canStart = !project?.missing && !away
   const hasEndContent =
+    hasHiddenDraft ||
     Boolean(remoteHostPill) ||
     (multiRepo && Boolean(project)) ||
     Boolean(folderSummary && hasSessionIndicator(folderSummary.row, null))
@@ -1335,6 +1359,14 @@ function ProjectGroup({
         <Glyph icon={ArrowRight01Icon} size={13} />
       </span>
       <RowEnd empty={!hasEndContent}>
+        {hasHiddenDraft && (
+          <span
+            data-folder-draft-cue=""
+            className="shrink-0 text-caption leading-none text-(--faint)"
+          >
+            {t('row.draft')}
+          </span>
+        )}
         {remoteHostPill && <RemoteHostPill host={remoteHostPill} />}
         {multiRepo && project && <ProjectRepoSummaryBadge project={project} />}
         {folderSummary && (
@@ -1342,7 +1374,9 @@ function ProjectGroup({
             status={folderSummary.row}
             expiring={null}
             label={folderLabel}
-            collapseEmpty={Boolean(remoteHostPill) || (multiRepo && Boolean(project))}
+            collapseEmpty={
+              hasHiddenDraft || Boolean(remoteHostPill) || (multiRepo && Boolean(project))
+            }
           />
         )}
       </RowEnd>

@@ -466,7 +466,9 @@
     "swarmUntitled": "未命名 Swarm",
     "swarmTooltip": "{{title}} · {{active}}/{{total}} 活跃 · {{posts}} 条留言",
     "botBadgeFallback": "Bot",
-    "botWorkTooltip": "由 {{bot}} 执行"
+    "botWorkTooltip": "由 {{bot}} 执行",
+    "draft": "草稿",
+    "draftTooltip": "有未发送的草稿"
   },
   "export": {
     "menu": "导出对话…",
@@ -571,13 +573,15 @@
     "interrupted_other": "{{count}} 个会话已中断",
     "starting_other": "{{count}} 个会话正在启动",
     "unread_other": "{{count}} 个会话有未读回复",
+    "draft_other": "{{count}} 个会话有未发送草稿",
     "short": {
       "waiting_other": "{{count}} 个等待确认",
       "failed_other": "{{count}} 个出错",
       "running_other": "{{count}} 个运行中",
       "interrupted_other": "{{count}} 个已中断",
       "starting_other": "{{count}} 个正在启动",
-      "unread_other": "{{count}} 个未读"
+      "unread_other": "{{count}} 个未读",
+      "draft_other": "{{count}} 个草稿"
     },
     "separator": " · "
   },

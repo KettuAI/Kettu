@@ -100,6 +100,11 @@ export interface SidebarRevealInput {
    * while still expanding collapsed outer containers and ancestor parent/task rows.
    */
   preserveCollapsedFolder?: boolean
+  /**
+   * Session IDs holding unsent composer drafts: drafted rows stay visible past `rowsShown` and
+   * sort below project-pinned rows in non-`custom` modes.
+   */
+  draftedIds?: ReadonlySet<string>
   rowsShown?: number
   fallbackTitle?: string
   locale?: string
@@ -463,18 +468,68 @@ function sessionBelongsToProject(
   )
 }
 
+function collectDraftedRootIds(
+  sessionsById: Readonly<Record<string, SessionSummary>>,
+  draftedIds: ReadonlySet<string> | undefined,
+): Set<string> {
+  const roots = new Set<string>()
+  if (!draftedIds || draftedIds.size === 0) return roots
+  for (const id of draftedIds) {
+    const start = sessionsById[id]
+    if (!start || start.archivedAt != null || start.origin === 'subagent') continue
+    if (isSessionArchived(sessionsById, id)) continue
+    const seen = new Set<string>([start.id])
+    let root = start
+    while (root.parentId && sessionsById[root.parentId]) {
+      const parent = sessionsById[root.parentId]!
+      if (seen.has(parent.id)) break
+      seen.add(parent.id)
+      root = parent
+    }
+    if (root.archivedAt == null && root.origin !== 'subagent') roots.add(root.id)
+  }
+  return roots
+}
+
+function prioritizeDraftSortableRows(
+  rows: SortableSidebarRow[],
+  draftedRowIds: ReadonlySet<string>,
+  sortMode: Project['sessionSort'] | undefined,
+): SortableSidebarRow[] {
+  if (sortMode === 'custom' || draftedRowIds.size === 0 || rows.length < 2) return rows
+  const pinned: SortableSidebarRow[] = []
+  const drafted: SortableSidebarRow[] = []
+  const rest: SortableSidebarRow[] = []
+  for (const row of rows) {
+    if (row.projectPinned) pinned.push(row)
+    else if (draftedRowIds.has(row.id)) drafted.push(row)
+    else rest.push(row)
+  }
+  return drafted.length === 0 ? rows : [...pinned, ...drafted, ...rest]
+}
+
 function isTopRowTruncatedInProject(params: {
   topRowId: string
   project: Project
   allProjects: readonly Project[]
   sessionsById: Readonly<Record<string, SessionSummary>>
   tasks: Readonly<Record<string, TaskSummary>>
+  draftedIds?: ReadonlySet<string>
   rowsShown: number
   fallbackTitle: string
   locale?: string
 }): boolean {
-  const { topRowId, project, allProjects, sessionsById, tasks, rowsShown, fallbackTitle, locale } =
-    params
+  const {
+    topRowId,
+    project,
+    allProjects,
+    sessionsById,
+    tasks,
+    draftedIds,
+    rowsShown,
+    fallbackTitle,
+    locale,
+  } = params
   const roots = new Map<string, SessionSummary>()
   for (const summary of Object.values(sessionsById)) {
     if (summary.archivedAt != null) continue
@@ -495,9 +550,13 @@ function isTopRowTruncatedInProject(params: {
     taken.add(origin.id)
   }
 
+  const draftedRoots = collectDraftedRootIds(sessionsById, draftedIds)
+  const draftedRowIds = new Set<string>()
+
   const rows: SortableSidebarRow[] = []
   for (const summary of roots.values()) {
     if (taken.has(summary.id)) continue
+    if (draftedRoots.has(summary.id)) draftedRowIds.add(summary.id)
     rows.push({
       id: summary.id,
       projectPinned: isProjectPinned(summary),
@@ -509,6 +568,14 @@ function isTopRowTruncatedInProject(params: {
   }
   for (const task of groupTasks) {
     const origin = origins.get(task.id)
+    if (
+      (origin !== undefined && draftedRoots.has(origin.id)) ||
+      (draftedIds !== undefined &&
+        draftedIds.size > 0 &&
+        allTaskStepSessionIds(task).some((id) => draftedIds.has(id)))
+    ) {
+      draftedRowIds.add(task.id)
+    }
     rows.push({
       id: task.id,
       projectPinned: false,
@@ -519,16 +586,12 @@ function isTopRowTruncatedInProject(params: {
     })
   }
 
-  if (rows.length <= rowsShown) return false
-  rows.sort(
-    compareSortableSidebarRows(
-      project.sessionSort ?? 'activity',
-      project.sessionOrder,
-      'top',
-      locale,
-    ),
-  )
-  const index = rows.findIndex((row) => row.id === topRowId)
+  // Rows holding unsent drafts stay in sight past `rowsShown` via `rowInSight`.
+  if (draftedRowIds.has(topRowId) || rows.length <= rowsShown) return false
+  const sortMode = project.sessionSort ?? 'activity'
+  rows.sort(compareSortableSidebarRows(sortMode, project.sessionOrder, 'top', locale))
+  const ordered = prioritizeDraftSortableRows(rows, draftedRowIds, sortMode)
+  const index = ordered.findIndex((row) => row.id === topRowId)
   return index >= rowsShown
 }
 
@@ -537,6 +600,7 @@ function isTopRowTruncatedInNoProject(params: {
   hostId: string | null
   sessionsById: Readonly<Record<string, SessionSummary>>
   noProject: NoProject | undefined
+  draftedIds?: ReadonlySet<string>
   rowsShown: number
   fallbackTitle: string
   locale?: string
@@ -547,11 +611,14 @@ function isTopRowTruncatedInNoProject(params: {
     hostId,
     sessionsById,
     noProject,
+    draftedIds,
     rowsShown,
     fallbackTitle,
     locale,
     hostOfPath,
   } = params
+  const draftedRoots = collectDraftedRootIds(sessionsById, draftedIds)
+  const draftedRowIds = new Set<string>()
   const rows: SortableSidebarRow[] = []
   for (const summary of Object.values(sessionsById)) {
     if (summary.archivedAt != null) continue
@@ -559,6 +626,7 @@ function isTopRowTruncatedInNoProject(params: {
     if (hostOfPath(summary.projectPath) !== hostId) continue
     if (summary.parentId && sessionsById[summary.parentId]) continue
     if (summary.origin === 'subagent' || isGloballyPinned(summary)) continue
+    if (draftedRoots.has(summary.id)) draftedRowIds.add(summary.id)
     rows.push({
       id: summary.id,
       projectPinned: isProjectPinned(summary),
@@ -569,16 +637,11 @@ function isTopRowTruncatedInNoProject(params: {
     })
   }
 
-  if (rows.length <= rowsShown) return false
-  rows.sort(
-    compareSortableSidebarRows(
-      noProject?.sessionSort ?? 'activity',
-      noProject?.sessionOrder,
-      'top',
-      locale,
-    ),
-  )
-  const index = rows.findIndex((row) => row.id === topRowId)
+  if (draftedRowIds.has(topRowId) || rows.length <= rowsShown) return false
+  const sortMode = noProject?.sessionSort ?? 'activity'
+  rows.sort(compareSortableSidebarRows(sortMode, noProject?.sessionOrder, 'top', locale))
+  const ordered = prioritizeDraftSortableRows(rows, draftedRowIds, sortMode)
+  const index = ordered.findIndex((row) => row.id === topRowId)
   return index >= rowsShown
 }
 
@@ -674,6 +737,7 @@ export function computeSessionRevealPlan(input: SidebarRevealInput): SidebarReve
             allProjects: input.projects,
             sessionsById: input.sessionsById,
             tasks,
+            draftedIds: input.draftedIds,
             rowsShown,
             fallbackTitle,
             locale: input.locale,
@@ -711,6 +775,7 @@ export function computeSessionRevealPlan(input: SidebarRevealInput): SidebarReve
           hostId: resolved.hostId,
           sessionsById: input.sessionsById,
           noProject,
+          draftedIds: input.draftedIds,
           rowsShown,
           fallbackTitle,
           locale: input.locale,
@@ -735,6 +800,7 @@ export function computeSessionRevealPlan(input: SidebarRevealInput): SidebarReve
           allProjects: input.projects,
           sessionsById: input.sessionsById,
           tasks,
+          draftedIds: input.draftedIds,
           rowsShown,
           fallbackTitle,
           locale: input.locale,
