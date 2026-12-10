@@ -214,7 +214,7 @@ function BotChangeCard({
         diff(
           agentLabel(before),
           <>
-            <AgentMark agent={after.agentId} size={14} dot={null} hostId={hostId} />
+            <AgentMark agent={after.agentId} size={14} hostId={hostId} />
             {agentLabel(after)}
           </>,
         ),
@@ -363,7 +363,7 @@ function BotChangeCard({
               <dl className="kbh-facts">
                 <dt>{t('bots:changeCard.fieldAgentShort')}</dt>
                 <dd>
-                  <AgentMark agent={entry.bot.agentId} size={14} dot={null} hostId={hostId} />
+                  <AgentMark agent={entry.bot.agentId} size={14} hostId={hostId} />
                   {agentLabel(entry.bot)}
                 </dd>
                 <dt>{t('bots:changeCard.fieldResources')}</dt>

@@ -358,6 +358,7 @@
   min-width: 0;
   border-radius: 12px;
   background: var(--usage-well);
+  --agent-dot-ring: var(--usage-well);
 }
 .k-u-card__head {
   display: flex;
@@ -987,6 +988,8 @@
   align-items: center;
   gap: 6px;
   min-width: 0;
+  margin: -2px 0;
+  padding: 2px 0;
   overflow: hidden;
   white-space: nowrap;
 }
@@ -996,7 +999,7 @@
 .k-u-resets__who--stacked > :first-child {
   margin-top: 2px;
 }
-.k-u-resets__who > span {
+.k-u-resets__who > span:not([data-agent-mark]) {
   overflow: hidden;
   text-overflow: ellipsis;
 }

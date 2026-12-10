@@ -15,6 +15,7 @@ import {
   WifiDisconnected01Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Button } from '@renderer/components/ui/button'
 import { toast } from '@renderer/components/ui/toast'
 import { HostIcon } from '@renderer/features/settings/remote-parts'
@@ -121,9 +122,12 @@ export const BotDispatchEntry = memo(function BotDispatchEntry({
             )}
             <span className="font-medium text-primary">{entry.projectName}</span>
             <span>·</span>
-            <span>
-              {agentName(entry.agentId, entry.targetHostId)}
-              {entry.model ? ` · ${entry.model}` : ''}
+            <span className="inline-flex items-center gap-1">
+              <AgentMark agent={entry.agentId} size={12} hostId={entry.targetHostId} />
+              <span>
+                {agentName(entry.agentId, entry.targetHostId)}
+                {entry.model ? ` · ${entry.model}` : ''}
+              </span>
             </span>
             {entry.branch && (
               <>

@@ -682,6 +682,7 @@
   place-items: center;
   width: 16px;
   height: 16px;
+  --agent-dot-ring: var(--bg-sidebar);
 }
 /* Kettu's running turn: nine dots in the fox orange (features/session/turn-dots.tsx). */
 .ui-as-app [data-turn-dots] {
@@ -1924,6 +1925,9 @@ li[data-row-exit='dust'] > * {
    the popover opens against the row, where the account menu opens. */
 .kettu-plan-ring {
   display: contents;
+}
+.kettu-plan-ring__button {
+  --agent-dot-ring: var(--bg-sidebar);
 }
 .kettu-plan-ring__button[aria-expanded='true'] {
   background: var(--bg-selected);
@@ -11438,7 +11442,10 @@ button.kettu-ctx__part-row:focus-visible {
   width: 16px;
   height: 16px;
 }
-/* 允许带多账号色点的 AgentMark 完整露出，避免被默认 overflow: hidden 裁切。 */
+/* Keep multi-account AgentDot overlays visible and ringed in the picker trigger surface. */
+.kettu-model-picker .ui-mdpc__trigger {
+  --agent-dot-ring: var(--ui-mdpc-card);
+}
 .kettu-model-picker .ui-mdpc__trigger .ui-mdpc__glyph {
   overflow: visible;
 }

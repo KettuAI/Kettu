@@ -191,6 +191,7 @@ export const RemoteDelegationEntry = memo(function RemoteDelegationEntry({
             !isCompleted && !isStopped && 'text-danger',
           )}
         />
+        <AgentMark agent={entry.targetAgentId} size={13} hostId={entry.targetHostId} />
         <span className="shrink-0 font-medium text-foreground">{headline}</span>
         {entry.targetProjectName && (
           <span className="shrink-0 text-xs text-muted-foreground">

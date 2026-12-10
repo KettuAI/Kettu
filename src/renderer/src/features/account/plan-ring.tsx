@@ -6,6 +6,8 @@ import { useTranslation } from 'react-i18next'
 import type { ProviderBalance } from '@shared/agent-host'
 import type { AgentId } from '@shared/thread'
 import { Icon, Popover } from '@renderer/components/affect/app-shell'
+import { AgentColorDot, AgentDotWrap } from '@renderer/components/agents/agent-mark'
+import { useAgentDot } from '@renderer/components/agents/use-agent-dot'
 import { LimitViewSwitch } from '@renderer/components/plan-limit-view'
 import { PlanRings } from '@renderer/components/plan-rings'
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '@renderer/components/ui/hover-card'
@@ -260,6 +262,7 @@ export function PlanRing() {
     }
   }, [expiredKey, keptKey, cardRefreshable])
 
+  const cardDot = useAgentDot(card?.agentId ?? null, card?.hostId ?? null)
   const windows = card?.windows ?? []
   const balance = card && windows.length === 0 ? balanceTotal(card.balances) : null
   const shown = card !== null && (windows.length > 0 || balance !== null)
@@ -334,19 +337,24 @@ export function PlanRing() {
           }
         >
           {balance ? (
-            <span className="tabular text-small text-secondary">{balanceText(balance, units)}</span>
+            <span className="inline-flex items-center gap-1 tabular text-small text-secondary">
+              {cardDot && <AgentColorDot color={cardDot} size={5} />}
+              <span>{balanceText(balance, units)}</span>
+            </span>
           ) : (
-            <PlanRings
-              rings={[...windows].reverse().map((w) => ({
-                id: w.id,
-                percent: shownPercent(w.percent, view),
-                level: w.level,
-              }))}
-              size={20}
-              {...ringSizes(windows.length)}
-              track="neutral"
-              className="size-5"
-            />
+            <AgentDotWrap color={cardDot} size={20}>
+              <PlanRings
+                rings={[...windows].reverse().map((w) => ({
+                  id: w.id,
+                  percent: shownPercent(w.percent, view),
+                  level: w.level,
+                }))}
+                size={20}
+                {...ringSizes(windows.length)}
+                track="neutral"
+                className="size-5"
+              />
+            </AgentDotWrap>
           )}
         </HoverCardTrigger>
         <HoverCardContent

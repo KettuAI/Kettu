@@ -1,13 +1,14 @@
 // What the menu bar panel draws, worked out from what it reads: the switches' states, the pages in
 // the sidebar's order, the Routines mark, and one cell per account's plan limits.
 
+import { resolveTrayAgentDot } from '@shared/agent-color'
 import type { AgentStatus } from '@shared/agent-host'
 import { harnessOf } from '@shared/agents'
 import type { IslandState } from '@shared/island'
 import { relaySummary, type RemoteStatus } from '@shared/remote/status'
 import { isActiveRun, type RoutineRun, type RoutineView } from '@shared/routines'
 import { limitReaders } from '@shared/session-groups'
-import type { AgentColor, SidebarPage } from '@shared/settings'
+import type { AddedAgent, AgentColor, SidebarPage } from '@shared/settings'
 import type { AgentId } from '@shared/thread'
 import {
   TRAY_LIMITS_STALE_MS,
@@ -180,6 +181,7 @@ export function limitsView(
   local: readonly AgentStatus[],
   others: readonly TrayHostAgents[],
   now: number,
+  addedAgents?: readonly AddedAgent[],
 ): LimitsView {
   const agents = shownAgents(local)
   const readings = newestReadings([{ hostId: null, agents }, ...others])
@@ -193,7 +195,7 @@ export function limitsView(
     cells.push({
       key: card.key,
       agentId: card.agentId,
-      dot: byId.get(card.agentId)?.color ?? null,
+      dot: resolveTrayAgentDot(card.agentId, byId, addedAgents),
       name: card.name,
       plan: card.plan,
       rings: card.rings,
@@ -421,6 +423,7 @@ export function buildTrayUsageView(
   todayHoursSummary: UsageSummary | null,
   agents: readonly AgentStatus[],
   now: number,
+  addedAgents?: readonly AddedAgent[],
 ): TrayUsageView {
   const bounds = trayUsageBounds(now)
   const activeSummary = range === 'today' ? todayHoursSummary : weekSummary
@@ -470,7 +473,7 @@ export function buildTrayUsageView(
     return {
       agentId: id,
       name: agentDisplayName(id, byId),
-      dot: byId.get(id)?.color ?? null,
+      dot: resolveTrayAgentDot(id, byId, addedAgents),
       color: agentColor(id, order),
       tokens: row.total,
       cost: fig.priced ? row.value : null,

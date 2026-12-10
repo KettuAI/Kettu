@@ -1070,6 +1070,7 @@
   border-radius: 7px;
   background: color-mix(in srgb, var(--bg-hover) 50%, transparent);
   color: var(--text-tertiary);
+  --agent-dot-ring: var(--shell-card);
 }
 
 /* Muted 50% tile wash so leading marks stay soft while keeping the foreground SVG crisp. */

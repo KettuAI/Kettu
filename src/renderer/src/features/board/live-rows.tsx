@@ -81,9 +81,7 @@ export function AgentLive({
             onClick={open}
           />
         }
-        icon={
-          <AgentMark agent={child.agentId} hostId={hostOfSession(child)} size={14} dot={null} />
-        }
+        icon={<AgentMark agent={child.agentId} hostId={hostOfSession(child)} size={14} />}
         iconTone={waiting ? 'reject' : 'info'}
         badgeDot={waiting}
         title={title}

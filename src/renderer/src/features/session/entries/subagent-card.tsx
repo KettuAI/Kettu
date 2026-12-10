@@ -3,6 +3,8 @@ import { AlertCircleIcon, ArrowRight01Icon, Tick02Icon } from '@hugeicons/core-f
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import type { SessionSummary } from '@shared/agent-host'
+import { AgentDotWrap } from '@renderer/components/agents/agent-mark'
+import { useAgentDot } from '@renderer/components/agents/use-agent-dot'
 import { Button } from '@renderer/components/ui/button'
 import {
   ContextMenu,
@@ -17,7 +19,7 @@ import { useRenaming } from '@renderer/features/sidebar/use-renaming'
 import { duration } from '@renderer/lib/format'
 import { isMac } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
-import { sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
+import { hostOfSession, sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import { openSession } from '@renderer/stores/view'
 import { useRevealRequest, useRevealScroll } from '../reveal-subagent'
 import { SUBAGENT_ICON } from '../subagent/icon'
@@ -56,6 +58,7 @@ function SubagentBlock({
   className?: string
 }) {
   const { t } = useTranslation('session')
+  const childDot = useAgentDot(child?.agentId ?? null, child ? hostOfSession(child) : null)
   // Both: the ref is current at once for a reveal, and the state lets the observer follow the
   // root, a new element once the context menu wraps it.
   const rootRef = useRef<HTMLDivElement | null>(null)
@@ -113,12 +116,14 @@ function SubagentBlock({
         onClick={() => child && openSession(child.id, child.projectPath)}
         className="ks-subagent__head focus-visible:ring-inset"
       >
-        <HugeiconsIcon
-          icon={SUBAGENT_ICON}
-          strokeWidth={1.9}
-          aria-hidden
-          className="ks-subagent__icon size-4 shrink-0"
-        />
+        <AgentDotWrap color={childDot} size={16}>
+          <HugeiconsIcon
+            icon={SUBAGENT_ICON}
+            strokeWidth={1.9}
+            aria-hidden
+            className="ks-subagent__icon size-4 shrink-0"
+          />
+        </AgentDotWrap>
         <span className="ks-subagent__name">
           {child ? sessionTitle(child) : t('subagent.fallbackTitle')}
         </span>
