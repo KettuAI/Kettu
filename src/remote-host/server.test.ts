@@ -392,6 +392,27 @@ describe('a paired device', () => {
     await device.port.request('attachments.remove', { id: attached.id })
   })
 
+  it('allows paired devices to attach an outside host file without modifying projects', async () => {
+    const t = await setup({ withAgent: true })
+    const device = await t.connect()
+    await device.first
+    const outside = await tempFolder('kettu-remote-attach-file-')
+    const file = path.join(outside, 'reference.md')
+    await writeFile(file, '# Outside reference\n', 'utf8')
+    const attached = await device.port.request('attachments.add', {
+      source: { filePath: file },
+      thumb: null,
+    })
+    expect(attached).toMatchObject({
+      type: 'file',
+      name: 'reference.md',
+      mimeType: 'text/markdown',
+    })
+    expect(attached.uri).toMatch(/^file:\/\/.*\/reference\.md$/)
+    expect(await device.port.request('projects.list', undefined)).toEqual([])
+    await device.port.request('attachments.remove', { id: attached.id })
+  })
+
   it('allows paired devices to change project worktree setup commands by default', async () => {
     const t = await setup({ withAgent: true })
     const device = await t.connect()

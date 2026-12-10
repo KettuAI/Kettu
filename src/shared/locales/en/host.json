@@ -2083,7 +2083,10 @@
     "notText": "{{name}} is not UTF-8 text",
     "grantExpired": "Kettu can no longer read this file. Add it again.",
     "folderMissing": "Folder {{name}} does not exist.",
-    "notFolder": "{{name}} is not a folder."
+    "notFolder": "{{name}} is not a folder.",
+    "fileMissing": "File {{name}} does not exist.",
+    "isFolder": "{{name}} is a folder, not a file.",
+    "notFile": "{{name}} is not a regular file."
   },
   "light": {
     "noModel": "it no longer offers the model {{model}}",

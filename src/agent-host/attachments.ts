@@ -8,6 +8,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import {
   mkdir,
+  open,
   opendir,
   readdir,
   readFile,
@@ -92,6 +93,13 @@ export interface FolderResolveDeps {
   realpath?: (target: string) => Promise<string>
   stat?: (target: string) => Promise<{ isDirectory(): boolean; isFile?(): boolean; size: number }>
   opendir?: (target: string) => Promise<{ close(): Promise<void> }>
+}
+
+export interface FileResolveDeps {
+  realpath?: (target: string) => Promise<string>
+  stat?: (target: string) => Promise<{ isDirectory(): boolean; isFile(): boolean; size: number }>
+  open?: (target: string, flags: string) => Promise<{ close(): Promise<void> }>
+  readFile?: (target: string) => Promise<Buffer>
 }
 
 const HASH = /^[0-9a-f]{64}$/
@@ -501,10 +509,19 @@ export class Attachments {
   async addPath(added: string, kind: 'file' | 'folder', thumb: string | null): Promise<Attachment> {
     const name = path.basename(added) || added
     const resolved = await resolvePath(added, kind, name)
-    const base = { id: randomUUID(), name, path: added, thumb: null, addedAt: this.now() }
     let record: AttachmentRecord
     if (kind === 'folder') {
-      record = { ...base, type: 'folder', mimeType: null, size: null, hash: null }
+      record = {
+        id: randomUUID(),
+        name,
+        path: added,
+        thumb: null,
+        addedAt: this.now(),
+        type: 'folder',
+        mimeType: null,
+        size: null,
+        hash: null,
+      }
     } else {
       const extension = path.extname(name).toLowerCase()
       const named = OTHER_TYPES[extension] ?? null
@@ -513,27 +530,107 @@ export class Attachments {
         (named && MODEL_IMAGE_TYPES.includes(named) ? ATTACHMENT_BYTES : EMBED_BYTES)
           ? await readGranted(resolved.real, name)
           : null
-      const image = read && named && MODEL_IMAGE_TYPES.includes(named) ? modelImageType(read) : null
-      if (read && image) {
-        record = {
-          ...base,
-          type: 'image',
-          mimeType: image,
-          size: read.byteLength,
-          hash: await this.saveBytes(read, { type: 'image', name, mimeType: image }),
-          thumb,
-        }
-      } else {
-        // Found to be text or not when it was small enough to read; otherwise named by its extension.
-        const text = read !== null && read.byteLength <= EMBED_BYTES && textOf(read) !== null
-        const mimeType = read
-          ? text
-            ? (TEXT_TYPES[extension] ?? 'text/plain')
-            : (named ?? 'application/octet-stream')
-          : (TEXT_TYPES[extension] ?? named)
-        record = { ...base, type: 'file', mimeType, size: resolved.size, hash: null }
+      record = await this.buildFileRecord(added, name, extension, resolved.size, read, thumb)
+    }
+    this.records.set(record.id, record)
+    this.save()
+    return attachmentOf(record)
+  }
+
+  private async buildFileRecord(
+    filePath: string,
+    name: string,
+    extension: string,
+    size: number,
+    read: Buffer | null,
+    thumb: string | null,
+  ): Promise<AttachmentRecord> {
+    const base = { id: randomUUID(), name, path: filePath, thumb: null, addedAt: this.now() }
+    const named = OTHER_TYPES[extension] ?? null
+    const image = read && named && MODEL_IMAGE_TYPES.includes(named) ? modelImageType(read) : null
+    if (read && image) {
+      return {
+        ...base,
+        type: 'image',
+        mimeType: image,
+        size: read.byteLength,
+        hash: await this.saveBytes(read, { type: 'image', name, mimeType: image }),
+        thumb,
       }
     }
+    // Found to be text or not when it was small enough to read; otherwise named by its extension.
+    const text = read !== null && read.byteLength <= EMBED_BYTES && textOf(read) !== null
+    const mimeType = read
+      ? text
+        ? (TEXT_TYPES[extension] ?? 'text/plain')
+        : (named ?? 'application/octet-stream')
+      : (TEXT_TYPES[extension] ?? named)
+    return { ...base, type: 'file', mimeType, size, hash: null }
+  }
+
+  /**
+   * Attaches an existing readable regular file on this host directly without routing bytes through
+   * the controlling device. Enforces absolute path validation, canonicalization, regular-file
+   * checks, and readability, while reusing the existing image thumbnail pipeline for model images.
+   */
+  async addFile(
+    filePath: string,
+    platform: Platform,
+    thumb: string | null,
+    deps: FileResolveDeps = {},
+  ): Promise<Attachment> {
+    if (filePath.includes('\0') || !isAbsolutePath(filePath, platform)) {
+      throw invalidParams('filePath must be an absolute path')
+    }
+    const realpathFn = deps.realpath ?? realpath
+    const statFn = deps.stat ?? stat
+    const openFn = deps.open ?? open
+    const readFileFn = deps.readFile ?? readFile
+    const pathApi = platform === 'win32' ? path.win32 : path.posix
+    const fallbackName = pathApi.basename(filePath) || filePath
+
+    let canonical: string
+    try {
+      canonical = await canonicalizePath(filePath, platform, realpathFn)
+    } catch (error) {
+      throw fileAccessError(error, fallbackName)
+    }
+
+    const name = pathApi.basename(canonical) || canonical
+    let info: { isDirectory(): boolean; isFile(): boolean; size: number }
+    try {
+      info = await statFn(canonical)
+    } catch (error) {
+      throw fileAccessError(error, name)
+    }
+    if (info.isDirectory()) {
+      throw invalidParams(t('attachment.isFolder', { name }))
+    }
+    if (!info.isFile()) {
+      throw invalidParams(t('attachment.notFile', { name }))
+    }
+
+    try {
+      const handle = await openFn(canonical, 'r')
+      await handle.close()
+    } catch (error) {
+      throw fileAccessError(error, name)
+    }
+
+    const extension = pathApi.extname(name).toLowerCase()
+    const named = OTHER_TYPES[extension] ?? null
+    const shouldRead =
+      info.size <= (named && MODEL_IMAGE_TYPES.includes(named) ? ATTACHMENT_BYTES : EMBED_BYTES)
+    let read: Buffer | null = null
+    if (shouldRead) {
+      try {
+        read = await readFileFn(canonical)
+      } catch (error) {
+        throw fileAccessError(error, name)
+      }
+    }
+
+    const record = await this.buildFileRecord(canonical, name, extension, info.size, read, thumb)
     this.records.set(record.id, record)
     this.save()
     return attachmentOf(record)
@@ -801,6 +898,21 @@ export class Attachments {
   private save(): void {
     this.file.save({ version: 1, attachments: [...this.records.values()] })
   }
+}
+
+function fileAccessError(error: unknown, name: string): HostError {
+  if (error instanceof HostError) return error
+  const code = (error as NodeJS.ErrnoException | undefined)?.code
+  if (code === 'EACCES' || code === 'EPERM') {
+    return new HostError('restricted', t('session.attachmentDenied', { name }))
+  }
+  if (code === 'ENOENT' || code === 'ENOTDIR') {
+    return notFound(t('attachment.fileMissing', { name }))
+  }
+  if (code === 'EISDIR') {
+    return invalidParams(t('attachment.isFolder', { name }))
+  }
+  return new HostError('restricted', t('session.attachmentUnreadable', { name }))
 }
 
 /** A granted path resolved with `realpath`, which must still be the kind it was granted as. */

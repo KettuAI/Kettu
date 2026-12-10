@@ -330,6 +330,7 @@ export function routeOf(method: string, params: unknown): string | null {
   const source = fields.source as Record<string, unknown> | undefined
   if (typeof source?.projectPath === 'string') return pathHost(source.projectPath)
   if (typeof source?.folderPath === 'string') return pathHost(source.folderPath)
+  if (typeof source?.filePath === 'string') return pathHost(source.filePath)
   return null
 }
 
@@ -404,7 +405,7 @@ export function toHost(method: string, params: unknown, depth: number): unknown 
       typeof value === 'string' &&
       (key === 'projectPath' ||
         (key === 'project' && method.startsWith('memory.')) ||
-        (key === 'folderPath' && method === 'attachments.add') ||
+        ((key === 'folderPath' || key === 'filePath') && method === 'attachments.add') ||
         ((key === 'path' || key === 'before') && isProjectCall(method)) ||
         (key === 'repositoryPath' &&
           (method === 'worktrees.addRepository' || method === 'projects.addRepository')))

@@ -680,6 +680,11 @@ export interface HostInfo extends AppInfo {
    */
   folderAttachments?: boolean
   /**
+   * Attaching an existing file on the host to a session prompt via `attachments.add` with
+   * `{ filePath }`; absent from hosts before it.
+   */
+  fileAttachments?: boolean
+  /**
    * Reading the host's computer use state (`computer.status` and read-only `computerUse` in
    * `settings.get`), which the desktop app has and the daemon does not; absent from hosts before
    * it.

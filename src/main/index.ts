@@ -2271,6 +2271,7 @@ async function start(): Promise<void> {
       drives: true,
       mkdir: true,
       folderAttachments: true,
+      fileAttachments: true,
       computerUse: true,
       diagnostics: true,
       artifactRecords: [...ARTIFACT_RECORDS],

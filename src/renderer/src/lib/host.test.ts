@@ -985,4 +985,36 @@ describe('remote Bot memory and workspace routing', () => {
     })
     expect(routeOf('attachments.remove', { id: 'att-remote-folder-1' })).toBe(HOST_B)
   })
+
+  it('routes remote file attachments to their host, strips the qualifier, and tracks attachment ids', () => {
+    const qualified = onHost(HOST_B, '/mnt/shared/report.png')
+    expect(routeOf('attachments.add', { source: { filePath: qualified }, thumb: null })).toBe(
+      HOST_B,
+    )
+    expect(toHost('attachments.add', { source: { filePath: qualified }, thumb: null }, 0)).toEqual({
+      source: { filePath: '/mnt/shared/report.png' },
+      thumb: null,
+    })
+
+    fromHost(HOST_B, 'attachments.add', {
+      id: 'att-remote-file-1',
+      type: 'image',
+      name: 'report.png',
+      uri: 'file:///mnt/shared/report.png',
+      mimeType: 'image/png',
+      size: 128,
+      sent: null,
+      thumb: null,
+      blob: null,
+    })
+    expect(routeOf('attachments.read', { id: 'att-remote-file-1' })).toBe(HOST_B)
+    expect(
+      routeOf('attachments.update', {
+        id: 'att-remote-file-1',
+        thumb: 'data:image/webp;base64,AAAA',
+        scaled: null,
+      }),
+    ).toBe(HOST_B)
+    expect(routeOf('attachments.remove', { id: 'att-remote-file-1' })).toBe(HOST_B)
+  })
 })

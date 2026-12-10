@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   lastVisibleComposerAttachment,
   resolveEmptyBackspaceAttachment,
+  resolveRemoteFileAttachmentPath,
   resolveRemoteFolderAttachmentPath,
   type BackspaceAttachmentKey,
   type KeyedAttachment,
@@ -291,6 +292,40 @@ describe('resolveRemoteFolderAttachmentPath', () => {
     expect(resolveRemoteFolderAttachmentPath('   ', null)).toEqual({
       ok: false,
       reason: 'empty',
+    })
+  })
+})
+
+describe('resolveRemoteFileAttachmentPath', () => {
+  const HOST_A = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+  const HOST_B = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
+
+  it('accepts matching remote host file paths and rejects local or cross-host file paths', () => {
+    expect(
+      resolveRemoteFileAttachmentPath(`kettu-host:${HOST_A}:/data/exp/notes.md`, HOST_A),
+    ).toEqual({
+      ok: true,
+      path: '/data/exp/notes.md',
+    })
+    expect(resolveRemoteFileAttachmentPath('/Users/local/notes.md', HOST_A)).toEqual({
+      ok: false,
+      reason: 'host_mismatch',
+    })
+    expect(
+      resolveRemoteFileAttachmentPath(`kettu-host:${HOST_B}:/data/exp/notes.md`, HOST_A),
+    ).toEqual({
+      ok: false,
+      reason: 'host_mismatch',
+    })
+    expect(resolveRemoteFileAttachmentPath('/home/dev/notes.md', null)).toEqual({
+      ok: true,
+      path: '/home/dev/notes.md',
+    })
+    expect(
+      resolveRemoteFileAttachmentPath(`kettu-host:${HOST_A}:/home/dev/notes.md`, null),
+    ).toEqual({
+      ok: false,
+      reason: 'host_mismatch',
     })
   })
 })
