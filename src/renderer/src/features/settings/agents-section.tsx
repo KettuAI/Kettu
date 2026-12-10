@@ -1950,16 +1950,16 @@ function StartModeRow({ status }: { status: AgentStatus }) {
             options={[
               {
                 value: FOLLOW_AGENT,
-                label: t(
-                  `agents.startMode.follow.${
-                    status.harnessId === 'codex' ||
-                    status.harnessId === 'deepseek' ||
-                    status.harnessId === 'antigravity' ||
-                    status.harnessId === 'grok'
-                      ? status.harnessId
-                      : 'claude-code'
-                  }`,
-                ),
+                label:
+                  status.harnessId === 'claude-code' ||
+                  status.harnessId === 'codex' ||
+                  status.harnessId === 'deepseek' ||
+                  status.harnessId === 'antigravity' ||
+                  status.harnessId === 'grok' ||
+                  status.harnessId === 'pi' ||
+                  status.harnessId === 'omp'
+                    ? t(`agents.startMode.follow.${status.harnessId}`)
+                    : t('agentSettings.agent.followAgent'),
               },
               ...view.choices.map((choice) => ({
                 value: choice.value,
