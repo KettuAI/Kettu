@@ -679,7 +679,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
     content = (
       <div className="ks-session relative flex h-full min-h-0 flex-col">
         {topBar}
-        <BotWorkRecord bot={bot} homeName={hostName} />
+        <BotWorkRecord bot={bot} homeName={hostName} offline={offline} />
       </div>
     )
   } else if (chatSessionId && chatSummary) {

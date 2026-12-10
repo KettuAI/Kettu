@@ -587,11 +587,19 @@ export class Hosts {
               event: { kind: 'session_update', hostId, summary },
             })
           }
-        } else if (typed?.type === 'session.removed' && this.wantsHostBridgeEvents) {
-          this.agent.post({
-            type: 'host:bridge-event',
-            event: { kind: 'session_removed', hostId, sessionId: typed.sessionId },
-          })
+        } else if (typed?.type === 'session.removed') {
+          if (this.wantsBotRemoteEvents) {
+            this.agent.post({
+              type: 'host:bot-remote-event',
+              event: { kind: 'session_removed', hostId, sessionId: typed.sessionId },
+            })
+          }
+          if (this.wantsHostBridgeEvents) {
+            this.agent.post({
+              type: 'host:bridge-event',
+              event: { kind: 'session_removed', hostId, sessionId: typed.sessionId },
+            })
+          }
         }
       },
     })

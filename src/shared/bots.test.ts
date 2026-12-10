@@ -2,9 +2,12 @@ import { describe, expect, it } from 'vitest'
 import { ANTIGRAVITY_FULL_ACCESS } from './agents'
 import {
   botChatLevel,
+  canDeleteBotRequest,
+  canUserDeleteBotWorkSession,
   resolveBotEmptyPermissionMode,
   shouldBotChatInheritAgentStartMode,
   type BotChat,
+  type BotRequestStatus,
 } from './bots'
 
 const CLAUDE_CHOICES = [
@@ -395,5 +398,117 @@ describe('resolveBotEmptyPermissionMode', () => {
         fallbackValue: 'plan',
       }),
     ).toBe('build')
+  })
+})
+
+describe('canDeleteBotRequest and canUserDeleteBotWorkSession (#4936)', () => {
+  it('allows deleting terminal requests unless a delivery step is still running', () => {
+    const allowed: BotRequestStatus[] = ['delivered', 'failed', 'cancelled', 'expired']
+    const blocked: BotRequestStatus[] = [
+      'received',
+      'queued',
+      'waiting_host',
+      'running',
+      'waiting_user',
+      'approval_timeout',
+    ]
+
+    for (const status of allowed) {
+      expect(canDeleteBotRequest({ status })).toBe(true)
+    }
+    for (const status of blocked) {
+      expect(canDeleteBotRequest({ status })).toBe(false)
+    }
+
+    expect(
+      canDeleteBotRequest({
+        status: 'delivered',
+        delivery: {
+          mode: 'push_pr',
+          reportedAt: 1,
+          steps: [{ kind: 'push', state: 'running' }],
+        } as never,
+      }),
+    ).toBe(false)
+    expect(
+      canDeleteBotRequest({
+        status: 'delivered',
+        delivery: {
+          mode: 'push_pr',
+          reportedAt: 1,
+          steps: [{ kind: 'push', state: 'done' }],
+        } as never,
+      }),
+    ).toBe(true)
+  })
+
+  it('requires archived and finished state for user deletion of bot_work sessions', () => {
+    // Non-bot_work sessions stay unaffected.
+    expect(
+      canUserDeleteBotWorkSession({
+        origin: 'user',
+        status: 'running',
+        archivedAt: null,
+      }),
+    ).toBe(true)
+    expect(
+      canUserDeleteBotWorkSession({
+        origin: 'bot_main',
+        bot: { role: 'main' },
+        status: 'ready',
+        archivedAt: null,
+      }),
+    ).toBe(true)
+
+    // Unarchived bot_work stays read-only.
+    expect(
+      canUserDeleteBotWorkSession(
+        {
+          origin: 'bot_work',
+          bot: { role: 'work' },
+          status: 'closed',
+          archivedAt: null,
+        },
+        { status: 'delivered' },
+      ),
+    ).toBe(false)
+
+    // Archived but still active or holding pending work/permissions stays protected.
+    for (const active of [
+      { status: 'running', archivedAt: 100 },
+      { status: 'starting', archivedAt: 100 },
+      { status: 'awaiting_permission', archivedAt: 100 },
+      { status: 'ready', archivedAt: 100, workPending: true },
+      { status: 'ready', archivedAt: 100, permissionCount: 1 },
+    ]) {
+      expect(
+        canUserDeleteBotWorkSession(
+          { origin: 'bot_work', bot: { role: 'work' }, ...active },
+          { status: 'delivered' },
+        ),
+      ).toBe(false)
+    }
+
+    // Archived session linked to an unfinished BotRequest stays protected.
+    expect(
+      canUserDeleteBotWorkSession(
+        { origin: 'bot_work', bot: { role: 'work' }, status: 'closed', archivedAt: 100 },
+        { status: 'waiting_user' },
+      ),
+    ).toBe(false)
+
+    // Archived and finished bot_work is deletable with a terminal request or no request (orphan/deleted Bot).
+    expect(
+      canUserDeleteBotWorkSession(
+        { origin: 'bot_work', bot: { role: 'work' }, status: 'closed', archivedAt: 100 },
+        { status: 'delivered' },
+      ),
+    ).toBe(true)
+    expect(
+      canUserDeleteBotWorkSession(
+        { origin: 'bot_work', bot: { role: 'work' }, status: 'closed', archivedAt: 100 },
+        null,
+      ),
+    ).toBe(true)
   })
 })

@@ -1508,12 +1508,21 @@ async function start(): Promise<void> {
             summary: s,
           })
         }
-      } else if (typed?.type === 'session.removed' && wantsBridge) {
-        agentHost.pushHostBridgeEvent({
-          kind: 'session_removed',
-          hostId,
-          sessionId: typed.sessionId,
-        })
+      } else if (typed?.type === 'session.removed') {
+        if (wantsBot) {
+          agentHost.pushBotRemoteEvent({
+            kind: 'session_removed',
+            hostId,
+            sessionId: typed.sessionId,
+          })
+        }
+        if (wantsBridge) {
+          agentHost.pushHostBridgeEvent({
+            kind: 'session_removed',
+            hostId,
+            sessionId: typed.sessionId,
+          })
+        }
       }
     },
     resync: (hostId) => {

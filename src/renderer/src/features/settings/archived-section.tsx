@@ -15,6 +15,14 @@ import {
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { Project } from '@shared/agent-host'
+import {
+  canDeleteBotRequest,
+  canUserDeleteBotWorkSession,
+  findBotWorkRequest,
+  isBotWorkSession,
+  type BotRequest,
+  type BotView,
+} from '@shared/bots'
 import type { AgentId } from '@shared/thread'
 import { deleteSession, unarchiveProject, unarchiveSession } from '@renderer/app/actions'
 import { popupOpen } from '@renderer/app/shortcuts'
@@ -43,12 +51,13 @@ import { errorMessage } from '@renderer/lib/host'
 import { hostPath } from '@renderer/lib/host-paths'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
+import { setBotRecord } from '@renderer/stores/bot-panel'
 import { useBotsStore } from '@renderer/stores/bots'
 import { isAway, useOtherHost } from '@renderer/stores/hosts'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { archivedSessions, useSessionsStore } from '@renderer/stores/sessions'
-import { openSearch, openSession } from '@renderer/stores/view'
+import { openBot, openSearch, openSession } from '@renderer/stores/view'
 import {
   agentFacets,
   buildArchivedEntries,
@@ -133,6 +142,7 @@ export function ArchivedSection() {
   const byId = useSessionsStore((s) => s.byId)
   const archived = useSessionsStore(useShallow((s) => archivedSessions(s.byId, hostId)))
   const projects = useProjectsStore((s) => s.projects)
+  const requestsById = useBotsStore((s) => s.requestsById)
 
   const [groupBy, setGroupBy] = useState<ArchivedGroupBy>(readArchivedGroupBy)
   const [query, setQuery] = useState('')
@@ -142,7 +152,10 @@ export function ArchivedSection() {
   const [expandedProjects, setExpandedProjects] = useState<ReadonlySet<string>>(() => new Set())
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set())
   const [busyRestore, setBusyRestore] = useState(false)
-  const [deleteTargets, setDeleteTargets] = useState<ArchivedEntry[] | null>(null)
+  const [deleteDialog, setDeleteDialog] = useState<{
+    entries: ArchivedEntry[]
+    skippedRunning: number
+  } | null>(null)
   const [removingProject, setRemovingProject] = useState<{
     project: Project
     open: boolean
@@ -163,6 +176,28 @@ export function ArchivedSection() {
     () => new Map(entries.map((entry) => [entry.summary.id, entry])),
     [entries],
   )
+  const linkedBotRequestBySession = useMemo(() => {
+    const grouped = new Map<string, BotRequest[]>()
+    for (const req of Object.values(requestsById)) {
+      if (!req.sessionId) continue
+      const list = grouped.get(req.sessionId)
+      if (list) list.push(req)
+      else grouped.set(req.sessionId, [req])
+    }
+    const latest = new Map<string, BotRequest>()
+    for (const [sid, list] of grouped) {
+      const matched = findBotWorkRequest(list, sid)
+      if (matched) latest.set(sid, matched)
+    }
+    return latest
+  }, [requestsById])
+
+  const canDeleteEntry = (entry: ArchivedEntry): boolean => {
+    const linked = isBotWorkSession(entry.summary)
+      ? (linkedBotRequestBySession.get(entry.summary.id) ?? null)
+      : null
+    return canUserDeleteBotWorkSession(entry.summary, linked)
+  }
 
   const words = useMemo(() => queryWords(query), [query])
   const projectMenu = useMemo(
@@ -596,7 +631,14 @@ export function ArchivedSection() {
                                 openSession(entry.summary.id, entry.summary.projectPath)
                               }
                               onRestore={() => void restoreOne(entry)}
-                              onDelete={() => setDeleteTargets([entry])}
+                              deletable={canDeleteEntry(entry)}
+                              onDelete={() => {
+                                if (!canDeleteEntry(entry)) {
+                                  toast(t('archived.deleteBotWorkRunning'))
+                                  return
+                                }
+                                setDeleteDialog({ entries: [entry], skippedRunning: 0 })
+                              }}
                             />
                           ))}
                         </div>
@@ -667,7 +709,14 @@ export function ArchivedSection() {
               const items = [...activeSelected]
                 .map((id) => entryById.get(id))
                 .filter((e): e is ArchivedEntry => !!e)
-              if (items.length > 0) setDeleteTargets(items)
+              if (items.length === 0) return
+              const deletableItems = items.filter(canDeleteEntry)
+              const skippedRunning = items.length - deletableItems.length
+              if (deletableItems.length === 0) {
+                toast(t('archived.deleteBotWorkRunning'))
+                return
+              }
+              setDeleteDialog({ entries: deletableItems, skippedRunning })
             }}
           >
             {t('archived.delete')}
@@ -681,10 +730,11 @@ export function ArchivedSection() {
       )}
 
       <DeleteArchivedDialog
-        targets={deleteTargets}
+        targets={deleteDialog?.entries ?? null}
+        skippedRunning={deleteDialog?.skippedRunning ?? 0}
         hostId={hostId}
         onOpenChange={(open) => {
-          if (!open) setDeleteTargets(null)
+          if (!open) setDeleteDialog(null)
         }}
         onDeleted={(removedIds) => {
           setSelected((prev) => {
@@ -1079,6 +1129,7 @@ function ArchivedRow({
   onToggle,
   onOpen,
   onRestore,
+  deletable,
   onDelete,
 }: {
   entry: ArchivedEntry
@@ -1093,6 +1144,7 @@ function ArchivedRow({
   onToggle: () => void
   onOpen: () => void
   onRestore: () => void
+  deletable: boolean
   onDelete: () => void
 }) {
   const ref = useRef<HTMLDivElement>(null)
@@ -1114,6 +1166,7 @@ function ArchivedRow({
         onToggle={onToggle}
         onOpen={onOpen}
         onRestore={onRestore}
+        deletable={deletable}
         onDelete={onDelete}
       />
     )
@@ -1145,6 +1198,7 @@ function FullArchivedRow({
   onToggle,
   onOpen,
   onRestore,
+  deletable,
   onDelete,
 }: {
   entry: ArchivedEntry
@@ -1158,6 +1212,7 @@ function FullArchivedRow({
   onToggle: () => void
   onOpen: () => void
   onRestore: () => void
+  deletable: boolean
   onDelete: () => void
 }) {
   const { t } = useTranslation('settings')
@@ -1258,7 +1313,13 @@ function FullArchivedRow({
           >
             {t('archived.restore')}
           </SetButton>
-          <IconAction label={t('archived.delete')} icon={Delete02Icon} danger onClick={onDelete} />
+          <IconAction
+            label={deletable ? t('archived.delete') : t('archived.deleteBotWorkRunning')}
+            icon={Delete02Icon}
+            danger
+            disabled={!deletable}
+            onClick={onDelete}
+          />
         </span>
       )}
     </div>
@@ -1281,25 +1342,90 @@ function ArchivedBotBadge({ bot }: { bot: NonNullable<ArchivedEntry['summary']['
   )
 }
 
+function resolveBotName(
+  bot: NonNullable<ArchivedEntry['summary']['bot']>,
+  live: BotView | undefined,
+): string {
+  return live?.name ?? bot.botName ?? (bot.botHandle ? `@${bot.botHandle}` : 'Bot')
+}
+
 function DeleteArchivedDialog({
   targets,
+  skippedRunning,
   hostId,
   onOpenChange,
   onDeleted,
 }: {
   targets: ArchivedEntry[] | null
+  skippedRunning: number
   hostId: string | null
   onOpenChange: (open: boolean) => void
   onDeleted: (removedIds: string[]) => void
 }) {
   const { t } = useTranslation(['settings', 'common'])
+  const botsById = useBotsStore((s) => s.byId)
   // Keep the last targets while the dialog animates out so its title and list do not flash empty.
   const [shown, setShown] = useState<ArchivedEntry[]>([])
-  if (targets !== null && targets !== shown) setShown(targets)
+  const [shownSkipped, setShownSkipped] = useState(0)
+  if (targets !== null && (targets !== shown || skippedRunning !== shownSkipped)) {
+    setShown(targets)
+    setShownSkipped(skippedRunning)
+  }
   const open = targets !== null
   const several = shown.length > 1
   const subTotal = shown.reduce((sum, e) => sum + e.subSessionCount, 0)
   const first = shown[0]
+
+  const botWorkEntries = useMemo(
+    () => shown.filter((entry) => isBotWorkSession(entry.summary)),
+    [shown],
+  )
+  const owningBots = useMemo(() => {
+    const out: { botId: string; name: string; live: BotView | undefined }[] = []
+    const seen = new Set<string>()
+    for (const entry of botWorkEntries) {
+      const bot = entry.summary.bot
+      if (!bot) continue
+      const key = bot.botId || bot.botHandle || bot.botName || 'bot'
+      if (seen.has(key)) continue
+      seen.add(key)
+      const live = bot.botId ? botsById[bot.botId] : undefined
+      out.push({ botId: bot.botId, name: resolveBotName(bot, live), live })
+    }
+    return out
+  }, [botWorkEntries, botsById])
+  const liveOwningBots = owningBots.filter(
+    (item): item is { botId: string; name: string; live: BotView } => Boolean(item.live),
+  )
+
+  const description = (() => {
+    if (several) {
+      if (botWorkEntries.length === 0) return t('archived.deleteManyBody')
+      if (botWorkEntries.length === shown.length && owningBots.length === 1) {
+        return t('archived.deleteManyBotWorkSingleBotBody', { bot: owningBots[0]!.name })
+      }
+      const botsText = owningBots.map((item) => item.name).join(t('archived.botOwnerListSep'))
+      return t('archived.deleteManyBotWorkMixedBody', {
+        count: botWorkEntries.length,
+        bots: botsText,
+      })
+    }
+    if (first && isBotWorkSession(first.summary)) {
+      const botName = owningBots[0]?.name ?? 'Bot'
+      return subTotal > 0
+        ? t('archived.deleteOneBotWorkBodyWithSubs', { bot: botName, count: subTotal })
+        : t('archived.deleteOneBotWorkBody', { bot: botName })
+    }
+    return subTotal > 0
+      ? t('archived.deleteOneBodyWithSubs', { count: subTotal })
+      : t('archived.deleteOneBody')
+  })()
+
+  const openBotWorkRecord = (botId: string) => {
+    onOpenChange(false)
+    openBot(botId)
+    setBotRecord(botId, true)
+  }
 
   const confirmDelete = async () => {
     const list = shown
@@ -1310,13 +1436,42 @@ function DeleteArchivedDialog({
       'deleting',
     )
     const removed: string[] = []
+    const crossHostRequestCleanup = new Map<string, string[]>()
     let firstError: string | null = null
     for (const entry of list) {
       try {
         await deleteSession(entry.summary.id)
         removed.push(entry.summary.id)
+        // Same-host sessions sync Bot work records atomically on the backend; for cross-host
+        // Bot work sessions whose owning Bot lives on another host, clean matching ended records.
+        const botId = entry.summary.bot?.botId
+        if (botId && isBotWorkSession(entry.summary)) {
+          const botsState = useBotsStore.getState()
+          const home = botsState.homes[botId] ?? null
+          if (home !== hostId) {
+            const matchedIds = Object.values(botsState.requestsById)
+              .filter(
+                (req) =>
+                  req.botId === botId &&
+                  req.sessionId === entry.summary.id &&
+                  (canDeleteBotRequest(req) || Boolean(req.supersededBy)),
+              )
+              .map((req) => req.id)
+            if (matchedIds.length > 0) {
+              const bucket = crossHostRequestCleanup.get(botId)
+              if (bucket) bucket.push(...matchedIds)
+              else crossHostRequestCleanup.set(botId, matchedIds)
+            }
+          }
+        }
       } catch (error) {
         if (firstError === null) firstError = errorMessage(error)
+      }
+    }
+    if (crossHostRequestCleanup.size > 0) {
+      const { deleteRequests } = useBotsStore.getState()
+      for (const [botId, ids] of crossHostRequestCleanup) {
+        await deleteRequests(botId, ids).catch(() => {})
       }
     }
     if (removed.length > 0) onDeleted(removed)
@@ -1347,30 +1502,66 @@ function DeleteArchivedDialog({
               : t('archived.deleteOneTitle', { title: first?.title ?? '' })}
           </AlertDialogTitle>
           <AlertDialogDescription className="text-small text-secondary">
-            {several
-              ? t('archived.deleteManyBody')
-              : subTotal > 0
-                ? t('archived.deleteOneBodyWithSubs', { count: subTotal })
-                : t('archived.deleteOneBody')}
+            {description}
           </AlertDialogDescription>
+          {shownSkipped > 0 && (
+            <p className="text-small text-secondary">
+              {t('archived.deleteBotWorkRunningSkipped', { count: shownSkipped })}
+            </p>
+          )}
         </AlertDialogHeader>
         {several && (
           <div
             className="k-ar-dlg-list"
             data-scrollable={shown.length > DELETE_LIST_CAP || undefined}
           >
-            {shown.map((entry) => (
-              <div key={entry.summary.id} className="k-ar-dlg-row">
-                <AgentMark agent={entry.agentId} size={15} hostId={hostId} />
-                <span className="k-ar-dlg-row__t" title={entry.title}>
-                  {entry.title}
-                </span>
-                {entry.subSessionCount > 0 && (
-                  <span className="k-ar-dlg-row__subs k-num">
-                    {t('archived.subSessions', { count: entry.subSessionCount })}
+            {shown.map((entry) => {
+              const botOwner =
+                isBotWorkSession(entry.summary) && entry.summary.bot
+                  ? resolveBotName(
+                      entry.summary.bot,
+                      entry.summary.bot.botId ? botsById[entry.summary.bot.botId] : undefined,
+                    )
+                  : null
+              return (
+                <div key={entry.summary.id} className="k-ar-dlg-row">
+                  <AgentMark agent={entry.agentId} size={15} hostId={hostId} />
+                  <span className="k-ar-dlg-row__t" title={entry.title}>
+                    {entry.title}
                   </span>
-                )}
-              </div>
+                  {botOwner && <span className="k-ar-dlg-row__subs">{botOwner}</span>}
+                  {entry.subSessionCount > 0 && (
+                    <span className="k-ar-dlg-row__subs k-num">
+                      {t('archived.subSessions', { count: entry.subSessionCount })}
+                    </span>
+                  )}
+                </div>
+              )
+            })}
+          </div>
+        )}
+        {liveOwningBots.length > 0 && (
+          <div className="k-ar-dlg-bots">
+            {liveOwningBots.map((item) => (
+              <button
+                key={item.botId}
+                type="button"
+                className="k-ar-dlg-bot"
+                aria-label={t('archived.openBotRecordAria', { bot: item.name })}
+                onClick={() => openBotWorkRecord(item.botId)}
+              >
+                <BotAvatar
+                  avatar={item.live.avatar}
+                  name={item.live.name}
+                  botId={item.live.id}
+                  size={20}
+                />
+                <span className="k-ar-dlg-bot__name">{item.name}</span>
+                <span className="k-ar-dlg-bot__go">
+                  {t('archived.openBotRecord')}
+                  <Icon icon={ArrowRight01Icon} size={13} />
+                </span>
+              </button>
             ))}
           </div>
         )}

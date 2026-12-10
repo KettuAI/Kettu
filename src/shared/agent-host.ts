@@ -2279,6 +2279,11 @@ export interface HostContract {
     params: { requestIds: string[] }
     result: { requests: BotRequest[] }
   }
+  /** Permanently deletes ended Bot work records and their linked work sessions. */
+  'bots.deleteRequests': {
+    params: { requestIds: string[] }
+    result: { deletedRequestIds: string[]; deletedSessionIds: string[] }
+  }
   'bots.answerChange': {
     params: {
       sessionId: string
@@ -4220,6 +4225,7 @@ export const HOST_METHODS = [
   'bots.archiveRequests',
   'bots.cleanupRequests',
   'bots.unarchiveRequests',
+  'bots.deleteRequests',
   'bots.answerChange',
   'bots.dismissIdle',
   'bots.uploadAvatar',
@@ -4621,6 +4627,7 @@ export type HostEvent =
   | { type: 'bot.changed'; bot: BotView } // Bot definition, role, channels or aggregate status changed
   | { type: 'bot.removed'; botId: string }
   | { type: 'bot.request'; request: BotRequest } // Dispatched work or offline pending item updated
+  | { type: 'bot.requestsRemoved'; botId: string; requestIds: string[] }
   | { type: 'bot.memoryProposals'; botId: string; proposals: BotMemoryProposal[] } // Bot memories waiting for the user
   | { type: 'bot.channelsChanged'; channels: BotChannelView[] } // Plugin Bot channel states or config changed
   | { type: 'bot.targetsChanged' } // This computer's target metadata (such as its display name) changed

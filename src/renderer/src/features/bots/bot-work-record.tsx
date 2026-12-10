@@ -1,11 +1,15 @@
 // A Bot's work record, in place of its chat: every job it took by day, where it came from, where
-// it ran and how it went, with a search and filters by source and result.
+// it ran and how it went, with search, filters by source and result, and single/bulk deletion for
+// finished records.
 
-import { useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import {
   ArrowLeft01Icon,
+  ArrowRight01Icon,
   BubbleChatIcon,
+  Cancel01Icon,
   Clock01Icon,
+  Delete02Icon,
   GitMergeIcon,
   Search01Icon,
   WebhookIcon,
@@ -17,10 +21,26 @@ import {
   DEFAULT_BOT_LIMITS,
   botChats,
   botRequestChatSession,
+  canDeleteBotRequest,
+  groupBotAttempts,
+  isWorkingSessionStatus,
   type BotRequest,
   type BotView,
 } from '@shared/bots'
+import { sessionRemoved } from '@renderer/app/actions'
+import { popupOpen } from '@renderer/app/shortcuts'
 import { Icon } from '@renderer/components/affect/app-shell'
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@renderer/components/ui/alert-dialog'
+import { Checkbox } from '@renderer/components/ui/checkbox'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -28,11 +48,14 @@ import {
   DropdownMenuRadioItem,
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
-import { SelectFace } from '@renderer/features/settings/controls'
-import { Group, ItemLine, ItemRow, PageHeader } from '@renderer/features/settings/rows'
+import { toast } from '@renderer/components/ui/toast'
+import { CONFIRM, IconAction, SelectFace, SetButton } from '@renderer/features/settings/controls'
+import { Group, ItemLine, PageHeader } from '@renderer/features/settings/rows'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { clockTime, monthDay } from '@renderer/lib/format'
+import { errorMessage } from '@renderer/lib/host'
 import { useNow } from '@renderer/lib/use-now'
+import { cn } from '@renderer/lib/utils'
 import { agentName } from '@renderer/stores/agents'
 import { openBotTask, setBotRecord } from '@renderer/stores/bot-panel'
 import { requestsOfBot, useBotsStore } from '@renderer/stores/bots'
@@ -70,22 +93,166 @@ const RESULTS: readonly (BotRecordResult | 'all')[] = [
 ]
 /** Rows a day shows before the rest fold away. */
 const DAY_ROWS = 8
+/** Maximum rows shown inside the bulk delete list before it scrolls. */
+const DELETE_LIST_CAP = 8
 
-export function BotWorkRecord({ bot, homeName }: { bot: BotView; homeName: string }) {
+export function BotWorkRecord({
+  bot,
+  homeName,
+  offline = false,
+}: {
+  bot: BotView
+  homeName: string
+  offline?: boolean
+}) {
   const { t } = useTranslation('bots')
   const requests = useBotsStore(useShallow((s) => requestsOfBot(s.requestsById, bot.id)))
+  const deleteRequests = useBotsStore((s) => s.deleteRequests)
+  const sessionsById = useSessionsStore((s) => s.byId)
   const [filter, setFilter] = useState<BotRecordFilter>({ query: '', source: 'all', result: 'all' })
   const [opened, setOpened] = useState<Record<number, true>>({})
+  const [selectMode, setSelectMode] = useState(false)
+  const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set())
+  const [deleteTargets, setDeleteTargets] = useState<BotRequest[] | null>(null)
+  const [deleting, setDeleting] = useState(false)
+  const { earlier } = useMemo(() => groupBotAttempts(requests), [requests])
   const days = useMemo(() => botWorkRecord(requests, filter), [requests, filter])
   const max = bot.limits?.maxDaily ?? DEFAULT_BOT_LIMITS.maxDaily
   const filtered = filter.query.trim() !== '' || filter.source !== 'all' || filter.result !== 'all'
   const now = useNow()
 
+  const deletableIds = useMemo(() => {
+    const allowed = new Set<string>()
+    if (offline) return allowed
+    for (const day of days) {
+      for (const req of day.requests) {
+        if (!canDeleteBotRequest(req)) continue
+        const attempts = [req, ...(earlier.get(req.id) ?? [])]
+        const hasLiveWorkingSession = attempts.some((item) => {
+          if (!item.sessionId) return false
+          const summary = sessionsById[item.sessionId]
+          if (!summary) return false
+          return (
+            isWorkingSessionStatus(summary.status) ||
+            summary.workPending === true ||
+            summary.permissionCount > 0
+          )
+        })
+        if (!hasLiveWorkingSession) allowed.add(req.id)
+      }
+    }
+    return allowed
+  }, [days, earlier, offline, sessionsById])
+
+  const deletableVisible = useMemo(() => {
+    const out: BotRequest[] = []
+    for (const day of days) {
+      for (const req of day.requests) {
+        if (deletableIds.has(req.id)) out.push(req)
+      }
+    }
+    return out
+  }, [days, deletableIds])
+
+  const requestById = useMemo(() => {
+    const map = new Map<string, BotRequest>()
+    for (const day of days) {
+      for (const req of day.requests) map.set(req.id, req)
+    }
+    return map
+  }, [days])
+
+  // Narrow selection to visible deletable entries so removed or filtered-out items never linger.
+  const activeSelected = useMemo(() => {
+    if (selected.size === 0) return selected
+    const kept = new Set<string>()
+    for (const id of selected) {
+      if (deletableIds.has(id)) kept.add(id)
+    }
+    return kept
+  }, [selected, deletableIds])
+
+  const selecting = (selectMode && deletableVisible.length > 0) || activeSelected.size > 0
+  const allDeletableSelected =
+    deletableVisible.length > 0 && deletableVisible.every((req) => activeSelected.has(req.id))
+
+  // Esc exits selection mode before leaving the page.
+  useEffect(() => {
+    if (!selecting) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.isComposing || popupOpen()) return
+      const target = event.target as HTMLElement | null
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      setSelectMode(false)
+      setSelected(new Set())
+    }
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => window.removeEventListener('keydown', onKeyDown, true)
+  }, [selecting])
+
+  const clearSelection = () => {
+    setSelectMode(false)
+    setSelected(new Set())
+  }
+
+  const toggleSelect = (id: string) => {
+    if (!deletableIds.has(id)) return
+    setSelected((prev) => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
+
+  const toggleDaySelection = (list: readonly BotRequest[]) => {
+    const endedInDay = list.filter((req) => deletableIds.has(req.id))
+    if (endedInDay.length === 0) return
+    setSelected((prev) => {
+      const next = new Set(prev)
+      const allOn = endedInDay.every((req) => next.has(req.id))
+      for (const req of endedInDay) {
+        if (allOn) next.delete(req.id)
+        else next.add(req.id)
+      }
+      return next
+    })
+  }
+
+  const confirmDelete = async (targets: readonly BotRequest[]) => {
+    if (targets.length === 0 || deleting) return
+    setDeleting(true)
+    try {
+      const ids = targets.map((item) => item.id)
+      const res = await deleteRequests(bot.id, ids)
+      for (const sid of res.deletedSessionIds) sessionRemoved(sid)
+      const removedSet = new Set(res.deletedRequestIds)
+      setSelected((prev) => {
+        if (prev.size === 0) return prev
+        const next = new Set(prev)
+        for (const id of removedSet) next.delete(id)
+        if (next.size === 0) setSelectMode(false)
+        return next
+      })
+      if (targets.length === 1) {
+        toast(t('record.deletedOne'))
+      } else {
+        toast(t('record.deletedCount', { count: targets.length }))
+      }
+    } catch (error) {
+      toast(errorMessage(error), undefined, { tone: 'warning' })
+    } finally {
+      setDeleting(false)
+    }
+  }
+
   return (
     <div className="kbs-scroll">
       <BotSettingsStyles />
       <div className="kettu-settings kbs">
-        <div className="ui-as-page ui-sg ui-ss ui-sm ui-spf kettu-settings__body kbm">
+        <div className="ui-as-page ui-sg ui-ss ui-sm ui-spf kettu-settings__body kbm kbr-page">
           <button type="button" className="kbs-back" onClick={() => setBotRecord(bot.id, false)}>
             <Icon icon={ArrowLeft01Icon} size={15} />
             {t('record.back')}
@@ -127,24 +294,54 @@ export function BotWorkRecord({ bot, homeName }: { bot: BotView; homeName: strin
               }))}
               onChange={(result) => setFilter({ ...filter, result })}
             />
+            {deletableVisible.length > 0 && (
+              <SetButton
+                size="sm"
+                variant={selecting ? 'secondary' : 'ghost'}
+                onClick={() => {
+                  if (selecting) clearSelection()
+                  else setSelectMode(true)
+                }}
+              >
+                {selecting ? t('record.cancelSelect') : t('record.select')}
+              </SetButton>
+            )}
           </div>
           {days.length === 0 ? (
             <p className="kbr-none">{filtered ? t('record.none') : t('record.empty')}</p>
           ) : (
             <div className="k-groups">
               {days.map(({ day, requests: list, minutes }) => {
+                const title = dayTitle(day, now, t)
                 const shown = opened[day] ? list : list.slice(0, DAY_ROWS)
                 const rest = list.length - shown.length
+                const deletableInDay = list.filter((req) => deletableIds.has(req.id))
+                const selectedInDay = deletableInDay.filter((req) =>
+                  activeSelected.has(req.id),
+                ).length
+                const allInDay =
+                  deletableInDay.length > 0 && selectedInDay === deletableInDay.length
+                const someInDay = selectedInDay > 0 && selectedInDay < deletableInDay.length
                 return (
                   <Group
                     key={day}
-                    label={dayTitle(day, now, t)}
+                    label={title}
                     count={list.length}
                     actions={
-                      <span className="kbr-dayfacts">
-                        {max !== null
-                          ? t('record.dayFacts', { count: list.length, max, minutes })
-                          : t('record.dayFactsUnlimited', { count: list.length, minutes })}
+                      <span className="kbr-dayhead-end">
+                        {selecting && deletableInDay.length > 0 && (
+                          <Checkbox
+                            checked={allInDay}
+                            indeterminate={someInDay}
+                            aria-label={t('record.selectDay', { day: title })}
+                            onCheckedChange={() => toggleDaySelection(list)}
+                          />
+                        )}
+                        <span className="kbr-dayfacts">
+                          {max !== null
+                            ? t('record.dayFacts', { count: list.length, max, minutes })
+                            : t('record.dayFactsUnlimited', { count: list.length, minutes })}
+                        </span>
                       </span>
                     }
                     note={
@@ -167,16 +364,75 @@ export function BotWorkRecord({ bot, homeName }: { bot: BotView; homeName: strin
                       ) : null
                     }
                   >
-                    {shown.map((request) => (
-                      <RecordRow key={request.id} bot={bot} request={request} />
-                    ))}
+                    {shown.map((request) => {
+                      const deletable = deletableIds.has(request.id)
+                      return (
+                        <RecordRow
+                          key={request.id}
+                          bot={bot}
+                          request={request}
+                          deletable={deletable}
+                          selecting={selecting}
+                          checked={activeSelected.has(request.id)}
+                          onToggle={() => toggleSelect(request.id)}
+                          onDelete={() => setDeleteTargets([request])}
+                        />
+                      )
+                    })}
                   </Group>
                 )
               })}
             </div>
           )}
+
+          {activeSelected.size > 0 && (
+            <div className="k-ar-selbar" role="region" aria-label={t('record.selectionBar')}>
+              <span className="k-ar-selbar__n k-num">
+                {t('record.selectedCount', { count: activeSelected.size })}
+              </span>
+              {!allDeletableSelected && deletableVisible.length > activeSelected.size && (
+                <button
+                  type="button"
+                  className="k-ar-link k-ar-selbar__all"
+                  onClick={() => setSelected(new Set(deletableVisible.map((req) => req.id)))}
+                >
+                  {t('record.selectAllEnded', { count: deletableVisible.length })}
+                </button>
+              )}
+              <span className="k-ar-selbar__sep" aria-hidden="true" />
+              <SetButton
+                size="sm"
+                variant="secondary"
+                className="k-ar-selbar__del"
+                loading={deleting}
+                icon={<Icon icon={Delete02Icon} size={14} />}
+                onClick={() => {
+                  const items = [...activeSelected]
+                    .map((id) => requestById.get(id))
+                    .filter((item): item is BotRequest => Boolean(item))
+                  if (items.length > 0) setDeleteTargets(items)
+                }}
+              >
+                {t('record.delete')}
+              </SetButton>
+              <IconAction
+                label={t('record.clearSelection')}
+                icon={Cancel01Icon}
+                onClick={clearSelection}
+              />
+            </div>
+          )}
         </div>
       </div>
+
+      <DeleteWorkRecordsDialog
+        bot={bot}
+        targets={deleteTargets}
+        onOpenChange={(open) => {
+          if (!open) setDeleteTargets(null)
+        }}
+        onConfirm={confirmDelete}
+      />
     </div>
   )
 }
@@ -223,8 +479,24 @@ function dayTitle(day: number, now: number, t: T): string {
   return t('tasks.groups.day', { date: monthDay(day) })
 }
 
-/** One job of the record: opens it in the Bot's Tasks beside its chat. */
-function RecordRow({ bot, request }: { bot: BotView; request: BotRequest }) {
+/** One job of the record: opens it in the Bot's Tasks beside its chat, or selects/deletes when ended. */
+function RecordRow({
+  bot,
+  request,
+  deletable,
+  selecting,
+  checked,
+  onToggle,
+  onDelete,
+}: {
+  bot: BotView
+  request: BotRequest
+  deletable: boolean
+  selecting: boolean
+  checked: boolean
+  onToggle: () => void
+  onDelete: () => void
+}) {
   const { t } = useTranslation('bots')
   const minutes = Math.round(botWorkedMs(request) / 60_000)
   const where = [
@@ -234,19 +506,137 @@ function RecordRow({ bot, request }: { bot: BotView; request: BotRequest }) {
   ]
     .filter(Boolean)
     .join(' · ')
+  const open = () => openBotTask(bot.id, 'request', request.id)
+
   return (
-    <ItemRow
-      item={request.id}
-      label={request.title}
-      tile={<SourceMark bot={bot} request={request} />}
-      name={request.title}
-      right={<ResultPill request={request} />}
-      onOpen={() => openBotTask(bot.id, 'request', request.id)}
+    <div
+      className={cn(
+        'ui-sg-row k-item kbr-row',
+        deletable && 'is-deletable',
+        selecting && 'is-selecting',
+        checked && 'is-sel',
+      )}
+      data-record-row={request.id}
+      data-deletable={deletable ? 'true' : 'false'}
     >
-      <ItemLine>
-        {clockTime(request.createdAt)} · <SourceLabel bot={bot} request={request} /> · {where}
-      </ItemLine>
-    </ItemRow>
+      <button
+        type="button"
+        data-item-row={request.id}
+        aria-label={
+          selecting && deletable ? t('record.toggleRow', { title: request.title }) : request.title
+        }
+        onClick={selecting && deletable ? onToggle : open}
+        className="k-hit"
+      />
+      <span className="k-thing">
+        <span className="k-mark kbr-lead">
+          <span className="kbr-lead__mark" aria-hidden="true">
+            <SourceMark bot={bot} request={request} />
+          </span>
+          {deletable && (
+            <span className="kbr-lead__cbx">
+              <Checkbox
+                checked={checked}
+                aria-label={t('record.selectRow', { title: request.title })}
+                onCheckedChange={onToggle}
+              />
+            </span>
+          )}
+        </span>
+        <span className="ui-sg-label k-lines">
+          <b className="k-row-title">{request.title}</b>
+          <ItemLine>
+            {clockTime(request.createdAt)} · <SourceLabel bot={bot} request={request} /> · {where}
+          </ItemLine>
+        </span>
+      </span>
+      <span className="k-end">
+        <ResultPill request={request} />
+        {!selecting && deletable && (
+          <span className="kbr-row__del">
+            <IconAction
+              label={t('record.deleteRow', { title: request.title })}
+              icon={Delete02Icon}
+              danger
+              onClick={onDelete}
+            />
+          </span>
+        )}
+        <span className="k-chevron">
+          <Icon icon={ArrowRight01Icon} size={14} />
+        </span>
+      </span>
+    </div>
+  )
+}
+
+function DeleteWorkRecordsDialog({
+  bot,
+  targets,
+  onOpenChange,
+  onConfirm,
+}: {
+  bot: BotView
+  targets: BotRequest[] | null
+  onOpenChange: (open: boolean) => void
+  onConfirm: (targets: readonly BotRequest[]) => Promise<void>
+}) {
+  const { t } = useTranslation(['bots', 'common'])
+  const [shown, setShown] = useState<BotRequest[]>([])
+  if (targets !== null && targets !== shown) setShown(targets)
+  const open = targets !== null
+  const several = shown.length > 1
+  const first = shown[0]
+
+  const handleConfirm = () => {
+    const list = shown
+    onOpenChange(false)
+    void onConfirm(list)
+  }
+
+  return (
+    <AlertDialog open={open} onOpenChange={onOpenChange}>
+      <AlertDialogContent className={cn('gap-3.5 px-5.5', CONFIRM)}>
+        <AlertDialogHeader>
+          <AlertDialogTitle>
+            {several
+              ? t('bots:record.deleteManyTitle', { count: shown.length })
+              : t('bots:record.deleteOneTitle', { title: first?.title ?? '' })}
+          </AlertDialogTitle>
+          <AlertDialogDescription className="text-small text-secondary">
+            {several
+              ? t('bots:record.deleteManyBody', { count: shown.length })
+              : t('bots:record.deleteOneBody')}
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        {several && (
+          <div
+            className="k-ar-dlg-list"
+            data-scrollable={shown.length > DELETE_LIST_CAP || undefined}
+          >
+            {shown.map((item) => (
+              <div key={item.id} className="k-ar-dlg-row">
+                <SourceMark bot={bot} request={item} />
+                <span className="k-ar-dlg-row__t" title={item.title}>
+                  {item.title}
+                </span>
+                <span className="k-ar-dlg-row__subs">
+                  {item.workspace ? t('bots:tasks.space', { name: bot.name }) : item.projectName}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+        <AlertDialogFooter className="pt-1">
+          <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
+          <AlertDialogAction variant="destructive" onClick={handleConfirm}>
+            {several
+              ? t('bots:record.deleteManyConfirm', { count: shown.length })
+              : t('bots:record.deleteOneConfirm')}
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
   )
 }
 
