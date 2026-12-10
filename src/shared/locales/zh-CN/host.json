@@ -1971,6 +1971,7 @@
     "manySkills": "{{url}} 里有 {{count}} 个技能，请指定其中一个的文件夹",
     "notFolder": "{{folder}} 不是文件夹",
     "folderNoSkillFile": "{{folder}} 里没有 {{file}}",
+    "folderChildSkills_other": "{{folder}} 里没有 {{file}}，但包含 {{count}} 个技能子目录，请选择包含 {{file}} 的具体子目录",
     "noFile": "这个技能没有 {{file}}",
     "outside": "技能引用了它自己文件夹之外的文件：{{path}}",
     "link": "技能里有一个链接，Kettu 不会复制链接：{{path}}",
