@@ -24763,8 +24763,33 @@ export class SessionManager {
     const excludeAgentIds = new Set<AgentId>(tried ?? [])
     excludeAgentIds.add(record.agentId)
 
+    const taskHooks = record.origin === 'task' ? this.deps.task?.current : null
+    const checkTaskPool = taskHooks?.allowsAutoFallback
+      ? (agentId: AgentId, model: string) =>
+          taskHooks.allowsAutoFallback!(record.id, agentId, model)
+      : null
     const candidates = this.deps.agents.statuses().map((status) => {
       const opts = this.deps.options?.get(status.id)
+      const filteredConfig =
+        checkTaskPool && opts?.config
+          ? opts.config.map((option) => {
+              if (option.category !== 'model' || option.type !== 'select') return option
+              if (option.choices && option.choices.length > 0) {
+                const choices = option.choices.filter((choice) =>
+                  checkTaskPool(status.id, choice.value),
+                )
+                const value =
+                  typeof option.value === 'string' && checkTaskPool(status.id, option.value)
+                    ? option.value
+                    : ''
+                return { ...option, choices, value }
+              }
+              if (typeof option.value === 'string' && !checkTaskPool(status.id, option.value)) {
+                return { ...option, value: '' }
+              }
+              return option
+            })
+          : opts?.config
       return {
         id: status.id,
         name: status.name,
@@ -24776,12 +24801,12 @@ export class SessionManager {
         signIn: status.signIn,
         credentialExpired: status.credentialExpired,
         startable: status.cli?.installed?.problem?.kind !== 'too-old',
-        config: opts?.config,
+        config: filteredConfig,
         levels: opts?.levels,
         limits: status.limits,
       }
     })
-    return selectLimitBackupAccount({
+    const selected = selectLimitBackupAccount({
       currentAgentId: record.agentId,
       sourceConfig: config,
       summaryModel: record.model,
@@ -24789,6 +24814,10 @@ export class SessionManager {
       now: this.now(),
       excludeAgentIds,
     })
+    if (selected && checkTaskPool && !checkTaskPool(selected.agentId, selected.modelValue)) {
+      return null
+    }
+    return selected
   }
 
   /** Appends a transparent info notice in the thread explaining an automatic limit account handoff. */

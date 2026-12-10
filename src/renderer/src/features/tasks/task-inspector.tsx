@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import {
   Cancel01Icon,
   CheckmarkCircle02Icon,
@@ -10,20 +11,25 @@ import {
   UserIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type { TaskView } from '@shared/workflow'
+import type { AutoModelCandidate, TaskView } from '@shared/workflow'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Badge } from '@renderer/components/ui/badge'
 import { Button } from '@renderer/components/ui/button'
+import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
 import { Markdown } from '@renderer/features/session/markdown'
+import { useAutoPoolCatalog } from '@renderer/features/session/new-session/workflow-auto-pool'
+import { AutoModelPoolPicker } from '@renderer/features/session/new-session/workflow-auto-pool-picker'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { NoDrag } from '@renderer/features/shell/top-bar'
 import { runningFor } from '@renderer/lib/format'
+import { host } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { agentName } from '@renderer/stores/agents'
 import { useSessionsStore } from '@renderer/stores/sessions'
+import { useTasksStore } from '@renderer/stores/tasks'
 import { taskPanel } from '@renderer/stores/view'
 import { DeliverableRows } from './deliverables'
 import {
@@ -158,7 +164,7 @@ function StepDetailBody({
   onOpenNeeds: () => void
   onOpenPin: () => void
 }) {
-  const { t } = useTranslation('tasks')
+  const { t } = useTranslation(['tasks', 'common'])
   const now = useNow()
   const step = view.workflow.steps.find((s) => s.id === stepId) ?? view.workflow.steps[0]
   const summary = step ? view.steps.find((s) => s.id === step.id) : undefined
@@ -166,6 +172,18 @@ function StepDetailBody({
   const waiting = step ? view.waiting.find((w) => w.stepId === step.id) : undefined
   const taskHostId = hostOfPath(view.projectPath)
   const effectiveHostId = round?.hostId ?? taskHostId
+  const { modelLabel } = useAutoPoolCatalog(taskHostId)
+  const taskAutoPool: AutoModelCandidate[] | null =
+    view.stepModel?.mode === 'auto' && view.stepModel.pool !== undefined
+      ? view.stepModel.pool
+      : (view.autoPool ?? null)
+  const taskAutoPoolSource =
+    (view.stepModel?.mode === 'auto' ? view.stepModel.poolSource : undefined) ??
+    view.autoPoolSource ??
+    null
+  const [poolOpen, setPoolOpen] = useState(false)
+  const [draftPool, setDraftPool] = useState<AutoModelCandidate[] | null>(taskAutoPool)
+  const [poolBusy, setPoolBusy] = useState(false)
   const pick =
     (round && round.state !== 'stopped' ? round.by : null) ??
     waiting?.pick?.by ??
@@ -338,6 +356,102 @@ function StepDetailBody({
               >
                 {t('circuitBreaker.pausedBadge')}
               </button>
+            )}
+          </div>
+        )}
+        {taskAutoPool !== null && (
+          <div className="flex flex-col gap-1.5 rounded-lg bg-subtle px-2.5 py-2 text-small">
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex min-w-0 items-center gap-1.5 text-secondary">
+                <Glyph icon={SparklesIcon} size={12} className="shrink-0 text-(--control-on)" />
+                <span className="font-medium text-primary">{t('inspector.autoPool.title')}</span>
+                {taskAutoPoolSource && (
+                  <span className="truncate text-tertiary">
+                    · {t(`inspector.autoPool.source.${taskAutoPoolSource}`)}
+                  </span>
+                )}
+              </span>
+              {view.status === 'running' && (
+                <Popover
+                  open={poolOpen}
+                  onOpenChange={(nextOpen) => {
+                    if (nextOpen) {
+                      setDraftPool(taskAutoPool.map((c) => ({ ...c })))
+                    }
+                    setPoolOpen(nextOpen)
+                  }}
+                >
+                  <PopoverTrigger
+                    render={
+                      <button
+                        type="button"
+                        className="shrink-0 font-medium text-link hover:underline"
+                      />
+                    }
+                  >
+                    {t('inspector.autoPool.adjust')}
+                  </PopoverTrigger>
+                  <PopoverContent align="end" sideOffset={6} className="w-80 gap-2.5 p-3">
+                    <AutoModelPoolPicker
+                      hostId={taskHostId}
+                      value={draftPool}
+                      onChange={setDraftPool}
+                      workflow={view.workflow}
+                      workflowPins={view.pins}
+                      disabled={poolBusy}
+                      compact
+                    />
+                    <div className="flex justify-end gap-2">
+                      <Button
+                        size="xs"
+                        variant="ghost"
+                        disabled={poolBusy}
+                        onClick={() => setPoolOpen(false)}
+                      >
+                        {t('common:actions.cancel')}
+                      </Button>
+                      <Button
+                        size="xs"
+                        disabled={poolBusy}
+                        onClick={() => {
+                          setPoolBusy(true)
+                          void host('tasks.setAutoPool', { taskId: view.id, pool: draftPool })
+                            .then((nextView) => {
+                              useTasksStore
+                                .getState()
+                                .receive(nextView, useTasksStore.getState().hosts[view.id] ?? null)
+                              setPoolOpen(false)
+                            })
+                            .finally(() => setPoolBusy(false))
+                        }}
+                      >
+                        {t('blocked.applyPool')}
+                      </Button>
+                    </div>
+                  </PopoverContent>
+                </Popover>
+              )}
+            </div>
+            {taskAutoPool.length === 0 ? (
+              <span className="text-warning">{t('inspector.autoPool.empty')}</span>
+            ) : (
+              <div className="flex flex-wrap gap-1">
+                {taskAutoPool.map((candidate) => (
+                  <span
+                    key={`${candidate.agentId}:${candidate.model}`}
+                    className="inline-flex max-w-full items-center gap-1 rounded-full bg-surface px-2 py-0.5 text-[11px] text-primary shadow-[inset_0_0_0_0.5px_var(--border-subtle)]"
+                  >
+                    <AgentMark agent={candidate.agentId} size={10} hostId={taskHostId} />
+                    <span className="truncate font-medium">
+                      {agentName(candidate.agentId, taskHostId)}
+                    </span>
+                    <span className="text-tertiary">·</span>
+                    <span className="max-w-28 truncate text-secondary">
+                      {modelLabel(candidate.agentId, candidate.model)}
+                    </span>
+                  </span>
+                ))}
+              </div>
             )}
           </div>
         )}

@@ -293,6 +293,32 @@ export function blockedText(
       return t('blocked.hostOffline', { host: reason.host })
     case 'host_unknown':
       return t('blocked.hostUnknown', { host: reason.host })
+    case 'pool_unavailable': {
+      if (reason.empty) return t('blocked.poolEmpty')
+      const summary = reason.issues
+        .slice(0, 3)
+        .map((issue) => {
+          const agent = agentName(issue.agentId, hostId)
+          const detail = t(`blocked.poolIssue.${issue.why}`)
+          return `${agent} · ${issue.model} (${detail})`
+        })
+        .join('; ')
+      return t('blocked.poolUnavailable', { summary })
+    }
+    case 'pool_conflict': {
+      if (reason.conflict === 'pin') {
+        const agent = reason.agentId ? agentName(reason.agentId, hostId) : ''
+        return t('blocked.poolPinConflict', {
+          agent,
+          model: reason.model ?? t('blocked.defaultModel'),
+        })
+      }
+      const agent = reason.agentId ? agentName(reason.agentId, hostId) : ''
+      return t('blocked.poolReviewConflict', {
+        agent,
+        model: reason.model ?? t('blocked.defaultModel'),
+      })
+    }
   }
 }
 

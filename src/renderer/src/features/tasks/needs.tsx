@@ -14,6 +14,7 @@ import {
   DEFAULT_EXTEND_ROUNDS,
   MAX_WORKFLOW_DURATION_MINUTES,
   MAX_WORKFLOW_ROUNDS,
+  type AutoModelCandidate,
   type TaskNeed,
   type TaskView,
 } from '@shared/workflow'
@@ -22,6 +23,7 @@ import { Button } from '@renderer/components/ui/button'
 import { useComments } from '@renderer/features/artifacts/use-comments'
 import { Clamp } from '@renderer/features/session/clamp'
 import { Markdown } from '@renderer/features/session/markdown'
+import { AutoModelPoolPicker } from '@renderer/features/session/new-session/workflow-auto-pool-picker'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { runningFor } from '@renderer/lib/format'
 import { errorMessage, host } from '@renderer/lib/host'
@@ -305,15 +307,28 @@ function BlockedCard({
   view: TaskView
   need: Extract<TaskNeed, { kind: 'blocked' }>
 }) {
-  const { t } = useTranslation('tasks')
+  const { t } = useTranslation(['tasks', 'common'])
   const now = useNow()
   const [pinning, setPinning] = useState(false)
+  const [editingPool, setEditingPool] = useState(false)
+  const currentTaskPool =
+    view.stepModel?.mode === 'auto' && view.stepModel.pool !== undefined
+      ? view.stepModel.pool
+      : (view.autoPool ?? null)
+  const [draftPool, setDraftPool] = useState<AutoModelCandidate[] | null>(currentTaskPool)
   const { busy, error, run } = useTaskRequest(view.id)
   const hostId = hostOfPath(view.projectPath)
   const step = stepTitle(view.workflow, need.stepId)
   const held = heldRound(view, need.stepId)
   const isRemoteBlocked = need.reason.kind === 'host_offline' || need.reason.kind === 'host_unknown'
-  const isLimitBlocked = need.reason.kind === 'limit'
+  const isPoolBlocked =
+    need.reason.kind === 'pool_unavailable' || need.reason.kind === 'pool_conflict'
+  const isPinConflict = need.reason.kind === 'pool_conflict' && need.reason.conflict === 'pin'
+  const isReviewConflict = need.reason.kind === 'pool_conflict' && need.reason.conflict === 'review'
+  const isLimitBlocked =
+    need.reason.kind === 'limit' ||
+    (need.reason.kind === 'pool_unavailable' &&
+      need.reason.issues.some((issue) => issue.why === 'limit'))
   // A step that reported and only picks who goes next is not taken over.
   const canPin =
     view.workflow.steps.find((s) => s.id === need.stepId)?.by === 'agent' &&
@@ -328,6 +343,36 @@ function BlockedCard({
     >
       {pinning ? (
         <PinEditor view={view} stepId={need.stepId} onDone={() => setPinning(false)} />
+      ) : editingPool ? (
+        <div className="flex flex-col gap-2.5">
+          <AutoModelPoolPicker
+            hostId={hostId}
+            value={draftPool}
+            onChange={setDraftPool}
+            workflow={view.workflow}
+            workflowPins={view.pins}
+            disabled={busy}
+            compact
+          />
+          <div className="flex justify-end gap-2">
+            <Button size="sm" variant="ghost" disabled={busy} onClick={() => setEditingPool(false)}>
+              {t('common:actions.cancel')}
+            </Button>
+            <Button
+              size="sm"
+              disabled={busy}
+              onClick={() =>
+                void run(() =>
+                  host('tasks.setAutoPool', { taskId: view.id, pool: draftPool }),
+                ).then((ok) => {
+                  if (ok) setEditingPool(false)
+                })
+              }
+            >
+              {t('blocked.applyPool')}
+            </Button>
+          </div>
+        </div>
       ) : (
         <RetryRow
           view={view}
@@ -337,6 +382,47 @@ function BlockedCard({
             const disabled = busy || rowBusy
             return (
               <>
+                {isPoolBlocked && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={disabled}
+                    onClick={() => {
+                      setDraftPool(currentTaskPool ? currentTaskPool.map((c) => ({ ...c })) : null)
+                      setEditingPool(true)
+                    }}
+                  >
+                    {t('blocked.adjustPool')}
+                  </Button>
+                )}
+                {isPinConflict && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={disabled}
+                    onClick={() =>
+                      void run(() =>
+                        host('tasks.pin', { taskId: view.id, stepId: need.stepId, pick: null }),
+                      )
+                    }
+                  >
+                    {t('blocked.useAutoPool')}
+                  </Button>
+                )}
+                {isReviewConflict && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={disabled}
+                    onClick={() =>
+                      void run(() =>
+                        host('tasks.allowSharedReview', { taskId: view.id, stepId: need.stepId }),
+                      )
+                    }
+                  >
+                    {t('blocked.allowSharedReview')}
+                  </Button>
+                )}
                 {isRemoteBlocked && (
                   <Button
                     size="sm"

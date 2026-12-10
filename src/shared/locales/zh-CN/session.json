@@ -2123,6 +2123,41 @@
       }
     },
     "hint": "“{{hint}}”",
+    "autoPool": {
+      "popoverTitle": "Auto 候选模型池",
+      "taskStrategyLabel": "本次任务步骤选模策略",
+      "strategyDefault": "沿用默认策略",
+      "strategyAuto": "本次启用 Auto",
+      "defaultModeHint": "当前步骤沿用默认工作流设置。切到“本次启用 Auto”可为本次任务动态选模或覆写候选池。",
+      "triggerDefault": "Auto 候选池",
+      "triggerAll": "Auto · 全部模型",
+      "triggerSettingsCount": "Auto · 沿用设置（{{count}}）",
+      "triggerOverrideAll": "Auto · 全部（本次覆盖）",
+      "triggerOverrideCount": "Auto · 本次覆盖（{{count}}）",
+      "inheritBadge": "沿用设置中的默认候选集合",
+      "overrideBadge": "仅覆盖本次任务（不改写默认设置）",
+      "resetToSettings": "恢复沿用设置",
+      "modeLabel": "Auto 候选范围",
+      "modeAll": "全部已允许模型",
+      "modePool": "限定候选模型",
+      "modePoolCount": "已限定（{{count}}）",
+      "allHint": "Auto 可从「设置 › 智能体」中已允许的智能体及其任意模型中自动选择。",
+      "removeCandidate": "移除 {{agent}} · {{model}}",
+      "emptyWarning": "尚未选择任何候选模型。Auto 步骤将暂停并提示调整，不会静默回退到不限范围。",
+      "noneUsableWarning": "当前候选池中没有可用模型。请在设置中启用智能体 / 打开 Auto 许可，或调整本次候选池。",
+      "pinConflictWarning": "以下固定步骤的模型不在候选池内：{{steps}}。执行前将暂停等待调整，不会绕过候选池。",
+      "reviewConflictWarning": "该工作流包含交叉审查步骤，至少需要 2 个不同候选模型。当前可用模型不足 2 个，审查步骤将暂停等待确认。",
+      "noAgents": "当前主机没有已启用且可执行工作流步骤的智能体。",
+      "readingModels": "正在加载模型列表…",
+      "noModelsForAgent": "暂未读取到模型列表。",
+      "customBadge": "自定义",
+      "issue": {
+        "disabled": "智能体已停用",
+        "removed": "智能体已移除",
+        "notAllowed": "未开启 Auto",
+        "modelMissing": "模型不可用"
+      }
+    },
     "pinEveryTask": "为每个需求固定步骤",
     "suggest": {
       "steps_other": "{{count}} 步"

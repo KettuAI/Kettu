@@ -14,7 +14,11 @@ import {
   MAX_TASK_NOTES,
   MAX_TASK_STEPS,
   isBackArrow,
+  isInAutoModelPool,
+  normalizeAutoModelPool,
   stepIndex,
+  type AutoModelCandidate,
+  type AutoPoolSource,
   type BlockedReason,
   type CheckLine,
   type CheckNext,
@@ -27,6 +31,7 @@ import {
   type StepDeliverable,
   type StepTools,
   type TaskCircuitBreaker,
+  type TaskStepModelPolicy,
   type WorkflowDefaultStepAgent,
   type WorkflowOutcome,
   type WorkflowStep,
@@ -78,9 +83,13 @@ import {
   STEP_HARNESSES,
   blockedFor,
   checkPick,
+  effectiveAutoPool,
   effortsOf,
+  evaluateAutoModelPool,
   factsFor,
   historyOf,
+  poolUnavailableReason,
+  resolveConcretePick,
   resolveStepPick,
   reviewed,
   type PickFacts,
@@ -405,6 +414,8 @@ export interface TaskSessionHooks {
   sessionGone(sessionId: string): void
   /** The session works for its step now, so its requests are answered in the step's scope. */
   working(sessionId: string): boolean
+  /** Whether an automatic plan-limit account handoff to `(agentId, model)` stays inside this step's Auto pool. */
+  allowsAutoFallback?(sessionId: string, agentId: AgentId, model: string): boolean
 }
 
 export interface TaskSessionHooksRef {
@@ -998,12 +1009,39 @@ export class TaskEngine implements TaskSessionHooks {
         this.deps.remote?.selfHostName() ?? '',
       )
     const agents = this.deps.agents()
-    const stepModel = params.stepModel ? structuredClone(params.stepModel) : null
-    const ignorePlanLimits = params.ignorePlanLimits === true
+    const hostDefaultPool = this.deps.library.autoModelPool()
+    const explicitTaskPool = params.stepModel?.mode === 'auto' ? params.stepModel.pool : undefined
+    const hasExplicitTaskPool = explicitTaskPool !== undefined
+    const effectivePool: AutoModelCandidate[] | null = hasExplicitTaskPool
+      ? normalizeAutoModelPool(explicitTaskPool)
+      : hostDefaultPool !== null
+        ? hostDefaultPool.map((c) => ({ ...c }))
+        : null
+    const autoPoolSource: AutoPoolSource | null = hasExplicitTaskPool
+      ? 'override'
+      : hostDefaultPool !== null
+        ? 'settings'
+        : null
+    const rawDefaultStepAgent = this.deps.defaultStepAgent?.() ?? DEFAULT_WORKFLOW_STEP_AGENT
     const defaultStepAgent: WorkflowDefaultStepAgent =
-      stepModel?.mode === 'auto'
-        ? { mode: 'auto' }
-        : (this.deps.defaultStepAgent?.() ?? DEFAULT_WORKFLOW_STEP_AGENT)
+      params.stepModel?.mode === 'auto' ? { mode: 'auto' } : rawDefaultStepAgent
+    // Snapshot Auto mode + pool onto stepModel so subsequent Settings edits never mutate this task.
+    const stepModel: TaskStepModelPolicy | null = params.stepModel
+      ? params.stepModel.mode === 'auto'
+        ? {
+            mode: 'auto',
+            pool: effectivePool ? effectivePool.map((c) => ({ ...c })) : null,
+            ...(autoPoolSource ? { poolSource: autoPoolSource } : {}),
+          }
+        : structuredClone(params.stepModel)
+      : defaultStepAgent.mode === 'auto' && effectivePool !== null
+        ? {
+            mode: 'auto',
+            pool: effectivePool.map((c) => ({ ...c })),
+            ...(autoPoolSource ? { poolSource: autoPoolSource } : {}),
+          }
+        : null
+    const ignorePlanLimits = params.ignorePlanLimits === true
     let origin: StepPick | null = null
     if (from) {
       const sourceAgentId =
@@ -1057,7 +1095,44 @@ export class TaskEngine implements TaskSessionHooks {
         : null
 
     let effectiveAgentId = firstDefault ? firstDefault.by.agentId : params.agentId
-    if (!firstDefault && first.by === 'agent' && !firstIsRemote && !firstPinned) {
+    let firstPoolPick: StepPick | null = null
+    let firstPoolBlocked = false
+    const firstIsAutoMode =
+      stepModel?.mode === 'auto' || defaultStepAgent.mode === 'auto' || params.autoAgent === true
+    const firstUsesAuto =
+      first.by === 'agent' &&
+      !firstIsRemote &&
+      !firstPinned &&
+      stepModel?.mode !== 'locked' &&
+      (firstIsAutoMode || first.role !== undefined)
+    const firstPinConflictsPool = (() => {
+      if (!firstPinned || effectivePool === null || !firstIsAutoMode || firstIsRemote) return false
+      const pin = params.pins?.[first.id] ?? workflowPins[first.id]
+      if (!pin) return false
+      const agent = agents.find((a) => a.id === pin.agentId)
+      const callerPick = this.deps.pickOf(params.agentId, params.options)
+      const concrete = resolveConcretePick(pin, callerPick, agent)
+      return !isInAutoModelPool(effectivePool, concrete.agentId, concrete.model)
+    })()
+
+    if (firstUsesAuto && effectivePool !== null) {
+      const now = this.now()
+      const callerPick = params.autoAgent ? null : this.deps.pickOf(params.agentId, params.options)
+      const selected = this.selectCandidateFromPool(
+        effectivePool,
+        first,
+        agents,
+        now,
+        ignorePlanLimits,
+        callerPick,
+      )
+      if (selected) {
+        effectiveAgentId = selected.agentId
+        firstPoolPick = selected
+      } else {
+        firstPoolBlocked = true
+      }
+    } else if (!firstDefault && first.by === 'agent' && !firstIsRemote && !firstPinned) {
       const now = this.now()
       const currentAgent = agents.find((a) => a.id === effectiveAgentId)
       const currentUnusable =
@@ -1102,6 +1177,8 @@ export class TaskEngine implements TaskSessionHooks {
     let startOptions: Record<string, string | boolean>
     if (firstDefault) {
       startOptions = this.deps.optionsOf(firstDefault.by)
+    } else if (firstPoolPick) {
+      startOptions = this.deps.optionsOf(firstPoolPick)
     } else {
       const inheritedOptions = from
         ? ((await this.deps.sourceOptions?.(from.sessionId, effectiveAgentId)) ?? {})
@@ -1122,8 +1199,12 @@ export class TaskEngine implements TaskSessionHooks {
       }
       startOptions = mergeWorkflowOptions(null, effectiveAgentId, inheritedOptions, strippedOptions)
     }
-    if (first.by === 'agent' && !firstIsRemote) {
-      const pick = firstDefault ? firstDefault.by : this.deps.pickOf(effectiveAgentId, startOptions)
+    if (first.by === 'agent' && !firstIsRemote && !firstPoolBlocked && !firstPinConflictsPool) {
+      const pick = firstDefault
+        ? firstDefault.by
+        : firstPoolPick
+          ? firstPoolPick
+          : this.deps.pickOf(effectiveAgentId, startOptions)
       const agent = agents.find((a) => a.id === pick.agentId)
       const blocked = blockedFor(agent, pick, first, this.now())
       if (blocked && blocked.kind === 'unusable') {
@@ -1200,6 +1281,8 @@ export class TaskEngine implements TaskSessionHooks {
       origin,
       ...(permission ? { permission } : {}),
       ...(stepModel ? { stepModel } : {}),
+      ...(effectivePool !== null ? { autoPool: effectivePool.map((c) => ({ ...c })) } : {}),
+      ...(autoPoolSource !== null ? { autoPoolSource } : {}),
       ...(ignorePlanLimits ? { ignorePlanLimits: true } : {}),
       ...(circuitBreaker ? { circuitBreaker } : {}),
       pins: structuredClone(params.pins ?? {}),
@@ -1282,11 +1365,15 @@ export class TaskEngine implements TaskSessionHooks {
 
   /** Whether a step has an explicit pin or role configuration that overrides host defaults. */
   private isExplicitStep(
-    task: Pick<TaskRecord, 'pins'>,
+    task: TaskRecord,
     step: WorkflowStep,
     workflowPins: Record<string, StepPick>,
   ): boolean {
-    return Boolean(task.pins[step.id] || workflowPins[step.id] || step.role !== undefined)
+    return Boolean(
+      task.pins[step.id] ||
+      this.effectiveWorkflowPin(task, workflowPins, step.id) ||
+      step.role !== undefined,
+    )
   }
 
   /**
@@ -1465,6 +1552,158 @@ export class TaskEngine implements TaskSessionHooks {
     return this.applyCrossReviewAvoidance(task, step, base, agents)
   }
 
+  /** Whether `task` executes unpinned steps in Auto mode (as opposed to session/locked). */
+  private isAutoModeTask(task: Pick<TaskRecord, 'stepModel'>): boolean {
+    if (task.stepModel?.mode === 'locked') return false
+    if (task.stepModel?.mode === 'auto') return true
+    return (this.deps.defaultStepAgent?.() ?? DEFAULT_WORKFLOW_STEP_AGENT).mode === 'auto'
+  }
+
+  /** Effective workflow-level pin for `stepId`, honoring any task-level "Back to Auto" override. */
+  private effectiveWorkflowPin(
+    task: TaskRecord,
+    workflowPins: Record<string, StepPick>,
+    stepId: string,
+  ): StepPick | null {
+    if (task.ignoredWorkflowPins?.includes(stepId)) return null
+    return workflowPins[stepId] ?? null
+  }
+
+  /** Picks the best usable `(Agent, Model)` from a restricted pool for `step`. */
+  private selectCandidateFromPool(
+    pool: readonly AutoModelCandidate[],
+    step: WorkflowStep,
+    agents: readonly WorkflowAgent[],
+    now: number,
+    ignorePlanLimits: boolean,
+    preferred: StepPick | null = null,
+    exclude: readonly { agentId: AgentId; model: string | null }[] = [],
+  ): StepPick | null {
+    const evaluation = evaluateAutoModelPool(
+      pool,
+      step,
+      agents,
+      (agent) => this.deps.library.autoPick(agent.id, agent.apiKey).allowed,
+      now,
+      { ignorePlanLimits },
+    )
+    const usable =
+      exclude.length > 0
+        ? evaluation.usable.filter(
+            (entry) =>
+              !exclude.some(
+                (done) =>
+                  done.agentId === entry.candidate.agentId && done.model === entry.candidate.model,
+              ),
+          )
+        : evaluation.usable
+    if (usable.length === 0) return null
+    const chosen =
+      (preferred && preferred.model !== null
+        ? usable.find(
+            (u) =>
+              u.candidate.agentId === preferred.agentId && u.candidate.model === preferred.model,
+          )
+        : undefined) ??
+      (preferred ? usable.find((u) => u.candidate.agentId === preferred.agentId) : undefined) ??
+      usable.find((u) => !u.agent.apiKey) ??
+      usable[0]!
+    let effort: string | null = null
+    if (
+      preferred &&
+      preferred.effort !== null &&
+      preferred.agentId === chosen.candidate.agentId &&
+      preferred.model === chosen.candidate.model
+    ) {
+      const offered = effortsOf(chosen.agent, chosen.candidate.model)
+      effort =
+        offered !== null
+          ? offered.length > 0
+            ? carriedEffort(offered, preferred.effort)
+            : null
+          : preferred.effort
+    }
+    return {
+      agentId: chosen.candidate.agentId,
+      model: chosen.candidate.model,
+      effort,
+    }
+  }
+
+  /**
+   * Resolves a step strictly within `pool`, enforcing host Auto permissions, step capability,
+   * plan limits, and cross-review separation. Never falls back outside `pool`.
+   */
+  private pickFromAutoPool(
+    task: TaskRecord,
+    step: WorkflowStep,
+    agents: readonly WorkflowAgent[],
+    pool: readonly AutoModelCandidate[],
+    pickedBy: PickedBy,
+    preferred: StepPick | null = null,
+    reason: string | null = null,
+  ): HeldPick | { blocked: NonNullable<WaitingRecord['blocked']> } {
+    const now = this.now()
+    const ignorePlanLimits = task.ignorePlanLimits === true
+    const evaluation = evaluateAutoModelPool(
+      pool,
+      step,
+      agents,
+      (agent) => this.deps.library.autoPick(agent.id, agent.apiKey).allowed,
+      now,
+      { ignorePlanLimits },
+    )
+    if (evaluation.usable.length === 0) {
+      return { blocked: poolUnavailableReason(pool, evaluation.issues) }
+    }
+    const reviewedDone = step.reviewOf.length > 0 ? reviewed(task, step) : []
+    const allowShared = task.allowSharedReviewSteps?.includes(step.id) === true
+    const exclude = allowShared ? [] : reviewedDone
+    const selected = this.selectCandidateFromPool(
+      pool,
+      step,
+      agents,
+      now,
+      ignorePlanLimits,
+      preferred,
+      exclude,
+    )
+    if (!selected) {
+      return {
+        blocked: {
+          kind: 'pool_conflict',
+          conflict: 'review',
+          ...(reviewedDone[0]
+            ? { agentId: reviewedDone[0].agentId, model: reviewedDone[0].model }
+            : {}),
+          reviewedSteps: reviewedDone.map((done) => done.stepId),
+        },
+      }
+    }
+    return { by: selected, pickedBy, reason }
+  }
+
+  /** Checks whether a pinned pick stays inside the task's locked Auto pool when Auto pool mode is active. */
+  private checkPinAgainstPool(
+    task: TaskRecord,
+    pick: StepPick,
+    agent: WorkflowAgent | undefined,
+    pool: readonly AutoModelCandidate[],
+  ): { pick: StepPick } | { blocked: NonNullable<WaitingRecord['blocked']> } {
+    const concrete = resolveConcretePick(pick, this.inheritedPick(task), agent)
+    if (!isInAutoModelPool(pool, concrete.agentId, concrete.model)) {
+      return {
+        blocked: {
+          kind: 'pool_conflict',
+          conflict: 'pin',
+          agentId: concrete.agentId,
+          model: concrete.model,
+        },
+      }
+    }
+    return { pick: concrete }
+  }
+
   /** Who does a step, by the order the design gives; null with why when nobody can yet. */
   private whoFor(
     task: TaskRecord,
@@ -1474,6 +1713,11 @@ export class TaskEngine implements TaskSessionHooks {
   ): HeldPick | { blocked: NonNullable<WaitingRecord['blocked']> } {
     const inherited = this.inheritedPick(task)
     const workflowPins = this.deps.library.pins(task.workflowId)
+    const pool = effectiveAutoPool(task)
+    const autoModeTask = this.isAutoModeTask(task)
+    const enforcePool = pool !== null && (autoModeTask || step.role !== undefined)
+    const now = this.now()
+    const ignorePlanLimits = task.ignorePlanLimits === true
     const resolve = (pick: StepPick): StepPick =>
       resolveStepPick(
         pick,
@@ -1498,17 +1742,69 @@ export class TaskEngine implements TaskSessionHooks {
       return resolve(pick)
     }
     const pinned = task.pins[step.id]
-    if (pinned)
-      return { by: resolvePin(pinned, 'task_pin'), pickedBy: { kind: 'task_pin' }, reason: null }
-    const workflowPin = workflowPins[step.id]
+    if (pinned) {
+      const resolvedPin = resolvePin(pinned, 'task_pin')
+      if (pool !== null && autoModeTask) {
+        const checked = this.checkPinAgainstPool(
+          task,
+          resolvedPin,
+          agents.find((a) => a.id === resolvedPin.agentId),
+          pool,
+        )
+        if ('blocked' in checked) return checked
+        return { by: checked.pick, pickedBy: { kind: 'task_pin' }, reason: null }
+      }
+      return { by: resolvedPin, pickedBy: { kind: 'task_pin' }, reason: null }
+    }
+    const workflowPin = this.effectiveWorkflowPin(task, workflowPins, step.id)
     if (workflowPin) {
+      const resolvedPin = resolvePin(workflowPin, 'workflow_pin')
+      if (pool !== null && autoModeTask) {
+        const checked = this.checkPinAgainstPool(
+          task,
+          resolvedPin,
+          agents.find((a) => a.id === resolvedPin.agentId),
+          pool,
+        )
+        if ('blocked' in checked) return checked
+        return { by: checked.pick, pickedBy: { kind: 'workflow_pin' }, reason: null }
+      }
       return {
-        by: resolvePin(workflowPin, 'workflow_pin'),
+        by: resolvedPin,
         pickedBy: { kind: 'workflow_pin' },
         reason: null,
       }
     }
     if (previous?.by) {
+      if (enforcePool && pool !== null) {
+        const prevAgent = agents.find((a) => a.id === previous.by!.agentId)
+        const concrete = resolveConcretePick(previous.by, inherited, prevAgent)
+        const prevAllowed =
+          prevAgent !== undefined &&
+          !prevAgent.disabled &&
+          !prevAgent.missing &&
+          STEP_HARNESSES.has(prevAgent.harness) &&
+          this.deps.library.autoPick(prevAgent.id, prevAgent.apiKey).allowed &&
+          isInAutoModelPool(pool, concrete.agentId, concrete.model) &&
+          (prevAgent.models === null || prevAgent.models.some((m) => m.value === concrete.model)) &&
+          blockedFor(prevAgent, concrete, step, now, { ignorePlanLimits }) === null
+        if (prevAllowed) {
+          return {
+            by: concrete,
+            pickedBy: { kind: 'previous', roundId: previous.id },
+            reason: null,
+          }
+        }
+        return this.pickFromAutoPool(
+          task,
+          step,
+          agents,
+          pool,
+          { kind: 'previous', roundId: previous.id },
+          concrete,
+          'Switched within the Auto candidate pool because the previous model is unavailable',
+        )
+      }
       return {
         by: { ...previous.by },
         pickedBy: { kind: 'previous', roundId: previous.id },
@@ -1518,6 +1814,9 @@ export class TaskEngine implements TaskSessionHooks {
     if (stepIndex(task.workflow, step.id) === 0 && task.rounds.length === 0) {
       const defaultPick = this.resolveDefaultStepPick(task, step, workflowPins, agents)
       if (defaultPick) return defaultPick
+      if (enforcePool && pool !== null) {
+        return this.pickFromAutoPool(task, step, agents, pool, { kind: 'first' }, inherited)
+      }
       return {
         by: inherited,
         pickedBy: { kind: 'first' },
@@ -1525,7 +1824,26 @@ export class TaskEngine implements TaskSessionHooks {
       }
     }
     const held = task.ahead[step.id]
-    if (held) return { by: { ...held.by }, pickedBy: { ...held.pickedBy }, reason: held.reason }
+    if (held) {
+      if (enforcePool && pool !== null) {
+        const heldAgent = agents.find((a) => a.id === held.by.agentId)
+        const concrete = resolveConcretePick(held.by, inherited, heldAgent)
+        const heldValid =
+          heldAgent !== undefined &&
+          !heldAgent.disabled &&
+          !heldAgent.missing &&
+          STEP_HARNESSES.has(heldAgent.harness) &&
+          this.deps.library.autoPick(heldAgent.id, heldAgent.apiKey).allowed &&
+          isInAutoModelPool(pool, concrete.agentId, concrete.model) &&
+          (heldAgent.models === null || heldAgent.models.some((m) => m.value === concrete.model))
+        if (!heldValid) {
+          delete task.ahead[step.id]
+          return this.pickFromAutoPool(task, step, agents, pool, { ...held.pickedBy }, concrete)
+        }
+        return { by: concrete, pickedBy: { ...held.pickedBy }, reason: held.reason }
+      }
+      return { by: { ...held.by }, pickedBy: { ...held.pickedBy }, reason: held.reason }
+    }
     const defaultPick = this.resolveDefaultStepPick(task, step, workflowPins, agents)
     if (defaultPick) return defaultPick
     if (waiting.picker) return { blocked: { kind: 'picking', roundId: waiting.picker } }
@@ -1534,6 +1852,18 @@ export class TaskEngine implements TaskSessionHooks {
     const autoPickPrev = this.latestAutoPickPredecessor(task, step)
     if (autoPickPrev) {
       return this.autoPickLocal(task, step, agents, autoPickPrev)
+    }
+    if (enforcePool && pool !== null) {
+      const prevDone = task.rounds.findLast((r) => r.state === 'done' && r.by !== null)
+      const pickedBy: PickedBy = prevDone?.by
+        ? {
+            kind: 'agent',
+            stepId: prevDone.stepId,
+            roundId: prevDone.id,
+            agentId: prevDone.by.agentId,
+          }
+        : { kind: 'first' }
+      return this.pickFromAutoPool(task, step, agents, pool, pickedBy, inherited)
     }
     return { blocked: { kind: 'no_picker' } }
   }
@@ -1577,6 +1907,18 @@ export class TaskEngine implements TaskSessionHooks {
     agents: readonly WorkflowAgent[],
     prev: RoundRecord,
   ): HeldPick | { blocked: NonNullable<WaitingRecord['blocked']> } {
+    const pickedBy: PickedBy = prev.by
+      ? {
+          kind: 'agent',
+          stepId: prev.stepId,
+          roundId: prev.id,
+          agentId: prev.by.agentId,
+        }
+      : { kind: 'first' }
+    const pool = effectiveAutoPool(task)
+    if (pool !== null) {
+      return this.pickFromAutoPool(task, step, agents, pool, pickedBy, this.inheritedPick(task))
+    }
     const now = this.now()
     const inherited = this.inheritedPick(task)
     const candidates = agents.filter(
@@ -1612,14 +1954,6 @@ export class TaskEngine implements TaskSessionHooks {
       })
       return { blocked: firstBlocked ?? { kind: 'no_agent' } }
     }
-    const pickedBy: PickedBy = prev.by
-      ? {
-          kind: 'agent',
-          stepId: prev.stepId,
-          roundId: prev.id,
-          agentId: prev.by.agentId,
-        }
-      : { kind: 'first' }
     return { by: chosen.pick, pickedBy, reason: null }
   }
 
@@ -2031,10 +2365,55 @@ export class TaskEngine implements TaskSessionHooks {
         delivery = result ?? 'sent'
       } else {
         const step = stepOf(task.workflow, round.stepId)!
-        const options =
-          round.pickedBy.kind === 'first'
-            ? { ...task.first.options }
-            : this.deps.optionsOf(round.by!)
+        const pool = effectiveAutoPool(task)
+        if (pool !== null && round.by && (this.isAutoModeTask(task) || step.role !== undefined)) {
+          const currentAgents = this.deps.agents()
+          const targetAgent = currentAgents.find((a) => a.id === round.by!.agentId)
+          const concrete = resolveConcretePick(round.by, this.inheritedPick(task), targetAgent)
+          const isExplicitPin =
+            round.pickedBy.kind === 'task_pin' || round.pickedBy.kind === 'workflow_pin'
+          const permitted =
+            targetAgent !== undefined &&
+            !targetAgent.disabled &&
+            !targetAgent.missing &&
+            STEP_HARNESSES.has(targetAgent.harness) &&
+            (isExplicitPin ||
+              this.deps.library.autoPick(targetAgent.id, targetAgent.apiKey).allowed) &&
+            isInAutoModelPool(pool, concrete.agentId, concrete.model) &&
+            (targetAgent.models === null ||
+              targetAgent.models.some((m) => m.value === concrete.model))
+          if (!permitted) {
+            await this.locked(() => {
+              if (round.state !== 'starting' || task.status !== 'running') return
+              round.state = 'stopped'
+              round.endedAt ??= this.now()
+              const arrivals = [...new Set([round.lane, ...(round.merge?.lanes ?? [])])]
+              task.waiting.push({
+                stepId: round.stepId,
+                since: this.now(),
+                arrivals,
+                sentBack: round.sentBack,
+                retryNote: round.retryNote,
+                blocked: null,
+                picker: null,
+              })
+              this.advance(task)
+              this.save(task)
+              this.pump()
+            })
+            return
+          }
+          if (concrete.model !== round.by.model || concrete.effort !== round.by.effort) {
+            round.by = concrete
+          }
+        }
+        const inherited = this.inheritedPick(task)
+        const useFirstOptions =
+          round.pickedBy.kind === 'first' &&
+          round.by!.agentId === task.first.agentId &&
+          round.by!.model === inherited.model &&
+          round.by!.effort === inherited.effort
+        const options = useFirstOptions ? { ...task.first.options } : this.deps.optionsOf(round.by!)
         const summary = await this.deps.sessions.createStep({
           agentId: round.by!.agentId,
           projectPath: task.projectPath,
@@ -4169,6 +4548,7 @@ export class TaskEngine implements TaskSessionHooks {
       const owed = round.picks.needed.filter((id) => !round.picks!.made.includes(id))
       const agents = this.deps.agents()
       const inherited = this.inheritedPick(task)
+      const pool = effectiveAutoPool(task)
       const allowed = (agent: WorkflowAgent) =>
         this.deps.library.autoPick(agent.id, agent.apiKey).allowed
       const checks: PickResult['checks'] = []
@@ -4195,6 +4575,7 @@ export class TaskEngine implements TaskSessionHooks {
           allowed,
           this.now(),
           inherited,
+          pool,
         )
         checks.push({
           step: input.step,
@@ -4262,17 +4643,37 @@ export class TaskEngine implements TaskSessionHooks {
     }
     const pins = this.deps.library.pins(task.workflowId)
     const agents = this.deps.agents()
+    const pool = effectiveAutoPool(task)
+    const now = this.now()
     const except = new Set([round.id])
     return [...new Set(candidates)].filter((id) => {
       const step = stepOf(task.workflow, id)
       if (!step) return false
       // Target host is remote: let the engine select a ready agent on the remote host instead.
       if (this.isRemoteStep(task, step)) return false
-      if (task.pins[id] || pins[id] || task.ahead[id]) return false
+      if (task.pins[id] || this.effectiveWorkflowPin(task, pins, id) || task.ahead[id]) return false
       if (task.rounds.some((r) => r.stepId === id && r.by !== null)) return false
       // Unpinned steps without an explicit role follow the host default when it can run them.
       if (this.resolveDefaultStepPick(task, step, pins, agents) !== null) return false
-      return this.joinReady(task, id, except)
+      if (!this.joinReady(task, id, except)) return false
+      // If a restricted Auto pool has no valid candidate for this step (unavailable or review conflict),
+      // skip picking so `advance()` pauses the target step with structured diagnostics instead of
+      // making the reporting agent loop into `picks_refused`.
+      if (pool !== null) {
+        const reviewedDone = step.reviewOf.length > 0 ? reviewed(task, step) : []
+        const allowShared = task.allowSharedReviewSteps?.includes(step.id) === true
+        const selected = this.selectCandidateFromPool(
+          pool,
+          step,
+          agents,
+          now,
+          task.ignorePlanLimits === true,
+          null,
+          allowShared ? [] : reviewedDone,
+        )
+        if (!selected) return false
+      }
+      return true
     })
   }
 
@@ -4671,11 +5072,89 @@ export class TaskEngine implements TaskSessionHooks {
           if (round.sessionId) void this.message(round.sessionId, message)
         }
       } else {
-        // Its session failed or is gone: the same person starts the step again.
+        // Its session failed or is gone: retry while enforcing any locked Auto candidate pool.
         round.state = 'stopped'
         round.endedAt ??= this.now()
+        const step = stepOf(task.workflow, stepId)
+        const pool = effectiveAutoPool(task)
+        const enforcePool =
+          !round.hostId &&
+          step !== undefined &&
+          pool !== null &&
+          (this.isAutoModeTask(task) || step.role !== undefined)
+        let retryBy = round.by ? { ...round.by } : null
+        let retryReason = round.reason
+        if (enforcePool && pool !== null && step && retryBy) {
+          const agents = this.deps.agents()
+          const prevAgent = agents.find((a) => a.id === retryBy!.agentId)
+          const concrete = resolveConcretePick(retryBy, this.inheritedPick(task), prevAgent)
+          const now = this.now()
+          const isExplicitPin =
+            round.pickedBy.kind === 'task_pin' || round.pickedBy.kind === 'workflow_pin'
+          const currentValid =
+            prevAgent !== undefined &&
+            !prevAgent.disabled &&
+            !prevAgent.missing &&
+            STEP_HARNESSES.has(prevAgent.harness) &&
+            (isExplicitPin || this.deps.library.autoPick(prevAgent.id, prevAgent.apiKey).allowed) &&
+            isInAutoModelPool(pool, concrete.agentId, concrete.model) &&
+            (prevAgent.models === null ||
+              prevAgent.models.some((m) => m.value === concrete.model)) &&
+            blockedFor(prevAgent, concrete, step, now, {
+              ignorePlanLimits: task.ignorePlanLimits === true,
+            }) === null
+          if (currentValid) {
+            retryBy = concrete
+          } else if (reason !== 'merge_failed') {
+            const picked = this.pickFromAutoPool(
+              task,
+              step,
+              agents,
+              pool,
+              { kind: 'previous', roundId: round.id },
+              concrete,
+              'Retried with another candidate in the Auto pool',
+            )
+            if ('blocked' in picked) {
+              const arrivals = [...new Set([round.lane, ...(round.merge?.lanes ?? [])])]
+              task.waiting.push({
+                stepId,
+                since: now,
+                arrivals,
+                sentBack: round.sentBack,
+                retryNote: text,
+                blocked: picked.blocked,
+                picker: null,
+              })
+              this.advance(task)
+              this.save(task)
+              this.syncRemoteEvents()
+              this.pump()
+              return this.view(task)
+            }
+            retryBy = picked.by
+            retryReason = picked.reason
+          } else {
+            const arrivals = [...new Set([round.lane, ...(round.merge?.lanes ?? [])])]
+            task.waiting.push({
+              stepId,
+              since: now,
+              arrivals,
+              sentBack: round.sentBack,
+              retryNote: text,
+              blocked: null,
+              picker: null,
+            })
+            this.advance(task)
+            this.save(task)
+            this.syncRemoteEvents()
+            this.pump()
+            return this.view(task)
+          }
+        }
+        const sameTarget = retryBy !== null && samePick(round.by, retryBy)
         const sessionId =
-          !round.hostId && round.sessionId && this.deps.sessions.has(round.sessionId)
+          sameTarget && !round.hostId && round.sessionId && this.deps.sessions.has(round.sessionId)
             ? round.sessionId
             : null
         const cloned = structuredClone(round)
@@ -4685,6 +5164,8 @@ export class TaskEngine implements TaskSessionHooks {
           id: this.roundId(task),
           n: round.n + 1,
           state: 'queued',
+          by: retryBy,
+          reason: retryReason,
           pickedBy: { kind: 'previous', roundId: round.id },
           sessionId: reason === 'merge_failed' ? sessionId : null,
           queuedAt: this.now(),
@@ -4792,8 +5273,23 @@ export class TaskEngine implements TaskSessionHooks {
     return this.locked(async () => {
       const task = this.task(taskId)
       if (!canPinStep(task, stepId)) throw new HostError('conflict', t('tasks.cannotPin'))
-      if (pick) task.pins[stepId] = { ...pick }
-      else delete task.pins[stepId]
+      const hadTaskPin = Boolean(task.pins[stepId])
+      const hasWorkflowPin = Boolean(this.deps.library.pins(task.workflowId)[stepId])
+      if (pick) {
+        task.pins[stepId] = { ...pick }
+        if (task.ignoredWorkflowPins?.includes(stepId)) {
+          task.ignoredWorkflowPins = task.ignoredWorkflowPins.filter((id) => id !== stepId)
+          if (task.ignoredWorkflowPins.length === 0) delete task.ignoredWorkflowPins
+        }
+      } else {
+        delete task.pins[stepId]
+        // Clearing back to Auto when a workflow-level pin exists suppresses that workflow pin for this task.
+        if (hasWorkflowPin && !hadTaskPin) {
+          const next = new Set(task.ignoredWorkflowPins ?? [])
+          next.add(stepId)
+          task.ignoredWorkflowPins = [...next]
+        }
+      }
       const step = stepOf(task.workflow, stepId)
       if (step && this.isRemoteStep(task, step)) {
         await this.refreshRemoteTargets()
@@ -4952,7 +5448,18 @@ export class TaskEngine implements TaskSessionHooks {
       const step = stepOf(task.workflow, stepId)
       if (!step) throw notFound(t('tasks.notFound'))
       const existing = task.pins[stepId] ?? this.deps.library.pins(task.workflowId)[stepId]
-      const fallback = this.inheritedPick(task)
+      const pool = effectiveAutoPool(task)
+      const fallback =
+        pool !== null && (this.isAutoModeTask(task) || step.role !== undefined)
+          ? (this.selectCandidateFromPool(
+              pool,
+              step,
+              this.deps.agents(),
+              this.now(),
+              task.ignorePlanLimits === true,
+              this.inheritedPick(task),
+            ) ?? this.inheritedPick(task))
+          : this.inheritedPick(task)
       task.pins[stepId] = {
         agentId: existing?.agentId ?? fallback.agentId,
         model: existing?.model ?? fallback.model,
@@ -5125,9 +5632,13 @@ export class TaskEngine implements TaskSessionHooks {
         }
       }
 
-      // 解除当前任务中所有因本地套餐预检阻塞的等待步骤（启动等待态与后续步骤等待态）。
+      // Clear waiting steps blocked by local plan limits (including pool candidates held only by limits).
       for (const waiting of task.waiting) {
-        if (waiting.blocked?.kind !== 'limit') continue
+        const blockedByLimit =
+          waiting.blocked?.kind === 'limit' ||
+          (waiting.blocked?.kind === 'pool_unavailable' &&
+            waiting.blocked.issues.some((issue) => issue.why === 'limit'))
+        if (!blockedByLimit) continue
         waiting.blocked = null
         if (text && (stepId === null || waiting.stepId === stepId)) {
           waiting.retryNote = text
@@ -5140,6 +5651,88 @@ export class TaskEngine implements TaskSessionHooks {
       this.pump()
       return this.view(task)
     })
+  }
+
+  /**
+   * Adjusts a running task's effective Auto candidate pool (without mutating global Settings) and
+   * immediately re-evaluates any waiting steps held by pool unavailability or conflicts.
+   */
+  setAutoPool(taskId: string, pool: AutoModelCandidate[] | null): Promise<TaskView> {
+    return this.locked(() => {
+      const task = this.task(taskId)
+      if (task.status !== 'running') throw new HostError('conflict', t('tasks.ended'))
+      const normalized = pool === null ? null : (normalizeAutoModelPool(pool) ?? [])
+      task.autoPool = normalized
+      task.autoPoolSource = 'override'
+      if (task.stepModel?.mode === 'auto') {
+        task.stepModel = { mode: 'auto', pool: normalized, poolSource: 'override' }
+      }
+      if (normalized !== null) {
+        for (const [aheadStepId, ahead] of Object.entries(task.ahead)) {
+          if (!isInAutoModelPool(normalized, ahead.by.agentId, ahead.by.model)) {
+            delete task.ahead[aheadStepId]
+          }
+        }
+      }
+      for (const waiting of task.waiting) {
+        if (
+          waiting.blocked?.kind === 'pool_unavailable' ||
+          waiting.blocked?.kind === 'pool_conflict' ||
+          waiting.blocked?.kind === 'no_agent' ||
+          waiting.blocked?.kind === 'no_picker'
+        ) {
+          waiting.blocked = null
+        }
+      }
+      this.advance(task)
+      this.save(task)
+      this.syncRemoteEvents()
+      this.pump()
+      return this.view(task)
+    })
+  }
+
+  /** Explicitly approves sharing a reviewed model on `stepId` when a locked pool has no distinct candidate. */
+  allowSharedReview(taskId: string, stepId: string): Promise<TaskView> {
+    return this.locked(() => {
+      const task = this.task(taskId)
+      if (task.status !== 'running') throw new HostError('conflict', t('tasks.ended'))
+      if (!stepOf(task.workflow, stepId)) throw notFound(t('tasks.noStep'))
+      const next = new Set(task.allowSharedReviewSteps ?? [])
+      next.add(stepId)
+      task.allowSharedReviewSteps = [...next]
+      const waiting = task.waiting.find((w) => w.stepId === stepId)
+      if (waiting) waiting.blocked = null
+      this.advance(task)
+      this.save(task)
+      this.syncRemoteEvents()
+      this.pump()
+      return this.view(task)
+    })
+  }
+
+  /** Whether an automatic plan-limit account handoff to `(agentId, model)` stays inside the step's Auto pool. */
+  allowsAutoFallback(sessionId: string, agentId: AgentId, model: string): boolean {
+    const found = this.roundOfSession(sessionId)
+    if (!found) return true
+    const { task, round } = found
+    const step = stepOf(task.workflow, round.stepId)
+    if (!step) return true
+    const pool = effectiveAutoPool(task)
+    if (pool === null) return true
+    if (!this.isAutoModeTask(task) && step.role === undefined) return true
+    if (!isInAutoModelPool(pool, agentId, model)) return false
+    const agent = this.deps.agents().find((a) => a.id === agentId)
+    if (!agent || agent.disabled || agent.missing || !STEP_HARNESSES.has(agent.harness)) {
+      return false
+    }
+    if (!this.deps.library.autoPick(agent.id, agent.apiKey).allowed) return false
+    if (step.reviewOf.length > 0 && !task.allowSharedReviewSteps?.includes(step.id)) {
+      if (reviewed(task, step).some((done) => done.agentId === agentId && done.model === model)) {
+        return false
+      }
+    }
+    return true
   }
 
   update(
@@ -5195,6 +5788,7 @@ export class TaskEngine implements TaskSessionHooks {
       (stepId) => historyOf(this.tasks.values(), task.workflowId, stepId),
       roles,
       this.inheritedPick(task),
+      effectiveAutoPool(task),
     )
   }
 
@@ -5270,6 +5864,12 @@ export class TaskEngine implements TaskSessionHooks {
         const blocked = waiting.blocked
         if (blocked?.kind === 'limit' && blocked.resetsAt !== null) {
           soonest = soonest === null ? blocked.resetsAt : Math.min(soonest, blocked.resetsAt)
+        } else if (blocked?.kind === 'pool_unavailable') {
+          for (const issue of blocked.issues) {
+            if (issue.why === 'limit' && issue.resetsAt != null) {
+              soonest = soonest === null ? issue.resetsAt : Math.min(soonest, issue.resetsAt)
+            }
+          }
         }
       }
     }

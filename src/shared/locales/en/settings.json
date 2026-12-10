@@ -2073,7 +2073,25 @@
         "switch": "Auto can pick {{agent}}",
         "offByDefault": "Off by default: paid by the token",
         "reset": "Use the defaults",
-        "readFailed": "Couldn’t read the workflow settings"
+        "readFailed": "Couldn’t read the workflow settings",
+        "pool": {
+          "name": "Default Auto model pool",
+          "description": "Limit Auto mode to specific Agent + Model combinations. New Auto tasks inherit this pool until overridden.",
+          "keywords": "auto model pool candidate default agent model restrict subset",
+          "unrestricted": "All models from allowed agents",
+          "emptySummary": "Restricted · 0 models selected (Auto steps will pause)",
+          "summary": "Restricted to {{models}} model(s) across {{agents}} agent(s)",
+          "clearRestriction": "Use all models",
+          "configure": "Configure…",
+          "done": "Done",
+          "agentAllModels": "All models",
+          "agentNoneInPool": "Not in candidate pool",
+          "agentSelectedCount": "{{count}} in pool",
+          "pickModels": "Models…",
+          "selectedModelsBtn": "{{count}} models",
+          "agentModelsTitle": "{{agent}} models in Auto pool",
+          "clearAgent": "Clear"
+        }
       }
     },
     "bots": {

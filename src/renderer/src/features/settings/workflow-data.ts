@@ -24,3 +24,8 @@ export async function changeWorkflowSettings(
 export function changedAgents(settings: WorkflowSettings | null): AgentId[] {
   return (settings?.agents ?? []).filter((a) => a.allowed !== a.byDefault).map((a) => a.agentId)
 }
+
+/** Whether Auto settings differ from defaults (agent switches or restricted model pool). */
+export function hasAutoSettingsChanges(settings: WorkflowSettings | null): boolean {
+  return changedAgents(settings).length > 0 || (settings?.autoModelPool ?? null) !== null
+}

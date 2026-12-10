@@ -165,6 +165,8 @@ import {
 } from '@shared/project-groups'
 import { REPORT_ERROR_MAX, REPORT_ORIGINS, type ReportOrigin } from '@shared/report'
 import {
+  AUTO_MODEL_ID_CHARS,
+  MAX_AUTO_MODEL_POOL,
   MAX_WORKFLOW_DURATION_MINUTES,
   MAX_WORKFLOW_ROUNDS,
   MAX_WORKFLOW_STEPS,
@@ -176,6 +178,8 @@ import {
   TASK_TITLE_CHARS,
   isPace,
   isStepPick,
+  normalizeAutoModelPool,
+  type AutoModelCandidate,
   type StepPick,
   type TaskStepModelPolicy,
 } from '@shared/workflow'
@@ -914,11 +918,33 @@ function optionalWorkflowPermissionMode(o: Fields): WorkflowPermissionMode | 'in
   throw invalidParams('permissionMode must be inherit, ask, accept-edits, auto or full-access')
 }
 
+function autoModelPoolOf(value: unknown, fieldName: string): AutoModelCandidate[] | null {
+  if (value === null) return null
+  if (!Array.isArray(value)) {
+    throw invalidParams(`${fieldName} must be an array of { agentId, model } or null`)
+  }
+  if (value.length > MAX_AUTO_MODEL_POOL) {
+    throw invalidParams(`${fieldName} holds more than ${MAX_AUTO_MODEL_POOL} candidates`)
+  }
+  const raw: AutoModelCandidate[] = value.map((item) => {
+    const entry = fields(item)
+    const id = agentId(entry)
+    const model = string(entry, 'model', AUTO_MODEL_ID_CHARS).trim()
+    if (!model) throw invalidParams(`${fieldName} model must not be empty`)
+    return { agentId: id, model }
+  })
+  return normalizeAutoModelPool(raw) ?? []
+}
+
 function optionalTaskStepModelPolicy(o: Fields): TaskStepModelPolicy | undefined {
   const value = o.stepModel
   if (value === undefined) return undefined
   const policy = fields(value)
-  if (policy.mode === 'auto') return { mode: 'auto' }
+  if (policy.mode === 'auto') {
+    const pool =
+      policy.pool === undefined ? undefined : autoModelPoolOf(policy.pool, 'stepModel.pool')
+    return pool === undefined ? { mode: 'auto' } : { mode: 'auto', pool }
+  }
   if (policy.mode === 'locked') {
     const pick = stepPickOf(policy.pick)
     if (!pick) throw invalidParams('stepModel.pick must name an agent, model and effort')
@@ -934,7 +960,7 @@ function optionalTaskStepModelPolicy(o: Fields): TaskStepModelPolicy | undefined
       },
     }
   }
-  throw invalidParams('stepModel must be { mode: "auto" } or { mode: "locked", pick }')
+  throw invalidParams('stepModel must be { mode: "auto", pool? } or { mode: "locked", pick }')
 }
 
 function optionalCircuitCap(o: Fields, key: string, max: number): number | null | undefined {
@@ -1083,7 +1109,13 @@ function workflowSettingsChange(value: unknown): HostParams<'workflows.setSettin
       autoPick[id] = allowed
     }
   }
-  return { ...(suggest === undefined ? {} : { suggest }), ...(autoPick ? { autoPick } : {}) }
+  const autoModelPool =
+    o.autoModelPool === undefined ? undefined : autoModelPoolOf(o.autoModelPool, 'autoModelPool')
+  return {
+    ...(suggest === undefined ? {} : { suggest }),
+    ...(autoPick ? { autoPick } : {}),
+    ...(autoModelPool === undefined ? {} : { autoModelPool }),
+  }
 }
 
 function count(o: Fields, key: string): number {
@@ -5111,6 +5143,14 @@ export function createValidators(platform: Platform): Validators {
         ...(step === undefined ? {} : { stepId: step }),
         ...(note === undefined ? {} : { note }),
       }
+    },
+    'tasks.setAutoPool': (params) => {
+      const o = fields(params)
+      return { taskId: taskId(o), pool: autoModelPoolOf(o.pool, 'pool') }
+    },
+    'tasks.allowSharedReview': (params) => {
+      const o = fields(params)
+      return { taskId: taskId(o), stepId: stepId(o) }
     },
     'tasks.cancel': (params) => ({ taskId: taskId(fields(params)) }),
     'tasks.delete': (params) => ({ taskId: taskId(fields(params)) }),

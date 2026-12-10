@@ -4258,7 +4258,11 @@ export class AgentHost {
         const apiKey = status.account?.kind === 'api_key' || status.apiKey?.set === true
         return { agentId: status.id, ...this.workflowLibrary.autoPick(status.id, apiKey) }
       })
-    return { suggest: this.workflowLibrary.suggest, agents }
+    return {
+      suggest: this.workflowLibrary.suggest,
+      agents,
+      autoModelPool: this.workflowLibrary.autoModelPool(),
+    }
   }
 
   /** Whether `sessionId` wrote a version of the document artifact at or after `since`. */
@@ -9193,6 +9197,9 @@ export class AgentHost {
         }),
       'tasks.ignorePlanLimits': ({ taskId, stepId, note }) =>
         this.tasks.ignorePlanLimits(taskId, stepId ?? null, note ?? null),
+      'tasks.setAutoPool': ({ taskId, pool }) => this.tasks.setAutoPool(taskId, pool),
+      'tasks.allowSharedReview': ({ taskId, stepId }) =>
+        this.tasks.allowSharedReview(taskId, stepId),
       'tasks.cancel': ({ taskId }) => this.tasks.cancel(taskId),
       'tasks.delete': ({ taskId }) => this.tasks.delete(taskId),
       'tasks.note': ({ taskId, text }) => this.tasks.note(taskId, text),

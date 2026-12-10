@@ -395,6 +395,8 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'tasks.extendSendBackLimit': AGENT_MS,
   'tasks.extendCircuitBreaker': AGENT_MS,
   'tasks.ignorePlanLimits': AGENT_MS,
+  'tasks.setAutoPool': AGENT_MS,
+  'tasks.allowSharedReview': AGENT_MS,
   'tasks.cancel': AGENT_MS,
   'tasks.delete': AGENT_MS,
   'tasks.note': HOST_MS,

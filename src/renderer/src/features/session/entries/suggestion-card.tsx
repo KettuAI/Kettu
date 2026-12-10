@@ -33,6 +33,7 @@ import {
   MAX_WORKFLOW_DURATION_MINUTES,
   MAX_WORKFLOW_ROUNDS,
   keptTool,
+  type AutoModelCandidate,
   type StartItem,
   type StartProgress,
   type StepPick,
@@ -83,11 +84,13 @@ import { HostScopeContext, hostScope, LOCAL_SCOPE, useHostScope } from '@rendere
 import { isAway, useOtherHost } from '@renderer/stores/hosts'
 import { hostOfSession, sessionArchived, useSessionsStore } from '@renderer/stores/sessions'
 import { useSuggestion, useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
+import { useHostWorkflows } from '@renderer/stores/workflows'
 import { MODE_GLYPH, modeLook } from '../composer/modes'
 import { AgentMenu } from '../new-session/agent-menu'
 import { openTask, openWorkflowMarketplace } from '../new-session/open-task'
 import { readFirstOptions } from '../new-session/prepared'
 import { menuAgents, startValues } from '../new-session/start-options'
+import { AutoModelPoolPicker } from '../new-session/workflow-auto-pool-picker'
 import {
   listOf,
   localStepName,
@@ -343,6 +346,8 @@ function resolveLockedPick(params: {
 interface StepModelSelection {
   mode: 'auto' | 'locked'
   touched: boolean
+  /** `undefined` inherits host default Auto pool; `null` lifts restriction; array overrides for this task. */
+  poolOverride: AutoModelCandidate[] | null | undefined
   agentId: AgentId | null
   values: OptionValues
   customModel: string
@@ -353,7 +358,14 @@ function initialStepModelSelection(
   hostId: string | null,
 ): StepModelSelection {
   if (defaultStepAgent.mode !== 'pinned') {
-    return { mode: 'auto', touched: false, agentId: null, values: {}, customModel: '' }
+    return {
+      mode: 'auto',
+      touched: false,
+      poolOverride: undefined,
+      agentId: null,
+      values: {},
+      customModel: '',
+    }
   }
   const entry = optionsOn(useAgentOptionsStore.getState(), hostId)[defaultStepAgent.agentId]
   const pick: StepPick = {
@@ -365,6 +377,7 @@ function initialStepModelSelection(
   return {
     mode: 'locked',
     touched: false,
+    poolOverride: undefined,
     agentId: defaultStepAgent.agentId,
     values: valuesFromPick(entry, pick),
     customModel: listed ? '' : defaultStepAgent.model,
@@ -458,9 +471,11 @@ function Pending({ card, agent }: { card: WorkflowSuggestion; agent: string }) {
         ? undefined
         : stepModelState.mode === 'locked' && lockedPick
           ? { mode: 'locked', pick: lockedPick }
-          : stepModelState.mode === 'auto' && stepModelState.touched
-            ? { mode: 'auto' }
-            : undefined
+          : stepModelState.mode === 'auto' && stepModelState.poolOverride !== undefined
+            ? { mode: 'auto', pool: stepModelState.poolOverride }
+            : stepModelState.mode === 'auto' && stepModelState.touched
+              ? { mode: 'auto' }
+              : undefined
     // Pass non-mode session options along with the chosen task-level permission policy (inheriting
     // the originating session's effective mode by default, or applying an explicit override).
     const lockedToOtherAgent =
@@ -597,6 +612,7 @@ function Pending({ card, agent }: { card: WorkflowSuggestion; agent: string }) {
             {failed && !save && (
               <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-meta text-secondary">
                 <StepModelPicker
+                  workflow={card.workflow}
                   sourceAgentId={sourceAgentId}
                   sourceConfig={config}
                   value={stepModelState}
@@ -757,6 +773,7 @@ function Facts({
           : t('workflow.card.about', { time: rough(pastMs) })}
       </Fact>
       <StepModelPicker
+        workflow={card.workflow}
         sourceAgentId={sourceAgentId}
         sourceConfig={sourceConfig}
         value={stepModel}
@@ -921,8 +938,9 @@ function CircuitBreakerPicker({
   )
 }
 
-/** 工作流建议卡片的「Auto / 锁定模型」切换控件，桌面端与 Web 端共用，支持锁定 Agent / 模型 / 思考层级。 */
+/** Auto / Fixed model selector on the workflow suggestion card (shared by desktop and web), supporting per-task Auto candidate pool overrides and fixed Agent/model/effort pins. */
 function StepModelPicker({
+  workflow,
   sourceAgentId,
   sourceConfig,
   value,
@@ -930,6 +948,7 @@ function StepModelPicker({
   onChange,
   disabled,
 }: {
+  workflow: Workflow
   sourceAgentId: AgentId
   sourceConfig: readonly ConfigOption[] | undefined
   value: StepModelSelection
@@ -940,6 +959,9 @@ function StepModelPicker({
   const { t } = useTranslation('session')
   const { hostId } = useHostScope()
   const entries = useAgentOptionsStore((s) => optionsOn(s, hostId))
+  const hostWorkflows = useHostWorkflows(hostId)
+  const settingsPool = hostWorkflows.settings?.autoModelPool ?? null
+  const effectivePool = value.poolOverride !== undefined ? value.poolOverride : settingsPool
 
   const lockedTarget = (() => {
     if (!lockedPick) return null
@@ -986,6 +1008,7 @@ function StepModelPicker({
     onChange({
       mode: 'locked',
       touched: true,
+      poolOverride: value.poolOverride,
       agentId: seedAgentId,
       values: settled,
       customModel: '',
@@ -994,7 +1017,13 @@ function StepModelPicker({
 
   const triggerText =
     value.mode === 'auto'
-      ? t('workflow.card.autoModel')
+      ? value.poolOverride !== undefined
+        ? effectivePool === null
+          ? t('workflow.autoPool.triggerOverrideAll')
+          : t('workflow.autoPool.triggerOverrideCount', { count: effectivePool.length })
+        : effectivePool !== null
+          ? t('workflow.autoPool.triggerSettingsCount', { count: effectivePool.length })
+          : t('workflow.card.autoModel')
       : lockedTarget
         ? t('workflow.card.lockedModelBadge', { target: lockedTarget })
         : t('workflow.card.lockedModelEmpty')
@@ -1010,7 +1039,7 @@ function StepModelPicker({
             aria-label={t('workflow.card.modelPicker.label')}
             className={cn(
               'inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-md border border-(--thread-line) bg-card px-2 py-0.5 text-meta transition-colors hover:text-primary disabled:opacity-50',
-              value.mode === 'locked' ? 'text-primary' : 'text-secondary',
+              value.mode === 'locked' || effectivePool !== null ? 'text-primary' : 'text-secondary',
             )}
           />
         }
@@ -1067,7 +1096,21 @@ function StepModelPicker({
         </div>
 
         {value.mode === 'auto' ? (
-          <p className="text-meta text-secondary">{t('workflow.card.modelPicker.autoHint')}</p>
+          <AutoModelPoolPicker
+            hostId={hostId}
+            value={effectivePool}
+            onChange={(next) =>
+              onChange({ ...value, mode: 'auto', touched: true, poolOverride: next })
+            }
+            inherited={{
+              pool: settingsPool,
+              isOverridden: value.poolOverride !== undefined,
+              onReset: () => onChange({ ...value, poolOverride: undefined }),
+            }}
+            workflow={workflow}
+            disabled={disabled}
+            compact
+          />
         ) : (
           <div className="flex flex-col gap-2">
             <span className="text-small font-medium text-tertiary">
@@ -1094,6 +1137,7 @@ function StepModelPicker({
                   onChange({
                     mode: 'locked',
                     touched: true,
+                    poolOverride: value.poolOverride,
                     agentId: id,
                     values: settled,
                     customModel: '',
