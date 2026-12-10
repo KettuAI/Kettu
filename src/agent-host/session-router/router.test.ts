@@ -1299,4 +1299,151 @@ process.stdin.on('end', () => {
     },
     10_000,
   )
+
+  it('routes session/list with per-session --app-data-dir through an isolated idle-retired control child (#4986)', async () => {
+    const isAlive = (pid: number): boolean => {
+      try {
+        process.kill(pid, 0)
+        return true
+      } catch {
+        return false
+      }
+    }
+    const waitForExit = async (pid: number, timeoutMs = 4_000): Promise<void> => {
+      const deadline = Date.now() + timeoutMs
+      while (Date.now() < deadline) {
+        if (!isAlive(pid)) return
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      throw new Error(`Process ${pid} did not exit within ${timeoutMs} ms`)
+    }
+
+    const help = [
+      'Usage: agy acp [flags]',
+      '  --app-data-dir   Path where application data is stored',
+      '  --gemini-dir     Path where Gemini files are stored',
+    ].join('\n')
+    const { request } = await startRouter({
+      sessionArgs: ['--app-data-dir'],
+      childArgs: ['--gemini-dir', '/work/.gemini'],
+      help,
+      controlIdleMs: 120,
+    })
+    const init = await request('initialize', { protocolVersion: 1 })
+    const defaultPid = init._meta.pid
+
+    // Default session/list stays on the default control child without --app-data-dir.
+    const cliList = await request('session/list', {})
+    expect(cliList._meta.pid).toBe(defaultPid)
+    expect(cliList._meta.args).not.toContain('--app-data-dir')
+
+    // Scoped session/list spawns a dedicated control child with --app-data-dir and strips internal _meta.
+    const [deskA, deskB] = await Promise.all([
+      request('session/list', {
+        _meta: { 'sh.kettu/session-args': { '--app-data-dir': 'antigravity' }, keep: 1 },
+      }),
+      request('session/list', {
+        _meta: { 'sh.kettu/session-args': { '--app-data-dir': 'antigravity' } },
+      }),
+    ])
+    expect(deskA._meta.pid).not.toBe(defaultPid)
+    expect(deskB._meta.pid).toBe(deskA._meta.pid)
+    expect(deskA._meta.args).toEqual(
+      expect.arrayContaining(['--gemini-dir', '/work/.gemini', '--app-data-dir', 'antigravity']),
+    )
+    expect(deskA._meta.params).toEqual({ _meta: { keep: 1 } })
+    expect(deskB._meta.params).toEqual({})
+
+    // Unsafe session-args on session/list are rejected without spawning a child.
+    const bad = await request('session/list', {
+      _meta: { 'sh.kettu/session-args': { '--app-data-dir': '../escape' } },
+    })
+    expect((bad._meta as unknown as { error?: unknown }).error).toBeDefined()
+
+    // Scoped control child retires cleanly once idle.
+    await waitForExit(deskA._meta.pid)
+  })
+
+  it('isolates unexpected exit of a scoped control child so live sessions stay intact (#4986)', async () => {
+    const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'kettu-router-scoped-crash-')))
+    dirs.push(dir)
+    const childScript = path.join(dir, 'scoped-crash.mjs')
+    await writeFile(
+      childScript,
+      `
+import { createInterface } from 'node:readline'
+if (process.argv.includes('--help')) {
+  process.stdout.write('  --app-data-dir  App data dir\\n')
+  process.exit(0)
+}
+const crashOnList = process.argv.includes('antigravity-idea')
+createInterface({ input: process.stdin }).on('line', (line) => {
+  const message = JSON.parse(line)
+  if (message.id === undefined) return
+  if (message.method === 'initialize') {
+    process.stdout.write(JSON.stringify({
+      jsonrpc: '2.0',
+      id: message.id,
+      result: { protocolVersion: 1, agentCapabilities: {}, _meta: { pid: process.pid } },
+    }) + '\\n')
+    return
+  }
+  if (message.method === 'session/new') {
+    process.stdout.write(JSON.stringify({
+      jsonrpc: '2.0',
+      id: message.id,
+      result: { sessionId: 'live-' + process.pid, _meta: { pid: process.pid } },
+    }) + '\\n')
+    return
+  }
+  if (message.method === 'session/list' && crashOnList) {
+    process.exit(1)
+  }
+  process.stdout.write(JSON.stringify({
+    jsonrpc: '2.0',
+    id: message.id,
+    result: { ok: true, _meta: { pid: process.pid } },
+  }) + '\\n')
+})
+`,
+    )
+    const router = spawn(
+      process.execPath,
+      [ROUTER, '--session-arg=--app-data-dir', process.execPath, childScript],
+      { cwd: dir, stdio: ['pipe', 'pipe', 'pipe'] },
+    )
+    routers.push(router)
+    const waiters = new Map<number, (msg: Record<string, unknown>) => void>()
+    createInterface({ input: router.stdout! }).on('line', (line) => {
+      const msg = JSON.parse(line) as Record<string, unknown>
+      if (typeof msg.id === 'number') {
+        const fn = waiters.get(msg.id)
+        if (fn) {
+          waiters.delete(msg.id)
+          fn(msg)
+        }
+      }
+    })
+    const send = (id: number, method: string, params: unknown) =>
+      new Promise<Record<string, unknown>>((resolve) => {
+        waiters.set(id, resolve)
+        router.stdin!.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`)
+      })
+
+    await send(1, 'initialize', { protocolVersion: 1 })
+    const live = await send(2, 'session/new', { cwd: dir, mcpServers: [] })
+    const liveId = (live.result as { sessionId: string }).sessionId
+
+    // Scoped control child crashes during session/list: only that call errors.
+    const failedList = await send(3, 'session/list', {
+      _meta: { 'sh.kettu/session-args': { '--app-data-dir': 'antigravity-idea' } },
+    })
+    expect(failedList.error).toBeDefined()
+
+    // Existing live session and default session/list remain completely healthy.
+    const promptRes = await send(4, 'session/prompt', { sessionId: liveId, prompt: [] })
+    expect(promptRes.error).toBeUndefined()
+    const okList = await send(5, 'session/list', {})
+    expect(okList.error).toBeUndefined()
+  })
 })

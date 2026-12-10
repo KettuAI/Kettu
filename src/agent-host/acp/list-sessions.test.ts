@@ -1,10 +1,31 @@
 // ACP v1 `session/list` 跨目录能力映射、无 `cwd` 分页请求与错误透传单元测试（KettuAI/Kettu#4778）。
 
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
 import { agent, methods, RequestError } from '@agentclientprotocol/sdk/unstable'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import { AgentRequestError, type ConnectionHooks } from '../connection'
 import { AcpConnection, inProcessTransport } from './connection'
 import { DualAcpConnection } from './negotiate'
+
+const tempDirs: string[] = []
+
+afterEach(async () => {
+  await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
+})
+
+async function makeTempHome(): Promise<string> {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-acp-list-'))
+  tempDirs.push(dir)
+  return dir
+}
+
+async function seedAgyTrajectory(home: string, appDataDir: string, id: string): Promise<void> {
+  const dir = path.join(home, '.gemini', appDataDir, 'conversations')
+  await mkdir(dir, { recursive: true })
+  await writeFile(path.join(dir, `${id}.db`), 'trajectory')
+}
 
 function hooks(): ConnectionHooks {
   return {
@@ -302,6 +323,234 @@ describe('ACP v1 跨目录 session/list 与 listAllSessions 能力 (#4778)', () 
     } finally {
       winConn.close()
       macConn.close()
+    }
+  })
+
+  it('probes present AGY_APP_DATA_DIRS stores, skips absent ones, deduplicates, and routes appDataDir on load/resume (#4986)', async () => {
+    const home = await makeTempHome()
+    await seedAgyTrajectory(home, 'antigravity-cli', 'cli-1')
+    await seedAgyTrajectory(home, 'antigravity', 'desk-1')
+    await seedAgyTrajectory(home, 'antigravity', 'dup-desk')
+
+    const listRequests: Array<Record<string, unknown>> = []
+    const loadRequests: Array<{ method: string; sessionId: string; meta: unknown }> = []
+
+    const app = agent({ name: 'agy-1.5.27-v1' })
+      .onRequest(methods.agent.initialize, () => ({
+        protocolVersion: 1,
+        agentInfo: { name: 'Antigravity ACP Server', version: '1.5.27' },
+        agentCapabilities: {
+          loadSession: true,
+          sessionCapabilities: { list: {}, load: {}, resume: {} },
+        },
+        authMethods: [],
+        _meta: { 'sh.kettu/session-args': ['--app-data-dir'] },
+      }))
+      .onRequest(methods.agent.session.list, ({ params }) => {
+        listRequests.push({ ...params })
+        const store =
+          (
+            (params._meta as Record<string, unknown> | undefined)?.['sh.kettu/session-args'] as
+              Record<string, string> | undefined
+          )?.['--app-data-dir'] ?? 'antigravity-cli'
+        if (store === 'antigravity') {
+          return {
+            sessions: [
+              {
+                sessionId: 'desk-1',
+                title: 'Desktop conversation',
+                updatedAt: '2026-12-10T10:00:00.000Z',
+                cwd: '/d%3A/projects/app',
+              },
+              {
+                sessionId: 'desk-memory-only',
+                title: 'Desktop memory-only',
+                updatedAt: '2026-12-10T09:00:00.000Z',
+                cwd: '/d%3A/projects/app',
+              },
+              {
+                sessionId: 'dup-desk',
+                title: 'Desktop authoritative title',
+                updatedAt: '2026-12-10T08:00:00.000Z',
+                cwd: '/d%3A/projects/app',
+              },
+            ],
+            nextCursor: null,
+          }
+        }
+        return {
+          sessions: [
+            {
+              sessionId: 'cli-1',
+              title: 'CLI conversation',
+              updatedAt: '2026-12-10T07:00:00.000Z',
+              cwd: '/d%3A/projects/app',
+            },
+            {
+              sessionId: 'dup-desk',
+              title: 'Stale CLI duplicate',
+              updatedAt: '2026-12-10T08:00:00.000Z',
+              cwd: '/d%3A/projects/app',
+            },
+          ],
+          nextCursor: null,
+        }
+      })
+      .onRequest(methods.agent.session.load, ({ params }) => {
+        loadRequests.push({ method: 'load', sessionId: params.sessionId, meta: params._meta })
+        const store =
+          (
+            (params._meta as Record<string, unknown> | undefined)?.['sh.kettu/session-args'] as
+              Record<string, string> | undefined
+          )?.['--app-data-dir'] ?? 'antigravity-cli'
+        if (params.sessionId !== 'cli-1' && store !== 'antigravity') {
+          throw new RequestError(-32002, 'Resource not found')
+        }
+        return {}
+      })
+      .onRequest(methods.agent.session.resume, ({ params }) => {
+        loadRequests.push({ method: 'resume', sessionId: params.sessionId, meta: params._meta })
+        const store =
+          (
+            (params._meta as Record<string, unknown> | undefined)?.['sh.kettu/session-args'] as
+              Record<string, string> | undefined
+          )?.['--app-data-dir'] ?? 'antigravity-cli'
+        if (params.sessionId !== 'cli-1' && store !== 'antigravity') {
+          throw new RequestError(-32002, 'Resource not found')
+        }
+        return {}
+      })
+
+    const connection = AcpConnection.connect(inProcessTransport(app), {
+      ...hooks(),
+      agentId: 'antigravity',
+      name: 'Google Antigravity',
+      home,
+      platform: 'win32',
+    })
+    try {
+      await connection.initialize('1.0.0')
+      const page = await connection.listSessions(null, null)
+
+      // Only antigravity-cli (default, no _meta) and present antigravity store are probed.
+      expect(listRequests).toEqual([
+        {},
+        { _meta: { 'sh.kettu/session-args': { '--app-data-dir': 'antigravity' } } },
+      ])
+      expect(page.sessions).toEqual([
+        {
+          sessionId: 'desk-1',
+          title: 'Desktop conversation',
+          updatedAt: '2026-12-10T10:00:00.000Z',
+          cwd: 'D:\\projects\\app',
+        },
+        {
+          sessionId: 'desk-memory-only',
+          title: 'Desktop memory-only',
+          updatedAt: '2026-12-10T09:00:00.000Z',
+          cwd: 'D:\\projects\\app',
+        },
+        {
+          sessionId: 'dup-desk',
+          title: 'Desktop authoritative title',
+          updatedAt: '2026-12-10T08:00:00.000Z',
+          cwd: 'D:\\projects\\app',
+        },
+        {
+          sessionId: 'cli-1',
+          title: 'CLI conversation',
+          updatedAt: '2026-12-10T07:00:00.000Z',
+          cwd: 'D:\\projects\\app',
+        },
+      ])
+
+      // Loading/resuming desktop sessions (both disk-backed and remembered-from-list) routes --app-data-dir.
+      await connection.loadSession('desk-1', 'D:\\projects\\app')
+      await connection.loadSession('desk-memory-only', 'D:\\projects\\app')
+      await connection.resumeSession('desk-memory-only', 'D:\\projects\\app')
+      await connection.loadSession('cli-1', 'D:\\projects\\app')
+
+      expect(loadRequests).toEqual([
+        {
+          method: 'load',
+          sessionId: 'desk-1',
+          meta: { 'sh.kettu/session-args': { '--app-data-dir': 'antigravity' } },
+        },
+        {
+          method: 'load',
+          sessionId: 'desk-memory-only',
+          meta: { 'sh.kettu/session-args': { '--app-data-dir': 'antigravity' } },
+        },
+        {
+          method: 'resume',
+          sessionId: 'desk-memory-only',
+          meta: { 'sh.kettu/session-args': { '--app-data-dir': 'antigravity' } },
+        },
+        { method: 'load', sessionId: 'cli-1', meta: undefined },
+      ])
+    } finally {
+      connection.close()
+    }
+  })
+
+  it('skips extra probes when no extra Antigravity stores exist or router does not advertise --app-data-dir (#4986)', async () => {
+    const emptyHome = await makeTempHome()
+    const populatedHome = await makeTempHome()
+    await seedAgyTrajectory(populatedHome, 'antigravity', 'desk-1')
+
+    const seenEmpty: Array<Record<string, unknown>> = []
+    const appWithRouter = agent({ name: 'agy-routed' })
+      .onRequest(methods.agent.initialize, () => ({
+        protocolVersion: 1,
+        agentInfo: { name: 'Antigravity ACP Server', version: '1.5.27' },
+        agentCapabilities: { sessionCapabilities: { list: {} } },
+        authMethods: [],
+        _meta: { 'sh.kettu/session-args': ['--app-data-dir'] },
+      }))
+      .onRequest(methods.agent.session.list, ({ params }) => {
+        seenEmpty.push({ ...params })
+        return { sessions: [], nextCursor: null }
+      })
+
+    const connEmpty = AcpConnection.connect(inProcessTransport(appWithRouter), {
+      ...hooks(),
+      agentId: 'antigravity',
+      name: 'Google Antigravity',
+      home: emptyHome,
+    })
+    try {
+      await connEmpty.initialize('1.0.0')
+      await connEmpty.listSessions(null, null)
+      expect(seenEmpty).toEqual([{}])
+    } finally {
+      connEmpty.close()
+    }
+
+    const seenUnrouted: Array<Record<string, unknown>> = []
+    const appWithoutRouter = agent({ name: 'agy-unrouted' })
+      .onRequest(methods.agent.initialize, () => ({
+        protocolVersion: 1,
+        agentInfo: { name: 'Antigravity ACP Server', version: '1.5.27' },
+        agentCapabilities: { sessionCapabilities: { list: {} } },
+        authMethods: [],
+      }))
+      .onRequest(methods.agent.session.list, ({ params }) => {
+        seenUnrouted.push({ ...params })
+        return { sessions: [], nextCursor: null }
+      })
+
+    const connUnrouted = AcpConnection.connect(inProcessTransport(appWithoutRouter), {
+      ...hooks(),
+      agentId: 'antigravity',
+      name: 'Google Antigravity',
+      home: populatedHome,
+    })
+    try {
+      await connUnrouted.initialize('1.0.0')
+      await connUnrouted.listSessions(null, null)
+      expect(seenUnrouted).toEqual([{}])
+    } finally {
+      connUnrouted.close()
     }
   })
 })

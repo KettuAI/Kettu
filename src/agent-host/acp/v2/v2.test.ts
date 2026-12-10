@@ -1,6 +1,8 @@
 // End-to-end and unit tests for ACP v2 mapper, terminal tracker, v2 connection,
 // and dual-stack v1/v2 negotiation.
 
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { agent as v1Agent, methods as v1Methods } from '@agentclientprotocol/sdk/unstable'
@@ -1123,6 +1125,114 @@ describe('ACP v2 connection end-to-end', () => {
     } finally {
       winConn.close()
       macConn.close()
+    }
+  })
+
+  it('probes present AGY_APP_DATA_DIRS stores in ACP v2 session/list and routes --app-data-dir on load (#4986)', async () => {
+    const home = await mkdtemp(path.join(os.tmpdir(), 'kettu-acp-v2-agy-'))
+    const listRequests: Array<Record<string, unknown>> = []
+    const resumeRequests: Array<{ sessionId: string; meta: unknown }> = []
+    try {
+      const deskDir = path.join(home, '.gemini', 'antigravity', 'conversations')
+      await mkdir(deskDir, { recursive: true })
+      await writeFile(path.join(deskDir, 'v2-desk-1.db'), 'trajectory')
+
+      const app = v2Agent({ name: 'agy-v2-multi-store' })
+        .onRequest(v2Methods.agent.initialize, () => ({
+          protocolVersion: 2,
+          info: { name: 'Antigravity ACP Server', version: '1.5.27' },
+          capabilities: { session: {} },
+          _meta: { 'sh.kettu/session-args': ['--app-data-dir'] },
+        }))
+        .onRequest(v2Methods.agent.session.list, ({ params }) => {
+          listRequests.push({ ...(params as Record<string, unknown>) })
+          const store =
+            (
+              (params._meta as Record<string, unknown> | undefined)?.['sh.kettu/session-args'] as
+                Record<string, string> | undefined
+            )?.['--app-data-dir'] ?? 'antigravity-cli'
+          if (store === 'antigravity') {
+            return {
+              sessions: [
+                {
+                  sessionId: 'v2-desk-1',
+                  title: 'Desktop v2',
+                  updatedAt: '2026-12-10T10:00:00.000Z',
+                  cwd: '/repo',
+                },
+                {
+                  sessionId: 'v2-desk-mem',
+                  title: 'Desktop memory v2',
+                  updatedAt: '2026-12-10T09:00:00.000Z',
+                  cwd: '/repo',
+                },
+              ],
+            }
+          }
+          return {
+            sessions: [
+              {
+                sessionId: 'v2-cli-1',
+                title: 'CLI v2',
+                updatedAt: '2026-12-10T08:00:00.000Z',
+                cwd: '/repo',
+              },
+            ],
+          }
+        })
+        .onRequest(v2Methods.agent.session.resume, ({ params }) => {
+          resumeRequests.push({ sessionId: params.sessionId, meta: params._meta })
+          const store =
+            (
+              (params._meta as Record<string, unknown> | undefined)?.['sh.kettu/session-args'] as
+                Record<string, string> | undefined
+            )?.['--app-data-dir'] ?? 'antigravity-cli'
+          if (params.sessionId !== 'v2-cli-1' && store !== 'antigravity') {
+            throw new V2RequestError(-32002, 'Resource not found')
+          }
+          return {}
+        })
+
+      const { hooks } = makeHooks({
+        agentId: 'antigravity',
+        name: 'Google Antigravity',
+        home,
+      })
+      const conn = AcpV2Connection.connect(inProcessTransport(app), hooks)
+      try {
+        await conn.initialize('1.0.0')
+        const page = await conn.listSessions(null, null)
+
+        expect(listRequests).toEqual([
+          {},
+          { _meta: { 'sh.kettu/session-args': { '--app-data-dir': 'antigravity' } } },
+        ])
+        expect(page.sessions.map((s) => s.sessionId)).toEqual([
+          'v2-desk-1',
+          'v2-desk-mem',
+          'v2-cli-1',
+        ])
+
+        await conn.loadSession('v2-desk-1', '/repo')
+        await conn.loadSession('v2-desk-mem', '/repo')
+        await conn.loadSession('v2-cli-1', '/repo')
+
+        expect(resumeRequests).toEqual([
+          {
+            sessionId: 'v2-desk-1',
+            meta: { 'sh.kettu/session-args': { '--app-data-dir': 'antigravity' } },
+          },
+          {
+            sessionId: 'v2-desk-mem',
+            meta: { 'sh.kettu/session-args': { '--app-data-dir': 'antigravity' } },
+          },
+          { sessionId: 'v2-cli-1', meta: undefined },
+        ])
+      } finally {
+        conn.close()
+      }
+    } finally {
+      await rm(home, { recursive: true, force: true })
     }
   })
 })

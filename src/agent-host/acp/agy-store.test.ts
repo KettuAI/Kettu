@@ -8,14 +8,20 @@ import { DatabaseSync } from 'node:sqlite'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
   AGY_IDE_APP_DATA_DIR,
+  AGY_IDEA_APP_DATA_DIR,
   agyAppDataDirOverride,
   agyGeminiDir,
   agySummariesDbFile,
+  decodeAgyStoreCursor,
   DEFAULT_AGY_APP_DATA_DIR,
+  encodeAgyStoreCursor,
+  hasAgyStoreConversations,
   hasAgyTrajectory,
   IDE_AGY_APP_DATA_DIR,
   isSafeAgyAppDataDir,
   isSafeAgySessionId,
+  listAgySessionsAcrossStores,
+  listPresentAgyExtraAppDataDirs,
   offersSessionArg,
   readAgyAnnotationTitle,
   readAgyConversationMeta,
@@ -39,8 +45,9 @@ async function makeHome(): Promise<string> {
 async function seedSummariesDb(
   home: string,
   rows: readonly { id: string; appDataDir: string; stepCount?: number }[],
+  storeDir = DEFAULT_AGY_APP_DATA_DIR,
 ): Promise<string> {
-  const file = agySummariesDbFile(home, DEFAULT_AGY_APP_DATA_DIR)
+  const file = agySummariesDbFile(home, storeDir)
   await mkdir(path.dirname(file), { recursive: true })
   const db = new DatabaseSync(file)
   try {
@@ -205,5 +212,258 @@ describe('resolveAgyAppDataDir', () => {
       'title: "IDE \\344\\274\\232\\350\\257\\235"\n',
     )
     expect(await readAgyAnnotationTitle('ide-v2-session', home)).toBe('IDE 会话')
+  })
+
+  it('resolves non-default store from its own conversation_summaries.db when trajectory file is absent (#4986)', async () => {
+    const home = await makeHome()
+    await seedSummariesDb(
+      home,
+      [
+        { id: 'desk-summary-only', appDataDir: IDE_AGY_APP_DATA_DIR },
+        { id: 'desk-blank-dir', appDataDir: '' },
+      ],
+      IDE_AGY_APP_DATA_DIR,
+    )
+
+    expect(await resolveAgyAppDataDir('desk-summary-only', home)).toBe('antigravity')
+    expect(await resolveAgyAppDataDir('desk-blank-dir', home)).toBe('antigravity')
+  })
+})
+
+describe('multi-store Antigravity discovery and merging (#4986)', () => {
+  it('detects only non-default AGY_APP_DATA_DIRS stores with conversations on disk', async () => {
+    const home = await makeHome()
+
+    // Empty home has no extra stores to probe.
+    expect(await listPresentAgyExtraAppDataDirs(home)).toEqual([])
+
+    // Default store alone does not trigger extra probes.
+    await writeTrajectory(home, DEFAULT_AGY_APP_DATA_DIR, 'cli-only', '.db')
+    expect(await listPresentAgyExtraAppDataDirs(home)).toEqual([])
+
+    // Empty directories, non-trajectory files, and 0-row summary DBs are skipped.
+    await mkdir(path.join(home, '.gemini', IDE_AGY_APP_DATA_DIR, 'conversations'), {
+      recursive: true,
+    })
+    await writeFile(
+      path.join(home, '.gemini', IDE_AGY_APP_DATA_DIR, 'conversations', 'readme.txt'),
+      'ignore',
+    )
+    await seedSummariesDb(home, [], IDE_AGY_APP_DATA_DIR)
+    await mkdir(path.join(home, '.gemini', AGY_IDEA_APP_DATA_DIR, 'cache'), { recursive: true })
+    expect(await hasAgyStoreConversations(IDE_AGY_APP_DATA_DIR, home)).toBe(false)
+    expect(await hasAgyStoreConversations(AGY_IDEA_APP_DATA_DIR, home)).toBe(false)
+    expect(await listPresentAgyExtraAppDataDirs(home)).toEqual([])
+
+    // Desktop (.pb), IDE (summary DB row), and JetBrains (.db) are detected in AGY_APP_DATA_DIRS order.
+    await writeTrajectory(home, IDE_AGY_APP_DATA_DIR, 'desk-1', '.pb')
+    await seedSummariesDb(
+      home,
+      [{ id: 'ide-row-1', appDataDir: AGY_IDE_APP_DATA_DIR }],
+      AGY_IDE_APP_DATA_DIR,
+    )
+    expect(await listPresentAgyExtraAppDataDirs(home)).toEqual([
+      IDE_AGY_APP_DATA_DIR,
+      AGY_IDE_APP_DATA_DIR,
+    ])
+
+    await writeTrajectory(home, AGY_IDEA_APP_DATA_DIR, 'idea-1', '.db')
+    expect(await listPresentAgyExtraAppDataDirs(home)).toEqual([
+      IDE_AGY_APP_DATA_DIR,
+      AGY_IDE_APP_DATA_DIR,
+      AGY_IDEA_APP_DATA_DIR,
+    ])
+  })
+
+  it('uses single-store fast path when no extra stores exist on disk', async () => {
+    const home = await makeHome()
+    const probed: Array<{ store: string; cursor: string | null }> = []
+    const result = await listAgySessionsAcrossStores({
+      cursor: null,
+      home,
+      fetchStore: async (store, cursor) => {
+        probed.push({ store, cursor })
+        return {
+          sessions: [
+            { sessionId: 'cli-1', title: 'CLI', updatedAt: '2026-12-01T00:00:00Z', cwd: '/repo' },
+          ],
+          nextCursor: 'native-cursor-2',
+        }
+      },
+    })
+
+    expect(probed).toEqual([{ store: DEFAULT_AGY_APP_DATA_DIR, cursor: null }])
+    expect(result.sessions.map((s) => s.sessionId)).toEqual(['cli-1'])
+    expect(result.nextCursor).toBe('native-cursor-2')
+  })
+
+  it('probes present stores only, deduplicates preferring owning store or freshest metadata, and sorts newest-first', async () => {
+    const home = await makeHome()
+    await writeTrajectory(home, DEFAULT_AGY_APP_DATA_DIR, 'cli-1', '.db')
+    await writeTrajectory(home, IDE_AGY_APP_DATA_DIR, 'desk-1', '.db')
+    await writeTrajectory(home, IDE_AGY_APP_DATA_DIR, 'dup-owned', '.db')
+
+    const probed: string[] = []
+    const result = await listAgySessionsAcrossStores({
+      cursor: null,
+      home,
+      fetchStore: async (store) => {
+        probed.push(store)
+        if (store === DEFAULT_AGY_APP_DATA_DIR) {
+          return {
+            sessions: [
+              {
+                sessionId: 'cli-1',
+                title: 'CLI Session',
+                updatedAt: '2026-12-09T10:00:00.000Z',
+                cwd: '/repo',
+              },
+              {
+                sessionId: 'dup-owned',
+                title: 'Stale CLI fallback',
+                updatedAt: '2026-12-10T12:00:00.000Z',
+                cwd: '/repo/from-cli',
+              },
+              {
+                sessionId: 'dup-unowned',
+                title: 'Older title',
+                updatedAt: '2026-12-08T00:00:00.000Z',
+                cwd: '/repo',
+              },
+            ],
+            nextCursor: null,
+          }
+        }
+        return {
+          sessions: [
+            {
+              sessionId: 'desk-1',
+              title: 'Desktop Session',
+              updatedAt: '2026-12-10T15:00:00.000Z',
+              cwd: '/repo',
+            },
+            {
+              sessionId: 'dup-owned',
+              title: null,
+              updatedAt: '2026-12-10T11:00:00.000Z',
+              cwd: '',
+            },
+            {
+              sessionId: 'dup-unowned',
+              title: 'Fresher desktop title',
+              updatedAt: '2026-12-10T09:00:00.000Z',
+              cwd: '/repo',
+            },
+          ],
+          nextCursor: null,
+        }
+      },
+    })
+
+    // Absent antigravity-ide and antigravity-idea stores are skipped.
+    expect(probed).toEqual([DEFAULT_AGY_APP_DATA_DIR, IDE_AGY_APP_DATA_DIR])
+    expect(result.nextCursor).toBeNull()
+    expect(result.sessions).toEqual([
+      {
+        sessionId: 'desk-1',
+        title: 'Desktop Session',
+        updatedAt: '2026-12-10T15:00:00.000Z',
+        cwd: '/repo',
+      },
+      {
+        sessionId: 'dup-owned',
+        title: 'Stale CLI fallback',
+        updatedAt: '2026-12-10T11:00:00.000Z',
+        cwd: '/repo/from-cli',
+      },
+      {
+        sessionId: 'dup-unowned',
+        title: 'Fresher desktop title',
+        updatedAt: '2026-12-10T09:00:00.000Z',
+        cwd: '/repo',
+      },
+      {
+        sessionId: 'cli-1',
+        title: 'CLI Session',
+        updatedAt: '2026-12-09T10:00:00.000Z',
+        cwd: '/repo',
+      },
+    ])
+    expect(result.appDataDirs.get('cli-1')).toBe(DEFAULT_AGY_APP_DATA_DIR)
+    expect(result.appDataDirs.get('desk-1')).toBe(IDE_AGY_APP_DATA_DIR)
+    expect(result.appDataDirs.get('dup-owned')).toBe(IDE_AGY_APP_DATA_DIR)
+    expect(result.appDataDirs.get('dup-unowned')).toBe(IDE_AGY_APP_DATA_DIR)
+  })
+
+  it('paginates independently per store via composite cursor and survives partial store errors', async () => {
+    const home = await makeHome()
+    await writeTrajectory(home, IDE_AGY_APP_DATA_DIR, 'desk-1', '.db')
+    await writeTrajectory(home, AGY_IDE_APP_DATA_DIR, 'ide-1', '.db')
+
+    const calls: Array<{ store: string; cursor: string | null }> = []
+    const storeErrors: string[] = []
+    const page1 = await listAgySessionsAcrossStores({
+      cursor: null,
+      home,
+      onStoreError: (store) => storeErrors.push(store),
+      fetchStore: async (store, cursor) => {
+        calls.push({ store, cursor })
+        if (store === AGY_IDE_APP_DATA_DIR) throw new Error('corrupt ide store')
+        if (store === DEFAULT_AGY_APP_DATA_DIR) {
+          return {
+            sessions: [
+              { sessionId: 'cli-1', title: 'CLI 1', updatedAt: '2026-12-10T01:00:00Z', cwd: '/r' },
+            ],
+            nextCursor: null,
+          }
+        }
+        return {
+          sessions: [
+            { sessionId: 'desk-1', title: 'Desk 1', updatedAt: '2026-12-10T02:00:00Z', cwd: '/r' },
+          ],
+          nextCursor: 'desk-page-2',
+        }
+      },
+    })
+
+    expect(storeErrors).toEqual([AGY_IDE_APP_DATA_DIR])
+    expect(page1.sessions.map((s) => s.sessionId)).toEqual(['desk-1', 'cli-1'])
+    expect(page1.nextCursor).not.toBeNull()
+    expect(decodeAgyStoreCursor(page1.nextCursor)).toEqual([[IDE_AGY_APP_DATA_DIR, 'desk-page-2']])
+
+    // Second page only queries the store that still had a cursor.
+    calls.length = 0
+    const page2 = await listAgySessionsAcrossStores({
+      cursor: page1.nextCursor,
+      home,
+      fetchStore: async (store, cursor) => {
+        calls.push({ store, cursor })
+        return {
+          sessions: [
+            { sessionId: 'desk-2', title: 'Desk 2', updatedAt: '2026-12-09T01:00:00Z', cwd: '/r' },
+          ],
+          nextCursor: null,
+        }
+      },
+    })
+
+    expect(calls).toEqual([{ store: IDE_AGY_APP_DATA_DIR, cursor: 'desk-page-2' }])
+    expect(page2.sessions.map((s) => s.sessionId)).toEqual(['desk-2'])
+    expect(page2.nextCursor).toBeNull()
+    expect(encodeAgyStoreCursor({})).toBeNull()
+    expect(decodeAgyStoreCursor('plain-upstream-cursor')).toBeNull()
+
+    // When every store fails, the default store's error is re-thrown intact.
+    const authErr = new Error('auth required')
+    await expect(
+      listAgySessionsAcrossStores({
+        cursor: null,
+        home,
+        fetchStore: async (store) => {
+          if (store === DEFAULT_AGY_APP_DATA_DIR) throw authErr
+          throw new Error(`failed ${store}`)
+        },
+      }),
+    ).rejects.toBe(authErr)
   })
 })
