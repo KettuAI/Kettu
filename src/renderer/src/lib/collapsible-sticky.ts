@@ -1,0 +1,372 @@
+import { useLayoutEffect, useRef, useState, type RefObject } from 'react'
+import {
+  computeCollapseAnchorScrollTop,
+  computeCollapseDriftCorrection,
+  isStickyHeaderStuck,
+  resolveNestedStickyOffset,
+  shouldEnableCollapsibleSticky,
+  type CollapsibleBlockKind,
+} from '@shared/collapsible-sticky'
+
+const VIEWPORT_SELECTOR = '[data-slot="message-scroller-viewport"]'
+const ITEM_SELECTOR = '[data-slot="message-scroller-item"]'
+const STICKY_GROUP_SELECTOR = '.ui-tcc-group[data-open][data-sticky]'
+
+interface RegisteredStickyBlock {
+  root: HTMLElement
+  header: HTMLElement
+  stuck: boolean
+  onStuckChange: (stuck: boolean) => void
+}
+
+interface ViewportStickyRegistry {
+  viewport: HTMLElement
+  entries: Set<RegisteredStickyBlock>
+  frame: number
+  resizeObserver: ResizeObserver | null
+  schedule: () => void
+  onScroll: () => void
+}
+
+const registries = new WeakMap<HTMLElement, ViewportStickyRegistry>()
+
+function isScrollableOverflow(value: string): boolean {
+  return value === 'auto' || value === 'scroll' || value === 'overlay'
+}
+
+/** Finds the enclosing thread viewport or nearest vertically scrollable ancestor. */
+export function findScrollContainer(element: HTMLElement | null): HTMLElement | null {
+  if (!element) return null
+  const viewport = element.closest<HTMLElement>(VIEWPORT_SELECTOR)
+  if (viewport) return viewport
+  let current = element.parentElement
+  while (current && current !== document.body && current !== document.documentElement) {
+    const overflowY = getComputedStyle(current).overflowY
+    if (isScrollableOverflow(overflowY)) return current
+    current = current.parentElement
+  }
+  return null
+}
+
+/**
+ * Returns the vertical sticky clearance (px) occupied by an enclosing expanded sticky
+ * `ToolCallGroup` header, or 0 for top-level blocks.
+ */
+export function getEnclosingStickyGroupOffset(element: HTMLElement | null): number {
+  const outerGroup = element?.parentElement?.closest<HTMLElement>(STICKY_GROUP_SELECTOR)
+  if (!outerGroup) return 0
+  const outerHeader = outerGroup.querySelector<HTMLElement>(':scope > .ui-tcc-group__top')
+  if (!outerHeader) return 0
+  return resolveNestedStickyOffset(true, outerHeader.offsetHeight)
+}
+
+function updateThreadStickyActive(viewport: HTMLElement, active: boolean): void {
+  const thread = viewport.closest<HTMLElement>('.ks-thread')
+  if (!thread) return
+  if (active) thread.setAttribute('data-sticky-active', '')
+  else thread.removeAttribute('data-sticky-active')
+}
+
+function runRegistryCheck(registry: ViewportStickyRegistry): void {
+  registry.frame = 0
+  const { viewport, entries } = registry
+  if (entries.size === 0 || !viewport.isConnected) {
+    updateThreadStickyActive(viewport, false)
+    return
+  }
+  const viewportTop = viewport.getBoundingClientRect().top
+  let stuckCount = 0
+  for (const entry of entries) {
+    if (!entry.root.isConnected || !entry.header.isConnected) continue
+    const rect = entry.root.getBoundingClientRect()
+    const headerHeight = entry.header.offsetHeight
+    const stickyTopOffset = getEnclosingStickyGroupOffset(entry.root)
+    const nextStuck = isStickyHeaderStuck({
+      blockTop: rect.top,
+      blockBottom: rect.bottom,
+      viewportTop,
+      stickyTopOffset,
+      headerHeight,
+    })
+    if (nextStuck) stuckCount++
+    if (nextStuck !== entry.stuck) {
+      entry.stuck = nextStuck
+      entry.onStuckChange(nextStuck)
+    }
+  }
+  updateThreadStickyActive(viewport, stuckCount > 0)
+}
+
+function getOrCreateRegistry(viewport: HTMLElement): ViewportStickyRegistry {
+  const registry = registries.get(viewport)
+  if (registry) return registry
+
+  const created: ViewportStickyRegistry = {
+    viewport,
+    entries: new Set(),
+    frame: 0,
+    resizeObserver: null,
+    schedule: () => {
+      if (created.frame !== 0) return
+      created.frame = requestAnimationFrame(() => runRegistryCheck(created))
+    },
+    onScroll: () => created.schedule(),
+  }
+  registries.set(viewport, created)
+  return created
+}
+
+function registerStickyBlock(viewport: HTMLElement, entry: RegisteredStickyBlock): () => void {
+  const registry = getOrCreateRegistry(viewport)
+  const wasEmpty = registry.entries.size === 0
+  registry.entries.add(entry)
+
+  if (wasEmpty) {
+    viewport.addEventListener('scroll', registry.onScroll, { passive: true })
+    if (typeof ResizeObserver !== 'undefined') {
+      registry.resizeObserver = new ResizeObserver(() => registry.schedule())
+      registry.resizeObserver.observe(viewport)
+    }
+  }
+  registry.schedule()
+
+  return () => {
+    registry.entries.delete(entry)
+    if (registry.entries.size === 0) {
+      viewport.removeEventListener('scroll', registry.onScroll)
+      registry.resizeObserver?.disconnect()
+      registry.resizeObserver = null
+      if (registry.frame !== 0) {
+        cancelAnimationFrame(registry.frame)
+        registry.frame = 0
+      }
+      updateThreadStickyActive(viewport, false)
+    } else {
+      registry.schedule()
+    }
+  }
+}
+
+function scheduleViewportStickyCheck(viewport: HTMLElement | null): void {
+  if (!viewport) return
+  const registry = registries.get(viewport)
+  registry?.schedule()
+}
+
+function jumpScrollTop(viewport: HTMLElement, top: number): void {
+  if (typeof viewport.scrollTo === 'function') {
+    viewport.scrollTo({ top, behavior: 'instant' })
+  } else {
+    viewport.scrollTop = top
+  }
+}
+
+/**
+ * Anchors the scroll container back to `root`'s top when the user collapses an expanded block
+ * whose top has scrolled above the visible sticky clearance. Returns a cancel callback for unmount
+ * or subsequent interactions.
+ */
+export function anchorBeforeCollapse(root: HTMLElement | null): () => void {
+  if (!root) return () => {}
+  const viewport = findScrollContainer(root)
+  if (!viewport) return () => {}
+
+  const stickyTopOffset = getEnclosingStickyGroupOffset(root)
+  const viewportRect = viewport.getBoundingClientRect()
+  const blockRect = root.getBoundingClientRect()
+  const target = computeCollapseAnchorScrollTop({
+    blockTop: blockRect.top,
+    viewportTop: viewportRect.top,
+    viewportHeight: viewport.clientHeight,
+    scrollTop: viewport.scrollTop,
+    stickyTopOffset,
+  })
+  if (target === null) return () => {}
+
+  // Let MessageScroller yield auto-follow before shifting scrollTop upward.
+  if (typeof WheelEvent === 'function') {
+    viewport.dispatchEvent(new WheelEvent('wheel', { bubbles: true }))
+  }
+  jumpScrollTop(viewport, target)
+
+  let cancelled = false
+  let frame = 0
+  let passes = 0
+
+  const onPointerDown = (event: PointerEvent): void => {
+    if (event.target === viewport) cancel()
+  }
+
+  const cancel = (): void => {
+    if (cancelled) return
+    cancelled = true
+    if (frame !== 0 && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(frame)
+      frame = 0
+    }
+    viewport.removeEventListener('wheel', cancel)
+    viewport.removeEventListener('touchstart', cancel)
+    viewport.removeEventListener('touchmove', cancel)
+    viewport.removeEventListener('pointerdown', onPointerDown)
+    viewport.removeEventListener('keydown', cancel)
+  }
+
+  const tick = (): void => {
+    frame = 0
+    if (cancelled || !root.isConnected || !viewport.isConnected) {
+      cancel()
+      return
+    }
+    const maxScrollTop = Math.max(0, viewport.scrollHeight - viewport.clientHeight)
+    const corrected = computeCollapseDriftCorrection({
+      blockTop: root.getBoundingClientRect().top,
+      viewportTop: viewport.getBoundingClientRect().top,
+      scrollTop: viewport.scrollTop,
+      maxScrollTop,
+      stickyTopOffset: getEnclosingStickyGroupOffset(root),
+    })
+    if (corrected !== null) jumpScrollTop(viewport, corrected)
+    passes++
+    if (passes < 2) {
+      frame = requestAnimationFrame(tick)
+    } else {
+      cancel()
+    }
+  }
+
+  viewport.addEventListener('wheel', cancel, { passive: true })
+  viewport.addEventListener('touchstart', cancel, { passive: true })
+  viewport.addEventListener('touchmove', cancel, { passive: true })
+  viewport.addEventListener('pointerdown', onPointerDown, { passive: true })
+  viewport.addEventListener('keydown', cancel, { passive: true })
+  if (typeof requestAnimationFrame === 'function') {
+    frame = requestAnimationFrame(tick)
+  }
+  return cancel
+}
+
+/**
+ * Tracks sticky-header eligibility and active stuck state for an expanded `ToolCallGroup` or
+ * `ToolCallCard`. Attaches zero observers or scroll listeners while collapsed.
+ */
+export function useCollapsibleSticky({
+  kind,
+  open,
+  enabled,
+  rootRef,
+  headerRef,
+  contentRef,
+}: {
+  kind: CollapsibleBlockKind
+  open: boolean
+  enabled: boolean
+  rootRef: RefObject<HTMLDivElement | null>
+  headerRef: RefObject<HTMLDivElement | null>
+  contentRef: RefObject<HTMLDivElement | null>
+}): { sticky: boolean; stuck: boolean } {
+  const active = open && enabled
+  const [measuredSticky, setMeasuredSticky] = useState(false)
+  const [stuckState, setStuckState] = useState(false)
+  const [prevActive, setPrevActive] = useState(active)
+  if (active !== prevActive) {
+    setPrevActive(active)
+    if (!active) {
+      setMeasuredSticky(false)
+      setStuckState(false)
+    }
+  }
+  const stickyRef = useRef(false)
+
+  const sticky = active && measuredSticky
+  const [prevSticky, setPrevSticky] = useState(sticky)
+  if (sticky !== prevSticky) {
+    setPrevSticky(sticky)
+    if (!sticky) setStuckState(false)
+  }
+  const stuck = sticky && stuckState
+
+  // Measure the block's inner content (excluding the collapse footer) only while open.
+  useLayoutEffect(() => {
+    if (!active) {
+      stickyRef.current = false
+      return
+    }
+    const root = rootRef.current
+    const header = headerRef.current
+    const content = contentRef.current
+    if (!root || !header || !content || typeof ResizeObserver === 'undefined') return
+
+    const viewport = findScrollContainer(root)
+    const update = (): void => {
+      const contentHeight = content.scrollHeight || content.offsetHeight
+      const next = shouldEnableCollapsibleSticky({
+        kind,
+        open: true,
+        contentHeight,
+        viewportHeight: viewport?.clientHeight,
+        previouslyEnabled: stickyRef.current,
+      })
+      if (next !== stickyRef.current) {
+        stickyRef.current = next
+        setMeasuredSticky(next)
+      }
+      if (kind === 'group') {
+        const headerHeight = Math.round(header.offsetHeight)
+        if (headerHeight > 0) {
+          root.style.setProperty('--ui-tcc-group-head-h', `${headerHeight}px`)
+        }
+      }
+      scheduleViewportStickyCheck(viewport)
+    }
+
+    const ro = new ResizeObserver(update)
+    ro.observe(content)
+    if (kind === 'group') ro.observe(header)
+    if (viewport) ro.observe(viewport)
+    return () => {
+      ro.disconnect()
+      if (kind === 'group') root.style.removeProperty('--ui-tcc-group-head-h')
+    }
+  }, [active, kind, rootRef, headerRef, contentRef])
+
+  // Lift content-visibility paint containment on the enclosing virtualized thread item and track
+  // active stuck state on the shared viewport registry only while this block is sticky.
+  useLayoutEffect(() => {
+    if (!sticky) return
+    const root = rootRef.current
+    const header = headerRef.current
+    if (!root || !header) return
+
+    const item = root.closest<HTMLElement>(ITEM_SELECTOR)
+    if (item) {
+      const count = Number(item.dataset.stickyOpenCount ?? '0') + 1
+      item.dataset.stickyOpenCount = String(count)
+      item.setAttribute('data-sticky-open', '')
+    }
+
+    const viewport = findScrollContainer(root)
+    const unregister = viewport
+      ? registerStickyBlock(viewport, {
+          root,
+          header,
+          stuck: false,
+          onStuckChange: setStuckState,
+        })
+      : undefined
+
+    return () => {
+      unregister?.()
+      if (item) {
+        const next = Number(item.dataset.stickyOpenCount ?? '1') - 1
+        if (next <= 0) {
+          delete item.dataset.stickyOpenCount
+          item.removeAttribute('data-sticky-open')
+        } else {
+          item.dataset.stickyOpenCount = String(next)
+        }
+      }
+    }
+  }, [sticky, rootRef, headerRef])
+
+  return { sticky, stuck }
+}
