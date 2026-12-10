@@ -2447,6 +2447,7 @@ export class AgentHost {
     this.usage = new UsageManager({
       store: usageStore,
       readers: options.usageReaders ?? LOG_READERS,
+      addedAgents: options.settings.addedAgents.map((agent) => agent.id),
       fromComputer: options.settings.usage.fromComputer,
       platform,
       home: options.homeDir ?? os.homedir(),
@@ -3888,6 +3889,7 @@ export class AgentHost {
         .catch((error: unknown) =>
           log('warn', `Could not detect the agents again: ${(error as Error).message}`),
         )
+      void this.usage.refreshEnvs()
     })
     this.git =
       typeof options.git === 'function'
@@ -4598,12 +4600,37 @@ export class AgentHost {
     if (JSON.stringify(previous.computerUse) !== JSON.stringify(next.computerUse)) {
       this.computer?.settingsChanged()
     }
-    this.env.setConfigFolders(configFolders(this.catalog, next))
-    if (
-      JSON.stringify(previous.addedAgents.filter((a) => harnessOf(a.id) === 'antigravity')) !==
-      JSON.stringify(next.addedAgents.filter((a) => harnessOf(a.id) === 'antigravity'))
-    ) {
-      void this.usage.refreshEnvs(['antigravity'])
+    const prevFolders = configFolders(this.catalog, previous)
+    const nextFolders = configFolders(this.catalog, next)
+    this.env.setConfigFolders(nextFolders)
+    const prevAddedDirs = previous.addedAgents.map((agent) => ({
+      id: agent.id,
+      configDir: agent.configDir,
+    }))
+    const nextAddedDirs = next.addedAgents.map((agent) => ({
+      id: agent.id,
+      configDir: agent.configDir,
+    }))
+    const agyAddedChanged =
+      JSON.stringify(prevAddedDirs.filter((a) => harnessOf(a.id) === 'antigravity')) !==
+      JSON.stringify(nextAddedDirs.filter((a) => harnessOf(a.id) === 'antigravity'))
+    const foldersChanged = JSON.stringify(prevFolders) !== JSON.stringify(nextFolders)
+    const addedChanged = JSON.stringify(prevAddedDirs) !== JSON.stringify(nextAddedDirs)
+    if (addedChanged || foldersChanged) {
+      const refreshIds = new Set<AgentId>()
+      if (agyAddedChanged) refreshIds.add('antigravity')
+      for (const id of new Set([
+        ...(Object.keys(prevFolders) as AgentId[]),
+        ...(Object.keys(nextFolders) as AgentId[]),
+      ])) {
+        if (JSON.stringify(prevFolders[id]) !== JSON.stringify(nextFolders[id])) {
+          refreshIds.add(id)
+        }
+      }
+      void this.usage.syncAddedAgents(
+        next.addedAgents.map((agent) => agent.id),
+        [...refreshIds],
+      )
     }
     this.startModesChanged(previous, next)
     if (JSON.stringify(previous.idleSessions) !== JSON.stringify(next.idleSessions)) {

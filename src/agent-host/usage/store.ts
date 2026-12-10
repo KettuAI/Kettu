@@ -215,8 +215,12 @@ export class UsageStore {
     return this.request({ op: 'cancel' })
   }
 
-  removeLogs(agentId: AgentId): Promise<void> {
-    return this.request({ op: 'removeLogs', agentId })
+  removeLogs(agentId: AgentId, includeAdded?: boolean): Promise<void> {
+    return this.request({
+      op: 'removeLogs',
+      agentId,
+      ...(includeAdded !== undefined ? { includeAdded } : {}),
+    })
   }
 
   clearRecord(): Promise<void> {

@@ -7,7 +7,9 @@ import type { Dirent } from 'node:fs'
 import { readdir, stat } from 'node:fs/promises'
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
+import type { AgentId } from '@shared/thread'
 import { configLocations } from '../../agent-details'
+import { getEnv } from '../../find-command'
 import { eachLine, openLog, resumeOffset, tailHash, unchanged } from '../lines'
 import {
   normalizeModel,
@@ -63,9 +65,13 @@ export function projectsFolder(
   platform: Platform,
   chosen: string | null = null,
 ): string {
-  const config = configLocations(AGENT_ID, (name) => env[name], home, platform, chosen).find(
-    (item) => item.id === 'folder',
-  )?.candidates[0]
+  const config = configLocations(
+    AGENT_ID,
+    (name) => getEnv(env, name, platform)?.trim(),
+    home,
+    platform,
+    chosen,
+  ).find((item) => item.id === 'folder')?.candidates[0]
   if (!config) throw new Error('Claude Code has no configuration folder')
   return (platform === 'win32' ? path.win32 : path.posix).join(config, 'projects')
 }
@@ -132,7 +138,11 @@ async function listLogs(root: string, log: ScanContext['log']): Promise<string[]
 }
 
 /** The files that changed since their cursors, with the bytes left to read in each. */
-async function changedLogs(files: string[], context: ScanContext): Promise<Pending[]> {
+async function changedLogs(
+  files: string[],
+  context: ScanContext,
+  agentId: AgentId,
+): Promise<Pending[]> {
   const pending = await Promise.all(
     files.map(async (file): Promise<Pending | null> => {
       let info
@@ -146,7 +156,9 @@ async function changedLogs(files: string[], context: ScanContext): Promise<Pendi
       }
       if (!info.isFile()) return null
       const size = Number(info.size)
-      const cursor = context.cursor(file)
+      const rawCursor = context.cursor(file)
+      // Ignore a cursor committed under a different agentId so ownership transfers re-attribute rows.
+      const cursor = rawCursor && rawCursor.agentId === agentId ? rawCursor : null
       if (unchanged(cursor, size, info.mtimeNs)) return null
       const bytes = cursor && cursor.offset <= size ? size - cursor.offset : size
       return { file, cursor, bytes }
@@ -171,7 +183,12 @@ function replaces(known: Message | undefined, stopped: boolean, output: number):
   return output > known.row.output
 }
 
-function readLine(json: string, messages: Map<string, Message>, fallbackAt: number): void {
+function readLine(
+  json: string,
+  messages: Map<string, Message>,
+  fallbackAt: number,
+  agentId: AgentId,
+): void {
   let line: Line | null
   try {
     line = JSON.parse(json) as Line | null
@@ -191,7 +208,7 @@ function readLine(json: string, messages: Map<string, Message>, fallbackAt: numb
     row: {
       key: `claude:${id}`,
       source: 'log',
-      agentId: AGENT_ID,
+      agentId,
       sessionId: text(line.sessionId),
       project: text(line.cwd),
       model: normalizeModel(text(message.model)),
@@ -212,16 +229,22 @@ async function readLog(
   file: string,
   cursor: FileCursor | null,
   signal: AbortSignal,
+  agentId: AgentId,
 ): Promise<{ rows: UsageRow[]; cursor: FileCursor }> {
   const log = await openLog(file)
   const start = await resumeOffset(log.source, cursor)
   const messages = new Map<string, Message>()
   // For a line without a usable timestamp, which no Claude Code log seen so far has.
   const fallbackAt = Number(log.mtimeNs / 1_000_000n)
-  const offset = await eachLine(log.source, start, (json) => readLine(json, messages, fallbackAt), {
-    contains: NEEDLE,
-    signal,
-  })
+  const offset = await eachLine(
+    log.source,
+    start,
+    (json) => readLine(json, messages, fallbackAt, agentId),
+    {
+      contains: NEEDLE,
+      signal,
+    },
+  )
   const rows: UsageRow[] = []
   for (const { row } of messages.values()) {
     // Requests that end without a stop_reason still count when they used anything.
@@ -231,7 +254,7 @@ async function readLog(
     rows,
     cursor: {
       id: file,
-      agentId: AGENT_ID,
+      agentId,
       size: log.size,
       mtimeNs: log.mtimeNs,
       offset,
@@ -241,35 +264,41 @@ async function readLog(
   }
 }
 
-export const claudeReader: LogReader = {
-  agentId: AGENT_ID,
+export function createClaudeReader(agentId: AgentId = AGENT_ID): LogReader {
+  return {
+    agentId,
 
-  locations: (env, home) => [projectsFolder(env, home, process.platform)],
+    locations: (env, home, platform = process.platform) => [projectsFolder(env, home, platform)],
 
-  async scan(context) {
-    const files = await listLogs(
-      projectsFolder(context.env, context.home, context.platform),
-      context.log,
-    )
-    if (!files) return false
-    const pending = await changedLogs(files, context)
-    context.plan(
-      pending.length,
-      pending.reduce((sum, item) => sum + item.bytes, 0),
-    )
-    for (const item of pending) {
-      context.signal.throwIfAborted()
-      let read
-      try {
-        read = await readLog(item.file, item.cursor, context.signal)
-      } catch (error) {
-        if (context.signal.aborted) throw error
-        // Not committed, so the next scan tries the file again.
-        context.log('warn', `Could not read ${item.file}: ${(error as Error).message}`)
+    forAgent: (id) => createClaudeReader(id),
+
+    async scan(context) {
+      const files = await listLogs(
+        projectsFolder(context.env, context.home, context.platform),
+        context.log,
+      )
+      if (!files) return false
+      const pending = await changedLogs(files, context, agentId)
+      context.plan(
+        pending.length,
+        pending.reduce((sum, item) => sum + item.bytes, 0),
+      )
+      for (const item of pending) {
+        context.signal.throwIfAborted()
+        let read
+        try {
+          read = await readLog(item.file, item.cursor, context.signal, agentId)
+        } catch (error) {
+          if (context.signal.aborted) throw error
+          // Not committed, so the next scan tries the file again.
+          context.log('warn', `Could not read ${item.file}: ${(error as Error).message}`)
+        }
+        if (read) context.commit(read.rows, read.cursor)
+        context.done(item.bytes)
       }
-      if (read) context.commit(read.rows, read.cursor)
-      context.done(item.bytes)
-    }
-    return true
-  },
+      return true
+    },
+  }
 }
+
+export const claudeReader: LogReader = createClaudeReader()
