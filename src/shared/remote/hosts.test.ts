@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  diffHostDisplayNames,
   foldedHost,
   hostDisplayName,
   MAX_HOST_ALIASES,
@@ -12,6 +13,7 @@ import {
   parseSshAddress,
   parseSshManageResult,
   parseSshPort,
+  resolveHostDisplayLabel,
   sameSshAddress,
   type KnownHost,
 } from './hosts'
@@ -190,6 +192,86 @@ describe('hostDisplayName and normalizeHostDisplayName', () => {
     expect(normalizeHostDisplayName('')).toBeNull()
     expect(normalizeHostDisplayName(null)).toBeNull()
     expect(normalizeHostDisplayName('x'.repeat(80))).toBe('x'.repeat(64))
+  })
+})
+
+describe('resolveHostDisplayLabel and diffHostDisplayNames', () => {
+  const HOST_A = 'a'.repeat(32)
+  const HOST_B = 'b'.repeat(32)
+
+  it('prefers live paired host displayName over stale fallback and updates when alias is cleared', () => {
+    const renamed = {
+      self: { name: 'MacBook' },
+      hosts: [{ id: HOST_A, name: 'mac', displayName: 'wcc-dev' }],
+      kept: [{ id: HOST_A, name: 'mac' }],
+    }
+    expect(resolveHostDisplayLabel(renamed, HOST_A, 'mac')).toBe('wcc-dev')
+
+    const cleared = {
+      self: { name: 'MacBook' },
+      hosts: [{ id: HOST_A, name: 'mac' }],
+      kept: [{ id: HOST_A, name: 'wcc-dev' }],
+    }
+    expect(resolveHostDisplayLabel(cleared, HOST_A, 'wcc-dev')).toBe('mac')
+  })
+
+  it('resolves local self name and remote-hosted Bot selfTarget via homeHostId', () => {
+    const source = {
+      self: { name: 'Studio Mac' },
+      hosts: [
+        { id: HOST_A, name: 'mac', displayName: 'wcc-dev' },
+        { id: HOST_B, name: 'gpu-1', displayName: 'GPU Box' },
+      ],
+    }
+    // Local Bot (homeHostId = null): hostId = null resolves local self.name.
+    expect(resolveHostDisplayLabel(source, null, 'Old Local')).toBe('Studio Mac')
+    // Remote-hosted Bot on HOST_A: its selfTarget (hostId = null) resolves HOST_A's live displayName.
+    expect(resolveHostDisplayLabel(source, null, 'mac', HOST_A)).toBe('wcc-dev')
+    // Remote-hosted Bot targeting another locally known paired host resolves that host's displayName.
+    expect(resolveHostDisplayLabel(source, HOST_B, 'gpu-1', HOST_A)).toBe('GPU Box')
+    // Unknown remote target falls back cleanly to the reported fallback name.
+    expect(resolveHostDisplayLabel(source, 'c'.repeat(32), 'other-box', HOST_A)).toBe('other-box')
+    // Undefined hostId (e.g. SSH endpoint or legacy ask without hostId) preserves fallback untouched.
+    expect(resolveHostDisplayLabel(source, undefined, 'deploy@prod.example.com', HOST_A)).toBe(
+      'deploy@prod.example.com',
+    )
+    expect(resolveHostDisplayLabel(source, undefined, 'deploy@prod.example.com', null)).toBe(
+      'deploy@prod.example.com',
+    )
+  })
+
+  it('uses kept cache only before live hosts load and falls back cleanly when removed or empty', () => {
+    const booting = {
+      self: null,
+      hosts: null,
+      kept: [{ id: HOST_A, name: 'wcc-dev' }],
+    }
+    expect(resolveHostDisplayLabel(booting, HOST_A, 'mac')).toBe('wcc-dev')
+    expect(resolveHostDisplayLabel(booting, null, 'This computer')).toBe('This computer')
+
+    // Once live hosts have loaded, removed hosts must not resurrect from stale kept cache.
+    const removed = {
+      self: { name: 'Studio Mac' },
+      hosts: [],
+      kept: [{ id: HOST_A, name: 'stale-kept' }],
+    }
+    expect(resolveHostDisplayLabel(removed, HOST_A, 'fallback-host')).toBe('fallback-host')
+    expect(resolveHostDisplayLabel(removed, HOST_A, '   ')).toBe('')
+  })
+
+  it('diffs host display names and reports only existing hosts whose effective name changed', () => {
+    const previous = new Map<string, string>([
+      [HOST_A, 'mac'],
+      [HOST_B, 'GPU Box'],
+    ])
+    const current = [
+      { id: HOST_A, name: 'mac', displayName: 'wcc-dev' },
+      { id: HOST_B, name: 'gpu-1', displayName: 'GPU Box' },
+      { id: 'c'.repeat(32), name: 'newly-added' },
+    ]
+    expect(diffHostDisplayNames(previous, current)).toEqual([
+      { hostId: HOST_A, hostName: 'wcc-dev' },
+    ])
   })
 })
 

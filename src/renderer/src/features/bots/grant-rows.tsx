@@ -38,7 +38,13 @@ import { hostPath } from '@renderer/lib/host-paths'
 import { isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { useBotsStore } from '@renderer/stores/bots'
-import { otherHosts, useHostsStore } from '@renderer/stores/hosts'
+import {
+  otherHosts,
+  resolveHostLabel,
+  useHostsStore,
+  useResolvedHostLabel,
+  useResolveHostLabel,
+} from '@renderer/stores/hosts'
 import { platformName, useLevelWords } from './bot-page-model'
 
 function hostOf(targets: readonly BotHostTarget[], hostId: string | null) {
@@ -133,6 +139,7 @@ export function LevelMenu<T extends string>({
  * computer alone and a remove button beside the level.
  */
 export function GrantRow({
+  home = null,
   grant,
   targets,
   servers,
@@ -140,6 +147,7 @@ export function GrantRow({
   onChange,
   onRemove,
 }: {
+  home?: string | null
   grant: BotGrant
   targets: readonly BotHostTarget[]
   servers: readonly ManagedSshServer[]
@@ -149,6 +157,15 @@ export function GrantRow({
 }) {
   const { t } = useTranslation('bots')
   const words = useLevelWords()
+  const fallbackHost =
+    grant.kind === 'ssh' || grant.kind === 'mcp_tool'
+      ? ''
+      : hostNameOf(targets, grant.hostId, grant.hostName)
+  const liveHost = useResolvedHostLabel(
+    grant.kind === 'ssh' || grant.kind === 'mcp_tool' ? undefined : grant.hostId,
+    fallbackHost,
+    home,
+  )
   if (grant.kind === 'mcp_tool') return null
   let icon = Folder01Icon
   let name: string
@@ -165,7 +182,7 @@ export function GrantRow({
     if (production) parts.push(t('grants.highRisk'))
     line = parts.join(' · ')
   } else {
-    const host = hostNameOf(targets, grant.hostId, grant.hostName)
+    const host = liveHost
     if (grant.kind === 'computer') {
       icon = ComputerIcon
       name = host
@@ -289,7 +306,7 @@ export function AddGrantRow({
       const candidate: BotGrant = {
         kind: 'folder',
         hostId: target.hostId,
-        hostName: target.hostName,
+        hostName: resolveHostLabel(target.hostId, target.hostName, { homeHostId: home }),
         path: checked.path,
         name: checked.name || botProjectBasename(checked.path, target.platform),
         level: target.level,
@@ -436,10 +453,16 @@ function AddGrantPanel({
     if (added.length > 0) onAdd(added)
   }
 
+  const resolveTargetName = useResolveHostLabel(home)
   const hosts = useMemo(
     () =>
-      [...targets].sort((a, b) => Number(b.self) - Number(a.self) || a.name.localeCompare(b.name)),
-    [targets],
+      targets
+        .map((target) => ({
+          ...target,
+          name: resolveTargetName(target.hostId, target.name),
+        }))
+        .sort((a, b) => Number(b.self) - Number(a.self) || a.name.localeCompare(b.name)),
+    [targets, resolveTargetName],
   )
 
   return (
@@ -562,7 +585,7 @@ function AddGrantPanel({
         ) : (
           <SshList
             home={home}
-            homeName={hostOf(targets, null)?.name ?? ''}
+            homeName={resolveTargetName(null, hostOf(targets, null)?.name ?? '')}
             servers={servers}
             needle={needle}
             granted={(id) => grants.some((g) => g.kind === 'ssh' && g.serverId === id)}

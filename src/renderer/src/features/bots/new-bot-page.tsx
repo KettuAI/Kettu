@@ -38,7 +38,7 @@ import { errorMessage, hostAt } from '@renderer/lib/host'
 import { useAgentsStore } from '@renderer/stores/agents'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useHostDefaultAgent } from '@renderer/stores/host-scope'
-import { isAway, otherHosts, useHostsStore } from '@renderer/stores/hosts'
+import { isAway, otherHosts, useHostsStore, useResolvedHostLabel } from '@renderer/stores/hosts'
 import {
   openBot,
   openBotEditor,
@@ -124,11 +124,14 @@ export default function NewBotPage({
 
   const shownHandle = (handle.trim() || slugifyBotHandle(name)).toLowerCase()
   const handleOk = BOT_HANDLE_RE.test(shownHandle)
-  const homeName =
+  const homeName = useResolvedHostLabel(
+    null,
     targets.find((h) => h.hostId === null)?.name ??
-    (home === null
-      ? (selfName ?? t('thisComputer'))
-      : (others.find((h) => h.id === home)?.name ?? ''))
+      (home === null
+        ? (selfName ?? t('thisComputer'))
+        : (others.find((h) => h.id === home)?.name ?? '')),
+    home,
+  )
   const displayName = name.trim() || t('create.namePlaceholder')
   const places = grants.flatMap((grant, index) =>
     isBotPlaceGrant(grant) ? [{ grant, index }] : [],
@@ -176,6 +179,7 @@ export default function NewBotPage({
   const grantRow = ({ grant, index }: { grant: BotGrant; index: number }) => (
     <GrantRow
       key={index}
+      home={home}
       grant={grant}
       targets={targets}
       servers={servers}

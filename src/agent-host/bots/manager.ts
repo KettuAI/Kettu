@@ -12577,9 +12577,20 @@ export class BotManager {
     this.deps.emit({ type: 'bot.targetsChanged' })
   }
 
-  /** Handles remote host online/offline and remote session state events pushed by main. */
+  /** Handles remote host online/offline, rename, and remote session state events pushed by main. */
   async onRemoteEvent(event: BotRemoteEvent): Promise<void> {
     await this.load()
+    if (event.kind === 'host_renamed') {
+      const trimmed = event.hostName.trim()
+      if (trimmed) {
+        this.remoteTargetsCache = this.remoteTargetsCache.map((t) =>
+          t.hostId === event.hostId ? { ...t, name: trimmed } : t,
+        )
+      }
+      this.remoteTargetsCacheAt = 0
+      this.hostNameChanged()
+      return
+    }
     if (event.kind === 'host_online') {
       this.remoteTargetsCache = this.remoteTargetsCache.map((t) =>
         t.hostId === event.hostId

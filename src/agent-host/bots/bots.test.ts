@@ -10493,4 +10493,102 @@ describe('Bot cross-agent model fallback guard (#5092)', () => {
       await rm(dir, { recursive: true, force: true })
     }
   })
+
+  it('invalidates remoteTargetsCache, dirties open Bot chats, and emits bot.targetsChanged on host_renamed (#5101)', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'kettu-bots-5101-'))
+    const localSessions = makeFakeSessionBridge()
+    let listTargetsCalls = 0
+    let nowMs = 20_000
+    let remoteMode: 'fast' | 'hang' = 'fast'
+    let remoteHostName = 'mac'
+    const localEvents: HostEvent[] = []
+    const mgr = new BotManager({
+      userDataPath: tmp,
+      platform: 'darwin',
+      hostName: () => 'MacBook',
+      settings: () => makeHostSettings(),
+      projects: () => [{ path: '/Users/dev/app', name: 'app', missing: false, lastOpenedAt: 1000 }],
+      agents: () => [fakeAgent('claude-code', 'Claude Code', true)],
+      sessions: localSessions.bridge,
+      remote: async (call) => {
+        if (call.kind === 'list_targets') {
+          listTargetsCalls += 1
+          if (remoteMode === 'hang') {
+            return new Promise<BotRemoteAnswer>(() => {})
+          }
+          return {
+            ok: true,
+            data: [
+              {
+                hostId: 'remote-1',
+                name: remoteHostName,
+                platform: 'linux',
+                online: true,
+                self: false,
+                projects: [{ path: '/srv/app', name: 'app' }],
+                agents: [{ id: 'claude-code', name: 'Claude Code', ready: true, mcp: true }],
+                load: null,
+              } satisfies BotHostTarget,
+            ],
+          }
+        }
+        return { ok: true, data: null }
+      },
+      emit: (event) => {
+        localEvents.push(event)
+      },
+      log: () => {},
+      now: () => nowMs,
+      preambleRemoteTimeoutMs: 40,
+    })
+
+    try {
+      const bot = await mgr.create({
+        name: 'Ops Bot',
+        handle: 'opsbot',
+        agentId: 'claude-code',
+        grants: [
+          { kind: 'computer', hostId: null, level: 'write' },
+          { kind: 'computer', hostId: 'remote-1', level: 'write' },
+        ],
+      })
+      const mainSessionId = await mgr.ensureMainSession(bot.id, 'Hello')
+
+      // 1. Warm remoteTargetsCache with the initial name `mac`.
+      const initialPreamble = await mgr.mainContextPreamble(bot.id)
+      expect(initialPreamble).toContain('mac')
+      expect(listTargetsCalls).toBe(1)
+
+      // Within the 30s TTL, cache is reused without hitting remote list_targets.
+      nowMs += 5_000
+      const cachedPreamble = await mgr.mainContextPreamble(bot.id)
+      expect(cachedPreamble).toContain('mac')
+      expect(listTargetsCalls).toBe(1)
+
+      // 2. Rename the remote host to `wcc-dev` while still within the TTL.
+      localEvents.length = 0
+      localSessions.dirtyMainSessions.length = 0
+      remoteHostName = 'wcc-dev'
+      await mgr.onRemoteEvent({ kind: 'host_renamed', hostId: 'remote-1', hostName: 'wcc-dev' })
+
+      expect(localEvents).toContainEqual({ type: 'bot.targetsChanged' })
+      expect(localSessions.dirtyMainSessions).toContain(mainSessionId)
+
+      // 3. Even if the remote probe times out right after rename, cached fallback already holds `wcc-dev`.
+      remoteMode = 'hang'
+      const fallbackPreamble = await mgr.mainContextPreamble(bot.id)
+      expect(listTargetsCalls).toBe(2)
+      expect(fallbackPreamble).toContain('wcc-dev')
+      expect(fallbackPreamble).not.toContain('- mac (linux')
+
+      // 4. When the remote probe succeeds, the invalidated cache refreshes cleanly with the new name.
+      remoteMode = 'fast'
+      const refreshedPreamble = await mgr.mainContextPreamble(bot.id)
+      expect(listTargetsCalls).toBe(3)
+      expect(refreshedPreamble).toContain('wcc-dev')
+    } finally {
+      await mgr.dispose()
+      await rm(tmp, { recursive: true, force: true })
+    }
+  })
 })

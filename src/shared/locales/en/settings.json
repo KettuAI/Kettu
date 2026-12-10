@@ -2629,6 +2629,7 @@
       "host": "Rename {{name}}",
       "placeholder": "Hostname: {{hostname}}"
     },
+    "hostname": "Hostname: {{hostname}}",
     "version": "Kettu {{version}}",
     "versionOlder": "Kettu {{version}} (older)",
     "via": {

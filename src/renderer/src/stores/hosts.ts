@@ -1,3 +1,4 @@
+import { useCallback } from 'react'
 import { create } from 'zustand'
 import type { Platform } from '@shared/platform'
 import type { DiscoveredHost, DiscoveredHosts } from '@shared/remote/discovery'
@@ -5,6 +6,7 @@ import {
   hostDisplayName,
   isHostOnline,
   normalizeHostDisplayName,
+  resolveHostDisplayLabel,
   type HostConnection,
   type HostsStatus,
   type HostStatus,
@@ -192,6 +194,54 @@ export function useOtherHosts(): OtherHost[] {
 export function useOtherHost(hostId: string | null): OtherHost | null {
   return useHostsStore((s) =>
     hostId === null ? null : (otherHosts(s).find((h) => h.id === hostId) ?? null),
+  )
+}
+
+/**
+ * Resolves a host's live UI display label from `useHostsStore` (or a provided store snapshot),
+ * preferring live `hostDisplayName` over any stale snapshot string. When `homeHostId` is non-null,
+ * a null `hostId` resolves that remote home host's own display name.
+ */
+export function resolveHostLabel(
+  hostId: string | null | undefined,
+  fallback?: string | null,
+  options?: {
+    homeHostId?: string | null
+    state?: Pick<HostsStore, 'status' | 'kept'>
+  },
+): string {
+  const state = options?.state ?? useHostsStore.getState()
+  return resolveHostDisplayLabel(
+    {
+      self: state.status?.self ?? null,
+      hosts: state.status?.hosts ?? null,
+      kept: state.kept,
+    },
+    hostId,
+    fallback,
+    options?.homeHostId ?? null,
+  )
+}
+
+/** Reactive live display label for a host id; re-renders only when the resolved label changes. */
+export function useResolvedHostLabel(
+  hostId: string | null | undefined,
+  fallback?: string | null,
+  homeHostId: string | null = null,
+): string {
+  return useHostsStore((state) => resolveHostLabel(hostId, fallback, { homeHostId, state }))
+}
+
+/** Reactive label resolver for lists of targets or grants sharing a Bot home host. */
+export function useResolveHostLabel(
+  homeHostId: string | null = null,
+): (hostId: string | null | undefined, fallback?: string | null) => string {
+  const status = useHostsStore((s) => s.status)
+  const kept = useHostsStore((s) => s.kept)
+  return useCallback(
+    (hostId: string | null | undefined, fallback?: string | null) =>
+      resolveHostLabel(hostId, fallback, { homeHostId, state: { status, kept } }),
+    [homeHostId, status, kept],
   )
 }
 

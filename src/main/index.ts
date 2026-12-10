@@ -30,7 +30,12 @@ import {
   type HostAttention,
 } from '@shared/remote/host-admin'
 import { restartWaitsFor, type UpdateStatus } from '@shared/updates'
-import { hostDisplayName, HOSTS_FILE, type HostsStatus } from '@shared/remote/hosts'
+import {
+  diffHostDisplayNames,
+  hostDisplayName,
+  HOSTS_FILE,
+  type HostsStatus,
+} from '@shared/remote/hosts'
 import { PUSH_URL, PUSH_URL_ENV, pushUrlFrom } from '@shared/remote/push'
 import { RELAY_TOKENS_FEATURE, RELAY_URL, RELAY_URL_ENV, relayUrlFrom } from '@shared/remote/relay'
 import type { RemoteStatus } from '@shared/remote/status'
@@ -1609,17 +1614,27 @@ async function start(): Promise<void> {
     if (typeof id !== 'string' || !ARTIFACT_ID.test(id)) throw new Error('Not an artifact id')
     return id
   }
+  let lastRemoteHostNames: Map<string, string> | null = null
   const hostsChanged = (): void => {
-    hostSessions.connections(remoteHost.hosts)
+    const currentHosts = remoteHost.hosts
+    hostSessions.connections(currentHosts)
     island.remoteHosts(
-      (remoteHost.hosts ?? [])
+      (currentHosts ?? [])
         .filter((host) => !host.removed)
         .map((host) => ({ id: host.id, name: hostDisplayName(host) })),
     )
-    if (remoteHost.hosts !== null) {
-      trayHostAgents?.syncHosts(
-        remoteHost.hosts.filter((host) => !host.removed).map((host) => host.id),
-      )
+    if (currentHosts !== null) {
+      trayHostAgents?.syncHosts(currentHosts.filter((host) => !host.removed).map((host) => host.id))
+      if (lastRemoteHostNames !== null) {
+        for (const renamed of diffHostDisplayNames(lastRemoteHostNames, currentHosts)) {
+          agentHost.pushBotRemoteEvent({
+            kind: 'host_renamed',
+            hostId: renamed.hostId,
+            hostName: renamed.hostName,
+          })
+        }
+      }
+      lastRemoteHostNames = new Map(currentHosts.map((host) => [host.id, hostDisplayName(host)]))
     }
     broadcast('hosts:changed', hostsStatus())
     relayToken.update()

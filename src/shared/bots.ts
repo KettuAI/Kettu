@@ -1484,6 +1484,8 @@ export interface BotGrantAsk {
   entryId: string
   /** The project asked for; null for a whole computer. */
   projectName: string | null
+  /** The computer asked for (null for the Bot's home host); absent for SSH asks or older hosts. */
+  hostId?: string | null
   hostName: string
   level: BotGrantLevel
   /** When the card stops waiting. */
@@ -2414,6 +2416,7 @@ export function parseBotAccountContext(
 export type BotRemoteEvent =
   | { kind: 'host_online'; hostId: string; hostName: string }
   | { kind: 'host_offline'; hostId: string }
+  | { kind: 'host_renamed'; hostId: string; hostName: string }
   | {
       kind: 'session_update'
       hostId: string
