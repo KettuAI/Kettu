@@ -4,6 +4,7 @@
 import { ACCOUNT_URL } from '@shared/account-api'
 import {
   CONFIG_SYNC_SCHEMA_VERSION,
+  encodeSyncItemId,
   isConfigSyncDomain,
   type ConfigSyncDomain,
   type SyncDeleteResult,
@@ -168,7 +169,8 @@ export class KettuCloudSyncBackend implements SyncStorageBackend {
   }
 
   private itemPath(domain: ConfigSyncDomain, itemId: string): string {
-    return `/items/${encodeURIComponent(domain)}/${encodeURIComponent(itemId)}`
+    const wireItemId = encodeSyncItemId(itemId)
+    return `/items/${encodeURIComponent(domain)}/${encodeURIComponent(wireItemId)}`
   }
 
   async status(): Promise<SyncRemoteStatus> {
@@ -265,7 +267,8 @@ export class KettuCloudSyncBackend implements SyncStorageBackend {
   }
 
   async get(domain: ConfigSyncDomain, itemId: string): Promise<SyncRemoteGetResult> {
-    const res = await this.request(this.itemPath(domain, itemId), { method: 'GET' })
+    const wireItemId = encodeSyncItemId(itemId)
+    const res = await this.request(this.itemPath(domain, wireItemId), { method: 'GET' })
     if (res.status === 404) return null
 
     if (res.status === 410) {
@@ -308,7 +311,7 @@ export class KettuCloudSyncBackend implements SyncStorageBackend {
       return {
         deleted: false,
         domain,
-        itemId,
+        itemId: wireItemId,
         schemaVersion:
           typeof body.schemaVersion === 'number'
             ? body.schemaVersion
@@ -337,7 +340,7 @@ export class KettuCloudSyncBackend implements SyncStorageBackend {
     return {
       deleted: false,
       domain,
-      itemId,
+      itemId: wireItemId,
       schemaVersion: parseIntHeader(
         res.headers,
         'X-Sync-Schema-Version',

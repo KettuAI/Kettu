@@ -1,6 +1,8 @@
 // 工作环境配置端到端加密同步的共享契约：同步域、密文元数据、冲突副本、
 // 新机可执行资产审批门禁、本地回滚快照、可插拔存储后端以及在线对端热推通知接口。
 
+import { sha256 } from '@noble/hashes/sha2.js'
+
 /** 默认与可选配置同步域的稳定枚举顺序（与 cloud#299 及 relay#38 全 13 域严格对齐）。 */
 export const CONFIG_SYNC_DOMAINS = [
   'settings',
@@ -32,6 +34,169 @@ export const SYNC_MAX_BACKUPS = 10
 /** 校验给定值是否为受支持的配置同步域。 */
 export function isConfigSyncDomain(value: unknown): value is ConfigSyncDomain {
   return (CONFIG_SYNC_DOMAINS as readonly unknown[]).includes(value)
+}
+
+/** 云端（kettu-cloud）与自建中继（KettuAI/relay）强制校验的同步条目 ID 最大长度。 */
+export const SYNC_ITEM_ID_MAX_LENGTH = 128
+
+/** 与 kettu-cloud / KettuAI/relay 校验规则严格一致的同步条目 ID 字符集与长度正则。 */
+export const SYNC_ITEM_ID_PATTERN = /^[a-zA-Z0-9._-]{1,128}$/
+
+/** 确定性可逆编码后的传输层 `itemId` 前缀（用于含非法字符且编码后不超过 128 字符的逻辑键）。 */
+export const SYNC_ENCODED_ITEM_ID_PREFIX = '_e1_'
+
+/** 超 128 字符逻辑键经可读前缀 + 短 SHA-256 哈希截断后的传输层 `itemId` 前缀。 */
+export const SYNC_HASHED_ITEM_ID_PREFIX = '_h1_'
+
+const SYNC_HASH_BYTES = 16 // 128-bit SHA-256 前缀（32 位小写十六进制字符）
+const syncItemTextEncoder = new TextEncoder()
+const syncItemTextDecoder = new TextDecoder('utf-8', { fatal: true })
+
+/**
+ * 校验给定字符串是否严格满足 kettu-cloud 与 KettuAI/relay 的同步条目 ID 契约：
+ * 仅允许 `[a-zA-Z0-9._-]`、长度 1..128，且禁止 `.`、`..` 或包含 `..`（防路径穿越）。
+ */
+export function isValidSyncItemId(value: string): boolean {
+  return (
+    SYNC_ITEM_ID_PATTERN.test(value) && value !== '.' && value !== '..' && !value.includes('..')
+  )
+}
+
+function hexNibble(code: number): number {
+  if (code >= 0x30 && code <= 0x39) return code - 0x30
+  if (code >= 0x61 && code <= 0x66) return code - 0x61 + 10
+  return -1
+}
+
+function encodeReversibleSyncItemBody(bytes: Uint8Array): string {
+  let out = ''
+  let prevWasDot = false
+  for (const byte of bytes) {
+    // 安全 ASCII 字符直接保留（A-Z、a-z、0-9、'-'），保持传输键高可读性
+    if (
+      (byte >= 0x41 && byte <= 0x5a) ||
+      (byte >= 0x61 && byte <= 0x7a) ||
+      (byte >= 0x30 && byte <= 0x39) ||
+      byte === 0x2d
+    ) {
+      out += String.fromCharCode(byte)
+      prevWasDot = false
+    } else if (byte === 0x2e) {
+      // '.' 允许透传，但紧跟在 '.' 之后时转义为 `_2e`，确保结果绝不包含 `..`
+      if (prevWasDot) {
+        out += '_2e'
+        prevWasDot = false
+      } else {
+        out += '.'
+        prevWasDot = true
+      }
+    } else if (byte === 0x5f) {
+      // '_' 作为转义引导符自身双写为 `__`
+      out += '__'
+      prevWasDot = false
+    } else {
+      out += `_${byte.toString(16).padStart(2, '0')}`
+      prevWasDot = false
+    }
+  }
+  return out
+}
+
+function decodeReversibleSyncItemBody(body: string): string | null {
+  if (body.length === 0) return null
+  const bytes: number[] = []
+  for (let i = 0; i < body.length; i++) {
+    const code = body.charCodeAt(i)
+    if (code === 0x5f) {
+      if (i + 1 >= body.length) return null
+      const next = body.charCodeAt(i + 1)
+      if (next === 0x5f) {
+        bytes.push(0x5f)
+        i += 1
+        continue
+      }
+      if (i + 2 >= body.length) return null
+      const hi = hexNibble(next)
+      const lo = hexNibble(body.charCodeAt(i + 2))
+      if (hi < 0 || lo < 0) return null
+      bytes.push((hi << 4) | lo)
+      i += 2
+      continue
+    }
+    if (
+      (code >= 0x41 && code <= 0x5a) ||
+      (code >= 0x61 && code <= 0x7a) ||
+      (code >= 0x30 && code <= 0x39) ||
+      code === 0x2d ||
+      code === 0x2e
+    ) {
+      bytes.push(code)
+      continue
+    }
+    return null
+  }
+  try {
+    return syncItemTextDecoder.decode(new Uint8Array(bytes))
+  } catch {
+    return null
+  }
+}
+
+function encodeHashedSyncItemId(raw: string, utf8Bytes: Uint8Array): string {
+  const digest = sha256(utf8Bytes)
+  let hashHex = ''
+  for (let i = 0; i < SYNC_HASH_BYTES; i++) {
+    hashHex += digest[i]!.toString(16).padStart(2, '0')
+  }
+  const maxPrefixLen =
+    SYNC_ITEM_ID_MAX_LENGTH - SYNC_HASHED_ITEM_ID_PREFIX.length - 1 - hashHex.length
+  const readable = raw
+    .replace(/[^a-zA-Z0-9-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, maxPrefixLen)
+    .replace(/-+$/g, '')
+  return readable.length > 0
+    ? `${SYNC_HASHED_ITEM_ID_PREFIX}${readable}_${hashHex}`
+    : `${SYNC_HASHED_ITEM_ID_PREFIX}${hashHex}`
+}
+
+/**
+ * 将任意逻辑业务 `itemId` 确定性地映射为严格满足 `^[a-zA-Z0-9._-]{1,128}$`（且不含 `..`）的传输层键：
+ * - 已满足契约的纯安全短键原样透传（天然幂等，完全兼容历史已同步数据）；
+ * - 含 `:`、`/`、URL、空格、Unicode、`.`/`..` 且可逆编码后 ≤128 字符的键映射为可读可逆的 `_e1_...`；
+ * - 编码后超过 128 字符的超长键映射为可读安全前缀 + 32 位 SHA-256 哈希 `_h1_<prefix>_<hash>`，
+ *   并在加密 payload 内保留完整原始业务 ID 以供解密后无损还原。
+ */
+export function encodeSyncItemId(itemId: string): string {
+  if (typeof itemId !== 'string' || itemId.length === 0) {
+    throw new Error('Sync itemId must be a non-empty string')
+  }
+  if (isValidSyncItemId(itemId)) {
+    return itemId
+  }
+  const utf8Bytes = syncItemTextEncoder.encode(itemId)
+  const reversible = `${SYNC_ENCODED_ITEM_ID_PREFIX}${encodeReversibleSyncItemBody(utf8Bytes)}`
+  if (reversible.length <= SYNC_ITEM_ID_MAX_LENGTH && isValidSyncItemId(reversible)) {
+    return reversible
+  }
+  return encodeHashedSyncItemId(itemId, utf8Bytes)
+}
+
+/**
+ * 将传输层 `itemId` 逆向还原为原始逻辑业务键：
+ * - `_e1_...` 确定性无损解码为原始 UTF-8 逻辑键；
+ * - `_h1_...` 为超长哈希截断键，无法仅凭键名逆推，返回 `null`（调用方应从解密载荷或本地状态索引还原）；
+ * - 普通安全短键及历史未编码键原样返回；空串或畸形 `_e1_` 返回 `null`。
+ */
+export function decodeSyncItemId(itemId: string): string | null {
+  if (typeof itemId !== 'string' || itemId.length === 0) return null
+  if (itemId.startsWith(SYNC_HASHED_ITEM_ID_PREFIX)) {
+    return null
+  }
+  if (itemId.startsWith(SYNC_ENCODED_ITEM_ID_PREFIX)) {
+    return decodeReversibleSyncItemBody(itemId.slice(SYNC_ENCODED_ITEM_ID_PREFIX.length))
+  }
+  return itemId
 }
 
 /** 单条同步记录的元数据视图（不包含任何明文密钥或内容体）。 */

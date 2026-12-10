@@ -12,14 +12,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AccountStatus } from '@shared/account'
 import type { AgentStatus, HostEvent, Project, SessionSummary } from '@shared/agent-host'
 import type { BotRemoteAnswer } from '@shared/bots'
-import type {
-  ConfigSyncDomain,
-  SyncDeleteResult,
-  SyncPutResult,
-  SyncRemoteGetResult,
-  SyncRemoteItemMeta,
-  SyncRemoteStatus,
-  SyncStorageBackend,
+import {
+  encodeSyncItemId,
+  isValidSyncItemId,
+  type ConfigSyncDomain,
+  type SyncDeleteResult,
+  type SyncPutResult,
+  type SyncRemoteGetResult,
+  type SyncRemoteItemMeta,
+  type SyncRemoteStatus,
+  type SyncStorageBackend,
 } from '@shared/config-sync'
 import type { HostConfigSyncBridge } from '@shared/config-sync-bridge'
 import type { CommunityListing } from '@shared/market-community'
@@ -44,6 +46,7 @@ import { createLogger } from '../log'
 import { SettingsStore } from '../settings'
 import { SshSecretsStore } from '../ssh-secrets'
 import { SshVault, sshVaultFile } from '../ssh-vault'
+import { SyncBackendError } from './cloud-backend'
 import { InMemorySyncKeyStore } from './crypto'
 import { DesktopLocalSyncAdapter } from './local-adapter'
 import { ConfigSyncService } from './service'
@@ -85,6 +88,12 @@ class FakeSyncVaultServer implements SyncStorageBackend {
 
   private k(domain: ConfigSyncDomain, itemId: string): string {
     return `${domain}\0${itemId}`
+  }
+
+  private assertValidItemId(itemId: string): void {
+    if (!isValidSyncItemId(itemId)) {
+      throw new SyncBackendError('http_error', 'Invalid sync itemId.', { status: 400 })
+    }
   }
 
   private usedBytes(): number {
@@ -133,6 +142,7 @@ class FakeSyncVaultServer implements SyncStorageBackend {
   }
 
   async get(domain: ConfigSyncDomain, itemId: string): Promise<SyncRemoteGetResult> {
+    this.assertValidItemId(itemId)
     const entry = this.store.get(this.k(domain, itemId))
     if (!entry) return null
     if (entry.deleted) {
@@ -167,6 +177,7 @@ class FakeSyncVaultServer implements SyncStorageBackend {
     ifNoneMatch?: '*'
     deviceId: string
   }): Promise<SyncPutResult> {
+    this.assertValidItemId(params.itemId)
     if (params.vaultGeneration !== this.vaultGeneration) {
       return {
         ok: false,
@@ -216,6 +227,7 @@ class FakeSyncVaultServer implements SyncStorageBackend {
     vaultGeneration: number
     ifMatch?: string
   }): Promise<SyncDeleteResult> {
+    this.assertValidItemId(params.itemId)
     if (params.vaultGeneration !== this.vaultGeneration) {
       return {
         ok: false,
@@ -1156,9 +1168,15 @@ describe('DesktopLocalSyncAdapter + ConfigSyncService 全部 11 域端到端测�
       expect((await devB.routines.listRawForSync()).some((r) => r.id === routineA.id)).toBe(false)
       expect(devB.sshVault.snapshot().servers.some((s) => s.id === sshA.id)).toBe(false)
       expect(devB.providers.get(providerA.id)).toBeNull()
-      expect(vault.store.has(`optional\0bot-persona:${localBotB.id}`)).toBe(false)
-      expect(vault.store.get(`optional\0bot-persona:${botA.id}`)?.deleted).toBe(false)
-      expect(vault.store.get(`optional\0model-provider:${providerA.id}`)?.deleted).toBe(false)
+      expect(vault.store.has(`optional\0${encodeSyncItemId(`bot-persona:${localBotB.id}`)}`)).toBe(
+        false,
+      )
+      expect(
+        vault.store.get(`optional\0${encodeSyncItemId(`bot-persona:${botA.id}`)}`)?.deleted,
+      ).toBe(false)
+      expect(
+        vault.store.get(`optional\0${encodeSyncItemId(`model-provider:${providerA.id}`)}`)?.deleted,
+      ).toBe(false)
 
       // 稍后 B 机仅开启 modelProviders 与 sshBookmarks -> 立即从游标 0 拉回这两项，其余两项保持隔离
       await devB.service.setDomainEnabled('modelProviders', true)
@@ -1465,17 +1483,128 @@ describe('DesktopLocalSyncAdapter + ConfigSyncService 全部 11 域端到端测�
       expect(devB.settings.get().general.sendKey).toBe('mod-enter')
       expect(devB.sshVault.snapshot().servers.some((s) => s.id === sshA.id)).toBe(true)
       expect(await getBotOrNull(devB.bots, botA.id)).toBeNull()
-      expect(vault.store.get(`optional\0bot-persona:${botA.id}`)?.deleted).toBe(false)
+      expect(
+        vault.store.get(`optional\0${encodeSyncItemId(`bot-persona:${botA.id}`)}`)?.deleted,
+      ).toBe(false)
 
       // 再执行一轮未就绪同步也绝不会误删云端 Bot
       await devB.service.syncNow()
-      expect(vault.store.get(`optional\0bot-persona:${botA.id}`)?.deleted).toBe(false)
+      expect(
+        vault.store.get(`optional\0${encodeSyncItemId(`bot-persona:${botA.id}`)}`)?.deleted,
+      ).toBe(false)
 
       // agent-host 恢复就绪后再次同步 -> 之前延后的 Bot 立即补拉落盘
       devB.setAgentHostOnline(true)
       await devB.service.syncNow()
       expect((await getBotOrNull(devB.bots, botA.id))?.name).toBe('待恢复 Bot')
       expect((await getBotOrNull(devB.bots, botA.id))?.roleMarkdown).toBe('# Wait')
+    } finally {
+      await devA.dispose()
+      await devB.dispose()
+    }
+  })
+
+  it('含斜杠的 GitHub Skill（#4908）与含冒号的 MCP/Skill 经严格 itemId 校验云端完成双向推送、还原与删除同步', async () => {
+    const vault = new FakeSyncVaultServer()
+    const packages = makeStandardPackages()
+    const devA = await createDesktopDevice({
+      deviceId: 'gh-a',
+      deviceName: 'Mac A',
+      vault,
+      marketPackages: packages,
+    })
+    const devB = await createDesktopDevice({
+      deviceId: 'gh-b',
+      deviceName: 'Mac B',
+      vault,
+      marketPackages: packages,
+    })
+
+    try {
+      const ghSkillId = 'github:GaryLee271/agent-skills/skills/project-orchestration'
+      const colonMcpId = 'manual:dddddddd-dddd-4ddd-8ddd-dddddddddddd'
+      const slashMcpId = 'io.example/org-mcp-server'
+      devA.settings.update({
+        marketplace: {
+          skills: [
+            ...devA.settings.get().marketplace.skills,
+            {
+              id: ghSkillId,
+              name: 'project-orchestration',
+              description: 'GitHub skill with nested path',
+              source: 'github',
+              origin:
+                'https://github.com/GaryLee271/agent-skills/tree/main/skills/project-orchestration',
+              version: '1.0.0',
+              agents: 'all',
+              on: true,
+            },
+          ],
+          mcp: [
+            ...devA.settings.get().marketplace.mcp,
+            {
+              id: colonMcpId,
+              name: 'manual-org-mcp',
+              title: 'Manual Org MCP',
+              source: 'manual',
+              version: null,
+              spec: {
+                type: 'http',
+                transport: 'streamable-http',
+                url: 'https://mcp.example.com/org',
+                headers: [],
+              },
+              agents: 'all',
+              on: true,
+            },
+            {
+              id: slashMcpId,
+              name: 'registry-org-mcp',
+              title: 'Registry Org MCP',
+              source: 'registry',
+              version: '1.0.0',
+              spec: {
+                type: 'http',
+                transport: 'streamable-http',
+                url: 'https://mcp.example.com/registry',
+                headers: [],
+              },
+              agents: 'all',
+              on: true,
+            },
+          ],
+        },
+      })
+
+      const { state: stateA, recovery } = await devA.service.enableFresh()
+      expect(stateA.error).toBeNull()
+      expect(stateA.status).toBe('idle')
+
+      // 云端全部键严格合法，且恢复到 B 机后还原为完整原始业务 ID
+      for (const entry of vault.store.values()) {
+        expect(isValidSyncItemId(entry.itemId)).toBe(true)
+      }
+
+      const stateB = await devB.service.restoreWithRecoveryCode(recovery.recoveryCode)
+      expect(stateB.error).toBeNull()
+      expect(devB.settings.get().marketplace.skills.some((s) => s.id === ghSkillId)).toBe(true)
+      expect(devB.settings.get().marketplace.mcp.some((m) => m.id === colonMcpId)).toBe(true)
+      expect(devB.settings.get().marketplace.mcp.some((m) => m.id === slashMcpId)).toBe(true)
+
+      // A 机删除这三项并同步 -> B 机也同步删除
+      devA.settings.update({
+        marketplace: {
+          skills: devA.settings.get().marketplace.skills.filter((s) => s.id !== ghSkillId),
+          mcp: devA.settings
+            .get()
+            .marketplace.mcp.filter((m) => m.id !== colonMcpId && m.id !== slashMcpId),
+        },
+      })
+      expect((await devA.service.syncNow()).error).toBeNull()
+      expect((await devB.service.syncNow()).error).toBeNull()
+      expect(devB.settings.get().marketplace.skills.some((s) => s.id === ghSkillId)).toBe(false)
+      expect(devB.settings.get().marketplace.mcp.some((m) => m.id === colonMcpId)).toBe(false)
+      expect(devB.settings.get().marketplace.mcp.some((m) => m.id === slashMcpId)).toBe(false)
     } finally {
       await devA.dispose()
       await devB.dispose()

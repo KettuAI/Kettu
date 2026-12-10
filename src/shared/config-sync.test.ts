@@ -3,14 +3,21 @@
 import { describe, expect, it } from 'vitest'
 import {
   buildSyncBackendOptions,
+  decodeSyncItemId,
+  encodeSyncItemId,
   isUsingOwnRelaySyncBackend,
   isUsingPluginSyncBackend,
+  isValidSyncItemId,
   listInstalledPluginBackends,
   OFFICIAL_SYNC_BACKEND_ID,
   OWN_RELAY_SYNC_BACKEND_ID,
   resolveFreePluginBackendRowState,
   resolveSyncPageMode,
   shouldShowOnboardingBackendRow,
+  SYNC_ENCODED_ITEM_ID_PREFIX,
+  SYNC_HASHED_ITEM_ID_PREFIX,
+  SYNC_ITEM_ID_MAX_LENGTH,
+  SYNC_ITEM_ID_PATTERN,
   type ConfigSyncBackendOption,
   type ConfigSyncState,
 } from './config-sync'
@@ -188,5 +195,156 @@ describe('配置云同步设置页三态推导与多后端选择（Free/Pro 全�
       { value: PLUGIN_S3.id, label: PLUGIN_S3.name, hint: PLUGIN_S3.description },
       { value: PLUGIN_WEBDAV.id, label: PLUGIN_WEBDAV.name, hint: PLUGIN_WEBDAV.description },
     ])
+  })
+})
+
+describe('同步 itemId 契约校验与确定性可逆编码（#4911 / #4908）', () => {
+  it('isValidSyncItemId 与 kettu-cloud / KettuAI/relay 正则及路径穿越防护规则 1:1 对齐', () => {
+    expect(isValidSyncItemId('appearance')).toBe(true)
+    expect(isValidSyncItemId('_builtin-disabled')).toBe(true)
+    expect(isValidSyncItemId('_kettu-builtin')).toBe(true)
+    expect(isValidSyncItemId('my.theme_1-v2')).toBe(true)
+    expect(isValidSyncItemId('.hidden-file')).toBe(true)
+    expect(isValidSyncItemId('a'.repeat(SYNC_ITEM_ID_MAX_LENGTH))).toBe(true)
+
+    expect(isValidSyncItemId('')).toBe(false)
+    expect(isValidSyncItemId('.')).toBe(false)
+    expect(isValidSyncItemId('..')).toBe(false)
+    expect(isValidSyncItemId('foo..bar')).toBe(false)
+    expect(isValidSyncItemId('ref:kettu:abc')).toBe(false)
+    expect(isValidSyncItemId('github:owner/repo')).toBe(false)
+    expect(isValidSyncItemId('https://github.com/org/repo')).toBe(false)
+    expect(isValidSyncItemId('hello world')).toBe(false)
+    expect(isValidSyncItemId('中文键')).toBe(false)
+    expect(isValidSyncItemId('a'.repeat(SYNC_ITEM_ID_MAX_LENGTH + 1))).toBe(false)
+  })
+
+  it('已有合法短键原样透传，且对空字符串抛出异常', () => {
+    const validIds = [
+      'general',
+      'appearance',
+      'agent-defaults',
+      'nord',
+      '_builtin-disabled',
+      '_kettu-builtin',
+      'workflow.v1_alpha-2',
+      '.dot-prefixed',
+      'x'.repeat(SYNC_ITEM_ID_MAX_LENGTH),
+    ]
+    for (const id of validIds) {
+      expect(encodeSyncItemId(id)).toBe(id)
+      expect(decodeSyncItemId(id)).toBe(id)
+      expect(encodeSyncItemId(encodeSyncItemId(id))).toBe(id)
+    }
+    expect(() => encodeSyncItemId('')).toThrow(/non-empty/)
+    expect(decodeSyncItemId('')).toBeNull()
+  })
+
+  it('对冒号、斜杠、URL、Unicode/中文、空格、下划线字面量与 `..` 执行确定性可逆往返编码并保持幂等', () => {
+    const reversibleCases = [
+      'ref:kettu:demo-skill',
+      'custom:local:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      'server:io.example/remote',
+      'server:manual:cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+      'ref:github:GaryLee271/agent-skills/skills/project-orchestration',
+      'github:https://github.com/KettuAI/kettu-plugin',
+      'github:https://github.com/KettuAI/demo?ref=main&tag=v1#top',
+      'kettu:publisher/demo-plugin',
+      'command:review',
+      'role:architect',
+      'bot-persona:bot-1',
+      'routine:r-0123456789ab',
+      'ssh-bookmark:ssh-1',
+      'model-provider:deepseek',
+      'global:pref-style',
+      'project:kettu:arch-note',
+      'provider-key:deepseek',
+      'service:own-relay-key',
+      'relay-prefs:default',
+      'prefs:default',
+      'command:你好 世界',
+      'bot-persona:🦊-助手',
+      'command:my review command',
+      '.',
+      '..',
+      '...',
+      '....',
+      'foo..bar',
+      'a/../b/./c',
+      'foo:_3a_bar__baz',
+      'line1\nline2\0end',
+    ]
+
+    const encodedSet = new Set<string>()
+    for (const raw of reversibleCases) {
+      const encoded = encodeSyncItemId(raw)
+      expect(encoded.startsWith(SYNC_ENCODED_ITEM_ID_PREFIX)).toBe(true)
+      expect(SYNC_ITEM_ID_PATTERN.test(encoded)).toBe(true)
+      expect(isValidSyncItemId(encoded)).toBe(true)
+      expect(encoded.length).toBeLessThanOrEqual(SYNC_ITEM_ID_MAX_LENGTH)
+      expect(encoded).not.toContain('..')
+      expect(encoded).not.toContain(':')
+      expect(encoded).not.toContain('/')
+
+      // 确定性 + 幂等性 + 严格可逆往返
+      expect(encodeSyncItemId(raw)).toBe(encoded)
+      expect(encodeSyncItemId(encoded)).toBe(encoded)
+      expect(decodeSyncItemId(encoded)).toBe(raw)
+      encodedSet.add(encoded)
+    }
+    // 所有不同逻辑键映射出互不碰撞的传输键
+    expect(encodedSet.size).toBe(reversibleCases.length)
+  })
+
+  it('超过 128 字符的逻辑键走可读前缀 + 短 SHA-256 哈希截断，保持严格合规、防碰撞与幂等', () => {
+    const longValidCharsA = `${'a'.repeat(129)}`
+    const longValidCharsB = `${'a'.repeat(128)}b`
+    const longGithubUrlA = `github:https://github.com/some-organization/${'very-long-plugin-segment-'.repeat(6)}a`
+    const longGithubUrlB = `github:https://github.com/some-organization/${'very-long-plugin-segment-'.repeat(6)}b`
+    const longUnicodeA = `project:中文工作区:${'超长记忆条目名称'.repeat(12)}甲`
+    const longUnicodeB = `project:中文工作区:${'超长记忆条目名称'.repeat(12)}乙`
+    const pureChineseLong = '中'.repeat(50)
+    const longDots = `${'a..'.repeat(60)}`
+
+    for (const raw of [
+      longValidCharsA,
+      longValidCharsB,
+      longGithubUrlA,
+      longGithubUrlB,
+      longUnicodeA,
+      longUnicodeB,
+      pureChineseLong,
+      longDots,
+    ]) {
+      const encoded = encodeSyncItemId(raw)
+      expect(encoded.startsWith(SYNC_HASHED_ITEM_ID_PREFIX)).toBe(true)
+      expect(isValidSyncItemId(encoded)).toBe(true)
+      expect(encoded.length).toBeLessThanOrEqual(SYNC_ITEM_ID_MAX_LENGTH)
+      expect(encoded).not.toContain('..')
+      // 确定性 + 幂等性
+      expect(encodeSyncItemId(raw)).toBe(encoded)
+      expect(encodeSyncItemId(encoded)).toBe(encoded)
+      // 哈希截断键无法仅凭键名逆推，由解密 payload 还原
+      expect(decodeSyncItemId(encoded)).toBeNull()
+    }
+
+    // 同前缀不同尾部绝不碰撞
+    expect(encodeSyncItemId(longValidCharsA)).not.toBe(encodeSyncItemId(longValidCharsB))
+    expect(encodeSyncItemId(longGithubUrlA)).not.toBe(encodeSyncItemId(longGithubUrlB))
+    expect(encodeSyncItemId(longUnicodeA)).not.toBe(encodeSyncItemId(longUnicodeB))
+    // 可读前缀保留域标识，纯中文退化为纯哈希形态
+    expect(encodeSyncItemId(longGithubUrlA)).toContain('_h1_github-https-github-com-')
+    expect(encodeSyncItemId(pureChineseLong)).toMatch(/^_h1_[0-9a-f]{32}$/)
+  })
+
+  it('畸形 _e1_ 编码串安全返回 null，历史未编码旧键原样透传', () => {
+    expect(decodeSyncItemId('_e1_')).toBeNull()
+    expect(decodeSyncItemId('_e1_abc_')).toBeNull()
+    expect(decodeSyncItemId('_e1_abc_3')).toBeNull()
+    expect(decodeSyncItemId('_e1_abc_zz')).toBeNull()
+    expect(decodeSyncItemId('_e1_abc_3A')).toBeNull()
+    expect(decodeSyncItemId('_e1__ff')).toBeNull()
+    expect(decodeSyncItemId('_e1_bad:char')).toBeNull()
+    expect(decodeSyncItemId('server:legacy-raw-id')).toBe('server:legacy-raw-id')
   })
 })
