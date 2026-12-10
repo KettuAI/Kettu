@@ -184,7 +184,7 @@ export type MainToIsland =
       body: string
       /** Whose mark leads a pop with no row; null or absent for Kettu's fox. */
       mark?: IslandMark | null
-      /** A plan limit window's use, for its ring. */
+      /** A plan limit window's displayed percentage (used or left), for its ring. */
       percent?: number | null
       /** What a click on a pop with no row does, sent back as a notice. */
       action?: string | null

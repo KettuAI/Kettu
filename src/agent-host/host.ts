@@ -3294,6 +3294,7 @@ export class AgentHost {
       resolveProject: (value) => this.projects.resolveDirectory(value),
       timings: options.routineTimings,
       ...(options.routineClock ? { clock: options.routineClock } : {}),
+      limitView: () => this.settings.usage.limits ?? 'used',
       events: {
         changed: (routine) => this.broadcast({ type: 'routine.changed', routine }),
         removed: (routineId) => this.broadcast({ type: 'routine.removed', routineId }),
@@ -4371,7 +4372,12 @@ export class AgentHost {
     }
     const summary =
       sessionId && this.sessions.has(sessionId) ? this.sessions.summary(sessionId) : null
-    const { title, body } = limitNoticeText(notice, summary?.title ?? null, now)
+    const { title, body } = limitNoticeText(
+      notice,
+      summary?.title ?? null,
+      now,
+      this.settings.usage.limits ?? 'used',
+    )
     this.attend({
       type: 'host:attention',
       kind: 'plan-limit',

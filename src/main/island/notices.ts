@@ -7,8 +7,10 @@ import { updateOffer } from '@shared/agent-update-offer'
 import {
   limitLevel,
   resetTimeText,
+  shownPercent,
   summarizeAgentPlanLimits,
   type AgentPlanLimitSummary,
+  type LimitView,
 } from '@shared/plan-limits'
 import type { UpdateStatus } from '@shared/updates'
 import { islandT, locale } from '../i18n'
@@ -125,7 +127,7 @@ function agentNotice(hosts: readonly HostState[]): [IslandNotice, NoticeAction] 
 function limitNotice(
   hosts: readonly HostState[],
   now: number,
-  limitView: 'used' | 'left',
+  limitView: LimitView,
 ): [IslandNotice, NoticeAction] | null {
   let best: {
     status: AgentStatus
@@ -160,8 +162,8 @@ function limitNotice(
   const primary = summary.primary
   if (!primary) return null
   const reached = summary.primaryReached
-  const used = Math.round(primary.usedPercent ?? 0)
-  const shown = limitView === 'left' ? Math.max(0, 100 - used) : used
+  const used = Math.min(100, Math.max(0, Math.round(primary.usedPercent ?? 0)))
+  const shown = shownPercent(used, limitView)
   const level = limitLevel(primary)
   const secondaryNote = !reached ? exhaustedSecondaryText(summary.exhaustedSecondary) : null
   const trailing = secondaryNote
@@ -179,7 +181,11 @@ function limitNotice(
       meter: {
         percent: reached ? 100 : shown,
         reached,
-        text: reached ? islandT('notice.usedUp') : `${shown}%`,
+        text: reached
+          ? islandT('notice.usedUp')
+          : limitView === 'left'
+            ? islandT('notice.left', { percent: shown })
+            : `${shown}%`,
         level: reached ? 'bad' : level,
       },
       trailing,
@@ -195,7 +201,7 @@ export function buildNotices(
   update: UpdateStatus | null,
   hosts: readonly HostState[],
   now: number,
-  limitView: 'used' | 'left' = 'used',
+  limitView: LimitView = 'used',
 ): BuiltNotices {
   const built = [appNotice(update), agentNotice(hosts), limitNotice(hosts, now, limitView)].filter(
     (entry) => entry !== null,

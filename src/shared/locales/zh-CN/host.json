@@ -414,12 +414,15 @@
     "modeFailed": "{{agent}} 无法设置符合这组权限的模式",
     "pausedTitle": "{{agent}} 的定时任务已暂停",
     "pausedUsed": "{{limit}}限额已用 {{percent}}% · {{time}} 重置",
+    "pausedLeft": "{{limit}}限额剩余 {{percent}}% · {{time}} 重置",
     "pausedReached": "{{limit}}限额已用完 · {{time}} 重置",
     "pausedUsedNoReset": "{{limit}}限额已用 {{percent}}%",
+    "pausedLeftNoReset": "{{limit}}限额剩余 {{percent}}%",
     "pausedReachedNoReset": "{{limit}}限额已用完"
   },
   "planLimitNotice": {
     "near": "{{limit}}限额已用 {{percent}}%",
+    "nearLeft": "{{limit}}限额剩余 {{percent}}%",
     "reached": "{{limit}}限额已用完",
     "reset": "{{limit}}限额已重置",
     "resets": "{{account}} · {{time}} 重置",
