@@ -52,7 +52,7 @@ export function usesModelProviders(
  * such case beside the user's own CLI: its first start installs it, and nothing waits on the user.
  */
 export function listedInstalled(status: AgentStatus): boolean {
-  if (readiness(status).kind === 'missing') return false
+  if (status.uninstalled || readiness(status).kind === 'missing') return false
   const pkg = status.package
   return !(pkg && !pkg.installed && !(pkg.isSdk && status.cli?.installed))
 }
