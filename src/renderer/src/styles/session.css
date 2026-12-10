@@ -163,6 +163,79 @@
   line-height: inherit;
   color: inherit;
 }
+.ks-user-text--blocks {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ks-user-text--blocks > .ks-user-code:not(:first-child) {
+  margin-top: 2px;
+}
+.ks-user-text--blocks > .ks-user-code:not(:last-child) {
+  margin-bottom: 2px;
+}
+/* A standalone blockquote inside a user message bubble: thin left rule and secondary ink with
+   compact spacing so selection quotes read as quiet context alongside the user's message. */
+.ks-user-quote {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  min-width: 0;
+  max-width: 100%;
+  margin: 0;
+}
+.ks-user-quote__body {
+  position: relative;
+  min-width: 0;
+  max-width: 100%;
+  padding: 1px 0 1px 10px;
+  font-size: calc(var(--prose-size) - 1.5px);
+  line-height: 1.45;
+  color: var(--text-secondary);
+  user-select: text;
+  &::before {
+    content: '';
+    position: absolute;
+    top: 2px;
+    bottom: 2px;
+    left: 0;
+    width: 2px;
+    border-radius: 1px;
+    background: var(--border-strong);
+  }
+}
+.ks-user-quote__text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.ks-user-quote__text[data-clamped] {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+}
+.ks-user-quote__toggle {
+  margin-left: 10px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-tertiary);
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.4;
+  cursor: pointer;
+  user-select: none;
+  transition: color var(--duration-fast) var(--ease-standard);
+  &:hover {
+    color: var(--text-primary);
+  }
+  &:focus-visible {
+    outline: 1.5px solid var(--focus-ring-color);
+    outline-offset: 2px;
+  }
+}
 /* An explicit fenced code block inside a user message bubble: a quiet inner surface with hover
    copy, resetting the bubble's anywhere-wrapping so code lines scroll cleanly. */
 .ks-user-code {
