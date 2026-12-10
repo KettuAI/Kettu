@@ -134,7 +134,7 @@ import {
 } from '@shared/plan-limits'
 import { reachedLimit } from '@shared/session-groups'
 import { longEnough, queryWords } from '@shared/search-fold'
-import { mentionedSkills } from '@shared/slash'
+import { findSkillTokens, mentionedSkills } from '@shared/slash'
 import { originLabel, type BrowserOriginAnswer, type BrowserOriginDecision } from '@shared/browser'
 import type {
   ControlOutcome,
@@ -260,6 +260,7 @@ import {
   failedAfterTurnEnd,
   harnessOf,
   hasTrailingRetryableNotice,
+  isSkillCommand,
   retryableTurn,
   trailingRetryableNotice,
   trailingSameErrorNotice,
@@ -21644,7 +21645,7 @@ export class SessionManager {
     try {
       const resolved = await this.resolveAttachments(live, item.content)
       const isUserMessage = !item.approval && !item.kettu && !item.from
-      const mentionHandles = opensWithCommand(resolved.wire)
+      const mentionHandles = opensWithSlash(resolved.wire)
         ? null
         : this.mentionedBotHandlesFor(live, resolved.shown, isUserMessage)
       const botMentionGuidance = mentionHandles
@@ -21652,7 +21653,7 @@ export class SessionManager {
         : null
       const botContext =
         live.record.origin === 'bot_main' &&
-        !opensWithCommand(resolved.wire) &&
+        !opensWithSlash(resolved.wire) &&
         this.dirtyBotContextSessions.has(live.id)
           ? await this.botMainContextFor(live.id, live.record)
           : null
@@ -21877,7 +21878,7 @@ export class SessionManager {
     const fromWaiting = live.thread.session.waitingBackground === true
     const resolved = await this.resolveAttachments(live, item.content)
     const isUserMessage = !item.approval && !item.kettu && !item.from
-    const mentionHandles = opensWithCommand(resolved.wire)
+    const mentionHandles = opensWithSlash(resolved.wire)
       ? null
       : this.mentionedBotHandlesFor(live, resolved.shown, isUserMessage)
     const botMentionGuidance = mentionHandles
@@ -21885,7 +21886,7 @@ export class SessionManager {
       : null
     const botContext =
       live.record.origin === 'bot_main' &&
-      !opensWithCommand(resolved.wire) &&
+      !opensWithSlash(resolved.wire) &&
       this.dirtyBotContextSessions.has(live.id)
         ? await this.botMainContextFor(live.id, live.record)
         : null
@@ -23610,7 +23611,7 @@ export class SessionManager {
           ? await this.withCarried(live, connection, carry, resolved.wire, turn.entryId)
           : resolved.wire
         // A slash command must open the prompt to be one, so what goes ahead waits for the next.
-        const slash = opensWithCommand(resolved.wire)
+        const slash = opensWithSlash(resolved.wire)
         const ahead = slash ? null : await this.aheadText(live, connection)
         if (turn.ended) return
         const opening = turn.entryId ? live.thread.byId[turn.entryId] : undefined
@@ -23857,8 +23858,10 @@ export class SessionManager {
     const mentioned = entry.content.flatMap((item) =>
       item.type === 'ref' && item.ref.kind === 'plugin' ? [item.ref] : [],
     )
-    // A command of the agent's own is not offered to the hooks, but what the user mentioned goes.
-    const hooked = plugins.wants('session.beforeSend') && !opensWithCommand(wire)
+    // Agent control commands are not offered to the hooks, while skill and task-bearing slash
+    // invocations still are; anything the user explicitly mentioned always goes.
+    const hooked =
+      plugins.wants('session.beforeSend') && !opensWithCommand(wire, live.thread.session.commands)
     if (!hooked && mentioned.length === 0) return []
     const text = wire.flatMap((block) => (block.type === 'text' ? [block.text] : [])).join('\n\n')
     const summary = this.summary(live.id)
@@ -31898,7 +31901,7 @@ export class SessionManager {
     const resolved = await this.resolveAttachments(live, wireContent)
     const botContext =
       live.record.origin === 'bot_main' &&
-      !opensWithCommand(resolved.wire) &&
+      !opensWithSlash(resolved.wire) &&
       this.dirtyBotContextSessions.has(live.id)
         ? await this.botMainContextFor(live.id, live.record)
         : null
@@ -35187,9 +35190,116 @@ function removedWhileStarting(): HostError {
   })
 }
 
-function opensWithCommand(wire: readonly PromptBlock[]): boolean {
+/** Whether a prompt starts with `/` so nothing may be prepended ahead of it. */
+function opensWithSlash(wire: readonly PromptBlock[]): boolean {
   const first = wire[0]
   return first?.type === 'text' && first.text.startsWith('/')
+}
+
+/**
+ * Built-in agent control commands (across Claude Code, Codex, DeepSeek Harness, Pi, OpenCode,
+ * Cline, and ACP agents) that configure or control the session rather than sending a task prompt.
+ * `session.beforeSend` skips these whether invoked bare or with arguments.
+ */
+const AGENT_CONTROL_COMMANDS: ReadonlySet<string> = new Set([
+  'clear',
+  'compact',
+  'login',
+  'logout',
+  'model',
+  'permission',
+  'permissions',
+  'cost',
+  'status',
+  'exit',
+  'quit',
+  'help',
+  'config',
+  'doctor',
+  'context',
+  'memory',
+  'usage',
+  'mcp',
+  'skills',
+  'rename',
+  'fast',
+  'ultrafast',
+  'effort',
+  'export',
+  'theme',
+  'vim',
+  'todos',
+  'keybindings-help',
+  'release-notes',
+  'resume',
+  'rewind',
+  'version',
+  'upgrade',
+  'stats',
+  'copy',
+  'sandbox',
+  // Pi RPC control commands (src/agent-host/pi/commands.ts)
+  'autocompact',
+  'session',
+  'name',
+  'steering',
+  'follow-up',
+  'changelog',
+  // DeepSeek Harness Chinese aliases for compact and permission (src/agent-host/dsh/commands.ts)
+  '\u538b\u7f29',
+  '\u6743\u9650',
+])
+
+/**
+ * Whether a prompt opens with an agent control command that `session.beforeSend` hooks should
+ * skip. Registered skills (`kind === 'skill'`) and slash invocations carrying a task body still
+ * run hooks, while bare slash commands and known control commands (even with arguments) skip them.
+ */
+export function opensWithCommand(
+  wire: readonly PromptBlock[],
+  commands: readonly SlashCommand[] = [],
+): boolean {
+  const first = wire[0]
+  if (first?.type !== 'text') return false
+  const trimmed = first.text.trimStart()
+  if (!trimmed.startsWith('/')) return false
+  const match = /^\/(\S+)([\s\S]*)$/.exec(trimmed)
+  if (!match) return false
+  const name = match[1]!
+  // Paths like `/Users/me/file.ts` or `// comment` are plain text, not slash commands.
+  if (name.includes('/')) return false
+  const lower = name.toLowerCase()
+  if (commands.length > 0) {
+    const matched =
+      commands.find((command) => command.name === name) ??
+      commands.find((command) => command.name.toLowerCase() === lower)
+    if (matched) {
+      if (isSkillCommand(matched)) return false
+    } else {
+      // Handle registered skills followed immediately by punctuation or non-ASCII text without
+      // whitespace, such as `/dsh-team` followed directly by CJK text.
+      const exclusive = new Set<string>()
+      const skillNames: string[] = []
+      for (const command of commands) {
+        if (isSkillCommand(command)) {
+          if (!exclusive.has(command.name)) skillNames.push(command.name)
+        } else {
+          exclusive.add(command.name)
+        }
+      }
+      if (
+        skillNames.length > 0 &&
+        findSkillTokens(trimmed, skillNames).some((token) => token.from === 0)
+      ) {
+        return false
+      }
+    }
+  }
+  if (AGENT_CONTROL_COMMANDS.has(lower)) return true
+  const hasBody =
+    match[2]!.trim().length > 0 ||
+    wire.slice(1).some((block) => block.type !== 'text' || block.text.trim().length > 0)
+  return !hasBody
 }
 
 /** Whether the patch, applied to `thread`, completes a compaction of the agent's context. */
