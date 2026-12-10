@@ -1684,10 +1684,11 @@
     "unsupported": "This computer can't find in a session yet"
   },
   "continueLimit": {
-    "planned": "Continues {{time}} · {{limit}} limit",
-    "off": "Won't carry on by itself",
-    "cancel": "Don't continue",
-    "cancelFailed": "Couldn't stop the continuation"
+    "planned": "Will continue automatically at {{time}} after limit resets",
+    "plannedWithLimit": "Will continue automatically at {{time}} after limit resets · {{limit}} limit",
+    "off": "Won't continue automatically",
+    "cancel": "Cancel auto-continue",
+    "cancelFailed": "Couldn't cancel auto-continue"
   },
   "limitReached": {
     "title": "{{limit}} limit reached",
