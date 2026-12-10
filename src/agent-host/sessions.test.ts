@@ -19,10 +19,11 @@ import {
 import { AcpConnection, inProcessTransport } from './acp/connection'
 import { agentOptionsFile, AgentOptionsStore } from './agent-options'
 import type { AgentManager, AgentRuntime } from './agents'
-import { CLAUDE_CODE } from './catalog'
+import { CLAUDE_CODE, DEEPSEEK } from './catalog'
 import { claudeSdkDriver } from './claude/driver'
 import type { SdkMessage } from './claude/sdk'
 import { CodexConnection } from './codex/connection'
+import { DshConnection } from './dsh/connection'
 import {
   AgentRequestError,
   type AgentConnection,
@@ -118,6 +119,7 @@ function manager(
     botChatAutoTitleEligible?: SessionManagerDeps['botChatAutoTitleEligible']
     onBotChatTitleChanged?: SessionManagerDeps['onBotChatTitleChanged']
     mcp?: SessionManagerDeps['mcp']
+    toolSkills?: SessionManagerDeps['toolSkills']
     routine?: SessionManagerDeps['routine']
     task?: SessionManagerDeps['task']
     projectMcp?: SessionManagerDeps['projectMcp']
@@ -185,6 +187,7 @@ function manager(
       : {}),
     ...(extra.onBotChatTitleChanged ? { onBotChatTitleChanged: extra.onBotChatTitleChanged } : {}),
     ...(extra.mcp ? { mcp: extra.mcp } : {}),
+    ...(extra.toolSkills ? { toolSkills: extra.toolSkills } : {}),
     ...(extra.routine ? { routine: extra.routine } : {}),
     ...(extra.task ? { task: extra.task } : {}),
     ...(extra.projectMcp ? { projectMcp: extra.projectMcp } : {}),
@@ -24108,5 +24111,203 @@ describe('sessions.retry switchAgent & auto-switch backup account on plan limit 
     } finally {
       sessions.shutdown()
     }
+  })
+})
+
+describe('toolSkills and dsh slash commands', () => {
+  it('populates DSH built-in commands, DSH disk skills, and Kettu read_skill skills on prepare', async () => {
+    const repo = path.join(dir, 'repo-dsh-commands')
+    const dshHome = path.join(dir, 'dsh-home')
+    const agentsHome = path.join(dir, 'agents-home')
+    await mkdir(path.join(repo, '.dsh', 'skills', 'repo-helper'), { recursive: true })
+    await writeFile(
+      path.join(repo, '.dsh', 'skills', 'repo-helper', 'SKILL.md'),
+      '---\nname: repo-helper\ndescription: Repo helper skill\n---\n',
+      'utf8',
+    )
+    await mkdir(dshHome, { recursive: true })
+    await writeFile(
+      path.join(dshHome, 'cordis.patch.yml'),
+      '- id: llm-pi-ai\n  config:\n    providers:\n      custom:\n        displayName: Custom\n        models:\n          - id: deepseek-chat\n            name: DeepSeek Chat\n',
+      'utf8',
+    )
+
+    const connection = new DshConnection({
+      def: DEEPSEEK,
+      spec: {
+        command: 'dsh',
+        args: [],
+        env: {},
+        shell: false,
+        display: { command: 'dsh', args: [], env: {} },
+      },
+      env: { HOME: dir, DSH_HOME: dshHome, DSH_AGENTS_HOME: agentsHome },
+      spawn: () => {
+        throw new Error('should not spawn dsh process during prepare')
+      },
+      hooks: { log: () => {}, traffic: () => {}, ignored: () => {}, account: () => {} },
+    })
+
+    const runtime = {
+      connection,
+      init: {
+        name: 'DeepSeek Harness',
+        version: '0.2.2-rc.5',
+        capabilities: {
+          loadSession: false,
+          listSessions: false,
+          resumeSession: true,
+          closeSession: true,
+          deleteSession: false,
+          forkSession: false,
+          forkAtMessage: false,
+          ownTitles: null,
+          logout: false,
+          steering: false,
+          mcpHttp: true,
+          mcpSse: false,
+          mcpStdio: true,
+          prompt: { image: true, audio: false, embeddedContext: true },
+        },
+        authMethods: [],
+        raw: {},
+      },
+      kettu: true,
+    } as unknown as AgentRuntime
+
+    const { sessions } = manager(
+      {},
+      {
+        agents: {
+          ensureReady: async () => runtime,
+          start: async () => runtime,
+          runtime: () => runtime,
+          name: () => 'DeepSeek Harness',
+          signedIn: () => {},
+          status: () => ({ capabilities: runtime.init.capabilities }),
+        },
+        toolSkills: () => [
+          {
+            name: 'kettu-market-skill',
+            description: 'Installed from Kettu Marketplace',
+            dir: path.join(dir, 'skills', 'kettu-market-skill'),
+          },
+          {
+            name: 'repo-helper',
+            description: 'Duplicate shadowed by native DSH skill',
+            dir: path.join(dir, 'skills', 'repo-helper'),
+          },
+        ],
+      },
+    )
+    try {
+      await sessions.load()
+      const prepared = await sessions.prepare({ agentId: 'deepseek', projectPath: repo }, 'port-1')
+      expect(prepared.prepared?.commands?.map((c) => c.name)).toEqual([
+        'compact',
+        'plan',
+        'goal',
+        'permission',
+        'repo-helper',
+        'kettu-market-skill',
+      ])
+      expect(prepared.prepared?.commands?.find((c) => c.name === 'kettu-market-skill')).toEqual({
+        name: 'kettu-market-skill',
+        description: 'Installed from Kettu Marketplace',
+        kind: 'skill',
+        source: { kind: 'kettu' },
+      })
+    } finally {
+      connection.close()
+    }
+  })
+
+  it('seeds Kettu toolSkills on attach even when a connection never emits a commands update', async () => {
+    const repo = path.join(dir, 'repo-silent-commands')
+    await mkdir(repo, { recursive: true })
+    const silentConnection = {
+      isClosed: false,
+      closed: new Promise<void>(() => {}),
+      hiddenSessions: false,
+      unpromptedSessions: true,
+      newSession: async () => ({ sessionId: 'silent-1', config: [] }),
+      resumeSession: async () => ({ config: [] }),
+      loadSession: async () => ({ config: [] }),
+      forkSession: async () => ({ sessionId: 'silent-fork', config: [] }),
+      closeSession: async () => {},
+      deleteSession: async () => {},
+      listSessions: async () => ({ sessions: [], nextCursor: null }),
+      register: () => {},
+      unregister: () => {},
+      reopen: () => {},
+      rootOf: (id: string) => id,
+      prompt: async () => ({ stopReason: 'end_turn' as StopReason, tokens: null, models: [] }),
+      collect: async () => [],
+      steer: async () => 'promptRequired' as const,
+      injectHistory: async () => false,
+      cancel: async () => {},
+      setMode: async () => {},
+      setConfigOption: async () => [],
+      authenticate: async () => {},
+      logout: async () => {},
+      close: () => {},
+    } as unknown as AgentConnection
+    const runtime = {
+      connection: silentConnection,
+      init: {
+        name: 'Silent Agent',
+        version: '1.0.0',
+        capabilities: {
+          loadSession: false,
+          listSessions: false,
+          resumeSession: true,
+          closeSession: true,
+          deleteSession: false,
+          forkSession: false,
+          forkAtMessage: false,
+          ownTitles: null,
+          logout: false,
+          steering: false,
+          mcpHttp: true,
+          mcpSse: false,
+          mcpStdio: true,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+        authMethods: [],
+        raw: {},
+      },
+      kettu: true,
+    } as unknown as AgentRuntime
+
+    const { sessions } = manager(
+      {},
+      {
+        agents: {
+          ensureReady: async () => runtime,
+          start: async () => runtime,
+          runtime: () => runtime,
+          name: () => 'DeepSeek Harness',
+          signedIn: () => {},
+          status: () => ({ capabilities: runtime.init.capabilities }),
+        },
+        toolSkills: () => [
+          {
+            name: 'my-kettu-skill',
+            description: 'Loaded via read_skill',
+            dir: path.join(dir, 'skills', 'my-kettu-skill'),
+          },
+        ],
+      },
+    )
+    await sessions.load()
+    const prepared = await sessions.prepare({ agentId: 'deepseek', projectPath: repo }, 'port-1')
+    expect(prepared.prepared?.commands).toEqual([
+      {
+        name: 'my-kettu-skill',
+        description: 'Loaded via read_skill',
+        kind: 'skill',
+        source: { kind: 'kettu' },
+      },
+    ])
   })
 })
