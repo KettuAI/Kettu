@@ -17,7 +17,7 @@ import {
 import { sendEvent } from './events'
 import { t } from './i18n'
 import { createLogger } from './log'
-import { currentWindow, hideOnClose, hidesOnClose, isHiddenOnClose } from './window'
+import { appWindows, currentWindow, hideOnClose, hidesOnClose, isHiddenOnClose } from './window'
 
 const log = createLogger('quit')
 
@@ -106,6 +106,7 @@ interface PendingAnswer {
  */
 export class QuitFlow {
   private phase: Phase = 'idle'
+  private committed = false
   private nextId = 1
   private pending: PendingAnswer | null = null
   private systemShuttingDown = false
@@ -127,7 +128,7 @@ export class QuitFlow {
   }
 
   get quitting(): boolean {
-    return this.phase === 'done'
+    return this.committed || this.phase === 'done'
   }
 
   /** Whether the app stays without windows, as the setting or the user's answer to a quit says. */
@@ -166,6 +167,8 @@ export class QuitFlow {
     if (this.phase !== 'idle') return false
     void this.run(reason, confirmed, resumeAfterUpdate, options).catch(async (error: unknown) => {
       log.error('Quit failed; quitting anyway', error)
+      this.committed = true
+      this.hideWindowsForExit()
       await this.deps.clearUpdateResume?.().catch(() => {})
       this.phase = 'done'
       this.deps.onCleanExit?.()
@@ -256,7 +259,10 @@ export class QuitFlow {
     }
     window.on('close', (event) => {
       if (this.phase === 'done' || this.closing === window) return
-      if (BrowserWindow.getAllWindows().filter((other) => !other.isDestroyed()).length > 1) return
+      if (appWindows().some((other) => other !== window)) {
+        confirmUnsaved(event)
+        return
+      }
       if (this.staysInBackground) {
         confirmUnsaved(event)
         return
@@ -406,9 +412,18 @@ export class QuitFlow {
       this.phase = 'idle'
       return
     }
+    let exitCommitted = false
+    const commitExit = (): void => {
+      if (exitCommitted) return
+      exitCommitted = true
+      this.committed = true
+      this.hideWindowsForExit()
+      this.deps.onExitCommitted?.()
+    }
     const shouldResumeAfterUpdate =
       reason === 'update' && resumeAfterUpdate && !this.systemShuttingDown
     let capturedUpdateResume = false
+    let pendingClearUpdateResume: Promise<void> | null = null
     if (shouldResumeAfterUpdate) {
       try {
         await this.deps.captureUpdateResume?.(BUSY_TIMEOUT_MS)
@@ -416,14 +431,14 @@ export class QuitFlow {
       } catch (error) {
         log.warn(`Could not capture sessions to resume after update: ${String(error)}`)
       }
-    } else {
+    } else if (reason === 'update' && !this.systemShuttingDown && this.deps.onUpdateRestarting) {
+      // Update restarts without resume can still be aborted by native host confirmation (UAC).
       await this.deps.clearUpdateResume?.().catch(() => {})
-    }
-    let exitCommitted = false
-    const commitExit = (): void => {
-      if (exitCommitted) return
-      exitCommitted = true
-      this.deps.onExitCommitted?.()
+    } else {
+      // Quitting, restarting, moving (already succeeded), or system shutdown is now irreversible:
+      // hide windows immediately before disk I/O or host shutdown begins.
+      commitExit()
+      pendingClearUpdateResume = this.deps.clearUpdateResume?.().catch(() => {}) ?? null
     }
     let prepareResult: UpdateRestartPrepareResult = 'proceed'
     if (reason === 'update' && !this.systemShuttingDown && this.deps.onUpdateRestarting) {
@@ -441,7 +456,7 @@ export class QuitFlow {
     }
     commitExit()
     const started = performance.now()
-    await this.deps.shutDown()
+    await Promise.all([this.deps.shutDown(), pendingClearUpdateResume])
     log.info(`Hosts stopped and state flushed in ${(performance.now() - started).toFixed(1)} ms`)
     this.phase = 'done'
     this.deps.onCleanExit?.()
@@ -469,11 +484,35 @@ export class QuitFlow {
     }
   }
 
-  /** Closes every window and leaves the hosts running, with the tray icon to come back from. */
+  /**
+   * Hides every visible window as soon as quitting becomes irreversible so clicking X or
+   * quitting feels instant while hosts stop and flush state in the background.
+   */
+  private hideWindowsForExit(): void {
+    const windows = BrowserWindow.getAllWindows()
+    if (process.platform === 'darwin') {
+      // Hiding a native fullscreen window directly on macOS leaves an empty Space until the
+      // process exits; hiding the application switches away cleanly instead.
+      const hasFullScreen = windows.some(
+        (window) => !window.isDestroyed() && window.isFullScreen?.() === true,
+      )
+      if (hasFullScreen && typeof app.hide === 'function') {
+        app.hide()
+        return
+      }
+    }
+    for (const window of windows) {
+      if (!window.isDestroyed() && window.isVisible?.() !== false) {
+        window.hide?.()
+      }
+    }
+  }
+
+  /** Closes every app window and leaves the hosts running, with the tray icon to come back from. */
   private keepRunning(): void {
     this.background = true
-    for (const window of BrowserWindow.getAllWindows()) {
-      if (!window.isDestroyed()) window.close()
+    for (const window of appWindows()) {
+      window.close()
     }
   }
 

@@ -296,10 +296,12 @@ async function start(): Promise<void> {
     readPluginThemes(pluginThemesFile),
   ])
   let ready = false
+  // Late-bound quit state so early listeners never hit a TDZ before quitFlow is created.
+  let isAppQuitting = (): boolean => false
   app.on('second-instance', (_event, _argv, _cwd, data) => {
     cancelPendingSessionEnd()
     log.info('Second instance activated existing app')
-    if (!ready) return
+    if (!ready || isAppQuitting()) return
     // One Kettu per data folder, so debugging this one takes a restart, which the window asks.
     if (asksForDebug(data) && !isDebugRun()) sendCommand({ kind: 'confirm-debug-restart' })
     else showMainWindow()
@@ -482,7 +484,9 @@ async function start(): Promise<void> {
         })
       : null
   const tray = new KettuTray({
-    open: () => showMainWindow(),
+    open: () => {
+      if (!isAppQuitting()) showMainWindow()
+    },
     quit: () => app.quit(),
     newSession: () => sendCommand({ kind: 'new-session' }),
     // As the app menu's item does: About shows the answer, the window being closed or not.
@@ -545,8 +549,6 @@ async function start(): Promise<void> {
     reportRemote: (hostId, sessionId, tabs) =>
       hostSessionsRef.current?.request(hostId, 'browser.reportTabs', { sessionId, tabs }) ?? false,
   })
-  // 延迟绑定退出状态，避免在 quitFlow 初始化前产生 TDZ 引用
-  let isAppQuitting = (): boolean => false
   const browserViews = new BrowserViews({
     window: currentWindow,
     ensureWindow: () => (isAppQuitting() ? null : createHiddenBrowserHostWindow()),
@@ -2101,6 +2103,8 @@ async function start(): Promise<void> {
         terminalHost.stop(),
         deviceHost.stop(),
         pluginHost.stop(),
+        externalBrowser.shutdown(),
+        nativePlugins.dispose(),
       ])
       hostSessions.close()
       await Promise.all([
@@ -2118,6 +2122,10 @@ async function start(): Promise<void> {
     },
     onExitCommitted: () => {
       markCleanExit()
+      tray.stop()
+      island.quit()
+      computerOverlay.setHold(null)
+      browserViews.closeAll()
     },
     onCleanExit: () => {
       windowsSessionEnd?.stop()
@@ -2590,6 +2598,7 @@ async function start(): Promise<void> {
     remoteHost.setWindowPace(window.id, pace)
   }
   const syncAllWindowPaces = (): void => {
+    if (quitFlow.quitting) return
     const appHidden = isAppHidden()
     const windows = appWindows()
     let anyVisible = false
