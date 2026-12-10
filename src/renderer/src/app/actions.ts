@@ -1,11 +1,13 @@
 import {
   REMOVED_WHILE_STARTING,
+  type RetrySwitchAgentParams,
   type ReturnedMessage,
   type SessionSummary,
 } from '@shared/agent-host'
 import type { BrowserElementAnnotation } from '@shared/browser'
 import type { PluginMentionRef } from '@shared/plugin-refs'
 import {
+  retryableTurn,
   stripLegacyBotContext,
   type AgentId,
   type SessionProviderView,
@@ -85,6 +87,7 @@ import {
   useAgentOptionsStore,
   type OptionValues,
 } from '@renderer/stores/agent-options'
+import { setPendingSwitch, useAgentSwitchStore } from '@renderer/stores/agent-switch'
 import { agentName, useAgentsStore } from '@renderer/stores/agents'
 import {
   draftAttachments,
@@ -111,6 +114,7 @@ import {
   loadTerminals,
   type TerminalState,
 } from '@renderer/stores/terminals'
+import { useThreadsStore } from '@renderer/stores/threads'
 import {
   allPanes,
   findPane,
@@ -534,12 +538,45 @@ export async function putBackRewound(sessionId: string): Promise<void> {
 }
 
 /**
- * Sends the session's failed turn again, from the thread. Its message, when the host gave it back
- * to the draft and the draft still holds only that, leaves the draft, so it does not go twice.
+ * Retries the session's failed or limit-stopped turn. Consumes an explicit `switchAgent` override
+ * (e.g. from the limit card's backup account button) or any staged bottom-bar `pendingSwitch` so
+ * context handoff happens before re-running the failed turn. If the failed message was returned to
+ * an untouched draft, clears that draft so it is not sent twice.
  */
-export async function retryTurn(sessionId: string, content: readonly UserContent[]): Promise<void> {
-  await host('sessions.retry', { sessionId })
-  const ids = new Set(contentAttachments(content).map((a) => a.id))
+export async function retrySession(
+  sessionId: string,
+  options?: {
+    content?: readonly UserContent[]
+    switchAgent?: RetrySwitchAgentParams
+  },
+): Promise<void> {
+  const pending = options?.switchAgent
+    ? null
+    : (useAgentSwitchStore.getState().pending[sessionId] ?? null)
+  const language = i18n.language || undefined
+  const switchAgent: RetrySwitchAgentParams | undefined =
+    options?.switchAgent ??
+    (pending
+      ? {
+          agentId: pending.agentId,
+          ...(Object.keys(pending.values).length > 0 ? { options: pending.values } : {}),
+          ...(pending.provider !== undefined ? { provider: pending.provider } : {}),
+          ...(pending.summarize ? { summarize: true } : {}),
+          ...(language ? { language } : {}),
+        }
+      : undefined)
+  const retryContent =
+    options?.content ??
+    (() => {
+      const state = useThreadsStore.getState().replicas[sessionId]?.state
+      return state ? retryableTurn(state)?.prompt.content : undefined
+    })()
+  await host('sessions.retry', switchAgent ? { sessionId, switchAgent } : { sessionId })
+  if (pending || options?.switchAgent) {
+    setPendingSwitch(sessionId, null)
+  }
+  if (!retryContent || retryContent.length === 0) return
+  const ids = new Set(contentAttachments(retryContent).map((a) => a.id))
   const items = draftAttachments(sessionId)
   const composed = formatAttachedArtifactsPrompt(
     formatBrowserAnnotationsPrompt(
@@ -548,14 +585,22 @@ export async function retryTurn(sessionId: string, content: readonly UserContent
     ),
     draftArtifactAttachments(sessionId),
   )
-  if (draftIsEmpty(sessionId) || composed.trim() !== promptText(content).trim()) return
+  if (draftIsEmpty(sessionId) || composed.trim() !== promptText(retryContent).trim()) return
   if (!items.every((item) => item.attachment && ids.has(item.attachment.id))) return
   setDraftArtifactAttachments(sessionId, [])
   setDraftBrowserAnnotations(sessionId, [])
   setDraftQuotes(sessionId, [])
   clearDraft(sessionId)
-  releaseResent(sessionId, content)
+  releaseResent(sessionId, retryContent)
   emitAppEvent({ kind: 'draft-written', draft: sessionId })
+}
+
+/**
+ * Sends the session's failed turn again, from the thread. Its message, when the host gave it back
+ * to the draft and the draft still holds only that, leaves the draft, so it does not go twice.
+ */
+export async function retryTurn(sessionId: string, content: readonly UserContent[]): Promise<void> {
+  await retrySession(sessionId, { content })
 }
 
 /**

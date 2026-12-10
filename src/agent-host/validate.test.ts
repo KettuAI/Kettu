@@ -1178,6 +1178,47 @@ describe('createValidators', () => {
     rejects(() => switchAgent({ agentId: 'codex', content }))
   })
 
+  it('checks sessions.retry with and without optional switchAgent', () => {
+    const retry = posix['sessions.retry']
+    expect(retry({ sessionId: 's', extra: 1 })).toEqual({ sessionId: 's' })
+    expect(
+      retry({
+        sessionId: 's',
+        switchAgent: {
+          agentId: 'antigravity~2',
+          options: { model: 'gemini-4-neon' },
+          provider: null,
+          summarize: true,
+          language: 'zh-CN',
+        },
+      }),
+    ).toEqual({
+      sessionId: 's',
+      switchAgent: {
+        agentId: 'antigravity~2',
+        options: { model: 'gemini-4-neon' },
+        provider: null,
+        summarize: true,
+        language: 'zh-CN',
+      },
+    })
+    expect(
+      retry({
+        sessionId: 's',
+        switchAgent: { agentId: 'codex', summarize: false },
+      }),
+    ).toEqual({
+      sessionId: 's',
+      switchAgent: { agentId: 'codex' },
+    })
+    rejects(() => retry({ sessionId: 's', switchAgent: 'codex' }))
+    rejects(() => retry({ sessionId: 's', switchAgent: { agentId: 'other' } }))
+    rejects(() => retry({ sessionId: 's', switchAgent: { agentId: 'codex', summarize: 'yes' } }))
+    rejects(() =>
+      retry({ sessionId: 's', switchAgent: { agentId: 'codex', options: { model: {} } } }),
+    )
+  })
+
   it('checks manual task delegation requests', () => {
     const delegateAgents = posix['sessions.delegateAgents']
     expect(delegateAgents({ sessionId: 's', extra: 1 })).toEqual({ sessionId: 's' })

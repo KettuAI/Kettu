@@ -1,22 +1,34 @@
-import { memo, useMemo } from 'react'
-import { ArrowDataTransferHorizontalIcon, PieChartIcon } from '@hugeicons/core-free-icons'
+import { memo, useEffect, useMemo, useState } from 'react'
+import {
+  ArrowDataTransferHorizontalIcon,
+  PieChartIcon,
+  RefreshIcon,
+} from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import { isWorktreeUnreadable } from '@shared/git'
+import { selectLimitBackupAccount } from '@shared/limit-account-fallback'
 import {
   evaluateSwitchAgentAvailability,
   formatLimitResetTime,
   resolveLimitReachedNotice,
 } from '@shared/limit-reached-notice'
-import type { AgentId, ConfigOption } from '@shared/thread'
+import {
+  hasTrailingRetryableNotice,
+  retryableTurn,
+  type AgentId,
+  type ConfigOption,
+} from '@shared/thread'
+import { retrySession } from '@renderer/app/actions'
 import { emitAppEvent } from '@renderer/app/events'
 import { Button } from '@renderer/components/ui/button'
+import { Spinner } from '@renderer/components/ui/spinner'
 import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { limitPhrase } from '@renderer/lib/format'
 import { errorMessage, host } from '@renderer/lib/host'
-import { currentLocale } from '@renderer/lib/i18n'
+import { currentLocale, i18n } from '@renderer/lib/i18n'
 import { newestLimits } from '@renderer/lib/plan-readings'
 import { useNow } from '@renderer/lib/use-now'
 import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
@@ -35,6 +47,7 @@ import {
   useProjectsStore,
 } from '@renderer/stores/projects'
 import { hostOfSession, sessionArchived, useSessionsStore } from '@renderer/stores/sessions'
+import { useThreadsStore } from '@renderer/stores/threads'
 import { setUsageHostFilter, useUsageStore } from '@renderer/stores/usage'
 import { openUsage, THIS_COMPUTER } from '@renderer/stores/view'
 import { setDraftDelegateTarget } from './composer/delegation'
@@ -47,7 +60,8 @@ const valuesOf = (config: readonly ConfigOption[]): Record<string, string | bool
 
 /**
  * Thread-end card shown when the session's active agent has hit a plan limit window:
- * shows a full red ring, the window title, reset time, account label, and Switch agent / View usage actions.
+ * shows a full red ring, the window title, reset time, account label, one-click retry with a
+ * same-harness same-model ready backup account when available, and Switch agent / View usage.
  */
 export const LimitReachedNotice = memo(function LimitReachedNotice({
   sessionId,
@@ -78,21 +92,66 @@ export const LimitReachedNotice = memo(function LimitReachedNotice({
   const agentOff = agent?.disabled === true
   const hasPendingSwitch = useAgentSwitchStore((s) => Boolean(s.pending[sessionId]))
   const agentsLoaded = useAgentsStore((s) => hostId !== null || s.loaded)
-  const candidates = useAgentsStore(
+  const agentStatuses = useAgentsStore(
     useShallow((s) => {
       const { order, byId } = agentsOn(s, hostId)
-      return usableAgents(order, byId).map((status) => ({
+      return usableAgents(order, byId)
+    }),
+  )
+  const hostOptions = useAgentOptionsStore((s) => optionsOn(s, hostId))
+  const hasRetryableTurn = useThreadsStore((s) => {
+    const replica = s.replicas[sessionId]
+    if (!replica?.state) return false
+    return (
+      retryableTurn(replica.state) !== null ||
+      (replica.older !== null && hasTrailingRetryableNotice(replica.state))
+    )
+  })
+  const readings = usePlanReadings()
+  const limits = useMemo(() => (agent ? newestLimits(readings, agent) : []), [readings, agent])
+  const now = useNow()
+  const [retryingBackup, setRetryingBackup] = useState(false)
+
+  useEffect(() => {
+    setRetryingBackup(false)
+  }, [sessionId, agentId])
+
+  const candidates = useMemo(
+    () =>
+      agentStatuses.map((status) => ({
         id: status.id,
         registered: status.registered,
         disabled: status.disabled,
         hidden: status.hidden,
         startable: canStart(status),
-      }))
-    }),
+      })),
+    [agentStatuses],
   )
-  const readings = usePlanReadings()
-  const limits = useMemo(() => (agent ? newestLimits(readings, agent) : []), [readings, agent])
-  const now = useNow()
+
+  const backup = useMemo(() => {
+    if (!agentId || !session || !summary) return null
+    return selectLimitBackupAccount({
+      currentAgentId: agentId,
+      sourceConfig: session.config,
+      summaryModel: summary.model,
+      now,
+      candidates: agentStatuses.map((status) => ({
+        id: status.id,
+        name: status.name,
+        state: status.state,
+        registered: status.registered,
+        disabled: status.disabled,
+        hidden: status.hidden,
+        uninstalled: status.uninstalled,
+        signIn: status.signIn,
+        credentialExpired: status.credentialExpired,
+        startable: canStart(status),
+        config: hostOptions[status.id]?.config,
+        levels: hostOptions[status.id]?.levels,
+        limits: newestLimits(readings, status),
+      })),
+    })
+  }, [agentId, session, summary, now, agentStatuses, hostOptions, readings])
 
   if (!summary || !session || !agentId) return null
 
@@ -139,12 +198,22 @@ export const LimitReachedNotice = memo(function LimitReachedNotice({
     locked,
   })
 
+  const canRetryWithBackup =
+    backup !== null &&
+    switchAvailability.available &&
+    (hasRetryableTurn || summary.lastTurn?.reason === 'limit')
+
   const windowTitle = t('limitReached.title', { limit: limitPhrase(notice) })
   const resetText = formatLimitResetTime(notice.resetsAt, now, currentLocale())
   const resetBadge = resetText ? t('limitReached.resets', { time: resetText }) : null
-  const noteText = t(
-    switchAvailability.available ? 'limitReached.note' : 'limitReached.noteNoSwitch',
-  )
+  const noteText = canRetryWithBackup
+    ? backup.remainingPercent !== null
+      ? t('limitReached.backupAvailable', {
+          agent: backup.name,
+          percent: backup.remainingPercent,
+        })
+      : t('limitReached.backupAvailableNoPercent', { agent: backup.name })
+    : t(switchAvailability.available ? 'limitReached.note' : 'limitReached.noteNoSwitch')
   const disabledHint = !switchAvailability.available
     ? switchAvailability.reason === 'held_outside'
       ? t('limitReached.heldOutside')
@@ -178,6 +247,24 @@ export const LimitReachedNotice = memo(function LimitReachedNotice({
     emitAppEvent({ kind: 'focus-composer', sessionId })
   }
 
+  const handleRetryWithBackup = () => {
+    if (!backup || retryingBackup) return
+    setRetryingBackup(true)
+    setDraftDelegateTarget(sessionId, null)
+    const language = i18n.language || undefined
+    retrySession(sessionId, {
+      switchAgent: {
+        agentId: backup.agentId,
+        options: backup.options,
+        provider: null,
+        ...(language ? { language } : {}),
+      },
+    }).catch((e: unknown) => {
+      toast(errorMessage(e))
+      setRetryingBackup(false)
+    })
+  }
+
   const handleViewUsage = () => {
     const currentFilter = useUsageStore.getState().hostFilter
     if (currentFilter !== null) {
@@ -204,6 +291,22 @@ export const LimitReachedNotice = memo(function LimitReachedNotice({
         {notice.account && <p className="ks-limit-notice__account">{notice.account}</p>}
         <p className="ks-limit-notice__note">{noteText}</p>
         <div className="ks-limit-notice__actions">
+          {canRetryWithBackup && (
+            <Button
+              variant="default"
+              size="sm"
+              disabled={retryingBackup}
+              onClick={handleRetryWithBackup}
+              data-limit-retry-backup=""
+            >
+              {retryingBackup ? (
+                <Spinner className="size-3.5" />
+              ) : (
+                <Glyph icon={RefreshIcon} size={14} data-icon="inline-start" />
+              )}
+              {t('limitReached.retryWithBackup', { agent: backup.name })}
+            </Button>
+          )}
           {switchAvailability.available ? (
             <AgentMenu
               agentId={session.agentId}
@@ -214,7 +317,11 @@ export const LimitReachedNotice = memo(function LimitReachedNotice({
               hostId={hostId}
               align="start"
               trigger={
-                <Button variant="default" size="sm" data-limit-switch-agent="">
+                <Button
+                  variant={canRetryWithBackup ? 'outline' : 'default'}
+                  size="sm"
+                  data-limit-switch-agent=""
+                >
                   <Glyph
                     icon={ArrowDataTransferHorizontalIcon}
                     size={14}

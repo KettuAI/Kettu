@@ -14,6 +14,7 @@ import { isActivelyRunning, type SessionSummary } from '@shared/agent-host'
 import { isBotWorkSession } from '@shared/bots'
 import { isWorktreeUnreadable } from '@shared/git'
 import type { AgentId } from '@shared/thread'
+import { retrySession } from '@renderer/app/actions'
 import { onAppEvent } from '@renderer/app/events'
 import { SurfaceLight } from '@renderer/components/control/surface-light'
 import { useToastFloor } from '@renderer/components/ui/toast'
@@ -246,7 +247,7 @@ function SessionBody({
   const interrupted = summary.interrupted ?? null
   const retry = () => {
     setActionError(null)
-    host('sessions.retry', { sessionId }).catch(fail)
+    retrySession(sessionId).catch(fail)
   }
 
   const pane = usePane()

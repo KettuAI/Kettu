@@ -202,6 +202,8 @@ export interface SettingsFile {
     sessionTitles: boolean // a small model titles a session its agent leaves untitled
     promptSuggestions: boolean // the agent guesses the next message after a turn, filled with Tab
     continueAfterLimit: boolean // a session carries on when the window that stopped it resets
+    /** 遇限额时自动切换至同 Harness 同模型就绪备用账号（默认关闭）。 */
+    autoSwitchAccountOnLimit: boolean
     agentPasswords: boolean // agents type passwords and codes the user gave them or the project holds
     documentProjectFiles: boolean // a document an agent makes in a project is saved there and kept in sync
     lightModel: LightModel // replaced whole
@@ -753,6 +755,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     sessionTitles: true,
     promptSuggestions: true,
     continueAfterLimit: true,
+    autoSwitchAccountOnLimit: false,
     agentPasswords: false,
     documentProjectFiles: false,
     lightModel: { mode: 'small' },
@@ -1016,6 +1019,8 @@ export interface HostSettings {
   sessionTitles: boolean // write a title for a session its agent leaves untitled
   promptSuggestions: boolean // ask the agent for a guess at the next message after each turn
   continueAfterLimit: boolean // carry a session on when the window that stopped it resets
+  /** 遇限额时自动切换至同 Harness 同模型就绪备用账号；缺省或 false 表示不自动切换。 */
+  autoSwitchAccountOnLimit?: boolean
   agentPasswords: boolean // agents may type passwords and codes, at a terminal's password prompt too
   documentProjectFiles?: boolean // a new document of an agent's is saved into its project and synced
   lightModel: LightModel // which model Kettu's own requests ask

@@ -261,7 +261,8 @@
   "conversation": {
     "groups": {
       "board": "看板",
-      "question": "问答"
+      "question": "问答",
+      "limits": "限额与接力"
     },
     "boardPlacement": {
       "name": "看板显示位置",
@@ -282,6 +283,11 @@
       "name": "单选自动推进并汇总确认",
       "description": "多题问答中选择预设单选项后自动跳到下一题，并在最后一题后先进入汇总确认页再提交。",
       "keywords": "问答 卡片 单选 自动 下一题 汇总 确认 回顾 ask question auto advance review"
+    },
+    "autoSwitchAccountOnLimit": {
+      "name": "遇限额自动切换同模型备用账号",
+      "description": "默认关闭。触发套餐限额时，仅限同 Harness 且支持相同模型 ID 的就绪备用账号自动接力，并在对话中写入系统提示。",
+      "keywords": "套餐 限额 备用账号 自动切换 自动接力 多账号 同模型 重试 plan limit quota backup account auto switch handoff relay"
     }
   },
   "appearance": {

@@ -809,6 +809,24 @@ describe('continuing after a plan limit resets', () => {
   })
 })
 
+describe('auto-switching to a same-model backup account on plan limit', () => {
+  it('defaults to false, splits to host, and registers under Conversation settings', () => {
+    expect(DEFAULT_SETTINGS.general.autoSwitchAccountOnLimit).toBe(false)
+    expect(hostSettings(DEFAULT_SETTINGS, 'en').autoSwitchAccountOnLimit).toBe(false)
+    expect(CATALOG['conversation.auto-switch-account-on-limit']?.section).toBe('conversation')
+    expect(CATALOG['conversation.auto-switch-account-on-limit']?.part).toBe('host')
+    expect(splitSettingsPatch({ general: { autoSwitchAccountOnLimit: true } })).toEqual({
+      host: { general: { autoSwitchAccountOnLimit: true } },
+      client: null,
+    })
+    const host = mergeSettings(DEFAULT_SETTINGS, { general: { autoSwitchAccountOnLimit: true } })
+    expect(hostSettingsPart(host).general.autoSwitchAccountOnLimit).toBe(true)
+    const shown = withHostSettings(structuredClone(DEFAULT_SETTINGS), hostSettingsPart(host))
+    expect(shown.general.autoSwitchAccountOnLimit).toBe(true)
+    expect(hostSettings(host, 'en').autoSwitchAccountOnLimit).toBe(true)
+  })
+})
+
 describe('when idle sessions let their agent go', () => {
   it('releases by memory until the user picks, with Custom at 5 and 30 minutes and no limit', async () => {
     const store = await SettingsStore.load(dir)

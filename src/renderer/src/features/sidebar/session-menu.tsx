@@ -38,6 +38,7 @@ import {
   pinSession,
   regenerateSessionTitle,
   renameSession,
+  retrySession,
   treeIds,
   unarchiveSession,
 } from '@renderer/app/actions'
@@ -343,11 +344,7 @@ export function SessionMenuItems({
         )
       case 'retry':
         return (
-          <DropdownMenuItem
-            key={name}
-            {...props}
-            onClick={() => void host('sessions.retry', { sessionId: id })}
-          >
+          <DropdownMenuItem key={name} {...props} onClick={() => void retrySession(id)}>
             <MenuGlyph icon={RefreshIcon} />
             {t('row.retry')}
             {shortcut}
