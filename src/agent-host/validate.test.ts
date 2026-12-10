@@ -1028,6 +1028,19 @@ describe('createValidators', () => {
       path: '/a',
       icon: { kind: 'emoji', value: '🚀' },
     })
+    expect(update({ path: '/a', icon: { kind: 'image', value: '0123456789abcdef.png' } })).toEqual({
+      path: '/a',
+      icon: { kind: 'image', value: '0123456789abcdef.png' },
+    })
+    expect(
+      update({
+        path: '/a',
+        icon: { kind: 'image', value: '', dataUrl: 'data:image/png;base64,iVBORw0KGgo=' },
+      }),
+    ).toEqual({
+      path: '/a',
+      icon: { kind: 'image', value: '', dataUrl: 'data:image/png;base64,iVBORw0KGgo=' },
+    })
     expect(windows['projects.update']({ path: 'C:\\a', folders: ['C:\\a', 'D:\\b'] })).toEqual({
       path: 'C:\\a',
       folders: ['C:\\a', 'D:\\b'],
@@ -1042,6 +1055,20 @@ describe('createValidators', () => {
     rejects(() => update({ path: '/a', icon: { kind: 'emoji', value: 'abc' } }))
     rejects(() => update({ path: '/a', icon: { kind: 'emoji', value: '🚀🔥' } }))
     rejects(() => update({ path: '/a', icon: { kind: 'emoji', value: '🚀', color: 'red' } }))
+    rejects(() => update({ path: '/a', icon: { kind: 'image', value: '../escape.png' } }))
+    rejects(() => update({ path: '/a', icon: { kind: 'image', value: '' } }))
+    rejects(() =>
+      update({
+        path: '/a',
+        icon: { kind: 'image', value: '0123456789abcdef.png', color: 'blue' },
+      }),
+    )
+    rejects(() =>
+      update({
+        path: '/a',
+        icon: { kind: 'image', value: '', dataUrl: 'data:text/html;base64,PHNjcmlwdD4=' },
+      }),
+    )
     rejects(() => update({ path: '/a', folders: [] }))
     rejects(() => update({ path: '/a', folders: 'not-an-array' }))
     rejects(() => update({ path: '/a', folders: ['/a', 'relative'] }))
@@ -1103,6 +1130,10 @@ describe('createValidators', () => {
     expect(posix['projects.rescan']({ path: '/a', extra: 1 })).toEqual({ path: '/a' })
     rejects(() => posix['projects.rescan']({ path: 'relative' }))
     rejects(() => windows['projects.rescan']({ path: '/posix' }))
+
+    expect(posix['projects.detectIcons']({ path: '/a', extra: 1 })).toEqual({ path: '/a' })
+    rejects(() => posix['projects.detectIcons']({ path: 'relative' }))
+    rejects(() => windows['projects.detectIcons']({ path: '/posix' }))
 
     expect(posix['projects.deepScan']({ path: '/a' })).toEqual({ path: '/a' })
     expect(posix['projects.deepScan']({ path: '/a', scanId: 'scan-1', extra: true })).toEqual({

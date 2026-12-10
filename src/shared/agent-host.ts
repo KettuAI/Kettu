@@ -138,8 +138,15 @@ import type {
 import type { HostLoad, HostLoadWatch } from './host-load'
 import type { IdleReleaseState } from './idle-release'
 import type { WorkflowPermissionMode } from './permission-modes'
-import type { ProjectIcon } from './project-icon'
-export type { ProjectIcon, ProjectIconColor, ProjectIconName } from './project-icon'
+import type { DetectedProjectIcon, ProjectIcon } from './project-icon'
+export type {
+  DetectedProjectIcon,
+  ProjectIcon,
+  ProjectIconColor,
+  ProjectIconImageMimeType,
+  ProjectIconName,
+  ProjectIconSourceMimeType,
+} from './project-icon'
 import type { ProjectScript } from './project-scripts'
 export type { ProjectScript, ProjectScriptIcon } from './project-scripts'
 export type { SessionInterrupted, SessionInterruptedReason } from './thread'
@@ -1139,7 +1146,7 @@ export interface Project {
   name: string
   /** True when `name` is a user-defined display name rather than the folder basename. */
   customName?: true
-  /** Custom sidebar icon (built-in icon with optional color, or emoji). Absent for the default folder. */
+  /** Custom sidebar icon (built-in icon with optional color, emoji, or cached image). Absent for the default folder. */
   icon?: ProjectIcon
   /**
    * All associated source folders for the project, starting with `path`, when the project has
@@ -2056,6 +2063,8 @@ export interface HostContract {
   }
   // Looks for the project's repositories again now, instead of waiting for a folder to change.
   'projects.rescan': { params: { path: string }; result: Project }
+  // Scans common logo and favicon paths inside a project folder and returns safe candidates.
+  'projects.detectIcons': { params: { path: string }; result: DetectedProjectIcon[] }
   // Runs an on-demand bounded deep scan (up to 6 levels / 500 directories) inside the project
   // folder and persists newly discovered nested repositories on the project.
   'projects.deepScan': { params: { path: string; scanId?: string }; result: ProjectDeepScanResult }
@@ -4065,6 +4074,7 @@ export const HOST_METHODS = [
   'projects.add',
   'projects.update',
   'projects.rescan',
+  'projects.detectIcons',
   'projects.deepScan',
   'projects.cancelDeepScan',
   'projects.addRepository',
