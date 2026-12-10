@@ -34,6 +34,7 @@ import {
   skillFolder,
   skillsCatalogFile,
 } from '../../agent-host/marketplace/skills'
+import { MemoryService } from '../../agent-host/memory/service'
 import { PluginsService } from '../../agent-host/plugins/service'
 import { emptyPluginsFile, type PluginsFile } from '../../agent-host/plugins/store'
 import { ProviderLibrary } from '../../agent-host/providers/library'
@@ -43,6 +44,7 @@ import { AgentHostSyncBridge } from '../../agent-host/sync-bridge'
 import type { ThreadStore } from '../../agent-host/threads/store'
 import { emptyWorkflowsFile, WorkflowLibrary } from '../../agent-host/workflow/library'
 import { createLogger } from '../log'
+import type { MarketKeys } from '../market-keys'
 import { SettingsStore } from '../settings'
 import { SshSecretsStore } from '../ssh-secrets'
 import { SshVault, sshVaultFile } from '../ssh-vault'
@@ -419,6 +421,7 @@ async function createDesktopDevice(params: {
   vault: FakeSyncVaultServer
   marketPackages: Record<string, MarketPackageSpec>
   projects?: Project[]
+  enableNewDomains?: boolean
 }) {
   const userDataPath = path.join(root, params.deviceId)
   await mkdir(userDataPath, { recursive: true })
@@ -614,13 +617,66 @@ async function createDesktopDevice(params: {
   })
   await providers.load()
 
+  const memory = params.enableNewDomains
+    ? new MemoryService({
+        root: path.join(userDataPath, 'memory'),
+        log: noopLog,
+        projects: () => projects.map((project) => ({ path: project.path, name: project.name })),
+        claudeAgents: () => [],
+      })
+    : undefined
+  if (memory) await memory.load()
+
+  let ownRelayKeyValue: string | null = null
+  const marketKeysStub: Pick<MarketKeys, 'contentsForHost' | 'isReadOnly' | 'applySyncSecrets'> = {
+    isReadOnly: () => false,
+    contentsForHost: () => ({
+      values: {},
+      oauth: {},
+      agentEnv: {},
+      pluginSecrets: structuredClone(pluginSecrets),
+      ...(Object.keys(providerKeys).length > 0
+        ? { providerKeys: structuredClone(providerKeys) }
+        : {}),
+    }),
+    applySyncSecrets: async (patch) => {
+      for (const [id, key] of Object.entries(patch.providerKeys ?? {})) {
+        if (key === null || !key) delete providerKeys[id]
+        else providerKeys[id] = key
+      }
+      for (const [id, vals] of Object.entries(patch.pluginSecrets ?? {})) {
+        if (vals === null || Object.keys(vals).length === 0) delete pluginSecrets[id]
+        else pluginSecrets[id] = { ...vals }
+      }
+    },
+  }
+
   const hostBridge = new AgentHostSyncBridge({
     plugins,
     marketSkills,
     bots,
     routines,
     providers,
+    ...(memory ? { memory } : {}),
     listProjects: () => projects,
+    ...(params.enableNewDomains
+      ? {
+          applyProjectMeta: (projectPath, patch) => {
+            const target = projects.find((project) => project.path === projectPath)
+            if (!target) return
+            if (typeof patch.name === 'string') target.name = patch.name
+            if (patch.icon !== undefined) {
+              if (patch.icon === null) delete target.icon
+              else target.icon = patch.icon
+            }
+            if (patch.scripts !== undefined) target.scripts = structuredClone(patch.scripts)
+            if (patch.pinnedAt !== undefined) {
+              if (patch.pinnedAt === null) delete target.pinnedAt
+              else target.pinnedAt = patch.pinnedAt
+            }
+          },
+        }
+      : {}),
     log: noopLog,
   })
 
@@ -633,6 +689,18 @@ async function createDesktopDevice(params: {
     userDataPath,
     settings,
     sshVault,
+    ...(params.enableNewDomains
+      ? {
+          marketKeys: marketKeysStub,
+          sshSecrets,
+          ownRelayKey: {
+            read: async () => ownRelayKeyValue,
+            write: async (key) => {
+              ownRelayKeyValue = key
+            },
+          },
+        }
+      : {}),
     agentHost: guardedHostBridge,
     log: {
       info: () => {},
@@ -664,6 +732,8 @@ async function createDesktopDevice(params: {
     userDataPath,
     settings,
     sshVault,
+    sshSecrets,
+    memory,
     marketSkills,
     plugins,
     bots,
@@ -673,6 +743,11 @@ async function createDesktopDevice(params: {
     service,
     pluginSecrets,
     providerKeys,
+    projects,
+    getOwnRelayKey: () => ownRelayKeyValue,
+    setOwnRelayKey: (key: string | null) => {
+      ownRelayKeyValue = key
+    },
     events,
     warnings,
     setAgentHostOnline: (online: boolean) => {
@@ -1107,6 +1182,8 @@ describe('DesktopLocalSyncAdapter + ConfigSyncService 全部 11 域端到端测�
     })
 
     try {
+      // 关闭 hosts-network 核心域，纯隔离验证 optional 域下 4 个可选扩展开关
+      await devA.service.setDomainEnabled('hosts-network', false)
       await devA.service.setDomainEnabled('botPersonas', true)
       await devA.service.setDomainEnabled('routines', true)
       await devA.service.setDomainEnabled('sshBookmarks', true)
@@ -1148,7 +1225,8 @@ describe('DesktopLocalSyncAdapter + ConfigSyncService 全部 11 域端到端测�
 
       const { recovery } = await devA.service.enableFresh()
 
-      // B 机关闭全部 4 个可选扩展开关，并创建本机独有数据
+      // B 机关闭 hosts-network 与全部 4 个可选扩展开关，并创建本机独有数据
+      await devB.service.setDomainEnabled('hosts-network', false)
       await devB.service.setDomainEnabled('botPersonas', false)
       await devB.service.setDomainEnabled('routines', false)
       await devB.service.setDomainEnabled('sshBookmarks', false)
@@ -1210,8 +1288,9 @@ describe('DesktopLocalSyncAdapter + ConfigSyncService 全部 11 域端到端测�
     })
 
     try {
-      // 两台设备开启 botPersonas、routines、modelProviders，但故意关闭 sshBookmarks
+      // 两台设备开启 botPersonas、routines、modelProviders，但故意关闭 hosts-network 与 sshBookmarks
       for (const dev of [devA, devB]) {
+        await dev.service.setDomainEnabled('hosts-network', false)
         await dev.service.setDomainEnabled('botPersonas', true)
         await dev.service.setDomainEnabled('routines', true)
         await dev.service.setDomainEnabled('modelProviders', true)
@@ -1605,6 +1684,174 @@ describe('DesktopLocalSyncAdapter + ConfigSyncService 全部 11 域端到端测�
       expect(devB.settings.get().marketplace.skills.some((s) => s.id === ghSkillId)).toBe(false)
       expect(devB.settings.get().marketplace.mcp.some((m) => m.id === colonMcpId)).toBe(false)
       expect(devB.settings.get().marketplace.mcp.some((m) => m.id === slashMcpId)).toBe(false)
+    } finally {
+      await devA.dispose()
+      await devB.dispose()
+    }
+  })
+
+  it('v0.1.61 新增 5 个同步域（memory / secrets / hosts-network / tasks-board / client-prefs）端到端推送、ownRelay 落盘、更新与墓碑删除（#4912）', async () => {
+    const vault = new FakeSyncVaultServer()
+    const packages = makeStandardPackages()
+    const cnProjectA: Project = {
+      path: '/Users/alice/workspace/我的项目 App',
+      name: '我的项目 App',
+      missing: false,
+      lastOpenedAt: 1000,
+      pinnedAt: 1700001000000,
+    }
+    const cnProjectB: Project = {
+      path: '/Users/bob/code/我的项目 App',
+      name: '我的项目 App',
+      missing: false,
+      lastOpenedAt: 2000,
+    }
+    const devA = await createDesktopDevice({
+      deviceId: 'five-e2e-a',
+      deviceName: 'Alice Mac',
+      vault,
+      marketPackages: packages,
+      projects: [cnProjectA],
+      enableNewDomains: true,
+    })
+    const devB = await createDesktopDevice({
+      deviceId: 'five-e2e-b',
+      deviceName: 'Bob Mac',
+      vault,
+      marketPackages: packages,
+      projects: [cnProjectB],
+      enableNewDomains: true,
+    })
+
+    try {
+      // 1. memory（Global + 中文/空格 Project）
+      const { entry: globalMem } = await devA.memory!.save(
+        { layer: 'global' },
+        null,
+        {
+          title: '沟通偏好',
+          description: '先给结论',
+          body: '回复尽量简明清晰。',
+        },
+        { agentId: null, sessionId: null },
+      )
+      const { entry: projMem } = await devA.memory!.save(
+        { layer: 'project', project: cnProjectA.path },
+        null,
+        {
+          title: '发布流程',
+          description: '目标分支',
+          body: '所有 PR 统一合入 dev 分支。',
+        },
+        { agentId: null, sessionId: null },
+      )
+
+      // 2. secrets（providerKeys + sshSecrets + ownRelayKey）
+      devA.providerKeys.deepseek = 'sk-e2e-deepseek-key-111111111111'
+      await devA.sshSecrets.set('cred-e2e-1', { password: 'ssh-password-e2e-v1' })
+      devA.setOwnRelayKey('own-relay-secret-e2e-v1')
+
+      // 3. hosts-network（SSH 书签 + ownRelay 地址与 relayRegions）
+      const sshA = await devA.sshVault.upsertServer({
+        alias: 'prod-cn',
+        host: '10.20.0.8',
+        port: 22,
+        username: 'ops',
+        groups: ['prod'],
+        tier: 'standard',
+        note: 'Core node',
+      })
+      devA.settings.useOwnRelay({ url: 'https://relay.example.com', pin: null })
+      devA.settings.update({
+        remote: {
+          relayRegions: ['sg', 'jp'],
+          ownRelayEnabled: false,
+          allowLanForwards: true,
+        },
+        appearance: { theme: 'dark' },
+        general: { language: 'zh-CN' },
+      })
+
+      // 4. tasks-board（cnProjectA 含 pinnedAt）+ 5. client-prefs（由 settings 自动派生）
+      const { state: stateA, recovery } = await devA.service.enableFresh()
+      expect(stateA.error).toBeNull()
+      expect(stateA.status).toBe('idle')
+
+      // 云端密文库必须包含全部 5 个新域且所有传输键均严格合规
+      const pushedDomains = new Set<ConfigSyncDomain>()
+      for (const entry of vault.store.values()) {
+        expect(isValidSyncItemId(entry.itemId)).toBe(true)
+        pushedDomains.add(entry.domain)
+      }
+      for (const domain of [
+        'memory',
+        'secrets',
+        'hosts-network',
+        'tasks-board',
+        'client-prefs',
+      ] as const) {
+        expect(pushedDomains.has(domain), `expected "${domain}" in vault`).toBe(true)
+      }
+
+      // B 机冷启动恢复：零报错，且 ownRelay 通过 useOwnRelay 落盘并保持 ownRelayEnabled === false
+      const stateB = await devB.service.restoreWithRecoveryCode(recovery.recoveryCode)
+      expect(stateB.error).toBeNull()
+      expect(stateB.status).toBe('idle')
+
+      const globalMemsB = await devB.memory!.list({ layer: 'global' })
+      expect(globalMemsB.find((m) => m.id === globalMem.id)?.body).toBe('回复尽量简明清晰。')
+      const projMemsB = await devB.memory!.list({ layer: 'project', project: cnProjectB.path })
+      expect(projMemsB.find((m) => m.id === projMem.id)?.body).toBe('所有 PR 统一合入 dev 分支。')
+
+      expect(devB.providerKeys.deepseek).toBe('sk-e2e-deepseek-key-111111111111')
+      expect(devB.sshSecrets.pushPayload().byId['cred-e2e-1']?.password).toBe('ssh-password-e2e-v1')
+      expect(devB.getOwnRelayKey()).toBe('own-relay-secret-e2e-v1')
+
+      expect(devB.sshVault.snapshot().servers.some((s) => s.id === sshA.id)).toBe(true)
+      expect(devB.settings.get().remote.ownRelay).toEqual({
+        url: 'https://relay.example.com',
+        pin: null,
+      })
+      expect(devB.settings.get().remote.ownRelayEnabled).toBe(false)
+      expect(devB.settings.get().remote.relayRegions).toEqual(['sg', 'jp'])
+      expect(devB.settings.get().remote.allowLanForwards).toBe(true)
+      expect(cnProjectB.pinnedAt).toBe(1700001000000)
+      expect(devB.settings.get().appearance.theme).toBe('dark')
+      expect(devB.settings.get().general.language).toBe('zh-CN')
+
+      // 幂等再同步零报错
+      expect((await devA.service.syncNow()).error).toBeNull()
+      expect((await devB.service.syncNow()).error).toBeNull()
+
+      // A 机删除 memory / secrets / hosts-network SSH 书签并同步 -> B 机收到墓碑并删除
+      await devA.memory!.remove({ layer: 'global' }, globalMem.id, {
+        agentId: null,
+        sessionId: null,
+      })
+      await devA.memory!.remove({ layer: 'project', project: cnProjectA.path }, projMem.id, {
+        agentId: null,
+        sessionId: null,
+      })
+      delete devA.providerKeys.deepseek
+      await devA.sshSecrets.delete('cred-e2e-1')
+      devA.setOwnRelayKey(null)
+      await devA.sshVault.deleteServers([sshA.id])
+
+      expect((await devA.service.syncNow()).error).toBeNull()
+      expect((await devB.service.syncNow()).error).toBeNull()
+
+      expect(
+        (await devB.memory!.list({ layer: 'global' })).some((m) => m.id === globalMem.id),
+      ).toBe(false)
+      expect(
+        (await devB.memory!.list({ layer: 'project', project: cnProjectB.path })).some(
+          (m) => m.id === projMem.id,
+        ),
+      ).toBe(false)
+      expect(devB.providerKeys.deepseek).toBeUndefined()
+      expect(devB.sshSecrets.pushPayload().byId['cred-e2e-1']).toBeUndefined()
+      expect(devB.getOwnRelayKey()).toBeNull()
+      expect(devB.sshVault.snapshot().servers.some((s) => s.id === sshA.id)).toBe(false)
     } finally {
       await devA.dispose()
       await devB.dispose()

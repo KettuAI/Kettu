@@ -3,6 +3,9 @@
 import { describe, expect, it } from 'vitest'
 import {
   buildSyncBackendOptions,
+  CONFIG_SYNC_COLLECTION_DOMAINS,
+  CONFIG_SYNC_CORE_DOMAINS,
+  CONFIG_SYNC_DOMAINS,
   decodeSyncItemId,
   encodeSyncItemId,
   isUsingOwnRelaySyncBackend,
@@ -346,5 +349,22 @@ describe('同步 itemId 契约校验与确定性可逆编码（#4911 / #4908）'
     expect(decodeSyncItemId('_e1__ff')).toBeNull()
     expect(decodeSyncItemId('_e1_bad:char')).toBeNull()
     expect(decodeSyncItemId('server:legacy-raw-id')).toBe('server:legacy-raw-id')
+  })
+
+  it('CONFIG_SYNC_COLLECTION_DOMAINS 从 CONFIG_SYNC_DOMAINS 单一真源动态派生，无遗漏全部集合域（#4912）', () => {
+    expect(CONFIG_SYNC_COLLECTION_DOMAINS).toEqual(
+      CONFIG_SYNC_DOMAINS.filter((domain) => domain !== 'settings'),
+    )
+    expect(CONFIG_SYNC_COLLECTION_DOMAINS).not.toContain('settings')
+    for (const domain of [
+      'memory',
+      'secrets',
+      'hosts-network',
+      'tasks-board',
+      'client-prefs',
+    ] as const) {
+      expect(CONFIG_SYNC_COLLECTION_DOMAINS).toContain(domain)
+    }
+    expect(new Set([...CONFIG_SYNC_CORE_DOMAINS, 'optional'])).toEqual(new Set(CONFIG_SYNC_DOMAINS))
   })
 })
