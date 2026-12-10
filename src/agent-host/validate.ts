@@ -5252,11 +5252,13 @@ export function createValidators(platform: Platform): Validators {
                   projectPath: absolutePath(source, 'projectPath', platform),
                   path: relativePath(source, 'path', platform),
                 }
-              : {
-                  bytes: bytes(source, 'bytes', ATTACHMENT_BYTES),
-                  mimeType: string(source, 'mimeType', ID_CHARS),
-                  name: string(source, 'name', TEXT_CHARS),
-                },
+              : source.folderPath !== undefined
+                ? { folderPath: absolutePath(source, 'folderPath', platform) }
+                : {
+                    bytes: bytes(source, 'bytes', ATTACHMENT_BYTES),
+                    mimeType: string(source, 'mimeType', ID_CHARS),
+                    name: string(source, 'name', TEXT_CHARS),
+                  },
         thumb: thumbnail(o),
       }
     },

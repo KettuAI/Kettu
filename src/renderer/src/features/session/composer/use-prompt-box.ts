@@ -16,9 +16,12 @@ import { putBackDraft } from '@renderer/app/actions'
 import { onAppEvent, type AppEvent } from '@renderer/app/events'
 import { usePane } from '@renderer/features/split/pane-context'
 import { errorMessage } from '@renderer/lib/host'
+import { isWeb } from '@renderer/lib/platform'
 import { startArtifactPick } from '@renderer/stores/artifact-pick'
 import { useBrowserStore } from '@renderer/stores/browser'
+import { isHostOnline, otherHosts, useHostsStore } from '@renderer/stores/hosts'
 import { hasSessionSidePanel, newSessionPanel, openSingleTab } from '@renderer/stores/view'
+import { useWebHostStore } from '@renderer/stores/web-host'
 import {
   selectDraft,
   setDraftAttachments,
@@ -204,7 +207,7 @@ export function usePromptBox({
   /** Typing, attaching or focusing the box, as New session's prepared session watches for. */
   onActivity?: () => void
 }) {
-  const { t } = useTranslation('composer')
+  const { t } = useTranslation(['composer', 'common'])
   const [source] = useState(() => {
     hydrateDraftMentions(draft)
     hydrateDraftQuotes(draft)
@@ -219,6 +222,8 @@ export function usePromptBox({
   const [addRequest, setAddRequest] = useState(0)
   const [artifactPickerOpen, setArtifactPickerOpen] = useState(false)
   const [delegatePickerOpen, setDelegatePickerOpen] = useState(false)
+  const [remoteFolderPickerOpen, setRemoteFolderPickerOpen] = useState(false)
+  const [remoteFolderPickerMounted, setRemoteFolderPickerMounted] = useState(false)
   const editor = useRef<ComposerEditorHandle>(null)
   const {
     position: historyPosition,
@@ -273,22 +278,46 @@ export function usePromptBox({
     }
     setArtifactPickerOpen(false)
     setDelegatePickerOpen(false)
+    setRemoteFolderPickerOpen(false)
     setError(null)
   }, [draft, source, closeHistory])
 
   useEffect(() => () => flushDraft(draft), [draft])
 
   const limitError = (left: number) => setError(left > 0 ? t('attachments.limit') : null)
-  // Another host's session takes files and images from this computer as uploads, and no folder.
+  // Another host's session uploads files/images from this computer and browses folders on that host.
   const remote = hostId !== null
 
   // A pick that is still open, or waiting for its grants, makes a second one a no-op.
   const picking = useRef(false)
   const full = attachments.length >= ATTACHMENT_LIMIT
+  const openRemoteFolderPicker = () => {
+    if (disabled) return
+    if (full) {
+      setError(t('attachments.limit'))
+      return
+    }
+    const targetOnline =
+      hostId !== null
+        ? isHostOnline(
+            otherHosts(useHostsStore.getState()).find((h) => h.id === hostId)?.connection,
+          )
+        : isWeb
+          ? isHostOnline(useWebHostStore.getState().host?.connection)
+          : true
+    if (!targetOnline) {
+      setError(t('common:errors.hostOffline'))
+      return
+    }
+    onActivity?.()
+    setError(null)
+    setRemoteFolderPickerMounted(true)
+    setRemoteFolderPickerOpen(true)
+  }
   const pick = (kind: 'files' | 'folder') => {
     if (disabled || picking.current) return
-    if (remote && kind === 'folder') {
-      setError(t('attachments.folderOtherHost'))
+    if (kind === 'folder' && (remote || isWeb)) {
+      openRemoteFolderPicker()
       return
     }
     if (full) {
@@ -658,6 +687,10 @@ export function usePromptBox({
     delegatePickerOpen,
     setDelegatePickerOpen,
     openDelegatePicker,
+    remoteFolderPickerOpen,
+    remoteFolderPickerMounted,
+    setRemoteFolderPickerOpen,
+    openRemoteFolderPicker,
     error,
     setError,
     update,
@@ -673,6 +706,7 @@ export function usePromptBox({
     addRequest,
     setCaret: (caret: number | null) => source.set(source.text, caret),
     full,
+    hostId,
     remote,
     pick,
     screenshot,

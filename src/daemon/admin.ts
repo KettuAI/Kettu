@@ -225,6 +225,7 @@ export async function startDaemonAdmin({
         pinnedModels: true,
         drives: true,
         mkdir: true,
+        folderAttachments: true,
         computerUse: false,
         diagnostics: Boolean(diagnostics),
         artifactRecords: [...ARTIFACT_RECORDS],

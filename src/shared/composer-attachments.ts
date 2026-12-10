@@ -67,3 +67,36 @@ export function resolveEmptyBackspaceAttachment<T extends KeyedAttachment>({
   if (selection !== null && (selection.from !== 0 || selection.to !== 0)) return null
   return lastVisibleComposerAttachment(attachments, hidden)
 }
+
+const HOST_PATH_PREFIX = 'kettu-host:'
+const HOST_PATH_QUALIFIED = /^kettu-host:([0-9a-f]{32}):([\s\S]+)$/
+
+export type RemoteFolderPathResult =
+  { ok: true; path: string } | { ok: false; reason: 'empty' | 'host_mismatch' }
+
+/**
+ * Enforces the cross-host folder boundary before attaching a remote (or web-connected) host folder:
+ * - When `targetHostId` is a remote host id (desktop controlling a paired host), `folderPath` MUST
+ *   carry that exact `kettu-host:<hostId>:` qualifier; local unqualified paths and other hosts'
+ *   paths are rejected so controlling-device paths can never leak to a remote session.
+ * - When `targetHostId` is null (web client talking to its connected host), `folderPath` MUST be
+ *   an unqualified non-empty host path.
+ */
+export function resolveRemoteFolderAttachmentPath(
+  folderPath: string,
+  targetHostId: string | null,
+): RemoteFolderPathResult {
+  if (folderPath.trim().length === 0) return { ok: false, reason: 'empty' }
+  if (folderPath.startsWith(HOST_PATH_PREFIX)) {
+    const match = HOST_PATH_QUALIFIED.exec(folderPath)
+    if (!match) return { ok: false, reason: 'host_mismatch' }
+    const [, pathHostId, rawPath] = match
+    if (targetHostId === null || pathHostId !== targetHostId) {
+      return { ok: false, reason: 'host_mismatch' }
+    }
+    if (rawPath!.trim().length === 0) return { ok: false, reason: 'empty' }
+    return { ok: true, path: rawPath! }
+  }
+  if (targetHostId !== null) return { ok: false, reason: 'host_mismatch' }
+  return { ok: true, path: folderPath }
+}

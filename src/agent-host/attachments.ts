@@ -6,7 +6,17 @@
 // links sent to an agent point to.
 
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdir, readdir, readFile, realpath, rm, stat, utimes, writeFile } from 'node:fs/promises'
+import {
+  mkdir,
+  opendir,
+  readdir,
+  readFile,
+  realpath,
+  rm,
+  stat,
+  utimes,
+  writeFile,
+} from 'node:fs/promises'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import type { AttachmentBytes, PromptCapabilities } from '@shared/agent-host'
@@ -18,10 +28,12 @@ import {
   textThumb,
   type AttachmentGrant,
 } from '@shared/attachments'
+import type { Platform } from '@shared/platform'
 import type { Attachment } from '@shared/thread'
 import type { PromptBlock } from './connection'
-import { invalidParams, notFound } from './errors'
+import { HostError, invalidParams, notFound } from './errors'
 import { t } from './i18n'
+import { canonicalizePath, folderName, isAbsolutePath } from './paths'
 import { JsonFile, notifyStorageWrite, type LogFn } from './storage'
 import type { StoredBlob } from './threads/model'
 
@@ -71,6 +83,12 @@ export type AttachmentSource =
 export interface ResolvedPath {
   real: string
   size: number
+}
+
+export interface FolderResolveDeps {
+  realpath?: (target: string) => Promise<string>
+  stat?: (target: string) => Promise<{ isDirectory(): boolean; isFile?(): boolean; size: number }>
+  opendir?: (target: string) => Promise<{ close(): Promise<void> }>
 }
 
 const HASH = /^[0-9a-f]{64}$/
@@ -448,6 +466,86 @@ export class Attachments {
   }
 
   /**
+   * Attaches an existing readable folder on this host for a single draft/turn without registering
+   * it in sidebar project settings. Enforces absolute path validation, directory check, and
+   * `opendir` readability so non-folders, missing paths, and unreadable folders fail cleanly.
+   */
+  async addFolder(
+    folderPath: string,
+    platform: Platform,
+    deps: FolderResolveDeps = {},
+  ): Promise<Attachment> {
+    if (folderPath.includes('\0') || !isAbsolutePath(folderPath, platform)) {
+      throw invalidParams('folderPath must be an absolute path')
+    }
+    const realpathFn = deps.realpath ?? realpath
+    const statFn = deps.stat ?? stat
+    const opendirFn = deps.opendir ?? opendir
+    const fallbackName = folderName(folderPath, platform)
+
+    let canonical: string
+    try {
+      canonical = await canonicalizePath(folderPath, platform, realpathFn)
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | undefined)?.code
+      if (code === 'EACCES' || code === 'EPERM') {
+        throw new HostError('restricted', t('session.attachmentDenied', { name: fallbackName }))
+      }
+      if (code === 'ENOENT' || code === 'ENOTDIR') {
+        throw notFound(t('attachment.folderMissing', { name: fallbackName }))
+      }
+      throw new HostError('restricted', t('session.attachmentUnreadable', { name: fallbackName }))
+    }
+
+    const name = folderName(canonical, platform)
+    let info: { isDirectory(): boolean }
+    try {
+      info = await statFn(canonical)
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | undefined)?.code
+      if (code === 'EACCES' || code === 'EPERM') {
+        throw new HostError('restricted', t('session.attachmentDenied', { name }))
+      }
+      if (code === 'ENOENT' || code === 'ENOTDIR') {
+        throw notFound(t('attachment.folderMissing', { name }))
+      }
+      throw new HostError('restricted', t('session.attachmentUnreadable', { name }))
+    }
+    if (!info.isDirectory()) {
+      throw invalidParams(t('attachment.notFolder', { name }))
+    }
+
+    try {
+      const dir = await opendirFn(canonical)
+      await dir.close()
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | undefined)?.code
+      if (code === 'EACCES' || code === 'EPERM') {
+        throw new HostError('restricted', t('session.attachmentDenied', { name }))
+      }
+      if (code === 'ENOENT' || code === 'ENOTDIR') {
+        throw notFound(t('attachment.folderMissing', { name }))
+      }
+      throw new HostError('restricted', t('session.attachmentUnreadable', { name }))
+    }
+
+    const record: AttachmentRecord = {
+      id: randomUUID(),
+      type: 'folder',
+      name,
+      mimeType: null,
+      size: null,
+      hash: null,
+      path: canonical,
+      thumb: null,
+      addedAt: this.now(),
+    }
+    this.records.set(record.id, record)
+    this.save()
+    return attachmentOf(record)
+  }
+
+  /**
    * Sets an image's thumbnail, made from what was read, and when it was too large, or of a type no
    * model takes, replaces its bytes with the copy the renderer scaled.
    */
@@ -636,13 +734,27 @@ export async function resolvePath(
   granted: string,
   kind: 'file' | 'folder',
   name: string,
+  deps: FolderResolveDeps = {},
 ): Promise<ResolvedPath> {
+  const realpathFn = deps.realpath ?? realpath
+  const statFn = deps.stat ?? stat
+  const opendirFn = deps.opendir ?? opendir
   try {
-    const real = await realpath(granted)
-    const info = await stat(real)
-    if (kind === 'folder' ? info.isDirectory() : info.isFile()) return { real, size: info.size }
-  } catch {
-    // Gone, or no longer reachable.
+    const real = await realpathFn(granted)
+    const info = await statFn(real)
+    if (kind === 'folder') {
+      if (!info.isDirectory()) throw notFound(t('session.attachmentGone', { name }))
+      const dir = await opendirFn(real)
+      await dir.close()
+      return { real, size: info.size }
+    }
+    if (info.isFile?.()) return { real, size: info.size }
+  } catch (error) {
+    if (error instanceof HostError) throw error
+    const code = (error as NodeJS.ErrnoException | undefined)?.code
+    if (code === 'EACCES' || code === 'EPERM') {
+      throw new HostError('restricted', t('session.attachmentDenied', { name }))
+    }
   }
   throw notFound(t('session.attachmentGone', { name }))
 }

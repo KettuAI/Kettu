@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   lastVisibleComposerAttachment,
   resolveEmptyBackspaceAttachment,
+  resolveRemoteFolderAttachmentPath,
   type BackspaceAttachmentKey,
   type KeyedAttachment,
 } from './composer-attachments'
@@ -233,5 +234,63 @@ describe('resolveEmptyBackspaceAttachment', () => {
         attachments: images,
       }),
     ).toBeNull()
+  })
+})
+
+describe('resolveRemoteFolderAttachmentPath', () => {
+  const HOST_A = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+  const HOST_B = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
+
+  it('accepts a matching remote host qualified path on desktop and strips the host prefix', () => {
+    expect(resolveRemoteFolderAttachmentPath(`kettu-host:${HOST_A}:/data/exp`, HOST_A)).toEqual({
+      ok: true,
+      path: '/data/exp',
+    })
+    expect(resolveRemoteFolderAttachmentPath(`kettu-host:${HOST_A}:D:\\Datasets`, HOST_A)).toEqual({
+      ok: true,
+      path: 'D:\\Datasets',
+    })
+  })
+
+  it('rejects controlling-device local paths and other hosts paths for remote sessions', () => {
+    expect(resolveRemoteFolderAttachmentPath('/Users/local/Desktop', HOST_A)).toEqual({
+      ok: false,
+      reason: 'host_mismatch',
+    })
+    expect(resolveRemoteFolderAttachmentPath('C:\\Users\\Local', HOST_A)).toEqual({
+      ok: false,
+      reason: 'host_mismatch',
+    })
+    expect(resolveRemoteFolderAttachmentPath(`kettu-host:${HOST_B}:/data/exp`, HOST_A)).toEqual({
+      ok: false,
+      reason: 'host_mismatch',
+    })
+    expect(resolveRemoteFolderAttachmentPath('kettu-host:bad-id:/data', HOST_A)).toEqual({
+      ok: false,
+      reason: 'host_mismatch',
+    })
+    expect(resolveRemoteFolderAttachmentPath(`kettu-host:${HOST_A}:   `, HOST_A)).toEqual({
+      ok: false,
+      reason: 'empty',
+    })
+  })
+
+  it('accepts unqualified host paths in web sessions and rejects qualified or empty paths', () => {
+    expect(resolveRemoteFolderAttachmentPath('/home/dev/datasets', null)).toEqual({
+      ok: true,
+      path: '/home/dev/datasets',
+    })
+    expect(resolveRemoteFolderAttachmentPath('D:\\Shared', null)).toEqual({
+      ok: true,
+      path: 'D:\\Shared',
+    })
+    expect(resolveRemoteFolderAttachmentPath(`kettu-host:${HOST_A}:/data/exp`, null)).toEqual({
+      ok: false,
+      reason: 'host_mismatch',
+    })
+    expect(resolveRemoteFolderAttachmentPath('   ', null)).toEqual({
+      ok: false,
+      reason: 'empty',
+    })
   })
 })
