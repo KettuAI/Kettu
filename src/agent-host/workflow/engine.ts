@@ -284,6 +284,10 @@ export interface TaskEngineDeps {
   sourcePermission?(
     sessionId: string,
   ): Promise<TaskPermissionPolicy | null> | TaskPermissionPolicy | null
+  /** Default permission policy from Settings > Harness > New session mode when no parent mode applies. */
+  defaultPermission?(
+    agentId: AgentId,
+  ): Promise<TaskPermissionPolicy | null> | TaskPermissionPolicy | null
   /** What a role, by its reference, suggests; null when no role has it. */
   roleHint?(ref: string): Promise<RoleHint | null>
   events: TaskEvents
@@ -1030,7 +1034,7 @@ export class TaskEngine implements TaskSessionHooks {
     const codexPlanning =
       harnessOf(params.agentId) === 'codex' &&
       params.options[CODEX_COLLABORATION_OPTION_ID] === 'plan'
-    const permission: TaskPermissionPolicy | null =
+    const explicitOrSourcePermission: TaskPermissionPolicy | null =
       params.permissionMode !== undefined && params.permissionMode !== 'inherit'
         ? explicitTaskPermission({ permissionMode: params.permissionMode })
         : params.permissionMode !== 'inherit' && codexPlanning
@@ -1085,6 +1089,15 @@ export class TaskEngine implements TaskSessionHooks {
         if (preferred) effectiveAgentId = preferred.id
       }
     }
+
+    // Fall back to Settings > Harness > New session mode when neither explicit params nor the
+    // originating session supplied a permission policy.
+    const permission: TaskPermissionPolicy | null =
+      explicitOrSourcePermission ??
+      (await this.deps.defaultPermission?.(effectiveAgentId)) ??
+      (effectiveAgentId !== params.agentId
+        ? ((await this.deps.defaultPermission?.(params.agentId)) ?? null)
+        : null)
 
     let startOptions: Record<string, string | boolean>
     if (firstDefault) {
