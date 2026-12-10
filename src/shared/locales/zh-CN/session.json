@@ -989,7 +989,9 @@
     "commitRepo": "提交 {{repo}} 的改动",
     "more_other": "再显示 {{count}} 个文件",
     "fewer": "收起",
-    "openInFiles": "在文件面板中打开"
+    "openInFiles": "在文件面板中打开",
+    "openInFilesShort": "打开文件",
+    "openGroupInFiles": "在文件面板中打开 {{name}} 中的文件"
   },
   "workspace": {
     "title": "工作区",
