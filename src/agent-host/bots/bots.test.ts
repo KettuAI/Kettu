@@ -1341,12 +1341,21 @@ describe('BotManager & BotTools', () => {
     )
     expect(await readFile(path.join(outsideDir, 'secret.txt'), 'utf8')).toBe('TOP_SECRET')
 
-    // 4. workspaceReveal: folders and files told apart; { ok: false } without a callback.
+    // 4. workspaceReveal: folders and files told apart; { ok: false } without a callback or for remote callers.
     expect(await manager.revealWorkspace(bot.id)).toEqual({ ok: true })
     expect(revealed.at(-1)?.isDirectory).toBe(true)
     expect(await manager.revealWorkspace(bot.id, 'notes.md')).toEqual({ ok: true })
     expect(revealed.at(-1)?.isDirectory).toBe(false)
     expect(revealed.at(-1)?.targetPath).toMatch(/notes\.md$/)
+
+    const beforeRemoteCount = revealed.length
+    expect(await manager.revealWorkspace(bot.id, 'notes.md', { remote: true })).toEqual({
+      ok: false,
+    })
+    expect(revealed).toHaveLength(beforeRemoteCount)
+    await expect(manager.revealWorkspace(bot.id, '../bot.json', { remote: true })).rejects.toThrow(
+      /workspace|"\.\."/i,
+    )
 
     const headlessManager = new BotManager({
       userDataPath: tmpDir,
@@ -1363,6 +1372,107 @@ describe('BotManager & BotTools', () => {
       expect(await headlessManager.revealWorkspace(bot.id)).toEqual({ ok: false })
     } finally {
       await headlessManager.dispose()
+    }
+
+    // 4b. workspaceRead media grants (local) vs mediaFile descriptors (paired remote device).
+    const { MediaService } = await import('../media')
+    const grantedRecords: { token: string; path: string; mimeType: string }[] = []
+    const mediaService = new MediaService({
+      platform: 'darwin',
+      homeDir: tmpDir,
+      names: async () => false,
+      grant: (record) => grantedRecords.push(record),
+    })
+    const validPng = Buffer.from([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
+      0x52, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x03,
+    ])
+    const validSvg = '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"></svg>'
+    const validPdf = '%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF\n'
+    await writeFile(path.join(workspaceRoot, 'inbox', 'real.png'), validPng)
+    await writeFile(path.join(workspaceRoot, 'notes', 'diagram.svg'), validSvg, 'utf8')
+    await writeFile(path.join(workspaceRoot, 'notes', 'report.pdf'), validPdf, 'latin1')
+
+    const mediaManager = new BotManager({
+      userDataPath: tmpDir,
+      platform: 'darwin',
+      hostName: () => 'MediaHost',
+      settings: () => settings,
+      projects: () => [],
+      agents: () => [],
+      sessions: sessions.bridge,
+      media: (real, info) => mediaService.grantFile(real, info, null, true),
+      describeMedia: (real, info) => mediaService.describe(real, info, true),
+      emit: () => {},
+      log: () => {},
+    })
+    try {
+      const localPng = await mediaManager.readWorkspaceFile(bot.id, 'inbox/real.png', false)
+      expect(localPng).toMatchObject({
+        path: 'inbox/real.png',
+        content: '',
+        binary: true,
+        truncated: false,
+        workspacePath: canonicalWorkspace,
+        media: {
+          kind: 'image',
+          mimeType: 'image/png',
+          width: 2,
+          height: 3,
+          size: validPng.length,
+        },
+      })
+      expect('media' in localPng && localPng.media?.url).toMatch(
+        /^kettu-media:\/\/[a-z2-7]{26}\/real\.png\?v=\d+$/,
+      )
+      expect(grantedRecords).toHaveLength(1)
+
+      const localSvg = await mediaManager.readWorkspaceFile(bot.id, 'notes/diagram.svg', false)
+      expect(localSvg).toMatchObject({
+        path: 'notes/diagram.svg',
+        binary: true,
+        workspacePath: canonicalWorkspace,
+        media: { kind: 'image', mimeType: 'image/svg+xml' },
+      })
+
+      const localPdf = await mediaManager.readWorkspaceFile(bot.id, 'notes/report.pdf', false)
+      expect(localPdf).toMatchObject({
+        path: 'notes/report.pdf',
+        binary: true,
+        workspacePath: canonicalWorkspace,
+        media: { kind: 'document', mimeType: 'application/pdf' },
+      })
+
+      // Paired remote device gets `mediaFile` descriptor without registering any local main grant.
+      const grantsBeforeRemote = grantedRecords.length
+      const remotePng = await mediaManager.readWorkspaceFile(bot.id, 'inbox/real.png', true)
+      expect(remotePng).toMatchObject({
+        path: 'inbox/real.png',
+        content: '',
+        binary: true,
+        truncated: false,
+        workspacePath: canonicalWorkspace,
+        mediaFile: {
+          name: 'real.png',
+          kind: 'image',
+          mimeType: 'image/png',
+          width: 2,
+          height: 3,
+        },
+      })
+      expect('media' in remotePng).toBe(false)
+      expect(grantedRecords).toHaveLength(grantsBeforeRemote)
+
+      // Fake 4-byte PNG still falls back to binary without media grant.
+      const fakePng = await mediaManager.readWorkspaceFile(bot.id, 'photo.png', false)
+      expect(fakePng).toMatchObject({
+        path: 'photo.png',
+        binary: true,
+        workspacePath: canonicalWorkspace,
+      })
+      expect('media' in fakePng).toBe(false)
+    } finally {
+      await mediaManager.dispose()
     }
 
     // 5. workspaceClean: removing a link leaves its target alone; removing a file or emptying the

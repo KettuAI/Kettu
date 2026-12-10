@@ -4,7 +4,7 @@
 // event-driven merged reports, and @Bot handoff flows.
 
 import { randomBytes, randomUUID } from 'node:crypto'
-import { realpathSync } from 'node:fs'
+import { realpathSync, type Stats } from 'node:fs'
 import { readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -146,6 +146,7 @@ import {
   type BotWorkSessionState,
   type BotWorkspaceFileContent,
   type BotWorkspaceList,
+  type DeviceBotWorkspaceFileContent,
   botTaskIdOf,
   botQueueKey,
   compareBotQueue,
@@ -191,6 +192,7 @@ import {
   type ModeRank,
 } from '@shared/permission-modes'
 import { holdingLimit, modelOptionForValue } from '@shared/plan-limits'
+import type { MediaFile, MediaGrant } from '@shared/media'
 import type { Platform } from '@shared/platform'
 import {
   isPermissionScope,
@@ -706,6 +708,10 @@ export interface BotManagerDeps {
   fetchProject?(projectPath: string): Promise<void>
   /** Opens a folder or reveals a file in the file manager; absent without a GUI, as in the daemon. */
   revealPath?(targetPath: string, isDirectory: boolean): Promise<boolean>
+  /** A grant on the media scheme for a workspace file, or null when it is no media or document. */
+  media?(real: string, info: Stats): Promise<MediaGrant | null>
+  /** The same workspace file described as media or a document for a paired device, granting nothing. */
+  describeMedia?(real: string, info: Stats): Promise<Omit<MediaFile, 'path'> | null>
   emit(event: HostEvent): void
   log: LogFn
   now?(): number
@@ -2760,12 +2766,20 @@ export class BotManager {
     return this.storage.listWorkspace(bot.id, relPath, this.deps.platform)
   }
 
-  /** Reads one text file in the Bot's folder, up to 512 KB. */
-  async readWorkspaceFile(botId: string, relPath: string): Promise<BotWorkspaceFileContent> {
+  /** Reads one file in the Bot's folder for preview (text up to 512 KB, or media/document grant). */
+  async readWorkspaceFile(
+    botId: string,
+    relPath: string,
+    forDevice = false,
+  ): Promise<BotWorkspaceFileContent | DeviceBotWorkspaceFileContent> {
     await this.load()
     const bot = this.bots.get(botId)
     if (!bot) throw notFound(`Bot ${botId} not found`)
-    return this.storage.readWorkspaceFile(bot.id, relPath, this.deps.platform)
+    return this.storage.readWorkspaceFile(bot.id, relPath, this.deps.platform, {
+      forDevice,
+      ...(this.deps.media ? { media: this.deps.media } : {}),
+      ...(this.deps.describeMedia ? { describeMedia: this.deps.describeMedia } : {}),
+    })
   }
 
   /** Deletes a file or subfolder in the Bot's folder, or without a path empties the folder. */
@@ -2776,8 +2790,15 @@ export class BotManager {
     return this.storage.cleanWorkspace(bot.id, relPath, this.deps.platform)
   }
 
-  /** Reveals the Bot's folder, or a file in it, in the file manager; `{ ok: false }` without a GUI. */
-  async revealWorkspace(botId: string, relPath?: string): Promise<{ ok: boolean }> {
+  /**
+   * Reveals the Bot's folder, or a file in it, in the local file manager.
+   * Returns `{ ok: false }` when requested by a remote device or when no local GUI is available.
+   */
+  async revealWorkspace(
+    botId: string,
+    relPath?: string,
+    options?: { remote?: boolean },
+  ): Promise<{ ok: boolean }> {
     await this.load()
     const bot = this.bots.get(botId)
     if (!bot) throw notFound(`Bot ${botId} not found`)
@@ -2786,7 +2807,7 @@ export class BotManager {
       relPath,
       this.deps.platform,
     )
-    if (!this.deps.revealPath) return { ok: false }
+    if (options?.remote || !this.deps.revealPath) return { ok: false }
     try {
       const ok = await this.deps.revealPath(target.absolutePath, target.isDirectory)
       return { ok: ok === true }

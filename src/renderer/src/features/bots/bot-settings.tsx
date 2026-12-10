@@ -1239,9 +1239,13 @@ function AccessSection({
               <SetButton
                 variant="ghost"
                 onClick={() =>
-                  void revealWorkspace(bot.id).catch((error: unknown) =>
-                    toast(errorMessage(error), undefined, { tone: 'warning' }),
-                  )
+                  void revealWorkspace(bot.id)
+                    .then((res) => {
+                      if (!res.ok) toast(t('space.revealFailed'), undefined, { tone: 'warning' })
+                    })
+                    .catch((error: unknown) =>
+                      toast(errorMessage(error), undefined, { tone: 'warning' }),
+                    )
                 }
               >
                 {t('manage.showIn', { name: fileManagerName() })}

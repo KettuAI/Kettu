@@ -114,6 +114,9 @@ export function BotMenuItems({
     void useBotsStore
       .getState()
       .revealWorkspace(bot.id)
+      .then((res) => {
+        if (!res.ok) toast(t('space.revealFailed'), undefined, { tone: 'warning' })
+      })
       .catch((error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' }))
   }
 

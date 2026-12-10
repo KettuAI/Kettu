@@ -2,6 +2,7 @@
 // empty isolated workspace); the dispatch ledger lives in <userDataPath>/state/bots-requests.json.
 
 import { createHash } from 'node:crypto'
+import type { Stats } from 'node:fs'
 import {
   lstat,
   mkdir,
@@ -68,7 +69,9 @@ import {
   type BotWorkspaceEntry,
   type BotWorkspaceFileContent,
   type BotWorkspaceList,
+  type DeviceBotWorkspaceFileContent,
 } from '@shared/bots'
+import type { MediaFile, MediaGrant } from '@shared/media'
 import {
   grantLevelOfScope,
   grantsFromAuthorizedHosts,
@@ -470,6 +473,14 @@ export interface WorkspaceBytesScanResult {
   totalBytes: number
   visitedEntries: number
   truncated: boolean
+}
+
+/** Optional media grant/description hooks used by `readWorkspaceFile`. */
+export interface ReadWorkspaceFileOptions {
+  /** True when the caller is a paired remote device (describes media without granting on main). */
+  forDevice?: boolean
+  media?: (real: string, info: Stats) => Promise<MediaGrant | null>
+  describeMedia?: (real: string, info: Stats) => Promise<Omit<MediaFile, 'path'> | null>
 }
 
 /** BotStorage 可选运行时调优参数。 */
@@ -1932,13 +1943,17 @@ export class BotStorage {
     }
   }
 
-  /** Reads one text file of the workspace, up to 512 KB; binary files are only reported. */
+  /**
+   * Reads one file of the workspace for preview: returns a media/document grant (or descriptor for
+   * a paired device) when recognized, reports binary files, or decodes up to 512 KB of UTF-8 text.
+   */
   async readWorkspaceFile(
     botId: string,
     relPath: string,
     platform: Platform,
-  ): Promise<BotWorkspaceFileContent> {
-    const { targetReal, relPosix } = await this.resolveExistingWorkspaceTarget(
+    options?: ReadWorkspaceFileOptions,
+  ): Promise<BotWorkspaceFileContent | DeviceBotWorkspaceFileContent> {
+    const { rootReal, targetReal, relPosix } = await this.resolveExistingWorkspaceTarget(
       botId,
       relPath,
       platform,
@@ -1947,9 +1962,44 @@ export class BotStorage {
     const info = await stat(targetReal)
     if (!info.isFile()) throw invalidParams('Workspace path is not a file')
 
+    if (options?.forDevice && options.describeMedia) {
+      const mediaFile = await options.describeMedia(targetReal, info)
+      if (mediaFile) {
+        return {
+          path: relPosix,
+          content: '',
+          truncated: false,
+          size: info.size,
+          binary: true,
+          workspacePath: rootReal,
+          mediaFile,
+        }
+      }
+    } else if (!options?.forDevice && options?.media) {
+      const media = await options.media(targetReal, info)
+      if (media) {
+        return {
+          path: relPosix,
+          content: '',
+          truncated: false,
+          size: info.size,
+          binary: true,
+          workspacePath: rootReal,
+          media,
+        }
+      }
+    }
+
     const ext = path.extname(targetReal).toLowerCase()
     if (BINARY_EXTENSIONS.has(ext)) {
-      return { path: relPosix, content: '', truncated: false, size: info.size, binary: true }
+      return {
+        path: relPosix,
+        content: '',
+        truncated: false,
+        size: info.size,
+        binary: true,
+        workspacePath: rootReal,
+      }
     }
 
     const handle = await open(targetReal, 'r')
@@ -1971,14 +2021,28 @@ export class BotStorage {
       const probeLen = Math.min(sample.length, WORKSPACE_BINARY_PROBE_BYTES)
       for (let i = 0; i < probeLen; i++) {
         if (sample[i] === 0) {
-          return { path: relPosix, content: '', truncated: false, size: info.size, binary: true }
+          return {
+            path: relPosix,
+            content: '',
+            truncated: false,
+            size: info.size,
+            binary: true,
+            workspacePath: rootReal,
+          }
         }
       }
       const truncated =
         totalRead > BOT_WORKSPACE_READ_MAX_BYTES || info.size > BOT_WORKSPACE_READ_MAX_BYTES
       const slice = truncated ? sample.subarray(0, BOT_WORKSPACE_READ_MAX_BYTES) : sample
       const content = new TextDecoder('utf-8', { fatal: false }).decode(slice)
-      return { path: relPosix, content, truncated, size: info.size, binary: false }
+      return {
+        path: relPosix,
+        content,
+        truncated,
+        size: info.size,
+        binary: false,
+        workspacePath: rootReal,
+      }
     } finally {
       await handle.close()
     }

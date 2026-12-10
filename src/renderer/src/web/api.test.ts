@@ -226,4 +226,117 @@ describe('webApi avatars and resync recovery', () => {
       }),
     ).resolves.toEqual({ ok: true, url: 'https://relay.example.com', pin: null, version: '0.1.6' })
   })
+
+  it('upgrades bots.workspaceRead mediaFile descriptors in web mediaRequest via media.read', async () => {
+    stubBrowserGlobals()
+    const createdUrls: string[] = []
+    const createUrlSpy = vi
+      .spyOn(URL, 'createObjectURL')
+      .mockImplementation((obj: Blob | MediaSource) => {
+        const size = obj instanceof Blob ? obj.size : 0
+        const url = `blob:https://app.kettu.sh/${createdUrls.length}-${size}`
+        createdUrls.push(url)
+        return url
+      })
+    const revokeUrlSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+    try {
+      const { mediaRequest } = await import('./media')
+      const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47]).buffer
+      const { link, request } = createFakeLink(async (method, params) => {
+        if (method === 'bots.workspaceRead') {
+          const { path } = params as { path: string }
+          if (path === 'inbox/shot.png') {
+            return {
+              path,
+              content: '',
+              truncated: false,
+              size: pngBytes.byteLength,
+              binary: true,
+              workspacePath: '/Users/alice/bots/bot-123456/workspace',
+              mediaFile: {
+                name: 'shot.png',
+                kind: 'image',
+                mimeType: 'image/png',
+                size: pngBytes.byteLength,
+                width: 100,
+                height: 80,
+              },
+            }
+          }
+          return {
+            path,
+            content: '',
+            truncated: false,
+            size: 16,
+            binary: true,
+            workspacePath: '/Users/alice/bots/bot-123456/workspace',
+            mediaFile: {
+              name: 'missing.png',
+              kind: 'image',
+              mimeType: 'image/png',
+              size: 16,
+            },
+          }
+        }
+        if (method === 'media.read') {
+          const { path, length } = params as { path: string; length?: number }
+          if (path === 'inbox/missing.png') return { kind: 'not_found' }
+          return {
+            kind: 'granted',
+            media: {
+              name: 'shot.png',
+              kind: 'image',
+              mimeType: 'image/png',
+              size: pngBytes.byteLength,
+              width: 100,
+              height: 80,
+            },
+            offset: 0,
+            length: length === 0 ? 0 : pngBytes.byteLength,
+            bytes: length === 0 ? new ArrayBuffer(0) : pngBytes,
+          }
+        }
+        throw new Error(`unexpected ${method}`)
+      })
+
+      const upgraded = await mediaRequest(link, 'bots.workspaceRead', {
+        botId: 'bot-123456',
+        path: 'inbox/shot.png',
+      })
+      expect(upgraded).toMatchObject({
+        path: 'inbox/shot.png',
+        binary: true,
+        workspacePath: '/Users/alice/bots/bot-123456/workspace',
+        media: {
+          kind: 'image',
+          mimeType: 'image/png',
+          size: pngBytes.byteLength,
+          width: 100,
+          height: 80,
+          url: createdUrls[0],
+        },
+      })
+      expect(request).toHaveBeenCalledWith('media.read', {
+        projectPath: '/Users/alice/bots/bot-123456/workspace',
+        path: 'inbox/shot.png',
+        length: 0,
+      })
+
+      const degraded = await mediaRequest(link, 'bots.workspaceRead', {
+        botId: 'bot-123456',
+        path: 'inbox/missing.png',
+      })
+      expect(degraded).toEqual({
+        path: 'inbox/missing.png',
+        content: '',
+        truncated: false,
+        size: 16,
+        binary: true,
+        workspacePath: '/Users/alice/bots/bot-123456/workspace',
+      })
+    } finally {
+      createUrlSpy.mockRestore()
+      revokeUrlSpy.mockRestore()
+    }
+  })
 })

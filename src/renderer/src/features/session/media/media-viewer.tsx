@@ -197,6 +197,23 @@ function ViewerLayer({ request, closing }: { request: ViewerRequest; closing: bo
   }, [])
   const sourceOf = useCallback(
     (item: ViewerItem): Source => {
+      if (item.source.kind === 'grant') {
+        const failed = sources.get(item.key)
+        if (failed) return failed
+        const { grant } = item.source
+        if (grant.kind === 'audio' || grant.kind === 'document' || grant.tooLarge) {
+          return { state: 'gone' }
+        }
+        return {
+          state: 'ready',
+          kind: grant.kind,
+          src: grant.url,
+          mimeType: grant.mimeType,
+          size: grant.size,
+          url: grant.url,
+          bytes: null,
+        }
+      }
       if (item.source.kind !== 'bytes') return sources.get(item.key) ?? { state: 'loading' }
       // Carried bytes are ready at once; only a failure to play them is kept.
       const failed = sources.get(item.key)

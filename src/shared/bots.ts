@@ -4,6 +4,7 @@
 
 import { harnessOf, isAgentId, isFullAccessMode, type AgentId } from './agents'
 import type { BotDelivery } from './bot-delivery'
+import type { MediaFile, MediaGrant } from './media'
 import {
   botModeAllowedByCeiling,
   isRankedHarness,
@@ -2160,13 +2161,76 @@ export interface BotMemoryProposal {
   createdAt: number
 }
 
-/** `bots.workspaceRead`: a text file's preview. */
+/** One segment in a Bot space subfolder breadcrumb trail. */
+export interface BotSpaceBreadcrumb {
+  segment: string
+  /** Workspace-relative POSIX path up to and including this segment. */
+  path: string
+  /** Matches the top-level space section when this is the first segment, or null. */
+  part: BotSpacePart | null
+}
+
+const SPACE_PART_BY_FOLDER: Readonly<Record<string, BotSpacePart>> = {
+  [BOT_SPACE_FOLDERS.notes]: 'notes',
+  [BOT_SPACE_FOLDERS.inbox]: 'inbox',
+  [BOT_SPACE_FOLDERS.temp]: 'temp',
+}
+
+/** Splits a workspace-relative folder path into clean POSIX segments. */
+export function normalizeBotSpaceFolderPath(folderPath: string | null | undefined): string | null {
+  if (!folderPath) return null
+  const segments = folderPath
+    .replace(/\\/g, '/')
+    .split('/')
+    .filter((segment) => segment !== '' && segment !== '.' && segment !== '..')
+  return segments.length > 0 ? segments.join('/') : null
+}
+
+/**
+ * Parent folder when stepping back from a Bot space subfolder; null returns to the grouped root.
+ * Stepping back from a direct child of notes/inbox/tmp returns to the grouped root where it sits.
+ */
+export function botSpaceFolderParent(folderPath: string | null | undefined): string | null {
+  const normalized = normalizeBotSpaceFolderPath(folderPath)
+  if (!normalized) return null
+  const segments = normalized.split('/')
+  if (segments.length <= 1) return null
+  if (segments.length === 2 && SPACE_PART_BY_FOLDER[segments[0]!] !== undefined) return null
+  return segments.slice(0, -1).join('/')
+}
+
+/** Breadcrumb segments for a Bot space subfolder path. */
+export function botSpaceBreadcrumbs(folderPath: string | null | undefined): BotSpaceBreadcrumb[] {
+  const normalized = normalizeBotSpaceFolderPath(folderPath)
+  if (!normalized) return []
+  const segments = normalized.split('/')
+  return segments.map((segment, index) => ({
+    segment,
+    path: segments.slice(0, index + 1).join('/'),
+    part: index === 0 ? (SPACE_PART_BY_FOLDER[segment] ?? null) : null,
+  }))
+}
+
+/** `bots.workspaceRead`: a file's preview, text or media grant. */
 export interface BotWorkspaceFileContent {
   path: string
   content: string
   truncated: boolean
   size: number
   binary: boolean
+  /** The workspace's real absolute path on the Bot's home computer. */
+  workspacePath?: string
+  /** Media or document preview grant when the file is an image, audio, video, or document. */
+  media?: MediaGrant
+}
+
+/**
+ * `bots.workspaceRead` as a paired device receives it from `agent-host`: media is described rather
+ * than granted on main's media scheme; main (`HostSessions`) or the web client upgrades `mediaFile`
+ * into a `media` grant streamed through `media.read`.
+ */
+export interface DeviceBotWorkspaceFileContent extends Omit<BotWorkspaceFileContent, 'media'> {
+  mediaFile?: Omit<MediaFile, 'path'>
 }
 
 /** The most a workspace text preview reads (512 KB). */

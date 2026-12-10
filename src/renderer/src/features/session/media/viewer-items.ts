@@ -2,7 +2,7 @@
 // loaded pages reach, then the images attached to the composer's draft.
 
 import { GFM, parser } from '@lezer/markdown'
-import { mediaKindOfName } from '@shared/media'
+import { mediaKindOfName, type MediaGrant } from '@shared/media'
 import type { Attachment, ContentRef, ThreadEntry, ThreadState, UserContent } from '@shared/thread'
 import type { DraftAttachment } from '@renderer/stores/attachments'
 import { isLocalImage, spacedImages } from '../markdown/local-images'
@@ -14,6 +14,7 @@ type SyntaxNode = ReturnType<typeof markdown.parse>['topNode']
 
 export type ViewerSource =
   | { kind: 'file'; path: string } // a file the thread names, shown through its grant
+  | { kind: 'grant'; grant: MediaGrant } // an already-granted media URL (e.g. Bot space preview)
   // base64 the thread carries
   | { kind: 'bytes'; media: 'image' | 'video'; mimeType: string; data: string }
   // a picture the thread store keeps, by the hash of its bytes
