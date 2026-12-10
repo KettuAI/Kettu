@@ -279,8 +279,18 @@ export class RewindPointMissingError extends AgentRequestError {
   }
 }
 
+/** Optional per-question model, reasoning effort, and fast-mode overrides for side chat. */
+export interface SideQuestionOverrides {
+  /** Optional model override (unset follows the session's model or target agent default). */
+  model?: string | null
+  /** Optional reasoning effort override (unset follows the session's effort or target default). */
+  effort?: string | null
+  /** Optional fast-mode override (unset follows the session's fast mode or target default). */
+  fast?: boolean | null
+}
+
 /** A side question as a connection answers it. */
-export interface SideQuestion {
+export interface SideQuestion extends SideQuestionOverrides {
   /** The question, with the passage it is about quoted before it. */
   question: string
   /** Optional image blocks attached to the side question. */
@@ -292,6 +302,12 @@ export interface SideQuestion {
    * stays the session's and reads its cache.
    */
   options?: SessionOptions
+  /**
+   * Lightweight mode for ephemeral background forks (such as next-message suggestions): lowers
+   * reasoning effort to the lowest supported tier and forces the standard service tier on the fork
+   * without mutating parent session settings.
+   */
+  lightweight?: boolean
 }
 
 /** Live steering handle for an actively running side-chat turn (e.g., Codex fork thread). */
@@ -491,7 +507,8 @@ export interface PromptOptions {
 }
 
 /** What Kettu opens a session no thread shows for. */
-export type HiddenPurpose = 'options' | 'limits' | 'context' | 'titles' | 'sample' | 'side'
+export type HiddenPurpose =
+  'options' | 'limits' | 'context' | 'titles' | 'sample' | 'side' | 'suggest'
 
 /** How a session is opened, loaded, resumed or forked. */
 export interface SessionOptions {
@@ -809,6 +826,7 @@ export interface AgentConnection {
     prompt: readonly PromptBlock[],
     onText: (text: string) => void,
     signal: AbortSignal,
+    options?: SideQuestionOverrides,
   ): Promise<string>
 
   /**

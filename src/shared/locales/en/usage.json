@@ -392,6 +392,7 @@
     },
     "notFound": "No logs found",
     "notRead": "Not read yet",
+    "sharedWith": "Shares logs with {{agent}}",
     "covers_one": "since {{date}} · {{requests}} request",
     "covers_other": "since {{date}} · {{requests}} requests",
     "coversNone": "No requests yet",

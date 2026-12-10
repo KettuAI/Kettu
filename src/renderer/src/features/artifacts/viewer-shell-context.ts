@@ -41,6 +41,10 @@ export interface ShellValue {
   /** Whether the bar has room for the words of the tools on its right. */
   labelled: boolean
   insets: Insets
+  /** Horizontal room of cards floating over the content stage; 0 when beside or bottom-docked. */
+  chrome: Insets
+  /** Active side-card containers (left or right); null when closed or docked at the bottom. */
+  cards: { left: HTMLElement | null; right: HTMLElement | null }
   targets: Record<Slot, HTMLElement | null>
   /** The left card, for controls that show and hide it; null for a kind without one. */
   leftCard: { shown: boolean; popped: boolean; setShown: (shown: boolean) => void } | null
@@ -54,6 +58,8 @@ export const NO_SHELL: ShellValue = {
   tight: false,
   labelled: true,
   insets: { left: 0, right: 0 },
+  chrome: { left: 0, right: 0 },
+  cards: { left: null, right: null },
   targets: { left: null, leftHead: null, right: null, dock: null, pill: null, corner: null },
   leftCard: null,
 }

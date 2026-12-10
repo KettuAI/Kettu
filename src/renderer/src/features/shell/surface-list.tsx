@@ -41,7 +41,7 @@ const GROUP = 'mt-1.25 border-t border-(--border-default) pt-1.25'
  * row that does not apply says why in the letter's place, and a tab the row already holds says it
  * is open.
  */
-export function SurfaceList({ panel, projectPath }: { panel: string; projectPath: string }) {
+export function SurfaceList({ panel, projectPath }: { panel: string; projectPath: string | null }) {
   const { t } = useTranslation('shell')
   const rows = useSurfaceRows(panel, projectPath)
   const artifacts = useArtifactChoices(panel)

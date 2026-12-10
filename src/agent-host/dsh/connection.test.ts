@@ -338,6 +338,54 @@ describe('dsh full-access permission upgrades', () => {
     await running
     connection.close()
   })
+
+  it('starts directly in danger-full-access when fullAccess is requested on a visible session', async () => {
+    const proc = fakeDsh()
+    const connection = new DshConnection({
+      def: DEEPSEEK,
+      spec: {
+        command: 'dsh',
+        args: ['acp'],
+        env: {},
+        shell: false,
+        display: { command: 'dsh', args: ['acp'], env: {} },
+      },
+      env: { DSH_HOME: '/nonexistent-dsh-home' },
+      spawn: () => proc.child,
+      hooks: {
+        log: () => {},
+        traffic: () => {},
+        ignored: () => {},
+        account: () => {},
+      },
+    })
+    const opened = await connection.newSession('/repo', { fullAccess: true })
+    expect(opened.config.find((o) => o.id === 'mode')?.value).toBe('danger-full-access')
+
+    const regular = await connection.newSession('/repo', {})
+    expect(regular.config.find((o) => o.id === 'mode')?.value).toBe('workspace-write')
+
+    const hidden = await connection.newSession('/repo', {
+      fullAccess: true,
+      hidden: 'sample',
+      providerLaunch: {
+        env: {},
+        dshProvider: {
+          providerKey: 'kettu_test',
+          displayName: 'Test',
+          api: 'openai-completions',
+          baseUrl: 'https://example.com/v1',
+          model: 'deepseek-chat',
+          authKind: 'bearer',
+          apiKey: 'sk-test',
+          headers: {},
+          models: [{ id: 'deepseek-chat', name: 'DeepSeek Chat', input: ['text'] }],
+        },
+      },
+    })
+    expect(hidden.config.find((o) => o.id === 'mode')?.value).toBe('workspace-write')
+    connection.close()
+  })
 })
 
 describe('dsh static model provider temporary --patch', () => {

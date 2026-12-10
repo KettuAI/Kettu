@@ -14,6 +14,7 @@ import {
   isEffortControl,
   isRemotePreventSleep,
   isValidInboxMinFreeBytes,
+  normalizeNewSessionWorkspace,
   type AgentColor,
   type RelayChoice,
   type RemoteInboxSettings,
@@ -96,6 +97,7 @@ export const HOST_SETTING_KEYS = {
   addedAgents: 'all',
   disabledAgents: 'all',
   proxy: 'all',
+  agentProxies: 'all',
   terminal: ['shellPath'],
   git: 'all',
   mcp: 'all',
@@ -174,6 +176,8 @@ export interface HostSettingsPart {
   addedAgents: SettingsFile['addedAgents']
   disabledAgents: SettingsFile['disabledAgents']
   proxy: SettingsFile['proxy']
+  /** Per-agent proxy overrides; absent from older hosts, which follow global. */
+  agentProxies?: SettingsFile['agentProxies']
   terminal: Pick<SettingsFile['terminal'], 'shellPath'>
   git: SettingsFile['git']
   mcp: SettingsFile['mcp']
@@ -449,10 +453,14 @@ export function withHostSettings(file: SettingsFile, part: HostSettingsPart): Se
         value !== null &&
         !Array.isArray(value)
       ) {
-        next[section] = {
+        const merged = {
           ...(structuredClone(fallback) as unknown as Record<string, unknown>),
           ...structuredClone(value as Record<string, unknown>),
         }
+        if (section === 'git') {
+          merged.newSessionWorkspace = normalizeNewSessionWorkspace(merged.newSessionWorkspace)
+        }
+        next[section] = merged
       } else {
         next[section] = structuredClone(value === undefined ? fallback : value)
       }
@@ -671,6 +679,11 @@ export interface HostInfo extends AppInfo {
    * `{ folderPath }`; absent from hosts before it.
    */
   folderAttachments?: boolean
+  /**
+   * Attaching an existing file on the host to a session prompt via `attachments.add` with
+   * `{ filePath }`; absent from hosts before it.
+   */
+  fileAttachments?: boolean
   /**
    * Reading the host's computer use state (`computer.status` and read-only `computerUse` in
    * `settings.get`), which the desktop app has and the daemon does not; absent from hosts before

@@ -1,0 +1,339 @@
+// Pure Markdown heading parser, H1-H6 outline tree builder, and scroll active-section resolver.
+// Shared across the right-side Markdown file preview and the document artifact viewer.
+
+import { markdownBlocks } from './artifact-document'
+import { headingSlug } from './artifact-links'
+import { buildLineStarts, lineNumberAtOffset } from './markdown-scroll-anchor'
+
+/** Minimum heading count required to show the collapsible Table of Contents entry. */
+export const MIN_TOC_HEADINGS = 2
+
+export type MarkdownHeadingLevel = 1 | 2 | 3 | 4 | 5 | 6
+
+/** A single extracted Markdown heading (H1-H6). */
+export interface MarkdownHeading {
+  /** Unique anchor id within the document (duplicates disambiguated as slug, slug-1, slug-2...). */
+  id: string
+  /** Heading depth from 1 (H1) to 6 (H6). */
+  level: MarkdownHeadingLevel
+  /** Normalized display text with inline Markdown formatting stripped. */
+  text: string
+  /** 1-based source line number where the heading begins. */
+  line: number
+  /** 0-based character offset where the heading begins in the raw Markdown text. */
+  from: number
+  /** 0-based ordinal index among extracted headings in document order. */
+  index: number
+}
+
+/** A hierarchical node in an H1-H6 outline tree. */
+export interface MarkdownTocNode<T extends { id: string; level: number } = MarkdownHeading> {
+  item: T
+  children: MarkdownTocNode<T>[]
+}
+
+/** Measured heading offset relative to a scroll container's content origin. */
+export interface HeadingScrollPosition {
+  id: string
+  top: number
+}
+
+/** Scroll viewport metrics used to compute the currently active heading. */
+export interface ActiveHeadingOptions {
+  scrollTop: number
+  viewportHeight: number
+  scrollHeight: number
+  /** Reading activation line below the viewport top in CSS pixels. */
+  activationOffset?: number
+  /** Optional heading explicitly picked via TOC click, pinned while near its landing offset. */
+  picked?: { id: string; targetTop: number } | null
+}
+
+const HEADING_KIND_RE = /^(?:ATX|Setext)Heading([1-6])$/
+const HTML_TAG_RE = /<\/?[A-Za-z][A-Za-z0-9-]*(?:\s+[^<>]*)?\/?>/g
+const AUTOLINK_RE = /<([A-Za-z][A-Za-z0-9+.-]{1,31}:[^\s<>]*|[^@\s<>]+@[^@\s<>]+\.[^@\s<>]+)>/g
+const ASCII_ESCAPE_RE = /\\([!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~])/g
+
+interface InlineSegment {
+  code: boolean
+  text: string
+}
+
+/** Splits inline Markdown into literal code spans and regular text runs per CommonMark backtick rules. */
+function splitCodeSpans(input: string): InlineSegment[] {
+  const segments: InlineSegment[] = []
+  let plain = ''
+  let i = 0
+  while (i < input.length) {
+    // Keep escaped backticks in plain text so they never open a code span.
+    if (input[i] === '\\' && input[i + 1] === '`') {
+      plain += '\\`'
+      i += 2
+      continue
+    }
+    if (input[i] !== '`') {
+      plain += input[i]
+      i += 1
+      continue
+    }
+    let ticks = 1
+    while (i + ticks < input.length && input[i + ticks] === '`') ticks += 1
+    // Find a matching closing backtick run of the exact same length.
+    let close = -1
+    let j = i + ticks
+    while (j < input.length) {
+      if (input[j] !== '`') {
+        j += 1
+        continue
+      }
+      let run = 1
+      while (j + run < input.length && input[j + run] === '`') run += 1
+      if (run === ticks) {
+        close = j
+        break
+      }
+      j += run
+    }
+    if (close < 0) {
+      plain += input.slice(i, i + ticks)
+      i += ticks
+      continue
+    }
+    if (plain !== '') {
+      segments.push({ code: false, text: plain })
+      plain = ''
+    }
+    let content = input.slice(i + ticks, close)
+    // CommonMark 6.1: strip one matching leading/trailing space when not all spaces.
+    if (
+      content.length >= 2 &&
+      content.startsWith(' ') &&
+      content.endsWith(' ') &&
+      /[^ ]/.test(content)
+    ) {
+      content = content.slice(1, -1)
+    }
+    segments.push({ code: true, text: content })
+    i = close + ticks
+  }
+  if (plain !== '') {
+    segments.push({ code: false, text: plain })
+  }
+  return segments
+}
+
+/** Strips inline Markdown formatting outside code spans so TOC labels read as clean plain text. */
+function stripPlainSegment(text: string): string {
+  let out = text
+  // Unwrap autolinks before stripping HTML tags.
+  out = out.replace(AUTOLINK_RE, '$1')
+  // Unwrap inline images and links (repeat to handle nested image-in-link patterns).
+  for (let pass = 0; pass < 3; pass++) {
+    const next = out
+      .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+      .replace(/!\[([^\]]*)\]\[[^\]]*\]/g, '$1')
+      .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+      .replace(/\[([^\]]+)\]\[[^\]]*\]/g, '$1')
+    if (next === out) break
+    out = next
+  }
+  // Remove inline HTML tags while keeping their inner text.
+  out = out.replace(HTML_TAG_RE, '')
+  // Remove unescaped emphasis and strikethrough markers while preserving snake_case identifiers.
+  out = out
+    .replace(/(?<!\\)[*~]+/g, '')
+    .replace(/(^|[^\p{L}\p{N}\\])_+|(?<!\\)_+(?![\p{L}\p{N}])/gu, '$1')
+    .replace(ASCII_ESCAPE_RE, '$1')
+  return out
+}
+
+/** Strips optional CommonMark ATX closing hash sequence (`## Title ##` -> `Title`, keeping `C#` and `Title \#`). */
+function stripAtxClosingHashes(line: string): string {
+  const trimmed = line.replace(/[ \t]+$/, '')
+  let end = trimmed.length
+  while (end > 0 && trimmed[end - 1] === '#') end -= 1
+  if (end === trimmed.length) return trimmed
+  // All hashes (empty heading such as `## ###`).
+  if (end === 0) return ''
+  // Closing hashes must be preceded by space or tab; an escaped `\#` is preceded by `\`.
+  const before = trimmed[end - 1]
+  if (before === ' ' || before === '\t') {
+    return trimmed.slice(0, end).replace(/[ \t]+$/, '')
+  }
+  return trimmed
+}
+
+/** Normalizes raw inline Markdown heading text into clean display text. */
+export function stripInlineMarkdown(raw: string): string {
+  const segments = splitCodeSpans(raw)
+  const codeSpans: string[] = []
+  const placeholderPrefix = '\uE000KTOC'
+  const placeholderSuffix = '\uE001'
+  const masked = segments
+    .map((segment) => {
+      if (!segment.code) return segment.text
+      const index = codeSpans.length
+      codeSpans.push(segment.text)
+      return `${placeholderPrefix}${index}${placeholderSuffix}`
+    })
+    .join('')
+
+  const stripped = stripPlainSegment(masked)
+  const restored =
+    codeSpans.length === 0
+      ? stripped
+      : stripped.replace(/\uE000KTOC(\d+)\uE001/g, (_match, idx) => codeSpans[Number(idx)] ?? '')
+  return restored.replace(/\s+/g, ' ').trim()
+}
+
+/** Extracts cleaned display text from an ATX or Setext heading block slice. */
+export function extractHeadingBlockText(source: string, kind: string): string {
+  if (kind.startsWith('Setext')) {
+    const lines = source.split(/\r?\n/)
+    // Drop the trailing Setext underline (`===` or `---`).
+    const body = lines
+      .slice(0, Math.max(1, lines.length - 1))
+      .map((line) => line.trim())
+      .join(' ')
+    return stripInlineMarkdown(body)
+  }
+  const withoutOpen = source.replace(/\r$/, '').replace(/^[ \t]*#{1,6}(?:[ \t]+|$)/, '')
+  return stripInlineMarkdown(stripAtxClosingHashes(withoutOpen))
+}
+
+/** Normalizes a heading label into a URL- and Unicode-safe base anchor slug. */
+export function slugifyMarkdownHeading(text: string): string {
+  return headingSlug(text)
+}
+
+/**
+ * Allocates a collision-free unique anchor id for `base`, disambiguating duplicates as
+ * `base`, `base-1`, `base-2`, and skipping any id already claimed by an explicit heading.
+ */
+export function allocateUniqueHeadingId(
+  base: string,
+  usedIds: Set<string>,
+  counts: Map<string, number>,
+): string {
+  if (!usedIds.has(base)) {
+    usedIds.add(base)
+    if (!counts.has(base)) counts.set(base, 1)
+    return base
+  }
+  let suffix = counts.get(base) ?? 1
+  let candidate = `${base}-${suffix}`
+  while (usedIds.has(candidate)) {
+    suffix += 1
+    candidate = `${base}-${suffix}`
+  }
+  usedIds.add(candidate)
+  counts.set(base, suffix + 1)
+  return candidate
+}
+
+/**
+ * Extracts all top-level H1-H6 headings from Markdown text in document order.
+ * Uses the CommonMark + GFM block grammar so `#` comments inside fenced code blocks,
+ * indented code blocks, HTML comments, and blockquotes are automatically ignored.
+ */
+export function extractMarkdownHeadings(markdown: string): MarkdownHeading[] {
+  if (!markdown) return []
+  const lineStarts = buildLineStarts(markdown)
+  const blocks = markdownBlocks(markdown)
+  const headings: MarkdownHeading[] = []
+  const usedIds = new Set<string>()
+  const counts = new Map<string, number>()
+
+  for (const block of blocks) {
+    const match = HEADING_KIND_RE.exec(block.kind)
+    if (!match) continue
+    const level = Number(match[1]) as MarkdownHeadingLevel
+    const text = extractHeadingBlockText(markdown.slice(block.from, block.to), block.kind)
+    if (!text) continue
+    const id = allocateUniqueHeadingId(slugifyMarkdownHeading(text), usedIds, counts)
+    headings.push({
+      id,
+      level,
+      text,
+      line: lineNumberAtOffset(lineStarts, block.from),
+      from: block.from,
+      index: headings.length,
+    })
+  }
+
+  return headings
+}
+
+/** Returns whether `markdown` has enough headings to display the Table of Contents entry. */
+export function hasMarkdownToc(markdown: string): boolean {
+  return extractMarkdownHeadings(markdown).length >= MIN_TOC_HEADINGS
+}
+
+/**
+ * Builds a nested H1-H6 outline tree from a flat heading list in document order.
+ * Handles skipped levels (e.g. H1 -> H4 -> H2) by attaching each heading under the nearest
+ * preceding heading of strictly smaller level.
+ */
+export function buildMarkdownTocTree<T extends { id: string; level: number }>(
+  headings: readonly T[],
+): MarkdownTocNode<T>[] {
+  const roots: MarkdownTocNode<T>[] = []
+  const stack: MarkdownTocNode<T>[] = []
+
+  for (const heading of headings) {
+    const node: MarkdownTocNode<T> = { item: heading, children: [] }
+    while (stack.length > 0 && stack[stack.length - 1]!.item.level >= heading.level) {
+      stack.pop()
+    }
+    const parent = stack[stack.length - 1]
+    if (parent) {
+      parent.children.push(node)
+    } else {
+      roots.push(node)
+    }
+    stack.push(node)
+  }
+
+  return roots
+}
+
+/**
+ * Resolves the currently active heading id for a scroll viewport.
+ * Highlights the last heading above the reading line, handles bottom-of-document trailing
+ * sections, and honors a clicked heading while the viewport remains near its landing scrollTop.
+ */
+export function findActiveHeadingId(
+  positions: readonly HeadingScrollPosition[],
+  options: ActiveHeadingOptions,
+): string | null {
+  if (positions.length === 0) return null
+
+  const { scrollTop, viewportHeight, scrollHeight, activationOffset = 48, picked = null } = options
+  const safeTop = Number.isFinite(scrollTop) ? Math.max(0, scrollTop) : 0
+  const safeHeight = Number.isFinite(viewportHeight) ? Math.max(0, viewportHeight) : 0
+  const safeScrollHeight = Number.isFinite(scrollHeight) ? Math.max(0, scrollHeight) : 0
+
+  if (
+    picked &&
+    Math.abs(safeTop - picked.targetTop) <= 4 &&
+    positions.some((item) => item.id === picked.id)
+  ) {
+    return picked.id
+  }
+
+  if (safeTop <= 1) {
+    return positions[0]!.id
+  }
+
+  const atEnd =
+    safeHeight > 0 && safeScrollHeight > safeHeight && safeTop + safeHeight >= safeScrollHeight - 4
+  const readingLine = atEnd ? safeTop + safeHeight * 0.8 : safeTop + activationOffset
+
+  let activeId = positions[0]!.id
+  for (const item of positions) {
+    if (item.top <= readingLine) {
+      activeId = item.id
+    }
+  }
+  return activeId
+}

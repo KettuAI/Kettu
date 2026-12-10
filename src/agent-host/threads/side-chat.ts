@@ -165,12 +165,20 @@ function entryOf(value: unknown): SideChatEntry | null {
   const steers = Array.isArray(value.steers)
     ? value.steers.flatMap((steer) => steerOf(steer) ?? [])
     : []
+  const model =
+    typeof value.model === 'string' && value.model.trim() !== '' ? value.model : undefined
+  const effort =
+    typeof value.effort === 'string' && value.effort.trim() !== '' ? value.effort : undefined
+  const fast = typeof value.fast === 'boolean' ? value.fast : undefined
   return {
     id,
     question,
     quote,
     ...(images.length > 0 ? { images } : {}),
     agentId: agentId as AgentId,
+    ...(model !== undefined ? { model } : {}),
+    ...(effort !== undefined ? { effort } : {}),
+    ...(fast !== undefined ? { fast } : {}),
     route: route as SideChatEntry['route'],
     // An answer cut off by a restart never comes; it is kept as stopped.
     status: status === 'answering' ? 'stopped' : (status as SideChatEntry['status']),

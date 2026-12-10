@@ -21,14 +21,32 @@ import { PaneBody } from '@renderer/features/shell/panel-button'
 import { hostAt, type HostRequest } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { usePluginSurfaces, type PluginSurface } from '@renderer/stores/plugin-surfaces'
-import { panelSession, shownDoc, useViewStore, type SessionView } from '@renderer/stores/view'
+import {
+  isNewSessionPanel,
+  newSessionPanelHost,
+  panelSession,
+  shownDoc,
+  useViewStore,
+  type SessionView,
+} from '@renderer/stores/view'
 import { languageText, surfaceTitle } from './plugin-text'
 import { PluginTile } from './plugin-tile'
 import { PluginView } from './plugin-view'
 
-export default function PluginPane({ panel, projectPath }: { panel: string; projectPath: string }) {
+export default function PluginPane({
+  panel,
+  projectPath,
+}: {
+  panel: string
+  projectPath: string | null
+}) {
   const tab = useViewStore((s) => shownDoc(s, panel))
-  const hostId = hostOfPath(projectPath)
+  const hostId =
+    projectPath !== null
+      ? hostOfPath(projectPath)
+      : isNewSessionPanel(panel)
+        ? newSessionPanelHost(panel)
+        : null
   const request = useMemo<HostRequest>(
     () => (method, params) => hostAt(hostId, method, params),
     [hostId],
@@ -38,9 +56,8 @@ export default function PluginPane({ panel, projectPath }: { panel: string; proj
   const surface = surfaces.plugins.find((plugin) => plugin.pluginId === tab.pluginId)
   // The plugin's page, whose Back returns to this session once it has one.
   const sessionId = panelSession(panel)
-  const from: SessionView | undefined = sessionId
-    ? { kind: 'session', sessionId, projectPath }
-    : undefined
+  const from: SessionView | undefined =
+    sessionId && projectPath !== null ? { kind: 'session', sessionId, projectPath } : undefined
   const settings = <PluginSettingsButton pluginId={tab.pluginId} hostId={hostId} from={from} />
   if (surface && surface.missing.length > 0) {
     return (

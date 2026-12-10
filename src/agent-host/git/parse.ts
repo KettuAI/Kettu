@@ -1,10 +1,12 @@
-// Pure parsers for the machine-readable output of git and the text of gh.
+// Pure parsers for the machine-readable output of git, gh, and glab.
 
 import type {
   BranchGraphRef,
   BranchGraphRefKind,
   ChangedFile,
   ChangeStatus,
+  GitLabRepository,
+  GitRemoteHost,
   PushTarget,
 } from '@shared/git'
 import { LocalizedError } from '../localized-error'
@@ -192,6 +194,7 @@ function lastValue(entries: readonly [string, string][], key: string): string | 
 export function resolvePushTarget(
   entries: readonly [string, string][],
   branch: string,
+  gitlabOptions?: ParseGitlabRemoteOptions,
 ): PushTarget {
   const urls = remoteUrls(entries)
   const upstreamRemote = lastValue(entries, `branch.${branch}.remote`)
@@ -209,6 +212,7 @@ export function resolvePushTarget(
     kind: 'remote',
     remote,
     github: parseGithubRemote(url),
+    gitlab: parseGitlabRemote(url, gitlabOptions),
     branch: name,
     setUpstream,
   })
@@ -252,6 +256,277 @@ export function parseGithubRemote(url: string): GithubRepo | null {
   return match ? { owner: match[1]!, repo: match[2]! } : null
 }
 
+/** A known GitLab host entry from `GITLAB_HOST`, `GITLAB_URI`, or `glab` config. */
+export interface KnownGitlabHost {
+  /** Normalized lowercase hostname without scheme or port (e.g. "git.corp.internal"). */
+  host: string
+  /** Optional lowercase `host:port` key when a custom web port was configured. */
+  hostPort?: string
+  /** Optional web origin override for SSH remotes (e.g. "http://git.corp.internal:8080"). */
+  webOrigin?: string
+  /** Optional `GITLAB_HOST` value override for SSH remotes. */
+  glabHost?: string
+}
+
+export interface ParseGitlabRemoteOptions {
+  /** Additional hostnames known to be GitLab instances (custom domains without "gitlab"). */
+  knownHosts?: Iterable<string | KnownGitlabHost>
+}
+
+const EXCLUDED_NON_GITLAB_EXACT_HOSTS = new Set([
+  'github.com',
+  'bitbucket.org',
+  'dev.azure.com',
+  'ssh.dev.azure.com',
+  'gitee.com',
+  'codeberg.org',
+  'sr.ht',
+  'sourceforge.net',
+  'source.developers.google.com',
+  'launchpad.net',
+  'git.launchpad.net',
+])
+
+const EXCLUDED_NON_GITLAB_SUFFIXES = [
+  '.github.com',
+  '.bitbucket.org',
+  '.visualstudio.com',
+  '.gitee.com',
+  '.sr.ht',
+  '.sourceforge.net',
+  '.sf.net',
+  '.amazonaws.com',
+]
+
+const GITLAB_HOST_LABEL_RE = /(?:^|[.-])gitlab(?:[.-]|$)/i
+const GITLAB_SEGMENT_RE = /^[A-Za-z0-9_][A-Za-z0-9_.+-]*$/
+const VALID_HOSTNAME_RE =
+  /^(?:\[[0-9a-f:.]+\]|[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*)$/i
+// eslint-disable-next-line no-control-regex
+const CONTROL_OR_SPACE_RE = /[\x00-\x20\x7f]/
+const MAX_GITLAB_PATH_SEGMENTS = 21
+
+function isExcludedNonGitlabHost(host: string): boolean {
+  const lower = host.toLowerCase()
+  if (EXCLUDED_NON_GITLAB_EXACT_HOSTS.has(lower)) return true
+  return EXCLUDED_NON_GITLAB_SUFFIXES.some((suffix) => lower.endsWith(suffix))
+}
+
+function isDefaultGitlabHost(host: string): boolean {
+  return GITLAB_HOST_LABEL_RE.test(host)
+}
+
+function isValidPort(port: string): boolean {
+  if (!/^\d+$/.test(port)) return false
+  const n = Number(port)
+  return Number.isInteger(n) && n >= 1 && n <= 65535
+}
+
+function canonicalGitlabHost(host: string): string {
+  const lower = host.toLowerCase()
+  if (lower === 'www.gitlab.com' || lower === 'altssh.gitlab.com') return 'gitlab.com'
+  return lower
+}
+
+/**
+ * Parses a host specification from `GITLAB_HOST`, `GITLAB_URI`, or `glab` config
+ * (e.g. `git.corp.internal`, `git.corp.internal:8443`, `http://git.corp.internal:8080`).
+ */
+export function parseKnownGitlabHost(raw: string): KnownGitlabHost | null {
+  const trimmed = raw.trim()
+  if (!trimmed || CONTROL_OR_SPACE_RE.test(trimmed)) return null
+  const hasScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)
+  if (hasScheme && !/^https?:\/\//i.test(trimmed)) return null
+  const parsed = URL.parse(hasScheme ? trimmed : `https://${trimmed}`)
+  if (!parsed || !parsed.hostname) return null
+  if (parsed.port !== '' && !isValidPort(parsed.port)) return null
+  const host = canonicalGitlabHost(parsed.hostname)
+  if (!VALID_HOSTNAME_RE.test(host) || host.length <= 1 || isExcludedNonGitlabHost(host)) {
+    return null
+  }
+  const scheme = hasScheme && parsed.protocol === 'http:' ? 'http' : 'https'
+  const port = parsed.port
+  const hostPort = port ? `${host}:${port}` : undefined
+  const webOrigin = `${scheme}://${hostPort ?? host}`
+  const glabHost = scheme === 'https' && !port ? host : webOrigin
+  return {
+    host,
+    ...(hostPort ? { hostPort } : {}),
+    ...(hasScheme || port ? { webOrigin, glabHost } : {}),
+  }
+}
+
+function indexKnownGitlabHosts(knownHosts: Iterable<string | KnownGitlabHost> | undefined): {
+  byHost: Map<string, KnownGitlabHost>
+  byHostPort: Map<string, KnownGitlabHost>
+} {
+  const byHost = new Map<string, KnownGitlabHost>()
+  const byHostPort = new Map<string, KnownGitlabHost>()
+  if (!knownHosts) return { byHost, byHostPort }
+  for (const item of knownHosts) {
+    const parsed = typeof item === 'string' ? parseKnownGitlabHost(item) : item
+    if (!parsed) continue
+    const host = canonicalGitlabHost(parsed.host)
+    if (!host || isExcludedNonGitlabHost(host)) continue
+    const normalized: KnownGitlabHost = { ...parsed, host }
+    if (!byHost.has(host)) byHost.set(host, normalized)
+    if (normalized.hostPort) {
+      const key = normalized.hostPort.toLowerCase()
+      if (!byHostPort.has(key)) byHostPort.set(key, normalized)
+    }
+  }
+  return { byHost, byHostPort }
+}
+
+function parseGitlabPath(
+  rawPath: string,
+): { namespace: string; repo: string; projectPath: string } | null {
+  if (!rawPath || rawPath.includes('?') || rawPath.includes('#')) return null
+  const stripped = rawPath.replace(/^\//, '').replace(/\/$/, '')
+  if (!stripped) return null
+  const segments = stripped.split('/')
+  if (segments.length < 2 || segments.length > MAX_GITLAB_PATH_SEGMENTS) return null
+
+  const normalized: string[] = []
+  for (let i = 0; i < segments.length; i++) {
+    const isLast = i === segments.length - 1
+    let segment = segments[i]!
+    if (isLast) segment = segment.replace(/\.git$/i, '')
+    if (
+      !segment ||
+      segment === '.' ||
+      segment === '..' ||
+      segment === '-' ||
+      segment.endsWith('.') ||
+      (!isLast && /\.git$/i.test(segment)) ||
+      !GITLAB_SEGMENT_RE.test(segment)
+    ) {
+      return null
+    }
+    normalized.push(segment)
+  }
+
+  const repo = normalized[normalized.length - 1]!
+  const namespace = normalized.slice(0, -1).join('/')
+  return { namespace, repo, projectPath: `${namespace}/${repo}` }
+}
+
+/**
+ * Parses a gitlab.com or self-hosted GitLab HTTPS, HTTP, or SSH remote URL, including custom
+ * ports and multi-level nested subgroup paths (`org/sub1/sub2/repo`). Custom domains without
+ * "gitlab" in the hostname are matched against `options.knownHosts`.
+ */
+export function parseGitlabRemote(
+  url: string,
+  options?: ParseGitlabRemoteOptions,
+): GitLabRepository | null {
+  const trimmed = url.trim()
+  if (!trimmed || CONTROL_OR_SPACE_RE.test(trimmed)) return null
+
+  let rawHost: string
+  let rawPath: string
+  let isSsh: boolean
+  let schemeForWeb: 'http' | 'https' = 'https'
+  let webPort = ''
+
+  const schemeMatch = /^([a-z][a-z0-9+.-]*):\/\//i.exec(trimmed)
+  if (schemeMatch) {
+    const scheme = schemeMatch[1]!.toLowerCase()
+    if (scheme !== 'http' && scheme !== 'https' && scheme !== 'ssh') return null
+    const rest = trimmed.slice(schemeMatch[0].length)
+    const pathStart = rest.search(/[/?#]/)
+    if (pathStart < 0 || rest[pathStart] !== '/') return null
+    const authority = rest.slice(0, pathStart)
+    const rawAuthorityPath = rest.slice(pathStart)
+    // Reject dot-segments, empty segments, and trailing empty ports before URL normalization.
+    if (
+      /:\s*$/.test(authority) ||
+      rawAuthorityPath.includes('//') ||
+      /(?:^|\/)\.\.?(?:\/|$)/.test(rawAuthorityPath)
+    ) {
+      return null
+    }
+    const parsed = URL.parse(trimmed)
+    if (!parsed || !parsed.hostname || parsed.search !== '' || parsed.hash !== '') return null
+    if (parsed.port !== '' && !isValidPort(parsed.port)) return null
+    rawHost = parsed.hostname.toLowerCase()
+    if (!VALID_HOSTNAME_RE.test(rawHost) || rawHost.length <= 1) return null
+    isSsh = scheme === 'ssh'
+    schemeForWeb = scheme === 'http' ? 'http' : 'https'
+    webPort = isSsh ? '' : parsed.port
+    rawPath = parsed.pathname
+  } else {
+    // Reject local/Windows paths and scp-like forms with backslashes or leading slashes.
+    if (/^[A-Za-z]:[\\/]/.test(trimmed) || trimmed.includes('\\') || /^[/.:]/.test(trimmed)) {
+      return null
+    }
+    const scp = /^(?:([^@/:]+)@)?(\[[^\]]+\]|[^@/:]+):(.+)$/.exec(trimmed)
+    if (!scp) return null
+    rawHost = scp[2]!.toLowerCase()
+    if (!VALID_HOSTNAME_RE.test(rawHost) || rawHost.length <= 1) return null
+    rawPath = scp[3]!
+    if (rawPath.includes('//') || /(?:^|\/)\.\.?(?:\/|$)/.test(rawPath)) return null
+    isSsh = true
+  }
+
+  const host = canonicalGitlabHost(rawHost)
+  if (isExcludedNonGitlabHost(host)) return null
+
+  const { byHost, byHostPort } = indexKnownGitlabHosts(options?.knownHosts)
+  const matchedKnown =
+    (webPort ? byHostPort.get(`${host}:${webPort}`) : undefined) ?? byHost.get(host)
+  if (!isDefaultGitlabHost(host) && !matchedKnown) return null
+
+  const path = parseGitlabPath(rawPath)
+  if (!path) return null
+
+  let webOrigin: string
+  let glabHost: string
+  if (!isSsh) {
+    const hostWithPort = webPort ? `${host}:${webPort}` : host
+    webOrigin = `${schemeForWeb}://${hostWithPort}`
+    glabHost = schemeForWeb === 'https' && !webPort ? host : webOrigin
+  } else {
+    webOrigin = matchedKnown?.webOrigin ?? `https://${host}`
+    glabHost = matchedKnown?.glabHost ?? host
+  }
+
+  return {
+    host,
+    webOrigin,
+    glabHost,
+    namespace: path.namespace,
+    repo: path.repo,
+    projectPath: path.projectPath,
+  }
+}
+
+/** Parses a Git remote URL into a normalized GitHub or GitLab hosting-provider descriptor. */
+export function parseGitRemote(
+  url: string,
+  options?: ParseGitlabRemoteOptions,
+): GitRemoteHost | null {
+  const github = parseGithubRemote(url)
+  if (github) {
+    return {
+      provider: 'github',
+      host: 'github.com',
+      owner: github.owner,
+      repo: github.repo,
+      webUrl: `https://github.com/${github.owner}/${github.repo}`,
+    }
+  }
+  const gitlab = parseGitlabRemote(url, options)
+  if (gitlab) {
+    return {
+      provider: 'gitlab',
+      ...gitlab,
+      webUrl: `${gitlab.webOrigin}/${gitlab.projectPath}`,
+    }
+  }
+  return null
+}
+
 /** `git version 2.51.2`, `git version 2.39.5 (Apple Git-154)`, `git version 2.43.0.windows.1`. */
 export function parseGitVersion(output: string): string | null {
   return /git version (\S+)/.exec(output)?.[1] ?? null
@@ -260,6 +535,11 @@ export function parseGitVersion(output: string): string | null {
 /** `gh version 2.98.0 (2026-08-20)`. */
 export function parseGhVersion(output: string): string | null {
   return /gh version (\S+)/.exec(output)?.[1] ?? null
+}
+
+/** `glab 1.53.0 (2025-02-12)` or `glab version 1.48.0 (2024-10-01)`. */
+export function parseGlabVersion(output: string): string | null {
+  return /\bglab(?:\s+version)?\s+v?(\d+\.\d+\.\d+\S*)/i.exec(output)?.[1] ?? null
 }
 
 /**

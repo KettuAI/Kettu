@@ -8,11 +8,13 @@ import { sessionFolder } from '@renderer/lib/session-folder'
 import { allowsTerminal } from '@renderer/stores/hosts'
 import { useBoardStore } from '@renderer/stores/board'
 import { useOverlayStore } from '@renderer/stores/overlays'
-import { activeProjects, useProjectsStore } from '@renderer/stores/projects'
+import { useProjectsStore } from '@renderer/stores/projects'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
 import {
   closeSidePanel,
+  isNewSessionPanel,
+  newSessionPanelHost,
   paneProjectPath,
   panelOf,
   sessionsShown,
@@ -43,7 +45,7 @@ export interface ActiveSidePanelInput {
 
 export interface ActiveSidePanel {
   panel: string
-  projectPath: string
+  projectPath: string | null
   open: boolean
 }
 
@@ -65,25 +67,23 @@ export function resolveActiveSidePanel(input: ActiveSidePanelInput): ActiveSideP
     panel = panelOf(focused, input.projectPath, input.projects)
     const summary = focused.kind === 'session' ? input.sessions[focused.sessionId] : undefined
     const focusedFolder = summary ? sessionFolder(summary) : null
-    resolvedPath =
-      focusedFolder ||
-      paneProjectPath(focused, input.projectPath, input.projects) ||
-      input.projectPath ||
-      activeProjects(input.projects)[0]?.path ||
-      null
+    resolvedPath = focusedFolder || paneProjectPath(focused, input.projectPath, input.projects)
   }
 
-  if (!panel || !resolvedPath) return null
+  if (!panel) return null
 
   const shown = input.sidePane[panel]
-  const remote = hostOfPath(resolvedPath) !== null
+  const remote =
+    resolvedPath !== null
+      ? hostOfPath(resolvedPath) !== null
+      : isNewSessionPanel(panel) && newSessionPanelHost(panel) !== null
   const visiblePane = !shown
     ? undefined
     : !remote
       ? shown
       : shown === 'devices' || shown === 'computer'
         ? undefined
-        : shown === 'terminal' && !input.terminalAllowed(resolvedPath)
+        : shown === 'terminal' && (!resolvedPath || !input.terminalAllowed(resolvedPath))
           ? undefined
           : shown
 

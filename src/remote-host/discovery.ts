@@ -128,11 +128,17 @@ export class DiscoveryRequests {
 
   /**
    * The owner's answer, from the host itself or from the paired device `by` names; a no ends the
-   * request. False when another answer counted already, or the request is over.
+   * request. False when another answer counted already, or the request is over. The same approver
+   * may update the pending name while still waiting for the device's confirmation.
    */
   answer(requestId: number, add: boolean, name: string, by: string | null = null): boolean {
     const request = this.request
-    if (!request || request.requestId !== requestId || !request.timer || request.owner) return false
+    if (!request || request.requestId !== requestId || !request.timer) return false
+    if (request.owner) {
+      if (!add || request.owner.by !== by) return false
+      request.owner = { name, by }
+      return true
+    }
     if (!add) {
       this.end(request, 'rejected', by)
       return true

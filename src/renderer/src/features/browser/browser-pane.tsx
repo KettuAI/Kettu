@@ -70,7 +70,7 @@ import { useSessionsStore } from '@renderer/stores/sessions'
 import { useBrowserStore } from '@renderer/stores/browser'
 import { useOpenOverlays, useOverlayStore } from '@renderer/stores/overlays'
 import { useSettingsStore } from '@renderer/stores/settings'
-import { newSessionPanelPath, panelBrowserSession, panelSession } from '@renderer/stores/view'
+import { newSessionPanelHost, panelBrowserSession, panelSession } from '@renderer/stores/view'
 import { AddressField } from './address-field'
 import { BrowserDevToolsDock } from './browser-devtools-dock'
 import { BrowserFindBar } from './browser-find-bar'
@@ -92,7 +92,7 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
   const { t } = useTranslation(['browser', 'common'])
   const persistedSessionId = panelSession(panel)
   const sessionId = panelBrowserSession(panel)
-  const draftProjectPath = persistedSessionId === null ? newSessionPanelPath(panel) : null
+  const draftHostId = persistedSessionId === null ? newSessionPanelHost(panel) : null
   const state = useBrowserStore((s) => (sessionId ? s.bySession[sessionId] : undefined))
   const externalState = useBrowserStore((s) =>
     sessionId ? s.externalBySession[sessionId] : undefined,
@@ -106,11 +106,7 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
     isBotWorkSession(persistedSessionId ? s.byId[persistedSessionId] : undefined),
   )
   const hostId = useSessionsStore((s) =>
-    persistedSessionId
-      ? hostOfPath(s.byId[persistedSessionId]?.projectPath ?? '')
-      : draftProjectPath
-        ? hostOfPath(draftProjectPath)
-        : null,
+    persistedSessionId ? hostOfPath(s.byId[persistedSessionId]?.projectPath ?? '') : draftHostId,
   )
   const agent = useControlAgent(agentId, hostId)
   const overlays = useOpenOverlays()

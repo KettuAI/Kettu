@@ -9,6 +9,7 @@ import {
   Search01Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { pullRequestNumberPrefix } from '@shared/git'
 import { emitAppEvent } from '@renderer/app/events'
 import { Button } from '@renderer/components/ui/button'
 import { Skeleton } from '@renderer/components/ui/skeleton'
@@ -27,6 +28,7 @@ import {
   cancelProjectDeepScan,
   deepScanProjectRepositories,
   ghStateOf,
+  glabStateOf,
   loadProjectRepositories,
   refreshGitProject,
   rescanProjectRepositories,
@@ -63,6 +65,7 @@ import { Note } from './pane-ui'
 import { PaneTools, PaneTop, SyncStrip, type PaneTopRepoContext } from './pane-top'
 import { PullRequestPage } from './pr-page'
 import { formatDeepScanProgress, notifyDeepScanResult } from './repo-discovery'
+import { StashSection } from './stash-section'
 
 /**
  * The side panel's Git pane: the repository & branch switcher, where the branch stands against its
@@ -259,7 +262,10 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
 
   const status = activeRepoRoot ? statusMap[activeRepoRoot] : undefined
   const pr = useGitStore((s) => (activeRepoRoot ? (s.currentPr[activeRepoRoot] ?? null) : null))
-  const gh = useGitStore((s) => ghStateOf(s, hostOfPath(activeRepoRoot ?? projectPath)))
+  const hostId = hostOfPath(activeRepoRoot ?? projectPath)
+  const gh = useGitStore((s) => ghStateOf(s, hostId))
+  const glab = useGitStore((s) => glabStateOf(s, hostId, status?.remote?.gitlab))
+  const isGitLab = !status?.remote?.github && !!status?.remote?.gitlab
   const tab = useGitStore((s) => s.paneTab[panel] ?? 'changes')
   const textarea = useRef<HTMLTextAreaElement>(null)
   const [rescanning, setRescanning] = useState(false)
@@ -267,6 +273,7 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
   const [cancellingDeepScan, setCancellingDeepScan] = useState(false)
   const [pickingFolder, setPickingFolder] = useState(false)
   const [browsingRemote, setBrowsingRemote] = useState(false)
+  const [stashTrigger, setStashTrigger] = useState(0)
   const deepScanProgress = useGitStore((s) => (ownerPath ? (s.deepScan[ownerPath] ?? null) : null))
   const isDeepScanning = deepScanPending || deepScanProgress !== null
   const ownerRemoteHostId = ownerPath ? hostOfPath(ownerPath) : null
@@ -487,10 +494,11 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
                   {t('pane.tab.commits')}
                 </TabsTrigger>
                 <TabsTrigger value="pr" className="flex-none">
-                  {t('pane.tab.pr')}
+                  {t(isGitLab ? 'pane.tab.mr' : 'pane.tab.pr')}
                   {pr && (
                     <span className={cn(PILL, 'h-4 px-1.25 tabular', BADGE[pr.state])}>
-                      #{pr.number}
+                      {pullRequestNumberPrefix(pr)}
+                      {pr.number}
                     </span>
                   )}
                 </TabsTrigger>
@@ -513,6 +521,7 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
                   status={status}
                   changes={changes}
                   textarea={textarea}
+                  onRequestStash={() => setStashTrigger((n) => n + 1)}
                 />
               </TabsContent>
               <TabsContent value="commits" className={PAGE}>
@@ -523,10 +532,14 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
                   status={status}
                   pr={pr}
                   gh={gh}
+                  glab={glab}
                   panel={panel}
                   onHandOff={handOff}
                 />
               </TabsContent>
+              {tab === 'changes' && (
+                <StashSection key={status.projectPath} status={status} saveTrigger={stashTrigger} />
+              )}
               {tab === 'changes' && tickable > 0 && (
                 <CommitBox
                   status={status}

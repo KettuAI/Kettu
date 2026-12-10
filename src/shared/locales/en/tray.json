@@ -226,6 +226,26 @@
     "unlimited": "Unlimited",
     "scoped": "{{window}} · {{scope}}"
   },
+  "windowCompact": {
+    "five_hour": "5h",
+    "seven_day": "7d",
+    "daily": "1d",
+    "monthly": "30d",
+    "annual": "1y",
+    "minutes": "{{count}}m",
+    "hours": "{{count}}h",
+    "days": "{{count}}d",
+    "overage": "Extra",
+    "auto": "Auto",
+    "other_models": "Other",
+    "on_demand": "On-demand",
+    "budget": "Budget",
+    "tool_calls": "Tools",
+    "tokens": "Tokens",
+    "usage": "Usage",
+    "unlimited": "Unlimited",
+    "scoped": "{{window}}·{{scope}}"
+  },
   "duration": {
     "minutes": "{{m}} m",
     "hours": "{{h}} h {{m}} m"

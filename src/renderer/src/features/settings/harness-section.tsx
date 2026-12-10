@@ -15,6 +15,7 @@ import { useShallow } from 'zustand/react/shallow'
 import type { AgentStatus, AgentTask, ProgramMethod, VersionMoveReason } from '@shared/agent-host'
 import { updateOffer } from '@shared/agent-update-offer'
 import { fleetHarnessKey } from '@shared/fleet-harness-updates'
+import { isHarnessInstalled } from '@shared/harness-install-state'
 import type { HarnessId } from '@shared/thread'
 import { AgentTile } from '@renderer/components/agents/agent-mark'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -38,7 +39,6 @@ import { Checkbox } from '@renderer/components/ui/checkbox'
 import { toast } from '@renderer/components/ui/toast'
 import {
   cliOutdated,
-  listedInstalled,
   programUnchecked,
   readiness,
   showsCurrent,
@@ -502,7 +502,7 @@ function HarnessPageBody({ status }: { status: AgentStatus }) {
   const [act, busy, error] = useAction()
   const r = readiness(status)
   const problem = harnessProblem(status)
-  const installed = listedInstalled(status) || programHere(status)
+  const installed = isHarnessInstalled(status)
   const kind = installKind(status)
   // Installing fixes a missing harness, and the version notices a program too old.
   const ownNotice =
@@ -607,7 +607,7 @@ function HarnessPageBody({ status }: { status: AgentStatus }) {
             </CollapsibleContent>
           </Collapsible>
         )}
-        {installed && !status.uninstalled && <UninstallGroup status={status} />}
+        {installed && <UninstallGroup status={status} />}
       </div>
     </div>
   )
@@ -1330,7 +1330,12 @@ function ProgramGroup({ status }: { status: AgentStatus }) {
   const note = installed?.variable
     ? t('agents.setBy', { env: installed.variable })
     : problem?.kind === 'unsupported'
-      ? t('agents.cli.unsupported', { command })
+      ? t(
+          problem.reason === 'windows-shim'
+            ? 'agents.cli.unsupportedWindowsShim'
+            : 'agents.cli.unsupported',
+          { command },
+        )
       : problem?.kind === 'failed'
         ? problem.reason
         : kettuCopy && unused

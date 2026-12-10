@@ -975,7 +975,8 @@
     }
   },
   "outline": {
-    "title": "大纲",
+    "title": "目录",
+    "short": "目录",
     "count_other": "{{count}} 个标题",
     "sectionOf_other": "{{at}} / {{count}} 节",
     "search": "查找标题",
@@ -1177,6 +1178,14 @@
       "all": {
         "title": "还没有产物",
         "body": "智能体在你的电脑上做的东西会列在这里。"
+      },
+      "noSession": {
+        "title": "会话尚未开始",
+        "body": "发出第一条消息后，本会话生成的产物会列在这里；现在也可以切换查看其他范围。"
+      },
+      "noProject": {
+        "title": "尚未选择项目",
+        "body": "在新建会话页选择一个项目后，可浏览该项目的产物。"
       }
     },
     "showProject": "显示本项目的 {{count}} 个",

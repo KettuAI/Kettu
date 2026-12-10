@@ -19,6 +19,7 @@ import {
   Heading03Icon,
   InformationCircleIcon,
   LeftToRightListBulletIcon,
+  LeftToRightListDashIcon,
   LeftToRightListNumberIcon,
   Link01Icon,
   MinusSignIcon,
@@ -26,7 +27,6 @@ import {
   PlusSignIcon,
   QuoteDownIcon,
   Redo02Icon,
-  SidebarLeftIcon,
   SourceCodeIcon,
   TableIcon,
   TextBoldIcon,
@@ -42,7 +42,8 @@ import { useTranslation } from 'react-i18next'
 import { findParagraph, paragraphPlace } from '@shared/artifact-changes'
 import type { CommentAnchor, CommentThread } from '@shared/artifact-comments'
 import { DOCUMENT_ENTRY } from '@shared/artifact-document-anchors'
-import { ARTIFACT_ENTRY } from '@shared/artifact-files'
+import { isImagePath } from '@shared/artifact-document'
+import { ARTIFACT_ENTRY, artifactFileType } from '@shared/artifact-files'
 import type { ArtifactPlace } from '@shared/artifact-links'
 import {
   DOC_TRACKED,
@@ -52,14 +53,18 @@ import {
   type DocReport,
   type DocState,
   type DocWriting,
-  outlineHeadings,
 } from '@shared/artifact-runtime/document-sheet'
+import { MIN_TOC_HEADINGS, findActiveHeadingId } from '@shared/markdown-toc'
 import { RUNTIME_VERSION, snippet } from '@shared/artifact-runtime/page-messages'
 import { Dropdown, Icon, type MenuItem } from '@renderer/components/affect/app-shell'
+import { MarkdownTocTrigger } from '@renderer/components/markdown-toc'
+import { openPicture } from '@renderer/features/session/markdown/open-picture'
 import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { useDark } from '@renderer/hooks/use-dark'
+import { host } from '@renderer/lib/host'
 import { formatShortcut } from '@renderer/lib/platform'
 import { DOC_SIZES, setDocSize, useDocSize } from '@renderer/stores/artifact-doc-size'
+import { closeViewer, openViewer, useViewerStore } from '@renderer/stores/viewer'
 import { ArtifactIframe } from './artifact-iframe'
 import { useFollowScroll, type AgentFollow } from './agent-follow-model'
 import {
@@ -136,6 +141,14 @@ interface Draft {
 }
 
 type Selection = Extract<DocReport, { t: 'select' }> & { at: number }
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = ''
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
+  }
+  return btoa(binary)
+}
 
 /**
  * A document artifact on paper that fills the viewer: the document's own editor in a frame as tall
@@ -256,11 +269,21 @@ export function DocumentSheet({
 
   // What the viewer reported last.
   const [layout, setLayout] = useState<Extract<DocReport, { t: 'layout' }> | null>(null)
-  const [view, setView] = useState({ top: 0, height: 0, end: false })
+  const [view, setView] = useState({ top: 0, height: 0, scrollHeight: 0 })
   const [embedded, setEmbedded] = useState(false)
   const [draft, setDraft] = useState<Draft | null>(null)
   const [openThread, setOpenThread] = useState<string | null>(null)
   const [selection, setSelection] = useState<Selection | null>(null)
+  const selectionRef = useRef<Selection | null>(null)
+  useEffect(() => {
+    selectionRef.current = selection
+  }, [selection])
+  const pictureReq = useRef(0)
+  useEffect(() => {
+    return () => {
+      pictureReq.current += 1
+    }
+  }, [])
   const [format, setFormat] = useState<Format | null>(null)
   const [save, setSave] = useState<Save | null>(null)
   useUnsaved(id, !!save && ['failed', 'conflict', 'refused'].includes(save.state))
@@ -286,6 +309,9 @@ export function DocumentSheet({
     (what: DocAsk) => link.post({ v: RUNTIME_VERSION, kind: 'select-doc-do', do: what }),
     [link],
   )
+  const attachFrame = useCallback((el: HTMLIFrameElement | null) => link.attach(el), [link])
+  const handlePortReady = useCallback(() => link.loaded(), [link])
+  const handleLoaded = useCallback(() => setLoaded(true), [])
 
   // What changed, and Changes, which shows its earlier words in the text.
   const passages = useMemo(
@@ -474,13 +500,80 @@ export function DocumentSheet({
           }
           return
         }
-        case 'select':
-          setSelection(doc.at === null ? null : (doc as Selection))
+        case 'select': {
+          const sc = scroller.current
+          if (sc && doc.at !== null) {
+            const top = sc.scrollTop
+            const height = sc.clientHeight
+            const scrollHeight = sc.scrollHeight
+            setView((prev) =>
+              prev.top === top && prev.height === height && prev.scrollHeight === scrollHeight
+                ? prev
+                : { top, height, scrollHeight },
+            )
+          }
+          const next = doc.at === null ? null : (doc as Selection)
+          selectionRef.current = next
+          setSelection(next)
           return
+        }
         case 'format':
           setFormat(doc)
-          if (doc.caret) followCaret(doc.caret.box)
+          // Never scroll-follow the caret while a non-empty text selection is active.
+          if (doc.caret && !selectionRef.current) followCaret(doc.caret.box)
           return
+        case 'diagram': {
+          const req = ++pictureReq.current
+          void import('@renderer/features/session/markdown/mermaid-render')
+            .then(async (mermaid) => {
+              const variables = mermaid.readMermaidThemeVariables()
+              const result = await mermaid.requestMermaidPicture({
+                code: doc.code,
+                themeKey: mermaid.mermaidThemeKey(variables),
+                variables,
+              }).promise
+              if (req !== pictureReq.current || 'error' in result) return
+              const label = t('doc.blocks.diagram')
+              openPicture({
+                key: `doc-diagram:${id}:${version}:${req}`,
+                xml: result.viewXml ?? result.xml,
+                name: label,
+                alt: label,
+                from: null,
+              })
+            })
+            .catch(() => {})
+          return
+        }
+        case 'image': {
+          if (!isImagePath(doc.src) || !shown.paths.has(doc.src)) return
+          const req = ++pictureReq.current
+          void host('artifacts.file', { id, version, path: doc.src })
+            .then(({ bytes, type }) => {
+              if (req !== pictureReq.current) return
+              const name = doc.src.split('/').pop() ?? doc.src
+              openViewer({
+                sessionId: null,
+                projectPath: null,
+                draft: null,
+                surface: 'media',
+                item: {
+                  key: `doc-image:${id}:${version}:${doc.src}`,
+                  source: {
+                    kind: 'bytes',
+                    media: 'image',
+                    mimeType: type || artifactFileType(doc.src),
+                    data: bytesToBase64(new Uint8Array(bytes)),
+                  },
+                  name,
+                  alt: doc.alt || name,
+                },
+                from: null,
+              })
+            })
+            .catch(() => {})
+          return
+        }
         case 'save':
           setSave(doc)
           if (!typedOnce.current && doc.state === 'saving') {
@@ -510,27 +603,32 @@ export function DocumentSheet({
     link.open()
     link.docs((doc) => onReport.current(doc))
     link.keys((key) => {
-      if (key === 'Escape') escape.current()
+      if (key !== 'Escape') return
+      if (useViewerStore.getState().request !== null) closeViewer()
+      else escape.current()
     })
     return () => link.dispose()
   }, [link])
 
-  const outline = useMemo(() => outlineHeadings(layout?.headings ?? []), [layout])
+  const outline = useMemo(() => layout?.headings ?? [], [layout])
   const headingCount = outline.length
   useEffect(() => onHeadings(headingCount), [headingCount, onHeadings])
 
-  // The section on screen: the last heading near the top, or the one picked in the Outline while
+  // The section on screen: the last heading near the top, or the one picked in the TOC while
   // the sheet stays where the pick took it, which near the end can leave later headings in view.
   const [picked, setPicked] = useState<{ slug: string; top: number } | null>(null)
-  const current = useMemo(() => {
-    const heads = outline
-    if (heads.length === 0) return null
-    if (picked && Math.abs(view.top - picked.top) < 2) return picked.slug
-    const line = view.end ? view.top + view.height * 0.8 : view.top + LAND + 24
-    let slug = heads[0]!.slug
-    for (const h of heads) if (h.y <= line) slug = h.slug
-    return slug
-  }, [outline, view, picked])
+  const headingPositions = useMemo(() => outline.map((h) => ({ id: h.slug, top: h.y })), [outline])
+  const current = useMemo(
+    () =>
+      findActiveHeadingId(headingPositions, {
+        scrollTop: view.top,
+        viewportHeight: view.height,
+        scrollHeight: view.scrollHeight || (layout?.height ?? 0),
+        activationOffset: LAND + 24,
+        picked: picked ? { id: picked.slug, targetTop: picked.top } : null,
+      }),
+    [headingPositions, view.top, view.height, view.scrollHeight, layout?.height, picked],
+  )
   const currentIndex = useMemo(() => {
     if (outline.length === 0) return -1
     const idx = current ? outline.findIndex((h) => h.slug === current) : 0
@@ -539,8 +637,11 @@ export function DocumentSheet({
   const currentHeadingText = currentIndex >= 0 ? (outline[currentIndex]?.text ?? null) : null
   useEffect(() => {
     if (!onSection) return
-    if (currentHeadingText === null || currentIndex < 0 || headingCount === 0) onSection(null)
-    else onSection({ text: currentHeadingText, index: currentIndex + 1, count: headingCount })
+    if (currentHeadingText === null || currentIndex < 0 || headingCount < MIN_TOC_HEADINGS) {
+      onSection(null)
+    } else {
+      onSection({ text: currentHeadingText, index: currentIndex + 1, count: headingCount })
+    }
   }, [onSection, currentHeadingText, currentIndex, headingCount])
   const scrollFrame = useRef(0)
   const followScroll = useFollowScroll(follow)
@@ -554,7 +655,7 @@ export function DocumentSheet({
       setView({
         top: sc.scrollTop,
         height: sc.clientHeight,
-        end: sc.scrollTop + sc.clientHeight >= sc.scrollHeight - 4,
+        scrollHeight: sc.scrollHeight,
       })
     })
   }, [movedByUser])
@@ -722,6 +823,7 @@ export function DocumentSheet({
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented) return
+      if (useViewerStore.getState().request !== null) return
       const active = document.activeElement
       if (active && active !== document.body && !root.current?.contains(active)) return
       if (escape.current()) event.preventDefault()
@@ -811,12 +913,12 @@ export function DocumentSheet({
             style={sheetHeight !== null ? { height: sheetHeight } : undefined}
           >
             <ArtifactIframe
-              iframeRef={(el) => link.attach(el)}
+              iframeRef={attachFrame}
               src={src}
               reloadSeq={reloads}
               title={title}
-              onPortReady={() => link.loaded()}
-              onLoad={() => setLoaded(true)}
+              onPortReady={handlePortReady}
+              onLoad={handleLoaded}
               className="ads-frame"
               dataLoaded={loaded}
             />
@@ -884,33 +986,35 @@ export function DocumentSheet({
                   </div>
                 )
               })()}
-            {selection && (
-              <SelectionBar
-                selection={selection}
-                width={width}
-                compact={compact}
-                agent={agent}
-                format={editing ? (format?.marks ?? []) : null}
-                onFormat={ask}
-                onComment={canComment ? () => commentOn(selection, selection.quote) : null}
-                onAsk={
-                  onAsk
-                    ? () => {
-                        onAsk(
-                          anchorAt(selection.at, selection.tag, snippet(selection.quote)),
-                          windowBox(selection.box),
-                        )
-                        setSelection(null)
-                      }
-                    : null
-                }
-              />
-            )}
           </div>
           {!loaded && <Waiting since={since} id={id} />}
         </div>
       )}
-      {layout && (
+      {room > 0 && selection && (
+        <SelectionBar
+          selection={selection}
+          width={width}
+          scrollTop={view.top}
+          viewportHeight={view.height}
+          compact={compact}
+          agent={agent}
+          format={editing ? (format?.marks ?? []) : null}
+          onFormat={ask}
+          onComment={canComment ? () => commentOn(selection, selection.quote) : null}
+          onAsk={
+            onAsk
+              ? () => {
+                  onAsk(
+                    anchorAt(selection.at, selection.tag, snippet(selection.quote)),
+                    windowBox(selection.box),
+                  )
+                  setSelection(null)
+                }
+              : null
+          }
+        />
+      )}
+      {layout && headingCount >= MIN_TOC_HEADINGS && (
         <OutlineCard
           artifactId={id}
           headings={outline}
@@ -926,20 +1030,15 @@ export function DocumentSheet({
           writing={latest ? writing?.section : null}
         />
       )}
-      {where !== 'panel' && (
+      {where !== 'panel' && leftCard && headingCount >= MIN_TOC_HEADINGS && (
         <div className="ads-float ads-float--start">
-          {leftCard && (
-            <button
-              type="button"
-              className="ads-icon"
-              title={t('outline.title')}
-              aria-label={t('outline.title')}
-              aria-pressed={leftCard.shown}
-              onClick={() => leftCard.setShown(!leftCard.shown)}
-            >
-              <Icon icon={SidebarLeftIcon} size={16} />
-            </button>
-          )}
+          <MarkdownTocTrigger
+            open={leftCard.shown}
+            count={headingCount}
+            variant="float"
+            compact={compact}
+            onToggle={() => leftCard.setShown(!leftCard.shown)}
+          />
         </div>
       )}
       {latest &&
@@ -1227,7 +1326,7 @@ function Capsule({
           {outline && (
             <DockButton
               label={t('outline.title')}
-              icon={SidebarLeftIcon}
+              icon={LeftToRightListDashIcon}
               pressed={outline.shown}
               onClick={outline.toggle}
             />
@@ -1286,6 +1385,8 @@ function Capsule({
 function SelectionBar({
   selection,
   width,
+  scrollTop,
+  viewportHeight,
   compact,
   agent,
   format,
@@ -1295,6 +1396,8 @@ function SelectionBar({
 }: {
   selection: Selection
   width: number
+  scrollTop: number
+  viewportHeight: number
   compact: boolean
   agent: SheetAgent | null
   /** The marks on the selected words while typing; null while reading. */
@@ -1306,8 +1409,22 @@ function SelectionBar({
   const { t } = useTranslation('artifacts')
   const bar = useRef<HTMLDivElement>(null)
   const [half, setHalf] = useState(0)
-  useLayoutEffect(() => setHalf((bar.current?.offsetWidth ?? 0) / 2 + 8), [format, compact, agent])
+  const selTop = selection.box.y - scrollTop
+  const selBottom = selTop + selection.box.height
+  const visible = viewportHeight <= 0 || (selBottom > 0 && selTop < viewportHeight)
+  useLayoutEffect(
+    () => setHalf((bar.current?.offsetWidth ?? 0) / 2 + 8),
+    [visible, format, compact, agent],
+  )
+  if (!visible) return null
   const center = selection.box.x + selection.box.width / 2
+  const above = selTop - 44
+  const top =
+    above >= 8
+      ? above
+      : viewportHeight > 0
+        ? Math.min(Math.max(8, selBottom + 8), Math.max(8, viewportHeight - 96))
+        : Math.max(8, selBottom + 8)
   const marks = [
     ['bold', TextBoldIcon],
     ['italic', TextItalicIcon],
@@ -1323,7 +1440,7 @@ function SelectionBar({
       className="ads-selbar"
       style={{
         left: Math.max(half, Math.min(width - half, center)),
-        top: Math.max(4, selection.box.y - 44),
+        top,
       }}
       onMouseDown={(event) => event.preventDefault()}
     >

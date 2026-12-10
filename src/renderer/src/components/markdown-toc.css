@@ -1,0 +1,364 @@
+/* Unified collapsible Table of Contents (TOC) trigger and panel for Markdown file preview and
+   document artifacts. Uses theme tokens exclusively so light and dark modes stay balanced. */
+
+.k-toc-trigger {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  border-radius: 6px;
+  font-family: var(--font-sans);
+  font-weight: 500;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color var(--duration-fast) ease,
+    border-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+.k-toc-trigger[data-variant='bar'] {
+  height: 24px;
+  padding: 0 7px;
+  font-size: 12px;
+  line-height: 1;
+}
+.k-toc-trigger[data-variant='float'] {
+  height: 30px;
+  padding: 0 10px 0 8px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-lg);
+  background: color-mix(in srgb, var(--bg-raised) 92%, transparent);
+  font-size: 12.5px;
+  line-height: 1;
+}
+.k-toc-trigger[data-variant='float'][data-compact] {
+  width: 30px;
+  padding: 0;
+}
+.k-toc-trigger:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.k-toc-trigger[aria-pressed='true'] {
+  background: var(--bg-selected);
+  color: var(--text-primary);
+}
+.k-toc-trigger[data-variant='float']:hover,
+.k-toc-trigger[data-variant='float'][aria-pressed='true'] {
+  border-color: var(--border-strong);
+}
+.k-toc-trigger:focus-visible {
+  outline: 2px solid var(--focus-ring-color);
+  outline-offset: 1px;
+}
+
+/* Collapsible TOC card: floats over narrow viewports and docks cleanly on wide viewports. */
+.k-toc-panel {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+  border-radius: var(--radius-card);
+  background: var(--card);
+  box-shadow:
+    0 0 0 0.5px var(--line-strong),
+    var(--elevation-float);
+  font-family: var(--font-sans);
+  color: var(--text-primary);
+}
+.k-toc-panel[data-pop] {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  z-index: 24;
+  width: min(280px, calc(100% - 16px));
+  max-height: min(520px, calc(100% - 16px));
+}
+.k-toc-panel[data-docked] {
+  position: relative;
+  flex: none;
+  width: 248px;
+  margin: 12px 0 12px 12px;
+}
+[data-theme='dark'] .k-toc-panel {
+  box-shadow: 0 0 0 0.5px var(--line-strong);
+}
+
+.k-toc-panel__head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  height: 40px;
+  padding: 0 6px 0 14px;
+}
+.k-toc-panel__title {
+  display: flex;
+  flex: 1;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+.k-toc-panel__count {
+  flex: none;
+  font-size: 12px;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-tertiary);
+}
+.k-toc-panel__acts {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+}
+.k-toc-panel__icon-btn {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  color: var(--text-tertiary);
+  cursor: pointer;
+  transition:
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+.k-toc-panel__icon-btn:hover,
+.k-toc-panel__icon-btn[aria-pressed='true'] {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.k-toc-panel__icon-btn:focus-visible {
+  outline: 2px solid var(--focus-ring-color);
+  outline-offset: -2px;
+}
+
+.k-toc-panel__search {
+  flex: none;
+  padding: 0 10px 8px;
+}
+.k-toc-panel__find {
+  display: block;
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  background: var(--bg-subtle);
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  color: var(--text-primary);
+  outline: none;
+  transition: border-color var(--duration-fast) ease;
+}
+.k-toc-panel__find::placeholder {
+  color: var(--text-placeholder);
+}
+.k-toc-panel__find:focus {
+  border-color: var(--focus-ring-color);
+  background: var(--bg-raised);
+}
+
+.k-toc-panel__tree {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 6px 14px;
+  scrollbar-width: thin;
+}
+
+.k-toc__list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.k-toc__item {
+  display: block;
+  margin: 0;
+  padding: 0;
+}
+.k-toc__row {
+  --k-toc-depth: 0;
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-height: 28px;
+  padding: 2px 6px 2px calc(6px + min(var(--k-toc-depth) * 14px, 56px));
+  border-radius: 6px;
+  transition: background-color var(--duration-fast) ease;
+}
+.k-toc__row:hover {
+  background: var(--bg-hover);
+}
+.k-toc__row[data-active] {
+  background: var(--bg-selected);
+}
+.k-toc__row[data-active]::before {
+  content: '';
+  position: absolute;
+  top: 5px;
+  bottom: 5px;
+  left: 2px;
+  width: 2.5px;
+  border-radius: 999px;
+  background: var(--control-on);
+}
+
+.k-toc__chev {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+  color: var(--text-tertiary);
+  cursor: pointer;
+  transition:
+    transform var(--duration-fast) ease,
+    color var(--duration-fast) ease,
+    background-color var(--duration-fast) ease;
+}
+.k-toc__chev:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.k-toc__chev[aria-expanded='true'] > svg {
+  transform: rotate(90deg);
+}
+.k-toc__chev > svg {
+  transition: transform var(--duration-fast) ease;
+}
+.k-toc__chev:focus-visible {
+  outline: 2px solid var(--focus-ring-color);
+  outline-offset: -1px;
+}
+.k-toc__spacer {
+  flex: none;
+  width: 18px;
+  height: 18px;
+}
+
+.k-toc__link {
+  flex: 1;
+  min-width: 0;
+  padding: 2px 2px;
+  overflow: hidden;
+  border-radius: 4px;
+  font-size: 12.5px;
+  font-weight: 400;
+  line-height: 1.4;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: color var(--duration-fast) ease;
+}
+.k-toc__row[data-level='1'] .k-toc__link {
+  font-weight: 500;
+  color: var(--text-primary);
+}
+.k-toc__row:hover .k-toc__link,
+.k-toc__row[data-active] .k-toc__link {
+  color: var(--text-primary);
+}
+.k-toc__row[data-active] .k-toc__link {
+  font-weight: 500;
+}
+.k-toc__link:focus-visible {
+  outline: 2px solid var(--focus-ring-color);
+  outline-offset: -1px;
+}
+
+.k-toc-panel__empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 24px 14px;
+  font-size: 12.5px;
+  text-align: center;
+  color: var(--text-tertiary);
+}
+.k-toc-panel__clear {
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  background: var(--bg-raised);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-primary);
+  cursor: pointer;
+  transition: background-color var(--duration-fast) ease;
+}
+.k-toc-panel__clear:hover {
+  background: var(--bg-hover);
+}
+.k-toc-panel__clear:focus-visible {
+  outline: 2px solid var(--focus-ring-color);
+  outline-offset: 1px;
+}
+
+.k-toc-panel__foot {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  padding: 7px 12px;
+  border-top: 1px solid var(--border-subtle);
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+.k-toc-panel__foot kbd {
+  display: inline-grid;
+  place-items: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 3px;
+  border: 1px solid var(--border-default);
+  border-radius: 4px;
+  background: var(--bg-subtle);
+  font-family: var(--font-sans);
+  font-size: 10px;
+  line-height: 1;
+  color: var(--text-secondary);
+}
+.k-toc-panel__foot-sp {
+  flex: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .k-toc-trigger,
+  .k-toc-panel__icon-btn,
+  .k-toc-panel__find,
+  .k-toc__row,
+  .k-toc__chev,
+  .k-toc__chev > svg,
+  .k-toc__link,
+  .k-toc-panel__clear {
+    transition: none;
+  }
+}
+:root[data-reduce-motion='always'] {
+  & .k-toc-trigger,
+  & .k-toc-panel__icon-btn,
+  & .k-toc-panel__find,
+  & .k-toc__row,
+  & .k-toc__chev,
+  & .k-toc__chev > svg,
+  & .k-toc__link,
+  & .k-toc-panel__clear {
+    transition: none;
+  }
+}

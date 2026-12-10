@@ -1,5 +1,6 @@
 import { memo, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { singleLineCommandPreview } from '@shared/command-preview'
 import { isBinaryMediaPlaceholder } from '@shared/media'
 import { hasToolDigest, type ToolEntry } from '@shared/thread'
 import { emitAppEvent } from '@renderer/app/events'
@@ -178,7 +179,7 @@ export function ToolSummary({
   note?: string
 }) {
   const stats = useDiffStats(entry.content)
-  const line = target.split('\n')[0]!
+  const line = singleLineCommandPreview(target)
   return (
     <span title={target}>
       <span className="ks-tool-target" data-search-body="">

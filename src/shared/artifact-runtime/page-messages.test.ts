@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { RUNTIME_VERSION } from '../artifact-capabilities'
+import { DOC_DIAGRAM_CHARS, DOC_TEXT_CHARS } from './document-sheet'
 import { MAX_MULTI_SELECT, SNIPPET_CHARS, parseSelectMessage } from './page-messages'
 
 const keyMessage = (extra: Record<string, unknown>) => ({
@@ -280,6 +281,57 @@ describe('multi-element marquee selections', () => {
           anchor: { box: null, viewport: { width: 800, height: 600 } },
         }),
       ),
+    ).toBeNull()
+  })
+})
+
+describe('document viewer diagram and image preview reports', () => {
+  it('accepts valid diagram and images/ reports and normalizes relative image paths', () => {
+    expect(
+      parseSelectMessage(keyMessage({ doc: { t: 'diagram', code: 'flowchart LR\n  A --> B' } }))
+        ?.doc,
+    ).toEqual({ t: 'diagram', code: 'flowchart LR\n  A --> B' })
+
+    expect(
+      parseSelectMessage(
+        keyMessage({
+          doc: { t: 'image', src: './images/sub/q4%20chart.png?v=1', alt: '  Quarterly\nchart  ' },
+        }),
+      )?.doc,
+    ).toEqual({ t: 'image', src: 'images/sub/q4 chart.png', alt: 'Quarterly chart' })
+
+    const longAlt = 'x'.repeat(DOC_TEXT_CHARS + 20)
+    expect(
+      parseSelectMessage(keyMessage({ doc: { t: 'image', src: 'images/a.jpg', alt: longAlt } }))
+        ?.doc,
+    ).toEqual({ t: 'image', src: 'images/a.jpg', alt: 'x'.repeat(DOC_TEXT_CHARS) })
+  })
+
+  it('rejects empty/oversized diagrams and disallowed or traversal image paths', () => {
+    expect(parseSelectMessage(keyMessage({ doc: { t: 'diagram', code: '   ' } }))).toBeNull()
+    expect(
+      parseSelectMessage(
+        keyMessage({ doc: { t: 'diagram', code: 'a'.repeat(DOC_DIAGRAM_CHARS + 1) } }),
+      ),
+    ).toBeNull()
+    expect(parseSelectMessage(keyMessage({ doc: { t: 'diagram', code: 123 } }))).toBeNull()
+
+    for (const badSrc of [
+      '../secret.png',
+      'images/../secret.png',
+      '/etc/passwd.png',
+      'https://example.com/chart.png',
+      'images/vector.svg',
+      'document.md',
+      'images/',
+      '',
+    ]) {
+      expect(
+        parseSelectMessage(keyMessage({ doc: { t: 'image', src: badSrc, alt: 'chart' } })),
+      ).toBeNull()
+    }
+    expect(
+      parseSelectMessage(keyMessage({ doc: { t: 'image', src: 'images/a.png', alt: 42 } })),
     ).toBeNull()
   })
 })

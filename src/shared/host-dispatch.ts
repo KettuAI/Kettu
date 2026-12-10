@@ -4,6 +4,7 @@
 import type { SessionAttention, SessionSummary } from './agent-host'
 import type { AgentId, HarnessId } from './agents'
 import type { Platform } from './platform'
+import type { WorkflowPermissionMode } from './permission-modes'
 import type { FromSession, SessionStatus, UserContent } from './thread'
 
 /** The session on another host that started this one, so the target allows no further hop. */
@@ -181,6 +182,8 @@ export interface HostBridgeCreateSessionParams {
   language?: string
   from?: FromSession
   remoteStartedBy?: RemoteStarterRef
+  /** Optional cross-harness permission mode propagated to the remote session. */
+  permissionMode?: WorkflowPermissionMode | null
 }
 
 /** A cross-host bridge call from the agent host to main or the daemon. */

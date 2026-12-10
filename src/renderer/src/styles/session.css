@@ -14,9 +14,18 @@
 .ks-thread {
   --prose-size: var(--thread-prose-size);
   --text-prose: var(--thread-prose-size);
+  --ui-tcc-sticky-top: 0px;
+}
+/* Hide the 28 px top scroll fade while a sticky header is pinned at the viewport top edge. */
+.ks-thread[data-sticky-active]::before {
+  visibility: hidden;
 }
 .ks-thread__column {
   max-width: calc(var(--thread-column) + 64px);
+}
+/* Reserve at least the compact outline rail's clearance on the left edge even if rem scales down. */
+.ks-thread .ks-thread__column {
+  padding-left: max(2rem, 26px);
 }
 
 /* The handles on the column's side edges, in the room the column's padding leaves: a small pill
@@ -162,6 +171,79 @@
   font-size: inherit;
   line-height: inherit;
   color: inherit;
+}
+.ks-user-text--blocks {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ks-user-text--blocks > .ks-user-code:not(:first-child) {
+  margin-top: 2px;
+}
+.ks-user-text--blocks > .ks-user-code:not(:last-child) {
+  margin-bottom: 2px;
+}
+/* A standalone blockquote inside a user message bubble: thin left rule and secondary ink with
+   compact spacing so selection quotes read as quiet context alongside the user's message. */
+.ks-user-quote {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  min-width: 0;
+  max-width: 100%;
+  margin: 0;
+}
+.ks-user-quote__body {
+  position: relative;
+  min-width: 0;
+  max-width: 100%;
+  padding: 1px 0 1px 10px;
+  font-size: calc(var(--prose-size) - 1.5px);
+  line-height: 1.45;
+  color: var(--text-secondary);
+  user-select: text;
+  &::before {
+    content: '';
+    position: absolute;
+    top: 2px;
+    bottom: 2px;
+    left: 0;
+    width: 2px;
+    border-radius: 1px;
+    background: var(--border-strong);
+  }
+}
+.ks-user-quote__text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.ks-user-quote__text[data-clamped] {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+}
+.ks-user-quote__toggle {
+  margin-left: 10px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-tertiary);
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.4;
+  cursor: pointer;
+  user-select: none;
+  transition: color var(--duration-fast) var(--ease-standard);
+  &:hover {
+    color: var(--text-primary);
+  }
+  &:focus-visible {
+    outline: 1.5px solid var(--focus-ring-color);
+    outline-offset: 2px;
+  }
 }
 /* An explicit fenced code block inside a user message bubble: a quiet inner surface with hover
    copy, resetting the bubble's anywhere-wrapping so code lines scroll cleanly. */
@@ -892,8 +974,35 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* Room left of the rail, so the fold's clip leaves the running dot's pulse whole. */
+/* Sticky header for expanded runs and tool groups: full-width opaque surface matching the thread
+   sheet so scrolling steps pass cleanly behind it, with a hairline divider once pinned. */
+.ks-thread .ui-tcc-group[data-open][data-sticky] > .ui-tcc-group__top {
+  position: sticky;
+  top: var(--ui-tcc-sticky-top, 0px);
+  z-index: 6;
+  justify-self: stretch;
+  max-width: none;
+  margin-inline: -10px;
+  padding: 0 10px 0 4px;
+  background: var(--bg-app);
+}
+.ks-thread .ui-tcc-group[data-open][data-sticky] > .ui-tcc-group__top[data-stuck] {
+  box-shadow: inset 0 calc(-1 * var(--hairline)) 0 var(--thread-line-strong);
+}
+.ks-thread
+  .ui-tcc-group[data-open][data-sticky]
+  > .ui-tcc-group__top[data-stuck]
+  > .ui-tcc-group__head {
+  flex: 1;
+  border-radius: 6px;
+}
+.ks-thread .ui-tcc-group[data-open][data-sticky] > .ui-tcc__body {
+  --ui-tcc-sticky-top: var(--ui-tcc-group-head-h, 32px);
+}
+/* Room left of the rail, so the fold's clip leaves the running dot's pulse whole, while clip
+   avoids creating a scroll container that would break nested card sticky headers. */
 .ks-thread .ui-tcc-group > .ui-tcc__body > .ui-tcc__clip {
+  overflow: clip;
   margin-left: -8px;
   padding-left: 8px;
 }
@@ -902,6 +1011,35 @@
   min-width: 0;
   gap: 0;
   padding: 2px 0 0;
+}
+/* Lightweight bottom Collapse bar for expanded groups, aligned on the timeline rail axis. */
+.ks-thread .ui-tcc-group__foot {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: var(--hairline) solid var(--border-subtle);
+}
+.ks-thread .ui-tcc-group__foot-btn {
+  gap: 8px;
+  min-height: 28px;
+  margin-left: -6px;
+  padding: 2px 10px 2px 6px;
+  border-radius: 8px;
+  color: var(--text-tertiary);
+  font-size: 12px;
+  font-weight: var(--font-weight-medium);
+  & .ui-tcc__chevron {
+    width: 16px;
+    height: 16px;
+    stroke-width: 1.1;
+  }
+  &:hover {
+    background: var(--ui-tcc-wash);
+    color: var(--text-primary);
+  }
+  &:focus-visible {
+    outline: 1.5px solid var(--focus-ring-color);
+    outline-offset: 1px;
+  }
 }
 
 /* A step: a row with no card. Its hover well, and its card once open, start at --ks-card-x. On its
@@ -977,6 +1115,28 @@
 .ks-thread .ui-tcc[data-open] > .ui-tcc__top > .ui-tcc__head,
 .ks-thread .ui-tcc__head[data-bodyless]:hover {
   background: none;
+}
+/* Sticky header for longer expanded cards (such as long thoughts or large tool outputs): opaque
+   card ground so body content scrolls cleanly beneath, with a bottom hairline once pinned. */
+.ks-thread .ui-tcc[data-open][data-sticky] > .ui-tcc__top {
+  position: sticky;
+  top: var(--ui-tcc-sticky-top, 0px);
+  z-index: 4;
+  border-radius: 10px 10px 0 0;
+  background: var(--ui-tcc-card);
+}
+.ks-thread .ui-tcc[data-open][data-sticky] > .ui-tcc__top[data-has-actions]:hover {
+  background: var(--ui-tcc-card);
+}
+.ks-thread .ui-tcc[data-open][data-sticky] > .ui-tcc__top[data-stuck] {
+  border-radius: 0;
+  box-shadow: inset 0 calc(-1 * var(--hairline)) 0 var(--thread-line-strong);
+}
+.ks-thread .ui-tcc[data-open][data-sticky] > .ui-tcc__top[data-stuck] > .ui-tcc__head {
+  border-radius: 0;
+}
+.ks-thread .ui-tcc[data-open][data-sticky] > .ui-tcc__top[data-stuck] > .ui-tcc__head:hover {
+  background: var(--ui-tcc-wash-big);
 }
 .ks-thread .ui-tcc .ui-tcc__icon {
   width: 18px;
@@ -1135,6 +1295,35 @@
   margin: 0 0 6px var(--ks-card-x);
   padding: 10px 14px 14px 10px;
   border-top: 0.5px solid var(--ui-tcc-line);
+}
+/* Lightweight bottom Collapse bar inside longer expanded ToolCallCards. */
+.ks-thread .ui-tcc[data-has-foot] > .ui-tcc__body .ui-tcc__sections {
+  margin-bottom: 0;
+}
+.ks-thread .ui-tcc > .ui-tcc__body .ui-tcc__foot {
+  margin: 0 0 6px var(--ks-card-x);
+  border-top: var(--hairline) solid var(--ui-tcc-line);
+  transition: margin-left 260ms var(--ease-out-quint) 40ms;
+}
+.ks-thread .ui-tcc[data-open] > .ui-tcc__body .ui-tcc__foot {
+  transition: margin-left 320ms var(--ease-out-quint);
+}
+.ks-thread .ui-tcc__foot-btn {
+  gap: 6px;
+  min-height: 30px;
+  padding: 0 10px;
+  border-radius: 0 0 10px 10px;
+  color: var(--text-tertiary);
+  font-size: 12px;
+  font-weight: var(--font-weight-medium);
+  &:hover {
+    background: var(--ui-tcc-wash-big);
+    color: var(--text-primary);
+  }
+  &:focus-visible {
+    outline: 1.5px solid var(--focus-ring-color);
+    outline-offset: -1.5px;
+  }
 }
 .ks-thread .ui-tcc__section {
   grid-template-columns: minmax(0, 1fr);
@@ -1772,8 +1961,10 @@
   .ks-thread .ui-tcc::after,
   .ks-thread .ui-tcc > .ui-tcc__top,
   .ks-thread .ui-tcc > .ui-tcc__body .ui-tcc__sections,
+  .ks-thread .ui-tcc > .ui-tcc__body .ui-tcc__foot,
   .ks-thread .ui-tcc[data-open] > .ui-tcc__top,
   .ks-thread .ui-tcc[data-open] > .ui-tcc__body .ui-tcc__sections,
+  .ks-thread .ui-tcc[data-open] > .ui-tcc__body .ui-tcc__foot,
   .ks-thread :is(.ui-tcc, .ui-tcc-group) > .ui-tcc__body {
     transition: none;
   }
@@ -1801,6 +1992,8 @@
   & .ks-thread .ui-tcc::after,
   & .ks-thread .ui-tcc > .ui-tcc__top,
   & .ks-thread .ui-tcc > .ui-tcc__body .ui-tcc__sections,
+  & .ks-thread .ui-tcc > .ui-tcc__body .ui-tcc__foot,
+  & .ks-thread .ui-tcc[data-open] > .ui-tcc__body .ui-tcc__foot,
   & .ks-thread :is(.ui-tcc, .ui-tcc-group) > .ui-tcc__body {
     transition: none;
   }
@@ -4948,6 +5141,9 @@
   width: 36px;
   height: 0;
 }
+.ks-outline[data-compact] {
+  width: 22px;
+}
 .ks-outline__row {
   position: absolute;
   top: -5px;
@@ -4960,7 +5156,11 @@
   cursor: pointer;
   transition: transform 260ms var(--ease-out-quint);
 }
+.ks-outline[data-compact] > .ks-outline__row {
+  padding-left: 5px;
+}
 .ks-outline__dash {
+  flex-shrink: 0;
   width: 20px;
   height: 2px;
   border-radius: 1px;
@@ -4998,6 +5198,13 @@
   width: 26px;
   border-radius: var(--radius-sm);
   pointer-events: none;
+}
+.ks-outline[data-compact] > .ks-outline__keys {
+  left: 3px;
+  width: 17px;
+}
+.ks-outline[data-compact] > .ks-outline__keys:focus-visible {
+  outline-offset: 1px;
 }
 /* The ring is drawn around the packed rail, so the pointer spreading it hides the ring. */
 .ks-outline[data-open] > .ks-outline__keys {

@@ -33,16 +33,45 @@ export interface SideDraft {
   images: SideDraftImage[]
 }
 
+/** Per-session overrides for side-chat questions; null fields follow the current session. */
+export interface SideConfigOverride {
+  agentId: AgentId | null
+  model: string | null
+  effort: string | null
+  fast: boolean | null
+}
+
+/** Optional per-request overrides sent to `sessions.sideAsk`. */
+export interface SideAskOverrides {
+  model?: string
+  effort?: string
+  fast?: boolean
+}
+
+export const FOLLOW_SESSION_OVERRIDE: SideConfigOverride = {
+  agentId: null,
+  model: null,
+  effort: null,
+  fast: null,
+}
+
 interface SideChatStore {
   /** By session id. */
   drafts: Record<string, SideDraft>
+  /** By session id: side-chat agent/model/effort/fast overrides (all null = follow current session). */
+  overrides: Record<string, SideConfigOverride>
   /** Bumped to move the focus into a session's side chat input once it shows. */
   focus: Record<string, number>
   /** By session id: when the newest answer the side chat has shown ended. */
   seen: Record<string, number>
 }
 
-export const useSideChatStore = create<SideChatStore>(() => ({ drafts: {}, focus: {}, seen: {} }))
+export const useSideChatStore = create<SideChatStore>(() => ({
+  drafts: {},
+  overrides: {},
+  focus: {},
+  seen: {},
+}))
 
 const EMPTY: SideDraft = { text: '', quote: null, images: [] }
 const IMAGE_NAME_RE = /\.(png|jpe?g|gif|webp|bmp|avif|heic|heif|tiff?)$/i
@@ -58,6 +87,37 @@ export function setSideDraft(sessionId: string, changes: Partial<SideDraft>): vo
   useSideChatStore.setState((s) => ({
     drafts: { ...s.drafts, [sessionId]: { ...(s.drafts[sessionId] ?? EMPTY), ...changes } },
   }))
+}
+
+export function sideOverride(sessionId: string): SideConfigOverride {
+  return useSideChatStore.getState().overrides[sessionId] ?? FOLLOW_SESSION_OVERRIDE
+}
+
+export function setSideOverride(sessionId: string, changes: Partial<SideConfigOverride>): void {
+  useSideChatStore.setState((s) => {
+    const next: SideConfigOverride = {
+      ...(s.overrides[sessionId] ?? FOLLOW_SESSION_OVERRIDE),
+      ...changes,
+    }
+    const isEmpty =
+      next.agentId === null && next.model === null && next.effort === null && next.fast === null
+    if (isEmpty) {
+      if (!(sessionId in s.overrides)) return s
+      const overrides = { ...s.overrides }
+      delete overrides[sessionId]
+      return { overrides }
+    }
+    return { overrides: { ...s.overrides, [sessionId]: next } }
+  })
+}
+
+export function resetSideOverride(sessionId: string): void {
+  useSideChatStore.setState((s) => {
+    if (!(sessionId in s.overrides)) return s
+    const overrides = { ...s.overrides }
+    delete overrides[sessionId]
+    return { overrides }
+  })
 }
 
 function patchSideDraftImage(
@@ -309,6 +369,7 @@ export function askSide(
   agentId?: AgentId,
   mode?: 'queue' | 'steer',
   images?: readonly SideChatImageInput[],
+  overrides?: SideAskOverrides,
 ): Promise<SideChatAskResult> {
   // What is answered by now counts as seen, so an answer that ends while the chat is closed or
   // the session is elsewhere shows on the button.
@@ -321,6 +382,9 @@ export function askSide(
     question,
     ...(quote ? { quote } : {}),
     ...(agentId ? { agentId } : {}),
+    ...(overrides?.model ? { model: overrides.model } : {}),
+    ...(overrides?.effort ? { effort: overrides.effort } : {}),
+    ...(overrides?.fast !== undefined ? { fast: overrides.fast } : {}),
     ...(mode ? { mode } : {}),
     ...(images && images.length > 0 ? { images: [...images] } : {}),
   })

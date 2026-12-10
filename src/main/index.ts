@@ -5,6 +5,7 @@ import {
   app,
   BrowserWindow,
   dialog,
+  globalShortcut,
   nativeTheme,
   powerMonitor,
   protocol,
@@ -29,7 +30,12 @@ import {
   type HostAttention,
 } from '@shared/remote/host-admin'
 import { restartWaitsFor, type UpdateStatus } from '@shared/updates'
-import { hostDisplayName, HOSTS_FILE, type HostsStatus } from '@shared/remote/hosts'
+import {
+  diffHostDisplayNames,
+  hostDisplayName,
+  HOSTS_FILE,
+  type HostsStatus,
+} from '@shared/remote/hosts'
 import { PUSH_URL, PUSH_URL_ENV, pushUrlFrom } from '@shared/remote/push'
 import { RELAY_TOKENS_FEATURE, RELAY_URL, RELAY_URL_ENV, relayUrlFrom } from '@shared/remote/relay'
 import type { RemoteStatus } from '@shared/remote/status'
@@ -99,6 +105,7 @@ import {
   startDebugMode,
 } from './debug-mode'
 import { broadcast, sendCommand } from './events'
+import { GlobalToggleShortcut, toggleMainWindow } from './global-shortcut'
 import { HostAdmin } from './host-admin'
 import { HostMedia } from './host-media'
 import { HostSessions } from './host-sessions'
@@ -296,10 +303,12 @@ async function start(): Promise<void> {
     readPluginThemes(pluginThemesFile),
   ])
   let ready = false
+  // Late-bound quit state so early listeners never hit a TDZ before quitFlow is created.
+  let isAppQuitting = (): boolean => false
   app.on('second-instance', (_event, _argv, _cwd, data) => {
     cancelPendingSessionEnd()
     log.info('Second instance activated existing app')
-    if (!ready) return
+    if (!ready || isAppQuitting()) return
     // One Kettu per data folder, so debugging this one takes a restart, which the window asks.
     if (asksForDebug(data) && !isDebugRun()) sendCommand({ kind: 'confirm-debug-restart' })
     else showMainWindow()
@@ -482,7 +491,9 @@ async function start(): Promise<void> {
         })
       : null
   const tray = new KettuTray({
-    open: () => showMainWindow(),
+    open: () => {
+      if (!isAppQuitting()) showMainWindow()
+    },
     quit: () => app.quit(),
     newSession: () => sendCommand({ kind: 'new-session' }),
     // As the app menu's item does: About shows the answer, the window being closed or not.
@@ -545,8 +556,6 @@ async function start(): Promise<void> {
     reportRemote: (hostId, sessionId, tabs) =>
       hostSessionsRef.current?.request(hostId, 'browser.reportTabs', { sessionId, tabs }) ?? false,
   })
-  // 延迟绑定退出状态，避免在 quitFlow 初始化前产生 TDZ 引用
-  let isAppQuitting = (): boolean => false
   const browserViews = new BrowserViews({
     window: currentWindow,
     ensureWindow: () => (isAppQuitting() ? null : createHiddenBrowserHostWindow()),
@@ -1605,17 +1614,27 @@ async function start(): Promise<void> {
     if (typeof id !== 'string' || !ARTIFACT_ID.test(id)) throw new Error('Not an artifact id')
     return id
   }
+  let lastRemoteHostNames: Map<string, string> | null = null
   const hostsChanged = (): void => {
-    hostSessions.connections(remoteHost.hosts)
+    const currentHosts = remoteHost.hosts
+    hostSessions.connections(currentHosts)
     island.remoteHosts(
-      (remoteHost.hosts ?? [])
+      (currentHosts ?? [])
         .filter((host) => !host.removed)
         .map((host) => ({ id: host.id, name: hostDisplayName(host) })),
     )
-    if (remoteHost.hosts !== null) {
-      trayHostAgents?.syncHosts(
-        remoteHost.hosts.filter((host) => !host.removed).map((host) => host.id),
-      )
+    if (currentHosts !== null) {
+      trayHostAgents?.syncHosts(currentHosts.filter((host) => !host.removed).map((host) => host.id))
+      if (lastRemoteHostNames !== null) {
+        for (const renamed of diffHostDisplayNames(lastRemoteHostNames, currentHosts)) {
+          agentHost.pushBotRemoteEvent({
+            kind: 'host_renamed',
+            hostId: renamed.hostId,
+            hostName: renamed.hostName,
+          })
+        }
+      }
+      lastRemoteHostNames = new Map(currentHosts.map((host) => [host.id, hostDisplayName(host)]))
     }
     broadcast('hosts:changed', hostsStatus())
     relayToken.update()
@@ -2101,6 +2120,8 @@ async function start(): Promise<void> {
         terminalHost.stop(),
         deviceHost.stop(),
         pluginHost.stop(),
+        externalBrowser.shutdown(),
+        nativePlugins.dispose(),
       ])
       hostSessions.close()
       await Promise.all([
@@ -2118,6 +2139,10 @@ async function start(): Promise<void> {
     },
     onExitCommitted: () => {
       markCleanExit()
+      tray.stop()
+      island.quit()
+      computerOverlay.setHold(null)
+      browserViews.closeAll()
     },
     onCleanExit: () => {
       windowsSessionEnd?.stop()
@@ -2261,6 +2286,7 @@ async function start(): Promise<void> {
       drives: true,
       mkdir: true,
       folderAttachments: true,
+      fileAttachments: true,
       computerUse: true,
       diagnostics: true,
       artifactRecords: [...ARTIFACT_RECORDS],
@@ -2340,9 +2366,34 @@ async function start(): Promise<void> {
       (level, verbose) => agentHost.setLogLevel(level, verbose),
     )
   applyDiagnostics(settings.get().diagnostics.verboseUntil)
+  const globalToggleShortcut = new GlobalToggleShortcut({
+    registry: globalShortcut,
+    onTrigger: () => {
+      toggleMainWindow({
+        platform: process.platform,
+        isQuitting: () => isAppQuitting(),
+        isAppHidden,
+        currentWindow,
+        hideApp: typeof app.hide === 'function' ? () => app.hide() : undefined,
+        showApp: typeof app.show === 'function' ? () => app.show() : undefined,
+        focusApp:
+          process.platform === 'darwin' && typeof app.focus === 'function'
+            ? () => app.focus({ steal: true })
+            : undefined,
+        showMainWindow: () => {
+          showMainWindow()
+        },
+      })
+    },
+    onStatusChange: (status) => broadcast('shortcuts:global-status-changed', status),
+  })
+  globalToggleShortcut.sync(settings.get().shortcuts.toggleWindow)
   settings.onChange((next, changed) => {
     broadcast('settings:changed', next)
-    if (changed.has('appearance') || changed.has('general')) browserViews.lookChanged()
+    if (changed.has('appearance') || changed.has('general')) {
+      browserViews.lookChanged()
+      externalBrowser.lookChanged()
+    }
     if (changed.has('browser')) externalBrowser.settingsChanged()
     if (changed.has('diagnostics')) applyDiagnostics(next.diagnostics.verboseUntil)
     hostAdmin?.settingsChanged(next)
@@ -2357,6 +2408,9 @@ async function start(): Promise<void> {
     } else if (changed.has('shortcuts')) {
       // 快捷键覆写变更时立即重建 macOS 原生菜单以同步加速器展示。
       installMenu(menuDeps)
+    }
+    if (changed.has('shortcuts')) {
+      globalToggleShortcut.sync(next.shortcuts.toggleWindow)
     }
     if (
       !syncingIslandSetting &&
@@ -2522,6 +2576,7 @@ async function start(): Promise<void> {
     storage: storageCleanup,
     island,
     nativePlugins,
+    globalShortcut: globalToggleShortcut,
     onRetryRelay: () => {
       avatars.resetRetryState()
       accountAvatars.resetRetryState()
@@ -2566,6 +2621,7 @@ async function start(): Promise<void> {
   // 延迟绑定退出清理，在应用退出前注销 macOS 应用级隐藏通知订阅。
   let stopWindowVisibilityWatch: (() => void) | null = null
   app.on('will-quit', () => {
+    globalToggleShortcut.dispose()
     stopWindowVisibilityWatch?.()
     stopWindowVisibilityWatch = null
     idleSleepBlocker.dispose()
@@ -2590,6 +2646,7 @@ async function start(): Promise<void> {
     remoteHost.setWindowPace(window.id, pace)
   }
   const syncAllWindowPaces = (): void => {
+    if (quitFlow.quitting) return
     const appHidden = isAppHidden()
     const windows = appWindows()
     let anyVisible = false

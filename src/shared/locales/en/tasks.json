@@ -150,7 +150,25 @@
     "pin": "Switch agent / custom model…",
     "runLocal": "Run locally instead",
     "ignoreLimit": "Ignore limit and continue",
-    "ignoreLimitHint": "Skip local plan-limit checks for this task (useful when your account has extra credits or balance)."
+    "ignoreLimitHint": "Skip local plan-limit checks for this task (useful when your account has extra credits or balance).",
+    "poolEmpty": "This task’s Auto candidate pool is empty. Add at least one Agent + Model or clear the pool restriction to continue.",
+    "poolUnavailable": "No candidate in this task’s Auto pool is currently usable: {{summary}}.",
+    "poolPinConflict": "This step is pinned to {{agent}} ({{model}}), which is outside this task’s locked Auto candidate pool. Adjust the pool, pin an in-pool model, or switch this step back to Auto.",
+    "poolReviewConflict": "This review step cannot reuse {{agent}} ({{model}}) from the reviewed step, and no other usable candidate exists in this task’s Auto candidate pool.",
+    "defaultModel": "default model",
+    "poolIssue": {
+      "disabled": "agent disabled",
+      "removed": "agent removed",
+      "harness": "cannot run steps",
+      "not_allowed": "Auto off",
+      "model": "model unavailable",
+      "tools": "missing required tools",
+      "limit": "plan limit reached"
+    },
+    "adjustPool": "Adjust Auto pool…",
+    "applyPool": "Apply to this task",
+    "useAutoPool": "Use Auto pool",
+    "allowSharedReview": "Allow same model"
   },
   "stuckTitle": "{{step}} is stuck",
   "stuck": {
@@ -202,6 +220,8 @@
     "notYet": "Pinned, but {{agent}} can’t take the step yet.",
     "host": "Host",
     "thisComputer": "This computer",
+    "permission": "Permission mode",
+    "permissionFollow": "Follow workflow",
     "customModelPlaceholder": "Or enter custom model ID (e.g. relay/gpt-5.4)…",
     "saveCustom": "Save to custom models"
   },
@@ -268,8 +288,21 @@
     "modelAndEffort": "Model & effort",
     "host": "Host",
     "roundAndTime": "Round / Time",
+    "permission": "Permission",
+    "permissionDefault": "Agent default",
+    "permissionStepOverride": "Step override · {{mode}}",
+    "permissionHint": "Applies to upcoming step rounds",
     "remoteBanner": "Cross-host bridge · {{host}}",
     "reassign": "Reassign",
+    "autoPool": {
+      "title": "Auto candidate pool",
+      "source": {
+        "settings": "From settings",
+        "override": "Task override"
+      },
+      "adjust": "Adjust…",
+      "empty": "Empty candidate pool (no models selected)"
+    },
     "stepNeedsAction": "This step is waiting for your review or action",
     "handleNow": "Handle now",
     "document": "Document",

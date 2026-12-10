@@ -83,6 +83,12 @@ export interface BinaryInstalls {
   /** The npm package, installed globally. */
   npm?: string
   /**
+   * The npm package does not ship a runnable native executable on Windows (for example, it only
+   * writes a `.cmd` shim for a JS script), so Windows omits npm from offered install and update
+   * plans while still keeping `npm` to recognize and uninstall legacy global installs.
+   */
+  npmUnsupportedOnWindows?: true
+  /**
    * The dist-tag the vendor's install names, such as `prerelease`, which installs and updates take
    * in place of `latest`. Removing and finding the program use the bare package.
    */
@@ -389,7 +395,7 @@ export async function installPlans(
       tool: winget ?? null,
     })
   }
-  if (installs.npm) {
+  if (installs.npm && !(platform === 'win32' && installs.npmUnsupportedOnWindows)) {
     const npmArgs = [
       'install',
       '-g',
@@ -611,7 +617,10 @@ export async function updatePlan(
   switch (method) {
     case 'script': {
       if (installs.selfUpdate) {
-        const words = { command: path.basename(ctx.program), args: installs.selfUpdate }
+        const words = {
+          command: platformPath(platform).basename(ctx.program),
+          args: installs.selfUpdate,
+        }
         return {
           command: formatCommand(words, platform),
           run: { program: ctx.program, args: installs.selfUpdate },
@@ -658,7 +667,7 @@ export async function updatePlan(
       }
     }
     case 'npm': {
-      if (!installs.npm) return null
+      if (!installs.npm || (platform === 'win32' && installs.npmUnsupportedOnWindows)) return null
       const args = [
         'install',
         '-g',
@@ -674,7 +683,7 @@ export async function updatePlan(
     case 'pnpm':
     case 'bun':
     case 'yarn': {
-      if (!installs.npm) return null
+      if (!installs.npm || (platform === 'win32' && installs.npmUnsupportedOnWindows)) return null
       const args = [
         ...GLOBAL_ADD[method],
         ...(ctx.globalDir && method !== 'bun' ? [DIR_FLAG[method], ctx.globalDir] : []),

@@ -19,7 +19,7 @@ import { useSessionsStore } from '@renderer/stores/sessions'
 import { shownLayoutSessions, useViewStore } from '@renderer/stores/view'
 import { failureNote, successNote, type NextStep, type ResultNote } from './results'
 import { openGitPane } from './pane/open-pane'
-import { pushesToDefault, pushTargetOf, type OperationKind } from './sync'
+import { failureOf, pushesToDefault, pushTargetOf, type OperationKind } from './sync'
 
 const LABEL = {
   pull: 'git:sync.pull',
@@ -49,7 +49,21 @@ export async function runStep(
     show(projectPath, noNext ? { ...note, next: null } : note)
   } else if (!quietFailure) {
     const failed = useGitStore.getState().failed[projectPath]
-    if (failed) show(projectPath, failureNote(request, failed.log, failed.busy))
+    if (failed) {
+      if (
+        !failed.busy &&
+        (request.kind === 'switch' || request.kind === 'pull') &&
+        failureOf(failed.log) === 'localChanges'
+      ) {
+        openGitDialog(projectPath, {
+          kind: 'dirtyConflict',
+          operation: request,
+          log: failed.log,
+        })
+      } else {
+        show(projectPath, failureNote(request, failed.log, failed.busy))
+      }
+    }
   }
   return result
 }

@@ -84,6 +84,7 @@ import {
   AGY_APP_DATA_DIR_FLAG,
   DEFAULT_AGY_APP_DATA_DIR,
   isSafeAgyAppDataDir,
+  listAgySessionsAcrossStores,
   offersSessionArg,
   resolveAgyAppDataDir,
   SESSION_ARGS_META,
@@ -355,6 +356,7 @@ export class AcpV2Connection implements AgentConnection {
   private readonly cursorBooleanSelects = new Map<string, CursorBooleanSelectEncoding>()
   private readonly agyCleaner: AgySessionCleaner | null = null
   private readonly agyAppDataDirs = new Map<string, string>()
+  private readonly agyListedAppDataDirs = new Map<string, string>()
   private readonly agyModes = new Map<string, ConfigOption>()
   /** 按会话缓存 Antigravity 最新已知配置，用于 `prompt` / `setConfigOption` 模型前置校验。 */
   private readonly agyConfigs = new Map<string, ConfigOption[]>()
@@ -1126,6 +1128,9 @@ export class AcpV2Connection implements AgentConnection {
         ? await this.hooks.agyAppDataDir(sessionId).catch(() => null)
         : await resolveAgyAppDataDir(sessionId, this.hooks.home).catch(() => null)
     }
+    if (dir === null) {
+      dir = this.agyListedAppDataDirs.get(sessionId) ?? null
+    }
     if (dir !== null && isSafeAgyAppDataDir(dir)) {
       this.agyAppDataDirs.set(sessionId, dir)
     } else {
@@ -1526,14 +1531,34 @@ export class AcpV2Connection implements AgentConnection {
     this.cancelTraces.delete(sessionId)
   }
 
-  async listSessions(
+  private rememberAgyListedAppDataDirs(appDataDirs: ReadonlyMap<string, string>): void {
+    const LIMIT = 1024
+    for (const [sessionId, dir] of appDataDirs) {
+      if (dir === DEFAULT_AGY_APP_DATA_DIR || !isSafeAgyAppDataDir(dir)) continue
+      this.agyListedAppDataDirs.delete(sessionId)
+      this.agyListedAppDataDirs.set(sessionId, dir)
+      while (this.agyListedAppDataDirs.size > LIMIT) {
+        const oldest = this.agyListedAppDataDirs.keys().next().value
+        if (oldest === undefined) break
+        this.agyListedAppDataDirs.delete(oldest)
+      }
+    }
+  }
+
+  private async listSessionsFromStore(
+    appDataDir: string,
     cwd: string | null,
     cursor: string | null,
   ): Promise<{ sessions: ListedSession[]; nextCursor: string | null }> {
+    const meta =
+      appDataDir !== DEFAULT_AGY_APP_DATA_DIR
+        ? { [SESSION_ARGS_META]: { [AGY_APP_DATA_DIR_FLAG]: appDataDir } }
+        : undefined
     const response = await this.call(() =>
       this.connection.agent.request(methods.agent.session.list, {
         ...(cwd ? { cwd } : {}),
         ...(cursor ? { cursor } : {}),
+        ...(meta ? { _meta: meta } : {}),
       }),
     )
     const platform = this.hooks.platform ?? (process.platform as Platform)
@@ -1546,6 +1571,32 @@ export class AcpV2Connection implements AgentConnection {
       })),
       nextCursor: response.nextCursor ?? null,
     }
+  }
+
+  async listSessions(
+    cwd: string | null,
+    cursor: string | null,
+  ): Promise<{ sessions: ListedSession[]; nextCursor: string | null }> {
+    if (!this.agy || !this.agyAppDataDirRouting) {
+      return this.listSessionsFromStore(DEFAULT_AGY_APP_DATA_DIR, cwd, cursor)
+    }
+    const merged = await listAgySessionsAcrossStores({
+      cursor,
+      home: this.hooks.home,
+      resolveOwner: (sessionId) =>
+        this.hooks.agyAppDataDir
+          ? this.hooks.agyAppDataDir(sessionId)
+          : resolveAgyAppDataDir(sessionId, this.hooks.home),
+      fetchStore: (store, storeCursor) => this.listSessionsFromStore(store, cwd, storeCursor),
+      onStoreError: (store, error) => {
+        this.hooks.log(
+          'warn',
+          `Failed to list Antigravity sessions from ${store}: ${(error as Error)?.message ?? String(error)}`,
+        )
+      },
+    })
+    this.rememberAgyListedAppDataDirs(merged.appDataDirs)
+    return { sessions: merged.sessions, nextCursor: merged.nextCursor }
   }
 
   async prompt(

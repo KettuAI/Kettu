@@ -22,19 +22,41 @@ const ICON_SIZE = { 12: 'size-3', 13: 'size-3.25', 14: 'size-3.5', 16: 'size-4' 
 const STROKE = 1.9
 
 const STATE = {
-  open: { Icon: GitPullRequestIcon, color: 'text-success', label: 'pr.icon.open' },
-  draft: { Icon: GitPullRequestDraftIcon, color: 'text-icon', label: 'pr.icon.draft' },
-  merged: { Icon: GitMergeIcon, color: 'text-merged', label: 'pr.icon.merged' },
-  closed: { Icon: GitPullRequestClosedIcon, color: 'text-danger', label: 'pr.icon.closed' },
+  open: {
+    Icon: GitPullRequestIcon,
+    color: 'text-success',
+    prLabel: 'pr.icon.open',
+    mrLabel: 'mr.icon.open',
+  },
+  draft: {
+    Icon: GitPullRequestDraftIcon,
+    color: 'text-icon',
+    prLabel: 'pr.icon.draft',
+    mrLabel: 'mr.icon.draft',
+  },
+  merged: {
+    Icon: GitMergeIcon,
+    color: 'text-merged',
+    prLabel: 'pr.icon.merged',
+    mrLabel: 'mr.icon.merged',
+  },
+  closed: {
+    Icon: GitPullRequestClosedIcon,
+    color: 'text-danger',
+    prLabel: 'pr.icon.closed',
+    mrLabel: 'mr.icon.closed',
+  },
 } as const
 
-/** A pull request's state icon in its state's color; `null` is the neutral icon without gh. */
+/** A pull/merge request's state icon in its state's color; `null` is the neutral icon without CLI. */
 export function PrIcon({
   state,
+  kind = 'pr',
   size = 14,
   className,
 }: {
   state: PullRequestState | null
+  kind?: 'pr' | 'mr'
   size?: IconSize
   className?: string
 }) {
@@ -46,19 +68,19 @@ export function PrIcon({
         size={size}
         strokeWidth={STROKE}
         role="img"
-        aria-label={t('pr.icon.none')}
+        aria-label={t(kind === 'mr' ? 'mr.icon.none' : 'pr.icon.none')}
         className={cn('shrink-0 text-icon', ICON_SIZE[size], className)}
       />
     )
   }
-  const { Icon, color, label } = STATE[state]
+  const { Icon, color, prLabel, mrLabel } = STATE[state]
   return (
     <HugeiconsIcon
       icon={Icon}
       size={size}
       strokeWidth={STROKE}
       role="img"
-      aria-label={t(label)}
+      aria-label={t(kind === 'mr' ? mrLabel : prLabel)}
       className={cn('shrink-0', ICON_SIZE[size], color, className)}
     />
   )

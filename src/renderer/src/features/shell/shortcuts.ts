@@ -20,6 +20,7 @@ export type ShortcutAction =
   | 'settings'
   | 'toggleSidebar'
   | 'toggleAlwaysOnTop'
+  | 'toggleWindow'
   | 'back'
   | 'forward'
   | 'history'
@@ -64,6 +65,7 @@ export function shortcutList(
   runningSend: RunningSend = 'queue',
   desktop = true,
   overrides?: CustomShortcutOverrides | null,
+  toggleWindow?: string,
 ): Shortcut[] {
   const keyOf = (id: CustomizableShortcutId): string => resolveShortcut(id, overrides)
   return [
@@ -80,6 +82,15 @@ export function shortcutList(
             action: 'toggleAlwaysOnTop' as const,
             keys: keyOf('toggleAlwaysOnTop'),
           },
+          ...(toggleWindow
+            ? [
+                {
+                  group: 'general' as const,
+                  action: 'toggleWindow' as const,
+                  keys: toggleWindow,
+                },
+              ]
+            : []),
         ]
       : []),
     { group: 'general', action: 'back', keys: HISTORY_SHORTCUTS.back },

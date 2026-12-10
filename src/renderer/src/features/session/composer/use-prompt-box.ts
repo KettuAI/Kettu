@@ -20,7 +20,7 @@ import { isWeb } from '@renderer/lib/platform'
 import { startArtifactPick } from '@renderer/stores/artifact-pick'
 import { useBrowserStore } from '@renderer/stores/browser'
 import { isHostOnline, otherHosts, useHostsStore } from '@renderer/stores/hosts'
-import { hasSessionSidePanel, newSessionPanel, openSingleTab } from '@renderer/stores/view'
+import { hasSessionSidePanel, openSingleTab } from '@renderer/stores/view'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import {
   selectDraft,
@@ -187,6 +187,7 @@ export function appendComposerText(current: string, added: string): string {
 export function usePromptBox({
   draft,
   sessionId,
+  sidePanel,
   projectPath,
   artifactProjectPath,
   noProject = false,
@@ -196,6 +197,8 @@ export function usePromptBox({
 }: {
   draft: string
   sessionId: string | null
+  /** Side panel key paired with this composer (defaults to `sessionId` when omitted). */
+  sidePanel?: string | null
   projectPath: string | null
   /** Canonical project path for scoping project artifacts (differs from projectPath in worktrees). */
   artifactProjectPath?: string | null
@@ -224,6 +227,8 @@ export function usePromptBox({
   const [delegatePickerOpen, setDelegatePickerOpen] = useState(false)
   const [remoteFolderPickerOpen, setRemoteFolderPickerOpen] = useState(false)
   const [remoteFolderPickerMounted, setRemoteFolderPickerMounted] = useState(false)
+  const [remoteFilePickerOpen, setRemoteFilePickerOpen] = useState(false)
+  const [remoteFilePickerMounted, setRemoteFilePickerMounted] = useState(false)
   const editor = useRef<ComposerEditorHandle>(null)
   const {
     position: historyPosition,
@@ -279,8 +284,17 @@ export function usePromptBox({
     setArtifactPickerOpen(false)
     setDelegatePickerOpen(false)
     setRemoteFolderPickerOpen(false)
+    setRemoteFilePickerOpen(false)
     setError(null)
   }, [draft, source, closeHistory])
+
+  const activeHostId = useRef(hostId)
+  useEffect(() => {
+    if (activeHostId.current === hostId) return
+    activeHostId.current = hostId
+    setRemoteFolderPickerOpen(false)
+    setRemoteFilePickerOpen(false)
+  }, [hostId])
 
   useEffect(() => () => flushDraft(draft), [draft])
 
@@ -291,21 +305,19 @@ export function usePromptBox({
   // A pick that is still open, or waiting for its grants, makes a second one a no-op.
   const picking = useRef(false)
   const full = attachments.length >= ATTACHMENT_LIMIT
+  const isTargetHostOnline = () =>
+    hostId !== null
+      ? isHostOnline(otherHosts(useHostsStore.getState()).find((h) => h.id === hostId)?.connection)
+      : isWeb
+        ? isHostOnline(useWebHostStore.getState().host?.connection)
+        : true
   const openRemoteFolderPicker = () => {
     if (disabled) return
     if (full) {
       setError(t('attachments.limit'))
       return
     }
-    const targetOnline =
-      hostId !== null
-        ? isHostOnline(
-            otherHosts(useHostsStore.getState()).find((h) => h.id === hostId)?.connection,
-          )
-        : isWeb
-          ? isHostOnline(useWebHostStore.getState().host?.connection)
-          : true
-    if (!targetOnline) {
+    if (!isTargetHostOnline()) {
       setError(t('common:errors.hostOffline'))
       return
     }
@@ -314,10 +326,38 @@ export function usePromptBox({
     setRemoteFolderPickerMounted(true)
     setRemoteFolderPickerOpen(true)
   }
+  const openRemoteFilePicker = () => {
+    if (disabled) return
+    if (full) {
+      setError(t('attachments.limit'))
+      return
+    }
+    if (!isTargetHostOnline()) {
+      setError(t('common:errors.hostOffline'))
+      return
+    }
+    if (isWeb && useWebHostStore.getState().info?.fileAttachments === false) {
+      const label = useWebHostStore.getState().host?.name?.trim()
+      setError(
+        label
+          ? t('attachments.remoteFilesUnsupported', { host: label })
+          : t('attachments.remoteFilesUnsupportedUnnamed'),
+      )
+      return
+    }
+    onActivity?.()
+    setError(null)
+    setRemoteFilePickerMounted(true)
+    setRemoteFilePickerOpen(true)
+  }
   const pick = (kind: 'files' | 'folder') => {
     if (disabled || picking.current) return
     if (kind === 'folder' && (remote || isWeb)) {
       openRemoteFolderPicker()
+      return
+    }
+    if ((remote || isWeb) && !isTargetHostOnline()) {
+      setError(t('common:errors.hostOffline'))
       return
     }
     if (full) {
@@ -334,7 +374,8 @@ export function usePromptBox({
   }
   // No tile shows until the capture returns, so a second click meanwhile is a no-op.
   const capturing = useRef(false)
-  const browserId = sessionId ?? (!noProject && projectPath ? newSessionPanel(projectPath) : null)
+  const resolvedSidePanel = sidePanel !== undefined ? sidePanel : sessionId
+  const browserId = resolvedSidePanel
   const screenshot = () => {
     if (disabled || !browserId || capturing.current) return
     if (full) {
@@ -654,7 +695,7 @@ export function usePromptBox({
   const openArtifactPicker = () => {
     if (disabled) return
     onActivity?.()
-    const panel = sessionId ?? (projectPath ? newSessionPanel(projectPath) : null)
+    const panel = resolvedSidePanel
     if (!panel || !hasSessionSidePanel(panel)) {
       setArtifactPickerOpen(true)
       return
@@ -672,6 +713,7 @@ export function usePromptBox({
   return {
     draft,
     sessionId,
+    sidePanel: resolvedSidePanel,
     projectPath,
     artifactProjectPath: artifactProjectPath !== undefined ? artifactProjectPath : projectPath,
     noProject,
@@ -691,6 +733,10 @@ export function usePromptBox({
     remoteFolderPickerMounted,
     setRemoteFolderPickerOpen,
     openRemoteFolderPicker,
+    remoteFilePickerOpen,
+    remoteFilePickerMounted,
+    setRemoteFilePickerOpen,
+    openRemoteFilePicker,
     error,
     setError,
     update,

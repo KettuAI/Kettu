@@ -47,6 +47,7 @@ const mockState = vi.hoisted(() => ({
   squirrel: null as EventEmitter | null,
   autoUpdater: null as FakeAutoUpdater | null,
   quit: vi.fn(),
+  hide: vi.fn(),
   relaunch: vi.fn(),
   showMessageBox: vi.fn<(...args: unknown[]) => Promise<{ response: number }>>(async () => ({
     response: 1,
@@ -54,6 +55,8 @@ const mockState = vi.hoisted(() => ({
   sendEvent: vi.fn(),
   broadcast: vi.fn(),
   currentWindow: null as unknown,
+  allWindows: [] as unknown[],
+  appWindows: [] as unknown[],
 }))
 
 vi.mock('electron', async () => {
@@ -66,6 +69,7 @@ vi.mock('electron', async () => {
     getVersion: () => '0.1.28',
     getPath: () => '/tmp/kettu-test',
     quit: (...args: unknown[]) => mockState.quit(...args),
+    hide: (...args: unknown[]) => mockState.hide(...args),
     relaunch: (...args: unknown[]) => mockState.relaunch(...args),
     commandLine: {
       hasSwitch: () => false,
@@ -76,7 +80,7 @@ vi.mock('electron', async () => {
     app,
     autoUpdater: squirrel,
     BrowserWindow: {
-      getAllWindows: () => [],
+      getAllWindows: () => mockState.allWindows,
       getFocusedWindow: () => null,
     },
     dialog: {
@@ -110,6 +114,7 @@ vi.mock('./events', () => ({
 }))
 
 vi.mock('./window', () => ({
+  appWindows: () => mockState.appWindows,
   currentWindow: () => mockState.currentWindow,
   hideOnClose: vi.fn(),
   hidesOnClose: () => false,
@@ -203,21 +208,32 @@ async function flushMicrotasks(): Promise<void> {
   }
 }
 
-function makeFakeWindow() {
+function makeFakeWindow(options?: { fullScreen?: boolean }) {
   const wc = Object.assign(new EventEmitter(), {
     id: 101,
     isDestroyed: () => false,
     isLoadingMainFrame: () => false,
     isCrashed: () => false,
   })
-  return {
+  let visible = true
+  const hide = vi.fn(() => {
+    visible = false
+  })
+  const show = vi.fn(() => {
+    visible = true
+  })
+  return Object.assign(new EventEmitter(), {
     webContents: wc,
     isDestroyed: () => false,
     isMinimized: () => false,
+    isVisible: () => visible,
+    isFullScreen: () => options?.fullScreen === true,
     restore: vi.fn(),
-    show: vi.fn(),
+    show,
+    hide,
     focus: vi.fn(),
-  }
+    close: vi.fn(),
+  })
 }
 
 interface HarnessOptions {
@@ -381,12 +397,15 @@ describe('Remote update lifecycle & authorization flow (#2786)', () => {
     mockState.squirrel?.removeAllListeners()
     mockState.autoUpdater = new FakeAutoUpdater()
     mockState.quit.mockReset()
+    mockState.hide.mockReset()
     mockState.relaunch.mockReset()
     mockState.showMessageBox.mockReset()
     mockState.showMessageBox.mockResolvedValue({ response: 1 })
     mockState.sendEvent.mockReset()
     mockState.broadcast.mockReset()
     mockState.currentWindow = null
+    mockState.allWindows = []
+    mockState.appWindows = []
   })
 
   it('returns immediate accepted/downloading status from updates.download without racing updateWaiters, then syncs progress and confirmation', async () => {
@@ -1065,6 +1084,198 @@ describe('Remote update lifecycle & authorization flow (#2786)', () => {
       expect(mockState.autoUpdater!.quitAndInstall).toHaveBeenCalledWith(true, true)
     } finally {
       vi.useRealTimers()
+    }
+  })
+
+  it('hides visible windows as soon as quit is committed, before shutDown and clearUpdateResume finish (#4980)', async () => {
+    const win = makeFakeWindow()
+    mockState.currentWindow = win
+    mockState.allWindows = [win]
+    mockState.appWindows = [win]
+
+    let resolveShutdown!: () => void
+    let resolveClearResume!: () => void
+    const events: string[] = []
+    const quit = new QuitFlow({
+      settings: () => makeSettings({ confirmQuitWhileRunning: false }),
+      busySessions: async () => [],
+      busyTerminals: async () => [],
+      clearUpdateResume: () =>
+        new Promise<void>((resolve) => {
+          events.push('clearUpdateResume:start')
+          resolveClearResume = () => {
+            events.push('clearUpdateResume:done')
+            resolve()
+          }
+        }),
+      onExitCommitted: () => {
+        events.push(`onExitCommitted:visible=${String(win.isVisible())}`)
+      },
+      shutDown: () =>
+        new Promise<void>((resolve) => {
+          events.push(`shutDown:start:visible=${String(win.isVisible())}`)
+          resolveShutdown = () => {
+            events.push('shutDown:done')
+            resolve()
+          }
+        }),
+      onCleanExit: () => {
+        events.push('onCleanExit')
+      },
+      installUpdate: async () => {},
+      moveApp: async () => false,
+      restartWhenIdle: () => {},
+    })
+
+    expect(quit.request('quit')).toBe(true)
+    // Window hides synchronously before any disk I/O or host teardown finishes.
+    expect(win.hide).toHaveBeenCalledTimes(1)
+    expect(win.isVisible()).toBe(false)
+    expect(quit.quitting).toBe(true)
+    expect(mockState.quit).not.toHaveBeenCalled()
+    expect(events).toEqual([
+      'onExitCommitted:visible=false',
+      'clearUpdateResume:start',
+      'shutDown:start:visible=false',
+    ])
+
+    // Both shutdown and update-resume cleanup must settle before onCleanExit and app.quit().
+    resolveShutdown()
+    await flushMicrotasks()
+    expect(mockState.quit).not.toHaveBeenCalled()
+
+    resolveClearResume()
+    await flushMicrotasks()
+    expect(events).toContain('onCleanExit')
+    expect(mockState.quit).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps windows visible while confirm-quit is pending or cancelled, then hides immediately upon confirmation (#4980)', async () => {
+    const win = makeFakeWindow()
+    mockState.currentWindow = win
+    mockState.allWindows = [win]
+    mockState.appWindows = [win]
+
+    let resolveShutdown!: () => void
+    const quit = new QuitFlow({
+      settings: () => makeSettings({ confirmQuitWhileRunning: true }),
+      busySessions: async () => [BUSY_SESSION],
+      busyTerminals: async () => [],
+      clearUpdateResume: async () => {},
+      shutDown: () =>
+        new Promise<void>((resolve) => {
+          resolveShutdown = resolve
+        }),
+      installUpdate: async () => {},
+      moveApp: async () => false,
+      restartWhenIdle: () => {},
+    })
+
+    expect(quit.request('quit')).toBe(true)
+    await flushMicrotasks()
+    const firstPrompt = mockState.sendEvent.mock.calls.find(
+      ([, channel]) => channel === 'app:confirm-quit',
+    )?.[2] as { id: number } | undefined
+    expect(firstPrompt).toBeDefined()
+    expect(win.hide).not.toHaveBeenCalled()
+    expect(quit.quitting).toBe(false)
+
+    // Cancelling the dialog leaves the window visible and idle.
+    quit.respond(firstPrompt!.id, false)
+    await flushMicrotasks()
+    expect(win.hide).not.toHaveBeenCalled()
+    expect(quit.quitting).toBe(false)
+
+    // Requesting quit again and confirming hides the window right away before shutDown resolves.
+    mockState.sendEvent.mockClear()
+    expect(quit.request('quit')).toBe(true)
+    await flushMicrotasks()
+    const secondPrompt = mockState.sendEvent.mock.calls.find(
+      ([, channel]) => channel === 'app:confirm-quit',
+    )?.[2] as { id: number } | undefined
+    expect(secondPrompt).toBeDefined()
+
+    quit.respond(secondPrompt!.id, true)
+    await flushMicrotasks()
+    expect(win.hide).toHaveBeenCalledTimes(1)
+    expect(quit.quitting).toBe(true)
+    expect(mockState.quit).not.toHaveBeenCalled()
+
+    resolveShutdown()
+    await flushMicrotasks()
+    expect(mockState.quit).toHaveBeenCalledTimes(1)
+  })
+
+  it('triggers QuitFlow on Windows/Linux close of the last app window even when auxiliary panel windows exist (#4980)', async () => {
+    const originalPlatform = process.platform
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
+    try {
+      const mainWin = makeFakeWindow()
+      const panelWin = makeFakeWindow()
+      mockState.currentWindow = mainWin
+      mockState.allWindows = [mainWin, panelWin]
+      mockState.appWindows = [mainWin]
+
+      let resolveShutdown!: () => void
+      const quit = new QuitFlow({
+        settings: () => makeSettings({ confirmQuitWhileRunning: false, background: false }),
+        busySessions: async () => [],
+        busyTerminals: async () => [],
+        clearUpdateResume: async () => {},
+        shutDown: () =>
+          new Promise<void>((resolve) => {
+            resolveShutdown = resolve
+          }),
+        installUpdate: async () => {},
+        moveApp: async () => false,
+        restartWhenIdle: () => {},
+      })
+
+      quit.watchWindow(mainWin as never)
+      const closeEvent = { preventDefault: vi.fn() }
+      mainWin.emit('close', closeEvent)
+
+      expect(closeEvent.preventDefault).toHaveBeenCalledTimes(1)
+      expect(mainWin.hide).toHaveBeenCalledTimes(1)
+      expect(panelWin.hide).toHaveBeenCalledTimes(1)
+      expect(quit.quitting).toBe(true)
+      expect(mockState.quit).not.toHaveBeenCalled()
+
+      resolveShutdown()
+      await flushMicrotasks()
+      expect(mockState.quit).toHaveBeenCalledTimes(1)
+    } finally {
+      Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true })
+    }
+  })
+
+  it('hides via app.hide() on macOS when quitting from a native fullscreen window (#4980)', async () => {
+    const originalPlatform = process.platform
+    Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true })
+    try {
+      const win = makeFakeWindow({ fullScreen: true })
+      mockState.currentWindow = win
+      mockState.allWindows = [win]
+      mockState.appWindows = [win]
+
+      const quit = new QuitFlow({
+        settings: () => makeSettings({ confirmQuitWhileRunning: false }),
+        busySessions: async () => [],
+        busyTerminals: async () => [],
+        clearUpdateResume: async () => {},
+        shutDown: async () => {},
+        installUpdate: async () => {},
+        moveApp: async () => false,
+        restartWhenIdle: () => {},
+      })
+
+      expect(quit.request('quit')).toBe(true)
+      expect(mockState.hide).toHaveBeenCalledTimes(1)
+      expect(win.hide).not.toHaveBeenCalled()
+      await flushMicrotasks()
+      expect(mockState.quit).toHaveBeenCalledTimes(1)
+    } finally {
+      Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true })
     }
   })
 })

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Globe02Icon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { Trans, useTranslation } from 'react-i18next'
+import type { IconGapProps } from '@shared/markdown-icon-link-gap'
 import type { LinkDestination } from '@shared/settings'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import {
@@ -234,9 +235,25 @@ export function LinkConfirmHost() {
  * A web link that opens as a reply's does, through the "Open link?" dialog when it asks: a link
  * in a reply, a remote image's, or a web address in a notice's text.
  */
-export function ConfirmedLink({ url, children }: { url: string; children?: ReactNode }) {
+export function ConfirmedLink({
+  url,
+  preserveText,
+  children,
+  'data-icon-gap-start': iconGapStart,
+  'data-icon-gap-end': iconGapEnd,
+}: {
+  url: string
+  preserveText?: boolean
+  children?: ReactNode
+} & IconGapProps) {
   return (
-    <WebLink url={url} confirm={LinkConfirm}>
+    <WebLink
+      url={url}
+      preserveText={preserveText}
+      confirm={LinkConfirm}
+      data-icon-gap-start={iconGapStart}
+      data-icon-gap-end={iconGapEnd}
+    >
       {children}
     </WebLink>
   )

@@ -525,7 +525,7 @@ export class SettingsTools {
     file: SettingsSnapshot['file'],
   ): { may: 'yes' | 'asks' | 'no'; how: string } {
     const { entry } = row
-    if (changeable(entry) && !lockedNow(row.id, file)) {
+    if (changeable(entry) && !lockedNow(row.id, file, row.item)) {
       if (entry.access === 'raise') {
         return {
           may: 'yes',
@@ -561,7 +561,7 @@ export class SettingsTools {
       case 'list':
         return { may: 'no', how: 'a list: only its count here; open_settings takes the user to it' }
       default:
-        return lockedNow(row.id, file)
+        return lockedNow(row.id, file, row.item)
           ? { may: 'no', how: 'it holds a password, so the user changes it on the page' }
           : {
               may: 'no',
@@ -720,7 +720,7 @@ export class SettingsTools {
       seen.add(id)
       const place = this.place(row, ctx, this.deps.words)
       const name = this.nameOf(row, ctx, this.deps.words)
-      if (!changeable(row.entry) || lockedNow(row.id, snapshot.file)) {
+      if (!changeable(row.entry) || lockedNow(row.id, snapshot.file, row.item)) {
         problems.push(`${id} (${place} › ${name}): ${this.access(row, snapshot.file).how}.`)
         continue
       }

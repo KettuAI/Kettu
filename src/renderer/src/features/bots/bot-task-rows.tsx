@@ -31,12 +31,13 @@ import { useEntry } from '@renderer/features/session/use-thread'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { TaskRing } from '@renderer/features/tasks/task-ring'
 import { basename, clockTime, monthDay, shortAgo } from '@renderer/lib/format'
-import { errorMessage, host } from '@renderer/lib/host'
+import { botHost, errorMessage, host } from '@renderer/lib/host'
 import { hostOfPath, onHost } from '@renderer/lib/host-paths'
 import { useNow } from '@renderer/lib/use-now'
 import { agentName } from '@renderer/stores/agents'
 import { openBotTask } from '@renderer/stores/bot-panel'
 import { useBotsStore } from '@renderer/stores/bots'
+import { useResolvedHostLabel } from '@renderer/stores/hosts'
 import { sessionTitle } from '@renderer/stores/sessions'
 import { closeBotManage, openSession } from '@renderer/stores/view'
 import { botErrorOneLine } from './bot-tasks'
@@ -348,8 +349,15 @@ export function GrantAskRow({
   const showChat = useBotsStore((s) => s.showChat)
   const targetEntry = useEntry(ask.sessionId, ask.entryId, 'bot_target_access')
   const [busy, setBusy] = useState(false)
+  const botHome = useBotsStore((s) => s.homes[bot.id] ?? null) ?? botHost(bot.id)
+  const askHostId = ask.ssh
+    ? undefined
+    : ask.hostId !== undefined
+      ? ask.hostId
+      : targetEntry?.hostId
+  const hostName = useResolvedHostLabel(askHostId, ask.hostName, botHome)
   const chat = botChats(bot).find((item) => item.sessionId === ask.sessionId)
-  const name = ask.ssh?.alias ?? ask.projectName ?? ask.hostName
+  const name = ask.ssh?.alias ?? ask.projectName ?? hostName
   const minutesLeft = Math.max(0, Math.ceil((ask.expiresAt - now) / 60_000))
 
   const openSource = () => {
@@ -429,7 +437,7 @@ export function GrantAskRow({
             name: ask.projectName,
             bot: bot.name,
           })
-        : t('profile.grantHost', { name: ask.hostName, bot: bot.name })
+        : t('profile.grantHost', { name: hostName, bot: bot.name })
 
   const tile = request ? (
     <AgentMark

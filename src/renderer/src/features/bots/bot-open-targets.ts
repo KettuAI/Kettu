@@ -18,7 +18,11 @@ import { errorMessage } from '@renderer/lib/host'
 import { onHost } from '@renderer/lib/host-paths'
 import { i18n } from '@renderer/lib/i18n'
 import { sessionFolder } from '@renderer/lib/session-folder'
-import { openBotColumn, openBotDiffPreview, openBotSpaceFile } from '@renderer/stores/bot-panel'
+import {
+  openBotDiffPreview,
+  openBotSpaceFile,
+  openBotSpaceFolder,
+} from '@renderer/stores/bot-panel'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import {
@@ -162,13 +166,7 @@ export function revealFolderOnBotPage(
     web: isWebClient(),
   })
   if (resolution.kind === 'bot-space-folder') {
-    openBotColumn(resolution.botId, 'space')
-    if (!isWebClient()) {
-      void useBotsStore
-        .getState()
-        .revealWorkspace(resolution.botId, resolution.path)
-        .catch(() => {})
-    }
+    openBotSpaceFolder(resolution.botId, resolution.path)
   } else if (resolution.kind === 'file-manager') {
     revealExternalLocalFolder(resolution.localPath)
   } else {

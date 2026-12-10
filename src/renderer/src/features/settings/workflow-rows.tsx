@@ -1,7 +1,7 @@
 // The rows of Settings › Agents › workflow.
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { Add01Icon, Delete02Icon } from '@hugeicons/core-free-icons'
+import { Add01Icon, Delete02Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import { LIGHT_MODEL_CHARS } from '@shared/settings'
@@ -10,7 +10,10 @@ import {
   canRunWorkflowSteps,
   CUSTOM_MODEL_TIERS,
   DEFAULT_WORKFLOW_STEP_AGENT,
+  isInAutoModelPool,
+  normalizeAutoModelPool,
   WORKING_STEP_LIMITS,
+  type AutoModelCandidate,
   type CustomModelTier,
   type WorkflowDefaultStepAgent,
   type WorkingStepLimit,
@@ -51,8 +54,11 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
+import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
 import { splitChoiceName } from '@renderer/features/session/composer/model-list'
 import { readFirstOptions } from '@renderer/features/session/new-session/prepared'
+import { useAutoPoolCatalog } from '@renderer/features/session/new-session/workflow-auto-pool'
+import { AutoModelPoolPicker } from '@renderer/features/session/new-session/workflow-auto-pool-picker'
 import { errorMessage } from '@renderer/lib/host'
 import { cn } from '@renderer/lib/utils'
 import {
@@ -716,28 +722,112 @@ export function SuggestSwitch() {
   )
 }
 
+/** Persisted default `(Agent, Model)` candidate pool configuration for workflow Auto mode. */
+export function AutoModelPoolRow({ pool }: { pool: AutoModelCandidate[] | null }) {
+  const { t } = useTranslation('settings')
+  const scope = useHostScope()
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [open, setOpen] = useState(false)
+
+  const updatePool = (next: AutoModelCandidate[] | null) => {
+    setBusy(true)
+    setError(null)
+    changeWorkflowSettings(scope, { autoModelPool: next })
+      .catch((failure: unknown) => setError(errorMessage(failure)))
+      .finally(() => setBusy(false))
+  }
+
+  const agentCount = pool ? new Set(pool.map((c) => c.agentId)).size : 0
+  const summary =
+    pool === null
+      ? t('agents.workflow.auto.pool.unrestricted')
+      : pool.length === 0
+        ? t('agents.workflow.auto.pool.emptySummary')
+        : t('agents.workflow.auto.pool.summary', { models: pool.length, agents: agentCount })
+
+  return (
+    <div className="flex flex-col gap-2.5 px-4 py-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="min-w-0 flex-1">
+          <div className="k-name">{t('agents.workflow.auto.pool.name')}</div>
+          <ItemLine>{summary}</ItemLine>
+        </div>
+        <div className="flex shrink-0 items-center gap-1.5">
+          <ControlError error={error} />
+          {pool !== null && (
+            <SetButton size="sm" variant="ghost" disabled={busy} onClick={() => updatePool(null)}>
+              {t('agents.workflow.auto.pool.clearRestriction')}
+            </SetButton>
+          )}
+          <SetButton size="sm" loading={busy} onClick={() => setOpen((prev) => !prev)}>
+            {open ? t('agents.workflow.auto.pool.done') : t('agents.workflow.auto.pool.configure')}
+          </SetButton>
+        </div>
+      </div>
+      {(open || pool !== null) && (
+        <div className="rounded-xl bg-subtle/40 p-2.5 shadow-[inset_0_0_0_0.5px_var(--border-subtle)]">
+          <AutoModelPoolPicker
+            hostId={scope.hostId}
+            value={pool}
+            onChange={updatePool}
+            disabled={busy}
+          />
+        </div>
+      )}
+    </div>
+  )
+}
+
 export function AutoPickRow({
   agentId,
   name,
   account,
   allowed,
   byDefault,
+  pool,
 }: {
   agentId: AgentId
   name: string
   account: { label: string; email?: string | null } | null
   allowed: boolean
   byDefault: boolean
+  pool: AutoModelCandidate[] | null
 }) {
   const { t } = useTranslation('settings')
   const scope = useHostScope()
+  const { catalog } = useAutoPoolCatalog(scope.hostId)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const agentCatalog = catalog.find((entry) => entry.agentId === agentId)
+  const selectedModels = pool ? pool.filter((c) => c.agentId === agentId).map((c) => c.model) : null
+  const modelScopeHint = !allowed
+    ? null
+    : selectedModels === null
+      ? t('agents.workflow.auto.pool.agentAllModels')
+      : selectedModels.length === 0
+        ? t('agents.workflow.auto.pool.agentNoneInPool')
+        : t('agents.workflow.auto.pool.agentSelectedCount', { count: selectedModels.length })
   const line = [
     account?.label.trim() || null,
     account?.email?.trim() || null,
     byDefault ? null : t('agents.workflow.auto.offByDefault'),
+    modelScopeHint,
   ].filter(Boolean)
+
+  const toggleModel = (model: string) => {
+    setBusy(true)
+    setError(null)
+    const base = pool ?? []
+    const exists = isInAutoModelPool(base, agentId, model)
+    const next = exists
+      ? base.filter((c) => !(c.agentId === agentId && c.model === model))
+      : [...base, { agentId, model }]
+    changeWorkflowSettings(scope, { autoModelPool: normalizeAutoModelPool(next) ?? [] })
+      .catch((failure: unknown) => setError(errorMessage(failure)))
+      .finally(() => setBusy(false))
+  }
+
   return (
     <div className="ui-sg-row">
       <Thing
@@ -748,6 +838,95 @@ export function AutoPickRow({
       </Thing>
       <span className="ui-sg-control">
         <ControlError error={error} />
+        {allowed && (
+          <Popover
+            onOpenChange={(open) => {
+              if (open) void readFirstOptions(scope.hostId, agentId)
+            }}
+          >
+            <PopoverTrigger
+              render={
+                <SetButton size="sm" variant="ghost" disabled={busy}>
+                  {selectedModels === null
+                    ? t('agents.workflow.auto.pool.pickModels')
+                    : t('agents.workflow.auto.pool.selectedModelsBtn', {
+                        count: selectedModels.length,
+                      })}
+                </SetButton>
+              }
+            />
+            <PopoverContent align="end" sideOffset={6} className="w-72 gap-2 p-2.5">
+              <div className="flex items-center justify-between gap-2 text-small">
+                <span className="font-medium text-primary">
+                  {t('agents.workflow.auto.pool.agentModelsTitle', { agent: name })}
+                </span>
+                {pool !== null && selectedModels && selectedModels.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => {
+                      setBusy(true)
+                      setError(null)
+                      changeWorkflowSettings(scope, {
+                        autoModelPool: pool.filter((c) => c.agentId !== agentId),
+                      })
+                        .catch((failure: unknown) => setError(errorMessage(failure)))
+                        .finally(() => setBusy(false))
+                    }}
+                    className="text-small text-link hover:underline"
+                  >
+                    {t('agents.workflow.auto.pool.clearAgent')}
+                  </button>
+                )}
+              </div>
+              <div className="flex max-h-56 flex-col gap-0.5 overflow-y-auto">
+                {(agentCatalog?.models ?? []).length === 0 ? (
+                  <p className="px-1 py-1 text-small text-tertiary">
+                    {agentCatalog?.reading
+                      ? t('general.lightModel.reading')
+                      : t('general.lightModel.noModels')}
+                  </p>
+                ) : (
+                  (agentCatalog?.models ?? []).map((model) => {
+                    const checked = pool !== null && isInAutoModelPool(pool, agentId, model.value)
+                    return (
+                      <button
+                        key={model.value}
+                        type="button"
+                        role="checkbox"
+                        aria-checked={checked}
+                        disabled={busy}
+                        onClick={() => toggleModel(model.value)}
+                        className={cn(
+                          'flex min-h-7 w-full items-center gap-2 rounded-lg px-2 py-1 text-left text-small transition-colors',
+                          checked
+                            ? 'bg-subtle text-primary'
+                            : 'text-secondary hover:bg-hover hover:text-primary',
+                        )}
+                      >
+                        <span
+                          className={cn(
+                            'grid size-3.5 shrink-0 place-items-center rounded-[4px] border',
+                            checked
+                              ? 'border-(--control-on) bg-control-on text-switch-thumb'
+                              : 'border-(--border-strong) bg-surface',
+                          )}
+                        >
+                          {checked && <Icon icon={Tick02Icon} size={10} />}
+                        </span>
+                        <span className="min-w-0 flex-1 truncate">
+                          <span className={cn(model.custom && 'font-mono text-code')}>
+                            {model.name}
+                          </span>
+                        </span>
+                      </button>
+                    )
+                  })
+                )}
+              </div>
+            </PopoverContent>
+          </Popover>
+        )}
         <SettingSwitch
           label={t('agents.workflow.auto.switch', { agent: name })}
           checked={allowed}
@@ -765,7 +944,7 @@ export function AutoPickRow({
   )
 }
 
-/** Back to the default for every agent: subscriptions on, API keys off. */
+/** Back to the default for every agent: subscriptions on, API keys off, unrestricted model pool. */
 export function ResetAuto() {
   const { t } = useTranslation('settings')
   const scope = useHostScope()
@@ -776,7 +955,7 @@ export function ResetAuto() {
     const autoPick = Object.fromEntries(changedAgents(settings).map((id) => [id, null]))
     setBusy(true)
     setError(null)
-    changeWorkflowSettings(scope, { autoPick })
+    changeWorkflowSettings(scope, { autoPick, autoModelPool: null })
       .catch((failure: unknown) => setError(errorMessage(failure)))
       .finally(() => setBusy(false))
   }

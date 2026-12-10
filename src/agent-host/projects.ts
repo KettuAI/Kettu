@@ -296,6 +296,10 @@ export class Projects {
       ...(record.scripts && record.scripts.length > 0
         ? { scripts: record.scripts.map((script) => ({ ...script })) }
         : {}),
+      ...(record.worktree?.defaultWorkspace === 'local' ||
+      record.worktree?.defaultWorkspace === 'worktree'
+        ? { worktreeDefault: record.worktree.defaultWorkspace }
+        : {}),
       ...this.repositoryField(record),
     }
   }
@@ -1182,15 +1186,19 @@ export class Projects {
   /** How the project names and prepares its sessions' worktrees, with the defaults filled in. */
   worktreeSettings(value: string): ProjectWorktreeSettings {
     const stored = this.find(value)?.worktree ?? {}
+    const { defaultWorkspace: storedDefault, ...rest } = stored
     return {
       ...DEFAULT_WORKTREE_SETTINGS,
-      ...stored,
+      ...rest,
       copy: [...(stored.copy ?? [])],
       ...(stored.repositories === 'all'
         ? { repositories: 'all' as const }
         : Array.isArray(stored.repositories)
           ? { repositories: [...stored.repositories] }
           : {}),
+      ...(storedDefault === 'local' || storedDefault === 'worktree'
+        ? { defaultWorkspace: storedDefault }
+        : {}),
     }
   }
 
@@ -1206,6 +1214,9 @@ export class Projects {
     }
     if (settings.repositories !== undefined) {
       differs.repositories = settings.repositories === 'all' ? 'all' : [...settings.repositories]
+    }
+    if (settings.defaultWorkspace === 'local' || settings.defaultWorkspace === 'worktree') {
+      differs.defaultWorkspace = settings.defaultWorkspace
     }
     if (Object.keys(differs).length > 0) record.worktree = differs
     else delete record.worktree

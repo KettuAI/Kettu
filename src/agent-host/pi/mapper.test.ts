@@ -217,6 +217,8 @@ describe('tool calls', () => {
         {
           type: 'diff',
           path: '/work/app/notes.txt',
+          oldStart: 1,
+          newStart: 1,
           oldText: 'hello from notes\nline two\nline three',
           newText: 'hello from notes\nline 2\nline three',
         },

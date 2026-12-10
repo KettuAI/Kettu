@@ -122,6 +122,13 @@ export function workflowAgents(sources: WorkflowAgentSources): WorkflowAgent[] {
         listedModels.length > 0 || customEntries.length > 0
           ? [...listedModels, ...customEntries]
           : null
+      const rememberedModel = model ? options?.remembered[model.id] : undefined
+      const validRememberedModel =
+        model && typeof rememberedModel === 'string' && isConfigValue(model, rememberedModel)
+          ? rememberedModel
+          : null
+      const defaultModel =
+        validRememberedModel ?? (typeof model?.value === 'string' ? model.value : null)
       const apiKey = status.account?.kind === 'api_key' || status.apiKey?.set === true
       return {
         id: status.id,
@@ -139,6 +146,7 @@ export function workflowAgents(sources: WorkflowAgentSources): WorkflowAgent[] {
         apiKey,
         kettu: status.kettuServer?.runs !== false && status.capabilities?.mcpHttp !== false,
         models,
+        defaultModel,
         efforts: choicesOf(genericLevelOption(options)),
         limits: (value: string | null) => {
           const selected = modelOptionForValue(model, value)

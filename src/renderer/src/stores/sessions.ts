@@ -8,10 +8,34 @@ import {
   type ProjectGroup,
   type SessionSummary,
 } from '@shared/agent-host'
-import { partitionProjectsByGroup, projectGroupCollapseKey } from '@shared/project-groups'
+import { projectGroupCollapseKey } from '@shared/project-groups'
+import {
+  orderHostSidebarItems,
+  summarizeProjectActivity,
+  type HostSidebarEntry,
+  type ProjectSortMode,
+} from '@shared/project-sort'
 import { harnessOf, type HarnessId } from '@shared/thread'
 import { compareSortableSidebarRows, isGloballyPinned, isProjectPinned } from '@shared/session-pin'
+import {
+  collectVisibleSidebarOrder,
+  hasOpenSidebarId,
+  isBackgroundSessionSummary,
+  isCollapsedFolderSessionVisible,
+  isCollapsedVisibleRow,
+  isCollapsedVisibleSessionNode,
+  isCollapsedVisibleSessionSummary,
+  isOpenSessionNode,
+  isOpenSidebarRow,
+  isRunningSessionSummary,
+  isUnreadSessionSummary,
+  partitionCollapsedRows,
+  primarySidebarId,
+  resolveOpenSidebarIds,
+} from '@shared/sidebar-collapsed'
+import { prioritizeDraftRows } from '@shared/sidebar-drafts'
 import type { TaskSummary } from '@shared/workflow'
+import { draftedIds as getDraftedIds } from '@renderer/features/session/composer/drafts'
 import { errorMessage, host } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { i18n } from '@renderer/lib/i18n'
@@ -36,10 +60,15 @@ import {
   projectFolders,
   projectOwnsPath,
   projectSessionSort,
-  type PinnedFolder,
 } from './projects'
-import { listedTasks, needingTasks, pinnedTasks, startedSteps, taskExpanded } from './tasks'
-import { NO_PROJECT_GROUP, PINNED_GROUP, THIS_COMPUTER, type MainView } from './view'
+import { listedTasks, needingTasks, pinnedTasks, taskExpanded } from './tasks'
+import {
+  NO_PROJECT_GROUP,
+  PINNED_GROUP,
+  THIS_COMPUTER,
+  projectsGroupKey,
+  type MainView,
+} from './view'
 
 interface SessionsStore {
   byId: Record<string, SessionSummary>
@@ -1711,6 +1740,8 @@ export interface SidebarView {
   main: MainView
   collapsedProjects: Record<string, true>
   expandedParents: Record<string, boolean>
+  /** Additional session IDs currently visible in split panes beside `main`. */
+  openSessionIds?: readonly string[]
   /**
    * With other hosts added, the hosts the list shows in its order, null being this computer, and
    * Needs you above them; without, the list is this computer's alone.
@@ -1718,6 +1749,23 @@ export interface SidebarView {
   hosts?: readonly (string | null)[] | null
   /** Other hosts not connected now, whose sessions Needs you leaves out: none can be answered. */
   away?: readonly string[]
+  /** How each host's non-pinned projects and No project group are ordered. */
+  projectSort?: ProjectSortMode
+  /** Session IDs holding unsent composer drafts; defaults to live `draftedIds()` when omitted. */
+  draftedIds?: ReadonlySet<string>
+}
+
+export {
+  isBackgroundSessionSummary,
+  isCollapsedVisibleRow,
+  isCollapsedVisibleSessionNode,
+  isCollapsedVisibleSessionSummary,
+  isOpenSessionNode,
+  isOpenSidebarRow,
+  isRunningSessionSummary,
+  isUnreadSessionSummary,
+  partitionCollapsedRows,
+  resolveOpenSidebarIds,
 }
 
 /** The key of a host's No project group; this computer's is `NO_PROJECT_GROUP`. */
@@ -1739,9 +1787,62 @@ function hasHostHeadings(view: SidebarView): boolean {
 export type SidebarTabStop = { kind: 'session'; id: string } | { kind: 'group'; key: string }
 
 /**
- * The rows the sidebar lists, in its order: Pinned, then No project's, then each project's. A
- * collapsed group, parent or task leaves out the rows it hides. A row is a session's id, a task's,
- * or a task's step: its session's id, or `taskId/stepId` for a person's step.
+ * Orders a host's unpinned No project group, named project groups, and projects according to
+ * `mode`, using live session trees and workflow tasks when sorting by activity.
+ */
+export function hostOrderedSidebarEntries(params: {
+  mode: ProjectSortMode
+  hostId: string | null
+  projects: readonly Project[]
+  allProjects: readonly Project[]
+  groups: readonly ProjectGroup[]
+  noProjectPinned: boolean
+  away: boolean
+  byId: Record<string, SessionSummary>
+  tasks: Record<string, TaskSummary>
+}): HostSidebarEntry<Project>[] {
+  const {
+    mode,
+    hostId,
+    projects,
+    allProjects,
+    groups,
+    noProjectPinned: pinned,
+    away,
+    byId,
+    tasks,
+  } = params
+  const unpinned = projects.filter((project) => project.pinnedAt == null)
+  const scratchTree = !pinned ? sessionTree(byId, null, hostId) : []
+  const includeNoProject = !pinned && scratchTree.length > 0
+  return orderHostSidebarItems({
+    mode,
+    projects: unpinned,
+    groups,
+    includeNoProject,
+    noProjectKey: noProjectGroup(hostId),
+    groupKey: (groupId) => projectGroupCollapseKey(hostId, groupId),
+    projectActivity:
+      mode === 'activity'
+        ? (project) =>
+            summarizeProjectActivity(
+              projectSessionTree(byId, project, allProjects),
+              listedTasks(tasks, projectFolders(project)),
+              { away },
+            )
+        : undefined,
+    noProjectActivity:
+      mode === 'activity' ? () => summarizeProjectActivity(scratchTree, [], { away }) : undefined,
+  })
+}
+
+/**
+ * The rows the sidebar lists, in its order: Pinned, then each host's No project and projects
+ * (in manual or activity order). Collapsed online project and No-project folders keep their
+ * surfaced running, waiting, background, open, and newly completed unread rows, while collapsed
+ * Pinned, host, Projects, named project group, parent, or task containers hide their contents.
+ * A row is a session's id, a task's, or a task's step: its session's id, or `taskId/stepId` for a
+ * person's step.
  */
 export function visibleOrder(
   view: SidebarView,
@@ -1751,8 +1852,8 @@ export function visibleOrder(
   noProjects: Readonly<Record<string, NoProject>> = {},
   projectGroups: Readonly<Record<string, ProjectGroup[]>> = {},
 ): string[] {
-  const expanded = (id: string) => view.expandedParents[id] ?? false
   const hosts = view.hosts ?? [null]
+  const activeDraftedIds = view.draftedIds ?? getDraftedIds()
   const visibleProjects = activeProjects(projects)
   const isArchivedPath = (path: string) => {
     const owner = findProjectForPath(projects, path)
@@ -1763,98 +1864,79 @@ export function visibleOrder(
     !isSessionInArchivedProject(node.summary, projects)
   const shownTask = (task: TaskSummary) =>
     hosts.includes(hostOfPath(task.projectPath)) && !isArchivedPath(task.projectPath)
-  const reachable = (path: string) => !view.away?.includes(hostOfPath(path) ?? '')
-  const flatten = (rows: SidebarRow[], open = true): string[] =>
-    rows.flatMap((row) =>
-      row.kind === 'session'
-        ? flattenTree([row.node], open ? expanded : () => false)
-        : [
-            row.id,
-            ...(open && taskExpanded(view, row.id, byId, row.origin?.summary.id)
-              ? [
-                  ...(row.origin ? [row.origin.summary.id] : []),
-                  ...startedSteps(row.task).map((step) => step.id),
-                ]
-              : []),
-          ],
-    )
-  const projectRows = (project: Project): string[] =>
-    view.collapsedProjects[project.path]
-      ? []
-      : flatten(
-          sortedSidebarRows(
-            projectSessionTree(byId, project, projects),
-            listedTasks(tasks, projectFolders(project)),
-            projectSessionSort(project),
-            project.sessionOrder,
-            'top',
-          ),
-        )
-  const noProjectRows = (hostId: string | null): string[] =>
-    view.collapsedProjects[noProjectGroup(hostId)]
-      ? []
-      : flatten(
-          sortedSidebarRows(
-            sessionTree(byId, null, hostId),
-            [],
-            noProjectSessionSort(noProjects, hostId),
-            noProjectSessionOrder(noProjects, hostId),
-            'top',
-          ),
-        )
-  const folderRows = (folder: PinnedFolder): string[] =>
-    folder.project ? projectRows(folder.project) : noProjectRows(folder.hostId)
-  const order = [
-    ...(view.hosts
-      ? flatten(
-          sidebarRows(
-            needsYouTree(byId).filter((n) => shown(n) && reachable(n.summary.projectPath)),
-            needingTasks(tasks).filter((t) => shownTask(t) && reachable(t.projectPath)),
-            byActivity,
-          ),
-          false,
-        )
-      : []),
-    ...(view.collapsedProjects[PINNED_GROUP]
-      ? []
-      : [
-          ...pinnedFolders(visibleProjects, noProjects, hosts).flatMap(folderRows),
-          ...flatten(
-            sortedSidebarRows(
-              pinnedTree(byId).filter(shown),
-              pinnedTasks(tasks).filter(shownTask),
-              pinnedSessionSort(noProjects),
-              pinnedSessionOrder(noProjects),
-              'bottom',
-            ),
-          ),
-        ]),
-    ...hosts.flatMap((hostId) => {
-      if (hasHostHeadings(view) && view.collapsedProjects[hostGroup(hostId)]) return []
+  const reachable = (path: string) => {
+    const hostId = hostOfPath(path)
+    return !(hostId !== null && view.away?.includes(hostId))
+  }
+
+  return collectVisibleSidebarOrder<Project, SessionNode, SidebarRow>(view, {
+    needsYouRows: () =>
+      sidebarRows(
+        needsYouTree(byId).filter((n) => shown(n) && reachable(n.summary.projectPath)),
+        needingTasks(tasks).filter((t) => shownTask(t) && reachable(t.projectPath)),
+        byActivity,
+      ),
+    pinnedFolders: () => pinnedFolders(visibleProjects, noProjects, hosts),
+    pinnedRows: () =>
+      sortedSidebarRows(
+        pinnedTree(byId).filter(shown),
+        pinnedTasks(tasks).filter(shownTask),
+        pinnedSessionSort(noProjects),
+        pinnedSessionOrder(noProjects),
+        'bottom',
+      ),
+    hostEntries: (hostId) => {
       const own = visibleProjects.filter((p) => p.pinnedAt == null && hostOfPath(p.path) === hostId)
       const groups = hostProjectGroups(projectGroups, hostId)
-      const hostProjectRows =
-        groups.length === 0
-          ? own.flatMap(projectRows)
-          : (() => {
-              const { grouped, ungrouped } = partitionProjectsByGroup(own, groups)
-              return [
-                ...grouped.flatMap(({ group, projects: list }) =>
-                  view.collapsedProjects[projectGroupCollapseKey(hostId, group.id)]
-                    ? []
-                    : list.flatMap(projectRows),
-                ),
-                ...ungrouped.flatMap(projectRows),
-              ]
-            })()
-      return [
-        ...(noProjectPinned(noProjects, hostId) ? [] : noProjectRows(hostId)),
-        ...hostProjectRows,
-      ]
-    }),
-  ]
-  // A row Needs you lists is listed in its project as well; the keys visit it once.
-  return [...new Set(order)]
+      return hostOrderedSidebarEntries({
+        mode: view.projectSort ?? 'manual',
+        hostId,
+        projects: own,
+        allProjects: projects,
+        groups,
+        noProjectPinned: noProjectPinned(noProjects, hostId),
+        away: hostId !== null && (view.away?.includes(hostId) ?? false),
+        byId,
+        tasks,
+      })
+    },
+    projectRows: (project) => {
+      const sortMode = projectSessionSort(project)
+      return prioritizeDraftRows(
+        sortedSidebarRows(
+          projectSessionTree(byId, project, projects),
+          listedTasks(tasks, projectFolders(project)),
+          sortMode,
+          project.sessionOrder,
+          'top',
+        ),
+        activeDraftedIds,
+        { sortMode },
+      )
+    },
+    noProjectRows: (hostId) => {
+      const sortMode = noProjectSessionSort(noProjects, hostId)
+      return prioritizeDraftRows(
+        sortedSidebarRows(
+          sessionTree(byId, null, hostId),
+          [],
+          sortMode,
+          noProjectSessionOrder(noProjects, hostId),
+          'top',
+        ),
+        activeDraftedIds,
+        { sortMode },
+      )
+    },
+    isTaskExpanded: (row) => taskExpanded(view, row.id, byId, row.origin?.summary.id),
+    hostOfPath,
+    keys: {
+      pinnedGroup: PINNED_GROUP,
+      noProjectGroup,
+      hostGroup,
+      projectsGroup: projectsGroupKey,
+    },
+  })
 }
 
 /**
@@ -1890,18 +1972,39 @@ function isFastVisibleSession(
   if (isGloballyPinned(s)) {
     return !isSessionInArchivedProject(s, projects) && !view.collapsedProjects[PINNED_GROUP]
   }
+  const away = hostId !== null && Boolean(view.away?.includes(hostId))
+  const isShown = hasOpenSidebarId(
+    resolveOpenSidebarIds(primarySidebarId(view.main), view.openSessionIds),
+    sessionId,
+  )
   if (s.scratch) {
     const pinned = noProjectPinned(noProjects, hostId)
     if (pinned && view.collapsedProjects[PINNED_GROUP]) return false
-    if (!pinned && hasHostHeadings(view) && view.collapsedProjects[hostGroup(hostId)]) return false
-    return !view.collapsedProjects[noProjectGroup(hostId)]
+    if (
+      !pinned &&
+      hasHostHeadings(view) &&
+      (view.collapsedProjects[hostGroup(hostId)] ||
+        view.collapsedProjects[projectsGroupKey(hostId)])
+    ) {
+      return false
+    }
+    return isCollapsedFolderSessionVisible({
+      collapsed: Boolean(view.collapsedProjects[noProjectGroup(hostId)]),
+      away,
+      isShown,
+      summary: s,
+    })
   }
   const project = findProjectForSession(projects, s)
   if (!project || isProjectArchived(project)) return false
   if (project.pinnedAt != null) {
     if (view.collapsedProjects[PINNED_GROUP]) return false
   } else {
-    if (hasHostHeadings(view) && view.collapsedProjects[hostGroup(hostId)]) {
+    if (
+      hasHostHeadings(view) &&
+      (view.collapsedProjects[hostGroup(hostId)] ||
+        view.collapsedProjects[projectsGroupKey(hostId)])
+    ) {
       return false
     }
     if (
@@ -1912,7 +2015,12 @@ function isFastVisibleSession(
       return false
     }
   }
-  return !view.collapsedProjects[project.path]
+  return isCollapsedFolderSessionVisible({
+    collapsed: Boolean(view.collapsedProjects[project.path]),
+    away,
+    isShown,
+    summary: s,
+  })
 }
 
 /**
@@ -1975,48 +2083,54 @@ export function sidebarTabStop(
     if (hasHostHeadings(view) && view.collapsedProjects[hostGroup(hostId)]) {
       return { kind: 'group', key: hostGroup(hostId) }
     }
-    if (!noProjectPinned(noProjects, hostId) && sessionTree(byId, null, hostId).length > 0) {
-      return { kind: 'group', key: noProjectGroup(hostId) }
-    }
     const own = visibleProjects.filter((p) => p.pinnedAt == null && hostOfPath(p.path) === hostId)
     const groups = hostProjectGroups(projectGroups, hostId)
-    if (groups.length === 0) {
-      firstStopKey ??= own[0]?.path
-      const project = own.find(
-        (p) =>
-          projectSessionTree(byId, p, projects).length > 0 ||
-          listedTasks(tasks, projectFolders(p)).length > 0,
-      )
-      if (project) return { kind: 'group', key: project.path }
+    const entries = hostOrderedSidebarEntries({
+      mode: view.projectSort ?? 'manual',
+      hostId,
+      projects: own,
+      allProjects: projects,
+      groups,
+      noProjectPinned: noProjectPinned(noProjects, hostId),
+      away: hostId !== null && (view.away?.includes(hostId) ?? false),
+      byId,
+      tasks,
+    })
+    if (hasHostHeadings(view) && view.collapsedProjects[projectsGroupKey(hostId)]) {
+      if (entries.length > 0) return { kind: 'group', key: projectsGroupKey(hostId) }
       continue
     }
-    const { grouped, ungrouped } = partitionProjectsByGroup(own, groups)
-    for (const { group, projects: list } of grouped) {
-      const groupKey = projectGroupCollapseKey(hostId, group.id)
-      firstStopKey ??= groupKey
-      if (view.collapsedProjects[groupKey]) {
-        const hasActivity = list.some(
+    for (const entry of entries) {
+      if (entry.kind === 'no-project') {
+        return { kind: 'group', key: entry.key }
+      }
+      if (entry.kind === 'project') {
+        firstStopKey ??= entry.key
+        if (
+          projectSessionTree(byId, entry.project, projects).length > 0 ||
+          listedTasks(tasks, projectFolders(entry.project)).length > 0
+        ) {
+          return { kind: 'group', key: entry.key }
+        }
+        continue
+      }
+      firstStopKey ??= entry.key
+      if (view.collapsedProjects[entry.key]) {
+        const hasActivity = entry.projects.some(
           (p) =>
             projectSessionTree(byId, p, projects).length > 0 ||
             listedTasks(tasks, projectFolders(p)).length > 0,
         )
-        if (hasActivity) return { kind: 'group', key: groupKey }
+        if (hasActivity) return { kind: 'group', key: entry.key }
         continue
       }
-      const project = list.find(
+      const project = entry.projects.find(
         (p) =>
           projectSessionTree(byId, p, projects).length > 0 ||
           listedTasks(tasks, projectFolders(p)).length > 0,
       )
       if (project) return { kind: 'group', key: project.path }
     }
-    firstStopKey ??= ungrouped[0]?.path
-    const project = ungrouped.find(
-      (p) =>
-        projectSessionTree(byId, p, projects).length > 0 ||
-        listedTasks(tasks, projectFolders(p)).length > 0,
-    )
-    if (project) return { kind: 'group', key: project.path }
   }
   return firstStopKey ? { kind: 'group', key: firstStopKey } : null
 }

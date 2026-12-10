@@ -9,7 +9,11 @@ import type { EnvironmentInfo } from '@shared/agent-host'
 import type { NodeRuntime } from '@shared/host-control'
 import { withLongPaths } from '@shared/git'
 import type { Platform } from '@shared/platform'
-import type { ProxySettings } from '@shared/settings'
+import {
+  resolveEffectiveAgentProxy,
+  type AgentProxySettings,
+  type ProxySettings,
+} from '@shared/settings'
 import type { AgentId } from '@shared/thread'
 import {
   deleteEnv,
@@ -111,9 +115,20 @@ export function withoutElectronVars(env: Env, platform: Platform): Env {
 }
 
 const PROXY_NAMES = ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY'] as const
+const ALL_PROXY_UPPER = new Set<string>(PROXY_NAMES)
 const PROXY_TARGET_NAMES = new Set(['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY'])
 const LOOPBACK_NO_PROXY = ['localhost', '127.0.0.1', '::1'] as const
 const LOOPBACK_LOWER = new Set<string>(LOOPBACK_NO_PROXY)
+
+/** Removes all proxy environment variables (HTTP_PROXY, HTTPS_PROXY, ALL_PROXY, NO_PROXY) in any case. */
+export function stripProxyEnv(env: Env): Env {
+  const out: Env = {}
+  for (const [key, value] of Object.entries(env)) {
+    if (ALL_PROXY_UPPER.has(key.toUpperCase())) continue
+    out[key] = value
+  }
+  return out
+}
 
 /**
  * 合并用户原有绕过列表与本机回环地址（`localhost`、`127.0.0.1`、`::1`）：
@@ -185,6 +200,22 @@ export function ensureLoopbackNoProxy(env: Env, platform: Platform): Env {
   return out
 }
 
+function applyCustomProxy(env: Env, rawUrl: string, rawNoProxy: string, platform: Platform): Env {
+  const out = stripProxyEnv(env)
+  const url = rawUrl.trim()
+  const values: [string, string][] = []
+  if (url !== '') {
+    values.push(['HTTP_PROXY', url], ['HTTPS_PROXY', url])
+    if (/^socks/i.test(url)) values.push(['ALL_PROXY', url])
+  }
+  if (rawNoProxy.trim() !== '') values.push(['NO_PROXY', rawNoProxy.trim()])
+  for (const [name, value] of values) {
+    out[name] = value
+    if (platform !== 'win32') out[name.toLowerCase()] = value
+  }
+  return ensureLoopbackNoProxy(out, platform)
+}
+
 /**
  * 应用 Kettu 代理设置并确保代理生效时本机回环地址始终绕过代理：
  * - 自定义代理覆盖大小写代理变量（Windows 仅写大写键防止冲突）；
@@ -192,23 +223,27 @@ export function ensureLoopbackNoProxy(env: Env, platform: Platform): Env {
  */
 export function applyProxy(env: Env, proxy: ProxySettings, platform: Platform): Env {
   if (proxy.mode !== 'custom') return ensureLoopbackNoProxy(env, platform)
-  const out = { ...env }
-  for (const name of PROXY_NAMES) {
-    deleteEnv(out, name, platform)
-    deleteEnv(out, name.toLowerCase(), platform)
+  return applyCustomProxy(env, proxy.url, proxy.noProxy, platform)
+}
+
+/**
+ * Applies the effective proxy policy for a single agent instance:
+ * - `follow` (or absent): delegates to global proxy handling;
+ * - `direct`: strips every proxy variable (upper/lower/mixed case) so the agent connects directly;
+ * - `custom`: replaces every proxy variable with the agent's custom URL and loopback-safe NO_PROXY.
+ */
+export function applyAgentProxy(
+  env: Env,
+  globalProxy: ProxySettings,
+  agentProxy: AgentProxySettings | undefined,
+  platform: Platform,
+): Env {
+  const effective = resolveEffectiveAgentProxy(globalProxy, agentProxy)
+  if (effective.kind === 'direct') return stripProxyEnv(env)
+  if (effective.kind === 'custom') {
+    return applyCustomProxy(env, effective.url, effective.noProxy, platform)
   }
-  const url = proxy.url.trim()
-  const values: [string, string][] = []
-  if (url !== '') {
-    values.push(['HTTP_PROXY', url], ['HTTPS_PROXY', url])
-    if (/^socks/i.test(url)) values.push(['ALL_PROXY', url])
-  }
-  if (proxy.noProxy.trim() !== '') values.push(['NO_PROXY', proxy.noProxy.trim()])
-  for (const [name, value] of values) {
-    out[name] = value
-    if (platform !== 'win32') out[name.toLowerCase()] = value
-  }
-  return ensureLoopbackNoProxy(out, platform)
+  return ensureLoopbackNoProxy(env, platform)
 }
 
 /** An agent's own configuration folder, which wins over the same variable from the shell. */
@@ -566,6 +601,7 @@ export class EnvironmentService {
   private node: NodeProbe = { nodeVersion: null, npmPath: null, nodePath: null }
   private current: Promise<void> | null = null
   private proxy: ProxySettings = { mode: 'environment' }
+  private agentProxies: Partial<Record<AgentId, AgentProxySettings>> = {}
   private configFolders: Partial<Record<AgentId, ConfigFolder>> = {}
   private resolvedAt: number | null = null
   private listeners = new Set<(info: EnvironmentInfo) => void>()
@@ -626,19 +662,27 @@ export class EnvironmentService {
     this.proxy = proxy
   }
 
+  setAgentProxies(proxies: Partial<Record<AgentId, AgentProxySettings>>): void {
+    this.agentProxies = proxies
+  }
+
   setConfigFolders(folders: Partial<Record<AgentId, ConfigFolder>>): void {
     this.configFolders = folders
   }
 
   /**
    * The environment for agents and git: resolved, without Electron's variables, with the proxy.
-   * An agent's own adds its configuration folder; git, commands and the terminal go without one.
+   * An agent's own adds its per-agent proxy override and configuration folder; git, commands,
+   * harness installs/updates and the terminal use only the global proxy.
    */
   agentEnv(agentId?: AgentId): Env {
     const { platform } = this.deps
     const base = this.resolved?.env ?? withoutElectronVars(this.deps.baseEnv, platform)
+    const applied = agentId
+      ? applyAgentProxy(base, this.proxy, this.agentProxies[agentId], platform)
+      : applyProxy(base, this.proxy, platform)
     // Worktrees sit a level deeper than their projects, which passes MAX_PATH sooner on Windows.
-    const env = withLongPaths(applyProxy(base, this.proxy, platform), platform)
+    const env = withLongPaths(applied, platform)
     return agentId ? applyConfigFolder(env, this.configFolders[agentId], platform) : env
   }
 

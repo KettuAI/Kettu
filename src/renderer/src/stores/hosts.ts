@@ -1,3 +1,4 @@
+import { useCallback } from 'react'
 import { create } from 'zustand'
 import type { Platform } from '@shared/platform'
 import type { DiscoveredHost, DiscoveredHosts } from '@shared/remote/discovery'
@@ -5,6 +6,7 @@ import {
   hostDisplayName,
   isHostOnline,
   normalizeHostDisplayName,
+  resolveHostDisplayLabel,
   type HostConnection,
   type HostsStatus,
   type HostStatus,
@@ -196,6 +198,54 @@ export function useOtherHost(hostId: string | null): OtherHost | null {
 }
 
 /**
+ * Resolves a host's live UI display label from `useHostsStore` (or a provided store snapshot),
+ * preferring live `hostDisplayName` over any stale snapshot string. When `homeHostId` is non-null,
+ * a null `hostId` resolves that remote home host's own display name.
+ */
+export function resolveHostLabel(
+  hostId: string | null | undefined,
+  fallback?: string | null,
+  options?: {
+    homeHostId?: string | null
+    state?: Pick<HostsStore, 'status' | 'kept'>
+  },
+): string {
+  const state = options?.state ?? useHostsStore.getState()
+  return resolveHostDisplayLabel(
+    {
+      self: state.status?.self ?? null,
+      hosts: state.status?.hosts ?? null,
+      kept: state.kept,
+    },
+    hostId,
+    fallback,
+    options?.homeHostId ?? null,
+  )
+}
+
+/** Reactive live display label for a host id; re-renders only when the resolved label changes. */
+export function useResolvedHostLabel(
+  hostId: string | null | undefined,
+  fallback?: string | null,
+  homeHostId: string | null = null,
+): string {
+  return useHostsStore((state) => resolveHostLabel(hostId, fallback, { homeHostId, state }))
+}
+
+/** Reactive label resolver for lists of targets or grants sharing a Bot home host. */
+export function useResolveHostLabel(
+  homeHostId: string | null = null,
+): (hostId: string | null | undefined, fallback?: string | null) => string {
+  const status = useHostsStore((s) => s.status)
+  const kept = useHostsStore((s) => s.kept)
+  return useCallback(
+    (hostId: string | null | undefined, fallback?: string | null) =>
+      resolveHostLabel(hostId, fallback, { homeHostId, state: { status, kept } }),
+    [homeHostId, status, kept],
+  )
+}
+
+/**
  * 计算侧边栏当前应展示的主机列表（本机为 `null`，其余为远端 `hostId`）：
  * - `null`：全部电脑，按用户拖拽顺序排列；
  * - `ONLINE_HOSTS`：动态筛选仅保留本机与当前在线（`connection.state === 'online'`）的远端主机；
@@ -313,10 +363,10 @@ export function allowsTerminal(hostId: string | null): boolean {
 }
 
 /** Whether a project's terminal opens, as `allowsTerminal` says of its host. */
-export function useTerminalAllowed(projectPath: string): boolean {
-  const hostId = hostOfPath(projectPath)
+export function useTerminalAllowed(projectPath: string | null): boolean {
+  const hostId = projectPath ? hostOfPath(projectPath) : null
   // Read again on each change of the status, which the set follows.
-  return useHostsStore((s) => (s.status, allowsTerminal(hostId)))
+  return useHostsStore((s) => (s.status, projectPath !== null && allowsTerminal(hostId)))
 }
 
 function noteStatus(status: HostsStatus): void {

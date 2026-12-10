@@ -2,6 +2,7 @@
   "status": {
     "repository": "仓库",
     "pullRequestState": "PR #{{number}} · {{state}}",
+    "mergeRequestState": "MR !{{number}} · {{state}}",
     "detachedAt": "HEAD 已分离于 {{ref}}",
     "branch": "分支 {{name}}",
     "noCommits": "尚无提交",
@@ -19,7 +20,11 @@
       "publish": "正在发布",
       "switch": "正在切换分支",
       "commit": "正在提交",
-      "discard": "正在丢弃更改"
+      "discard": "正在丢弃更改",
+      "stashPush": "正在暂存更改",
+      "stashApply": "正在应用 Stash",
+      "stashPop": "正在弹出 Stash",
+      "stashDrop": "正在删除 Stash"
     },
     "chipHint": "分支、同步与拉取请求 · {{alt}} 点按切换分支",
     "ahead_one": "{{count}} 个提交待推送",
@@ -56,7 +61,17 @@
       "changesRequested": "请求更改",
       "reviewRequired": "需要审查"
     },
-    "openOnGitHub": "在 GitHub 上打开"
+    "openOnGitHub": "在 GitHub 上打开",
+    "openOnGitLab": "在 GitLab 上打开"
+  },
+  "mr": {
+    "icon": {
+      "none": "MR",
+      "open": "MR 已打开",
+      "draft": "MR 草稿",
+      "merged": "MR 已合并",
+      "closed": "MR 已关闭"
+    }
   },
   "prCard": {
     "opened": "{{when}}打开",
@@ -133,13 +148,15 @@
     "more": "更多",
     "copyBranch": "复制分支名",
     "openRepository": "在 GitHub 上打开仓库",
+    "openRepositoryGitLab": "在 GitLab 上打开仓库",
     "notRepoTitle": "不是 Git 仓库",
     "notRepoText": "在这个文件夹里初始化 Git 后，这里会显示它的更改、提交和 PR。",
     "stale": "刚才没能刷新，下面是上一次读到的状态。",
     "tab": {
       "changes": "更改",
       "commits": "提交",
-      "pr": "PR"
+      "pr": "PR",
+      "mr": "MR"
     },
     "sync": {
       "notPublished": "这个分支还不在 {{remote}} 上。",
@@ -178,6 +195,27 @@
       "truncated": "仅展示前 {{shown}} / {{total}} 行差异。",
       "truncatedGeneric": "差异预览已截断。"
     },
+    "stash": {
+      "title": "Stash",
+      "save": "暂存",
+      "saveTooltip": "将未提交的更改暂存到 Stash",
+      "saveAction": "暂存",
+      "messageLabel": "暂存备注",
+      "messagePlaceholder": "备注信息（可选）…",
+      "includeUntracked": "包含未跟踪文件",
+      "includeUntrackedCount": "包含未跟踪文件（{{count}}）",
+      "needUntracked": "勾选“包含未跟踪文件”后才能暂存新文件",
+      "noChanges": "没有可暂存的未提交更改",
+      "noCommits": "请先完成首次提交再暂存",
+      "refresh": "刷新 Stash 列表",
+      "empty": "暂无 Stash 记录。",
+      "apply": "应用",
+      "applyTooltip": "应用 Stash（保留记录）",
+      "pop": "弹出",
+      "popTooltip": "弹出 Stash（应用并移除）",
+      "drop": "删除…",
+      "dropTooltip": "删除 Stash"
+    },
     "box": {
       "tickFiles": "勾选要提交的文件",
       "writeMessage": "先写提交信息",
@@ -194,7 +232,7 @@
       "pushed": "已推送"
     },
     "pr": {
-      "notGitHub": "这个仓库的远程不在 GitHub 上，没有 PR 页面。",
+      "notGitHub": "这个仓库的远程不在受支持的 GitHub 或 GitLab 主机上，没有 PR 或 MR 页面。",
       "checks": "检查",
       "checkState": {
         "passing": "通过",
@@ -212,7 +250,11 @@
       "openLog": "打开日志",
       "copyLink": "复制链接",
       "drafting": "正在起草…",
-      "drafted": "智能体起草"
+      "drafted": "智能体起草",
+      "draftedFallback": "由 {{agent}} 起草（已从 {{from}} 自动回退）"
+    },
+    "mr": {
+      "none": "当前分支暂无关联的合并请求。"
     }
   },
   "timeline": {
@@ -222,6 +264,7 @@
     "copyId": "复制提交 ID",
     "copyMessage": "复制提交信息",
     "openOnGitHub": "在 GitHub 上打开",
+    "openOnGitLab": "在 GitLab 上打开",
     "more": "还有 {{count}} 个"
   },
   "prPart": {
@@ -237,6 +280,11 @@
     "closedAgo": "{{when}}关闭",
     "tally": "{{passed}}/{{total}} 通过",
     "failedWord": "失败"
+  },
+  "mrPart": {
+    "installGlab": "安装 <cli>GitLab CLI（glab）</cli> 后即可查看此分支关联的 MR。",
+    "signInGlab": "登录 GitLab CLI 后即可查看 MR：",
+    "label": "合并请求"
   },
   "sync": {
     "fetched": "{{when}}抓取",
@@ -287,7 +335,11 @@
       "publish": "发布",
       "switch": "切换",
       "commit": "提交",
-      "discard": "丢弃"
+      "discard": "丢弃",
+      "stash": "暂存",
+      "stashApply": "应用 Stash",
+      "stashPop": "弹出 Stash",
+      "stashDrop": "删除 Stash"
     },
     "atomicUnsupported": "{{operation}}失败：远程仓库不支持原子推送，请改用仅推送分支。",
     "rejected": "{{operation}}被拒绝：远程仓库有新提交。",
@@ -355,6 +407,23 @@
       "description_other": "文件会恢复到上次提交时的样子，新文件会被删除。此操作无法撤销。",
       "action": "丢弃"
     },
+    "dropStash": {
+      "title": "删除 {{ref}}？",
+      "description": "这会永久删除该条 Stash 及其中暂存的更改，且无法撤销。",
+      "descriptionWithMessage": "“{{message}}”将被永久删除，且无法撤销。",
+      "action": "删除"
+    },
+    "dirtyConflict": {
+      "switchTitle": "本地更改阻止切换到 {{branch}}",
+      "pullTitle": "本地更改阻止拉取",
+      "description": "Git 检测到未提交的更改会被覆盖，已中止操作。你可以一键 Stash 暂存这些更改并继续，稍后随时在 Stash 区域恢复。",
+      "messageLabel": "Stash 备注（可选）",
+      "messagePlaceholder": "留空将使用 Git 默认备注",
+      "alreadyStashed": "之前的更改已安全暂存到 Stash，但后续操作仍未能完成：",
+      "stashAndContinue": "一键 Stash 并继续",
+      "stashing": "正在暂存…",
+      "continuing": "正在继续…"
+    },
     "commit": {
       "message": "提交信息",
       "placeholder": "用一行说明改了什么\n\n为什么改",
@@ -416,6 +485,13 @@
     "discardedOne": "已丢弃 {{name}} 的更改",
     "discarded_one": "已丢弃 {{count}} 个文件的更改",
     "discarded_other": "已丢弃 {{count}} 个文件的更改",
+    "stashed": "已将更改暂存到 Stash",
+    "stashApplied": "已应用 {{ref}}",
+    "stashPopped": "已弹出 {{ref}}",
+    "stashDropped": "已删除 {{ref}}",
+    "stashedAndSwitched": "已暂存更改并切换到 {{branch}}",
+    "stashedAndCreated": "已暂存更改并新建 {{branch}}",
+    "stashedAndPulled": "已暂存更改并完成拉取",
     "pushRejected": "推送被拒绝 · {{remote}} 上有新提交",
     "prCreated": "已创建拉取请求 #{{number}}",
     "createPr": "创建 PR",
@@ -434,6 +510,8 @@
       "remote": "远端",
       "pr": "PR",
       "prNumber": "PR #{{number}}",
+      "mr": "MR",
+      "mrNumber": "MR !{{number}}",
       "merge": "合并",
       "merged": "已合并"
     },
@@ -444,6 +522,7 @@
       "notPublished": "未发布",
       "signIn": "需要登录",
       "installGh": "需要 gh",
+      "installGlab": "需要 glab",
       "checkFailed": "{{name}} 失败",
       "checksPassed": "{{passed}}/{{total}} 通过",
       "passed": "已通过",
@@ -474,7 +553,8 @@
       "title_other": "提交 {{count}} 个文件的更改",
       "note": "还没有提交",
       "unpublished": "新分支，还没有推送过",
-      "checks": "{{name}} 在 PR 上失败了，改完一起推送"
+      "checks": "{{name}} 在 PR 上失败了，改完一起推送",
+      "checksMr": "{{name}} 在 MR 上失败了，改完一起推送"
     },
     "noBranch": {
       "unborn": "第一次提交会开出这个分支。"
@@ -498,7 +578,8 @@
       "note": {
         "plain": "它们只在这台电脑上。",
         "pr": "推送之后就能创建 PR。",
-        "updatesPr": "推送后 PR #{{number}} 会跟着更新。"
+        "updatesPr": "推送后 PR #{{number}} 会跟着更新。",
+        "updatesMr": "推送后 MR !{{number}} 会跟着更新。"
       }
     },
     "publishBranch": {
@@ -516,12 +597,17 @@
     "fixChecks": {
       "title_one": "{{name}} 检查失败了",
       "title_other": "{{count}} 项检查失败了",
-      "note": "PR #{{number}} 要等它们通过才能合并。"
+      "note": "PR #{{number}} 要等它们通过才能合并。",
+      "noteMr": "MR !{{number}} 要等它们通过才能合并。"
     },
     "waiting": {
       "draft": {
         "title": "PR 还是草稿",
         "note": "在 GitHub 上把它标为可以审查。"
+      },
+      "draftMr": {
+        "title": "MR 还是草稿",
+        "note": "在 GitLab 上把它标为可以审查。"
       },
       "conflicts": {
         "title": "和 {{base}} 有冲突",
@@ -542,6 +628,14 @@
       "blocked": {
         "title": "PR 暂时不能合并",
         "note": "在 GitHub 上打开，看是什么挡住了它。"
+      },
+      "blockedMr": {
+        "title": "MR 暂时不能合并",
+        "note": "在 GitLab 上打开，看是什么挡住了它。"
+      },
+      "openMr": {
+        "title": "MR !{{number}} 已打开",
+        "note": "在 GitLab 上打开以查看或合并。"
       }
     },
     "merge": {
@@ -556,6 +650,7 @@
     },
     "closed": {
       "title": "PR 已关闭",
+      "titleMr": "MR 已关闭",
       "note": "它没有合并就被关闭了。"
     },
     "upToDate": {
@@ -572,8 +667,11 @@
       "push_other": "推送 {{count}} 个提交",
       "publishBranch": "发布分支",
       "mergeOnGitHub": "在 GitHub 上合并",
+      "mergeOnGitLab": "在 GitLab 上打开",
       "openPr": "打开 PR",
+      "openMr": "打开 MR",
       "viewPr": "查看 PR",
+      "viewMr": "查看 MR",
       "switchTo": "切换到 {{base}}"
     },
     "reason": {
@@ -597,6 +695,8 @@
   "handOff": {
     "fix": "PR #{{number}} 的 {{check}} 检查失败了，请看日志并修复。",
     "fixMany": "PR #{{number}} 的这几项检查失败了：{{checks}}，请看日志并修复。",
+    "fixMr": "MR !{{number}} 的 {{check}} 检查失败了，请看日志并修复。",
+    "fixManyMr": "MR !{{number}} 的这几项检查失败了：{{checks}}，请看日志并修复。",
     "operation": {
       "merge": "合并",
       "rebase": "变基",

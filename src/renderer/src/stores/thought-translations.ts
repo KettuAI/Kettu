@@ -10,6 +10,7 @@ export interface ThoughtTranslationRecord {
   translation: string | null
   agent: string | null
   model: string | null
+  fallbackFrom: string | null
   error: string | null
 }
 
@@ -20,6 +21,7 @@ export const IDLE_THOUGHT_TRANSLATION: Readonly<ThoughtTranslationRecord> = Obje
   translation: null,
   agent: null,
   model: null,
+  fallbackFrom: null,
   error: null,
 })
 
@@ -31,7 +33,12 @@ export type ThoughtTranslateRequester = (params: {
   entryId: string
   text: string
   language: string
-}) => Promise<{ translation: string; agent: string; model?: string | null }>
+}) => Promise<{
+  translation: string
+  agent: string
+  model?: string | null
+  fallbackFrom?: string | null
+}>
 
 const defaultRequester: ThoughtTranslateRequester = (params) =>
   host('sessions.translateThought', params)
@@ -132,6 +139,7 @@ export const useThoughtTranslationsStore = create<ThoughtTranslationsState>((set
           translation: null,
           agent: null,
           model: null,
+          fallbackFrom: null,
           error: null,
         },
       }),
@@ -150,6 +158,7 @@ export const useThoughtTranslationsStore = create<ThoughtTranslationsState>((set
                 translation: null,
                 agent: null,
                 model: null,
+                fallbackFrom: null,
                 error: i18n.t('session:thoughtTranslation.empty'),
               },
             },
@@ -165,6 +174,7 @@ export const useThoughtTranslationsStore = create<ThoughtTranslationsState>((set
               translation: result.translation,
               agent: result.agent,
               model: result.model ?? null,
+              fallbackFrom: result.fallbackFrom ?? null,
               error: null,
             },
           }),
@@ -180,6 +190,7 @@ export const useThoughtTranslationsStore = create<ThoughtTranslationsState>((set
               translation: null,
               agent: null,
               model: null,
+              fallbackFrom: null,
               error: errorMessage(error),
             },
           },

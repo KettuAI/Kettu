@@ -9,6 +9,7 @@ import {
 } from 'react'
 import {
   Add01Icon,
+  Alert02Icon,
   ArrowDataTransferHorizontalIcon,
   ArrowExpand01Icon,
   ComputerIcon,
@@ -53,15 +54,23 @@ import { cn } from '@renderer/lib/utils'
 import { useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { agentName } from '@renderer/stores/agents'
 import { useLocalHostLabel, useOtherHosts } from '@renderer/stores/hosts'
-import { useSettingsStore } from '@renderer/stores/settings'
+import { hostScope, LOCAL_SCOPE } from '@renderer/stores/host-scope'
 import { openWorkflowEditor } from '@renderer/stores/view'
+import { useHostWorkflows } from '@renderer/stores/workflows'
+import { computeAutoPoolPreflight, useAutoPoolCatalog } from './workflow-auto-pool'
+import { AutoModelPoolPicker } from './workflow-auto-pool-picker'
 import {
   localStepName,
   pickNames,
   resolveEffectiveStepSpec,
   type EffectiveStepSpec,
 } from './workflow-picks'
-import { setDraftCircuitBreaker, useWorkflowChoice } from './workflow-choice'
+import {
+  setDraftAutoPool,
+  setDraftCircuitBreaker,
+  setDraftStepModelMode,
+  useWorkflowChoice,
+} from './workflow-choice'
 import { WorkflowStepInspector } from './workflow-step-inspector'
 
 /** 常规流程竖版蓝图指标（单排 ≤ 2 节点，宽裕舒展、完整显示 Harness · Agent · Model · Effort）。 */
@@ -173,7 +182,45 @@ export function WorkflowBlueprint({
   const { t } = useTranslation(['session', 'tasks', 'common'])
   const otherHosts = useOtherHosts()
   const localHostLabel = useLocalHostLabel(t('tasks:pin.thisComputer'))
-  const defaultStepAgent = useSettingsStore((s) => s.settings.workflow.defaultStepAgent)
+  const scope = hostId === null ? LOCAL_SCOPE : hostScope(hostId)
+  const defaultStepAgent = scope.useSettingsStore((s) => s.settings.workflow.defaultStepAgent)
+  const hostWorkflows = useHostWorkflows(hostId)
+  const hostAutoPool = hostWorkflows.settings?.autoModelPool ?? null
+  const draftStepModelMode = useWorkflowChoice((s) => s.stepModelMode)
+  const draftAutoPoolOverride = useWorkflowChoice((s) => s.autoPoolOverride)
+  const isAutoMode = draftStepModelMode === 'auto' || defaultStepAgent?.mode === 'auto'
+  const effectiveAutoPool =
+    draftAutoPoolOverride !== undefined ? draftAutoPoolOverride : hostAutoPool
+  const { statusOf } = useAutoPoolCatalog(hostId)
+  const poolPreflight = useMemo(
+    () =>
+      isAutoMode
+        ? computeAutoPoolPreflight({
+            pool: effectiveAutoPool,
+            statusOf,
+            workflow,
+            workflowPins,
+            draftPins,
+          })
+        : null,
+    [isAutoMode, effectiveAutoPool, statusOf, workflow, workflowPins, draftPins],
+  )
+  const hasPoolWarning =
+    poolPreflight !== null &&
+    effectiveAutoPool !== null &&
+    (effectiveAutoPool.length === 0 ||
+      poolPreflight.usableCount === 0 ||
+      poolPreflight.pinConflicts.length > 0 ||
+      poolPreflight.reviewConflict)
+  const autoPoolBadge = !isAutoMode
+    ? t('workflow.autoPool.triggerDefault')
+    : draftAutoPoolOverride !== undefined
+      ? effectiveAutoPool === null
+        ? t('workflow.autoPool.triggerOverrideAll')
+        : t('workflow.autoPool.triggerOverrideCount', { count: effectiveAutoPool.length })
+      : effectiveAutoPool !== null
+        ? t('workflow.autoPool.triggerSettingsCount', { count: effectiveAutoPool.length })
+        : t('workflow.autoPool.triggerAll')
   const draftMaxRounds = useWorkflowChoice((s) => s.maxRounds)
   const draftMaxDuration = useWorkflowChoice((s) => s.maxDurationMinutes)
   const effectiveMaxRounds =
@@ -263,11 +310,12 @@ export function WorkflowBlueprint({
           workflowPin: workflowPins[step.id] ?? null,
           sessionPick,
           defaultStepAgent,
+          autoMode: isAutoMode,
         }),
       )
     }
     return map
-  }, [workflow.steps, draftPins, workflowPins, sessionPick, defaultStepAgent])
+  }, [workflow.steps, draftPins, workflowPins, sessionPick, defaultStepAgent, isAutoMode])
 
   const summaryStats = useMemo(() => {
     const agents: AgentId[] = []
@@ -379,6 +427,106 @@ export function WorkflowBlueprint({
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5">
+            {/* Auto candidate pool status & per-task temporary override popover */}
+            <Popover>
+              <PopoverTrigger
+                render={
+                  <button
+                    type="button"
+                    title={t('workflow.autoPool.popoverTitle')}
+                    aria-label={t('workflow.autoPool.popoverTitle')}
+                    className={cn(
+                      'inline-flex h-6 max-w-44 items-center gap-1 rounded-[7px] px-2 text-[11px] font-medium transition-colors',
+                      hasPoolWarning
+                        ? 'bg-(--warning-tint) text-warning hover:opacity-90'
+                        : isAutoMode &&
+                            (effectiveAutoPool !== null || draftStepModelMode === 'auto')
+                          ? 'bg-(--control-on-tint) text-(--control-on) hover:opacity-90'
+                          : 'bg-subtle text-tertiary hover:bg-hover hover:text-primary',
+                    )}
+                  />
+                }
+              >
+                <Glyph
+                  icon={hasPoolWarning ? Alert02Icon : SparklesIcon}
+                  size={11}
+                  className="shrink-0"
+                />
+                <span className="truncate tabular-nums">{autoPoolBadge}</span>
+              </PopoverTrigger>
+              <PopoverContent
+                side="bottom"
+                align="end"
+                sideOffset={6}
+                className="w-80 max-w-[92vw] gap-2.5 p-3"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-meta font-semibold text-primary">
+                    {t('workflow.autoPool.popoverTitle')}
+                  </span>
+                </div>
+                {defaultStepAgent?.mode !== 'auto' && (
+                  <div
+                    role="radiogroup"
+                    aria-label={t('workflow.autoPool.taskStrategyLabel')}
+                    className="grid grid-cols-2 gap-1 rounded-[9px] bg-subtle p-0.5 shadow-[inset_0_0_0_0.5px_var(--border-subtle)]"
+                  >
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={draftStepModelMode === 'default'}
+                      onClick={() => setDraftStepModelMode('default')}
+                      className={cn(
+                        'inline-flex h-7 items-center justify-center rounded-[7px] px-2 text-small font-medium transition-colors',
+                        draftStepModelMode === 'default'
+                          ? 'bg-surface text-primary shadow-xs'
+                          : 'text-tertiary hover:text-primary',
+                      )}
+                    >
+                      <span className="truncate">{t('workflow.autoPool.strategyDefault')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={draftStepModelMode === 'auto'}
+                      onClick={() => setDraftStepModelMode('auto')}
+                      className={cn(
+                        'inline-flex h-7 items-center justify-center rounded-[7px] px-2 text-small font-medium transition-colors',
+                        draftStepModelMode === 'auto'
+                          ? 'bg-surface text-primary shadow-xs'
+                          : 'text-tertiary hover:text-primary',
+                      )}
+                    >
+                      <span className="truncate">{t('workflow.autoPool.strategyAuto')}</span>
+                    </button>
+                  </div>
+                )}
+                {isAutoMode ? (
+                  <AutoModelPoolPicker
+                    hostId={hostId}
+                    value={effectiveAutoPool}
+                    onChange={(next) => {
+                      if (defaultStepAgent?.mode !== 'auto') setDraftStepModelMode('auto')
+                      setDraftAutoPool(next)
+                    }}
+                    inherited={{
+                      pool: hostAutoPool,
+                      isOverridden: draftAutoPoolOverride !== undefined,
+                      onReset: () => setDraftAutoPool(undefined),
+                    }}
+                    workflow={workflow}
+                    workflowPins={workflowPins}
+                    draftPins={draftPins}
+                    compact
+                  />
+                ) : (
+                  <p className="text-small leading-relaxed text-secondary">
+                    {t('workflow.autoPool.defaultModeHint')}
+                  </p>
+                )}
+              </PopoverContent>
+            </Popover>
+
             {/* 全局熔断上限启动前覆写弹窗（默认跟随流程定义或留空不限） */}
             <Popover>
               <PopoverTrigger
@@ -903,6 +1051,9 @@ function DagViewport({
 
   const handlePointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (!isComplex && !fullHeight) return
+    // Ignore React events bubbled across portals (e.g. step popover or AgentMenu dropdown)
+    // so clicking non-button controls inside them does not capture the pointer onto the canvas.
+    if (!e.currentTarget.contains(e.target as Node)) return
     if ((e.target as HTMLElement).closest('button')) return
     dragRef.current = { startX: e.clientX, startY: e.clientY, ox: pan.x, oy: pan.y }
     e.currentTarget.setPointerCapture(e.pointerId)
@@ -924,6 +1075,7 @@ function DagViewport({
   }
   const handleWheel = (e: ReactWheelEvent<HTMLDivElement>) => {
     if (!isComplex && !fullHeight) return
+    if (!e.currentTarget.contains(e.target as Node)) return
     if (!e.ctrlKey && !e.metaKey) return
     e.preventDefault()
     const delta = e.deltaY > 0 ? -0.08 : 0.08

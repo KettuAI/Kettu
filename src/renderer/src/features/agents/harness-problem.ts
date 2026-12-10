@@ -2,8 +2,10 @@
 // and the one action that fixes it; and which copy of its program runs.
 
 import type { AgentStatus, HarnessReason } from '@shared/agent-host'
+import { harnessReason, isHarnessInstalled, programHere } from '@shared/harness-install-state'
 import { i18n } from '@renderer/lib/i18n'
-import { awaitsPackage, hasProgram } from '@renderer/stores/agents'
+
+export { harnessReason, isHarnessInstalled, programHere }
 
 /** What fixes it: installing the harness, a tool it needs, updating or choosing its program. */
 export type ProblemFix = 'install' | 'node' | 'npm' | 'uv' | 'update' | 'choose'
@@ -23,44 +25,6 @@ export const FIX_URLS = {
   npm: 'https://docs.npmjs.com/downloading-and-installing-node-js-and-npm',
   uv: 'https://docs.astral.sh/uv/getting-started/installation/',
 } as const
-
-/** The reason an older host, which names none, says only by its state and its program. */
-function olderReason(status: AgentStatus): HarnessReason {
-  if (status.state !== 'not-installed')
-    return { kind: 'needs-node', minimum: null, installed: null }
-  const installed = status.cli?.installed
-  const problem = installed?.problem
-  if (problem?.kind === 'too-old') {
-    return { kind: 'too-old', minimum: problem.minimum, installed: installed?.version ?? null }
-  }
-  if (problem) return { kind: 'cannot-run', why: status.detail ?? '' }
-  return { kind: 'not-installed' }
-}
-
-/** Why the harness cannot run, or null when it can. */
-export function harnessReason(status: AgentStatus): HarnessReason | null {
-  // 已卸载的 Harness 对用户统一表现为未安装，不单独暴露“已移除”中间状态。
-  if (status.uninstalled) return { kind: 'not-installed' }
-  switch (status.state) {
-    case 'not-installed':
-    case 'node-missing':
-    case 'node-outdated':
-      return status.reason ?? olderReason(status)
-  }
-  // Kettu's own package is not in its data folder yet.
-  return awaitsPackage(status) ? { kind: 'not-installed' } : null
-}
-
-/**
- * Its program, or Kettu's install of it, is on the machine, even one that cannot run, such as one
- * too old or a package waiting for Node.js.
- */
-export function programHere(status: AgentStatus): boolean {
-  if (hasProgram(status)) return true
-  const kind = harnessReason(status)?.kind
-  if (!kind || kind === 'not-installed' || kind === 'no-version') return false
-  return !!(status.package?.installed || status.binaryOverride)
-}
 
 /** The short state of a reason. */
 export function reasonLabel(reason: HarnessReason): string {

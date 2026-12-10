@@ -13,6 +13,7 @@ import { Popover } from '@base-ui/react/popover'
 import { SparklesIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { DelegateTargetAgent } from '@shared/agent-host'
+import { ATTACHMENT_LIMIT } from '@shared/attachments'
 import { SESSION_MENTION_LIMIT, type GrantedBotSessionRow } from '@shared/bot-session-mentions'
 import { resolveEmptyBackspaceAttachment } from '@shared/composer-attachments'
 import {
@@ -58,8 +59,9 @@ import { TextDialog, type TextDialogTarget } from '../attachments/text-dialog'
 import { ArtifactPickerPopover, AttachedArtifactChips } from './artifact-picker'
 import { useArtifactDrop } from './artifact-drop'
 import { AttachmentTray } from './attachment-tray'
-import { attachHostFolder, attachMention, removeAttachment } from './attachments'
+import { attachHostFiles, attachHostFolder, attachMention, removeAttachment } from './attachments'
 import { BrowserAnnotationChips } from './browser-annotation-chips'
+import { HostFilePickerDialog } from './host-file-picker-dialog'
 import { DelegateAgentPickerPopover, DelegateRecipientChip } from './delegate-picker'
 import {
   isSelectableDelegateAgent,
@@ -90,7 +92,6 @@ import {
   PluginItem,
   ProjectSessionMentionItem,
 } from './mention-popover'
-import { newSessionPanel } from '@renderer/stores/view'
 import { useMentionBrowserTabs, type BrowserTabMentionRow } from './mention-surfaces'
 import {
   disambiguateMentionDirs,
@@ -311,6 +312,13 @@ export function PromptBox({
     const raw = hostPath(candidate)
     return parentOf(raw, remoteHostPlatform, false) ?? raw
   }, [box.artifactProjectPath, box.noProject, box.projectPath, hostId, remoteHostPlatform])
+  const initialRemoteFileFolder = useMemo(() => {
+    if (box.noProject) return undefined
+    const candidate = box.projectPath ?? box.artifactProjectPath
+    if (!candidate) return undefined
+    if (hostOfPath(candidate) !== hostId) return undefined
+    return hostPath(candidate)
+  }, [box.artifactProjectPath, box.noProject, box.projectPath, hostId])
   // The highlighted row, for the list `list` names.
   const [highlight, setHighlight] = useState({ list: '', index: 0 })
   const group = useRef<HTMLDivElement>(null)
@@ -517,7 +525,7 @@ export function PromptBox({
   const showEmptySessionsNote =
     inBotChat && !fileBrowseMode && mention?.query === '' && projectSessionRows.length === 0
   const browserTabs = useMentionBrowserTabs(
-    box.sessionId ?? (!box.noProject && projectPath ? newSessionPanel(projectPath) : null),
+    box.sidePanel,
     shown && !fileBrowseMode ? mention!.query : null,
   )
   const plugins = usePluginMentions(hostId, shown && !fileBrowseMode ? mention!.query : null)
@@ -894,6 +902,7 @@ export function PromptBox({
   const chips = usePromptChips({
     draft,
     sessionId: box.sessionId,
+    sidePanel: box.sidePanel,
     hostId,
     source,
     attachments,
@@ -1055,6 +1064,7 @@ export function PromptBox({
         box.artifactPickerOpen ||
         box.delegatePickerOpen ||
         box.remoteFolderPickerOpen ||
+        box.remoteFilePickerOpen ||
         viewing !== null,
       composing: composition !== null,
       attachments: draftAttachments(draft),
@@ -1576,6 +1586,21 @@ export function PromptBox({
           onOpened={async (pickedPath) => {
             await attachHostFolder(draft, pickedPath, hostId, remoteHostName)
             box.setRemoteFolderPickerOpen(false)
+            requestAnimationFrame(() => box.focus())
+          }}
+        />
+      )}
+      {(hostId !== null || isWeb) && box.remoteFilePickerMounted && (
+        <HostFilePickerDialog
+          hostId={hostId}
+          open={box.remoteFilePickerOpen}
+          onOpenChange={box.setRemoteFilePickerOpen}
+          initialFolder={initialRemoteFileFolder}
+          maxSelect={Math.max(0, ATTACHMENT_LIMIT - attachments.length)}
+          onAttach={(pickedFiles) => {
+            const left = attachHostFiles(draft, pickedFiles, hostId, remoteHostName)
+            box.limitError(left)
+            box.setRemoteFilePickerOpen(false)
             requestAnimationFrame(() => box.focus())
           }}
         />

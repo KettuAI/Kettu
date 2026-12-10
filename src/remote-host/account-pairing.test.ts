@@ -245,6 +245,40 @@ describe('pairing with a host of the account through the relay', () => {
     expect(await t.client.discover(null)).toEqual({ state: 'ok', hosts: [] })
   })
 
+  it('updates the device name when re-approved before confirmation and propagates re-adds to the client', async () => {
+    const t = await setup()
+    t.client.pairDiscovered(1, t.relayId, null, 'MacBook Air')
+    await expect.poll(() => t.states.at(-1)?.state, POLL).toBe('compare')
+    await expect.poll(() => t.events.length, POLL).toBe(1)
+
+    // Owner mistypes the name before the device confirms, then corrects it via `requests add`.
+    expect(t.discovery.answer(1, true, 'Wrong Laptop')).toBe(true)
+    expect(t.discovery.answer(1, true, 'Work Laptop')).toBe(true)
+    t.client.matchPairing(1, true)
+    await expect.poll(() => t.states.at(-1)?.state, POLL).toBe('added')
+    const added = t.states.at(-1)!
+    if (added.state !== 'added') throw new Error('Not added')
+    expect(added.host.deviceName).toBe('Work Laptop')
+
+    // Re-adding the same paired device under another name notifies the live client session.
+    const paired = t.server.options.devices.list()[0]!
+    expect(paired.name).toBe('Work Laptop')
+    await t.server.addDevice(
+      {
+        publicKey: paired.publicKey,
+        name: 'Studio Laptop',
+        kind: paired.kind,
+        platform: paired.platform,
+        model: paired.model,
+        account: paired.account,
+      },
+      'account',
+    )
+    await expect
+      .poll(() => t.client.statusOf(added.host.id)?.deviceName, POLL)
+      .toBe('Studio Laptop')
+  })
+
   it('ends when this computer says the codes differ, and the host hears it', async () => {
     const t = await setup()
     t.client.pairDiscovered(1, t.relayId, null, 'MacBook Air')

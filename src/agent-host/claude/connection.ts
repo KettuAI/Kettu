@@ -12,7 +12,7 @@ import path from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { AgentAccount, ContextBreakdown, PlanLimit } from '@shared/agent-host'
 import { canonicalClaudeModel } from '@shared/agents'
-import { carriedEffort } from '@shared/effort'
+import { carriedEffort, carriedLevel } from '@shared/effort'
 import { mcpCallOf } from '@shared/mcp-call'
 import { instantOf } from '@shared/sign-in-end'
 import type { ConfigOption, PendingElicitation, TokenTotals, ToolEntry } from '@shared/thread'
@@ -40,6 +40,7 @@ import {
   type SideAnswer,
   type SideAnswerEvents,
   type SideQuestion,
+  type SideQuestionOverrides,
 } from '../connection'
 import type { HostedContext } from '../driver'
 import { formFields, isWebUrl } from '../elicitation'
@@ -55,6 +56,7 @@ import {
   type MapperEffect,
   type MapperOutput,
 } from '../session-updates'
+import { sideOverridesDiffer } from '../side-chat'
 import {
   compactWindows,
   contextWindow,
@@ -1216,7 +1218,10 @@ export class ClaudeConnection implements AgentConnection {
     const settings = await this.settings(cwd, sources)
     const allowBypass = allowsBypassPermissions(this.env)
     const modes = availableModes(allowBypass)
-    const mode = defaultModeFromSettings(settings.values, allowBypass)
+    const mode =
+      options.fullAccess === true && allowBypass && !hidden
+        ? 'bypassPermissions'
+        : defaultModeFromSettings(settings.values, allowBypass)
     const input = new Input()
     const windowOf = (model: string): number | null =>
       contextWindow(session.compact, model, ownWindow(session.totals, model))
@@ -2383,11 +2388,16 @@ export class ClaudeConnection implements AgentConnection {
     prompt: readonly PromptBlock[],
     onText: (text: string) => void,
     signal: AbortSignal,
+    options?: SideQuestionOverrides,
   ): Promise<string> {
     const sessionId = randomUUID()
     const session = await this.open(sessionId, dir, { hidden: 'sample' }, { resume: false })
     const cancel = (): void => void this.cancel(sessionId).catch(() => {})
     try {
+      signal.throwIfAborted()
+      if (options) {
+        await this.applyAnswerOverrides(session, options, signal)
+      }
       signal.throwIfAborted()
       const texts: string[] = []
       const turn = this.startTurn(session, texts)
@@ -2400,6 +2410,66 @@ export class ClaudeConnection implements AgentConnection {
     } finally {
       signal.removeEventListener('abort', cancel)
       await this.removeHidden(sessionId)
+    }
+  }
+
+  private async applyAnswerOverrides(
+    session: Session,
+    options: SideQuestionOverrides,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const wantedModel =
+      typeof options.model === 'string' && options.model.trim() !== '' ? options.model : null
+    if (wantedModel !== null) {
+      const modelOption = session.config.find((o) => o.category === 'model' && o.type === 'select')
+      if (
+        modelOption &&
+        wantedModel !== modelOption.value &&
+        modelOption.choices?.some((choice) => choice.value === wantedModel)
+      ) {
+        await this.applyOption(session, OPTION_IDS.model, wantedModel)
+      }
+    }
+    signal.throwIfAborted()
+    const wantedEffort =
+      typeof options.effort === 'string' && options.effort.trim() !== '' ? options.effort : null
+    if (wantedEffort !== null) {
+      const effortOption = session.config.find(
+        (o) => o.category === 'thought_level' && o.type === 'select',
+      )
+      if (effortOption) {
+        const target = effortOption.choices?.some((choice) => choice.value === wantedEffort)
+          ? wantedEffort
+          : carriedLevel(effortOption, wantedEffort)
+        if (target !== null && target !== effortOption.value) {
+          try {
+            await this.applyOption(session, OPTION_IDS.effort, target)
+          } catch (error) {
+            if (signal.aborted) throw error
+            this.context.hooks.log(
+              'warn',
+              `Could not set thinking effort on hidden Claude question ${session.id} to ${target}: ${errorText(error)}`,
+            )
+          }
+        }
+      }
+    }
+    signal.throwIfAborted()
+    if (typeof options.fast === 'boolean') {
+      const fastOption = session.config.find(
+        (o) => o.id === OPTION_IDS.fast && o.type === 'boolean',
+      )
+      if (fastOption && fastOption.value !== options.fast) {
+        try {
+          await this.applyOption(session, OPTION_IDS.fast, options.fast)
+        } catch (error) {
+          if (signal.aborted) throw error
+          this.context.hooks.log(
+            'warn',
+            `Could not set fast mode on hidden Claude question ${session.id} to ${String(options.fast)}: ${errorText(error)}`,
+          )
+        }
+      }
     }
   }
 
@@ -2485,6 +2555,11 @@ export class ClaudeConnection implements AgentConnection {
     if (!query.askSideQuestion) throw new SideQuestionUnsupported()
     if (ask.images && ask.images.length > 0) {
       throw new SideQuestionUnsupported('Claude Code side questions do not accept images')
+    }
+    if (sideOverridesDiffer(session.config, ask)) {
+      throw new SideQuestionUnsupported(
+        'Claude Code native side questions cannot override model, effort, or fast mode',
+      )
     }
     this.context.hooks.traffic('out', { method: 'askSideQuestion', sessionId })
     const history = ask.history.map((turn) => ({ question: turn.question, response: turn.answer }))

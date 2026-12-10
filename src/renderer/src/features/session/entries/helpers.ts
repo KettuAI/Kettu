@@ -1,4 +1,5 @@
 import { ALREADY_ANSWERED } from '@shared/agent-host'
+import { singleLineCommandPreview } from '@shared/command-preview'
 import {
   entryMessageId,
   isDiffContentItem,
@@ -116,9 +117,10 @@ export function toolLabel(
 
 /** A label as one line, as a card or a list names the call: "Read a.ts", "Find settings · proxy". */
 export function labelText(label: ToolLabel): string {
-  if (!label.verb || !label.target) return label.verb ?? label.target ?? ''
+  const target = label.target ? singleLineCommandPreview(label.target) : null
+  if (!label.verb || !target) return label.verb ?? target ?? ''
   const separator = label.kind === 'tool' ? i18n.t('session:summary.separator') : ' '
-  return `${label.verb}${separator}${label.target}`
+  return `${label.verb}${separator}${target}`
 }
 
 /** An option's answer; `note` goes with an option that takes one, such as keeping on planning. */

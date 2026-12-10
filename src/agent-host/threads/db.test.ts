@@ -3414,3 +3414,50 @@ describe('window', () => {
     later.close()
   })
 })
+
+describe('schema v17 maintenance_state migration', () => {
+  it('migrates a v16 database to v17 and persists maintenance state cleanly', () => {
+    const file = tempFile()
+    mkdirSync(path.dirname(file), { recursive: true })
+    const legacy = new DatabaseSync(file)
+    legacy.exec(`BEGIN; ${schemaAt(16)} PRAGMA user_version = 16; COMMIT;`)
+    legacy.close()
+
+    let now = 1_700_000_000_000
+    const db = ThreadDb.open(
+      file,
+      (level, message) => logs.push({ level, message }),
+      () => now,
+    )
+    expect(db.status).toBe('ok')
+    expect(db.isWritable()).toBe(true)
+    expect(db.maintenanceGet('diff_compaction_v1')).toBeNull()
+
+    db.maintenanceSet('diff_compaction_v1', '{"status":"running"}')
+    expect(db.maintenanceGet('diff_compaction_v1')).toEqual({
+      value: '{"status":"running"}',
+      updatedAt: 1_700_000_000_000,
+    })
+
+    now = 1_700_000_005_000
+    db.maintenanceSet('diff_compaction_v1', '{"status":"done"}')
+    expect(db.maintenanceGet('diff_compaction_v1')).toEqual({
+      value: '{"status":"done"}',
+      updatedAt: 1_700_000_005_000,
+    })
+
+    db.maintenanceDelete('diff_compaction_v1')
+    expect(db.maintenanceGet('diff_compaction_v1')).toBeNull()
+    db.close()
+
+    const reader = ThreadDb.openReader(file, () => {})
+    expect(reader.isWritable()).toBe(false)
+    reader.maintenanceSet('ignored', 'value')
+    expect(reader.maintenanceGet('ignored')).toBeNull()
+    reader.close()
+
+    const check = new DatabaseSync(file)
+    expect(check.prepare('PRAGMA user_version').get()!.user_version).toBe(SCHEMA_VERSION)
+    check.close()
+  })
+})

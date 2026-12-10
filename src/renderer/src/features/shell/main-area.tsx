@@ -386,21 +386,13 @@ function MainAreaContent() {
 
   // The side panel follows the focused pane, except in split view where an already-open side panel
   // stays open when focus moves to a pane without one. The area stays around the split even when
-  // New session has No project, so the panes do not mount again as focus moves.
+  // New session has No project or no added projects, so the side panel remains available and panes
+  // do not remount as focus moves.
   const panel = resolvedPanel.panel
   const focusedPanel = panelOf(focused, selected, projects)
-  const fallbackPath = selected || activeProjects(projects)[0]?.path || null
-  // A session's panel is its working folder's: its worktree's when it has one.
-  const panelPath = panelFolder || paneProjectPath(panelView, selected, projects) || fallbackPath
-  const focusedPanelPath =
-    focusedFolder || paneProjectPath(focused, selected, projects) || fallbackPath
-  if (!panelPath) {
-    return (
-      <PageSheet>
-        <SplitView />
-      </PageSheet>
-    )
-  }
+  // A session's panel is its working folder's: its worktree's when it has one; null when New session has no project.
+  const panelPath = panelFolder || paneProjectPath(panelView, selected, projects)
+  const focusedPanelPath = focusedFolder || paneProjectPath(focused, selected, projects)
   return (
     <SidePanelArea
       projectPath={panelPath}

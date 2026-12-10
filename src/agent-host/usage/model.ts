@@ -71,9 +71,11 @@ export interface ScanContext {
 export interface LogReader {
   readonly agentId: AgentId
   /** The folders or files it reads, for Settings. */
-  locations(env: ScanContext['env'], home: string): string[]
+  locations(env: ScanContext['env'], home: string, platform?: Platform): string[]
   /** Reads what changed since the cursors; resolves false when the agent's logs were not found. */
   scan(context: ScanContext): Promise<boolean>
+  /** Creates an independent reader bound to an added instance of this harness. */
+  forAgent?(agentId: AgentId): LogReader
 }
 
 /** A row's total, counting reasoning only where it is reported apart from output. */

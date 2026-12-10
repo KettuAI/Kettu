@@ -259,6 +259,7 @@ import type {
   RepositorySummary,
   RepositoryVisibility,
   SessionWorktree,
+  StashEntry,
   WorktreeInspection,
 } from './git'
 import type { PortConnectionState } from './port-rpc'
@@ -300,6 +301,7 @@ import type {
   WorkflowSaveParams,
   WorkflowSaveResult,
   WireWorkflowEntry,
+  AutoModelCandidate,
   WorkflowSettings,
   WorkflowSettingsChange,
   WorkflowSuggestion,
@@ -414,6 +416,15 @@ export type LimitsReason =
   | 'not-yet-supported'
   // Signed in with an API key or a cloud project, whose use the provider's console shows.
   | 'console-managed'
+
+/** Structured recovery details paired with a failed plan limits read. */
+export interface LimitsErrorAction {
+  kind: 'verify-account'
+  /** Optional vendor account verification URL (validated https URL). */
+  url?: string
+  /** Optional vendor help URL (validated https URL). */
+  learnMoreUrl?: string
+}
 
 export interface ProviderBalance {
   label: string
@@ -609,7 +620,7 @@ export interface InstalledCli {
 }
 
 export type InstalledCliProblem =
-  | { kind: 'unsupported' } // cannot run without a shell
+  | { kind: 'unsupported'; reason?: 'windows-shim' } // cannot run without a shell, or Windows .cmd/.bat shim for a native-exe CLI
   | { kind: 'failed'; reason: string } // its version could not be read
   | { kind: 'too-old'; minimum: string }
 
@@ -804,6 +815,8 @@ export interface AgentStatus {
   movedAccounts?: { to: HarnessId; audience: string; refused: boolean }
   limits: PlanLimit[] // subscription windows, see plan limits in the session model
   limitsError?: string // why the last limits read failed, until one succeeds; `limits` stay
+  /** Structured recovery action paired with `limitsError`, such as vendor account verification. */
+  limitsErrorAction?: LimitsErrorAction
   /** Codex's reset credits on a ChatGPT sign-in; absent when none were read or it holds none. */
   resets?: PlanResets
   resetsError?: ResetsError
@@ -1192,6 +1205,8 @@ export interface Project {
   suggestedFolders?: SuggestedFolder[]
   /** 项目级自定义一键脚本列表，按用户配置的顺序展示（未配置时省略）。 */
   scripts?: ProjectScript[]
+  /** Project-level override for new sessions' default workspace; omitted when inheriting global. */
+  worktreeDefault?: 'local' | 'worktree'
 }
 
 /** One external folder suggested by a `.code-workspace` file in the project folder. */
@@ -1841,7 +1856,7 @@ export interface HostContract {
       error: string | null
       language: string
     }
-    result: { draft: string | null; agent: string | null }
+    result: { draft: string | null; agent: string | null; fallbackFrom?: string | null }
   }
   // For Marketplace › Installed: Kettu's own server and each agent's own file.
   // Neither starts an agent, and neither reads an agent's configuration file.
@@ -2680,6 +2695,16 @@ export interface HostContract {
     params: { taskId: string; stepId?: string; note?: string }
     result: TaskView
   }
+  // Adjusts a running task's effective Auto candidate pool without modifying global settings.
+  'tasks.setAutoPool': {
+    params: { taskId: string; pool: AutoModelCandidate[] | null }
+    result: TaskView
+  }
+  // Explicitly permits same-model review for a step blocked by a review-separation pool conflict.
+  'tasks.allowSharedReview': {
+    params: { taskId: string; stepId: string }
+    result: TaskView
+  }
   'tasks.cancel': { params: { taskId: string }; result: TaskView }
   // A task that is not running, with its steps' sessions.
   'tasks.delete': { params: { taskId: string }; result: void }
@@ -2697,6 +2722,7 @@ export interface HostContract {
       pinned?: boolean
       archived?: boolean
       unread?: boolean
+      permissionMode?: WorkflowPermissionMode
     }
     result: TaskView
   }
@@ -2778,10 +2804,11 @@ export interface HostContract {
   }
   // The sessions whose messages hold every word of `query`, most recently updated first, each
   // with its latest such message; the sessions a session list shows, at most 100. Empty for a
-  // query of fewer than 2 characters. `indexing` is present while the index is built, and the
-  // hits may then be fewer than there are.
+  // query of fewer than 2 characters. Set `includeArchived` to also search archived sessions and
+  // sessions inside archived projects on demand. `indexing` is present while the index is built,
+  // and the hits may then be fewer than there are.
   'sessions.search': {
-    params: { query: string }
+    params: { query: string; includeArchived?: boolean }
     result: { hits: ConversationHit[]; indexing?: SearchIndexing | null }
   }
   // The messages of one session that hold every word of `query`, oldest first, for finding in the
@@ -2805,7 +2832,12 @@ export interface HostContract {
       text: string
       language: string
     }
-    result: { translation: string; agent: string; model?: string | null }
+    result: {
+      translation: string
+      agent: string
+      model?: string | null
+      fallbackFrom?: string | null
+    }
   }
   'sessions.watch': { params: { sessionId: string }; result: void }
   'sessions.unwatch': { params: { sessionId: string }; result: void }
@@ -2854,13 +2886,17 @@ export interface HostContract {
   // Asks a side question, answered beside the session; the answer arrives in `sideChat` patches.
   // While an answer is running, `mode: 'steer'` attempts live steering into the active turn (Codex)
   // and safely falls back to queuing when steering is unavailable or fails; otherwise it queues.
-  // `agentId` picks the agent that answers for a session whose own agent cannot, and is kept.
+  // `agentId` picks the answering agent (persisted for `none` sessions; routes cross-agent overrides
+  // to the hidden path). Optional `model`, `effort` and `fast` override the session's active config.
   'sessions.sideAsk': {
     params: {
       sessionId: string
       question: string
       quote?: string
       agentId?: AgentId
+      model?: string
+      effort?: string
+      fast?: boolean
       mode?: 'queue' | 'steer'
       images?: SideChatImageInput[]
     }
@@ -3130,7 +3166,7 @@ export interface HostContract {
   // context in `language` (or the host's UI language when omitted), overriding any previous title.
   'sessions.regenerateTitle': {
     params: { sessionId: string; language?: string }
-    result: { title: string }
+    result: { title: string; agent?: string; fallbackFrom?: string }
   }
   'sessions.close': { params: { sessionId: string }; result: void }
   'sessions.pin': {
@@ -3204,7 +3240,7 @@ export interface HostContract {
   // project's preferred agent from the branch's commits and files.
   'git.pullRequestDraft': {
     params: { projectPath: string; base: string }
-    result: { title: string; body: string }
+    result: { title: string; body: string; agent?: string; fallbackFrom?: string }
   }
   'git.incoming': {
     params: { projectPath: string; from: 'upstream' | 'base' }
@@ -3238,6 +3274,19 @@ export interface HostContract {
   }
   // Puts the files back as HEAD has them; an untracked or added file is removed.
   'git.discardChanges': { params: { projectPath: string; paths: string[] }; result: GitOperation }
+  // Lists stash entries, newest first (`stash@{0}` first).
+  'git.stashes': { params: { projectPath: string }; result: StashEntry[] }
+  // Saves working tree changes onto the stash stack.
+  'git.stashPush': {
+    params: { projectPath: string; message?: string; includeUntracked?: boolean }
+    result: GitOperation
+  }
+  // Applies a stash entry onto the working tree while keeping it on the stack.
+  'git.stashApply': { params: { projectPath: string; ref: string }; result: GitOperation }
+  // Applies a stash entry and removes it from the stack when it applies cleanly.
+  'git.stashPop': { params: { projectPath: string; ref: string }; result: GitOperation }
+  // Permanently removes a stash entry from the stack.
+  'git.stashDrop': { params: { projectPath: string; ref: string }; result: GitOperation }
   'git.pullRequest': { params: { url: string; fresh?: boolean }; result: PullRequest }
   // A github.com issue URL, which may turn out to be a pull request.
   'git.issue': { params: { url: string; fresh?: boolean }; result: IssueLookup }
@@ -3272,6 +3321,8 @@ export interface HostContract {
   // an `@` mention named, relative to the project and checked as `files.read` checks a path.
   // `folderPath`: an existing readable folder on this host, chosen for temporary session-only
   // attachment from a remote or web composer without changing sidebar project settings.
+  // `filePath`: an existing readable file on this host, chosen from a remote or web composer's
+  // host file browser without uploading through the controlling device.
   'attachments.add': {
     params: {
       source:
@@ -3279,6 +3330,7 @@ export interface HostContract {
         | { grantId: string }
         | { projectPath: string; path: string }
         | { folderPath: string }
+        | { filePath: string }
       thumb: string | null
     }
     result: Attachment
@@ -4349,6 +4401,8 @@ export const HOST_METHODS = [
   'tasks.extendSendBackLimit',
   'tasks.extendCircuitBreaker',
   'tasks.ignorePlanLimits',
+  'tasks.setAutoPool',
+  'tasks.allowSharedReview',
   'tasks.cancel',
   'tasks.delete',
   'tasks.note',
@@ -4378,6 +4432,11 @@ export const HOST_METHODS = [
   'git.publishBranch',
   'git.commitChanges',
   'git.discardChanges',
+  'git.stashes',
+  'git.stashPush',
+  'git.stashApply',
+  'git.stashPop',
+  'git.stashDrop',
   'git.pullRequest',
   'git.issue',
   'git.stack',

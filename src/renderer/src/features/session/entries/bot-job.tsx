@@ -13,9 +13,11 @@ import type { BotReceiptJob } from '@shared/thread'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { botDeliveryOutcome } from '@renderer/features/bots/bot-tasks'
 import { Glyph } from '@renderer/features/shell/glyph'
+import { botHost } from '@renderer/lib/host'
 import { hostOfPath, onHost } from '@renderer/lib/host-paths'
 import { useBotsStore } from '@renderer/stores/bots'
 import { openBotTask } from '@renderer/stores/bot-panel'
+import { useResolvedHostLabel } from '@renderer/stores/hosts'
 import { TurnDots } from '../turn-dots'
 import { useLiveJob } from './use-live-job'
 import './bot-cards.css'
@@ -100,6 +102,8 @@ export function JobRow({ botId, job: stored }: { botId: string; job: BotReceiptJ
   const { t } = useTranslation('bots')
   const { job, request } = useLiveJob(stored)
   const bot = useBotsStore((s) => s.byId[botId])
+  const botHome = useBotsStore((s) => s.homes[botId] ?? null) ?? botHost(botId)
+  const targetHostName = useResolvedHostLabel(job.targetHostId, job.targetHostName, botHome)
   const place = job.workspace ? t('tasks.space', { name: bot?.name ?? '' }) : job.projectName
   const level = job.level ? t(`grants.levels.${job.level}`) : null
   const waiting = job.status === 'queued' && Boolean(request ? request.waitsFor : job.waitsFor)
@@ -122,7 +126,7 @@ export function JobRow({ botId, job: stored }: { botId: string; job: BotReceiptJ
         <span className="ks-botrow__meta">
           <span className="ks-botrow__shrink">{place}</span>
           <span className="ks-botsep">·</span>
-          <span className="ks-botrow__shrink">{job.targetHostName}</span>
+          <span className="ks-botrow__shrink">{targetHostName}</span>
           {job.branch ? (
             <>
               <span className="ks-botsep">·</span>

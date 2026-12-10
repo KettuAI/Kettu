@@ -837,6 +837,16 @@ export class ExternalBrowserManager {
       this.discoverPort(),
     ])
     const autoConnected = this.client?.isConnected() ?? false
+    // Clear stale direct-connection errors when a fresh port probe contradicts them.
+    if (
+      !autoConnected &&
+      this.lastError !== null &&
+      ((discovered !== null && this.lastError === EXTERNAL_UNAVAILABLE) ||
+        (discovered === null && this.lastError !== EXTERNAL_UNAVAILABLE))
+    ) {
+      this.lastError = null
+      this.emitAllSessions()
+    }
     const defaultId = this.extensionServer.getDefaultInstanceId()
     const extensionInstances: ExternalExtensionInstance[] = this.extensionServer
       .listConnections()
@@ -2583,6 +2593,23 @@ export class ExternalBrowserManager {
     return lang && lang !== 'system' ? lang : null
   }
 
+  private overlayTheme(): 'light' | 'dark' | null {
+    const theme = this.deps.settings().appearance.theme
+    return theme === 'light' || theme === 'dark' ? theme : null
+  }
+
+  /** Re-syncs active direct overlays when Kettu's theme or language changes. */
+  lookChanged(): void {
+    for (const session of this.sessions.values()) {
+      if (!session.agentTab || parseExtensionTabId(session.agentTab)) continue
+      if (this.deps.control(session.sessionId).kind === 'idle') continue
+      const target = this.tabTarget(session.agentTab)
+      if (target && !target.isDestroyed()) {
+        void this.syncOverlayForTab(session.sessionId, target)
+      }
+    }
+  }
+
   private async syncOverlayForTab(
     sessionId: string,
     target: CdpTarget,
@@ -2591,6 +2618,7 @@ export class ExternalBrowserManager {
     if (target.isDestroyed()) return
     const control = override ?? this.deps.control(sessionId)
     const locale = this.overlayLocale()
+    const theme = this.overlayTheme()
 
     if (target instanceof ExtensionCdpTarget) {
       const conn = this.extensionServer.getConnection(target.instanceId)
@@ -2613,6 +2641,7 @@ export class ExternalBrowserManager {
       agentName: this.deps.agentLabel?.(sessionId) || 'Kettu Agent',
       reason: control.kind === 'asks' ? control.ask.reason : null,
       locale,
+      theme,
     })
     try {
       let contextId = directId ? this.directOverlayWorlds.get(directId) : undefined

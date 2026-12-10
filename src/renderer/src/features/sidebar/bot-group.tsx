@@ -55,7 +55,7 @@ import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { agentName } from '@renderer/stores/agents'
 import { openBotColumn } from '@renderer/stores/bot-panel'
 import { botsOn, requestsOfBot, useBotsStore } from '@renderer/stores/bots'
-import { useOtherHost } from '@renderer/stores/hosts'
+import { useOtherHost, useResolvedHostLabel } from '@renderer/stores/hosts'
 import {
   botWorkTrees,
   sessionTitle,
@@ -177,7 +177,8 @@ function useHostBotsRunningCount(hostId: string | null, away: boolean): number {
 }
 
 /**
- * Bots 分区可折叠标题栏：单机与多机「全部电脑」视图共用同一套折叠按钮、样式、实时运行计数与右键/悬停行尺寸菜单。
+ * Collapsible Bots section header for single-host view: collapse toggle, running badge,
+ * hover/context row-size menu, and New Bot action.
  */
 function BotsSectionHeader({
   label,
@@ -187,7 +188,6 @@ function BotsSectionHeader({
   showAdd,
   density,
   hostId,
-  nested = false,
   onToggle,
 }: {
   label: string
@@ -197,7 +197,6 @@ function BotsSectionHeader({
   showAdd: boolean
   density: BotSidebarDensity
   hostId: string | null
-  nested?: boolean
   onToggle: () => void
 }) {
   const { t } = useTranslation('bots')
@@ -224,7 +223,7 @@ function BotsSectionHeader({
       }}
       className="ui-as-side__label kettu-host-label kettu-side-label"
     >
-      <span className={cn('kettu-host-label__name', nested && 'tabular-nums')}>{label}</span>
+      <span className="kettu-host-label__name">{label}</span>
       <span className="kettu-side-label__arrow" aria-hidden>
         <Glyph icon={ArrowRight01Icon} size={12} />
       </span>
@@ -240,10 +239,7 @@ function BotsSectionHeader({
   )
 
   return (
-    <div
-      className={cn('kettu-host-head kettu-bots-head', nested && 'kettu-host-bots__head')}
-      data-menu={sizeOpen || ctxOpen || undefined}
-    >
+    <div className="kettu-host-head kettu-bots-head" data-menu={sizeOpen || ctxOpen || undefined}>
       {showSizeControl ? (
         <ContextMenu
           onOpenChange={(next) => {
@@ -340,43 +336,152 @@ export function BotsGroup({
 }
 
 /**
- * 多主机「全部电脑」视图下每台电脑顶部的可折叠 Bot 分区：展示「Bot (N)」分组标题，
- * 复用单主机视图的折叠组件、样式与按主机独立持久化状态；收起后压成单行释放项目与会话空间。
+ * Multi-host "All computers" nested Bots subsection under each computer heading:
+ * matches the symmetric Projects subsection with plain counts (no parentheses), direct
+ * per-host creation, hover density menu, and a single-line quiet empty state when empty.
  */
 export function HostBots({ hostId, away }: { hostId: string | null; away: boolean }) {
   const { t } = useTranslation('bots')
+  const loaded = useBotsStore((s) => s.loaded)
   const botCount = useBotsStore((s) => botsOn(s.byId, s.homes, hostId).length)
   const runningCount = useHostBotsRunningCount(hostId, away)
   const density = useViewStore((s) => s.botDensity)
   const open = useViewStore((s) => isBotsGroupOpen(s.collapsedProjects, hostId))
+  const [sizeOpen, setSizeOpen] = useState(false)
+  const [sizeMounted, setSizeMounted] = useState(false)
+  const [ctxOpen, setCtxOpen] = useState(false)
+  const [ctxMounted, setCtxMounted] = useState(false)
+
+  if (!loaded) return null
+
   const section = resolveHostBotsSection({
     hostId,
     botCount,
     open,
     runningCount,
-    formatTitle: (count) => t('sidebar.sectionWithCount', { count }),
+    title: t('sidebar.section'),
   })
-  if (!section.visible) return null
+  const runningLabel = section.showRunningBadge
+    ? t('sidebar.runningCount', { count: runningCount })
+    : ''
+  const sizeMenuItems =
+    sizeMounted || ctxMounted ? <BotSizeMenuItems value={density} onChange={setBotDensity} /> : null
+
+  const headerLeft = section.collapsible ? (
+    <button
+      type="button"
+      data-sidebar-row=""
+      data-bots-group-toggle={section.foldKey}
+      tabIndex={-1}
+      aria-expanded={section.open}
+      onClick={() => toggleBotsGroup(hostId)}
+      onKeyDown={(event) => {
+        if (event.key === 'ArrowRight' && !section.open) toggleBotsGroup(hostId)
+        else if (event.key === 'ArrowLeft' && section.open) toggleBotsGroup(hostId)
+      }}
+      className="kettu-host-sub__btn kettu-side-label"
+    >
+      <span className="kettu-host-sub__title">{section.title}</span>
+      <span className="kettu-host-sub__count tabular-nums">{section.count}</span>
+      <span className="kettu-side-label__arrow" aria-hidden>
+        <Glyph icon={ArrowRight01Icon} size={11} />
+      </span>
+      {section.showRunningBadge && (
+        <SidebarRunningPill
+          count={runningCount}
+          label={runningLabel}
+          tone="subtle"
+          className="kettu-bot-section-running"
+        />
+      )}
+    </button>
+  ) : (
+    <div className="kettu-host-sub__btn kettu-host-sub__btn--static">
+      <span className="kettu-host-sub__title">{section.title}</span>
+      <span className="kettu-host-sub__empty">{t('sidebar.emptyInline')}</span>
+    </div>
+  )
 
   return (
-    <div className="kettu-host-bots" role="group" aria-label={section.title}>
-      <BotsSectionHeader
-        label={section.title}
-        open={section.open}
-        runningCount={runningCount}
-        showSizeControl
-        showAdd={false}
-        density={density}
-        hostId={hostId}
-        nested
-        onToggle={() => toggleBotsGroup(hostId)}
-      />
-      {section.showList && (
-        <>
-          <BotList hostId={hostId} away={away} />
-          <div aria-hidden className="kettu-bots-split" />
-        </>
-      )}
+    <div className="kettu-host-sub kettu-host-bots" role="group" aria-label={section.title}>
+      <div
+        className="kettu-host-sub__head kettu-host-bots__head"
+        data-menu={sizeOpen || ctxOpen || undefined}
+      >
+        {section.collapsible ? (
+          <ContextMenu
+            onOpenChange={(next) => {
+              setCtxOpen(next)
+              if (next) setCtxMounted(true)
+            }}
+            onOpenChangeComplete={(next) => {
+              if (!next) setCtxMounted(false)
+            }}
+          >
+            <ContextMenuTrigger render={headerLeft} />
+            {ctxMounted && <ContextMenuContent>{sizeMenuItems}</ContextMenuContent>}
+          </ContextMenu>
+        ) : (
+          headerLeft
+        )}
+        <span className="kettu-host-sub__tools">
+          {section.collapsible && (
+            <DropdownMenu
+              open={sizeOpen}
+              onOpenChange={(next) => {
+                setSizeOpen(next)
+                if (next) setSizeMounted(true)
+              }}
+              onOpenChangeComplete={(next) => {
+                if (!next) setSizeMounted(false)
+              }}
+            >
+              <DropdownMenuTrigger
+                render={
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    aria-label={t('sidebar.menu.rowSize')}
+                    title={t('sidebar.menu.rowSize')}
+                    className="ui-as-chat-row__tool kettu-bot-size-tool"
+                  />
+                }
+              >
+                <Glyph icon={UnfoldMoreIcon} size={13} />
+              </DropdownMenuTrigger>
+              {sizeMounted && (
+                <DropdownMenuContent align="end">{sizeMenuItems}</DropdownMenuContent>
+              )}
+            </DropdownMenu>
+          )}
+          {!away &&
+            (section.empty ? (
+              <button
+                type="button"
+                tabIndex={-1}
+                aria-label={t('sidebar.add')}
+                title={t('sidebar.add')}
+                onClick={() => openBotEditor(null, { hostId })}
+                className="kettu-host-sub__new"
+              >
+                <Glyph icon={Add01Icon} size={11.5} />
+                <span>{t('sidebar.newShort')}</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                tabIndex={-1}
+                aria-label={t('sidebar.add')}
+                title={t('sidebar.add')}
+                onClick={() => openBotEditor(null, { hostId })}
+                className="ui-as-chat-row__tool kettu-host-sub__add"
+              >
+                <Glyph icon={Add01Icon} size={13.5} />
+              </button>
+            ))}
+        </span>
+      </div>
+      {section.showList && <BotList hostId={hostId} away={away} />}
     </div>
   )
 }
@@ -675,6 +780,7 @@ const BotRow = memo(function BotRow({
           </span>
         </span>
         <BotRowSub
+          home={home}
           line={line}
           idleSummary={idleSummary}
           away={away}
@@ -809,6 +915,7 @@ const BotRow = memo(function BotRow({
 
 /** 卡片第二行：高可读实时状态、最新消息预览或职责摘要。 */
 function BotRowSub({
+  home,
   line,
   idleSummary,
   away,
@@ -816,6 +923,7 @@ function BotRowSub({
   unread,
   onOpenNeedsYou,
 }: {
+  home: string | null
   line: BotLine
   idleSummary: BotIdleSummary
   away: boolean
@@ -824,6 +932,9 @@ function BotRowSub({
   onOpenNeedsYou?: () => void
 }) {
   const { t } = useTranslation('bots')
+  const lineHost =
+    line.kind === 'working' ? line.host : line.kind === 'waiting-host' ? line.host : null
+  const resolvedLineHostName = useResolvedHostLabel(lineHost?.hostId, lineHost?.name, home)
   const hostMark = (host: BotLineHost) => <HostIcon platform={host.platform} className="size-3" />
 
   if (away && homeName) {
@@ -893,7 +1004,7 @@ function BotRowSub({
           {line.host && (
             <span className="kettu-bot-row__host-chip">
               {hostMark(line.host)}
-              <span>{line.host.name}</span>
+              <span>{resolvedLineHostName}</span>
             </span>
           )}
         </>
@@ -904,7 +1015,7 @@ function BotRowSub({
       content = (
         <span className="kettu-bot-row__host-chip">
           {hostMark(line.host)}
-          <span>{t('sidebar.line.waitingFor', { host: line.host.name })}</span>
+          <span>{t('sidebar.line.waitingFor', { host: resolvedLineHostName })}</span>
         </span>
       )
       break

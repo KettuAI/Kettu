@@ -8,6 +8,7 @@ import type {
   AgentTask,
   EnvironmentInfo,
 } from '@shared/agent-host'
+import { awaitsPackage, hasProgram, isInstalled } from '@shared/harness-install-state'
 import {
   harnessOf,
   isDefaultAgent,
@@ -601,22 +602,4 @@ export function menuAgents(order: AgentId[], byId: AgentsStore['byId']): AgentSt
   return usableAgents(order, byId).filter((s) => isInstalled(s) && !s.hidden && !s.disabled)
 }
 
-export function isInstalled(status: AgentStatus): boolean {
-  return !['not-installed', 'node-missing', 'node-outdated'].includes(status.state)
-}
-
-/** Its harness's program is on the machine, even one that cannot run yet, such as a too old one. */
-export function hasProgram(status: AgentStatus): boolean {
-  return isInstalled(status) || !!status.cli?.installed
-}
-
-/**
- * Ready to install but not installed: the adapter Kettu installs into its data folder, or the SDK
- * while the user's own CLI is missing too.
- */
-export function awaitsPackage(status: AgentStatus): boolean {
-  const pkg = status.package
-  return (
-    !!pkg && !pkg.installed && status.state === 'available' && !(pkg.isSdk && status.cli?.installed)
-  )
-}
+export { awaitsPackage, hasProgram, isInstalled }

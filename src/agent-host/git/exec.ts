@@ -44,13 +44,15 @@ export interface ExecRunner {
 }
 
 // No locale: the few human-readable outputs that are matched (shortstat, error
-// messages) must not be translated. The rest keeps git and gh from waiting for input.
+// messages) must not be translated. The rest keeps git, gh, and glab from waiting for input.
 export const CHILD_ENV: NodeJS.ProcessEnv = {
   GIT_OPTIONAL_LOCKS: '0',
   GIT_TERMINAL_PROMPT: '0',
   GCM_INTERACTIVE: 'never',
   GH_PROMPT_DISABLED: '1',
   GH_NO_UPDATE_NOTIFIER: '1',
+  GLAB_CHECK_UPDATE: 'false',
+  NO_PROMPT: '1',
   LC_ALL: 'C',
 }
 
@@ -68,7 +70,7 @@ type ExecPoolKind = 'local' | 'network' | 'gh'
 /** 按命令类别分池，防止慢速网络命令（gh / git fetch）占满槽位饿死本地 git status。 */
 function classifyExecPool(file: string, args: readonly string[]): ExecPoolKind {
   const base = file.replace(/^.*[\\/]/, '').toLowerCase()
-  if (base === 'gh' || base === 'gh.exe') return 'gh'
+  if (base === 'gh' || base === 'gh.exe' || base === 'glab' || base === 'glab.exe') return 'gh'
   if (base === 'git' || base === 'git.exe') {
     for (let i = 0; i < args.length; i++) {
       const arg = args[i]!

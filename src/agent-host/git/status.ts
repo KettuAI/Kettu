@@ -6,9 +6,11 @@ import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { CommitSummary, GitStatus } from '@shared/git'
 import { CommandError, expectOk, GIT_TIMEOUT_MS, type Exec, type ExecResult } from './exec'
+import { readGlabConfigFileHosts } from './glab'
 import {
   parseConfigEntries,
   parseGithubRemote,
+  parseGitlabRemote,
   parseLeftRightCount,
   parseLog,
   parseOidLines,
@@ -17,6 +19,7 @@ import {
   parseShortstat,
   pickRemote,
   resolvePushTarget,
+  type KnownGitlabHost,
   type PorcelainStatus,
 } from './parse'
 
@@ -57,6 +60,8 @@ export interface StatusContext {
   refsEpoch?: number
   /** git 目录 watcher 是否存活；未存活时附加关键 ref 文件签名防止外部命令导致读脏。 */
   watcherAlive?: boolean
+  /** Known self-hosted GitLab hosts from env (`GITLAB_HOST`) and global `glab` config. */
+  knownGitlabHosts?: readonly KnownGitlabHost[]
 }
 
 const COMMIT_LIMIT = 20
@@ -100,11 +105,12 @@ export async function readStatus(ctx: StatusContext): Promise<StatusRead> {
   const info = await resolveRepo(ctx)
   if (!info) return { status: emptyStatus(ctx.projectPath, ctx.now()), fingerprint: '' }
 
-  const [statusResult, operation, lastFetchedAt, config] = await Promise.all([
+  const [statusResult, operation, lastFetchedAt, config, repoGlabHosts] = await Promise.all([
     git(ctx, ['status', '--porcelain=v2', '--branch', '-z', '--untracked-files=normal']),
     readOperation(info.gitDir),
     readLastFetchedAt(info),
     readConfig(ctx, info),
+    readGlabConfigFileHosts(join(info.commonDir, 'glab-cli', 'config.yml')),
   ])
   const porcelain = expectOk('git status', statusResult).stdout
   const parsed = parsePorcelainStatus(porcelain)
@@ -116,11 +122,17 @@ export async function readStatus(ctx: StatusContext): Promise<StatusRead> {
       ? { name: parsed.upstream, ahead: parsed.ahead, behind: parsed.behind }
       : null
 
+  const knownHosts =
+    repoGlabHosts.length > 0
+      ? [...repoGlabHosts, ...(ctx.knownGitlabHosts ?? [])]
+      : ctx.knownGitlabHosts
+  const gitlabOptions = knownHosts && knownHosts.length > 0 ? { knownHosts } : undefined
   const remoteInfo = pickRemote(config, branch)
   const remote = remoteInfo && {
     name: remoteInfo.name,
     url: remoteInfo.url,
     github: parseGithubRemote(remoteInfo.url),
+    gitlab: parseGitlabRemote(remoteInfo.url, gitlabOptions),
   }
 
   const hasTrackedChanges = parsed.staged + parsed.unstaged + parsed.conflicted > 0
@@ -203,7 +215,7 @@ export async function readStatus(ctx: StatusContext): Promise<StatusRead> {
       commits,
       remote,
       defaultBranch: baseRef === null ? null : branchOfRef(baseRef, remote?.name),
-      push: branch === null ? null : resolvePushTarget(config, branch),
+      push: branch === null ? null : resolvePushTarget(config, branch, gitlabOptions),
       lastFetchedAt,
       updatedAt: ctx.now(),
       stale: false,

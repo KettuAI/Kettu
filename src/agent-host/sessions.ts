@@ -82,12 +82,15 @@ import {
   captureTaskPermissionFromConfig,
   CODEX_COLLABORATION_OPTION_ID,
   effectiveModeOf,
+  effectiveTaskPermissionLevel,
+  explicitTaskPermission,
   KETTU_ALLOW_BOT_MCP_OPTION_ID,
   KETTU_ALLOW_SESSION_OPTION_ID,
   modeOptionIdFor,
   resolveInheritedParentMode,
   resolveSessionAlwaysAllowAction,
   resolveWorkflowStepPermission,
+  workflowPermissionForRank,
   workflowPermissionRank,
   type SessionAlwaysAllowAction,
   type TaskPermissionPolicy,
@@ -134,7 +137,7 @@ import {
 } from '@shared/plan-limits'
 import { reachedLimit } from '@shared/session-groups'
 import { longEnough, queryWords } from '@shared/search-fold'
-import { mentionedSkills } from '@shared/slash'
+import { findSkillTokens, mentionedSkills } from '@shared/slash'
 import { originLabel, type BrowserOriginAnswer, type BrowserOriginDecision } from '@shared/browser'
 import type {
   ControlOutcome,
@@ -260,7 +263,10 @@ import {
   failedAfterTurnEnd,
   harnessOf,
   hasTrailingRetryableNotice,
+  isSkillCommand,
   retryableTurn,
+  samePendingInterSessionTasks,
+  toPendingInterSessionTasks,
   trailingRetryableNotice,
   trailingSameErrorNotice,
   stripLegacyBotContext,
@@ -282,6 +288,7 @@ import {
   type PatchBatch,
   type PluginAttached,
   type PendingElicitation,
+  type PendingInterSessionTask,
   type PendingQuestion,
   type PendingSessionProvider,
   type PermissionOption,
@@ -480,6 +487,7 @@ import {
   type SideAnswer,
   type SideAnswerEvents,
   type SideQuestion,
+  type SideQuestionOverrides,
   type SideTurnSteerHandle,
 } from './connection'
 import type { Diagnostics } from './diagnostics'
@@ -605,7 +613,7 @@ import {
   type RequestFacts,
 } from './plugin-runtime/hooks'
 import { askingModeForScope, scopeAnswer, withinScope } from './routines/scope'
-import { CONTEXT_REPORT, runReport } from './reports'
+import { CONTEXT_REPORT, runReport, type HiddenRuntime } from './reports'
 import type { ScratchFolders } from './scratch'
 import type { WorktreeBranchRemoval, WorktreeInspection } from './worktrees/api'
 import type { PrepareState, SetupLog, WorktreeManager } from './worktrees/manager'
@@ -640,7 +648,18 @@ import {
   type WorktreeRecord,
 } from './storage'
 import { SUMMARY_RETRY_MS, writeTitles } from './outline-titles'
-import { lightTarget, type LightTarget } from './light-model'
+import {
+  formatHiddenLightTargetError,
+  formatLightFallbackFrom,
+  HiddenLightExecutionError,
+  HiddenLightTargetError,
+  inspectLightAgent,
+  runHiddenLightTask,
+  SESSION_TITLE_ERROR_KEYS,
+  type LightTarget,
+  type PinnedLightFallback,
+  type RunHiddenLightTaskResult,
+} from './light-model'
 import {
   SIDE_ANSWER_CHARS,
   SIDE_STEPS,
@@ -651,11 +670,14 @@ import {
   answerHidden,
   answersForOthers,
   copySaw,
+  effortOf,
+  fastOf,
   forkPrompt,
   hiddenPrompt,
   ownSaw,
   questionText,
   sideHistory,
+  sideOverridesDiffer,
   sideRoute,
   sideRouteWith,
 } from './side-chat'
@@ -673,6 +695,7 @@ import {
 import { stripSuggestionMarker, type MarkerSuggestStatus } from './next-message-marker'
 import { usesBuiltInPlan } from './plan-tool'
 import type { ServiceSuggestMode } from './artifacts/service'
+import { compactToolDiffPatch } from './threads/diff-normalize'
 import { SIDE_ENTRIES, type StoredSideChat } from './threads/side-chat'
 import {
   resolveSessionWorkspace,
@@ -2855,6 +2878,10 @@ export class SessionManager {
     {
       controller: AbortController
       entryId: string
+      agentId: AgentId
+      model: string | null
+      effort: string | null
+      fast: boolean | null
       steerHandle: SideTurnSteerHandle | null
       pendingSteers: Set<Promise<unknown>>
     }
@@ -2877,7 +2904,10 @@ export class SessionManager {
   private readonly titling = new Set<string>()
   private readonly summaryFailedAt = new Map<string, number>()
   /** In-flight manual AI title regenerations, coalesced per session id. */
-  private readonly regeneratingTitles = new Map<string, Promise<{ title: string }>>()
+  private readonly regeneratingTitles = new Map<
+    string,
+    Promise<{ title: string; agent?: string; fallbackFrom?: string }>
+  >()
   /** Monotonic per-session counter bumped on explicit title mutations to prevent stale AI overwrites. */
   private readonly titleMutationSeq = new Map<string, number>()
   /** The last `seq` of sessions that are not live, so a reopened session continues it. */
@@ -4389,31 +4419,39 @@ export class SessionManager {
   private apply(live: Live, patch: Patch): boolean {
     const late = this.leftOut(live) > 0 ? leftEntryOf(live, patch) : null
     if (late !== null) {
-      if (patch.op === 'entry.add') return this.addBack(live, patch.entry)
+      if (patch.op === 'entry.add') {
+        const compacted = compactToolDiffPatch(live.thread, patch)
+        return this.addBack(live, compacted.op === 'entry.add' ? compacted.entry : patch.entry)
+      }
       this.updateLate(live, late, patch)
       return false
     }
+    const normalized = compactToolDiffPatch(live.thread, patch)
     try {
-      live.thread = applyPatchInPlace(live.thread, patch)
+      live.thread = applyPatchInPlace(live.thread, normalized)
     } catch (error) {
       if (!(error instanceof UnknownEntryError)) throw error
       // A bug in the mapper, not in the agent: recorded, and the patch is not sent.
       this.deps.diagnostics.log('error', `Session ${live.id}: ${error.message}`)
       return false
     }
-    if (patch.op === 'entry.add' && !live.record.hasMessages && isConversationEntry(patch.entry)) {
+    if (
+      normalized.op === 'entry.add' &&
+      !live.record.hasMessages &&
+      isConversationEntry(normalized.entry)
+    ) {
       live.record.hasMessages = true
     }
     if (
       live.turn &&
       !live.replaying &&
       !live.turn.hadOutput &&
-      isTurnOutputPatch(live.thread, patch)
+      isTurnOutputPatch(live.thread, normalized)
     ) {
       live.turn.hadOutput = true
     }
-    this.track(live, patch)
-    live.queue.push(patch)
+    this.track(live, normalized)
+    live.queue.push(normalized)
     return true
   }
 
@@ -7497,6 +7535,7 @@ export class SessionManager {
           sessionId: live.id,
           entryId: entry.id,
           projectName: entry.requestedProjectName,
+          hostId: entry.hostId,
           hostName: entry.hostName,
           level: entry.level ?? 'read',
           expiresAt: entry.expiresAt,
@@ -8199,7 +8238,8 @@ export class SessionManager {
       newWorktree = worktree !== undefined
     }
     const now = this.now()
-    const projectOwner = this.projectOwnerOf(projectPath)
+    const projectOwner =
+      params.registerProject === false ? undefined : this.projectOwnerOf(projectPath)
     const folders = worktree ? undefined : await this.sessionFoldersOf(projectPath, projectOwner)
     const record: SessionRecord = {
       id: randomUUID(),
@@ -9242,8 +9282,7 @@ export class SessionManager {
     if (record.parentId !== null) {
       throw new HostError('restricted', t('session.botWork.readOnly'))
     }
-    const status = this.live.get(sessionId)?.thread.session.status
-    if (status === 'starting' || status === 'running' || status === 'awaiting_permission') {
+    if (this.isWorkSessionActive(sessionId) || this.deps.botWorkHasActiveRequest?.(sessionId)) {
       throw new HostError('restricted', t('session.botWork.archiveRunning'))
     }
   }
@@ -11686,16 +11725,21 @@ export class SessionManager {
   /**
    * The sessions whose messages hold every word of `query`, each with its latest such message, as
    * the index finds them. A session no session list shows is left out before the most recently
-   * changed `SEARCH_SESSIONS` are kept.
+   * changed `SEARCH_SESSIONS` are kept. Archived sessions and sessions in archived projects are
+   * excluded unless `includeArchived` is true.
    */
   async search(
     query: string,
+    options?: { includeArchived?: boolean },
   ): Promise<{ hits: ConversationHit[]; indexing: SearchIndexing | null }> {
     const words = queryWords(query)
     const threads = this.deps.threads
     if (!longEnough(words) || !threads) return { hits: [], indexing: null }
+    const includeArchived = options?.includeArchived === true
     const { candidates, indexing } = await threads.search(words)
-    const picks = candidates.filter((c) => this.searchable(c.sessionId)).slice(0, SEARCH_SESSIONS)
+    const picks = candidates
+      .filter((c) => this.searchable(c.sessionId, includeArchived))
+      .slice(0, SEARCH_SESSIONS)
     const found = new Map(
       (await threads.snippets(words, picks)).map((snippet) => [snippet.sessionId, snippet]),
     )
@@ -11736,8 +11780,11 @@ export class SessionManager {
     return { matches, capped, indexing }
   }
 
-  /** Whether a session list shows the session: not a sub-agent's, not archived with its tree. */
-  private searchable(sessionId: string): boolean {
+  /**
+   * Whether a session list shows the session: not a sub-agent's, not prepared or missing, and not
+   * archived (itself, under an archived parent, or inside an archived project) unless requested.
+   */
+  private searchable(sessionId: string, includeArchived = false): boolean {
     const live = this.live.get(sessionId)
     const record = live?.record ?? this.records.get(sessionId)
     return (
@@ -11745,7 +11792,7 @@ export class SessionManager {
       record.origin !== 'subagent' &&
       !live?.prepared &&
       !this.missing.has(sessionId) &&
-      !this.isArchived(record)
+      (includeArchived || (!this.isArchived(record) && !this.isProjectArchived(record)))
     )
   }
 
@@ -11907,15 +11954,19 @@ export class SessionManager {
       const { rows, model } = await this.outlineRows(sessionId)
       const untitled = rows.filter((row) => row.title === null && row.text.trim() !== '')
       if (untitled.length === 0) return { titles: [] }
-      const target = lightTarget(this.deps.settings().lightModel, record.agentId, model)
-      writer = target.agentId
-      const runtime = await this.deps.agents.ensureReady(target.agentId)
-      await mkdir(this.deps.reportsDir, { recursive: true })
-      const titles = await writeTitles(runtime, {
-        dir: this.deps.reportsDir,
-        model: target.model,
-        messages: untitled,
-        log: (message) => this.deps.diagnostics.log('warn', message),
+      const { value: titles } = await this.runLightTask({
+        preferredAgentId: record.agentId,
+        preferredModel: model,
+        run: async (runtime, target) => {
+          writer = target.agentId
+          await mkdir(this.deps.reportsDir, { recursive: true })
+          return writeTitles(runtime, {
+            dir: this.deps.reportsDir,
+            model: target.model,
+            messages: untitled,
+            log: (message) => this.deps.diagnostics.log('warn', message),
+          })
+        },
       })
       this.summaryFailedAt.delete(sessionId)
       await this.deps.threads?.setOutlineTitles(sessionId, titles).catch((error: unknown) => {
@@ -11927,9 +11978,11 @@ export class SessionManager {
       return { titles }
     } catch (error) {
       this.summaryFailedAt.set(sessionId, this.now())
+      const failedId = error instanceof HiddenLightExecutionError ? error.agentId : writer
+      const cause = error instanceof HiddenLightExecutionError ? error.cause : error
       this.deps.diagnostics.log(
         'warn',
-        `${this.deps.agents.name(writer)}: could not title the outline of session ${sessionId}: ${logText(error)}`,
+        `${this.deps.agents.name(failedId)}: could not title the outline of session ${sessionId}: ${logText(cause)}`,
       )
       return { titles: [] }
     } finally {
@@ -11938,6 +11991,7 @@ export class SessionManager {
   }
 
   private closedView(record: SessionRecord): SessionView {
+    const pendingInterSession = this.pendingInterSessionTasksFor(record.pendingInterSession)
     return {
       id: record.id,
       agentId: record.agentId,
@@ -11970,6 +12024,7 @@ export class SessionManager {
       queue: record.queue ?? [],
       // A queue from before a close or a restart waits until the user resumes it.
       queuePaused: (record.queue?.length ?? 0) > 0,
+      ...(pendingInterSession.length > 0 ? { pendingInterSession } : {}),
       ...(record.rewound ? { rewound: { turns: record.rewound.turns } } : {}),
       ...(record.noRewind ? { noRewind: true } : {}),
       ...(record.interrupted ? { interrupted: { ...record.interrupted } } : {}),
@@ -12114,7 +12169,7 @@ export class SessionManager {
       routineTurnEnded: false,
       botTurn: false,
       startedMode: null,
-      taskPermission: null,
+      taskPermission: record.permissionPolicy ? { ...record.permissionPolicy } : null,
       stepStructuredReport: false,
       stepFallbackPrompt: null,
       sessionAlwaysAllow: record.sessionAlwaysAllow === true,
@@ -14546,9 +14601,11 @@ export class SessionManager {
       await projects.add(projectPath)
     }
     const projectOwner =
-      params.parentId !== undefined
-        ? (this.recordOf(params.parentId).projectOwner ?? this.projectOwnerOf(projectPath))
-        : this.projectOwnerOf(projectPath)
+      params.registerProject === false
+        ? undefined
+        : params.parentId !== undefined
+          ? (this.recordOf(params.parentId).projectOwner ?? this.projectOwnerOf(projectPath))
+          : this.projectOwnerOf(projectPath)
     const ownerBotTier = params.bot?.sourceKind === 'main' ? (params.permissionMode ?? null) : null
     let worktree: WorktreeRecord | undefined
     let newWorktree = false
@@ -14650,11 +14707,32 @@ export class SessionManager {
         requestedMode: rawRequestedMode,
       })
     }
+    if (params.remoteStartedBy !== undefined && !params.bot && params.permissionMode) {
+      const effectiveLevel: WorkflowPermissionMode =
+        params.permissionMode === 'full-access' && !this.allowsAgentFullAccess(params.agentId)
+          ? 'auto'
+          : params.permissionMode
+      const policy: TaskPermissionPolicy = { source: 'explicit', level: effectiveLevel }
+      live.taskPermission = policy
+      live.record.permissionPolicy = { ...policy }
+    }
     if (params.startedMode) {
       live.startedMode = this.resolveStartedHold(
         { ...params, startedMode: params.startedMode },
         projectPath,
       )
+      if (
+        live.startedMode.scope === 'same-scope' &&
+        !isRanked(harnessOf(params.agentId)) &&
+        live.startedMode.starter !== null
+      ) {
+        const level = workflowPermissionForRank(live.startedMode.starter)
+        const effectiveLevel: WorkflowPermissionMode =
+          level === 'full-access' && !this.allowsAgentFullAccess(params.agentId) ? 'auto' : level
+        const policy: TaskPermissionPolicy = { source: 'inherited', level: effectiveLevel }
+        live.taskPermission = policy
+        live.record.permissionPolicy = { ...policy }
+      }
     }
     // The message shows at once and goes out as the session's first turn, so it never enters the
     // index without it.
@@ -14878,17 +14956,36 @@ export class SessionManager {
     const live = this.makeLive(record, false, 'starting')
     live.unread = false
     live.used = true
-    const permission = params.permission ?? null
-    live.taskPermission = permission ? { ...permission } : null
+    const harness = harnessOf(params.agentId)
+    const allowFullAccess = this.allowsAgentFullAccess(params.agentId)
+    const givenPermission = params.permission ?? null
+    const givenResolved = givenPermission
+      ? resolveWorkflowStepPermission({
+          policy: givenPermission,
+          targetAgentId: params.agentId,
+          allowFullAccess,
+        })
+      : { mode: null, fullAccess: false }
+    // Fall back to Settings > Harness > New session mode (or remembered mode) when the task
+    // carries no policy or an unranked policy from another harness that cannot map to a ranked step.
+    const fallbackPermission =
+      givenResolved.mode === null &&
+      (givenPermission === null || (givenPermission.level === null && isRanked(harness)))
+        ? this.workflowDefaultPermission(params.agentId)
+        : null
+    const effectivePermission = fallbackPermission ?? givenPermission
+    const resolved =
+      fallbackPermission !== null
+        ? resolveWorkflowStepPermission({
+            policy: fallbackPermission,
+            targetAgentId: params.agentId,
+            allowFullAccess,
+          })
+        : givenResolved
+    live.taskPermission = effectivePermission ? { ...effectivePermission } : null
     live.stepFallbackPrompt = params.fallbackPrompt ?? null
-    if (permission) live.record.permissionPolicy = { ...permission }
-    if (permission) {
-      const harness = harnessOf(params.agentId)
-      const resolved = resolveWorkflowStepPermission({
-        policy: permission,
-        targetAgentId: params.agentId,
-        allowFullAccess: this.allowsAgentFullAccess(params.agentId),
-      })
+    if (effectivePermission) live.record.permissionPolicy = { ...effectivePermission }
+    if (effectivePermission) {
       if (isRanked(harness)) {
         if (resolved.mode !== null) {
           const rank = modeRank(harness, resolved.mode.value) ?? 1
@@ -15368,6 +15465,16 @@ export class SessionManager {
       this.deps.prepared?.remove(agentId, setup.sessionId)
       throw removedWhileStarting()
     }
+    if (
+      live.prepared &&
+      harnessOf(agentId) === 'antigravity' &&
+      runtime.connection.offersFullAccess?.() === true
+    ) {
+      const openedMode = setup.config.find(
+        (item) => item.category === 'mode' && item.type === 'select',
+      )?.value
+      live.prepared.fullAccess = typeof openedMode === 'string' && isFullAccessMode(openedMode)
+    }
     live.record.acpSessionId = setup.sessionId
     this.noteSystemPrompt(live.record, attach, setup.sessionId, runtime)
     this.stampConfig(live.record)
@@ -15376,10 +15483,11 @@ export class SessionManager {
     // The cache names values the session no longer lists, so it is read before it takes them.
     const cached = this.deps.options?.get(agentId)?.config ?? []
     const own = setup.config
+    const cacheConfig = attach.fullAccess ? this.defaultConfigForCache(agentId, own, cached) : own
     const replaced =
       this.deps.options?.started(
         agentId,
-        own,
+        cacheConfig,
         pathKey(live.record.projectPath, this.deps.platform),
         setup.modelLevels,
       ) ?? []
@@ -15885,10 +15993,11 @@ export class SessionManager {
     // The cache names options the agent may fail to report on start, so read it before `started`.
     const cached = this.deps.options?.get(agentId)?.config ?? []
     const own = setup.config
+    const cacheConfig = attach.fullAccess ? this.defaultConfigForCache(agentId, own, cached) : own
     const replaced =
       this.deps.options?.started(
         agentId,
-        own,
+        cacheConfig,
         pathKey(live.record.projectPath, this.deps.platform),
         setup.modelLevels,
       ) ?? []
@@ -15945,6 +16054,7 @@ export class SessionManager {
     const config = await this.applyStartOptions(live, runtime.connection, live.startValues, {
       remember:
         live.record.startedBy === undefined &&
+        live.record.remoteStartedBy === undefined &&
         live.record.origin !== 'task' &&
         live.record.origin !== 'bot_work' &&
         live.routineScope === null &&
@@ -16480,11 +16590,32 @@ export class SessionManager {
     }
     const live = this.live.get(starterRecord.id)
     const policy = live?.taskPermission ?? starterRecord.permissionPolicy ?? null
+    if (starterRecord.origin === 'task') {
+      const liveConfig = live?.thread.session.config ?? []
+      const liveEffective =
+        liveConfig.length > 0 && !isSyntheticOnlyConfig(liveConfig)
+          ? effectiveModeOf(starterRecord.agentId, liveConfig)
+          : null
+      if (liveEffective?.planning) {
+        return { scope: 'same-scope', starter: 1, inheritsFromPolicy: true }
+      }
+      if (policy?.level) {
+        return {
+          scope: 'same-scope',
+          starter: workflowPermissionRank(policy.level),
+          inheritsFromPolicy: true,
+        }
+      }
+      const liveRank = this.starterRank(starterRecord.id)
+      if (liveRank !== null) {
+        return { scope: 'same-scope', starter: liveRank, inheritsFromPolicy: true }
+      }
+      return { scope: 'cross-scope', starter: null, inheritsFromPolicy: false }
+    }
     const canInheritPolicy =
       policy !== null &&
       policy.level !== null &&
-      (starterRecord.origin === 'task' ||
-        (starterRecord.origin === 'routine' && starterRecord.routineAllowSubsessions === true) ||
+      ((starterRecord.origin === 'routine' && starterRecord.routineAllowSubsessions === true) ||
         starterRecord.origin === 'bot_work')
     if (canInheritPolicy && policy?.level) {
       const policyRank = workflowPermissionRank(policy.level)
@@ -17245,6 +17376,32 @@ export class SessionManager {
     this.update(live, { mcpChanged: [] })
     this.release(live, 'library servers used now')
     await this.releasing.get(live.id)
+  }
+
+  /**
+   * Preserves the agent's non-full-access default mode value when caching options observed from a
+   * session launched directly with `fullAccess: true`, so Full access never leaks into cached
+   * defaults for later sessions.
+   */
+  private defaultConfigForCache(
+    agentId: AgentId,
+    own: readonly ConfigOption[],
+    cached: readonly ConfigOption[],
+  ): ConfigOption[] {
+    const harness = harnessOf(agentId)
+    const fallback = isRanked(harness) ? defaultMode(harness) : null
+    return own.map((option) => {
+      if (option.category !== 'mode' || typeof option.value !== 'string') return option
+      if (!isFullAccessMode(option.value)) return option
+      const prev = cached.find((c) => c.id === option.id)?.value
+      if (typeof prev === 'string' && !isFullAccessMode(prev) && isValueOf(option, prev)) {
+        return { ...option, value: prev }
+      }
+      if (fallback !== null && isValueOf(option, fallback)) {
+        return { ...option, value: fallback }
+      }
+      return option
+    })
   }
 
   /**
@@ -19512,19 +19669,28 @@ export class SessionManager {
     })
   }
 
-  /** Returns the session's saved permission mode from `own` config or `record.config`. */
+  /** Returns the session's saved permission mode from `own` config, `record.config`, or task policy. */
   private savedModeOf(live: Live, own: readonly ConfigOption[]): string | undefined {
     const mode = own.find((option) => option.category === 'mode')?.value
     if (typeof mode === 'string') return mode
     const saved = live.record.config
-    if (!saved) return undefined
-    const knownId = modeOptionId(live.record.agentId)
-    if (knownId !== null && typeof saved[knownId] === 'string') return saved[knownId]
-    if (typeof saved[SYNTHETIC_MODE_ID] === 'string') return saved[SYNTHETIC_MODE_ID]
-    const cached = this.deps.options?.get(live.record.agentId)?.config ?? []
-    const cachedMode = cached.find((option) => option.category === 'mode')
-    const cachedValue = cachedMode ? saved[cachedMode.id] : undefined
-    if (typeof cachedValue === 'string') return cachedValue
+    if (saved) {
+      const knownId = modeOptionId(live.record.agentId)
+      if (knownId !== null && typeof saved[knownId] === 'string') return saved[knownId]
+      if (typeof saved[SYNTHETIC_MODE_ID] === 'string') return saved[SYNTHETIC_MODE_ID]
+      const cached = this.deps.options?.get(live.record.agentId)?.config ?? []
+      const cachedMode = cached.find((option) => option.category === 'mode')
+      const cachedValue = cachedMode ? saved[cachedMode.id] : undefined
+      if (typeof cachedValue === 'string') return cachedValue
+    }
+    const policy = live.taskPermission ?? live.record.permissionPolicy ?? null
+    if (policy && live.record.origin === 'task') {
+      return resolveWorkflowStepPermission({
+        policy,
+        targetAgentId: live.record.agentId,
+        allowFullAccess: this.allowsAgentFullAccess(live.record.agentId),
+      }).mode?.value
+    }
     return undefined
   }
 
@@ -21644,7 +21810,7 @@ export class SessionManager {
     try {
       const resolved = await this.resolveAttachments(live, item.content)
       const isUserMessage = !item.approval && !item.kettu && !item.from
-      const mentionHandles = opensWithCommand(resolved.wire)
+      const mentionHandles = opensWithSlash(resolved.wire)
         ? null
         : this.mentionedBotHandlesFor(live, resolved.shown, isUserMessage)
       const botMentionGuidance = mentionHandles
@@ -21652,7 +21818,7 @@ export class SessionManager {
         : null
       const botContext =
         live.record.origin === 'bot_main' &&
-        !opensWithCommand(resolved.wire) &&
+        !opensWithSlash(resolved.wire) &&
         this.dirtyBotContextSessions.has(live.id)
           ? await this.botMainContextFor(live.id, live.record)
           : null
@@ -21877,7 +22043,7 @@ export class SessionManager {
     const fromWaiting = live.thread.session.waitingBackground === true
     const resolved = await this.resolveAttachments(live, item.content)
     const isUserMessage = !item.approval && !item.kettu && !item.from
-    const mentionHandles = opensWithCommand(resolved.wire)
+    const mentionHandles = opensWithSlash(resolved.wire)
       ? null
       : this.mentionedBotHandlesFor(live, resolved.shown, isUserMessage)
     const botMentionGuidance = mentionHandles
@@ -21885,7 +22051,7 @@ export class SessionManager {
       : null
     const botContext =
       live.record.origin === 'bot_main' &&
-      !opensWithCommand(resolved.wire) &&
+      !opensWithSlash(resolved.wire) &&
       this.dirtyBotContextSessions.has(live.id)
         ? await this.botMainContextFor(live.id, live.record)
         : null
@@ -22396,7 +22562,39 @@ export class SessionManager {
     void this.writeTitle(live, message, live.titleLanguage, startSeq)
   }
 
-  /** Asks the agent's hidden session for a title and applies it, unless another came meanwhile. */
+  /** Ordered fallback candidates when the preferred or pinned lightweight agent is unavailable. */
+  private lightFallbackCandidates(): AgentId[] {
+    const ordered: AgentId[] = []
+    const defaultAgent = this.deps.settings().defaultAgent
+    if (defaultAgent) ordered.push(defaultAgent)
+    if (typeof this.deps.agents.ids === 'function') {
+      ordered.push(...this.deps.agents.ids())
+    }
+    return ordered
+  }
+
+  /** Runs a hidden lightweight task with unified pinned-target validation and automatic fallback. */
+  private runLightTask<T>(options: {
+    preferredAgentId: AgentId | null
+    preferredModel?: string | null
+    ensureReady?: (agentId: AgentId) => Promise<HiddenRuntime>
+    inspect?: (agentId: AgentId) => ReturnType<typeof inspectLightAgent>
+    run(runtime: HiddenRuntime, target: LightTarget): Promise<T>
+  }): Promise<RunHiddenLightTaskResult<T>> {
+    return runHiddenLightTask({
+      setting: this.deps.settings().lightModel,
+      preferredAgentId: options.preferredAgentId,
+      preferredModel: options.preferredModel ?? null,
+      candidates: this.lightFallbackCandidates(),
+      inspect: options.inspect ?? ((agentId) => inspectLightAgent(this.deps.agents, agentId)),
+      ensureReady: options.ensureReady ?? ((agentId) => this.deps.agents.ensureReady(agentId)),
+      agentName: (agentId) => this.deps.agents.name(agentId),
+      log: (line) => this.deps.diagnostics.log('warn', line),
+      run: options.run,
+    })
+  }
+
+  /** Asks the lightweight model's hidden session for a title and applies it, unless another came meanwhile. */
   private async writeTitle(
     live: Live,
     message: UserContent[],
@@ -22404,12 +22602,6 @@ export class SessionManager {
     startSeq: number,
   ): Promise<void> {
     const { agentId } = live.record
-    const target = lightTarget(
-      this.deps.settings().lightModel,
-      agentId,
-      modelOf(live.thread.session.config),
-    )
-    const name = this.deps.agents.name(target.agentId)
     try {
       const runtime = await this.deps.agents.ensureReady(agentId)
       if (this.stopped) return
@@ -22419,17 +22611,32 @@ export class SessionManager {
         live.titlePrompt = null
         return
       }
-      const writer =
-        target.agentId === agentId ? runtime : await this.deps.agents.ensureReady(target.agentId)
-      if (this.stopped) return
-      const title = await this.askTitle(writer, target.model, message, language)
-      if (this.stopped) return
+      const { value: title } = await this.runLightTask({
+        preferredAgentId: agentId,
+        preferredModel: modelOf(live.thread.session.config),
+        inspect: (id) => {
+          const info = inspectLightAgent(this.deps.agents, id)
+          if (info !== null && id === agentId) {
+            return { ...info, runtimeHiddenSessions: runtime.connection.hiddenSessions }
+          }
+          return info
+        },
+        ensureReady: (id) =>
+          id === agentId ? Promise.resolve(runtime) : this.deps.agents.ensureReady(id),
+        run: async (writer, chosen) => {
+          if (this.stopped) return null
+          return this.askTitle(writer, chosen.model, message, language)
+        },
+      })
+      if (this.stopped || title === null) return
       this.applyWrittenTitle(live, title, startSeq)
     } catch (error) {
       live.titleFailedAt = this.now()
+      const failedId = error instanceof HiddenLightExecutionError ? error.agentId : agentId
+      const cause = error instanceof HiddenLightExecutionError ? error.cause : error
       this.deps.diagnostics.log(
         'warn',
-        `${name}: could not title session ${live.id}: ${logText(error)}`,
+        `${this.deps.agents.name(failedId)}: could not title session ${live.id}: ${logText(cause)}`,
       )
     } finally {
       live.titleWriting = false
@@ -22446,21 +22653,20 @@ export class SessionManager {
       return listedTitle(listedTitle(title, text), firstLine)
     }
     if (source && this.deps.settings().sessionTitles && firstLine) {
-      const target = lightTarget(
-        this.deps.settings().lightModel,
-        source.agentId,
-        live
-          ? (modelOf(live.thread.session.config) ?? source.model ?? null)
-          : (source.model ?? null),
-      )
+      const preferredModel = live
+        ? (modelOf(live.thread.session.config) ?? source.model ?? null)
+        : (source.model ?? null)
       try {
-        const writer = await this.deps.agents.ensureReady(target.agentId)
-        const title = usableTitle(
-          await this.askTitle(writer, target.model, message, language ?? null),
-        )
+        const { value: title } = await this.runLightTask({
+          preferredAgentId: source.agentId,
+          preferredModel,
+          run: async (writer, chosen) =>
+            usableTitle(await this.askTitle(writer, chosen.model, message, language ?? null)),
+        })
         if (title) return title
       } catch (error) {
-        this.deps.diagnostics.log('warn', `Could not title a task: ${logText(error)}`)
+        const cause = error instanceof HiddenLightExecutionError ? error.cause : error
+        this.deps.diagnostics.log('warn', `Could not title a task: ${logText(cause)}`)
       }
     }
     return usableTitle(this.title(sessionId) ?? null)
@@ -22540,40 +22746,43 @@ export class SessionManager {
     startSeq: number,
   ): Promise<void> {
     const { agentId } = live.record
-    const target = lightTarget(
-      this.deps.settings().lightModel,
-      agentId,
-      modelOf(live.thread.session.config),
-    )
-    if (!this.deps.agents.has(target.agentId) || this.deps.agents.isDisabled?.(target.agentId)) {
-      return
-    }
-    const existingRuntime = this.deps.agents.runtime(target.agentId)
-    if (existingRuntime && !existingRuntime.connection.hiddenSessions) return
-    const name = this.deps.agents.name(target.agentId)
     try {
-      const writer = existingRuntime ?? (await this.deps.agents.ensureReady(target.agentId))
-      if (this.stopped || !writer.connection.hiddenSessions) return
-      await mkdir(this.deps.reportsDir, { recursive: true })
-      const constraints = this.sessionTitleConstraints()
-      const localized = await localizeSessionTitle(writer, {
-        dir: this.deps.reportsDir,
-        model: target.model,
-        title: upstreamTitle,
-        language,
-        ...(constraints ? { constraints } : {}),
-        log: (line) => this.deps.diagnostics.log('warn', line),
+      const { value: localized } = await this.runLightTask({
+        preferredAgentId: agentId,
+        preferredModel: modelOf(live.thread.session.config),
+        run: async (writer, chosen) => {
+          if (this.stopped) return null
+          await mkdir(this.deps.reportsDir, { recursive: true })
+          const constraints = this.sessionTitleConstraints()
+          return localizeSessionTitle(writer, {
+            dir: this.deps.reportsDir,
+            model: chosen.model,
+            title: upstreamTitle,
+            language,
+            ...(constraints ? { constraints } : {}),
+            log: (line) => this.deps.diagnostics.log('warn', line),
+          })
+        },
       })
-      if (this.stopped) return
+      if (this.stopped || localized === null) return
       const cleaned = titleWithoutAhead(localized).trim()
       if (!cleaned) return
       if (cleaned.toLowerCase() === upstreamTitle.trim().toLowerCase()) return
       if (expectsNonLatinScript(language) && shouldLocalizeUpstreamTitle(cleaned, language)) return
       this.applyLocalizedTitle(live, cleaned, startSeq)
     } catch (error) {
+      if (error instanceof HiddenLightTargetError) {
+        this.deps.diagnostics.log(
+          'warn',
+          `Could not localize title of session ${live.id}: ${error.kind}`,
+        )
+        return
+      }
+      const failedId = error instanceof HiddenLightExecutionError ? error.agentId : agentId
+      const cause = error instanceof HiddenLightExecutionError ? error.cause : error
       this.deps.diagnostics.log(
         'warn',
-        `${name}: could not localize title of session ${live.id}: ${logText(error)}`,
+        `${this.deps.agents.name(failedId)}: could not localize title of session ${live.id}: ${logText(cause)}`,
       )
     }
   }
@@ -22600,51 +22809,14 @@ export class SessionManager {
   }
 
   /**
-   * Resolves the lightweight model target for manual session title regeneration.
-   * Honors a pinned lightweight model strictly; otherwise prefers the session's own hidden-capable
-   * agent and falls back to an available hidden-capable agent when the session's agent is disabled
-   * or cannot remove hidden sessions cleanly.
-   */
-  private resolveRegenerateTitleTarget(
-    record: SessionRecord,
-    sessionModel: string | null,
-  ): LightTarget | null {
-    const { lightModel } = this.deps.settings()
-    if (lightModel.mode === 'pinned') {
-      const target = lightTarget(lightModel, record.agentId, sessionModel)
-      if (!this.deps.agents.has(target.agentId) || this.deps.agents.isDisabled?.(target.agentId)) {
-        return null
-      }
-      return target
-    }
-    const sessionAgentAvailable =
-      this.deps.agents.has(record.agentId) && !this.deps.agents.isDisabled?.(record.agentId)
-    if (sessionAgentAvailable) {
-      const existingRuntime = this.deps.agents.runtime(record.agentId)
-      if (existingRuntime) {
-        if (existingRuntime.connection.hiddenSessions) {
-          return lightTarget(lightModel, record.agentId, sessionModel)
-        }
-      } else if (
-        answersForOthers(record.agentId, this.deps.agents.status?.(record.agentId)?.version ?? null)
-      ) {
-        return lightTarget(lightModel, record.agentId, sessionModel)
-      }
-    }
-    const fallback =
-      typeof this.deps.agents.ids === 'function' ? (this.lightAgents()[0]?.agentId ?? null) : null
-    if (fallback !== null) {
-      return lightTarget(lightModel, fallback, null)
-    }
-    return null
-  }
-
-  /**
    * Manually regenerates a session's title with the configured lightweight model from its latest
    * conversation context without inserting any messages into the main thread. Concurrent calls for
    * the same session share one in-flight run.
    */
-  regenerateTitle(sessionId: string, language?: string): Promise<{ title: string }> {
+  regenerateTitle(
+    sessionId: string,
+    language?: string,
+  ): Promise<{ title: string; agent?: string; fallbackFrom?: string }> {
     const existing = this.regeneratingTitles.get(sessionId)
     if (existing) return existing
     const run = this.runRegenerateTitle(sessionId, language).finally(() => {
@@ -22659,7 +22831,7 @@ export class SessionManager {
   private async runRegenerateTitle(
     sessionId: string,
     language?: string,
-  ): Promise<{ title: string }> {
+  ): Promise<{ title: string; agent?: string; fallbackFrom?: string }> {
     const live = this.live.get(sessionId)
     const record = live?.record ?? this.recordOf(sessionId)
     let entries: ThreadEntry[] = []
@@ -22689,35 +22861,52 @@ export class SessionManager {
     const sessionModel = live
       ? (modelOf(live.thread.session.config) ?? record.model ?? null)
       : (record.model ?? null)
-    const target = this.resolveRegenerateTitleTarget(record, sessionModel)
-    if (target === null) {
-      throw new HostError('agent_error', t('session.title.noAgent'))
-    }
     const startSeq = this.titleMutationSeq.get(sessionId) ?? 0
-    const agent = this.deps.agents.name(target.agentId)
     let rawTitle: string
+    let usedAgentId: AgentId
+    let fallback: PinnedLightFallback | null
     try {
-      const writer = await this.deps.agents.ensureReady(target.agentId)
-      if (this.stopped) throw new HostError('agent_error', t('session.title.noAgent'))
-      await mkdir(this.deps.reportsDir, { recursive: true })
-      const constraints = this.sessionTitleConstraints()
-      rawTitle = await regenerateSessionTitle(writer, {
-        dir: this.deps.reportsDir,
-        model: target.model,
-        context,
-        language: language ?? this.hostTitleLanguage(),
-        ...(constraints ? { constraints } : {}),
-        log: (line) => this.deps.diagnostics.log('warn', line),
+      const result = await this.runLightTask({
+        preferredAgentId: record.agentId,
+        preferredModel: sessionModel,
+        run: async (writer, chosen) => {
+          if (this.stopped) throw new HostError('agent_error', t('session.title.noAgent'))
+          await mkdir(this.deps.reportsDir, { recursive: true })
+          const constraints = this.sessionTitleConstraints()
+          return regenerateSessionTitle(writer, {
+            dir: this.deps.reportsDir,
+            model: chosen.model,
+            context,
+            language: language ?? this.hostTitleLanguage(),
+            ...(constraints ? { constraints } : {}),
+            log: (line) => this.deps.diagnostics.log('warn', line),
+          })
+        },
       })
+      rawTitle = result.value
+      usedAgentId = result.target.agentId
+      fallback = result.fallback
     } catch (error) {
       if (error instanceof HostError) throw error
-      const reason = error instanceof Error ? error.message : String(error)
+      if (error instanceof HiddenLightTargetError) {
+        throw new HostError(
+          'agent_error',
+          formatHiddenLightTargetError(error, SESSION_TITLE_ERROR_KEYS, (id) =>
+            this.deps.agents.name(id),
+          ),
+        )
+      }
+      const failedId = error instanceof HiddenLightExecutionError ? error.agentId : null
+      const cause = error instanceof HiddenLightExecutionError ? error.cause : error
+      const agent = failedId ? this.deps.agents.name(failedId) : ''
+      const reason = cause instanceof Error ? cause.message : String(cause)
       this.deps.diagnostics.log(
         'warn',
-        `${agent}: could not regenerate title of session ${sessionId}: ${logText(error)}`,
+        `${agent}: could not regenerate title of session ${sessionId}: ${logText(cause)}`,
       )
       throw new HostError('agent_error', t('session.title.failed', { agent, reason }))
     }
+    const agent = this.deps.agents.name(usedAgentId)
     const cleaned = titleWithoutAhead(rawTitle).trim()
     if (!cleaned) {
       const reason = t('light.noTitle')
@@ -22748,7 +22937,17 @@ export class SessionManager {
       currentRecord.title = cleaned
       this.saveRecord(sessionId)
     }
-    return { title: cleaned }
+    return {
+      title: cleaned,
+      ...(fallback
+        ? {
+            agent,
+            fallbackFrom: formatLightFallbackFrom(fallback, usedAgentId, (id) =>
+              this.deps.agents.name(id),
+            ),
+          }
+        : {}),
+    }
   }
 
   private commitWrittenTitle(
@@ -23610,7 +23809,7 @@ export class SessionManager {
           ? await this.withCarried(live, connection, carry, resolved.wire, turn.entryId)
           : resolved.wire
         // A slash command must open the prompt to be one, so what goes ahead waits for the next.
-        const slash = opensWithCommand(resolved.wire)
+        const slash = opensWithSlash(resolved.wire)
         const ahead = slash ? null : await this.aheadText(live, connection)
         if (turn.ended) return
         const opening = turn.entryId ? live.thread.byId[turn.entryId] : undefined
@@ -23857,8 +24056,10 @@ export class SessionManager {
     const mentioned = entry.content.flatMap((item) =>
       item.type === 'ref' && item.ref.kind === 'plugin' ? [item.ref] : [],
     )
-    // A command of the agent's own is not offered to the hooks, but what the user mentioned goes.
-    const hooked = plugins.wants('session.beforeSend') && !opensWithCommand(wire)
+    // Agent control commands are not offered to the hooks, while skill and task-bearing slash
+    // invocations still are; anything the user explicitly mentioned always goes.
+    const hooked =
+      plugins.wants('session.beforeSend') && !opensWithCommand(wire, live.thread.session.commands)
     if (!hooked && mentioned.length === 0) return []
     const text = wire.flatMap((block) => (block.type === 'text' ? [block.text] : [])).join('\n\n')
     const summary = this.summary(live.id)
@@ -24692,8 +24893,33 @@ export class SessionManager {
     const excludeAgentIds = new Set<AgentId>(tried ?? [])
     excludeAgentIds.add(record.agentId)
 
+    const taskHooks = record.origin === 'task' ? this.deps.task?.current : null
+    const checkTaskPool = taskHooks?.allowsAutoFallback
+      ? (agentId: AgentId, model: string) =>
+          taskHooks.allowsAutoFallback!(record.id, agentId, model)
+      : null
     const candidates = this.deps.agents.statuses().map((status) => {
       const opts = this.deps.options?.get(status.id)
+      const filteredConfig =
+        checkTaskPool && opts?.config
+          ? opts.config.map((option) => {
+              if (option.category !== 'model' || option.type !== 'select') return option
+              if (option.choices && option.choices.length > 0) {
+                const choices = option.choices.filter((choice) =>
+                  checkTaskPool(status.id, choice.value),
+                )
+                const value =
+                  typeof option.value === 'string' && checkTaskPool(status.id, option.value)
+                    ? option.value
+                    : ''
+                return { ...option, choices, value }
+              }
+              if (typeof option.value === 'string' && !checkTaskPool(status.id, option.value)) {
+                return { ...option, value: '' }
+              }
+              return option
+            })
+          : opts?.config
       return {
         id: status.id,
         name: status.name,
@@ -24705,12 +24931,12 @@ export class SessionManager {
         signIn: status.signIn,
         credentialExpired: status.credentialExpired,
         startable: status.cli?.installed?.problem?.kind !== 'too-old',
-        config: opts?.config,
+        config: filteredConfig,
         levels: opts?.levels,
         limits: status.limits,
       }
     })
-    return selectLimitBackupAccount({
+    const selected = selectLimitBackupAccount({
       currentAgentId: record.agentId,
       sourceConfig: config,
       summaryModel: record.model,
@@ -24718,6 +24944,10 @@ export class SessionManager {
       now: this.now(),
       excludeAgentIds,
     })
+    if (selected && checkTaskPool && !checkTaskPool(selected.agentId, selected.modelValue)) {
+      return null
+    }
+    return selected
   }
 
   /** Appends a transparent info notice in the thread explaining an automatic limit account handoff. */
@@ -27402,7 +27632,7 @@ export class SessionManager {
           ? await this.sideOwn(
               live,
               'codex',
-              ask,
+              { ...ask, lightweight: true },
               events,
               AbortSignal.any([controller.signal, AbortSignal.timeout(SUGGEST_TIMEOUT_MS)]),
               { attach: false, runtime },
@@ -27412,6 +27642,8 @@ export class SessionManager {
               runtime,
               timeoutMs: SUGGEST_TIMEOUT_MS,
               logLevel: 'info',
+              hidden: 'suggest',
+              minimizeEffort: true,
             })
       this.recordSuggestUsage(live, result)
       if (controller.signal.aborted || live.turn || this.live.get(live.id) !== live) return
@@ -27766,19 +27998,46 @@ export class SessionManager {
     return blocks
   }
 
+  private normalizeSideOverrides(overrides?: SideQuestionOverrides): {
+    model?: string
+    effort?: string
+    fast?: boolean
+  } {
+    if (!overrides) return {}
+    const model =
+      typeof overrides.model === 'string' && overrides.model.trim() !== ''
+        ? overrides.model
+        : undefined
+    const effort =
+      typeof overrides.effort === 'string' && overrides.effort.trim() !== ''
+        ? overrides.effort
+        : undefined
+    const fast = typeof overrides.fast === 'boolean' ? overrides.fast : undefined
+    return {
+      ...(model !== undefined ? { model } : {}),
+      ...(effort !== undefined ? { effort } : {}),
+      ...(fast !== undefined ? { fast } : {}),
+    }
+  }
+
   private enqueueSide(
     live: Live,
     question: string,
     quote: string | null,
     agentId: AgentId | null,
     images?: SideChatImage[],
+    overrides?: SideQuestionOverrides,
   ): SideChatQueuedItem {
+    const normalized = this.normalizeSideOverrides(overrides)
     const item: SideChatQueuedItem = {
       id: randomUUID(),
       question,
       quote,
       ...(images && images.length > 0 ? { images } : {}),
       ...(agentId !== null ? { agentId } : {}),
+      ...(normalized.model !== undefined ? { model: normalized.model } : {}),
+      ...(normalized.effort !== undefined ? { effort: normalized.effort } : {}),
+      ...(normalized.fast !== undefined ? { fast: normalized.fast } : {}),
       queuedAt: this.now(),
     }
     try {
@@ -27803,6 +28062,10 @@ export class SessionManager {
     run: {
       controller: AbortController
       entryId: string
+      agentId: AgentId
+      model: string | null
+      effort: string | null
+      fast: boolean | null
       steerHandle: SideTurnSteerHandle | null
       pendingSteers: Set<Promise<unknown>>
     },
@@ -27864,6 +28127,7 @@ export class SessionManager {
     agentId: AgentId | null,
     mode: 'queue' | 'steer' = 'queue',
     images?: readonly SideChatImageInput[],
+    overrides?: SideQuestionOverrides,
   ): Promise<SideChatAskResult> {
     const record = this.recordOf(sessionId)
     if (record.origin === 'subagent') throw new HostError('restricted', t('session.side.subagent'))
@@ -27880,8 +28144,8 @@ export class SessionManager {
     }
     const live = await this.revive(sessionId)
     const side = this.sideOf(live)!
-    const answerAgent = borrowed ? agentId : side.answerAgent
-    const answering = borrowed || own === 'none' ? answerAgent : record.agentId
+    const answerAgent = own === 'none' ? (borrowed ? agentId : side.answerAgent) : side.answerAgent
+    const answering = borrowed ? agentId : own === 'none' ? answerAgent : record.agentId
     if (answering === null) {
       throw new HostError(
         'agent_unavailable',
@@ -27895,10 +28159,16 @@ export class SessionManager {
       images,
     )
     const resolvedImages = await this.resolveSideImages(live, images, question, quote)
+    const normalized = this.normalizeSideOverrides(overrides)
 
     const active = this.sideRuns.get(sessionId)
     if (active) {
-      if (mode === 'steer' && active.steerHandle !== null) {
+      const sameTarget =
+        answering === active.agentId &&
+        (normalized.model ?? null) === active.model &&
+        (normalized.effort ?? null) === active.effort &&
+        (normalized.fast ?? null) === active.fast
+      if (mode === 'steer' && active.steerHandle !== null && sameTarget) {
         const steered = await this.trySteerActiveSide(live, active, question, quote, resolvedImages)
         if (steered) return { outcome: 'steered' }
         if (
@@ -27909,21 +28179,35 @@ export class SessionManager {
           return { outcome: 'queued' }
         }
         if (this.sideRuns.has(sessionId)) {
-          const queued = this.enqueueSide(live, question, quote, agentId, resolvedImages)
+          const queued = this.enqueueSide(
+            live,
+            question,
+            quote,
+            agentId,
+            resolvedImages,
+            normalized,
+          )
           return { outcome: 'queued', itemId: queued.id }
         }
         if (this.sideQueues.has(sessionId)) {
-          const queued = this.enqueueSide(live, question, quote, agentId, resolvedImages)
+          const queued = this.enqueueSide(
+            live,
+            question,
+            quote,
+            agentId,
+            resolvedImages,
+            normalized,
+          )
           void this.drainSideQueue(live)
           return { outcome: 'queued', itemId: queued.id }
         }
-        return this.startSideQuestion(live, question, quote, agentId, resolvedImages)
+        return this.startSideQuestion(live, question, quote, agentId, resolvedImages, normalized)
       }
-      const queued = this.enqueueSide(live, question, quote, agentId, resolvedImages)
+      const queued = this.enqueueSide(live, question, quote, agentId, resolvedImages, normalized)
       return { outcome: 'queued', itemId: queued.id }
     }
 
-    return this.startSideQuestion(live, question, quote, agentId, resolvedImages)
+    return this.startSideQuestion(live, question, quote, agentId, resolvedImages, normalized)
   }
 
   private async startSideQuestion(
@@ -27932,8 +28216,10 @@ export class SessionManager {
     quote: string | null,
     agentId: AgentId | null,
     images?: SideChatImage[],
+    overrides?: SideQuestionOverrides,
   ): Promise<SideChatAskResult> {
     const sessionId = live.id
+    const normalized = this.normalizeSideOverrides(overrides)
     // The side question sees the conversation as the thread shows it, cut where an edit went.
     if (live.record.rewound) {
       await this.applyRewind(live).catch((error: unknown) => {
@@ -27942,14 +28228,14 @@ export class SessionManager {
     }
     // Another request may have started one while rewind was applied.
     if (this.sideRuns.has(sessionId)) {
-      const queued = this.enqueueSide(live, question, quote, agentId, images)
+      const queued = this.enqueueSide(live, question, quote, agentId, images, normalized)
       return { outcome: 'queued', itemId: queued.id }
     }
     const own = this.sideRouteOf(live.record.agentId)
     const borrowed = agentId !== null && agentId !== live.record.agentId
     const side = this.sideOf(live)!
-    const answerAgent = borrowed ? agentId : side.answerAgent
-    const answering = borrowed || own === 'none' ? answerAgent : live.record.agentId
+    const answerAgent = own === 'none' ? (borrowed ? agentId : side.answerAgent) : side.answerAgent
+    const answering = borrowed ? agentId : own === 'none' ? answerAgent : live.record.agentId
     if (answering === null) {
       throw new HostError(
         'agent_unavailable',
@@ -27969,6 +28255,9 @@ export class SessionManager {
       quote,
       ...(images && images.length > 0 ? { images } : {}),
       agentId: answering,
+      ...(normalized.model !== undefined ? { model: normalized.model } : {}),
+      ...(normalized.effort !== undefined ? { effort: normalized.effort } : {}),
+      ...(normalized.fast !== undefined ? { fast: normalized.fast } : {}),
       route,
       status: 'answering',
       answer: '',
@@ -27983,6 +28272,10 @@ export class SessionManager {
     const run = {
       controller: new AbortController(),
       entryId: entry.id,
+      agentId: answering,
+      model: normalized.model ?? null,
+      effort: normalized.effort ?? null,
+      fast: normalized.fast ?? null,
       steerHandle: null as SideTurnSteerHandle | null,
       pendingSteers: new Set<Promise<unknown>>(),
     }
@@ -28030,6 +28323,11 @@ export class SessionManager {
         next.quote,
         next.agentId ?? null,
         next.images,
+        {
+          ...(next.model !== undefined ? { model: next.model } : {}),
+          ...(next.effort !== undefined ? { effort: next.effort } : {}),
+          ...(next.fast !== undefined ? { fast: next.fast } : {}),
+        },
       )
     } catch (error) {
       this.deps.diagnostics.log(
@@ -28047,6 +28345,10 @@ export class SessionManager {
     run: {
       controller: AbortController
       entryId: string
+      agentId: AgentId
+      model: string | null
+      effort: string | null
+      fast: boolean | null
       steerHandle: SideTurnSteerHandle | null
       pendingSteers: Set<Promise<unknown>>
     },
@@ -28091,10 +28393,16 @@ export class SessionManager {
     }
     try {
       const imageBlocks = await this.loadSideImageBlocks(live, entry.images)
-      const ask: Pick<SideQuestion, 'question' | 'history' | 'images'> = {
+      const ask: Pick<
+        SideQuestion,
+        'question' | 'history' | 'images' | 'model' | 'effort' | 'fast'
+      > = {
         question: questionText(entry.question, entry.quote),
         history: sideHistory(earlier),
         ...(imageBlocks ? { images: imageBlocks } : {}),
+        ...(entry.model ? { model: entry.model } : {}),
+        ...(entry.effort ? { effort: entry.effort } : {}),
+        ...(typeof entry.fast === 'boolean' ? { fast: entry.fast } : {}),
       }
       const result = await this.sideAnswer(live, entry, ask, events, signal)
       if (signal.aborted) {
@@ -28123,12 +28431,12 @@ export class SessionManager {
   private async sideAnswer(
     live: Live,
     entry: SideChatEntry,
-    ask: Pick<SideQuestion, 'question' | 'history' | 'images'>,
+    ask: Pick<SideQuestion, 'question' | 'history' | 'images' | 'model' | 'effort' | 'fast'>,
     events: SideAnswerEvents,
     signal: AbortSignal,
   ): Promise<SideAnswer> {
     let fellBackFrom: SideChatSaw['fellBackFrom'] = null
-    for (const way of await this.sideWays(live, entry)) {
+    for (const way of await this.sideWays(live, entry, ask)) {
       try {
         if (way !== entry.route) {
           this.patchSideEntry(live, entry.id, {
@@ -28156,8 +28464,13 @@ export class SessionManager {
   private async sideWays(
     live: Live,
     entry: SideChatEntry,
+    overrides?: SideQuestionOverrides,
   ): Promise<('claude' | 'codex' | 'fork')[]> {
-    if (entry.route === 'claude') return ['claude', 'fork']
+    if (entry.route === 'claude') {
+      return sideOverridesDiffer(live.thread.session.config, overrides)
+        ? ['fork']
+        : ['claude', 'fork']
+    }
     if (entry.route === 'codex') return ['codex']
     if (entry.route === 'fork') return ['fork']
     // An agent not known yet to fork may turn out to when it runs.
@@ -28169,7 +28482,10 @@ export class SessionManager {
   private async sideOwn(
     live: Live,
     route: 'claude' | 'codex',
-    ask: Pick<SideQuestion, 'question' | 'history' | 'images'>,
+    ask: Pick<
+      SideQuestion,
+      'question' | 'history' | 'images' | 'model' | 'effort' | 'fast' | 'lightweight'
+    >,
     events: SideAnswerEvents,
     signal: AbortSignal,
     options?: { attach?: boolean; runtime?: AgentRuntime },
@@ -28206,7 +28522,7 @@ export class SessionManager {
   /** Answers in a fork of the session that the agent makes and Kettu removes after. */
   private async sideFork(
     live: Live,
-    ask: Pick<SideQuestion, 'question' | 'history' | 'images'>,
+    ask: Pick<SideQuestion, 'question' | 'history' | 'images' | 'model' | 'effort' | 'fast'>,
     events: SideAnswerEvents,
     signal: AbortSignal,
     options?: {
@@ -28214,6 +28530,8 @@ export class SessionManager {
       runtime?: AgentRuntime
       timeoutMs?: number
       logLevel?: 'info' | 'warn'
+      hidden?: 'side' | 'suggest'
+      minimizeEffort?: boolean
     },
   ): Promise<SideAnswer> {
     let runtime: AgentRuntime
@@ -28237,10 +28555,13 @@ export class SessionManager {
       // The session's folder: an agent forks a session only where it was made.
       open: (openSignal) =>
         connection.forkSession(live.record.acpSessionId, workDir(live.record), {
-          hidden: 'side',
+          hidden: options?.hidden ?? 'side',
           ...(openSignal ? { signal: openSignal } : {}),
         }),
-      model: modelOf(live.thread.session.config),
+      model: ask.model ?? modelOf(live.thread.session.config),
+      effort: options?.minimizeEffort ? null : (ask.effort ?? effortOf(live.thread.session.config)),
+      fast: options?.minimizeEffort ? null : (ask.fast ?? fastOf(live.thread.session.config)),
+      ...(options?.minimizeEffort ? { minimizeEffort: true } : {}),
       prompt: forkPrompt(ask),
       ...(ask.images ? { images: ask.images } : {}),
       signal,
@@ -28254,7 +28575,7 @@ export class SessionManager {
   private async sideHidden(
     live: Live,
     entry: SideChatEntry,
-    ask: Pick<SideQuestion, 'question' | 'history' | 'images'>,
+    ask: Pick<SideQuestion, 'question' | 'history' | 'images' | 'model' | 'effort' | 'fast'>,
     events: SideAnswerEvents,
     signal: AbortSignal,
     fellBackFrom: SideChatSaw['fellBackFrom'],
@@ -28278,7 +28599,9 @@ export class SessionManager {
       dir: this.deps.reportsDir,
       prompt: hiddenPrompt(carried?.text ?? null, ask),
       ...(ask.images ? { images: ask.images } : {}),
-      model: own ? modelOf(live.thread.session.config) : null,
+      model: ask.model ?? (own ? modelOf(live.thread.session.config) : null),
+      effort: ask.effort ?? (own ? effortOf(live.thread.session.config) : null),
+      fast: ask.fast ?? (own ? fastOf(live.thread.session.config) : null),
       signal,
       text: events.text,
       log: (message) => this.deps.diagnostics.log('warn', message),
@@ -28331,7 +28654,18 @@ export class SessionManager {
     if (!item) throw notFound(t('session.noQueued'))
     const live = await this.revive(sessionId)
     const run = this.sideRuns.get(sessionId)
-    if (!run || !run.steerHandle) {
+    const itemAgent =
+      item.agentId ??
+      (this.sideRouteOf(record.agentId) === 'none'
+        ? this.sideOf(live)?.answerAgent
+        : record.agentId)
+    const sameTarget =
+      run !== undefined &&
+      itemAgent === run.agentId &&
+      (item.model ?? null) === run.model &&
+      (item.effort ?? null) === run.effort &&
+      (item.fast ?? null) === run.fast
+    if (!run || !run.steerHandle || !sameTarget) {
       this.sideQueues.moveToFront(sessionId, itemId)
       this.syncSide(live)
       if (!this.sideRuns.has(sessionId) && !live.closing && !live.removing) {
@@ -28623,11 +28957,78 @@ export class SessionManager {
     }
   }
 
-  /** The `allow_once` option a step's scope allows in its folder, or null to ask the user. */
+  /**
+   * Resolves the automatic `allow_once` answer for a workflow step (or policy-governed unranked
+   * sub/remote session) according to its unified `WorkflowPermissionMode`:
+   * - `full-access`: auto-approves all plain tool requests across every harness.
+   * - `auto`: auto-approves non-risky in-workspace edits, commands and web fetches only when the
+   *   harness is unranked or clamped below rank 3; native rank-3 harnesses keep their own boundary.
+   * - `accept-edits`: auto-approves non-risky in-workspace reads/edits only when the harness is
+   *   unranked or clamped below rank 2; never auto-approves shell commands.
+   * - `ask`: never auto-approves; always prompts the user.
+   * - `null` (legacy task without a policy): falls back to non-risky in-workspace `STEP_SCOPE`.
+   */
   private stepAnswer(live: Live, request: PermissionRequest): string | null {
-    if (request.plan !== undefined || request.elicitation || request.questions) return null
+    if (
+      request.plan !== undefined ||
+      request.elicitation ||
+      request.questions ||
+      request.nonBlocking
+    ) {
+      return null
+    }
     const entry = live.thread.byId[request.toolEntryId]
+    if (entry?.kind === 'tool' && entry.question !== undefined) return null
+    const policy = live.taskPermission ?? live.record.permissionPolicy ?? null
+    const level = effectiveTaskPermissionLevel({
+      agentId: live.record.agentId,
+      config: live.thread.session.config,
+      policy,
+    })
+    if (level === 'full-access') {
+      return request.options.find((option) => option.kind === 'allow_once')?.id ?? null
+    }
+    if (level === 'ask') return null
     if (entry?.kind !== 'tool') return null
+    const heuristicRisky = riskyRequest(entry.toolKind, entry.rawInput, request.shell)
+    if (request.risk === 'destructive' || request.risk === 'risky' || heuristicRisky) {
+      return null
+    }
+    const harness = harnessOf(live.record.agentId)
+    const liveEffective = effectiveModeOf(live.record.agentId, live.thread.session.config)
+    const liveRank =
+      isRanked(harness) && liveEffective && !liveEffective.planning
+        ? modeRank(harness, liveEffective.value)
+        : null
+    if (level === 'auto') {
+      if (liveRank !== null && liveRank >= 3) return null
+      return scopeAnswer(
+        { level: 'commands', web: true },
+        workDir(live.record),
+        {
+          toolKind: entry.toolKind,
+          locations: entry.locations.map((location) => location.path),
+          options: request.options,
+        },
+        this.deps.platform,
+      )
+    }
+    if (level === 'accept-edits') {
+      if (liveRank !== null && liveRank >= 2) return null
+      return scopeAnswer(
+        { level: 'edit', web: false },
+        workDir(live.record),
+        {
+          toolKind: entry.toolKind,
+          locations: entry.locations.map((location) => location.path),
+          options: request.options,
+        },
+        this.deps.platform,
+      )
+    }
+    if (live.record.origin !== 'task' || !this.deps.task?.current?.working(live.id)) {
+      return null
+    }
     return scopeAnswer(
       STEP_SCOPE,
       workDir(live.record),
@@ -28908,8 +29309,17 @@ export class SessionManager {
         }
       }
     }
-    // A step answers inside its scope until it reports; anything else waits for the user.
-    if (live.record.origin === 'task' && this.deps.task?.current?.working(live.id)) {
+    // Workflow step sessions (and policy-governed unranked sub/remote sessions) apply their
+    // unified permission level before prompting the user.
+    const policyForGate = live.taskPermission ?? live.record.permissionPolicy ?? null
+    const hasPolicyGate =
+      live.routineScope === null &&
+      !this.autoFixSessions.has(live.id) &&
+      (live.record.origin === 'task' ||
+        ((live.record.startedBy !== undefined || live.record.remoteStartedBy !== undefined) &&
+          !isRanked(harnessOf(live.record.agentId)) &&
+          policyForGate?.level != null))
+    if (hasPolicyGate) {
       const optionId = this.stepAnswer(live, request)
       if (optionId !== null) {
         this.emit(live, [
@@ -28918,7 +29328,11 @@ export class SessionManager {
             id: request.toolEntryId,
             changes: {
               permission: null,
-              permissionResult: { optionId, kind: 'allow_once', by: 'task' },
+              permissionResult: {
+                optionId,
+                kind: 'allow_once',
+                ...(live.record.origin === 'task' ? { by: 'task' as const } : {}),
+              },
             },
           },
         ])
@@ -29914,6 +30328,13 @@ export class SessionManager {
             ? { context: { key: '', breakdown: null, loading: false, error: null } }
             : {}),
         })
+        if (
+          live.record.origin === 'task' &&
+          option.category === 'mode' &&
+          typeof value === 'string'
+        ) {
+          this.syncTaskModeOverride(live, value)
+        }
         if (live.saved) this.persist(live)
         this.touch(live.id)
         if (opts.remember && this.shouldRememberOption(live, option)) {
@@ -29937,6 +30358,9 @@ export class SessionManager {
           supportsOmpPlanMode(live.thread.session.config),
         )
         this.update(live, { config: this.withPendingModel(live, next) })
+        if (live.record.origin === 'task') {
+          this.syncTaskModeOverride(live, value)
+        }
         if (live.saved) this.persist(live)
         if (!opts.fromBotLevel && live.record.origin === 'bot_main') {
           live.routineScope = null
@@ -30035,6 +30459,14 @@ export class SessionManager {
             this.deps.options?.chose(live.record.agentId, option, value, next)
           }
         }
+        // Keep workflow step permission policy synchronized when the user switches mode directly.
+        if (
+          live.record.origin === 'task' &&
+          option.category === 'mode' &&
+          typeof value === 'string'
+        ) {
+          this.syncTaskModeOverride(live, value)
+        }
         // Bot 对话由用户主动切换原生权限模式后，解除历史 routineScope/routineMode 束缚并持久化。
         if (
           !opts.fromBotLevel &&
@@ -30070,6 +30502,24 @@ export class SessionManager {
         throw agentError(error)
       }
     })
+  }
+
+  /** Syncs `taskPermission` and `permissionPolicy` after a user manually changes a step's mode. */
+  private syncTaskModeOverride(live: Live, mode: string): void {
+    const updated = explicitTaskPermission({ agentId: live.record.agentId, mode })
+    live.taskPermission = updated ? { ...updated } : null
+    if (updated) live.record.permissionPolicy = { ...updated }
+    else delete live.record.permissionPolicy
+    if (harnessOf(live.record.agentId) === 'pi') {
+      if (isFullAccessMode(mode)) {
+        live.sessionAlwaysAllow = true
+        live.record.sessionAlwaysAllow = true
+      } else {
+        live.sessionAlwaysAllow = false
+        delete live.record.sessionAlwaysAllow
+      }
+    }
+    if (live.saved) this.save(live)
   }
 
   /**
@@ -30154,11 +30604,12 @@ export class SessionManager {
     const openedMode = setup.config.find((item) => item.id === modeOption.id)?.value
     if (wantFull && !(typeof openedMode === 'string' && isFullAccessMode(openedMode))) {
       await this.removeUnlisted(live.id, runtime, setup.sessionId)
-      this.update(live, { config: beforeConfig })
+      if (!gone()) this.update(live, { config: beforeConfig })
       throw new HostError('agent_error', t('antigravity.fullAccess.enterFailed'))
     }
 
     if (live.prepared) {
+      live.prepared.fullAccess = wantFull
       this.deps.prepared?.add({ agentId, acpSessionId: setup.sessionId, cwd })
     }
     if (oldAcpSessionId) {
@@ -30174,7 +30625,7 @@ export class SessionManager {
 
     if (oldAcpSessionId && oldAcpSessionId !== setup.sessionId) {
       await this.removeUnlisted(live.id, runtime, oldAcpSessionId)
-      if (live.prepared) {
+      if (wasPrepared) {
         this.deps.prepared?.remove(agentId, oldAcpSessionId)
       }
     }
@@ -30743,10 +31194,12 @@ export class SessionManager {
             })()
           : this.starterRankFromConfig(record.agentId, config)
     const policy = live?.taskPermission ?? record.permissionPolicy ?? null
-    if (
-      policy?.level &&
-      (record.origin === 'task' || record.origin === 'routine' || record.origin === 'bot_work')
-    ) {
+    if (record.origin === 'task') {
+      if (hasLiveConfig && effectiveModeOf(record.agentId, config)?.planning) return 1
+      if (policy?.level) return workflowPermissionRank(policy.level)
+      return liveRank
+    }
+    if (policy?.level && (record.origin === 'routine' || record.origin === 'bot_work')) {
       const policyRank = workflowPermissionRank(policy.level)
       return liveRank !== null ? (Math.min(policyRank, liveRank) as ModeRank) : policyRank
     }
@@ -30812,13 +31265,18 @@ export class SessionManager {
   } {
     const record = this.records.get(sessionId) ?? this.live.get(sessionId)?.record
     if (!record) return { mode: 'unknown', unattended: true, agentName: 'Agent' }
+    const live = this.live.get(sessionId)
     const agentName = this.deps.agents.name(record.agentId)
     const unattended = record.origin === 'routine'
     const harness = harnessOf(record.agentId)
-    const config = this.live.get(sessionId)?.thread.session.config ?? []
+    const config = live?.thread.session.config ?? []
     const effective = effectiveModeOf(record.agentId, config)
     if (effective?.planning) return { mode: 'plan', unattended, agentName }
-    const rank = starterRank(harness, effective?.value, false)
+    const policy = live?.taskPermission ?? record.permissionPolicy ?? null
+    const liveRank =
+      isRanked(harness) && effective !== null ? starterRank(harness, effective.value, false) : null
+    const rank: ModeRank | null =
+      liveRank ?? (policy?.level ? workflowPermissionRank(policy.level) : null)
     const mode: SshSessionMode =
       rank === 4
         ? 'full_access'
@@ -30832,16 +31290,23 @@ export class SessionManager {
 
   /**
    * What a session's mode lets its agent do with a terminal the user opened: Full access uses it
-   * without asking, planning only reads it. A mode Kettu cannot rank asks.
+   * without asking, planning only reads it. Unranked or policy-governed sessions honor their
+   * persisted task permission policy when no live ranked mode is active.
    */
   surfaceAccessOf(sessionId: string): { fullAccess: boolean; planning: boolean } {
     const record = this.recordOf(sessionId)
+    const live = this.live.get(sessionId)
     const harness = harnessOf(record.agentId)
-    const config = this.live.get(sessionId)?.thread.session.config ?? []
+    const config = live?.thread.session.config ?? []
     const effective = effectiveModeOf(record.agentId, config)
     const planning = effective?.planning === true
-    const rank = starterRank(harness, effective?.value, planning)
-    return { fullAccess: rank === 4, planning }
+    if (planning) return { fullAccess: false, planning: true }
+    if (isRanked(harness) && effective !== null) {
+      const rank = starterRank(harness, effective.value, false)
+      return { fullAccess: rank === 4, planning: false }
+    }
+    const policy = live?.taskPermission ?? record.permissionPolicy ?? null
+    return { fullAccess: policy?.level === 'full-access', planning: false }
   }
 
   /** A session's options, from memory or its stored thread (falling back to `record.config`). */
@@ -31119,6 +31584,7 @@ export class SessionManager {
     if (nextPending.length !== target.pendingInterSession.length) {
       dropped += target.pendingInterSession.length - nextPending.length
       target.pendingInterSession = nextPending
+      this.syncPendingInterSessionView(target)
       if (nextPending.length === 0 && target.interSessionTimer) {
         clearTimeout(target.interSessionTimer)
         target.interSessionTimer = null
@@ -31247,14 +31713,101 @@ export class SessionManager {
   }
 
   /**
+   * Resolves the agent's default permission mode as an inherited `TaskPermissionPolicy` for
+   * workflow steps when no parent or explicit mode applies: Settings > Harness > New session mode
+   * first, then the last non-plan mode remembered for that agent.
+   */
+  workflowDefaultPermission(agentId: AgentId): TaskPermissionPolicy | null {
+    const configured = startModeIn(this.deps.settings(), agentId)
+    if (configured !== undefined) {
+      const policy = explicitTaskPermission({ agentId, mode: configured })
+      return policy ? { ...policy, source: 'inherited' } : null
+    }
+    const remembered = this.deps.options?.rememberedOf(agentId)
+    if (!remembered) return null
+    const knownId = modeOptionIdFor(agentId)
+    const cachedModeId =
+      knownId === null
+        ? this.deps.options?.get(agentId)?.config.find((o) => o.category === 'mode')?.id
+        : null
+    const rawMode =
+      (knownId !== null && typeof remembered[knownId] === 'string'
+        ? remembered[knownId]
+        : undefined) ??
+      (typeof remembered[SYNTHETIC_MODE_ID] === 'string'
+        ? remembered[SYNTHETIC_MODE_ID]
+        : undefined) ??
+      (cachedModeId && typeof remembered[cachedModeId] === 'string'
+        ? remembered[cachedModeId]
+        : undefined)
+    if (rawMode === undefined || rawMode === 'plan') return null
+    const policy = explicitTaskPermission({ agentId, mode: rawMode })
+    return policy ? { ...policy, source: 'inherited' } : null
+  }
+
+  /**
+   * Recovers an inherited `TaskPermissionPolicy` directly from `record.config` when neither live
+   * session options nor cached agent option definitions are populated yet.
+   */
+  private taskPermissionFromRecord(record: SessionRecord): TaskPermissionPolicy | null {
+    const saved = record.config
+    if (!saved) return null
+    const knownId = modeOptionIdFor(record.agentId)
+    const cachedModeId =
+      knownId === null
+        ? this.deps.options?.get(record.agentId)?.config.find((o) => o.category === 'mode')?.id
+        : null
+    const rawMode =
+      (knownId !== null && typeof saved[knownId] === 'string' ? saved[knownId] : undefined) ??
+      (typeof saved[SYNTHETIC_MODE_ID] === 'string' ? saved[SYNTHETIC_MODE_ID] : undefined) ??
+      (cachedModeId && typeof saved[cachedModeId] === 'string' ? saved[cachedModeId] : undefined)
+    if (rawMode === undefined) return null
+    const harness = harnessOf(record.agentId)
+    const planning =
+      rawMode === 'plan' || (harness === 'codex' && saved[CODEX_COLLABORATION_OPTION_ID] === 'plan')
+    if (planning) {
+      return isRanked(harness)
+        ? { source: 'inherited', level: 'ask', agentId: record.agentId }
+        : null
+    }
+    const policy = explicitTaskPermission({ agentId: record.agentId, mode: rawMode })
+    return policy ? { ...policy, source: 'inherited' } : null
+  }
+
+  /**
    * Captures the effective permission policy from `sourceSessionId` for a workflow task started
-   * from it, reading live memory or falling back to the persisted thread store when closed.
+   * from it, reading live memory, stored thread config, persisted `record.config`, or falling back
+   * to Settings > Harness > New session mode when no session-specific mode is recorded.
    */
   async workflowPermission(sourceSessionId: string): Promise<TaskPermissionPolicy | null> {
-    const record = this.live.get(sourceSessionId)?.record ?? this.records.get(sourceSessionId)
+    const live = this.live.get(sourceSessionId)
+    const record = live?.record ?? this.records.get(sourceSessionId)
     if (!record) return null
+    // Respect active Kettu scope gates on Bot main sessions so workflows never widen beyond them.
+    if (record.origin === 'bot_main') {
+      const scope =
+        live !== undefined
+          ? live.routineScope
+          : record.bot?.botId && !record.botModeChosen
+            ? (this.deps.botMainScope?.(record.bot.botId, record.agentId, record.id) ?? null)
+            : null
+      if (scope) {
+        const level: WorkflowPermissionMode =
+          scope.level === 'commands' ? 'auto' : scope.level === 'edit' ? 'accept-edits' : 'ask'
+        return { source: 'inherited', level, agentId: record.agentId }
+      }
+    }
     const config = await this.toolConfig(record)
-    return captureTaskPermissionFromConfig(record.agentId, config, 'inherited')
+    const fromConfig = captureTaskPermissionFromConfig(record.agentId, config, 'inherited')
+    if (fromConfig !== null) return fromConfig
+    const fromRecord = this.taskPermissionFromRecord(record)
+    if (fromRecord !== null) return fromRecord
+    const existingPolicy = live?.taskPermission ?? record.permissionPolicy ?? null
+    if (existingPolicy !== null) return { ...existingPolicy, source: 'inherited' }
+    if (record.origin === 'user' || record.origin === 'bot_main') {
+      return this.workflowDefaultPermission(record.agentId)
+    }
+    return null
   }
 
   /**
@@ -31712,6 +32265,26 @@ export class SessionManager {
     return [...(this.records.get(sessionId)?.pendingInterSession ?? [])]
   }
 
+  /** Projects queued inter-session items into read-only task previews for SessionView. */
+  private pendingInterSessionTasksFor(
+    items: readonly QueuedPrompt[] | undefined,
+  ): PendingInterSessionTask[] {
+    if (!items || items.length === 0) return []
+    return toPendingInterSessionTasks(items, (sessionId) => {
+      const live = this.live.get(sessionId)
+      const record = live?.record ?? this.records.get(sessionId)
+      if (!record) return null
+      return sanitizedTitle(live?.thread.session.title ?? record.title)
+    })
+  }
+
+  /** Emits a live `session.update` patch whenever the read-only pending task list changes. */
+  private syncPendingInterSessionView(live: Live): void {
+    const next = this.pendingInterSessionTasksFor(live.pendingInterSession)
+    if (samePendingInterSessionTasks(live.thread.session.pendingInterSession, next)) return
+    this.update(live, { pendingInterSession: next })
+  }
+
   /**
    * Whether a stored user entry belongs to an inter-session follow-up or completion report rather
    * than a human prompt or a child session's initial task prompt.
@@ -31794,6 +32367,7 @@ export class SessionManager {
     live.pendingInterSession = front
       ? [item, ...live.pendingInterSession]
       : [...live.pendingInterSession, item]
+    this.syncPendingInterSessionView(live)
     this.persist(live)
     this.touch(live.id)
   }
@@ -31858,6 +32432,7 @@ export class SessionManager {
     if (bot && plan === null) {
       // The agent or its modes changed since the Bot sent it: nothing can hold it to its level.
       live.pendingInterSession = live.pendingInterSession.filter((item) => !batchIds.has(item.id))
+      this.syncPendingInterSessionView(live)
       this.persist(live)
       this.deps.diagnostics.log(
         'warn',
@@ -31866,6 +32441,7 @@ export class SessionManager {
       return this.drainInterSessionSync(live)
     }
     live.pendingInterSession = live.pendingInterSession.filter((item) => !batchIds.has(item.id))
+    this.syncPendingInterSessionView(live)
     if (plan && plan.mode !== null) {
       this.persist(live)
       void this.startBotTurn(live, batch[0]!, plan)
@@ -31898,7 +32474,7 @@ export class SessionManager {
     const resolved = await this.resolveAttachments(live, wireContent)
     const botContext =
       live.record.origin === 'bot_main' &&
-      !opensWithCommand(resolved.wire) &&
+      !opensWithSlash(resolved.wire) &&
       this.dirtyBotContextSessions.has(live.id)
         ? await this.botMainContextFor(live.id, live.record)
         : null
@@ -31916,6 +32492,7 @@ export class SessionManager {
     if (botContext) this.dirtyBotContextSessions.delete(live.id)
     const batchIds = new Set(batch.map((item) => item.id))
     live.pendingInterSession = live.pendingInterSession.filter((item) => !batchIds.has(item.id))
+    this.syncPendingInterSessionView(live)
     const now = this.now()
     let lastEntryId: string | null = null
     for (const item of batch) {
@@ -32563,7 +33140,10 @@ export class SessionManager {
       clearTimeout(live.interSessionTimer)
       live.interSessionTimer = null
     }
-    if (interCount > 0) live.pendingInterSession = []
+    if (interCount > 0) {
+      live.pendingInterSession = []
+      this.syncPendingInterSessionView(live)
+    }
     if (queueCount > 0 || live.thread.session.queuePaused) {
       this.update(live, { queue: [], queuePaused: false })
     }
@@ -33399,12 +33979,13 @@ export class SessionManager {
       manager.settings(projectPath).waitForSetup &&
       titleMessageText(message).trim() !== ''
     ) {
-      const target = lightTarget(
-        this.deps.settings().lightModel,
-        first.agentId,
-        this.startModel(first.agentId, first.options ?? {}),
+      const naming = new BranchNaming(
+        this.writeBranchSlug(
+          first.agentId,
+          this.startModel(first.agentId, first.options ?? {}),
+          message,
+        ),
       )
-      const naming = new BranchNaming(this.writeBranchSlug(target, message))
       const { type, issue } = request
       this.branchNames.set(pathKey(worktree.path, this.deps.platform), {
         naming,
@@ -33417,24 +33998,37 @@ export class SessionManager {
     return worktree
   }
 
-  /** The slug the agent's hidden session writes for a branch, or null when it writes none. */
+  /** The slug the lightweight model's hidden session writes for a branch, or null when it writes none. */
   private async writeBranchSlug(
-    target: LightTarget,
+    preferredAgentId: AgentId,
+    preferredModel: string | null,
     message: UserContent[],
   ): Promise<string | null> {
     try {
-      const runtime = await this.deps.agents.ensureReady(target.agentId)
-      await mkdir(this.deps.reportsDir, { recursive: true })
-      return await writeBranchSlug(runtime, {
-        dir: this.deps.reportsDir,
-        model: target.model,
-        message,
-        log: (line) => this.deps.diagnostics.log('warn', line),
+      const { value } = await this.runLightTask({
+        preferredAgentId,
+        preferredModel,
+        run: async (runtime, target) => {
+          await mkdir(this.deps.reportsDir, { recursive: true })
+          return writeBranchSlug(runtime, {
+            dir: this.deps.reportsDir,
+            model: target.model,
+            message,
+            log: (line) => this.deps.diagnostics.log('warn', line),
+          })
+        },
       })
+      return value
     } catch (error) {
+      if (error instanceof HiddenLightTargetError) {
+        this.deps.diagnostics.log('warn', `Could not name a branch: ${error.kind}`)
+        return null
+      }
+      const failedId = error instanceof HiddenLightExecutionError ? error.agentId : preferredAgentId
+      const cause = error instanceof HiddenLightExecutionError ? error.cause : error
       this.deps.diagnostics.log(
         'warn',
-        `${this.deps.agents.name(target.agentId)}: could not name a branch: ${logText(error)}`,
+        `${this.deps.agents.name(failedId)}: could not name a branch: ${logText(cause)}`,
       )
       return null
     }
@@ -33783,7 +34377,8 @@ export class SessionManager {
       const owner =
         projects.find(projectPath) ??
         (record.projectOwner !== undefined ? projects.findPrimary(record.projectOwner) : undefined)
-      if (!owner && !this.isScratchRecord(record)) {
+      // Never auto-register a Bot workspace or extra folder as a sidebar project on unarchive.
+      if (!owner && !this.isScratchRecord(record) && record.origin !== 'bot_work') {
         await this.deps.projects.add(projectPath)
       } else if (
         owner &&
@@ -33802,7 +34397,7 @@ export class SessionManager {
             (record.projectOwner !== undefined &&
               samePath(project.path, record.projectOwner, platform)),
         )
-      if (!listed && !this.isScratchRecord(record)) {
+      if (!listed && !this.isScratchRecord(record) && record.origin !== 'bot_work') {
         await this.deps.projects.add(projectPath)
       }
     }
@@ -35187,9 +35782,116 @@ function removedWhileStarting(): HostError {
   })
 }
 
-function opensWithCommand(wire: readonly PromptBlock[]): boolean {
+/** Whether a prompt starts with `/` so nothing may be prepended ahead of it. */
+function opensWithSlash(wire: readonly PromptBlock[]): boolean {
   const first = wire[0]
   return first?.type === 'text' && first.text.startsWith('/')
+}
+
+/**
+ * Built-in agent control commands (across Claude Code, Codex, DeepSeek Harness, Pi, OpenCode,
+ * Cline, and ACP agents) that configure or control the session rather than sending a task prompt.
+ * `session.beforeSend` skips these whether invoked bare or with arguments.
+ */
+const AGENT_CONTROL_COMMANDS: ReadonlySet<string> = new Set([
+  'clear',
+  'compact',
+  'login',
+  'logout',
+  'model',
+  'permission',
+  'permissions',
+  'cost',
+  'status',
+  'exit',
+  'quit',
+  'help',
+  'config',
+  'doctor',
+  'context',
+  'memory',
+  'usage',
+  'mcp',
+  'skills',
+  'rename',
+  'fast',
+  'ultrafast',
+  'effort',
+  'export',
+  'theme',
+  'vim',
+  'todos',
+  'keybindings-help',
+  'release-notes',
+  'resume',
+  'rewind',
+  'version',
+  'upgrade',
+  'stats',
+  'copy',
+  'sandbox',
+  // Pi RPC control commands (src/agent-host/pi/commands.ts)
+  'autocompact',
+  'session',
+  'name',
+  'steering',
+  'follow-up',
+  'changelog',
+  // DeepSeek Harness Chinese aliases for compact and permission (src/agent-host/dsh/commands.ts)
+  '\u538b\u7f29',
+  '\u6743\u9650',
+])
+
+/**
+ * Whether a prompt opens with an agent control command that `session.beforeSend` hooks should
+ * skip. Registered skills (`kind === 'skill'`) and slash invocations carrying a task body still
+ * run hooks, while bare slash commands and known control commands (even with arguments) skip them.
+ */
+export function opensWithCommand(
+  wire: readonly PromptBlock[],
+  commands: readonly SlashCommand[] = [],
+): boolean {
+  const first = wire[0]
+  if (first?.type !== 'text') return false
+  const trimmed = first.text.trimStart()
+  if (!trimmed.startsWith('/')) return false
+  const match = /^\/(\S+)([\s\S]*)$/.exec(trimmed)
+  if (!match) return false
+  const name = match[1]!
+  // Paths like `/Users/me/file.ts` or `// comment` are plain text, not slash commands.
+  if (name.includes('/')) return false
+  const lower = name.toLowerCase()
+  if (commands.length > 0) {
+    const matched =
+      commands.find((command) => command.name === name) ??
+      commands.find((command) => command.name.toLowerCase() === lower)
+    if (matched) {
+      if (isSkillCommand(matched)) return false
+    } else {
+      // Handle registered skills followed immediately by punctuation or non-ASCII text without
+      // whitespace, such as `/dsh-team` followed directly by CJK text.
+      const exclusive = new Set<string>()
+      const skillNames: string[] = []
+      for (const command of commands) {
+        if (isSkillCommand(command)) {
+          if (!exclusive.has(command.name)) skillNames.push(command.name)
+        } else {
+          exclusive.add(command.name)
+        }
+      }
+      if (
+        skillNames.length > 0 &&
+        findSkillTokens(trimmed, skillNames).some((token) => token.from === 0)
+      ) {
+        return false
+      }
+    }
+  }
+  if (AGENT_CONTROL_COMMANDS.has(lower)) return true
+  const hasBody =
+    match[2]!.trim().length > 0 ||
+    wire.slice(1).some((block) => block.type !== 'text' || block.text.trim().length > 0)
+  return !hasBody
 }
 
 /** Whether the patch, applied to `thread`, completes a compaction of the agent's context. */

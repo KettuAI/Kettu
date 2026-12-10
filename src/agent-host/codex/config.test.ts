@@ -14,6 +14,7 @@ import {
   SERVICE_TIER_ID,
   serviceTierParam,
   STANDARD_SERVICE_TIER,
+  suggestionSettings,
   ultrafastTier,
   type Settings,
 } from './config'
@@ -260,5 +261,70 @@ describe('codex speed tiers config', () => {
         description: FAST_ONLY_MODEL.description,
       },
     ])
+  })
+
+  it('derives lightweight suggestion settings with lowest effort and standard tier without mutating parent settings', () => {
+    const minimalModel: Model = {
+      ...MULTI_TIER_MODEL,
+      id: 'gpt-6.4-minimal',
+      supportedReasoningEfforts: [
+        { reasoningEffort: 'minimal', description: 'Minimal' },
+        { reasoningEffort: 'low', description: 'Quick' },
+        { reasoningEffort: 'medium', description: 'Balanced' },
+        { reasoningEffort: 'high', description: 'Deep' },
+      ],
+    }
+    const lowModel: Model = {
+      ...FAST_ONLY_MODEL,
+      id: 'gpt-6.4-low',
+      supportedReasoningEfforts: [
+        { reasoningEffort: 'low', description: 'Quick' },
+        { reasoningEffort: 'medium', description: 'Balanced' },
+        { reasoningEffort: 'xhigh', description: 'Deepest' },
+      ],
+    }
+
+    const parent: Settings = {
+      mode: 'agent-full-access',
+      collaboration: 'plan',
+      model: minimalModel.id,
+      effort: 'high',
+      serviceTier: 'ultrafast',
+    }
+    const snapshot = { ...parent }
+
+    const derived = suggestionSettings(parent, [minimalModel, lowModel])
+    expect(derived).toEqual({
+      mode: 'read-only',
+      collaboration: 'default',
+      model: minimalModel.id,
+      effort: 'minimal',
+      serviceTier: null,
+    })
+    expect(parent).toEqual(snapshot)
+
+    const derivedLow = suggestionSettings(
+      { ...parent, model: lowModel.id, effort: 'xhigh', serviceTier: 'priority' },
+      [minimalModel, lowModel],
+    )
+    expect(derivedLow).toMatchObject({
+      model: lowModel.id,
+      effort: 'low',
+      serviceTier: null,
+      mode: 'read-only',
+      collaboration: 'default',
+    })
+
+    // Unknown model keeps existing effort intact instead of guessing an unsupported tier.
+    const unknown = suggestionSettings(
+      { ...parent, model: 'custom/unknown', effort: 'high', serviceTier: 'priority' },
+      [minimalModel],
+    )
+    expect(unknown).toMatchObject({
+      model: 'custom/unknown',
+      effort: 'high',
+      serviceTier: null,
+      mode: 'read-only',
+    })
   })
 })

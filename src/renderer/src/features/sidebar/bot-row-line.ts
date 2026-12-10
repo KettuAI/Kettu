@@ -28,6 +28,7 @@ export function readBotSidebarDensity(value: unknown): BotSidebarDensity {
 
 /** 跨主机任务正在执行或等待的目标电脑信息。 */
 export interface BotLineHost {
+  hostId: string | null
   name: string
   platform: Platform
 }
@@ -67,6 +68,7 @@ export interface BotUnreadState {
 }
 
 const hostOf = (request: BotRequest): BotLineHost => ({
+  hostId: request.targetHostId,
   name: request.targetHostName,
   platform: request.targetPlatform,
 })

@@ -15,7 +15,18 @@
     "empty": "Sessions appear here.",
     "searchField": "Search…",
     "projects": "Projects",
+    "emptyInline": "· None",
+    "openShort": "Open",
     "openProject": "Open project…",
+    "locateSession": "Locate current session",
+    "locateSessionUnavailable": {
+      "noSession": "No active session to locate",
+      "archived": "Current session is archived",
+      "archivedProject": "Current session belongs to an archived project",
+      "hostFiltered": "Current session is on a host hidden by the host filter",
+      "unlisted": "Current session is not listed in the sidebar",
+      "notFound": "Current session could not be found in the sidebar"
+    },
     "resize": "Resize sidebar",
     "openSidebar": "Open sidebar",
     "hidePage": "Hide from sidebar",
@@ -25,11 +36,12 @@
     "hiddenMeta": "Hidden"
   },
   "search": {
-    "placeholder": "Search sessions, artifacts, routines and more",
+    "placeholder": "Search sessions, Bots, tasks and more",
     "scopes": "Search in",
     "scope": {
       "all": "All",
       "sessions": "Sessions",
+      "bots": "Bots",
       "tasks": "Tasks",
       "workflows": "Workflows",
       "conversations": "Conversations",
@@ -41,6 +53,7 @@
     "group": {
       "recent": "Recent",
       "session": "Sessions",
+      "bot": "Bots",
       "task": "Tasks",
       "workflow": "Workflows",
       "conversation": "In conversations",
@@ -72,11 +85,17 @@
     "results_other": "{{count}} results",
     "noMatch": "No results for “{{query}}”",
     "noConversation": "No conversation mentions “{{query}}”",
-    "searchedAll": "Searched sessions, conversations, artifacts, routines, projects, settings and actions.",
+    "searchedAll": "Searched sessions, Bots, tasks, conversations, artifacts, routines, projects, settings and actions.",
     "searchedScope": "Searched {{scope}} only. Press Tab to search more.",
+    "includeArchived": "Include archived",
+    "archivedTag": "Archived",
+    "tryIncludeArchived": "Search archived sessions",
+    "archivedMatches_one": "{{count}} match in archived sessions",
+    "archivedMatches_other": "{{count}} matches in archived sessions",
     "none": {
       "all": "Nothing here yet.",
       "sessions": "No sessions yet.",
+      "bots": "No Bots yet.",
       "tasks": "No tasks yet.",
       "workflows": "No workflows yet.",
       "conversations": "Search what was said in your sessions.",
@@ -99,6 +118,7 @@
     },
     "latest": {
       "sessions": "Latest sessions",
+      "bots": "Bots",
       "tasks": "Latest tasks",
       "workflows": "Workflows",
       "conversations": "Conversations",
@@ -372,6 +392,7 @@
     "renameTitle": "Rename session",
     "regenerateTitle": "Regenerate title with AI",
     "regeneratingTitle": "Regenerating title…",
+    "regenerateTitleFallback": "{{from}} is unavailable; regenerated title with {{agent}}",
     "newSubSession": "New sub-session",
     "subagents": "Sub-agents",
     "delete": "Delete",
@@ -393,6 +414,8 @@
     "pullRequests": "Pull requests",
     "showIn": "Show in {{name}}",
     "archive": "Archive",
+    "archiveBotWorkRunningHint": "Stop first",
+    "archiveBotWorkRunningTooltip": "Stop this Bot work session before archiving it.",
     "archived": "Archived “{{title}}”",
     "undo": "Undo",
     "openInSplit": "Open in split view",
@@ -468,7 +491,9 @@
     "swarmUntitled": "Untitled Swarm",
     "swarmTooltip": "{{title}} · {{active}}/{{total}} active · {{posts}} posts",
     "botBadgeFallback": "Bot",
-    "botWorkTooltip": "Run by {{bot}}"
+    "botWorkTooltip": "Run by {{bot}}",
+    "draft": "Draft",
+    "draftTooltip": "Unsent draft"
   },
   "export": {
     "menu": "Export conversation…",
@@ -588,6 +613,8 @@
     "starting_other": "{{count}} sessions starting",
     "unread_one": "{{count}} unread session",
     "unread_other": "{{count}} unread sessions",
+    "draft_one": "{{count}} session with an unsent draft",
+    "draft_other": "{{count}} sessions with unsent drafts",
     "short": {
       "waiting_one": "{{count}} waiting for you",
       "waiting_other": "{{count}} waiting for you",
@@ -600,7 +627,9 @@
       "starting_one": "{{count}} starting",
       "starting_other": "{{count}} starting",
       "unread_one": "{{count}} unread",
-      "unread_other": "{{count}} unread"
+      "unread_other": "{{count}} unread",
+      "draft_one": "{{count}} draft",
+      "draft_other": "{{count}} drafts"
     },
     "separator": " · "
   },
@@ -654,6 +683,12 @@
     "switchedToCustom": "Switched {{name}} to custom order",
     "undo": "Undo"
   },
+  "projectSort": {
+    "label": "Sort projects",
+    "activeLabel": "Sort projects: Active & recent",
+    "manual": "Manual order",
+    "activity": "Active & recent"
+  },
   "needsYou": {
     "label": "Needs you"
   },
@@ -694,8 +729,7 @@
     "onlineCount": "Online hosts ({{count}})",
     "thisComputer": "This computer",
     "unknown": "Another host",
-    "empty": "No sessions on this host yet.",
-    "addOn": "Add on {{host}}"
+    "empty": "No sessions on this host yet."
   },
   "account": {
     "menuLabel": "Account and hosts",
@@ -848,6 +882,11 @@
   "worktreeSettings": {
     "title": "Worktree settings for {{project}}",
     "description": "How Kettu names and prepares the worktrees of new sessions in this project.",
+    "defaultWorkspace": "Default for new sessions",
+    "defaultWorkspaceHint": "Override the global workspace default for this project. Switching in New session still applies to that send.",
+    "defaultWorkspaceInherit": "Follow global",
+    "defaultWorkspaceLocal": "Local",
+    "defaultWorkspaceWorktree": "New worktree",
     "branch": "Branch name",
     "branchHint": "{slug} is a few words from the first message, {type} the kind of change and {issue} an issue number. The default is kettu/{slug}.",
     "copy": "Files to copy",

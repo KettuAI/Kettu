@@ -112,6 +112,7 @@ import type {
   SshServerUpsertInput,
   SshVaultSnapshot,
 } from './ssh-vault'
+import type { ToggleWindowShortcutStatus } from './shortcuts'
 import type {
   CleanableStorageCategoryId,
   StorageCleanResult,
@@ -415,6 +416,8 @@ export interface IpcInvokeContract {
   }
   // `name`: the zip's file name, as the Bot's host gave it; the path written, false when cancelled.
   'dialog:export-bot': { args: [name: string, zip: ArrayBuffer]; result: string | false }
+  // Copies a file from a local Bot's workspace to where the save dialog chooses; false if cancelled.
+  'dialog:save-bot-file': { args: [botId: string, path: string]; result: boolean }
   // `defaultPath`: the folder the dialog opens in, the session's; an empty list when cancelled.
   'dialog:add-attachments': {
     args: [kind: 'files' | 'folder', defaultPath: string | null]
@@ -937,6 +940,10 @@ export interface IpcInvokeContract {
   'tray:switch': { args: [which: TraySwitch, action: TraySwitchAction]; result: void }
   /** Saves the menu bar panel's customized widgets to settings. */
   'tray:save-widgets': { args: [widgets: TrayWidgetItem[]]; result: void }
+  /** Current OS registration status of the desktop global toggle-window shortcut. */
+  'shortcuts:global-status': { args: []; result: ToggleWindowShortcutStatus }
+  /** Retries OS registration of the configured desktop global toggle-window shortcut after a failure. */
+  'shortcuts:retry-global': { args: []; result: ToggleWindowShortcutStatus }
   /** Of the accounts the panel finds old, the keys it may read now. */
   'tray:limits-due': { args: [keys: string[]]; result: string[] }
 }
@@ -1016,6 +1023,8 @@ export interface IpcEventContract {
   'tray:shown': null
   /** To the menu bar panel: it was hidden, so it stops following anything until it shows. */
   'tray:hidden': null
+  /** Desktop global toggle-window shortcut registration status changed. */
+  'shortcuts:global-status-changed': ToggleWindowShortcutStatus
   /** To the menu bar panel: another connected host's agents changed. */
   'tray:host-agents-changed': TrayHostAgents[]
 }
@@ -1452,6 +1461,12 @@ export interface KettuApi {
     setAgentSharedConfig(agentId: AgentId, sharedConfig: boolean): Promise<void>
     removeAgent(agentId: AgentId, trash: boolean): Promise<void>
   }
+  /** Desktop global shortcut registration status; web clients return a disabled snapshot. */
+  shortcuts: {
+    globalStatus(): Promise<ToggleWindowShortcutStatus>
+    retryGlobal(): Promise<ToggleWindowShortcutStatus>
+    onGlobalStatusChanged(listener: (status: ToggleWindowShortcutStatus) => void): () => void
+  }
   /** The themes folder, which main reads and checks; the page never names a path. */
   themes: {
     /** Reads the folder again. */
@@ -1504,6 +1519,11 @@ export interface KettuApi {
      * browser downloaded it, or false when the user cancelled.
      */
     exportBot(name: string, zip: ArrayBuffer): Promise<string | boolean>
+    /**
+     * Asks where to save a copy of a local Bot's workspace file. Returns true when saved, or false
+     * when the user cancelled.
+     */
+    saveBotFile(botId: string, path: string): Promise<boolean>
   }
   /** Debug mode: this run's ports, and restarting into it or out of it. */
   debug: {

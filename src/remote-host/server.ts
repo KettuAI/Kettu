@@ -79,6 +79,7 @@ import {
   SESSION_LIST_DELTA_FEATURE,
   SESSION_SCOPE_FEATURE,
   STANDBY_FEATURE,
+  STRUCTURED_DIFF_FEATURE,
   TOOL_DIGESTS_FEATURE,
   TOOL_OUTPUT_APPEND_FEATURE,
   type Addresses,
@@ -448,6 +449,9 @@ export class RemoteServer {
         added.id,
         via === 'code' ? { kind: 'paired' } : { kind: 'paired', via },
       )
+      for (const session of this.sessions) {
+        if (session.device.id === added.id) session.syncDevice(added)
+      }
       this.options.changed()
       if (!before) this.options.joined?.(added, via)
     }
@@ -1121,6 +1125,9 @@ class DeviceConnection {
       ...(hello.features?.includes(TOOL_OUTPUT_APPEND_FEATURE)
         ? { toolOutputAppend: true as const }
         : {}),
+      ...(hello.features?.includes(STRUCTURED_DIFF_FEATURE)
+        ? { structuredDiff: true as const }
+        : {}),
     })
     if (this.state !== 'opening') return port?.close()
     if (!port) return this.close('unavailable')
@@ -1730,6 +1737,14 @@ class DeviceSession {
     if (this.live) this.send({ type: 'renamed', name } satisfies Renamed)
   }
 
+  /** The device's stored record was replaced (e.g. re-added): sync and notify if its name changed. */
+  syncDevice(device: PairedDevice): void {
+    const nameChanged = this.device.name !== device.name
+    this.device = device
+    if (nameChanged && this.live)
+      this.send({ type: 'renamed', name: device.name } satisfies Renamed)
+  }
+
   /**
    * A message from the device on `connection`, which only the current one may send; the standby
    * may only take the session over.
@@ -1766,6 +1781,7 @@ class DeviceSession {
         BYTES_FEATURE,
         LOAD_FEATURE,
         TOOL_OUTPUT_APPEND_FEATURE,
+        STRUCTURED_DIFF_FEATURE,
         SESSION_LIST_DELTA_FEATURE,
         SESSION_SCOPE_FEATURE,
         RESPONSE_STREAM_FEATURE,

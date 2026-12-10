@@ -6,6 +6,7 @@ import {
   GIT_GRAPH_MAX_SKIP,
   type BranchGraphCommit,
   type BranchGraphPage,
+  type BranchGraphRef,
 } from '@shared/git'
 import { expectOk, GIT_TIMEOUT_MS, type Exec, type ExecResult } from './exec'
 import { parseBranchGraphLog, parseBranchGraphRefs } from './parse'
@@ -18,6 +19,14 @@ export interface BranchGraphOptions {
   skip?: number
 }
 
+/** Snapshot of HEAD and refs reused across paginated branch graph reads in the same refs epoch. */
+export interface BranchGraphRefsSnapshot {
+  headOid: string | null
+  currentBranch: string | null
+  detached: boolean
+  refsByOid: ReadonlyMap<string, BranchGraphRef[]>
+}
+
 function git(exec: Exec, cwd: string, args: readonly string[]): Promise<ExecResult> {
   return exec('git', args, { cwd, timeoutMs: GIT_TIMEOUT_MS })
 }
@@ -27,7 +36,7 @@ function clampInt(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, Math.trunc(value)))
 }
 
-/** 规范化分页参数，确保相同语义的请求生成一致的缓存键。 */
+/** Normalizes pagination options so semantically identical requests produce the same cache key. */
 export function normalizeBranchGraphOptions(options: BranchGraphOptions = {}): {
   limit: number
   skip: number
@@ -38,17 +47,11 @@ export function normalizeBranchGraphOptions(options: BranchGraphOptions = {}): {
   }
 }
 
-/**
- * Reads one page of commits across local branches, remote-tracking branches, tags, and HEAD in
- * topological order, along with each commit's refs and whether older commits remain.
- */
-export async function readBranchGraph(
+/** Reads HEAD, symbolic branch state, and all local/remote/tag refs grouped by target commit OID. */
+export async function readBranchGraphRefs(
   exec: Exec,
   root: string,
-  options: BranchGraphOptions = {},
-): Promise<BranchGraphPage> {
-  const { limit, skip } = normalizeBranchGraphOptions(options)
-
+): Promise<BranchGraphRefsSnapshot> {
   const [headRev, symbolicHead, rawRefs] = await Promise.all([
     git(exec, root, ['rev-parse', '--verify', '--quiet', 'HEAD']),
     git(exec, root, ['symbolic-ref', '--quiet', 'HEAD']),
@@ -82,6 +85,23 @@ export async function readBranchGraph(
     currentBranch,
     detached ? headOid : null,
   )
+
+  return { headOid, currentBranch, detached, refsByOid }
+}
+
+/**
+ * Reads one page of commits across local branches, remote-tracking branches, tags, and HEAD in
+ * topological order, along with each commit's refs and whether older commits remain.
+ */
+export async function readBranchGraph(
+  exec: Exec,
+  root: string,
+  options: BranchGraphOptions = {},
+  refsSnapshot?: BranchGraphRefsSnapshot,
+): Promise<BranchGraphPage> {
+  const { limit, skip } = normalizeBranchGraphOptions(options)
+  const { headOid, currentBranch, detached, refsByOid } =
+    refsSnapshot ?? (await readBranchGraphRefs(exec, root))
 
   // Empty repository with no commits on any branch/tag/remote.
   if (headOid === null && refsByOid.size === 0) {

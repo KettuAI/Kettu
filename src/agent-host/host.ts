@@ -35,6 +35,7 @@ import type {
   DiagnosticsBundle,
   HostEvent,
   HostParams,
+  HostResult,
   McpStatus,
 } from '@shared/agent-host'
 import { OWNER } from '@shared/artifact-comments'
@@ -218,11 +219,15 @@ import { writePullRequestDraft } from './pull-request-draft'
 import {
   COMMIT_MESSAGE_ERROR_KEYS,
   formatHiddenLightTargetError,
+  formatLightFallbackFrom,
   HiddenLightExecutionError,
   HiddenLightTargetError,
+  inspectLightAgent,
   PULL_REQUEST_DRAFT_ERROR_KEYS,
   REPORT_DRAFT_ERROR_KEYS,
   runHiddenLightTask,
+  supportsHiddenCandidate,
+  THOUGHT_TRANSLATION_ERROR_KEYS,
   type LightAgentCandidateInfo,
 } from './light-model'
 import { reportDraftPrompt, writeReportDraft } from './report-draft'
@@ -868,7 +873,7 @@ export class AgentHost {
   private readonly mcpChecking = new Map<string, Promise<McpCheck>>()
   private readonly inFlightThoughtTranslations = new Map<
     string,
-    Promise<{ translation: string; agent: string; model: string | null }>
+    Promise<{ translation: string; agent: string; model: string | null; fallbackFrom?: string }>
   >()
   /** When each server was last checked after a failed call. */
   private readonly failureChecks = new Map<string, number>()
@@ -1234,6 +1239,7 @@ export class AgentHost {
     const catalog = buildCatalog(options.fakeAgentPath)
     this.catalog = catalog
     this.env.setProxy(options.settings.proxy)
+    this.env.setAgentProxies(options.settings.agentProxies ?? {})
     this.env.setConfigFolders(configFolders(catalog, options.settings))
     // 只查文件，在 shell 环境就绪后探测一次：没有设备工具的主机不必向 agent 列出 device_* 工具。
     void this.env
@@ -2373,6 +2379,7 @@ export class AgentHost {
               botId: params.botId,
               targetHostId: params.hostId,
               projectPath: params.projectPath,
+              ...(params.workspace ? { workspace: true as const } : {}),
               title: params.title,
               prompt: params.prompt,
               ...(params.agentId ? { agentId: params.agentId } : {}),
@@ -2407,7 +2414,7 @@ export class AgentHost {
               sessionId: null,
               status: 'failed' as const,
               targetHostName: started.hostName,
-              projectName: params.projectPath,
+              projectName: params.workspace ? '' : params.projectPath,
               branch: null,
               error: started.error,
             }
@@ -2419,6 +2426,8 @@ export class AgentHost {
             status: req.status,
             targetHostName: req.targetHostName,
             projectName: req.projectName,
+            projectPath: req.projectPath,
+            ...(req.workspace ? { workspace: true as const } : {}),
             branch: req.branch,
             worktree: req.worktree,
             error: req.error,
@@ -2442,6 +2451,7 @@ export class AgentHost {
     this.usage = new UsageManager({
       store: usageStore,
       readers: options.usageReaders ?? LOG_READERS,
+      addedAgents: options.settings.addedAgents.map((agent) => agent.id),
       fromComputer: options.settings.usage.fromComputer,
       platform,
       home: options.homeDir ?? os.homedir(),
@@ -3477,6 +3487,8 @@ export class AgentHost {
         await this.git?.fetch(projectPath)
       },
       revealPath: (targetPath, isDirectory) => this.revealPath(targetPath, isDirectory),
+      media: (real, info) => this.media.grantFile(real, info, null, true),
+      describeMedia: (real, info) => this.media.describe(real, info, true),
       emit: (event) => this.broadcast(event),
       memoryDir: (botId) => this.memory.botFolder(botId),
       disableRoutines: async (botId) => {
@@ -3687,6 +3699,7 @@ export class AgentHost {
       sourceAgent: (sessionId) => this.sessions.sessionAgent(sessionId),
       sourceOptions: (sessionId, agentId) => this.sessions.workflowOptions(sessionId, agentId),
       sourcePermission: (sessionId) => this.sessions.workflowPermission(sessionId),
+      defaultPermission: (agentId) => this.sessions.workflowDefaultPermission(agentId),
       events: {
         changed: (task) => {
           this.broadcast({ type: 'task.changed', task })
@@ -3880,6 +3893,7 @@ export class AgentHost {
         .catch((error: unknown) =>
           log('warn', `Could not detect the agents again: ${(error as Error).message}`),
         )
+      void this.usage.refreshEnvs()
     })
     this.git =
       typeof options.git === 'function'
@@ -4250,7 +4264,11 @@ export class AgentHost {
         const apiKey = status.account?.kind === 'api_key' || status.apiKey?.set === true
         return { agentId: status.id, ...this.workflowLibrary.autoPick(status.id, apiKey) }
       })
-    return { suggest: this.workflowLibrary.suggest, agents }
+    return {
+      suggest: this.workflowLibrary.suggest,
+      agents,
+      autoModelPool: this.workflowLibrary.autoModelPool(),
+    }
   }
 
   /** Whether `sessionId` wrote a version of the document artifact at or after `since`. */
@@ -4572,6 +4590,9 @@ export class AgentHost {
       this.git?.setEnvironment(this.env.agentEnv() as NodeJS.ProcessEnv)
       void this.bots.reconnectChannels()
     }
+    if (JSON.stringify(previous.agentProxies ?? {}) !== JSON.stringify(next.agentProxies ?? {})) {
+      this.env.setAgentProxies(next.agentProxies ?? {})
+    }
     if ((previous.scratchRoot ?? null) !== (next.scratchRoot ?? null)) {
       await this.scratch.setCustomRoot(next.scratchRoot ?? null)
       await this.sessions.dropPreparedScratch()
@@ -4583,12 +4604,37 @@ export class AgentHost {
     if (JSON.stringify(previous.computerUse) !== JSON.stringify(next.computerUse)) {
       this.computer?.settingsChanged()
     }
-    this.env.setConfigFolders(configFolders(this.catalog, next))
-    if (
-      JSON.stringify(previous.addedAgents.filter((a) => harnessOf(a.id) === 'antigravity')) !==
-      JSON.stringify(next.addedAgents.filter((a) => harnessOf(a.id) === 'antigravity'))
-    ) {
-      void this.usage.refreshEnvs(['antigravity'])
+    const prevFolders = configFolders(this.catalog, previous)
+    const nextFolders = configFolders(this.catalog, next)
+    this.env.setConfigFolders(nextFolders)
+    const prevAddedDirs = previous.addedAgents.map((agent) => ({
+      id: agent.id,
+      configDir: agent.configDir,
+    }))
+    const nextAddedDirs = next.addedAgents.map((agent) => ({
+      id: agent.id,
+      configDir: agent.configDir,
+    }))
+    const agyAddedChanged =
+      JSON.stringify(prevAddedDirs.filter((a) => harnessOf(a.id) === 'antigravity')) !==
+      JSON.stringify(nextAddedDirs.filter((a) => harnessOf(a.id) === 'antigravity'))
+    const foldersChanged = JSON.stringify(prevFolders) !== JSON.stringify(nextFolders)
+    const addedChanged = JSON.stringify(prevAddedDirs) !== JSON.stringify(nextAddedDirs)
+    if (addedChanged || foldersChanged) {
+      const refreshIds = new Set<AgentId>()
+      if (agyAddedChanged) refreshIds.add('antigravity')
+      for (const id of new Set([
+        ...(Object.keys(prevFolders) as AgentId[]),
+        ...(Object.keys(nextFolders) as AgentId[]),
+      ])) {
+        if (JSON.stringify(prevFolders[id]) !== JSON.stringify(nextFolders[id])) {
+          refreshIds.add(id)
+        }
+      }
+      void this.usage.syncAddedAgents(
+        next.addedAgents.map((agent) => agent.id),
+        [...refreshIds],
+      )
     }
     this.startModesChanged(previous, next)
     if (JSON.stringify(previous.idleSessions) !== JSON.stringify(next.idleSessions)) {
@@ -6803,27 +6849,12 @@ export class AgentHost {
     return agentId
   }
 
-  /** 查询智能体参与后台轻量隐藏任务筛选所需的可用性、版本和运行时清理能力。 */
+  /** Inspects an agent's usability, version, and hidden-session capability for lightweight tasks. */
   private inspectLightAgent(agentId: AgentId): LightAgentCandidateInfo | null {
-    if (!this.agents.has(agentId) || this.agents.isDisabled(agentId)) return null
-    const status = this.agents.status(agentId)
-    const usable =
-      status.registered !== false &&
-      !status.uninstalled &&
-      !status.hidden &&
-      status.state !== 'not-installed' &&
-      status.state !== 'node-missing' &&
-      status.state !== 'node-outdated'
-    const runtime = this.agents.runtime(agentId)
-    return {
-      agentId,
-      usable,
-      version: status.version ?? null,
-      runtimeHiddenSessions: runtime ? runtime.connection.hiddenSessions : null,
-    }
+    return inspectLightAgent(this.agents, agentId)
   }
 
-  /** 返回指定项目在自动选择轻量智能体时的备选列表：优先该项目最近会话智能体，其次宿主机其他智能体。 */
+  /** Ordered fallback candidates for a project: extra hints, latest session agent, then host agents. */
   private lightCandidates(project: string | null, extra?: readonly (AgentId | null)[]): AgentId[] {
     const ordered: AgentId[] = []
     if (extra) {
@@ -6839,8 +6870,8 @@ export class AgentHost {
   }
 
   /**
-   * 为指定变更文件列表生成 Git 提交信息：自动跳过不支持临时会话无痕清理的智能体并按序回退；
-   * 若用户固定了轻量任务模型则严格遵循，并在不支持时返回清晰不误导的提示。
+   * Generates a Git commit message for the given paths, automatically falling back across
+   * hidden-capable lightweight agents when a pinned target is unavailable or fails to start.
    */
   private async commitMessage(projectPath: string, paths: string[]): Promise<string> {
     const context = await this.gitProjectCall(projectPath, (g, p) => g.commitContext(p, paths))
@@ -6884,16 +6915,17 @@ export class AgentHost {
   }
 
   /**
-   * 为当前分支起草 Pull Request 标题与正文：自动跳过不支持临时会话无痕清理的智能体并回退。
+   * Drafts a Pull Request title and body for the current branch, automatically falling back across
+   * hidden-capable lightweight agents when a pinned target is unavailable or fails to start.
    */
   private async pullRequestDraft(
     projectPath: string,
     base: string,
-  ): Promise<{ title: string; body: string }> {
+  ): Promise<{ title: string; body: string; agent?: string; fallbackFrom?: string }> {
     const context = await this.gitProjectCall(projectPath, (g, p) => g.pullRequestContext(p, base))
     const dir = path.join(this.options.userDataPath, 'agent-reports')
     try {
-      const { value } = await runHiddenLightTask({
+      const { target, value, fallback } = await runHiddenLightTask({
         setting: this.settings.lightModel,
         preferredAgentId: this.preferredAgent(projectPath),
         candidates: this.lightCandidates(projectPath),
@@ -6901,17 +6933,24 @@ export class AgentHost {
         ensureReady: (agentId) => this.agents.ensureReady(agentId),
         agentName: (agentId) => this.agents.name(agentId),
         log: (line) => this.diagnostics.log('warn', line),
-        run: async (runtime, target) => {
+        run: async (runtime, chosen) => {
           await mkdir(dir, { recursive: true })
           return writePullRequestDraft(runtime, {
             dir,
             context,
-            model: target.model,
+            model: chosen.model,
             log: (line) => this.diagnostics.log('warn', line),
           })
         },
       })
-      return value
+      const agentName = (id: AgentId): string => this.agents.name(id)
+      return fallback
+        ? {
+            ...value,
+            agent: agentName(target.agentId),
+            fallbackFrom: formatLightFallbackFrom(fallback, target.agentId, agentName),
+          }
+        : value
     } catch (error) {
       if (error instanceof HiddenLightTargetError) {
         throw new HostError(
@@ -6931,11 +6970,12 @@ export class AgentHost {
   }
 
   /**
-   * 为问题报告起草描述：优先使用报告关联智能体，不支持临时会话无痕清理时自动回退。
+   * Drafts a problem report description, preferring the report's related agent and automatically
+   * falling back when a pinned or preferred lightweight target is unavailable or fails to start.
    */
   private async draftReport(
     params: HostParams<'agents.draftReport'>,
-  ): Promise<{ draft: string | null; agent: string | null }> {
+  ): Promise<{ draft: string | null; agent: string | null; fallbackFrom?: string }> {
     const session =
       params.sessionId !== null && this.sessions.has(params.sessionId)
         ? this.sessions.summary(params.sessionId)
@@ -6958,11 +6998,15 @@ export class AgentHost {
     const reportProject = session && !session.scratch ? session.projectPath : null
     const preferred = this.preferredAgent(reportProject)
     const agentId = known && !this.agents.isDisabled(about) ? about : preferred
-    // 仅当最终命中的是原会话所属智能体时沿用该会话的模型，避免跨智能体传入不存在的模型名。
+    // Keep the session's model only when the final target matches the session's own agent.
     const model = session && session.agentId === agentId ? session.model : null
     const dir = path.join(this.options.userDataPath, 'agent-reports')
     try {
-      const { target, value: draft } = await runHiddenLightTask({
+      const {
+        target,
+        value: draft,
+        fallback,
+      } = await runHiddenLightTask({
         setting: this.settings.lightModel,
         preferredAgentId: agentId,
         preferredModel: model,
@@ -6981,7 +7025,14 @@ export class AgentHost {
           })
         },
       })
-      return { draft, agent: this.agents.name(target.agentId) }
+      const agentName = (id: AgentId): string => this.agents.name(id)
+      return {
+        draft,
+        agent: agentName(target.agentId),
+        ...(fallback
+          ? { fallbackFrom: formatLightFallbackFrom(fallback, target.agentId, agentName) }
+          : {}),
+      }
     } catch (error) {
       if (error instanceof HiddenLightTargetError) {
         throw new HostError(
@@ -6995,7 +7046,7 @@ export class AgentHost {
       const cause = error instanceof HiddenLightExecutionError ? error.cause : error
       const agent = failedId ? this.agents.name(failedId) : ''
       const reason = cause instanceof Error ? cause.message : String(cause)
-      // 使用 info 级别：防止起草失败自身再次被后续问题报告日志采样当作故障。
+      // Log at info level so a report-draft failure is not sampled as a new fault in later reports.
       this.diagnostics.log('info', `${agent}: could not draft a problem report: ${logText(cause)}`)
       throw new HostError('agent_error', t('report.draftFailed', { agent, reason }))
     }
@@ -7008,7 +7059,7 @@ export class AgentHost {
    */
   private translateThought(
     params: HostParams<'sessions.translateThought'>,
-  ): Promise<{ translation: string; agent: string; model: string | null }> {
+  ): Promise<{ translation: string; agent: string; model: string | null; fallbackFrom?: string }> {
     if (!this.sessions.has(params.sessionId)) {
       return Promise.reject(notFound(t('session.notFound')))
     }
@@ -7028,14 +7079,17 @@ export class AgentHost {
 
   private async runThoughtTranslation(
     params: HostParams<'sessions.translateThought'>,
-  ): Promise<{ translation: string; agent: string; model: string | null }> {
+  ): Promise<{ translation: string; agent: string; model: string | null; fallbackFrom?: string }> {
     const session = this.sessions.summary(params.sessionId)
+    const project = session.scratch ? null : session.projectPath
+    const preferred = this.preferredAgent(project)
     const lightAgents = this.sessions.lightAgents()
     const override =
       this.settings.thinkingTranslationModel ?? DEFAULT_SETTINGS.general.thinkingTranslationModel
+    const overrideInfo =
+      override.mode === 'pinned' ? this.inspectLightAgent(override.agentId) : null
     const overrideAvailable =
-      override.mode === 'pinned' &&
-      lightAgents.some((candidate) => candidate.agentId === override.agentId)
+      overrideInfo !== null && overrideInfo.usable && supportsHiddenCandidate(overrideInfo)
     const dir = path.join(this.options.userDataPath, 'agent-reports')
     let activeAgentId: AgentId | null = null
     try {
@@ -7044,11 +7098,15 @@ export class AgentHost {
         thinkingTranslationModel: override,
         thinkingTranslationAgentAvailable: overrideAvailable,
         sessionAgentId: session.agentId,
-        sessionAgentAvailable:
-          this.agents.has(session.agentId) && !this.agents.isDisabled(session.agentId),
+        sessionAgentAvailable: this.inspectLightAgent(session.agentId)?.usable ?? false,
         sessionModel: session.model,
-        preferredAgentId: this.preferredAgent(session.scratch ? null : session.projectPath),
+        preferredAgentId: preferred,
         fallbackLightAgentId: lightAgents[0]?.agentId ?? null,
+        fallbackCandidates: this.lightCandidates(project, [
+          preferred,
+          ...lightAgents.map((candidate) => candidate.agentId),
+        ]),
+        inspect: (agentId) => this.inspectLightAgent(agentId),
         dir,
         text: params.text,
         language: params.language,
@@ -7060,15 +7118,29 @@ export class AgentHost {
         agentName: (agentId) => this.agents.name(agentId),
         log: (line) => this.diagnostics.log('warn', line),
       })
-      if (result === null) throw new HostError('agent_error', t('thought.translateNoAgent'))
-      return { translation: result.translation, agent: result.agent, model: result.model }
+      return {
+        translation: result.translation,
+        agent: result.agent,
+        model: result.model,
+        ...(result.fallbackFrom ? { fallbackFrom: result.fallbackFrom } : {}),
+      }
     } catch (error) {
       if (error instanceof HostError) throw error
-      const agent = activeAgentId ? this.agents.name(activeAgentId) : ''
-      const reason = error instanceof Error ? error.message : String(error)
+      if (error instanceof HiddenLightTargetError) {
+        throw new HostError(
+          'agent_error',
+          formatHiddenLightTargetError(error, THOUGHT_TRANSLATION_ERROR_KEYS, (id) =>
+            this.agents.name(id),
+          ),
+        )
+      }
+      const failedId = error instanceof HiddenLightExecutionError ? error.agentId : activeAgentId
+      const cause = error instanceof HiddenLightExecutionError ? error.cause : error
+      const agent = failedId ? this.agents.name(failedId) : ''
+      const reason = cause instanceof Error ? cause.message : String(cause)
       this.diagnostics.log(
         'warn',
-        `${agent}: could not translate a thinking summary: ${logText(error)}`,
+        `${agent}: could not translate a thinking summary: ${logText(cause)}`,
       )
       throw new HostError('agent_error', t('thought.translateFailed', { agent, reason }))
     }
@@ -7897,12 +7969,12 @@ export class AgentHost {
             `Git service did not stop cleanly: ${(error as Error).message}`,
           )
         }),
+        this.autofix.dispose(),
+        this.computer?.shutdown(),
       ])
-      await this.autofix.dispose()
       await Promise.all([
         this.artifactService.stop(),
         this.htmlPreviews.stop(),
-        this.computer?.shutdown(),
         this.providerLibrary.flush(),
         this.projects.flush(),
         this.projects.dispose(),
@@ -8483,7 +8555,8 @@ export class AgentHost {
         sessions.modelRequestsOverview(sessionId),
       'sessions.modelRequestRaw': ({ sessionId, raw, full }) =>
         sessions.modelRequestRaw(sessionId, raw, full === true),
-      'sessions.search': ({ query }) => sessions.search(query),
+      'sessions.search': ({ query, includeArchived }) =>
+        sessions.search(query, { includeArchived: includeArchived === true }),
       'sessions.find': ({ sessionId, query }) => sessions.find(sessionId, query),
       'sessions.outputs': ({ sessionId }) => sessions.outputs(sessionId),
       'sessions.outlineTitles': ({ sessionId }) => sessions.outlineTitles(sessionId),
@@ -8575,8 +8648,26 @@ export class AgentHost {
         }
         return result
       },
-      'sessions.sideAsk': ({ sessionId, question, quote, agentId, mode, images }) => {
+      'sessions.sideAsk': ({
+        sessionId,
+        question,
+        quote,
+        agentId,
+        model,
+        effort,
+        fast,
+        mode,
+        images,
+      }) => {
         sessions.assertUserWritable(sessionId)
+        const overrides =
+          model !== undefined || effort !== undefined || fast !== undefined
+            ? {
+                ...(model !== undefined ? { model } : {}),
+                ...(effort !== undefined ? { effort } : {}),
+                ...(fast !== undefined ? { fast } : {}),
+              }
+            : undefined
         return sessions.sideAsk(
           sessionId,
           question,
@@ -8584,6 +8675,7 @@ export class AgentHost {
           agentId ?? null,
           mode ?? 'queue',
           images,
+          overrides,
         )
       },
       'sessions.sideUnqueue': ({ sessionId, itemId }) => {
@@ -8995,9 +9087,13 @@ export class AgentHost {
         this.bots.rotateWebhookSecret(botId, webhookId),
       'bots.webhookRemove': ({ botId, webhookId }) => this.bots.removeWebhook(botId, webhookId),
       'bots.workspaceList': ({ botId, path }) => this.bots.listWorkspace(botId, path),
-      'bots.workspaceRead': ({ botId, path }) => this.bots.readWorkspaceFile(botId, path),
+      'bots.workspaceRead': ({ botId, path }, { device }) =>
+        this.bots.readWorkspaceFile(botId, path, device !== null) as Promise<
+          HostResult<'bots.workspaceRead'>
+        >,
       'bots.workspaceClean': ({ botId, path }) => this.bots.cleanWorkspace(botId, path),
-      'bots.workspaceReveal': ({ botId, path }) => this.bots.revealWorkspace(botId, path),
+      'bots.workspaceReveal': ({ botId, path }, { device }) =>
+        this.bots.revealWorkspace(botId, path, { remote: device !== null }),
       'bots.spaceList': ({ botId }) => this.bots.listSpace(botId),
       'bots.spaceAdd': ({ botId, name, bytes }) =>
         this.bots.addToSpace(botId, name, new Uint8Array(bytes)),
@@ -9178,6 +9274,9 @@ export class AgentHost {
         }),
       'tasks.ignorePlanLimits': ({ taskId, stepId, note }) =>
         this.tasks.ignorePlanLimits(taskId, stepId ?? null, note ?? null),
+      'tasks.setAutoPool': ({ taskId, pool }) => this.tasks.setAutoPool(taskId, pool),
+      'tasks.allowSharedReview': ({ taskId, stepId }) =>
+        this.tasks.allowSharedReview(taskId, stepId),
       'tasks.cancel': ({ taskId }) => this.tasks.cancel(taskId),
       'tasks.delete': ({ taskId }) => this.tasks.delete(taskId),
       'tasks.note': ({ taskId, text }) => this.tasks.note(taskId, text),
@@ -9291,6 +9390,15 @@ export class AgentHost {
         this.gitProjectCall(projectPath, (g, p) => g.commitChanges(p, message, paths)),
       'git.discardChanges': ({ projectPath, paths }) =>
         this.gitProjectCall(projectPath, (g, p) => g.discardChanges(p, paths)),
+      'git.stashes': ({ projectPath }) => this.gitProjectCall(projectPath, (g, p) => g.stashes(p)),
+      'git.stashPush': ({ projectPath, message, includeUntracked }) =>
+        this.gitProjectCall(projectPath, (g, p) => g.stashPush(p, { message, includeUntracked })),
+      'git.stashApply': ({ projectPath, ref }) =>
+        this.gitProjectCall(projectPath, (g, p) => g.stashApply(p, ref)),
+      'git.stashPop': ({ projectPath, ref }) =>
+        this.gitProjectCall(projectPath, (g, p) => g.stashPop(p, ref)),
+      'git.stashDrop': ({ projectPath, ref }) =>
+        this.gitProjectCall(projectPath, (g, p) => g.stashDrop(p, ref)),
       'git.pullRequest': ({ url, fresh }) => this.gitCall((g) => g.pullRequest(url, fresh)),
       'git.issue': ({ url, fresh }) => this.gitCall((g) => g.issue(url, fresh)),
       'git.stack': ({ url, fresh }) => this.gitCall((g) => g.stack(url, fresh)),
@@ -9390,7 +9498,9 @@ export class AgentHost {
             })
           : 'folderPath' in source
             ? this.attachments.addFolder(source.folderPath, this.options.platform)
-            : this.attachments.add(source, thumb),
+            : 'filePath' in source
+              ? this.attachments.addFile(source.filePath, this.options.platform, thumb)
+              : this.attachments.add(source, thumb),
       'attachments.read': ({ id }) => this.attachments.read(id),
       'attachments.update': ({ id, thumb, scaled }) => this.attachments.update(id, thumb, scaled),
       'attachments.remove': ({ id }) => this.attachments.remove(id),

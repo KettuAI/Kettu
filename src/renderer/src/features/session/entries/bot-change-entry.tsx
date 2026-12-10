@@ -30,7 +30,7 @@ import { host } from '@renderer/lib/host'
 import { cn } from '@renderer/lib/utils'
 import { agentName } from '@renderer/stores/agents'
 import { useBotsStore } from '@renderer/stores/bots'
-import { useHostsStore } from '@renderer/stores/hosts'
+import { useHostsStore, useResolveHostLabel } from '@renderer/stores/hosts'
 import { openBot, openBotEditor } from '@renderer/stores/view'
 import { useEntry, useEntryAnimation } from '../use-thread'
 import { revealWaiting } from './helpers'
@@ -78,6 +78,7 @@ function BotChangeCard({
   const { answering, error, away, send } = useAnswering(sessionId)
   const { hostId, name: sessionHostName } = useSessionHost(sessionId)
   const selfName = useHostsStore((s) => s.status?.self.name?.trim() || null)
+  const resolveHostName = useResolveHostLabel(hostId)
   const proposerBot = useBotsStore((s) =>
     entry.proposer?.botId ? s.byId[entry.proposer.botId] : undefined,
   )
@@ -117,7 +118,7 @@ function BotChangeCard({
       .filter(Boolean)
       .join(' · ')
   const grantLabel = (grant: BotGrant): string =>
-    `${grantName(grant, homeHostLabel)} · ${levelName(grant, t)}`
+    `${grantName(grant, homeHostLabel, resolveHostName)} · ${levelName(grant, t)}`
   const limitsLabel = (value: BotLimits): string => {
     const parts: string[] = []
     if (value.maxConcurrent !== null) {
@@ -234,7 +235,7 @@ function BotChangeCard({
                 <del>{grantLabel(change.grant)}</del>
               ) : (
                 <>
-                  {grantName(change.grant, homeHostLabel)} ·{' '}
+                  {grantName(change.grant, homeHostLabel, resolveHostName)} ·{' '}
                   {diff(levelName(change.from, t), levelName(change.grant, t))}
                 </>
               )}
@@ -406,10 +407,14 @@ function BotChangeCard({
 
 type T = TFunction<['bots', 'session']>
 
-function grantName(grant: BotGrant, homeHost: string): string {
+function grantName(
+  grant: BotGrant,
+  homeHost: string,
+  resolveHostName: (hostId: string | null | undefined, fallback?: string | null) => string,
+): string {
   if (grant.kind === 'mcp_tool') return `${grant.server} · ${grant.tool}`
   if (grant.kind === 'ssh') return grant.name ?? grant.serverId
-  if (grant.kind === 'computer') return grant.hostName ?? homeHost
+  if (grant.kind === 'computer') return resolveHostName(grant.hostId, grant.hostName ?? homeHost)
   return grant.name ?? botProjectBasename(grant.path, grant.path.includes('\\') ? 'win32' : 'linux')
 }
 

@@ -40,6 +40,8 @@ import { useThreadsStore } from '@renderer/stores/threads'
 import {
   botOfPanel,
   isBoardFloatingNow,
+  isNewSessionPanel,
+  newSessionPanelHost,
   panelBrowserSession,
   panelSession,
   openArtifactTab,
@@ -106,6 +108,7 @@ const NO_ARTIFACTS: BoardArtifact[] = []
 
 const OFF_TEXT = {
   terminal: 'surfaces.list.off.terminal',
+  noProject: 'surfaces.list.off.noProject',
   firstMessage: 'surfaces.list.off.firstMessage',
   webBrowser: 'surfaces.list.off.webBrowser',
   webComputer: 'surfaces.list.off.webComputer',
@@ -134,12 +137,19 @@ export interface SurfaceRow {
 }
 
 /** What the side panel can show here, and what it cannot yet and why. */
-export function useSurfaceRows(panel: string, projectPath: string): SurfaceRow[] {
+export function useSurfaceRows(panel: string, projectPath: string | null): SurfaceRow[] {
   const { t } = useTranslation('shell')
   const sessionId = panelSession(panel)
   const browserSessionId = panelBrowserSession(panel)
+  const hasProject = projectPath !== null
   const terminal = useTerminalAllowed(projectPath)
-  const remote = hostOfPath(projectPath) !== null
+  const hostId =
+    projectPath !== null
+      ? hostOfPath(projectPath)
+      : isNewSessionPanel(panel)
+        ? newSessionPanelHost(panel)
+        : null
+  const remote = hostId !== null
   const summary = useSessionsStore((s) => (sessionId ? s.byId[sessionId] : undefined))
   const session = useSessionView(sessionId ?? '')
   const held = useDevicesStore(
@@ -161,11 +171,11 @@ export function useSurfaceRows(panel: string, projectPath: string): SurfaceRow[]
   // A Bot work session is read-only: users inspect its existing surfaces without creating new ones.
   const botWork = isBotWorkSession(summary)
   const bot = botOfPanel(panel) !== null || summary?.origin === 'bot_main'
-  // Bot 主对话禁用悬浮看板，因此在侧边面板列表里始终允许作为标签打开。
+  // Bot main chats and New session views always dock Board in the side panel.
   const boardFloating = useViewStore((s) => !bot && isBoardFloatingNow(s, panel, phone))
 
   const reasons: Record<SurfaceRowId, OffReason | null> = {
-    terminal: terminal ? null : 'terminal',
+    terminal: !hasProject ? 'noProject' : terminal ? null : 'terminal',
     browser: isWeb ? 'webBrowser' : browserSessionId ? null : 'firstMessage',
     devices: !sessionId
       ? 'firstMessage'
@@ -174,9 +184,9 @@ export function useSurfaceRows(panel: string, projectPath: string): SurfaceRow[]
         : noDevices && !held
           ? 'noDevices'
           : null,
-    files: null,
-    git: null,
-    board: sessionId ? null : 'firstMessage',
+    files: hasProject ? null : 'noProject',
+    git: hasProject ? null : 'noProject',
+    board: sessionId || hasProject ? null : 'noProject',
     swarm: null,
     artifacts: null,
     sideChat: sessionId ? null : 'firstMessage',
@@ -275,9 +285,18 @@ export interface PluginPaneChoice {
  * The panes of the plugins that are on, on the host the panel's session runs on: only the views a
  * plugin marks as panes, never the ones kept to its own page.
  */
-export function usePluginPaneChoices(panel: string, projectPath: string): PluginPaneChoice[] {
+export function usePluginPaneChoices(
+  panel: string,
+  projectPath: string | null,
+): PluginPaneChoice[] {
   const { i18n } = useTranslation()
-  const { plugins } = usePluginSurfaces(hostOfPath(projectPath))
+  const hostId =
+    projectPath !== null
+      ? hostOfPath(projectPath)
+      : isNewSessionPanel(panel)
+        ? newSessionPanelHost(panel)
+        : null
+  const { plugins } = usePluginSurfaces(hostId)
   const docs = useViewStore((s) => s.sideDocs[panel])
   return useMemo(
     () =>
@@ -304,15 +323,18 @@ export function startArtifact(panel: string, id: string): void {
 }
 
 /** Opens the row: a new terminal or page, the devices tab's list, or the kind's one tab. */
-export function startSurface(panel: string, projectPath: string, id: SurfaceRowId): void {
+export function startSurface(panel: string, projectPath: string | null, id: SurfaceRowId): void {
   const sessionId = panelSession(panel)
   const summary = sessionId ? useSessionsStore.getState().byId[sessionId] : undefined
   const botWork = isBotWorkSession(summary)
   const botMain = botOfPanel(panel) !== null || summary?.origin === 'bot_main'
   if (id === 'terminal') {
-    if (botWork) return
+    if (botWork || !projectPath) return
     toggleTerminal(panel, true)
     void createTerminal(projectPath, panel)
+  } else if (id === 'files' || id === 'git') {
+    if (!projectPath) return
+    toggleSidePane(panel, id, true)
   } else if (id === 'browser') {
     const browserSessionId = panelBrowserSession(panel)
     if (!browserSessionId || botWork) return
@@ -322,8 +344,11 @@ export function startSurface(panel: string, projectPath: string, id: SurfaceRowI
       .catch((error: unknown) => console.error('Could not open a tab', error))
   } else if (id === 'sideChat') {
     if (sessionId && !botWork) openSideChat(sessionId)
+  } else if (id === 'devices' || id === 'requests' || id === 'computer' || id === 'swarm') {
+    if (sessionId) toggleSidePane(panel, id, true)
   } else if (id === 'board') {
-    if (botMain) toggleBoard(panel, true, { allowFloating: false })
+    if (!sessionId && !projectPath) return
+    if (botMain || isNewSessionPanel(panel)) toggleBoard(panel, true, { allowFloating: false })
     else toggleBoard(panel, true)
   } else toggleSidePane(panel, id, true)
 }

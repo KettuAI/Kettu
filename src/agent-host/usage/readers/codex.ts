@@ -7,6 +7,9 @@
 import type { Dirent } from 'node:fs'
 import { readdir, stat } from 'node:fs/promises'
 import path from 'node:path'
+import type { Platform } from '@shared/platform'
+import type { AgentId } from '@shared/thread'
+import { getEnv } from '../../find-command'
 import { eachLine, openLog, resumeOffset, tailHash, unchanged } from '../lines'
 import { normalizeModel, type LogReader, type ScanContext, type UsageRow } from '../model'
 
@@ -92,6 +95,7 @@ interface Timeline {
 }
 
 interface Scan {
+  readonly agentId: AgentId
   readonly ctx: ScanContext
   readonly index: ReadonlyMap<string, readonly Rollout[]>
   timeline(file: Rollout): Promise<Timeline>
@@ -134,17 +138,23 @@ interface Deferred {
   fingerprint: string
 }
 
-export function createCodexReader(): LogReader {
+function codexCursorId(agentId: AgentId, fileName: string): string {
+  return agentId === 'codex' ? fileName : `${agentId}:${fileName}`
+}
+
+export function createCodexReader(agentId: AgentId = 'codex'): LogReader {
   // A deferred rollout is read again only once it or the files it waits on change.
   const deferred = new Map<string, Deferred>()
   return {
-    agentId: 'codex',
-    locations: (env, home) => {
-      const root = codexHome(env, home)
-      return [path.join(root, 'sessions'), path.join(root, 'archived_sessions')]
+    agentId,
+    locations: (env, home, platform = process.platform) => {
+      const p = platform === 'win32' ? path.win32 : path.posix
+      const root = codexHome(env, home, platform)
+      return [p.join(root, 'sessions'), p.join(root, 'archived_sessions')]
     },
+    forAgent: (id) => createCodexReader(id),
     async scan(ctx) {
-      const root = codexHome(ctx.env, ctx.home)
+      const root = codexHome(ctx.env, ctx.home, ctx.platform)
       const files = await listRollouts(root, ctx)
       if (!files) return false
       const index = indexRollouts(files)
@@ -152,7 +162,8 @@ export function createCodexReader(): LogReader {
       for (const key of deferred.keys()) if (!listed.has(key)) deferred.delete(key)
 
       const toRead = pickRollouts(files).filter((file) => {
-        const cursor = ctx.cursor(file.name)
+        const rawCursor = ctx.cursor(codexCursorId(agentId, file.name))
+        const cursor = rawCursor && rawCursor.agentId === agentId ? rawCursor : null
         if (unchanged(cursor, file.size, file.mtimeNs) && restoreState(cursor?.state ?? null)) {
           return false
         }
@@ -172,6 +183,7 @@ export function createCodexReader(): LogReader {
 
       const timelines = new Map<string, Promise<Timeline>>()
       const scan: Scan = {
+        agentId,
         ctx,
         index,
         timeline(file) {
@@ -209,9 +221,14 @@ export function createCodexReader(): LogReader {
 
 export const codexReader: LogReader = createCodexReader()
 
-function codexHome(env: ScanContext['env'], home: string): string {
-  const value = env.CODEX_HOME
-  return value && value.trim() ? value : path.join(home, '.codex')
+export function codexHome(
+  env: ScanContext['env'],
+  home: string,
+  platform: Platform = process.platform,
+): string {
+  const p = platform === 'win32' ? path.win32 : path.posix
+  const value = getEnv(env, 'CODEX_HOME', platform)?.trim()
+  return value ? p.resolve(home, value) : p.join(home, '.codex')
 }
 
 // Finding the rollouts
@@ -376,8 +393,10 @@ function uuid(value: string): string | null {
 // Reading one rollout
 
 async function readRollout(file: Rollout, scan: Scan): Promise<void> {
-  const { ctx } = scan
-  const cursor = ctx.cursor(file.name)
+  const { agentId, ctx } = scan
+  const cursorId = codexCursorId(agentId, file.name)
+  const rawCursor = ctx.cursor(cursorId)
+  const cursor = rawCursor && rawCursor.agentId === agentId ? rawCursor : null
   const log = await openLog(file.path)
   let start = await resumeOffset(log.source, cursor)
   let state = start > 0 ? restoreState(cursor?.state ?? null) : null
@@ -414,7 +433,9 @@ async function readRollout(file: Rollout, scan: Scan): Promise<void> {
   // Backfill rows committed in an earlier scan once the rollout reports its first model name.
   if (state.model && state.unmodeled && state.unmodeled.length > 0) {
     for (const item of state.unmodeled) {
-      rows.push(toRow(item.key, { delta: item.delta, model: state.model, at: item.at }, session))
+      rows.push(
+        toRow(item.key, { delta: item.delta, model: state.model, at: item.at }, session, agentId),
+      )
     }
     delete state.unmodeled
   }
@@ -422,22 +443,22 @@ async function readRollout(file: Rollout, scan: Scan): Promise<void> {
   for (const event of tokens) {
     if (event.n !== null && !event.replay) {
       const key = `codex:${file.rolloutId}:${event.n}`
-      rows.push(toRow(key, event, session))
+      rows.push(toRow(key, event, session, agentId))
       if (!event.model) stillUnmodeled.push({ key, delta: event.delta, at: event.at })
     }
   }
   // A replayed record without a response id has a key of this file's own; the parent counts it.
   for (const event of usage) {
     if (!tokens[event.trigger]?.replay) {
-      rows.push(toRow(event.key, event, session))
+      rows.push(toRow(event.key, event, session, agentId))
       if (!event.model) stillUnmodeled.push({ key: event.key, delta: event.delta, at: event.at })
     }
   }
   if (stillUnmodeled.length > 0) state.unmodeled = stillUnmodeled
   else delete state.unmodeled
   ctx.commit(rows, {
-    id: file.name,
-    agentId: 'codex',
+    id: cursorId,
+    agentId,
     size: log.size,
     mtimeNs: log.mtimeNs,
     offset: end,
@@ -450,12 +471,13 @@ function toRow(
   key: string,
   event: { delta: Tokens; model: string; at: number },
   session: { sessionId: string; project: string | null },
+  agentId: AgentId,
 ): UsageRow {
   const { input, cached, cacheWrite, output } = event.delta
   return {
     key,
     source: 'log',
-    agentId: 'codex',
+    agentId,
     ...session,
     model: event.model,
     at: event.at,

@@ -22,6 +22,8 @@ import { safeName } from '@shared/file-name'
 import { matchLocale } from '@shared/locale'
 import type { PortConnectionState } from '@shared/port-rpc'
 import type { Platform } from '@shared/platform'
+import { normalizeDeviceName } from '@shared/remote/device'
+import type { RemoteStatus } from '@shared/remote/status'
 import { parseHostRenamed, type DirectAddress } from '@shared/remote/protocol'
 import {
   parseJoined,
@@ -199,6 +201,13 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
   const emitWebTransfer = (item: RemoteTransferItem): void => {
     for (const listener of webTransferListeners) listener(item)
   }
+  const remoteChangedListeners = new Set<(status: RemoteStatus) => void>()
+  let lastRemoteStatus: RemoteStatus | null = null
+  let remoteRev = 0
+  const emitRemoteStatus = (status: RemoteStatus): void => {
+    lastRemoteStatus = status
+    for (const listener of remoteChangedListeners) listener(status)
+  }
   const admin: AdminCall = <M extends HostAdminMethod>(
     method: M,
     ...params: HostAdminParams<M> extends undefined ? [] : [HostAdminParams<M>]
@@ -299,6 +308,10 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
     window.focus()
     for (const listener of commands) listener(command)
   }
+  adminEvent('remote.changed', ({ status }) => {
+    remoteRev += 1
+    emitRemoteStatus(status)
+  })
   adminEvent('diagnostics.changed', ({ status }) => {
     void syncWebDiagnostics(status)
   })
@@ -468,7 +481,12 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       onChanged: (listener) => adminEvent('sshVault.changed', (event) => listener(event.snapshot)),
     },
     remote: {
-      status: () => admin('remote.status'),
+      status: async () => {
+        const at = remoteRev
+        const status = await admin('remote.status')
+        if (remoteRev === at) lastRemoteStatus = status
+        return status
+      },
       pair: () => admin('remote.pair'),
       closePairing: (codeId) => done(admin('remote.closePairing', { codeId })),
       answerPairing: (codeId, add, name) =>
@@ -500,7 +518,40 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       offer: () => Promise.resolve(null),
       answerOffer: () => unsupported('turn remote access on for the account'),
       onOffer: never,
-      renameDevice: (id, name) => admin('remote.renameDevice', { id, name }),
+      renameDevice: async (id, name) => {
+        const failed = await admin('remote.renameDevice', { id, name })
+        if (failed === null) {
+          const renamed = normalizeDeviceName(name)
+          const at = ++remoteRev
+          if (renamed && lastRemoteStatus) {
+            emitRemoteStatus({
+              ...lastRemoteStatus,
+              devices: lastRemoteStatus.devices.map((device) =>
+                device.id === id ? { ...device, name: renamed } : device,
+              ),
+            })
+          }
+          void admin('remote.status')
+            .then((status) => {
+              if (remoteRev !== at) return
+              if (
+                renamed &&
+                !status.devices.some((device) => device.id === id && device.name === renamed)
+              ) {
+                emitRemoteStatus({
+                  ...status,
+                  devices: status.devices.map((device) =>
+                    device.id === id ? { ...device, name: renamed } : device,
+                  ),
+                })
+                return
+              }
+              emitRemoteStatus(status)
+            })
+            .catch(() => {})
+        }
+        return failed
+      },
       removeDevice: (id) => admin('remote.removeDevice', { id }),
       activity: (id) => admin('remote.activity', { id }),
       reset: () => done(admin('remote.reset')),
@@ -540,7 +591,12 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       closeTunnel: () => unsupported('close local TCP port tunnels from the browser'),
       listTunnels: () => Promise.resolve([]),
       discoverPorts: () => admin('forwards.listPorts').catch(() => []),
-      onChanged: (listener) => adminEvent('remote.changed', (event) => listener(event.status)),
+      onChanged: (listener) => {
+        remoteChangedListeners.add(listener)
+        return () => {
+          remoteChangedListeners.delete(listener)
+        }
+      },
       onUserForwardsChanged: (listener) =>
         adminEvent('forwards.changed', (event) => listener(event.status)),
       onInboxChanged: (listener) => adminEvent('inbox.changed', (event) => listener(event.status)),
@@ -621,6 +677,11 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
         done(admin('settings.setAgentSharedConfig', { agentId, sharedConfig })),
       removeAgent: (agentId, trash) => done(admin('settings.removeAgent', { agentId, trash })),
     },
+    shortcuts: {
+      globalStatus: async () => ({ shortcut: '', state: 'disabled', wayland: false }),
+      retryGlobal: async () => ({ shortcut: '', state: 'disabled', wayland: false }),
+      onGlobalStatusChanged: () => () => {},
+    },
     themes: webThemes({
       admin,
       onHostChanged: (listener) => adminEvent('themes.changed', ({ themes }) => listener(themes)),
@@ -681,6 +742,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
         downloadFile(new Blob([zip], { type: 'application/zip' }), name)
         return true
       },
+      saveBotFile: async () => false,
     },
     // Paired devices can see debug mode and restart normally, but never turn debug mode on.
     debug: {

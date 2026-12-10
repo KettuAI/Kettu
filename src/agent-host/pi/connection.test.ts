@@ -1823,6 +1823,57 @@ describe('extension status and widgets (#1837)', () => {
     expect(seenParent.effects).toEqual([])
     await connection.removeHidden(hidden.sessionId, () => {})
   })
+
+  it('launches hidden suggestion forks with --no-extensions and lowers thinking level without mutating parent', async () => {
+    const setup = await connect({
+      script: (pi, index) => {
+        if (index === 0) {
+          pi.state = { ...pi.state, sessionId: 'pi-parent', thinkingLevel: 'high' }
+          return
+        }
+        pi.state = {
+          ...pi.state,
+          sessionId: `pi-fork-${index}`,
+          thinkingLevel: 'high',
+          sessionFile: path.join(setup.agentDir, 'sessions', 'x', `t_fork_${index}.jsonl`),
+        }
+      },
+    })
+    const { connection, spawned, cwd } = setup
+    const source = await sessionFile(setup, 'pi-parent')
+    const parentSetup = await connection.resumeSession('pi-parent', cwd)
+    expect(parentSetup.config.find((o) => o.id === 'thought_level')?.value).toBe('high')
+    const seenParent = watch()
+    connection.register('pi-parent', seenParent.target)
+
+    // 1. Suggestion fork passes --no-extensions and omits Kettu's extension (-e).
+    const suggestFork = await connection.forkSession('pi-parent', cwd, { hidden: 'suggest' })
+    expect(spawned[1]!.options.args).toContain('--no-extensions')
+    expect(spawned[1]!.options.args).not.toContain('-e')
+    expect(spawned[1]!.options.args).toContain('--fork')
+    expect(spawned[1]!.options.args).toContain(source)
+
+    // Lowering thought_level on the suggestion fork only targets the fork process.
+    const updatedFork = await connection.setConfigOption(
+      suggestFork.sessionId,
+      'thought_level',
+      'low',
+    )
+    expect(updatedFork.find((o) => o.id === 'thought_level')?.value).toBe('low')
+    expect(spawned[1]!.commands).toContainEqual(
+      expect.objectContaining({ type: 'set_thinking_level', level: 'low' }),
+    )
+    expect(spawned[0]!.commands.some((cmd) => cmd.type === 'set_thinking_level')).toBe(false)
+    expect(spawned[0]!.state.thinkingLevel).toBe('high')
+    expect(seenParent.effects).toEqual([])
+    await connection.removeHidden(suggestFork.sessionId, () => {})
+
+    // 2. Ordinary side-chat fork keeps user extensions enabled (no --no-extensions).
+    const sideFork = await connection.forkSession('pi-parent', cwd, { hidden: 'side' })
+    expect(spawned[2]!.options.args).not.toContain('--no-extensions')
+    expect(spawned[2]!.options.args).not.toContain('-e')
+    await connection.removeHidden(sideFork.sessionId, () => {})
+  })
 })
 
 describe('Pi enforced permission gate for Routines and workflow steps', () => {

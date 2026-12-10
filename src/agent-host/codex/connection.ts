@@ -99,7 +99,9 @@ import {
   sandboxPolicyFor,
   SERVICE_TIER_ID,
   serviceTierParam,
+  sideQuestionSettings,
   STANDARD_SERVICE_TIER,
+  suggestionSettings,
   ultrafastTier,
   type ModeId,
   type Settings,
@@ -122,6 +124,7 @@ import {
   type StartupResult,
 } from './mcp-status'
 import type {
+  AskForApproval,
   CollaborationMode,
   ConfigReadResponse,
   ConfigWarningNotification,
@@ -604,6 +607,20 @@ interface ThreadRecord {
   plan: string | null
   /** The items of questions Codex asked without waiting, each asked of the user once. */
   asked: Set<string>
+  /**
+   * Sandbox type active for the currently running turn, or null while idle. Prevents mid-turn
+   * `thread/settings/update` from flipping MCP approval policy to `never` while the running turn
+   * stays locked to a restricted sandbox.
+   */
+  activeTurnSandbox: SandboxPolicy['type'] | null
+  /** Whether a Full access `approvalPolicy: 'never'` sync was deferred until the running turn ends. */
+  deferredModeSync: boolean
+  /**
+   * True when Codex reported `approvalPolicy: 'never'` paired with a non-`dangerFullAccess`
+   * sandbox (for example, enterprise or model auto-review constraints). In that state, Codex
+   * rejects mutating MCP tool calls unless `approvalPolicy` falls back to `'on-request'`.
+   */
+  sandboxConstrained: boolean
 }
 
 function threadRecord(
@@ -634,6 +651,9 @@ function threadRecord(
     watch: null,
     plan: null,
     asked: new Set(),
+    activeTurnSandbox: null,
+    deferredModeSync: false,
+    sandboxConstrained: false,
   }
 }
 
@@ -1205,8 +1225,13 @@ export class CodexConnection implements AgentConnection {
     if (!codexProvider) await this.requireSignIn()
     // A read of the agent's options has nobody waiting on it, so it lists what Codex offers now.
     if (options.hidden === 'options') await this.readModels()
-    const mode = modeOf(DEFAULT_MODE)!
     const hidden = options.hidden !== undefined
+    // Start Full access threads directly in `danger-full-access` so Codex initializes its MCP
+    // runtime and turn environment permissions unrestricted from frame 1 instead of racing a
+    // `workspace-write` startup against a follow-up `thread/settings/update`.
+    const initialMode: ModeId =
+      options.fullAccess === true && !hidden ? 'agent-full-access' : DEFAULT_MODE
+    const mode = modeOf(initialMode)!
     await this.setSkillRoots(options.skillRoots)
     const response = await this.call<ThreadResponse>('thread/start', {
       cwd,
@@ -1233,7 +1258,8 @@ export class CodexConnection implements AgentConnection {
       undefined,
       options.additionalDirectories ?? [],
     )
-    record.settings = { ...record.settings, mode: DEFAULT_MODE }
+    record.settings = { ...record.settings, mode: initialMode }
+    this.reconcileConstrainedSandbox(record, response.approvalPolicy, response.sandbox)
     if (!hidden && this.startupConfigWarnings.size > 0) {
       for (const warning of this.startupConfigWarnings.values()) {
         this.deliver(record.id, { method: 'configWarning', params: warning })
@@ -1251,7 +1277,9 @@ export class CodexConnection implements AgentConnection {
     if (!codexProvider) await this.requireSignIn()
     const seen = this.threads.get(threadId)
     const known = seen?.known ? seen.settings : undefined
-    const mode = known ? modeOf(known.mode) : null
+    const hidden = options.hidden !== undefined
+    const initialFullAccess = !known && options.fullAccess === true && !hidden
+    const mode = known ? modeOf(known.mode) : initialFullAccess ? modeOf('agent-full-access') : null
     await this.setSkillRoots(options.skillRoots)
     const response = await this.resumeThread({
       threadId,
@@ -1278,10 +1306,14 @@ export class CodexConnection implements AgentConnection {
       threadId,
       cwd,
       response,
-      options.hidden !== undefined,
+      hidden,
       known,
       options.additionalDirectories ?? [],
     )
+    if (initialFullAccess) {
+      record.settings = { ...record.settings, mode: 'agent-full-access' }
+    }
+    this.reconcileConstrainedSandbox(record, response.approvalPolicy, response.sandbox)
     record.prompted = true
     return record
   }
@@ -1440,7 +1472,9 @@ export class CodexConnection implements AgentConnection {
     const source = from?.known ? from.settings : undefined
     const lastTurnId = point ? await this.turnOf(sessionId, point) : null
     const hidden = options.hidden !== undefined
-    const mode = modeOf(source?.mode ?? DEFAULT_MODE)!
+    const initialMode: ModeId =
+      source?.mode ?? (options.fullAccess === true && !hidden ? 'agent-full-access' : DEFAULT_MODE)
+    const mode = modeOf(initialMode)!
     await this.setSkillRoots(options.skillRoots)
     const response = await this.call<ThreadResponse>('thread/fork', {
       threadId: sessionId,
@@ -1464,6 +1498,10 @@ export class CodexConnection implements AgentConnection {
       source,
       options.additionalDirectories ?? [],
     )
+    if (!source && initialMode === 'agent-full-access') {
+      record.settings = { ...record.settings, mode: 'agent-full-access' }
+    }
+    this.reconcileConstrainedSandbox(record, response.approvalPolicy, response.sandbox)
     record.prompted = true
     return { sessionId: record.id, config: await this.config(record) }
   }
@@ -1643,6 +1681,28 @@ export class CodexConnection implements AgentConnection {
     const cwd = parent.cwd
     signal.throwIfAborted()
     const source = parent.known ? parent.settings : undefined
+    const wantedModel = typeof ask.model === 'string' && ask.model.trim() !== '' ? ask.model : null
+    const wantedEffort =
+      typeof ask.effort === 'string' && ask.effort.trim() !== '' ? ask.effort : null
+    const hasOverrides =
+      wantedModel !== null || wantedEffort !== null || typeof ask.fast === 'boolean'
+    const models = ask.lightweight || hasOverrides ? await this.listModels() : null
+    signal.throwIfAborted()
+    const forkModel = wantedModel ?? source?.model
+    const targetModel = models && forkModel ? findModel(models, forkModel) : undefined
+    let forkServiceTier: string | undefined
+    if (ask.lightweight) {
+      forkServiceTier =
+        serviceTierParam({ serviceTier: null }, targetModel) ??
+        (!targetModel && source?.serviceTier ? STANDARD_SERVICE_TIER : undefined)
+    } else if (typeof ask.fast === 'boolean') {
+      const desiredTier = ask.fast ? (fastTier(targetModel) ?? 'priority') : null
+      forkServiceTier =
+        serviceTierParam({ serviceTier: desiredTier }, targetModel) ??
+        (!targetModel && ask.fast === false && source?.serviceTier
+          ? STANDARD_SERVICE_TIER
+          : undefined)
+    }
     const options = ask.options ?? {}
     // Without auto-allowed tools every tool call asks, and a thread without a target declines it.
     const servers = (options.mcpServers ?? []).map((server) =>
@@ -1655,13 +1715,23 @@ export class CodexConnection implements AgentConnection {
       cwd,
       approvalPolicy: 'never',
       sandbox: 'read-only',
-      ...(source ? { model: source.model } : {}),
+      ...(forkModel ? { model: forkModel } : {}),
+      ...(forkServiceTier !== undefined ? { serviceTier: forkServiceTier } : {}),
       config: await this.buildSessionConfig(cwd, { ...options, mcpServers: servers }),
       developerInstructions: own ? `${own}\n\n${SIDE_INSTRUCTIONS}` : SIDE_INSTRUCTIONS,
       ephemeral: true,
       excludeTurns: true,
     })
     const record = await this.record(response.thread.id, cwd, response, true, source)
+    if (ask.lightweight) {
+      record.settings = suggestionSettings(record.settings, models ?? (await this.listModels()))
+    } else if (hasOverrides) {
+      record.settings = sideQuestionSettings(record.settings, models ?? (await this.listModels()), {
+        model: wantedModel,
+        effort: wantedEffort,
+        fast: ask.fast ?? null,
+      })
+    }
     record.prompted = true
     const threadId = record.id
     const done: string[] = []
@@ -1881,10 +1951,66 @@ export class CodexConnection implements AgentConnection {
     return this.descendantsOf(rootId).some((childId) => (this.openApprovals.get(childId) ?? 0) > 0)
   }
 
-  /** 将变更后的权限模式推送至 Codex app-server（含其原生子代理线程），兼容不支持该 RPC 的旧版。 */
+  /**
+   * Resolves the wire `approvalPolicy` sent to Codex for `record`. Codex only auto-approves MCP
+   * tool calls under `approvalPolicy: 'never'` when the thread's effective sandbox has full disk
+   * write access; whenever the sandbox is constrained or a running turn is still locked to a
+   * non-`dangerFullAccess` sandbox, fall back to `'on-request'` so Codex routes MCP approvals to
+   * Kettu's Full-access auto-approver instead of failing with
+   * "MCP tool call requires approval, but approval policy is never".
+   */
+  private approvalPolicyFor(
+    record: ThreadRecord,
+    mode: { approvalPolicy: AskForApproval },
+    forSettingsUpdate: boolean,
+  ): AskForApproval {
+    if (mode.approvalPolicy !== 'never') return mode.approvalPolicy
+    if (record.sandboxConstrained) return 'on-request'
+    if (
+      forSettingsUpdate &&
+      record.activeTurnSandbox !== null &&
+      record.activeTurnSandbox !== 'dangerFullAccess'
+    ) {
+      return 'on-request'
+    }
+    return 'never'
+  }
+
+  /**
+   * Tracks whether Codex downgraded the thread's effective sandbox away from `dangerFullAccess`
+   * while leaving `approvalPolicy` on `'never'`, and immediately reconciles the thread to
+   * `'on-request'` so MCP tool calls route through Kettu's Full-access handler instead of failing.
+   */
+  private reconcileConstrainedSandbox(
+    record: ThreadRecord,
+    approvalPolicy: AskForApproval | null | undefined,
+    sandbox: SandboxPolicy | null | undefined,
+  ): void {
+    if (record.hidden) return
+    if (sandbox?.type === 'dangerFullAccess' || sandbox?.type === 'externalSandbox') {
+      record.sandboxConstrained = false
+      return
+    }
+    if (approvalPolicy === 'never' && sandbox) {
+      record.sandboxConstrained = true
+      if (record.settings.mode === 'agent-full-access' && !this.isClosed) {
+        void this.syncModeSettings(record)
+      }
+    }
+  }
+
+  /** Pushes updated permission settings to Codex app-server and any discovered native subagents. */
   private async syncModeSettings(record: ThreadRecord): Promise<void> {
+    const mode = modeOf(record.settings.mode) ?? modeOf(DEFAULT_MODE)!
+    const midTurnRestrictedUpgrade =
+      mode.approvalPolicy === 'never' &&
+      !record.sandboxConstrained &&
+      record.activeTurnSandbox !== null &&
+      record.activeTurnSandbox !== 'dangerFullAccess'
+    record.deferredModeSync = midTurnRestrictedUpgrade
+    const approvalPolicy = this.approvalPolicyFor(record, mode, true)
     try {
-      await this.call('thread/settings/update', this.settingsParams(record))
+      await this.call('thread/settings/update', this.settingsParams(record, true))
     } catch (error) {
       if (this.isClosed) throw error
       this.hooks.log(
@@ -1892,14 +2018,13 @@ export class CodexConnection implements AgentConnection {
         `Could not update Codex thread settings for ${record.id}: ${(error as Error).message}`,
       )
     }
-    const mode = modeOf(record.settings.mode) ?? modeOf(DEFAULT_MODE)!
     for (const childId of this.descendantsOf(record.id)) {
       const child = this.threads.get(childId)
       if (child) child.settings = { ...child.settings, mode: record.settings.mode }
       if (this.isClosed) break
       await this.call('thread/settings/update', {
         threadId: childId,
-        approvalPolicy: mode.approvalPolicy,
+        approvalPolicy,
         approvalsReviewer: mode.approvalsReviewer,
         sandboxPolicy: sandboxPolicyFor(mode, record.additionalDirectories),
       }).catch((error: unknown) => {
@@ -2061,6 +2186,17 @@ export class CodexConnection implements AgentConnection {
           .get(threadId)
           ?.watch?.((p.status as ThreadStatus).type === 'active' ? 'active' : 'inactive')
         break
+      case 'thread/settings/updated': {
+        const settings = (p.threadSettings ?? null) as {
+          approvalPolicy?: AskForApproval | null
+          sandboxPolicy?: SandboxPolicy | null
+        } | null
+        const rec = this.threads.get(threadId)
+        if (rec && settings) {
+          this.reconcileConstrainedSandbox(rec, settings.approvalPolicy, settings.sandboxPolicy)
+        }
+        break
+      }
       case 'thread/closed':
         for (const done of [...(this.closedWaiters.get(threadId) ?? [])]) done()
         break
@@ -2277,6 +2413,13 @@ export class CodexConnection implements AgentConnection {
     const record = this.thread(threadId)
     const running = record.running?.id === turn.id ? record.running : null
     record.running = null
+    record.activeTurnSandbox = null
+    if (record.deferredModeSync) {
+      record.deferredModeSync = false
+      if (!this.isClosed && !record.hidden && record.settings.mode === 'agent-full-access') {
+        void this.syncModeSettings(record)
+      }
+    }
     const usage = running?.usage ?? null
     const tokens = usage ? totals(usage) : null
     if (this.parents.has(threadId)) {
@@ -2507,7 +2650,7 @@ export class CodexConnection implements AgentConnection {
   // Turns.
 
   /** The session's settings as Codex takes them, for a turn or for the thread's next turns. */
-  private settingsParams(record: ThreadRecord): Record<string, unknown> {
+  private settingsParams(record: ThreadRecord, forSettingsUpdate = false): Record<string, unknown> {
     const { settings } = record
     const mode = modeOf(settings.mode) ?? modeOf(DEFAULT_MODE)!
     const collaborationMode: CollaborationMode | null = settings.model
@@ -2524,7 +2667,7 @@ export class CodexConnection implements AgentConnection {
     const serviceTier = serviceTierParam(settings, model)
     return {
       threadId: record.id,
-      approvalPolicy: mode.approvalPolicy,
+      approvalPolicy: this.approvalPolicyFor(record, mode, forSettingsUpdate),
       approvalsReviewer: mode.approvalsReviewer,
       sandboxPolicy: sandboxPolicyFor(mode, record.additionalDirectories),
       summary: 'auto',
@@ -2537,7 +2680,7 @@ export class CodexConnection implements AgentConnection {
   }
 
   private turnParams(record: ThreadRecord, input: UserInput[]): Record<string, unknown> {
-    return { ...this.settingsParams(record), input }
+    return { ...this.settingsParams(record, false), input }
   }
 
   async prompt(
@@ -2554,6 +2697,9 @@ export class CodexConnection implements AgentConnection {
     if (command) return this.runCommand(record, command)
     return this.runTurn(record, async () => {
       await this.listModels()
+      const mode = modeOf(record.settings.mode) ?? modeOf(DEFAULT_MODE)!
+      record.activeTurnSandbox = record.sandboxConstrained ? 'workspaceWrite' : mode.sandbox.type
+      record.deferredModeSync = false
       const response = await this.call<{ turn: Turn }>(
         'turn/start',
         this.turnParams(record, userInputs(prompt, options)),
@@ -2583,12 +2729,16 @@ export class CodexConnection implements AgentConnection {
         if (prompting.cancel) void this.interrupt(record.id, turnId)
       }
     } catch (error) {
-      if (record.prompting === prompting) record.prompting = null
+      if (record.prompting === prompting) {
+        record.prompting = null
+        record.activeTurnSandbox = null
+      }
       throw error
     }
     void this.closed.then(() => {
       if (record.prompting !== prompting) return
       record.prompting = null
+      record.activeTurnSandbox = null
       prompting.reject(new AgentRequestError('closed', 'The agent connection closed'))
     })
     return done

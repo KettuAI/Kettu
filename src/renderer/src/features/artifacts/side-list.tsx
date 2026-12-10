@@ -20,6 +20,7 @@ import {
   attachArtifactToDraft,
   toAttachedArtifact,
 } from '@renderer/features/session/composer/artifact-attachments'
+import { currentComposerTarget } from '@renderer/features/files/mention-lines'
 import { newSessionDraftId } from '@renderer/features/session/composer/drafts'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { formatMonthHeading } from '@renderer/features/settings/archived-model'
@@ -36,6 +37,9 @@ import { isAway, useHostsStore, useOtherHosts } from '@renderer/stores/hosts'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
 import {
+  isNewSessionNoProjectPanel,
+  isNewSessionPanel,
+  newSessionPanelHost,
   newSessionPanelPath,
   openArtifact,
   openArtifactTab,
@@ -80,12 +84,18 @@ export default function ArtifactsListPane({
   projectPath,
 }: {
   panel: string
-  projectPath: string
+  projectPath: string | null
 }) {
   const { t } = useTranslation('artifacts')
   const sessionId = panelSession(panel)
   const summary = useSessionsStore((s) => (sessionId ? s.byId[sessionId] : undefined))
-  const hostId = summary ? hostOfSession(summary) : hostOfPath(projectPath)
+  const hostId = summary
+    ? hostOfSession(summary)
+    : projectPath !== null
+      ? hostOfPath(projectPath)
+      : isNewSessionPanel(panel)
+        ? newSessionPanelHost(panel)
+        : null
   const project = summary?.projectPath ?? newSessionPanelPath(panel) ?? projectPath
   const list = useArtifactsStore((s) => s.list)
   const awayLists = useArtifactsStore((s) => s.awayLists)
@@ -93,7 +103,9 @@ export default function ArtifactsListPane({
   const hostName = useHostName()
   const shownDoc = useViewStore((s) => s.sideDoc[panel])
   const pick = useArtifactPickStore((s) => (s.pick?.panel === panel ? s.pick : null))
-  const [scope, setScope] = useState<ListScope>(sessionId ? 'session' : 'project')
+  const [scope, setScope] = useState<ListScope>(
+    sessionId ? 'session' : project ? 'project' : 'computer',
+  )
   const [query, setQuery] = useState('')
   const [picked, setPicked] = useState<ReadonlySet<string>>(() => new Set())
   const [dragging, setDragging] = useState<string | null>(null)
@@ -179,7 +191,13 @@ export default function ArtifactsListPane({
           }))
 
   const draft =
-    sessionId ?? newSessionDraftId({ projectPath: newSessionPanelPath(panel) ?? projectPath })
+    currentComposerTarget(panel)?.draft ??
+    sessionId ??
+    newSessionDraftId({
+      projectPath: newSessionPanelPath(panel) ?? projectPath,
+      noProject: isNewSessionNoProjectPanel(panel),
+      hostId,
+    })
   const reference = (artifact: ArtifactSummary): void => {
     attachArtifactToDraft(draft, toAttachedArtifact(artifact))
   }
@@ -297,8 +315,28 @@ export default function ArtifactsListPane({
         ) : inScope.length === 0 ? (
           <div className="k-al-empty">
             <Glyph icon={StackStarIcon} size={22} />
-            <b>{t(`sideList.empty.${scope}.title`)}</b>
-            <span>{t(`sideList.empty.${scope}.body`)}</span>
+            <b>
+              {t(
+                `sideList.empty.${
+                  scope === 'session' && !sessionId
+                    ? 'noSession'
+                    : scope === 'project' && !project
+                      ? 'noProject'
+                      : scope
+                }.title`,
+              )}
+            </b>
+            <span>
+              {t(
+                `sideList.empty.${
+                  scope === 'session' && !sessionId
+                    ? 'noSession'
+                    : scope === 'project' && !project
+                      ? 'noProject'
+                      : scope
+                }.body`,
+              )}
+            </span>
             {scope === 'session' && projectCount > 0 && (
               <button type="button" className="k-al-empty__go" onClick={() => setScope('project')}>
                 {t('sideList.showProject', { count: projectCount })}

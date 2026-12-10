@@ -31,7 +31,9 @@ import {
   focusPaneAt,
   openSession,
   openSettings,
+  openSplitSessionIds,
   openTask,
+  hasPanelProject,
   panelOf,
   sessionsShown,
   shownPanel,
@@ -226,14 +228,14 @@ export function useKeyboardShortcuts(): void {
             'data-side-panel',
           ) || null
         if (sessionsShown(view.main)) {
-          return (
+          const panel =
             sidePanelKey ??
             panelOf(
               focusedPane(view.layout).view,
               view.projectPath,
               useProjectsStore.getState().projects,
             )
-          )
+          return hasPanelProject(panel) ? panel : null
         }
         return view.main.kind === 'bot' ? shownPanel(view) : null
       }
@@ -761,7 +763,7 @@ export function activeFilesPanel(
   } else if (sessionsShown(view.main)) {
     panel = shownPanel(view, projects)
   }
-  if (!panel) return null
+  if (!panel || !hasPanelProject(panel)) return null
   const pane = view.sidePane[panel]
   return pane === 'files' || pane === 'file' ? panel : null
 }
@@ -809,7 +811,12 @@ function stepSession(delta: -1 | 1): void {
   const tasks = useTasksStore.getState().summaries
   const projectsState = useProjectsStore.getState()
   const order = visibleOrder(
-    { ...view, hosts: sidebarHosts(), away: awayHosts() },
+    {
+      ...view,
+      openSessionIds: openSplitSessionIds(view),
+      hosts: sidebarHosts(),
+      away: awayHosts(),
+    },
     byId,
     projectsState.projects,
     tasks,

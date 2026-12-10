@@ -2,7 +2,18 @@
 // 单趟原子反向补丁、@pierre/diffs 兼容 unified patch 生成与旧端降级展开。
 // 零外部依赖，供 agent-host、renderer 与协议层共用。
 
-import type { DiffContent, DiffHunk } from './thread'
+import type {
+  DiffContent,
+  DiffHunk,
+  DigestedThreadEntry,
+  EntryChanges,
+  Patch,
+  PatchBatch,
+  ThreadEntry,
+  ToolContent,
+  ToolContentDigest,
+  ToolEntry,
+} from './thread'
 
 /** 触发结构化归一化的默认 `oldText.length + newText.length` 字符阈值（16 KiB）。 */
 export const COMPACT_DIFF_THRESHOLD = 16 * 1024
@@ -774,6 +785,19 @@ export function diffHunkStats(diff: DiffContent): DiffHunkStats | null {
   return { additions, deletions }
 }
 
+/** Whether a diff item carries any structured-diff extension fields beyond plain oldText/newText. */
+export function hasStructuredDiffFields(diff: DiffContent): boolean {
+  return (
+    diff.oldStart !== undefined ||
+    diff.newStart !== undefined ||
+    diff.atStart !== undefined ||
+    diff.atEnd !== undefined ||
+    diff.hunks !== undefined ||
+    diff.oldLineCount !== undefined ||
+    diff.newLineCount !== undefined
+  )
+}
+
 /**
  * 将结构化 Diff 降级展开为旧端原生可读的纯 `{ type: 'diff', path, oldText, newText }` 列表：
  * - 多 Hunk（`diff.hunks?.length`）展开为多个纯 diff 项（剥离全部新扩展字段）；
@@ -790,16 +814,7 @@ export function expandDiffForLegacy(diff: DiffContent): DiffContent[] {
     }))
   }
 
-  const hasExtendedFields =
-    diff.oldStart !== undefined ||
-    diff.newStart !== undefined ||
-    diff.atStart !== undefined ||
-    diff.atEnd !== undefined ||
-    diff.hunks !== undefined ||
-    diff.oldLineCount !== undefined ||
-    diff.newLineCount !== undefined
-
-  if (!hasExtendedFields) return [diff]
+  if (!hasStructuredDiffFields(diff)) return [diff]
 
   return [
     {
@@ -809,4 +824,84 @@ export function expandDiffForLegacy(diff: DiffContent): DiffContent[] {
       newText: diff.newText,
     },
   ]
+}
+
+/**
+ * Expands structured diffs in a tool content array into plain `{ type: 'diff', path, oldText,
+ * newText }` items for legacy clients, returning the original array reference when unchanged.
+ */
+export function expandToolContentForLegacy<T extends ToolContent | ToolContentDigest>(
+  content: readonly T[],
+): T[] {
+  let out: T[] | null = null
+  for (let i = 0; i < content.length; i++) {
+    const item = content[i]!
+    if (
+      typeof item === 'object' &&
+      item !== null &&
+      item.type === 'diff' &&
+      hasStructuredDiffFields(item)
+    ) {
+      if (out === null) out = content.slice(0, i)
+      out.push(...(expandDiffForLegacy(item) as T[]))
+    } else if (out !== null) {
+      out.push(item)
+    }
+  }
+  return out ?? (content as T[])
+}
+
+/** Downgrades structured diffs on a single thread entry for legacy clients without mutating input. */
+export function downgradeEntryDiffs<T extends ThreadEntry | DigestedThreadEntry>(entry: T): T {
+  if (entry.kind !== 'tool' || entry.content.length === 0) return entry
+  const nextContent = expandToolContentForLegacy(entry.content)
+  if (nextContent === entry.content) return entry
+  return { ...entry, content: nextContent }
+}
+
+/** Downgrades structured diffs across an entry list, returning the original array when unchanged. */
+export function downgradeEntriesDiffs<T extends ThreadEntry | DigestedThreadEntry>(
+  entries: readonly T[],
+): T[] {
+  let out: T[] | null = null
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i]!
+    const next = downgradeEntryDiffs(entry)
+    if (next !== entry) {
+      out ??= [...entries]
+      out[i] = next
+    }
+  }
+  return out ?? (entries as T[])
+}
+
+/** Downgrades structured diffs inside a `session.patches` batch for legacy clients. */
+export function downgradePatchBatchDiffs(batch: PatchBatch): PatchBatch {
+  let patches: Patch[] | null = null
+  for (let i = 0; i < batch.patches.length; i++) {
+    const patch = batch.patches[i]!
+    let nextPatch: Patch = patch
+    if (patch.op === 'entry.add' && patch.entry.kind === 'tool') {
+      const nextEntry = downgradeEntryDiffs(patch.entry)
+      if (nextEntry !== patch.entry) {
+        nextPatch = { op: 'entry.add', entry: nextEntry }
+      }
+    } else if (patch.op === 'entry.update') {
+      const changes = patch.changes as Partial<ToolEntry>
+      if (Array.isArray(changes.content) && changes.content.length > 0) {
+        const nextContent = expandToolContentForLegacy(changes.content)
+        if (nextContent !== changes.content) {
+          nextPatch = {
+            ...patch,
+            changes: { ...patch.changes, content: nextContent } as EntryChanges,
+          }
+        }
+      }
+    }
+    if (nextPatch !== patch) {
+      patches ??= [...batch.patches]
+      patches[i] = nextPatch
+    }
+  }
+  return patches === null ? batch : { ...batch, patches }
 }

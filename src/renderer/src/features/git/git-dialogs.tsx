@@ -1,5 +1,14 @@
-import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useState,
+  type FormEvent,
+  type ReactNode,
+} from 'react'
+import {
+  ArchiveArrowDownIcon,
   GlobalIcon,
   SquareLock02Icon,
   Tag01Icon,
@@ -10,6 +19,7 @@ import { Trans, useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import {
   isRepositoryName,
+  MAX_STASH_MESSAGE_LENGTH,
   type GitRemote,
   type GitStatus,
   type PushTag,
@@ -27,6 +37,7 @@ import {
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
 import { Button } from '@renderer/components/ui/button'
+import { Checkbox } from '@renderer/components/ui/checkbox'
 import {
   Dialog,
   DialogClose,
@@ -53,14 +64,23 @@ import {
   SelectValue,
 } from '@renderer/components/ui/select'
 import { Spinner } from '@renderer/components/ui/spinner'
+import { toast } from '@renderer/components/ui/toast'
 import { errorMessage, host } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { cn } from '@renderer/lib/utils'
-import { closeGitDialog, gitToolsOf, useGitStore, type GitDialog } from '@renderer/stores/git'
+import {
+  closeGitDialog,
+  gitToolsOf,
+  openGitDialog,
+  runGitOperation,
+  useGitStore,
+  type GitDialog,
+  type GitOperationRequest,
+} from '@renderer/stores/git'
 import { CopyButton } from './copy-button'
 import { dialogReturn } from './dialog-focus'
 import { runStep } from './steps'
-import { failureOf, lastLine, pushTargetOf } from './sync'
+import { failureOf, lastLine, parseConflictFiles, pushTargetOf } from './sync'
 import { isBranchName } from './switcher-model'
 import { Glyph } from '@renderer/features/shell/glyph'
 
@@ -98,6 +118,19 @@ function GitDialogs({ status, returnFocus }: { status: GitStatus; returnFocus: R
         onClose={close}
       />
       <DiscardDialog status={status} dialog={dialog} returnFocus={returnFocus} onClose={close} />
+      <DropStashDialog status={status} dialog={dialog} returnFocus={returnFocus} onClose={close} />
+      <Dialog open={shown('dirtyConflict')} onOpenChange={onOpenChange}>
+        <DialogContent finalFocus={returnFocus} showCloseButton={false} className={SHEET_112}>
+          {dialog?.kind === 'dirtyConflict' && (
+            <DirtyConflictForm
+              status={status}
+              operation={dialog.operation}
+              log={dialog.log}
+              onClose={close}
+            />
+          )}
+        </DialogContent>
+      </Dialog>
       <Dialog open={shown('publishRepo')} onOpenChange={onOpenChange}>
         <DialogContent finalFocus={returnFocus} showCloseButton={false}>
           {dialog?.kind === 'publishRepo' && <PublishRepoForm status={status} onClose={close} />}
@@ -328,6 +361,233 @@ function DiscardDialog({
   )
 }
 
+function DropStashDialog({
+  status,
+  dialog,
+  returnFocus,
+  onClose,
+}: {
+  status: GitStatus
+  dialog: GitDialog | null
+  returnFocus: ReturnFocus
+  onClose: () => void
+}) {
+  const { t } = useTranslation(['git', 'common'])
+  const drop = dialog?.kind === 'dropStash' ? dialog : null
+  const entry = drop?.entry ?? null
+  return (
+    <AlertDialog open={!!drop} onOpenChange={(open) => !open && onClose()}>
+      <AlertDialogContent finalFocus={returnFocus} className="sm:max-w-sm">
+        <AlertDialogHeader>
+          <AlertDialogTitle>
+            {t('dialog.dropStash.title', { ref: entry?.ref ?? '' })}
+          </AlertDialogTitle>
+          <AlertDialogDescription>
+            {entry?.message
+              ? t('dialog.dropStash.descriptionWithMessage', { message: entry.message })
+              : t('dialog.dropStash.description')}
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
+          <AlertDialogAction
+            variant="destructive"
+            onClick={() => {
+              if (!entry) return
+              onClose()
+              void runStep(status.projectPath, { kind: 'stashDrop', ref: entry.ref })
+            }}
+          >
+            {t('dialog.dropStash.action')}
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  )
+}
+
+const CONFLICT_FILES_SHOWN = 6
+
+function DirtyConflictForm({
+  status,
+  operation,
+  log,
+  onClose,
+}: {
+  status: GitStatus
+  operation: Extract<GitOperationRequest, { kind: 'switch' | 'pull' }>
+  log: string
+  onClose: () => void
+}) {
+  const { t } = useTranslation(['git', 'common'])
+  const { projectPath, changes } = status
+  const messageId = useId()
+  const untrackedId = useId()
+  const mentionsUntracked = /untracked/i.test(log)
+  const [message, setMessage] = useState('')
+  const [includeUntracked, setIncludeUntracked] = useState(
+    () => mentionsUntracked || (changes.staged + changes.unstaged === 0 && changes.untracked > 0),
+  )
+  const [busy, setBusy] = useState<'stashing' | 'continuing' | null>(null)
+  const [stashedOnce, setStashedOnce] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  const conflictFiles = useMemo(() => parseConflictFiles(log), [log])
+  const shownFiles = conflictFiles.slice(0, CONFLICT_FILES_SHOWN)
+  const extraFiles = conflictFiles.length - shownFiles.length
+  const showUntrackedOption = changes.untracked > 0 || mentionsUntracked || includeUntracked
+
+  const hasRemainingChanges =
+    changes.staged + changes.unstaged > 0 || (includeUntracked && changes.untracked > 0)
+
+  const submit = async (event: FormEvent): Promise<void> => {
+    event.preventDefault()
+    if (busy !== null) return
+    setError(null)
+
+    const shouldStash = !stashedOnce || hasRemainingChanges
+    if (shouldStash) {
+      setBusy('stashing')
+      const trimmed = message.trim()
+      const stashed = await runGitOperation(projectPath, {
+        kind: 'stashPush',
+        ...(trimmed !== '' ? { message: trimmed } : {}),
+        ...(includeUntracked ? { includeUntracked: true } : {}),
+      })
+      if (!stashed) {
+        setBusy(null)
+        setError(useGitStore.getState().failed[projectPath]?.log ?? '')
+        return
+      }
+      setStashedOnce(true)
+    }
+
+    setBusy('continuing')
+    const continued = await runGitOperation(projectPath, operation)
+    setBusy(null)
+    if (continued) {
+      onClose()
+      const title =
+        operation.kind === 'pull'
+          ? t('result.stashedAndPulled')
+          : operation.create
+            ? t('result.stashedAndCreated', { branch: operation.branch })
+            : t('result.stashedAndSwitched', { branch: operation.branch })
+      toast(title, undefined, { tone: 'success' })
+      return
+    }
+    const nextLog = useGitStore.getState().failed[projectPath]?.log ?? ''
+    if (!includeUntracked && /untracked/i.test(nextLog)) {
+      setIncludeUntracked(true)
+    }
+    setError(nextLog)
+  }
+
+  const title =
+    operation.kind === 'switch'
+      ? t('dialog.dirtyConflict.switchTitle', { branch: operation.branch })
+      : t('dialog.dirtyConflict.pullTitle')
+
+  const actionLabel =
+    busy === 'stashing'
+      ? t('dialog.dirtyConflict.stashing')
+      : busy === 'continuing'
+        ? t('dialog.dirtyConflict.continuing')
+        : t('dialog.dirtyConflict.stashAndContinue')
+
+  return (
+    <form className="contents" onSubmit={(event) => void submit(event)}>
+      <Head>{title}</Head>
+      <Body>
+        <p className="text-control leading-normal text-secondary">
+          {t('dialog.dirtyConflict.description')}
+        </p>
+        {shownFiles.length > 0 && (
+          <div className="mt-3 rounded-lg border border-subtle bg-subtle px-3 py-2">
+            <ul className="flex flex-col gap-0.5 font-mono text-code-sm text-secondary">
+              {shownFiles.map((file) => (
+                <li key={file} className="truncate" title={file}>
+                  {file}
+                </li>
+              ))}
+            </ul>
+            {extraFiles > 0 && (
+              <p className="mt-1 text-caption text-tertiary">
+                {t('timeline.more', { count: extraFiles })}
+              </p>
+            )}
+          </div>
+        )}
+        <Label htmlFor={messageId}>{t('dialog.dirtyConflict.messageLabel')}</Label>
+        <Input
+          id={messageId}
+          value={message}
+          maxLength={MAX_STASH_MESSAGE_LENGTH}
+          placeholder={t('dialog.dirtyConflict.messagePlaceholder')}
+          disabled={busy !== null}
+          className="h-8.5 text-control"
+          onChange={(event) => setMessage(event.target.value)}
+          onKeyDown={(event) => {
+            if ((event.nativeEvent.isComposing || event.keyCode === 229) && event.key === 'Enter') {
+              event.preventDefault()
+            }
+          }}
+        />
+        {showUntrackedOption && (
+          <label
+            htmlFor={untrackedId}
+            className="mt-3 flex cursor-pointer items-center gap-2 text-control text-secondary select-none"
+          >
+            <Checkbox
+              id={untrackedId}
+              checked={includeUntracked}
+              disabled={busy !== null}
+              onCheckedChange={(checked) => setIncludeUntracked(checked === true)}
+            />
+            <span>
+              {changes.untracked > 0
+                ? t('pane.stash.includeUntrackedCount', { count: changes.untracked })
+                : t('pane.stash.includeUntracked')}
+            </span>
+          </label>
+        )}
+        {stashedOnce && error !== null && (
+          <p className="mt-2.5 text-small leading-normal text-secondary">
+            {t('dialog.dirtyConflict.alreadyStashed')}
+          </p>
+        )}
+        {error !== null && <FailureText log={error} />}
+      </Body>
+      <Foot
+        note={
+          <Button
+            type="button"
+            variant="quiet"
+            size="xs"
+            disabled={busy !== null}
+            onClick={() => openGitDialog(projectPath, { kind: 'log' })}
+            className="px-1.5 text-tertiary hover:text-primary"
+          >
+            {t('failure.showLog')}
+          </Button>
+        }
+      >
+        <DialogClose render={<Button variant="outline" size="compact" disabled={busy !== null} />}>
+          {t('common:actions.cancel')}
+        </DialogClose>
+        <Button type="submit" size="compact" disabled={busy !== null} data-stash-and-continue="">
+          {busy !== null ? (
+            <Spinner data-icon="inline-start" />
+          ) : (
+            <Glyph icon={ArchiveArrowDownIcon} data-icon="inline-start" />
+          )}
+          {actionLabel}
+        </Button>
+      </Foot>
+    </form>
+  )
+}
+
 /** The repository's remotes, loaded while a dialog that picks one shows. */
 function useRemotes(projectPath: string): { remotes: GitRemote[] | null; error: string | null } {
   const [state, setState] = useState<{ remotes: GitRemote[] | null; error: string | null }>({
@@ -347,9 +607,11 @@ function useRemotes(projectPath: string): { remotes: GitRemote[] | null; error: 
   return state
 }
 
-/** "github.com/owner/repo" for a GitHub remote, else its URL. */
+/** Compact host/path for a GitHub or GitLab remote, else its URL. */
 function remoteWhere(remote: GitRemote): string {
-  return remote.github ? `github.com/${remote.github.owner}/${remote.github.repo}` : remote.url
+  if (remote.github) return `github.com/${remote.github.owner}/${remote.github.repo}`
+  if (remote.gitlab) return `${remote.gitlab.host}/${remote.gitlab.projectPath}`
+  return remote.url
 }
 
 /** Unpushed local tags for `branch` missing from `remote`, fetched on demand for publish. */
@@ -762,6 +1024,10 @@ const LOG_TITLE = {
   switch: 'failure.operation.switch',
   commit: 'failure.operation.commit',
   discard: 'failure.operation.discard',
+  stashPush: 'failure.operation.stash',
+  stashApply: 'failure.operation.stashApply',
+  stashPop: 'failure.operation.stashPop',
+  stashDrop: 'failure.operation.stashDrop',
 } as const
 
 /** The failed operation's whole output, as git wrote it, with Copy. */

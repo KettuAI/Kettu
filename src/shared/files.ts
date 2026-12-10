@@ -83,10 +83,51 @@ export const FILE_SEARCH_LIMIT = 500
 export const FILE_MATCH_CHARS = 300
 
 const HTML_EXTENSION = /\.html?$/i
+const MARKDOWN_EXTENSION = /\.(md|markdown|mdx)$/i
 
 /** Whether `path` names an HTML file by extension (`.html` or `.htm`). */
 export function isHtmlPath(path: string): boolean {
   return HTML_EXTENSION.test(path)
+}
+
+/** Whether `path` names a Markdown file by extension (`.md`, `.markdown`, or `.mdx`). */
+export function isMarkdownPath(path: string): boolean {
+  return MARKDOWN_EXTENSION.test(path)
+}
+
+/** Whether a file opens in rendered Markdown preview rather than the code/source editor. */
+export function isMarkdownRendered(
+  path: string,
+  markdownSource: boolean,
+  line: number | null,
+): boolean {
+  return isMarkdownPath(path) && !markdownSource && line === null
+}
+
+export type FilePreviewSelection = readonly [number, number] | 'text' | null
+
+export interface FilePreviewHeaderNoteState {
+  mounted: boolean
+  unavailable: boolean
+}
+
+/**
+ * Mount and availability state for the file preview header's "Add note" button.
+ * Omitted in rendered Markdown preview (where the selection popover handles notes) and for agent
+ * or non-text files; stays stably mounted in code/source mode and becomes unavailable while no
+ * line selection is active so header controls never shift when selection changes.
+ */
+export function filePreviewHeaderNoteState(options: {
+  rendered: boolean
+  isAgentFile: boolean
+  contentKind: FileContent['kind'] | null | undefined
+  selected: FilePreviewSelection
+}): FilePreviewHeaderNoteState {
+  const mounted = !options.rendered && !options.isAgentFile && options.contentKind === 'text'
+  return {
+    mounted,
+    unavailable: !mounted || options.selected === null || options.selected === 'text',
+  }
 }
 
 /** Read and write byte limit for `path`: 10 MB for HTML files, 1 MB for other text files. */

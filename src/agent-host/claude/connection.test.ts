@@ -366,6 +366,18 @@ describe('the Claude Agent SDK driver', () => {
     ])
   })
 
+  it('starts directly in bypassPermissions when fullAccess is requested on a visible session', async () => {
+    const { sdk, connection } = await setup()
+    const expected = process.getuid?.() === 0 ? 'default' : 'bypassPermissions'
+    const visible = await connection.newSession('/repo', { fullAccess: true })
+    expect(sdk.last.options.permissionMode).toBe(expected)
+    expect(visible.config.find((o) => o.id === 'mode')?.value).toBe(expected)
+
+    // Hidden probe sessions must never launch in bypassPermissions even if fullAccess is passed.
+    await connection.newSession('/repo', { fullAccess: true, hidden: 'sample' })
+    expect(sdk.last.options.permissionMode).toBe('default')
+  })
+
   it('starts Claude Code from the CLI the host finds again once the first one is gone', async () => {
     const asked: string[] = []
     const { sdk, connection, spawned } = await setup(
@@ -4358,6 +4370,53 @@ describe('sessions', () => {
     })
   })
 
+  it('applies model, effort and fast overrides in answerQuestion before sending the prompt', async () => {
+    const s = await setup()
+    s.sdk.init.models = [
+      {
+        value: 'default',
+        displayName: 'Default',
+        description: 'Opus 4.7',
+        resolvedModel: 'claude-opus-4-7',
+        supportsEffort: true,
+        supportedEffortLevels: ['low', 'medium', 'high', 'max'],
+        supportsFastMode: true,
+      },
+      {
+        value: 'sonnet',
+        displayName: 'Sonnet 4.6',
+        description: 'Sonnet',
+        resolvedModel: 'claude-sonnet-4-6',
+        supportsEffort: true,
+        supportedEffortLevels: ['low', 'medium', 'high'],
+        supportsFastMode: true,
+      },
+    ]
+    s.sdk.script = (query) => {
+      query.running()
+      query.emit(assistant(query, 'msg_1', [{ type: 'text', text: 'Overridden.' }]))
+      query.finish()
+    }
+    const answer = await s.connection.answerQuestion!(
+      '/repo',
+      [{ type: 'text', text: 'Hi' }],
+      () => {},
+      new AbortController().signal,
+      { model: 'sonnet', effort: 'low', fast: true },
+    )
+    expect(answer).toBe('Overridden.')
+    const query = s.sdk.last
+    expect(query.calls).toContainEqual({ method: 'setModel', args: ['sonnet'] })
+    expect(query.calls).toContainEqual({
+      method: 'applyFlagSettings',
+      args: [{ effortLevel: 'low', ultracode: false }],
+    })
+    expect(query.calls).toContainEqual({
+      method: 'applyFlagSettings',
+      args: [{ fastMode: true, ultracode: false }],
+    })
+  })
+
   it('reads the SDK history with the agent configuration folder', async () => {
     const s = await setup({ CLAUDE_CONFIG_DIR: '/home/ada/.claude-work' })
     const before = process.env.CLAUDE_CONFIG_DIR
@@ -5510,6 +5569,34 @@ describe('background tasks', () => {
         new AbortController().signal,
       ),
     ).rejects.toBeInstanceOf(SideQuestionUnsupported)
+
+    // Matching overrides stay on askSideQuestion, while differing overrides trigger fallback.
+    s.sdk.sideAnswer = { response: 'Matched.', synthetic: false }
+    await expect(
+      s.connection.sideQuestion!(
+        sessionId,
+        { question: 'Different model', history: [], model: 'haiku' },
+        events,
+        new AbortController().signal,
+      ),
+    ).rejects.toBeInstanceOf(SideQuestionUnsupported)
+    await expect(
+      s.connection.sideQuestion!(
+        sessionId,
+        { question: 'Different effort', history: [], effort: 'low' },
+        events,
+        new AbortController().signal,
+      ),
+    ).rejects.toBeInstanceOf(SideQuestionUnsupported)
+    await expect(
+      s.connection.sideQuestion!(
+        sessionId,
+        { question: 'Different fast', history: [], fast: true },
+        events,
+        new AbortController().signal,
+      ),
+    ).rejects.toBeInstanceOf(SideQuestionUnsupported)
+
     query.finish()
     await turn
   })

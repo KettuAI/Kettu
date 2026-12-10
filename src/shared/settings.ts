@@ -45,6 +45,13 @@ import {
   type WorkingStepLimit,
   type WorkflowDefaultStepAgent,
 } from './workflow'
+import {
+  DEFAULT_NEW_SESSION_WORKSPACE,
+  isNewSessionWorkspace,
+  NEW_SESSION_WORKSPACES,
+  normalizeNewSessionWorkspace,
+  type NewSessionWorkspace,
+} from './worktree-workspace'
 
 export {
   DEFAULT_TOOLBAR_HIDDEN,
@@ -76,6 +83,13 @@ export {
   type TrayIconStyle,
 }
 export { DEFAULT_WORKFLOW_STEP_AGENT, type WorkflowDefaultStepAgent }
+export {
+  DEFAULT_NEW_SESSION_WORKSPACE,
+  isNewSessionWorkspace,
+  NEW_SESSION_WORKSPACES,
+  normalizeNewSessionWorkspace,
+  type NewSessionWorkspace,
+}
 export {
   cjkFontKey,
   isFontFamilyName,
@@ -221,9 +235,12 @@ export interface SettingsFile {
   }
   thread: {
     outlineSummaries: boolean // a small model titles the outline's messages
+    promptCacheExpiryNotice: boolean // warn above the composer when starting a message on an expired prompt cache
     promptCacheDropNotice: boolean // warn after a turn when measured prompt cache hits drop sharply
     guidedQuestions: boolean // single-select advances questions and multi-question cards open a review step
     autoHideFloatingBoard: boolean // temporarily collapse the floating board rail while the right side panel is open
+    restorePromptOnCancel: boolean // restore the last sent prompt into the composer when stopping a turn
+    restoreAttachmentsOnCancel: boolean // also restore the last sent attachments when restoring on cancel
     autoExpandTools: AutoExpandTools // which tool steps and runs open by default
     autoExpandDepth: AutoExpandDepth // how far auto-expanded steps open
     thoughtExpand: ThoughtExpandMode // whether thinking blocks start collapsed or expanded
@@ -257,6 +274,7 @@ export interface SettingsFile {
     zoom: ZoomLevel // Chromium's page zoom of the whole window
     alwaysOnTop: boolean // 主窗口是否始终置顶于其他应用窗口之上
     sidebarHover: boolean // pointing at the toggle of a collapsed sidebar shows it over the page
+    sidebarAutoFollow: boolean // reveal and scroll to the active session in the sidebar on navigation
     closeSidePanelWithLastTab: boolean // closing the last tab in the side panel collapses it instead of showing the panel list
     sidebarOrder: SidebarPage[] // every page once, as the sidebar lists them; replaced whole
     sidebarHidden: SidebarPage[] // pages the sidebar leaves out; replaced whole
@@ -303,6 +321,8 @@ export interface SettingsFile {
   addedAgents: AddedAgent[] // in the order they were added
   disabledAgents: AgentId[] // turned off: never started, kept with everything they have
   proxy: ProxySettings
+  // Per-agent proxy overrides; absent or 'follow' inherits the global proxy setting.
+  agentProxies: Partial<Record<AgentId, AgentProxySettings>>
   terminal: {
     shellPath?: string // picked in a native dialog; the platform default when absent
     fontSize: 12 | 13 | 14
@@ -310,8 +330,14 @@ export interface SettingsFile {
     ctrlCopyPaste: boolean // Windows and Linux: Ctrl+C copies a selection and Ctrl+V pastes
   }
   // worktreeRoot: where sessions' worktrees go; null puts them beside each project.
+  // newSessionWorkspace: default workspace policy for new project sessions.
   // autoFixMaxFailures: default consecutive AutoFix failure threshold before circuit-breaking.
-  git: { backgroundFetch: boolean; worktreeRoot: string | null; autoFixMaxFailures: number }
+  git: {
+    backgroundFetch: boolean
+    worktreeRoot: string | null
+    newSessionWorkspace: NewSessionWorkspace
+    autoFixMaxFailures: number
+  }
   // Kettu 内置 MCP 的主机全局开关：off 按 Agent 整服关闭，disabledGroups / disabledTools 按组或单工具精细裁剪，external 控制本机对外开放。
   mcp: {
     kettu: {
@@ -393,8 +419,8 @@ export interface SettingsFile {
   }
   // 本机桌面应用控制设置；本机窗口与已配对主人设备均可读写（系统级权限授权仍在本机完成）
   computerUse: ComputerUseSettings
-  // 本机/客户端可自定义快捷键覆写表，仅保存偏离默认值的绑定（整体替换）。
-  shortcuts: { overrides: CustomShortcutOverrides }
+  // Local/client customizable shortcut overrides and desktop global toggle-window shortcut (off by default).
+  shortcuts: { overrides: CustomShortcutOverrides; toggleWindow: string }
   // Kettu's own services: the account, relay, push, sharing to Kettu and problem reports. Off is
   // the self-hosted mode, in which no process of this computer reaches them.
   cloud: { enabled: boolean }
@@ -667,6 +693,35 @@ export type BrowserProxySettings =
 /** 内置浏览器默认代理配置：跟随全局设置（兼容历史行为，无需迁移）。 */
 export const DEFAULT_BROWSER_PROXY: BrowserProxySettings = { mode: 'follow' }
 
+/** Per-agent proxy mode: follow global (default), no proxy (direct), or custom proxy URL. */
+export const AGENT_PROXY_MODES = ['follow', 'direct', 'custom'] as const
+export type AgentProxyMode = (typeof AGENT_PROXY_MODES)[number]
+
+/** Per-agent proxy override applied only to that agent instance's runtime environment. */
+export type AgentProxySettings =
+  | { mode: 'follow' }
+  | { mode: 'direct' }
+  | {
+      mode: 'custom'
+      url: string
+      noProxy: string
+    }
+
+/** Default per-agent proxy setting: follow the global proxy configuration. */
+export const DEFAULT_AGENT_PROXY: AgentProxySettings = { mode: 'follow' }
+
+/** Effective proxy decision for a single agent instance after merging global and per-agent rules. */
+export type EffectiveAgentProxy =
+  | { kind: 'environment' }
+  | { kind: 'direct' }
+  | {
+      kind: 'custom'
+      /** Whether the custom proxy came from this agent's override or the global proxy setting. */
+      source: 'agent' | 'global'
+      url: string
+      noProxy: string
+    }
+
 /** 内置浏览器经三态策略合并后的最终代理决策。 */
 export type EffectiveBrowserProxy =
   | { kind: 'system' }
@@ -728,6 +783,45 @@ export function hasUnsupportedSocksBrowserProxyCredentials(
   return (
     browserProxy?.mode === 'custom' && checkCustomProxyUrl(browserProxy.url) === 'socks-credentials'
   )
+}
+
+/** Whether a per-agent custom proxy URL carries unsupported SOCKS credentials. */
+export function hasUnsupportedSocksAgentProxyCredentials(
+  agentProxy: AgentProxySettings | undefined,
+): boolean {
+  return (
+    agentProxy?.mode === 'custom' && checkCustomProxyUrl(agentProxy.url) === 'socks-credentials'
+  )
+}
+
+/**
+ * Resolves the effective proxy policy for an agent instance:
+ * - `direct`: strip all proxy variables and connect directly regardless of global/OS proxy;
+ * - `custom`: use this agent's custom proxy URL and bypass list;
+ * - `follow` (default): inherit the global proxy setting.
+ */
+export function resolveEffectiveAgentProxy(
+  globalProxy: ProxySettings,
+  agentProxy: AgentProxySettings = DEFAULT_AGENT_PROXY,
+): EffectiveAgentProxy {
+  if (agentProxy.mode === 'direct') return { kind: 'direct' }
+  if (agentProxy.mode === 'custom') {
+    return {
+      kind: 'custom',
+      source: 'agent',
+      url: agentProxy.url,
+      noProxy: agentProxy.noProxy,
+    }
+  }
+  if (globalProxy.mode === 'custom') {
+    return {
+      kind: 'custom',
+      source: 'global',
+      url: globalProxy.url,
+      noProxy: globalProxy.noProxy,
+    }
+  }
+  return { kind: 'environment' }
 }
 
 /** Whether a proxy setting routes Kettu's built-in browser through the custom proxy. */
@@ -800,9 +894,12 @@ export const DEFAULT_SETTINGS: SettingsFile = {
   },
   thread: {
     outlineSummaries: true,
+    promptCacheExpiryNotice: true,
     promptCacheDropNotice: false,
     guidedQuestions: false,
     autoHideFloatingBoard: true,
+    restorePromptOnCancel: false,
+    restoreAttachmentsOnCancel: false,
     autoExpandTools: 'none',
     autoExpandDepth: 'details',
     thoughtExpand: 'collapsed',
@@ -835,6 +932,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     zoom: 1,
     alwaysOnTop: false,
     sidebarHover: true,
+    sidebarAutoFollow: true,
     closeSidePanelWithLastTab: false,
     sidebarOrder: [...SIDEBAR_PAGES],
     sidebarHidden: [],
@@ -862,8 +960,14 @@ export const DEFAULT_SETTINGS: SettingsFile = {
   addedAgents: [],
   disabledAgents: [],
   proxy: { mode: 'environment' },
+  agentProxies: {},
   terminal: { fontSize: 13, ctrlCopyPaste: false },
-  git: { backgroundFetch: false, worktreeRoot: null, autoFixMaxFailures: AUTOFIX_MAX_FAILURES },
+  git: {
+    backgroundFetch: false,
+    worktreeRoot: null,
+    newSessionWorkspace: DEFAULT_NEW_SESSION_WORKSPACE,
+    autoFixMaxFailures: AUTOFIX_MAX_FAILURES,
+  },
   mcp: { kettu: { off: [], external: { ...DEFAULT_EXTERNAL_MCP_SETTINGS } } },
   marketplace: { mcp: [], skills: [] },
   startModes: {},
@@ -906,7 +1010,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     inbox: { ...DEFAULT_REMOTE_INBOX_SETTINGS },
   },
   computerUse: { enabled: false, allowedApps: [], pauseOnUse: true, stopShortcut: '' },
-  shortcuts: { overrides: {} },
+  shortcuts: { overrides: {}, toggleWindow: '' },
   cloud: { enabled: true },
   onboarding: { done: false, step: 'welcome' },
 }
@@ -969,6 +1073,7 @@ export interface SettingsPatch {
     >
   >
   proxy?: ProxySettings
+  agentProxies?: Partial<Record<AgentId, AgentProxySettings | null>> // merged by agent; null or follow clears one
   terminal?: {
     shellPath?: null
     fontSize?: SettingsFile['terminal']['fontSize']
@@ -1050,6 +1155,8 @@ export interface HostSettings {
   addedAgents: AddedAgent[]
   disabledAgents: AgentId[]
   proxy: ProxySettings
+  /** Per-agent proxy overrides; absent from older hosts or test fixtures, which follow global. */
+  agentProxies?: SettingsFile['agentProxies']
   git: SettingsFile['git']
   mcp: SettingsFile['mcp']
   marketplace: SettingsFile['marketplace']

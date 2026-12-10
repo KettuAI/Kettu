@@ -1,0 +1,862 @@
+// Pure sidebar reveal-path derivation for locating and auto-following active sessions.
+
+import type { NoProject, Project, ProjectGroup, SessionSummary } from './agent-host'
+import { projectGroupCollapseKey } from './project-groups'
+import {
+  compareSortableSidebarRows,
+  isGloballyPinned,
+  isProjectPinned,
+  type SortableSidebarRow,
+} from './session-pin'
+import type { TaskSummary } from './workflow'
+import { allTaskStepSessionIds } from './workflow-step-rows'
+
+/** Number of top-level rows shown per project group before "Show N more". */
+export const SIDEBAR_ROWS_SHOWN = 5
+
+export const SIDEBAR_PINNED_GROUP = 'pinned'
+export const SIDEBAR_NO_PROJECT_GROUP = 'no-project'
+export const SIDEBAR_THIS_COMPUTER = 'this-computer'
+
+const HOST_PATH_PREFIX = 'kettu-host:'
+const QUALIFIED_HOST_PATH = /^kettu-host:([0-9a-f]{32}):([\s\S]*)$/
+
+export function defaultHostOfPath(path: string): string | null {
+  return path.startsWith(HOST_PATH_PREFIX) ? (QUALIFIED_HOST_PATH.exec(path)?.[1] ?? null) : null
+}
+
+export function noProjectGroupKey(hostId: string | null): string {
+  return hostId === null ? SIDEBAR_NO_PROJECT_GROUP : `${SIDEBAR_NO_PROJECT_GROUP}:${hostId}`
+}
+
+export function hostGroupKey(hostId: string | null): string {
+  return `host:${hostId ?? SIDEBAR_THIS_COMPUTER}`
+}
+
+export function projectsSubgroupKey(hostId: string | null): string {
+  return `projects:${hostId ?? SIDEBAR_THIS_COMPUTER}`
+}
+
+export function noProjectStoreKey(hostId: string | null): string {
+  return hostId ?? ''
+}
+
+export type SidebarRevealUnavailableReason =
+  'not-found' | 'archived' | 'archived-project' | 'host-filtered' | 'unlisted'
+
+export type SidebarRevealAvailability = 'ok' | SidebarRevealUnavailableReason
+
+export interface SidebarRevealPlan {
+  ok: true
+  /** Session ID rendered as `[data-session-id]` in the sidebar (parent row for subagents). */
+  targetSessionId: string
+  /** True when the requested session is a subagent represented by its nearest parent row. */
+  resolvedViaParent: boolean
+  /** Host owning the target row (`null` for this computer). */
+  hostId: string | null
+  /** Keys to remove from `collapsedProjects` so every ancestor section, group, and folder opens. */
+  expandCollapsedKeys: string[]
+  /** Parent session IDs and/or workflow task IDs to mark `true` in `expandedParents`. */
+  expandParentIds: string[]
+  /** Group key to mark `true` in `allRowsShown` when the target row falls past `rowsShown`. */
+  showAllRowsKey: string | null
+}
+
+export interface SidebarRevealUnavailable {
+  ok: false
+  reason: SidebarRevealUnavailableReason
+}
+
+export type SidebarRevealResult = SidebarRevealPlan | SidebarRevealUnavailable
+
+export interface SidebarRevealKeyBuilders {
+  pinnedGroup?: string
+  noProjectGroup?: (hostId: string | null) => string
+  hostGroup?: (hostId: string | null) => string
+  projectsGroup?: (hostId: string | null) => string
+  noProjectKey?: (hostId: string | null) => string
+}
+
+export interface SidebarRevealInput {
+  sessionId: string
+  sessionsById: Readonly<Record<string, SessionSummary>>
+  projects: readonly Project[]
+  tasks?: Readonly<Record<string, TaskSummary>>
+  noProjects?: Readonly<Record<string, NoProject>>
+  projectGroups?: Readonly<Record<string, readonly ProjectGroup[]>>
+  /**
+   * Hosts currently visible in the sidebar (`null` = this computer), or `null`/`undefined` in
+   * single-host mode when no remote hosts exist. Sessions on hosts outside a non-null list are
+   * reported as `'host-filtered'` so user-selected host filters are never silently overwritten.
+   */
+  hosts?: readonly (string | null)[] | null
+  /** Remote hosts currently offline; collapsed folders on away hosts never surface rows. */
+  away?: readonly string[]
+  /** Current collapsed folder keys, used when `preserveCollapsedFolder` keeps a leaf folder folded. */
+  collapsedProjects?: Readonly<Record<string, true>>
+  /**
+   * When true, leaves an already-collapsed online project or No-project folder collapsed (and
+   * omits `showAllRowsKey`) because the open session row is already surfaced beneath its header,
+   * while still expanding collapsed outer containers and ancestor parent/task rows.
+   */
+  preserveCollapsedFolder?: boolean
+  /**
+   * Session IDs holding unsent composer drafts: drafted rows stay visible past `rowsShown` and
+   * sort below project-pinned rows in non-`custom` modes.
+   */
+  draftedIds?: ReadonlySet<string>
+  rowsShown?: number
+  fallbackTitle?: string
+  locale?: string
+  hostOfPath?: (path: string) => string | null
+  keys?: SidebarRevealKeyBuilders
+}
+
+export interface SidebarRevealViewState {
+  collapsedProjects: Readonly<Record<string, true>>
+  expandedParents: Readonly<Record<string, boolean>>
+  allRowsShown: Readonly<Record<string, true>>
+}
+
+export interface SidebarRevealViewPatch {
+  changed: boolean
+  collapsedProjects?: Record<string, true>
+  expandedParents?: Record<string, boolean>
+  allRowsShown?: Record<string, true>
+}
+
+function isListedOrigin(summary: Pick<SessionSummary, 'origin'>): boolean {
+  return (
+    summary.origin !== 'routine' &&
+    summary.origin !== 'task' &&
+    summary.origin !== 'bot_main' &&
+    summary.origin !== 'bot_work'
+  )
+}
+
+function isProjectListedSession(
+  summary: Pick<SessionSummary, 'origin' | 'status' | 'lastTurn'>,
+): boolean {
+  if (isListedOrigin(summary)) return true
+  return (
+    summary.origin === 'bot_work' &&
+    (summary.status === 'ready' || summary.status === 'closed' || summary.lastTurn != null)
+  )
+}
+
+function isSessionArchived(
+  byId: Readonly<Record<string, SessionSummary>>,
+  sessionId: string,
+): boolean {
+  const seen = new Set<string>()
+  let current: SessionSummary | undefined = byId[sessionId]
+  while (current && !seen.has(current.id)) {
+    if (current.archivedAt != null) return true
+    seen.add(current.id)
+    current = current.parentId ? byId[current.parentId] : undefined
+  }
+  return false
+}
+
+function projectFoldersOf(project: Pick<Project, 'path' | 'folders'>): readonly string[] {
+  return project.folders && project.folders.length > 0 ? project.folders : [project.path]
+}
+
+function projectOwnsFolder(
+  project: Pick<Project, 'path' | 'folders'>,
+  folderPath: string,
+): boolean {
+  return project.path === folderPath || (project.folders?.includes(folderPath) ?? false)
+}
+
+function findProjectForPath(projects: readonly Project[], folderPath: string): Project | undefined {
+  return (
+    projects.find((project) => project.path === folderPath) ??
+    projects.find((project) => project.folders?.includes(folderPath))
+  )
+}
+
+function findProjectForSession(
+  projects: readonly Project[],
+  session: Pick<SessionSummary, 'projectPath' | 'projectOwner'>,
+): Project | undefined {
+  return (
+    findProjectForPath(projects, session.projectPath) ??
+    (session.projectOwner
+      ? projects.find((project) => project.path === session.projectOwner)
+      : undefined)
+  )
+}
+
+function isProjectArchived(project: Pick<Project, 'archivedAt'>): boolean {
+  return project.archivedAt != null
+}
+
+function isSessionInArchivedProject(
+  session: Pick<SessionSummary, 'scratch' | 'projectPath' | 'projectOwner'>,
+  projects: readonly Project[],
+): boolean {
+  if (session.scratch) return false
+  const owner = findProjectForSession(projects, session)
+  return owner !== undefined && isProjectArchived(owner)
+}
+
+function isTaskInArchivedProject(task: TaskSummary, projects: readonly Project[]): boolean {
+  const owner = findProjectForPath(projects, task.projectPath)
+  return owner !== undefined && isProjectArchived(owner)
+}
+
+function findTaskForStepSession(
+  tasks: Readonly<Record<string, TaskSummary>>,
+  sessionId: string,
+  hintTaskId?: string,
+): TaskSummary | undefined {
+  if (hintTaskId && tasks[hintTaskId]) return tasks[hintTaskId]
+  for (const task of Object.values(tasks)) {
+    if (allTaskStepSessionIds(task).includes(sessionId)) return task
+  }
+  return undefined
+}
+
+function findAdoptingTask(
+  tasks: readonly TaskSummary[],
+  rootSessionId: string,
+): TaskSummary | undefined {
+  let latest: TaskSummary | undefined
+  for (const task of tasks) {
+    if (task.from?.sessionId !== rootSessionId) continue
+    if (!latest || task.createdAt > latest.createdAt) latest = task
+  }
+  return latest
+}
+
+function listedTasksForProject(
+  tasks: Readonly<Record<string, TaskSummary>>,
+  project: Project,
+): TaskSummary[] {
+  const folders = projectFoldersOf(project)
+  return Object.values(tasks).filter(
+    (task) => task.archivedAt == null && !task.pinnedAt && folders.includes(task.projectPath),
+  )
+}
+
+function visiblePinnedTasks(
+  tasks: Readonly<Record<string, TaskSummary>>,
+  projects: readonly Project[],
+  hosts: readonly (string | null)[] | null | undefined,
+  hostOfPath: (path: string) => string | null,
+): TaskSummary[] {
+  return Object.values(tasks).filter((task) => {
+    if (task.archivedAt != null || !task.pinnedAt) return false
+    if (hosts != null && !hosts.includes(hostOfPath(task.projectPath))) return false
+    return !isTaskInArchivedProject(task, projects)
+  })
+}
+
+type ResolvedRevealContext =
+  | SidebarRevealUnavailable
+  | {
+      ok: true
+      kind: 'task-step'
+      targetSessionId: string
+      resolvedViaParent: boolean
+      hostId: string | null
+      task: TaskSummary
+      project: Project | undefined
+      ancestorSessionIds: string[]
+    }
+  | {
+      ok: true
+      kind: 'pinned-session'
+      targetSessionId: string
+      resolvedViaParent: boolean
+      hostId: string | null
+      rootSession: SessionSummary
+      adoptingTask: TaskSummary | undefined
+      ancestorSessionIds: string[]
+    }
+  | {
+      ok: true
+      kind: 'scratch-session'
+      targetSessionId: string
+      resolvedViaParent: boolean
+      hostId: string | null
+      rootSession: SessionSummary
+      ancestorSessionIds: string[]
+    }
+  | {
+      ok: true
+      kind: 'project-session'
+      targetSessionId: string
+      resolvedViaParent: boolean
+      hostId: string | null
+      rootSession: SessionSummary
+      project: Project
+      adoptingTask: TaskSummary | undefined
+      ancestorSessionIds: string[]
+    }
+
+function resolveRevealContext(input: SidebarRevealInput): ResolvedRevealContext {
+  const { sessionId, sessionsById, projects, hosts } = input
+  const tasks = input.tasks ?? {}
+  const hostOfPath = input.hostOfPath ?? defaultHostOfPath
+
+  const direct = sessionsById[sessionId]
+  if (!direct) {
+    const task = findTaskForStepSession(tasks, sessionId)
+    if (!task) return { ok: false, reason: 'not-found' }
+    if (task.archivedAt != null) return { ok: false, reason: 'archived' }
+    const hostId = hostOfPath(task.projectPath)
+    if (hosts != null && !hosts.includes(hostId)) return { ok: false, reason: 'host-filtered' }
+    const project = findProjectForPath(projects, task.projectPath)
+    if (project && isProjectArchived(project)) return { ok: false, reason: 'archived-project' }
+    if (task.pinnedAt == null && !project) return { ok: false, reason: 'unlisted' }
+    return {
+      ok: true,
+      kind: 'task-step',
+      targetSessionId: sessionId,
+      resolvedViaParent: false,
+      hostId,
+      task,
+      project,
+      ancestorSessionIds: [],
+    }
+  }
+
+  if (isSessionArchived(sessionsById, sessionId)) {
+    return { ok: false, reason: 'archived' }
+  }
+
+  let displaySession = direct
+  let resolvedViaParent = false
+  if (displaySession.origin === 'subagent') {
+    const seen = new Set<string>([displaySession.id])
+    let cursor: SessionSummary | undefined = displaySession.parentId
+      ? sessionsById[displaySession.parentId]
+      : undefined
+    let parentRow: SessionSummary | undefined
+    while (cursor && !seen.has(cursor.id)) {
+      if (cursor.archivedAt != null) return { ok: false, reason: 'archived' }
+      if (cursor.origin !== 'subagent') {
+        parentRow = cursor
+        break
+      }
+      seen.add(cursor.id)
+      cursor = cursor.parentId ? sessionsById[cursor.parentId] : undefined
+    }
+    if (!parentRow) return { ok: false, reason: 'unlisted' }
+    displaySession = parentRow
+    resolvedViaParent = true
+  }
+
+  if (displaySession.origin === 'task') {
+    const task = findTaskForStepSession(tasks, displaySession.id, displaySession.task?.taskId)
+    if (!task) return { ok: false, reason: 'unlisted' }
+    if (task.archivedAt != null) return { ok: false, reason: 'archived' }
+    const hostId = hostOfPath(task.projectPath)
+    if (hosts != null && !hosts.includes(hostId)) return { ok: false, reason: 'host-filtered' }
+    const project = findProjectForPath(projects, task.projectPath)
+    if (project && isProjectArchived(project)) return { ok: false, reason: 'archived-project' }
+    if (task.pinnedAt == null && !project) return { ok: false, reason: 'unlisted' }
+    return {
+      ok: true,
+      kind: 'task-step',
+      targetSessionId: displaySession.id,
+      resolvedViaParent,
+      hostId,
+      task,
+      project,
+      ancestorSessionIds: [],
+    }
+  }
+
+  // Walk parentId links to collect the full non-subagent ancestor chain and find the tree root.
+  const seen = new Set<string>([displaySession.id])
+  const bottomUpAncestors: string[] = []
+  let rootSession = displaySession
+  while (rootSession.parentId && sessionsById[rootSession.parentId]) {
+    const parent = sessionsById[rootSession.parentId]!
+    if (seen.has(parent.id)) break
+    if (parent.archivedAt != null) return { ok: false, reason: 'archived' }
+    seen.add(parent.id)
+    if (parent.origin !== 'subagent') {
+      bottomUpAncestors.push(parent.id)
+    }
+    rootSession = parent
+  }
+
+  if (rootSession.origin === 'subagent') {
+    return { ok: false, reason: 'unlisted' }
+  }
+
+  const ancestorSessionIds = bottomUpAncestors.reverse()
+  const hostId = hostOfPath(rootSession.projectPath)
+  if (hosts != null && !hosts.includes(hostId)) {
+    return { ok: false, reason: 'host-filtered' }
+  }
+
+  if (isGloballyPinned(rootSession)) {
+    if (!isListedOrigin(rootSession) || !isListedOrigin(displaySession)) {
+      return { ok: false, reason: 'unlisted' }
+    }
+    if (isSessionInArchivedProject(rootSession, projects)) {
+      return { ok: false, reason: 'archived-project' }
+    }
+    const adoptingTask = findAdoptingTask(
+      visiblePinnedTasks(tasks, projects, hosts, hostOfPath),
+      rootSession.id,
+    )
+    return {
+      ok: true,
+      kind: 'pinned-session',
+      targetSessionId: displaySession.id,
+      resolvedViaParent,
+      hostId,
+      rootSession,
+      adoptingTask,
+      ancestorSessionIds,
+    }
+  }
+
+  if (rootSession.scratch) {
+    if (!isListedOrigin(rootSession) || !isListedOrigin(displaySession)) {
+      return { ok: false, reason: 'unlisted' }
+    }
+    return {
+      ok: true,
+      kind: 'scratch-session',
+      targetSessionId: displaySession.id,
+      resolvedViaParent,
+      hostId,
+      rootSession,
+      ancestorSessionIds,
+    }
+  }
+
+  if (!isProjectListedSession(rootSession) || !isProjectListedSession(displaySession)) {
+    return { ok: false, reason: 'unlisted' }
+  }
+
+  const project = findProjectForSession(projects, rootSession)
+  if (!project) return { ok: false, reason: 'unlisted' }
+  if (isProjectArchived(project)) return { ok: false, reason: 'archived-project' }
+
+  const adoptingTask = findAdoptingTask(listedTasksForProject(tasks, project), rootSession.id)
+  return {
+    ok: true,
+    kind: 'project-session',
+    targetSessionId: displaySession.id,
+    resolvedViaParent,
+    hostId,
+    rootSession,
+    project,
+    adoptingTask,
+    ancestorSessionIds,
+  }
+}
+
+function sessionBelongsToProject(
+  session: SessionSummary,
+  project: Project,
+  allProjects: readonly Project[],
+): boolean {
+  if (session.scratch || !isProjectListedSession(session)) return false
+  if (projectOwnsFolder(project, session.projectPath)) return true
+  if (session.projectOwner !== project.path) return false
+  return (
+    (findProjectForPath(allProjects, session.projectPath)?.path ?? project.path) === project.path
+  )
+}
+
+function collectDraftedRootIds(
+  sessionsById: Readonly<Record<string, SessionSummary>>,
+  draftedIds: ReadonlySet<string> | undefined,
+): Set<string> {
+  const roots = new Set<string>()
+  if (!draftedIds || draftedIds.size === 0) return roots
+  for (const id of draftedIds) {
+    const start = sessionsById[id]
+    if (!start || start.archivedAt != null || start.origin === 'subagent') continue
+    if (isSessionArchived(sessionsById, id)) continue
+    const seen = new Set<string>([start.id])
+    let root = start
+    while (root.parentId && sessionsById[root.parentId]) {
+      const parent = sessionsById[root.parentId]!
+      if (seen.has(parent.id)) break
+      seen.add(parent.id)
+      root = parent
+    }
+    if (root.archivedAt == null && root.origin !== 'subagent') roots.add(root.id)
+  }
+  return roots
+}
+
+function prioritizeDraftSortableRows(
+  rows: SortableSidebarRow[],
+  draftedRowIds: ReadonlySet<string>,
+  sortMode: Project['sessionSort'] | undefined,
+): SortableSidebarRow[] {
+  if (sortMode === 'custom' || draftedRowIds.size === 0 || rows.length < 2) return rows
+  const pinned: SortableSidebarRow[] = []
+  const drafted: SortableSidebarRow[] = []
+  const rest: SortableSidebarRow[] = []
+  for (const row of rows) {
+    if (row.projectPinned) pinned.push(row)
+    else if (draftedRowIds.has(row.id)) drafted.push(row)
+    else rest.push(row)
+  }
+  return drafted.length === 0 ? rows : [...pinned, ...drafted, ...rest]
+}
+
+function isTopRowTruncatedInProject(params: {
+  topRowId: string
+  project: Project
+  allProjects: readonly Project[]
+  sessionsById: Readonly<Record<string, SessionSummary>>
+  tasks: Readonly<Record<string, TaskSummary>>
+  draftedIds?: ReadonlySet<string>
+  rowsShown: number
+  fallbackTitle: string
+  locale?: string
+}): boolean {
+  const {
+    topRowId,
+    project,
+    allProjects,
+    sessionsById,
+    tasks,
+    draftedIds,
+    rowsShown,
+    fallbackTitle,
+    locale,
+  } = params
+  const roots = new Map<string, SessionSummary>()
+  for (const summary of Object.values(sessionsById)) {
+    if (summary.archivedAt != null) continue
+    if (!sessionBelongsToProject(summary, project, allProjects)) continue
+    if (summary.parentId && sessionsById[summary.parentId]) continue
+    if (summary.origin === 'subagent' || isGloballyPinned(summary)) continue
+    roots.set(summary.id, summary)
+  }
+
+  const groupTasks = listedTasksForProject(tasks, project)
+  const origins = new Map<string, SessionSummary>()
+  const taken = new Set<string>()
+  for (const task of [...groupTasks].sort((a, b) => b.createdAt - a.createdAt)) {
+    const originId = task.from?.sessionId
+    const origin = originId ? roots.get(originId) : undefined
+    if (!origin || taken.has(origin.id)) continue
+    origins.set(task.id, origin)
+    taken.add(origin.id)
+  }
+
+  const draftedRoots = collectDraftedRootIds(sessionsById, draftedIds)
+  const draftedRowIds = new Set<string>()
+
+  const rows: SortableSidebarRow[] = []
+  for (const summary of roots.values()) {
+    if (taken.has(summary.id)) continue
+    if (draftedRoots.has(summary.id)) draftedRowIds.add(summary.id)
+    rows.push({
+      id: summary.id,
+      projectPinned: isProjectPinned(summary),
+      pinnedAt: summary.pinnedAt ?? 0,
+      updatedAt: summary.updatedAt,
+      createdAt: summary.createdAt,
+      title: summary.title?.trim() || fallbackTitle,
+    })
+  }
+  for (const task of groupTasks) {
+    const origin = origins.get(task.id)
+    if (
+      (origin !== undefined && draftedRoots.has(origin.id)) ||
+      (draftedIds !== undefined &&
+        draftedIds.size > 0 &&
+        allTaskStepSessionIds(task).some((id) => draftedIds.has(id)))
+    ) {
+      draftedRowIds.add(task.id)
+    }
+    rows.push({
+      id: task.id,
+      projectPinned: false,
+      pinnedAt: task.pinnedAt ?? 0,
+      updatedAt: Math.max(task.updatedAt, origin?.updatedAt ?? 0),
+      createdAt: task.createdAt,
+      title: task.title?.trim() || task.id,
+    })
+  }
+
+  // Rows holding unsent drafts stay in sight past `rowsShown` via `rowInSight`.
+  if (draftedRowIds.has(topRowId) || rows.length <= rowsShown) return false
+  const sortMode = project.sessionSort ?? 'activity'
+  rows.sort(compareSortableSidebarRows(sortMode, project.sessionOrder, 'top', locale))
+  const ordered = prioritizeDraftSortableRows(rows, draftedRowIds, sortMode)
+  const index = ordered.findIndex((row) => row.id === topRowId)
+  return index >= rowsShown
+}
+
+function isTopRowTruncatedInNoProject(params: {
+  topRowId: string
+  hostId: string | null
+  sessionsById: Readonly<Record<string, SessionSummary>>
+  noProject: NoProject | undefined
+  draftedIds?: ReadonlySet<string>
+  rowsShown: number
+  fallbackTitle: string
+  locale?: string
+  hostOfPath: (path: string) => string | null
+}): boolean {
+  const {
+    topRowId,
+    hostId,
+    sessionsById,
+    noProject,
+    draftedIds,
+    rowsShown,
+    fallbackTitle,
+    locale,
+    hostOfPath,
+  } = params
+  const draftedRoots = collectDraftedRootIds(sessionsById, draftedIds)
+  const draftedRowIds = new Set<string>()
+  const rows: SortableSidebarRow[] = []
+  for (const summary of Object.values(sessionsById)) {
+    if (summary.archivedAt != null) continue
+    if (!summary.scratch || !isListedOrigin(summary)) continue
+    if (hostOfPath(summary.projectPath) !== hostId) continue
+    if (summary.parentId && sessionsById[summary.parentId]) continue
+    if (summary.origin === 'subagent' || isGloballyPinned(summary)) continue
+    if (draftedRoots.has(summary.id)) draftedRowIds.add(summary.id)
+    rows.push({
+      id: summary.id,
+      projectPinned: isProjectPinned(summary),
+      pinnedAt: summary.pinnedAt ?? 0,
+      updatedAt: summary.updatedAt,
+      createdAt: summary.createdAt,
+      title: summary.title?.trim() || fallbackTitle,
+    })
+  }
+
+  if (draftedRowIds.has(topRowId) || rows.length <= rowsShown) return false
+  const sortMode = noProject?.sessionSort ?? 'activity'
+  rows.sort(compareSortableSidebarRows(sortMode, noProject?.sessionOrder, 'top', locale))
+  const ordered = prioritizeDraftSortableRows(rows, draftedRowIds, sortMode)
+  const index = ordered.findIndex((row) => row.id === topRowId)
+  return index >= rowsShown
+}
+
+function pushUnique(target: string[], key: string): void {
+  if (!target.includes(key)) target.push(key)
+}
+
+/**
+ * Lightweight O(depth + projects + tasks) availability check used by UI controls (such as the
+ * sidebar "Locate current session" button) so streaming ticks on unrelated sessions never scan
+ * sibling rows or cause re-renders.
+ */
+export function checkSessionRevealAvailability(
+  input: SidebarRevealInput,
+): SidebarRevealAvailability {
+  const resolved = resolveRevealContext(input)
+  return resolved.ok ? 'ok' : resolved.reason
+}
+
+/**
+ * Computes the exact sidebar expansion plan required to reveal `sessionId`:
+ * - Ancestor container keys to clear from `collapsedProjects` (Pinned, multi-host computer and
+ *   Projects headings, named project group, and project/No-project folder)
+ * - Ancestor parent session IDs and/or owning workflow task IDs to enable in `expandedParents`
+ * - Whether the owning folder's "Show N more" list must be expanded in `allRowsShown`
+ */
+export function computeSessionRevealPlan(input: SidebarRevealInput): SidebarRevealResult {
+  const resolved = resolveRevealContext(input)
+  if (!resolved.ok) return resolved
+
+  const tasks = input.tasks ?? {}
+  const noProjects = input.noProjects ?? {}
+  const projectGroups = input.projectGroups ?? {}
+  const hostOfPath = input.hostOfPath ?? defaultHostOfPath
+  const rowsShown = input.rowsShown ?? SIDEBAR_ROWS_SHOWN
+  const fallbackTitle = input.fallbackTitle ?? 'New session'
+  const pinnedGroup = input.keys?.pinnedGroup ?? SIDEBAR_PINNED_GROUP
+  const getNoProjectGroup = input.keys?.noProjectGroup ?? noProjectGroupKey
+  const getHostGroup = input.keys?.hostGroup ?? hostGroupKey
+  const getProjectsGroup = input.keys?.projectsGroup ?? projectsSubgroupKey
+  const getNoProjectKey = input.keys?.noProjectKey ?? noProjectStoreKey
+  const hasHostHeadings = (input.hosts?.length ?? 0) > 1
+
+  const expandCollapsedKeys: string[] = []
+  const expandParentIds: string[] = []
+  let showAllRowsKey: string | null = null
+
+  const shouldKeepLeafCollapsed = (folderKey: string, hostId: string | null): boolean => {
+    if (!input.preserveCollapsedFolder) return false
+    if (hostId !== null && input.away?.includes(hostId)) return false
+    return Boolean(input.collapsedProjects?.[folderKey])
+  }
+
+  const expandProjectFolder = (
+    project: Project,
+    hostId: string | null,
+    keepLeafCollapsed: boolean,
+  ) => {
+    if (project.pinnedAt != null) {
+      pushUnique(expandCollapsedKeys, pinnedGroup)
+    } else {
+      if (hasHostHeadings) {
+        pushUnique(expandCollapsedKeys, getHostGroup(hostId))
+        pushUnique(expandCollapsedKeys, getProjectsGroup(hostId))
+      }
+      if (project.groupId) {
+        const groups = projectGroups[getNoProjectKey(hostId)] ?? []
+        if (groups.some((group) => group.id === project.groupId)) {
+          pushUnique(expandCollapsedKeys, projectGroupCollapseKey(hostId, project.groupId))
+        }
+      }
+    }
+    if (!keepLeafCollapsed) {
+      pushUnique(expandCollapsedKeys, project.path)
+    }
+  }
+
+  switch (resolved.kind) {
+    case 'task-step': {
+      pushUnique(expandParentIds, resolved.task.id)
+      if (resolved.task.pinnedAt != null) {
+        pushUnique(expandCollapsedKeys, pinnedGroup)
+      } else if (resolved.project) {
+        const keepLeafCollapsed =
+          !resolved.resolvedViaParent &&
+          shouldKeepLeafCollapsed(resolved.project.path, resolved.hostId)
+        expandProjectFolder(resolved.project, resolved.hostId, keepLeafCollapsed)
+        if (
+          !keepLeafCollapsed &&
+          isTopRowTruncatedInProject({
+            topRowId: resolved.task.id,
+            project: resolved.project,
+            allProjects: input.projects,
+            sessionsById: input.sessionsById,
+            tasks,
+            draftedIds: input.draftedIds,
+            rowsShown,
+            fallbackTitle,
+            locale: input.locale,
+          })
+        ) {
+          showAllRowsKey = resolved.project.path
+        }
+      }
+      break
+    }
+    case 'pinned-session': {
+      pushUnique(expandCollapsedKeys, pinnedGroup)
+      if (resolved.adoptingTask) pushUnique(expandParentIds, resolved.adoptingTask.id)
+      for (const parentId of resolved.ancestorSessionIds) pushUnique(expandParentIds, parentId)
+      break
+    }
+    case 'scratch-session': {
+      const noProject = noProjects[getNoProjectKey(resolved.hostId)]
+      const groupKey = getNoProjectGroup(resolved.hostId)
+      const keepLeafCollapsed = shouldKeepLeafCollapsed(groupKey, resolved.hostId)
+      if (noProject?.pinnedAt != null) {
+        pushUnique(expandCollapsedKeys, pinnedGroup)
+      } else if (hasHostHeadings) {
+        pushUnique(expandCollapsedKeys, getHostGroup(resolved.hostId))
+        pushUnique(expandCollapsedKeys, getProjectsGroup(resolved.hostId))
+      }
+      if (!keepLeafCollapsed) {
+        pushUnique(expandCollapsedKeys, groupKey)
+      }
+      for (const parentId of resolved.ancestorSessionIds) pushUnique(expandParentIds, parentId)
+      if (
+        !keepLeafCollapsed &&
+        isTopRowTruncatedInNoProject({
+          topRowId: resolved.rootSession.id,
+          hostId: resolved.hostId,
+          sessionsById: input.sessionsById,
+          noProject,
+          draftedIds: input.draftedIds,
+          rowsShown,
+          fallbackTitle,
+          locale: input.locale,
+          hostOfPath,
+        })
+      ) {
+        showAllRowsKey = groupKey
+      }
+      break
+    }
+    case 'project-session': {
+      const keepLeafCollapsed = shouldKeepLeafCollapsed(resolved.project.path, resolved.hostId)
+      expandProjectFolder(resolved.project, resolved.hostId, keepLeafCollapsed)
+      if (resolved.adoptingTask) pushUnique(expandParentIds, resolved.adoptingTask.id)
+      for (const parentId of resolved.ancestorSessionIds) pushUnique(expandParentIds, parentId)
+      const topRowId = resolved.adoptingTask?.id ?? resolved.rootSession.id
+      if (
+        !keepLeafCollapsed &&
+        isTopRowTruncatedInProject({
+          topRowId,
+          project: resolved.project,
+          allProjects: input.projects,
+          sessionsById: input.sessionsById,
+          tasks,
+          draftedIds: input.draftedIds,
+          rowsShown,
+          fallbackTitle,
+          locale: input.locale,
+        })
+      ) {
+        showAllRowsKey = resolved.project.path
+      }
+      break
+    }
+  }
+
+  return {
+    ok: true,
+    targetSessionId: resolved.targetSessionId,
+    resolvedViaParent: resolved.resolvedViaParent,
+    hostId: resolved.hostId,
+    expandCollapsedKeys,
+    expandParentIds,
+    showAllRowsKey,
+  }
+}
+
+/**
+ * Computes a minimal view-store patch for applying `plan` without rewriting untouched maps or
+ * triggering redundant renders when every required container is already open.
+ */
+export function applyRevealPlanToViewState(
+  state: SidebarRevealViewState,
+  plan: SidebarRevealPlan,
+): SidebarRevealViewPatch {
+  let collapsedProjects: Record<string, true> | undefined
+  for (const key of plan.expandCollapsedKeys) {
+    if (!state.collapsedProjects[key]) continue
+    collapsedProjects ??= { ...state.collapsedProjects }
+    delete collapsedProjects[key]
+  }
+
+  let expandedParents: Record<string, boolean> | undefined
+  for (const parentId of plan.expandParentIds) {
+    if (state.expandedParents[parentId] === true) continue
+    expandedParents ??= { ...state.expandedParents }
+    expandedParents[parentId] = true
+  }
+
+  let allRowsShown: Record<string, true> | undefined
+  if (plan.showAllRowsKey && !state.allRowsShown[plan.showAllRowsKey]) {
+    allRowsShown = { ...state.allRowsShown, [plan.showAllRowsKey]: true }
+  }
+
+  const changed =
+    collapsedProjects !== undefined || expandedParents !== undefined || allRowsShown !== undefined
+
+  return {
+    changed,
+    ...(collapsedProjects !== undefined ? { collapsedProjects } : {}),
+    ...(expandedParents !== undefined ? { expandedParents } : {}),
+    ...(allRowsShown !== undefined ? { allRowsShown } : {}),
+  }
+}

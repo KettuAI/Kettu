@@ -7,7 +7,9 @@ import type {
 import {
   classifyReferenceErrorMessage,
   GITHUB_LOGIN,
+  gitlabHostKey,
   isReferenceErrorKind,
+  type GitLabRepository,
   type GitOperation,
   type GitStatus,
   type GitHubReference,
@@ -22,6 +24,7 @@ import {
   type RepositorySummary,
   type RepositoryVisibility,
   type StackUnavailableReason,
+  type StashEntry,
 } from '@shared/git'
 import { errorCode, errorMessage, host, hostAt } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
@@ -35,7 +38,18 @@ import {
 import { applyFetchedStatusesToSummaries, isNoRemoteFetchError } from './board-git'
 
 export type GitOperationKind =
-  'fetch' | 'pull' | 'push' | 'publishBranch' | 'publishRepo' | 'switch' | 'commit' | 'discard'
+  | 'fetch'
+  | 'pull'
+  | 'push'
+  | 'publishBranch'
+  | 'publishRepo'
+  | 'switch'
+  | 'commit'
+  | 'discard'
+  | 'stashPush'
+  | 'stashApply'
+  | 'stashPop'
+  | 'stashDrop'
 
 export interface RunningOperation {
   kind: GitOperationKind
@@ -59,6 +73,10 @@ export type GitOperationRequest =
   | { kind: 'switch'; branch: string; create: boolean }
   | { kind: 'commit'; message: string; paths: string[] }
   | { kind: 'discard'; paths: string[] }
+  | { kind: 'stashPush'; message?: string; includeUntracked?: boolean }
+  | { kind: 'stashApply'; ref: string }
+  | { kind: 'stashPop'; ref: string }
+  | { kind: 'stashDrop'; ref: string }
 
 /** A dialog the branch popover, the Git pane or the Files pane opens; it lives outside them. */
 export type GitDialog =
@@ -74,6 +92,12 @@ export type GitDialog =
       tags: PushTag[]
     }
   | { kind: 'discard'; paths: string[] }
+  | { kind: 'dropStash'; entry: StashEntry }
+  | {
+      kind: 'dirtyConflict'
+      operation: Extract<GitOperationRequest, { kind: 'switch' | 'pull' }>
+      log: string
+    }
   | { kind: 'newBranch' }
   | { kind: 'log' }
 
@@ -124,6 +148,7 @@ export interface PullRequestForm {
   draftedFor: string | null
   drafting: boolean
   draftError: string | null
+  draftFallback?: { agent: string; from: string } | null
 }
 
 export const EMPTY_PULL_REQUEST_FORM: PullRequestForm = {
@@ -136,6 +161,7 @@ export const EMPTY_PULL_REQUEST_FORM: PullRequestForm = {
   draftedFor: null,
   drafting: false,
   draftError: null,
+  draftFallback: null,
 }
 
 /** Per-host GitHub reference cache, avatars, and git/gh tool detection state. */
@@ -221,6 +247,8 @@ export interface GitStore {
   selectedRepo: Record<string, string>
   /** By panel, the repository root targeted by the Branch Graph tab. */
   paneGraphRepo: Record<string, string>
+  /** By project, monotonically incremented after stash writes so open views reload the stash stack. */
+  stashRevision: Record<string, number>
 }
 
 export const useGitStore = create<GitStore>()(() => ({
@@ -243,6 +271,7 @@ export const useGitStore = create<GitStore>()(() => ({
   deepScan: {},
   selectedRepo: {},
   paneGraphRepo: {},
+  stashRevision: {},
 }))
 
 /** The GitHub reference cache and tool status of `hostId` (null for this computer). */
@@ -261,6 +290,27 @@ export function ghStateOf(
   hostId: string | null,
 ): GitTools['gh']['state'] | null {
   return hostGitOf(s, hostId).tools?.gh.state ?? null
+}
+
+/**
+ * The GitLab CLI (`glab`) state on `hostId` for a specific GitLab instance, or null before
+ * tool detection completes (or on older hosts that do not report `glab`).
+ */
+export function glabStateOf(
+  s: Pick<GitStore, 'byHost'>,
+  hostId: string | null,
+  gitlab: GitLabRepository | null | undefined,
+): GitTools['gh']['state'] | null {
+  const glab = hostGitOf(s, hostId).tools?.glab
+  if (!glab) return null
+  if (glab.state === 'not-installed') return 'not-installed'
+  if (gitlab && glab.hosts) {
+    const byGlabHost = glab.hosts[gitlabHostKey(gitlab)]
+    if (byGlabHost) return byGlabHost.state
+    const byHost = glab.hosts[gitlab.host.toLowerCase()]
+    if (byHost) return byHost.state
+  }
+  return glab.state
 }
 
 /** A cached pull request on `hostId` by URL (following issue-to-PR aliases). */
@@ -1472,8 +1522,30 @@ export async function runGitOperation(
     }))
     return null
   } finally {
-    useGitStore.setState((s) => ({ running: without(s.running, projectPath) }))
+    useGitStore.setState((s) => ({
+      running: without(s.running, projectPath),
+      ...(kind === 'stashPush' ||
+      kind === 'stashApply' ||
+      kind === 'stashPop' ||
+      kind === 'stashDrop'
+        ? {
+            stashRevision: {
+              ...s.stashRevision,
+              [projectPath]: (s.stashRevision[projectPath] ?? 0) + 1,
+            },
+          }
+        : {}),
+    }))
   }
+}
+
+export function bumpStashRevision(projectPath: string): void {
+  useGitStore.setState((s) => ({
+    stashRevision: {
+      ...s.stashRevision,
+      [projectPath]: (s.stashRevision[projectPath] ?? 0) + 1,
+    },
+  }))
 }
 
 function send(projectPath: string, request: GitOperationRequest): Promise<GitOperation> {
@@ -1515,6 +1587,20 @@ function send(projectPath: string, request: GitOperationRequest): Promise<GitOpe
       })
     case 'discard':
       return host('git.discardChanges', { projectPath, paths: request.paths })
+    case 'stashPush':
+      return host('git.stashPush', {
+        projectPath,
+        ...(request.message !== undefined ? { message: request.message } : {}),
+        ...(request.includeUntracked !== undefined
+          ? { includeUntracked: request.includeUntracked }
+          : {}),
+      })
+    case 'stashApply':
+      return host('git.stashApply', { projectPath, ref: request.ref })
+    case 'stashPop':
+      return host('git.stashPop', { projectPath, ref: request.ref })
+    case 'stashDrop':
+      return host('git.stashDrop', { projectPath, ref: request.ref })
   }
 }
 

@@ -6,11 +6,21 @@ import { THOUGHT_TRANSLATE_MAX_CHARS } from '@shared/agent-host'
 import type { LightModel, ThinkingTranslationModel } from '@shared/settings'
 import type { AgentId } from '@shared/thread'
 import { targetLanguageLabel } from './language-label'
-import { lightTarget, type LightTarget } from './light-model'
+import {
+  formatLightFallbackFrom,
+  HiddenLightExecutionError,
+  HiddenLightTargetError,
+  resolveHiddenLightTargets,
+  runHiddenLightTask,
+  supportsHiddenCandidate,
+  type LightAgentCandidateInfo,
+  type LightTarget,
+  type PinnedLightFallback,
+  type RunHiddenLightTaskResult,
+} from './light-model'
 import { LocalizedError } from './localized-error'
 import { askSmallModelWithModel, type ModelPick } from './outline-titles'
 import { REPORT_TIMEOUT_MS, type HiddenRuntime } from './reports'
-import { answersForOthers } from './side-chat'
 
 /** Maximum characters kept from a translation reply. */
 export const THOUGHT_TRANSLATE_OUTPUT_CHARS = 90_000
@@ -84,46 +94,97 @@ export interface ThoughtTranslationTargetInput {
   thinkingTranslationModel?: ThinkingTranslationModel
   /** Whether the dedicated thinking translation override agent is installed, enabled and usable. */
   thinkingTranslationAgentAvailable?: boolean
+  /** Whether a pinned `lightModel` agent is installed, enabled and usable (when `inspect` is omitted). */
+  lightModelAgentAvailable?: boolean
   sessionAgentId: AgentId
   sessionAgentAvailable: boolean
   sessionModel: string | null
   preferredAgentId: AgentId | null
   fallbackLightAgentId: AgentId | null
+  /** Additional ordered fallback candidates to consider after preferred/fallback agents. */
+  fallbackCandidates?: readonly AgentId[]
+  /** Optional candidate inspector matching `resolveHiddenLightTargets` (preferred over booleans). */
+  inspect?: (agentId: AgentId) => LightAgentCandidateInfo | null
+}
+
+function inspectFromTargetInput(
+  input: ThoughtTranslationTargetInput,
+): (agentId: AgentId) => LightAgentCandidateInfo | null {
+  if (input.inspect) return input.inspect
+  const override = input.thinkingTranslationModel
+  return (agentId) => {
+    if (
+      override?.mode === 'pinned' &&
+      agentId === override.agentId &&
+      input.thinkingTranslationAgentAvailable === false
+    ) {
+      return null
+    }
+    if (
+      input.lightModel.mode === 'pinned' &&
+      agentId === input.lightModel.agentId &&
+      input.lightModelAgentAvailable === false
+    ) {
+      return null
+    }
+    if (agentId === input.sessionAgentId) {
+      return input.sessionAgentAvailable
+        ? { agentId, usable: true, version: null, runtimeHiddenSessions: null }
+        : null
+    }
+    if (override?.mode === 'pinned' && agentId === override.agentId) {
+      return { agentId, usable: true, version: null, runtimeHiddenSessions: null }
+    }
+    if (input.lightModel.mode === 'pinned' && agentId === input.lightModel.agentId) {
+      return { agentId, usable: true, version: null, runtimeHiddenSessions: null }
+    }
+    if (
+      agentId === input.preferredAgentId ||
+      agentId === input.fallbackLightAgentId ||
+      input.fallbackCandidates?.includes(agentId)
+    ) {
+      return { agentId, usable: true, version: null, runtimeHiddenSessions: null }
+    }
+    return null
+  }
+}
+
+function translationCandidates(input: ThoughtTranslationTargetInput): AgentId[] {
+  const candidates: AgentId[] = []
+  if (input.preferredAgentId !== null) candidates.push(input.preferredAgentId)
+  if (input.fallbackLightAgentId !== null) candidates.push(input.fallbackLightAgentId)
+  if (input.fallbackCandidates) candidates.push(...input.fallbackCandidates)
+  return candidates
 }
 
 /**
- * Resolves the agent and model for translating a session's thinking summary.
- * Uses the dedicated thinking translation model when pinned and available; otherwise falls back
- * to the lightweight model configuration (honoring a pinned lightweight model strictly, or
- * preferring the session's own hidden-capable agent and then an available fallback).
+ * Resolves the primary agent and model for translating a session's thinking summary.
+ * Uses the dedicated thinking translation model when pinned and usable; otherwise delegates to
+ * `resolveHiddenLightTargets` so an unavailable pinned lightweight model falls back automatically
+ * to the session's agent or another usable lightweight agent on its small model tier.
  */
 export function resolveThoughtTranslationTarget(
   input: ThoughtTranslationTargetInput,
 ): LightTarget | null {
+  const inspect = inspectFromTargetInput(input)
   const override = input.thinkingTranslationModel
-  if (
-    override?.mode === 'pinned' &&
-    input.thinkingTranslationAgentAvailable !== false &&
-    answersForOthers(override.agentId)
-  ) {
-    return {
-      agentId: override.agentId,
-      model: { small: false, model: override.model, pinned: true },
-    }
-  }
-  const sessionAgent = input.sessionAgentAvailable ? input.sessionAgentId : null
-  let candidate: AgentId | null = sessionAgent
-  if (input.lightModel.mode !== 'pinned') {
-    if (candidate === null || !answersForOthers(candidate)) {
-      if (input.preferredAgentId !== null && answersForOthers(input.preferredAgentId)) {
-        candidate = input.preferredAgentId
-      } else if (input.fallbackLightAgentId !== null) {
-        candidate = input.fallbackLightAgentId
+  if (override?.mode === 'pinned' && input.thinkingTranslationAgentAvailable !== false) {
+    const info = inspect(override.agentId)
+    if (info && info.usable && supportsHiddenCandidate(info)) {
+      return {
+        agentId: override.agentId,
+        model: { small: false, model: override.model, pinned: true },
       }
     }
   }
-  const model = candidate === input.sessionAgentId ? input.sessionModel : null
-  return lightTarget(input.lightModel, candidate, model)
+  const resolved = resolveHiddenLightTargets({
+    setting: input.lightModel,
+    preferredAgentId: input.sessionAgentId,
+    preferredModel: input.sessionModel,
+    candidates: translationCandidates(input),
+    inspect,
+  })
+  return resolved.kind === 'targets' ? (resolved.targets[0] ?? null) : null
 }
 
 export interface ThoughtTranslationRequest {
@@ -182,57 +243,188 @@ export interface ThoughtTranslationRunInput extends ThoughtTranslationTargetInpu
 export interface ThoughtTranslationRunResult extends ThoughtTranslationResult {
   agentId: AgentId
   agent: string
+  /** Set when a pinned translation or lightweight model was unavailable and fell back. */
+  fallbackFrom?: string
 }
 
 /**
- * Resolves and executes a thinking summary translation. Uses the dedicated thinking translation
- * model when pinned and available; if that agent no longer offers the pinned model
- * (`light.noModel`), logs a warning and falls back to the general lightweight task model.
+ * Resolves and executes a thinking summary translation with unified fallback:
+ * - Tries the dedicated `thinkingTranslationModel` when pinned and usable; falls back to the
+ *   general lightweight task model when the override is unavailable, lacks hidden-session removal,
+ *   fails `ensureReady`, or no longer offers its pinned model (`light.noModel`).
+ * - Delegates the general lightweight model (including pinned `lightModel` fallback) to
+ *   `runHiddenLightTask`, returning `fallbackFrom` whenever a pinned choice fell back and throwing
+ *   `HiddenLightTargetError` when no usable agent is available.
  */
 export async function runThoughtTranslationWithFallback(
   input: ThoughtTranslationRunInput,
-): Promise<ThoughtTranslationRunResult | null> {
-  const target = resolveThoughtTranslationTarget(input)
-  if (target === null) return null
+): Promise<ThoughtTranslationRunResult> {
+  const inspect = inspectFromTargetInput(input)
   const override = input.thinkingTranslationModel
-  const usingOverride =
-    override?.mode === 'pinned' &&
-    input.thinkingTranslationAgentAvailable !== false &&
-    target.agentId === override.agentId &&
-    target.model.pinned === true
-  const runTarget = async (next: LightTarget): Promise<ThoughtTranslationRunResult> => {
-    const agent = input.agentName(next.agentId)
-    const runtime = await input.ensureReady(next.agentId)
-    const result = await translateThoughtSummary(runtime, {
-      dir: input.dir,
-      text: input.text,
-      language: input.language,
-      model: next.model,
-      log: input.log,
-      ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),
-    })
-    return { ...result, agentId: next.agentId, agent }
-  }
-  try {
-    return await runTarget(target)
-  } catch (error) {
-    if (usingOverride && error instanceof LocalizedError && error.key === 'light.noModel') {
-      const fallbackTarget = resolveThoughtTranslationTarget({
-        ...input,
-        thinkingTranslationModel: { mode: 'follow' },
-      })
-      const sameFailedTarget =
-        fallbackTarget !== null &&
-        fallbackTarget.agentId === target.agentId &&
-        fallbackTarget.model.pinned === true &&
-        fallbackTarget.model.model === target.model.model
-      if (fallbackTarget !== null && !sameFailedTarget) {
+  let overrideFallback: PinnedLightFallback | null = null
+  let overrideEnsureError: unknown = undefined
+  let failedOverrideAgent: AgentId | null = null
+  let overrideModelMissing = false
+
+  if (override?.mode === 'pinned') {
+    const info =
+      input.thinkingTranslationAgentAvailable === false ? null : inspect(override.agentId)
+    if (!info || !info.usable) {
+      overrideFallback = {
+        agentId: override.agentId,
+        model: override.model,
+        reason: 'unavailable',
+      }
+      input.log(
+        `${input.agentName(override.agentId)}: thinking translation model is unavailable; falling back to the lightweight task model`,
+      )
+    } else if (!supportsHiddenCandidate(info)) {
+      overrideFallback = {
+        agentId: override.agentId,
+        model: override.model,
+        reason: 'unsupported',
+      }
+      input.log(
+        `${input.agentName(override.agentId)}: thinking translation model does not support traceless hidden sessions; falling back to the lightweight task model`,
+      )
+    } else {
+      let runtime: HiddenRuntime | null = null
+      try {
+        runtime = await input.ensureReady(override.agentId)
+      } catch (error) {
+        failedOverrideAgent = override.agentId
+        overrideEnsureError = error
+        overrideFallback = {
+          agentId: override.agentId,
+          model: override.model,
+          reason: 'ensure-ready-failed',
+        }
+        const detail = error instanceof Error ? error.message : String(error)
         input.log(
-          `${input.agentName(target.agentId)}: thinking translation model "${override.model}" is unavailable; falling back to the lightweight task model`,
+          `${input.agentName(override.agentId)}: thinking translation model could not be started (${detail}); falling back to the lightweight task model`,
         )
-        return await runTarget(fallbackTarget)
+      }
+
+      if (runtime !== null) {
+        if (!runtime.connection.hiddenSessions) {
+          failedOverrideAgent = override.agentId
+          overrideFallback = {
+            agentId: override.agentId,
+            model: override.model,
+            reason: 'unsupported',
+          }
+          input.log(
+            `${input.agentName(override.agentId)}: thinking translation model cannot remove hidden sessions without a trace at runtime; falling back to the lightweight task model`,
+          )
+        } else {
+          try {
+            const result = await translateThoughtSummary(runtime, {
+              dir: input.dir,
+              text: input.text,
+              language: input.language,
+              model: { small: false, model: override.model, pinned: true },
+              log: input.log,
+              ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),
+            })
+            return {
+              ...result,
+              agentId: override.agentId,
+              agent: input.agentName(override.agentId),
+            }
+          } catch (error) {
+            if (error instanceof LocalizedError && error.key === 'light.noModel') {
+              overrideModelMissing = true
+              overrideFallback = {
+                agentId: override.agentId,
+                model: override.model,
+                reason: 'model-unavailable',
+              }
+              input.log(
+                `${input.agentName(override.agentId)}: thinking translation model "${override.model}" is unavailable; falling back to the lightweight task model`,
+              )
+            } else if (error instanceof LocalizedError && error.key === 'light.noRemoval') {
+              failedOverrideAgent = override.agentId
+              overrideFallback = {
+                agentId: override.agentId,
+                model: override.model,
+                reason: 'unsupported',
+              }
+              input.log(
+                `${input.agentName(override.agentId)}: thinking translation model does not support hidden session removal; falling back to the lightweight task model`,
+              )
+            } else {
+              throw new HiddenLightExecutionError(override.agentId, error)
+            }
+          }
+        }
       }
     }
+  }
+
+  // Avoid repeating the exact same pinned model that just failed with `light.noModel`.
+  const sameMissingPinnedModel =
+    overrideModelMissing &&
+    override?.mode === 'pinned' &&
+    input.lightModel.mode === 'pinned' &&
+    input.lightModel.agentId === override.agentId &&
+    input.lightModel.model === override.model
+  const effectiveLightModel: LightModel = sameMissingPinnedModel
+    ? { mode: 'small' }
+    : input.lightModel
+
+  const effectiveInspect = (agentId: AgentId): LightAgentCandidateInfo | null => {
+    if (failedOverrideAgent !== null && agentId === failedOverrideAgent) return null
+    return inspect(agentId)
+  }
+
+  let lightResult: RunHiddenLightTaskResult<ThoughtTranslationResult>
+  try {
+    lightResult = await runHiddenLightTask({
+      setting: effectiveLightModel,
+      preferredAgentId: input.sessionAgentId,
+      preferredModel: input.sessionModel,
+      candidates: translationCandidates(input),
+      inspect: effectiveInspect,
+      ensureReady: input.ensureReady,
+      agentName: input.agentName,
+      log: input.log,
+      run: (runtime, target) =>
+        translateThoughtSummary(runtime, {
+          dir: input.dir,
+          text: input.text,
+          language: input.language,
+          model: target.model,
+          log: input.log,
+          ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),
+        }),
+    })
+  } catch (error) {
+    if (
+      error instanceof HiddenLightTargetError &&
+      error.kind === 'pinned-unavailable' &&
+      error.cause === undefined &&
+      overrideEnsureError !== undefined &&
+      failedOverrideAgent !== null &&
+      error.agentId === failedOverrideAgent
+    ) {
+      throw new HiddenLightTargetError('pinned-unavailable', {
+        agentId: error.agentId,
+        skippedAgents: error.skippedAgents,
+        cause: overrideEnsureError,
+      })
+    }
     throw error
+  }
+
+  const chosenFallback = overrideFallback ?? lightResult.fallback
+  const fallbackFrom = chosenFallback
+    ? formatLightFallbackFrom(chosenFallback, lightResult.target.agentId, input.agentName)
+    : undefined
+
+  return {
+    ...lightResult.value,
+    agentId: lightResult.target.agentId,
+    agent: input.agentName(lightResult.target.agentId),
+    ...(fallbackFrom ? { fallbackFrom } : {}),
   }
 }
