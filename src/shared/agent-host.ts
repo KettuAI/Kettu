@@ -1101,6 +1101,14 @@ export type SessionSortMode = (typeof SESSION_SORT_MODES)[number]
 export const PINNED_SESSION_SORT_MODES = ['pin', ...SESSION_SORT_MODES] as const
 export type PinnedSessionSortMode = (typeof PINNED_SESSION_SORT_MODES)[number]
 
+/** Where a pinned top-level session stays in the sidebar. */
+export const SESSION_PIN_SCOPES = ['global', 'project'] as const
+export type SessionPinScope = (typeof SESSION_PIN_SCOPES)[number]
+
+export function isSessionPinScope(value: unknown): value is SessionPinScope {
+  return value === 'global' || value === 'project'
+}
+
 /** Maximum number of row IDs kept in a single custom session order list. */
 export const MAX_SESSION_ORDER = 5000
 
@@ -1302,6 +1310,7 @@ export interface SessionSummary {
   /** 会话选用的第三方模型服务商；为 null 或缺省表示走默认透传或官方登录。 */
   provider?: SessionProviderView | null
   pinnedAt: number | null // when the user pinned it; a top-level session only
+  pinScope?: SessionPinScope // 'project' keeps it at top of its project; omitted or 'global' means Pinned group
   archivedAt: number | null // when the user archived it; off the sidebar while set
   acpSessionId: string | null // the harness's own id for it, which its CLI resumes; null until known
   /** Set on untouched bot_main sessions that have no conversation content yet. */
@@ -3060,7 +3069,10 @@ export interface HostContract {
     result: { title: string }
   }
   'sessions.close': { params: { sessionId: string }; result: void }
-  'sessions.pin': { params: { sessionId: string; pinned: boolean }; result: void }
+  'sessions.pin': {
+    params: { sessionId: string; pinned: boolean; scope?: SessionPinScope }
+    result: void
+  }
   /**
    * `subSessions: false` archives the session alone, its sub-sessions staying in the list on their
    * own until it is restored; without it, its whole tree is archived.

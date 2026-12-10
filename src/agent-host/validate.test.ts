@@ -4261,4 +4261,27 @@ describe('static model provider requests', () => {
       }),
     )
   })
+
+  it('validates optional scope on sessions.pin while staying backward-compatible', () => {
+    expect(posix['sessions.pin']({ sessionId: 's1', pinned: true })).toEqual({
+      sessionId: 's1',
+      pinned: true,
+    })
+    expect(posix['sessions.pin']({ sessionId: 's1', pinned: true, scope: 'project' })).toEqual({
+      sessionId: 's1',
+      pinned: true,
+      scope: 'project',
+    })
+    expect(posix['sessions.pin']({ sessionId: 's1', pinned: true, scope: 'global' })).toEqual({
+      sessionId: 's1',
+      pinned: true,
+      scope: 'global',
+    })
+    expect(posix['sessions.pin']({ sessionId: 's1', pinned: false, extra: 1 })).toEqual({
+      sessionId: 's1',
+      pinned: false,
+    })
+    rejects(() => posix['sessions.pin']({ sessionId: 's1', pinned: true, scope: 'invalid' }))
+    rejects(() => posix['sessions.pin']({ sessionId: 's1', pinned: true, scope: 1 }))
+  })
 })

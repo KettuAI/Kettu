@@ -65,10 +65,13 @@ export function reorderTargetUnderPointer(
   if (point.y < listBox.top - LIST_EDGE_SLOP_PX || point.y > listBox.bottom + LIST_EDGE_SLOP_PX) {
     return null
   }
-  const items = Array.from(group.element.children).filter(
+  const allItems = Array.from(group.element.children).filter(
     (child): child is HTMLElement =>
       typeof (child as Partial<HTMLElement>)?.dataset?.sortRowId === 'string',
   )
+  const draggedItem = allItems.find((item) => item.dataset.sortRowId === rowId)
+  const section = draggedItem?.dataset.sortSection ?? ''
+  const items = allItems.filter((item) => (item.dataset.sortSection ?? '') === section)
   if (items.length < 2) return null
 
   const ids: string[] = []

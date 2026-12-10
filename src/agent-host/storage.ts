@@ -12,6 +12,7 @@ import {
   type LastTurn,
   type PinnedSessionSortMode,
   type PlanLimit,
+  type SessionPinScope,
   type SessionSortMode,
   type VersionMoveReason,
 } from '@shared/agent-host'
@@ -529,7 +530,8 @@ export interface SessionRecord {
   explicitOfficial?: true
   /** Last known config option values (mode, model, effort, etc.), kept across wakes without a stored thread. */
   config?: Record<string, string | boolean>
-  pinnedAt?: number // when the user pinned it, which orders the Pinned group
+  pinnedAt?: number // when the user pinned it, which orders pinned sessions
+  pinScope?: SessionPinScope // 'project' keeps it at top of its project; omitted means global Pinned group
   archivedAt?: number // when the user archived it; off the sidebar while set
   /** Archived alone: the sub-sessions it left in the list, which restoring it puts back under it. */
   leftSubSessions?: string[]
@@ -1730,6 +1732,12 @@ export function parseSessionsFile(data: Record<string, unknown>): SessionsFile |
       ...(item.explicitOfficial === true ? { explicitOfficial: true as const } : {}),
       ...configValuesOf(item.config),
       ...(isTime(item.pinnedAt) ? { pinnedAt: item.pinnedAt } : {}),
+      ...(isTime(item.pinnedAt) &&
+      item.pinScope === 'project' &&
+      item.scratch !== true &&
+      item.origin === 'user'
+        ? { pinScope: 'project' as const }
+        : {}),
       ...(isTime(item.archivedAt) ? { archivedAt: item.archivedAt } : {}),
       ...leftSubSessionsOf(item.leftSubSessions),
       ...(isString(item.startedBy) ? { startedBy: item.startedBy } : {}),

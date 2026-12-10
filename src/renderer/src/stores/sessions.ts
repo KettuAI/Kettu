@@ -8,6 +8,7 @@ import {
   type SessionSummary,
 } from '@shared/agent-host'
 import { harnessOf, type HarnessId } from '@shared/thread'
+import { compareSortableSidebarRows, isGloballyPinned, isProjectPinned } from '@shared/session-pin'
 import type { TaskSummary } from '@shared/workflow'
 import { errorMessage, host } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
@@ -417,7 +418,7 @@ function indexOf(byId: Record<string, SessionSummary>): SessionIndex {
     }
 
     const root = topRootOf(byId, s)
-    if (root.pinnedAt && !root.archivedAt) {
+    if (isGloballyPinned(root) && !root.archivedAt) {
       pinnedRelated.push(s)
       pinnedIds.add(s.id)
     }
@@ -685,7 +686,8 @@ function updateIndexForUpsert(
     prev.origin !== next.origin ||
     projectListedSession(prev) !== projectListedSession(next) ||
     Boolean(prev.archivedAt) !== Boolean(next.archivedAt) ||
-    Boolean(prev.pinnedAt) !== Boolean(next.pinnedAt) ||
+    prev.pinnedAt !== next.pinnedAt ||
+    prev.pinScope !== next.pinScope ||
     Boolean(prev.prepared) !== Boolean(next.prepared) ||
     prev.bot?.botId !== next.bot?.botId ||
     prev.agentId !== next.agentId ||
@@ -1179,7 +1181,7 @@ export function sessionTree(
         byId,
         index.scratchByHost.get(hostId) ?? EMPTY_SUMMARIES,
         (s) => listedOrigin(s) && s.scratch && hostOfSession(s) === hostId,
-        (s) => !s.pinnedAt && !s.archivedAt,
+        (s) => !isGloballyPinned(s) && !s.archivedAt,
       ).sort((a, b) => b.summary.updatedAt - a.summary.updatedAt)
       index.scratchTrees.set(hostId, cached)
     }
@@ -1191,7 +1193,7 @@ export function sessionTree(
       byId,
       index.byProject.get(projectPath) ?? EMPTY_SUMMARIES,
       (s) => projectListedSession(s) && s.projectPath === projectPath,
-      (s) => !s.pinnedAt && !s.archivedAt,
+      (s) => !isGloballyPinned(s) && !s.archivedAt,
     ).sort((a, b) => b.summary.updatedAt - a.summary.updatedAt)
     index.projectTrees.set(projectPath, cached)
   }
@@ -1225,7 +1227,7 @@ export function projectSessionTree(
           (!allProjects ||
             (findProjectForPath(allProjects, s.projectPath)?.path ?? project.path) ===
               project.path))),
-    (s) => !s.pinnedAt && !s.archivedAt,
+    (s) => !isGloballyPinned(s) && !s.archivedAt,
   ).sort((a, b) => b.summary.updatedAt - a.summary.updatedAt)
 }
 
@@ -1258,18 +1260,18 @@ export function groupSessionTree(
     path === null
       ? (s) => listedOrigin(s) && s.scratch && hostOfSession(s) === hostId
       : (s) => projectListedSession(s) && s.projectPath === path,
-    (s) => !s.pinnedAt && !s.archivedAt,
+    (s) => !isGloballyPinned(s) && !s.archivedAt,
   ).sort((a, b) => b.summary.updatedAt - a.summary.updatedAt)
 }
 
-/** The pinned sessions across the projects as trees, in the order they were pinned. */
+/** The globally pinned sessions across the projects as trees, in the order they were pinned. */
 export function pinnedTree(byId: Record<string, SessionSummary>): SessionNode[] {
   const index = indexOf(byId)
   index.pinnedTree ??= buildTree(
     byId,
     index.pinnedRelated,
     (s) => listedOrigin(s),
-    (s) => !!s.pinnedAt && !s.archivedAt,
+    (s) => isGloballyPinned(s) && !s.archivedAt,
   ).sort((a, b) => (a.summary.pinnedAt ?? 0) - (b.summary.pinnedAt ?? 0))
   return index.pinnedTree
 }
@@ -1389,11 +1391,11 @@ export function botWorkTrees(byId: Record<string, SessionSummary>): Map<string, 
   return cached
 }
 
-/** Whether the session is a pinned top-level session not archived, or one of its sub-sessions. */
+/** Whether the session is a globally pinned top-level session not archived, or one of its sub-sessions. */
 export function inPinnedTree(byId: Record<string, SessionSummary>, s: SessionSummary): boolean {
   let root = s
   while (root.parentId && byId[root.parentId]) root = byId[root.parentId]!
-  return !!root.pinnedAt && !root.archivedAt
+  return isGloballyPinned(root) && !root.archivedAt
 }
 
 /**
@@ -1618,14 +1620,22 @@ function rowTitle(row: SidebarRow): string {
     : row.task.title?.trim() || row.task.id
 }
 
+function toSortableRow(row: SidebarRow) {
+  return {
+    id: row.id,
+    projectPinned: row.kind === 'session' && isProjectPinned(row.node.summary),
+    pinnedAt: rowPinnedAt(row),
+    updatedAt: rowUpdatedAt(row),
+    createdAt: rowCreatedAt(row),
+    title: rowTitle(row),
+  }
+}
+
 /**
  * Comparator for sidebar group rows under a chosen sort mode.
  *
- * In `custom` mode:
- * - For project and No project groups (`unlistedPlacement = 'top'`), newly created rows not yet
- *   present in `customOrder` appear at the top (newest first) while ordered rows stay fixed.
- * - For the Pinned group (`unlistedPlacement = 'bottom'`), newly pinned rows not yet present in
- *   `customOrder` append at the bottom in pin order.
+ * Project-pinned sessions always sort above unpinned rows regardless of sort mode; see
+ * `compareSortableSidebarRows` for exact tie-breaking and custom order rules.
  */
 export function compareSidebarRows(
   mode: PinnedSessionSortMode,
@@ -1633,43 +1643,13 @@ export function compareSidebarRows(
   unlistedPlacement: 'top' | 'bottom' = 'top',
   locale?: string,
 ): (a: SidebarRow, b: SidebarRow) => number {
-  const byIdTie = (a: SidebarRow, b: SidebarRow) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
-  if (mode === 'pin') {
-    return (a, b) => rowPinnedAt(a) - rowPinnedAt(b) || byIdTie(a, b)
-  }
-  if (mode === 'created') {
-    return (a, b) =>
-      rowCreatedAt(b) - rowCreatedAt(a) || rowUpdatedAt(b) - rowUpdatedAt(a) || byIdTie(a, b)
-  }
-  if (mode === 'name') {
-    const loc = locale ?? (i18n.language || undefined)
-    return (a, b) =>
-      rowTitle(a).localeCompare(rowTitle(b), loc, { numeric: true, sensitivity: 'base' }) ||
-      rowUpdatedAt(b) - rowUpdatedAt(a) ||
-      byIdTie(a, b)
-  }
-  if (mode === 'custom') {
-    const rank = new Map<string, number>()
-    if (customOrder) {
-      for (let i = 0; i < customOrder.length; i++) {
-        const id = customOrder[i]
-        if (id !== undefined && !rank.has(id)) rank.set(id, i)
-      }
-    }
-    return (a, b) => {
-      const ra = rank.get(a.id)
-      const rb = rank.get(b.id)
-      if (ra !== undefined && rb !== undefined) return ra - rb
-      if (ra !== undefined) return unlistedPlacement === 'top' ? 1 : -1
-      if (rb !== undefined) return unlistedPlacement === 'top' ? -1 : 1
-      if (unlistedPlacement === 'bottom') {
-        return rowPinnedAt(a) - rowPinnedAt(b) || byIdTie(a, b)
-      }
-      return rowCreatedAt(b) - rowCreatedAt(a) || rowUpdatedAt(b) - rowUpdatedAt(a) || byIdTie(a, b)
-    }
-  }
-  return (a, b) =>
-    rowUpdatedAt(b) - rowUpdatedAt(a) || rowCreatedAt(b) - rowCreatedAt(a) || byIdTie(a, b)
+  const compare = compareSortableSidebarRows(
+    mode,
+    customOrder,
+    unlistedPlacement,
+    locale ?? (i18n.language || undefined),
+  )
+  return (a, b) => compare(toSortableRow(a), toSortableRow(b))
 }
 
 /**
@@ -1889,7 +1869,7 @@ function isFastVisibleSession(
   for (const key in tasks) {
     if (tasks[key]?.from?.sessionId === sessionId) return false
   }
-  if (s.pinnedAt) {
+  if (isGloballyPinned(s)) {
     return !isSessionInArchivedProject(s, projects) && !view.collapsedProjects[PINNED_GROUP]
   }
   if (s.scratch) {

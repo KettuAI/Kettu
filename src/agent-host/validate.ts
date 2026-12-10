@@ -5,6 +5,7 @@ import type { McpImportChoice } from '@shared/mcp-discovery'
 import { START_MODE_CHARS } from '@shared/agents'
 import {
   isPinnedSessionSortMode,
+  isSessionPinScope,
   isSessionSortMode,
   MAX_PINNED_MODELS,
   MAX_PINNED_PROJECT_ORDER,
@@ -15,6 +16,7 @@ import {
   type HostMethod,
   type HostParams,
   type PinnedSessionSortMode,
+  type SessionPinScope,
 } from '@shared/agent-host'
 import { MAX_TERMINAL_COMMAND, replyCommandProblem } from '@shared/terminal-agent'
 import { COMMENT_CHARS, THREAD_ID, type CommentAnchor } from '@shared/artifact-comments'
@@ -4173,7 +4175,19 @@ export function createValidators(platform: Platform): Validators {
     'sessions.close': session,
     'sessions.pin': (params) => {
       const o = fields(params)
-      return { sessionId: sessionId(o), pinned: flag(o, 'pinned') }
+      const pinned = flag(o, 'pinned')
+      let scope: SessionPinScope | undefined
+      if (o.scope !== undefined) {
+        if (!isSessionPinScope(o.scope)) {
+          throw invalidParams('scope must be global or project')
+        }
+        scope = o.scope
+      }
+      return {
+        sessionId: sessionId(o),
+        pinned,
+        ...(scope === undefined ? {} : { scope }),
+      }
     },
     'sessions.archive': (params) => {
       const o = fields(params)

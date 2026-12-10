@@ -1025,6 +1025,82 @@ describe('archiving a session without its sub-sessions', () => {
     expect(() => sessions.assertUserArchivable('bw-child')).toThrowError(HostError)
     expect(() => sessions.pin('c1', true)).toThrowError(HostError)
   })
+
+  it('supports project-level and global session pinning, scope switching, scratch fallback, and persistence', async () => {
+    const sessions = await loaded([
+      record('proj', null),
+      record('legacy', null, { pinnedAt: 42 }),
+      record('scratch', null, { scratch: true }),
+    ])
+
+    // Legacy pinned records default to global scope.
+    expect(sessions.summary('legacy')).toMatchObject({ pinnedAt: 42, pinScope: 'global' })
+    expect(sessions.summary('proj').pinnedAt).toBeNull()
+    expect(sessions.summary('proj').pinScope).toBeUndefined()
+
+    // Pinning in project persists pinScope: 'project'.
+    sessions.pin('proj', true, 'project')
+    const firstPinAt = sessions.summary('proj').pinnedAt
+    expect(firstPinAt).toEqual(expect.any(Number))
+    expect(sessions.summary('proj').pinScope).toBe('project')
+
+    // Re-pinning in the same scope is a no-op.
+    sessions.pin('proj', true, 'project')
+    expect(sessions.summary('proj').pinnedAt).toBe(firstPinAt)
+
+    await sessions.flush()
+    expect((await index())?.sessions.find((item) => item.id === 'proj')).toMatchObject({
+      pinnedAt: firstPinAt,
+      pinScope: 'project',
+    })
+
+    // Survives reload from disk.
+    const { sessions: reloaded } = manager()
+    await reloaded.load()
+    expect(reloaded.summary('proj')).toMatchObject({ pinnedAt: firstPinAt, pinScope: 'project' })
+    expect(reloaded.summary('legacy')).toMatchObject({ pinnedAt: 42, pinScope: 'global' })
+
+    // Switching project pin -> global pin updates scope and clears disk pinScope.
+    reloaded.pin('proj', true, 'global')
+    expect(reloaded.summary('proj')).toMatchObject({
+      pinnedAt: expect.any(Number),
+      pinScope: 'global',
+    })
+    await reloaded.flush()
+    expect((await index())?.sessions.find((item) => item.id === 'proj')?.pinScope).toBeUndefined()
+
+    // Switching global pin -> project pin sets project scope again, and unpinning clears both.
+    reloaded.pin('proj', true, 'project')
+    expect(reloaded.summary('proj').pinScope).toBe('project')
+    reloaded.pin('proj', false)
+    expect(reloaded.summary('proj').pinnedAt).toBeNull()
+    expect(reloaded.summary('proj').pinScope).toBeUndefined()
+    await reloaded.flush()
+    const savedProj = (await index())?.sessions.find((item) => item.id === 'proj')
+    expect(savedProj?.pinnedAt).toBeUndefined()
+    expect(savedProj?.pinScope).toBeUndefined()
+
+    // Scratch sessions normalize project pin requests to global pin.
+    reloaded.pin('scratch', true, 'project')
+    expect(reloaded.summary('scratch')).toMatchObject({
+      pinnedAt: expect.any(Number),
+      pinScope: 'global',
+    })
+    await reloaded.flush()
+    expect(
+      (await index())?.sessions.find((item) => item.id === 'scratch')?.pinScope,
+    ).toBeUndefined()
+
+    // Archiving a project-pinned session clears both pinnedAt and pinScope.
+    reloaded.pin('proj', true, 'project')
+    await reloaded.archive('proj')
+    expect(reloaded.summary('proj').pinnedAt).toBeNull()
+    expect(reloaded.summary('proj').pinScope).toBeUndefined()
+    await reloaded.flush()
+    const archivedProj = (await index())?.sessions.find((item) => item.id === 'proj')
+    expect(archivedProj?.pinnedAt).toBeUndefined()
+    expect(archivedProj?.pinScope).toBeUndefined()
+  })
 })
 
 describe('answering a problem report', () => {
