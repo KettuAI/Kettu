@@ -58,6 +58,7 @@ export function AttachmentTile({
         render={
           <div
             {...props}
+            data-attachment-tile={image ? 'image' : 'file'}
             className={cn(
               'group/tile relative shrink-0 cursor-default rounded-2xl outline-none select-none focus-ring',
               image

@@ -1463,12 +1463,69 @@
     transform: translateY(4px);
   }
 }
-/* The message Search went to, marked for a moment; the item's top spacing stays unmarked. */
-.ks-thread__column > [data-message-id][data-found] {
+/* The message Search or the outline went to, marked for a moment; the item's top spacing stays
+   unmarked. User messages mark their bubble (or card / attachment tiles when there is no bubble)
+   instead of flooding the full-width row and its hidden hover actions. */
+.ks-thread__column
+  > [data-message-id][data-found]:where(
+    :not(
+      :has(> .ks-user :is(.ks-user__bubble, .ks-from, .ks-genui-action__row, .ks-user__attachments))
+    )
+  ) {
   border-radius: var(--radius-md);
   background-clip: content-box;
   background-color: var(--match);
   animation: ks-found 1.8s var(--ease-standard) both;
+}
+.ks-thread__column > [data-message-id][data-found] > .ks-user > :is(.ks-user__bubble, .ks-from),
+.ks-thread__column
+  > [data-message-id][data-found]
+  > .ks-user
+  > .ks-genui-action
+  > .ks-genui-action__row,
+.ks-thread__column
+  > [data-message-id][data-found]
+  > .ks-user:where(:not(:has(> :is(.ks-user__bubble, .ks-from, .ks-genui-action))))
+  .ks-user__attachments
+  [data-attachment-tile] {
+  --ks-found-bg: color-mix(in srgb, var(--attention-dot) 16%, var(--ks-found-base));
+  --ks-found-ring:
+    0 0 0 1px color-mix(in srgb, var(--attention-dot) var(--attention-ring-strength), transparent),
+    0 0 0 3px color-mix(in srgb, var(--attention-dot) 10%, transparent);
+  --ks-found-ring-end: 0 0 0 1px transparent, 0 0 0 3px transparent;
+  background-color: var(--ks-found-bg);
+  box-shadow: var(--ks-found-ring);
+  animation: ks-user-found 1.8s var(--ease-standard) both;
+}
+.ks-thread__column > [data-message-id][data-found] > .ks-user > .ks-user__bubble {
+  --ks-found-base: var(--thread-chip);
+}
+.ks-thread__column > [data-message-id][data-found] > .ks-user > .ks-from {
+  --ks-found-base: var(--bg-subtle);
+}
+.ks-thread__column
+  > [data-message-id][data-found]
+  > .ks-user
+  > .ks-genui-action
+  > .ks-genui-action__row {
+  --ks-found-base: var(--bg-code-block);
+}
+.ks-thread__column
+  > [data-message-id][data-found]
+  > .ks-user:where(:not(:has(> :is(.ks-user__bubble, .ks-from, .ks-genui-action))))
+  .ks-user__attachments
+  [data-attachment-tile='file'] {
+  --ks-found-base: var(--bg-subtle);
+}
+.ks-thread__column
+  > [data-message-id][data-found]
+  > .ks-user:where(:not(:has(> :is(.ks-user__bubble, .ks-from, .ks-genui-action))))
+  .ks-user__attachments
+  [data-attachment-tile='image'] {
+  --ks-found-base: transparent;
+  --ks-found-ring:
+    0 0 0 1.5px color-mix(in srgb, var(--attention-dot) 55%, transparent), 0 0 0 3px var(--match);
+  --ks-found-ring-end: 0 0 0 1.5px transparent, 0 0 0 3px transparent;
 }
 @keyframes ks-found {
   0%,
@@ -1479,8 +1536,48 @@
     background-color: transparent;
   }
 }
+@keyframes ks-user-found {
+  0%,
+  40% {
+    background-color: var(--ks-found-bg);
+    box-shadow: var(--ks-found-ring);
+  }
+  100% {
+    background-color: var(--ks-found-base);
+    box-shadow: var(--ks-found-ring-end);
+  }
+}
 @media (prefers-reduced-motion: reduce) {
-  .ks-thread__column > [data-message-id][data-found] {
+  .ks-thread__column > [data-message-id][data-found],
+  .ks-thread__column > [data-message-id][data-found] > .ks-user > :is(.ks-user__bubble, .ks-from),
+  .ks-thread__column
+    > [data-message-id][data-found]
+    > .ks-user
+    > .ks-genui-action
+    > .ks-genui-action__row,
+  .ks-thread__column
+    > [data-message-id][data-found]
+    > .ks-user
+    .ks-user__attachments
+    [data-attachment-tile] {
+    animation: none;
+  }
+}
+:root[data-reduce-motion='always'] {
+  & .ks-thread__column > [data-message-id][data-found],
+  & .ks-thread__column > [data-message-id][data-found] > .ks-user > :is(.ks-user__bubble, .ks-from),
+  &
+    .ks-thread__column
+    > [data-message-id][data-found]
+    > .ks-user
+    > .ks-genui-action
+    > .ks-genui-action__row,
+  &
+    .ks-thread__column
+    > [data-message-id][data-found]
+    > .ks-user
+    .ks-user__attachments
+    [data-attachment-tile] {
     animation: none;
   }
 }

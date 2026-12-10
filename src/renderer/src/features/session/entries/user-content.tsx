@@ -813,7 +813,10 @@ export function SentAttachments({
   }
   if (shown.length === 0) return null
   return (
-    <div role="list" className="flex max-w-[85%] flex-wrap justify-end gap-1.5">
+    <div
+      role="list"
+      className="ks-user__attachments flex max-w-[85%] flex-wrap justify-end gap-1.5"
+    >
       {shown.map((attachment) => (
         <div key={attachment.id} role="listitem">
           <SentAttachment
