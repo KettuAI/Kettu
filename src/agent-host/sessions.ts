@@ -27464,7 +27464,7 @@ export class SessionManager {
           ? await this.sideOwn(
               live,
               'codex',
-              ask,
+              { ...ask, lightweight: true },
               events,
               AbortSignal.any([controller.signal, AbortSignal.timeout(SUGGEST_TIMEOUT_MS)]),
               { attach: false, runtime },
@@ -27474,6 +27474,8 @@ export class SessionManager {
               runtime,
               timeoutMs: SUGGEST_TIMEOUT_MS,
               logLevel: 'info',
+              hidden: 'suggest',
+              minimizeEffort: true,
             })
       this.recordSuggestUsage(live, result)
       if (controller.signal.aborted || live.turn || this.live.get(live.id) !== live) return
@@ -28231,7 +28233,7 @@ export class SessionManager {
   private async sideOwn(
     live: Live,
     route: 'claude' | 'codex',
-    ask: Pick<SideQuestion, 'question' | 'history' | 'images'>,
+    ask: Pick<SideQuestion, 'question' | 'history' | 'images' | 'lightweight'>,
     events: SideAnswerEvents,
     signal: AbortSignal,
     options?: { attach?: boolean; runtime?: AgentRuntime },
@@ -28276,6 +28278,8 @@ export class SessionManager {
       runtime?: AgentRuntime
       timeoutMs?: number
       logLevel?: 'info' | 'warn'
+      hidden?: 'side' | 'suggest'
+      minimizeEffort?: boolean
     },
   ): Promise<SideAnswer> {
     let runtime: AgentRuntime
@@ -28299,10 +28303,11 @@ export class SessionManager {
       // The session's folder: an agent forks a session only where it was made.
       open: (openSignal) =>
         connection.forkSession(live.record.acpSessionId, workDir(live.record), {
-          hidden: 'side',
+          hidden: options?.hidden ?? 'side',
           ...(openSignal ? { signal: openSignal } : {}),
         }),
       model: modelOf(live.thread.session.config),
+      ...(options?.minimizeEffort ? { minimizeEffort: true } : {}),
       prompt: forkPrompt(ask),
       ...(ask.images ? { images: ask.images } : {}),
       signal,

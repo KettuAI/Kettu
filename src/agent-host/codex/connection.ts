@@ -100,6 +100,7 @@ import {
   SERVICE_TIER_ID,
   serviceTierParam,
   STANDARD_SERVICE_TIER,
+  suggestionSettings,
   ultrafastTier,
   type ModeId,
   type Settings,
@@ -1679,6 +1680,13 @@ export class CodexConnection implements AgentConnection {
     const cwd = parent.cwd
     signal.throwIfAborted()
     const source = parent.known ? parent.settings : undefined
+    const models = ask.lightweight ? await this.listModels() : null
+    signal.throwIfAborted()
+    const sourceModel = models && source ? findModel(models, source.model) : undefined
+    const forkServiceTier = ask.lightweight
+      ? (serviceTierParam({ serviceTier: null }, sourceModel) ??
+        (!sourceModel && source?.serviceTier ? STANDARD_SERVICE_TIER : undefined))
+      : undefined
     const options = ask.options ?? {}
     // Without auto-allowed tools every tool call asks, and a thread without a target declines it.
     const servers = (options.mcpServers ?? []).map((server) =>
@@ -1692,12 +1700,16 @@ export class CodexConnection implements AgentConnection {
       approvalPolicy: 'never',
       sandbox: 'read-only',
       ...(source ? { model: source.model } : {}),
+      ...(forkServiceTier !== undefined ? { serviceTier: forkServiceTier } : {}),
       config: await this.buildSessionConfig(cwd, { ...options, mcpServers: servers }),
       developerInstructions: own ? `${own}\n\n${SIDE_INSTRUCTIONS}` : SIDE_INSTRUCTIONS,
       ephemeral: true,
       excludeTurns: true,
     })
     const record = await this.record(response.thread.id, cwd, response, true, source)
+    if (ask.lightweight) {
+      record.settings = suggestionSettings(record.settings, await this.listModels())
+    }
     record.prompted = true
     const threadId = record.id
     const done: string[] = []
