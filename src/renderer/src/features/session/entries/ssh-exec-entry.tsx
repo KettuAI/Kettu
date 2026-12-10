@@ -17,6 +17,11 @@ import {
 } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
+import {
+  canExpandSshExecSettled,
+  hasCommandText,
+  singleLineCommandPreview,
+} from '@shared/command-preview'
 import type { SshExecEntry as Entry, SshExecNodeOutcome } from '@shared/thread'
 import { emitAppEvent } from '@renderer/app/events'
 import { Button } from '@renderer/components/ui/button'
@@ -76,6 +81,7 @@ function CommandBlock({ command }: { command: string }) {
     <div className="group relative rounded-xl border border-border-subtle bg-(--bg-code-block) px-3 py-2.5">
       <pre
         data-selectable=""
+        data-search-body=""
         className="max-h-40 overflow-y-auto pr-7 font-mono text-[12px] leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-foreground"
       >
         {command}
@@ -84,6 +90,7 @@ function CommandBlock({ command }: { command: string }) {
         type="button"
         onClick={copy}
         aria-label={t('ssh.exec.copyCommand')}
+        title={t('ssh.exec.copyCommand')}
         className="absolute top-2 right-2 rounded-md p-1 text-tertiary opacity-0 transition-opacity hover:bg-hover hover:text-foreground group-hover:opacity-100 focus:opacity-100"
       >
         <HugeiconsIcon icon={Copy01Icon} size={13} strokeWidth={1.8} />
@@ -329,35 +336,70 @@ function SshExecApprovalCard({
 /** Running state for canary_running and rolling phases using Kettu's 3x3 TurnDots. */
 function SshExecRunningCard({ entry, className }: { entry: Entry; className?: string }) {
   const { t } = useTranslation('session')
+  const [expanded, setExpanded] = useState(false)
   const total = entry.progress?.total ?? entry.targets.length
   const completed = entry.progress?.completed ?? 0
   const pct = total > 0 ? Math.min(100, Math.round((completed / total) * 100)) : 0
+  const hasCommand = hasCommandText(entry.command)
+  const commandPreview = singleLineCommandPreview(entry.command)
+
+  const header = (
+    <>
+      <TurnDots phase="working" className="size-3.5 shrink-0" />
+      <div className="min-w-0 flex-1">
+        <p className="text-ui font-medium text-foreground">
+          {entry.phase === 'canary_running'
+            ? t('ssh.exec.runningCanary', {
+                alias: entry.canaryTargetAlias || entry.targets[0]?.alias || '',
+              })
+            : t('ssh.exec.rollingProgress', { completed, total, failed: 0 })}
+        </p>
+        {!expanded && commandPreview && (
+          <p title={entry.command} className="truncate font-mono text-[11px] text-secondary">
+            {commandPreview}
+          </p>
+        )}
+      </div>
+      {entry.phase === 'rolling' && (
+        <span className="shrink-0 font-mono text-[11px] text-tertiary tabular-nums">{pct}%</span>
+      )}
+      {hasCommand && (
+        <HugeiconsIcon
+          icon={expanded ? ArrowDown01Icon : ArrowRight01Icon}
+          size={13}
+          strokeWidth={1.8}
+          className="shrink-0 text-tertiary transition-colors group-hover/running:text-foreground"
+        />
+      )}
+    </>
+  )
 
   return (
     <div data-entry-id={entry.id} className={cn('min-w-0', className)}>
       <section className="rounded-2xl border border-border-default bg-(--thread-card) px-4 py-3 shadow-(--thread-card-shadow)">
-        <div className="flex items-center gap-2.5">
-          <TurnDots phase="working" className="size-3.5" />
-          <div className="min-w-0 flex-1">
-            <p className="text-ui font-medium text-foreground">
-              {entry.phase === 'canary_running'
-                ? t('ssh.exec.runningCanary', {
-                    alias: entry.canaryTargetAlias || entry.targets[0]?.alias || '',
-                  })
-                : t('ssh.exec.rollingProgress', { completed, total, failed: 0 })}
-            </p>
-            <p className="truncate font-mono text-[11px] text-secondary">{entry.command}</p>
-          </div>
-          {entry.phase === 'rolling' && (
-            <span className="font-mono text-[11px] text-tertiary tabular-nums">{pct}%</span>
-          )}
-        </div>
+        {hasCommand ? (
+          <button
+            type="button"
+            aria-expanded={expanded}
+            onClick={() => setExpanded((prev) => !prev)}
+            className="group/running flex w-full items-center gap-2.5 rounded-lg text-left outline-none focus-visible:focus-ring"
+          >
+            {header}
+          </button>
+        ) : (
+          <div className="flex items-center gap-2.5">{header}</div>
+        )}
         {entry.phase === 'rolling' && (
           <div className="mt-2.5 h-1.5 overflow-hidden rounded-full bg-subtle">
             <div
               className="h-full rounded-full bg-(--thread-fox) transition-all"
               style={{ width: `${pct}%` }}
             />
+          </div>
+        )}
+        {expanded && hasCommand && (
+          <div className="mt-2.5">
+            <CommandBlock command={entry.command} />
           </div>
         )}
       </section>
@@ -565,38 +607,61 @@ function SshExecSettledLine({ entry, className }: { entry: Entry; className?: st
     label = t('ssh.exec.settledCancelled')
   }
 
+  const hasCommand = hasCommandText(entry.command)
+  const canExpand = canExpandSshExecSettled(entry.command, nodes.length)
+  const commandPreview = singleLineCommandPreview(entry.command)
+
+  const rowContent = (
+    <>
+      <HugeiconsIcon
+        icon={isOk ? CheckmarkCircle02Icon : isPartial ? Alert02Icon : CancelCircleIcon}
+        size={14}
+        strokeWidth={1.9}
+        className={cn(
+          'shrink-0',
+          isOk ? 'text-(--success)' : isPartial ? 'text-(--danger)' : 'text-tertiary',
+        )}
+      />
+      <span className="shrink-0">{label}</span>
+      {commandPreview && (
+        <span
+          title={entry.command}
+          className="min-w-0 truncate rounded bg-subtle px-1.5 py-0.5 font-mono text-[11px] text-foreground"
+        >
+          {commandPreview}
+        </span>
+      )}
+      {canExpand && (
+        <HugeiconsIcon
+          icon={expanded ? ArrowDown01Icon : ArrowRight01Icon}
+          size={12}
+          strokeWidth={1.8}
+          className="ml-auto shrink-0 text-tertiary"
+        />
+      )}
+    </>
+  )
+
   return (
     <div data-entry-id={entry.id} className={cn('min-w-0', className)}>
-      <button
-        type="button"
-        onClick={() => setExpanded((prev) => !prev)}
-        className="flex w-full items-center gap-1.5 py-1 text-left text-hint text-secondary hover:text-foreground"
-      >
-        <HugeiconsIcon
-          icon={isOk ? CheckmarkCircle02Icon : isPartial ? Alert02Icon : CancelCircleIcon}
-          size={14}
-          strokeWidth={1.9}
-          className={cn(
-            'shrink-0',
-            isOk ? 'text-(--success)' : isPartial ? 'text-(--danger)' : 'text-tertiary',
-          )}
-        />
-        <span className="shrink-0">{label}</span>
-        <span className="min-w-0 truncate rounded bg-subtle px-1.5 py-0.5 font-mono text-[11px] text-foreground">
-          {entry.command}
-        </span>
-        {nodes.length > 0 && (
-          <HugeiconsIcon
-            icon={expanded ? ArrowDown01Icon : ArrowRight01Icon}
-            size={12}
-            strokeWidth={1.8}
-            className="ml-auto shrink-0 text-tertiary"
-          />
-        )}
-      </button>
+      {canExpand ? (
+        <button
+          type="button"
+          aria-expanded={expanded}
+          onClick={() => setExpanded((prev) => !prev)}
+          className="flex w-full items-center gap-1.5 rounded-md py-1 text-left text-hint text-secondary outline-none hover:text-foreground focus-visible:focus-ring"
+        >
+          {rowContent}
+        </button>
+      ) : (
+        <div className="flex w-full items-center gap-1.5 py-1 text-left text-hint text-secondary">
+          {rowContent}
+        </div>
+      )}
 
-      {expanded && nodes.length > 0 && (
+      {expanded && canExpand && (
         <div className="mt-1.5 mb-2 flex flex-col gap-1.5 pl-5">
+          {hasCommand && <CommandBlock command={entry.command} />}
           {nodes.map((item) => (
             <NodeResultRow key={item.serverId} item={item} />
           ))}
