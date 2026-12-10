@@ -429,6 +429,7 @@ import {
 import type { ExitInfo } from './agent-process'
 import { agentError, type AgentManager, type AgentRuntime } from './agents'
 import { isAgyProcessLostError, mergePreservedConfig, restoreOrder } from './acp/agy-access'
+import { isValidAgyModelId, pickFallbackAgyModel } from './acp/agy-model'
 import { AGY_FORK_MIN_VERSION } from './acp/agy-fork'
 import {
   allowsBypassPermissions as allowsClaudeBypass,
@@ -16088,6 +16089,17 @@ export class SessionManager {
         )
         continue
       }
+      if (
+        harnessOf(agentId) === 'antigravity' &&
+        (option.category === 'model' || targetId === 'model') &&
+        !isValidAgyModelId(value)
+      ) {
+        this.deps.diagnostics.log(
+          'warn',
+          `${agentId} session ${live.id} skipped invalid model start option ${targetId} = ${String(value)}`,
+        )
+        continue
+      }
       try {
         let next: ConfigOption[]
         if (targetId === SYNTHETIC_MODE_ID) {
@@ -17938,11 +17950,14 @@ export class SessionManager {
     return true
   }
 
-  /** 判断会话当前是否已持有有效的非空模型配置。 */
+  /** 判断会话当前是否已持有有效的非空模型配置（Antigravity 同时排除哨兵值与未解析占位枚举）。 */
   private hasConfiguredModel(live: Live): boolean {
+    const isAgy = harnessOf(live.record.agentId) === 'antigravity'
+    const isValid = (value: unknown): boolean =>
+      isAgy ? isValidAgyModelId(value) : typeof value === 'string' && value.trim() !== ''
     const configModel = live.thread.session.config.find((option) => option.category === 'model')
-    if (typeof configModel?.value === 'string' && configModel.value.trim() !== '') return true
-    return typeof live.record.model === 'string' && live.record.model.trim() !== ''
+    if (isValid(configModel?.value)) return true
+    return isValid(live.record.model)
   }
 
   /** 判断会话是否从未收到过任何智能体回复内容（首轮即失败，可安全重建底层空会话）。 */
@@ -17964,7 +17979,7 @@ export class SessionManager {
   /** 检查会话最近一次失败报错或末尾失败提示是否属于缺少有效模型/执行器配置。 */
   private hasMissingModelFailure(live: Live): boolean {
     const missingModelRe =
-      /plan\s+model\s+not\s+specified|you\s+must\s+specify\s+a\s+valid\s+model|(?:plan\s+)?model\s+not\s+specified|no\s+model\s+specified|missing\s+model|failed\s+to\s+construct\s+executor/i
+      /plan\s+model\s+not\s+specified|you\s+must\s+specify\s+a\s+valid\s+model|(?:plan\s+)?model\s+not\s+specified|no\s+model\s+specified|missing\s+model|invalid\s+model|failed\s+to\s+construct\s+executor|尚未指定有效模型|未指定有效模型|缺少有效模型|模型参数无效/i
     if (
       typeof live.record.lastTurn?.error === 'string' &&
       missingModelRe.test(live.record.lastTurn.error)
@@ -18007,6 +18022,18 @@ export class SessionManager {
       ...live.record.config,
       ...live.startValues,
     }
+    const isAgy = harnessOf(agentId) === 'antigravity'
+    if (isAgy) {
+      for (const [key, value] of Object.entries(targetValues)) {
+        const isModelKey =
+          key === 'model' ||
+          cachedConfig.some((option) => option.id === key && option.category === 'model') ||
+          live.thread.session.config.some(
+            (option) => option.id === key && option.category === 'model',
+          )
+        if (isModelKey && !isValidAgyModelId(value)) delete targetValues[key]
+      }
+    }
     const cwd = await this.cwdOf(live).catch(() => live.record.projectPath)
 
     // 首轮尚未产出任何答复的残缺会话可直接重建底层 session，确保拿到恢复网络后的最新模型列表。
@@ -18037,8 +18064,12 @@ export class SessionManager {
           const setupHasModel = setup.config.some(
             (option) =>
               option.category === 'model' &&
-              ((typeof option.value === 'string' && option.value.trim() !== '') ||
-                (option.choices?.length ?? 0) > 0),
+              ((isAgy
+                ? isValidAgyModelId(option.value)
+                : typeof option.value === 'string' && option.value.trim() !== '') ||
+                (isAgy
+                  ? pickFallbackAgyModel(option) !== null
+                  : (option.choices?.length ?? 0) > 0)),
           )
           if (!setupHasModel && setup.config.length === 0) {
             await this.removeUnlisted(live.id, runtime, setup.sessionId)
@@ -18113,7 +18144,9 @@ export class SessionManager {
     const validCurrent = live.thread.session.config.filter(
       (option) =>
         option.category !== 'model' ||
-        (typeof option.value === 'string' && option.value.trim() !== ''),
+        (isAgy
+          ? isValidAgyModelId(option.value)
+          : typeof option.value === 'string' && option.value.trim() !== ''),
     )
     const mergedConfig = mergePreservedConfig(freshConfig, validCurrent)
     const freshModel = mergedConfig.find((option) => option.category === 'model')
@@ -18123,8 +18156,15 @@ export class SessionManager {
     const hasWantedModel = Object.keys(valuesToApply).some(
       (id) => id === freshModel.id || id === 'model',
     )
-    if (!hasWantedModel && typeof freshModel.value === 'string' && freshModel.value.trim() !== '') {
-      valuesToApply[freshModel.id] = freshModel.value
+    if (!hasWantedModel) {
+      const candidate = isAgy
+        ? isValidAgyModelId(freshModel.value)
+          ? freshModel.value
+          : pickFallbackAgyModel(freshModel)
+        : typeof freshModel.value === 'string' && freshModel.value.trim() !== ''
+          ? freshModel.value
+          : null
+      if (candidate !== null) valuesToApply[freshModel.id] = candidate
     }
     const connection = live.connection ?? (await this.connect(live).catch(() => null))
     if (gone() || !connection || connection.isClosed) return
@@ -19396,6 +19436,7 @@ export class SessionManager {
           for (const option of missingNonMode) {
             if (gone() || connection.isClosed) break
             if (config.some((candidate) => candidate.id === option.id)) continue
+            if (option.category === 'model' && !isValidAgyModelId(option.value)) continue
             attemptedOmitted.add(option.id)
             try {
               const updated = await connection.setConfigOption(
@@ -22885,6 +22926,7 @@ export class SessionManager {
         for (const option of missingNonMode) {
           if (gone() || connection.isClosed) break
           if (baseConfig.some((candidate) => candidate.id === option.id)) continue
+          if (option.category === 'model' && !isValidAgyModelId(option.value)) continue
           attemptedOmitted.add(option.id)
           try {
             const updated = await connection.setConfigOption(

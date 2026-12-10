@@ -848,6 +848,10 @@
     "toolCall": "Tool call"
   },
   "antigravity": {
+    "model": {
+      "invalid": "Invalid model \"{{model}}\" for Google Antigravity: empty or unresolved placeholder model IDs cannot be used.",
+      "notSpecified": "{{agent}} has no valid model selected (plan model not specified). Select an available model or refresh the agent and try again."
+    },
     "plan": {
       "title": "Plan"
     },

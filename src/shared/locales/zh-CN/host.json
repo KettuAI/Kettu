@@ -839,6 +839,10 @@
     "toolCall": "工具调用"
   },
   "antigravity": {
+    "model": {
+      "invalid": "Google Antigravity 模型参数无效（\"{{model}}\"）：不允许传入空字符串或未解析的占位模型 ID。",
+      "notSpecified": "{{agent}} 尚未指定有效模型（plan model not specified）。请先选择可用模型或刷新智能体后重试。"
+    },
     "plan": {
       "title": "计划"
     },
