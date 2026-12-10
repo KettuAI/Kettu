@@ -11,6 +11,7 @@ import { ArrowDown01Icon, ArrowRight01Icon, DragDropVerticalIcon } from '@hugeic
 import { useTranslation } from 'react-i18next'
 import type { BoardSectionId } from '@shared/board'
 import { PaneIcon } from '@renderer/features/shell/panel-button'
+import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { SortableGroup } from '@renderer/features/sidebar/sortable-list'
 import { cn } from '@renderer/lib/utils'
 import { Fold } from './row-parts'
@@ -99,10 +100,17 @@ export function BoardSection({
     if (!bodyScrollable) return
     const el = bodyScrollRef.current
     if (!el || typeof ResizeObserver === 'undefined') return
-    const observer = new ResizeObserver(syncBodyHasMore)
+    const resizeDefer = createShellResizeDeferrer(el, syncBodyHasMore)
+    const observer = new ResizeObserver(() => {
+      if (resizeDefer.defer()) return
+      syncBodyHasMore()
+    })
     observer.observe(el)
     if (el.firstElementChild) observer.observe(el.firstElementChild)
-    return () => observer.disconnect()
+    return () => {
+      resizeDefer.dispose()
+      observer.disconnect()
+    }
   }, [bodyScrollable, overlayMaxHeight, syncBodyHasMore])
 
   const drawerTitle = remainingHasFailure

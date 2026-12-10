@@ -5787,9 +5787,22 @@ li[data-row-exit='dust'] > * {
   background: var(--warning);
 }
 
-/* The edge between the main area and a pane: no grip, a line fading at both ends while dragged. */
+/* The edge between the main area and a pane: thin 1px fading line with a wider centered hit strip. */
 .kp-resizer.kp-resizer {
+  position: relative;
+  z-index: 5;
   background: transparent;
+  cursor: col-resize;
+  touch-action: none;
+}
+.kp-resizer__hit {
+  position: absolute;
+  inset-block: 0;
+  left: 50%;
+  width: var(--panel-resizer-hit);
+  translate: -50% 0;
+  cursor: col-resize;
+  -webkit-app-region: no-drag;
 }
 .kp-resizer::before {
   content: '';
@@ -5798,6 +5811,7 @@ li[data-row-exit='dust'] > * {
   bottom: 0;
   left: 50%;
   width: 1px;
+  pointer-events: none;
   background: linear-gradient(
     to bottom,
     transparent,
@@ -5807,10 +5821,41 @@ li[data-row-exit='dust'] > * {
   );
   opacity: 0;
   translate: -50% 0;
-  transition: opacity 180ms ease;
+  transition: opacity var(--duration-base) ease;
 }
-.kp-resizer:is([data-separator='hover'], [data-separator='active'], :focus-visible)::before {
+.kp-resizer::after {
+  content: none;
+}
+.kp-resizer:is(
+    :hover,
+    [data-separator='hover'],
+    [data-separator='active'],
+    [data-dragging],
+    :focus-visible
+  )::before {
   opacity: 1;
+}
+/* Full-viewport drag shield keeps the resize cursor and suppresses selection without universal rules. */
+[data-slot='resizable-handle']:is([data-separator='active'], [data-dragging]) {
+  z-index: var(--layer-menu);
+}
+[data-slot='resizable-handle']:is([data-separator='active'], [data-dragging])::after {
+  content: '';
+  position: fixed;
+  inset: 0;
+  display: block;
+  width: auto;
+  height: auto;
+  translate: none;
+  transform: none;
+  cursor: col-resize;
+  user-select: none;
+}
+[data-slot='resizable-handle'][aria-orientation='horizontal']:is(
+    [data-separator='active'],
+    [data-dragging]
+  )::after {
+  cursor: row-resize;
 }
 
 /* settings: the Settings modal over the app, drawn as the hi-fi draws it: the shared modal scrim,

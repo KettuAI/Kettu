@@ -7,6 +7,8 @@ import {
   useMemo,
   useRef,
   useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from 'react'
 import {
@@ -62,7 +64,14 @@ import { useArtifactsStore } from '@renderer/stores/artifacts'
 import { useNarrowWindow, usePhoneWindow } from './narrow'
 import { OverlayBoundaryContext } from './overlay-boundary'
 import { SHEET, SHEET_PANEL } from './sheet'
-import { createShellResizeDeferrer } from './shell-resize'
+import { beginShellResize, createShellResizeDeferrer } from './shell-resize'
+import {
+  buildSidePanelLayout,
+  clampRightPanelContentPx,
+  computeRightPanelDragPx,
+  SIDE_PANEL_KEY_STEP_LARGE_PX,
+  SIDE_PANEL_KEY_STEP_PX,
+} from './side-panel-resize'
 import {
   clearPaneGlideDom,
   finishPaneGlideState,
@@ -320,6 +329,25 @@ export function SidePanelArea({
   // The layout before the drag that folds the content, which Restore brings back.
   const settled = useRef<Layout | null>(null)
   const [folded, setFolded] = useState(false)
+  const foldedRef = useRef(false)
+  // Live flexGrow ratios while the outer divider is dragged so mid-drag re-renders never snap back.
+  const liveDragLayoutRef = useRef<Layout | null>(null)
+  const dragCleanupRef = useRef<(() => void) | null>(null)
+  const resizerRef = useRef<HTMLDivElement>(null)
+  useEffect(() => () => dragCleanupRef.current?.(), [])
+  useEffect(() => {
+    if (!held || maximized) dragCleanupRef.current?.()
+  }, [held, maximized])
+  useLayoutEffect(() => {
+    const live = liveDragLayoutRef.current
+    if (!live) return
+    if (contentBox.current && live.content !== undefined) {
+      contentBox.current.style.flexGrow = String(live.content)
+    }
+    if (sidePanelBox.current && live[PANEL.id] !== undefined) {
+      sidePanelBox.current.style.flexGrow = String(live[PANEL.id])
+    }
+  })
   const floatingChatSessionId = resolvePreviewChatSession(renderPanel, held, maximized || folded)
   const floatingChatSessionExists = useSessionsStore((s) =>
     floatingChatSessionId ? !!s.byId[floatingChatSessionId] : false,
@@ -373,7 +401,13 @@ export function SidePanelArea({
   useToastArea('content', contentBox, !maximized && !folded)
   // Layout changes made here wait a frame, out of the library's own callback.
   const onLayoutChanged = (next: Layout, meta: LayoutChangedMeta) => {
-    if (!contentRef.current?.isCollapsed()) {
+    if (liveDragLayoutRef.current) return
+    const collapsed = contentRef.current?.isCollapsed() ?? false
+    if (foldedRef.current !== collapsed) {
+      foldedRef.current = collapsed
+      setFolded(collapsed)
+    }
+    if (!collapsed) {
       settled.current = next
       layout.onLayoutChanged(next, meta)
       return
@@ -394,6 +428,242 @@ export function SidePanelArea({
         contentRef.current?.resize(MIN_WIDTH)
       }
     })
+  }
+
+  // rAF-coalesced direct DOM resize on the outer divider, mirroring AppShell's sidebar resizer:
+  // marks `.ui-as-app[data-resizing]` synchronously so ResizeObservers, xterm refits, and native
+  // BrowserView bounds defer until release, and commits to react-resizable-panels + storage once.
+  const onResizerPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0 || maximized) return
+    if (glide) cancelGlide()
+    dragCleanupRef.current?.()
+    const area = areaRef.current
+    const contentEl = contentBox.current
+    const sideEl = sidePanelBox.current
+    const handle = resizerRef.current ?? event.currentTarget
+    if (!area || !contentEl || !sideEl) return
+
+    const areaRect = area.getBoundingClientRect()
+    const scale = area.offsetWidth > 0 && areaRect.width > 0 ? areaRect.width / area.offsetWidth : 1
+    const startContentW = contentEl.offsetWidth
+    const startSideW = sideEl.offsetWidth
+    const available = startContentW + startSideW
+    if (available <= 0) return
+
+    event.preventDefault()
+    event.stopPropagation()
+    handle.setPointerCapture?.(event.pointerId)
+
+    const fallbackStart = buildSidePanelLayout(startContentW, available, PANEL.id)
+    const currentGroupLayout = groupRef.current?.getLayout()
+    const startLayout: Layout =
+      currentGroupLayout &&
+      currentGroupLayout.content !== undefined &&
+      currentGroupLayout[PANEL.id] !== undefined
+        ? currentGroupLayout
+        : fallbackStart
+    const preDragSettled =
+      settled.current ?? (!contentRef.current?.isCollapsed() ? startLayout : null)
+    const startFolded = startContentW === 0
+    const startX = event.clientX
+    const pointerId = event.pointerId
+
+    const releaseShellResize = beginShellResize(area)
+    handle.setAttribute('data-dragging', '')
+
+    let rafId = 0
+    let pendingContentPx: number | null = null
+    let lastAppliedContentPx = startContentW
+    let lastAppliedLayout: Layout = startLayout
+    let moved = false
+    let finished = false
+
+    const applyPreview = (contentPx: number): void => {
+      if (contentPx === lastAppliedContentPx) return
+      moved = true
+      lastAppliedContentPx = contentPx
+      const nextLayout = buildSidePanelLayout(contentPx, available, PANEL.id)
+      lastAppliedLayout = nextLayout
+      liveDragLayoutRef.current = nextLayout
+      contentEl.style.flexGrow = String(nextLayout.content)
+      sideEl.style.flexGrow = String(nextLayout[PANEL.id])
+      handle.setAttribute('aria-valuenow', String(nextLayout.content))
+      const nextFolded = contentPx === 0
+      if (nextFolded !== foldedRef.current) {
+        foldedRef.current = nextFolded
+        setFolded(nextFolded)
+      }
+    }
+
+    const finish = (commit: boolean): void => {
+      if (finished) return
+      finished = true
+      if (rafId !== 0) {
+        cancelAnimationFrame(rafId)
+        rafId = 0
+      }
+      const queued = pendingContentPx
+      pendingContentPx = null
+
+      handle.removeEventListener('pointermove', onMove)
+      handle.removeEventListener('pointerup', onUp)
+      handle.removeEventListener('pointercancel', onCancel)
+      handle.removeEventListener('lostpointercapture', onUp)
+      window.removeEventListener('blur', onUp)
+      window.removeEventListener('keydown', onEscape, true)
+      dragCleanupRef.current = null
+
+      if (handle.hasPointerCapture?.(pointerId)) {
+        handle.releasePointerCapture?.(pointerId)
+      }
+
+      if (commit && queued !== null) {
+        applyPreview(queued)
+      }
+
+      liveDragLayoutRef.current = null
+      handle.removeAttribute('data-dragging')
+
+      if (commit && moved) {
+        if (lastAppliedContentPx === 0) {
+          const restoreLayout = preDragSettled ?? startLayout
+          settled.current = restoreLayout
+          contentEl.style.flexGrow = String(restoreLayout.content ?? '')
+          sideEl.style.flexGrow = String(restoreLayout[PANEL.id] ?? '')
+          groupRef.current?.setLayout(restoreLayout)
+          if (foldedRef.current) {
+            foldedRef.current = false
+            setFolded(false)
+          }
+          useViewStore.setState({ sidePaneMaximized: true })
+        } else if (lastAppliedContentPx !== startContentW) {
+          const applied = groupRef.current?.setLayout(lastAppliedLayout) ?? lastAppliedLayout
+          contentEl.style.flexGrow = String(applied.content ?? '')
+          sideEl.style.flexGrow = String(applied[PANEL.id] ?? '')
+          settled.current = applied
+          layout.onLayoutChanged(applied, {
+            isUserInteraction: true,
+            requestedLayout: lastAppliedLayout,
+          })
+        } else {
+          contentEl.style.flexGrow = String(startLayout.content ?? '')
+          sideEl.style.flexGrow = String(startLayout[PANEL.id] ?? '')
+          handle.setAttribute('aria-valuenow', String(startLayout.content ?? ''))
+        }
+      } else if (!commit && moved) {
+        contentEl.style.flexGrow = String(startLayout.content ?? '')
+        sideEl.style.flexGrow = String(startLayout[PANEL.id] ?? '')
+        handle.setAttribute('aria-valuenow', String(startLayout.content ?? ''))
+        if (foldedRef.current !== startFolded) {
+          foldedRef.current = startFolded
+          setFolded(startFolded)
+        }
+      }
+
+      releaseShellResize()
+    }
+
+    const onMove = (moveEvent: PointerEvent): void => {
+      if (moveEvent.pointerId !== pointerId) return
+      if (moveEvent.buttons === 0) {
+        finish(true)
+        return
+      }
+      const nextPx = computeRightPanelDragPx(
+        startContentW,
+        (moveEvent.clientX - startX) / scale,
+        available,
+        MIN_WIDTH,
+      )
+      if (
+        nextPx === pendingContentPx ||
+        (pendingContentPx === null && nextPx === lastAppliedContentPx)
+      ) {
+        return
+      }
+      pendingContentPx = nextPx
+      if (rafId === 0) {
+        rafId = requestAnimationFrame(() => {
+          rafId = 0
+          const queued = pendingContentPx
+          pendingContentPx = null
+          if (queued !== null) applyPreview(queued)
+        })
+      }
+    }
+
+    const onUp = () => finish(true)
+    const onCancel = () => finish(false)
+    const onEscape = (keyEvent: KeyboardEvent) => {
+      if (keyEvent.key !== 'Escape') return
+      keyEvent.preventDefault()
+      finish(false)
+    }
+
+    dragCleanupRef.current = () => finish(false)
+    handle.addEventListener('pointermove', onMove)
+    handle.addEventListener('pointerup', onUp)
+    handle.addEventListener('pointercancel', onCancel)
+    handle.addEventListener('lostpointercapture', onUp)
+    window.addEventListener('blur', onUp)
+    window.addEventListener('keydown', onEscape, true)
+  }
+
+  const onResizerDoubleClick = () => {
+    if (maximized) return
+    if (glide) cancelGlide()
+    const pane = paneRef.current
+    const group = groupRef.current
+    if (!pane || !group) return
+    pane.resize(opensAt.size)
+    const next = group.getLayout()
+    if (next.content !== undefined && next[PANEL.id] !== undefined) {
+      settled.current = next
+      layout.onLayoutChanged(next, { isUserInteraction: true, requestedLayout: next })
+    }
+  }
+
+  const onResizerKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (maximized || event.defaultPrevented) return
+    const group = groupRef.current
+    const contentEl = contentBox.current
+    const sideEl = sidePanelBox.current
+    if (!group || !contentEl || !sideEl) return
+    const currentContentW = contentEl.offsetWidth
+    const currentSideW = sideEl.offsetWidth
+    const available = currentContentW + currentSideW
+    if (available <= 0) return
+
+    const stepPx = event.shiftKey ? SIDE_PANEL_KEY_STEP_LARGE_PX : SIDE_PANEL_KEY_STEP_PX
+    let desiredContentPx: number | null = null
+    if (event.key === 'ArrowLeft') {
+      desiredContentPx = currentContentW - stepPx
+    } else if (event.key === 'ArrowRight') {
+      desiredContentPx = currentContentW + stepPx
+    } else if (event.key === 'Home') {
+      desiredContentPx = MIN_WIDTH
+    } else if (event.key === 'End') {
+      desiredContentPx = available - MIN_WIDTH
+    } else if (event.key === 'Enter') {
+      event.preventDefault()
+      if (glide) cancelGlide()
+      const back = settled.current ?? group.getLayout()
+      if (back.content !== undefined && back[PANEL.id] !== undefined) {
+        settled.current = back
+      }
+      useViewStore.setState({ sidePaneMaximized: true })
+      return
+    }
+    if (desiredContentPx === null) return
+
+    event.preventDefault()
+    if (glide) cancelGlide()
+    const clamped = clampRightPanelContentPx(desiredContentPx, available, MIN_WIDTH)
+    if (clamped === null || clamped === currentContentW) return
+    const nextLayout = buildSidePanelLayout(clamped, available, PANEL.id)
+    const applied = group.setLayout(nextLayout)
+    settled.current = applied
+    layout.onLayoutChanged(applied, { isUserInteraction: true, requestedLayout: nextLayout })
   }
   const previous = useRef({ panel: terminalPanel ?? '', open: terminalOpen })
   // Stays set for a second run of one open, so that run still starts a tab instead of closing.
@@ -511,6 +781,8 @@ export function SidePanelArea({
   return (
     <ResizablePanelGroup
       orientation="horizontal"
+      disabled
+      disableCursor
       groupRef={groupRef}
       elementRef={areaRef}
       defaultLayout={layout.defaultLayout}
@@ -525,7 +797,6 @@ export function SidePanelArea({
         elementRef={contentBox}
         minSize={MIN_WIDTH}
         collapsible
-        onResize={(size) => setFolded(size.inPixels === 0)}
         className="min-w-0"
         style={SHEET_PANEL}
       >
@@ -556,16 +827,19 @@ export function SidePanelArea({
       </ResizablePanel>
       {held && (
         <>
-          {/* The desk between the two sheets, with a faint line along it while it is dragged. */}
+          {/* The desk between the two sheets, with a thin fading line and wider hit strip. */}
           <ResizableHandle
-            onPointerDown={() => {
-              if (glide) cancelGlide()
-            }}
+            elementRef={resizerRef}
+            onPointerDown={onResizerPointerDown}
+            onDoubleClick={onResizerDoubleClick}
+            onKeyDown={onResizerKeyDown}
             className={cn(
-              'kp-resizer app-region-no-drag w-(--sheet-gap)',
-              maximized && 'pointer-events-none',
+              'kp-resizer w-(--sheet-gap)',
+              maximized ? 'pointer-events-none' : 'app-region-no-drag',
             )}
-          />
+          >
+            {!maximized && <span aria-hidden className="kp-resizer__hit" />}
+          </ResizableHandle>
           <ResizablePanel
             panelRef={paneRef}
             elementRef={sidePanelBox}
