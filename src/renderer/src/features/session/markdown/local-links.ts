@@ -1,6 +1,7 @@
 // A remark plugin for links to local paths, and to addresses Kettu does not open.
 
 import { schemelessGitHubUrl } from '@shared/git'
+import { isBareFileWithLine } from '@shared/reply-file-link'
 import { bareHostUrl } from './bare-host-links'
 
 interface MdNode {
@@ -27,7 +28,7 @@ export function isLocalLink(url: string): boolean {
   if (url === '' || url.startsWith('#') || url.startsWith('//')) return false
   if (schemelessGitHubUrl(url)) return false
   if (bareHostUrl(url)) return false
-  return !SCHEME.test(url) || DRIVE.test(url) || FILE_URI.test(url)
+  return !SCHEME.test(url) || DRIVE.test(url) || FILE_URI.test(url) || isBareFileWithLine(url)
 }
 
 /**

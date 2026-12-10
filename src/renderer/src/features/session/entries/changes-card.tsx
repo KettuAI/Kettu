@@ -8,6 +8,7 @@ import {
   FolderOpenIcon,
   GitPullRequestIcon,
   Link01Icon,
+  LinkSquare02Icon,
   Undo02Icon,
   ViewIcon,
 } from '@hugeicons/core-free-icons'
@@ -38,6 +39,7 @@ import { OpenInEditorMenu } from '@renderer/features/files/open-in-editor-menu'
 import {
   copyFilePathText,
   isLocalProject,
+  openFileInDefaultApp,
   showFileInManager,
 } from '@renderer/features/files/operations'
 import { openGitPane } from '@renderer/features/git/pane/open-pane'
@@ -868,6 +870,10 @@ function ChangeRowMenu({
       )}
       {menu.localTarget !== null && (
         <>
+          <ContextMenuItem onClick={() => openFileInDefaultApp(menu.localTarget!)}>
+            <MenuGlyph icon={LinkSquare02Icon} />
+            {t('files:preview.openWithDefault')}
+          </ContextMenuItem>
           <OpenInEditorMenu path={menu.localTarget} />
           <ContextMenuItem onClick={() => showFileInManager(menu.localTarget!)}>
             <MenuGlyph icon={FolderOpenIcon} />

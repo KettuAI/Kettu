@@ -267,46 +267,48 @@ function PageItems({ page, onOpen }: { page: PagePreview; onOpen: () => void }) 
  */
 export function FileLink({ file }: { file: FileRef & { projectPath: string } }) {
   const sessionId = useContext(SessionIdContext)
-  const htmlPreviewAllowed = useHtmlPreview(sessionId, file.projectPath)
-  const targetKey = `${file.projectPath}\0${file.path}`
+  const fileRoot = file.root ?? file.projectPath
+  const htmlPreviewAllowed = useHtmlPreview(sessionId, fileRoot)
+  const targetKey = `${fileRoot}\0${file.path}`
   const [detectedFolderKey, setDetectedFolderKey] = useState<string | null>(null)
   const range = normalizeLineRange(file.line, file.endLine)
   const previewSource = useMemo<FilePreviewSource>(
     () => ({
       kind: 'project',
-      projectPath: file.projectPath,
+      projectPath: fileRoot,
       path: file.path,
       ...(!file.folder && shouldReadAsText(file.path, range) && { asText: true }),
     }),
-    [file.projectPath, file.path, file.folder, range],
+    [fileRoot, file.path, file.folder, range],
   )
   const isFolder =
     file.folder === true || detectedFolderKey === targetKey || isDetectedDirectory(previewSource)
-  const previewable = !isFolder && htmlPreviewAllowed && isHtmlFile(file.path)
+  const previewable = !isFolder && !file.root && htmlPreviewAllowed && isHtmlFile(file.path)
+  const rootOption = file.root ? { root: file.root } : undefined
   return (
     <FileChip
       path={file.path}
       line={file.line}
       endLine={file.endLine ?? null}
       folder={isFolder}
-      projectPath={file.projectPath}
-      hostFile={hostFilePath(file.projectPath, file.path)}
+      projectPath={fileRoot}
+      hostFile={hostFilePath(fileRoot, file.path)}
       previewSource={previewSource}
       onOpen={
         isFolder
-          ? () => revealFolder(file.projectPath, file.path)
-          : () => openFile(file.projectPath, file.path, file.line, { preview: true })
+          ? () => revealFolder(file.projectPath, file.path, rootOption)
+          : () => openFile(file.projectPath, file.path, file.line, { preview: true, ...rootOption })
       }
       onOpenEntry={(entryPath, entryFolder) => {
-        if (entryFolder) revealFolder(file.projectPath, entryPath)
-        else openFile(file.projectPath, entryPath, null, { preview: true })
+        if (entryFolder) revealFolder(file.projectPath, entryPath, rootOption)
+        else openFile(file.projectPath, entryPath, null, { preview: true, ...rootOption })
       }}
       onDetectedFolder={() => setDetectedFolderKey(targetKey)}
       onDownload={
-        canDownloadFromProject(file.projectPath)
+        canDownloadFromProject(fileRoot)
           ? isFolder
-            ? () => void downloadProjectArchive(file.projectPath, [file.path])
-            : () => void downloadProjectFile(file.projectPath, file.path)
+            ? () => void downloadProjectArchive(fileRoot, [file.path])
+            : () => void downloadProjectFile(fileRoot, file.path)
           : null
       }
       page={
