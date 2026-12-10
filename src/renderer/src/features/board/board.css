@@ -2049,12 +2049,17 @@
   .ks-session-stage[data-board-glide]
     > .ks-session-stage__main
     > .ks-session-stage__body
-    > :is(.ks-sent-back, .ks-drop-overlay),
+    > :is(.ks-sent-back, .ks-project-config-banner, .ks-drop-overlay),
   .ks-session-stage[data-board-glide]
     > .ks-session-stage__main
     > .ks-session-stage__body
     > .ks-sent-back
     > .ks-sent-back__card,
+  .ks-session-stage[data-board-glide]
+    > .ks-session-stage__main
+    > .ks-session-stage__body
+    > .ks-project-config-banner
+    > .ks-project-config-banner__card,
   .ks-session-stage[data-board-glide]
     > .ks-session-stage__main
     > .ks-session-stage__body
@@ -2137,13 +2142,19 @@
     .ks-session-stage[data-board-glide]
     > .ks-session-stage__main
     > .ks-session-stage__body
-    > :is(.ks-sent-back, .ks-drop-overlay),
+    > :is(.ks-sent-back, .ks-project-config-banner, .ks-drop-overlay),
   &
     .ks-session-stage[data-board-glide]
     > .ks-session-stage__main
     > .ks-session-stage__body
     > .ks-sent-back
     > .ks-sent-back__card,
+  &
+    .ks-session-stage[data-board-glide]
+    > .ks-session-stage__main
+    > .ks-session-stage__body
+    > .ks-project-config-banner
+    > .ks-project-config-banner__card,
   &
     .ks-session-stage[data-board-glide]
     > .ks-session-stage__main
@@ -2297,7 +2308,8 @@
   --kb-content-from-x: inherit;
 }
 
-.ks-session-stage > .ks-session-stage__main > .ks-session-stage__body > .ks-sent-back {
+.ks-session-stage > .ks-session-stage__main > .ks-session-stage__body > .ks-sent-back,
+.ks-session-stage > .ks-session-stage__main > .ks-session-stage__body > .ks-project-config-banner {
   --kb-rail-width: inherit;
   --kb-scrollbar-gutter: inherit;
   --kb-content-from-x: inherit;
@@ -2309,6 +2321,11 @@
   > .ks-session-stage__body
   > .ks-sent-back
   > .ks-sent-back__card,
+.ks-session-stage
+  > .ks-session-stage__main
+  > .ks-session-stage__body
+  > .ks-project-config-banner
+  > .ks-project-config-banner__card,
 .ks-session-stage
   > .ks-session-stage__main
   > .ks-session-stage__body
@@ -2476,7 +2493,11 @@
 .ks-session-stage[data-floating-board='true']
   > .ks-session-stage__main
   > .ks-session-stage__body
-  > .ks-sent-back {
+  > .ks-sent-back,
+.ks-session-stage[data-floating-board='true']
+  > .ks-session-stage__main
+  > .ks-session-stage__body
+  > .ks-project-config-banner {
   padding-right: calc(2rem + var(--kb-rail-width, 0px));
 }
 
@@ -2807,6 +2828,11 @@
   > .ks-sent-back__card,
 .ks-session-stage[data-board-glide-content='true'][data-board-glide-dir='open'][data-board-glide-ready='true']
   > .ks-session-stage__main
+  > .ks-session-stage__body
+  > .ks-project-config-banner
+  > .ks-project-config-banner__card,
+.ks-session-stage[data-board-glide-content='true'][data-board-glide-dir='open'][data-board-glide-ready='true']
+  > .ks-session-stage__main
   > .ks-composer-gutter
   > .ks-composer-gutter__inner
   > .ks-composer-column {
@@ -2831,6 +2857,11 @@
   > .ks-session-stage__body
   > .ks-sent-back
   > .ks-sent-back__card,
+.ks-session-stage[data-board-glide-content='true'][data-board-glide-dir='close'][data-board-glide-ready='true']
+  > .ks-session-stage__main
+  > .ks-session-stage__body
+  > .ks-project-config-banner
+  > .ks-project-config-banner__card,
 .ks-session-stage[data-board-glide-content='true'][data-board-glide-dir='close'][data-board-glide-ready='true']
   > .ks-session-stage__main
   > .ks-composer-gutter
@@ -2858,7 +2889,11 @@
 .ks-session-stage[data-board-glide-mode='clip'][data-board-glide-dir='close'][data-board-glide-ready='true']
   > .ks-session-stage__main
   > .ks-session-stage__body
-  > .ks-sent-back {
+  > .ks-sent-back,
+.ks-session-stage[data-board-glide-mode='clip'][data-board-glide-dir='close'][data-board-glide-ready='true']
+  > .ks-session-stage__main
+  > .ks-session-stage__body
+  > .ks-project-config-banner {
   will-change: clip-path;
   animation: kb-board-clip-gutter-close 420ms cubic-bezier(0.32, 0, 0.24, 1) both;
 }
@@ -3076,7 +3111,11 @@
   .ks-session-stage[data-floating-board='true']
     > .ks-session-stage__main
     > .ks-session-stage__body
-    > .ks-sent-back {
+    > .ks-sent-back,
+  .ks-session-stage[data-floating-board='true']
+    > .ks-session-stage__main
+    > .ks-session-stage__body
+    > .ks-project-config-banner {
     padding-right: 2rem;
   }
 
@@ -3123,12 +3162,17 @@
   .ks-session-stage[data-board-glide]
     > .ks-session-stage__main
     > .ks-session-stage__body
-    > :is(.ks-sent-back, .ks-drop-overlay),
+    > :is(.ks-sent-back, .ks-project-config-banner, .ks-drop-overlay),
   .ks-session-stage[data-board-glide]
     > .ks-session-stage__main
     > .ks-session-stage__body
     > .ks-sent-back
     > .ks-sent-back__card,
+  .ks-session-stage[data-board-glide]
+    > .ks-session-stage__main
+    > .ks-session-stage__body
+    > .ks-project-config-banner
+    > .ks-project-config-banner__card,
   .ks-session-stage[data-board-glide]
     > .ks-session-stage__main
     > .ks-session-stage__body

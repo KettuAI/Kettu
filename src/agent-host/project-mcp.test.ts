@@ -278,4 +278,32 @@ describe("a folder's own MCP servers", () => {
     store.answer('/repo', [db], 'use')
     expect(store.allowed('/repo', { name: 'x', digest: 'hasOwnProperty' })).toBeNull()
   })
+
+  it('flips skipped digests to allowed without granting all, and resets a folder cleanly', async () => {
+    const store = await answers()
+    store.answer('/empty', [], 'skip')
+    expect(store.snapshot()['/empty']).toBeUndefined()
+
+    store.answer('/repo', [db], 'skip')
+    store.answer('/repo', [web], 'use')
+    expect(store.hasAnySkipped()).toBe(true)
+    expect(store.hasSkipped('/repo')).toBe(true)
+
+    expect(store.allowSkipped('/repo')).toBe(true)
+    expect(store.allowSkipped('/repo')).toBe(false)
+    expect(store.hasAnySkipped()).toBe(false)
+    expect(store.allowed('/repo', db)).toBe(true)
+    expect(store.allowed('/repo', web)).toBe(true)
+    // Future/modified server still asks because `all` was not silently set.
+    expect(store.allowed('/repo', command('extra', ['extra']))).toBeNull()
+
+    await store.flush()
+    const reloaded = await answers()
+    expect(reloaded.allowed('/repo', db)).toBe(true)
+
+    expect(reloaded.reset('/missing')).toBe(false)
+    expect(reloaded.reset('/repo')).toBe(true)
+    expect(reloaded.allowed('/repo', db)).toBeNull()
+    expect(reloaded.snapshot()['/repo']).toBeUndefined()
+  })
 })

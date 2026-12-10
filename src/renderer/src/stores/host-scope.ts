@@ -60,6 +60,7 @@ import { useSettingsStore, type SettingsStore } from './settings'
 import { createSharing, localSharing, type Sharing } from './sharing'
 import { receiveSshForwards, receiveSshLeases, receiveSshVault } from './ssh-vault'
 import { receiveProvidersChanged } from './providers'
+import { notifyProjectConfigConsentsChanged } from './project-config-events'
 import { useUsageStore } from './usage'
 import { useWebHostStore } from './web-host'
 
@@ -380,6 +381,9 @@ export function hostScopeEvent(hostId: string, event: HostEvent | HostAdminEvent
       break
     case 'providers.changed':
       receiveProvidersChanged(hostId)
+      break
+    case 'projectConfig.consentsChanged':
+      notifyProjectConfigConsentsChanged(hostId, event)
       break
   }
 }

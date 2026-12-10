@@ -63,6 +63,7 @@ import {
   type SideChatAgent,
   type SideChatAskResult,
   type LightAgent,
+  type Project,
   type StartNotice,
   type StillRunning,
 } from '@shared/agent-host'
@@ -475,7 +476,15 @@ import {
 import type { TurnUndoFileDigest, TurnUndoPreview, TurnUndoResult } from '@shared/turn-undo'
 import { applyTurnUndo, previewTurnUndo } from './turn-undo'
 import type { GitEventDraft, GitServiceApi } from './git/api'
-import { canonicalizePath, isInside, pathKey, samePath } from './paths'
+import { canonicalizePath, folderName, isInside, pathKey, samePath } from './paths'
+import {
+  sameProjectConfigSkipped,
+  sortProjectConfigConsents,
+  summarizeFolderConsent,
+  type AllowProjectConfigResult,
+  type ProjectConfigConsentRow,
+  type ProjectConfigSkippedView,
+} from '@shared/project-config-consent'
 import type { ProjectHooksAnswers } from './project-hooks'
 import type { AnsweredServer, ProjectMcpAnswers } from './project-mcp'
 import {
@@ -1081,6 +1090,11 @@ export interface SessionManagerDeps {
   projectHooks?: ProjectHooksAnswers
   /** Reads what a folder declares for an agent; without it Kettu runs none of its servers. */
   folderDeclared?(cwd: string, agentId: AgentId): Promise<FolderDeclared>
+  /** Notifies ports when a folder's project config authorization (allow/skip/reset) changes. */
+  onProjectConfigConsentsChanged?(change?: {
+    folder?: string
+    action?: 'allow' | 'reset' | 'answer'
+  }): void
   /** Whether a port is still open, so a failed start knows whether its window can take its message. */
   portOpen(portId: string): boolean
   /** The paired device an open port serves, null for a window's; without it every port is one. */
@@ -1748,6 +1762,8 @@ interface Live {
   pendingProviderSwitch: PendingSessionProvider | null
   /** 回合结束后正在异步应用预约模型/服务商切换的 Promise，防止新发送或出队抢跑。 */
   applyingPendingSwitch: Promise<void> | null
+  /** Whether Claude Code project hooks were explicitly skipped during this live session's attach. */
+  skippedClaudeHooks: boolean
 }
 
 interface KettuQueuedMeta {
@@ -1761,6 +1777,33 @@ const TITLE_LENGTH = 60
 /** Release reason logged when an agent's sign-in or account changes. */
 const ACCOUNT_CHANGED_REASON = 'account changed'
 const PROJECT_ALLOWED_REASON = "the folder's own settings allowed"
+const PROJECT_CONFIG_CHANGED_REASON = "the folder's project config authorization changed"
+const MAX_SKIPPED_PREVIEW_FILES = 5
+
+/** Builds the ephemeral skipped-config view for a session, or null when nothing is skipped. */
+function buildProjectConfigSkipped(
+  folder: string,
+  skippedServers: readonly FolderServer[],
+  skippedSettings: FolderSettings | null,
+  claudeHooksSkipped: boolean,
+): ProjectConfigSkippedView | null {
+  const settings = skippedSettings !== null || claudeHooksSkipped
+  const mcpCount = skippedServers.length
+  if (!settings && mcpCount === 0) return null
+  const files = [
+    ...new Set([
+      ...(skippedSettings?.files ?? []),
+      ...skippedServers.flatMap((server) => server.files),
+      ...(claudeHooksSkipped ? ['.claude/settings.json'] : []),
+    ]),
+  ].slice(0, MAX_SKIPPED_PREVIEW_FILES)
+  return {
+    folder,
+    settings,
+    mcpCount,
+    ...(files.length > 0 ? { files } : {}),
+  }
+}
 
 /** What an attach hands on of what the session's folder declares. */
 interface ProjectState {
@@ -11942,6 +11985,7 @@ export class SessionManager {
       pendingModelSwitch: null,
       pendingProviderSwitch: null,
       applyingPendingSwitch: null,
+      skippedClaudeHooks: false,
     }
     this.live.set(record.id, live)
     this.indexRecordLinks(record)
@@ -12255,6 +12299,24 @@ export class SessionManager {
       })
     }
     if (declared.notice) this.noticeProject(sessionId, declared.notice)
+    const live = this.live.get(sessionId)
+    if (live) {
+      if (
+        harnessOf(record.agentId) === 'claude-code' &&
+        !hooks?.hasSkipped(folder, 'claude-code')
+      ) {
+        live.skippedClaudeHooks = false
+      }
+      this.setProjectConfigSkipped(
+        live,
+        buildProjectConfigSkipped(
+          folder,
+          plan.skippedServers,
+          plan.skippedSettings,
+          live.skippedClaudeHooks,
+        ),
+      )
+    }
     return { servers: plan.servers, trusted: plan.trusted, declared: declared.harnessServers }
   }
 
@@ -12306,6 +12368,23 @@ export class SessionManager {
             },
             files: ['.claude/settings.json'],
           })
+        } else {
+          const live = this.live.get(sessionId)
+          if (live) {
+            live.skippedClaudeHooks = allowed === false
+            if (allowed === false) {
+              const current = live.thread.session.projectConfigSkipped ?? null
+              const files = [
+                ...new Set([...(current?.files ?? []), '.claude/settings.json']),
+              ].slice(0, MAX_SKIPPED_PREVIEW_FILES)
+              this.setProjectConfigSkipped(live, {
+                folder,
+                settings: true,
+                mcpCount: current?.folder === folder ? current.mcpCount : 0,
+                ...(files.length > 0 ? { files } : {}),
+              })
+            }
+          }
         }
         return allowed !== true
       },
@@ -12431,12 +12510,224 @@ export class SessionManager {
       const changes = { decision, ...(device ? { device } : {}) }
       this.emit(otherLive, [{ op: 'entry.update', id: other.entryId, changes }])
     }
+    this.deps.onProjectConfigConsentsChanged?.({ folder: card.folder, action: 'answer' })
+    void this.refreshFolderSkippedState(card.folder)
     if (decision !== 'skip') void this.reattachFolder(card.folder)
   }
 
-  /** 项目设置获准后，丢弃同目录未采纳的预热草稿，并让同目录其余会话空闲后重新挂载。 */
-  private async reattachFolder(folder: string): Promise<void> {
+  /** Lists all folders with recorded project config authorization decisions for Settings. */
+  listProjectConfigConsents(
+    projects: readonly Pick<Project, 'path' | 'name' | 'folders'>[],
+  ): ProjectConfigConsentRow[] {
+    const mcpFolders = this.deps.projectMcp?.snapshot() ?? {}
+    const hooksFolders = this.deps.projectHooks?.snapshot() ?? {}
+    const allFolders = new Set([...Object.keys(mcpFolders), ...Object.keys(hooksFolders)])
+    if (allFolders.size === 0) return []
+
+    const platform = this.deps.platform
+    const projectByKey = new Map<string, { path: string; name: string }>()
+    for (const project of projects) {
+      const mainKey = pathKey(project.path, platform)
+      if (!projectByKey.has(mainKey)) {
+        projectByKey.set(mainKey, { path: project.path, name: project.name })
+      }
+      for (const extra of project.folders ?? []) {
+        const extraKey = pathKey(extra, platform)
+        if (!projectByKey.has(extraKey)) {
+          projectByKey.set(extraKey, { path: extra, name: folderName(extra, platform) })
+        }
+      }
+    }
+
+    const rows: ProjectConfigConsentRow[] = []
+    for (const folder of allFolders) {
+      const summary = summarizeFolderConsent(
+        Object.hasOwn(mcpFolders, folder) ? mcpFolders[folder] : undefined,
+        Object.hasOwn(hooksFolders, folder) ? hooksFolders[folder] : undefined,
+      )
+      if (!summary) continue
+      const matched = projectByKey.get(folder)
+      const displayPath = matched?.path ?? folder
+      const displayName = matched?.name ?? folderName(displayPath, platform)
+      rows.push({
+        folder,
+        path: displayPath,
+        name: displayName,
+        ...summary,
+      })
+    }
+    return sortProjectConfigConsents(rows)
+  }
+
+  /** Switches previously skipped project config decisions in `folder` to allowed and reattaches. */
+  allowProjectConfigFolder(folder: string): void {
+    const key = pathKey(folder, this.deps.platform)
+    const mcpChanged = this.deps.projectMcp?.allowSkipped(key) === true
+    const hooksChanged = this.deps.projectHooks?.allowSkipped(key) === true
+    if (!mcpChanged && !hooksChanged) return
+    this.deps.onProjectConfigConsentsChanged?.({ folder: key, action: 'allow' })
+    void this.refreshFolderSkippedState(key)
+    void this.reattachFolder(key, { reason: PROJECT_ALLOWED_REASON })
+  }
+
+  /** Resets all recorded project config authorization decisions for `folder` so next attach asks fresh. */
+  resetProjectConfigFolder(folder: string): void {
+    const key = pathKey(folder, this.deps.platform)
+    const mcpChanged = this.deps.projectMcp?.reset(key) === true
+    const hooksChanged = this.deps.projectHooks?.reset(key) === true
+    if (!mcpChanged && !hooksChanged) return
+    this.deps.onProjectConfigConsentsChanged?.({ folder: key, action: 'reset' })
+    void this.refreshFolderSkippedState(key)
+    void this.reattachFolder(key, { reason: PROJECT_CONFIG_CHANGED_REASON })
+  }
+
+  /**
+   * One-click allow & reload from a session's skipped-config banner: allows skipped decisions for
+   * the session's folder, clears the notice, and releases/reopens the session so project config loads.
+   */
+  async allowSessionProjectConfig(sessionId: string): Promise<AllowProjectConfigResult> {
+    const record = this.recordOf(sessionId)
+    const cwd = workDir(record)
+    const folder = await this.folderKey(cwd)
+    const answers = this.deps.projectMcp
+    const hooks = this.deps.projectHooks
+
+    let changed = false
+    if (this.deps.folderDeclared && answers) {
+      try {
+        const declared = await this.deps.folderDeclared(cwd, record.agentId)
+        const skippedServers = declared.servers.filter(
+          (server) => answers.allowed(folder, server) === false,
+        )
+        if (skippedServers.length > 0) {
+          answers.answer(folder, skippedServers, 'use')
+          changed = true
+        }
+        if (
+          declared.settings &&
+          hooks &&
+          hooks.allowed(folder, declared.settings.digest, declared.settings.harness) === false
+        ) {
+          hooks.answer(folder, declared.settings.digest, 'use', declared.settings.harness)
+          changed = true
+        }
+      } catch {
+        // Fall through to stored-decision flip below.
+      }
+    }
+    if (answers?.allowSkipped(folder)) changed = true
+    if (hooks?.allowSkipped(folder)) changed = true
+
+    if (changed) this.deps.onProjectConfigConsentsChanged?.({ folder, action: 'allow' })
+    await this.refreshFolderSkippedState(folder)
+    void this.reattachFolder(folder, {
+      reason: PROJECT_ALLOWED_REASON,
+      excludeSessionId: sessionId,
+    })
+
+    const live = this.live.get(sessionId)
+    if (!live || !live.connection) return { reloaded: true }
+    if (!this.canReopen(live)) return { reloaded: false }
+    if (this.holdReason(live) !== null) {
+      live.releaseAfterIdle = PROJECT_ALLOWED_REASON
+      this.refreshRelease(live)
+      return { reloaded: false, pending: true }
+    }
+    const reopenNow = live.thread.order.length === 0
+    this.release(live, PROJECT_ALLOWED_REASON)
+    await this.releasing.get(live.id)
+    if (reopenNow && this.has(sessionId)) {
+      await this.open(sessionId).catch(() => {})
+    }
+    return { reloaded: true }
+  }
+
+  private hasAnySkippedProjectConfig(): boolean {
+    return (
+      this.deps.projectMcp?.hasAnySkipped() === true ||
+      this.deps.projectHooks?.hasAnySkipped() === true
+    )
+  }
+
+  private setProjectConfigSkipped(live: Live, next: ProjectConfigSkippedView | null): void {
+    const current = live.thread.session.projectConfigSkipped ?? null
+    if (sameProjectConfigSkipped(current, next)) return
+    this.update(live, { projectConfigSkipped: next })
+  }
+
+  private async computeProjectConfigSkipped(
+    record: SessionRecord,
+    live?: Live,
+  ): Promise<ProjectConfigSkippedView | null> {
+    if (!this.hasAnySkippedProjectConfig()) return null
+    const answers = this.deps.projectMcp
+    const hooks = this.deps.projectHooks
+    const cwd = workDir(record)
+    let folder: string
+    try {
+      folder = await this.folderKey(cwd)
+    } catch {
+      return null
+    }
+    const hasMcpSkipped = answers?.hasSkipped(folder) === true
+    const hasHooksSkipped = hooks?.hasSkipped(folder) === true
+    if (!hasMcpSkipped && !hasHooksSkipped) return null
+    const harness = harnessOf(record.agentId)
+    const claudeHooksSkipped =
+      harness === 'claude-code' &&
+      (live?.skippedClaudeHooks === true ||
+        (!live?.connection && hooks?.hasSkipped(folder, 'claude-code') === true))
+    let skippedServers: FolderServer[] = []
+    let skippedSettings: FolderSettings | null = null
+    if (this.deps.folderDeclared && answers) {
+      try {
+        const declared = await this.deps.folderDeclared(cwd, record.agentId)
+        const settingsAllowed =
+          declared.settings && hooks
+            ? hooks.allowed(folder, declared.settings.digest, declared.settings.harness)
+            : null
+        const plan = folderHandOff(
+          declared,
+          (server) => answers.allowed(folder, server),
+          settingsAllowed,
+        )
+        skippedServers = plan.skippedServers
+        skippedSettings = plan.skippedSettings
+      } catch {
+        // Ignore transient folder scan errors when computing the non-blocking banner hint.
+      }
+    }
+    return buildProjectConfigSkipped(folder, skippedServers, skippedSettings, claudeHooksSkipped)
+  }
+
+  private async refreshFolderSkippedState(folder: string): Promise<void> {
     for (const live of [...this.live.values()]) {
+      let key: string
+      try {
+        key = await this.folderKey(workDir(live.record))
+      } catch {
+        continue
+      }
+      if (key !== folder || !this.live.has(live.id)) continue
+      if (
+        harnessOf(live.record.agentId) === 'claude-code' &&
+        !this.deps.projectHooks?.hasSkipped(folder, 'claude-code')
+      ) {
+        live.skippedClaudeHooks = false
+      }
+      const next = await this.computeProjectConfigSkipped(live.record, live)
+      if (this.live.get(live.id) === live) this.setProjectConfigSkipped(live, next)
+    }
+  }
+
+  /** 项目设置授权变更后，丢弃同目录未采纳的预热草稿，并让同目录其余会话空闲后重新挂载。 */
+  private async reattachFolder(
+    folder: string,
+    options?: { reason?: string; excludeSessionId?: string },
+  ): Promise<void> {
+    const reason = options?.reason ?? PROJECT_ALLOWED_REASON
+    for (const live of [...this.live.values()]) {
+      if (live.id === options?.excludeSessionId) continue
       const isDraft = Boolean(live.prepared && !live.prepared.adopting)
       if (!isDraft && (live.prepared || !live.connection || !this.canReopen(live))) continue
       let key: string
@@ -12450,7 +12741,7 @@ export class SessionManager {
         if (!live.prepared.adopting) void this.dropPrepared(live).catch(() => {})
         continue
       }
-      live.releaseAfterIdle = PROJECT_ALLOWED_REASON
+      live.releaseAfterIdle = reason
       this.refreshRelease(live)
     }
   }
@@ -16113,6 +16404,14 @@ export class SessionManager {
     const existing = this.live.get(sessionId)
     if (existing) {
       if (existing.opening) await existing.opening
+      if (
+        !existing.connection &&
+        existing.thread.session.projectConfigSkipped === undefined &&
+        this.hasAnySkippedProjectConfig()
+      ) {
+        const skipped = await this.computeProjectConfigSkipped(existing.record, existing)
+        if (this.live.get(sessionId) === existing) this.setProjectConfigSkipped(existing, skipped)
+      }
       return this.snapshot(sessionId, undefined, images, digest)
     }
     const record = this.recordOf(sessionId)
@@ -16130,9 +16429,18 @@ export class SessionManager {
           if (this.live.has(sessionId) || !this.has(sessionId)) {
             return this.open(sessionId, images, digest)
           }
-          return this.storedSnapshot(record, hydrated)
+          const snap = this.storedSnapshot(record, hydrated)
+          if (this.hasAnySkippedProjectConfig()) {
+            const skipped = await this.computeProjectConfigSkipped(record)
+            if (skipped) snap.session = { ...snap.session, projectConfigSkipped: skipped }
+          }
+          return snap
         }
-        await this.revive(sessionId)
+        const revived = await this.revive(sessionId)
+        if (!revived.connection && this.hasAnySkippedProjectConfig()) {
+          const skipped = await this.computeProjectConfigSkipped(record, revived)
+          if (this.live.get(sessionId) === revived) this.setProjectConfigSkipped(revived, skipped)
+        }
         return this.snapshot(sessionId, undefined, images, digest)
       }
     }

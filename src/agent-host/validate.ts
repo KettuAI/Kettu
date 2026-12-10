@@ -5784,6 +5784,14 @@ export function createValidators(platform: Platform): Validators {
         decision: o.decision,
       }
     },
+    'sessions.allowProjectConfig': (params) => ({ sessionId: sessionId(fields(params)) }),
+    'projectConfig.consents': none,
+    'projectConfig.allow': (params) => ({
+      folder: absolutePath(fields(params), 'folder', platform),
+    }),
+    'projectConfig.reset': (params) => ({
+      folder: absolutePath(fields(params), 'folder', platform),
+    }),
     'sessions.answerReport': (params) => {
       const o = fields(params)
       const outcome = fields(o.outcome)

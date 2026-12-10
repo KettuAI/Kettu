@@ -2621,6 +2621,8 @@ export class AgentHost {
       returned: returnedFile(options.userDataPath, log),
       projectMcp: new ProjectMcpAnswers(projectMcpFile(options.userDataPath, log)),
       projectHooks: new ProjectHooksAnswers(projectHooksFile(options.userDataPath, log)),
+      onProjectConfigConsentsChanged: (change) =>
+        this.hub.broadcast({ type: 'projectConfig.consentsChanged', ...change }),
       folderDeclared: async (cwd, agentId) => {
         // Grok loads a repository's own servers only where the user trusts it in Grok, by its
         // root. Kettu never grants that trust, which Grok would keep for good, so it runs the ones
@@ -9652,6 +9654,17 @@ export class AgentHost {
       },
       'sessions.answerProjectHooks': ({ sessionId, entryId }) => {
         sessions.answerProjectHooks(sessionId, entryId)
+      },
+      'sessions.allowProjectConfig': ({ sessionId }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.allowSessionProjectConfig(sessionId)
+      },
+      'projectConfig.consents': () => sessions.listProjectConfigConsents(this.projects.list()),
+      'projectConfig.allow': ({ folder }) => {
+        sessions.allowProjectConfigFolder(folder)
+      },
+      'projectConfig.reset': ({ folder }) => {
+        sessions.resetProjectConfigFolder(folder)
       },
       'sessions.answerReport': ({ sessionId, entryId, outcome }, { device }) =>
         sessions.answerReport(sessionId, entryId, outcome, fromDevice(device)),

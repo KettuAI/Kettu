@@ -41,6 +41,7 @@ import { SHEET_INSIDE_RADIUS } from '@renderer/features/shell/sheet'
 import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { usePane } from '@renderer/features/split/pane-context'
 import { StepSentBack } from '@renderer/features/tasks/step-crumb'
+import { ProjectConfigSkippedBanner } from './project-config-banner'
 import { useScrollbarGutter } from '@renderer/hooks/use-scrollbar-gutter'
 import { errorMessage, host } from '@renderer/lib/host'
 import { isMac, isWeb } from '@renderer/lib/platform'
@@ -811,6 +812,10 @@ function SessionBody({
         ':scope > .ks-sent-back > .ks-sent-back__card',
       )
       if (sentBackCardEl) contentTargets.push(sentBackCardEl)
+      const projectConfigBannerCardEl = nodes.bodyEl?.querySelector<HTMLElement>(
+        ':scope > .ks-project-config-banner > .ks-project-config-banner__card',
+      )
+      if (projectConfigBannerCardEl) contentTargets.push(projectConfigBannerCardEl)
       if (nodes.composerColEl) contentTargets.push(nodes.composerColEl)
       if (nodes.columnScrollerEl) {
         for (const child of nodes.columnScrollerEl.children) {
@@ -882,6 +887,12 @@ function SessionBody({
                 data-thread-body={sessionId}
               >
                 {summary.task && <StepSentBack summary={summary} />}
+                {!archived && !away && !sessionIsArchived && !archivedProject && (
+                  <ProjectConfigSkippedBanner
+                    sessionId={sessionId}
+                    skipped={session?.projectConfigSkipped}
+                  />
+                )}
                 {body}
                 <DropOverlay shown={drop.over} starting={status === 'starting'} agentName={name} />
               </div>

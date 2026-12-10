@@ -25,7 +25,8 @@
     "devices": "Mobile devices",
     "ssh-servers": "SSH servers",
     "computer-use": "Computer use",
-    "system-permissions": "System permissions"
+    "system-permissions": "System permissions",
+    "project-config": "Project config"
   },
   "page": {
     "title": "Settings",
@@ -2270,7 +2271,9 @@
     "computer-use": "Lets agents read and drive the desktop apps of this computer, one app and one session at a time.",
     "computer-use_web": "Lets agents read and drive the desktop apps on {{host}}, one app and one session at a time.",
     "system-permissions": "What macOS lets Kettu do on this Mac. Agents and terminals in Kettu get the same.",
-    "system-permissions_web": "What macOS lets Kettu do on {{host}}. Agents and terminals in Kettu get the same."
+    "system-permissions_web": "What macOS lets Kettu do on {{host}}. Agents and terminals in Kettu get the same.",
+    "project-config": "Your allow or skip decisions for project-level settings, skills, hooks, and MCP servers in each folder. Switch to allow or reset any time.",
+    "project-config_web": "Your allow or skip decisions for project-level settings, skills, hooks, and MCP servers on {{host}}. Switch to allow or reset any time."
   },
   "archived": {
     "description": "{{project}} · archived {{when}}",
@@ -2375,6 +2378,24 @@
         "keywords": "document markdown md project file save sync workspace folder docs"
       }
     }
+  },
+  "projectConfig": {
+    "group": "Project folders",
+    "keywords": "project config consent permission allow skip reset revoke skills rules hooks mcp",
+    "status": {
+      "allowed": "Allowed",
+      "skipped": "Skipped",
+      "mixed": "Partially skipped"
+    },
+    "allow": "Allow",
+    "reset": "Reset",
+    "allowedToast": "Allowed project config for “{{name}}”",
+    "resetToast": "Reset project config decisions for “{{name}}”. Kettu will ask again next time.",
+    "loading": "Loading project config permissions",
+    "loadFailed": "Could not read project config permissions: {{error}}",
+    "retry": "Try again",
+    "emptyTitle": "No project config decisions yet",
+    "emptyHint": "When a project declares its own settings, skills, hooks, or MCP servers and you allow or skip them in a session, they show here."
   },
   "sharing": {
     "groups": {

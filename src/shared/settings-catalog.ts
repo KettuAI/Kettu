@@ -77,6 +77,7 @@ export const SETTINGS_SECTIONS = [
   'devices',
   'computer-use',
   'system-permissions',
+  'project-config',
   'advanced',
   'about',
 ] as const
@@ -2055,6 +2056,18 @@ const ENTRIES = {
     part: 'desktop',
     kind: 'list',
     get: (file) => file.computerUse.allowedApps.length,
+  },
+
+  // ---- Project config
+  'project-config.permissions': {
+    section: 'project-config',
+    row: 'project-config-permissions',
+    group: 'projectConfig.group',
+    name: 'sections.project-config',
+    description: 'pages.project-config',
+    keywords: 'projectConfig.keywords',
+    part: 'host',
+    kind: 'list',
   },
 
   // ---- Agents
