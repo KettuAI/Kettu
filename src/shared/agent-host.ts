@@ -620,7 +620,7 @@ export interface InstalledCli {
 }
 
 export type InstalledCliProblem =
-  | { kind: 'unsupported' } // cannot run without a shell
+  | { kind: 'unsupported'; reason?: 'windows-shim' } // cannot run without a shell, or Windows .cmd/.bat shim for a native-exe CLI
   | { kind: 'failed'; reason: string } // its version could not be read
   | { kind: 'too-old'; minimum: string }
 

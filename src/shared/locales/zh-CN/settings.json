@@ -1468,7 +1468,8 @@
     },
     "cli": {
       "notFound": "PATH 中没有找到 {{command}}。",
-      "unsupported": "你的 {{command}} 需要通过 Shell 才能运行。"
+      "unsupported": "你的 {{command}} 需要通过 Shell 才能运行。",
+      "unsupportedWindowsShim": "Windows 下需要原生版 {{command}}.exe，无法直接运行 .cmd/.bat 垫片。"
     },
     "groups": {
       "list": "这台电脑上的",

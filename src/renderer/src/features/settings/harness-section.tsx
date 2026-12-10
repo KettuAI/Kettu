@@ -1330,7 +1330,12 @@ function ProgramGroup({ status }: { status: AgentStatus }) {
   const note = installed?.variable
     ? t('agents.setBy', { env: installed.variable })
     : problem?.kind === 'unsupported'
-      ? t('agents.cli.unsupported', { command })
+      ? t(
+          problem.reason === 'windows-shim'
+            ? 'agents.cli.unsupportedWindowsShim'
+            : 'agents.cli.unsupported',
+          { command },
+        )
       : problem?.kind === 'failed'
         ? problem.reason
         : kettuCopy && unused

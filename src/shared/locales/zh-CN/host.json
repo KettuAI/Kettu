@@ -655,6 +655,10 @@
     },
     "cliMissing": "{{agent}} 运行你自己的 {{command}}，但在 PATH 中找不到它。请在「设置 › Harness」中安装。",
     "cliUnsupported": "{{agent}} 找到的 {{path}} 不经 Shell 无法运行。",
+    "cliWindowsShim": "{{agent}} 找到的 {{path}} 是 Windows 脚本垫片，无法直接运行。Windows 下需要原生版 `{{exe}}`，请改用 Windows 原生安装包安装，或在「设置 › Harness」中手动指定 `{{exe}}`。",
+    "cliWindowsShimBoth": "{{agent}} 找到的 {{path}} 是 Windows 脚本垫片，无法直接运行。Windows 下需要原生版 `{{exe}}`，请通过 `{{winget}}` 或官方 PowerShell 安装脚本（`{{script}}`）安装，或在「设置 › Harness」中手动指定 `{{exe}}`。",
+    "cliWindowsShimWinget": "{{agent}} 找到的 {{path}} 是 Windows 脚本垫片，无法直接运行。Windows 下需要原生版 `{{exe}}`，请通过 `{{winget}}` 安装，或在「设置 › Harness」中手动指定 `{{exe}}`。",
+    "cliWindowsShimScript": "{{agent}} 找到的 {{path}} 是 Windows 脚本垫片，无法直接运行。Windows 下需要原生版 `{{exe}}`，请通过官方 PowerShell 安装脚本（`{{script}}`）安装，或在「设置 › Harness」中手动指定 `{{exe}}`。",
     "cliFailed": "{{agent}} 无法读取它的程序的版本：{{reason}}",
     "cliOutdated": "{{agent}} 需要 {{command}} {{required}} 或更高版本，当前安装的是 {{installed}}。请在「设置 › Harness」中更新。",
     "notInstalledByKettu": "{{agent}} 不由 Kettu 安装。",
@@ -663,6 +667,7 @@
       "desktopApp": "{{path}} 是桌面应用，不是命令行程序",
       "desktopAppCommand": "{{path}} 是桌面应用，请改选 {{command}} 命令行程序",
       "needsShell": "{{path}} 只能经 Shell 运行",
+      "windowsShim": "{{path}} 是 Windows 脚本垫片，Windows 下需要原生版 {{exe}}",
       "versionUnread": "{{command}} --version 出错：{{reason}}",
       "noRouter": "这个版本的 Kettu 缺少会话路由"
     }

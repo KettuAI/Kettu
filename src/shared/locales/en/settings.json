@@ -1473,7 +1473,8 @@
     },
     "cli": {
       "notFound": "No {{command}} found on PATH.",
-      "unsupported": "Your {{command}} cannot run without a shell."
+      "unsupported": "Your {{command}} cannot run without a shell.",
+      "unsupportedWindowsShim": "Windows requires the native {{command}}.exe instead of a .cmd/.bat shim."
     },
     "groups": {
       "list": "On this computer",

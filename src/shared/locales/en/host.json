@@ -663,6 +663,10 @@
     },
     "cliMissing": "{{agent}} runs your own {{command}}, which was not found on PATH. Install it in Settings › Harnesses.",
     "cliUnsupported": "{{agent}} found {{path}}, which cannot be run without a shell.",
+    "cliWindowsShim": "{{agent}} found {{path}}, a Windows script shim that cannot run directly. Windows requires the native `{{exe}}` executable. Reinstall the native Windows build, or select `{{exe}}` in Settings › Harnesses.",
+    "cliWindowsShimBoth": "{{agent}} found {{path}}, a Windows script shim that cannot run directly. Windows requires the native `{{exe}}` executable. Install it with `{{winget}}` or PowerShell (`{{script}}`), or select `{{exe}}` in Settings › Harnesses.",
+    "cliWindowsShimWinget": "{{agent}} found {{path}}, a Windows script shim that cannot run directly. Windows requires the native `{{exe}}` executable. Install it with `{{winget}}`, or select `{{exe}}` in Settings › Harnesses.",
+    "cliWindowsShimScript": "{{agent}} found {{path}}, a Windows script shim that cannot run directly. Windows requires the native `{{exe}}` executable. Install it via PowerShell (`{{script}}`), or select `{{exe}}` in Settings › Harnesses.",
     "cliFailed": "{{agent}} could not read the version of its program: {{reason}}",
     "cliOutdated": "{{agent}} needs {{command}} {{required}} or later; {{installed}} is installed. Update it in Settings › Harnesses.",
     "notInstalledByKettu": "{{agent}} is not installed by Kettu.",
@@ -671,6 +675,7 @@
       "desktopApp": "{{path}} is a desktop app, not a command-line program",
       "desktopAppCommand": "{{path}} is a desktop app; choose the {{command}} CLI instead",
       "needsShell": "{{path}} runs only through a shell",
+      "windowsShim": "{{path}} is a Windows script shim; Windows requires native {{exe}}",
       "versionUnread": "{{command}} --version failed: {{reason}}",
       "noRouter": "this build of Kettu lacks its session router"
     }
