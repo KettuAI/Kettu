@@ -2005,6 +2005,7 @@
     },
     "copy": "复制{{what}}",
     "copied": "已复制",
+    "collapse": "收起",
     "section": {
       "command": "命令",
       "output": "输出",

@@ -2087,6 +2087,7 @@
     },
     "copy": "Copy {{what}}",
     "copied": "Copied",
+    "collapse": "Collapse",
     "section": {
       "command": "Command",
       "output": "Output",

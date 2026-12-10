@@ -160,6 +160,7 @@ export function useToolCallLabels(): Partial<ToolCallLabels> {
         t(`toolCall.announce.${status}`, { name }),
       copy: (what: string) => t('toolCall.copy', { what: what.toLowerCase() }),
       copied: t('toolCall.copied'),
+      collapse: t('toolCall.collapse'),
     }),
     [t],
   )
