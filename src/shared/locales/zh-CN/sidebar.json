@@ -19,7 +19,10 @@
     "resize": "调整侧边栏宽度",
     "openSidebar": "打开侧边栏",
     "hidePage": "从侧边栏隐藏",
-    "customize": "自定义侧边栏…"
+    "customize": "自定义侧边栏…",
+    "more": "更多",
+    "moreAria": "更多隐藏页面",
+    "hiddenMeta": "已隐藏"
   },
   "search": {
     "placeholder": "搜索会话、产物、定时任务等",

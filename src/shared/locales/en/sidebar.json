@@ -19,7 +19,10 @@
     "resize": "Resize sidebar",
     "openSidebar": "Open sidebar",
     "hidePage": "Hide from sidebar",
-    "customize": "Customize sidebar…"
+    "customize": "Customize sidebar…",
+    "more": "More",
+    "moreAria": "More hidden pages",
+    "hiddenMeta": "Hidden"
   },
   "search": {
     "placeholder": "Search sessions, artifacts, routines and more",
