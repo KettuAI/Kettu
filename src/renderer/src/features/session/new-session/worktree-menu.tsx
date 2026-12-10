@@ -50,7 +50,6 @@ import { useSessionsStore } from '@renderer/stores/sessions'
 import { prefersReducedMotion } from '@renderer/stores/settings'
 import {
   chooseBase,
-  chooseWhere,
   chooseWorktreeRepositories,
   keepDefaultRepositories,
   keepTemplate,
@@ -100,6 +99,8 @@ const SLIDE: Variants = {
 export function WorktreeMenu({
   projectPath,
   status,
+  where,
+  onChangeWhere,
   ownerProjectPath,
   multiRepo = false,
   plainRoot = false,
@@ -107,6 +108,8 @@ export function WorktreeMenu({
 }: {
   projectPath: string
   status: GitStatus | null
+  where: Where
+  onChangeWhere: (next: Where) => void
   /** Primary project path when `projectPath` is a secondary folder or sub-repo. */
   ownerProjectPath?: string
   /** True for multi-repo or plain-folder projects using task-folder worktrees. */
@@ -119,7 +122,6 @@ export function WorktreeMenu({
   const { t } = useTranslation('session')
   const { t: tg } = useTranslation('git')
   const settingsPath = ownerProjectPath ?? projectPath
-  const where = useWorktreeChoice((s) => s.where[projectPath] ?? 'local')
   const template = useWorktreeChoice((s) => s.template[projectPath])
   const userPickedRepos = useWorktreeChoice((s) => s.repositories[settingsPath])
   const defaultRepoSetting = useWorktreeChoice((s) => s.defaultRepositories[settingsPath])
@@ -390,7 +392,7 @@ export function WorktreeMenu({
               onClearRepos={() => chooseWorktreeRepositories(settingsPath, [])}
               onChangeWhere={(next) => {
                 setFailureState(null)
-                chooseWhere(projectPath, next)
+                onChangeWhere(next)
               }}
               onPage={(next) => {
                 if (next === 'branch') setFailureState(null)
@@ -422,7 +424,7 @@ export function WorktreeMenu({
                   )
                 }
                 setFailureState(null)
-                chooseWhere(projectPath, 'worktree')
+                onChangeWhere('worktree')
                 go('home')
               }}
               onShowLog={() => {
@@ -1380,16 +1382,17 @@ const NOTE = 'flex h-5 min-w-0 items-center gap-1.5 px-2.75 text-xs text-seconda
 export function WorktreeNote({
   projectPath,
   status,
+  where,
   multiRepo = false,
   selectedRepoCount = 0,
 }: {
   projectPath: string
   status: GitStatus | null
+  where: Where
   multiRepo?: boolean
   selectedRepoCount?: number
 }) {
   const { t } = useTranslation('session')
-  const where = useWorktreeChoice((s) => s.where[projectPath] ?? 'local')
   const picked = useWorktreeChoice((s) => s.base[projectPath] ?? null)
   const branch = useWorktreeChoice((s) => namedBranch(s, projectPath))
   // The line stays while Local is chosen, so switching never moves the centered composer.

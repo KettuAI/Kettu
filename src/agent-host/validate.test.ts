@@ -2867,6 +2867,15 @@ describe('worktree requests', () => {
     })
     rejects(() => set({ ...settings, repositories: 'some' }))
     rejects(() => set({ ...settings, repositories: ['relative/path'] }))
+    for (const defaultWorkspace of ['inherit', 'local', 'worktree'] as const) {
+      expect(set({ ...settings, defaultWorkspace })).toEqual({
+        path: '/repo',
+        settings: { ...settings, defaultWorkspace },
+      })
+    }
+    for (const badWorkspace of ['remember', 'auto', '', null, 1]) {
+      rejects(() => set({ ...settings, defaultWorkspace: badWorkspace }))
+    }
     rejects(() => set({ ...settings, waitForSetup: 'yes' }))
     rejects(() => posix['projects.setWorktreeSettings']({ path: 'repo', settings }))
   })

@@ -707,6 +707,17 @@
       "name": "Fetch in the background",
       "description": "Every 5 minutes, so ahead and behind stay current."
     },
+    "newSessionWorkspace": {
+      "name": "Default workspace for new sessions",
+      "description": "Where new project sessions start in Git repositories. Non-Git folders and empty repositories always use the local folder, and individual projects can override this in Worktree settings.",
+      "keywords": "worktree local default new session workspace branch remember git",
+      "local": "Local folder",
+      "localHint": "Start in the project folder; switching to a worktree applies to that send only.",
+      "worktree": "New worktree",
+      "worktreeHint": "Start in a new Git worktree; switching to local applies to that send only.",
+      "remember": "Remember per project",
+      "rememberHint": "Keep each project’s last choice; new projects start in the local folder."
+    },
     "worktreeRoot": {
       "name": "Worktree location",
       "description": "Where new worktrees of sessions go on this host.",

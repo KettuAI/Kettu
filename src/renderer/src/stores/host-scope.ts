@@ -31,6 +31,8 @@ import { parseDiscoveryEvent } from '@shared/remote/discovery'
 import {
   applyListEdit,
   DEFAULT_SETTINGS,
+  normalizeNewSessionWorkspace,
+  type NewSessionWorkspace,
   type SettingsFile,
   type SettingsPatch,
 } from '@shared/settings'
@@ -318,6 +320,14 @@ export function useHostDefaultAgent(hostId: string | null): {
         disabled: defaultAgent !== null && s.settings.disabledAgents.includes(defaultAgent),
       }
     }),
+  )
+}
+
+/** Reactive read of a target host's default workspace policy for new project sessions. */
+export function useHostNewSessionWorkspace(hostId: string | null): NewSessionWorkspace {
+  const scope = hostId === null ? LOCAL_SCOPE : hostScope(hostId)
+  return scope.useSettingsStore((s) =>
+    normalizeNewSessionWorkspace(s.settings.git.newSessionWorkspace),
   )
 }
 

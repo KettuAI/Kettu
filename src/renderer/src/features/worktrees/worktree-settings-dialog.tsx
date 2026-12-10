@@ -1,6 +1,13 @@
 import { useEffect, useId, useState, type FormEvent, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import { DEFAULT_BRANCH_TEMPLATE, type ProjectWorktreeSettings } from '@shared/git'
+import {
+  DEFAULT_BRANCH_TEMPLATE,
+  DEFAULT_PROJECT_NEW_SESSION_WORKSPACE,
+  normalizeProjectNewSessionWorkspace,
+  type ProjectNewSessionWorkspace,
+  type ProjectWorktreeSettings,
+} from '@shared/git'
+import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { Button } from '@renderer/components/ui/button'
 import {
   Dialog,
@@ -18,7 +25,8 @@ import { Textarea } from '@renderer/components/ui/textarea'
 import { errorCode, errorMessage, host } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { useTerminalAllowed } from '@renderer/stores/hosts'
-import { keepTemplate } from '@renderer/stores/worktree-choice'
+import { useProjectsStore } from '@renderer/stores/projects'
+import { clearManualWhereForProject, keepTemplate } from '@renderer/stores/worktree-choice'
 import { useWorktreeSettings } from './worktree-settings-model'
 
 /**
@@ -47,12 +55,15 @@ export function WorktreeSettingsDialog() {
   )
 }
 
-type Field = 'branch' | 'copy' | 'setup'
+type Field = 'defaultWorkspace' | 'branch' | 'copy' | 'setup'
 
 /** Which field the host's `invalid_params` error is about: its data, else the name its message starts with. */
 function fieldOf(failure: unknown, message: string): Field | null {
   const named = (failure as { data?: { field?: unknown } } | null)?.data?.field
-  if (named === 'branch' || named === 'copy' || named === 'setup') return named
+  if (named === 'defaultWorkspace' || named === 'branch' || named === 'copy' || named === 'setup') {
+    return named
+  }
+  if (message.startsWith('defaultWorkspace')) return 'defaultWorkspace'
   if (message.startsWith('copy')) return 'copy'
   if (message.startsWith('setup')) return 'setup'
   if (message.startsWith('branch') || /branch|ref/i.test(message)) return 'branch'
@@ -74,6 +85,9 @@ function SettingsForm({
   const [loadError, setLoadError] = useState<string | null>(null)
   const [unsupported, setUnsupported] = useState(false)
   const [attempt, setAttempt] = useState(0)
+  const [defaultWorkspace, setDefaultWorkspace] = useState<ProjectNewSessionWorkspace>(
+    DEFAULT_PROJECT_NEW_SESSION_WORKSPACE,
+  )
   const [template, setTemplate] = useState('')
   const [copy, setCopy] = useState('')
   const [setup, setSetup] = useState('')
@@ -91,6 +105,7 @@ function SettingsForm({
         if (!live) return
         setUnsupported(false)
         setLoaded(settings)
+        setDefaultWorkspace(normalizeProjectNewSessionWorkspace(settings.defaultWorkspace))
         setTemplate(settings.branchTemplate)
         setCopy(settings.copy.join('\n'))
         setSetup(settings.setup ?? '')
@@ -128,10 +143,16 @@ function SettingsForm({
       ],
       setup: setup.trim() === '' ? null : setup.trim(),
       waitForSetup: wait,
+      ...(loaded.repositories !== undefined ? { repositories: loaded.repositories } : {}),
+      ...(defaultWorkspace !== DEFAULT_PROJECT_NEW_SESSION_WORKSPACE ? { defaultWorkspace } : {}),
     }
     try {
       await host('projects.setWorktreeSettings', { path: projectPath, settings })
       keepTemplate(projectPath, settings.branchTemplate)
+      const projectFolders = useProjectsStore
+        .getState()
+        .projects.find((item) => item.path === projectPath)?.folders
+      clearManualWhereForProject(projectPath, projectFolders)
       onClose()
     } catch (failure) {
       const code = errorCode(failure)
@@ -201,6 +222,8 @@ function SettingsForm({
           </div>
         ) : loaded === null ? (
           <div aria-busy className="flex flex-col gap-2.5 py-3">
+            <Skeleton className="h-3.5 w-1/3" />
+            <Skeleton className="h-8.5 w-full" />
             <Skeleton className="h-3.5 w-1/4" />
             <Skeleton className="h-8.5 w-full" />
             <Skeleton className="h-3.5 w-1/4" />
@@ -215,6 +238,28 @@ function SettingsForm({
                 {t('worktreeSettings.forbidden')}
               </p>
             )}
+            <span
+              id={`${id}-default-workspace`}
+              className="mt-4 mb-1.5 text-control font-medium text-primary"
+            >
+              {t('worktreeSettings.defaultWorkspace')}
+            </span>
+            <SegmentedControl<ProjectNewSessionWorkspace>
+              aria-labelledby={`${id}-default-workspace`}
+              variant="tray"
+              fullWidth
+              disabled={disabled}
+              value={defaultWorkspace}
+              onChange={setDefaultWorkspace}
+              options={[
+                { value: 'inherit', label: t('worktreeSettings.defaultWorkspaceInherit') },
+                { value: 'local', label: t('worktreeSettings.defaultWorkspaceLocal') },
+                { value: 'worktree', label: t('worktreeSettings.defaultWorkspaceWorktree') },
+              ]}
+            />
+            <Hint>{t('worktreeSettings.defaultWorkspaceHint')}</Hint>
+            {fieldError('defaultWorkspace')}
+
             <Label htmlFor={`${id}-branch`}>{t('worktreeSettings.branch')}</Label>
             <Input
               id={`${id}-branch`}

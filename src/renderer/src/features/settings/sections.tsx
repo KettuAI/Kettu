@@ -31,6 +31,8 @@ import {
   DEFAULT_SETTINGS,
   MAX_SESSION_TITLE_CONSTRAINTS_CHARS,
   NEW_SESSION_LISTS,
+  NEW_SESSION_WORKSPACES,
+  normalizeNewSessionWorkspace,
   normalizeSessionTitleConstraints,
   RUNNING_SENDS,
   THOUGHT_EXPAND_MODES,
@@ -1431,6 +1433,28 @@ export function BackgroundFetch() {
         label={t('git.fetch.name')}
         checked={checked}
         onChange={(v) => apply({ git: { backgroundFetch: v } })}
+      />
+    </>
+  )
+}
+
+/** Default workspace policy for new project sessions on this host. */
+export function NewSessionWorkspaceChoice() {
+  const { t } = useTranslation('settings')
+  const value = normalizeNewSessionWorkspace(useSettings().git.newSessionWorkspace)
+  const [apply, error] = useApply()
+  return (
+    <>
+      <ControlError error={error} />
+      <SettingSelect
+        label={t('git.newSessionWorkspace.name')}
+        value={value}
+        options={NEW_SESSION_WORKSPACES.map((mode) => ({
+          value: mode,
+          label: t(`git.newSessionWorkspace.${mode}`),
+          hint: t(`git.newSessionWorkspace.${mode}Hint`),
+        }))}
+        onChange={(v) => apply({ git: { newSessionWorkspace: v } })}
       />
     </>
   )

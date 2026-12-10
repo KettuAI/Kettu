@@ -207,8 +207,29 @@ describe('where worktrees go', () => {
     expect((await SettingsStore.load(dir)).get().git).toEqual({
       backgroundFetch: true,
       worktreeRoot: root,
+      newSessionWorkspace: 'local',
       autoFixMaxFailures: 3,
     })
+    await save({ version: 1, git: { newSessionWorkspace: 'worktree' } })
+    expect((await SettingsStore.load(dir)).get().git.newSessionWorkspace).toBe('worktree')
+    await save({ version: 1, git: { newSessionWorkspace: 'remember' } })
+    expect((await SettingsStore.load(dir)).get().git.newSessionWorkspace).toBe('remember')
+    for (const badPolicy of ['inherit', 'always', '', null, 42]) {
+      await save({ version: 1, git: { newSessionWorkspace: badPolicy } })
+      expect((await SettingsStore.load(dir)).get().git.newSessionWorkspace).toBe('local')
+    }
+    expect(validateSettingsPatch({ git: { newSessionWorkspace: 'worktree' } })).toEqual({
+      git: { newSessionWorkspace: 'worktree' },
+    })
+    expect(validateSettingsPatch({ git: { newSessionWorkspace: 'remember' } })).toEqual({
+      git: { newSessionWorkspace: 'remember' },
+    })
+    expect(validateSettingsPatch({ git: { newSessionWorkspace: 'local' } })).toEqual({
+      git: { newSessionWorkspace: 'local' },
+    })
+    for (const badPolicy of ['inherit', 'auto', '', null, 3]) {
+      expect(() => validateSettingsPatch({ git: { newSessionWorkspace: badPolicy } })).toThrow()
+    }
     expect(validateSettingsPatch({ git: { autoFixMaxFailures: 5 } })).toEqual({
       git: { autoFixMaxFailures: 5 },
     })
@@ -2400,6 +2421,38 @@ describe('host cloud setting exposure to paired devices', () => {
     expect(readOnlyHostKeys({ cloud: { enabled: false } })).toEqual(['cloud'])
     expect(readOnlyHostKeys({ cloud: {} })).toEqual(['cloud'])
     expect(readOnlyHostKeys({ git: { backgroundFetch: true } })).toEqual([])
+  })
+})
+
+describe('host git.newSessionWorkspace setting exposure and catalog', () => {
+  it('syncs git.newSessionWorkspace via hostSettingsPart, defaults older hosts to local, and matches catalog', () => {
+    const worktreeHost = structuredClone(DEFAULT_SETTINGS)
+    worktreeHost.git.newSessionWorkspace = 'worktree'
+    const localClient = structuredClone(DEFAULT_SETTINGS)
+    localClient.git.newSessionWorkspace = 'local'
+
+    const part = hostSettingsPart(worktreeHost)
+    expect(part.git.newSessionWorkspace).toBe('worktree')
+    expect(withHostSettings(localClient, part).git.newSessionWorkspace).toBe('worktree')
+
+    // Older hosts omit newSessionWorkspace from git; fall back to local instead of localClient's override.
+    const olderPart = structuredClone(part)
+    delete (olderPart.git as Partial<typeof olderPart.git>).newSessionWorkspace
+    expect(withHostSettings(worktreeHost, olderPart).git.newSessionWorkspace).toBe('local')
+
+    // Unknown future values from another host normalize safely back to local.
+    const futurePart = structuredClone(part)
+    ;(futurePart.git as Record<string, unknown>).newSessionWorkspace = 'unknown-policy'
+    expect(withHostSettings(worktreeHost, futurePart).git.newSessionWorkspace).toBe('local')
+
+    const entry = CATALOG['git.new-session-workspace']
+    expect(entry.section).toBe('git')
+    expect(entry.part).toBe('host')
+    expect(entry.kind).toBe('choice')
+    expect(entry.get?.(worktreeHost, null)).toBe('worktree')
+    expect(entry.patch?.('remember', worktreeHost, null)).toEqual({
+      git: { newSessionWorkspace: 'remember' },
+    })
   })
 })
 

@@ -599,6 +599,38 @@ describe('multi-repository task-folder worktrees', () => {
       version: 1,
       projects: [{ ...baseProject, worktree: { repositories: ['/work/ws/a'] } }],
     })
+    expect(
+      parseProjectsFile({
+        projects: [{ ...baseProject, worktree: { defaultWorkspace: 'worktree' } }],
+      }),
+    ).toEqual({
+      version: 1,
+      projects: [{ ...baseProject, worktree: { defaultWorkspace: 'worktree' } }],
+    })
+    expect(
+      parseProjectsFile({
+        projects: [{ ...baseProject, worktree: { defaultWorkspace: 'local' } }],
+      }),
+    ).toEqual({
+      version: 1,
+      projects: [{ ...baseProject, worktree: { defaultWorkspace: 'local' } }],
+    })
+    expect(
+      parseProjectsFile({
+        projects: [{ ...baseProject, worktree: { defaultWorkspace: 'inherit' } }],
+      }),
+    ).toEqual({
+      version: 1,
+      projects: [baseProject],
+    })
+    expect(
+      parseProjectsFile({
+        projects: [{ ...baseProject, worktree: { defaultWorkspace: 'remember' } }],
+      }),
+    ).toEqual({
+      version: 1,
+      projects: [baseProject],
+    })
   })
 
   it('resolves workDir and restricts isWorktreeFolderAllowed to task-folder container and repo trees', () => {

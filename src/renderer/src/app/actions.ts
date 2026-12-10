@@ -157,7 +157,12 @@ import {
 } from '@renderer/stores/view'
 import { emitAppEvent } from './events'
 import { goneHosts, hostListed } from './host-sessions'
-import { useWorktreeChoice, writeSlug } from '@renderer/stores/worktree-choice'
+import {
+  clearManualWhere,
+  setManualWhere,
+  useWorktreeChoice,
+  writeSlug,
+} from '@renderer/stores/worktree-choice'
 
 export { usePendingSession, type PendingSession, type SubmittedNewSessionDraft }
 
@@ -374,6 +379,13 @@ export async function createSession(
   const submittedPicks = picksOf(useAgentOptionsStore.getState(), hostId, agentId)
   const picksSnapshot = submittedPicks ? { ...submittedPicks } : null
   const submittedSlug = worktree ? useWorktreeChoice.getState().slug : null
+  // Clear a one-off composer workspace override on submit so the next new session returns to its
+  // default policy; restore it below if session creation fails.
+  const submittedManualWhere =
+    !parentId && projectPath ? (useWorktreeChoice.getState().manual[projectPath] ?? null) : null
+  if (!parentId && projectPath && submittedManualWhere !== null) {
+    clearManualWhere(projectPath, submittedManualWhere)
+  }
   // 若本次显式指定了服务商或切回官方，跳过默认预热句柄，由后端按实际参数新建。
   const effectivePreparedId = provider !== undefined ? null : preparedId
   if (!worktree && !role && effectivePreparedId) {
@@ -469,6 +481,14 @@ export async function createSession(
       removePendingSession(pendingId)
     }
   } catch (error) {
+    if (
+      !parentId &&
+      projectPath &&
+      submittedManualWhere !== null &&
+      useWorktreeChoice.getState().manual[projectPath] === undefined
+    ) {
+      setManualWhere(projectPath, submittedManualWhere)
+    }
     // Back to New session's draft, above what was written there meanwhile, and stored at once,
     // since a quit can close the window before a later write. The tiles it left with keep their
     // pixel sizes; a retry that left a draft written since alone puts back only into an empty one.

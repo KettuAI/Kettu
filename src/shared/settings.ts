@@ -45,6 +45,13 @@ import {
   type WorkingStepLimit,
   type WorkflowDefaultStepAgent,
 } from './workflow'
+import {
+  DEFAULT_NEW_SESSION_WORKSPACE,
+  isNewSessionWorkspace,
+  NEW_SESSION_WORKSPACES,
+  normalizeNewSessionWorkspace,
+  type NewSessionWorkspace,
+} from './worktree-workspace'
 
 export {
   DEFAULT_TOOLBAR_HIDDEN,
@@ -76,6 +83,13 @@ export {
   type TrayIconStyle,
 }
 export { DEFAULT_WORKFLOW_STEP_AGENT, type WorkflowDefaultStepAgent }
+export {
+  DEFAULT_NEW_SESSION_WORKSPACE,
+  isNewSessionWorkspace,
+  NEW_SESSION_WORKSPACES,
+  normalizeNewSessionWorkspace,
+  type NewSessionWorkspace,
+}
 export {
   cjkFontKey,
   isFontFamilyName,
@@ -310,8 +324,14 @@ export interface SettingsFile {
     ctrlCopyPaste: boolean // Windows and Linux: Ctrl+C copies a selection and Ctrl+V pastes
   }
   // worktreeRoot: where sessions' worktrees go; null puts them beside each project.
+  // newSessionWorkspace: default workspace policy for new project sessions.
   // autoFixMaxFailures: default consecutive AutoFix failure threshold before circuit-breaking.
-  git: { backgroundFetch: boolean; worktreeRoot: string | null; autoFixMaxFailures: number }
+  git: {
+    backgroundFetch: boolean
+    worktreeRoot: string | null
+    newSessionWorkspace: NewSessionWorkspace
+    autoFixMaxFailures: number
+  }
   // Kettu 内置 MCP 的主机全局开关：off 按 Agent 整服关闭，disabledGroups / disabledTools 按组或单工具精细裁剪，external 控制本机对外开放。
   mcp: {
     kettu: {
@@ -863,7 +883,12 @@ export const DEFAULT_SETTINGS: SettingsFile = {
   disabledAgents: [],
   proxy: { mode: 'environment' },
   terminal: { fontSize: 13, ctrlCopyPaste: false },
-  git: { backgroundFetch: false, worktreeRoot: null, autoFixMaxFailures: AUTOFIX_MAX_FAILURES },
+  git: {
+    backgroundFetch: false,
+    worktreeRoot: null,
+    newSessionWorkspace: DEFAULT_NEW_SESSION_WORKSPACE,
+    autoFixMaxFailures: AUTOFIX_MAX_FAILURES,
+  },
   mcp: { kettu: { off: [], external: { ...DEFAULT_EXTERNAL_MCP_SETTINGS } } },
   marketplace: { mcp: [], skills: [] },
   startModes: {},

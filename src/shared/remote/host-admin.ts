@@ -14,6 +14,7 @@ import {
   isEffortControl,
   isRemotePreventSleep,
   isValidInboxMinFreeBytes,
+  normalizeNewSessionWorkspace,
   type AgentColor,
   type RelayChoice,
   type RemoteInboxSettings,
@@ -449,10 +450,14 @@ export function withHostSettings(file: SettingsFile, part: HostSettingsPart): Se
         value !== null &&
         !Array.isArray(value)
       ) {
-        next[section] = {
+        const merged = {
           ...(structuredClone(fallback) as unknown as Record<string, unknown>),
           ...structuredClone(value as Record<string, unknown>),
         }
+        if (section === 'git') {
+          merged.newSessionWorkspace = normalizeNewSessionWorkspace(merged.newSessionWorkspace)
+        }
+        next[section] = merged
       } else {
         next[section] = structuredClone(value === undefined ? fallback : value)
       }

@@ -775,6 +775,11 @@
   "worktreeSettings": {
     "title": "{{project}} 的工作树设置",
     "description": "Kettu 怎样为这个项目的新会话命名和准备工作树。",
+    "defaultWorkspace": "新建会话默认工作区",
+    "defaultWorkspaceHint": "为当前项目单独覆盖全局默认工作区；新建会话托盘中的单次切换仍优先生效。",
+    "defaultWorkspaceInherit": "跟随全局",
+    "defaultWorkspaceLocal": "本地",
+    "defaultWorkspaceWorktree": "新工作树",
     "branch": "分支名",
     "branchHint": "{slug} 取自第一条消息开头的几个词，{type} 是改动的类型，{issue} 是 issue 号。默认是 kettu/{slug}。",
     "copy": "要复制的文件",

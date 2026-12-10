@@ -207,6 +207,7 @@ import {
   WebNotificationsNote,
   TextSize,
   ThoughtExpandChoice,
+  NewSessionWorkspaceChoice,
   WorktreeLocation,
   Zoom,
 } from './sections'
@@ -1223,6 +1224,7 @@ export function useTerminalSection(): SectionDef {
 export function useGitSection(): SectionDef {
   const { t } = useTranslation('settings')
   const tools = group('tools', t('git.groups.tools'))
+  const worktrees = group('worktrees', t('git.groups.worktrees'))
   return {
     id: 'git',
     title: t('sections.git'),
@@ -1248,9 +1250,15 @@ export function useGitSection(): SectionDef {
         render: () => <BackgroundFetch />,
       },
       {
+        id: 'new-session-workspace',
+        setting: 'git.new-session-workspace',
+        group: worktrees,
+        render: () => <NewSessionWorkspaceChoice />,
+      },
+      {
         id: 'worktree-root',
         setting: 'git.worktree-root',
-        group: group('worktrees', t('git.groups.worktrees')),
+        group: worktrees,
         render: () => <WorktreeLocation />,
       },
       {

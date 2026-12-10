@@ -1,6 +1,21 @@
 // Repository status and pull requests, as the git service in the agent host reports them.
 
 import type { Platform } from './platform'
+import {
+  DEFAULT_PROJECT_NEW_SESSION_WORKSPACE,
+  isProjectNewSessionWorkspace,
+  normalizeProjectNewSessionWorkspace,
+  PROJECT_NEW_SESSION_WORKSPACES,
+  type ProjectNewSessionWorkspace,
+} from './worktree-workspace'
+
+export {
+  DEFAULT_PROJECT_NEW_SESSION_WORKSPACE,
+  isProjectNewSessionWorkspace,
+  normalizeProjectNewSessionWorkspace,
+  PROJECT_NEW_SESSION_WORKSPACES,
+  type ProjectNewSessionWorkspace,
+}
 
 export interface GitStatus {
   projectPath: string
@@ -744,6 +759,8 @@ export interface ProjectWorktreeSettings {
   waitForSetup: boolean // the first message waits for the command
   /** Default repositories selected for multi-repo worktrees; omitted uses the <= 8 rule. */
   repositories?: 'all' | string[]
+  /** Project-level override for new sessions' default workspace; omitted or 'inherit' follows global. */
+  defaultWorkspace?: ProjectNewSessionWorkspace
 }
 
 export const DEFAULT_BRANCH_TEMPLATE = 'kettu/{slug}'

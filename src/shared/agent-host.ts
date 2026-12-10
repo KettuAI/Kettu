@@ -1203,6 +1203,8 @@ export interface Project {
   suggestedFolders?: SuggestedFolder[]
   /** 项目级自定义一键脚本列表，按用户配置的顺序展示（未配置时省略）。 */
   scripts?: ProjectScript[]
+  /** Project-level override for new sessions' default workspace; omitted when inheriting global. */
+  worktreeDefault?: 'local' | 'worktree'
 }
 
 /** One external folder suggested by a `.code-workspace` file in the project folder. */
