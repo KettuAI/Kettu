@@ -1,8 +1,9 @@
 import type { KeyboardEvent } from 'react'
 import type { BaseUIEvent } from '@base-ui/react/types'
 import { isDefaultAgent } from '@shared/agents'
-import type { SessionSummary } from '@shared/agent-host'
+import type { SessionPinScope, SessionSummary } from '@shared/agent-host'
 import { archiveWavesForAlone, canArchiveSession, rootSessionIds } from '@shared/session-archive'
+import { sessionPinScope, supportsProjectPin } from '@shared/session-pin'
 
 export { archiveWavesForAlone, canArchiveSession, rootSessionIds }
 
@@ -11,6 +12,9 @@ export type SessionMenuItem =
   | 'retry'
   | 'open'
   | 'pin'
+  | 'pinProject'
+  | 'pinGlobal'
+  | 'unpin'
   | 'unread'
   | 'rename'
   | 'regenerateTitle'
@@ -47,6 +51,9 @@ export const ACCELERATORS: Partial<Record<SessionMenuItem, string>> = {
   stop: 'Mod+.',
   retry: 'T',
   pin: 'P',
+  pinProject: 'P',
+  pinGlobal: 'Shift+P',
+  unpin: 'P',
   unread: 'U',
   rename: 'R',
   fork: 'F',
@@ -59,6 +66,9 @@ export const ACCELERATORS: Partial<Record<SessionMenuItem, string>> = {
 
 /** Archive's second item, beside it for a session with sub-sessions: archive it alone. */
 export const ARCHIVE_ALONE = 'Shift+A'
+
+/** Secondary pin accelerator used when a second pin option appears beside the primary pin/unpin item. */
+export const PIN_SECONDARY = 'Shift+P'
 
 /** Open in split view's sides, which take their keys while its submenu is open. */
 export const SPLIT_ACCELERATORS = { right: 'Mod+\\', below: 'Shift+Mod+\\' } as const
@@ -120,6 +130,9 @@ export interface SessionMenuContext {
 export function sessionMenuGroups(
   summary: Pick<SessionSummary, 'status' | 'parentId' | 'origin' | 'pr' | 'prs'> & {
     archivedAt?: number | null
+    pinnedAt?: number | null
+    pinScope?: SessionPinScope
+    scratch?: boolean
   },
   {
     canFork,
@@ -193,6 +206,24 @@ export function sessionMenuGroups(
     return groups.filter((group) => group.length > 0)
   }
   const topLevel = summary.parentId === null && summary.origin !== 'task'
+  const pinScope = sessionPinScope({
+    pinnedAt: summary.pinnedAt ?? null,
+    pinScope: summary.pinScope,
+    scratch: summary.scratch ?? false,
+  })
+  const pinItems: SessionMenuItem[] = !topLevel
+    ? []
+    : supportsProjectPin({
+          parentId: summary.parentId,
+          origin: summary.origin,
+          scratch: summary.scratch ?? false,
+        })
+      ? pinScope === 'project'
+        ? ['unpin', 'pinGlobal']
+        : pinScope === 'global'
+          ? ['unpin', 'pinProject']
+          : ['pinProject', 'pinGlobal']
+      : ['pin']
   const canArchive = canArchiveSession(summary)
   const { status } = summary
   const forks: SessionMenuItem[] =
@@ -211,16 +242,14 @@ export function sessionMenuGroups(
     place === 'more'
       ? [
           recovery,
-          ['rename', 'regenerateTitle', ...(topLevel ? (['pin'] as const) : []), ...forks],
+          ['rename', 'regenerateTitle', ...pinItems, ...forks],
           ['openInEditor', 'showInFolder', 'openTerminal', 'closeTerminals'],
           ['copyResume', 'copySessionId', 'exportConversation'],
           ending,
         ]
       : [
           recovery,
-          topLevel
-            ? ['pin', 'unread', 'rename', 'regenerateTitle']
-            : ['unread', 'rename', 'regenerateTitle'],
+          [...pinItems, 'unread', 'rename', 'regenerateTitle'],
           [...forks, 'newSubSession', ...(subagents ? (['subagents'] as const) : [])],
           [
             ...(shown ? [] : (['openInSplit'] as const)),
@@ -247,7 +276,7 @@ export function sessionMenuGroups(
 }
 
 export type MultiSessionMenuItem =
-  'stop' | 'read' | 'unread' | 'pin' | 'unpin' | 'archive' | 'delete'
+  'stop' | 'read' | 'unread' | 'pin' | 'pinProject' | 'pinGlobal' | 'unpin' | 'archive' | 'delete'
 
 export const MULTI_ACCELERATORS: Partial<Record<MultiSessionMenuItem, string>> = {
   stop: 'Mod+.',
@@ -262,7 +291,7 @@ export function multiSessionMenuGroups(
   summaries: readonly (Pick<
     SessionSummary,
     'status' | 'parentId' | 'origin' | 'attention' | 'pinnedAt'
-  > & { archivedAt?: number | null })[],
+  > & { archivedAt?: number | null; pinScope?: SessionPinScope; scratch?: boolean })[],
   inFront: (index: number) => boolean = () => false,
 ): MultiSessionMenuItem[][] {
   const every = (test: (s: (typeof summaries)[number], index: number) => boolean) =>
@@ -280,12 +309,33 @@ export function multiSessionMenuGroups(
     : every((s, index) => s.attention !== 'unread' && !inFront(index))
       ? ['unread']
       : []
+  const allProject =
+    topLevel &&
+    every((s) =>
+      supportsProjectPin({
+        parentId: s.parentId,
+        origin: s.origin,
+        scratch: s.scratch ?? false,
+      }),
+    )
+  const scopeOf = (s: (typeof summaries)[number]) =>
+    sessionPinScope({
+      pinnedAt: s.pinnedAt,
+      pinScope: s.pinScope,
+      scratch: s.scratch ?? false,
+    })
   const pinning: MultiSessionMenuItem[] = !topLevel
     ? []
-    : every((s) => s.pinnedAt !== null)
-      ? ['unpin']
-      : every((s) => s.pinnedAt === null)
-        ? ['pin']
+    : every((s) => scopeOf(s) !== null)
+      ? allProject && every((s) => scopeOf(s) === 'project')
+        ? ['unpin', 'pinGlobal']
+        : allProject && every((s) => scopeOf(s) === 'global')
+          ? ['unpin', 'pinProject']
+          : ['unpin']
+      : every((s) => scopeOf(s) === null)
+        ? allProject
+          ? ['pinProject', 'pinGlobal']
+          : ['pin']
         : []
   const groups: MultiSessionMenuItem[][] = [
     own ? [...reading, ...pinning] : [],

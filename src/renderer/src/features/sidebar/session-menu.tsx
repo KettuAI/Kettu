@@ -10,6 +10,7 @@ import {
   Delete02Icon,
   Download04Icon,
   FolderOpenIcon,
+  FolderPinIcon,
   GitBranchIcon,
   Layout2ColumnIcon,
   LinkSquare02Icon,
@@ -27,6 +28,7 @@ import {
 import { Trans, useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { SessionSummary } from '@shared/agent-host'
+import { sessionPinScope } from '@shared/session-pin'
 import type { SessionView } from '@shared/thread'
 import {
   archiveSession,
@@ -122,6 +124,7 @@ import {
   isRunning,
   MULTI_ACCELERATORS,
   multiSessionMenuGroups,
+  PIN_SECONDARY,
   QUICK_DELETE,
   resumeCommand,
   rootSessionIds,
@@ -316,8 +319,11 @@ export function SessionMenuItems({
     if (terminal) void refreshSessionTerminals(summary.projectPath)
   }, [terminal, summary.projectPath])
 
+  const pinScope = sessionPinScope(summary)
+
   const item = (name: SessionMenuItem) => {
-    const accelerator = ACCELERATORS[name]
+    const accelerator =
+      name === 'pinProject' && pinScope === 'global' ? PIN_SECONDARY : ACCELERATORS[name]
     const shortcut = accelerator && (
       <DropdownMenuShortcut>{shortcutLabel(accelerator)}</DropdownMenuShortcut>
     )
@@ -369,10 +375,60 @@ export function SessionMenuItems({
           <DropdownMenuItem
             key={name}
             {...props}
-            onClick={() => void pinSession(id, !summary.pinnedAt)}
+            onClick={() =>
+              void pinSession(id, !summary.pinnedAt).catch((error: unknown) =>
+                toast(errorMessage(error)),
+              )
+            }
           >
             {summary.pinnedAt ? <MenuGlyph icon={PinOffIcon} /> : <MenuGlyph icon={PinIcon} />}
             {summary.pinnedAt ? t('row.unpin') : t('row.pin')}
+            {shortcut}
+          </DropdownMenuItem>
+        )
+      case 'pinProject':
+        return (
+          <DropdownMenuItem
+            key={name}
+            {...props}
+            onClick={() =>
+              void pinSession(id, true, 'project').catch((error: unknown) =>
+                toast(errorMessage(error)),
+              )
+            }
+          >
+            <MenuGlyph icon={FolderPinIcon} />
+            {t('row.pinProject')}
+            {shortcut}
+          </DropdownMenuItem>
+        )
+      case 'pinGlobal':
+        return (
+          <DropdownMenuItem
+            key={name}
+            {...props}
+            onClick={() =>
+              void pinSession(id, true, 'global').catch((error: unknown) =>
+                toast(errorMessage(error)),
+              )
+            }
+          >
+            <MenuGlyph icon={PinIcon} />
+            {t('row.pinGlobal')}
+            {shortcut}
+          </DropdownMenuItem>
+        )
+      case 'unpin':
+        return (
+          <DropdownMenuItem
+            key={name}
+            {...props}
+            onClick={() =>
+              void pinSession(id, false).catch((error: unknown) => toast(errorMessage(error)))
+            }
+          >
+            <MenuGlyph icon={PinOffIcon} />
+            {t('row.unpin')}
             {shortcut}
           </DropdownMenuItem>
         )
@@ -852,19 +908,39 @@ export function MultiSessionMenuItems({
                   </DropdownMenuItem>
                 )
               case 'pin':
+              case 'pinProject':
+              case 'pinGlobal':
               case 'unpin':
                 return (
                   <DropdownMenuItem
                     key={name}
                     {...props}
-                    onClick={each((s) => pinSession(s.id, name === 'pin'))}
-                  >
-                    {name === 'pin' ? (
-                      <MenuGlyph icon={PinIcon} />
-                    ) : (
-                      <MenuGlyph icon={PinOffIcon} />
+                    onClick={each((s) =>
+                      pinSession(
+                        s.id,
+                        name !== 'unpin',
+                        name === 'pinProject'
+                          ? 'project'
+                          : name === 'pinGlobal'
+                            ? 'global'
+                            : undefined,
+                      ),
                     )}
-                    {name === 'pin' ? t('row.pin') : t('row.unpin')}
+                  >
+                    {name === 'pinProject' ? (
+                      <MenuGlyph icon={FolderPinIcon} />
+                    ) : name === 'unpin' ? (
+                      <MenuGlyph icon={PinOffIcon} />
+                    ) : (
+                      <MenuGlyph icon={PinIcon} />
+                    )}
+                    {name === 'pinProject'
+                      ? t('row.pinProject')
+                      : name === 'pinGlobal'
+                        ? t('row.pinGlobal')
+                        : name === 'pin'
+                          ? t('row.pin')
+                          : t('row.unpin')}
                   </DropdownMenuItem>
                 )
               case 'archive': {

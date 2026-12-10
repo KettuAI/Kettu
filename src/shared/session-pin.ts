@@ -1,0 +1,132 @@
+import type { PinnedSessionSortMode, SessionPinScope, SessionSummary } from './agent-host'
+
+export type PinnableSession = Pick<SessionSummary, 'pinnedAt' | 'pinScope' | 'scratch'>
+
+export type ProjectPinnableSession = Pick<SessionSummary, 'parentId' | 'origin' | 'scratch'>
+
+/**
+ * Whether a top-level session belongs to a project and may be pinned at the top of that project
+ * in addition to supporting the global Pinned group.
+ */
+export function supportsProjectPin(summary: ProjectPinnableSession): boolean {
+  return summary.parentId === null && summary.origin === 'user' && !summary.scratch
+}
+
+/**
+ * Effective pin scope of a session:
+ * - `null` when unpinned
+ * - `'project'` when pinned with `pinScope === 'project'` and not a No-project (scratch) session
+ * - `'global'` when pinned with `pinScope === 'global'` or absent (legacy data), or on a scratch session
+ */
+export function sessionPinScope(summary: PinnableSession): SessionPinScope | null {
+  if (summary.pinnedAt == null) return null
+  if (summary.pinScope === 'project' && !summary.scratch) return 'project'
+  return 'global'
+}
+
+export function isGloballyPinned(summary: PinnableSession): boolean {
+  return sessionPinScope(summary) === 'global'
+}
+
+export function isProjectPinned(summary: PinnableSession): boolean {
+  return sessionPinScope(summary) === 'project'
+}
+
+/** Minimal sortable row descriptor shared across sidebar groups. */
+export interface SortableSidebarRow {
+  id: string
+  projectPinned: boolean
+  pinnedAt: number
+  updatedAt: number
+  createdAt: number
+  title: string
+}
+
+/**
+ * Comparator for sidebar group rows under a chosen sort mode.
+ *
+ * Project-pinned rows always stay above non-project-pinned rows regardless of sort mode:
+ * - In `custom` mode, project-pinned rows honor `customOrder` among themselves (newly project-pinned
+ *   unlisted rows append after ordered pinned rows in pin order), while unpinned rows keep their
+ *   own `customOrder` (newly created unlisted rows appear at the top of the unpinned section).
+ * - In non-custom modes (`activity`, `created`, `name`), project-pinned rows stay stably ordered by
+ *   `pinnedAt` ascending (earliest pin first) so active messages never reshuffle them.
+ */
+export function compareSortableSidebarRows(
+  mode: PinnedSessionSortMode,
+  customOrder?: readonly string[],
+  unlistedPlacement: 'top' | 'bottom' = 'top',
+  locale?: string,
+): (a: SortableSidebarRow, b: SortableSidebarRow) => number {
+  const byIdTie = (a: SortableSidebarRow, b: SortableSidebarRow) =>
+    a.id < b.id ? -1 : a.id > b.id ? 1 : 0
+  const byPinOrder = (a: SortableSidebarRow, b: SortableSidebarRow) =>
+    a.pinnedAt - b.pinnedAt || byIdTie(a, b)
+
+  const rank = new Map<string, number>()
+  if (mode === 'custom' && customOrder) {
+    for (let i = 0; i < customOrder.length; i++) {
+      const id = customOrder[i]
+      if (id !== undefined && !rank.has(id)) rank.set(id, i)
+    }
+  }
+
+  return (a, b) => {
+    if (a.projectPinned !== b.projectPinned) return a.projectPinned ? -1 : 1
+    if (a.projectPinned && b.projectPinned) {
+      if (mode === 'custom') {
+        const ra = rank.get(a.id)
+        const rb = rank.get(b.id)
+        if (ra !== undefined && rb !== undefined) return ra - rb
+        if (ra !== undefined) return -1
+        if (rb !== undefined) return 1
+      }
+      return byPinOrder(a, b)
+    }
+    if (mode === 'pin') return byPinOrder(a, b)
+    if (mode === 'created') {
+      return b.createdAt - a.createdAt || b.updatedAt - a.updatedAt || byIdTie(a, b)
+    }
+    if (mode === 'name') {
+      return (
+        a.title.localeCompare(b.title, locale, { numeric: true, sensitivity: 'base' }) ||
+        b.updatedAt - a.updatedAt ||
+        byIdTie(a, b)
+      )
+    }
+    if (mode === 'custom') {
+      const ra = rank.get(a.id)
+      const rb = rank.get(b.id)
+      if (ra !== undefined && rb !== undefined) return ra - rb
+      if (ra !== undefined) return unlistedPlacement === 'top' ? 1 : -1
+      if (rb !== undefined) return unlistedPlacement === 'top' ? -1 : 1
+      if (unlistedPlacement === 'bottom') return byPinOrder(a, b)
+      return b.createdAt - a.createdAt || b.updatedAt - a.updatedAt || byIdTie(a, b)
+    }
+    return b.updatedAt - a.updatedAt || b.createdAt - a.createdAt || byIdTie(a, b)
+  }
+}
+
+/**
+ * Reorders `movedId` before or after `targetId` within `rows`, disallowing moves across the
+ * project-pinned / unpinned boundary so drag-and-drop never triggers a no-op switch to Custom sort.
+ */
+export function reorderSectionRowIds(
+  rows: readonly { id: string; projectPinned: boolean }[],
+  movedId: string,
+  targetId: string,
+  position: 'before' | 'after',
+): string[] | null {
+  if (movedId === targetId) return null
+  const moved = rows.find((row) => row.id === movedId)
+  const target = rows.find((row) => row.id === targetId)
+  if (!moved || !target || moved.projectPinned !== target.projectPinned) return null
+  const currentIds = rows.map((row) => row.id)
+  const next = currentIds.filter((id) => id !== movedId)
+  const targetAt = next.indexOf(targetId)
+  if (targetAt < 0) return null
+  const insertAt = position === 'after' ? targetAt + 1 : targetAt
+  next.splice(insertAt, 0, movedId)
+  if (next.length === currentIds.length && next.every((id, i) => id === currentIds[i])) return null
+  return next
+}

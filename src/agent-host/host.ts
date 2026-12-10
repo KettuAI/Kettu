@@ -8807,9 +8807,9 @@ export class AgentHost {
         sessions.assertUserWritable(sessionId)
         return sessions.close(sessionId)
       },
-      'sessions.pin': ({ sessionId, pinned }) => {
+      'sessions.pin': ({ sessionId, pinned, scope }) => {
         sessions.assertUserWritable(sessionId)
-        return sessions.pin(sessionId, pinned)
+        return sessions.pin(sessionId, pinned, scope)
       },
       'sessions.archive': ({ sessionId, subSessions }) => {
         sessions.assertUserArchivable(sessionId)

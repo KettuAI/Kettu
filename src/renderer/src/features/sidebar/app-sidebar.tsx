@@ -14,6 +14,7 @@ import type {
   Project,
   SessionSortMode,
 } from '@shared/agent-host'
+import { isProjectPinned, reorderSectionRowIds } from '@shared/session-pin'
 import { newSession } from '@renderer/app/actions'
 import { retryHostState } from '@renderer/app/bootstrap'
 import {
@@ -680,8 +681,15 @@ function ProjectGroup({
 
   const handleReorder = useCallback(
     (rowId: string, targetId: string, position: 'before' | 'after') => {
-      const currentIds = rows.map((r) => r.id)
-      const nextOrder = reorderRowIds(currentIds, rowId, targetId, position)
+      const nextOrder = reorderSectionRowIds(
+        rows.map((r) => ({
+          id: r.id,
+          projectPinned: r.kind === 'session' && isProjectPinned(r.node.summary),
+        })),
+        rowId,
+        targetId,
+        position,
+      )
       if (!nextOrder) return
       const prevSort = sortMode
       const prevOrder = customOrder
@@ -712,7 +720,9 @@ function ProjectGroup({
   )
   const folderLabel = folderSummary ? folderStatusText(t, folderSummary.counts) : undefined
   if (!project && tree.length === 0) return null
-  const limited = limitRows(rows, allShown, (row) => rowInSight(row, shownId))
+  const keepRow = (row: SidebarRow) => rowInSight(row, shownId)
+  const limited = limitRows(rows, allShown, keepRow)
+  const collapsible = allShown ? limitRows(rows, false, keepRow).hidden > 0 : limited.hidden > 0
   const toggle = () => toggleGroup(key)
   const groupStop = stop?.kind === 'group' && stop.key === key
   const tabStopId = stop?.kind === 'session' ? stop.id : null
@@ -976,7 +986,7 @@ function ProjectGroup({
               ))}
             </AnimatePresence>
           </RenameScope>
-          {(limited.hidden > 0 || allShown) && rows.length > ROWS_SHOWN && (
+          {collapsible && rows.length > ROWS_SHOWN && (
             <li className="flex">
               <button
                 type="button"

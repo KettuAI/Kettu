@@ -2,6 +2,7 @@ import {
   REMOVED_WHILE_STARTING,
   type RetrySwitchAgentParams,
   type ReturnedMessage,
+  type SessionPinScope,
   type SessionSummary,
 } from '@shared/agent-host'
 import type { BrowserElementAnnotation } from '@shared/browser'
@@ -793,8 +794,15 @@ export function retryPendingSession(id?: string): void {
   }
 }
 
-export async function pinSession(sessionId: string, pinned: boolean): Promise<void> {
-  await host('sessions.pin', { sessionId, pinned })
+export async function pinSession(
+  sessionId: string,
+  pinned: boolean,
+  scope?: SessionPinScope,
+): Promise<void> {
+  await host(
+    'sessions.pin',
+    pinned && scope !== undefined ? { sessionId, pinned, scope } : { sessionId, pinned },
+  )
 }
 
 /**

@@ -59,6 +59,7 @@ import {
   type SearchIndexing,
   type SessionFindMatch,
   type SessionListDelta,
+  type SessionPinScope,
   type SessionSummary,
   type SessionUsageItem,
   type SideChatAgent,
@@ -3354,6 +3355,14 @@ export class SessionManager {
       model: record.model ?? null,
       provider: record.provider ? { ...record.provider } : null,
       pinnedAt: record.pinnedAt ?? null,
+      ...(record.pinnedAt !== undefined
+        ? {
+            pinScope:
+              record.pinScope === 'project' && this.canProjectPin(record)
+                ? ('project' as const)
+                : ('global' as const),
+          }
+        : {}),
       archivedAt: record.archivedAt ?? null,
       acpSessionId: record.acpSessionId || null,
       plan: live ? this.planProgressOf(live) : null,
@@ -8917,6 +8926,7 @@ export class SessionManager {
     }
     record.scratch = true
     delete record.projectOwner
+    delete record.pinScope
     record.origin = 'user'
     delete record.bot
     if (options.unarchive) {
@@ -9253,6 +9263,7 @@ export class SessionManager {
       'rewound',
       'carried',
       'pinnedAt',
+      'pinScope',
       'archivedAt',
       'leftSubSessions',
       'routine',
@@ -9348,6 +9359,7 @@ export class SessionManager {
       'rewound',
       'carried',
       'pinnedAt',
+      'pinScope',
       'archivedAt',
       'leftSubSessions',
       'routine',
@@ -22601,6 +22613,7 @@ export class SessionManager {
     delete record.rewound
     delete record.carried
     delete record.pinnedAt
+    delete record.pinScope
     delete record.archivedAt
     delete record.leftSubSessions
     delete record.routine
@@ -22836,6 +22849,7 @@ export class SessionManager {
       'rewound',
       'carried',
       'pinnedAt',
+      'pinScope',
       'archivedAt',
       'leftSubSessions',
       'routine',
@@ -22936,6 +22950,7 @@ export class SessionManager {
       'rewound',
       'carried',
       'pinnedAt',
+      'pinScope',
       'archivedAt',
       'leftSubSessions',
       'routine',
@@ -29880,11 +29895,32 @@ export class SessionManager {
     this.touch(sessionId)
   }
 
-  pin(sessionId: string, pinned: boolean): void {
+  private canProjectPin(
+    record: Pick<SessionRecord, 'projectPath' | 'scratch' | 'origin'>,
+  ): boolean {
+    return record.origin === 'user' && !this.isScratchRecord(record)
+  }
+
+  pin(sessionId: string, pinned: boolean, scope: SessionPinScope = 'global'): void {
     const record = this.topLevel(sessionId)
-    if (pinned === (record.pinnedAt !== undefined)) return
-    if (pinned) record.pinnedAt = this.now()
-    else delete record.pinnedAt
+    if (!pinned) {
+      if (record.pinnedAt === undefined && record.pinScope === undefined) return
+      delete record.pinnedAt
+      delete record.pinScope
+      this.saveRecord(sessionId)
+      return
+    }
+    const nextScope: SessionPinScope = this.canProjectPin(record) ? scope : 'global'
+    const currentScope: SessionPinScope | null =
+      record.pinnedAt === undefined
+        ? null
+        : record.pinScope === 'project' && this.canProjectPin(record)
+          ? 'project'
+          : 'global'
+    if (currentScope === nextScope) return
+    record.pinnedAt = this.now()
+    if (nextScope === 'project') record.pinScope = 'project'
+    else delete record.pinScope
     this.saveRecord(sessionId)
   }
 
@@ -29966,6 +30002,7 @@ export class SessionManager {
     if (left.length > 0) record.leftSubSessions = left.map((child) => child.id)
     else delete record.leftSubSessions
     delete record.pinnedAt
+    delete record.pinScope
     record.archivedAt = this.now()
     this.saveRecord(sessionId)
     if (clearedAnyInterrupted) this.writeIndexNow()
@@ -29998,6 +30035,7 @@ export class SessionManager {
       this.indexRecordLinks(child)
       // Only a top-level session is pinned.
       delete child.pinnedAt
+      delete child.pinScope
       this.saveRecord(id)
     }
   }

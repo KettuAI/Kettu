@@ -563,6 +563,53 @@ describe('the host files', () => {
     })
   })
 
+  it('keeps project pinScope only on pinned project user sessions and sanitizes legacy/invalid values', () => {
+    const projectPinned: SessionRecord = { ...session, pinnedAt: 10, pinScope: 'project' }
+    expect(parseSessionsFile({ sessions: [projectPinned] })).toEqual({
+      version: 1,
+      sessions: [projectPinned],
+    })
+    // Global pin omits pinScope on disk, keeping legacy and new records identical.
+    expect(
+      parseSessionsFile({ sessions: [{ ...session, pinnedAt: 10, pinScope: 'global' }] }),
+    ).toEqual({
+      version: 1,
+      sessions: [{ ...session, pinnedAt: 10 }],
+    })
+    // Legacy pinned records without pinScope stay valid.
+    expect(parseSessionsFile({ sessions: [{ ...session, pinnedAt: 10 }] })).toEqual({
+      version: 1,
+      sessions: [{ ...session, pinnedAt: 10 }],
+    })
+    // Drops orphan pinScope without pinnedAt, unknown values, scratch sessions, and non-user origins.
+    expect(parseSessionsFile({ sessions: [{ ...session, pinScope: 'project' }] })).toEqual({
+      version: 1,
+      sessions: [session],
+    })
+    expect(
+      parseSessionsFile({ sessions: [{ ...session, pinnedAt: 10, pinScope: 'bogus' }] }),
+    ).toEqual({
+      version: 1,
+      sessions: [{ ...session, pinnedAt: 10 }],
+    })
+    expect(
+      parseSessionsFile({
+        sessions: [{ ...session, scratch: true, pinnedAt: 10, pinScope: 'project' }],
+      }),
+    ).toEqual({
+      version: 1,
+      sessions: [{ ...session, scratch: true, pinnedAt: 10 }],
+    })
+    expect(
+      parseSessionsFile({
+        sessions: [{ ...session, origin: 'routine', pinnedAt: 10, pinScope: 'project' }],
+      }),
+    ).toEqual({
+      version: 1,
+      sessions: [{ ...session, origin: 'routine', pinnedAt: 10 }],
+    })
+  })
+
   it('keeps the agents that had a session before its current one', () => {
     const switched: SessionRecord = {
       ...session,
