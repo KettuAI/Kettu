@@ -251,6 +251,26 @@
   },
   "permission": {
     "outsideScope": "超出此定时任务的权限：{{level}}。",
+    "autoReview": {
+      "escalated": "自动审查 · 已升级确认",
+      "approved": "自动审查 · 已自动放行",
+      "approvedNote": "自动审查已放行",
+      "mode": {
+        "default": "默认模式",
+        "acceptEdits": "接受编辑",
+        "auto": "自动模式",
+        "plan": "计划模式"
+      },
+      "trigger": {
+        "effective_grant": "命中权限询问规则",
+        "default_grant": "默认权限策略要求确认",
+        "cross_project_isolation": "触发跨项目隔离边界",
+        "secure_mode": "安全模式要求人工确认",
+        "default_fallback": "未命中自动放行规则，回退到人工确认",
+        "force_ask_hook": "前置工具钩子强制要求确认",
+        "unknown": "策略触发：{{type}}"
+      }
+    },
     "answer": {
       "allowOnce": "已允许一次",
       "allowAlways": "已始终允许",

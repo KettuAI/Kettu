@@ -230,6 +230,12 @@ function v2ContentBlocks(prompt: readonly PromptBlock[]): ContentBlock[] {
           data: block.data,
           ...(block.uri !== undefined ? { uri: block.uri } : {}),
         }
+      case 'audio':
+        return {
+          type: 'audio',
+          mimeType: block.mimeType,
+          data: block.data,
+        }
       case 'resource_link':
         return {
           type: 'resource_link',
@@ -241,11 +247,18 @@ function v2ContentBlocks(prompt: readonly PromptBlock[]): ContentBlock[] {
       case 'resource':
         return {
           type: 'resource',
-          resource: {
-            uri: block.resource.uri,
-            mimeType: block.resource.mimeType,
-            text: block.resource.text,
-          },
+          resource:
+            'text' in block.resource
+              ? {
+                  uri: block.resource.uri,
+                  mimeType: block.resource.mimeType,
+                  text: block.resource.text,
+                }
+              : {
+                  uri: block.resource.uri,
+                  mimeType: block.resource.mimeType,
+                  blob: block.resource.blob,
+                },
         }
     }
   })

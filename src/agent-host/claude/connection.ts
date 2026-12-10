@@ -557,11 +557,23 @@ export function promptContent(blocks: readonly PromptBlock[]): ContentBlock[] {
       case 'resource_link':
         content.push({ type: 'text', text: `[@${block.name}](${block.uri})` })
         break
+      case 'audio':
+        if (block.uri) {
+          const name =
+            decodeURIComponent(block.uri.slice(block.uri.lastIndexOf('/') + 1)) || block.uri
+          content.push({ type: 'text', text: `[@${name}](${block.uri})` })
+        }
+        break
       case 'resource': {
-        const { uri, text } = block.resource
+        const { uri } = block.resource
         const name = decodeURIComponent(uri.slice(uri.lastIndexOf('/') + 1)) || uri
         content.push({ type: 'text', text: `[@${name}](${uri})` })
-        content.push({ type: 'text', text: `\n<context ref="${uri}">\n${text}\n</context>` })
+        if ('text' in block.resource) {
+          content.push({
+            type: 'text',
+            text: `\n<context ref="${uri}">\n${block.resource.text}\n</context>`,
+          })
+        }
         break
       }
     }

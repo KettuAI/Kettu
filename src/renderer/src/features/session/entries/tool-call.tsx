@@ -233,6 +233,8 @@ export function StepCard({
         : t('permission.answer.allowedWithinBotUnnamed')
     } else if (note === undefined && scopedBy === 'routine') {
       note = t('permission.answer.allowedByRoutine')
+    } else if (note === undefined && entry.autoReview?.decision === 'approved' && !result) {
+      note = t('permission.autoReview.approvedNote')
     }
     const summaryNode = fileAccessResult ? (
       <FileAccessDoneBadge

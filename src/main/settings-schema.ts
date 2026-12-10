@@ -53,6 +53,7 @@ import {
   isToolbarHiddenList,
   isToolbarItemList,
   isToolbarPartition,
+  isUsageIndicator,
   normalizeToolbarSettings,
   TOOLBAR_HIDEABLE_ITEMS,
   TOOLBAR_ITEMS,
@@ -60,6 +61,7 @@ import {
   isValidInboxMinFreeBytes,
   readSidebarOrder,
   readSidebarPages,
+  readUsageIndicators,
   LIGHT_MODEL_CHARS,
   MAX_LINK_SITES,
   MAX_SESSION_TITLE_CONSTRAINTS_CHARS,
@@ -69,6 +71,7 @@ import {
   SIDEBAR_PAGES,
   THOUGHT_EXPAND_MODES,
   TOKEN_UNITS,
+  USAGE_INDICATORS,
   type AddedAgent,
   type BrowserProxySettings,
   type HostSettings,
@@ -493,12 +496,23 @@ const isToolbarHidden: Check = (value, path) =>
 
 const TOOLBAR_APPEARANCE_KEYS = new Set(['toolbarLeft', 'toolbarRight', 'toolbarHidden'])
 
+const USAGE_INDICATORS_LIST = USAGE_INDICATORS.map((item) => JSON.stringify(item)).join(', ')
+
+/** Live composer usage indicators, each at most once. */
+const isUsageIndicators: Check = (value, path) =>
+  Array.isArray(value) && value.every(isUsageIndicator) && new Set(value).size === value.length
+    ? null
+    : `"${path}" must list indicators of ${USAGE_INDICATORS_LIST}, each at most once`
+
 // Stored values read leniently, so a file a later version wrote keeps what this one knows.
 const LENIENT_FIELDS: Partial<Record<FieldSection, Record<string, (value: unknown) => unknown>>> = {
   appearance: {
     sidebarOrder: readSidebarOrder,
     sidebarHidden: readSidebarPages,
     trayWidgets: readTrayWidgets,
+  },
+  usage: {
+    indicators: readUsageIndicators,
   },
 }
 
@@ -679,6 +693,7 @@ const SECTION_FIELDS = {
     sidebar: oneOf('today', 'cost', 'limit', 'off'),
     limits: oneOf('used', 'left'),
     tokenUnit: oneOf(...TOKEN_UNITS),
+    indicators: isUsageIndicators,
   },
   idleSessions: {
     release: oneOf(...IDLE_RELEASE_MODES),

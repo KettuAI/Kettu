@@ -96,8 +96,8 @@ export const PLAN_TOOLS: Tool[] = [
       additionalProperties: false,
     },
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
-    // Claude Code defers MCP tools behind a search; this one must be listed from the start.
-    _meta: { 'anthropic/alwaysLoad': true },
+    // Claude Code and agy 1.5.26+ defer MCP tools; this one must be listed from the start.
+    _meta: { 'anthropic/alwaysLoad': true, 'antigravity/alwaysLoad': true },
   },
 ]
 

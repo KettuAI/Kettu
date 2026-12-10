@@ -23,6 +23,7 @@ import {
   normalizeToolbarSettings,
   readSidebarOrder,
   readSidebarPages,
+  readUsageIndicators,
   type SettingsFile,
   type SettingsPatch,
 } from '@shared/settings'
@@ -283,6 +284,7 @@ function merge(settings: SettingsFile, patch: SettingsPatch): SettingsFile {
     tokenUnit: isTokenUnit(next.usage.tokenUnit)
       ? next.usage.tokenUnit
       : DEFAULT_SETTINGS.usage.tokenUnit,
+    indicators: readUsageIndicators(next.usage.indicators),
   }
   const givenSounds =
     typeof patch.notifications?.sounds === 'object' &&

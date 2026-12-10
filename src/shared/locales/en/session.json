@@ -267,6 +267,26 @@
   },
   "permission": {
     "outsideScope": "Outside this routine's permissions: {{level}}.",
+    "autoReview": {
+      "escalated": "Auto review · Escalated",
+      "approved": "Auto review · Approved",
+      "approvedNote": "Auto-approved",
+      "mode": {
+        "default": "Default",
+        "acceptEdits": "Accept edits",
+        "auto": "Auto",
+        "plan": "Plan"
+      },
+      "trigger": {
+        "effective_grant": "Matched a permission ask rule",
+        "default_grant": "Default permission policy",
+        "cross_project_isolation": "Cross-project isolation boundary",
+        "secure_mode": "Blocked by secure mode",
+        "default_fallback": "No auto-approval rule matched",
+        "force_ask_hook": "Pre-tool hook forced confirmation",
+        "unknown": "Policy trigger: {{type}}"
+      }
+    },
     "answer": {
       "allowOnce": "Allowed once",
       "allowAlways": "Always allowed",

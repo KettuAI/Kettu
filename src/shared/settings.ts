@@ -354,6 +354,7 @@ export interface SettingsFile {
     sidebar: 'today' | 'cost' | 'limit' | 'off' // what the sidebar's Usage row shows at its end
     limits: 'used' | 'left' // plan limits as the share used or the share left
     tokenUnit: TokenUnit // how compact token and usage counts are abbreviated
+    indicators: UsageIndicator[] // live usage indicators shown on the session composer bar; replaced whole
   }
   remote: {
     enabled: boolean // paired devices may connect to this computer; keeps Kettu in the background
@@ -614,6 +615,26 @@ export function isTokenUnit(value: unknown): value is TokenUnit {
   return (TOKEN_UNITS as readonly unknown[]).includes(value)
 }
 
+/** Live usage indicators that can appear on the session composer bar. */
+export const USAGE_INDICATORS = ['context', 'quota', 'reset'] as const
+export type UsageIndicator = (typeof USAGE_INDICATORS)[number]
+
+export const DEFAULT_USAGE_INDICATORS: readonly UsageIndicator[] = ['context', 'quota', 'reset']
+
+export function isUsageIndicator(value: unknown): value is UsageIndicator {
+  return (USAGE_INDICATORS as readonly unknown[]).includes(value)
+}
+
+/** Reads stored composer usage indicators leniently: preserves canonical order and drops unknown entries. */
+export function readUsageIndicators(value: unknown): UsageIndicator[] {
+  if (!Array.isArray(value)) return [...DEFAULT_USAGE_INDICATORS]
+  const kept = new Set<UsageIndicator>()
+  for (const item of value) {
+    if (isUsageIndicator(item)) kept.add(item)
+  }
+  return USAGE_INDICATORS.filter((item) => kept.has(item))
+}
+
 /** Chrome's page zoom steps from 80% to 150%. */
 export const ZOOM_LEVELS = [0.8, 0.9, 1, 1.1, 1.25, 1.5] as const
 export type ZoomLevel = (typeof ZOOM_LEVELS)[number]
@@ -859,7 +880,13 @@ export const DEFAULT_SETTINGS: SettingsFile = {
   updates: { automatic: 'download', source: 'auto' },
   privacy: { hideAccount: false },
   diagnostics: { verboseUntil: null },
-  usage: { fromComputer: false, sidebar: 'today', limits: 'used', tokenUnit: 'locale' },
+  usage: {
+    fromComputer: false,
+    sidebar: 'today',
+    limits: 'used',
+    tokenUnit: 'locale',
+    indicators: [...DEFAULT_USAGE_INDICATORS],
+  },
   remote: {
     enabled: false,
     name: null,

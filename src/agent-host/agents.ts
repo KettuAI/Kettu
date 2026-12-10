@@ -77,7 +77,7 @@ import {
   antigravitySignIn,
   antigravitySignInMethod,
 } from './vendor-usage/antigravity'
-import { agyVersionSupportsFork } from './acp/agy-fork'
+import { agyVersionSupportsFork, agyVersionSupportsForkAtMessage } from './acp/agy-fork'
 import { antigravityAuthFailureKind, readAntigravityUsage } from './antigravity-usage'
 import { savedGoogleSignIn } from './antigravity-sign-in'
 import { AntigravityLoginManager } from './antigravity-login'
@@ -10058,8 +10058,12 @@ export class AgentManager {
       capabilities !== undefined
         ? (capabilities.forkSession ?? false)
         : slot.def.id === 'antigravity' && agyVersionSupportsFork(resolvedVersion)
-    const forkAtMessage = capabilities?.forkAtMessage ?? false
-    const forkAtMessageFallback = slot.def.id === 'antigravity' && forkSession && !forkAtMessage
+    const forkAtMessage =
+      capabilities !== undefined
+        ? (capabilities.forkAtMessage ?? false)
+        : slot.def.id === 'antigravity' && agyVersionSupportsForkAtMessage(resolvedVersion)
+    // Keep fallback enabled on Antigravity so cached pre-1.5.28 replies without messageId still fork.
+    const forkAtMessageFallback = slot.def.id === 'antigravity' && forkSession
     return {
       id: slot.id,
       name: slot.name,

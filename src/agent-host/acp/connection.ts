@@ -205,6 +205,11 @@ import {
   buildSessionGrantOption,
   evaluateAgyPermission,
 } from './agy-auto-policy'
+import {
+  forbidsAutoReviewSessionGrant,
+  isHardAutoReviewEscalation,
+  readPermissionAutoReview,
+} from './agy-auto-review'
 import { AgyBackgroundWait, agyTailReader, type AgyTailReader } from './agy-background-wait'
 import { AgyCommands } from './agy-commands'
 import {
@@ -216,6 +221,7 @@ import {
 import {
   AGY_FORK_MIN_VERSION,
   acpDeclaresForkAtMessage,
+  isAgyForkInvalidPointError,
   isAgyForkUnsupportedError,
 } from './agy-fork'
 import { AgyMetrics, agyStepReader, type AgyStepReader } from './agy-metrics'
@@ -724,6 +730,12 @@ function contentBlocks(prompt: readonly PromptBlock[]): ContentBlock[] {
           data: block.data,
           ...(block.uri !== undefined ? { uri: block.uri } : {}),
         }
+      case 'audio':
+        return {
+          type: 'audio',
+          mimeType: block.mimeType,
+          data: block.data,
+        }
       case 'resource_link':
         return {
           type: 'resource_link',
@@ -735,11 +747,18 @@ function contentBlocks(prompt: readonly PromptBlock[]): ContentBlock[] {
       case 'resource':
         return {
           type: 'resource',
-          resource: {
-            uri: block.resource.uri,
-            mimeType: block.resource.mimeType,
-            text: block.resource.text,
-          },
+          resource:
+            'text' in block.resource
+              ? {
+                  uri: block.resource.uri,
+                  mimeType: block.resource.mimeType,
+                  text: block.resource.text,
+                }
+              : {
+                  uri: block.resource.uri,
+                  mimeType: block.resource.mimeType,
+                  blob: block.resource.blob,
+                },
         }
     }
   })
@@ -967,6 +986,8 @@ export class AcpConnection implements AgentConnection {
         const asked = this.agy
           ? unwrapAgyMcpTool(ctx.params.toolCall, target.context().scope)
           : ctx.params.toolCall
+        const autoReview = this.agy ? readPermissionAutoReview(ctx.params) : null
+        const hardAutoReviewEscalation = isHardAutoReviewEscalation(autoReview)
         const allowOnceId =
           ctx.params.options.find((option) => option.kind === 'allow_once')?.optionId ?? null
         let agyDecision: ReturnType<typeof evaluateAgyPermission> | null = null
@@ -998,6 +1019,41 @@ export class AcpConnection implements AgentConnection {
                 agentHome: this.hooks.home,
                 agyAppDataDir: this.agyAppDataDirs.get(rootId),
               })
+          // Never let managed Auto or a session grant silently bypass a hard upstream escalation
+          // (e.g. PreToolUse force_ask_hook, secure_mode, cross_project_isolation, effective_grant).
+          if (
+            hardAutoReviewEscalation &&
+            !fullAccess &&
+            agyDecision.action === 'allow' &&
+            agyDecision.source !== 'always'
+          ) {
+            const meta = evaluateAgyPermission(asked, {
+              cwd,
+              autoMode: false,
+              allowed: this.autoAllowed.get(ctx.params.sessionId),
+              agentHome: this.hooks.home,
+              agyAppDataDir: this.agyAppDataDirs.get(rootId),
+            })
+            agyDecision = {
+              action: 'ask',
+              risk: meta.action === 'ask' && meta.risk === 'destructive' ? 'destructive' : 'risky',
+              ...(meta.action === 'ask' && meta.reason ? { reason: meta.reason } : {}),
+              sessionGrant:
+                forbidsAutoReviewSessionGrant(autoReview) || meta.action !== 'ask'
+                  ? null
+                  : meta.sessionGrant,
+            }
+          } else if (hardAutoReviewEscalation && agyDecision.action === 'ask') {
+            const redundantUserRule =
+              autoReview?.trigger?.type === 'effective_grant' &&
+              agyDecision.reason === t('antigravity.auto.reason.userRule')
+            agyDecision = {
+              ...agyDecision,
+              risk: agyDecision.risk === 'safe' ? 'risky' : agyDecision.risk,
+              ...(redundantUserRule ? { reason: undefined } : {}),
+              ...(forbidsAutoReviewSessionGrant(autoReview) ? { sessionGrant: null } : {}),
+            }
+          }
           if (agyDecision.action === 'allow' && allowOnceId !== null) {
             // 遵守 PLUG-7：即便命中自动放行，也必须先经过已安装插件的权限预检（插件可拒绝、不能批准）。
             if (target.hasPermissionPlugins?.() && target.checkPermissionPlugin) {
@@ -1194,6 +1250,7 @@ export class AcpConnection implements AgentConnection {
                     ...(riskDecision.reason ? { reason: riskDecision.reason } : {}),
                   }
                 : {}),
+              ...(autoReview ? { autoReview } : {}),
             },
             ctx.signal,
           )
@@ -2386,6 +2443,11 @@ export class AcpConnection implements AgentConnection {
           image: caps.promptCapabilities?.image === true,
           audio: caps.promptCapabilities?.audio === true,
           embeddedContext: caps.promptCapabilities?.embeddedContext === true,
+          ...(this.agy &&
+          caps.promptCapabilities?.audio === true &&
+          caps.promptCapabilities?.embeddedContext === true
+            ? { embeddedMedia: true }
+            : {}),
         },
       },
       authMethods: (init.authMethods ?? []).map(authMethod),
@@ -3021,6 +3083,9 @@ export class AcpConnection implements AgentConnection {
     } catch (error) {
       if (this.agy && isAgyForkUnsupportedError(error)) {
         throw this.agyForkUnsupportedError()
+      }
+      if (this.agy && point && isAgyForkInvalidPointError(error)) {
+        throw error
       }
       if (!full) throw error
       // 带完全访问参数分支失败时回退为普通分支，由后续模式恢复流程接手处理。

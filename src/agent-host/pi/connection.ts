@@ -371,9 +371,16 @@ export function promptMessage(blocks: readonly PromptBlock[]): {
       case 'resource_link':
         line(fileLink(block.name, block.uri))
         break
+      case 'audio':
+        if (block.uri) line(fileLink(null, block.uri))
+        break
       case 'resource': {
-        const { uri, text } = block.resource
-        line(`${fileLink(null, uri)}\n<context ref="${uri}">\n${text}\n</context>`)
+        const { uri } = block.resource
+        line(
+          'text' in block.resource
+            ? `${fileLink(null, uri)}\n<context ref="${uri}">\n${block.resource.text}\n</context>`
+            : fileLink(null, uri),
+        )
         break
       }
     }

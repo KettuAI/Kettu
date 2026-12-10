@@ -2818,6 +2818,7 @@ describe('legacy Antigravity plan limits off-list setting', () => {
       sidebar: 'today',
       limits: 'used',
       tokenUnit: 'locale',
+      indicators: ['context', 'quota', 'reset'],
     })
     expect('antigravityLimitsOff' in loaded.get().usage).toBe(false)
     expect('antigravityLimitsOff' in hostSettings(loaded.get(), 'en').usage).toBe(false)
@@ -2834,6 +2835,7 @@ describe('legacy Antigravity plan limits off-list setting', () => {
       sidebar: 'today',
       limits: 'used',
       tokenUnit: 'locale',
+      indicators: ['context', 'quota', 'reset'],
     })
     expect('antigravityLimitsOff' in merged.usage).toBe(false)
   })
@@ -3338,6 +3340,7 @@ describe('usage.tokenUnit setting (#3482)', () => {
       sidebar: 'cost',
       limits: 'used',
       tokenUnit: 'locale',
+      indicators: ['context', 'quota', 'reset'],
     })
 
     for (const unit of TOKEN_UNITS) {
@@ -3375,6 +3378,7 @@ describe('usage.tokenUnit setting (#3482)', () => {
       sidebar: 'today',
       limits: 'used',
       tokenUnit: 'kmb',
+      indicators: ['context', 'quota', 'reset'],
     })
 
     for (const bad of ['auto', 'metric', '', 1, null, []]) {
@@ -4279,5 +4283,31 @@ describe('remote.webRemoteAdmin settings and host-admin delegation (#4426)', () 
         { webRemoteAdmin: true },
       ),
     ).toEqual(['remote.direct'])
+  })
+})
+
+describe('usage.indicators setting', () => {
+  it('validates composer usage.indicators patches and reads stored values leniently', async () => {
+    expect((await SettingsStore.load(dir)).get().usage.indicators).toEqual([
+      'context',
+      'quota',
+      'reset',
+    ])
+    expect(validateSettingsPatch({ usage: { indicators: ['context', 'reset'] } })).toEqual({
+      usage: { indicators: ['context', 'reset'] },
+    })
+    expect(validateSettingsPatch({ usage: { indicators: [] } })).toEqual({
+      usage: { indicators: [] },
+    })
+    for (const bad of [['context', 'context'], ['unknown'], 'context', null]) {
+      expect(() => validateSettingsPatch({ usage: { indicators: bad } })).toThrow()
+    }
+
+    await save({
+      version: 1,
+      usage: { indicators: ['reset', 'future-indicator', 'context', 'reset'] },
+    })
+    const loaded = await SettingsStore.load(dir)
+    expect(loaded.get().usage.indicators).toEqual(['context', 'reset'])
   })
 })

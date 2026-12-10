@@ -22,6 +22,7 @@ import type {
   SideChatStep,
   StopReason,
   TokenTotals,
+  ToolAutoReview,
   UserContent,
 } from '@shared/thread'
 import type { Shell } from './command-safety'
@@ -48,6 +49,8 @@ export interface PermissionRequest {
   risk?: 'safe' | 'risky' | 'destructive'
   /** 面向用户的拦截原因说明（例如 Auto 模式下解释为何需要审批）。 */
   reason?: string
+  /** Upstream auto-review approval metadata (e.g. Antigravity CLI 1.5.25+ `autoReview`). */
+  autoReview?: ToolAutoReview
   /**
    * Authoritative MCP origin when this permission request is for a concrete MCP tool call
    * (used for Bot-level persistent MCP tool authorization across harnesses).
@@ -385,8 +388,14 @@ export type McpServer =
 export type PromptBlock =
   | { type: 'text'; text: string }
   | { type: 'image'; mimeType: string; data: string; uri?: string }
+  | { type: 'audio'; mimeType: string; data: string; uri?: string }
   | { type: 'resource_link'; uri: string; name: string; mimeType?: string; size?: number }
-  | { type: 'resource'; resource: { uri: string; mimeType: string; text: string } }
+  | {
+      type: 'resource'
+      resource:
+        | { uri: string; mimeType: string; text: string }
+        | { uri: string; mimeType: string; blob: string }
+    }
 
 /** An image content block carried in a prompt or side-chat turn. */
 export type PromptImageBlock = Extract<PromptBlock, { type: 'image' }>

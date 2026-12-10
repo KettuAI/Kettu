@@ -193,10 +193,16 @@ export function promptContent(blocks: readonly PromptBlock[]): PromptContent[] {
         // dsh opens a path with its own tools; a link reads as one in the message.
         content.push({ type: 'text', text: `@${fileOf(block.uri)}` })
         break
+      case 'audio':
+        if (block.uri) content.push({ type: 'text', text: fileOf(block.uri) })
+        break
       case 'resource':
         content.push({
           type: 'text',
-          text: `<file path="${fileOf(block.resource.uri)}">\n${block.resource.text}\n</file>`,
+          text:
+            'text' in block.resource
+              ? `<file path="${fileOf(block.resource.uri)}">\n${block.resource.text}\n</file>`
+              : fileOf(block.resource.uri),
         })
         break
     }

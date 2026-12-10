@@ -8807,6 +8807,49 @@ li[data-row-exit='dust'] > * {
 :is(.kettu-settings, .kettu-sd) .k-pill-close:hover {
   background: var(--chip-hover);
 }
+:is(.kettu-settings, .kettu-sd) .k-multi-pills {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+}
+:is(.kettu-settings, .kettu-sd) .k-multi-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border: 0.5px solid var(--border-default);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease;
+}
+:is(.kettu-settings, .kettu-sd) .k-multi-pill:hover {
+  background: var(--bg-hover);
+  color: var(--ink);
+}
+:is(.kettu-settings, .kettu-sd) .k-multi-pill[data-active] {
+  border-color: var(--border-strong);
+  background: var(--bg-hover);
+  color: var(--ink);
+}
+:is(.kettu-settings, .kettu-sd) .k-multi-pill:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--focus) 50%, transparent);
+}
+@media (prefers-reduced-motion: reduce) {
+  :is(.kettu-settings, .kettu-sd) .k-multi-pill {
+    transition: none;
+  }
+}
 :is(.kettu-settings, .kettu-sd) .k-head-meta {
   font-size: 12px;
   font-weight: 400;
@@ -9938,11 +9981,6 @@ body[data-composer-menu-open] .kettu-toasts {
     display: none;
   }
 }
-@container kettu-tray (inline-size < 240px) {
-  .kettu-tray-meter__percent {
-    display: none;
-  }
-}
 .kettu-tray__group:empty {
   display: none;
 }
@@ -9972,6 +10010,9 @@ body[data-composer-menu-open] .kettu-toasts {
   gap: 4px;
 }
 .ui-as-tray-link.kettu-tray-link--meter {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   flex-shrink: 0;
   padding-inline: 6px;
   white-space: nowrap;
@@ -10058,22 +10099,22 @@ body[data-composer-menu-open] .kettu-toasts {
 }
 
 /* Four-level usage semantic colors shared by the context ring, tray limits, and context bar. */
-:is(.kettu-meter-ring, .kettu-tray-limit, .kettu-ctx__main) {
+:is(.kettu-meter-ring, .kettu-tray-limit, .kettu-tray-quota, .kettu-ctx__main) {
   --meter: var(--composer-meter-ok);
   --meter-wash: var(--composer-meter-ok-wash);
   --meter-text: var(--composer-ink);
 }
-:is(.kettu-meter-ring, .kettu-tray-limit, .kettu-ctx__main)[data-level='mid'] {
+:is(.kettu-meter-ring, .kettu-tray-limit, .kettu-tray-quota, .kettu-ctx__main)[data-level='mid'] {
   --meter: var(--composer-meter-mid);
   --meter-wash: var(--composer-meter-mid-wash);
   --meter-text: var(--composer-ink);
 }
-:is(.kettu-meter-ring, .kettu-tray-limit, .kettu-ctx__main)[data-level='high'] {
+:is(.kettu-meter-ring, .kettu-tray-limit, .kettu-tray-quota, .kettu-ctx__main)[data-level='high'] {
   --meter: var(--composer-meter-high);
   --meter-wash: var(--composer-meter-high-wash);
   --meter-text: var(--plan-warn-text);
 }
-:is(.kettu-meter-ring, .kettu-tray-limit, .kettu-ctx__main)[data-level='full'] {
+:is(.kettu-meter-ring, .kettu-tray-limit, .kettu-tray-quota, .kettu-ctx__main)[data-level='full'] {
   --meter: var(--composer-meter-full);
   --meter-wash: var(--composer-meter-full-wash);
   --meter-text: var(--plan-bad-text);
@@ -10097,6 +10138,94 @@ body[data-composer-menu-open] .kettu-toasts {
   color: var(--meter);
   font-size: 11px;
   line-height: 18px;
+}
+.kettu-tray-quota {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.kettu-tray-quota__bar {
+  display: inline-flex;
+  width: 28px;
+  height: 5px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--meter-wash);
+}
+.kettu-tray-quota__fill {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--meter);
+  transform-origin: left center;
+  transition: transform 180ms ease;
+}
+@media (prefers-reduced-motion: reduce) {
+  .kettu-tray-quota__fill {
+    transition: none;
+  }
+}
+.kettu-tray-quota__percent {
+  color: var(--text-secondary);
+}
+.kettu-tray-quota[data-alert] > .kettu-tray-quota__percent {
+  color: var(--meter);
+  font-weight: 500;
+}
+.kettu-tray-quota__reset {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--text-tertiary);
+}
+.kettu-tray-usage__sep {
+  display: inline-block;
+  flex: none;
+  width: 1px;
+  height: 10px;
+  background: var(--composer-line-strong);
+}
+.kettu-tray-context {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.kettu-tray-context > .kettu-tray-meter__tokens + .kettu-tray-meter__percent {
+  display: none;
+}
+.ui-as-tray-link.kettu-tray-link--meter:is(:hover, [data-popup-open], [aria-expanded='true'])
+  :is(.kettu-tray-quota__percent, .kettu-tray-quota__reset) {
+  color: var(--ink);
+}
+.ui-as-tray-link.kettu-tray-link--meter:is(:hover, [data-popup-open], [aria-expanded='true'])
+  .kettu-tray-quota[data-alert]
+  > .kettu-tray-quota__percent {
+  color: var(--meter);
+}
+@container kettu-tray (inline-size < 480px) {
+  .kettu-tray-context > .kettu-tray-meter__tokens {
+    display: none;
+  }
+  .kettu-tray-context > .kettu-tray-meter__tokens + .kettu-tray-meter__percent {
+    display: inline;
+  }
+}
+@container kettu-tray (inline-size < 380px) {
+  .kettu-tray-quota__bar {
+    display: none;
+  }
+}
+@container kettu-tray (inline-size < 320px) {
+  .kettu-tray-quota__reset {
+    display: none;
+  }
+}
+@container kettu-tray (inline-size < 240px) {
+  .kettu-tray-context > .kettu-tray-meter__percent,
+  .kettu-tray-context > .kettu-tray-meter__tokens {
+    display: none;
+  }
 }
 
 /* The tray's popovers, in the composer's card. */

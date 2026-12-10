@@ -351,19 +351,33 @@ describe('what an agent reads before it searches its tools', () => {
   it('lists the plan tool, the entries to artifacts and the browser, and the memory tools from the start', async () => {
     const service = await everythingOn()
     const { tools } = await rpc<{ tools: Tool[] }>(service, 'tools/list', {})
+    const expected = [
+      'browser_navigate',
+      'create_artifact',
+      'forget_memory',
+      'read_memory',
+      'remember',
+      'set_plan',
+      'update_memory',
+    ].sort()
     const loaded = tools
       .filter((tool) => tool._meta?.['anthropic/alwaysLoad'] === true)
       .map((tool) => tool.name)
-    expect(loaded.sort()).toEqual(
-      [
-        'browser_navigate',
-        'create_artifact',
-        'forget_memory',
-        'read_memory',
-        'remember',
-        'set_plan',
-        'update_memory',
-      ].sort(),
+    expect(loaded.sort()).toEqual(expected)
+    const agyLoaded = tools
+      .filter((tool) => tool._meta?.['antigravity/alwaysLoad'] === true)
+      .map((tool) => tool.name)
+    expect(agyLoaded.sort()).toEqual(expected)
+  })
+
+  it('marks every curated gateway core tool with antigravity/alwaysLoad for agy 1.5.26+ lazy MCP', async () => {
+    const service = await everythingOn()
+    const body = await answer<{ tools: Tool[] }>(service, 'tools/list', {}, true)
+    const tools = body.result!.tools
+    expect(tools.length).toBeGreaterThan(0)
+    expect(tools.every((tool) => tool._meta?.['antigravity/alwaysLoad'] === true)).toBe(true)
+    expect(tools.map((tool) => tool.name)).toEqual(
+      expect.arrayContaining(['read_kettu_guide', 'list_skills', 'call_kettu_tool']),
     )
   })
 

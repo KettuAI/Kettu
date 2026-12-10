@@ -84,9 +84,9 @@ const BODY = {
   description: 'The fact in Markdown, with why it holds and how to apply it.',
 }
 
-// Claude Code defers MCP tools behind a search, and the memory text names these, so an agent calls
-// them without their schema unless they are listed from the start.
-const LISTED = { 'anthropic/alwaysLoad': true }
+// Claude Code and agy 1.5.26+ defer MCP tools behind lazy discovery; the memory text names these,
+// so an agent calls them without their schema unless they are marked alwaysLoad from the start.
+const LISTED = { 'anthropic/alwaysLoad': true, 'antigravity/alwaysLoad': true }
 
 // 以下四个工具在 Claude Code 中每次请求都完整发送，而何时读、存什么、如何维护等规则已由会话
 // 开头的记忆索引给出，所以描述只写工具做什么与参数要点，另留下没有索引的子 agent 也需要的底线。

@@ -41,6 +41,9 @@ export const MODEL_IMAGE_TYPES: readonly string[] = [
 /** A text file up to this size goes with its contents, about what an agent's own file read takes. */
 export const EMBED_BYTES = 256 * 1024
 
+/** Max raw bytes for inline audio or embedded PDF/video media (~13.3 MB in base64, within PROMPT_BYTES). */
+export const MEDIA_EMBED_BYTES = 10 * 1024 * 1024
+
 // Besides text/*, the types the host gives a file it found to be text.
 const TEXT_TYPES: ReadonlySet<string> = new Set([
   'application/json',

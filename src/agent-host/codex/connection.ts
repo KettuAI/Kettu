@@ -316,11 +316,20 @@ export function userInputs(prompt: readonly PromptBlock[], options?: PromptOptio
         return { type: 'image', url: `data:${block.mimeType};base64,${block.data}` }
       case 'resource_link':
         return { type: 'text', text: fileLink(block.name, block.uri), text_elements: [] }
-      case 'resource': {
-        const { uri, text } = block.resource
+      case 'audio':
         return {
           type: 'text',
-          text: `${fileLink(null, uri)}\n<context ref="${uri}">\n${text}\n</context>`,
+          text: block.uri ? fileLink(null, block.uri) : block.mimeType,
+          text_elements: [],
+        }
+      case 'resource': {
+        const { uri } = block.resource
+        return {
+          type: 'text',
+          text:
+            'text' in block.resource
+              ? `${fileLink(null, uri)}\n<context ref="${uri}">\n${block.resource.text}\n</context>`
+              : fileLink(null, uri),
           text_elements: [],
         }
       }

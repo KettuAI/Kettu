@@ -912,6 +912,8 @@ export interface PromptCapabilities {
   image: boolean
   audio: boolean
   embeddedContext: boolean
+  /** Accepts embedded binary media resources (`application/pdf`, `video/*`, `audio/*`), e.g. agy 1.5.27+. */
+  embeddedMedia?: boolean
 }
 
 /**
