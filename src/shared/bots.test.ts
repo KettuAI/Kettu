@@ -2,8 +2,11 @@ import { describe, expect, it } from 'vitest'
 import { ANTIGRAVITY_FULL_ACCESS } from './agents'
 import {
   botChatLevel,
+  botSpaceBreadcrumbs,
+  botSpaceFolderParent,
   canDeleteBotRequest,
   canUserDeleteBotWorkSession,
+  normalizeBotSpaceFolderPath,
   resolveBotEmptyPermissionMode,
   shouldBotChatInheritAgentStartMode,
   type BotChat,
@@ -510,5 +513,44 @@ describe('canDeleteBotRequest and canUserDeleteBotWorkSession (#4936)', () => {
         null,
       ),
     ).toBe(true)
+  })
+})
+
+describe('Bot space folder navigation helpers', () => {
+  it('normalizes folder paths and computes parent targets across grouped and nested directories', () => {
+    expect(normalizeBotSpaceFolderPath(null)).toBeNull()
+    expect(normalizeBotSpaceFolderPath('')).toBeNull()
+    expect(normalizeBotSpaceFolderPath('/notes\\sub//q4/')).toBe('notes/sub/q4')
+
+    // Top-level sections and direct children of notes/inbox/tmp step back to grouped root (null).
+    expect(botSpaceFolderParent('notes')).toBeNull()
+    expect(botSpaceFolderParent('inbox')).toBeNull()
+    expect(botSpaceFolderParent('tmp')).toBeNull()
+    expect(botSpaceFolderParent('notes/research')).toBeNull()
+    expect(botSpaceFolderParent('inbox/assets')).toBeNull()
+    expect(botSpaceFolderParent('tmp/build')).toBeNull()
+    expect(botSpaceFolderParent('drafts')).toBeNull()
+
+    // Deeper folders step up one level.
+    expect(botSpaceFolderParent('notes/research/q4')).toBe('notes/research')
+    expect(botSpaceFolderParent('drafts/2026')).toBe('drafts')
+    expect(botSpaceFolderParent('drafts/2026/q4')).toBe('drafts/2026')
+  })
+
+  it('builds breadcrumbs with top-level space part tags only for the first segment', () => {
+    expect(botSpaceBreadcrumbs(null)).toEqual([])
+    expect(botSpaceBreadcrumbs('notes/research/notes')).toEqual([
+      { segment: 'notes', path: 'notes', part: 'notes' },
+      { segment: 'research', path: 'notes/research', part: null },
+      { segment: 'notes', path: 'notes/research/notes', part: null },
+    ])
+    expect(botSpaceBreadcrumbs('tmp/exports')).toEqual([
+      { segment: 'tmp', path: 'tmp', part: 'temp' },
+      { segment: 'exports', path: 'tmp/exports', part: null },
+    ])
+    expect(botSpaceBreadcrumbs('custom/dir')).toEqual([
+      { segment: 'custom', path: 'custom', part: null },
+      { segment: 'dir', path: 'custom/dir', part: null },
+    ])
   })
 })

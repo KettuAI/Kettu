@@ -156,7 +156,7 @@ import type { DeviceHost } from './device-host'
 import { exportThemeFile, installThemeFile, revealThemeFile } from './theme-dialogs'
 import { exportConversationFile } from './conversation-export'
 import { exportUsageFile } from './usage-export'
-import { exportBotFile } from './bot-export'
+import { exportBotFile, saveBotWorkspaceFile } from './bot-export'
 import type { ThemeStore } from './themes'
 import type { Updater } from './updater'
 import {
@@ -932,6 +932,9 @@ export function registerIpcHandlers({
   )
 
   handle('dialog:export-bot', 2, ({ window }, name, zip) => exportBotFile(window, name, zip))
+  handle('dialog:save-bot-file', 2, ({ window }, botId, relPath) =>
+    saveBotWorkspaceFile(window, botId, relPath),
+  )
 
   handle('dialog:add-attachments', 2, async ({ window }, kind, defaultPath) => {
     if (kind !== 'files' && kind !== 'folder') throw new Error('kind must be files or folder')

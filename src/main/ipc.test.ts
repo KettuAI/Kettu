@@ -519,4 +519,49 @@ describe('openSessionBrowserLink', () => {
     expect(externalOpen).not.toHaveBeenCalled()
     expect(systemOpen).not.toHaveBeenCalled()
   })
+
+  it('resolves only regular files strictly inside a local Bot workspace for Save As', async () => {
+    const { mkdir, mkdtemp, realpath, rm, symlink, writeFile } = await import('node:fs/promises')
+    const { tmpdir } = await import('node:os')
+    const { join } = await import('node:path')
+    const { resolveLocalBotWorkspaceFile } = await import('./bot-export')
+
+    const userData = await mkdtemp(join(tmpdir(), 'kettu-bot-save-'))
+    const botId = 'bot-aabbcc112233'
+    const workspace = join(userData, 'bots', botId, 'workspace')
+    const outside = join(userData, 'outside')
+    try {
+      await mkdir(join(workspace, 'notes', 'sub'), { recursive: true })
+      await mkdir(outside, { recursive: true })
+      const target = join(workspace, 'notes', 'sub', 'diagram.png')
+      await writeFile(target, Buffer.from([1, 2, 3, 4]))
+      const secret = join(outside, 'secret.txt')
+      await writeFile(secret, 'secret', 'utf8')
+      await symlink(secret, join(workspace, 'escape.txt'))
+
+      const resolved = await resolveLocalBotWorkspaceFile(userData, botId, 'notes/sub/diagram.png')
+      expect(resolved).toEqual({
+        targetReal: await realpath(target),
+        fileName: 'diagram.png',
+      })
+
+      await expect(
+        resolveLocalBotWorkspaceFile(userData, '../evil', 'notes/sub/diagram.png'),
+      ).rejects.toThrow(/botId/i)
+      await expect(resolveLocalBotWorkspaceFile(userData, botId, '../bot.json')).rejects.toThrow(
+        /\.\./,
+      )
+      await expect(resolveLocalBotWorkspaceFile(userData, botId, '/etc/passwd')).rejects.toThrow(
+        /relative/i,
+      )
+      await expect(resolveLocalBotWorkspaceFile(userData, botId, 'notes/sub')).rejects.toThrow(
+        /not a file/i,
+      )
+      await expect(resolveLocalBotWorkspaceFile(userData, botId, 'escape.txt')).rejects.toThrow(
+        /symlink/i,
+      )
+    } finally {
+      await rm(userData, { recursive: true, force: true })
+    }
+  })
 })

@@ -35,6 +35,7 @@ import type {
   DiagnosticsBundle,
   HostEvent,
   HostParams,
+  HostResult,
   McpStatus,
 } from '@shared/agent-host'
 import { OWNER } from '@shared/artifact-comments'
@@ -3480,6 +3481,8 @@ export class AgentHost {
         await this.git?.fetch(projectPath)
       },
       revealPath: (targetPath, isDirectory) => this.revealPath(targetPath, isDirectory),
+      media: (real, info) => this.media.grantFile(real, info, null, true),
+      describeMedia: (real, info) => this.media.describe(real, info, true),
       emit: (event) => this.broadcast(event),
       memoryDir: (botId) => this.memory.botFolder(botId),
       disableRoutines: async (botId) => {
@@ -8999,9 +9002,13 @@ export class AgentHost {
         this.bots.rotateWebhookSecret(botId, webhookId),
       'bots.webhookRemove': ({ botId, webhookId }) => this.bots.removeWebhook(botId, webhookId),
       'bots.workspaceList': ({ botId, path }) => this.bots.listWorkspace(botId, path),
-      'bots.workspaceRead': ({ botId, path }) => this.bots.readWorkspaceFile(botId, path),
+      'bots.workspaceRead': ({ botId, path }, { device }) =>
+        this.bots.readWorkspaceFile(botId, path, device !== null) as Promise<
+          HostResult<'bots.workspaceRead'>
+        >,
       'bots.workspaceClean': ({ botId, path }) => this.bots.cleanWorkspace(botId, path),
-      'bots.workspaceReveal': ({ botId, path }) => this.bots.revealWorkspace(botId, path),
+      'bots.workspaceReveal': ({ botId, path }, { device }) =>
+        this.bots.revealWorkspace(botId, path, { remote: device !== null }),
       'bots.spaceList': ({ botId }) => this.bots.listSpace(botId),
       'bots.spaceAdd': ({ botId, name, bytes }) =>
         this.bots.addToSpace(botId, name, new Uint8Array(bytes)),

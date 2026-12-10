@@ -407,6 +407,7 @@ const api: KettuApi = {
     exportConversation: (title, markdown) => invoke('dialog:export-conversation', title, markdown),
     exportUsage: (name, format, content) => invoke('dialog:export-usage', name, format, content),
     exportBot: (name, zip) => invoke('dialog:export-bot', name, zip),
+    saveBotFile: (botId, path) => invoke('dialog:save-bot-file', botId, path),
   },
   debug: {
     get: () => invoke('debug:get'),

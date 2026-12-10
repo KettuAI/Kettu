@@ -415,6 +415,8 @@ export interface IpcInvokeContract {
   }
   // `name`: the zip's file name, as the Bot's host gave it; the path written, false when cancelled.
   'dialog:export-bot': { args: [name: string, zip: ArrayBuffer]; result: string | false }
+  // Copies a file from a local Bot's workspace to where the save dialog chooses; false if cancelled.
+  'dialog:save-bot-file': { args: [botId: string, path: string]; result: boolean }
   // `defaultPath`: the folder the dialog opens in, the session's; an empty list when cancelled.
   'dialog:add-attachments': {
     args: [kind: 'files' | 'folder', defaultPath: string | null]
@@ -1504,6 +1506,11 @@ export interface KettuApi {
      * browser downloaded it, or false when the user cancelled.
      */
     exportBot(name: string, zip: ArrayBuffer): Promise<string | boolean>
+    /**
+     * Asks where to save a copy of a local Bot's workspace file. Returns true when saved, or false
+     * when the user cancelled.
+     */
+    saveBotFile(botId: string, path: string): Promise<boolean>
   }
   /** Debug mode: this run's ports, and restarting into it or out of it. */
   debug: {

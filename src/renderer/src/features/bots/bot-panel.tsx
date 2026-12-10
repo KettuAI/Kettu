@@ -79,6 +79,7 @@ import {
   setBotPanelView,
   setBotRecord,
   takeBotFileFocus,
+  takeBotFolderFocus,
   takeBotTaskFocus,
   useBotPanelStore,
   type BotPanelView,
@@ -223,18 +224,34 @@ export function BotProfileColumn({
   }, [focus])
 
   const fileFocus = useBotPanelStore((s) => (s.fileFocus?.botId === bot.id ? s.fileFocus : null))
+  const folderFocus = useBotPanelStore((s) =>
+    s.folderFocus?.botId === bot.id ? s.folderFocus : null,
+  )
+  const [spaceFolder, setSpaceFolder] = useState<string | null>(() => folderFocus?.path ?? null)
+  const [spaceRefreshSeq, setSpaceRefreshSeq] = useState(0)
   const [previewFile, setPreviewFile] = useState<BotWorkspaceEntry | null>(() =>
     focusSpaceEntry(bot.id, fileFocus),
   )
   const [seenFileFocus, setSeenFileFocus] = useState(fileFocus)
+  const [seenFolderFocus, setSeenFolderFocus] = useState(folderFocus)
   if (fileFocus !== seenFileFocus) {
     setSeenFileFocus(fileFocus)
     const next = focusSpaceEntry(bot.id, fileFocus)
     if (next) setPreviewFile(next)
   }
+  if (folderFocus !== seenFolderFocus) {
+    setSeenFolderFocus(folderFocus)
+    if (folderFocus) {
+      setSpaceFolder(folderFocus.path)
+      setPreviewFile(null)
+    }
+  }
   useEffect(() => {
     if (fileFocus) takeBotFileFocus()
   }, [fileFocus])
+  useEffect(() => {
+    if (folderFocus) takeBotFolderFocus()
+  }, [folderFocus])
   const [scrolled, setScrolled] = useState(false)
   const [dragOver, setDragOver] = useState(false)
   const [copy, setCopy] = useState<BotRequest | null>(null)
@@ -313,7 +330,10 @@ export function BotProfileColumn({
   const handleViewChange = (next: BotPanelView) => {
     setBotPanelView(bot.id, next)
     if (next === 'tasks') setTasksPage({ kind: 'list' })
-    if (next !== 'space') setPreviewFile(null)
+    if (next !== 'space') {
+      setPreviewFile(null)
+      setSpaceFolder(null)
+    }
     if (scrollRef.current) scrollRef.current.scrollTop = 0
     setScrolled(false)
   }
@@ -345,6 +365,7 @@ export function BotProfileColumn({
     }
     if (added > 0) {
       toast(t('space.added', { count: added, name: bot.name }), undefined, { tone: 'success' })
+      setSpaceRefreshSeq((n) => n + 1)
       await refreshSpace(bot.id, { force: true }).catch(() => {})
     }
   }
@@ -529,8 +550,13 @@ export function BotProfileColumn({
         </div>
       ) : view === 'space' && previewFile !== null ? (
         <div className="kbp-body">
-          <BotSpacePreview bot={bot} entry={previewFile} onBack={() => setPreviewFile(null)} />
-          <BotSpaceFooter botId={bot.id} />
+          <BotSpacePreview
+            bot={bot}
+            entry={previewFile}
+            currentFolder={spaceFolder}
+            onBack={() => setPreviewFile(null)}
+          />
+          <BotSpaceFooter botId={bot.id} currentFolder={spaceFolder} />
         </div>
       ) : (
         <div className="kbp-body" data-sheet={sheetOpen ? 'open' : 'closed'}>
@@ -621,7 +647,13 @@ export function BotProfileColumn({
                 ) : view === 'memory' ? (
                   <BotMemorySection bot={bot} proposals={proposals ?? []} />
                 ) : (
-                  <BotSpaceSection bot={bot} onSelectFile={setPreviewFile} />
+                  <BotSpaceSection
+                    bot={bot}
+                    currentFolder={spaceFolder}
+                    refreshKey={spaceRefreshSeq}
+                    onOpenFolder={setSpaceFolder}
+                    onSelectFile={setPreviewFile}
+                  />
                 )}
               </div>
             </div>
@@ -660,7 +692,7 @@ export function BotProfileColumn({
           ) : view === 'memory' ? (
             <BotMemoryFooter botName={bot.name} count={bot.memoryCount} />
           ) : (
-            <BotSpaceFooter botId={bot.id} />
+            <BotSpaceFooter botId={bot.id} currentFolder={spaceFolder} />
           )}
         </div>
       )}

@@ -191,4 +191,152 @@ describe('HostSessions remote harness update proxy', () => {
 
     relay.close()
   })
+
+  it('upgrades remote bots.workspaceRead mediaFile descriptors into HostMedia grants and passes text/legacy results through', () => {
+    const granted: Array<{ file: unknown; media: unknown }> = []
+    const relay = new HostSessions({
+      media: {
+        grant: (file, media) => {
+          granted.push({ file, media })
+          return {
+            url: `kettu-media://aaaaaaaaaaaaaaaaaaaaaaaaaa/${media.name}?v=1`,
+            kind: media.kind,
+            mimeType: media.mimeType,
+            size: media.size,
+            ...(media.width === undefined ? {} : { width: media.width }),
+            ...(media.height === undefined ? {} : { height: media.height }),
+          }
+        },
+      },
+    })
+    const [windowEnd, relayWindowEnd] = portPair()
+    const [remoteEnd, relayRemoteEnd] = portPair()
+
+    const receivedOnWindow: unknown[] = []
+    windowEnd.on('message', ({ data }) => receivedOnWindow.push(data))
+    windowEnd.start()
+
+    relay.attach(relayWindowEnd)
+    relay.opened(HOST_A, relayRemoteEnd)
+
+    remoteEnd.on('message', ({ data }) => {
+      const msg = data as { type: string; id: number; method: string; params: { path?: string } }
+      if (msg.type !== 'request' || msg.method !== 'bots.workspaceRead') return
+      if (msg.params.path === 'inbox/photo.png') {
+        remoteEnd.postMessage({
+          type: 'response',
+          id: msg.id,
+          result: {
+            path: 'inbox/photo.png',
+            content: '',
+            truncated: false,
+            size: 11200,
+            binary: true,
+            workspacePath: '/Users/home/Kettu/bots/bot-123456/workspace',
+            mediaFile: {
+              name: 'photo.png',
+              kind: 'image',
+              mimeType: 'image/png',
+              size: 11200,
+              width: 320,
+              height: 240,
+            },
+          },
+        })
+      } else {
+        remoteEnd.postMessage({
+          type: 'response',
+          id: msg.id,
+          result: {
+            path: 'notes/readme.md',
+            content: '# Hello',
+            truncated: false,
+            size: 7,
+            binary: false,
+            workspacePath: '/Users/home/Kettu/bots/bot-123456/workspace',
+          },
+        })
+      }
+    })
+
+    windowEnd.postMessage({
+      hostId: HOST_A,
+      message: {
+        type: 'request',
+        id: 21,
+        method: 'bots.workspaceRead',
+        params: { botId: 'bot-123456', path: 'inbox/photo.png' },
+      },
+    })
+    windowEnd.postMessage({
+      hostId: HOST_A,
+      message: {
+        type: 'request',
+        id: 22,
+        method: 'bots.workspaceRead',
+        params: { botId: 'bot-123456', path: 'notes/readme.md' },
+      },
+    })
+
+    expect(granted).toEqual([
+      {
+        file: {
+          hostId: HOST_A,
+          projectPath: '/Users/home/Kettu/bots/bot-123456/workspace',
+          path: 'inbox/photo.png',
+          sessionId: null,
+        },
+        media: {
+          name: 'photo.png',
+          kind: 'image',
+          mimeType: 'image/png',
+          size: 11200,
+          width: 320,
+          height: 240,
+        },
+      },
+    ])
+    expect(receivedOnWindow).toContainEqual({
+      kind: 'message',
+      hostId: HOST_A,
+      message: {
+        type: 'response',
+        id: 21,
+        result: {
+          path: 'inbox/photo.png',
+          content: '',
+          truncated: false,
+          size: 11200,
+          binary: true,
+          workspacePath: '/Users/home/Kettu/bots/bot-123456/workspace',
+          media: {
+            url: 'kettu-media://aaaaaaaaaaaaaaaaaaaaaaaaaa/photo.png?v=1',
+            kind: 'image',
+            mimeType: 'image/png',
+            size: 11200,
+            width: 320,
+            height: 240,
+          },
+        },
+      },
+    })
+    expect(receivedOnWindow).toContainEqual({
+      kind: 'message',
+      hostId: HOST_A,
+      message: {
+        type: 'response',
+        id: 22,
+        result: {
+          path: 'notes/readme.md',
+          content: '# Hello',
+          truncated: false,
+          size: 7,
+          binary: false,
+          workspacePath: '/Users/home/Kettu/bots/bot-123456/workspace',
+        },
+      },
+    })
+
+    relay.close()
+  })
 })

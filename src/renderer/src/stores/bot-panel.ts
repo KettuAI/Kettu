@@ -133,6 +133,8 @@ interface BotPanelState {
   focus: BotTaskFocus | null
   /** A workspace file the Files column opens in its inline preview; not kept. */
   fileFocus: BotSpaceFileFocus | null
+  /** A workspace folder the Files column navigates into; not kept. */
+  folderFocus: BotSpaceFolderFocus | null
   /** A read-only diff opened in a lightweight sheet from a Bot chat; not kept. */
   diffPreview: BotDiffPreviewTarget | null
   /** The Bot whose work record shows in place of its chat; not kept. */
@@ -152,6 +154,13 @@ export interface BotSpaceFileFocus {
   /** Workspace-relative POSIX file path (e.g. `notes/review.md`). */
   path: string
   line: number | null
+  seq: number
+}
+
+export interface BotSpaceFolderFocus {
+  botId: string
+  /** Workspace-relative POSIX folder path (e.g. `notes/sub`). */
+  path: string
   seq: number
 }
 
@@ -255,6 +264,7 @@ function read(): BotPanelState {
     overlay: null,
     focus: null,
     fileFocus: null,
+    folderFocus: null,
     diffPreview: null,
     record: null,
     memoryDoc: null,
@@ -356,6 +366,40 @@ export function openBotSpaceFile(botId: string, path: string, line: number | nul
 /** Clears the pending workspace file focus once the Bot column consumes it. */
 export function takeBotFileFocus(): void {
   useBotPanelStore.setState({ fileFocus: null })
+}
+
+let folderFocusSeq = 0
+
+/** Opens `botId`'s Files column and navigates into the workspace-relative folder at `path`. */
+export function openBotSpaceFolder(botId: string, path: string): void {
+  const normalized = path.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
+  if (!normalized) {
+    openBotColumn(botId, 'space')
+    return
+  }
+  closeBotManage()
+  closeBotBrowser(activeBotPanel(botId))
+  const seq = ++folderFocusSeq
+  useBotPanelStore.setState((s) => {
+    const closed = { ...s.closed }
+    delete closed[botId]
+    return {
+      closed,
+      view: { ...s.view, [botId]: 'space' },
+      overlay: botId,
+      fileFocus: null,
+      folderFocus: { botId, path: normalized, seq },
+      diffPreview: s.diffPreview?.botId === botId ? null : s.diffPreview,
+      record: s.record === botId ? null : s.record,
+      memoryDoc: s.memoryDoc?.botId === botId ? null : s.memoryDoc,
+    }
+  })
+  save()
+}
+
+/** Clears the pending workspace folder focus once the Bot column consumes it. */
+export function takeBotFolderFocus(): void {
+  useBotPanelStore.setState({ folderFocus: null })
 }
 
 /** Opens the Bot built-in browser drawer for `sessionId` and dismisses competing sheet views. */

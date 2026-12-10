@@ -357,7 +357,11 @@ export function hostAt<M extends HostMethod>(
 ): Promise<HostResult<M>> {
   if (hostId === null) {
     return window.kettu.agents.request(method, params).then((result) => {
-      if (method === 'bots.workspaceList' && typeof result === 'object' && result !== null) {
+      if (
+        (method === 'bots.workspaceList' || method === 'bots.spaceList') &&
+        typeof result === 'object' &&
+        result !== null
+      ) {
         const record = result as { botId?: unknown; displayPath?: unknown }
         if (typeof record.botId === 'string' && typeof record.displayPath === 'string') {
           learnBotWorkspaceHost(record.botId, record.displayPath, null)
