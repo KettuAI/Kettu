@@ -4090,6 +4090,35 @@ describe('static model provider requests', () => {
     }
   })
 
+  it('validates bots.update chatLevel including null to clear Bot pin', () => {
+    expect(
+      posix['bots.update']({
+        botId: 'bot-aabbcc112233',
+        changes: { chatLevel: null },
+      }),
+    ).toEqual({
+      botId: 'bot-aabbcc112233',
+      changes: { chatLevel: null },
+    })
+    expect(
+      posix['bots.update']({
+        botId: 'bot-aabbcc112233',
+        changes: { chatLevel: 'full' },
+      }),
+    ).toEqual({
+      botId: 'bot-aabbcc112233',
+      changes: { chatLevel: 'full' },
+    })
+    for (const bad of ['invalid', '', 123]) {
+      rejects(() =>
+        posix['bots.update']({
+          botId: 'bot-aabbcc112233',
+          changes: { chatLevel: bad },
+        }),
+      )
+    }
+  })
+
   it('validates bots.webhookCreate and bots.webhookUpdate authMode and authHeader (#4808)', () => {
     expect(
       posix['bots.webhookCreate']({

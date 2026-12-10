@@ -84,6 +84,7 @@ import {
   normalizeBotProjectPath,
   parseBotChannelProject,
   resolveAuthorizedTarget,
+  shouldBotChatInheritAgentStartMode,
   slugifyBotHandle,
   type AuthorizedBotTargetResult,
   type Bot,
@@ -412,6 +413,8 @@ export interface BotSessionBridge {
     workspaceScoped: boolean
     title: string
     level?: BotGrantLevel
+    /** 是否允许个人对话继承目标智能体的全局默认权限模式（`settings.startModes[agentId]`）。 */
+    inheritAgentMode?: boolean
     /** 对话首条消息显式选定的原生权限模式。 */
     mode?: string | null
     /** A group chat: someone else's text reaches it, so its memory writes wait for the owner. */
@@ -3679,7 +3682,11 @@ export class BotManager {
     if (changes.agentId !== undefined && changes.agentId !== current.agentId) {
       assertBotAgentUsable(changes.agentId, this.deps.agents(), this.deps.settings())
     }
-    if (changes.chatLevel !== undefined && !isBotGrantLevel(changes.chatLevel)) {
+    if (
+      changes.chatLevel !== undefined &&
+      changes.chatLevel !== null &&
+      !isBotGrantLevel(changes.chatLevel)
+    ) {
       throw invalidParams('Invalid chat level.')
     }
     return { grants: this.grantsOfInput(changes, current.grants) }
@@ -3707,7 +3714,8 @@ export class BotManager {
     }
     if (changes.model !== undefined) next.model = changes.model
     if (changes.effort !== undefined) next.effort = changes.effort
-    if (changes.chatLevel !== undefined) next.chatLevel = changes.chatLevel
+    if (changes.chatLevel === null) delete next.chatLevel
+    else if (changes.chatLevel !== undefined) next.chatLevel = changes.chatLevel
     if (nextGrants !== null) next.grants = nextGrants
     if (changes.limits !== undefined) {
       next.limits = normalizeBotLimits({ ...current.limits, ...changes.limits })
@@ -6710,6 +6718,7 @@ export class BotManager {
       const workspaceScoped = WORKSPACE_SCOPED_HARNESSES.has(harnessOf(startBot.agentId))
       const currentDefaultForStart = botDefaultChat(bot)
       const defaultChat = currentDefaultForStart ?? botChats(bot)[0]!
+      const inheritAgentMode = shouldBotChatInheritAgentStartMode(bot, currentDefaultForStart)
       const title = defaultChat.title || mainTitleFromText(initialTitle, bot.name)
       const autoTitle =
         options?.autoTitle !== false &&
@@ -6719,7 +6728,8 @@ export class BotManager {
         workspaceDir,
         workspaceScoped,
         title,
-        level: botChatLevel(bot, defaultChat),
+        level: botChatLevel(bot, currentDefaultForStart),
+        inheritAgentMode,
         ...(options?.start?.mode !== undefined ? { mode: options.start.mode } : {}),
         ...(autoTitle ? { autoTitle: true as const } : {}),
       })
@@ -6923,12 +6933,14 @@ export class BotManager {
       const startBot = this.chatStartBot(bot, start)
       const title = chat.title || mainTitleFromText(initialTitle, bot.name)
       const autoTitle = this.isAutoTitleEligibleChat(chat)
+      const inheritAgentMode = shouldBotChatInheritAgentStartMode(bot, chat)
       const { sessionId } = await this.deps.sessions.createMainSession({
         bot: startBot,
         workspaceDir,
         workspaceScoped: WORKSPACE_SCOPED_HARNESSES.has(harnessOf(startBot.agentId)),
         title,
         level: botChatLevel(bot, chat),
+        inheritAgentMode,
         ...(start?.mode !== undefined ? { mode: start.mode } : {}),
         ...(isBotOutsideChat(chat) ? { outside: true as const } : {}),
         ...(autoTitle ? { autoTitle: true as const } : {}),

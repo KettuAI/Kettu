@@ -31,12 +31,10 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
-import { isFullAccessMode } from '@shared/agents'
 import { highestGrantLevel } from '@shared/bot-grants'
 import {
   BOT_WORKING_STATUSES,
   botChatCeiling,
-  botChatLevel,
   botChats,
   botDefaultChat,
   botRequestChatSession,
@@ -44,8 +42,8 @@ import {
   isBotDefaultChat,
   isBotOutsideChat,
   isBotPrivate,
+  resolveBotEmptyPermissionMode,
   type BotChat,
-  type BotGrantLevel,
   type BotView,
 } from '@shared/bots'
 import { activeBrowserControl } from '@shared/browser'
@@ -212,6 +210,8 @@ import { useChannelView } from './channel-view'
 import './bot-pages.css'
 
 const NO_COMMANDS: SlashCommand[] = []
+/** 传入 `useStartConfig` 的稳定空对象，隔离常规「新会话」的临时 picks，避免污染 Bot 空对话权限模式。 */
+const EMPTY_START_PICKS: Readonly<Record<string, never>> = {}
 /** 右侧 Bot 独立列纯合成器滑入/滑出动画时长（毫秒），与 CSS 动画保持一致。 */
 const BOT_COLUMN_GLIDE_MS = 320
 /** 窄窗浮层模式进出场动画时长（毫秒）。 */
@@ -2079,21 +2079,6 @@ function ChatMenuTitle({ chat }: { chat: BotChat }) {
   return <span className="truncate text-primary">{title}</span>
 }
 
-/** 依据 Bot 对话预设级别，为未启动会话挑选与后端一致的默认原生权限模式值。 */
-function defaultBotEmptyMode(
-  choices: readonly SelectOption['choices'][number][],
-  level: BotGrantLevel,
-): string | null {
-  const findBy = (pred: (value: string) => boolean): string | null =>
-    choices.find((choice) => pred(choice.value))?.value ?? null
-  if (level === 'full') return findBy((v) => isFullAccessMode(v))
-  if (level === 'commands') return findBy((v) => v === 'auto' || v === 'agent')
-  if (level === 'write') {
-    return findBy((v) => v === 'accept-edits' || v === 'acceptEdits' || v === 'workspace-write')
-  }
-  return findBy((v) => v === 'default' || v === 'read-only' || v === 'ask')
-}
-
 /**
  * The composer before a chat's first message creates its session, on the same Chat Composer,
  * prompt box, attachments, native permission mode and `+` menu as New session. The agent, model,
@@ -2162,22 +2147,26 @@ export function BotEmptyComposer({
   useEffect(() => {
     if (!startKnown) void readFirstOptions(hostId, start.agentId)
   }, [hostId, start.agentId, startKnown])
-  const startCfg = useStartConfig(start.agentId, undefined, hostId)
+  const startCfg = useStartConfig(start.agentId, EMPTY_START_PICKS, hostId)
   const rawMode = useMemo(
     () => startCfg?.find((o): o is SelectOption => o.category === 'mode' && isSelect(o)),
     [startCfg],
   )
-  const chatLevel = botChatLevel(bot, shownChat)
   const chatCeiling = botChatCeiling(bot, shownChat)
   const chatOutside = isBotOutsideChat(shownChat)
   const emptyMode = useMemo<SelectOption | undefined>(() => {
     if (!rawMode) return undefined
-    const chosen =
-      start.mode && rawMode.choices.some((choice) => choice.value === start.mode)
-        ? start.mode
-        : (defaultBotEmptyMode(rawMode.choices, chatLevel) ?? String(rawMode.value))
+    const chosen = resolveBotEmptyPermissionMode({
+      agentId: start.agentId,
+      bot,
+      chat: shownChat,
+      choices: rawMode.choices,
+      explicitMode: start.mode,
+      agentStartMode: startEntry?.startMode ?? null,
+      fallbackValue: String(rawMode.value),
+    })
     return { ...rawMode, value: chosen }
-  }, [rawMode, start.mode, chatLevel])
+  }, [rawMode, start.agentId, start.mode, bot, shownChat, startEntry?.startMode])
   const modeControl = useModeControl(
     emptyMode,
     (_optionId, next) => {
