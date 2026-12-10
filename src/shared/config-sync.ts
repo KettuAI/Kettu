@@ -515,6 +515,10 @@ export function isConfigSyncDomainKey(value: unknown): value is ConfigSyncDomain
 /** 账号订阅在云同步页中的档位分类。 */
 export type ConfigSyncPlanKind = 'pro' | 'free' | 'signedOut'
 
+/** 自建中继离线密文存储后端暂不可选时的结构化原因。 */
+export type SyncBackendUnavailableReason =
+  'missing_access_key' | 'sync_unsupported' | 'probe_failed'
+
 /** 可插拔同步密文存储后端选项摘要。 */
 export interface ConfigSyncBackendOption {
   id: string
@@ -524,6 +528,10 @@ export interface ConfigSyncBackendOption {
   pluginId?: string
   description?: string
   requiresPro?: boolean
+  /** 为 `true` 时在后端选择器中以禁用态展示，不可切换至该后端。 */
+  disabled?: boolean
+  /** 后端当前暂不可选的结构化原因（供设置页展示中英双语说明）。 */
+  unavailableReason?: SyncBackendUnavailableReason
 }
 
 /** 在线已配对设备间经 Noise 通道进行同步主密钥转交的当前会话状态。 */
@@ -667,6 +675,7 @@ export interface SyncBackendSelectOption {
   value: string
   label: string
   hint?: string
+  disabled?: boolean
 }
 
 /** 判断当前是否已选定一个已安装且可用的第三方插件存储后端。 */
@@ -679,13 +688,14 @@ export function isUsingPluginSyncBackend(state: ConfigSyncState | null): boolean
   )
 }
 
-/** 判断当前是否正在使用自建 Relay 密文同步后端。 */
+/** 判断当前是否正在使用可用的自建 Relay 密文同步后端。 */
 export function isUsingOwnRelaySyncBackend(state: ConfigSyncState | null): boolean {
   if (!state) return false
   return (
     state.backendId === OWN_RELAY_SYNC_BACKEND_ID &&
     state.availableBackends.some(
-      (item) => item.id === OWN_RELAY_SYNC_BACKEND_ID && item.kind === 'own-relay',
+      (item) =>
+        item.id === OWN_RELAY_SYNC_BACKEND_ID && item.kind === 'own-relay' && !item.disabled,
     )
   )
 }
@@ -738,6 +748,7 @@ export function buildSyncBackendOptions(
     officialOption: string
     officialProHint?: string
     ownRelayOption?: string
+    ownRelayUnavailableHints?: Partial<Record<SyncBackendUnavailableReason, string>>
   },
   options?: { pluginsOnly?: boolean },
 ): SyncBackendSelectOption[] {
@@ -751,11 +762,16 @@ export function buildSyncBackendOptions(
       }
     }
     if (backend.id === OWN_RELAY_SYNC_BACKEND_ID) {
-      const hint = backend.description?.trim()
+      const reasonHint =
+        backend.disabled && backend.unavailableReason
+          ? labels.ownRelayUnavailableHints?.[backend.unavailableReason]?.trim()
+          : undefined
+      const hint = reasonHint || backend.description?.trim()
       return {
         value: backend.id,
         label: labels.ownRelayOption ?? backend.name,
         ...(hint ? { hint } : {}),
+        ...(backend.disabled ? { disabled: true } : {}),
       }
     }
     const hint = backend.description?.trim()
@@ -763,6 +779,7 @@ export function buildSyncBackendOptions(
       value: backend.id,
       label: backend.name,
       ...(hint ? { hint } : {}),
+      ...(backend.disabled ? { disabled: true } : {}),
     }
   })
 }

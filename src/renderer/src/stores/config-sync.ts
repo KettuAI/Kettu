@@ -24,6 +24,7 @@ export {
   shouldShowOnboardingBackendRow,
   type FreePluginBackendRowState,
   type SyncBackendSelectOption,
+  type SyncBackendUnavailableReason,
   type SyncPageMode,
 } from '@shared/config-sync'
 

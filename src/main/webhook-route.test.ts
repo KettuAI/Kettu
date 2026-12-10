@@ -109,4 +109,67 @@ describe('resolveBotWebhookRoute', () => {
     await caps.ensure('https://relay.example.com', null)
     expect(fetchInfo).toHaveBeenCalledTimes(2)
   })
+
+  it('does not cache null on transient non-200 or failed probes so on-demand retries recover', async () => {
+    let attempt = 0
+    const fetchInfo = vi.fn(async () => {
+      attempt += 1
+      if (attempt === 1) return null
+      if (attempt === 2) throw new Error('ECONNREFUSED')
+      return {
+        relay: 'kettu',
+        protocol: 1,
+        version: '0.1.6',
+        features: ['access-key', 'webhooks', 'sync'],
+      }
+    })
+    const caps = new OwnRelayCapabilities(fetchInfo, () => 1_000)
+
+    expect(await caps.ensure('https://relay.example.com', null)).toBeNull()
+    expect(caps.peek('https://relay.example.com', null)).toBeNull()
+
+    expect(await caps.ensure('https://relay.example.com', null)).toBeNull()
+    expect(caps.peek('https://relay.example.com', null)).toBeNull()
+
+    expect(await caps.ensure('https://relay.example.com', null)).toEqual([
+      'access-key',
+      'webhooks',
+      'sync',
+    ])
+    expect(fetchInfo).toHaveBeenCalledTimes(3)
+    expect(caps.peek('https://relay.example.com', null)).toEqual(['access-key', 'webhooks', 'sync'])
+  })
+
+  it('bounds ensureWithin wait time while still delivering late results and deduplicating probes', async () => {
+    let release!: (value: unknown) => void
+    const fetchInfo = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          release = resolve
+        }),
+    )
+    const caps = new OwnRelayCapabilities(fetchInfo, () => 1_000)
+    const lateCalls: { features: string[] | null; timedOut: boolean }[] = []
+
+    const [first, second] = await Promise.all([
+      caps.ensureWithin('https://relay.example.com', null, 15, (features, timedOut) => {
+        lateCalls.push({ features, timedOut })
+      }),
+      caps.ensureWithin('https://relay.example.com', null, 15),
+    ])
+    expect(first).toBeNull()
+    expect(second).toBeNull()
+    expect(fetchInfo).toHaveBeenCalledTimes(1)
+
+    release({
+      relay: 'kettu',
+      protocol: 1,
+      version: '0.1.6',
+      features: ['access-key', 'sync'],
+    })
+    await vi.waitFor(() =>
+      expect(lateCalls).toEqual([{ features: ['access-key', 'sync'], timedOut: true }]),
+    )
+    expect(caps.peek('https://relay.example.com', null)).toEqual(['access-key', 'sync'])
+  })
 })

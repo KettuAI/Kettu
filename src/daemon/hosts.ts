@@ -111,7 +111,12 @@ import {
   terminalSettings,
   type SettingsSection,
 } from '../main/settings-schema'
-import { OwnRelayCapabilities, resolveBotWebhookRoute } from '../main/webhook-route'
+import {
+  OWN_RELAY_ON_DEMAND_PROBE_WAIT_MS,
+  OwnRelayCapabilities,
+  resolveBotWebhookRoute,
+  sameRelayFeatureList,
+} from '../main/webhook-route'
 import { ControlError, type DeviceSummary, type HostName, type HostStatus } from './control'
 import { DaemonHostPool } from './host-pool'
 import { PluginHost } from './plugin-host'
@@ -281,6 +286,8 @@ export interface HostsOptions {
   pluginSyncBackendsChanged?(): void
   /** 自建中继特性能力列表探测或更新完成。 */
   ownRelayCapsChanged?(): void
+  /** 可选自定义自建中继能力探测缓存（主要用于单测注入无网络探针）。 */
+  ownRelayCaps?: OwnRelayCapabilities
 }
 
 type AnyHost = ForkedHost<unknown, { type: string }>
@@ -381,9 +388,10 @@ export class Hosts {
     (result: { ok: boolean; error?: string }) => void
   >()
   private nextRebuildSearchId = 1
-  private readonly ownRelayCaps = new OwnRelayCapabilities()
+  private readonly ownRelayCaps: OwnRelayCapabilities
 
   constructor(private readonly options: HostsOptions) {
+    this.ownRelayCaps = options.ownRelayCaps ?? new OwnRelayCapabilities()
     this.settings = options.settings
     this.privateKey = options.privateKey
     this.relayKey = options.relayKey
@@ -673,6 +681,8 @@ export class Hosts {
 
   /** Starts the agent host and outbound host pool, then the remote host; the terminal host waits. */
   start(): void {
+    // 启动阶段立即探测自建中继能力，使 Bot Webhook 与云同步自建后端在守护进程重启后自动就绪。
+    void this.refreshOwnRelayCapabilities()
     const poolReady = this.options.deviceKey
       ? this.hostPool.start().catch((error: unknown) => {
           log.error(
@@ -783,6 +793,24 @@ export class Hosts {
   /** 读取已探测缓存的自建中继特性列表（用于判断 `sync` 与 `webhooks` 支持）。 */
   ownRelayFeatures(url: string, pin: string | null): readonly string[] | null {
     return this.ownRelayCaps.peek(url, pin)
+  }
+
+  /** 按需幂等探测自建中继能力（缓存有效直接返回；超时先返回，后台完成后再推送更新）。 */
+  async ensureOwnRelayCapabilities(
+    waitMs = OWN_RELAY_ON_DEMAND_PROBE_WAIT_MS,
+  ): Promise<readonly string[] | null> {
+    const file = this.settings()
+    const own = file.remote.ownRelay
+    if (!file.remote.ownRelayEnabled || !own?.url || !this.options.accessKey()) return null
+    const before = this.ownRelayCaps.peek(own.url, own.pin)
+    return this.ownRelayCaps.ensureWithin(own.url, own.pin, waitMs, (features, timedOut) => {
+      if (!sameRelayFeatureList(before, features)) {
+        this.pushAgentSettings()
+        if (timedOut) {
+          this.options.ownRelayCapsChanged?.()
+        }
+      }
+    })
   }
 
   /** 订阅出向已配对主机列表在线状态变化，供云同步感知在线对端设备。 */
@@ -979,13 +1007,14 @@ export class Hosts {
     })
   }
 
-  private refreshOwnRelayCapabilities(): void {
+  private refreshOwnRelayCapabilities(): Promise<readonly string[] | null> {
     const file = this.settings()
     const own = file.remote.ownRelay
-    if (!file.remote.ownRelayEnabled || !own) return
-    void this.ownRelayCaps.ensure(own.url, own.pin).then(() => {
+    if (!file.remote.ownRelayEnabled || !own) return Promise.resolve(null)
+    return this.ownRelayCaps.ensure(own.url, own.pin).then((features) => {
       this.pushAgentSettings()
       this.options.ownRelayCapsChanged?.()
+      return features
     })
   }
 
@@ -1006,7 +1035,12 @@ export class Hosts {
       }
     }
     this.pushAgentSettings()
-    this.refreshOwnRelayCapabilities()
+    const { ownRelayEnabled, ownRelay } = this.settings().remote
+    if (ownRelayEnabled && ownRelay) {
+      void this.refreshOwnRelayCapabilities()
+    } else {
+      this.options.ownRelayCapsChanged?.()
+    }
     this.directChanged()
     for (const listener of [...this.statusListeners]) listener()
   }
