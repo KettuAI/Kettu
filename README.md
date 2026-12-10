@@ -18,7 +18,7 @@
   <a href="https://app.kettu.sh">Web App</a> &nbsp;·&nbsp;
   <a href="https://www.kettu.sh/docs/">Docs</a> &nbsp;·&nbsp;
   <a href="https://www.kettu.sh">Website</a> &nbsp;·&nbsp;
-  <a href="#community">Community</a> &nbsp;·&nbsp;
+  <a href="https://www.kettu.sh/community/">Community</a> &nbsp;·&nbsp;
   <a href="./README.zh-CN.md">简体中文</a>
 </p>
 

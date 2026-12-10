@@ -18,7 +18,7 @@
   <a href="https://app.kettu.sh">网页版</a> &nbsp;·&nbsp;
   <a href="https://www.kettu.sh/zh-CN/docs/">文档</a> &nbsp;·&nbsp;
   <a href="https://www.kettu.sh/zh-CN/">官网</a> &nbsp;·&nbsp;
-  <a href="#社区与支持">交流群</a> &nbsp;·&nbsp;
+  <a href="https://www.kettu.sh/zh-CN/community/">交流群</a> &nbsp;·&nbsp;
   <a href="./README.md">English</a>
 </p>
 
