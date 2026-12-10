@@ -22,11 +22,11 @@ import { useShallow } from 'zustand/react/shallow'
 import type { AgentStatus } from '@shared/agent-host'
 import type { ArtifactConsentRow } from '@shared/artifact-capabilities'
 import { originLabel } from '@shared/browser'
+import { isHarnessInstalled } from '@shared/harness-install-state'
 import { hostDisplayName } from '@shared/remote/hosts'
 import { DEFAULT_SETTINGS, USER_FONT_ROLES } from '@shared/settings'
 import type { AgentId, HarnessId } from '@shared/thread'
 import { useFormattedShortcut } from '@renderer/lib/shortcuts'
-import { programHere } from '@renderer/features/agents/harness-problem'
 import { useCloudOff } from '@renderer/lib/cloud'
 import { basename, mediumAgo } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
@@ -42,7 +42,7 @@ import {
   platform,
 } from '@renderer/lib/platform'
 import { useAppInfo } from '@renderer/lib/use-app-info'
-import { agentName, awaitsPackage, harnessStatuses, usableAgents } from '@renderer/stores/agents'
+import { agentName, harnessStatuses, usableAgents } from '@renderer/stores/agents'
 import {
   BrowserDefaultEngine,
   BrowserExternalConnectionRow,
@@ -1178,7 +1178,7 @@ export function useHarnessesSection(): SectionDef {
   const environment = useAgentsStore((s) => s.environment)
   // Installed: its program is on the machine, too old or waiting for Node.js included, with any
   // package Kettu adds for it.
-  const installed = harnesses.filter((h) => programHere(h) && !awaitsPackage(h) && !h.uninstalled)
+  const installed = harnesses.filter(isHarnessInstalled)
   const missing = harnesses.filter((h) => !installed.includes(h))
   const groups = {
     installed: {
