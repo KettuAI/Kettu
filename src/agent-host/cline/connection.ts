@@ -149,10 +149,20 @@ export function promptParts(blocks: readonly PromptBlock[]): Omit<PromptParams, 
         else text.push(block.uri)
         break
       }
+      case 'audio': {
+        const file = block.uri ? fileOf(block.uri) : null
+        if (file) files.push(file)
+        break
+      }
       case 'resource':
-        text.push(
-          `<file_content path="${fileOf(block.resource.uri) ?? block.resource.uri}">\n${block.resource.text}\n</file_content>`,
-        )
+        if ('text' in block.resource) {
+          text.push(
+            `<file_content path="${fileOf(block.resource.uri) ?? block.resource.uri}">\n${block.resource.text}\n</file_content>`,
+          )
+        } else {
+          const file = fileOf(block.resource.uri)
+          if (file) files.push(file)
+        }
         break
     }
   }

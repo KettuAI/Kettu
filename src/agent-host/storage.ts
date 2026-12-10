@@ -1974,6 +1974,7 @@ function initOf(value: unknown): RememberedInit | null {
       image: prompt.image,
       audio: prompt.audio,
       embeddedContext: prompt.embeddedContext,
+      ...(typeof prompt.embeddedMedia === 'boolean' ? { embeddedMedia: prompt.embeddedMedia } : {}),
     }
   }
   return { version: value.version, capabilities }

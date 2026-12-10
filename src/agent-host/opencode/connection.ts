@@ -249,11 +249,20 @@ export async function promptInput(
           source: { type: 'inline' },
         })
         break
+      case 'audio':
+        files.push({
+          uri: dataUrl(block.mimeType, block.data),
+          name: block.uri ? fileName(block.uri) : 'audio',
+          source: { type: 'inline' },
+        })
+        break
       case 'resource':
         files.push({
           uri: dataUrl(
             block.resource.mimeType || 'text/plain',
-            Buffer.from(block.resource.text, 'utf8').toString('base64'),
+            'text' in block.resource
+              ? Buffer.from(block.resource.text, 'utf8').toString('base64')
+              : block.resource.blob,
           ),
           name: fileName(block.resource.uri),
           source: { type: 'inline' },

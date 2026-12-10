@@ -8,11 +8,19 @@ import { compareVersions } from '../versions'
 /** Antigravity CLI 引入标准 ACP `session/fork` 支持的最低版本。 */
 export const AGY_FORK_MIN_VERSION = '1.5.23'
 
+/** Minimum Antigravity CLI version supporting per-turn `session/fork` via `_meta.jetbrains.air.fork`. */
+export const AGY_FORK_AT_MESSAGE_MIN_VERSION = '1.5.28'
+
 /** JSON-RPC 方法未找到错误码（旧版或未实现 `session/fork` 的上游返回值）。 */
 export const METHOD_NOT_FOUND_CODE = -32601
 
+/** JSON-RPC invalid params code returned by agy when a fork point messageId is unknown or malformed. */
+export const INVALID_PARAMS_CODE = -32602
+
 const UNSUPPORTED_FORK_TEXT =
   /\bmethod not found\b|\bsession\/fork\b.*(?:not supported|unsupported|unknown|not implemented)/i
+
+const INVALID_FORK_POINT_TEXT = /\bfork point\b|\bfork step\b|\bmessage(?:Id)?\b.*\bnot found\b/i
 
 /** 判断指定 Antigravity CLI 版本是否已知具备原生 ACP `session/fork` 能力。 */
 export function agyVersionSupportsFork(version: string | null | undefined): boolean {
@@ -20,6 +28,14 @@ export function agyVersionSupportsFork(version: string | null | undefined): bool
   const normalized = version.trim().replace(/^v/i, '')
   if (!/^\d/.test(normalized)) return false
   return compareVersions(normalized, AGY_FORK_MIN_VERSION) >= 0
+}
+
+/** Whether the detected Antigravity CLI version supports native turn-level fork points. */
+export function agyVersionSupportsForkAtMessage(version: string | null | undefined): boolean {
+  if (!version) return false
+  const normalized = version.trim().replace(/^v/i, '')
+  if (!/^\d/.test(normalized)) return false
+  return compareVersions(normalized, AGY_FORK_AT_MESSAGE_MIN_VERSION) >= 0
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -77,4 +93,14 @@ export function isAgyForkUnsupportedError(error: unknown): boolean {
     return true
   }
   return typeof candidate.message === 'string' && UNSUPPORTED_FORK_TEXT.test(candidate.message)
+}
+
+/** Whether `session/fork` failed because agy rejected the fork point messageId (-32602). */
+export function isAgyForkInvalidPointError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false
+  const candidate = error as { rpcCode?: unknown; code?: unknown; message?: unknown }
+  if (candidate.rpcCode === INVALID_PARAMS_CODE || candidate.code === INVALID_PARAMS_CODE) {
+    return true
+  }
+  return typeof candidate.message === 'string' && INVALID_FORK_POINT_TEXT.test(candidate.message)
 }

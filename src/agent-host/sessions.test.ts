@@ -18218,6 +18218,8 @@ describe('Antigravity duplicated/forked session approval & config mutations (#42
       emitReplies?: boolean
       /** 回复 chunk 是否携带 `messageId`（模拟未来原生消息点分叉）。 */
       replyWithMessageId?: boolean
+      /** Reject fork requests carrying a fork point with JSON-RPC -32602. */
+      rejectForkPoint?: boolean
     } = {},
   ) {
     const repo = path.join(dir, `repo-agy-fork-${Math.random().toString(36).slice(2, 8)}`)
@@ -18320,6 +18322,16 @@ describe('Antigravity duplicated/forked session approval & config mutations (#42
         if (opts.unpersistedUntilPrompt && !persisted.has(params.sessionId)) {
           throw new RequestError(-32002, `Session not found: ${params.sessionId}`)
         }
+        if (
+          opts.rejectForkPoint &&
+          (params._meta as { jetbrains?: { air?: { fork?: unknown } } } | undefined)?.jetbrains?.air
+            ?.fork
+        ) {
+          throw new RequestError(
+            -32602,
+            'fork point message "step-1" is not a message of this agent',
+          )
+        }
         const sessionId = `agy-fork-${++nextId}`
         const state: State = {
           model: 'gemini-default',
@@ -18346,6 +18358,16 @@ describe('Antigravity duplicated/forked session approval & config mutations (#42
         }
         if (opts.unpersistedUntilPrompt && !persisted.has(params.sessionId)) {
           throw new RequestError(-32002, `Session not found: ${params.sessionId}`)
+        }
+        if (
+          opts.rejectForkPoint &&
+          (params._meta as { jetbrains?: { air?: { fork?: unknown } } } | undefined)?.jetbrains?.air
+            ?.fork
+        ) {
+          throw new RequestError(
+            -32602,
+            'fork point message "step-1" is not a message of this agent',
+          )
         }
         const state: State = {
           model: 'gemini-default',
@@ -18712,6 +18734,79 @@ describe('Antigravity duplicated/forked session approval & config mutations (#42
       expect(nativeSnap.entries.filter((entry) => entry.kind === 'notice')).toHaveLength(0)
     } finally {
       await fx.cleanup()
+    }
+  })
+
+  it('uses native turn-level session/fork on agy 1.5.28 with standard fork: {} and falls back on -32602', async () => {
+    const fx = await setupAgyForkFixture({
+      version: '1.5.28',
+      forkCapability: {},
+      emitReplies: true,
+      replyWithMessageId: true,
+    })
+    try {
+      const source = await fx.sessions.create({
+        agentId: 'antigravity',
+        projectPath: fx.repo,
+        prompt: [{ type: 'text', text: 'first prompt' }],
+      })
+      await vi.waitFor(async () => {
+        expect((await fx.sessions.snapshot(source.id)).session.status).toBe('ready')
+      })
+      await fx.sessions.prompt(source.id, [{ type: 'text', text: 'second prompt' }])
+      await vi.waitFor(async () => {
+        expect((await fx.sessions.snapshot(source.id)).session.status).toBe('ready')
+      })
+
+      const firstReply = (await fx.sessions.snapshot(source.id)).entries.find(
+        (entry) => entry.kind === 'agent',
+      )!
+      fx.sent.length = 0
+      const nativeFork = await fx.sessions.fork(source.id, firstReply.id)
+      const forkCall = fx.sent.find((item) => item.method === 'fork')
+      expect(forkCall).toBeDefined()
+      expect(forkCall?.params._meta).toMatchObject({
+        jetbrains: { air: { fork: { version: 1, messageId: 'agy-msg-1', messageOccurrence: 1 } } },
+      })
+      const nativeSnap = await fx.sessions.snapshot(nativeFork.id)
+      expect(nativeSnap.session.status).toBe('ready')
+      expect(nativeSnap.entries.filter((entry) => entry.kind === 'notice')).toHaveLength(0)
+    } finally {
+      await fx.cleanup()
+    }
+
+    // When agy rejects an unknown/stale messageId with JSON-RPC -32602, fall back cleanly to carried fork.
+    const rejectedFx = await setupAgyForkFixture({
+      version: '1.5.28',
+      forkCapability: {},
+      emitReplies: true,
+      replyWithMessageId: true,
+      rejectForkPoint: true,
+    })
+    try {
+      const source = await rejectedFx.sessions.create({
+        agentId: 'antigravity',
+        projectPath: rejectedFx.repo,
+        prompt: [{ type: 'text', text: 'turn one' }],
+      })
+      await vi.waitFor(async () => {
+        expect((await rejectedFx.sessions.snapshot(source.id)).session.status).toBe('ready')
+      })
+      await rejectedFx.sessions.prompt(source.id, [{ type: 'text', text: 'turn two' }])
+      await vi.waitFor(async () => {
+        expect((await rejectedFx.sessions.snapshot(source.id)).session.status).toBe('ready')
+      })
+
+      const firstReply = (await rejectedFx.sessions.snapshot(source.id)).entries.find(
+        (entry) => entry.kind === 'agent',
+      )!
+      const fallbackFork = await rejectedFx.sessions.fork(source.id, firstReply.id)
+      const fallbackSnap = await rejectedFx.sessions.snapshot(fallbackFork.id)
+      expect(fallbackSnap.session.status).toBe('closed')
+      expect(fallbackSnap.entries.filter((entry) => entry.kind === 'agent')).toHaveLength(1)
+      expect(fallbackSnap.entries.filter((entry) => entry.kind === 'notice')).toHaveLength(1)
+    } finally {
+      await rejectedFx.cleanup()
     }
   })
 

@@ -402,8 +402,8 @@ export const BROWSER_TOOLS: Tool[] = [
       ['url'],
     ),
     outputSchema: output(NAVIGATE_PAGE),
-    // Claude Code defers MCP tools behind a search; checking a changed page should not need one.
-    _meta: { 'anthropic/alwaysLoad': true },
+    // Claude Code and agy 1.5.26+ defer MCP tools; checking a changed page should not need discovery.
+    _meta: { 'anthropic/alwaysLoad': true, 'antigravity/alwaysLoad': true },
   },
   {
     name: 'browser_navigate_back',

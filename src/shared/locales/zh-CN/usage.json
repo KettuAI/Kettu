@@ -382,6 +382,14 @@
       "limit": "最紧的套餐限额",
       "off": "不显示"
     },
+    "indicators": {
+      "name": "底栏用量指示器",
+      "description": "选择会话底栏常驻显示的实时用量指示项。",
+      "keywords": "用量 指示器 底栏 状态栏 上下文 窗口 模型 配额 剩余 重置 时间 usage indicators context quota reset",
+      "context": "上下文用量",
+      "quota": "模型配额",
+      "reset": "重置时间"
+    },
     "tokenUnit": {
       "name": "Token 计量单位",
       "description": "用量页、侧边栏和会话中紧凑数字的缩写方式。跟随语言时中文默认按「万 / 亿」显示，悬停保留完整精确值。",

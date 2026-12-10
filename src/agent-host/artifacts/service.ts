@@ -1420,7 +1420,10 @@ export class ArtifactService {
         asks: ASKING_TOOLS.has(tool.name),
         bytes: Buffer.byteLength(JSON.stringify(tool), 'utf8'),
         off,
-        ...(tool._meta?.['anthropic/alwaysLoad'] === true ? { alwaysLoad: true } : {}),
+        ...(tool._meta?.['anthropic/alwaysLoad'] === true ||
+        tool._meta?.['antigravity/alwaysLoad'] === true
+          ? { alwaysLoad: true }
+          : {}),
         ...(CORE_TOOLS.has(tool.name) ? { core: true } : {}),
         ...(TIERED_TOOLS.has(tool.name) ? { tiered: true } : {}),
         ...(readOnly ? { readOnly: true } : {}),

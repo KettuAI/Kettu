@@ -438,7 +438,7 @@ import type { ExitInfo } from './agent-process'
 import { agentError, type AgentManager, type AgentRuntime } from './agents'
 import { isAgyProcessLostError, mergePreservedConfig, restoreOrder } from './acp/agy-access'
 import { isValidAgyModelId, pickFallbackAgyModel } from './acp/agy-model'
-import { AGY_FORK_MIN_VERSION } from './acp/agy-fork'
+import { AGY_FORK_MIN_VERSION, isAgyForkInvalidPointError } from './acp/agy-fork'
 import {
   allowsBypassPermissions as allowsClaudeBypass,
   DEFAULT_EFFORT as CLAUDE_DEFAULT_EFFORT,
@@ -21332,7 +21332,9 @@ export class SessionManager {
       const record = store.get(item.ref.attachment.id)
       if (live.record.bot?.role === 'main') await this.keepInBotSpace(live.id, store, record)
       const fileAccess = this.deps.fileAccess
+      const usedPromptBytes = wire.reduce((sum, block) => sum + blockBytes(block), 0)
       const sent = await sendAttachment(store, record, prompt, {
+        remainingPromptBytes: Math.max(0, PROMPT_BYTES - usedPromptBytes),
         ...(this.deps.platform === 'darwin' && fileAccess?.isDesktopApp
           ? {
               copyProtectedPath: async (realPath: string, sentDir: string) => {
@@ -22880,6 +22882,18 @@ export class SessionManager {
     } catch (error) {
       this.deps.mcp?.detached(forkId)
       if (own) void this.discardWorktree(source.record.projectPath, own)
+      if (isAgy && cut?.point && isAgyForkInvalidPointError(error)) {
+        // agy 1.5.28+ rejects unknown or out-of-range messageIds with JSON-RPC -32602;
+        // fall back to carried-context fork so historical messages remain forkable.
+        this.deps.diagnostics.log(
+          'warn',
+          `agy rejected fork point ${cut.point.messageId} (${error instanceof Error ? error.message : String(error)}); falling back to carried fork`,
+        )
+        const kept = carryNoticeId
+          ? cut.entries.filter((entry) => entry.id !== carryNoticeId)
+          : cut.entries
+        return this.forkAntigravityCarried(source, kept, worktree)
+      }
       throw agentError(error)
     }
     const blobs = (await reading).filter((blob) => blob !== null)
@@ -29126,8 +29140,10 @@ export class SessionManager {
               risky,
               ...(request.risk ? { risk: request.risk } : {}),
               ...(request.reason ? { reason: request.reason } : {}),
+              ...(request.autoReview ? { autoReview: request.autoReview } : {}),
             },
             permissionResult: null,
+            ...(request.autoReview ? { autoReview: request.autoReview } : {}),
             ...(plan ? { planVersion: plan.version } : {}),
             ...(elicitation
               ? {

@@ -110,9 +110,14 @@ async function materializePrompt(
       case 'text':
         if (block.text.length > 0) parts.push(block.text)
         break
+      case 'audio':
+        if (block.uri) parts.push(block.uri)
+        break
       case 'resource':
-        if (block.resource.text.length > 0) {
+        if ('text' in block.resource && block.resource.text.length > 0) {
           parts.push(`--- ${block.resource.uri} ---\n${block.resource.text}`)
+        } else if (!('text' in block.resource)) {
+          parts.push(block.resource.uri)
         }
         break
       case 'resource_link':

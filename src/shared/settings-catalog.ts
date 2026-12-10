@@ -2590,6 +2590,16 @@ const ENTRIES = {
       choices(['today', 'cost', 'limit', 'off'], (end) => `usage:settings.sidebar.${end}`),
     ),
   },
+  'usage.indicators': {
+    section: 'usage',
+    row: 'indicators',
+    group: 'usage:settings.groups.display',
+    name: 'usage:settings.indicators.name',
+    description: 'usage:settings.indicators.description',
+    keywords: 'usage:settings.indicators.keywords',
+    part: 'desktop',
+    kind: 'list',
+  },
   'usage.token-unit': {
     section: 'usage',
     row: 'token-unit',

@@ -221,6 +221,7 @@ import {
   SidebarEnd,
   SyncLogs,
   TokenUnitChoice,
+  UsageIndicatorsChoice,
 } from './usage-section'
 import { BrowserNameField, ForgetHost, OtherWebHosts, WebHostRow } from './web-host-section'
 
@@ -934,6 +935,12 @@ export function useUsageSection(): SectionDef {
       setting: 'usage.sidebar',
       group: display,
       render: () => <SidebarEnd />,
+    },
+    {
+      id: 'indicators',
+      setting: 'usage.indicators',
+      group: display,
+      render: () => <UsageIndicatorsChoice />,
     },
     {
       id: 'token-unit',

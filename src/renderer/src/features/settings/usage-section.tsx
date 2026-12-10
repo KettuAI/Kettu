@@ -1,7 +1,12 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
-import { TOKEN_UNITS, type SettingsFile } from '@shared/settings'
+import {
+  TOKEN_UNITS,
+  USAGE_INDICATORS,
+  type SettingsFile,
+  type UsageIndicator,
+} from '@shared/settings'
 import type { AgentId } from '@shared/thread'
 import { RefreshIcon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -237,6 +242,43 @@ export function TokenUnitChoice() {
         }))}
         onChange={(tokenUnit) => apply({ usage: { tokenUnit } })}
       />
+    </>
+  )
+}
+
+export function UsageIndicatorsChoice() {
+  const { useSettingsStore } = useHostScope()
+  const { t } = useTranslation('usage')
+  const selected = useSettingsStore((s) => s.settings.usage.indicators)
+  const [apply, error] = useApply()
+  const toggle = (item: UsageIndicator) => {
+    const active = selected.includes(item)
+    const next = active
+      ? selected.filter((entry) => entry !== item)
+      : USAGE_INDICATORS.filter((entry) => entry === item || selected.includes(entry))
+    void apply({ usage: { indicators: next } })
+  }
+  return (
+    <>
+      <ControlError error={error} />
+      <div className="k-multi-pills" role="group" aria-label={t('settings.indicators.name')}>
+        {USAGE_INDICATORS.map((item) => {
+          const on = selected.includes(item)
+          return (
+            <button
+              key={item}
+              type="button"
+              aria-pressed={on}
+              data-active={on ? '' : undefined}
+              className="k-multi-pill"
+              onClick={() => toggle(item)}
+            >
+              {on && <Icon icon={Tick02Icon} size={13} />}
+              <span>{t(`settings.indicators.${item}`)}</span>
+            </button>
+          )
+        })}
+      </div>
     </>
   )
 }
