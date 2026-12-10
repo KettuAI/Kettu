@@ -9,6 +9,7 @@ import {
 } from '@shared/sidebar-reveal'
 import { allTaskStepSessionIds } from '@shared/workflow-step-rows'
 import { toast } from '@renderer/components/ui/toast'
+import { draftedIds } from '@renderer/features/session/composer/drafts'
 import { isNarrowWindow, useNarrowWindow } from '@renderer/features/shell/narrow'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { i18n } from '@renderer/lib/i18n'
@@ -194,6 +195,7 @@ export function revealSession(
     away,
     collapsedProjects: viewState.collapsedProjects,
     preserveCollapsedFolder: isOpen,
+    draftedIds: draftedIds(),
     fallbackTitle: i18n.t('app:newSession'),
     locale: i18n.language || undefined,
     hostOfPath,

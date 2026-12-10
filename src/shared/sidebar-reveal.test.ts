@@ -801,6 +801,65 @@ describe('computeSessionRevealPlan', () => {
       showAllRowsKey: null,
     })
   })
+
+  it('composes with drafted session prioritization and rowInSight past SIDEBAR_ROWS_SHOWN', () => {
+    const activityProject = makeProject({ path: '/workspace/alpha', sessionSort: 'activity' })
+    const customProject = makeProject({
+      path: '/workspace/alpha',
+      sessionSort: 'custom',
+      sessionOrder: ['s0', 's1', 's2', 's3', 's4', 's5'],
+    })
+    const sessionsById: Record<string, SessionSummary> = {}
+    for (let i = 0; i < SIDEBAR_ROWS_SHOWN + 1; i++) {
+      sessionsById[`s${i}`] = makeSession({
+        id: `s${i}`,
+        updatedAt: 10_000 - i * 100,
+        createdAt: 10_000 - i * 100,
+      })
+    }
+    sessionsById['child-of-s5'] = makeSession({
+      id: 'child-of-s5',
+      parentId: 's5',
+      updatedAt: 500,
+    })
+
+    // In activity mode, drafting s5's sub-session lifts s5 into view and shifts s4 past rowsShown.
+    const draftedChild = new Set(['child-of-s5'])
+    const revealDraftedChild = computeSessionRevealPlan({
+      sessionId: 'child-of-s5',
+      sessionsById,
+      projects: [activityProject],
+      draftedIds: draftedChild,
+    })
+    expect(revealDraftedChild.ok && revealDraftedChild.showAllRowsKey).toBeNull()
+    expect(revealDraftedChild.ok && revealDraftedChild.expandParentIds).toEqual(['s5'])
+
+    const revealShiftedRow = computeSessionRevealPlan({
+      sessionId: 's4',
+      sessionsById,
+      projects: [activityProject],
+      draftedIds: draftedChild,
+    })
+    expect(revealShiftedRow.ok && revealShiftedRow.showAllRowsKey).toBe('/workspace/alpha')
+
+    // In custom sort mode, s5 stays visible via rowInSight (showAllRowsKey: null) without
+    // displacing s4 from index 4.
+    const revealDraftedCustom = computeSessionRevealPlan({
+      sessionId: 's5',
+      sessionsById,
+      projects: [customProject],
+      draftedIds: new Set(['s5']),
+    })
+    expect(revealDraftedCustom.ok && revealDraftedCustom.showAllRowsKey).toBeNull()
+
+    const revealUnshiftedCustom = computeSessionRevealPlan({
+      sessionId: 's4',
+      sessionsById,
+      projects: [customProject],
+      draftedIds: new Set(['s5']),
+    })
+    expect(revealUnshiftedCustom.ok && revealUnshiftedCustom.showAllRowsKey).toBeNull()
+  })
 })
 
 describe('applyRevealPlanToViewState', () => {
