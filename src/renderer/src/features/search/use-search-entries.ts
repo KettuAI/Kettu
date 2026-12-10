@@ -40,6 +40,7 @@ import {
   sessionTitle,
   useSessionsStore,
 } from '@renderer/stores/sessions'
+import { sidebarPageForSearchAction } from '@shared/sidebar-nav-hidden'
 import { useGitHubStarStore } from '@renderer/stores/github-star'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { useTasksStore } from '@renderer/stores/tasks'
@@ -469,6 +470,7 @@ function useActionEntries(): SearchEntry[] {
   const { t } = useTranslation('sidebar')
   const starred = useGitHubStarStore((s) => s.state?.starred ?? false)
   const overrides = useSettingsStore((s) => s.settings.shortcuts?.overrides)
+  const sidebarHidden = useSettingsStore((s) => s.settings.appearance.sidebarHidden)
   return useMemo(() => {
     const english = i18n.getFixedT('en', 'sidebar')
     const keys = new Map(
@@ -482,19 +484,27 @@ function useActionEntries(): SearchEntry[] {
     return SEARCH_ACTIONS.filter(listed).map((action): SearchEntry => {
       const title = t(`search.action.${action}`)
       const shortcut = ACTION_SHORTCUT[action]
+      const page = sidebarPageForSearchAction(action)
+      const isHidden = page !== null && sidebarHidden.includes(page)
+      const hiddenMeta = isHidden ? t('nav.hiddenMeta') : null
       return {
         kind: 'action',
         key: `action:${action}`,
         title,
-        meta: null,
+        meta: hiddenMeta,
         trailing: null,
-        haystack: haystackOf(title, english(`search.action.${action}`)),
+        haystack: haystackOf(
+          title,
+          english(`search.action.${action}`),
+          hiddenMeta,
+          isHidden ? english('nav.hiddenMeta') : null,
+        ),
         at: 0,
         action,
         shortcut: (shortcut && keys.get(shortcut)) || null,
       }
     })
-  }, [overrides, t, starred])
+  }, [overrides, sidebarHidden, t, starred])
 }
 
 /** The hosts Search reads plugins from: the narrowed host, or every reachable shown host. */
