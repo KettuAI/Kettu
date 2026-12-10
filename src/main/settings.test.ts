@@ -4281,3 +4281,39 @@ describe('remote.webRemoteAdmin settings and host-admin delegation (#4426)', () 
     ).toEqual(['remote.direct'])
   })
 })
+
+describe('agents.pi.permissionModes setting', () => {
+  it('defaults to off, validates boolean patches only for Pi, persists, and syncs to hosts', async () => {
+    const store = await SettingsStore.load(dir)
+    expect(store.get().agents.pi?.permissionModes).toBeUndefined()
+
+    expect(validateSettingsPatch({ agents: { pi: { permissionModes: true } } })).toEqual({
+      agents: { pi: { permissionModes: true } },
+    })
+    expect(validateSettingsPatch({ agents: { pi: { permissionModes: false } } })).toEqual({
+      agents: { pi: { permissionModes: false } },
+    })
+    expect(() => validateSettingsPatch({ agents: { pi: { permissionModes: 'yes' } } })).toThrow()
+    expect(() => validateSettingsPatch({ agents: { codex: { permissionModes: true } } })).toThrow()
+
+    store.update({ agents: { pi: { permissionModes: true } } })
+    await store.flush()
+    expect(store.get().agents.pi?.permissionModes).toBe(true)
+    expect((await SettingsStore.load(dir)).get().agents.pi?.permissionModes).toBe(true)
+    expect(hostSettings(store.get(), 'en').agents.pi?.permissionModes).toBe(true)
+    expect(hostSettingsPart(store.get()).agents.pi?.permissionModes).toBe(true)
+
+    store.update({ agents: { pi: { permissionModes: false } } })
+    await store.flush()
+    expect(store.get().agents.pi).toBeUndefined()
+    expect((await SettingsStore.load(dir)).get().agents.pi).toBeUndefined()
+
+    await save({
+      version: 1,
+      agents: { pi: { permissionModes: true }, codex: { permissionModes: true } },
+    })
+    const loaded = await SettingsStore.load(dir)
+    expect(loaded.get().agents.pi?.permissionModes).toBe(true)
+    expect(loaded.get().agents.codex?.permissionModes).toBeUndefined()
+  })
+})

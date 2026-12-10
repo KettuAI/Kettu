@@ -5,10 +5,10 @@
 
 import path from 'node:path'
 import { MAX_PINNED_MODELS, MAX_RECENT_MODELS, type AgentOptions } from '@shared/agent-host'
-import { isStartMode } from '@shared/agents'
+import { harnessOf, isStartMode } from '@shared/agents'
 import { carriedLevel } from '@shared/effort'
 import { modeOptionIdFor } from '@shared/permission-modes'
-import type { HostSettings } from '@shared/settings'
+import { piPermissionModesEnabled, type HostSettings } from '@shared/settings'
 import { isAgentId, isConfigValue, type AgentId, type ConfigOption } from '@shared/thread'
 import { peerSpeedOptionId, resolveCrossSpeedOption } from './codex/config'
 import { HostError, notFound } from './errors'
@@ -47,9 +47,10 @@ const MAX_FOLDERS = 50
 
 /** The start mode the settings name for the agent, when it takes one. */
 export function startModeIn(
-  settings: Pick<HostSettings, 'startModes'>,
+  settings: Pick<HostSettings, 'startModes'> & Partial<Pick<HostSettings, 'agents'>>,
   agentId: AgentId,
 ): string | undefined {
+  if (harnessOf(agentId) === 'pi' && !piPermissionModesEnabled(settings)) return undefined
   const mode = settings.startModes[agentId]
   return isStartMode(agentId, mode) ? mode : undefined
 }
@@ -438,6 +439,36 @@ export class AgentOptionsStore {
     }
     if (!changed) return false
     this.put({ ...current, remembered })
+    return true
+  }
+
+  /**
+   * Removes any cached mode option and remembered mode value for `agentId`, e.g. when optional
+   * Kettu-managed permission modes are turned off for Pi. Returns true when the entry changed.
+   */
+  dropModeOption(agentId: AgentId): boolean {
+    const current = this.byAgent.get(agentId)
+    if (!current) return false
+    const modeIds = new Set<string>([SYNTHETIC_MODE_ID])
+    const canonical = modeOptionIdFor(agentId)
+    if (canonical !== null) modeIds.add(canonical)
+    const config = current.config.filter((option) => {
+      if (option.category === 'mode') {
+        modeIds.add(option.id)
+        return false
+      }
+      return true
+    })
+    let changed = config.length !== current.config.length
+    const remembered = { ...current.remembered }
+    for (const id of modeIds) {
+      if (id in remembered) {
+        delete remembered[id]
+        changed = true
+      }
+    }
+    if (!changed) return false
+    this.put({ ...current, config, remembered })
     return true
   }
 

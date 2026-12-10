@@ -26,6 +26,7 @@ import {
   signsInWithKeyOnly,
   takesClaudeSettings,
   takesCodebuddySettings,
+  takesOptionalPermissionModes,
   takesStartMode,
   type CodebuddySite,
 } from '@shared/agents'
@@ -36,6 +37,7 @@ import {
   AGENT_NAME_CHARS,
   agentColor,
   isAgentColor,
+  piPermissionModesEnabled,
   type AgentColor,
 } from '@shared/settings'
 import { MULTI_AGENT_HARNESSES, type AgentId, type HarnessId } from '@shared/thread'
@@ -1759,10 +1761,13 @@ function ApiKeyDialog({
 
 /** Where the agent reads its configuration, and the harness it runs on. */
 function ConfigurationGroup({ status }: { status: AgentStatus }) {
-  const { hostId, useAgentsStore } = useHostScope()
+  const { hostId, useAgentsStore, useSettingsStore } = useHostScope()
   const { t } = useTranslation('settings')
   const details = useAgentsStore((s) => s.details[status.id])
+  const piModesEnabled = useSettingsStore((s) => piPermissionModesEnabled(s.settings))
   const version = harnessVersion(status)
+  const optionalModes = takesOptionalPermissionModes(status.id)
+  const showStartMode = takesStartMode(status.id) && (!optionalModes || piModesEnabled)
   return (
     <section className="k-group" aria-label={t('agents.configuration')}>
       <GroupLabel group={{ id: 'configuration', label: t('agents.configuration') }} />
@@ -1775,9 +1780,10 @@ function ConfigurationGroup({ status }: { status: AgentStatus }) {
             {t('agents.openHarnessButton')}
           </SetButton>
         </RowFrame>
-        {takesStartMode(status.id) && (
-          <StartModeRow key={`start-mode-${status.id}`} status={status} />
+        {optionalModes && (
+          <PiPermissionModesRow key={`pi-permission-modes-${status.id}`} status={status} />
         )}
+        {showStartMode && <StartModeRow key={`start-mode-${status.id}`} status={status} />}
         {takesAutoCompact(status.id) && (
           <AutoCompactRows key={`auto-compact-${status.id}`} status={status} />
         )}
@@ -1906,6 +1912,31 @@ function AntigravityIsolationRows({ status }: { status: AgentStatus }) {
   )
 }
 
+/** Opt-in toggle for Kettu-managed permission modes on Pi (off by default to keep Pi native). */
+function PiPermissionModesRow({ status }: { status: AgentStatus }) {
+  const { useSettingsStore } = useHostScope()
+  const enabled = useSettingsStore((s) => piPermissionModesEnabled(s.settings))
+  const [apply, error] = useApply()
+  const { name, description } = entryText('agents.pi-permission-modes')
+  return (
+    <RowShell id="pi-permission-modes">
+      <RowLine text={<RowText name={name} description={description} />}>
+        <SettingSwitch
+          label={name}
+          checked={enabled}
+          disabled={status.disabled}
+          onChange={(on) => apply({ agents: { pi: { permissionModes: on } } })}
+        />
+      </RowLine>
+      {error && (
+        <p role="status" className="k-row-note k-error" data-wrap="">
+          {error}
+        </p>
+      )}
+    </RowShell>
+  )
+}
+
 /** The permission mode the agent's new sessions start in, for the agents that take one. */
 function StartModeRow({ status }: { status: AgentStatus }) {
   const { hostId, useSettingsStore } = useHostScope()
@@ -1955,7 +1986,8 @@ function StartModeRow({ status }: { status: AgentStatus }) {
                     status.harnessId === 'codex' ||
                     status.harnessId === 'deepseek' ||
                     status.harnessId === 'antigravity' ||
-                    status.harnessId === 'grok'
+                    status.harnessId === 'grok' ||
+                    status.harnessId === 'pi'
                       ? status.harnessId
                       : 'claude-code'
                   }`,

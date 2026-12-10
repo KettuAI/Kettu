@@ -2,7 +2,7 @@
 // reads and changes, and what agents may do with it. The page draws its rows' words from here, and
 // Kettu's settings tools read the same entries, so a row added to the page is one agents see.
 
-import { isFullAccessMode } from './agents'
+import { isFullAccessMode, takesOptionalPermissionModes } from './agents'
 import { AUTOFIX_FAILURES_MAX, AUTOFIX_FAILURES_MIN } from './autofix'
 import { takesAutoCompact } from './auto-compact'
 import { IDLE_RELEASE_MODES } from './idle-release'
@@ -2193,6 +2193,22 @@ const ENTRIES = {
       const others = file.disabledAgents.filter((id) => id !== item)
       return { disabledAgents: value === true ? others : [...others, item as AgentId] }
     },
+  },
+  'agents.pi-permission-modes': {
+    section: 'agents',
+    row: 'pi-permission-modes',
+    name: 'agents.piPermissionModes.name',
+    description: 'agents.piPermissionModes.description',
+    keywords: 'agents.piPermissionModes.keywords',
+    part: 'host',
+    access: 'ask',
+    warning: 'agentSettings.warning.piPermissionModes',
+    item: 'agent',
+    on: (ctx, item) => isAgent(ctx, item) && takesOptionalPermissionModes(item as AgentId),
+    kind: 'switch',
+    options: ON_OFF,
+    get: (file) => file.agents.pi?.permissionModes === true,
+    patch: (value) => ({ agents: { pi: { permissionModes: value === true } } }),
   },
   'agents.start-mode': {
     section: 'agents',

@@ -55,6 +55,8 @@ export interface RemoteAgentCatalogEntry {
   harnessName: string
   status: 'ready' | 'needs_sign_in' | 'installing' | 'not_installed' | 'failed'
   offersFullAccess: boolean
+  /** Whether optional Kettu-managed permission modes are turned on for this agent (Pi). */
+  permissionModes?: boolean
   startMode?: string
   defaultMode?: string | null
   /** Optional native mode choices for unranked harnesses that expose a select mode option. */

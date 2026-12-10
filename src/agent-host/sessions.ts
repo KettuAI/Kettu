@@ -201,7 +201,7 @@ import {
   workflowPermissionOfGrantLevel,
 } from '@shared/bot-grants'
 import type { PermissionScope } from '@shared/routines'
-import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
+import { DEFAULT_SETTINGS, piPermissionModesEnabled, type HostSettings } from '@shared/settings'
 import {
   MEMORY_PROPOSALS_WAITING,
   type MemoryAction,
@@ -1812,6 +1812,7 @@ interface KettuQueuedMeta {
 const TITLE_LENGTH = 60
 /** Release reason logged when an agent's sign-in or account changes. */
 const ACCOUNT_CHANGED_REASON = 'account changed'
+const PI_PERMISSION_MODES_CHANGED_REASON = 'pi permission modes changed'
 const PROJECT_ALLOWED_REASON = "the folder's own settings allowed"
 const PROJECT_CONFIG_CHANGED_REASON = "the folder's project config authorization changed"
 const MAX_SKIPPED_PREVIEW_FILES = 5
@@ -16544,6 +16545,14 @@ export class SessionManager {
     const harness = harnessOf(agentId)
     const optionId = modeOptionId(agentId)
     if (!hold || optionId === null || !isRanked(harness)) return
+    // Native Pi (when Kettu-managed permission modes are off) and Pi < 1.0.0 omit the `mode`
+    // option; never inject a phantom start mode into `startValues`.
+    if (
+      harness === 'pi' &&
+      !config.some((option) => option.id === optionId && option.type === 'select')
+    ) {
+      return
+    }
     const own = config.find((option) => option.id === optionId)?.value
     const rememberedRaw = this.deps.options?.rememberedOf(agentId)?.[optionId]
     const configuredOrDefault =
@@ -17164,6 +17173,39 @@ export class SessionManager {
   }
 
   /**
+   * Pi's optional Kettu-managed permission modes toggled on or off: drop prepared Pi sessions and
+   * recycle idle interactive Pi sessions so the next prompt starts with the updated setting.
+   */
+  piPermissionModesChanged(enabled: boolean): void {
+    for (const live of [...this.live.values()]) {
+      if (harnessOf(live.record.agentId) !== 'pi') continue
+      if (live.prepared) {
+        void this.dropPrepared(live)
+        continue
+      }
+      if (
+        live.record.origin === 'routine' ||
+        live.record.origin === 'task' ||
+        live.record.origin === 'bot_work' ||
+        live.routineScope !== null
+      ) {
+        continue
+      }
+      if (!enabled && live.thread.session.config.some((option) => option.category === 'mode')) {
+        this.update(live, {
+          config: live.thread.session.config.filter((option) => option.category !== 'mode'),
+        })
+      }
+      if (live.saved && this.holdReason(live) === null) {
+        live.releaseAfterIdle = null
+        this.release(live, PI_PERMISSION_MODES_CHANGED_REASON)
+      } else if (live.saved) {
+        live.releaseAfterIdle = PI_PERMISSION_MODES_CHANGED_REASON
+      }
+    }
+  }
+
+  /**
    * Kettu's memory was turned on or off: every prepared session started with the old setting, and
    * an open session that takes it ahead of its prompts gets it with its next one.
    */
@@ -17250,6 +17292,9 @@ export class SessionManager {
     targetAgentId: AgentId,
     targetConfig?: readonly ConfigOption[],
   ): Promise<Record<string, string>> {
+    if (harnessOf(targetAgentId) === 'pi' && !piPermissionModesEnabled(this.deps.settings())) {
+      return {}
+    }
     const parent = this.live.get(parentId)?.record ?? this.records.get(parentId)
     if (!parent) return {}
     const parentConfig = await this.toolConfig(parent)
@@ -17415,6 +17460,15 @@ export class SessionManager {
   private startsInFullAccess(live: Live, values: Record<string, string | boolean>): boolean {
     if (live.routineMode !== null || live.routineScope !== null) return false
     const { agentId } = live.record
+    if (
+      harnessOf(agentId) === 'pi' &&
+      live.record.origin !== 'routine' &&
+      live.record.origin !== 'task' &&
+      live.record.origin !== 'bot_work' &&
+      !piPermissionModesEnabled(this.deps.settings())
+    ) {
+      return false
+    }
     const optionId = modeOptionId(agentId)
     if (optionId === null) return false
     if (live.startedMode) {
@@ -30714,7 +30768,8 @@ export class SessionManager {
   private starterRankFromRecord(record: SessionRecord): ModeRank | null {
     const harness = harnessOf(record.agentId)
     const saved = record.config
-    if (!saved) return isRanked(harness) ? 1 : null
+    const piNative = harness === 'pi' && !piPermissionModesEnabled(this.deps.settings())
+    if (!saved) return isRanked(harness) && !piNative ? 1 : null
     const knownId = modeOptionIdFor(record.agentId)
     const cachedModeId =
       knownId === null
@@ -30724,6 +30779,7 @@ export class SessionManager {
       (knownId !== null && typeof saved[knownId] === 'string' ? saved[knownId] : undefined) ??
       (typeof saved[SYNTHETIC_MODE_ID] === 'string' ? saved[SYNTHETIC_MODE_ID] : undefined) ??
       (cachedModeId && typeof saved[cachedModeId] === 'string' ? saved[cachedModeId] : undefined)
+    if (piNative && rawMode === undefined) return null
     const planning =
       rawMode === 'plan' || (harness === 'codex' && saved[CODEX_COLLABORATION_OPTION_ID] === 'plan')
     if (!isRanked(harness)) return planning ? 1 : null
@@ -30736,6 +30792,9 @@ export class SessionManager {
   ): ModeRank | null {
     const harness = harnessOf(agentId)
     const effective = effectiveModeOf(agentId, config)
+    if (harness === 'pi' && effective === null && !piPermissionModesEnabled(this.deps.settings())) {
+      return null
+    }
     if (!isRanked(harness)) {
       // Unranked agents in an explicit plan mode (e.g. OpenCode/Cline `plan`) stay capped to rank 1.
       return effective?.planning ? 1 : null

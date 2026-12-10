@@ -11,7 +11,7 @@ import type {
   SessionSummary,
   SessionUsageItem,
 } from '@shared/agent-host'
-import { harnessOf, START_MODE_CHARS } from '@shared/agents'
+import { harnessOf, START_MODE_CHARS, type HarnessId } from '@shared/agents'
 import { longer } from '@shared/artifacts'
 import { callerLevelOfRank } from '@shared/bot-grants'
 import {
@@ -73,6 +73,7 @@ import {
   startableModes,
   startedCeiling,
   type ModeRank,
+  type RankedHarness,
   type StartedScope,
 } from './started-mode'
 
@@ -290,6 +291,8 @@ export interface SessionToolsDeps {
   ): StartedScope
   /** Whether `agentId` currently supports Full access on this host. */
   offersFullAccess?(agentId: AgentId): boolean
+  /** Whether Kettu-managed interactive permission modes are enabled for Pi (off by default). */
+  piPermissionModes?(): boolean
   /** The mode the user set for an agent's new sessions in Settings › Agent. */
   startMode(agentId: AgentId): string | undefined
   /**
@@ -2210,7 +2213,7 @@ export class SessionTools {
     const starter = this.deps.starterRank(caller.sessionId)
     const agents = filtered.map((entry: RemoteAgentCatalogEntry) => {
       const harness = harnessOf(entry.id)
-      const modes = isRanked(harness)
+      const modes = this.isRankedTarget(harness, entry)
         ? startableModes(
             harness,
             scope === 'same-scope'
@@ -2333,12 +2336,23 @@ export class SessionTools {
     return out.values
   }
 
+  private isRankedTarget(
+    harness: HarnessId,
+    remote?: Pick<RemoteAgentCatalogEntry, 'permissionModes'>,
+  ): harness is RankedHarness {
+    if (!isRanked(harness)) return false
+    if (harness === 'pi') {
+      return remote ? remote.permissionModes === true : this.deps.piPermissionModes?.() === true
+    }
+    return true
+  }
+
   private async agentModeOf(
     agentId: AgentId,
     callerId: string,
   ): Promise<{ mode: string; fromSettings: boolean } | null> {
     const harness = harnessOf(agentId)
-    if (!isRanked(harness)) return null
+    if (!this.isRankedTarget(harness)) return null
     const set = this.deps.startMode(agentId)
     if (set !== undefined) return { mode: set, fromSettings: true }
     const own = (await this.deps.defaultMode?.(agentId, callerId)) ?? defaultMode(harness)
@@ -2370,7 +2384,7 @@ export class SessionTools {
     scope: StartedScope,
   ): Promise<{ id: string; name: string; description: string }[]> {
     const harness = harnessOf(agentId)
-    if (!isRanked(harness)) {
+    if (!this.isRankedTarget(harness)) {
       const unranked = unrankedModesOf(this.deps.agentOptions(agentId))
       return unranked ? unranked.modes : []
     }
@@ -2397,7 +2411,7 @@ export class SessionTools {
     scope: StartedScope,
   ): Promise<string> {
     const harness = harnessOf(agentId)
-    if (!isRanked(harness)) return ' That is narrower than asked.'
+    if (!this.isRankedTarget(harness)) return ' That is narrower than asked.'
     const asked = modeRank(harness, wanted) ?? 1
     const reasons: string[] = []
     const starter = this.deps.starterRank(caller.sessionId)
@@ -2440,7 +2454,7 @@ export class SessionTools {
   > {
     const harness = harnessOf(agentId)
     const name = this.deps.agents().find((status) => status.id === agentId)?.name ?? agentId
-    if (!isRanked(harness)) {
+    if (!this.isRankedTarget(harness)) {
       if (!this.deps.agentOptions(agentId) || (await this.deps.optionsStale?.(agentId))) {
         await this.deps.readOptions(agentId).catch(() => {})
       }
@@ -3657,7 +3671,7 @@ export class SessionTools {
         ? (starter ?? FULL_ACCESS_RANK)
         : (Math.min(starter ?? 3, 3) as ModeRank)
     if (params.rawWantedMode !== undefined) {
-      if (!isRanked(targetHarness)) {
+      if (!this.isRankedTarget(targetHarness, chosenAgent)) {
         const unrankedModes = chosenAgent.modes ?? []
         if (unrankedModes.length === 0) {
           throw new SessionToolError(
@@ -3699,7 +3713,7 @@ export class SessionTools {
         options.mode = effective
         resolvedMode = { id: effective, name: modeLabel(targetHarness, effective).name }
       }
-    } else if (isRanked(targetHarness) && starter !== null) {
+    } else if (this.isRankedTarget(targetHarness, chosenAgent) && starter !== null) {
       const inherited = inheritedMode(targetHarness, remoteCeiling, {
         allowFullAccess: allowRemoteFull,
       })
