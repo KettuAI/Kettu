@@ -2359,7 +2359,7 @@
     "files": "读取文件",
     "sample": "询问 {{agent}}",
     "yourAgent": "你的智能体",
-    "noProject": "不属于项目",
+    "noProject": "无项目",
     "revoke": "收回",
     "revoked": "已收回“{{title}}”的权限",
     "loading": "正在读取权限",

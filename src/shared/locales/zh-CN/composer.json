@@ -513,7 +513,7 @@
     "thisComputer": "本机",
     "thisComputer_mac": "这台 Mac",
     "unknownHost": "另一台电脑",
-    "noProject": "不属于项目"
+    "noProject": "无项目"
   },
   "comments": {
     "label": "和消息一起发出的评论",
@@ -532,7 +532,7 @@
     "allAttached": "所有产物都已添加",
     "noMatch": "没有匹配的产物",
     "allProjects": "全部项目",
-    "noProject": "不属于项目",
+    "noProject": "无项目",
     "attachedLabel": "已添加的产物",
     "remove": "移除 {{title}}",
     "open": "打开 {{title}}",
@@ -592,7 +592,7 @@
     "loadingTarget": "正在刷新…",
     "loadTargetFailed": "无法从目标电脑加载项目或智能体",
     "projectMissing": "目录缺失",
-    "noProject": "不属于项目",
+    "noProject": "无项目",
     "noProjectHint": "在目标电脑的临时工作区中启动",
     "agentLabel": "目标智能体",
     "noAgentsOnHost": "{{host}} 上暂无可用的已安装智能体",
