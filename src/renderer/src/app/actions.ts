@@ -954,6 +954,14 @@ export async function regenerateSessionTitle(sessionId: string): Promise<string 
       sessionId,
       ...(language ? { language } : {}),
     })
+    if (result.fallbackFrom && result.agent) {
+      toast(
+        i18n.t('sidebar:row.regenerateTitleFallback', {
+          from: result.fallbackFrom,
+          agent: result.agent,
+        }),
+      )
+    }
     return result.title
   } finally {
     useSessionsStore.getState().setRegeneratingTitle(sessionId, false)

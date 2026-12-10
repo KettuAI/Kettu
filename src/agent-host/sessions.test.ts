@@ -3791,15 +3791,17 @@ describe('agent-given session titles', () => {
   })
 
   it('preserves original title on lightweight model failures, missing models, and empty sessions, and falls back across hidden-capable agents (#3827)', async () => {
-    // 1. Pinned lightweight model unavailable -> clear error and original title kept.
-    const unavailable = titleAgent({ ownTitles: null, hiddenSessions: true })
+    // 1. Pinned lightweight model unavailable with no fallback agent -> clear error and original title kept.
+    const unavailable = titleAgent({ ownTitles: 'sent', hiddenSessions: false })
     const { sessions: noAgentSessions } = manager(
       {},
       {
         agents: {
           ...unavailable.agents,
-          has: (id: AgentId) => id === 'codex',
+          ids: () => ['antigravity', 'pi'] as AgentId[],
+          has: (id: AgentId) => id === 'antigravity',
           isDisabled: (id: AgentId) => id === 'pi',
+          name: (id: AgentId) => (id === 'pi' ? 'Pi' : 'Antigravity'),
         },
         settings: {
           ...titleSettings,
@@ -3810,13 +3812,13 @@ describe('agent-given session titles', () => {
     )
     await noAgentSessions.load()
     const s1 = await noAgentSessions.create({
-      agentId: 'codex',
+      agentId: 'antigravity',
       projectPath: '/repo',
       prompt: [{ type: 'text', text: 'Keep original title on missing light model' }],
     })
     noAgentSessions.rename(s1.id, '保留原标题')
     await expect(noAgentSessions.regenerateTitle(s1.id, 'zh-CN')).rejects.toThrow(
-      /No agent is available to generate a session title/,
+      /Settings › General › Model for lightweight tasks/,
     )
     expect(noAgentSessions.summary(s1.id).title).toBe('保留原标题')
     await noAgentSessions.flush()
@@ -3914,6 +3916,188 @@ describe('agent-given session titles', () => {
     expect(pi.collect).toHaveBeenCalledTimes(1)
     expect(antigravity.collect).not.toHaveBeenCalled()
     await fallbackSessions.flush()
+  })
+
+  it('falls back automatically across auto and manual title flows when pinned lightModel is unavailable or fails ensureReady (#4226)', async () => {
+    // 1. Auto writeTitle, titleTask, and manual regenerateTitle fall back to session agent when pinned ensureReady fails.
+    const codex = titleAgent({
+      ownTitles: null,
+      hiddenSessions: true,
+      writtenTitle: '回退生成会话标题',
+    })
+    const ensureReady = vi.fn(async (id: AgentId) => {
+      if (id === 'claude-code') {
+        throw new Error('Claude Code found claude.cmd, which cannot be run without a shell.')
+      }
+      return await codex.agents.ensureReady()
+    })
+    const { sessions } = manager(
+      {},
+      {
+        agents: {
+          ...codex.agents,
+          ids: () => ['claude-code', 'codex'] as AgentId[],
+          has: (id: AgentId) => id === 'claude-code' || id === 'codex',
+          isDisabled: () => false,
+          name: (id: AgentId) => (id === 'claude-code' ? 'Claude Code' : 'Codex'),
+          status: (id: AgentId) => ({
+            id,
+            name: id === 'claude-code' ? 'Claude Code' : 'Codex',
+            registered: true,
+            uninstalled: false,
+            hidden: false,
+            state: id === 'claude-code' ? ('available' as const) : ('ready' as const),
+            limits: [],
+          }),
+          runtime: (id: AgentId) => (id === 'codex' ? codex.agents.runtime() : null),
+          ensureReady,
+        },
+        settings: {
+          ...titleSettings,
+          sessionTitles: true,
+          locale: 'zh-CN',
+          lightModel: { mode: 'pinned', agentId: 'claude-code', model: 'claude-haiku-4-5' },
+        },
+      },
+    )
+    await sessions.load()
+
+    const created = await sessions.create({
+      agentId: 'codex',
+      projectPath: '/repo',
+      prompt: [{ type: 'text', text: 'Fix light model fallback for titles' }],
+      language: 'zh-CN',
+    })
+    await vi.waitFor(() => expect(sessions.summary(created.id).title).toBe('回退生成会话标题'))
+
+    const taskTitle = await sessions.titleTask(created.id, 'Verify task title fallback', 'zh-CN')
+    expect(taskTitle).toBe('回退生成会话标题')
+
+    const regenerated = await sessions.regenerateTitle(created.id, 'zh-CN')
+    expect(regenerated).toEqual({
+      title: '回退生成会话标题',
+      agent: 'Codex',
+      fallbackFrom: 'Claude Code',
+    })
+    await sessions.flush()
+
+    // 2. localizeUpstreamTitle falls back to another usable light agent when pinned agent fails ensureReady.
+    const antigravity = titleAgent({
+      ownTitles: 'sent',
+      hiddenSessions: false,
+      onPrompt: (_id, target) => {
+        target.apply({
+          patches: [{ op: 'session.update', changes: { title: 'Debug Light Model Fallback' } }],
+          effects: [{ kind: 'title', title: 'Debug Light Model Fallback' }],
+        })
+      },
+    })
+    const pi = titleAgent({
+      ownTitles: null,
+      hiddenSessions: true,
+      writtenTitle: '排查轻量模型回退',
+    })
+    const { sessions: localizeSessions } = manager(
+      {},
+      {
+        agents: {
+          ...antigravity.agents,
+          ids: () => ['antigravity', 'claude-code', 'pi'] as AgentId[],
+          has: (id: AgentId) => id === 'antigravity' || id === 'claude-code' || id === 'pi',
+          isDisabled: () => false,
+          name: (id: AgentId) =>
+            id === 'claude-code' ? 'Claude Code' : id === 'pi' ? 'Pi' : 'Antigravity',
+          status: (id: AgentId) => ({
+            ...antigravity.agents.status(),
+            id,
+            name: id,
+            registered: true,
+            uninstalled: false,
+            hidden: false,
+            state: id === 'claude-code' ? ('not-installed' as const) : ('ready' as const),
+          }),
+          runtime: (id: AgentId) =>
+            id === 'pi'
+              ? pi.agents.runtime()
+              : id === 'antigravity'
+                ? antigravity.agents.runtime()
+                : null,
+          ensureReady: async (id: AgentId) => {
+            if (id === 'claude-code') throw new Error('should not start statically unusable pinned')
+            return id === 'pi'
+              ? await pi.agents.ensureReady()
+              : await antigravity.agents.ensureReady()
+          },
+        },
+        settings: {
+          ...titleSettings,
+          sessionTitles: true,
+          localizeUpstreamTitles: true,
+          locale: 'zh-CN',
+          lightModel: { mode: 'pinned', agentId: 'claude-code', model: 'claude-haiku-4-5' },
+        },
+      },
+    )
+    await localizeSessions.load()
+    const localized = await localizeSessions.create({
+      agentId: 'antigravity',
+      projectPath: '/repo',
+      prompt: [{ type: 'text', text: '帮忙排查轻量模型回退问题' }],
+      language: 'zh-CN',
+    })
+    await vi.waitFor(() =>
+      expect(localizeSessions.summary(localized.id).title).toBe('排查轻量模型回退'),
+    )
+    expect(pi.collect).toHaveBeenCalledTimes(1)
+    await localizeSessions.flush()
+
+    // 3. Manual regenerateTitle reports Settings path and underlying reason when pinned ensureReady fails with no fallback.
+    const onlyAgy = titleAgent({ ownTitles: 'sent', hiddenSessions: false })
+    const { sessions: noFallbackSessions } = manager(
+      {},
+      {
+        agents: {
+          ...onlyAgy.agents,
+          ids: () => ['antigravity', 'claude-code'] as AgentId[],
+          has: (id: AgentId) => id === 'antigravity' || id === 'claude-code',
+          isDisabled: () => false,
+          name: (id: AgentId) => (id === 'claude-code' ? 'Claude Code' : 'Antigravity'),
+          status: (id: AgentId) => ({
+            id,
+            name: id,
+            registered: true,
+            uninstalled: false,
+            hidden: false,
+            state: 'available' as const,
+            limits: [],
+          }),
+          runtime: (id: AgentId) => (id === 'antigravity' ? onlyAgy.agents.runtime() : null),
+          ensureReady: async (id: AgentId) => {
+            if (id === 'claude-code') {
+              throw new Error('claude.cmd cannot be run without a shell')
+            }
+            return await onlyAgy.agents.ensureReady()
+          },
+        },
+        settings: {
+          ...titleSettings,
+          sessionTitles: false,
+          lightModel: { mode: 'pinned', agentId: 'claude-code', model: 'claude-haiku-4-5' },
+        },
+      },
+    )
+    await noFallbackSessions.load()
+    const sFail = await noFallbackSessions.create({
+      agentId: 'antigravity',
+      projectPath: '/repo',
+      prompt: [{ type: 'text', text: 'Keep original title when no fallback exists' }],
+    })
+    noFallbackSessions.rename(sFail.id, '原始标题')
+    await expect(noFallbackSessions.regenerateTitle(sFail.id, 'en')).rejects.toThrow(
+      /Settings › General › Model for lightweight tasks.*claude\.cmd cannot be run without a shell/,
+    )
+    expect(noFallbackSessions.summary(sFail.id).title).toBe('原始标题')
+    await noFallbackSessions.flush()
   })
 
   it('auto-titles eligible bot_main personal chats after the first turn with constraints and syncs back (#4736)', async () => {

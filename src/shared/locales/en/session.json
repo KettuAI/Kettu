@@ -2958,6 +2958,7 @@
     "translation": "Translation",
     "translated": "Translated",
     "translatedBy": "by {{agent}}",
+    "translatedByFallback": "by {{agent}} (fallback from {{from}})",
     "switchLabel": "Thinking summary language view",
     "failed": "Translation failed",
     "empty": "No translation was returned."

@@ -120,7 +120,7 @@
       "pinned": "A specific model",
       "reading": "Reading models…",
       "noModels": "No models read yet",
-      "unavailable": "{{agent}} is unavailable",
+      "unavailable": "{{agent}} is unavailable — falls back to another available lightweight model",
       "hiddenAgentsNote": "Only agents whose temporary sessions can be removed without leaving history appear here.",
       "hiddenAgentsList": "Not shown: {{agents}}"
     },

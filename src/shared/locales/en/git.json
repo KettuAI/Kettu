@@ -225,7 +225,8 @@
       "openLog": "Open log",
       "copyLink": "Copy link",
       "drafting": "Drafting…",
-      "drafted": "Drafted by the agent"
+      "drafted": "Drafted by the agent",
+      "draftedFallback": "Drafted by {{agent}} (fallback from {{from}})"
     },
     "mr": {
       "none": "No merge request found for this branch."

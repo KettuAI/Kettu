@@ -225,7 +225,8 @@
       "openLog": "打开日志",
       "copyLink": "复制链接",
       "drafting": "正在起草…",
-      "drafted": "智能体起草"
+      "drafted": "智能体起草",
+      "draftedFallback": "由 {{agent}} 起草（已从 {{from}} 自动回退）"
     },
     "mr": {
       "none": "当前分支暂无关联的合并请求。"

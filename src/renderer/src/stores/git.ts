@@ -126,6 +126,7 @@ export interface PullRequestForm {
   draftedFor: string | null
   drafting: boolean
   draftError: string | null
+  draftFallback?: { agent: string; from: string } | null
 }
 
 export const EMPTY_PULL_REQUEST_FORM: PullRequestForm = {
@@ -138,6 +139,7 @@ export const EMPTY_PULL_REQUEST_FORM: PullRequestForm = {
   draftedFor: null,
   drafting: false,
   draftError: null,
+  draftFallback: null,
 }
 
 /** Per-host GitHub reference cache, avatars, and git/gh tool detection state. */

@@ -361,6 +361,7 @@
     "renameTitle": "重命名会话",
     "regenerateTitle": "用 AI 重新生成标题",
     "regeneratingTitle": "正在重新生成标题…",
+    "regenerateTitleFallback": "固定轻量模型 {{from}} 不可用，已临时回退至 {{agent}} 重新生成标题",
     "newSubSession": "新建子会话",
     "subagents": "子智能体",
     "delete": "删除",

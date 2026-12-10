@@ -18,6 +18,7 @@
   "draft": {
     "writing": "正在根据 Kettu 记录到的情况写一份更完整的描述…",
     "written": "由 {{agent}} 根据 Kettu 记录到的情况起草，不对的地方可以直接改。",
+    "writtenFallback": "由 {{agent}}（已从 {{from}} 自动回退）根据 Kettu 记录到的情况起草，不对的地方可以直接改。",
     "writtenPlain": "根据 Kettu 记录到的情况起草，不对的地方可以直接改。",
     "unavailable": "没有智能体能起草，这里是 Kettu 记录到的情况，可以再补充。"
   },

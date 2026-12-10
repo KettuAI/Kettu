@@ -63,7 +63,12 @@ export function CreatePullRequest({ status, panel }: { status: GitStatus; panel:
   useEffect(() => {
     const now = useGitStore.getState().pullRequestForm[projectPath] ?? EMPTY_PULL_REQUEST_FORM
     if (base === '' || base === headBranch || now.draftedFor === base) return
-    updatePullRequestForm(projectPath, { draftedFor: base, drafting: true, draftError: null })
+    updatePullRequestForm(projectPath, {
+      draftedFor: base,
+      drafting: true,
+      draftError: null,
+      draftFallback: null,
+    })
     // The form lives in the store, so a draft that lands after the page was left still shows.
     const current = (): PullRequestForm | null => {
       const form = useGitStore.getState().pullRequestForm[projectPath]
@@ -77,6 +82,10 @@ export function CreatePullRequest({ status, panel }: { status: GitStatus; panel:
           ...(typed.titleEdited ? {} : { title: draft.title }),
           ...(typed.bodyEdited ? {} : { body: draft.body }),
           drafting: false,
+          draftFallback:
+            draft.fallbackFrom && draft.agent
+              ? { agent: draft.agent, from: draft.fallbackFrom }
+              : null,
         })
       },
       (failure: unknown) => {
@@ -164,17 +173,34 @@ export function CreatePullRequest({ status, panel }: { status: GitStatus; panel:
           <Glyph icon={ArrowLeft02Icon} className="size-3.5 shrink-0 text-tertiary" />
           <span className="min-w-0 truncate font-mono text-command text-primary">{headBranch}</span>
           <span className="flex-1" />
-          <span className="inline-flex shrink-0 items-center gap-1 text-hint text-tertiary">
+          <span
+            className="inline-flex min-w-0 items-center gap-1 text-hint text-tertiary"
+            title={
+              drafted && form.draftFallback
+                ? t('pane.pr.draftedFallback', {
+                    agent: form.draftFallback.agent,
+                    from: form.draftFallback.from,
+                  })
+                : undefined
+            }
+          >
             {drafting ? (
               <>
-                <Spinner className="size-3" />
+                <Spinner className="size-3 shrink-0" />
                 {t('pane.pr.drafting')}
               </>
             ) : (
               drafted && (
                 <>
-                  <Glyph icon={SparklesIcon} size={12} />
-                  {t('pane.pr.drafted')}
+                  <Glyph icon={SparklesIcon} size={12} className="shrink-0" />
+                  <span className="truncate">
+                    {form.draftFallback
+                      ? t('pane.pr.draftedFallback', {
+                          agent: form.draftFallback.agent,
+                          from: form.draftFallback.from,
+                        })
+                      : t('pane.pr.drafted')}
+                  </span>
                 </>
               )
             )}
