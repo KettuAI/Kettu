@@ -292,6 +292,12 @@ export interface SideQuestion {
    * stays the session's and reads its cache.
    */
   options?: SessionOptions
+  /**
+   * Lightweight mode for ephemeral background forks (such as next-message suggestions): lowers
+   * reasoning effort to the lowest supported tier and forces the standard service tier on the fork
+   * without mutating parent session settings.
+   */
+  lightweight?: boolean
 }
 
 /** Live steering handle for an actively running side-chat turn (e.g., Codex fork thread). */
@@ -491,7 +497,8 @@ export interface PromptOptions {
 }
 
 /** What Kettu opens a session no thread shows for. */
-export type HiddenPurpose = 'options' | 'limits' | 'context' | 'titles' | 'sample' | 'side'
+export type HiddenPurpose =
+  'options' | 'limits' | 'context' | 'titles' | 'sample' | 'side' | 'suggest'
 
 /** How a session is opened, loaded, resumed or forked. */
 export interface SessionOptions {

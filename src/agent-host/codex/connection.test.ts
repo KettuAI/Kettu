@@ -2875,6 +2875,179 @@ describe('side questions', () => {
     server.notify('turn/completed', { threadId: start.threadId, turn: turn('turn-1', 'completed') })
     expect(await asking).toMatchObject({ text: 'Checked both screenshots.', synthetic: false })
   })
+
+  it('lowers effort and forces standard serviceTier on lightweight suggestion forks without mutating parent settings', async () => {
+    const { server, connection } = await connect()
+    const multiModel: Model = {
+      id: 'gpt-6.3-ultra',
+      displayName: 'gpt-6.3-ultra',
+      description: 'Multi-tier model with minimal effort',
+      supportedReasoningEfforts: [
+        { reasoningEffort: 'minimal', description: 'Minimal' },
+        { reasoningEffort: 'low', description: 'Quick' },
+        { reasoningEffort: 'medium', description: 'Balanced' },
+        { reasoningEffort: 'high', description: 'Deep' },
+      ],
+      defaultReasoningEffort: 'medium',
+      serviceTiers: [
+        { id: 'priority', name: 'Fast' },
+        { id: 'ultrafast', name: 'Ultrafast' },
+      ],
+      isDefault: true,
+    }
+    const noSpeedModel: Model = {
+      id: 'gpt-5.6-luna',
+      displayName: 'gpt-5.6-luna',
+      description: 'No speed tiers',
+      supportedReasoningEfforts: [
+        { reasoningEffort: 'low', description: 'Quick' },
+        { reasoningEffort: 'high', description: 'Deep' },
+      ],
+      defaultReasoningEffort: 'high',
+      serviceTiers: [],
+      additionalSpeedTiers: [],
+      isDefault: false,
+    }
+    server.on('model/list', () => ({ data: [multiModel, noSpeedModel], nextCursor: null }))
+    server.on('thread/start', () =>
+      threadResponse('thread-parent', {
+        model: multiModel.id,
+        reasoningEffort: 'high',
+        serviceTier: 'ultrafast',
+      }),
+    )
+
+    const opened = await connection.newSession('/project', { fullAccess: true })
+    await connection.setConfigOption(opened.sessionId, 'reasoning_effort', 'high')
+    await connection.setConfigOption(opened.sessionId, 'service-tier', 'ultrafast')
+
+    const parentOptions = {
+      mcpServers: [
+        {
+          type: 'http' as const,
+          name: 'kettu',
+          url: 'http://127.0.0.1:1/mcp',
+          headers: [],
+          autoAllow: ['set_plan'],
+          prompt: 'Kettu tools.',
+        },
+      ],
+    }
+
+    // 1. Lightweight suggestion fork lowers effort to minimal, forces standard tier, preserves cache prefix.
+    const suggesting = connection.sideQuestion!(
+      opened.sessionId,
+      {
+        question: 'Write next message',
+        history: [],
+        options: parentOptions,
+        lightweight: true,
+      },
+      { text: () => {}, step: () => {} },
+      new AbortController().signal,
+    )
+    await until(() => server.sent('turn/start').length === 1)
+
+    const forkReq = server.sent('thread/fork')[0] as Record<string, unknown>
+    expect(forkReq).toMatchObject({
+      threadId: opened.sessionId,
+      model: multiModel.id,
+      serviceTier: 'default',
+      approvalPolicy: 'never',
+      sandbox: 'read-only',
+      ephemeral: true,
+      developerInstructions: `Kettu tools.\n\n${SIDE_INSTRUCTIONS}`,
+    })
+    expect((forkReq.config as { mcp_servers: Record<string, unknown> }).mcp_servers).toHaveProperty(
+      'kettu',
+    )
+
+    const forkTurn = server.sent('turn/start')[0] as Record<string, unknown>
+    expect(forkTurn).toMatchObject({
+      model: multiModel.id,
+      effort: 'minimal',
+      serviceTier: 'default',
+      sandboxPolicy: { type: 'readOnly', networkAccess: false },
+      collaborationMode: {
+        mode: 'default',
+        settings: {
+          model: multiModel.id,
+          reasoning_effort: 'minimal',
+          developer_instructions: null,
+        },
+      },
+    })
+    server.notify('item/completed', {
+      threadId: forkTurn.threadId,
+      turnId: 'turn-1',
+      item: { type: 'agentMessage', id: 'm1', text: 'Run the test suite', phase: null },
+    })
+    server.notify('turn/completed', {
+      threadId: forkTurn.threadId,
+      turn: turn('turn-1', 'completed'),
+    })
+    expect(await suggesting).toMatchObject({ text: 'Run the test suite', synthetic: false })
+
+    // 2. Ordinary side question still inherits the parent's effort and serviceTier.
+    const side = connection.sideQuestion!(
+      opened.sessionId,
+      { question: 'Explain the cache', history: [], options: parentOptions },
+      { text: () => {}, step: () => {} },
+      new AbortController().signal,
+    )
+    await until(() => server.sent('turn/start').length === 2)
+    expect(server.sent('thread/fork')[1]).not.toHaveProperty('serviceTier')
+    const sideTurn = server.sent('turn/start')[1] as Record<string, unknown>
+    expect(sideTurn).toMatchObject({
+      model: multiModel.id,
+      effort: 'high',
+      serviceTier: 'ultrafast',
+    })
+    server.notify('turn/completed', {
+      threadId: sideTurn.threadId,
+      turn: turn('turn-2', 'completed'),
+    })
+    await side
+
+    // 3. Subsequent parent turn still uses its untouched high effort, ultrafast tier and full-access mode.
+    const parentTurnPromise = connection.prompt(opened.sessionId, [
+      { type: 'text', text: 'Continue' },
+    ])
+    await until(() => server.sent('turn/start').length === 3)
+    expect(server.sent('turn/start')[2]).toMatchObject({
+      threadId: opened.sessionId,
+      model: multiModel.id,
+      effort: 'high',
+      serviceTier: 'ultrafast',
+      approvalPolicy: 'never',
+      sandboxPolicy: { type: 'dangerFullAccess' },
+    })
+    server.notify('turn/completed', {
+      threadId: opened.sessionId,
+      turn: turn('turn-3', 'completed'),
+    })
+    await parentTurnPromise
+
+    // 4. On a model without advertised speed tiers, lightweight fork lowers effort and omits serviceTier.
+    await connection.setConfigOption(opened.sessionId, 'model', noSpeedModel.id)
+    await connection.setConfigOption(opened.sessionId, 'reasoning_effort', 'high')
+    const noSpeedSuggest = connection.sideQuestion!(
+      opened.sessionId,
+      { question: 'Write next message', history: [], lightweight: true },
+      { text: () => {}, step: () => {} },
+      new AbortController().signal,
+    )
+    await until(() => server.sent('turn/start').length === 4)
+    expect(server.sent('thread/fork')[2]).not.toHaveProperty('serviceTier')
+    const noSpeedTurn = server.sent('turn/start')[3] as Record<string, unknown>
+    expect(noSpeedTurn).toMatchObject({ model: noSpeedModel.id, effort: 'low' })
+    expect(noSpeedTurn).not.toHaveProperty('serviceTier')
+    server.notify('turn/completed', {
+      threadId: noSpeedTurn.threadId,
+      turn: turn('turn-4', 'completed'),
+    })
+    await noSpeedSuggest
+  })
 })
 
 describe('limits and subagents', () => {

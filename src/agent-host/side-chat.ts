@@ -3,8 +3,10 @@
 // for an agent without a side question of its own, and the side chat as the thread stores it.
 
 import { harnessOf } from '@shared/agents'
+import { loweredLevel } from '@shared/effort'
 import type {
   AgentId,
+  ConfigOption,
   SideChatEntry,
   SideChatQueuedItem,
   SideChatRoute,
@@ -306,7 +308,7 @@ async function useModel(
   connection: HiddenRuntime['connection'],
   setup: OpenedSession,
   model: string | null,
-): Promise<void> {
+): Promise<ConfigOption[]> {
   const option = setup.config.find((o) => o.category === 'model' && o.type === 'select')
   if (
     option &&
@@ -314,7 +316,35 @@ async function useModel(
     model !== option.value &&
     option.choices?.some((choice) => choice.value === model)
   ) {
-    await connection.setConfigOption(setup.sessionId, option.id, model)
+    const updated = await connection.setConfigOption(setup.sessionId, option.id, model)
+    return Array.isArray(updated) ? updated : setup.config
+  }
+  return setup.config
+}
+
+/**
+ * Lowers a fork's `thought_level` option to the lowest safer level offered, used for lightweight
+ * background next-message suggestions. Best-effort: an adapter that refuses the override still
+ * answers at its inherited effort.
+ */
+async function useLowestEffort(
+  connection: HiddenRuntime['connection'],
+  sessionId: string,
+  config: readonly ConfigOption[],
+  signal: AbortSignal,
+  log: (message: string) => void,
+): Promise<void> {
+  const option = config.find((o) => o.category === 'thought_level' && o.type === 'select')
+  const target = loweredLevel(option)
+  if (!option || target === null) return
+  try {
+    await connection.setConfigOption(sessionId, option.id, target)
+  } catch (error) {
+    if (!signal.aborted) {
+      log(
+        `Could not lower thinking effort on fork ${sessionId} to ${target}: ${error instanceof Error ? error.message : String(error)}`,
+      )
+    }
   }
 }
 
@@ -413,6 +443,11 @@ export interface ForkAnswerRequest {
   images?: readonly PromptImageBlock[]
   /** The session's model, set on the fork when the agent offers it. */
   model: string | null
+  /**
+   * Lowers thinking effort on the fork to its lowest safer offered level after syncing the model,
+   * used for lightweight background next-message suggestions.
+   */
+  minimizeEffort?: boolean
   signal: AbortSignal
   text(answer: string): void
   log(message: string): void
@@ -487,7 +522,18 @@ export async function answerFork(
     }
     sessionId = setup.sessionId
     signal.throwIfAborted()
-    await useModel(connection, setup, request.model)
+    const config = await useModel(connection, setup, request.model)
+    if (request.minimizeEffort) {
+      if (timeout.aborted) {
+        throw new LocalizedError({ key: 'light.noAnswer', params: { seconds: timeoutMs / 1000 } })
+      }
+      signal.throwIfAborted()
+      await useLowestEffort(connection, setup.sessionId, config, signal, request.log)
+    }
+    if (timeout.aborted) {
+      throw new LocalizedError({ key: 'light.noAnswer', params: { seconds: timeoutMs / 1000 } })
+    }
+    signal.throwIfAborted()
     const messages = await connection.collect(
       setup.sessionId,
       request.images && request.images.length > 0

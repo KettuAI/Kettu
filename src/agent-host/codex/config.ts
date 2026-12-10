@@ -2,7 +2,7 @@
 // codex-acp offered, so sessions, their stored choices and Routines' modes carry over. Codex has
 // no session settings of its own between turns: every turn sends them.
 
-import { carriedEffort } from '@shared/effort'
+import { carriedEffort, loweredEffort } from '@shared/effort'
 import type { ConfigOption } from '@shared/thread'
 import { t } from '../i18n'
 import type {
@@ -335,6 +335,24 @@ export function effortFor(model: Model | undefined, wanted: string | null): stri
   const supported = model.supportedReasoningEfforts.map((e) => e.reasoningEffort)
   const carried = wanted ? carriedEffort(supported, wanted) : null
   return carried ?? model.defaultReasoningEffort ?? null
+}
+
+/**
+ * Derives lightweight settings for an ephemeral Codex suggestion fork without mutating the parent
+ * session's settings: preserves `model` for prompt-cache prefix hits, lowers reasoning effort to
+ * the model's lowest supported tier, forces the standard service tier, and enforces read-only mode.
+ */
+export function suggestionSettings(settings: Settings, models: readonly Model[]): Settings {
+  const model = findModel(models, settings.model)
+  const supported = model?.supportedReasoningEfforts.map((e) => e.reasoningEffort) ?? []
+  const lowered = supported.length > 0 ? loweredEffort(supported, settings.effort) : null
+  return {
+    ...settings,
+    mode: 'read-only',
+    collaboration: 'default',
+    effort: lowered ?? settings.effort,
+    serviceTier: null,
+  }
 }
 
 const FAMILY_ID = /^gpt-(\d+(?:\.\d+)*)-([a-z]+)$/i

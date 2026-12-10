@@ -10007,6 +10007,218 @@ describe('Antigravity built-in plan and hidden-marker next-message route (#3185)
       /pi did not answer get_state within 60 s/,
     )
   })
+
+  it('requests lightweight suggestion forks for Codex and Pi without mutating parent session config', async () => {
+    const repo = path.join(dir, 'repo-lightweight-suggest-fork')
+    await mkdir(repo, { recursive: true })
+
+    // 1. Codex: suggestByFork calls sideQuestion with lightweight: true and keeps parent config intact.
+    const codexSideQuestions: Array<{
+      sessionId: string
+      ask: { question: string; lightweight?: boolean }
+    }> = []
+    const codexParentConfig: ConfigOption[] = [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: 'gpt-6.3-ultra',
+        choices: [{ value: 'gpt-6.3-ultra', name: '6.3 Ultra' }],
+      },
+      {
+        id: 'reasoning_effort',
+        name: 'Reasoning effort',
+        category: 'thought_level',
+        type: 'select',
+        value: 'high',
+        choices: [
+          { value: 'minimal', name: 'Minimal' },
+          { value: 'low', name: 'Low' },
+          { value: 'high', name: 'High' },
+        ],
+      },
+      {
+        id: 'service-tier',
+        name: 'Speed',
+        category: 'model_config',
+        type: 'select',
+        value: 'ultrafast',
+        choices: [
+          { value: 'default', name: 'Standard' },
+          { value: 'priority', name: 'Fast' },
+          { value: 'ultrafast', name: 'Ultrafast' },
+        ],
+      },
+    ]
+    const codexSetConfig = vi.fn(async () => codexParentConfig)
+    const codexConnection = {
+      isClosed: false,
+      closed: new Promise<void>(() => {}),
+      hiddenSessions: true,
+      register: () => {},
+      unregister: () => {},
+      reopen: () => {},
+      newSession: async () => ({ sessionId: 'codex-main', config: codexParentConfig }),
+      resumeSession: async () => ({ config: codexParentConfig }),
+      setConfigOption: codexSetConfig,
+      sideQuestion: vi.fn(
+        async (sessionId: string, ask: { question: string; lightweight?: boolean }) => {
+          codexSideQuestions.push({ sessionId, ask })
+          return { text: 'Run pnpm typecheck', synthetic: false }
+        },
+      ),
+      prompt: async () => ({ stopReason: 'end_turn' as StopReason, tokens: null, models: [] }),
+      cancel: async () => {},
+      closeSession: async () => {},
+    }
+    const codexRuntime = {
+      agentId: 'codex' as const,
+      kettu: true,
+      init: {
+        version: '0.166.0',
+        capabilities: {
+          forkSession: true,
+          resumeSession: true,
+          deleteSession: true,
+          closeSession: true,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+      connection: codexConnection,
+    }
+
+    // 2. Pi: suggestByFork opens a hidden 'suggest' fork, lowers thought_level on the fork only, and leaves parent untouched.
+    const piParentConfig: ConfigOption[] = [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: 'anthropic/claude-sonnet',
+        choices: [{ value: 'anthropic/claude-sonnet', name: 'anthropic/claude-sonnet' }],
+      },
+      {
+        id: 'thought_level',
+        name: 'Thinking',
+        category: 'thought_level',
+        type: 'select',
+        value: 'high',
+        choices: [
+          { value: 'off', name: 'Thinking: off' },
+          { value: 'low', name: 'Thinking: low' },
+          { value: 'high', name: 'Thinking: high' },
+        ],
+      },
+    ]
+    const piForkCalls: Array<{ sessionId: string; options: SessionOptions | undefined }> = []
+    const piSetConfigCalls: Array<{
+      sessionId: string
+      optionId: string
+      value: string | boolean
+    }> = []
+    const piConnection = {
+      isClosed: false,
+      closed: new Promise<void>(() => {}),
+      hiddenSessions: true,
+      register: () => {},
+      unregister: () => {},
+      reopen: () => {},
+      newSession: async () => ({ sessionId: 'pi-main', config: piParentConfig }),
+      resumeSession: async () => ({ config: piParentConfig }),
+      forkSession: vi.fn(async (sessionId: string, _cwd: string, options?: SessionOptions) => {
+        piForkCalls.push({ sessionId, options })
+        return { sessionId: 'pi-suggest-fork', config: piParentConfig }
+      }),
+      setConfigOption: vi.fn(
+        async (sessionId: string, optionId: string, value: string | boolean) => {
+          piSetConfigCalls.push({ sessionId, optionId, value })
+          return piParentConfig
+        },
+      ),
+      collect: vi.fn(async () => ['Inspect the git diff']),
+      removeHidden: vi.fn(async () => {}),
+      prompt: async () => ({ stopReason: 'end_turn' as StopReason, tokens: null, models: [] }),
+      cancel: async () => {},
+      closeSession: async () => {},
+    }
+    const piRuntime = {
+      agentId: 'pi' as const,
+      kettu: true,
+      init: {
+        version: '1.8.0',
+        capabilities: {
+          forkSession: true,
+          resumeSession: true,
+          deleteSession: true,
+          closeSession: true,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+      connection: piConnection,
+    }
+
+    const runtimes = { codex: codexRuntime, pi: piRuntime } as const
+    const agents = {
+      has: (id: string) => id === 'codex' || id === 'pi',
+      name: (id: string) => (id === 'codex' ? 'Codex' : 'Pi'),
+      isDisabled: () => false,
+      signedIn: () => {},
+      authRequired: vi.fn(),
+      status: (id: 'codex' | 'pi') => ({
+        capabilities: runtimes[id].init.capabilities,
+        limits: [],
+      }),
+      hasContext: () => false,
+      refreshLimits: async () => {},
+      runtime: (id: 'codex' | 'pi') => runtimes[id],
+      ensureReady: vi.fn(async (id: 'codex' | 'pi') => runtimes[id]),
+    }
+    const { sessions } = manager({}, { agents, settings: { promptSuggestions: true } })
+    await sessions.load()
+
+    const codexSession = await sessions.create({
+      agentId: 'codex',
+      projectPath: repo,
+      prompt: [{ type: 'text', text: 'Ship feature' }],
+    })
+    await vi.waitFor(async () => {
+      expect((await sessions.snapshot(codexSession.id)).session.suggestion).toBe(
+        'Run pnpm typecheck',
+      )
+    })
+    expect(codexSideQuestions).toHaveLength(1)
+    expect(codexSideQuestions[0]).toMatchObject({
+      sessionId: 'codex-main',
+      ask: { lightweight: true },
+    })
+    expect(codexSetConfig).not.toHaveBeenCalled()
+    const codexSnap = await sessions.snapshot(codexSession.id)
+    expect(codexSnap.session.config.find((o) => o.id === 'reasoning_effort')?.value).toBe('high')
+    expect(codexSnap.session.config.find((o) => o.id === 'service-tier')?.value).toBe('ultrafast')
+
+    const piSession = await sessions.create({
+      agentId: 'pi',
+      projectPath: repo,
+      prompt: [{ type: 'text', text: 'Review changes' }],
+    })
+    await vi.waitFor(async () => {
+      expect((await sessions.snapshot(piSession.id)).session.suggestion).toBe(
+        'Inspect the git diff',
+      )
+    })
+    expect(piForkCalls).toHaveLength(1)
+    expect(piForkCalls[0]).toMatchObject({
+      sessionId: 'pi-main',
+      options: { hidden: 'suggest' },
+    })
+    expect(piSetConfigCalls).toEqual([
+      { sessionId: 'pi-suggest-fork', optionId: 'thought_level', value: 'off' },
+    ])
+    expect(piConnection.removeHidden).toHaveBeenCalledWith('pi-suggest-fork', expect.any(Function))
+    const piSnap = await sessions.snapshot(piSession.id)
+    expect(piSnap.session.config.find((o) => o.id === 'thought_level')?.value).toBe('high')
+  })
 })
 
 describe('missing-session recovery boundaries', () => {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { SideChatEntry, SideChatImage, SideChatQueuedItem } from '@shared/thread'
+import type { ConfigOption, SideChatEntry, SideChatImage, SideChatQueuedItem } from '@shared/thread'
 import type { PromptBlock, PromptImageBlock } from './connection'
 import type { HiddenRuntime } from './reports'
 import {
@@ -349,5 +349,125 @@ describe('side-chat image blocks, routing and storage', () => {
     ])
     expect(parsed?.entries[1]?.images).toBeUndefined()
     expect([...sideChatBlobs(parsed)].sort()).toEqual(['a'.repeat(64), 'd'.repeat(64)])
+  })
+})
+
+describe('answerFork effort minimization', () => {
+  function selectOption(
+    id: string,
+    category: ConfigOption['category'],
+    value: string,
+    values: readonly string[],
+  ): ConfigOption {
+    return {
+      id,
+      name: id,
+      category,
+      type: 'select',
+      value,
+      choices: values.map((choice) => ({ value: choice, name: choice })),
+    }
+  }
+
+  it('lowers thinking effort on the fork after syncing the model when minimizeEffort is enabled', async () => {
+    const setCalls: Array<{ sessionId: string; optionId: string; value: string | boolean }> = []
+    const removed: string[] = []
+    const runtime = {
+      connection: {
+        hiddenSessions: true,
+        collect: async () => ['Run pnpm lint'],
+        cancel: async () => {},
+        removeHidden: async (id: string) => {
+          removed.push(id)
+        },
+        setConfigOption: async (sessionId: string, optionId: string, value: string | boolean) => {
+          setCalls.push({ sessionId, optionId, value })
+          if (optionId === 'model') {
+            return [
+              selectOption('model', 'model', String(value), ['m-a', 'm-b']),
+              selectOption('effort', 'thought_level', 'default', ['low', 'high', 'default']),
+            ]
+          }
+          return []
+        },
+      },
+    } as unknown as HiddenRuntime
+
+    // Switches fork model to parent's model first, then lowers thought_level using the refreshed choices.
+    const answer = await answerFork(runtime, {
+      open: async () => ({
+        sessionId: 'fork-suggest',
+        config: [
+          selectOption('model', 'model', 'm-a', ['m-a', 'm-b']),
+          selectOption('effort', 'thought_level', 'high', ['high', 'default']),
+        ],
+      }),
+      prompt: 'Suggest next',
+      model: 'm-b',
+      minimizeEffort: true,
+      signal: new AbortController().signal,
+      text: () => {},
+      log: () => {},
+    })
+
+    expect(answer).toBe('Run pnpm lint')
+    expect(setCalls).toEqual([
+      { sessionId: 'fork-suggest', optionId: 'model', value: 'm-b' },
+      { sessionId: 'fork-suggest', optionId: 'effort', value: 'low' },
+    ])
+    expect(removed).toEqual(['fork-suggest'])
+  })
+
+  it('keeps thinking effort untouched on ordinary side-chat forks and falls back gracefully if lowering fails', async () => {
+    const setCalls: Array<{ sessionId: string; optionId: string; value: string | boolean }> = []
+    const logs: string[] = []
+    let failEffort = false
+    const runtime = {
+      connection: {
+        hiddenSessions: true,
+        collect: async () => ['Check the diff'],
+        cancel: async () => {},
+        removeHidden: async () => {},
+        setConfigOption: async (sessionId: string, optionId: string, value: string | boolean) => {
+          setCalls.push({ sessionId, optionId, value })
+          if (failEffort && optionId === 'thought_level') throw new Error('unsupported level')
+          return []
+        },
+      },
+    } as unknown as HiddenRuntime
+
+    const forkSetup = () => ({
+      sessionId: 'fork-1',
+      config: [
+        selectOption('model', 'model', 'pi/sonnet', ['pi/sonnet']),
+        selectOption('thought_level', 'thought_level', 'high', ['off', 'minimal', 'low', 'high']),
+      ],
+    })
+
+    // Ordinary side-chat fork (minimizeEffort omitted): never alters thought_level.
+    await answerFork(runtime, {
+      open: async () => forkSetup(),
+      prompt: 'Side question',
+      model: 'pi/sonnet',
+      signal: new AbortController().signal,
+      text: () => {},
+      log: (msg) => logs.push(msg),
+    })
+    expect(setCalls).toEqual([])
+
+    // Suggestion fork where adapter refuses setConfigOption: logs and still returns the answer.
+    failEffort = true
+    const answer = await answerFork(runtime, {
+      open: async () => forkSetup(),
+      prompt: 'Suggest next',
+      model: 'pi/sonnet',
+      minimizeEffort: true,
+      signal: new AbortController().signal,
+      text: () => {},
+      log: (msg) => logs.push(msg),
+    })
+    expect(answer).toBe('Check the diff')
+    expect(setCalls).toEqual([{ sessionId: 'fork-1', optionId: 'thought_level', value: 'off' }])
+    expect(logs.some((msg) => msg.includes('Could not lower thinking effort'))).toBe(true)
   })
 })
