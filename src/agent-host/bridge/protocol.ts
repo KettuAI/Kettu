@@ -2,7 +2,7 @@
 
 import type { ProviderAuthKind, ProviderProtocol } from '@shared/providers'
 
-export type BridgeWireProtocol = 'claude' | 'openai' | 'openai-response'
+export type BridgeWireProtocol = 'claude' | 'openai' | 'openai-response' | 'gemini'
 
 export function toBridgeWireProtocol(protocol: ProviderProtocol): BridgeWireProtocol {
   switch (protocol) {
@@ -12,6 +12,8 @@ export function toBridgeWireProtocol(protocol: ProviderProtocol): BridgeWireProt
       return 'openai'
     case 'responses':
       return 'openai-response'
+    case 'gemini':
+      return 'gemini'
   }
 }
 

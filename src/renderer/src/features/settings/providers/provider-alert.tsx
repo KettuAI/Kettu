@@ -181,9 +181,14 @@ export function ProtocolTestTable({
 }: ProtocolTestTableProps) {
   const { t } = useTranslation('settings')
 
+  // A single address is probed for the Anthropic and OpenAI protocols only.
+  const protocols = customSingleAddress
+    ? PROVIDER_PROTOCOLS.filter((proto) => proto !== 'gemini')
+    : PROVIDER_PROTOCOLS
+
   return (
     <div className="kmp-eps">
-      {PROVIDER_PROTOCOLS.map((proto) => {
+      {protocols.map((proto) => {
         const res = results?.[proto]
         const rawUrl = res?.url ?? endpoints?.[proto] ?? null
         const urlDisplay = customSingleAddress ? protocolPathHint(proto) : shortEndpointUrl(rawUrl)

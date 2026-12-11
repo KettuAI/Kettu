@@ -230,18 +230,21 @@ export function endpointsProtocols(endpoints: ProviderEndpoints) {
 }
 
 export function protocolBrandId(protocol: ProviderProtocol): string {
+  if (protocol === 'gemini') return 'gemini'
   return protocol === 'anthropic' ? 'anthropic' : 'openai'
 }
 
 export function protocolShortName(protocol: ProviderProtocol): string {
   if (protocol === 'anthropic') return 'Anthropic'
   if (protocol === 'responses') return 'OpenAI Responses'
+  if (protocol === 'gemini') return 'Gemini'
   return 'OpenAI Chat'
 }
 
 export function protocolPathHint(protocol: ProviderProtocol): string {
   if (protocol === 'anthropic') return '/v1/messages'
   if (protocol === 'responses') return '/v1/responses'
+  if (protocol === 'gemini') return '/v1beta/models'
   return '/v1/chat/completions'
 }
 

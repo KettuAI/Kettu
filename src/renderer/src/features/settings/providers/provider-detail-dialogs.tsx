@@ -626,6 +626,7 @@ export function EditEndpointsDialog({
       { value: 'anthropic' as const, label: t('providers.protocols.anthropic') },
       { value: 'chat' as const, label: t('providers.protocols.chat') },
       { value: 'responses' as const, label: t('providers.protocols.responses') },
+      { value: 'gemini' as const, label: t('providers.protocols.gemini') },
     ],
     [t],
   )

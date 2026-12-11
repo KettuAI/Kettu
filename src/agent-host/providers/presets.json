@@ -1,5 +1,5 @@
 {
-  "sequence": 2,
+  "sequence": 3,
   "updatedAt": "2026-12-11T00:00:00Z",
   "pricesAsOf": "2026-12-01",
   "presets": [
@@ -383,7 +383,8 @@
       "dashboardUrl": "https://aistudio.google.com/usage",
       "noBalanceApi": true,
       "endpoints": {
-        "chat": "https://generativelanguage.googleapis.com/v1beta/openai"
+        "chat": "https://generativelanguage.googleapis.com/v1beta/openai",
+        "gemini": "https://generativelanguage.googleapis.com/v1beta"
       },
       "authKind": "bearer",
       "balance": null,

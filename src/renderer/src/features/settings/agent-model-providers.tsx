@@ -82,6 +82,8 @@ function protocolDisplayName(protocol: ProviderProtocol): string {
       return 'OpenAI Chat'
     case 'responses':
       return 'OpenAI Responses'
+    case 'gemini':
+      return 'Gemini'
   }
 }
 
@@ -341,6 +343,8 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
   }
 
   const showFastModel = status.harnessId === 'claude-code'
+  // Gemini CLI takes a provider only through its process environment, never its own files.
+  const terminalWrite = status.harnessId !== 'gemini'
 
   return (
     <>
@@ -618,7 +622,7 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
                               </span>
                             </span>
                           </div>
-                        ) : (
+                        ) : terminalWrite ? (
                           <div className="kmp-adv__term">
                             <SettingSwitch
                               label={t('agents.modelProviders.terminalWriteLabel')}
@@ -638,7 +642,7 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
                               </span>
                             </span>
                           </div>
-                        )}
+                        ) : null}
                       </div>
                     )}
                   </div>

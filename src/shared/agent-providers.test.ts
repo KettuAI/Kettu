@@ -153,11 +153,90 @@ describe('resolveProviderRoute', () => {
     })
 
     expect(
-      resolveProviderRoute('gemini', { endpoints: { chat: 'https://api.example.com/v1' } }),
+      resolveProviderRoute('qwen', { endpoints: { chat: 'https://api.example.com/v1' } }),
     ).toMatchObject({
       kind: 'unavailable',
       reason: 'unsupported-agent',
     })
+  })
+
+  it('prefers the Gemini endpoint when converting for Claude Code and Codex', () => {
+    const google = {
+      endpoints: {
+        chat: 'https://generativelanguage.googleapis.com/v1beta/openai',
+        gemini: 'https://generativelanguage.googleapis.com/v1beta',
+      },
+    }
+    expect(resolveProviderRoute('claude-code', google)).toEqual({
+      kind: 'convert',
+      agentProtocol: 'anthropic',
+      upstreamProtocol: 'gemini',
+    })
+    expect(resolveProviderRoute('codex~team', google)).toEqual({
+      kind: 'convert',
+      agentProtocol: 'responses',
+      upstreamProtocol: 'gemini',
+    })
+    // A native endpoint still wins over conversion.
+    expect(
+      resolveProviderRoute('claude-code', {
+        endpoints: { ...google.endpoints, anthropic: 'https://api.example.com/anthropic' },
+      }),
+    ).toEqual({ kind: 'direct', protocol: 'anthropic' })
+    // A model limited to Chat skips the Gemini endpoint.
+    expect(resolveProviderRoute('codex', google, null, { protocols: ['chat'] })).toEqual({
+      kind: 'convert',
+      agentProtocol: 'responses',
+      upstreamProtocol: 'chat',
+    })
+  })
+
+  it('routes Gemini CLI to Gemini directly, else converts through Chat, Anthropic, then Responses', () => {
+    expect(
+      resolveProviderRoute('gemini', {
+        endpoints: {
+          chat: 'https://generativelanguage.googleapis.com/v1beta/openai',
+          gemini: 'https://generativelanguage.googleapis.com/v1beta',
+        },
+      }),
+    ).toEqual({ kind: 'direct', protocol: 'gemini' })
+
+    const all = {
+      anthropic: 'https://api.example.com/anthropic',
+      chat: 'https://api.example.com/v1',
+      responses: 'https://api.example.com/v1',
+    }
+    expect(resolveProviderRoute('gemini', { endpoints: all })).toEqual({
+      kind: 'convert',
+      agentProtocol: 'gemini',
+      upstreamProtocol: 'chat',
+    })
+    expect(
+      resolveProviderRoute('gemini', {
+        endpoints: { anthropic: all.anthropic, responses: all.responses },
+      }),
+    ).toEqual({ kind: 'convert', agentProtocol: 'gemini', upstreamProtocol: 'anthropic' })
+    expect(resolveProviderRoute('gemini', { endpoints: { responses: all.responses } })).toEqual({
+      kind: 'convert',
+      agentProtocol: 'gemini',
+      upstreamProtocol: 'responses',
+    })
+    expect(
+      resolveProviderRoute('gemini', { endpoints: { chat: all.chat } }, { convert: false }),
+    ).toMatchObject({
+      kind: 'unavailable',
+      reason: 'conversion-disabled',
+      agentProtocol: 'gemini',
+      upstreamProtocol: 'chat',
+    })
+  })
+
+  it('leaves a Gemini-only provider unavailable to agents that do not convert', () => {
+    expect(
+      resolveProviderRoute('opencode', {
+        endpoints: { gemini: 'https://generativelanguage.googleapis.com/v1beta' },
+      }),
+    ).toMatchObject({ kind: 'unavailable', reason: 'no-compatible-protocol' })
   })
 })
 

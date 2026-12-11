@@ -117,6 +117,7 @@ export const HARNESS_SUPPORTED_PROTOCOLS: Partial<Record<HarnessId, readonly Pro
     opencode: ['anthropic', 'chat', 'responses'],
     pi: ['anthropic', 'chat', 'responses'],
     deepseek: ['chat', 'responses', 'anthropic'],
+    gemini: ['gemini'],
   }
 
 export function supportedProtocolsForHarness(harnessId: HarnessId): readonly ProviderProtocol[] {
@@ -169,11 +170,16 @@ export const CONVERSION_UPSTREAM_PREFERENCE: Partial<
 > = {
   'claude-code': {
     agentProtocol: 'anthropic',
-    upstreams: ['chat', 'responses'],
+    upstreams: ['gemini', 'chat', 'responses'],
   },
+  // Gemini first: its native endpoint keeps thought signatures on tool calls.
   codex: {
     agentProtocol: 'responses',
-    upstreams: ['chat', 'anthropic'],
+    upstreams: ['gemini', 'chat', 'anthropic'],
+  },
+  gemini: {
+    agentProtocol: 'gemini',
+    upstreams: ['chat', 'anthropic', 'responses'],
   },
 }
 
@@ -214,8 +220,9 @@ export type ProviderRoute =
  * Resolves how an agent reaches a model provider:
  * - `direct` whenever the agent and provider share a native protocol (unchanged direct path);
  * - `convert` when protocols differ, the harness has a supported conversion path (Claude Code
- *   prefers OpenAI Chat then Responses; Codex prefers OpenAI Chat then Anthropic), and the
- *   binding has conversion enabled (default true);
+ *   prefers Gemini, OpenAI Chat, then Responses; Codex prefers Gemini, OpenAI Chat, then
+ *   Anthropic; Gemini CLI prefers OpenAI Chat, Anthropic, then Responses), and the binding has
+ *   conversion enabled (default true);
  * - `unavailable` with a structured reason otherwise.
  */
 export function resolveProviderRoute(

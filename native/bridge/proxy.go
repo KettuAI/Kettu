@@ -100,12 +100,20 @@ func isLoopbackHostname(hostname string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-func upstreamInferenceURL(baseURL string, upstreamProtocol string) (string, error) {
+func upstreamInferenceURL(baseURL string, upstreamProtocol string, model string, stream bool) (string, error) {
 	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	if base == "" {
 		return "", fmt.Errorf("missing upstream URL")
 	}
 	switch upstreamProtocol {
+	case "gemini":
+		if strings.TrimSpace(model) == "" {
+			return "", fmt.Errorf("missing model for Gemini upstream")
+		}
+		if stream {
+			return geminiModelURL(base, model, "streamGenerateContent") + "?alt=sse", nil
+		}
+		return geminiModelURL(base, model, "generateContent"), nil
 	case "claude":
 		if strings.HasSuffix(base, "/v1/messages") || strings.HasSuffix(base, "/messages") {
 			return base, nil
@@ -129,12 +137,17 @@ func upstreamInferenceURL(baseURL string, upstreamProtocol string) (string, erro
 	}
 }
 
-func upstreamCountTokensURL(baseURL string, upstreamProtocol string) (string, bool) {
+func upstreamCountTokensURL(baseURL string, upstreamProtocol string, model string) (string, bool) {
 	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	if base == "" {
 		return "", false
 	}
 	switch upstreamProtocol {
+	case "gemini":
+		if strings.TrimSpace(model) == "" {
+			return "", false
+		}
+		return geminiModelURL(base, model, "countTokens"), true
 	case "claude":
 		if strings.HasSuffix(base, "/count_tokens") {
 			return base, true
@@ -164,6 +177,9 @@ func upstreamModelsURL(baseURL string, upstreamProtocol string) string {
 	if strings.HasSuffix(base, "/models") {
 		return base
 	}
+	if upstreamProtocol == "gemini" {
+		return geminiVersionedBase(base) + "/models"
+	}
 	if upstreamProtocol == "claude" {
 		if strings.HasSuffix(base, "/v1") {
 			return base + "/models"
@@ -174,6 +190,52 @@ func upstreamModelsURL(baseURL string, upstreamProtocol string) string {
 		return base + "/models"
 	}
 	return base + "/v1/models"
+}
+
+// geminiVersionedBase appends v1beta to a Gemini base URL without a version segment, as Google's
+// SDKs do, so a gateway entered without the version reaches the same paths.
+func geminiVersionedBase(base string) string {
+	idx := strings.LastIndexByte(base, '/')
+	if idx >= 0 && isGeminiAPIVersion(base[idx+1:]) {
+		return base
+	}
+	return base + "/v1beta"
+}
+
+// isGeminiAPIVersion matches v1, v1beta, v1alpha, v2beta3 and similar segments.
+func isGeminiAPIVersion(seg string) bool {
+	if len(seg) < 2 || (seg[0] != 'v' && seg[0] != 'V') {
+		return false
+	}
+	i := 1
+	for i < len(seg) && seg[i] >= '0' && seg[i] <= '9' {
+		i++
+	}
+	if i == 1 {
+		return false
+	}
+	rest := seg[i:]
+	for _, stage := range []string{"alpha", "beta"} {
+		if strings.HasPrefix(rest, stage) {
+			rest = rest[len(stage):]
+			break
+		}
+	}
+	for j := 0; j < len(rest); j++ {
+		if rest[j] < '0' || rest[j] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func geminiModelURL(base, model, action string) string {
+	model = strings.TrimPrefix(strings.TrimSpace(model), "models/")
+	parts := strings.Split(model, "/")
+	for i, part := range parts {
+		parts[i] = url.PathEscape(part)
+	}
+	return geminiVersionedBase(base) + "/models/" + strings.Join(parts, "/") + ":" + action
 }
 
 func hasVersionSegment(raw string) bool {
@@ -204,7 +266,8 @@ func isHopByHopHeader(name string) bool {
 }
 
 // applyUpstreamAuthAndHeaders applies custom headers and the exact configured authKind
-// (bearer / x-api-key / none), including for loopback upstreams.
+// (bearer / x-api-key / none), including for loopback upstreams. Gemini upstreams always take
+// the key in x-goog-api-key.
 func applyUpstreamAuthAndHeaders(req *http.Request, lease *Lease) {
 	for k, v := range lease.Headers {
 		if isHopByHopHeader(k) {
@@ -216,6 +279,10 @@ func applyUpstreamAuthAndHeaders(req *http.Request, lease *Lease) {
 		req.Header.Set("anthropic-version", anthropicVersionHeaderValue)
 	}
 	if lease.APIKey == "" {
+		return
+	}
+	if lease.UpstreamProtocol == "gemini" {
+		req.Header.Set("x-goog-api-key", lease.APIKey)
 		return
 	}
 	switch lease.AuthKind {

@@ -1,5 +1,6 @@
 // Connectivity testing, single-address 3-protocol detection, and `/v1/models` sync
-// for model providers and local gateways.
+// for model providers and local gateways. Gemini endpoints are tested when configured, never
+// detected from a single address.
 
 import {
   PROVIDER_PROTOCOLS,
@@ -7,6 +8,7 @@ import {
   isLoopbackUrl,
   isModelReasoningLevel,
   isProviderProtocol,
+  splitGeminiEndpoint,
   type ModelReasoningLevel,
   type ProviderAuthKind,
   type ProviderDiscoveredModel,
@@ -26,6 +28,10 @@ const PROBE_TIMEOUT_MS = 15_000
 const MAX_MODELS_RESPONSE_BYTES = 2 * 1024 * 1024
 const MAX_ERROR_BODY_BYTES = 4 * 1024
 const ANTHROPIC_VERSION = '2023-06-01'
+/** The protocols a single address is probed for. */
+const DETECTED_PROTOCOLS = ['anthropic', 'chat', 'responses'] as const
+/** Google lists 50 models a page by default; 1000 is its largest page. */
+const GEMINI_MODELS_PAGE_SIZE = 1000
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -38,6 +44,10 @@ function stripTrailingSlash(url: string): string {
 /** Builds the `/models` URL from a protocol base URL. */
 export function modelsEndpointUrl(baseUrl: string, protocol: ProviderProtocol): string {
   const base = stripTrailingSlash(baseUrl)
+  if (protocol === 'gemini') {
+    const { base: root, version } = splitGeminiEndpoint(base)
+    return `${root}/${version}/models?pageSize=${GEMINI_MODELS_PAGE_SIZE}`
+  }
   if (protocol === 'anthropic') {
     return base.endsWith('/v1') ? `${base}/models` : `${base}/v1/models`
   }
@@ -45,10 +55,18 @@ export function modelsEndpointUrl(baseUrl: string, protocol: ProviderProtocol): 
   return `${base}/v1/models`
 }
 
-/** Builds the inference endpoint URL for a protocol probe. */
-export function inferenceEndpointUrl(baseUrl: string, protocol: ProviderProtocol): string {
+/** Builds the inference endpoint URL for a protocol probe; Gemini names the model in its path. */
+export function inferenceEndpointUrl(
+  baseUrl: string,
+  protocol: ProviderProtocol,
+  model = 'test',
+): string {
   const base = stripTrailingSlash(baseUrl)
   switch (protocol) {
+    case 'gemini': {
+      const { base: root, version } = splitGeminiEndpoint(base)
+      return `${root}/${version}/models/${encodeURIComponent(model)}:generateContent`
+    }
     case 'anthropic':
       return base.endsWith('/v1') ? `${base}/messages` : `${base}/v1/messages`
     case 'chat':
@@ -96,6 +114,10 @@ export function buildProviderAuthHeaders(
   if (protocol === 'anthropic' && !hasHeader(headers, 'anthropic-version')) {
     headers['anthropic-version'] = ANTHROPIC_VERSION
   }
+  if (protocol === 'gemini') {
+    if (apiKey) headers['x-goog-api-key'] = apiKey
+    return headers
+  }
   if (!apiKey || authKind === 'none') return headers
   if (authKind === 'x-api-key') {
     headers['x-api-key'] = apiKey
@@ -133,8 +155,23 @@ function extractDiscoveredModels(body: unknown): ProviderDiscoveredModel[] {
   const seen = new Set<string>()
   const out: ProviderDiscoveredModel[] = []
   for (const item of list) {
-    if (!isRecord(item) || typeof item.id !== 'string') continue
-    const id = item.id.trim()
+    if (!isRecord(item)) continue
+    // Gemini lists `models/<id>` names, including models that cannot generate content; Google's
+    // OpenAI-compatible listing uses the same prefix on its ids.
+    const geminiListing =
+      typeof item.id !== 'string' &&
+      typeof item.name === 'string' &&
+      item.name.startsWith('models/')
+    const rawId = geminiListing ? (item.name as string) : item.id
+    if (typeof rawId !== 'string') continue
+    if (
+      geminiListing &&
+      Array.isArray(item.supportedGenerationMethods) &&
+      !item.supportedGenerationMethods.includes('generateContent')
+    ) {
+      continue
+    }
+    const id = rawId.trim().replace(/^models\//, '')
     if (id.length === 0 || id.length > 256 || /\s|\0/.test(id) || seen.has(id)) continue
     seen.add(id)
     const contextWindow =
@@ -143,15 +180,26 @@ function extractDiscoveredModels(body: unknown): ProviderDiscoveredModel[] {
       parsePositiveInt(item.context_length) ??
       parsePositiveInt(item.max_context_length) ??
       parsePositiveInt(item.max_input_tokens) ??
+      parsePositiveInt(item.inputTokenLimit) ??
       null
     const maxOutputTokens =
       parsePositiveInt(item.max_output_tokens) ??
       parsePositiveInt(item.maxOutputTokens) ??
-      parsePositiveInt(item.max_completion_tokens)
+      parsePositiveInt(item.max_completion_tokens) ??
+      parsePositiveInt(item.outputTokenLimit)
+    const displayName =
+      typeof item.display_name === 'string'
+        ? item.display_name
+        : typeof item.displayName === 'string'
+          ? item.displayName
+          : ''
     const name =
-      typeof item.display_name === 'string' && item.display_name.trim().length > 0
-        ? item.display_name.trim()
-        : typeof item.name === 'string' && item.name.trim().length > 0 && item.name.trim() !== id
+      displayName.trim().length > 0
+        ? displayName.trim()
+        : !geminiListing &&
+            typeof item.name === 'string' &&
+            item.name.trim().length > 0 &&
+            item.name.trim() !== id
           ? item.name.trim()
           : undefined
     const reasoning =
@@ -159,7 +207,9 @@ function extractDiscoveredModels(body: unknown): ProviderDiscoveredModel[] {
         ? item.reasoning
         : typeof item.supports_reasoning === 'boolean'
           ? item.supports_reasoning
-          : undefined
+          : typeof item.thinking === 'boolean'
+            ? item.thinking
+            : undefined
     let reasoningLevels: ModelReasoningLevel[] | undefined
     if (
       Array.isArray(item.reasoning_levels) &&
@@ -281,7 +331,7 @@ function mergeDiscoveredModels(
 function pickProbeTarget(
   endpoints: ProviderEndpoints,
 ): { protocol: ProviderProtocol; baseUrl: string } | null {
-  for (const protocol of ['chat', 'responses', 'anthropic'] as const) {
+  for (const protocol of ['chat', 'responses', 'anthropic', 'gemini'] as const) {
     const url = endpoints[protocol]?.trim()
     if (url) return { protocol, baseUrl: url }
   }
@@ -306,7 +356,8 @@ async function runMinimalProbe(
   isLocal: boolean,
 ): Promise<ProviderTestResult> {
   const started = Date.now()
-  const url = inferenceEndpointUrl(target.baseUrl, target.protocol)
+  const model = options.modelId || 'test'
+  const url = inferenceEndpointUrl(target.baseUrl, target.protocol, model)
   const effectiveAuthKind = isLocal && !options.apiKey ? 'none' : options.authKind
   const headers: Record<string, string> = {
     ...buildProviderAuthHeaders(
@@ -317,13 +368,17 @@ async function runMinimalProbe(
     ),
     'content-type': 'application/json',
   }
-  const model = options.modelId || 'test'
   const payload =
-    target.protocol === 'anthropic'
-      ? { model, max_tokens: 1, messages: [{ role: 'user', content: 'hi' }] }
-      : target.protocol === 'responses'
-        ? { model, input: 'hi', max_output_tokens: 1 }
-        : { model, max_tokens: 1, messages: [{ role: 'user', content: 'hi' }] }
+    target.protocol === 'gemini'
+      ? {
+          contents: [{ role: 'user', parts: [{ text: 'hi' }] }],
+          generationConfig: { maxOutputTokens: 1 },
+        }
+      : target.protocol === 'anthropic'
+        ? { model, max_tokens: 1, messages: [{ role: 'user', content: 'hi' }] }
+        : target.protocol === 'responses'
+          ? { model, input: 'hi', max_output_tokens: 1 }
+          : { model, max_tokens: 1, messages: [{ role: 'user', content: 'hi' }] }
 
   try {
     const response = await (options.fetch ?? fetch)(url, {
@@ -684,7 +739,7 @@ async function probeSingleBaseUrl(options: ProbeProviderOptions): Promise<Provid
   // Step 1: Try reading `/v1/models` once to fetch models and catch auth/network failures early.
   const modelsProbe = await probeModelsRoute('chat', derived.chat, options, isLocal)
   if (modelsProbe.networkFailed) {
-    for (const proto of PROVIDER_PROTOCOLS) {
+    for (const proto of DETECTED_PROTOCOLS) {
       protocols[proto] = {
         protocol: proto,
         status: proto === 'anthropic' ? 'error' : 'skipped',
@@ -708,7 +763,7 @@ async function probeSingleBaseUrl(options: ProbeProviderOptions): Promise<Provid
     }
   }
   if (isAbortiveErrorKind(modelsProbe.result.errorKind)) {
-    for (const proto of PROVIDER_PROTOCOLS) {
+    for (const proto of DETECTED_PROTOCOLS) {
       protocols[proto] =
         proto === 'anthropic'
           ? { ...modelsProbe.result, protocol: 'anthropic', url: derived.anthropic }
@@ -742,7 +797,7 @@ async function probeSingleBaseUrl(options: ProbeProviderOptions): Promise<Provid
   let firstError: ProviderProtocolTestResult | null = null
   let anyNetworkFailed = false
 
-  for (const proto of PROVIDER_PROTOCOLS) {
+  for (const proto of DETECTED_PROTOCOLS) {
     if (abortive) {
       protocols[proto] = {
         protocol: proto,
@@ -779,7 +834,7 @@ async function probeSingleBaseUrl(options: ProbeProviderOptions): Promise<Provid
     }
   }
 
-  const okProtocols = PROVIDER_PROTOCOLS.map((p) => protocols[p]).filter(
+  const okProtocols = DETECTED_PROTOCOLS.map((p) => protocols[p]).filter(
     (r): r is ProviderProtocolTestResult => r?.status === 'ok',
   )
 

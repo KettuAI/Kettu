@@ -61,6 +61,7 @@ import {
   presetConsoleName,
   presetDescription,
   presetDisplayName,
+  protocolShortName,
   searchCatalogPresets,
 } from './helpers'
 import { ModelFamilyPicker } from './model-family-picker'
@@ -974,13 +975,7 @@ export function AddProviderDialog({
                     <div className="kmp-m5-adv-body">
                       {PROVIDER_PROTOCOLS.map((proto) => (
                         <div key={proto} className="kmp-m5-addr">
-                          <span className="kmp-m5-addr__label">
-                            {proto === 'anthropic'
-                              ? 'Anthropic'
-                              : proto === 'responses'
-                                ? 'OpenAI Responses'
-                                : 'OpenAI Chat'}
-                          </span>
+                          <span className="kmp-m5-addr__label">{protocolShortName(proto)}</span>
                           <input
                             type="url"
                             spellCheck={false}
