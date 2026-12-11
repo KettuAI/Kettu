@@ -1,14 +1,16 @@
 import { useState } from 'react'
-import { Clock01Icon } from '@hugeicons/core-free-icons'
+import { Clock01Icon, RefreshIcon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { failedTurnRetryContent, isLatestLimitContinueNotice } from '@shared/thread'
 import { retryTurn } from '@renderer/app/actions'
 import { Button } from '@renderer/components/ui/button'
+import { Spinner } from '@renderer/components/ui/spinner'
 import { toast } from '@renderer/components/ui/toast'
 import { limitPhrase, resetTime } from '@renderer/lib/format'
 import { errorMessage, host } from '@renderer/lib/host'
 import { cn } from '@renderer/lib/utils'
+import { openProvidersSettings } from '@renderer/stores/agent-providers'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { FailedActions } from '../session-states'
@@ -56,6 +58,62 @@ export function FailedTurnActions({
         origin="turn"
         error={error}
       />
+      {failed && <p className="col-start-2 mt-1 text-small text-danger">{failed}</p>}
+    </>
+  )
+}
+
+/**
+ * Actions under a protocol conversion failure notice: "Use another provider" and "Retry".
+ */
+export function ProtocolConversionFailedActions({
+  sessionId,
+  entryId,
+}: {
+  sessionId: string
+  entryId: string
+}) {
+  const { t } = useTranslation(['session', 'common'])
+  const content = useThreadsStore((s) => failedTurnRetryContent(s.replicas[sessionId], entryId))
+  const [retrying, setRetrying] = useState(false)
+  const [failed, setFailed] = useState<string | null>(null)
+  if (!content) return null
+  const retry = (): void => {
+    setRetrying(true)
+    setFailed(null)
+    retryTurn(sessionId, content).catch((e: unknown) => {
+      setFailed(errorMessage(e))
+      setRetrying(false)
+    })
+  }
+  const useAnotherProvider = (): void => {
+    const trigger = document.querySelector<HTMLElement>('[data-model-picker-trigger]')
+    if (trigger) {
+      trigger.click()
+      return
+    }
+    openProvidersSettings()
+  }
+  return (
+    <>
+      <div className="col-start-2 mt-2 flex flex-wrap items-center gap-1.5">
+        <Button type="button" size="compact" onClick={useAnotherProvider}>
+          {t('protocolConversion.useAnotherProvider')}
+        </Button>
+        <Button type="button" size="compact" variant="outline" disabled={retrying} onClick={retry}>
+          {retrying ? (
+            <Spinner data-icon="inline-start" />
+          ) : (
+            <HugeiconsIcon
+              icon={RefreshIcon}
+              strokeWidth={1.9}
+              aria-hidden
+              data-icon="inline-start"
+            />
+          )}
+          {t('common:actions.retry')}
+        </Button>
+      </div>
       {failed && <p className="col-start-2 mt-1 text-small text-danger">{failed}</p>}
     </>
   )

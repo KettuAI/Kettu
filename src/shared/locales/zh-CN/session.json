@@ -1647,6 +1647,9 @@
     "cancel": "取消自动继续",
     "cancelFailed": "没能取消自动继续"
   },
+  "protocolConversion": {
+    "useAnotherProvider": "换一个服务商"
+  },
   "limitReached": {
     "title": "{{limit}}限额已用完",
     "resets": "{{time}} 重置",
