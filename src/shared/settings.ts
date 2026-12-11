@@ -4,7 +4,7 @@ import { DEFAULT_EXTERNAL_MCP_SETTINGS, type ExternalMcpSettings } from './exter
 import { AUTOFIX_MAX_FAILURES } from './autofix'
 import { DEFAULT_BOT_GLOBAL_SETTINGS, type BotGlobalSettings } from './bots'
 import type { IdleSessionsSettings } from './idle-release'
-import { DEFAULT_BUILTIN_DISABLED_GROUPS, type KettuBuiltinGroup } from './kettu-builtin'
+import type { KettuBuiltinGroup } from './kettu-builtin'
 import type { LanguageSetting, Locale } from './locale'
 import type { MarketServer, MarketSkill } from './marketplace'
 import {
@@ -968,13 +968,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     newSessionWorkspace: DEFAULT_NEW_SESSION_WORKSPACE,
     autoFixMaxFailures: AUTOFIX_MAX_FAILURES,
   },
-  mcp: {
-    kettu: {
-      off: [],
-      external: { ...DEFAULT_EXTERNAL_MCP_SETTINGS },
-      disabledGroups: [...DEFAULT_BUILTIN_DISABLED_GROUPS],
-    },
-  },
+  mcp: { kettu: { off: [], external: { ...DEFAULT_EXTERNAL_MCP_SETTINGS } } },
   marketplace: { mcp: [], skills: [] },
   startModes: {},
   idleSessions: { release: 'auto', outOfView: 5, inView: 30, limit: null },

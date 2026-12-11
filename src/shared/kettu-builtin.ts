@@ -94,15 +94,6 @@ export const BUILTIN_MCP_PRESETS: Readonly<
   ],
 }
 
-/**
- * 默认关闭的内置 MCP 能力组（等同 `coding` 预设）：
- * 保留日常编码高频的 `artifacts` / `browser` / `terminal` / `memory` / `plan` / `ssh`，
- * 隐藏设备控制、桌面控制、Bot、定时任务、工作流、跨会话等低频组及其对应内置 Skill，
- * 显著降低首屏工具声明与 Skill 注入开销（Workflow 步骤与 Bot 会话仍在运行时自动保护所需工具）。
- */
-export const DEFAULT_BUILTIN_DISABLED_GROUPS: readonly KettuBuiltinGroup[] =
-  BUILTIN_MCP_PRESETS.coding
-
 /** 内置 MCP 过滤配置切片（对应 `settings.mcp.kettu` 中的裁剪字段）。 */
 export interface BuiltinMcpFilter {
   disabledGroups?: readonly KettuBuiltinGroup[]

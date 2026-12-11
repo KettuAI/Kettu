@@ -1,5 +1,4 @@
 import {
-  DEFAULT_BUILTIN_DISABLED_GROUPS,
   isKettuBuiltinGroup,
   KETTU_BUILTIN_GROUPS,
   type KettuBuiltinGroup,
@@ -2179,8 +2178,11 @@ export function mergeSettings(
         : baseExternal,
     }
     if (patch.mcp.kettu.disabledGroups !== undefined) {
-      // 保留显式空数组 `[]`（表示用户选择了「全部开启」预设），避免下次加载时回落到默认 `coding` 预设。
-      kettu.disabledGroups = [...patch.mcp.kettu.disabledGroups]
+      if (patch.mcp.kettu.disabledGroups.length > 0) {
+        kettu.disabledGroups = [...patch.mcp.kettu.disabledGroups]
+      } else {
+        delete kettu.disabledGroups
+      }
     }
     if (patch.mcp.kettu.disabledTools !== undefined) {
       if (patch.mcp.kettu.disabledTools.length > 0) {
@@ -2984,6 +2986,9 @@ function readMcp(raw: Record<string, unknown>): SettingsFile['mcp'] {
   const kettu = isRecord(raw.kettu) ? raw.kettu : {}
   const off = readAgentIds(Array.isArray(kettu.off) ? kettu.off : [])
   const external = readExternalMcp(kettu.external)
+  const disabledGroups = Array.isArray(kettu.disabledGroups)
+    ? [...new Set(kettu.disabledGroups.filter(isKettuBuiltinGroup))]
+    : []
   const disabledTools = Array.isArray(kettu.disabledTools)
     ? [
         ...new Set(
@@ -2991,18 +2996,11 @@ function readMcp(raw: Record<string, unknown>): SettingsFile['mcp'] {
         ),
       ].slice(0, MAX_TOOLS_OFF)
     : []
-  // 历史配置或首次读取未写入 `disabledGroups` 且无自定义单工具禁用时，默认采用精简编码预设；
-  // 显式写入的数组（包括 `[]` 表示全部开启）原样保留。
-  const disabledGroups = Array.isArray(kettu.disabledGroups)
-    ? [...new Set(kettu.disabledGroups.filter(isKettuBuiltinGroup))]
-    : disabledTools.length === 0
-      ? [...DEFAULT_BUILTIN_DISABLED_GROUPS]
-      : []
   return {
     kettu: {
       off,
       external,
-      disabledGroups,
+      ...(disabledGroups.length > 0 ? { disabledGroups } : {}),
       ...(disabledTools.length > 0 ? { disabledTools } : {}),
     },
   }

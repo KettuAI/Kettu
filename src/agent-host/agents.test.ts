@@ -12,10 +12,15 @@ import type { ExitInfo, SpawnedAgent } from './agent-process'
 import type { AgentConnection, AgentInit } from './connection'
 import type { Env } from './find-command'
 import { setLocale } from './i18n'
+import { ANTIGRAVITY } from './agents/antigravity'
+import { CLAUDE_CODE } from './agents/claude-code'
+import { CLINE } from './agents/cline'
+import { CODEX } from './agents/codex'
 import { KIMI } from './agents/kimi'
 import { MINIMAX } from './agents/minimax'
 import { OMP } from './agents/omp'
 import { OPENCODE } from './agents/opencode'
+import { PI } from './agents/pi'
 import type { AgentDefinition, Detection } from './catalog'
 import { Diagnostics } from './diagnostics'
 import type { CliVersion } from './installed-cli'
@@ -637,6 +642,25 @@ describe('AgentManager per-agent proxy lifecycle (#3108)', () => {
       expect(launches).toHaveLength(4)
       expect(launches[3]!.env.HTTPS_PROXY).toBe('http://global:7890')
       expect(launches[3]!.env.NO_PROXY).toBe('.global,localhost,127.0.0.1,::1')
+    } finally {
+      await agents.stopAll()
+    }
+  })
+
+  it('routes deferred agents to all and non-deferred or gateway agents to core tool listing', async () => {
+    const { agents } = await createManager({
+      catalog: [CLAUDE_CODE, CODEX, PI, ANTIGRAVITY, OPENCODE, CLINE, KIMI],
+      settings: () => makeSettings(),
+      detect: async () => availableBinaryDetection('/bin/true'),
+    })
+    try {
+      expect(agents.toolListing('claude-code')).toBe('all')
+      expect(agents.toolListing('codex')).toBe('all')
+      expect(agents.toolListing('pi')).toBe('all')
+      expect(agents.toolListing('antigravity')).toBe('core')
+      expect(agents.toolListing('opencode')).toBe('core')
+      expect(agents.toolListing('cline')).toBe('core')
+      expect(agents.toolListing('kimi')).toBe('core')
     } finally {
       await agents.stopAll()
     }
