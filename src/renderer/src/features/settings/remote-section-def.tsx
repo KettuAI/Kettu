@@ -157,6 +157,7 @@ export function useRemoteSection(): SectionDef {
   })
   const tunnelsGroup = group('tunnels', t('remote.tunnels.group'), {
     description: t('remote.tunnels.description'),
+    note: dataReadOnly ? <RemoteDataReadOnlyNote /> : undefined,
   })
   const inboxGroup = group('inbox', t('remote.inbox.group'), {
     description: t('remote.inbox.description'),

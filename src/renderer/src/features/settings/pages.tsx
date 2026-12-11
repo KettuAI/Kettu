@@ -339,6 +339,11 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
     ],
   }
 
+  // Pushing sync through the relay to devices online is set with the other ways to reach them.
+  const isRelayPush = (row: RowDef) => row.id === 'relay-push' && row.group?.id === 'backend'
+  const relayPush = sync.rows.filter(isRelayPush)
+  const syncPage: SectionDef = { ...sync, rows: sync.rows.filter((row) => !isRelayPush(row)) }
+
   const storageGroup = group('cloud-storage', t('account.groups.storage'))
   const accountPage = joined(
     {
@@ -361,12 +366,12 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
               sync,
               group('sync', t('sections.sync'), { unlabeled: true }),
             ),
-            ...pageRows('account', sync),
+            ...pageRows('account', syncPage),
           ]
         : []),
     ],
     [account],
-    showSync ? [sync] : [],
+    showSync ? [syncPage] : [],
   )
 
   const browserPage: SectionDef = {
@@ -385,7 +390,11 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
     [
       ...part(remote),
       // What this client connects to: another host's page leaves it out.
-      ...here([...fleetRow(hosts), ...part(hosts)]),
+      ...here([
+        ...(showSync ? under(group('sync-push', t('sections.sync')), relayPush) : []),
+        ...fleetRow(hosts),
+        ...part(hosts),
+      ]),
     ],
     [remote, hosts],
   )

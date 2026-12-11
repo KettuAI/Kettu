@@ -1776,9 +1776,9 @@ const ENTRIES = {
     on: (ctx) => ctx.desktop,
   },
   'sync.relay-push': {
-    section: 'sync',
+    section: 'remote',
     row: 'relay-push',
-    group: 'sync.backend.group',
+    group: 'sections.sync',
     name: 'sync.backend.relayPushName',
     description: 'sync.backend.relayPushDesc',
     keywords: 'sync.keywords',

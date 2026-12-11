@@ -47,9 +47,7 @@
   },
   "hostPicker": {
     "label": "Settings for",
-    "self": "This computer · {{name}}",
-    "selfUnnamed": "This computer",
-    "offline": "Offline"
+    "selfUnnamed": "This computer"
   },
   "general": {
     "language": {
