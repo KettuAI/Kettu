@@ -13,8 +13,8 @@ extraResources:
   # Selectable app icons, read from the file system by src/main/app-icon.ts.
   - from: resources/app-icons
     to: app-icons
-  # The device host's helpers and the notch island's, which tools/install/device-helpers.mjs puts
-  # in out/helpers.
+  # The device host's helpers, the protocol bridge, and the notch island's, which
+  # tools/install/device-helpers.mjs puts in out/helpers.
   - from: out/helpers
     to: helpers
   # Cua Driver's program, which computer use runs, as tools/install/cua-driver.mjs fetched it for
@@ -95,6 +95,8 @@ mac:
     - '!out/third-party-notices.txt'
     # The daemon's build, which ships as a package of its own.
     - '!out/daemon{,/**/*}'
+    # Helpers are shipped outside app.asar via extraResources.
+    - '!out/helpers{,/**/*}'
     - '!node_modules/node-pty/prebuilds/win32-*{,/**/*}'
 dmg:
   artifactName: ${productName}-${version}-${arch}.${ext}
@@ -125,6 +127,8 @@ win:
     - '!out/third-party-notices.txt'
     # The daemon's build, which ships as a package of its own.
     - '!out/daemon{,/**/*}'
+    # Helpers are shipped outside app.asar via extraResources.
+    - '!out/helpers{,/**/*}'
     - '!node_modules/node-pty/prebuilds/darwin-*{,/**/*}'
 nsis:
   artifactName: ${productName}-${version}-${arch}-setup.${ext}
@@ -156,6 +160,8 @@ linux:
     - '!out/third-party-notices.txt'
     # The daemon's build, which ships as a package of its own.
     - '!out/daemon{,/**/*}'
+    # Helpers are shipped outside app.asar via extraResources.
+    - '!out/helpers{,/**/*}'
     - '!node_modules/node-pty/prebuilds{,/**/*}'
 appImage:
   # No version in the name: an update replaces the file a launcher already points at.
