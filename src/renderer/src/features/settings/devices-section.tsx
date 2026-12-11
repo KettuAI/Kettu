@@ -17,7 +17,7 @@ function useAllowedDevices(): {
   error: string | null
   forget: (deviceId: string) => void
 } {
-  const shown = useViewStore((s) => s.settings.open && s.settings.section === 'devices')
+  const shown = useViewStore((s) => s.settings.open && s.settings.section === 'permissions')
   const [ids, setIds] = useState<string[] | null>(null)
   const [error, setError] = useState<string | null>(null)
   useDevicePolling(shown)

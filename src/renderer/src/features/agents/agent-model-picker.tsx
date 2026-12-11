@@ -61,7 +61,6 @@ import { SettingsGlyph } from '@renderer/features/account/avatar'
 import { harnessProblem } from '@renderer/features/agents/harness-problem'
 import { openHarnessPage } from '@renderer/features/agents/problem-fix'
 import { usesModelProviders } from '@renderer/features/agents/readiness'
-import { EffortDial } from '@renderer/features/session/composer/effort-dial'
 import { dialStops, type SelectOption } from '@renderer/features/session/composer/levels'
 import { matchesModel, modelLists } from '@renderer/features/session/composer/model-list'
 import { isSelect } from '@renderer/features/session/composer/options'
@@ -343,7 +342,6 @@ export function AgentModelPicker({
     Partial<Record<AgentId, Record<string, string | boolean>>>
   >({})
   const [viewBotEffort, setViewBotEffort] = useState<Partial<Record<AgentId, string | null>>>({})
-  const [previewEffort, setPreviewEffort] = useState<string | null>(null)
   const [settledSyncKey, setSettledSyncKey] = useState<string | null>(null)
   const [retryNonce, setRetryNonce] = useState(0)
   const railRef = useRef<HTMLDivElement>(null)
@@ -355,7 +353,6 @@ export function AgentModelPicker({
         setCardEnter(null)
         setViewOverrides({})
         setViewBotEffort({})
-        setPreviewEffort(null)
       }
       setInnerOpen(next)
       onOpenChange?.(next)
@@ -371,7 +368,6 @@ export function AgentModelPicker({
       setCardEnter(null)
       setViewOverrides({})
       setViewBotEffort({})
-      setPreviewEffort(null)
     }
     wasOpenRef.current = isOpen
   }, [isOpen, defaultViewedSlot])
@@ -390,7 +386,6 @@ export function AgentModelPicker({
       const prevIdx = slotOrder.indexOf(viewed)
       const nextIdx = slotOrder.indexOf(next)
       setCardEnter(prevIdx >= 0 && nextIdx >= 0 ? (nextIdx > prevIdx ? 'down' : 'up') : null)
-      setPreviewEffort(null)
       setViewed(next)
     },
     [viewed, slotOrder],
@@ -404,7 +399,6 @@ export function AgentModelPicker({
       agents[0])
   const shownId: AgentId | null = isRolesView ? null : (shownStatus?.id ?? activeAgentId)
   const viewingCurrent = !isRolesView && shownId !== null && shownId === activeAgentId
-  const effortControl = useSettingsStore((s) => s.settings.appearance.effortControl)
   const modelMenuSettings = useSettingsStore((s) => s.settings.modelMenu)
   const visibleModelCount = resolveModelMenuVisibleCount(modelMenuSettings, shownId)
   const recentMenuModels = useRecentMenuModels(hostId, shownId)
@@ -568,8 +562,7 @@ export function AgentModelPicker({
   const triggerEffortLabel = (() => {
     const dial = isBotMode ? botOwnDial : currentDial
     if (!dial) return null
-    const shownVal = (viewingCurrent ? previewEffort : null) ?? dial.shown
-    const stop = dial.stops.find((s) => s.value === shownVal)
+    const stop = dial.stops.find((s) => s.value === dial.shown)
     return stop && !stop.isDefault ? stop.name : null
   })()
 
@@ -1809,7 +1802,7 @@ export function AgentModelPicker({
           value={selectedListValue}
           onChange={handlePick}
           efforts={shownEfforts}
-          effort={(viewingCurrent ? previewEffort : null) ?? shownDial?.shown ?? ''}
+          effort={shownDial?.shown ?? ''}
           onEffortChange={handleEffortChange}
           effortLabel={shownEffortOpt?.name || t('controls.effort')}
           effortHint={
@@ -1818,23 +1811,6 @@ export function AgentModelPicker({
           effortUnavailable={effortUnsupported ? t('controls.effortUnsupported') : undefined}
           effortUnavailableHint={
             effortUnsupported ? t('controls.effortUnsupportedHint') : undefined
-          }
-          effortSlot={
-            !isRolesView &&
-            !reading &&
-            !cardBody &&
-            shownEffortOpt &&
-            shownDial &&
-            effortControl === 'dial' ? (
-              <EffortDial
-                className="kettu-model-picker__dial"
-                label={shownEffortOpt.name || t('controls.effort')}
-                stops={shownDial.stops}
-                value={shownDial.shown}
-                onChange={handleEffortChange}
-                onPreview={viewingCurrent ? setPreviewEffort : undefined}
-              />
-            ) : undefined
           }
           selects={shownSelects}
           toggles={shownToggles}

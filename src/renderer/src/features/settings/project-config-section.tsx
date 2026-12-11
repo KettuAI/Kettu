@@ -16,7 +16,7 @@ import { ProjectConfigRow, ProjectConfigState } from './project-config-rows'
 /** Reads the scoped host's project config authorization records and refreshes on changes. */
 function useProjectConfigConsents() {
   const { hostId, request } = useHostScope()
-  const active = useViewStore((s) => s.settings.open && s.settings.section === 'project-config')
+  const active = useViewStore((s) => s.settings.open && s.settings.section === 'permissions')
   const [state, setState] = useState<{
     hostId: string | null
     rows: ProjectConfigConsentRow[] | null

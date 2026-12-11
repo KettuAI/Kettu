@@ -109,7 +109,6 @@ export const PORTABLE_SETTINGS_KEYS = [
   'appearance.sidebarHidden',
   'appearance.trayWidgets',
   'appearance.fonts',
-  'appearance.effortControl',
   'thread.outlineSummaries',
   'thread.promptCacheExpiryNotice',
   'thread.promptCacheDropNotice',

@@ -29,7 +29,7 @@ export function useAllowedSites(): {
   const [removing, setRemoving] = useState<ReadonlySet<string>>(new Set())
   const [error, setError] = useState<string | null>(null)
   const [reads, setReads] = useState(0)
-  const shown = useViewStore((s) => s.settings.open && s.settings.section === 'browser')
+  const shown = useViewStore((s) => s.settings.open && s.settings.section === 'permissions')
   const [shownBefore, setShownBefore] = useState(shown)
   if (shown !== shownBefore) {
     setShownBefore(shown)

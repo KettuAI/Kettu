@@ -51,7 +51,7 @@ import { readJson, writeRaw } from '@renderer/lib/storage'
 import { resetArtifactsListState, useArtifactsStore } from '@renderer/stores/artifacts'
 import { detachPendingPane, reconcilePendingPanes } from '@renderer/stores/pending-sessions'
 import { useSettingsStore } from '@renderer/stores/settings-store'
-import type { SettingsSection } from '@shared/settings-catalog'
+import { settingsPlace, type SettingsPart, type SettingsSection } from '@shared/settings-catalog'
 
 /** Pre-filled New Bot draft opened from "Edit first" on a create_bot proposal card. */
 export interface BotPrefillDraft {
@@ -320,7 +320,7 @@ const REMEMBERED_PANELS = 200
 /** Which list fills the sidebar body under the top menu. */
 export type SidebarView = 'projects' | 'activity'
 
-export type { SettingsSection }
+export type { SettingsPart, SettingsSection }
 
 /** Where the terminal docks relative to the session main area. */
 export type TerminalPlacement = 'side' | 'bottom'
@@ -2823,13 +2823,17 @@ export function chooseNewSessionHost(hostId: string | null, projectPath: string 
   chooseNewSession({ hostId, noProject: false, projectPath })
 }
 
-/** Without a section, shows the one shown last; with one, switches to it even when already open. */
-export function openSettings(section: SettingsSection | null = null): void {
+/**
+ * Without a section, shows the one shown last; with one, switches to it even when already open. A
+ * part gathered into another section opens there, at its own page when it has one.
+ */
+export function openSettings(section: SettingsPart | null = null): void {
   // A phone shows one screen at a time, so Settings opens at its list of sections there.
   const list = isPhoneWindow()
+  const place = section ? settingsPlace(section, null) : null
   useViewStore.setState((s) => ({
-    settings: section
-      ? { open: true, section, item: null }
+    settings: place
+      ? { open: true, ...place }
       : list
         ? { open: true, section: null, item: null }
         : { ...s.settings, open: true },
@@ -2837,13 +2841,13 @@ export function openSettings(section: SettingsSection | null = null): void {
 }
 
 /** Opens a section at one of its items' own pages, or at the list with null. */
-export function openSettingsItem(section: SettingsSection, item: string | null): void {
-  useViewStore.setState({ settings: { open: true, section, item } })
+export function openSettingsItem(section: SettingsPart, item: string | null): void {
+  useViewStore.setState({ settings: { open: true, ...settingsPlace(section, item) } })
 }
 
 /** Opens a section, or one of its items' pages, at a row, which flashes as a search result does. */
-export function openSettingsRow(section: SettingsSection, item: string | null, row: string): void {
-  useViewStore.setState({ settings: { open: true, section, item, row } })
+export function openSettingsRow(section: SettingsPart, item: string | null, row: string): void {
+  useViewStore.setState({ settings: { open: true, ...settingsPlace(section, item), row } })
 }
 
 /** Opens Agents at one agent's page, or at the list with null. */
@@ -2856,7 +2860,7 @@ export function openHarnessSettings(harness: HarnessId | null): void {
   openSettingsItem('harnesses', harness)
 }
 
-/** 打开 设置 › 模型服务商 列表页或指定服务商详情页。 */
+/** Opens Model providers at its list, or at one provider's page. */
 export function openProviderSettings(providerId: string | null): void {
   openSettingsItem('providers', providerId)
 }
