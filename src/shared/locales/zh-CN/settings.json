@@ -1699,8 +1699,7 @@
       "buttonDialog": "安装…"
     },
     "default": "默认",
-    "footerBefore": "要用别的程序，先到 ",
-    "footerAfter": " 里安装。",
+    "footer": "“可更新”是它用的 Harness 有新版本，点进智能体就能更新；几个智能体共用一个 Harness 时，更新一次都生效。要用别的程序，点“添加智能体”，没装的 Harness 在那里一起装。",
     "registrationNote": "首次启动时找到的 Harness，以及你在 Kettu 里安装的 Harness，Kettu 会各添加一个智能体。别的，比如之后在终端里装的程序，请在这里自己添加。移除的智能体不会自己加回来。",
     "onHarness": "运行于 {{harness}}",
     "openHarness": "到 Harness 里打开 {{harness}}",
@@ -1711,6 +1710,12 @@
     },
     "openHarnessButton": "打开",
     "harness": "Harness",
+    "harnessGroup": {
+      "details": "程序与安装详情",
+      "detailsHint": "实际运行的程序、它怎么装的，以及 Kettu 为它加的包。",
+      "hint": "这个智能体背后的程序。更新、卸载都会作用到这个智能体。",
+      "shared": "这个智能体背后的程序。{{agents}} 共用它，更新、卸载对它们都生效。"
+    },
     "signInRow": "登录",
     "signInRowHint": "由 Harness 自己在终端里登录，Kettu 不经手凭据。",
     "signInAgain": "在终端中重新登录",
@@ -1854,7 +1859,9 @@
       "loginKeyHintDeepSeek": "DeepSeek 的 API key。",
       "loginKeyHintCodebuddy": "上面所选站点的 API key。",
       "loginKeyHintGlm": "Z.AI Coding Plan 的 API key。",
-      "submit": "添加智能体"
+      "submit": "添加智能体",
+      "installFirst": "{{name}} 还没装。先装好它，装好后 Kettu 会为它添加智能体。",
+      "installHint": "还没装，选它会先安装"
     },
     "key": {
       "row": "API key",
