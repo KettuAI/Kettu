@@ -3,11 +3,11 @@ import { Cancel01Icon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { AnimatePresence } from 'motion/react'
 import { useTranslation } from 'react-i18next'
+import { useShallow } from 'zustand/react/shallow'
 import { harnessOf, isFullAccessMode } from '@shared/agents'
 import {
   checkHarnessProviderCompatibility,
   isProviderUnreachable,
-  supportsModelProviders,
   type PendingProviderSwitch,
   type ProviderDownNoticeState,
 } from '@shared/agent-providers'
@@ -26,7 +26,6 @@ import { DEFAULT_SETTINGS } from '@shared/settings'
 import {
   QUEUED_COMMENTS_TEXT,
   type AgentId,
-  type ConfigOption,
   type QueuedPrompt,
   type SessionProviderView,
   type SessionView,
@@ -54,16 +53,20 @@ import {
   updatePendingSwitch,
   useAgentSwitchStore,
 } from '@renderer/stores/agent-switch'
-import { agentsOn, useAgentsStore, usePlanReadings } from '@renderer/stores/agents'
+import { agentsOn, usableAgents, useAgentsStore, usePlanReadings } from '@renderer/stores/agents'
 import { useHostsStore } from '@renderer/stores/hosts'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { hostOfSession, sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import { taskFrom, useTasksStore } from '@renderer/stores/tasks'
 import { useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
 import { AgentMarkHost } from '@renderer/components/agents/agent-mark-host'
-import { AgentMenu } from '@renderer/features/session/new-session/agent-menu'
+import {
+  AgentModelPicker,
+  type ProviderModelSelection,
+  type UnifiedModelPick,
+} from '@renderer/features/agents/agent-model-picker'
 import { readFirstOptions } from '@renderer/features/session/new-session/prepared'
-import { startConfig } from '@renderer/features/session/new-session/start-options'
+import { menuAgents, startConfig } from '@renderer/features/session/new-session/start-options'
 import { runningWorkOf, workItems, type WorkItem } from '@renderer/features/sidebar/running-work'
 import { setPaneSelection, useArtifactsStore } from '@renderer/stores/artifacts'
 import { useSettingsStore } from '@renderer/stores/settings'
@@ -117,7 +120,6 @@ import { HistoryHeader } from './history-header'
 import { RewoundHeader } from './rewound-header'
 import { dialStops, type SelectOption } from './levels'
 import { shownChoice } from './model-list'
-import { ModelMenu, type ProviderModelSelection } from './model-menu'
 import {
   buildRunningPendingProviderNotice,
   decideProviderSelection,
@@ -161,10 +163,6 @@ import { usePhoneWindow } from '@renderer/features/shell/narrow'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { botByHandle, useBotsStore } from '@renderer/stores/bots'
 
-const valuesOf = (config: readonly ConfigOption[]): Record<string, string | boolean> =>
-  Object.fromEntries(config.map((o) => [o.id, o.value]))
-
-/** How soon a session's composers ask its host again to attach it as the user types. */
 const ATTACH_AGAIN_MS = 60_000
 const attachAsked = new Map<string, number>()
 
@@ -235,17 +233,29 @@ export function Composer({
         : null,
     [pending, pendingEntry],
   )
-  const [choosingAgent, setChoosingAgent] = useState(false)
   const root = useRef<HTMLDivElement>(null)
-  // Switch agent opens the agent menu in the model menu's place. Closed back into the model menu,
-  // whose button went away with it, that button takes the focus, unless the user moved it away.
-  const closeAgentMenu = (reason?: string) => {
-    setChoosingAgent(false)
-    if (reason === 'outside-press' || reason === 'focus-out') return
-    requestAnimationFrame(() =>
-      root.current?.querySelector<HTMLElement>('.ui-mdpc__trigger')?.focus(),
-    )
-  }
+  const railAgents = useAgentsStore(
+    useShallow((s) => {
+      const { order, byId } = agentsOn(s, hostId)
+      const listed = menuAgents(usableAgents(order, byId), true)
+      const extra: typeof listed = []
+      if (!mustSwitch) {
+        const own = byId[session.agentId]
+        if (own && !listed.some((a) => a.id === own.id)) extra.push(own)
+      }
+      if (pending) {
+        const target = byId[pending.agentId]
+        if (
+          target &&
+          !listed.some((a) => a.id === target.id) &&
+          !extra.some((a) => a.id === target.id)
+        ) {
+          extra.push(target)
+        }
+      }
+      return extra.length > 0 ? [...extra, ...listed] : listed
+    }),
+  )
   const pendingAgent = pending?.agentId ?? null
   const pendingKnown = !!pendingEntry && !pendingEntry.provisional
   useEffect(() => {
@@ -276,10 +286,7 @@ export function Composer({
     )
   }, [modelMenuOpen, sessionId])
   const [configError, setConfigError] = useState<string | null>(null)
-  const { providers: hostProviders, config: agentProviderConfig } = useAgentProviderConfig(
-    hostId,
-    session.agentId,
-  )
+  const { providers: hostProviders } = useAgentProviderConfig(hostId, session.agentId)
   const hasTurns = useThreadsStore((s) => (s.replicas[sessionId]?.state?.order.length ?? 0) > 0)
   const [providerSessionKey, setProviderSessionKey] = useState(sessionId)
   const [providerSwitch, setProviderSwitch] = useState<PendingProviderSwitch | null>(null)
@@ -303,9 +310,6 @@ export function Composer({
     setProviderDown(null)
     setDownDismissedKey(null)
   }
-  const hasBoundProviders =
-    supportsModelProviders(harnessOf(session.agentId)) &&
-    agentProviderConfig.bindings.some((b) => hostProviders.some((p) => p.id === b.providerId))
   const providerNameOf = (providerId: string): string =>
     hostProviders.find((p) => p.id === providerId)?.name ?? providerId
   const providerModelNameOf = (providerId: string, modelId: string): string =>
@@ -599,10 +603,6 @@ export function Composer({
     const turn = s.byId[sessionId]?.lastTurn
     return turn?.reason === 'limit' ? turn.continuesAt : undefined
   })
-  const switches = config.filter((o) => o.type === 'boolean')
-  const modelSelects = config.filter(
-    (o): o is SelectOption => o.category === 'model_config' && isSelect(o),
-  )
   const others = config.filter(
     (o): o is SelectOption =>
       isSelect(o) && o !== mode && o !== model && o !== effort && o.category !== 'model_config',
@@ -610,12 +610,8 @@ export function Composer({
   const leftOthers = others.filter((o) => o.category === 'other')
   const rightOthers = others.filter((o) => o.category !== 'other')
 
-  const set: Select = (optionId, value) => {
+  const setLiveOption: Select = (optionId, value) => {
     setConfigError(null)
-    if (pending) {
-      updatePendingSwitch(sessionId, { values: { ...pending.values, [optionId]: value } })
-      return Promise.resolve(true)
-    }
     return host('sessions.setConfigOption', { sessionId, optionId, value }).then(
       () => true,
       (e: unknown) => {
@@ -623,6 +619,15 @@ export function Composer({
         return false
       },
     )
+  }
+
+  const set: Select = (optionId, value) => {
+    setConfigError(null)
+    if (pending) {
+      updatePendingSwitch(sessionId, { values: { ...pending.values, [optionId]: value } })
+      return Promise.resolve(true)
+    }
+    return setLiveOption(optionId, value)
   }
   const ownBot = isBotMain && session.bot ? botsById[session.bot.botId] : undefined
   const botName = isBotMain ? (ownBot?.name ?? session.bot?.botName ?? '') : ''
@@ -1184,21 +1189,84 @@ export function Composer({
       })
   }
 
-  // Picking a model of another agent makes it the pending one; the session's own agent undoes it.
-  const chooseAgent = (agentId: AgentId, modelValue: string | null) => {
-    setChoosingAgent(false)
+  // Picking a model of another agent queues a pending agent switch; picking the session's own agent undoes it.
+  const handlePickModel = ({
+    agentId: targetAgentId,
+    modelValue,
+    modelOptionId,
+    pendingOptions,
+  }: UnifiedModelPick) => {
     setDraftDelegateTarget(sessionId, null)
-    if (agentId === session.agentId && !mustSwitch) {
+    if (targetAgentId === session.agentId && !mustSwitch) {
       setPendingSwitch(sessionId, null)
+      for (const [optId, optVal] of Object.entries(pendingOptions)) {
+        const cur = session.config.find((o) => o.id === optId)
+        if (!cur || cur.value !== optVal) void setLiveOption(optId, optVal)
+      }
       const own = session.config.find((o) => o.category === 'model')
-      if (own && modelValue !== null && modelValue !== own.value) void set(own.id, modelValue)
+      if (own && modelValue !== null && modelValue !== own.value) {
+        void setLiveOption(own.id, modelValue)
+      }
       return
     }
-    const entry = optionsOn(useAgentOptionsStore.getState(), hostId)[agentId]
-    const modelId = entry?.config.find((o) => o.category === 'model')?.id
+    setProviderSwitch(null)
+    const entry = optionsOn(useAgentOptionsStore.getState(), hostId)[targetAgentId]
+    const modelId = modelOptionId ?? entry?.config.find((o) => o.category === 'model')?.id
+    const values: Record<string, string | boolean> = {
+      ...pendingOptions,
+      ...(modelId && modelValue !== null ? { [modelId]: modelValue } : {}),
+    }
     setPendingSwitch(sessionId, {
-      agentId,
-      values: modelId && modelValue !== null ? { [modelId]: modelValue } : {},
+      agentId: targetAgentId,
+      values,
+      summarize: pending?.summarize ?? false,
+    })
+  }
+
+  const handleUnifiedProvider = (
+    targetAgentId: AgentId,
+    selection: ProviderModelSelection,
+    pendingOptions: Record<string, string | boolean>,
+  ): void => {
+    setDraftDelegateTarget(sessionId, null)
+    if (targetAgentId === session.agentId && !mustSwitch) {
+      if (pending) {
+        setPendingSwitch(sessionId, null)
+        for (const [optId, optVal] of Object.entries(pendingOptions)) {
+          const cur = session.config.find((o) => o.id === optId)
+          if (!cur || cur.value !== optVal) void setLiveOption(optId, optVal)
+        }
+      }
+      handleSelectProvider(selection)
+      return
+    }
+    setProviderSwitch(null)
+    const nextView: SessionProviderView | null =
+      selection.provider && selection.protocol
+        ? {
+            providerId: selection.provider.id,
+            protocol: selection.protocol,
+            model: selection.modelId,
+          }
+        : null
+    const entry = optionsOn(useAgentOptionsStore.getState(), hostId)[targetAgentId]
+    const modelId = entry?.config.find((o) => o.category === 'model')?.id
+    if (pending && pending.agentId === targetAgentId) {
+      updatePendingSwitch(sessionId, {
+        provider: nextView,
+        ...(nextView === null && modelId
+          ? { values: { ...pending.values, [modelId]: selection.modelId } }
+          : {}),
+      })
+      return
+    }
+    setPendingSwitch(sessionId, {
+      agentId: targetAgentId,
+      values: {
+        ...pendingOptions,
+        ...(nextView === null && modelId ? { [modelId]: selection.modelId } : {}),
+      },
+      provider: nextView,
       summarize: pending?.summarize ?? false,
     })
   }
@@ -1377,7 +1445,6 @@ export function Composer({
         box.delegatePickerOpen ||
         box.remoteFolderPickerOpen ||
         box.remoteFilePickerOpen ||
-        choosingAgent ||
         modelMenuOpen ||
         crossHostOpen,
       inFlightItemId: inFlightQueuedSend(sessionId),
@@ -1882,51 +1949,30 @@ export function Composer({
           ) : undefined
         }
         modelSlot={
-          !starting &&
-          // An agent with no model menu switches from the agent menu itself.
-          (pending ||
-          choosingAgent ||
-          mustSwitch ||
-          !(
-            model ||
-            effort ||
-            switches.length > 0 ||
-            modelSelects.length > 0 ||
-            hasBoundProviders ||
-            session.provider
-          ) ? (
-            <AgentMenu
+          !starting && (
+            <AgentModelPicker
+              surface="session"
+              hostId={hostId}
               agentId={pending?.agentId ?? (mustSwitch ? null : session.agentId)}
-              values={pending ? pending.values : valuesOf(session.config)}
-              liveConfig={
-                !pending && !mustSwitch && session.config.length > 0 ? session.config : undefined
-              }
-              onValues={(optionId, value) => void set(optionId, value)}
-              onChoose={chooseAgent}
-              hostId={hostId}
-              defaultOpen={choosingAgent}
-              onClose={closeAgentMenu}
-            />
-          ) : (
-            <ModelMenu
-              agentId={session.agentId}
-              hostId={hostId}
-              harness={agent?.harnessName ?? agentName}
+              agents={railAgents}
               config={config}
+              originalAgentId={pending && !mustSwitch ? session.agentId : null}
+              originalConfig={pending && !mustSwitch ? session.config : null}
               running={activeRunning}
-              onSelect={set}
+              switchLocked={!canSwitchAgent && !mustSwitch}
+              lockedAgentId={pending?.agentId ?? session.agentId}
+              pendingSwitch={pending !== null}
               open={modelMenuOpen}
               onOpenChange={setModelMenuOpen}
               outOfCredit={!!outOfCredit}
-              source={agent?.version ? `${agent.harnessName} ${agent.version}` : null}
-              onSwitchAgent={() => setChoosingAgent(true)}
-              canSwitchAgent={canSwitchAgent}
-              activeProvider={effectiveProvider}
-              sessionProvider={session.provider ?? null}
+              activeProvider={pending ? (pending.provider ?? null) : effectiveProvider}
+              sessionProvider={pending ? (pending.provider ?? null) : (session.provider ?? null)}
               hasTurns={hasTurns}
-              onSelectProvider={handleSelectProvider}
+              onPickModel={handlePickModel}
+              onChangeOption={set}
+              onPickProvider={handleUnifiedProvider}
             />
-          ))
+          )
         }
         models={[]}
         voice={false}
