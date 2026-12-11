@@ -10664,6 +10664,11 @@ describe('Antigravity built-in plan and hidden-marker next-message route (#3185)
       },
     ]
     const codexSetConfig = vi.fn(async () => codexParentConfig)
+    const codexSampleCalls: Array<{
+      sessionId: string
+      expectedTurnId: string | null | undefined
+    }> = []
+    let codexTurnSeq = 0
     const codexConnection = {
       isClosed: false,
       closed: new Promise<void>(() => {}),
@@ -10677,10 +10682,29 @@ describe('Antigravity built-in plan and hidden-marker next-message route (#3185)
       sideQuestion: vi.fn(
         async (sessionId: string, ask: { question: string; lightweight?: boolean }) => {
           codexSideQuestions.push({ sessionId, ask })
-          return { text: 'Run pnpm typecheck', synthetic: false }
+          return { text: 'Should not use fork', synthetic: false }
         },
       ),
-      prompt: async () => ({ stopReason: 'end_turn' as StopReason, tokens: null, models: [] }),
+      sampleNextMessage: vi.fn(
+        async (
+          sessionId: string,
+          _prompt: string,
+          _signal: AbortSignal,
+          expectedTurnId?: string | null,
+        ) => {
+          codexSampleCalls.push({ sessionId, expectedTurnId })
+          return { text: 'Run pnpm typecheck', sourceTurnId: expectedTurnId ?? 'turn-1' }
+        },
+      ),
+      prompt: async () => {
+        codexTurnSeq += 1
+        return {
+          stopReason: 'end_turn' as StopReason,
+          tokens: null,
+          models: [],
+          turnId: `codex-turn-${codexTurnSeq}`,
+        }
+      },
       cancel: async () => {},
       closeSession: async () => {},
     }
@@ -10799,11 +10823,8 @@ describe('Antigravity built-in plan and hidden-marker next-message route (#3185)
         'Run pnpm typecheck',
       )
     })
-    expect(codexSideQuestions).toHaveLength(1)
-    expect(codexSideQuestions[0]).toMatchObject({
-      sessionId: 'codex-main',
-      ask: { lightweight: true },
-    })
+    expect(codexSideQuestions).toHaveLength(0)
+    expect(codexSampleCalls).toEqual([{ sessionId: 'codex-main', expectedTurnId: 'codex-turn-1' }])
     expect(codexSetConfig).not.toHaveBeenCalled()
     const codexSnap = await sessions.snapshot(codexSession.id)
     expect(codexSnap.session.config.find((o) => o.id === 'reasoning_effort')?.value).toBe('high')
@@ -10830,6 +10851,147 @@ describe('Antigravity built-in plan and hidden-marker next-message route (#3185)
     expect(piConnection.removeHidden).toHaveBeenCalledWith('pi-suggest-fork', expect.any(Function))
     const piSnap = await sessions.snapshot(piSession.id)
     expect(piSnap.session.config.find((o) => o.id === 'thought_level')?.value).toBe('high')
+
+    // Backgrounded Codex session defers thread/sample until a reader returns to view while idle.
+    sessions.show([piSession.id], 'win-1')
+    await sessions.prompt(codexSession.id, [{ type: 'text', text: 'Second Codex turn' }])
+    await vi.waitFor(async () =>
+      expect((await sessions.snapshot(codexSession.id)).session.status).toBe('ready'),
+    )
+    expect(codexSampleCalls).toHaveLength(1)
+    sessions.show([codexSession.id], 'win-1')
+    await vi.waitFor(() => {
+      expect(codexSampleCalls).toEqual([
+        { sessionId: 'codex-main', expectedTurnId: 'codex-turn-1' },
+        { sessionId: 'codex-main', expectedTurnId: 'codex-turn-2' },
+      ])
+    })
+  })
+
+  it('scopes promptSuggestions to foreground user sessions, skips third-party Claude providers, and pauses backgrounded Claude sessions', async () => {
+    const repo = path.join(dir, 'repo-prompt-suggestions-scope')
+    await mkdir(repo, { recursive: true })
+
+    const newSessionCalls: { options: SessionOptions }[] = []
+    const pausedCalls: { sessionId: string; paused: boolean }[] = []
+    let seq = 0
+    const connection = {
+      isClosed: false,
+      register: () => {},
+      unregister: () => {},
+      reopen: () => {},
+      newSession: vi.fn(async (_cwd: string, options: SessionOptions) => {
+        newSessionCalls.push({ options })
+        seq += 1
+        return { sessionId: `claude-s-${seq}`, config: [] }
+      }),
+      resumeSession: vi.fn(async (id: string) => ({ sessionId: id, config: [] })),
+      prompt: vi.fn(async () => ({ stopReason: 'end_turn' as const, tokens: null, models: [] })),
+      cancel: async () => {},
+      setConfigOption: async () => [],
+      setPromptSuggestionsPaused: vi.fn(async (sessionId: string, paused: boolean) => {
+        pausedCalls.push({ sessionId, paused })
+      }),
+      closeSession: async () => {},
+      close: async () => {},
+      listSessions: async () => [],
+      respondPermission: () => {},
+    } as unknown as AgentConnection
+    const runtime = {
+      agentId: 'claude-code' as const,
+      connection,
+      kettu: true,
+      init: {
+        version: '2.1.337',
+        capabilities: {
+          loadSession: false,
+          listSessions: true,
+          resumeSession: true,
+          closeSession: true,
+          deleteSession: true,
+          forkSession: true,
+          forkAtMessage: true,
+          mcpHttp: true,
+          mcpSse: false,
+          promptSuggestions: true,
+          prompt: { image: true, audio: false, embeddedContext: false },
+        },
+      },
+    }
+    const agents = {
+      has: (id: string) => id === 'claude-code',
+      name: () => 'Claude Code',
+      isDisabled: () => false,
+      signedIn: () => {},
+      authRequired: vi.fn(),
+      status: () => ({ capabilities: runtime.init.capabilities, limits: [] }),
+      hasContext: () => false,
+      refreshLimits: async () => {},
+      runtime: () => runtime,
+      ensureReady: vi.fn(async () => runtime),
+    }
+    const { sessions } = manager(
+      {},
+      {
+        agents,
+        settings: { promptSuggestions: true },
+      },
+    )
+    await sessions.load()
+
+    // 1. Interactive foreground user session on official Claude gets suggestions: true.
+    const userA = await sessions.create({
+      agentId: 'claude-code',
+      projectPath: repo,
+      prompt: [{ type: 'text', text: 'First interactive session' }],
+    })
+    expect(newSessionCalls[0]!.options.suggestions).toBe(true)
+
+    // 2. Subsession (startedBy) and bot work session never enable promptSuggestions.
+    await sessions.create({
+      agentId: 'claude-code',
+      projectPath: repo,
+      prompt: [{ type: 'text', text: 'Subsession work' }],
+      startedBy: userA.id,
+    })
+    expect(newSessionCalls[1]!.options.suggestions).toBeUndefined()
+
+    await sessions.create({
+      agentId: 'claude-code',
+      projectPath: repo,
+      prompt: [{ type: 'text', text: 'Bot work' }],
+      bot: { botId: 'bot-1', role: 'work', sourceKind: 'main' },
+    })
+    expect(newSessionCalls[2]!.options.suggestions).toBeUndefined()
+
+    // 3. Claude Code session pinned to a third-party custom provider disables promptSuggestions.
+    await sessions.create({
+      agentId: 'claude-code',
+      projectPath: repo,
+      prompt: [{ type: 'text', text: 'Third-party provider session' }],
+      provider: { providerId: 'custom-proxy', model: 'deepseek-chat', protocol: 'anthropic' },
+    })
+    expect(newSessionCalls[3]!.options.suggestions).toBeUndefined()
+
+    // 4. Switching active shown session pauses prompt suggestions on the backgrounded session
+    // and resumes them on the foreground session.
+    const userB = await sessions.create({
+      agentId: 'claude-code',
+      projectPath: repo,
+      prompt: [{ type: 'text', text: 'Second interactive session' }],
+    })
+    pausedCalls.length = 0
+    sessions.show([userA.id], 'win-1')
+    await vi.waitFor(() => {
+      expect(pausedCalls).toContainEqual({ sessionId: 'claude-s-1', paused: false })
+      expect(pausedCalls).toContainEqual({ sessionId: 'claude-s-5', paused: true })
+    })
+    pausedCalls.length = 0
+    sessions.show([userB.id], 'win-1')
+    await vi.waitFor(() => {
+      expect(pausedCalls).toContainEqual({ sessionId: 'claude-s-1', paused: true })
+      expect(pausedCalls).toContainEqual({ sessionId: 'claude-s-5', paused: false })
+    })
   })
 })
 

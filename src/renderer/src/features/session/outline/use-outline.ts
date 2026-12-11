@@ -36,6 +36,8 @@ export function useOutline(sessionId: string): {
   rows: OutlineRow[]
   /** For the list opening: lists again, and asks for the missing titles if the setting allows. */
   opened: () => void
+  /** Refreshes the outline rows from local storage without triggering an LLM title request. */
+  refresh: () => void
 } {
   const order = useThreadsStore((s) => s.replicas[sessionId]?.state?.order)
   const older = useThreadsStore((s) => s.replicas[sessionId]?.older ?? null)
@@ -125,5 +127,5 @@ export function useOutline(sessionId: string): {
       })
   }, [sessionId, rows, refresh])
 
-  return { rows, opened }
+  return { rows, opened, refresh }
 }

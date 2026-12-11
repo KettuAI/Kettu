@@ -14,6 +14,12 @@ export interface ComposerRunState {
   activeRunning: boolean
   awaiting: boolean
   idle: boolean
+  /**
+   * Whether the user can switch agents or stage a handoff now: between turns (`ready` / `closed`)
+   * as well as stopped states where the current agent cannot continue (`auth_required` / `failed`),
+   * unless an external terminal holds the session.
+   */
+  canSwitchAgent: boolean
   /** Whether pressing Escape cancels the turn (false while idle-waiting on background tasks). */
   escapeCancels: boolean
   /** Whether an empty composer shows the Stop button instead of a disabled Send button. */
@@ -36,12 +42,19 @@ export function composerRunState({
     (status === 'running' && !waitingBackground) || status === 'awaiting_permission'
   const awaiting = status === 'awaiting_permission'
   const idle = (status === 'ready' || status === 'closed') && !heldOutside
+  const canSwitchAgent =
+    (status === 'ready' ||
+      status === 'closed' ||
+      status === 'auth_required' ||
+      status === 'failed') &&
+    !heldOutside
   return {
     starting,
     waitingBackground,
     activeRunning,
     awaiting,
     idle,
+    canSwitchAgent,
     escapeCancels: activeRunning,
     showStopWhenEmpty: activeRunning,
   }

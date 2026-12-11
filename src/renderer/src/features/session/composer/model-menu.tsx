@@ -158,7 +158,7 @@ export function ModelMenu({
   source: string | null
   /** 切换智能体回调；缺省时不展示“切换智能体”菜单项。 */
   onSwitchAgent?: () => void
-  /** 当前是否允许切换智能体（仅在轮次间隙允许）。 */
+  /** 当前是否允许切换智能体（轮次间隙或 auth_required / failed 等非运行停滞态允许）。 */
   canSwitchAgent?: boolean
   /** 当前输入框展示的第三方模型服务商（含运行中预约或空闲交接预览），使用官方登录时为 null。 */
   activeProvider?: SessionProviderView | null

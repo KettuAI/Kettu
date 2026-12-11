@@ -5,6 +5,8 @@
 
 import { createHash, randomBytes } from 'node:crypto'
 import path from 'node:path'
+import { SERVICE_NAME } from '../service-name'
+import { GATEWAY_TOOL } from '../tool-gateway'
 import {
   ERROR,
   METHOD,
@@ -205,6 +207,29 @@ export function mcpToolName(serverName: string, toolName: string): string {
   if (plain === raw && raw.length <= TOOL_NAME_LIMIT) return raw
   const hash = createHash('sha1').update(raw).digest('hex').slice(0, 8)
   return `${plain.slice(0, TOOL_NAME_LIMIT - 9) || 'mcp_tool'}_${hash}`
+}
+
+const KETTU_GATEWAY_TOOL = mcpToolName(SERVICE_NAME, GATEWAY_TOOL)
+
+/**
+ * Unwraps a `kettu__call_kettu_tool` call targeting Kettu's own server so permission checks evaluate
+ * the actual built-in tool (and auto-allow read-only schema lookups without `arguments`).
+ */
+function kettuGatewayTarget(
+  session: Session,
+  toolName: string,
+  input: unknown,
+): { scopedName: string; lookupOnly: boolean } | null {
+  if (toolName !== KETTU_GATEWAY_TOOL) return null
+  if (!session.mcpServers.some((server) => server.name === SERVICE_NAME)) return null
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return null
+  const record = input as Record<string, unknown>
+  if (record.server !== undefined) return null
+  if (typeof record.tool !== 'string' || record.tool.length === 0) return null
+  return {
+    scopedName: mcpToolName(SERVICE_NAME, record.tool),
+    lookupOnly: record.arguments === undefined,
+  }
 }
 
 export class Host {
@@ -967,10 +992,15 @@ export class Host {
     request: SdkApprovalRequest,
   ): Promise<{ approved: boolean; reason?: string }> {
     const { toolName } = request
+    const gatewayTarget = kettuGatewayTarget(session, toolName, request.input)
     if (
       session.settings.autoApprove ||
       session.allowed.has(toolName) ||
-      session.autoAllowed.has(toolName)
+      session.autoAllowed.has(toolName) ||
+      (gatewayTarget !== null &&
+        (gatewayTarget.lookupOnly ||
+          session.allowed.has(gatewayTarget.scopedName) ||
+          session.autoAllowed.has(gatewayTarget.scopedName)))
     ) {
       return { approved: true }
     }
@@ -986,7 +1016,14 @@ export class Host {
     } catch {
       return { approved: false, reason: 'Permission request failed' }
     }
-    if (answer.approved && answer.always) session.allowed.add(toolName)
+    if (answer.approved && answer.always) {
+      if (gatewayTarget) {
+        // Scope "always allow" to the unwrapped Kettu tool rather than the entire gateway.
+        session.allowed.add(gatewayTarget.scopedName)
+      } else if (toolName !== KETTU_GATEWAY_TOOL) {
+        session.allowed.add(toolName)
+      }
+    }
     return answer.approved
       ? { approved: true }
       : { approved: false, reason: answer.reason ?? USER_REJECTED }

@@ -1259,7 +1259,7 @@
       "eager": "预加载",
       "eagerTip": "Claude Code 每次请求默认预加载的入口工具",
       "core": "核心",
-      "coreTip": "在工具预算受限智能体（如 Antigravity）中直接声明的核心工具"
+      "coreTip": "在网关与非延迟智能体中直接声明的核心入口工具，其余工具经 call_kettu_tool 按需调用"
     },
     "runtimeNote": {
       "workflows": "关闭后仅影响普通会话；运行中的工作流步骤仍会强制保留上报与选人工具。",
@@ -1268,12 +1268,11 @@
     },
     "contextCard": {
       "title": "上下文占用估算",
-      "fullSchema": "全量工具声明",
-      "tieredDirect": "分级直出（非延迟）",
-      "claudeEager": "Claude 预加载",
-      "agyCore": "Antigravity 核心槽位",
+      "fullSchema": "全量未延迟上限",
+      "claudeEager": "Claude 首屏预加载",
+      "agyCore": "核心网关直出",
       "skills": "生效内置技能",
-      "note": "关闭能力组时同步移除关联内置技能与系统提示词引用，对新建会话立即生效。",
+      "note": "Claude / Codex 首屏仅预加载入口工具，其余工具与内置技能正文均按需加载；非延迟类智能体仅直出核心槽位，其余经网关按需调用。能力组变更对新建会话生效。",
       "manageSkills": "管理内置技能"
     },
     "groups": {
