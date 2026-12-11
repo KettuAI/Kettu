@@ -455,6 +455,7 @@ async function showApp(
     return {
       key,
       relay: true,
+      penaltyMs: relays.regionPenalty(url),
       dial: relayDial(shown.relay, () => relays.token(), missed, {
         // Asked after the token, so a region it may not go to is never dialed.
         endpoints: (hostId, named) =>
@@ -483,6 +484,11 @@ async function showApp(
           .map(({ url }) => routeTo(url)),
       preferredRelay: () => relays.preferredRouteKey(shown.relay.id, namedRelays(shown.relay)),
       onRoute: () => syncRelayNodes(),
+      onRouteFailed: (route) => {
+        if (route.relay && route.key.startsWith('relay ')) {
+          relays.failed(route.key.slice('relay '.length))
+        }
+      },
       features: HOSTED_FEATURES,
       key: device.key,
       hostKey: shown.hostKey,

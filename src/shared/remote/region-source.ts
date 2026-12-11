@@ -4,6 +4,7 @@
 // regions each host is signed in to with the host's leg, ranked by the whole path. Shared by the
 // remote host, the web client and their tests; the caller brings the network.
 
+import { PathTimes } from './paths'
 import { pingPath, regionsPath, type RelayRegion } from './relay'
 import {
   MEASURE_EVERY_MS,
@@ -368,19 +369,48 @@ export interface DeviceRegionsOptions {
   preference?: RelayPreference
   /** How long a region that said it drains is tried last. */
   drainedMs?: number
+  /** Optional shared PathTimes tracking relay failures and cooldowns by region URL. */
+  pathTimes?: PathTimes
   now?: () => number
 }
 
-/** As a device: what each host said of its regions, ranked by the whole path. */
+/** As a device: what each host said of its regions, ranked by composite stability score. */
 export class DeviceRegions {
   private readonly hosts = new Map<string, HostLegRegion[]>()
   private readonly drained = new Map<string, number>()
+  private readonly pathTimes: PathTimes
   private readonly now: () => number
   private preference: RelayPreference
 
   constructor(readonly options: DeviceRegionsOptions) {
     this.now = options.now ?? Date.now
     this.preference = options.preference ?? { kind: 'automatic' }
+    this.pathTimes = options.pathTimes ?? new PathTimes(this.now)
+  }
+
+  /** Records a connection failure or drop on the official relay at `url`. */
+  recordFailure(url: string): void {
+    this.pathTimes.failed(url)
+  }
+
+  /** Number of recent failures recorded for the official relay at `url` within FAILURE_WINDOW_MS. */
+  recentFailureCount(url: string): number {
+    return this.pathTimes.recentFailureCount(url)
+  }
+
+  /** Whether the official relay at `url` is currently in drop or repeated-failure cooldown. */
+  isCoolingDown(url: string): boolean {
+    return this.pathTimes.isCoolingDown(url)
+  }
+
+  /** Whether the official relay at `url` is in extended repeated-failure cooldown (15 min). */
+  isRepeatedFailureCoolingDown(url: string): boolean {
+    return this.pathTimes.isRepeatedFailureCoolingDown(url)
+  }
+
+  /** Server-reported load penalty in ms for `url` from the newest verified list, or 0. */
+  regionPenalty(url: string): number {
+    return this.options.source.regionByUrl(url)?.penaltyMs ?? 0
   }
 
   /** Current client relay preference. */
@@ -415,11 +445,19 @@ export class DeviceRegions {
       }
       if (!region || region.state !== 'active') continue
       if (region.pin && !this.options.pinned) continue
-      resolved.push({ ...asRelay(region), hostRtt: rtt })
+      resolved.push({ ...asRelay(region), hostRtt: rtt, penaltyMs: region.penaltyMs })
     }
     // A list that did not verify leaves what the host said before, unless this one resolved.
     if (resolved.length > 0 || forwarded) this.hosts.set(host, resolved)
     return resolved
+  }
+
+  /** Refreshes each host leg's server load penalty from the newest verified signed list. */
+  private withLatestPenalty(regions: readonly HostLegRegion[]): HostLegRegion[] {
+    return regions.map((region) => ({
+      ...region,
+      penaltyMs: this.options.source.regionByUrl(region.url)?.penaltyMs ?? region.penaltyMs ?? 0,
+    }))
   }
 
   /** The host's regions in the order to try them; null before the host said. */
@@ -427,56 +465,74 @@ export class DeviceRegions {
     const regions = this.hosts.get(host)
     if (!regions) return null
     const now = this.now()
-    const ranked = rankRegions(regions, (region) => this.options.times.rtt(region))
+    const ranked = rankRegions(
+      this.withLatestPenalty(regions),
+      (region) => this.options.times.rtt(region),
+      { failures: (region) => this.pathTimes.recentFailureCount(region.url) },
+    )
     const drained = (region: RelayRegion): boolean => (this.drained.get(region.url) ?? 0) > now
-    const active = ranked.filter((region) => !drained(region))
+    const cooling = (region: RelayRegion): boolean => this.pathTimes.isCoolingDown(region.url)
+    const healthy = ranked.filter((region) => !drained(region) && !cooling(region))
+    const coolingDown = ranked.filter((region) => !drained(region) && cooling(region))
     const draining = ranked.filter(drained)
     if (this.preference.kind === 'official') {
       const targetId = this.preference.id
-      const index = active.findIndex(
+      const index = healthy.findIndex(
         (region) =>
           region.id === targetId ||
           (targetId === 'main' && region.url === this.options.source.main),
       )
       if (index > 0) {
-        const chosen = active[index]!
-        active.splice(index, 1)
-        active.unshift(chosen)
+        const chosen = healthy[index]!
+        healthy.splice(index, 1)
+        healthy.unshift(chosen)
       }
     }
-    return [...active, ...draining]
+    return [...healthy, ...coolingDown, ...draining]
   }
 
   /**
-   * 数据面（Data Lane）专用中继区域排序：优先选择未排空的 `bulk: true` 节点；
-   * 若主机当前无健康 `bulk` 节点，则回落至常规活跃节点并标记 `fallbackRateLimited: true`。
+   * Data Lane relay ranking: prefers healthy bulk nodes first, then cooling-down bulk nodes,
+   * falling back to regular active nodes (with `fallbackRateLimited: true`) when none are usable.
    */
   rankedForData(host: string): { regions: RankedRegion[]; fallbackRateLimited: boolean } | null {
     const regions = this.hosts.get(host)
     if (!regions) return null
     const now = this.now()
-    const ranked = rankRegions(regions, (region) => this.options.times.rtt(region), {
-      preferBulk: true,
-    })
+    const ranked = rankRegions(
+      this.withLatestPenalty(regions),
+      (region) => this.options.times.rtt(region),
+      {
+        preferBulk: true,
+        failures: (region) => this.pathTimes.recentFailureCount(region.url),
+      },
+    )
     const drained = (region: RelayRegion): boolean => (this.drained.get(region.url) ?? 0) > now
-    const activeBulk = ranked.filter((region) => region.bulk === true && !drained(region))
+    const cooling = (region: RelayRegion): boolean => this.pathTimes.isCoolingDown(region.url)
+    const healthyBulk = ranked.filter(
+      (region) => region.bulk === true && !drained(region) && !cooling(region),
+    )
+    const coolingBulk = ranked.filter(
+      (region) => region.bulk === true && !drained(region) && cooling(region),
+    )
+    const activeBulk = [...healthyBulk, ...coolingBulk]
     const drainingBulk = ranked.filter((region) => region.bulk === true && drained(region))
     if (activeBulk.length > 0) {
       if (this.preference.kind === 'official') {
         const targetId = this.preference.id
-        const index = activeBulk.findIndex(
+        const index = healthyBulk.findIndex(
           (region) =>
             region.id === targetId ||
             (targetId === 'main' && region.url === this.options.source.main),
         )
         if (index > 0) {
-          const chosen = activeBulk[index]!
-          activeBulk.splice(index, 1)
-          activeBulk.unshift(chosen)
+          const chosen = healthyBulk[index]!
+          healthyBulk.splice(index, 1)
+          healthyBulk.unshift(chosen)
         }
       }
       return {
-        regions: [...activeBulk, ...drainingBulk],
+        regions: [...healthyBulk, ...coolingBulk, ...drainingBulk],
         fallbackRateLimited: false,
       }
     }
@@ -500,12 +556,13 @@ export class DeviceRegions {
     this.hosts.delete(host)
   }
 
-  /** What to tell a host: this device's preferred or fastest regions with its list. */
+  /** What to tell a host: this device's preferred or fastest healthy regions with its list. */
   prefer(): RelayPreferMessage | null {
     const { list, signed } = this.options.source
     if (!list || !signed) return null
     const fastest = fastestRegions(list, (region) => this.options.times.rtt(region), {
       pinned: this.options.pinned,
+      isCoolingDown: (region) => this.pathTimes.isRepeatedFailureCoolingDown(region.url),
     })
     if (this.preference.kind === 'official' && this.preference.id !== 'main') {
       const targetId = this.preference.id

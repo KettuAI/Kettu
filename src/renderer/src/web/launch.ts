@@ -28,6 +28,8 @@ export interface LaunchOptions {
   preferredRelay?: () => string | null
   /** Called whenever the active session's route changes. */
   onRoute?: (route: LinkRoute | null) => void
+  /** Called whenever a route drops unexpectedly, drains, or fails to take over. */
+  onRouteFailed?: (route: LinkRoute) => void
   key: KeyPair
   hostKey: Uint8Array
   /** The names this browser kept from the last welcome, shown until the next one. */
@@ -72,6 +74,7 @@ export async function launchApp(options: LaunchOptions, root: HTMLElement): Prom
       (() => [{ key: 'host', relay: options.address === null, dial: options.dial }]),
     ...(options.preferredRelay ? { preferredRelay: options.preferredRelay } : {}),
     ...(options.onRoute ? { onRoute: options.onRoute } : {}),
+    ...(options.onRouteFailed ? { onRouteFailed: options.onRouteFailed } : {}),
     hostKey: options.hostKey,
     key: options.key,
     hello: withFeatures(hello(options.client, undefined, options.account), options.features ?? []),
