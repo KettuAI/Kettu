@@ -588,30 +588,52 @@ describe('SessionManager 运行中预约模型与同协议服务商切换 (#4809
     expect(snap.session.pendingProvider).toBeNull()
   })
 
-  it('运行中跨官方边界与跨协议切换被后端明确报错拦截，不静默丢弃或修改状态', async () => {
-    // 1) Claude Code 官方 -> 第三方 DeepSeek（跨官方边界）
+  it('blocks mid-turn switch back to official subscription while allowing official-to-provider and cross-protocol switches next turn', async () => {
+    // 1) Claude Code provider -> official subscription while running must reject as handoff.
+    const hBackToOfficial = await createHarness({ agentId: 'claude-code' })
+    const sBack = await hBackToOfficial.startSession({
+      providerId: 'provider-a',
+      protocol: 'anthropic',
+      model: 'claude-opus-5-5',
+    })
+    await hBackToOfficial.sessions.queue(sBack, [{ type: 'text', text: 'provider-turn' }], 'win-1')
+    await vi.waitFor(() => expect(hBackToOfficial.promptCalls).toHaveLength(1))
+
+    await expect(hBackToOfficial.sessions.setProvider(sBack, null, true)).rejects.toThrow(
+      /交接|handoff|handing off|native session/i,
+    )
+
+    const snapBack = await hBackToOfficial.sessions.open(sBack)
+    expect(snapBack.session.provider?.providerId).toBe('provider-a')
+    expect(snapBack.session.pendingProvider ?? null).toBeNull()
+
+    // 2) Claude Code official -> third-party provider queues for next turn (respawn + resume).
     const hOfficial = await createHarness({ agentId: 'claude-code' })
     const s1 = await hOfficial.startSession()
     await hOfficial.sessions.queue(s1, [{ type: 'text', text: 'official-turn' }], 'win-1')
     await vi.waitFor(() => expect(hOfficial.promptCalls).toHaveLength(1))
 
-    await expect(
-      hOfficial.sessions.setProvider(
-        s1,
-        {
-          providerId: 'deepseek',
-          protocol: 'anthropic',
-          model: 'deepseek-v4.1-flash-1017',
-        },
-        true,
-      ),
-    ).rejects.toThrow(/交接|handoff|handing off|native session/i)
-
+    const queuedOfficial = await hOfficial.sessions.setProvider(
+      s1,
+      {
+        providerId: 'deepseek',
+        protocol: 'anthropic',
+        model: 'deepseek-v4.1-flash-1017',
+      },
+      true,
+    )
+    expect(queuedOfficial.pending).toBe(true)
+    await hOfficial.sessions.queue(s1, [{ type: 'text', text: 'after-official' }], 'win-1')
+    hOfficial.finishPrompt(0, 'end_turn')
+    await vi.waitFor(() => expect(hOfficial.promptCalls).toHaveLength(2))
+    expect(hOfficial.promptCalls[1]!.providerBaseUrlAtLaunch).toBe(
+      'https://api.deepseek.com/anthropic',
+    )
     const snap1 = await hOfficial.sessions.open(s1)
-    expect(snap1.session.provider).toBeNull()
+    expect(snap1.session.provider?.providerId).toBe('deepseek')
     expect(snap1.session.pendingProvider ?? null).toBeNull()
 
-    // 2) OpenCode 下 anthropic -> responses（跨协议）
+    // 3) OpenCode anthropic -> responses (cross-protocol) queues for next turn and resumes.
     const hProto = await createHarness({ agentId: 'opencode' })
     const s2 = await hProto.startSession({
       providerId: 'provider-a',
@@ -621,20 +643,22 @@ describe('SessionManager 运行中预约模型与同协议服务商切换 (#4809
     await hProto.sessions.queue(s2, [{ type: 'text', text: 'proto-turn' }], 'win-1')
     await vi.waitFor(() => expect(hProto.promptCalls).toHaveLength(1))
 
-    await expect(
-      hProto.sessions.setProvider(
-        s2,
-        {
-          providerId: 'openai-responses',
-          protocol: 'responses',
-          model: 'gpt-5',
-        },
-        true,
-      ),
-    ).rejects.toThrow(/交接|handoff|handing off|native session/i)
+    const queuedProto = await hProto.sessions.setProvider(
+      s2,
+      {
+        providerId: 'openai-responses',
+        protocol: 'responses',
+        model: 'gpt-5',
+      },
+      false,
+    )
+    expect(queuedProto.pending).toBe(true)
+    await hProto.sessions.queue(s2, [{ type: 'text', text: 'after-proto' }], 'win-1')
+    hProto.finishPrompt(0, 'end_turn')
+    await vi.waitFor(() => expect(hProto.promptCalls).toHaveLength(2))
 
     const snap2 = await hProto.sessions.open(s2)
-    expect(snap2.session.provider?.providerId).toBe('provider-a')
+    expect(snap2.session.provider?.providerId).toBe('openai-responses')
     expect(snap2.session.pendingProvider ?? null).toBeNull()
   })
 

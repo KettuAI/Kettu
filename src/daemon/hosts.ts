@@ -49,6 +49,7 @@ import type {
 } from '@shared/host-control'
 import { pushedAttention } from '@shared/attention'
 import { mcpBridgeFile } from '@shared/mcp-bridge'
+import { protocolBridgeFile } from '@shared/protocol-bridge'
 import { BROWSER_UNAVAILABLE } from '@shared/browser'
 import { resolveLocale, type Locale } from '@shared/locale'
 import type { DeviceActivity } from '@shared/remote/activity'
@@ -424,6 +425,12 @@ export class Hosts {
           '..',
           'helpers',
           mcpBridgeFile(process.platform),
+        ),
+        protocolBridgePath: path.join(
+          options.bundleDir,
+          '..',
+          'helpers',
+          protocolBridgeFile(process.platform),
         ),
         mcpCommandPath: path.join(options.bundleDir, '..', 'bin', 'kettu'),
         settings: this.buildHostSettings(options.settings()),

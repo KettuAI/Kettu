@@ -12,13 +12,18 @@ import {
   patch as patchToml,
   stringify as stringifyToml,
 } from '@decimalturn/toml-patch'
-import type { AgentProviderBinding, DiscoveredConfigProvider } from '@shared/agent-providers'
-import { checkHarnessProviderCompatibility } from '@shared/agent-providers'
+import type {
+  AgentProviderBinding,
+  DiscoveredConfigProvider,
+  ProviderRoute,
+} from '@shared/agent-providers'
+import { checkHarnessProviderCompatibility, resolveProviderRoute } from '@shared/agent-providers'
 import type { Platform } from '@shared/platform'
 import {
   isLoopbackUrl,
   type ModelProvider,
   type ProviderAuthKind,
+  type ProviderModel,
   type ProviderProtocol,
 } from '@shared/providers'
 import type { AgentId, HarnessId } from '@shared/thread'
@@ -119,6 +124,13 @@ export interface DshProviderLaunchPayload {
   models: DshProviderLaunchModel[]
 }
 
+/** Per-process token lease held by a converted session against the local protocol bridge. */
+export interface SessionBridgeLease {
+  readonly token: string
+  readonly upstreamProtocol: ProviderProtocol
+  release(): void
+}
+
 /** 启动或打开 Kettu 托管会话时应用到智能体适配器的覆盖配置。 */
 export interface SessionProviderLaunchSpec {
   /** 合并到智能体进程环境的变量。 */
@@ -141,6 +153,8 @@ export interface SessionProviderLaunchSpec {
   piProvider?: PiRegisteredProviderPayload
   /** DeepSeek Harness 会话级临时 `--patch` 服务商直连负载（零侵入，不改写用户原 `cordis.patch.yml`）。 */
   dshProvider?: DshProviderLaunchPayload
+  /** Present only when this launch routes through Kettu's local protocol conversion sidecar. */
+  bridgeLease?: SessionBridgeLease
 }
 
 export interface TerminalConfigContext {
@@ -1350,4 +1364,21 @@ export function requireCompatibleProtocol(
     throw new Error(`${provider.name} has no endpoint compatible with ${harnessId}`)
   }
   return check.protocol
+}
+
+/** Resolves a direct or converted route for a harness and provider, throwing when unavailable. */
+export function resolveRequiredProviderRoute(
+  harnessId: HarnessId,
+  provider: ModelProvider,
+  binding?: Pick<AgentProviderBinding, 'convert'> | null,
+  model?: Pick<ProviderModel, 'protocols'> | null,
+): Exclude<ProviderRoute, { kind: 'unavailable' }> {
+  const route = resolveProviderRoute(harnessId, provider, binding, model)
+  if (route.kind === 'unavailable') {
+    if (route.reason === 'conversion-disabled') {
+      throw new Error(`Protocol conversion is disabled for ${provider.name} on ${harnessId}`)
+    }
+    throw new Error(`${provider.name} has no endpoint compatible with ${harnessId}`)
+  }
+  return route
 }

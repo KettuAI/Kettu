@@ -413,6 +413,7 @@ import { SessionManager, type SessionTimings } from './sessions'
 import { EnvironmentService, type EnvironmentServiceDeps } from './shell-env'
 import type { AgentProvidersConfig } from '@shared/agent-providers'
 import { ProviderLibrary, type ProviderLibraryService } from './providers'
+import { ProtocolBridgeSupervisor, type SpawnBridgeHelper } from './bridge'
 import { AgentProviderManager } from './providers/manager'
 import { migrateLegacyAgentApiKeys, type LegacyApiKeyAgent } from './providers/migration'
 import { createHostProviderLibraryPort } from './providers/port'
@@ -592,6 +593,10 @@ export interface HostOptions {
    * commands.
    */
   mcpBridgePath?: string | null
+  /** Local protocol conversion sidecar helper binary path; absent when not shipped. */
+  protocolBridgePath?: string | null
+  /** Optional protocol conversion sidecar spawner override for tests. */
+  spawnProtocolBridge?: SpawnBridgeHelper
   /**
    * What the daemon's own entries in agents' files run, its `kettu` command; the desktop app's
    * run the bridge itself.
@@ -1014,6 +1019,7 @@ export class AgentHost {
   private agentProvidersData: AgentProvidersFile = { version: 1, legacyMigrated: false, agents: {} }
   /** 协调智能体服务商绑定、加密终端直写、只读发现与 OpenCode 进程级配置注入。 */
   readonly agentProviders: AgentProviderManager
+  readonly protocolBridge: ProtocolBridgeSupervisor
   private sshVault: SshVaultSnapshot = {
     enabled: false,
     servers: [],
@@ -2581,6 +2587,24 @@ export class AgentHost {
       send: (portIds, event) => this.hub.send(portIds, event),
       log: (level, message) => this.diagnostics.log(level, message),
     })
+    this.protocolBridge = new ProtocolBridgeSupervisor({
+      helperPath: options.protocolBridgePath ?? null,
+      spawnHelper: options.spawnProtocolBridge,
+      resolveProxy: async (url, agentId) => {
+        try {
+          const resolved = await resolveProxyForUrl(
+            new URL(url),
+            this.env.agentEnv(agentId as AgentId | undefined),
+            platform,
+            resolveSystemProxy,
+          )
+          return resolved.url
+        } catch {
+          return null
+        }
+      },
+      log: (level, message) => this.diagnostics.log(level, message),
+    })
     this.agentProviders = new AgentProviderManager({
       agents: {
         harnessOf: (agentId) => (this.agents.has(agentId) ? harnessOf(agentId) : null),
@@ -2615,6 +2639,7 @@ export class AgentHost {
         key: () => this.backupKey,
         ensureKey: () => this.ensureBackupKey(),
       }),
+      bridge: this.protocolBridge,
       log: (level, message) => this.diagnostics.log(level, message),
       onChange: (agentId) => {
         this.hub.broadcast({ type: 'agentProviders.changed', agentId })
@@ -2628,6 +2653,7 @@ export class AgentHost {
       appVersion: options.appVersion,
       agents: this.agents,
       agentProviders: this.agentProviders,
+      protocolBridge: this.protocolBridge,
       projects: this.projects,
       scratch: this.scratch,
       worktrees: this.worktrees,
@@ -4602,9 +4628,11 @@ export class AgentHost {
       this.env.setProxy(next.proxy)
       this.git?.setEnvironment(this.env.agentEnv() as NodeJS.ProcessEnv)
       void this.bots.reconnectChannels()
+      void this.protocolBridge.refreshProxy()
     }
     if (JSON.stringify(previous.agentProxies ?? {}) !== JSON.stringify(next.agentProxies ?? {})) {
       this.env.setAgentProxies(next.agentProxies ?? {})
+      void this.protocolBridge.refreshProxy()
     }
     if ((previous.scratchRoot ?? null) !== (next.scratchRoot ?? null)) {
       await this.scratch.setCustomRoot(next.scratchRoot ?? null)
@@ -7974,6 +8002,7 @@ export class AgentHost {
       for (const unsubscribe of this.gitUnsubscribe) unsubscribe()
       await Promise.all([
         this.agents.stopAll(),
+        this.protocolBridge.stop(),
         // Before the trees close, so the reaps of what its servers left are waited for.
         this.mcpRouter.close(),
         this.git?.dispose().catch((error: unknown) => {

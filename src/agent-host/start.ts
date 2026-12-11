@@ -67,6 +67,7 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
       sessionRouterPath: message.sessionRouterPath,
       clineHostPath: message.clineHostPath,
       mcpBridgePath: message.mcpBridgePath ?? null,
+      protocolBridgePath: message.protocolBridgePath ?? null,
       mcpCommandPath: message.mcpCommandPath ?? null,
       settings: message.settings,
       baseEnv: process.env,
