@@ -80,6 +80,7 @@ import {
 import { SERVICE_NAME } from '../service-name'
 import {
   CORE_TOOLS,
+  declared,
   described,
   FIND_TOOL,
   findTools,
@@ -1418,7 +1419,8 @@ export class ArtifactService {
         description: firstSentence(tool.description ?? ''),
         group,
         asks: ASKING_TOOLS.has(tool.name),
-        bytes: Buffer.byteLength(JSON.stringify(tool), 'utf8'),
+        // 仅按实际发送给模型的声明字段（name / description / inputSchema）估算体积，排除本地校验用 outputSchema 等元数据。
+        bytes: Buffer.byteLength(JSON.stringify(declared(tool)), 'utf8'),
         off,
         ...(tool._meta?.['anthropic/alwaysLoad'] === true ||
         tool._meta?.['antigravity/alwaysLoad'] === true

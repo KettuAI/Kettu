@@ -1873,6 +1873,12 @@ describe('extension status and widgets (#1837)', () => {
     expect(spawned[2]!.options.args).not.toContain('--no-extensions')
     expect(spawned[2]!.options.args).not.toContain('-e')
     await connection.removeHidden(sideFork.sessionId, () => {})
+
+    // 3. Hidden titles session also skips user extensions (--no-extensions) to avoid extra tool context.
+    const titlesSession = await connection.newSession(cwd, { hidden: 'titles' })
+    expect(spawned[3]!.options.args).toContain('--no-extensions')
+    expect(spawned[3]!.options.args).not.toContain('-e')
+    await connection.removeHidden(titlesSession.sessionId, () => {})
   })
 })
 

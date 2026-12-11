@@ -2052,7 +2052,13 @@ describe('内置 MCP 能力组与单工具裁剪及运行时保护 (#4472)', () 
       off: true,
     })
     expect(summaries.find((t) => t.name === 'read_kettu_guide')?.locked).toBe(true)
-    expect(summaries.find((t) => t.name === 'create_artifact')?.bytes).toBeGreaterThan(100)
+    const createSummary = summaries.find((t) => t.name === 'create_artifact')
+    const createTool = tools.find((t) => t.name === 'create_artifact')!
+    // toolSummaries.bytes 仅统计实际声明给模型的字段（declared），不含 outputSchema 等本地校验元数据。
+    expect(createSummary?.bytes).toBe(
+      Buffer.byteLength(JSON.stringify(declared(createTool)), 'utf8'),
+    )
+    expect(createSummary?.bytes).toBeLessThan(Buffer.byteLength(JSON.stringify(createTool), 'utf8'))
 
     // 3. 系统提示词与 autoAllow 同步移除被禁用的能力与 PLAN_PROMPT
     const [server] = service.servers('s1', '/repo', 'all', false, true, true)

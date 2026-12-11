@@ -199,7 +199,7 @@ export const MessageOutline = memo(function MessageOutline({
   jumps: ThreadJumps
 }) {
   const { t } = useTranslation('session')
-  const { rows, opened } = useOutline(sessionId)
+  const { rows, opened, refresh } = useOutline(sessionId)
   const { height, density } = useRailBox(viewport, content)
   const { jumpTo, waiting } = useJumpToMessage(sessionId, viewport, content, jumps)
   const focused = usePaneFocused()
@@ -635,7 +635,7 @@ export const MessageOutline = memo(function MessageOutline({
     setPlace({ anchor: railEl, offset, scroll: aligned.scroll })
     listOpenRef.current = true
     setListOpen(true)
-    opened()
+    refresh()
   }
 
   // Keeps the pointed row level with the pointer's dash while moving along the rail.

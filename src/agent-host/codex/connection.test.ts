@@ -1286,6 +1286,7 @@ describe('a turn', () => {
           tokens: { total: 250, input: 70, output: 40, thought: 8, cacheRead: 140, cacheWrite: 0 },
         },
       ],
+      turnId: 'turn-1',
     })
     const entries = t.entries()
     // The host adds the user's own entry.
@@ -2689,9 +2690,15 @@ describe('side questions', () => {
     expect(fork).not.toHaveProperty('lastTurnId')
     expect(server.sent('thread/turns/list')).toEqual([])
     expect(fork.config.mcp_servers.kettu).not.toHaveProperty('tools')
-    expect(fork.developerInstructions).toBe(`Kettu tools.\n\n${SIDE_INSTRUCTIONS}`)
-    const start = server.sent('turn/start')[0] as { threadId: string }
-    expect(JSON.stringify(start)).toContain('Q: What?')
+    // Keep parent `developerInstructions` intact for prompt caching; place `SIDE_INSTRUCTIONS` in
+    // the forked user turn instead.
+    expect(fork.developerInstructions).toBe('Kettu tools.')
+    const start = server.sent('turn/start')[0] as {
+      threadId: string
+      input: Array<{ type: string; text?: string }>
+    }
+    expect(start.input[0]?.text).toContain(SIDE_INSTRUCTIONS)
+    expect(start.input[0]?.text).toContain('Q: What?')
     const at = { threadId: start.threadId, turnId: 'turn-1' }
     server.notify('item/started', {
       ...at,
@@ -2956,13 +2963,14 @@ describe('side questions', () => {
       approvalPolicy: 'never',
       sandbox: 'read-only',
       ephemeral: true,
-      developerInstructions: `Kettu tools.\n\n${SIDE_INSTRUCTIONS}`,
+      developerInstructions: 'Kettu tools.',
     })
     expect((forkReq.config as { mcp_servers: Record<string, unknown> }).mcp_servers).toHaveProperty(
       'kettu',
     )
 
     const forkTurn = server.sent('turn/start')[0] as Record<string, unknown>
+    expect((forkTurn.input as Array<{ text?: string }>)[0]?.text).toContain(SIDE_INSTRUCTIONS)
     expect(forkTurn).toMatchObject({
       model: multiModel.id,
       effort: 'minimal',
@@ -3047,6 +3055,118 @@ describe('side questions', () => {
       turn: turn('turn-4', 'completed'),
     })
     await noSpeedSuggest
+  })
+
+  it('samples next-message suggestions natively via thread/sample, cancels on abort, and skips older servers without thread/sample', async () => {
+    const { server, connection } = await connect()
+    const opened = await connection.newSession('/project')
+    // Before any turn completes, sampleNextMessage returns null without sending an RPC.
+    expect(
+      await connection.sampleNextMessage!(
+        opened.sessionId,
+        'Predict',
+        new AbortController().signal,
+      ),
+    ).toBeNull()
+    expect(server.sent('thread/sample')).toHaveLength(0)
+
+    // Complete a turn so Codex records lastCompletedTurnId and returns turnId in PromptResult.
+    const promptDone = connection.prompt(opened.sessionId, [{ type: 'text', text: 'Ship it' }])
+    await until(() => server.sent('turn/start').length === 1)
+    server.notify('turn/completed', {
+      threadId: opened.sessionId,
+      turn: turn('turn-1', 'completed'),
+    })
+    const promptResult = await promptDone
+    expect(promptResult.turnId).toBe('turn-1')
+
+    // 1. Native thread/sample returns suggestion text + mapped TokenTotals without thread/fork.
+    server.on('thread/sample', () => ({
+      responseId: 'resp-1',
+      sourceTurnId: 'turn-1',
+      text: 'Run pnpm test',
+      inputTokens: 10_000,
+      cachedInputTokens: 9_200,
+      outputTokens: 12,
+    }))
+    const sampled = await connection.sampleNextMessage!(
+      opened.sessionId,
+      'Predict next message',
+      new AbortController().signal,
+      'turn-1',
+    )
+    expect(server.sent('thread/fork')).toHaveLength(0)
+    expect(server.sent('thread/sample')[0]).toEqual({
+      threadId: opened.sessionId,
+      expectedTurnId: 'turn-1',
+      prompt: 'Predict next message',
+      effort: 'low',
+      threadSource: 'composer_predictions',
+      turnTrigger: 'composer_predictions',
+      responsesapiClientMetadata: { generation_trigger: 'composer_prediction' },
+    })
+    expect(sampled).toEqual({
+      text: 'Run pnpm test',
+      sourceTurnId: 'turn-1',
+      tokens: {
+        total: 10_012,
+        input: 800,
+        output: 12,
+        thought: null,
+        cacheRead: 9_200,
+        cacheWrite: null,
+      },
+      model: 'gpt-6.1-sol',
+    })
+
+    // 2. Aborting an in-flight thread/sample sends thread/sample/cancel and resolves null.
+    let releaseSample: () => void = () => {}
+    server.on(
+      'thread/sample',
+      () =>
+        new Promise((resolve) => {
+          releaseSample = () =>
+            resolve({ responseId: 'resp-2', sourceTurnId: 'turn-1', text: 'Late' })
+        }),
+    )
+    server.on('thread/sample/cancel', () => ({}))
+    const abort = new AbortController()
+    const inFlight = connection.sampleNextMessage!(
+      opened.sessionId,
+      'Predict',
+      abort.signal,
+      'turn-1',
+    )
+    await until(() => server.sent('thread/sample').length === 2)
+    abort.abort()
+    expect(await inFlight).toBeNull()
+    await until(() => server.sent('thread/sample/cancel').length === 1)
+    expect(server.sent('thread/sample/cancel')[0]).toMatchObject({ requestId: expect.any(Number) })
+    releaseSample()
+
+    // 3. Older Codex (< 0.164) returning -32601 Method not found marks process unsupported and stops asking.
+    server.on('thread/sample', () => {
+      throw new FakeRpcError(-32601, 'Method not found')
+    })
+    expect(
+      await connection.sampleNextMessage!(
+        opened.sessionId,
+        'Predict',
+        new AbortController().signal,
+        'turn-1',
+      ),
+    ).toBeNull()
+    expect(server.sent('thread/sample')).toHaveLength(3)
+    expect(
+      await connection.sampleNextMessage!(
+        opened.sessionId,
+        'Predict',
+        new AbortController().signal,
+        'turn-1',
+      ),
+    ).toBeNull()
+    // No fourth RPC sent after learning unsupported.
+    expect(server.sent('thread/sample')).toHaveLength(3)
   })
 
   it('applies per-question model, effort and fast overrides in thread/fork and turn/start without mutating parent', async () => {

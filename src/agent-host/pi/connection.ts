@@ -1217,10 +1217,11 @@ export class PiConnection implements AgentConnection {
       if (session.options.providerLaunch?.piProvider) {
         extra[PROVIDERS_VARIABLE] = JSON.stringify([session.options.providerLaunch.piProvider])
       }
-    } else if (session.options.hidden === 'suggest') {
+    } else if (session.options.hidden === 'suggest' || session.options.hidden === 'titles') {
       session.permissionNonce = null
-      // Ephemeral suggestion forks do not invoke tools or extensions: skip Kettu's extension and
-      // disable user/project extensions to avoid cold-loading them on every turn.
+      // Ephemeral suggestion forks and lightweight title/summary sessions do not invoke tools or
+      // extensions: skip Kettu's extension and disable user/project extensions to avoid cold-loading
+      // them and bloating context.
       args.push('--no-extensions')
     } else {
       session.permissionNonce = null

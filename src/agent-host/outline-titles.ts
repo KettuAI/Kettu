@@ -3,6 +3,7 @@
 // own title is written the same way, from its first message.
 
 import type { OutlineTitle } from '@shared/agent-host'
+import { loweredLevel } from '@shared/effort'
 import type { ConfigOption } from '@shared/thread'
 import { LocalizedError } from './localized-error'
 import { REPORT_TIMEOUT_MS, type HiddenRuntime } from './reports'
@@ -161,8 +162,25 @@ export async function askSmallModelWithModel(
     sessionId = setup.sessionId
     const option = modelOption(setup.config)
     const model = pickModel(setup.config, request.model)
+    let activeConfig: readonly ConfigOption[] = setup.config
     if (option && model !== null && model !== option.value) {
-      await connection.setConfigOption(setup.sessionId, option.id, model)
+      const updated = await connection.setConfigOption(setup.sessionId, option.id, model)
+      if (Array.isArray(updated) && updated.length > 0) activeConfig = updated
+    }
+    // Lower thinking effort for lightweight single-turn utility requests so titles/translations do
+    // not inherit high reasoning tiers and burn extra reasoning tokens.
+    const effortOption = activeConfig.find(
+      (item) => item.category === 'thought_level' && item.type === 'select',
+    )
+    const minimalEffort = loweredLevel(effortOption)
+    if (effortOption && minimalEffort !== null) {
+      try {
+        await connection.setConfigOption(setup.sessionId, effortOption.id, minimalEffort)
+      } catch (error) {
+        request.log(
+          `Could not lower thinking effort for ${request.name}: ${error instanceof Error ? error.message : String(error)}`,
+        )
+      }
     }
     const optionValue = typeof option?.value === 'string' ? option.value : null
     const effectiveValue = model ?? optionValue

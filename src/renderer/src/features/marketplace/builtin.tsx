@@ -198,7 +198,7 @@ export function BuiltinServerPage({ back }: { tab: MarketplaceTab; back: () => v
     }
   }, [server?.tools, filterConfig])
 
-  // 统计总体启用工具数、上下文体积、Claude 预加载数与关联内置技能生效数。
+  // 统计总体启用工具数、上下文体积、Claude 首屏预加载与核心网关直出体积及关联内置技能生效数。
   const summary = useMemo(() => {
     let totalTools = 0
     let onTools = 0
@@ -206,10 +206,10 @@ export function BuiltinServerPage({ back }: { tab: MarketplaceTab; back: () => v
     let onBytes = 0
     let eagerOn = 0
     let eagerTotal = 0
+    let eagerOnBytes = 0
     let coreOn = 0
     let coreTotal = 0
-    let directOnBytes = 0
-    let directTotalBytes = 0
+    let coreOnBytes = 0
     let skillsOn = 0
     let skillsTotal = 0
 
@@ -223,15 +223,17 @@ export function BuiltinServerPage({ back }: { tab: MarketplaceTab; back: () => v
       }
       if (row.tool.alwaysLoad) {
         eagerTotal++
-        if (!row.off) eagerOn++
+        if (!row.off) {
+          eagerOn++
+          eagerOnBytes += row.bytes
+        }
       }
       if (row.tool.core) {
         coreTotal++
-        if (!row.off) coreOn++
-      }
-      if (!row.tool.tiered) {
-        directTotalBytes += row.bytes
-        if (!row.off) directOnBytes += row.bytes
+        if (!row.off) {
+          coreOn++
+          coreOnBytes += row.bytes
+        }
       }
     }
 
@@ -247,8 +249,8 @@ export function BuiltinServerPage({ back }: { tab: MarketplaceTab; back: () => v
     const savedBytes = Math.max(0, totalBytes - onBytes)
     const savedTokens = tokensOf(savedBytes)
     const onTokens = tokensOf(onBytes)
-    const directOnTokens = tokensOf(directOnBytes)
-    const directSavedTokens = tokensOf(Math.max(0, directTotalBytes - directOnBytes))
+    const eagerOnTokens = tokensOf(eagerOnBytes)
+    const coreOnTokens = tokensOf(coreOnBytes)
     const ratio = totalBytes > 0 ? Math.round((onBytes / totalBytes) * 100) : 100
     return {
       totalTools,
@@ -259,10 +261,10 @@ export function BuiltinServerPage({ back }: { tab: MarketplaceTab; back: () => v
       savedTokens,
       eagerOn,
       eagerTotal,
+      eagerOnTokens,
       coreOn,
       coreTotal,
-      directOnTokens,
-      directSavedTokens,
+      coreOnTokens,
       skillsOn,
       skillsTotal,
       ratio,
@@ -799,12 +801,12 @@ function Side({
   summary: {
     onTokens: number
     savedTokens: number
-    directOnTokens: number
-    directSavedTokens: number
     eagerOn: number
     eagerTotal: number
+    eagerOnTokens: number
     coreOn: number
     coreTotal: number
+    coreOnTokens: number
     skillsOn: number
     skillsTotal: number
   }
@@ -827,6 +829,22 @@ function Side({
         <h4 className="k-pub-aside__title">{t('builtin.contextCard.title')}</h4>
         <dl className="k-pub-cost-list">
           <div>
+            <dt>{t('builtin.contextCard.claudeEager')}</dt>
+            <dd>
+              {summary.eagerOn > 0
+                ? `${summary.eagerOn} / ${summary.eagerTotal} · ~${tokens(summary.eagerOnTokens, tokenUnit)}`
+                : `${summary.eagerOn} / ${summary.eagerTotal}`}
+            </dd>
+          </div>
+          <div>
+            <dt>{t('builtin.contextCard.agyCore')}</dt>
+            <dd>
+              {summary.coreOn > 0
+                ? `${summary.coreOn} / ${summary.coreTotal} · ~${tokens(summary.coreOnTokens, tokenUnit)}`
+                : `${summary.coreOn} / ${summary.coreTotal}`}
+            </dd>
+          </div>
+          <div>
             <dt>{t('builtin.contextCard.fullSchema')}</dt>
             <dd>
               ~{tokens(summary.onTokens, tokenUnit)}
@@ -834,25 +852,6 @@ function Side({
                 <em className="k-pub-cost-saved">(-{tokens(summary.savedTokens, tokenUnit)})</em>
               )}
             </dd>
-          </div>
-          <div>
-            <dt>{t('builtin.contextCard.tieredDirect')}</dt>
-            <dd>
-              ~{tokens(summary.directOnTokens, tokenUnit)}
-              {summary.directSavedTokens > 0 && (
-                <em className="k-pub-cost-saved">
-                  (-{tokens(summary.directSavedTokens, tokenUnit)})
-                </em>
-              )}
-            </dd>
-          </div>
-          <div>
-            <dt>{t('builtin.contextCard.claudeEager')}</dt>
-            <dd>{`${summary.eagerOn} / ${summary.eagerTotal}`}</dd>
-          </div>
-          <div>
-            <dt>{t('builtin.contextCard.agyCore')}</dt>
-            <dd>{`${summary.coreOn} / ${summary.coreTotal}`}</dd>
           </div>
           <div>
             <dt>{t('builtin.contextCard.skills')}</dt>
