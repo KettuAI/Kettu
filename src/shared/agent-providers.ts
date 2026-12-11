@@ -24,13 +24,14 @@ export interface AgentProviderTerminalConfig {
   backedUp?: boolean
 }
 
-/** Binding of one model provider to an agent, with model roles, terminal write, and conversion toggle. */
+/** Binding of one model provider to an agent, with optional model roles, terminal write, and conversion toggle. */
 export interface AgentProviderBinding {
   providerId: string
-  mainModel: string
-  /** Falls back to `mainModel` when null or omitted. */
+  /** Optional legacy main model; omitted when the session model menu chooses directly. */
+  mainModel?: string
+  /** Optional fast/auxiliary model override; null or omitted follows the session model. */
   fastModel?: string | null
-  /** Falls back to `mainModel` when null or omitted. */
+  /** Optional subagent model override; null or omitted follows the session model. */
   subagentModel?: string | null
   /** Explicit context window override in tokens; uses model metadata when null or omitted. */
   contextWindow?: number | null
@@ -63,7 +64,7 @@ export interface AgentProviderSelectionInput {
 /** Input for updating a single agent-provider binding. */
 export interface AgentProviderBindingUpdateInput {
   providerId: string
-  mainModel: string
+  mainModel?: string
   fastModel?: string | null
   subagentModel?: string | null
   contextWindow?: number | null

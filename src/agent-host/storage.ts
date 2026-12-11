@@ -2422,7 +2422,6 @@ function parseAgentProvidersConfig(value: unknown): AgentProvidersConfig | null 
   const seen = new Set<string>()
   for (const item of value.bindings) {
     if (!isRecord(item) || !isString(item.providerId) || item.providerId === '') continue
-    if (!isString(item.mainModel)) continue
     if (seen.has(item.providerId)) continue
     seen.add(item.providerId)
     let terminal: AgentProviderTerminalConfig | undefined
@@ -2437,7 +2436,7 @@ function parseAgentProvidersConfig(value: unknown): AgentProvidersConfig | null 
     }
     bindings.push({
       providerId: item.providerId,
-      mainModel: item.mainModel,
+      ...(isString(item.mainModel) && item.mainModel !== '' ? { mainModel: item.mainModel } : {}),
       ...(isString(item.fastModel) && item.fastModel !== '' ? { fastModel: item.fastModel } : {}),
       ...(isString(item.subagentModel) && item.subagentModel !== ''
         ? { subagentModel: item.subagentModel }

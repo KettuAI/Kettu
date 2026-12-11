@@ -29,6 +29,7 @@ import {
   isTrayIconColor,
   MAX_FONT_FAMILY_CHARS,
   MAX_SESSION_TITLE_CONSTRAINTS_CHARS,
+  MODEL_MENU_VISIBLE_COUNTS,
   normalizeTrayIconColor,
   type UserFontRole,
   NEW_SESSION_LISTS,
@@ -2396,6 +2397,54 @@ const ENTRIES = {
     kind: 'action',
     item: 'agent',
     on: isAgent,
+  },
+  'agents.model-menu-count': {
+    section: 'agents',
+    row: 'model-menu-count',
+    group: 'agents.modelMenu.group',
+    name: 'agents.modelMenu.count.name',
+    description: 'agents.modelMenu.count.description',
+    keywords: 'agents.modelMenu.keywords',
+    part: 'host',
+    access: 'change',
+    kind: 'choice',
+    options: () =>
+      MODEL_MENU_VISIBLE_COUNTS.map((n) => ({
+        value: n,
+        label: { key: 'agents.modelMenu.countOption', params: { count: String(n) } },
+      })),
+    get: (file) => file.modelMenu.visibleCount,
+    patch: (value) => ({
+      modelMenu: { visibleCount: value as SettingsFile['modelMenu']['visibleCount'] },
+    }),
+  },
+  'agents.model-menu-override': {
+    section: 'agents',
+    row: 'model-menu-override',
+    group: 'agents.modelMenu.group',
+    name: 'agents.modelMenu.agentCount.name',
+    description: 'agents.modelMenu.agentCount.description',
+    keywords: 'agents.modelMenu.keywords',
+    part: 'host',
+    access: 'change',
+    item: 'agent',
+    on: isAgent,
+    kind: 'choice',
+    options: () => [
+      { value: null, label: { key: 'agents.modelMenu.followGlobalShort' } },
+      ...MODEL_MENU_VISIBLE_COUNTS.map((n) => ({
+        value: n,
+        label: { key: 'agents.modelMenu.countOption', params: { count: String(n) } },
+      })),
+    ],
+    get: (file, item) => file.modelMenu.perAgent[item as AgentId] ?? null,
+    patch: (value, _, item) => ({
+      modelMenu: {
+        perAgent: {
+          [item as AgentId]: value as SettingsFile['modelMenu']['visibleCount'] | null,
+        },
+      },
+    }),
   },
   'agents.idle-release': {
     section: 'agents',

@@ -133,6 +133,34 @@ export type AutoExpandTools = (typeof AUTO_EXPAND_TOOLS)[number]
 export const AUTO_EXPAND_DEPTHS = ['groups', 'details', 'full'] as const
 export type AutoExpandDepth = (typeof AUTO_EXPAND_DEPTHS)[number]
 
+/** Choices for how many models appear directly in the model menu before "More models". */
+export const MODEL_MENU_VISIBLE_COUNTS = [3, 4, 5, 6, 7, 8] as const
+export type ModelMenuVisibleCount = (typeof MODEL_MENU_VISIBLE_COUNTS)[number]
+export const DEFAULT_MODEL_MENU_VISIBLE_COUNT: ModelMenuVisibleCount = 4
+
+export function isModelMenuVisibleCount(value: unknown): value is ModelMenuVisibleCount {
+  return (MODEL_MENU_VISIBLE_COUNTS as readonly unknown[]).includes(value)
+}
+
+export interface ModelMenuSettings {
+  /** Global default number of models shown directly in the menu. */
+  visibleCount: ModelMenuVisibleCount
+  /** Optional per-agent overrides; when set, the agent override wins over `visibleCount`. */
+  perAgent: Partial<Record<AgentId, ModelMenuVisibleCount>>
+}
+
+export function resolveModelMenuVisibleCount(
+  modelMenu: ModelMenuSettings | undefined,
+  agentId?: AgentId | null,
+): ModelMenuVisibleCount {
+  if (agentId) {
+    const override = modelMenu?.perAgent?.[agentId]
+    if (isModelMenuVisibleCount(override)) return override
+  }
+  if (isModelMenuVisibleCount(modelMenu?.visibleCount)) return modelMenu.visibleCount
+  return DEFAULT_MODEL_MENU_VISIBLE_COUNT
+}
+
 /** 思考强度控件样式：弧形刻度盘或分段选择器。 */
 export const EFFORT_CONTROLS = ['dial', 'segments'] as const
 export type EffortControl = (typeof EFFORT_CONTROLS)[number]
@@ -353,6 +381,8 @@ export interface SettingsFile {
   marketplace: { mcp: MarketServer[]; skills: MarketSkill[]; disabledBuiltinSkills?: string[] }
   // The permission mode each agent's new sessions start in; an agent with none starts as its own.
   startModes: Partial<Record<AgentId, string>>
+  // How many models the unified model menu shows directly (global default and per-agent overrides).
+  modelMenu: ModelMenuSettings
   // When idle Claude Code sessions let their agent go; outOfView and inView in minutes.
   idleSessions: IdleSessionsSettings
   // 宿主级 Workflow 总开关、并发上限、默认选模型策略与用户自定义模型目录。
@@ -971,6 +1001,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
   mcp: { kettu: { off: [], external: { ...DEFAULT_EXTERNAL_MCP_SETTINGS } } },
   marketplace: { mcp: [], skills: [] },
   startModes: {},
+  modelMenu: { visibleCount: DEFAULT_MODEL_MENU_VISIBLE_COUNT, perAgent: {} },
   idleSessions: { release: 'auto', outOfView: 5, inView: 30, limit: null },
   workflow: {
     enabled: true,
@@ -1100,6 +1131,10 @@ export interface SettingsPatch {
   }
   disabledAgents?: AgentId[] // replaced whole
   startModes?: Partial<Record<AgentId, string | null>> // merged by agent; null clears one
+  modelMenu?: {
+    visibleCount?: ModelMenuVisibleCount
+    perAgent?: Partial<Record<AgentId, ModelMenuVisibleCount | null>> // merged by agent; null clears one
+  }
   idleSessions?: Partial<SettingsFile['idleSessions']>
   workflow?: Partial<SettingsFile['workflow']>
   startedSessions?: Partial<SettingsFile['startedSessions']>
