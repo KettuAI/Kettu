@@ -643,7 +643,12 @@ export class AgentProviderManager {
       headers: provider.headers,
     })
 
-    const bridgeBaseUrl = route.agentProtocol === 'responses' ? `${lease.origin}/v1` : lease.origin
+    const bridgeBaseUrl =
+      route.agentProtocol === 'responses'
+        ? `${lease.origin}/v1`
+        : route.agentProtocol === 'gemini'
+          ? `${lease.origin}/v1beta`
+          : lease.origin
     // Agent talks to the local sidecar with its per-process bearer token; the real key and
     // upstream custom headers stay inside the sidecar's memory.
     const bridgeProviderView: ModelProvider = {

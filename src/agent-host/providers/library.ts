@@ -287,7 +287,7 @@ export class ProviderLibrary implements ProviderLibraryService {
     if (typeof raw.name !== 'string' || raw.name.trim().length === 0) return null
     if (!isRecord(raw.endpoints)) return null
     const endpoints: ProviderEndpoints = {}
-    for (const protocol of ['anthropic', 'chat', 'responses'] as const) {
+    for (const protocol of PROVIDER_PROTOCOLS) {
       if (typeof raw.endpoints[protocol] === 'string' && raw.endpoints[protocol].trim()) {
         endpoints[protocol] = raw.endpoints[protocol].trim()
       }
@@ -715,7 +715,7 @@ export class ProviderLibrary implements ProviderLibraryService {
     }
 
     const endpoints: ProviderEndpoints = {}
-    for (const protocol of ['anthropic', 'chat', 'responses'] as const) {
+    for (const protocol of PROVIDER_PROTOCOLS) {
       const raw = item.endpoints?.[protocol]
       if (typeof raw === 'string' && raw.trim().length > 0) {
         endpoints[protocol] = sanitizeSyncEndpointUrl(raw)

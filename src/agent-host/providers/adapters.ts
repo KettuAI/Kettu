@@ -21,6 +21,7 @@ import { checkHarnessProviderCompatibility, resolveProviderRoute } from '@shared
 import type { Platform } from '@shared/platform'
 import {
   isLoopbackUrl,
+  splitGeminiEndpoint,
   type ModelProvider,
   type ProviderAuthKind,
   type ProviderModel,
@@ -642,6 +643,27 @@ export function buildSessionProviderLaunch(
       return {
         env: {},
         dshProvider,
+      }
+    }
+
+    case 'gemini': {
+      // Google's SDK adds the API version to the base URL itself.
+      const { base, version } = splitGeminiEndpoint(baseUrl)
+      const headers = Object.entries(customHeaders)
+        .map(([name, value]) => `${name}: ${value}`)
+        .join(', ')
+      return {
+        env: {
+          GOOGLE_GEMINI_BASE_URL: base,
+          GOOGLE_GENAI_API_VERSION: version,
+          // Set even when empty, so a key from the shell or a `.env` never reaches this endpoint.
+          GEMINI_API_KEY: token ?? '',
+          GEMINI_MODEL: model,
+          // Takes the place of the sign-in saved in its settings for this process only; it applies
+          // to the settings loaded at start, which a new session reuses in the process's folder.
+          GEMINI_CLI_AUTH_OVERRIDE: 'gateway',
+          ...(headers ? { GEMINI_CLI_CUSTOM_HEADERS: headers } : {}),
+        },
       }
     }
 

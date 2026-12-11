@@ -50,7 +50,7 @@ func (s *bridgeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	cleanPath := strings.TrimRight(r.URL.Path, "/")
-	if r.Method == http.MethodGet && (cleanPath == "/v1/models" || cleanPath == "/models") {
+	if r.Method == http.MethodGet && isModelsListPath(cleanPath) {
 		s.handleModels(w, r, lease)
 		return
 	}
@@ -60,17 +60,31 @@ func (s *bridgeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if model, action, ok := parseGeminiModelAction(cleanPath); ok {
+		switch action {
+		case "generateContent":
+			s.handleInference(w, r, lease, "gemini", model, false)
+		case "streamGenerateContent":
+			s.handleInference(w, r, lease, "gemini", model, true)
+		case "countTokens":
+			s.handleCountTokens(w, r, lease, "gemini", model)
+		default:
+			writeProtocolError(w, "gemini", http.StatusNotFound, "not_found_error", fmt.Sprintf("Unsupported Gemini method %q", action))
+		}
+		return
+	}
+
 	switch cleanPath {
 	case "/v1/messages/count_tokens", "/messages/count_tokens":
-		s.handleCountTokens(w, r, lease, "claude")
+		s.handleCountTokens(w, r, lease, "claude", "")
 	case "/v1/responses/input_tokens", "/responses/input_tokens":
-		s.handleCountTokens(w, r, lease, "openai-response")
+		s.handleCountTokens(w, r, lease, "openai-response", "")
 	case "/v1/messages", "/messages":
-		s.handleInference(w, r, lease, "claude")
+		s.handleInference(w, r, lease, "claude", "", false)
 	case "/v1/responses", "/responses":
-		s.handleInference(w, r, lease, "openai-response")
+		s.handleInference(w, r, lease, "openai-response", "", false)
 	case "/v1/chat/completions", "/chat/completions":
-		s.handleInference(w, r, lease, "openai")
+		s.handleInference(w, r, lease, "openai", "", false)
 	default:
 		writeProtocolError(w, lease.AgentProtocol, http.StatusNotFound, "not_found_error", fmt.Sprintf("Unsupported bridge path %q", r.URL.Path))
 	}
@@ -84,10 +98,49 @@ func extractSessionToken(r *http.Request) string {
 	if key := strings.TrimSpace(r.Header.Get("x-api-key")); key != "" {
 		return key
 	}
+	if key := strings.TrimSpace(r.Header.Get("x-goog-api-key")); key != "" {
+		return key
+	}
+	if r.URL != nil {
+		if key := strings.TrimSpace(r.URL.Query().Get("key")); key != "" {
+			return key
+		}
+	}
 	return ""
 }
 
+// isModelsListPath matches /models with an optional API version segment (/v1, /v1beta).
+func isModelsListPath(p string) bool {
+	if p == "/models" {
+		return true
+	}
+	rest, ok := strings.CutSuffix(p, "/models")
+	return ok && strings.Count(rest, "/") == 1 && isGeminiAPIVersion(strings.TrimPrefix(rest, "/"))
+}
+
+// parseGeminiModelAction splits a Gemini path such as /v1beta/models/<model>:streamGenerateContent.
+// The model may contain slashes; the method follows the last colon.
+func parseGeminiModelAction(p string) (string, string, bool) {
+	idx := strings.Index(p, "/models/")
+	if idx < 0 {
+		return "", "", false
+	}
+	prefix := p[:idx]
+	if prefix != "" && (strings.Count(prefix, "/") != 1 || !isGeminiAPIVersion(strings.TrimPrefix(prefix, "/"))) {
+		return "", "", false
+	}
+	rest := p[idx+len("/models/"):]
+	colon := strings.LastIndexByte(rest, ':')
+	if colon <= 0 || colon == len(rest)-1 {
+		return "", "", false
+	}
+	return rest[:colon], rest[colon+1:], true
+}
+
 func formatForPath(p string) string {
+	if _, _, ok := parseGeminiModelAction(p); ok {
+		return "gemini"
+	}
 	if strings.Contains(p, "/messages") {
 		return "claude"
 	}
@@ -97,8 +150,8 @@ func formatForPath(p string) string {
 	return "openai"
 }
 
-// resolveSDKFormats maps Kettu protocol names (claude / openai / openai-response) to the format
-// names registered in CLIProxyAPI's builtin translator registry.
+// resolveSDKFormats maps Kettu protocol names (claude / openai / openai-response / gemini) to the
+// format names registered in CLIProxyAPI's builtin translator registry.
 func resolveSDKFormats(agentProtocol, upstreamProtocol string) (translator.Format, translator.Format, bool) {
 	from := translator.Format(agentProtocol)
 	to := translator.Format(upstreamProtocol)
@@ -108,8 +161,8 @@ func resolveSDKFormats(agentProtocol, upstreamProtocol string) (translator.Forma
 	if translator.HasRequestTransformerByFormatName(from, to) {
 		return from, to, true
 	}
-	// CLIProxyAPI v8.1.x registers Claude -> OpenAI Responses under the "codex" target format.
-	if from == translator.FormatClaude && to == translator.FormatOpenAIResponse &&
+	// CLIProxyAPI v8.1.x registers Claude / Gemini -> OpenAI Responses under the "codex" target format.
+	if to == translator.FormatOpenAIResponse &&
 		translator.HasRequestTransformerByFormatName(from, translator.FormatCodex) {
 		return from, translator.FormatCodex, true
 	}
@@ -162,7 +215,8 @@ func (s *bridgeServer) handleModels(w http.ResponseWriter, r *http.Request, leas
 	_, _ = w.Write(body)
 }
 
-func (s *bridgeServer) handleInference(w http.ResponseWriter, r *http.Request, lease *Lease, pathProtocol string) {
+// handleInference serves one inference call; Gemini calls carry the model and streaming in the URL.
+func (s *bridgeServer) handleInference(w http.ResponseWriter, r *http.Request, lease *Lease, pathProtocol, pathModel string, pathStream bool) {
 	agentProtocol := lease.AgentProtocol
 	if agentProtocol == "" {
 		agentProtocol = pathProtocol
@@ -187,6 +241,9 @@ func (s *bridgeServer) handleInference(w http.ResponseWriter, r *http.Request, l
 	}
 
 	model, stream := extractModelAndStream(rawBody)
+	if pathProtocol == "gemini" {
+		model, stream = pathModel, pathStream
+	}
 
 	sdkFrom, sdkTo, supported := resolveSDKFormats(agentProtocol, lease.UpstreamProtocol)
 	if !supported {
@@ -214,7 +271,7 @@ func (s *bridgeServer) handleInference(w http.ResponseWriter, r *http.Request, l
 		}
 	}
 
-	targetURL, err := upstreamInferenceURL(lease.UpstreamURL, lease.UpstreamProtocol)
+	targetURL, err := upstreamInferenceURL(lease.UpstreamURL, lease.UpstreamProtocol, model, stream)
 	if err != nil {
 		s.reportConversionError(lease, http.StatusBadGateway, "request", err.Error())
 		writeProtocolError(w, agentProtocol, http.StatusBadGateway, "api_error", redactSecrets(err.Error(), lease))
@@ -361,6 +418,10 @@ func (s *bridgeServer) handleStreamResponse(
 		if len(chunk) == 0 {
 			return true
 		}
+		// Gemini translators yield bare response objects; the SSE framing is the server's job.
+		if agentProtocol == "gemini" && !bytes.HasPrefix(chunk, []byte("data:")) && !isStreamErrorJSON(chunk) {
+			chunk = append(append([]byte("data: "), bytes.TrimSpace(chunk)...), '\n', '\n')
+		}
 		if _, err := w.Write(chunk); err != nil {
 			return false
 		}
@@ -386,6 +447,16 @@ func (s *bridgeServer) handleStreamResponse(
 		_ = emitChunk(formatSSEErrorEvent(agentProtocol, clean))
 	}
 
+	// Gemini response translators take the bare JSON object; the others take the SSE data line.
+	framed := func(payload []byte) []byte {
+		if sdkTo == translator.FormatGemini {
+			return payload
+		}
+		out := make([]byte, 0, len(payload)+6)
+		out = append(out, "data: "...)
+		return append(out, payload...)
+	}
+
 	processFrame := func() bool {
 		if len(frameData) == 0 {
 			currentEvent = ""
@@ -399,7 +470,7 @@ func (s *bridgeServer) handleStreamResponse(
 		if bytes.Equal(payload, []byte("[DONE]")) {
 			seenDone = true
 			chunks := translator.TranslateStreamByFormatName(
-				ctx, sdkTo, sdkFrom, model, origReq, translatedReq, []byte("data: [DONE]"), &param,
+				ctx, sdkTo, sdkFrom, model, origReq, translatedReq, framed([]byte("[DONE]")), &param,
 			)
 			for _, c := range chunks {
 				if !emitChunk(c) {
@@ -423,12 +494,8 @@ func (s *bridgeServer) handleStreamResponse(
 			return true
 		}
 
-		rawFrame := make([]byte, 0, len(payload)+6)
-		rawFrame = append(rawFrame, "data: "...)
-		rawFrame = append(rawFrame, payload...)
-
 		chunks := translator.TranslateStreamByFormatName(
-			ctx, sdkTo, sdkFrom, model, origReq, translatedReq, rawFrame, &param,
+			ctx, sdkTo, sdkFrom, model, origReq, translatedReq, framed(payload), &param,
 		)
 		for _, c := range chunks {
 			if !emitChunk(c) {
@@ -483,10 +550,11 @@ func (s *bridgeServer) handleStreamResponse(
 		}
 	}
 
-	// Some OpenAI-compatible streams close cleanly after finish_reason without emitting [DONE].
-	if !seenDone && sdkTo == translator.FormatOpenAI && ctx.Err() == nil {
+	// Gemini streams never send [DONE], and some OpenAI-compatible ones close after finish_reason
+	// without it; the translators finish their events on it.
+	if !seenDone && (sdkTo == translator.FormatOpenAI || sdkTo == translator.FormatGemini) && ctx.Err() == nil {
 		chunks := translator.TranslateStreamByFormatName(
-			ctx, sdkTo, sdkFrom, model, origReq, translatedReq, []byte("data: [DONE]"), &param,
+			ctx, sdkTo, sdkFrom, model, origReq, translatedReq, framed([]byte("[DONE]")), &param,
 		)
 		for _, c := range chunks {
 			if !emitChunk(c) {
@@ -504,7 +572,7 @@ func (s *bridgeServer) handleStreamResponse(
 	}
 }
 
-func (s *bridgeServer) handleCountTokens(w http.ResponseWriter, r *http.Request, lease *Lease, pathProtocol string) {
+func (s *bridgeServer) handleCountTokens(w http.ResponseWriter, r *http.Request, lease *Lease, pathProtocol, pathModel string) {
 	rawBody, err := readLimitedBody(r.Body, maxRequestBodyBytes)
 	if err != nil {
 		writeProtocolError(w, pathProtocol, http.StatusBadRequest, "invalid_request_error", "Failed to read request body")
@@ -516,16 +584,25 @@ func (s *bridgeServer) handleCountTokens(w http.ResponseWriter, r *http.Request,
 	}
 
 	sdkFrom, sdkTo, supported := resolveSDKFormats(pathProtocol, lease.UpstreamProtocol)
+	model, _ := extractModelAndStream(rawBody)
+	if pathProtocol == "gemini" {
+		model = pathModel
+	}
 
 	// Forward count_tokens when the upstream protocol offers an equivalent endpoint; fall back to
 	// a local estimate when the upstream does not support it (404 / 405 / 501 or Chat-only).
-	if countURL, ok := upstreamCountTokensURL(lease.UpstreamURL, lease.UpstreamProtocol); ok && supported {
+	if countURL, ok := upstreamCountTokensURL(lease.UpstreamURL, lease.UpstreamProtocol, model); ok && supported {
 		payload := rawBody
 		if sdkFrom != sdkTo {
-			model, _ := extractModelAndStream(rawBody)
 			translated := translator.TranslateRequestByFormatName(sdkFrom, sdkTo, model, rawBody, false)
 			if len(translated) > 0 && json.Valid(translated) {
 				payload = stripJSONField(translated, "stream")
+			}
+		}
+		if sdkTo == translator.FormatGemini {
+			// Gemini's countTokens takes the contents, not the generation settings.
+			for _, key := range []string{"tools", "toolConfig", "generationConfig", "safetySettings"} {
+				payload = stripJSONField(payload, key)
 			}
 		}
 		if client, err := s.transports.Client(s.store.EffectiveProxy(lease)); err == nil {
@@ -575,6 +652,12 @@ func formatTokenCountResponse(ctx context.Context, sdkUpstream, sdkAgent transla
 		})
 		return out
 	}
+	if agentProtocol == "gemini" {
+		out, _ := json.Marshal(map[string]any{
+			"totalTokens": count,
+		})
+		return out
+	}
 	out, _ := json.Marshal(map[string]any{
 		"input_tokens": count,
 	})
@@ -586,7 +669,7 @@ func extractTokenCount(body []byte) (int64, bool) {
 	if err := json.Unmarshal(body, &parsed); err != nil {
 		return 0, false
 	}
-	for _, key := range []string{"input_tokens", "total_tokens", "tokens"} {
+	for _, key := range []string{"input_tokens", "total_tokens", "totalTokens", "tokens"} {
 		if v, ok := parsed[key]; ok {
 			if f, ok := v.(float64); ok && f >= 0 {
 				return int64(f), true
@@ -630,7 +713,7 @@ func estimateInputTokens(rawJSON []byte) int64 {
 			}
 		}
 	}
-	for _, field := range []string{"system", "instructions", "messages", "input", "tools"} {
+	for _, field := range []string{"system", "instructions", "messages", "input", "tools", "systemInstruction", "contents"} {
 		if val, ok := payload[field]; ok {
 			walk(val)
 		}
@@ -824,7 +907,9 @@ func writeJSON(w http.ResponseWriter, status int, body []byte) {
 
 func writeProtocolError(w http.ResponseWriter, protocol string, status int, errType, message string) {
 	var body []byte
-	if protocol == "claude" {
+	if protocol == "gemini" {
+		body = geminiErrorBody(status, message)
+	} else if protocol == "claude" {
 		body, _ = json.Marshal(map[string]any{
 			"type": "error",
 			"error": map[string]any{
@@ -844,7 +929,46 @@ func writeProtocolError(w http.ResponseWriter, protocol string, status int, errT
 	writeJSON(w, status, body)
 }
 
+// geminiErrorBody is Google's error shape: {"error":{"code","message","status"}}.
+func geminiErrorBody(status int, message string) []byte {
+	body, _ := json.Marshal(map[string]any{
+		"error": map[string]any{
+			"code":    status,
+			"message": message,
+			"status":  geminiRPCStatus(status),
+		},
+	})
+	return body
+}
+
+func geminiRPCStatus(status int) string {
+	switch status {
+	case http.StatusBadRequest, http.StatusUnprocessableEntity:
+		return "INVALID_ARGUMENT"
+	case http.StatusUnauthorized:
+		return "UNAUTHENTICATED"
+	case http.StatusForbidden:
+		return "PERMISSION_DENIED"
+	case http.StatusNotFound:
+		return "NOT_FOUND"
+	case http.StatusMethodNotAllowed:
+		return "UNIMPLEMENTED"
+	case http.StatusTooManyRequests:
+		return "RESOURCE_EXHAUSTED"
+	case http.StatusServiceUnavailable:
+		return "UNAVAILABLE"
+	case http.StatusGatewayTimeout:
+		return "DEADLINE_EXCEEDED"
+	default:
+		return "INTERNAL"
+	}
+}
+
 func formatSSEErrorEvent(protocol, message string) []byte {
+	if protocol == "gemini" {
+		// Google's SDKs read an error in a stream as a bare JSON chunk, not as an SSE data line.
+		return append(geminiErrorBody(http.StatusBadGateway, message), '\n', '\n')
+	}
 	if protocol == "claude" {
 		payload, _ := json.Marshal(map[string]any{
 			"type": "error",

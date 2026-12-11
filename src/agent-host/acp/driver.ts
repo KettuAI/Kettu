@@ -4,6 +4,7 @@
 import { harnessOf } from '@shared/agents'
 import type { AgentId, ConfigOption } from '@shared/thread'
 import type { AgentTransport, DriverContext, HostedDriver, ProcessDriver } from '../driver'
+import type { Env } from '../find-command'
 import { FolderConnections } from '../folder-connections'
 import { DualAcpConnection } from './negotiate'
 import { restoreOmpConfig } from './omp-access'
@@ -46,24 +47,28 @@ export const ACP_FOLDERS_DRIVER: HostedDriver = {
   restoreConfig,
   connect: (context) => {
     const off = context.folderConfigOff ?? {}
+    const start = (env: Env, cwd?: string, signal?: AbortSignal) => {
+      const startedAt = Date.now()
+      const child = context.spawn({
+        command: context.spec.command,
+        args: context.spec.args,
+        ...(cwd ? { cwd } : {}),
+        env: { ...env, ...context.spec.env },
+        ...(signal ? { signal } : {}),
+      })
+      return connect(
+        { kind: 'stdio', stdin: child.stdin!, stdout: child.stdout! },
+        {
+          ...context,
+          env,
+          ...(child.pid !== undefined ? { process: { pid: child.pid, startedAt } } : {}),
+        },
+      )
+    }
     return new FolderConnections({
-      make: (held) => {
-        const env = held ? { ...context.env, ...off } : context.env
-        const startedAt = Date.now()
-        const child = context.spawn({
-          command: context.spec.command,
-          args: context.spec.args,
-          env: { ...env, ...context.spec.env },
-        })
-        return connect(
-          { kind: 'stdio', stdin: child.stdin!, stdout: child.stdout! },
-          {
-            ...context,
-            env,
-            ...(child.pid !== undefined ? { process: { pid: child.pid, startedAt } } : {}),
-          },
-        )
-      },
+      make: (held) => start(held ? { ...context.env, ...off } : context.env),
+      makeForProvider: (held, providerEnv, cwd, signal) =>
+        start({ ...context.env, ...(held ? off : {}), ...providerEnv }, cwd, signal),
     })
   },
 }

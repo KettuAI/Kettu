@@ -4321,7 +4321,8 @@
       "chat": "OpenAI Chat",
       "chatFull": "OpenAI Chat 接口",
       "responses": "OpenAI Responses",
-      "responsesFull": "OpenAI Responses 接口"
+      "responsesFull": "OpenAI Responses 接口",
+      "gemini": "Gemini"
     },
     "badges": {
       "localProxy": "本机反代",

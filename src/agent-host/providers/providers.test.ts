@@ -431,7 +431,9 @@ describe('ProviderLibrary security, persistence, local gateways, and sync', () =
   it('refreshes and caches signed remote preset manifests and reloads them on restart', async () => {
     const dir = await makeTempDir()
     const signer = makeSigningPair()
-    const signed = signer.signDocument(SAMPLE_MANIFEST)
+    // Newer than the bundled catalog, so the remote one takes over.
+    const sequence = loadBundledProviderManifest().sequence + 1
+    const signed = signer.signDocument({ ...SAMPLE_MANIFEST, sequence })
 
     const library = new ProviderLibrary({
       userDataPath: dir,
@@ -444,7 +446,7 @@ describe('ProviderLibrary security, persistence, local gateways, and sync', () =
 
     const refreshed = await library.presets({ refresh: true })
     expect(refreshed.source).toBe('cached')
-    expect(refreshed.sequence).toBe(2)
+    expect(refreshed.sequence).toBe(sequence)
     expect(refreshed.presets[0]?.models.some((m) => m.id === 'deepseek-v4')).toBe(true)
 
     const reloaded = new ProviderLibrary({
@@ -455,7 +457,7 @@ describe('ProviderLibrary security, persistence, local gateways, and sync', () =
     await reloaded.load()
     const offline = await reloaded.presets()
     expect(offline.source).toBe('cached')
-    expect(offline.sequence).toBe(2)
+    expect(offline.sequence).toBe(sequence)
   })
 })
 
@@ -626,5 +628,60 @@ describe('bundled 44-provider catalog, single-address detection, and protocol er
     expect(rPartial.res.errorKind).toBeNull()
     expect(rPartial.res.protocols?.chat?.status).toBe('ok')
     expect(rPartial.res.protocols?.anthropic?.status).not.toBe('ok')
+  })
+  it('tests a Gemini endpoint with x-goog-api-key and reads its models/<id> listing', async () => {
+    const dir = await makeTempDir()
+    const requests: Array<{ url: string; headers: Record<string, string> }> = []
+    const library = new ProviderLibrary({
+      userDataPath: dir,
+      saveSecretKey: async () => {},
+      fetch: async (input, init) => {
+        const url = String(input)
+        requests.push({ url, headers: (init?.headers ?? {}) as Record<string, string> })
+        if (url === 'https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000') {
+          return new Response(
+            JSON.stringify({
+              models: [
+                {
+                  name: 'models/gemini-3-pro-preview',
+                  displayName: 'Gemini 3 Pro Preview',
+                  inputTokenLimit: 1_048_576,
+                  outputTokenLimit: 65_536,
+                  supportedGenerationMethods: ['generateContent', 'countTokens'],
+                  thinking: true,
+                },
+                {
+                  name: 'models/gemini-embedding-001',
+                  supportedGenerationMethods: ['embedContent'],
+                },
+              ],
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          )
+        }
+        return new Response('not found', { status: 404 })
+      },
+    })
+    await library.load()
+
+    const result = await library.test({
+      endpoints: { gemini: 'https://generativelanguage.googleapis.com/v1beta' },
+      apiKey: 'google-api-key-secret',
+      authKind: 'bearer',
+    })
+    expect(result.outcome).toBe('ok')
+    expect(result.protocols?.gemini?.status).toBe('ok')
+    expect(result.models).toEqual([
+      {
+        id: 'gemini-3-pro-preview',
+        name: 'Gemini 3 Pro Preview',
+        contextWindow: 1_048_576,
+        maxOutputTokens: 65_536,
+        reasoning: true,
+      },
+    ])
+    expect(requests).toHaveLength(1)
+    expect(requests[0]!.headers['x-goog-api-key']).toBe('google-api-key-secret')
+    expect(requests[0]!.headers.Authorization).toBeUndefined()
   })
 })

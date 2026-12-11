@@ -4387,7 +4387,8 @@
       "chat": "OpenAI Chat",
       "chatFull": "OpenAI Chat endpoint",
       "responses": "OpenAI Responses",
-      "responsesFull": "OpenAI Responses endpoint"
+      "responsesFull": "OpenAI Responses endpoint",
+      "gemini": "Gemini"
     },
     "badges": {
       "localProxy": "Local proxy",
