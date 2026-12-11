@@ -46,9 +46,7 @@
   },
   "hostPicker": {
     "label": "设置对象",
-    "self": "本机 · {{name}}",
-    "selfUnnamed": "本机",
-    "offline": "离线"
+    "selfUnnamed": "本机"
   },
   "general": {
     "language": {
