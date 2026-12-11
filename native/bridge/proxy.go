@@ -1,0 +1,229 @@
+package main
+
+import (
+	"fmt"
+	"net"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+)
+
+const anthropicVersionHeaderValue = "2023-06-01"
+
+type transportPool struct {
+	mu         sync.RWMutex
+	direct     *http.Transport
+	byProxyURL map[string]*http.Transport
+}
+
+func newTransportPool() *transportPool {
+	return &transportPool{
+		direct:     buildTransport(nil),
+		byProxyURL: make(map[string]*http.Transport),
+	}
+}
+
+func buildTransport(proxyURL *url.URL) *http.Transport {
+	var proxyFunc func(*http.Request) (*url.URL, error)
+	if proxyURL != nil {
+		baseProxy := http.ProxyURL(proxyURL)
+		proxyFunc = func(req *http.Request) (*url.URL, error) {
+			if req != nil && req.URL != nil && isLoopbackHostname(req.URL.Hostname()) {
+				return nil, nil
+			}
+			return baseProxy(req)
+		}
+	}
+	return &http.Transport{
+		Proxy: proxyFunc,
+		DialContext: (&net.Dialer{
+			Timeout:   30 * time.Second,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          64,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   15 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+	}
+}
+
+func (p *transportPool) Client(proxyRaw string) (*http.Client, error) {
+	trimmed := strings.TrimSpace(proxyRaw)
+	if trimmed == "" {
+		return &http.Client{Transport: p.direct}, nil
+	}
+	p.mu.RLock()
+	tr, ok := p.byProxyURL[trimmed]
+	p.mu.RUnlock()
+	if ok {
+		return &http.Client{Transport: tr}, nil
+	}
+
+	parsed, err := url.Parse(trimmed)
+	if err != nil || parsed.Host == "" {
+		return nil, fmt.Errorf("invalid proxy URL")
+	}
+	switch strings.ToLower(parsed.Scheme) {
+	case "http", "https", "socks5", "socks5h":
+	default:
+		return nil, fmt.Errorf("unsupported proxy scheme %q", parsed.Scheme)
+	}
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if existing, exists := p.byProxyURL[trimmed]; exists {
+		return &http.Client{Transport: existing}, nil
+	}
+	tr = buildTransport(parsed)
+	p.byProxyURL[trimmed] = tr
+	return &http.Client{Transport: tr}, nil
+}
+
+func (p *transportPool) CloseIdleConnections() {
+	p.direct.CloseIdleConnections()
+	p.mu.RLock()
+	for _, tr := range p.byProxyURL {
+		tr.CloseIdleConnections()
+	}
+	p.mu.RUnlock()
+}
+
+func isLoopbackHostname(hostname string) bool {
+	host := strings.ToLower(strings.TrimSuffix(strings.Trim(strings.TrimSpace(hostname), "[]"), "."))
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+func upstreamInferenceURL(baseURL string, upstreamProtocol string) (string, error) {
+	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if base == "" {
+		return "", fmt.Errorf("missing upstream URL")
+	}
+	switch upstreamProtocol {
+	case "claude":
+		if strings.HasSuffix(base, "/v1/messages") || strings.HasSuffix(base, "/messages") {
+			return base, nil
+		}
+		if strings.HasSuffix(base, "/v1") {
+			return base + "/messages", nil
+		}
+		return base + "/v1/messages", nil
+	case "openai":
+		if strings.HasSuffix(base, "/chat/completions") {
+			return base, nil
+		}
+		return base + "/chat/completions", nil
+	case "openai-response":
+		if strings.HasSuffix(base, "/responses") {
+			return base, nil
+		}
+		return base + "/responses", nil
+	default:
+		return "", fmt.Errorf("unsupported upstream protocol %q", upstreamProtocol)
+	}
+}
+
+func upstreamCountTokensURL(baseURL string, upstreamProtocol string) (string, bool) {
+	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if base == "" {
+		return "", false
+	}
+	switch upstreamProtocol {
+	case "claude":
+		if strings.HasSuffix(base, "/count_tokens") {
+			return base, true
+		}
+		if strings.HasSuffix(base, "/v1/messages") || strings.HasSuffix(base, "/messages") {
+			return base + "/count_tokens", true
+		}
+		if strings.HasSuffix(base, "/v1") {
+			return base + "/messages/count_tokens", true
+		}
+		return base + "/v1/messages/count_tokens", true
+	case "openai-response":
+		if strings.HasSuffix(base, "/responses/input_tokens") {
+			return base, true
+		}
+		if strings.HasSuffix(base, "/responses") {
+			return base + "/input_tokens", true
+		}
+		return base + "/responses/input_tokens", true
+	default:
+		return "", false
+	}
+}
+
+func upstreamModelsURL(baseURL string, upstreamProtocol string) string {
+	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if strings.HasSuffix(base, "/models") {
+		return base
+	}
+	if upstreamProtocol == "claude" {
+		if strings.HasSuffix(base, "/v1") {
+			return base + "/models"
+		}
+		return base + "/v1/models"
+	}
+	if hasVersionSegment(base) {
+		return base + "/models"
+	}
+	return base + "/v1/models"
+}
+
+func hasVersionSegment(raw string) bool {
+	idx := strings.LastIndexByte(raw, '/')
+	if idx < 0 || idx+1 >= len(raw) {
+		return false
+	}
+	seg := raw[idx+1:]
+	if len(seg) < 2 || (seg[0] != 'v' && seg[0] != 'V') {
+		return false
+	}
+	for i := 1; i < len(seg); i++ {
+		if seg[i] < '0' || seg[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func isHopByHopHeader(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
+		"te", "trailer", "transfer-encoding", "upgrade", "host", "content-length":
+		return true
+	default:
+		return false
+	}
+}
+
+// applyUpstreamAuthAndHeaders applies custom headers and the exact configured authKind
+// (bearer / x-api-key / none), including for loopback upstreams.
+func applyUpstreamAuthAndHeaders(req *http.Request, lease *Lease) {
+	for k, v := range lease.Headers {
+		if isHopByHopHeader(k) {
+			continue
+		}
+		req.Header.Set(k, v)
+	}
+	if lease.UpstreamProtocol == "claude" && req.Header.Get("anthropic-version") == "" {
+		req.Header.Set("anthropic-version", anthropicVersionHeaderValue)
+	}
+	if lease.APIKey == "" {
+		return
+	}
+	switch lease.AuthKind {
+	case "bearer":
+		req.Header.Set("Authorization", "Bearer "+lease.APIKey)
+	case "x-api-key":
+		req.Header.Set("x-api-key", lease.APIKey)
+	case "none":
+		// Explicitly no auth header added.
+	}
+}

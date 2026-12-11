@@ -369,6 +369,8 @@ import {
   type ToolEntry,
   type UserContent,
 } from '@shared/thread'
+import { ProtocolConversionError, type ProtocolBridgeSupervisor } from './bridge'
+import type { SessionBridgeLease, SessionProviderLaunchSpec } from './providers/adapters'
 import type { AgentProviderManager } from './providers/manager'
 import { WORKFLOW_CARD_TOOLS, workflowToolOfCall, type WorkflowCardTool } from '@shared/mcp-call'
 import {
@@ -1189,8 +1191,10 @@ export interface SessionManagerDeps {
   diagnostics: Diagnostics
   git(): GitServiceApi | null
   events: SessionEvents
-  /** 智能体侧纯静态模型服务商管理器（装配直连参数，无网关租约）。 */
+  /** Agent-scoped model provider manager (direct upstream or local protocol conversion). */
   agentProviders?: AgentProviderManager
+  /** On-demand local protocol conversion sidecar supervisor. */
+  protocolBridge?: ProtocolBridgeSupervisor
   /** Each agent's options for New session, kept from its new sessions and the user's choices. */
   options?: AgentOptionsStore
   /** Where each turn's usage is recorded; without it nothing is. */
@@ -1592,6 +1596,10 @@ interface Live {
   /** The current error was in front of the user, so the row no longer marks it. */
   errorSeen: boolean
   connection: AgentConnection | null
+  /** Active per-process token lease held against the local protocol bridge, when converted. */
+  bridgeLease: SessionBridgeLease | null
+  /** Last bridge lease token attached to this session, kept for post-exit conversion error lookup. */
+  lastBridgeToken: string | null
   target: SessionTarget
   opening: Promise<void> | null
   /** `session/resume` for a session brought back from its stored thread, shared by its callers. */
@@ -9361,14 +9369,17 @@ export class SessionManager {
     )
     const copyId = randomUUID()
     const own = await this.forkWorktree(source.record, 'new')
+    let forkAttach: SessionOptions | undefined
     let setup
     try {
+      forkAttach = await this.forkAttachOptions(copyId, source, runtime)
       setup = await runtime.connection.forkSession(
         source.record.acpSessionId,
         own?.path ?? workDir(source.record),
-        await this.forkAttachOptions(copyId, source, runtime),
+        forkAttach,
       )
     } catch (error) {
+      forkAttach?.providerLaunch?.bridgeLease?.release()
       this.deps.mcp?.detached(copyId)
       if (own) void this.discardWorktree(source.record.projectPath, own)
       throw error
@@ -9410,6 +9421,7 @@ export class SessionManager {
     else record.customTitle = sourceTitle
     this.stampConfig(record)
     const live = this.makeLive(record, false, 'starting')
+    this.adoptBridgeLease(live, forkAttach?.providerLaunch)
     live.unread = false
     live.used = true
     live.blobs = new Map(blobs.map((blob) => [blob.hash, blob]))
@@ -12109,6 +12121,8 @@ export class SessionManager {
       unread: this.persistedUnread(record),
       errorSeen: false,
       connection: null,
+      bridgeLease: null,
+      lastBridgeToken: null,
       target,
       opening: null,
       attaching: null,
@@ -13310,6 +13324,7 @@ export class SessionManager {
     if (live.turn?.fallback) clearTimeout(live.turn.fallback)
     if (live.turn) this.disarmSilentStall(live.turn)
     live.connection?.unregister(live.record.acpSessionId, live.target, options)
+    this.releaseLiveBridgeLease(live)
     this.deps.mcp?.detached(live.id)
     this.seqs.set(live.id, live.seq)
     this.live.delete(live.id)
@@ -15479,7 +15494,7 @@ export class SessionManager {
     void this.removeLeftovers(runtime)
     if (gone()) throw removedWhileStarting()
     let setup
-    let attach: SessionOptions
+    let attach: SessionOptions | undefined
     let cwd: string
     try {
       cwd = await this.cwdOf(live)
@@ -15503,6 +15518,7 @@ export class SessionManager {
       if (gone()) throw removedWhileStarting()
       setup = await runtime.connection.newSession(cwd, attach)
     } catch (error) {
+      attach?.providerLaunch?.bridgeLease?.release()
       if (gone()) throw removedWhileStarting()
       const mapped = agentError(error)
       // 第三方模型服务商会话鉴权失败仅影响本会话，严禁调用 agents.authRequired 锁死全局官方登录态。
@@ -15520,10 +15536,12 @@ export class SessionManager {
       cwd,
     })
     if (gone()) {
+      attach.providerLaunch?.bridgeLease?.release()
       await this.removeUnlisted(live.id, runtime, setup.sessionId)
       this.deps.prepared?.remove(agentId, setup.sessionId)
       throw removedWhileStarting()
     }
+    this.adoptBridgeLease(live, attach.providerLaunch)
     if (
       live.prepared &&
       harnessOf(agentId) === 'antigravity' &&
@@ -16008,12 +16026,13 @@ export class SessionManager {
     }
     if (gone()) throw removedWhileStarting()
     let setup
-    let attach: SessionOptions
+    let attach: SessionOptions | undefined
     try {
       attach = await this.attachOptions(live.id, live.record, runtime)
       if (this.startsInFullAccess(live, live.startValues)) attach = { ...attach, fullAccess: true }
       setup = await runtime.connection.newSession(await this.cwdOf(live), attach)
     } catch (error) {
+      attach?.providerLaunch?.bridgeLease?.release()
       // Its failure, such as the agent's exit, no longer belongs to a session that went meanwhile.
       if (gone()) throw removedWhileStarting()
       const failed = this.failStart(live, error, { action: 'create' })
@@ -16023,11 +16042,13 @@ export class SessionManager {
     }
     if (live.startedMode) this.holdStartedMode(live, setup.config)
     if (gone()) {
+      attach.providerLaunch?.bridgeLease?.release()
       // It never reached the index, so the agent's new session goes the way a hidden one does.
       await this.removeUnlisted(live.id, runtime, setup.sessionId)
       throw removedWhileStarting()
     }
     if (this.stopped) {
+      attach.providerLaunch?.bridgeLease?.release()
       // The quit ran while `session/new` was pending: the message waits in its queue and the
       // session goes into the index and the thread store as the quit closes them.
       live.record.acpSessionId = setup.sessionId
@@ -16045,6 +16066,7 @@ export class SessionManager {
     live.record.acpSessionId = setup.sessionId
     this.noteSystemPrompt(live.record, attach, setup.sessionId, runtime)
     this.stampConfig(live.record)
+    this.adoptBridgeLease(live, attach.providerLaunch)
     this.attach(live, runtime.connection)
     this.attachedOn(live, setup.harnessVersion, false)
     live.failure = null
@@ -17020,9 +17042,10 @@ export class SessionManager {
     temp.unread = false
     this.attach(temp, connection)
     let loaded = false
+    let attach: SessionOptions | undefined
     try {
       const projectPath = await this.cwdOf(temp)
-      const attach = await this.attachOptions(temp.id, record, runtime)
+      attach = await this.attachOptions(temp.id, record, runtime)
       await connection.loadStandaloneSubagent(record.acpSessionId, projectPath, attach)
       loaded = true
       temp.replaying = false
@@ -17040,6 +17063,7 @@ export class SessionManager {
       )
       return null
     } finally {
+      attach?.providerLaunch?.bridgeLease?.release()
       temp.replaying = false
       connection.unregister(record.acpSessionId, temp.target)
       if (loaded && runtime.init.capabilities.closeSession && !connection.isClosed) {
@@ -17225,7 +17249,9 @@ export class SessionManager {
         )
         this.save(live)
       }
+      this.adoptBridgeLease(live, attach.providerLaunch)
     } catch (error) {
+      attach.providerLaunch?.bridgeLease?.release()
       const checked = this.otherConfig(live, error)
       if (
         canRenewEmpty &&
@@ -17233,16 +17259,19 @@ export class SessionManager {
         unknownSession(error) &&
         checked === error
       ) {
+        let freshAttach: SessionOptions | undefined
         try {
           connection.unregister(acpSessionId, live.target)
           live.partial = false
-          const freshAttach = await this.freshAttachForRenew(live, runtime, attach)
+          freshAttach = await this.freshAttachForRenew(live, runtime, attach)
           const renewedSetup = await this.renew(live, connection, freshAttach, runtime)
           config = renewedSetup.config
           modelLevels = renewedSetup.modelLevels
+          this.adoptBridgeLease(live, freshAttach.providerLaunch)
           this.attach(live, connection)
           renewed = true
         } catch (renewError) {
+          freshAttach?.providerLaunch?.bridgeLease?.release()
           throw this.failStart(live, renewError, { action: 'create' })
         }
       } else {
@@ -17721,6 +17750,7 @@ export class SessionManager {
       // A session takes its connection only once it has attached, so its turn was never sent.
       const attaching = live.connection === null
       live.connection = null
+      this.releaseLiveBridgeLease(live)
       // Its background work and ephemeral extension UI ended with its process.
       this.endBackground(live)
       this.clearExtensionUi(live)
@@ -18406,8 +18436,10 @@ export class SessionManager {
         !runtime.connection.isClosed &&
         typeof runtime.connection.newSession === 'function'
       ) {
+        let attach: SessionOptions | undefined
+        let adopted = false
         try {
-          let attach = await this.attachOptions(live.id, live.record, runtime, {
+          attach = await this.attachOptions(live.id, live.record, runtime, {
             freshPrefix: true,
           })
           const savedMode = this.savedModeOf(live, live.thread.session.config)
@@ -18419,6 +18451,7 @@ export class SessionManager {
           }
           const setup = await runtime.connection.newSession(cwd, attach)
           if (gone()) {
+            attach.providerLaunch?.bridgeLease?.release()
             await this.removeUnlisted(live.id, runtime, setup.sessionId)
             return
           }
@@ -18433,6 +18466,7 @@ export class SessionManager {
                   : (option.choices?.length ?? 0) > 0)),
           )
           if (!setupHasModel && setup.config.length === 0) {
+            attach.providerLaunch?.bridgeLease?.release()
             await this.removeUnlisted(live.id, runtime, setup.sessionId)
             return
           }
@@ -18444,6 +18478,8 @@ export class SessionManager {
           live.record.acpSessionId = setup.sessionId
           this.noteSystemPrompt(live.record, attach, setup.sessionId, runtime)
           this.stampConfig(live.record)
+          this.adoptBridgeLease(live, attach.providerLaunch)
+          adopted = true
           this.attach(live, runtime.connection)
           this.attachedOn(live, setup.harnessVersion, false)
           live.sessionDirty = true
@@ -18476,6 +18512,7 @@ export class SessionManager {
           if (!gone()) this.persist(live)
           return
         } catch (error) {
+          if (!adopted) attach?.providerLaunch?.bridgeLease?.release()
           this.deps.diagnostics.log(
             'warn',
             `Session ${live.id} (${agentId}): could not rebuild missing start options on retry: ${agentError(error).message}`,
@@ -19499,9 +19536,15 @@ export class SessionManager {
       // An agent taking the session over that never had it, or a carried fork awaiting its first turn.
       let attach = await this.attachOptions(live.id, record, runtime, { freshPrefix: true })
       if (resumeFullAccess) attach = { ...attach, fullAccess: true }
-      const renewedSetup = await this.renew(live, connection, attach, runtime, resolvedCwd)
-      config = renewedSetup.config
-      modelLevels = renewedSetup.modelLevels
+      try {
+        const renewedSetup = await this.renew(live, connection, attach, runtime, resolvedCwd)
+        this.adoptBridgeLease(live, attach.providerLaunch)
+        config = renewedSetup.config
+        modelLevels = renewedSetup.modelLevels
+      } catch (error) {
+        attach.providerLaunch?.bridgeLease?.release()
+        throw error
+      }
       this.deps.options?.started(
         record.agentId,
         config,
@@ -19521,6 +19564,7 @@ export class SessionManager {
           resolvedCwd ?? (await this.cwdOf(live)),
           attach,
         )
+        this.adoptBridgeLease(live, attach.providerLaunch)
         config = setup.config
         modelLevels = setup.modelLevels
         version = setup.harnessVersion
@@ -19535,13 +19579,26 @@ export class SessionManager {
           this.save(live)
         }
       } catch (error) {
+        attach.providerLaunch?.bridgeLease?.release()
         if (carry) {
           // The session it had is gone, so it starts over with the whole conversation.
           carry.fromTurn = 1
           const freshAttach = await this.freshAttachForRenew(live, runtime, attach)
-          const renewedSetup = await this.renew(live, connection, freshAttach, runtime, resolvedCwd)
-          config = renewedSetup.config
-          modelLevels = renewedSetup.modelLevels
+          try {
+            const renewedSetup = await this.renew(
+              live,
+              connection,
+              freshAttach,
+              runtime,
+              resolvedCwd,
+            )
+            this.adoptBridgeLease(live, freshAttach.providerLaunch)
+            config = renewedSetup.config
+            modelLevels = renewedSetup.modelLevels
+          } catch (renewErr) {
+            freshAttach.providerLaunch?.bridgeLease?.release()
+            throw renewErr
+          }
           if (takeover) {
             this.deps.options?.started(
               record.agentId,
@@ -19559,9 +19616,21 @@ export class SessionManager {
           const unanswered = this.neverAnswered(live, error)
           if (!unanswered && options?.recoverMissingHistory === false) throw error
           const freshAttach = await this.freshAttachForRenew(live, runtime, attach)
-          const renewedSetup = await this.renew(live, connection, freshAttach, runtime, resolvedCwd)
-          config = renewedSetup.config
-          modelLevels = renewedSetup.modelLevels
+          try {
+            const renewedSetup = await this.renew(
+              live,
+              connection,
+              freshAttach,
+              runtime,
+              resolvedCwd,
+            )
+            this.adoptBridgeLease(live, freshAttach.providerLaunch)
+            config = renewedSetup.config
+            modelLevels = renewedSetup.modelLevels
+          } catch (renewErr) {
+            freshAttach.providerLaunch?.bridgeLease?.release()
+            throw renewErr
+          }
           if (!unanswered) {
             // The agent no longer has this session's transcript in the same config folder (for
             // example, a turn hung and was stopped before Claude Code flushed its history). Renew
@@ -19584,6 +19653,7 @@ export class SessionManager {
       if (afterCleanIdleRelease) attach = { ...attach, afterCleanIdleRelease: true }
       try {
         const loaded = await this.loadQuietly(live, connection, attach)
+        this.adoptBridgeLease(live, attach.providerLaunch)
         config = loaded.config
         modelLevels = loaded.modelLevels
         resumed = !takeover
@@ -19597,6 +19667,7 @@ export class SessionManager {
           this.save(live)
         }
       } catch (error) {
+        attach.providerLaunch?.bridgeLease?.release()
         throw this.otherConfig(live, error)
       }
     } else {
@@ -20198,14 +20269,17 @@ export class SessionManager {
     if (running && !connection.readContext) throw busyError(status)
     let breakdown: ContextBreakdown | null
     if (connection.readContext) {
+      let options: SessionOptions | undefined
       try {
         // A query opened to read gets what an attach hands the agent, so that what Kettu adds,
         // its MCP servers above all, counts as the next turn sends it.
-        const options = await this.attachOptions(sessionId, record, runtime)
+        options = await this.attachOptions(sessionId, record, runtime)
         breakdown = await connection.readContext(record.acpSessionId, workDir(record), options)
       } catch (error) {
         throw agentError(error)
       } finally {
+        // Release only the ephemeral readContext lease; never disturb the live session's token.
+        options?.providerLaunch?.bridgeLease?.release()
         if (!this.live.has(sessionId)) this.deps.mcp?.detached(sessionId)
       }
     } else {
@@ -20606,43 +20680,31 @@ export class SessionManager {
     if (changed) this.update(live, { config: next })
   }
 
-  /** 校验运行中服务商切换是否跨越官方订阅或协议边界（需要交接新建原生会话的场景）。 */
+  /** Checks whether switching providers while a turn is running requires a full session handoff. */
   private isProviderHandoffWhileRunning(
     live: Live,
     prev: SessionProviderView | null,
     next: SessionProviderView | null,
-    sameProtocol: boolean,
   ): boolean {
-    const prevPid = prev?.providerId ?? null
-    const nextPid = next?.providerId ?? null
-    if (prevPid === nextPid) return false
-    if (!sameProtocol) return true
     const harnessId = harnessOf(live.record.agentId)
-    if (prev === null || next === null) {
-      return harnessId === 'claude-code' || harnessId === 'codex'
-    }
-    if (prev.protocol && next.protocol) {
-      const currentTarget: SessionProviderTarget = {
-        kind: 'provider',
-        providerId: prev.providerId,
-        protocol: prev.protocol,
-        model: prev.model,
-      }
-      const nextTarget: SessionProviderTarget = {
-        kind: 'provider',
-        providerId: next.providerId,
-        protocol: next.protocol,
-        model: next.model,
-      }
-      const mode = classifyProviderSwitch({
+    const fallbackProtocol = harnessId === 'codex' ? 'responses' : 'anthropic'
+    const toTarget = (view: SessionProviderView | null): SessionProviderTarget =>
+      view
+        ? {
+            kind: 'provider',
+            providerId: view.providerId,
+            protocol: view.protocol ?? fallbackProtocol,
+            model: view.model,
+          }
+        : { kind: 'official' }
+    return (
+      classifyProviderSwitch({
         harnessId,
+        current: toTarget(prev),
+        next: toTarget(next),
         hasTurns: true,
-        current: currentTarget,
-        next: nextTarget,
-      })
-      return mode.kind === 'handoff'
-    }
-    return false
+      }).kind === 'handoff'
+    )
   }
 
   /**
@@ -20714,8 +20776,26 @@ export class SessionManager {
       }
     }
 
-    if (!hasTurns || sameProtocol) {
-      // 断开当前进程但保留 acpSessionId，下一轮连接时自动注入新的静态上游配置。
+    const harnessId = harnessOf(live.record.agentId)
+    const fallbackProtocol = harnessId === 'codex' ? 'responses' : 'anthropic'
+    const toTarget = (view: SessionProviderView | null): SessionProviderTarget =>
+      view
+        ? {
+            kind: 'provider',
+            providerId: view.providerId,
+            protocol: view.protocol ?? fallbackProtocol,
+            model: view.model,
+          }
+        : { kind: 'official' }
+    const decision = classifyProviderSwitch({
+      harnessId,
+      current: toTarget(prev),
+      next: toTarget(provider),
+      hasTurns,
+    })
+    if (!hasTurns || sameProtocol || decision.kind !== 'handoff') {
+      // Disconnect the current agent process while keeping acpSessionId so the next turn respawns
+      // and resumes with the newly selected provider/protocol configuration.
       await this.letGo(live)
       live.failure = null
       if (live.thread.session.status !== 'closed' || live.thread.session.error !== null) {
@@ -20772,7 +20852,7 @@ export class SessionManager {
           pending: false,
         }
       }
-      if (this.isProviderHandoffWhileRunning(live, prev, provider, sameProtocol)) {
+      if (this.isProviderHandoffWhileRunning(live, prev, provider)) {
         throw new HostError('busy', t('session.providerHandoffWhileRunning'))
       }
       const nextPending: PendingSessionProvider = {
@@ -20798,7 +20878,7 @@ export class SessionManager {
     const canRecoverWithProvider =
       (status === 'failed' || status === 'auth_required') &&
       providerChanged &&
-      (!hasTurns || sameProtocol)
+      (!hasTurns || sameProtocol || !this.isProviderHandoffWhileRunning(live, prev, provider))
     if (!canSend(status) && !canRecoverWithProvider) throw busyError(status)
     live.pendingProviderSwitch = null
     return this.applyProviderSwitch(live, provider, sameProtocol)
@@ -21127,6 +21207,54 @@ export class SessionManager {
     this.deps.diagnostics.event(agentId, 'session taken over', `${live.id} from ${from}`)
   }
 
+  /** Binds a per-process bridge token lease to a live session, releasing any prior lease first. */
+  private adoptBridgeLease(live: Live, launch?: SessionProviderLaunchSpec): void {
+    const nextLease = launch?.bridgeLease ?? null
+    if (live.bridgeLease && live.bridgeLease.token !== nextLease?.token) {
+      live.bridgeLease.release()
+    }
+    live.bridgeLease = nextLease
+    live.lastBridgeToken = nextLease?.token ?? null
+  }
+
+  /** Releases the live session's active bridge token lease while keeping lastBridgeToken for error lookup. */
+  private releaseLiveBridgeLease(live: Live): void {
+    if (!live.bridgeLease) return
+    live.bridgeLease.release()
+    live.bridgeLease = null
+  }
+
+  /** Resolves a protocol conversion failure from either a thrown error or a recorded sidecar event. */
+  private resolveConversionFailure(
+    live: Live,
+    error: unknown,
+  ): { statusCode: number | null; detail: string } | null {
+    if (error instanceof ProtocolConversionError) {
+      return { statusCode: error.statusCode, detail: error.message }
+    }
+    if (live.lastBridgeToken) {
+      const recorded = this.deps.protocolBridge?.consumeConversionError(live.lastBridgeToken)
+      if (recorded) {
+        return { statusCode: recorded.statusCode, detail: recorded.detail }
+      }
+    }
+    return null
+  }
+
+  private formatConversionFailureDescription(failure: {
+    statusCode: number | null
+    detail: string
+  }): string {
+    const detail = failure.detail.trim()
+    if (failure.statusCode !== null) {
+      return t('notice.protocolConversionDetailWithStatus', {
+        status: failure.statusCode,
+        detail: detail || t('notice.protocolConversionFallback'),
+      })
+    }
+    return detail || t('notice.protocolConversionFallback')
+  }
+
   /** Closes the agent's own session of a live session that stays, as a release would. */
   private async letGo(live: Live): Promise<void> {
     const { connection } = live
@@ -21139,19 +21267,26 @@ export class SessionManager {
     this.clearPendingConfig(live)
     live.agentTurn = false
     live.agyCompletedSubagentIds.clear()
-    if (!connection) return
+    if (!connection) {
+      this.releaseLiveBridgeLease(live)
+      return
+    }
     connection.unregister(acpSessionId, live.target)
     live.connection = null
     this.syncIdleRelease()
     this.deps.mcp?.detached(live.id)
     const runtime = this.deps.agents.runtime(agentId)
-    if (acpSessionId && runtime?.init.capabilities.closeSession && !connection.isClosed) {
-      await connection.closeSession(acpSessionId).catch((error: unknown) => {
-        this.deps.diagnostics.log(
-          'warn',
-          `session/close failed for ${live.id}: ${(error as Error).message}`,
-        )
-      })
+    try {
+      if (acpSessionId && runtime?.init.capabilities.closeSession && !connection.isClosed) {
+        await connection.closeSession(acpSessionId).catch((error: unknown) => {
+          this.deps.diagnostics.log(
+            'warn',
+            `session/close failed for ${live.id}: ${(error as Error).message}`,
+          )
+        })
+      }
+    } finally {
+      this.releaseLiveBridgeLease(live)
     }
   }
 
@@ -23181,6 +23316,7 @@ export class SessionManager {
         }
       }
     } catch (error) {
+      forkAttach.providerLaunch?.bridgeLease?.release()
       this.deps.mcp?.detached(forkId)
       if (own) void this.discardWorktree(source.record.projectPath, own)
       if (isAgy && cut?.point && isAgyForkInvalidPointError(error)) {
@@ -23248,6 +23384,7 @@ export class SessionManager {
     }
     this.stampConfig(record)
     const live = this.makeLive(record, false, 'starting')
+    this.adoptBridgeLease(live, forkAttach.providerLaunch)
     live.unread = false
     live.used = true
     live.blobs = new Map(blobs.map((blob) => [blob.hash, blob]))
@@ -26229,16 +26366,20 @@ export class SessionManager {
       // The user had stopped it before the agent exited, so it ends stopped, as on the exit event,
       // and a prompt Send now chose waits first in the paused queue.
       live.connection = null
+      this.releaseLiveBridgeLease(live)
       this.syncIdleRelease()
       live.sendNext = false
       live.sendNextInterSession = false
       this.endTurn(live, turn, 'cancelled', null)
       return
     }
+    const conversionFailure = this.resolveConversionFailure(live, error)
     // 使用第三方模型服务商的单会话鉴权失败绝不升级为智能体全局登录锁定，仅在当前会话报错可重试。
-    const authRequired = mapped.code === 'auth_required' && !live.record.provider
+    const authRequired =
+      !conversionFailure && mapped.code === 'auth_required' && !live.record.provider
     const autoCompact = turn.autoCompact
     const contextOverflow =
+      !conversionFailure &&
       !authRequired &&
       !closed &&
       !isOutOfCredit(mapped) &&
@@ -26299,12 +26440,18 @@ export class SessionManager {
     const cutNotice = closed
       ? stoppedNotice(agentName, this.exitDetailOf(live.record.agentId, null, rawError))
       : null
-    const failureText = cutNotice
-      ? cutNotice.description
-        ? `${cutNotice.title}: ${cutNotice.description}`
-        : cutNotice.title
-      : mapped.message
+    const conversionDescription = conversionFailure
+      ? this.formatConversionFailureDescription(conversionFailure)
+      : null
+    const failureText = conversionDescription
+      ? `${t('notice.protocolConversionFailed')}: ${conversionDescription}`
+      : cutNotice
+        ? cutNotice.description
+          ? `${cutNotice.title}: ${cutNotice.description}`
+          : cutNotice.title
+        : mapped.message
     const allowLimit =
+      !conversionFailure &&
       !authRequired &&
       !contextOverflow &&
       !(error instanceof BotReportStallError) &&
@@ -26331,6 +26478,7 @@ export class SessionManager {
       live.record.lastTurn = nextLastTurn
       if (closed) {
         live.connection = null
+        this.releaseLiveBridgeLease(live)
         this.syncIdleRelease()
       }
       this.update(live, {
@@ -26352,7 +26500,11 @@ export class SessionManager {
       return
     }
     const givenBack =
-      !authRequired && !isOutOfCredit(mapped) && !turn.cancelRequested && hadNoAgentOutput
+      !conversionFailure &&
+      !authRequired &&
+      !isOutOfCredit(mapped) &&
+      !turn.cancelRequested &&
+      hadNoAgentOutput
     if (givenBack) turn.attachments = []
     this.finishTurn(live, turn, null)
     live.record.lastTurn = nextLastTurn
@@ -26384,40 +26536,46 @@ export class SessionManager {
     if (authRequired) live.signInNotices.push(noticeId)
     live.cutNoticeId = closed ? noticeId : null
     if (contextOverflow) live.contextOverflowNoticeShown = true
-    const noticeDetails = authRequired
+    const noticeDetails = conversionFailure
       ? {
-          title: t('notice.signInNeeded', {
-            agent: agentName,
-          }),
-          description: mapped.message,
+          title: t('notice.protocolConversionFailed'),
+          description: conversionDescription ?? conversionFailure.detail,
+          cause: 'protocol_conversion_failed' as const,
         }
-      : cutNotice
-        ? cutNotice
-        : isOutOfCredit(mapped)
-          ? outOfCreditNotice(agentName, live.thread.session.config, mapped.message)
-          : contextOverflow
-            ? contextOverflowNotice(agentName, {
-                compactSupported: this.agentSupportsCompact(live),
-                compactFailed:
-                  options.compactFailed === true ||
-                  autoCompact !== undefined ||
-                  isCompactCommand(turn.content) ||
-                  live.contextOverflowCompactTried,
-                detail: mapped.message,
-                retryable: !turn.byAgent && !autoCompact && !options.forceContextOverflow,
-              })
-            : error instanceof BotReportStallError
-              ? {
-                  title: error.noticeTitle,
-                  description: error.noticeDescription,
-                  ...(turn.byAgent ? {} : { cause: 'turn_failed' as const }),
-                }
-              : {
-                  title: t('notice.turnFailed'),
-                  description: mapped.message,
-                  // A turn of a message has Retry, which sends it again; the agent's own has none.
-                  ...(turn.byAgent ? {} : { cause: 'turn_failed' as const }),
-                }
+      : authRequired
+        ? {
+            title: t('notice.signInNeeded', {
+              agent: agentName,
+            }),
+            description: mapped.message,
+          }
+        : cutNotice
+          ? cutNotice
+          : isOutOfCredit(mapped)
+            ? outOfCreditNotice(agentName, live.thread.session.config, mapped.message)
+            : contextOverflow
+              ? contextOverflowNotice(agentName, {
+                  compactSupported: this.agentSupportsCompact(live),
+                  compactFailed:
+                    options.compactFailed === true ||
+                    autoCompact !== undefined ||
+                    isCompactCommand(turn.content) ||
+                    live.contextOverflowCompactTried,
+                  detail: mapped.message,
+                  retryable: !turn.byAgent && !autoCompact && !options.forceContextOverflow,
+                })
+              : error instanceof BotReportStallError
+                ? {
+                    title: error.noticeTitle,
+                    description: error.noticeDescription,
+                    ...(turn.byAgent ? {} : { cause: 'turn_failed' as const }),
+                  }
+                : {
+                    title: t('notice.turnFailed'),
+                    description: mapped.message,
+                    // A turn of a message has Retry, which sends it again; the agent's own has none.
+                    ...(turn.byAgent ? {} : { cause: 'turn_failed' as const }),
+                  }
     if (reusedLimitNotice) {
       // 仅当标题或描述文本发生变化时原地更新，且保留原卡片原有的 cause（如 turn_failed）。
       const nextDescription = noticeDetails.description ?? ''
@@ -26482,6 +26640,7 @@ export class SessionManager {
     } else if (closed) {
       // The agent's exit, which follows, closes the session; a send before it attaches anew.
       live.connection = null
+      this.releaseLiveBridgeLease(live)
       this.syncIdleRelease()
       this.update(live, {
         status: 'ready',
@@ -26577,6 +26736,59 @@ export class SessionManager {
 
   /** The session could not attach for the turn: it fails as a start does, and Retry sends again. */
   private failConnect(live: Live, turn: Turn, error: unknown): void {
+    const conversionFailure = this.resolveConversionFailure(live, error)
+    if (conversionFailure) {
+      // Sidecar startup failure ends this turn with the dedicated protocol conversion notice
+      // without disturbing directly connected sessions or locking agent sign-in.
+      const now = this.now()
+      const description = this.formatConversionFailureDescription(conversionFailure)
+      const title = t('notice.protocolConversionFailed')
+      this.finishTurn(live, turn, null)
+      live.failure = null
+      live.record.lastTurn = this.failedTurn(live, `${title}: ${description}`, now, {
+        allowLimit: false,
+      })
+      this.emit(live, [
+        {
+          op: 'entry.add',
+          entry: {
+            kind: 'notice',
+            id: this.nextId(live),
+            severity: 'error',
+            title,
+            description,
+            cause: 'protocol_conversion_failed',
+            after: agentEntryBefore(live.thread),
+          },
+        },
+      ])
+      this.update(live, {
+        status: 'ready',
+        turnStartedAt: null,
+        turnStartUsed: null,
+        updatedAt: now,
+        error: { message: description },
+      })
+      this.logCancelCompleted(live, turn, 'failed')
+      this.pauseQueue(live)
+      this.applyPendingSwitchAfterTurn(live)
+      this.persist(live)
+      this.touch(live.id)
+      this.checkpoint(live)
+      const runError = { message: title, detail: description }
+      const routineTurn =
+        this.reportRun(live, {
+          stopReason: null,
+          error: runError,
+          usage: null,
+          turn,
+        }) || this.reportStep(live, turn, false, `${title}: ${description}`)
+      this.resolveAutoFixTurn(live.id, { ok: false, error: `${title}: ${description}` })
+      if (!routineTurn) {
+        this.deps.events.attention(live.id, 'error', this.titleOf(live), description)
+      }
+      return
+    }
     this.finishTurn(live, turn, null)
     this.update(live, { turnStartedAt: null, turnStartUsed: null })
     this.pauseQueue(live)
@@ -27199,6 +27411,7 @@ export class SessionManager {
     live.switchingBranch = true
     let resetStarted = false
     let keptOrigins: StoredOrigin[] = []
+    let attach: SessionOptions | undefined
     try {
       const runtime = await this.deps.agents.ensureReady(live.record.agentId)
       const { connection } = runtime
@@ -27206,7 +27419,7 @@ export class SessionManager {
         throw new HostError('restricted', t('branch.unsupported', { agent }))
       }
       const cwd = await this.cwdOf(live)
-      const attach = await this.attachOptions(live.id, live.record, runtime)
+      attach = await this.attachOptions(live.id, live.record, runtime)
       keptOrigins = await this.keptOrigins(live.id)
       if (live.connection !== connection) this.attach(live, connection)
       const { setup, branches } = await connection.switchBranch(
@@ -27225,6 +27438,7 @@ export class SessionManager {
           this.prepareReplay(live, connection)
         },
       )
+      this.adoptBridgeLease(live, attach.providerLaunch)
       this.finishReplay(live, true, keptOrigins)
       this.opened(live, setup.config)
       live.record.branchLeafId = branches.activeLeafId
@@ -27253,6 +27467,7 @@ export class SessionManager {
       this.deps.diagnostics.event(live.record.agentId, 'session branch switched', live.id)
       return branches
     } catch (error) {
+      attach?.providerLaunch?.bridgeLease?.release()
       if (resetStarted) this.finishReplay(live, false, keptOrigins)
       if (error instanceof HostError) throw error
       const mapped = agentError(error)
@@ -28643,12 +28858,17 @@ export class SessionManager {
     // session's and reads its cache.
     const attach =
       route === 'codex' ? await this.attachOptions(live.id, live.record, runtime) : undefined
-    return connection.sideQuestion(
-      live.record.acpSessionId,
-      { ...ask, ...(attach ? { options: attach } : {}) },
-      events,
-      signal,
-    )
+    try {
+      return await connection.sideQuestion(
+        live.record.acpSessionId,
+        { ...ask, ...(attach ? { options: attach } : {}) },
+        events,
+        signal,
+      )
+    } finally {
+      // Release only the ephemeral side-question lease; never disturb the main session's token.
+      attach?.providerLaunch?.bridgeLease?.release()
+    }
   }
 
   /** Answers in a fork of the session that the agent makes and Kettu removes after. */
@@ -30546,6 +30766,7 @@ export class SessionManager {
                 // 避免后续配置修改或发送消息继续命中失联路由而持续报 Unknown session。
                 connection.unregister(live.record.acpSessionId, live.target)
                 live.connection = null
+                this.releaseLiveBridgeLease(live)
                 this.syncIdleRelease()
                 if (live.thread.session.status === 'ready') {
                   this.update(live, { status: 'closed' })
@@ -30716,17 +30937,22 @@ export class SessionManager {
     if (gone()) return beforeConfig
     let attach = await this.attachOptions(live.id, live.record, runtime, { freshPrefix: true })
     if (wantFull) attach = { ...attach, fullAccess: true }
-    if (gone()) return beforeConfig
+    if (gone()) {
+      attach.providerLaunch?.bridgeLease?.release()
+      return beforeConfig
+    }
 
     let setup: OpenedSession
     try {
       setup = await activeConnection.newSession(cwd, attach)
     } catch (error) {
+      attach.providerLaunch?.bridgeLease?.release()
       if (!gone()) this.update(live, { config: beforeConfig })
       throw error
     }
 
     if (gone()) {
+      attach.providerLaunch?.bridgeLease?.release()
       await this.removeUnlisted(live.id, runtime, setup.sessionId)
       return beforeConfig
     }
@@ -30735,6 +30961,7 @@ export class SessionManager {
     // 用户显式切入完全访问时必须拒绝该静默回退并保留原会话。
     const openedMode = setup.config.find((item) => item.id === modeOption.id)?.value
     if (wantFull && !(typeof openedMode === 'string' && isFullAccessMode(openedMode))) {
+      attach.providerLaunch?.bridgeLease?.release()
       await this.removeUnlisted(live.id, runtime, setup.sessionId)
       if (!gone()) this.update(live, { config: beforeConfig })
       throw new HostError('agent_error', t('antigravity.fullAccess.enterFailed'))
@@ -30750,6 +30977,7 @@ export class SessionManager {
     live.record.acpSessionId = setup.sessionId
     this.noteSystemPrompt(live.record, attach, setup.sessionId, runtime)
     this.stampConfig(live.record)
+    this.adoptBridgeLease(live, attach.providerLaunch)
     this.attach(live, activeConnection)
     this.attachedOn(live, setup.harnessVersion, false)
     this.update(live, { acpSessionId: setup.sessionId })
@@ -35873,6 +36101,7 @@ export class SessionManager {
         live.prepared.unwatch()
         live.prepared.unwatch = null
       }
+      this.releaseLiveBridgeLease(live)
       this.checkpoint(live, { afterShutdown: true, final: true })
     }
     for (const wait of this.botTargetWaits.values()) {

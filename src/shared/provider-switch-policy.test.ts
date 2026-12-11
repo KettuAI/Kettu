@@ -31,34 +31,34 @@ describe('sameSessionProvider', () => {
 })
 
 describe('decideProviderSelection', () => {
-  it('运行中跨官方边界明确拦截（绝不静默丢弃或进入交接态）', () => {
+  it('blocks switching back to the official subscription while running', () => {
     const mode = classifyProviderSwitch({
       harnessId: 'claude-code',
       hasTurns: true,
-      current: { kind: 'official' },
-      next: {
+      current: {
         kind: 'provider',
         providerId: 'deepseek',
         protocol: 'anthropic',
         model: 'deepseek-v4.1-flash-1017',
       },
+      next: { kind: 'official' },
     })
     expect(mode).toEqual({ kind: 'handoff', reason: 'official-boundary' })
     expect(
       decideProviderSelection({
         turnBusy: true,
-        sessionProvider: null,
-        nextProvider: {
+        sessionProvider: {
           providerId: 'deepseek',
           protocol: 'anthropic',
           model: 'deepseek-v4.1-flash-1017',
         },
+        nextProvider: null,
         mode,
       }),
     ).toEqual({ action: 'block-handoff', reason: 'official-boundary' })
   })
 
-  it('运行中跨协议切换明确拦截', () => {
+  it('queues cross-protocol provider switches while running for the next turn', () => {
     const mode = classifyProviderSwitch({
       harnessId: 'opencode',
       hasTurns: true,
@@ -75,7 +75,7 @@ describe('decideProviderSelection', () => {
         model: 'gpt-5',
       },
     })
-    expect(mode).toEqual({ kind: 'handoff', reason: 'protocol' })
+    expect(mode).toEqual({ kind: 'same-protocol' })
     expect(
       decideProviderSelection({
         turnBusy: true,
@@ -91,7 +91,7 @@ describe('decideProviderSelection', () => {
         },
         mode,
       }),
-    ).toEqual({ action: 'block-handoff', reason: 'protocol' })
+    ).toEqual({ action: 'queue-provider', sameProtocol: true })
   })
 
   it('运行中同服务商换模型与同协议跨服务商允许预约切换', () => {

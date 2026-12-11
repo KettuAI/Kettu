@@ -245,6 +245,9 @@
       "compacting": "Context window reached its limit. Compacting context before continuing…"
     },
     "turnFailed": "The turn failed",
+    "protocolConversionFailed": "Protocol conversion failed",
+    "protocolConversionDetailWithStatus": "HTTP {{status}} · {{detail}}",
+    "protocolConversionFallback": "Could not convert the request or response for this provider.",
     "limitAutoSwitched": {
       "title": "Switched to {{to}} automatically",
       "description": "{{from}} reached its {{limit}} limit; automatically handed off to {{to}} on the same model ({{model}}).",

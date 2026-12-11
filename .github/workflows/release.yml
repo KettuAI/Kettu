@@ -124,6 +124,10 @@ jobs:
         with:
           node-version: 24
           cache: pnpm
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: native/bridge/go.mod
+          cache-dependency-path: native/bridge/go.sum
       - run: pnpm install --frozen-lockfile
       # main keeps 0.0.0, so a release needs no version commit; installers and update files take it
       # from package.json.
@@ -168,14 +172,23 @@ jobs:
             sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)"
           fi
           xcodebuild -version
-      # scrcpy's server for Android, checked by its SHA-256, the MCP bridge on every runner with the
-      # runner's Rust, and on macOS the iOS helpers and the notch island's, built from native/ with
-      # its Xcode; the package ships them as the helpers resource.
+      # scrcpy's server for Android, checked by its SHA-256, the required Go protocol bridge, the
+      # MCP bridge on every runner with the runner's Rust, and on macOS the iOS helpers and the
+      # notch island's, built from native/ with its Xcode; the package ships them as the helpers
+      # resource.
       - name: Show the Rust toolchain
         shell: bash
         run: cargo --version || echo "::warning::No Rust on this runner; it ships without the MCP bridge"
       - name: Fetch and build the device helpers
         run: node tools/install/device-helpers.mjs
+      - name: Verify protocol bridge helper
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            test -f out/helpers/kettu-protocol-bridge.exe
+          else
+            test -x out/helpers/kettu-protocol-bridge
+          fi
       # After the helpers, which the daemon's package carries beside it.
       # It has no Intel macOS package; the Intel build ships the desktop app only.
       - name: Package the daemon
@@ -313,7 +326,14 @@ jobs:
         with:
           node-version: 24
           cache: pnpm
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: native/bridge/go.mod
+          cache-dependency-path: native/bridge/go.sum
       - run: pnpm install --frozen-lockfile
+      - name: Test the protocol bridge helper
+        working-directory: native/bridge
+        run: go test -race ./...
       - run: pnpm test
 
   publish:

@@ -13,7 +13,11 @@ import { useShallow } from 'zustand/react/shallow'
 import { StarLine } from '@renderer/features/github-star/star-prompts'
 import type { KettuRole, Project, SessionSummary, StartNotice } from '@shared/agent-host'
 import { harnessOf } from '@shared/agents'
-import { checkHarnessProviderCompatibility, supportsModelProviders } from '@shared/agent-providers'
+import {
+  resolveProviderRoute,
+  routeUpstreamProtocol,
+  supportsModelProviders,
+} from '@shared/agent-providers'
 import {
   captureTaskPermissionFromConfig,
   CODEX_COLLABORATION_OPTION_ID,
@@ -689,13 +693,13 @@ function DraftComposer({
     const binding = agentProviderConfig.bindings.find((b) => b.providerId === def.providerId)
     const provider = hostProviders.find((p) => p.id === def.providerId)
     if (!binding || !provider) return null
-    const compat = checkHarnessProviderCompatibility(harnessId, provider.endpoints)
-    if (!compat.compatible) return null
+    const protocol = routeUpstreamProtocol(resolveProviderRoute(harnessId, provider, binding))
+    if (!protocol) return null
     const chosenModel = def.model ?? binding.mainModel
     if (!chosenModel) return null
     return {
       providerId: provider.id,
-      protocol: compat.protocol,
+      protocol,
       model: chosenModel,
     }
   }, [agentId, agentProviderConfig, hostProviders])

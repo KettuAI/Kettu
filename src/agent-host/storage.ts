@@ -2448,6 +2448,7 @@ function parseAgentProvidersConfig(value: unknown): AgentProvidersConfig | null 
         ? { contextWindow: item.contextWindow }
         : {}),
       ...(terminal ? { terminal } : {}),
+      ...(typeof item.convert === 'boolean' ? { convert: item.convert } : {}),
     })
   }
   let defaultSelection: AgentDefaultProviderChoice | null | undefined

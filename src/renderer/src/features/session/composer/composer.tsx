@@ -6,8 +6,9 @@ import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import { harnessOf, isFullAccessMode } from '@shared/agents'
 import {
-  checkHarnessProviderCompatibility,
   isProviderUnreachable,
+  resolveProviderRoute,
+  routeUpstreamProtocol,
   type PendingProviderSwitch,
   type ProviderDownNoticeState,
 } from '@shared/agent-providers'
@@ -969,10 +970,10 @@ export function Composer({
       (() => {
         if (!currentView) return 'anthropic' as const
         const rec = hostProviders.find((p) => p.id === currentView.providerId)
-        const compat = rec
-          ? checkHarnessProviderCompatibility(harnessOf(session.agentId), rec.endpoints)
+        const protocol = rec
+          ? routeUpstreamProtocol(resolveProviderRoute(harnessOf(session.agentId), rec))
           : null
-        return compat && compat.compatible ? compat.protocol : ('anthropic' as const)
+        return protocol ?? ('anthropic' as const)
       })()
     const previousTarget = currentView
       ? ({

@@ -27,13 +27,14 @@ import { useTranslation } from 'react-i18next'
 import type { AgentStatus, KettuRole } from '@shared/agent-host'
 import { harnessOf } from '@shared/agents'
 import {
-  checkHarnessProviderCompatibility,
   classifyProviderSwitch,
   decodeProviderModelChoice,
   encodeProviderModelChoice,
   formatContextTokens,
   formatProviderBalance,
   isProviderUnreachable,
+  resolveProviderRoute,
+  routeUpstreamProtocol,
   supportsModelProviders,
   type ProviderSwitchMode,
   type SessionProviderTarget,
@@ -245,8 +246,8 @@ function resolveProviderProtocol(
 ): ProviderProtocol {
   if (activeProvider?.protocol) return activeProvider.protocol
   if (activeProviderRecord) {
-    const compat = checkHarnessProviderCompatibility(harnessId, activeProviderRecord.endpoints)
-    if (compat.compatible) return compat.protocol
+    const protocol = routeUpstreamProtocol(resolveProviderRoute(harnessId, activeProviderRecord))
+    if (protocol) return protocol
   }
   return 'anthropic'
 }
@@ -757,9 +758,10 @@ export function AgentModelPicker({
     for (const binding of shownProviderConfig.bindings) {
       const provider = providerById.get(binding.providerId)
       if (!provider) continue
-      const compat = checkHarnessProviderCompatibility(shownHarnessId, provider.endpoints)
-      if (!compat.compatible) continue
-      items.push({ provider, protocol: compat.protocol, mainModel: binding.mainModel })
+      const route = resolveProviderRoute(shownHarnessId, provider, binding)
+      const protocol = routeUpstreamProtocol(route)
+      if (!protocol) continue
+      items.push({ provider, protocol, mainModel: binding.mainModel })
     }
     return items
   }, [providerCapable, shownHarnessId, shownProviderConfig.bindings, providerById])
@@ -1345,10 +1347,11 @@ export function AgentModelPicker({
       const protocol =
         bound?.protocol ??
         (() => {
-          const compat = checkHarnessProviderCompatibility(shownHarnessId, provider.endpoints)
-          return compat.compatible
-            ? compat.protocol
-            : (shownActiveProvider?.protocol ?? 'anthropic')
+          const binding = shownProviderConfig.bindings.find((b) => b.providerId === provider.id)
+          const protocol = routeUpstreamProtocol(
+            resolveProviderRoute(shownHarnessId, provider, binding),
+          )
+          return protocol ?? shownActiveProvider?.protocol ?? 'anthropic'
         })()
       const mode = classifyProviderSwitch({
         harnessId: shownHarnessId,
