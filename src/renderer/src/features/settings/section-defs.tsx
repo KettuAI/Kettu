@@ -179,7 +179,6 @@ import {
   ConfirmLinks,
   ConversationWidth,
   DefaultAgent,
-  EffortControl,
   FontSize,
   GeneralSwitch,
   GuidedQuestions,
@@ -735,12 +734,6 @@ export function useAppearanceSection(): SectionDef {
         group: sidebar,
         render: () => null,
       })),
-      {
-        id: 'effort-control',
-        setting: 'appearance.effort-control',
-        group: group('model-menu', t('appearance.groups.modelMenu')),
-        render: () => <EffortControl />,
-      },
       {
         id: 'reduce-motion',
         setting: 'appearance.reduce-motion',
@@ -1694,7 +1687,7 @@ export function useHostsSection(): SectionDef {
 
 function useDesktopHostsSection(): SectionDef {
   const { t } = useTranslation('settings')
-  const active = useViewStore((s) => s.settings.open && s.settings.section === 'hosts')
+  const active = useViewStore((s) => s.settings.open && s.settings.section === 'remote')
   const status = useHostsStore((s) => s.status)
   const relayPreference = useSettingsStore((s) => s.settings.remote.relayPreference)
   const discovered = useDiscoveredHosts(active)
@@ -1898,7 +1891,7 @@ function usePublishedTitles(some: boolean): ReadonlyMap<string, string> {
 
 export function useSharingSection(): SectionDef {
   const { t } = useTranslation('settings')
-  const active = useViewStore((s) => s.settings.open && s.settings.section === 'sharing')
+  const active = useViewStore((s) => s.settings.open && s.settings.section === 'artifacts')
   const { hostId, sharing } = useHostScope()
   const { useSharingStore } = sharing
   const account = useSharingStore((s) => s.status?.cloudflare ?? null)

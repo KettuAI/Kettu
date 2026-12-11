@@ -2,7 +2,7 @@
 // compact 4-column table (no "Used in"), and flat inline catalog empty state.
 
 import { useCallback, useEffect, useState } from 'react'
-import { Add01Icon, CloudServerIcon } from '@hugeicons/core-free-icons'
+import { Add01Icon, PlugSocketIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { DiscoveredConfigProvider, ModelProvider } from '@shared/providers'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -105,7 +105,7 @@ export function useProvidersSection(): SectionDef {
     id: 'providers',
     title: t('sections.providers'),
     description: t('pages.providers', onHost),
-    icon: CloudServerIcon,
+    icon: PlugSocketIcon,
     hero,
     itemPage: (item: string) => <ProviderDetailPage providerId={item} />,
   }

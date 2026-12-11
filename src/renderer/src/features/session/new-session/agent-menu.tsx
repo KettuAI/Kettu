@@ -40,7 +40,6 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@renderer/components/u
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { usesModelProviders } from '@renderer/features/agents/readiness'
 import { ChoiceName } from '@renderer/features/session/composer/control-row'
-import { EffortDial } from '@renderer/features/session/composer/effort-dial'
 import {
   dialStops,
   shownLevel,
@@ -1172,23 +1171,12 @@ function PaneSelect({ option, onPick }: { option: SelectOption; onPick: (value: 
   )
 }
 
-/** The shown agent's effort on the dial or as segments, as the composer's model menu has it. */
+/** The shown agent's effort as segments, as the composer's model menu has it. */
 function PaneEffort({ effort, onPick }: { effort: SelectOption; onPick: (value: string) => void }) {
   const { t } = useTranslation('composer')
   const labelId = useId()
-  const control = useSettingsStore((s) => s.settings.appearance.effortControl)
   const { stops, shown } = dialStops(effort, String(effort.value))
   const label = effort.name || t('controls.effort')
-  if (control === 'dial')
-    return (
-      <EffortDial
-        label={label}
-        stops={stops}
-        value={shown}
-        onChange={onPick}
-        className="kettu-am-dial"
-      />
-    )
   return (
     <div>
       <div

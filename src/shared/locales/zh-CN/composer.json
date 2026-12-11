@@ -128,8 +128,8 @@
   },
   "outOfCredit": {
     "modelTitle": "{{model}} 余额不足",
-    "strip": "{{model}} 的服务商余额已用完。充值或换一个模型后继续。",
-    "stripNoModel": "模型服务商的余额已用完。充值后继续。",
+    "strip": "{{model}} 的 API 余额已用完。充值或换一个模型后继续。",
+    "stripNoModel": "模型 API 的余额已用完。充值后继续。",
     "switchModel": "切换模型"
   },
   "usage": {
@@ -729,7 +729,7 @@
     "localGroupName": "{{name}} · 本机反代",
     "notRunning": "未在运行",
     "authErrorShort": "key 异常",
-    "authErrorCaption": "{{name}} 的 API key 未通过验证，请到「模型服务商」里更换 key。",
+    "authErrorCaption": "{{name}} 的 API key 未通过验证，请到「模型 API」里更换 key。",
     "downCaptionLocal": "{{name}} 未在 {{host}} 运行。先启动它，或先选另一个模型。",
     "reasoningTag": "推理",
     "routerModelDesc": "路由组 · 按 {{name}} 的规则挑",
@@ -741,9 +741,9 @@
     "handoffInlineNote": "换过去按换智能体接续：对话留着，prompt cache 从头建",
     "handoffCaption": "换过去按换智能体接续",
     "moreFooterCount": "直接显示 {{count}} 个",
-    "connectRowTitle": "接入模型服务商",
+    "connectRowTitle": "接入模型 API",
     "connectRowHint": "DeepSeek、Kimi、OpenRouter、本机反代…",
-    "menuAction": "管理模型服务商…",
+    "menuAction": "管理模型 API…",
     "switchNotice": {
       "title": "下一轮起改用 {{target}}",
       "sameProtocol": "下一轮起生效，prompt cache 从头建。",
@@ -757,11 +757,11 @@
       "switchModel": "换模型"
     },
     "runningHandoffBlocked": {
-      "officialBoundaryTitle": "当前回合运行中，暂不支持跨官方与自定义服务商切换",
+      "officialBoundaryTitle": "当前回合运行中，暂不支持跨官方与自定义 API 切换",
       "officialBoundaryBody": "切换到 {{target}} 需要交接并新建原生会话，请等待当前回合结束，或新建会话后再切换。",
-      "protocolTitle": "当前回合运行中，暂不支持跨协议切换模型服务商",
+      "protocolTitle": "当前回合运行中，暂不支持跨协议切换模型 API",
       "protocolBody": "{{target}} 使用不同接口协议，需要交接并新建原生会话，请等待当前回合结束，或新建会话后再切换。",
-      "thinkingFormatTitle": "当前回合运行中，暂不支持切换到该模型服务商",
+      "thinkingFormatTitle": "当前回合运行中，暂不支持切换到该模型 API",
       "thinkingFormatBody": "{{target}} 无法兼容当前会话的思考格式，需要交接并新建原生会话，请等待当前回合结束，或新建会话后再切换。"
     }
   },

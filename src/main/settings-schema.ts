@@ -35,7 +35,6 @@ import {
   CONFIG_VARIABLES,
   CONVERSATION_WIDTHS,
   DEFAULT_SETTINGS,
-  EFFORT_CONTROLS,
   INBOX_MIN_FREE_BYTES_MAX,
   INBOX_MIN_FREE_BYTES_MIN,
   AGENT_COLORS,
@@ -686,7 +685,6 @@ const SECTION_FIELDS = {
     toolbarHidden: isToolbarHidden,
     trayWidgets: isTrayWidgets,
     fonts: isUserFonts,
-    effortControl: oneOf(...EFFORT_CONTROLS),
   },
   notifications: {
     permission: isBoolean,

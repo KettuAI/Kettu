@@ -470,7 +470,7 @@ function HarnessPageHeader({ status }: { status: AgentStatus | null }) {
   const { t } = useTranslation('settings')
   return (
     <ItemPageHeader
-      back={t('sections.harnesses')}
+      back={t('sections.agents')}
       onBack={() => openHarnessSettings(null)}
       item={status?.harnessId ?? 'harness'}
       icon={status && <AgentTile agent={status.harnessId} size={42} />}
