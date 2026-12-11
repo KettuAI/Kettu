@@ -1210,12 +1210,14 @@ export type ThreadEntry =
       severity: 'info' | 'warning' | 'error'
       title: string
       description?: string
-      // agent_stopped, out_of_credit and turn_failed end the turn; reports_paused pauses started
-      // session reports; update_resumed and update_resume_blocked record post-update recovery.
+      // agent_stopped, out_of_credit, turn_failed and protocol_conversion_failed end the turn;
+      // reports_paused pauses started session reports; update_resumed and update_resume_blocked
+      // record post-update recovery.
       cause?:
         | 'agent_stopped'
         | 'out_of_credit'
         | 'turn_failed'
+        | 'protocol_conversion_failed'
         | 'reports_paused'
         | 'update_resumed'
         | 'update_resume_blocked'
@@ -3027,7 +3029,7 @@ function turnEndedOn(
   return null
 }
 
-const RETRYABLE_CAUSES = ['out_of_credit', 'turn_failed'] as const
+const RETRYABLE_CAUSES = ['out_of_credit', 'turn_failed', 'protocol_conversion_failed'] as const
 
 /** The latest turn, when its model provider refused it for want of credit: its notice and prompt. */
 export function outOfCreditTurn(state: Pick<ThreadState, 'order' | 'byId'>): EndedTurn | null {
@@ -3782,6 +3784,7 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
           value.cause === 'agent_stopped' ||
           value.cause === 'out_of_credit' ||
           value.cause === 'turn_failed' ||
+          value.cause === 'protocol_conversion_failed' ||
           value.cause === 'reports_paused' ||
           value.cause === 'update_resumed' ||
           value.cause === 'update_resume_blocked') &&
