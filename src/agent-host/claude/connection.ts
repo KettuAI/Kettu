@@ -56,7 +56,10 @@ import {
   type MapperEffect,
   type MapperOutput,
 } from '../session-updates'
+import { SERVICE_NAME } from '../service-name'
+import { GATEWAY_TOOL } from '../tool-gateway'
 import { sideOverridesDiffer } from '../side-chat'
+import { versionAtLeast } from '../versions'
 import {
   compactWindows,
   contextWindow,
@@ -188,6 +191,10 @@ const MCP_POLL_MS = 100
 const RESOURCE_NOT_FOUND = -32002
 const INVALID_PARAMS = -32602
 const USER_SOURCES: SettingSource[] = ['user', 'project', 'local']
+/** Minimal system prompt for hidden lightweight utility sessions (`titles`, summaries, drafts). */
+const TITLES_SYSTEM_PROMPT =
+  'You are a concise assistant. Follow the prompt strictly and answer directly without tools.'
+
 /** The settings by which Claude Code signs in: an endpoint and key, or a helper that gives one. */
 const SIGN_IN_SETTINGS = ['env', 'apiKeyHelper', 'awsAuthRefresh', 'awsCredentialExport'] as const
 /** The user settings that define which models Claude Code offers and how it calls them. */
@@ -339,6 +346,12 @@ interface Session {
   deferredIdleBackground: { listed: boolean } | null
   /** 由用户或宿主显式调用 `stopTask` 停止的任务 ID，结束时无需等待唤醒交接窗口。 */
   stoppedTasks: Set<string>
+  /** Kettu built-in tools auto-allowed for this session (also honored behind `call_kettu_tool`). */
+  kettuAutoAllow: ReadonlySet<string>
+  /** Whether this process was opened with native `promptSuggestions: true`. */
+  suggestionsEnabled: boolean
+  /** Last pause state sent via `set_prompt_suggestions_paused` (a new CLI process starts unpaused). */
+  suggestionsPaused: boolean
 }
 
 interface Pending {
@@ -628,6 +641,9 @@ function isTaskNotificationUser(message: UserMessage): boolean {
   return false
 }
 
+/** First Claude Code CLI version that supports `set_prompt_suggestions_paused`. */
+export const CLAUDE_PROMPT_SUGGESTIONS_MIN_VERSION = '2.1.280'
+
 export interface ClaudeConnectionOptions {
   /** 覆盖后台任务结束后的唤醒交接保护窗口时长（毫秒），供测试注入。 */
   wakeupHandoffMs?: number
@@ -639,6 +655,8 @@ export class ClaudeConnection implements AgentConnection {
   private done = false
   private sdk: ClaudeSdk | null = null
   private cli: string | null = null
+  /** Detected or observed Claude Code CLI version used for capability gating. */
+  private cliVersion: string | null = null
   private readonly sessions = new Map<string, Session>()
   private readonly targets = new Map<string, SessionTarget>()
   private readonly pending = new Map<string, Pending>()
@@ -660,6 +678,7 @@ export class ClaudeConnection implements AgentConnection {
     options?: ClaudeConnectionOptions,
   ) {
     this.closed = new Promise((resolve) => (this.resolveClosed = resolve))
+    this.cliVersion = context.cliVersion ?? null
     this.terminalCommands = new TerminalCommands(context.kettuDir, (level, message) =>
       context.hooks.log(level, message),
     )
@@ -1213,7 +1232,7 @@ export class ClaudeConnection implements AgentConnection {
     const previous = this.sessions.get(sessionId)
     if (previous) void this.stop(previous)
     const hidden = options.hidden
-    const bare = hidden === 'sample'
+    const bare = hidden === 'sample' || hidden === 'titles'
     const sources = hidden === 'titles' || hidden === 'limits' || bare ? [] : USER_SOURCES
     const settings = await this.settings(cwd, sources)
     const allowBypass = allowsBypassPermissions(this.env)
@@ -1274,6 +1293,9 @@ export class ClaudeConnection implements AgentConnection {
       wakeupHandoff: null,
       deferredIdleBackground: null,
       stoppedTasks: new Set(),
+      kettuAutoAllow: new Set(),
+      suggestionsEnabled: false,
+      suggestionsPaused: false,
     }
     const providerFlagEnv =
       options.providerLaunch?.claudeFlagEnv ??
@@ -1287,8 +1309,6 @@ export class ClaudeConnection implements AgentConnection {
     const env: QueryOptions['env'] = {
       ...this.env,
       CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: '1',
-      // Without it Claude Code sends no summary of its tool calls.
-      CLAUDE_CODE_EMIT_TOOL_USE_SUMMARIES: '1',
       // Kettu's memory stands in for Claude Code's own, which would load and write beside it.
       ...(options.memory ? { CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' } : {}),
       ...(providerFlagEnv ?? {}),
@@ -1334,7 +1354,7 @@ export class ClaudeConnection implements AgentConnection {
     // `modelOverrides`, `model`) custom gateway models are missing from `init.models` and pinned
     // or fallback lightweight model picks fail.
     let forwardedUserSettings: Record<string, unknown> | null = null
-    if (bare || hidden === 'limits' || hidden === 'titles') {
+    if (bare || hidden === 'limits') {
       const forwarded = hiddenUserSettings((await this.settings(cwd, ['user'])).values)
       forwardedUserSettings = forwarded
       Object.assign(flags, forwarded)
@@ -1372,6 +1392,12 @@ export class ClaudeConnection implements AgentConnection {
         ? []
         : (server.autoAllow ?? []).map((tool) => `mcp__${server.name}__${tool}`),
     )
+    const kettuServer = servers.find(
+      (server) => server.type !== 'stdio' && server.name === SERVICE_NAME,
+    )
+    session.kettuAutoAllow = new Set(
+      kettuServer && kettuServer.type !== 'stdio' ? (kettuServer.autoAllow ?? []) : [],
+    )
     const plugins = bare
       ? []
       : (options.localPlugins ?? []).map((folder) => ({ type: 'local' as const, path: folder }))
@@ -1406,6 +1432,13 @@ export class ClaudeConnection implements AgentConnection {
     const STDERR_TAIL_LIMIT = 4 * 1024
     let stderrTail = ''
     const stderrCleanup: (() => void)[] = []
+    // Gate native Claude Code promptSuggestions on CLI >= 2.1.280 so backgrounded sessions can
+    // always be paused via `set_prompt_suggestions_paused`; older or unproven CLIs stay off.
+    const promptSuggestions =
+      options.suggestions === true &&
+      !hidden &&
+      versionAtLeast(this.cliVersion, CLAUDE_PROMPT_SUGGESTIONS_MIN_VERSION)
+    session.suggestionsEnabled = promptSuggestions
     const queryOptions: QueryOptions = {
       cwd,
       ...(!bare && options.additionalDirectories?.length
@@ -1454,14 +1487,17 @@ export class ClaudeConnection implements AgentConnection {
       includePartialMessages: true,
       forwardSubagentText: true,
       perTaskStopAffordance: true,
-      ...(options.suggestions && !hidden ? { promptSuggestions: true } : {}),
+      ...(promptSuggestions ? { promptSuggestions: true } : {}),
       settingSources: sources,
-      systemPrompt: {
-        type: 'preset',
-        preset: 'claude_code',
-        ...(prompts.length > 0 && !bare ? { append: prompts.join('\n\n') } : {}),
-      },
-      // A question from a page gets no tool at all: it cannot read, change or run anything.
+      systemPrompt:
+        hidden === 'titles'
+          ? TITLES_SYSTEM_PROMPT
+          : {
+              type: 'preset',
+              preset: 'claude_code',
+              ...(prompts.length > 0 && !bare ? { append: prompts.join('\n\n') } : {}),
+            },
+      // Hidden utility sessions (`sample`, `titles`) get no tools or user MCP servers at all.
       tools: bare ? [] : { type: 'preset', preset: 'claude_code' },
       ...(bare ? { strictMcpConfig: true } : {}),
       ...(allowedTools.length > 0 && !bare ? { allowedTools } : {}),
@@ -1576,7 +1612,10 @@ export class ClaudeConnection implements AgentConnection {
       session.choices.effort = settings.values.effortLevel
     }
     session.choices.fast = init.fast_mode_state !== undefined && init.fast_mode_state !== 'off'
-    if (typeof init.claude_code_version === 'string') session.version = init.claude_code_version
+    if (typeof init.claude_code_version === 'string') {
+      session.version = init.claude_code_version
+      this.cliVersion = init.claude_code_version
+    }
     session.commands = init.commands ?? []
     session.terminal = new Set(this.terminalCommands.namesFor(session.version))
     session.config = buildConfig(
@@ -1722,7 +1761,10 @@ export class ClaudeConnection implements AgentConnection {
           }
         }
         const version = session.version ?? system.claude_code_version
-        if (typeof version === 'string') this.terminalCommands.remember(version, session.terminal)
+        if (typeof version === 'string') {
+          this.cliVersion = version
+          this.terminalCommands.remember(version, session.terminal)
+        }
         this.publishCommands(session)
         // 后台任务 / Monitor 完成后 Claude Code 可能在不重发 session_state_changed: running 的情况下
         // 直接以 system/init 启动后续回合（即便上一轮结束前已发过 idle 使 session.busy 为 false）。
@@ -2589,6 +2631,20 @@ export class ClaudeConnection implements AgentConnection {
     return session.config
   }
 
+  async setPromptSuggestionsPaused(sessionId: string, paused: boolean): Promise<void> {
+    const session = this.sessions.get(sessionId)
+    if (!session?.suggestionsEnabled || session.suggestionsPaused === paused) return
+    const query = session.query
+    if (!query?.setPromptSuggestionsPaused) return
+    session.suggestionsPaused = paused
+    try {
+      await query.setPromptSuggestionsPaused(paused)
+    } catch {
+      // Older Claude Code CLIs reject unknown control requests; revert state and ignore quietly.
+      session.suggestionsPaused = !paused
+    }
+  }
+
   private async applyOption(
     session: Session,
     optionId: string,
@@ -2775,10 +2831,17 @@ export class ClaudeConnection implements AgentConnection {
     if (!target) return permissionResult(null, input, permission)
     // 会话已切到完全访问时，对运行中回合或已启动原生子代理仍发来的普通工具审批自动放行；
     // 提问（AskUserQuestion）与退出计划审批（ExitPlanMode）始终保留给用户确认。
+    // 同时对 `call_kettu_tool` 解包：仅查询 schema 或调用 Kettu 已标记自动放行的内置只读/自确认工具时自动放行。
+    const gatewayAutoAllow =
+      toolName === `mcp__${SERVICE_NAME}__${GATEWAY_TOOL}` &&
+      input.server == null &&
+      typeof input.tool === 'string' &&
+      (input.arguments == null || session.kettuAutoAllow.has(input.tool))
     if (
-      session.choices.mode === 'bypassPermissions' &&
-      toolName !== 'AskUserQuestion' &&
-      toolName !== 'ExitPlanMode'
+      gatewayAutoAllow ||
+      (session.choices.mode === 'bypassPermissions' &&
+        toolName !== 'AskUserQuestion' &&
+        toolName !== 'ExitPlanMode')
     ) {
       const options = permissionOptions(toolName, permission, session.modes)
       const output = session.mapper.permissionTool(

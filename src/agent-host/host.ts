@@ -2785,7 +2785,15 @@ export class AgentHost {
       },
       mcp: {
         servers: (sessionId, record, connection, suggests, plan = true) => {
-          const listing = this.agents.toolListing(record.agentId)
+          // Third-party custom providers on Claude Code often do not support Anthropic's Tool
+          // Search `defer_loading` beta and fall back to eagerly declaring every MCP tool schema
+          // on every turn. Use Kettu's compact `core` gateway listing for them so only core tools
+          // are declared upfront while all remaining enabled Kettu tools stay reachable through
+          // `call_kettu_tool`.
+          const listing =
+            record.provider && harnessOf(record.agentId) === 'claude-code'
+              ? 'core'
+              : this.agents.toolListing(record.agentId)
           const skills = this.marketSkills.loadsSkills(record.agentId)
           return this.agents.mcpServersByName(record.agentId)
             ? this.artifactService.folderServers(
@@ -2915,13 +2923,18 @@ export class AgentHost {
           this.fileAccessTools.sessionLeft(sessionId)
           this.browserSites.delete(sessionId)
         },
-        guide: (agentId, suggests, plan = true) =>
-          this.artifactService.guidePrompt(
+        guide: (agentId, suggests, plan = true, record) => {
+          const listing =
+            record?.provider && harnessOf(agentId) === 'claude-code'
+              ? 'core'
+              : this.agents.toolListing(agentId)
+          return this.artifactService.guidePrompt(
             this.marketSkills.loadsSkills(agentId),
-            this.agents.toolListing(agentId),
+            listing,
             suggests,
             plan,
-          ),
+          )
+        },
         turnEnded: (sessionId) => {
           this.artifacts.stopUsing(sessionId)
           this.computer?.turnEnded(sessionId)

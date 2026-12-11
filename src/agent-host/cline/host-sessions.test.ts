@@ -17,9 +17,11 @@ import type {
 
 type Approval = { approved: boolean; reason?: string }
 
+type ScriptTool = string | { name: string; input?: Record<string, unknown> }
+
 /** What a stand-in core does when prompted: the calls it asks approval for, and how it ends. */
 interface Script {
-  tools?: string[]
+  tools?: ScriptTool[]
   fatal?: string
   finishReason?: string
 }
@@ -65,13 +67,15 @@ class FakeCore {
     this.sent.push({ prompt: input.prompt, mode: input.mode, delivery: input.delivery })
     if (input.delivery === 'steer') return undefined
     const script = this.world.script
-    for (const [index, toolName] of (script.tools ?? []).entries()) {
+    for (const [index, entry] of (script.tools ?? []).entries()) {
+      const toolName = typeof entry === 'string' ? entry : entry.name
+      const toolInput = typeof entry === 'string' ? {} : (entry.input ?? {})
       this.approvals.push(
         await this.options.capabilities!.requestToolApproval!({
           sessionId: input.sessionId,
           toolCallId: `call_${index}`,
           toolName,
-          input: {},
+          input: toolInput,
         }),
       )
     }
@@ -464,6 +468,66 @@ describe('Cline host sessions', () => {
     ])
     // The server that could not be reached is left out; the session runs without it.
     expect(sessionCores()[0]!.started!.config.extraTools).toEqual([{ name: 'kettu__set_plan' }])
+  })
+
+  it('unwraps kettu__call_kettu_tool for schema lookups and autoAllow tools while scoping always-allow to the target tool', async () => {
+    const { open, prompt, asked, w } = setup(world(), () => ({ approved: true, always: true }))
+    await open({
+      mcpServers: [
+        {
+          name: 'kettu',
+          type: 'streamableHttp',
+          url: 'http://k',
+          headers: {},
+          autoAllow: ['list_memories'],
+        },
+      ],
+    })
+    w.script = {
+      tools: [
+        // Read-only schema lookup (no arguments) -> auto-allowed
+        { name: 'kettu__call_kettu_tool', input: { tool: 'terminal_run' } },
+        // Target tool is in autoAllow -> auto-allowed
+        { name: 'kettu__call_kettu_tool', input: { tool: 'list_memories', arguments: {} } },
+        // Privileged target tool -> asks user and caches always-allow only for `terminal_run`
+        {
+          name: 'kettu__call_kettu_tool',
+          input: { tool: 'terminal_run', arguments: { command: 'ls' } },
+        },
+        // Repeated call to the same granted target tool -> auto-allowed
+        {
+          name: 'kettu__call_kettu_tool',
+          input: { tool: 'terminal_run', arguments: { command: 'pwd' } },
+        },
+        // Different privileged target tool -> still asks user (gateway itself was not blanket-allowed)
+        {
+          name: 'kettu__call_kettu_tool',
+          input: { tool: 'device_tap', arguments: { x: 1, y: 2 } },
+        },
+        // External server via gateway -> asks user even without arguments, and never blanket-allows gateway
+        { name: 'kettu__call_kettu_tool', input: { server: 'ext', tool: 'run' } },
+        { name: 'kettu__call_kettu_tool', input: { server: 'ext', tool: 'other' } },
+      ],
+    }
+    await prompt()
+    expect(asked.map((ask) => ask.params)).toEqual([
+      expect.objectContaining({
+        toolName: 'kettu__call_kettu_tool',
+        input: { tool: 'terminal_run', arguments: { command: 'ls' } },
+      }),
+      expect.objectContaining({
+        toolName: 'kettu__call_kettu_tool',
+        input: { tool: 'device_tap', arguments: { x: 1, y: 2 } },
+      }),
+      expect.objectContaining({
+        toolName: 'kettu__call_kettu_tool',
+        input: { server: 'ext', tool: 'run' },
+      }),
+      expect.objectContaining({
+        toolName: 'kettu__call_kettu_tool',
+        input: { server: 'ext', tool: 'other' },
+      }),
+    ])
   })
 
   it('fails the turn with what the runtime could not go on from, a sign-in as one', async () => {

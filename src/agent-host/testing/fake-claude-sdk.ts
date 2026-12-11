@@ -248,6 +248,10 @@ export class FakeQuery implements Query {
     this.record('renameSession', title, sessionId)
   }
 
+  async setPromptSuggestionsPaused(paused: boolean): Promise<void> {
+    this.record('setPromptSuggestionsPaused', paused)
+  }
+
   close(): void {
     if (this.closed) return
     this.closed = true
