@@ -87,9 +87,10 @@ export class RpcPeer {
     return this.ended
   }
 
-  request<T>(method: string, params?: unknown): Promise<T> {
+  request<T>(method: string, params?: unknown, onId?: (id: RequestId) => void): Promise<T> {
     if (this.ended) return Promise.reject(new RpcClosed())
     const id = this.nextId++
+    onId?.(id)
     return new Promise<T>((resolve, reject) => {
       this.pending.set(id, { resolve: resolve as (value: unknown) => void, reject })
       this.send({ jsonrpc: '2.0', id, method, ...(params === undefined ? {} : { params }) })

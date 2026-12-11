@@ -493,8 +493,18 @@ export interface PromptResult {
   stopReason: StopReason
   tokens: TokenTotals | null
   models: ModelTokens[]
+  /** Provider turn identifier for the completed turn, when reported (e.g. Codex turn id). */
+  turnId?: string
   /** Next-message suggestion extracted from a hidden reply-tail marker (`<!--kettu-next: ...-->`). */
   markerSuggestion?: { text: string | null; status: MarkerSuggestStatus }
+}
+
+/** One-shot next-message sample returned natively by an agent (e.g. Codex `thread/sample`). */
+export interface SampleNextMessageResult {
+  text: string | null
+  sourceTurnId?: string
+  tokens?: TokenTotals | null
+  model?: string | null
 }
 
 /** Per-send options for `prompt` and `steer`. */
@@ -796,6 +806,19 @@ export interface AgentConnection {
     optionId: string,
     value: string | boolean,
   ): Promise<ConfigOption[]>
+  /** Pauses or resumes agent-side post-turn prompt suggestions when the session is out of view. */
+  setPromptSuggestionsPaused?(sessionId: string, paused: boolean): Promise<void>
+  /**
+   * Samples a one-shot next-message suggestion on `sessionId` (such as Codex `thread/sample`)
+   * without forking the thread or mutating its prompt prefix. Returns `null` when unsupported,
+   * aborted, or when the thread has no matching completed turn.
+   */
+  sampleNextMessage?(
+    sessionId: string,
+    prompt: string,
+    signal: AbortSignal,
+    expectedTurnId?: string | null,
+  ): Promise<SampleNextMessageResult | null>
 
   /**
    * Whether it can open sessions for Kettu's own use and remove them without a trace in the

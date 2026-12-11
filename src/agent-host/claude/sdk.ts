@@ -191,7 +191,7 @@ export interface QueryOptions {
   /** A `prompt_suggestion` after each turn, which Claude Code skips on its own in some cases. */
   promptSuggestions?: boolean
   settingSources?: SettingSource[]
-  systemPrompt?: { type: 'preset'; preset: 'claude_code'; append?: string }
+  systemPrompt?: string | { type: 'preset'; preset: 'claude_code'; append?: string }
   /** The built-in tools, by name; an empty list has none. */
   tools?: string[] | { type: 'preset'; preset: 'claude_code' }
   /** Tools that run without asking, as `mcp__<server>__<tool>` for an MCP server's. */
@@ -475,6 +475,8 @@ export interface Query extends AsyncIterable<SdkMessage> {
   generateSessionTitle?(description: string, options: { persist: boolean }): Promise<string | null>
   /** Stores a title this query generated. Present beside `generateSessionTitle` in the pinned SDK. */
   renameSession?(title: string, sessionId?: string): Promise<void>
+  /** Pauses or resumes post-turn prompt suggestions when the session leaves or enters view. */
+  setPromptSuggestionsPaused?(paused: boolean): Promise<void>
   /**
    * Claude Code's `/btw`: answers from the whole conversation, the running turn included, with no
    * tools and nothing kept in the transcript. Null when there was nothing to answer. Present in

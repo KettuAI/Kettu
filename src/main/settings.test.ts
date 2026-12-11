@@ -3982,15 +3982,52 @@ describe('Kettu 内置 MCP 能力组与单工具裁剪配置校验与合并', ()
       disabledTools: ['browser_evaluate'],
     })
 
-    // 传入空数组时清理可选字段，保持 settings.json 干净且不破坏 external 等其他字段
+    // 传入空数组时：保留显式 `disabledGroups: []`（表示「全部开启」预设，重启不回落默认精简预设），
+    // 并清理可选的 `disabledTools`，同时不破坏 external 等其他字段。
     const cleared = mergeSettings(
       afterOff,
       validateSettingsPatch({ mcp: { kettu: { disabledGroups: [], disabledTools: [] } } }),
     )
     expect(cleared.mcp.kettu.off).toEqual([])
-    expect('disabledGroups' in cleared.mcp.kettu).toBe(false)
+    expect(cleared.mcp.kettu.disabledGroups).toEqual([])
     expect('disabledTools' in cleared.mcp.kettu).toBe(false)
     expect(cleared.mcp.kettu.external).toBeDefined()
+  })
+
+  it('默认采用精简编码预设，旧配置缺省 disabledGroups 时自动生效，显式空数组跨重启持久化为全部开启', async () => {
+    expect(DEFAULT_SETTINGS.mcp.kettu.disabledGroups).toEqual([
+      'devices',
+      'computer',
+      'bots',
+      'routines',
+      'marketplace',
+      'settings',
+      'mcp',
+      'reports',
+      'genui',
+      'sessions',
+      'workflows',
+    ])
+
+    // 历史配置未写入 disabledGroups 且无单工具禁用时，自动应用默认精简编码预设
+    await save({ version: 1, mcp: { kettu: { off: [] } } })
+    const legacy = await SettingsStore.load(dir)
+    expect(legacy.get().mcp.kettu.disabledGroups).toEqual(DEFAULT_SETTINGS.mcp.kettu.disabledGroups)
+
+    // 显式写入 disabledGroups: []（「全部开启」预设）在重启读取时原样保留
+    await save({ version: 1, mcp: { kettu: { off: [], disabledGroups: [] } } })
+    const full = await SettingsStore.load(dir)
+    expect(full.get().mcp.kettu.disabledGroups).toEqual([])
+
+    // 仅配置了单工具禁用而未写 disabledGroups 时，保留既有全组开启状态避免误伤单工具微调
+    await save({ version: 1, mcp: { kettu: { off: [], disabledTools: ['browser_click'] } } })
+    const customTools = await SettingsStore.load(dir)
+    expect(customTools.get().mcp.kettu.disabledGroups).toEqual([])
+    expect(customTools.get().mcp.kettu.disabledTools).toEqual(['browser_click'])
+  })
+
+  it('promptSuggestions 默认保持开启', () => {
+    expect(DEFAULT_SETTINGS.general.promptSuggestions).toBe(true)
   })
 
   it('拒绝未知内置分组、空对象与非法工具名，并在读取磁盘时宽容过滤非法项', async () => {

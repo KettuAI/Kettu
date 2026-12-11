@@ -14,6 +14,7 @@ import type { HostEvent, HostMethod, HostParams } from '@shared/agent-host'
 import type { HostBridgeCall } from '@shared/host-dispatch'
 import type { FromPort } from '@shared/port-rpc'
 import type { HostStatus } from '@shared/remote/hosts'
+import { DEFAULT_SETTINGS } from '@shared/settings'
 import type { RemoteDelegationEntry, ThreadEntry } from '@shared/thread'
 import { handleHostBridgeCall } from '../../main/host-bridge'
 import { startTestHost, type TestHost, type TestPort } from '../testing/harness'
@@ -66,7 +67,9 @@ async function callSessionMcpTool(
 
 /** 搭建用真实 handleHostBridgeCall 互联的双 AgentHost 测试环境。 */
 async function setupTwoHosts() {
-  const hostB = await startTestHost({ fakeAs: ['claude-code', 'codex'] })
+  // Enable all built-in MCP groups (including `sessions`) to test cross-host session dispatch tools.
+  const fullMcp = { kettu: { ...DEFAULT_SETTINGS.mcp.kettu, disabledGroups: [] } }
+  const hostB = await startTestHost({ fakeAs: ['claude-code', 'codex'], mcp: fullMcp })
   hosts.push(hostB)
   const portB = hostB.connect()
   await portB.request('projects.add', { path: hostB.project })
@@ -104,6 +107,7 @@ async function setupTwoHosts() {
 
   const hostA = await startTestHost({
     fakeAs: ['claude-code', 'codex'],
+    mcp: fullMcp,
     hostBridge: bridge,
   })
   hosts.push(hostA)

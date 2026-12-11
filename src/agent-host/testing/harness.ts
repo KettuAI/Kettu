@@ -282,6 +282,7 @@ export interface TestHostOptions {
   userDataPath?: string
   agentEnv?: Env
   settings?: HostSettings
+  mcp?: HostSettings['mcp']
   git?: GitServiceApi | null
   agentTimings?: Partial<AgentTimings>
   sessionTimings?: Partial<SessionTimings>
@@ -390,7 +391,7 @@ export async function startTestHost(options: TestHostOptions = {}): Promise<Test
       disabledAgents: DEFAULT_SETTINGS.disabledAgents,
       proxy: DEFAULT_SETTINGS.proxy,
       git: DEFAULT_SETTINGS.git,
-      mcp: DEFAULT_SETTINGS.mcp,
+      mcp: options.mcp ?? DEFAULT_SETTINGS.mcp,
       marketplace: DEFAULT_SETTINGS.marketplace,
       startModes: DEFAULT_SETTINGS.startModes,
       idleSessions: DEFAULT_SETTINGS.idleSessions,
