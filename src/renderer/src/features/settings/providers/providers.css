@@ -1,166 +1,1302 @@
-/* 设置 › 模型服务商页面专属样式。
-   严格使用 .kmp-* 独立前缀，严禁使用 .kp-* 避免与 affect.css (.kp-empty 等) 碰撞。 */
+/* Settings › Model providers styles (strictly .kmp-* namespace, token-only for light & dark). */
 
-.k-row-title .ui-ss-badge {
-  margin-left: 6px;
-  vertical-align: 1px;
+.kmp-page {
+  display: flex;
+  flex-direction: column;
 }
 
-/* 空状态：简洁引导文案与快速添加服务商卡片网格。 */
-.kmp-empty {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
+.kmp-head {
+  margin-bottom: 14px;
+}
+.kmp-head__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   gap: 12px;
-  padding: 18px 16px 16px;
 }
-
-.kmp-empty .ui-ss-empty {
+.kmp-head__row .ui-as-page-title {
   margin: 0;
-  padding: 0;
-  max-width: none;
-  width: auto;
-  text-align: left;
-  text-wrap: wrap;
 }
-
-.kmp-quick {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+.kmp-head__end {
+  display: flex;
+  align-items: center;
   gap: 8px;
 }
+.kmp-head__sub {
+  margin: 4px 0 0;
+  font-size: 13px;
+  line-height: 19px;
+  color: var(--shell-muted);
+}
 
-@media (max-width: 640px) {
-  .kmp-quick {
+.kmp-faint {
+  color: var(--shell-faint);
+}
+.kmp-muted {
+  color: var(--shell-muted);
+}
+.kmp-num {
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+  color: var(--shell-ink);
+}
+.kmp-num.kmp-muted {
+  color: var(--shell-muted);
+}
+.kmp-r {
+  text-align: right;
+  justify-content: flex-end;
+}
+
+/* Status indicator: 6px dot + label */
+.kmp-st {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--shell-text);
+  white-space: nowrap;
+}
+.kmp-st i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--success);
+  flex: none;
+}
+.kmp-st[data-tone='warn'] {
+  color: var(--attention);
+}
+.kmp-st[data-tone='warn'] i {
+  background: var(--attention);
+}
+.kmp-st[data-tone='bad'] {
+  color: var(--danger);
+}
+.kmp-st[data-tone='bad'] i {
+  background: var(--danger);
+}
+.kmp-st[data-tone='idle'] {
+  color: var(--shell-muted);
+}
+.kmp-st[data-tone='idle'] i {
+  background: var(--shell-faint);
+}
+
+/* One-line discovered-config notice strip */
+.kmp-note {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 12px;
+  padding: 7px 8px 7px 12px;
+  border-radius: 10px;
+  background: var(--bg-subtle);
+  font-size: 12.5px;
+  line-height: 18px;
+  color: var(--shell-text);
+}
+.kmp-note > svg {
+  flex: none;
+  color: var(--shell-muted);
+}
+.kmp-note__t {
+  flex: 1;
+  min-width: 0;
+}
+.kmp-note b {
+  font-weight: 500;
+  color: var(--shell-ink);
+}
+
+/* Compact 4-column provider library table (no "Used in" column) */
+.kmp-table {
+  overflow: hidden;
+  border-radius: 12px;
+  background: var(--shell-card);
+  box-shadow: var(--shell-card-shadow);
+}
+.kmp-tr {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 104px 72px 88px 14px;
+  align-items: center;
+  column-gap: 12px;
+  height: 40px;
+  padding: 0 10px 0 12px;
+  font-size: 13px;
+}
+.kmp-tr + .kmp-tr::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 12px;
+  right: 0;
+  height: 0.5px;
+  background: var(--shell-line-soft);
+}
+.kmp-tr:not(.kmp-th):hover {
+  background: var(--bg-hover);
+  cursor: pointer;
+}
+.kmp-th {
+  height: 30px;
+  font-size: 11.5px;
+  color: var(--shell-faint);
+}
+.kmp-tr > span {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+.kmp-name {
+  gap: 9px;
+}
+.kmp-name > span:first-child {
+  flex: none;
+}
+.kmp-name b {
+  overflow: hidden;
+  font-weight: 500;
+  color: var(--shell-ink);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.kmp-name em {
+  flex: none;
+  font-style: normal;
+  font-size: 11.5px;
+  color: var(--shell-faint);
+}
+.kmp-chev {
+  color: var(--shell-faint);
+}
+.kmp-tr .ui-buttonc {
+  height: 24px;
+}
+
+/* Detail page: compact hero, card sections, connection rows */
+.kmp-hero {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 10px 0 4px;
+}
+.kmp-hero__t {
+  flex: 1;
+  min-width: 0;
+}
+.kmp-hero__t h1 {
+  margin: 0;
+  font-size: 20px;
+  line-height: 26px;
+  font-weight: 600;
+  color: var(--shell-ink);
+}
+.kmp-hero__t p {
+  display: flex;
+  gap: 6px;
+  margin: 1px 0 0;
+  font-size: 12.5px;
+  color: var(--shell-muted);
+}
+.kmp-hero__t p .k-mono {
+  font-size: 12px;
+}
+.kmp-hero__end {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.kmp-hero__end .kmp-st {
+  margin-right: 4px;
+}
+
+.kmp-sec {
+  margin-top: 20px;
+}
+.kmp-sec__h {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 28px;
+  margin-bottom: 6px;
+}
+.kmp-sec__h h2 {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  margin: 0;
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 600;
+  color: var(--shell-ink);
+}
+.kmp-sec__h h2 small {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--shell-faint);
+  font-variant-numeric: tabular-nums;
+}
+.kmp-sec__h .ui-buttonc {
+  flex: none;
+  height: 26px;
+  white-space: nowrap;
+}
+.kmp-sec__act {
+  display: flex;
+  gap: 2px;
+}
+
+.kmp-card {
+  overflow: hidden;
+  border-radius: 12px;
+  background: var(--shell-card);
+  box-shadow: var(--shell-card-shadow);
+}
+.kmp-card--models {
+  overflow: visible;
+}
+
+.kmp-detail-alert {
+  margin-bottom: 10px;
+}
+
+.kmp-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 40px;
+  padding: 0 12px;
+  font-size: 13px;
+  color: var(--shell-ink);
+}
+.kmp-row + .kmp-row::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 12px;
+  right: 0;
+  height: 0.5px;
+  background: var(--shell-line-soft);
+}
+.kmp-row__l {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.kmp-row__l small {
+  margin-left: 6px;
+  font-size: 12px;
+  color: var(--shell-muted);
+}
+.kmp-row__r {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.kmp-row__r .kmp-res {
+  min-width: 64px;
+}
+.kmp-row .ui-buttonc {
+  height: 24px;
+}
+.kmp-row .ui-as-icon-btn,
+.kmp-row [data-icon-only] {
+  width: 24px;
+  height: 24px;
+}
+
+.kmp-meta {
+  overflow: hidden;
+  font-size: 12px;
+  color: var(--shell-muted);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.kmp-meta.k-mono {
+  font-size: 11.5px;
+}
+
+.kmp-danger {
+  display: block;
+  margin: 20px 0 8px;
+  padding: 0;
+  border: 0;
+  background: none;
+  font-size: 13px;
+  color: var(--danger);
+  cursor: pointer;
+}
+.kmp-danger:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+/* Text action link */
+.kmp-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 12.5px;
+  color: color-mix(in srgb, var(--focus) 85%, var(--shell-ink));
+  white-space: nowrap;
+  cursor: pointer;
+}
+.kmp-link:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+/* Empty page inline catalog */
+.kmp-empty-page {
+  margin-top: 8px;
+}
+.kmp-sep {
+  margin: 0 8px;
+  color: var(--shell-faint);
+}
+.kmp-empty-faint {
+  margin-left: 8px;
+  font-size: 12px;
+  color: var(--shell-faint);
+}
+
+/* Flat provider catalog (Add dialog Screen 1 + empty states) */
+.kmp-sd-center {
+  top: 50% !important;
+  --tw-translate-y: -50% !important;
+  translate: var(--tw-translate-x) -50% !important;
+  display: flex !important;
+  flex-direction: column !important;
+  max-height: min(84vh, 680px) !important;
+  overflow: hidden !important;
+}
+.kmp-sd-center > .kettu-sd__head,
+.kmp-sd-center > .kettu-sd__foot {
+  flex: none;
+}
+.kmp-sd-center > .kettu-sd__body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+.kmp-sd-catalog > .kettu-sd__body {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.kmp-sd-catalog {
+  max-width: 760px !important;
+}
+.kmp-sd-setup {
+  max-width: 600px !important;
+}
+
+.kmp-m4 {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  gap: 6px;
+  height: min(500px, 58vh);
+  margin: 0 !important;
+}
+.kmp-m4-top {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 12px;
+}
+.kmp-m4-top > :first-child {
+  flex: 1;
+  min-width: 0;
+}
+.kmp-m4-list {
+  flex: 1;
+  min-height: 0;
+  margin: 0 -10px;
+  padding: 0 10px 8px;
+  overflow-y: auto;
+}
+.kmp-m4-foot {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12.5px;
+  color: var(--shell-muted);
+  white-space: nowrap;
+}
+
+.kmp-cat-grp + .kmp-cat-grp {
+  margin-top: 8px;
+}
+.kmp-cat-grp h3 {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0;
+  padding: 10px 0 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--shell-ink);
+}
+.kmp-cat-grp h3 small {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--shell-faint);
+}
+.kmp-cat-grp__end {
+  margin-left: auto;
+}
+
+.kmp-cat-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0 4px;
+  margin: 0 -8px;
+}
+@media (max-width: 600px) {
+  .kmp-cat-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 
-.kmp-quick__item {
+.kmp-cat-tile {
   display: flex;
   align-items: center;
   gap: 8px;
-  min-height: 44px;
-  padding: 6px 10px;
-  border-radius: 10px;
-  background: var(--shell-card);
-  box-shadow: inset 0 0 0 0.5px var(--shell-line-strong);
+  min-width: 0;
+  height: 34px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 7px;
+  background: none;
   font-size: 13px;
-  font-weight: 500;
-  line-height: 1.25;
   color: var(--shell-ink);
   text-align: left;
   cursor: pointer;
-  transition: background-color var(--duration-fast) ease;
 }
-
-.kmp-quick__item:hover {
+.kmp-cat-tile:hover {
   background: var(--bg-hover);
 }
+.kmp-cat-tile__n {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kmp-cat-tile__m {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font-size: 11.5px;
+  color: var(--shell-faint);
+  font-variant-numeric: tabular-nums;
+}
+.kmp-cat-tile[data-added] {
+  cursor: default;
+}
+.kmp-cat-tile[data-added]:hover {
+  background: none;
+}
+.kmp-cat-tile[data-added] .kmp-cat-tile__n {
+  color: var(--shell-muted);
+}
+.kmp-cat-tile__m--ok {
+  color: var(--success);
+}
 
-.kmp-quick__item--more {
+.kmp-cat-ads {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 4px;
+  margin: 0 -8px;
+}
+.kmp-cat-ads > :only-child {
+  grid-column: 1 / -1;
+}
+.kmp-cat-ad {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  height: 48px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  text-align: left;
+  cursor: pointer;
+}
+.kmp-cat-ad:hover {
+  background: var(--bg-hover);
+}
+.kmp-cat-ad__t {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.kmp-cat-ad__t b {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--shell-ink);
+}
+.kmp-cat-ad__t small {
+  overflow: hidden;
+  font-size: 12px;
+  color: var(--shell-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kmp-cat-end {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  margin: 14px 0 4px !important;
+  font-size: 12.5px;
   color: var(--shell-muted);
 }
 
-/* 弹窗内的选择列表与间距。 */
-.kmp-list {
-  margin-top: 10px;
-  max-height: 420px;
+/* Add dialog Screen 2: key + Test, protocol table, models, advanced */
+.kmp-m5 {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  margin: 0 !important;
+}
+.kmp-m5-who {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.kmp-m5-who__t {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  gap: 1px;
+}
+.kmp-m5-who__t b {
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 20px;
+  color: var(--shell-ink);
+}
+.kmp-m5-who__t small {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--shell-muted);
 }
 
-.kmp-list .kettu-sd__row {
-  min-height: 48px;
-  padding: 6px 0;
+.kmp-m5-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.kmp-m5-label {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+.kmp-m5-label label {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--shell-ink);
+}
+.kmp-m5-hint {
+  margin-left: auto;
+  font-size: 11.5px;
+  color: var(--shell-faint);
 }
 
-.kmp-list .kettu-sd__label,
-.kmp-picks + .kettu-sd__label {
-  margin-top: 4px;
+.kmp-m5-keyrow {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
 }
-
-.kmp-gap {
-  margin-top: 14px;
+.kmp-m5-keyrow > .ui-buttonc {
+  flex: none;
+  height: 32px;
+  min-height: 32px;
 }
-
-.kmp-picks {
-  margin-top: 6px;
+.kmp-m5-key.ui-sg-url {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  padding: 0 6px 0 10px;
+  color: var(--shell-faint);
 }
-
-.kmp-pick {
+.kmp-m5-key input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: none;
+  font-size: 12.5px;
+  color: var(--shell-ink);
+}
+.kmp-m5-key input:not(.k-mono) {
+  font-family: inherit;
+  font-size: 13px;
+}
+.kmp-m5-key input::placeholder {
+  color: var(--shell-faint);
+}
+.kmp-m5-key:focus-within {
+  box-shadow:
+    inset 0 0 0 0.5px var(--shell-line-strong),
+    0 0 0 3px var(--shell-accent-soft);
+}
+.kmp-m5-key[data-state='error'] {
+  box-shadow:
+    inset 0 0 0 0.5px var(--danger),
+    0 0 0 3px var(--danger-tint);
+}
+.kmp-m5-key[data-state='ok'] {
+  box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--success) 55%, var(--shell-line-strong));
+}
+.kmp-m5-key__btn {
+  flex: none;
+  height: 22px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--bg-subtle);
+  font-size: 12px;
+  color: var(--shell-text);
   cursor: pointer;
-  min-height: 52px;
+}
+.kmp-m5-key__btn:hover {
+  background: var(--bg-hover);
+}
+.kmp-m5-key__st {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  padding-right: 4px;
+  font-size: 12px;
+  color: var(--shell-muted);
+}
+.kmp-m5-key__st--ok {
+  color: var(--success);
+}
+.kmp-m5-key__st--err {
+  color: var(--danger);
 }
 
-.kmp-pick > [data-slot='checkbox'] {
-  align-self: flex-start;
+.kmp-m5-note {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin: 0 !important;
+  font-size: 11.5px;
+  color: var(--shell-faint);
+}
+
+.kmp-alert {
+  margin-top: 2px;
+  padding: 10px 10px 10px 14px;
+}
+.kmp-alert__act {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+}
+
+.kmp-m5-sec {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.kmp-m5-h {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+}
+.kmp-m5-h h3 {
+  display: flex;
+  flex: none;
+  align-items: baseline;
+  gap: 6px;
+  margin: 0;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--shell-ink);
+}
+.kmp-m5-h h3 small {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--shell-faint);
+  font-variant-numeric: tabular-nums;
+}
+.kmp-m5-h > :last-child:not(h3) {
+  margin-left: auto;
+}
+.kmp-sum {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--shell-faint);
+  text-align: right;
+}
+.kmp-sum--ok {
+  color: var(--success);
+}
+.kmp-sum--err {
+  color: var(--danger);
+  text-align: left;
+}
+.kmp-sum svg {
+  flex: none;
+}
+
+/* 3-row protocol test table */
+.kmp-eps {
+  display: flex;
+  flex-direction: column;
+  border-top: 0.5px solid var(--shell-line-soft);
+  border-bottom: 0.5px solid var(--shell-line-soft);
+}
+.kmp-ep {
+  position: relative;
+  display: grid;
+  grid-template-columns: 136px minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 12px;
+  height: 34px;
+  font-size: 12.5px;
+}
+.kmp-ep + .kmp-ep::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 0.5px;
+  background: var(--shell-line-soft);
+}
+.kmp-ep__p {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--shell-ink);
+  white-space: nowrap;
+}
+.kmp-ep__u {
+  overflow: hidden;
+  font-size: 12px;
+  color: var(--shell-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kmp-res {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 3px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.kmp-res[data-s='idle'] {
+  color: var(--shell-faint);
+}
+.kmp-res[data-s='testing'] {
+  color: var(--shell-muted);
+}
+.kmp-res[data-s='ok'] {
+  color: var(--success);
+}
+.kmp-res[data-s='err'] {
+  color: var(--danger);
+}
+
+.kmp-m5-models .kmp-fam {
+  padding-left: 0;
+  padding-right: 0;
+  grid-template-columns: 112px minmax(0, 1fr) 30px;
+}
+.kmp-m5-models .kmp-fam:hover {
+  background: none;
+}
+.kmp-m5-models--big {
+  max-height: 248px;
+  overflow-y: auto;
+  border-top: 0.5px solid var(--shell-line-soft);
+  border-bottom: 0.5px solid var(--shell-line-soft);
+}
+.kmp-m5-models--big .kmp-m3-bar {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding-left: 0;
+  padding-right: 0;
+  background: var(--shell-card);
+}
+.kmp-m5-models--big .kmp-vendor__h {
+  padding-left: 0;
+}
+.kmp-m5-models--big .kmp-vendor__b .kmp-fam {
+  padding-left: 22px;
+  grid-template-columns: 86px minmax(0, 1fr) 30px;
+}
+.kmp-m5-models--big .kmp-more {
+  margin-left: 117px;
+}
+
+.kmp-m5-adv-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.kmp-m5-adv {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: -4px 0 0 -2px;
+  padding: 0;
+  border: 0;
+  background: none;
+  font-size: 12.5px;
+  color: var(--shell-muted);
+  cursor: pointer;
+}
+.kmp-m5-adv span {
+  color: var(--shell-faint);
+  font-size: 12px;
+}
+.kmp-m5-adv:hover {
+  color: var(--shell-ink);
+}
+.kmp-m5-adv-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-left: 16px;
+}
+.kmp-m5-addr {
+  display: grid;
+  grid-template-columns: 126px minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+}
+.kmp-m5-addr__label {
+  font-size: 12px;
+  color: var(--shell-muted);
+}
+
+.kmp-m5-next {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: -6px 0 0 !important;
+  font-size: 12px;
+  color: var(--shell-muted);
+}
+.kmp-m5-next svg {
+  flex: none;
+  color: var(--shell-faint);
+}
+
+/* Model family picker (.kmp-m3) — color-only selection chips (NO checkmarks) */
+.kmp-m3 {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.kmp-m3-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 8px 6px;
+  border-bottom: 0.5px solid var(--shell-line-soft);
+}
+.kmp-m3-search {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 7px;
+  background: var(--bg-subtle);
+  color: var(--shell-faint);
+}
+.kmp-m3-search input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: none;
+  font: inherit;
+  font-size: 12.5px;
+  color: var(--shell-ink);
+}
+.kmp-m3-search input::placeholder {
+  color: var(--shell-faint);
+}
+.kmp-m3-tabs {
+  display: inline-flex;
+  flex: none;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 7px;
+  background: var(--bg-subtle);
+}
+.kmp-m3-tabs button {
+  height: 24px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 5px;
+  background: none;
+  font-size: 12px;
+  color: var(--shell-muted);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.kmp-m3-tabs button small {
+  font-size: 11px;
+  color: var(--shell-faint);
+  font-variant-numeric: tabular-nums;
+}
+.kmp-m3-tabs button[aria-selected='true'] {
+  background: var(--shell-card);
+  box-shadow: var(--shell-card-shadow);
+  color: var(--shell-ink);
+}
+
+.kmp-m3-body {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  padding: 4px 0;
+}
+.kmp-m3-empty {
+  margin: 0;
+  padding: 14px 12px;
+  font-size: 12.5px;
+  color: var(--shell-muted);
+}
+
+.kmp-fam {
+  display: grid;
+  grid-template-columns: 108px minmax(0, 1fr) 32px;
+  align-items: start;
+  column-gap: 8px;
+  padding: 4px 10px 4px 12px;
+}
+.kmp-fam:hover {
+  background: var(--bg-hover);
+}
+.kmp-fam__name {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  background: none;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 24px;
+  color: var(--shell-muted);
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.kmp-fam__name > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.kmp-fam__name:hover {
+  color: var(--shell-ink);
+  text-decoration: underline;
+  text-decoration-color: var(--shell-line-strong);
+  text-underline-offset: 3px;
+}
+.kmp-fam__name[data-all],
+.kmp-fam__name[data-some] {
+  color: var(--shell-ink);
+}
+.kmp-fam__chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+}
+.kmp-fam__n {
+  height: 24px;
+  font-size: 11px;
+  line-height: 24px;
+  color: var(--shell-faint);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Model chip: color-only selection (NO checkmarks) */
+.kmp-chip {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 24px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--bg-subtle);
+  font-size: 12px;
+  line-height: 24px;
+  color: var(--shell-text);
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+.kmp-chip:hover {
+  background: var(--bg-hover);
+  box-shadow: inset 0 0 0 0.5px var(--shell-line-strong);
+}
+.kmp-chip[aria-pressed='true'] {
+  background: color-mix(in srgb, var(--focus) 12%, transparent);
+  color: color-mix(in srgb, var(--focus) 82%, var(--shell-ink));
+  font-weight: 500;
+}
+.kmp-chip mark {
+  background: color-mix(in srgb, var(--tone-amber-dot) 38%, transparent);
+  color: inherit;
+  border-radius: 2px;
+}
+.kmp-chip:has(i[data-dot]) {
+  padding-right: 11px;
+}
+.kmp-m3 i[data-dot] {
+  display: inline-block;
+  flex: none;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+}
+.kmp-chip i[data-dot] {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+}
+.kmp-m3 i[data-dot='new'] {
+  background: var(--focus);
+}
+.kmp-m3 i[data-dot='unknown'] {
+  background: var(--attention);
+}
+
+/* Folds & multi-vendor groups */
+.kmp-more {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  margin: 2px 0 2px 124px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  font-size: 12px;
+  color: var(--shell-muted);
+  cursor: pointer;
+}
+.kmp-more:hover {
+  background: var(--bg-hover);
+  color: var(--shell-ink);
+}
+.kmp-more--vendors {
+  margin-left: 12px;
+}
+
+.kmp-vendor + .kmp-vendor {
+  border-top: 0.5px solid var(--shell-line-soft);
+}
+.kmp-vendor__h {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  height: 32px;
+  padding: 0 12px 0 10px;
+  border: 0;
+  background: none;
+  font-size: 12.5px;
+  color: var(--shell-ink);
+  cursor: pointer;
+}
+.kmp-vendor__h:hover {
+  background: var(--bg-hover);
+}
+.kmp-vendor__h > svg:first-child {
+  color: var(--shell-faint);
+}
+.kmp-vendor__h b {
+  font-weight: 500;
+}
+.kmp-vendor__n {
+  margin-left: auto;
+  font-size: 11.5px;
+  color: var(--shell-faint);
+  font-variant-numeric: tabular-nums;
+}
+.kmp-vendor__n em {
+  font-style: normal;
+  color: color-mix(in srgb, var(--focus) 82%, var(--shell-ink));
+  font-weight: 500;
+}
+.kmp-vendor__b {
+  padding-bottom: 4px;
+}
+.kmp-vendor__b .kmp-fam {
+  padding-left: 33px;
+  grid-template-columns: 78px minmax(0, 1fr) 32px;
+}
+.kmp-vendor__b .kmp-more {
+  margin-left: 118px;
+}
+
+.kmp-m3-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+  padding: 7px 12px;
+  border-top: 0.5px solid var(--shell-line-soft);
+  font-size: 11.5px;
+  color: var(--shell-muted);
+}
+.kmp-m3-legend > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.kmp-m3-legend .kmp-chip {
+  height: 18px;
+  padding: 0 6px;
+  font-size: 11px;
+  pointer-events: none;
+}
+
+.kmp-m3-count {
+  margin: 4px 12px 2px 124px;
+  font-size: 12px;
+  color: var(--shell-muted);
+}
+.kmp-m3-count button {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: color-mix(in srgb, var(--focus) 85%, var(--shell-ink));
+  cursor: pointer;
+}
+.kmp-m3-count button:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.kmp-tip {
+  position: absolute;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-width: 280px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--shell-ink);
+  color: var(--shell-on-ink);
+  font-size: 11.5px;
+  line-height: 16px;
+  box-shadow: var(--thread-float-shadow);
+  pointer-events: none;
+}
+.kmp-tip b {
+  font-size: 12px;
+  font-weight: 500;
+}
+.kmp-tip .k-mono {
+  font-size: 11px;
+  opacity: 0.72;
+}
+.kmp-tip__k {
   margin-top: 3px;
+  opacity: 0.64;
 }
 
-.kmp-pick .ui-sg-label small {
-  white-space: normal;
-}
-
-.kmp-pick[data-off] {
-  opacity: 0.55;
-  cursor: default;
-}
-
-/* 自定义服务商多协议地址与自定义请求头行。 */
+/* Edit dialog multi-protocol & custom header rows */
 .kmp-protos {
   display: grid;
   gap: 6px;
 }
-
 .kmp-proto {
   display: grid;
   grid-template-columns: 168px minmax(0, 1fr) 24px;
   gap: 6px;
   align-items: center;
 }
-
 .kmp-proto .ui-as-anchor,
 .kmp-proto .k-select {
   width: 100%;
 }
-
 .kmp-headers {
   display: grid;
   gap: 6px;
 }
-
 .kmp-header-row {
   display: grid;
   grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr) 24px;
   gap: 6px;
   align-items: center;
 }
-
-.kmp-key-input-wrap {
-  display: flex;
-  align-items: center;
-  gap: 6px;
+.kmp-picks {
+  margin-top: 6px;
 }
-
-.kmp-key-input-wrap > input {
-  flex: 1;
-  min-width: 0;
+.kmp-pick {
+  cursor: pointer;
+  min-height: 48px;
 }
-
-.kmp-select-context {
-  min-width: 112px;
+.kmp-pick > [data-slot='checkbox'] {
+  align-self: flex-start;
+  margin-top: 3px;
 }
-
-/* 货币前缀金额输入（如预算）。 */
-.kmp-money {
-  display: inline-flex;
-  align-items: center;
+.kmp-pick .ui-sg-label small {
+  white-space: normal;
 }
-
-.kmp-money .kettu-sd__input,
-.kmp-money .ui-sg-input {
-  width: 96px;
-  text-align: right;
-}
-
-.kmp-money + .k-muted {
-  margin-left: 8px;
+.kmp-gap {
+  margin-top: 14px;
 }

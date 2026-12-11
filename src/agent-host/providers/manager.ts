@@ -237,7 +237,7 @@ export class AgentProviderManager {
       const nextConvert = sel.convert !== undefined ? sel.convert : prev?.convert
       nextBindings.push({
         providerId: sel.providerId,
-        mainModel,
+        ...(mainModel ? { mainModel } : {}),
         ...(sel.fastModel !== undefined
           ? { fastModel: sel.fastModel }
           : prev?.fastModel !== undefined
@@ -288,15 +288,27 @@ export class AgentProviderManager {
     let nextTerminal = existing?.terminal
     const nextConvert = input.convert !== undefined ? input.convert : existing?.convert
 
+    const fallbackModel = provider.models.find((m) => m.enabled)?.id ?? provider.models[0]?.id ?? ''
+    const resolvedMainModel =
+      input.mainModel !== undefined ? input.mainModel.trim() : existing?.mainModel || fallbackModel
+
     const updatedBase: AgentProviderBinding = {
       providerId: input.providerId,
-      mainModel: input.mainModel.trim(),
-      fastModel: input.fastModel?.trim() || null,
-      subagentModel: input.subagentModel?.trim() || null,
+      ...(resolvedMainModel ? { mainModel: resolvedMainModel } : {}),
+      fastModel:
+        input.fastModel !== undefined
+          ? input.fastModel?.trim() || null
+          : (existing?.fastModel ?? null),
+      subagentModel:
+        input.subagentModel !== undefined
+          ? input.subagentModel?.trim() || null
+          : (existing?.subagentModel ?? null),
       contextWindow:
-        typeof input.contextWindow === 'number' && input.contextWindow > 0
-          ? input.contextWindow
-          : null,
+        input.contextWindow !== undefined
+          ? typeof input.contextWindow === 'number' && input.contextWindow > 0
+            ? input.contextWindow
+            : null
+          : (existing?.contextWindow ?? null),
       ...(typeof nextConvert === 'boolean' ? { convert: nextConvert } : {}),
     }
 
@@ -550,7 +562,12 @@ export class AgentProviderManager {
       providerId: params.providerId,
       mainModel: params.model,
     }
-    const resolvedModel = params.model || binding.mainModel
+    const resolvedModel =
+      params.model ||
+      binding.mainModel ||
+      provider.models.find((m) => m.enabled)?.id ||
+      provider.models[0]?.id ||
+      ''
     const modelMeta = provider.models.find((m) => m.id === resolvedModel) ?? null
     const route = resolveRequiredProviderRoute(harnessId, provider, binding, modelMeta)
 

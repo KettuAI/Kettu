@@ -299,7 +299,9 @@ export function buildOpenCodeProviderEntry(params: {
   config: Record<string, unknown>
 } {
   const baseUrl = validateBaseUrl(params.baseUrl)
-  const model = validateModelId(params.model || params.binding.mainModel)
+  const fallbackModel =
+    params.provider.models.find((m) => m.enabled)?.id ?? params.provider.models[0]?.id ?? ''
+  const model = validateModelId(params.model || params.binding.mainModel || fallbackModel)
   const token = params.apiKey ? validateSecretToken(params.apiKey) : null
   const contextWindow = resolveBindingContextWindow(params.provider, params.binding, model)
   const providerKey = managedProviderKey(params.provider.id)
@@ -371,7 +373,9 @@ export function buildOpenCodeProviderEntry(params: {
 export function buildSessionProviderLaunch(
   input: SessionProviderLaunchInput,
 ): SessionProviderLaunchSpec {
-  const model = validateModelId(input.model || input.binding.mainModel)
+  const fallbackModel =
+    input.provider.models.find((m) => m.enabled)?.id ?? input.provider.models[0]?.id ?? ''
+  const model = validateModelId(input.model || input.binding.mainModel || fallbackModel)
   const fastModel = input.binding.fastModel?.trim()
     ? validateModelId(input.binding.fastModel)
     : model
@@ -745,7 +749,9 @@ export async function writeTerminalProviderConfig(
   if (!file) throw new Error(`Terminal configuration is not supported for ${params.harnessId}`)
 
   const baseUrl = validateBaseUrl(params.baseUrl)
-  const model = validateModelId(params.binding.mainModel)
+  const fallbackModel =
+    params.provider.models.find((m) => m.enabled)?.id ?? params.provider.models[0]?.id ?? ''
+  const model = validateModelId(params.binding.mainModel || fallbackModel)
   const fastModel = params.binding.fastModel?.trim()
     ? validateModelId(params.binding.fastModel)
     : model

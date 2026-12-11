@@ -48,7 +48,9 @@ import {
   TRAY_ICON_STYLES,
   isFontFamilyName,
   isLinkSite,
+  isModelMenuVisibleCount,
   isSessionTitleConstraints,
+  MODEL_MENU_VISIBLE_COUNTS,
   isSidebarPage,
   isToolbarHiddenList,
   isToolbarItemList,
@@ -1702,6 +1704,29 @@ function checkMarketplace(
   return checked
 }
 
+/** The model menu cap patch: optional global count (3-8) and per-agent overrides (or null to clear). */
+function checkModelMenu(value: unknown, path: string): string | null {
+  if (!isRecord(value)) return `"${path}" must be an object`
+  for (const [key, fieldValue] of Object.entries(value)) {
+    if (key === 'visibleCount') {
+      if (!isModelMenuVisibleCount(fieldValue)) {
+        return `"${path}.visibleCount" must be one of ${MODEL_MENU_VISIBLE_COUNTS.join(', ')}`
+      }
+    } else if (key === 'perAgent') {
+      if (!isRecord(fieldValue)) return `"${path}.perAgent" must be an object`
+      for (const [id, count] of Object.entries(fieldValue)) {
+        if (!isAgentId(id)) return `"${path}.perAgent.${id}" is not an agent id`
+        if (count !== null && !isModelMenuVisibleCount(count)) {
+          return `"${path}.perAgent.${id}" must be one of ${MODEL_MENU_VISIBLE_COUNTS.join(', ')}, or null`
+        }
+      }
+    } else {
+      return `Unknown setting "${path}.${key}"`
+    }
+  }
+  return null
+}
+
 /** The start modes a patch sets: each for an agent that takes one, or null to clear it. */
 function checkStartModes(value: unknown, path: string): string | null {
   if (!isRecord(value)) return `"${path}" must be an object`
@@ -1998,6 +2023,9 @@ export function validateSettingsPatch(raw: unknown): SettingsPatch {
     } else if (section === 'startModes') {
       const problem = checkStartModes(value, 'startModes')
       if (problem) problems.push(problem)
+    } else if (section === 'modelMenu') {
+      const problem = checkModelMenu(value, 'modelMenu')
+      if (problem) problems.push(problem)
     } else if (section === 'remote') {
       checkRemote(value, problems)
     } else if (section === 'terminal') {
@@ -2231,6 +2259,20 @@ export function mergeSettings(
     for (const [id, mode] of Object.entries(patch.startModes) as [AgentId, string | null][]) {
       if (mode === null) delete next.startModes[id]
       else next.startModes[id] = mode
+    }
+  }
+  if (patch.modelMenu) {
+    if (patch.modelMenu.visibleCount !== undefined) {
+      next.modelMenu.visibleCount = patch.modelMenu.visibleCount
+    }
+    if (patch.modelMenu.perAgent) {
+      for (const [id, count] of Object.entries(patch.modelMenu.perAgent) as [
+        AgentId,
+        SettingsFile['modelMenu']['visibleCount'] | null,
+      ][]) {
+        if (count === null) delete next.modelMenu.perAgent[id]
+        else next.modelMenu.perAgent[id] = count
+      }
     }
   }
   if (patch.agents) {
@@ -2506,6 +2548,7 @@ export function withMovedAgent(
   next.disabledAgents = next.disabledAgents.filter((id) => id !== agentId)
   delete next.agentProxies[agentId]
   delete next.startModes[agentId]
+  delete next.modelMenu.perAgent[agentId]
   if (next.general.defaultAgent === agentId) next.general.defaultAgent = null
   if (
     next.general.thinkingTranslationModel.mode === 'pinned' &&
@@ -2728,6 +2771,7 @@ export function parseSettingsFile(raw: unknown): LoadedSettings {
     else settings.disabledAgents = readAgentIds(raw.disabledAgents)
   }
   if (raw.startModes !== undefined) settings.startModes = readStartModes(raw.startModes, problems)
+  if (raw.modelMenu !== undefined) settings.modelMenu = readModelMenu(raw.modelMenu, problems)
   if (raw.remote !== undefined) {
     if (!isRecord(raw.remote)) problems.push('"remote" must be an object')
     else settings.remote = readRemote(raw.remote, problems)
@@ -3070,6 +3114,38 @@ function readAgentProxies(raw: unknown, problems: string[]): SettingsFile['agent
     if (normalized.mode !== 'follow') proxies[id] = normalized
   }
   return proxies
+}
+
+/** Reads model menu counts leniently: invalid counts or unknown agent ids are dropped. */
+function readModelMenu(raw: unknown, problems: string[]): SettingsFile['modelMenu'] {
+  const out: SettingsFile['modelMenu'] = structuredClone(DEFAULT_SETTINGS.modelMenu)
+  if (!isRecord(raw)) {
+    problems.push('"modelMenu" must be an object')
+    return out
+  }
+  if (raw.visibleCount !== undefined) {
+    if (isModelMenuVisibleCount(raw.visibleCount)) out.visibleCount = raw.visibleCount
+    else {
+      problems.push(
+        `"modelMenu.visibleCount" must be one of ${MODEL_MENU_VISIBLE_COUNTS.join(', ')}`,
+      )
+    }
+  }
+  if (raw.perAgent !== undefined) {
+    if (!isRecord(raw.perAgent)) {
+      problems.push('"modelMenu.perAgent" must be an object')
+    } else {
+      for (const [id, count] of Object.entries(raw.perAgent)) {
+        if (isAgentId(id) && isModelMenuVisibleCount(count)) out.perAgent[id] = count
+        else {
+          problems.push(
+            `"modelMenu.perAgent.${id}" must be one of ${MODEL_MENU_VISIBLE_COUNTS.join(', ')}`,
+          )
+        }
+      }
+    }
+  }
+  return out
 }
 
 /** Reads the start modes leniently: an entry that is no start mode of an agent is dropped. */

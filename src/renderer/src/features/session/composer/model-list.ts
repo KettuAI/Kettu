@@ -267,14 +267,16 @@ export function modelLists(
   choices: Choices,
   current: string | undefined,
   kept: KeptModels = {},
+  limit: number = MAIN_MODELS,
 ): ModelLists {
+  const cap = Math.max(1, limit)
   const all = choices.filter((c) => !c.shownAs).map((c, i) => readModel(c, i))
   markOlder(all)
   const byValue = new Map(all.map((r) => [r.value, r]))
   const several = new Set(all.filter((r) => !r.isDefault).map((r) => r.provider)).size > 1
   const picked: ModelRead[] = []
   const take = (read: ModelRead | undefined) => {
-    if (read && picked.length < MAIN_MODELS && !picked.includes(read)) picked.push(read)
+    if (read && picked.length < cap && !picked.includes(read)) picked.push(read)
   }
   const favorites = (kept.pinned ?? []).flatMap((v) => byValue.get(v) ?? [])
   favorites.forEach(take)

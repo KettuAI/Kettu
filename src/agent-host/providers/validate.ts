@@ -242,6 +242,7 @@ function validateModel(value: unknown): ProviderModel {
   if (reasoningLevels !== undefined) out.reasoningLevels = reasoningLevels
   if (protocols !== undefined) out.protocols = protocols
   if (typeof o.recommended === 'boolean') out.recommended = o.recommended
+  if (typeof o.isNew === 'boolean') out.isNew = o.isNew
   if (typeof o.missingUpstream === 'boolean') out.missingUpstream = o.missingUpstream
   if (typeof o.userModified === 'boolean') out.userModified = o.userModified
   return out
@@ -382,12 +383,17 @@ export function validateProviderTest(params: unknown): ProviderTestInput {
   const o = fields(params)
   const out: ProviderTestInput = {}
   if (o.providerId !== undefined) out.providerId = validateProviderId(o.providerId)
+  if (o.presetId !== undefined) {
+    out.presetId = o.presetId === null ? null : validateProviderId(o.presetId, 'presetId')
+  }
+  if (o.baseUrl !== undefined) out.baseUrl = validateHttpUrl(o.baseUrl, 'baseUrl')
   if (o.endpoints !== undefined) out.endpoints = validateEndpoints(o.endpoints, true)
-  if (out.providerId === undefined && out.endpoints === undefined) {
-    throw invalidParams('Either providerId or endpoints must be provided')
+  if (out.providerId === undefined && out.endpoints === undefined && out.baseUrl === undefined) {
+    throw invalidParams('Either providerId, endpoints, or baseUrl must be provided')
   }
   if (o.authKind !== undefined) out.authKind = validateAuthKind(o.authKind)
   if (o.headers !== undefined) out.headers = validateHeaders(o.headers)
+  if (o.balanceSpec !== undefined) out.balanceSpec = validateBalanceSpec(o.balanceSpec)
   if (o.apiKey !== undefined) {
     out.apiKey = o.apiKey === null || o.apiKey === '' ? null : validateApiKeyValue(o.apiKey)
   }

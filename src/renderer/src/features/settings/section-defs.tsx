@@ -86,6 +86,7 @@ import {
 import { AppIconTiles } from './app-icon-section'
 import { TrayIconSection } from './tray-icon-section'
 import { useIdleSessionRows } from './idle-sessions'
+import { ModelMenuCountControl } from './model-menu-rows'
 import { IslandManageRow } from './island-row'
 import { NotificationSoundRow } from './notification-sound-row'
 import { usePluginChannelRows } from './plugin-channels'
@@ -1094,6 +1095,15 @@ export function useAgentsSection(): SectionDef {
       ),
     },
   ]
+  const modelMenuGroup = { id: 'model-menu', label: t('agents.modelMenu.group') }
+  const modelMenuRows: RowDef[] = [
+    {
+      id: 'model-menu-count',
+      setting: 'agents.model-menu-count',
+      group: modelMenuGroup,
+      render: () => <ModelMenuCountControl />,
+    },
+  ]
   const idleRows = useIdleSessionRows()
   const startedRows = useStartedSessionRows()
   const workflowRows = useWorkflowRows()
@@ -1161,6 +1171,7 @@ export function useAgentsSection(): SectionDef {
             },
           ] satisfies RowDef[])),
       ...sessionRows,
+      ...modelMenuRows,
       ...idleRows,
       ...startedRows,
       ...workflowRows,

@@ -140,7 +140,9 @@ export function validateAgentProviderUpdateBinding(params: unknown): {
   const b = fields(o.binding, 'binding')
   const binding: AgentProviderBindingUpdateInput = {
     providerId: validateProviderId(b.providerId, 'binding.providerId'),
-    mainModel: validateModelId(b.mainModel, 'binding.mainModel'),
+  }
+  if (b.mainModel !== undefined && b.mainModel !== null && b.mainModel !== '') {
+    binding.mainModel = validateModelId(b.mainModel, 'binding.mainModel')
   }
   const fastModel = validateOptionalModelId(b.fastModel, 'binding.fastModel')
   if (fastModel !== undefined) binding.fastModel = fastModel

@@ -46,10 +46,18 @@ export type PickerModel = {
   pricePerM?: number;
   /** Kettu: the heading More models shows the model under, such as its provider */
   group?: string;
+  /** Kettu: optional icon shown before the group heading */
+  groupIcon?: ReactNode;
+  /** Kettu: dims the group heading when the provider is unreachable or has an auth error */
+  groupDown?: boolean;
   /** Kettu: 分组列表标题右侧展示的余额或状态文本 */
   groupMeta?: string;
   /** Kettu: groupMeta 的警示色调（例如本机反代未运行） */
   groupMetaTone?: "warn";
+  /** Kettu: disables picking this row while still allowing hover to show its footer caption */
+  disabled?: boolean;
+  /** Kettu: omit the "Varies" placeholder when this model has no speed/quality/cost rating */
+  hideUnratedLabel?: boolean;
   /** Kettu: 模型描述下方的额外提示行（例如跨服务商交接提示） */
   note?: ReactNode;
   /** Kettu: 悬停或聚焦该模型行时底部展示的自定义说明 */
@@ -193,6 +201,8 @@ export type ModelPickerProps = {
   selects?: PickerSelect[];
   /** Kettu: rows after the switches that act rather than choose */
   actions?: PickerAction[];
+  /** Kettu: optional footer node directly under the model listbox (e.g. "+ Connect a model provider") */
+  listFooter?: ReactNode;
   /** Kettu: models behind a More models row, in a card beside the menu with a search field */
   more?: PickerModel[];
   /** Kettu: whether a model of More models matches the search, in place of its name containing it */
@@ -431,16 +441,20 @@ const Option = memo(function Option({ model: m, index: i, optionId, selected, ac
       id={optionId}
       role="option"
       aria-selected={selected}
+      aria-disabled={m.disabled || undefined}
       aria-label={`${m.name}${m.description ? `, ${m.description}` : ""}${rated ? `. ${labels.speed} ${clamp(m.speed ?? 0)}/5, ${labels.quality} ${clamp(m.quality ?? 0)}/5, ${labels.cost} ${clamp(m.cost ?? 0)}/5` : ""}`}
       className="ui-mdpc__option"
       data-opt-index={i}
+      data-disabled={m.disabled ? "true" : undefined}
       data-active={active ? "" : undefined}
       data-lit={lit ? "" : undefined}
       onPointerEnter={(e) => {
         if (e.pointerType !== "mouse") return;
         onPoint(i);
       }}
-      onClick={() => onPick(i)}
+      onClick={() => {
+        if (!m.disabled) onPick(i);
+      }}
     >
       <Glyph model={m} />
       <span className="ui-mdpc__text">
@@ -470,7 +484,7 @@ const Option = memo(function Option({ model: m, index: i, optionId, selected, ac
             );
           })}
         </span>
-      ) : (
+      ) : m.hideUnratedLabel ? null : (
         <span className="ui-mdpc__varies" aria-hidden="true">
           {labels.varies}
         </span>
@@ -673,6 +687,7 @@ export function ModelPicker({
   focusListToken,
   onFocusRail,
   labels: ownLabels,
+  listFooter,
   more = [],
   moreFilter,
   moreNote,
@@ -1064,7 +1079,7 @@ export function ModelPicker({
   /* ---------- Changing things ---------- */
 
   const pickModel = (m: PickerModel | undefined) => {
-    if (!m) return;
+    if (!m || m.disabled) return;
     setInnerValue(m.id);
     if (allowReselect || m.id !== chosenId) onChange?.(m.id);
     setOpen(false, focusInside() ? "trigger" : undefined);
@@ -1563,13 +1578,17 @@ export function ModelPicker({
                   return (
                     <Fragment key={m.id}>
                       {showGroup && (
-                        <div className="ui-mdpc__head kmp-mhead" aria-hidden="true">
-                          <span>{m.group}</span>
+                        <div
+                          className="ui-mdpc__head kmp-mhead"
+                          data-down={m.groupDown ? "" : undefined}
+                          aria-hidden="true"
+                        >
+                          {m.groupIcon && <span className="kmp-mhead__icon">{m.groupIcon}</span>}
+                          <span className="kmp-mhead__name">{m.group}</span>
                           {m.groupMeta && (
                             <span
-                              className={
-                                m.groupMetaTone === "warn" ? "kmp-mhead__meta kmp-warn" : "kmp-mhead__meta"
-                              }
+                              className="kmp-mhead__meta"
+                              data-warn={m.groupMetaTone === "warn" ? "" : undefined}
                             >
                               {m.groupMeta}
                             </span>
@@ -1591,6 +1610,7 @@ export function ModelPicker({
                   );
                 })}
               </div>
+              {!busy && listFooter}
               {remainingMore.length > 0 && (
                 <div ref={moreRef} className="ui-mdpc__more">
                   <button
@@ -1870,16 +1890,26 @@ export function ModelPicker({
               {shownMore.map((m, i) => (
                 <Fragment key={m.id}>
                   {m.group && m.group !== shownMore[i - 1]?.group && (
-                    <div className="ui-mdpc__fly-group" role="presentation" title={m.group}>
-                      {m.group}
+                    <div
+                      className="ui-mdpc__fly-group kmp-fly-group"
+                      data-down={m.groupDown ? "" : undefined}
+                      role="presentation"
+                      title={m.group}
+                    >
+                      <span>{m.group}</span>
+                      {m.groupMetaTone === "warn" && m.groupMeta && (
+                        <span className="kmp-fly-warn">{m.groupMeta}</span>
+                      )}
                     </div>
                   )}
                   <div
                     id={`${uid}-more-${i}`}
                     role="option"
                     aria-selected={m.id === chosen?.id}
-                    className="ui-mdpc__fly-row"
+                    aria-disabled={m.disabled || undefined}
+                    className="ui-mdpc__fly-row kmp-fly-row"
                     data-fly-index={i}
+                    data-disabled={m.disabled ? "true" : undefined}
                     data-active={flyPointing && i === flyActive ? "" : undefined}
                     onPointerEnter={() => {
                       setFlyActive(i);
