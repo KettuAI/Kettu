@@ -5,6 +5,7 @@
 // regions it signs in to, and a device ranks the host's regions by the round trip of the whole
 // path. Imports nothing of Node.js, since browsers run it too.
 
+import { effectiveRtt, failurePenalty } from './paths'
 import {
   MAX_REGIONS,
   RELAY_URL,
@@ -35,8 +36,10 @@ export const MAX_STUN = 8
 export const REGIONS_CHECK_MS = 10 * 60_000
 export const REGIONS_RETRY_GAP_MS = 30_000
 
-/** A host signs in to this many of its own list's regions beside the main relay. */
+/** A host signs in to this many of its own list's local regions beside the main relay. */
 export const OWN_REGIONS = 2
+/** A host also signs in to this many cross-country backup regions from its own list. */
+export const OVERSEAS_BACKUP_REGIONS = 1
 /** A device tells its host this many of its fastest regions. */
 export const PREFERRED_REGIONS = 2
 /** A host forgets a device's preferred regions this long after it last saw the device. */
@@ -79,6 +82,8 @@ export interface ListedRegion {
   state: RegionState
   /** 是否为可承载大流量数据面（Data Lane）的节点；未标记或为 false 时省略以保持向后兼容。 */
   bulk?: boolean
+  /** Server-reported load penalty in ms (0..60_000, default 0 when omitted in signed list). */
+  penaltyMs: number
 }
 
 /** A list that verified. */
@@ -295,7 +300,7 @@ export function regionOrigin(url: string, pin: string | null, main: string): str
 function parseRegion(value: unknown, main: string): ListedRegion | null {
   const fields = record(value)
   if (!fields) return null
-  const { id, name, names, country, url, pin, state, bulk } = fields
+  const { id, name, names, country, url, pin, state, bulk, penaltyMs } = fields
   if (typeof id !== 'string' || !REGION_ID.test(id)) return null
   if (!isRegionName(name)) return null
   const parsedNames = parseRegionNames(names)
@@ -304,6 +309,7 @@ function parseRegion(value: unknown, main: string): ListedRegion | null {
   if (state !== 'active' && state !== 'probe') return null
   if (pin !== undefined && !isPin(pin)) return null
   if (bulk !== undefined && typeof bulk !== 'boolean') return null
+  if (penaltyMs !== undefined && !isRtt(penaltyMs)) return null
   if (typeof url !== 'string') return null
   const origin = regionOrigin(url, pin ?? null, main)
   if (!origin) return null
@@ -316,6 +322,7 @@ function parseRegion(value: unknown, main: string): ListedRegion | null {
     pin: pin ?? null,
     state,
     ...(bulk === true ? { bulk: true } : {}),
+    penaltyMs: penaltyMs ?? 0,
   }
 }
 
@@ -427,6 +434,8 @@ export interface HostRegionsInput {
   draining?: ReadonlySet<string>
   /** Measured host-to-region round trip in milliseconds, used to rank automatic region picks. */
   hostRtt?: (region: ListedRegion) => number | null
+  /** Optional stable host identifier used to spread equal-score hosts across peer regions. */
+  hostId?: string
   /**
    * Legacy manual host-selected region ids; ignored so host region planning stays purely automatic
    * and never fights with device preferences.
@@ -435,43 +444,99 @@ export interface HostRegionsInput {
 }
 
 /**
- * Where a host signs in: the main relay always, then the fastest OWN_REGIONS active regions of its
- * own list by measured hostRtt (falling back to list order) followed by those its devices prefer,
- * at most MAX_REGIONS in all. Planning is always automatic so host and client preferences never
- * conflict.
+ * Deterministic spread in `[0, 15]` ms for `(hostId, regionId)` so hosts in the same area
+ * distribute across comparable low-penalty nodes instead of piling onto one. Returns 0 when
+ * `hostId` is empty.
+ */
+export function hostRegionSpreadMs(hostId: string, regionId: string): number {
+  if (!hostId) return 0
+  const key = `${hostId}:${regionId}`
+  let hash = 0x811c9dc5
+  for (let i = 0; i < key.length; i++) {
+    hash ^= key.charCodeAt(i)
+    hash = Math.imul(hash, 0x01000193)
+  }
+  return (hash >>> 0) % 16
+}
+
+/**
+ * Where a host signs in: the main relay always, then up to OWN_REGIONS best-scored local regions
+ * (preferring domestic regions when `own.place.country` is known), plus OVERSEAS_BACKUP_REGIONS
+ * low-penalty cross-country backup region, followed by device preferred regions, at most
+ * MAX_REGIONS in all.
  */
 export function hostRegions(input: HostRegionsInput): RelayRegion[] {
-  const { main, own, preferred, draining, hostRtt } = input
+  const { main, own, preferred, draining, hostRtt, hostId = '' } = input
   const listedMain = own.regions.find((region) => region.url === main)
   const picked: RelayRegion[] = [{ id: listedMain?.id ?? 'main', url: main }]
   const usable = (region: ListedRegion): boolean =>
     region.state === 'active' &&
     !draining?.has(region.url) &&
     !picked.some((kept) => kept.url === region.url || kept.id === region.id)
+
   const ownCandidates = own.regions
-    .map((region, order) => ({
-      region,
-      order,
-      rtt: hostRtt ? hostRtt(region) : null,
-    }))
-    .filter(({ region }) => usable(region))
-  if (hostRtt) {
-    ownCandidates.sort((a, b) => {
-      const x = a.rtt
-      const y = b.rtt
-      if (x !== null && y !== null && x !== y) return x - y
-      if (x === null && y !== null) return 1
-      if (x !== null && y === null) return -1
-      return a.order - b.order
+    .map((region, order) => {
+      const rtt = hostRtt ? hostRtt(region) : null
+      const spread = hostRegionSpreadMs(hostId, region.id)
+      const score = rtt !== null ? effectiveRtt(rtt) + region.penaltyMs + spread : null
+      return { region, order, rtt, spread, score }
     })
+    .filter(({ region }) => usable(region))
+
+  const compareCandidates = (
+    a: (typeof ownCandidates)[number],
+    b: (typeof ownCandidates)[number],
+  ): number => {
+    if (hostRtt) {
+      if (a.score !== null && b.score !== null && a.score !== b.score) return a.score - b.score
+      if (a.score === null && b.score !== null) return 1
+      if (a.score !== null && b.score === null) return -1
+    }
+    if (a.region.penaltyMs !== b.region.penaltyMs) return a.region.penaltyMs - b.region.penaltyMs
+    const aOrderScore = a.order * 4 + a.spread
+    const bOrderScore = b.order * 4 + b.spread
+    if (aOrderScore !== bOrderScore) return aOrderScore - bOrderScore
+    return a.order - b.order
   }
+  ownCandidates.sort(compareCandidates)
+
+  const ownCountry = own.place.country
   let fromOwn = 0
+  if (ownCountry !== null) {
+    for (const { region } of ownCandidates) {
+      if (fromOwn === OWN_REGIONS || picked.length === MAX_REGIONS) break
+      if (region.country !== ownCountry || !usable(region)) continue
+      picked.push(asRelay(region))
+      fromOwn++
+    }
+  }
   for (const { region } of ownCandidates) {
-    if (fromOwn === OWN_REGIONS) break
+    if (fromOwn === OWN_REGIONS || picked.length === MAX_REGIONS) break
     if (!usable(region)) continue
     picked.push(asRelay(region))
     fromOwn++
   }
+
+  if (ownCountry !== null && picked.length < MAX_REGIONS) {
+    const crossCountry = ownCandidates
+      .filter(
+        ({ region }) => region.country !== null && region.country !== ownCountry && usable(region),
+      )
+      .sort((a, b) => {
+        const aZeroPenalty = a.region.penaltyMs === 0
+        const bZeroPenalty = b.region.penaltyMs === 0
+        if (aZeroPenalty !== bZeroPenalty) return aZeroPenalty ? -1 : 1
+        return compareCandidates(a, b)
+      })
+    let backup = 0
+    for (const { region } of crossCountry) {
+      if (backup === OVERSEAS_BACKUP_REGIONS || picked.length === MAX_REGIONS) break
+      if (!usable(region)) continue
+      picked.push(asRelay(region))
+      backup++
+    }
+  }
+
   for (const region of preferred) {
     if (picked.length === MAX_REGIONS) break
     if (usable(region)) picked.push(asRelay(region))
@@ -482,21 +547,25 @@ export function hostRegions(input: HostRegionsInput): RelayRegion[] {
 /** A region a host is signed in to, with its leg: the host's round trip, null before the first. */
 export interface HostLegRegion extends RelayRegion {
   hostRtt: number | null
+  penaltyMs?: number
 }
 
 /** A region a device may reach the host through, with the whole path's round trip when known. */
 export interface RankedRegion extends RelayRegion {
   rtt: number | null
+  penaltyMs?: number
 }
 
 export interface RankRegionsOptions {
-  /** 是否优先将带 `bulk: true` 标记的大流量节点排在普通节点之前，供数据面选路使用。 */
+  /** Prefer bulk-tagged nodes ahead of regular nodes for Data Lane routing. */
   preferBulk?: boolean
+  /** Optional recent failure count per region for composite stability scoring. */
+  failures?: (region: RelayRegion) => number
 }
 
 /**
- * The host's regions in the order to try them: by the device's leg plus the host's, those with
- * either unknown after those with both, in the host's order.
+ * The host's regions in the order to try them: by composite stability score (sweet-spot compressed
+ * total RTT + load penalty + failure penalty), those with either leg unknown after those with both.
  */
 export function rankRegions(
   regions: readonly HostLegRegion[],
@@ -507,10 +576,13 @@ export function rankRegions(
   const ranked = regions.map((region, order) => {
     const device = deviceRtt(region)
     const rtt = device === null || region.hostRtt === null ? null : device + region.hostRtt
-    const entry: RankedRegion = { id: region.id, url: region.url, rtt }
+    const penaltyMs = region.penaltyMs ?? 0
+    const failPenalty = options?.failures ? failurePenalty(options.failures(region)) : 0
+    const score = rtt === null ? null : effectiveRtt(rtt) + penaltyMs + failPenalty
+    const entry: RankedRegion = { id: region.id, url: region.url, rtt, penaltyMs }
     if (region.pin) entry.pin = region.pin
     if (region.bulk) entry.bulk = true
-    return { entry, order }
+    return { entry, order, score, unknownPenalty: penaltyMs + failPenalty }
   })
   ranked.sort((a, b) => {
     if (preferBulk) {
@@ -518,11 +590,10 @@ export function rankRegions(
       const bBulk = b.entry.bulk === true
       if (aBulk !== bBulk) return aBulk ? -1 : 1
     }
-    const x = a.entry.rtt
-    const y = b.entry.rtt
-    if (x !== null && y !== null && x !== y) return x - y
-    if (x === null && y !== null) return 1
-    if (x !== null && y === null) return -1
+    if (a.score !== null && b.score !== null && a.score !== b.score) return a.score - b.score
+    if (a.score === null && b.score !== null) return 1
+    if (a.score !== null && b.score === null) return -1
+    if (a.unknownPenalty !== b.unknownPenalty) return a.unknownPenalty - b.unknownPenalty
     return a.order - b.order
   })
   return ranked.map(({ entry }) => entry)
@@ -625,19 +696,46 @@ export function selectBulkRegions(
   }
 }
 
-/** A device's fastest active regions by its own round trip, fastest first. */
+export interface FastestRegionsOptions {
+  pinned: boolean
+  /** Optional predicate returning true for regions in repeated-failure cooldown. */
+  isCoolingDown?: (region: ListedRegion) => boolean
+}
+
+/**
+ * A device's best active regions by `effectiveRtt(deviceRtt) + penaltyMs`, excluding regions
+ * currently in repeated-failure cooldown unless all measured active regions are cooling down.
+ */
 export function fastestRegions(
   list: RegionList,
   deviceRtt: (region: ListedRegion) => number | null,
-  options: { pinned: boolean },
+  options: FastestRegionsOptions,
 ): string[] {
-  return list.regions
+  const measured = list.regions
     .filter((region) => region.state === 'active' && (options.pinned || !region.pin))
-    .map((region) => ({ id: region.id, rtt: deviceRtt(region) }))
-    .filter((entry): entry is { id: string; rtt: number } => entry.rtt !== null)
-    .sort((a, b) => a.rtt - b.rtt)
+    .map((region, order) => ({
+      region,
+      order,
+      rtt: deviceRtt(region),
+      coolingDown: options.isCoolingDown?.(region) === true,
+    }))
+    .filter(
+      (
+        entry,
+      ): entry is { region: ListedRegion; order: number; rtt: number; coolingDown: boolean } =>
+        entry.rtt !== null,
+    )
+    .map((entry) => ({
+      ...entry,
+      score: effectiveRtt(entry.rtt) + entry.region.penaltyMs,
+    }))
+
+  const healthy = measured.filter((entry) => !entry.coolingDown)
+  const pool = healthy.length > 0 ? healthy : measured
+  return pool
+    .sort((a, b) => (a.score !== b.score ? a.score - b.score : a.order - b.order))
     .slice(0, PREFERRED_REGIONS)
-    .map((entry) => entry.id)
+    .map((entry) => entry.region.id)
 }
 
 /** Host to device: its signed list and the regions it is signed in to, with its leg to each. */

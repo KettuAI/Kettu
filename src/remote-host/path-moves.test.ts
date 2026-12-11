@@ -103,7 +103,7 @@ async function setup({ regions = false, sendsLate = 0 } = {}) {
         server.accept(
           socket.url.startsWith(HK.replace('https', 'wss'))
             ? transport
-            : late(transport, 35, sendsLate),
+            : late(transport, 100, sendsLate),
           'relay',
         ),
       ),
@@ -324,6 +324,319 @@ describe('a device moving its session between paths', () => {
       expect(t.states).toEqual(['online'])
     },
   )
+
+  it(
+    'avoids reconnecting into a just-dropped low-RTT relay and moves off a penalized low-RTT relay onto a higher-RTT healthy backup',
+    { timeout: 60_000 },
+    async () => {
+      const relays = new FakeRelays()
+      relays.accounts.set('host-token', 'account')
+      relays.accounts.set('laptop-token', 'account')
+
+      const hostDir = tempDir()
+      const hostKey = await generateKeyPair()
+      const laptopKey = await generateKeyPair()
+      const relayKey = await importRelayKey(await newRelaySeed())
+      const relayId = await relayHostId(relayKey.publicKey)
+      const devices = await DeviceStore.load(hostDir, log)
+      await devices.add({
+        publicKey: Buffer.from(laptopKey.publicKey).toString('base64'),
+        name: 'Laptop',
+        kind: 'desktop',
+        platform: 'darwin',
+        model: '',
+      })
+      const server = new RemoteServer({
+        staticKey: hostKey,
+        devices,
+        activity: await ActivityLog.load(hostDir, log),
+        pairing: new PairingCodes({
+          hostKey: hostKey.publicKey,
+          addresses: () => [],
+          send: () => {},
+        }),
+        discovery: new DiscoveryRequests({ send: () => {} }),
+        host: { name: 'Studio', platform: 'darwin', version: '0.0.0-test' },
+        uploads: path.join(hostDir, 'uploads'),
+        openAgentPort: async () => memoryPorts()[0],
+        relay: () => ({ id: relayId, urls: [MAIN, HK] }),
+        changed: () => {},
+        log,
+      })
+
+      const serverTransports = new Map<string, Transport[]>()
+      const relay = new RelayHost({
+        main: MAIN,
+        id: relayId,
+        key: relayKey,
+        openSocket: relays.openSocket,
+        fetchInfo: relays.fetchInfo,
+        accepted: (socket, origin) =>
+          void webSocketTransport(socket, true).then((transport) => {
+            const list = serverTransports.get(origin) ?? []
+            list.push(transport)
+            serverTransports.set(origin, list)
+            // HK is fast (10ms) and MAIN is a slower overseas backup (40ms).
+            server.accept(origin === HK ? late(transport, 10) : late(transport, 40), 'relay')
+          }),
+        profile: () => null,
+        changed: () => {},
+        log,
+      })
+      relay.setPlan([
+        { id: 'main', url: MAIN },
+        { id: 'hk-1', url: HK },
+      ])
+      relay.start()
+      relay.setToken('host-token')
+      cleanups.push(async () => {
+        relay.stop()
+        await server.stop('stopping')
+      })
+      await expect.poll(() => relays.relay(MAIN).hosts.has(relayId), { timeout: 15_000 }).toBe(true)
+      await expect.poll(() => relays.relay(HK).hosts.has(relayId), { timeout: 15_000 }).toBe(true)
+
+      let hkPenalty = 0
+      const regions: ClientRegions = {
+        hostRegions: async () => {},
+        ranked: () => [
+          { id: 'hk-1', url: HK, rtt: 20, penaltyMs: hkPenalty },
+          { id: 'main', url: MAIN, rtt: 140, penaltyMs: 0 },
+        ],
+        preferMessage: () => null,
+        dialed: () => {},
+        drained: () => {},
+        allowed: (urls) => urls,
+        regionPenalty: (url) => (url === HK ? hkPenalty : 0),
+        regionName: (url) => (url === HK ? 'Hong Kong' : 'Main'),
+      }
+
+      const hosts = await HostStore.load(tempDir(), log)
+      const host = (await hosts.add({
+        publicKey: Buffer.from(hostKey.publicKey).toString('base64'),
+        name: 'Studio',
+        platform: 'darwin',
+        version: '0.0.0-test',
+        addresses: [],
+        deviceName: 'Laptop',
+        relay: { id: relayId, urls: [MAIN, HK] },
+      }))!
+      const client = new HostClient({
+        key: laptopKey,
+        hosts,
+        client: { kind: 'desktop', version: '1.0.0', platform: 'macOS 26.1' },
+        name: () => 'Laptop',
+        openMainPort: async () => memoryPorts()[0],
+        changed: () => {},
+        pairing: () => {},
+        log,
+        connect: async () => {
+          throw new Error('No direct route')
+        },
+        relay: {
+          main: MAIN,
+          token: () => 'laptop-token',
+          openSocket: relays.openSocket,
+          fetchJson: relays.fetchJson,
+          regions,
+        },
+        retryDelay: () => 20,
+        timeoutMs: 5_000,
+        networkCheckMs: null,
+        compareAfterMs: 30,
+      })
+      cleanups.push(() => client.stop())
+      const connection = () => client.list().find((known) => known.id === host.id)!.connection
+
+      // 1. Starts on fast HK (20ms).
+      client.start()
+      await expect
+        .poll(connection, { timeout: 15_000 })
+        .toMatchObject({ state: 'online', relay: HK })
+
+      // 2. HK gets server load penaltyMs = 400: regionCandidates must NOT filter out higher-RTT
+      // healthy MAIN (140ms), and background compare smoothly moves onto MAIN.
+      hkPenalty = 400
+      client.regionsChanged(false)
+      await expect
+        .poll(connection, { timeout: 15_000 })
+        .toMatchObject({ state: 'online', relay: MAIN })
+
+      // 3. Clear HK penalty and drop MAIN abruptly: MAIN enters 90s drop cooldown, so reconnect
+      // immediately dials healthy HK instead of looping back onto MAIN.
+      hkPenalty = 0
+      for (const tr of serverTransports.get(MAIN) ?? []) tr.close()
+      await expect
+        .poll(connection, { timeout: 15_000 })
+        .toMatchObject({ state: 'online', relay: HK })
+    },
+  )
+
+  it(
+    'moves seamlessly via early background compare when a waiting relay request goes silent',
+    { timeout: 60_000 },
+    async () => {
+      const relays = new FakeRelays()
+      relays.accounts.set('host-token', 'account')
+      relays.accounts.set('laptop-token', 'account')
+
+      const hostDir = tempDir()
+      const hostKey = await generateKeyPair()
+      const laptopKey = await generateKeyPair()
+      const relayKey = await importRelayKey(await newRelaySeed())
+      const relayId = await relayHostId(relayKey.publicKey)
+      const devices = await DeviceStore.load(hostDir, log)
+      await devices.add({
+        publicKey: Buffer.from(laptopKey.publicKey).toString('base64'),
+        name: 'Laptop',
+        kind: 'desktop',
+        platform: 'darwin',
+        model: '',
+      })
+      const [agentOurs, agentTheirs] = memoryPorts()
+      agentTheirs.onMessage((message) => {
+        const req = message as { type?: unknown; id?: unknown }
+        if (req.type === 'request' && typeof req.id === 'number') {
+          agentTheirs.send({ type: 'response', id: req.id, result: { ok: true } })
+        }
+      })
+      const server = new RemoteServer({
+        staticKey: hostKey,
+        devices,
+        activity: await ActivityLog.load(hostDir, log),
+        pairing: new PairingCodes({
+          hostKey: hostKey.publicKey,
+          addresses: () => [],
+          send: () => {},
+        }),
+        discovery: new DiscoveryRequests({ send: () => {} }),
+        host: { name: 'Studio', platform: 'darwin', version: '0.0.0-test' },
+        uploads: path.join(hostDir, 'uploads'),
+        openAgentPort: async () => agentOurs,
+        relay: () => ({ id: relayId, urls: [MAIN, HK] }),
+        changed: () => {},
+        log,
+      })
+
+      let blackholeHk = false
+      const wrapHk = (inner: Transport): Transport => ({
+        ...inner,
+        send: (data) => {
+          if (!blackholeHk) inner.send(data)
+        },
+        onMessage: (listener) =>
+          inner.onMessage((data) => {
+            if (!blackholeHk) listener(data)
+          }),
+      })
+      const relay = new RelayHost({
+        main: MAIN,
+        id: relayId,
+        key: relayKey,
+        openSocket: relays.openSocket,
+        fetchInfo: relays.fetchInfo,
+        accepted: (socket, origin) =>
+          void webSocketTransport(socket, true).then((transport) =>
+            server.accept(origin === HK ? wrapHk(transport) : late(transport, 30), 'relay'),
+          ),
+        profile: () => null,
+        changed: () => {},
+        log,
+      })
+      relay.setPlan([
+        { id: 'main', url: MAIN },
+        { id: 'hk-1', url: HK },
+      ])
+      relay.start()
+      relay.setToken('host-token')
+      cleanups.push(async () => {
+        relay.stop()
+        await server.stop('stopping')
+      })
+      await expect.poll(() => relays.relay(MAIN).hosts.has(relayId), { timeout: 15_000 }).toBe(true)
+      await expect.poll(() => relays.relay(HK).hosts.has(relayId), { timeout: 15_000 }).toBe(true)
+
+      const hosts = await HostStore.load(tempDir(), log)
+      const host = (await hosts.add({
+        publicKey: Buffer.from(hostKey.publicKey).toString('base64'),
+        name: 'Studio',
+        platform: 'darwin',
+        version: '0.0.0-test',
+        addresses: [],
+        deviceName: 'Laptop',
+        relay: { id: relayId, urls: [MAIN, HK] },
+      }))!
+      const states: HostConnection['state'][] = []
+      const [mainOurs, mainTheirs] = memoryPorts()
+      const responses: unknown[] = []
+      mainTheirs.onMessage((msg) => responses.push(msg))
+      const client: HostClient = new HostClient({
+        key: laptopKey,
+        hosts,
+        client: { kind: 'desktop', version: '1.0.0', platform: 'macOS 26.1' },
+        name: () => 'Laptop',
+        openMainPort: async () => mainOurs,
+        changed: () => {
+          const state = client.list()[0]?.connection.state
+          if (state && state !== states.at(-1)) states.push(state)
+        },
+        pairing: () => {},
+        log,
+        connect: async () => {
+          throw new Error('No direct route')
+        },
+        relay: {
+          main: MAIN,
+          token: () => 'laptop-token',
+          openSocket: relays.openSocket,
+          fetchJson: relays.fetchJson,
+          regions: {
+            hostRegions: async () => {},
+            ranked: () => [
+              { id: 'hk-1', url: HK, rtt: 10, penaltyMs: 0 },
+              { id: 'main', url: MAIN, rtt: 120, penaltyMs: 0 },
+            ],
+            preferMessage: () => null,
+            dialed: () => {},
+            drained: () => {},
+            allowed: (urls) => urls,
+          },
+        },
+        // Accelerated two-tier timings: 60ms quiet -> ping -> +50ms early compare -> +1500ms hard drop.
+        keepalive: {
+          quietMs: 60_000,
+          answerMs: 60_000,
+          waitingQuietMs: 60,
+          waitingEarlyCompareMs: 50,
+          waitingAnswerMs: 1_500,
+        },
+        timeoutMs: 5_000,
+        networkCheckMs: null,
+        compareAfterMs: 60_000,
+      })
+      cleanups.push(() => client.stop())
+      const connection = () => client.list().find((known) => known.id === host.id)!.connection
+
+      client.start()
+      await expect
+        .poll(connection, { timeout: 15_000 })
+        .toMatchObject({ state: 'online', relay: HK })
+
+      // Blackhole HK and send a request: early compare triggers at 60+50=110ms (well before 560ms
+      // hard drop), smoothly moves onto MAIN, and delivers the request answer without dropping online.
+      blackholeHk = true
+      mainTheirs.send({ type: 'request', id: 1, method: 'ping.test', params: {} })
+      await expect
+        .poll(connection, { timeout: 15_000 })
+        .toMatchObject({ state: 'online', relay: MAIN })
+      await expect
+        .poll(() => responses.some((m) => (m as { type?: unknown; id?: unknown }).id === 1), {
+          timeout: 15_000,
+        })
+        .toBe(true)
+      expect(states).toEqual(['online'])
+    },
+  )
 })
 
 describe("the web client's link moving between relay regions", () => {
@@ -369,7 +682,7 @@ describe("the web client's link moving between relay regions", () => {
           if (key === 'fast' && !fastUp) throw new Error('The region is down')
           dials[key]++
           const [deviceEnd, hostEnd] = memoryTransports()
-          server.accept(key === 'slow' ? late(hostEnd, 35) : hostEnd, 'relay')
+          server.accept(key === 'slow' ? late(hostEnd, 100) : hostEnd, 'relay')
           return deviceEnd
         },
       })

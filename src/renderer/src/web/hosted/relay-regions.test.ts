@@ -257,5 +257,18 @@ describe('HostedRelay preference persistence, routing, and relay.own handling', 
     // Clearing own relay via relay.own removes it from snapshot and endpoints.
     emit({ type: 'relay.own', own: null })
     expect(relay.snapshot(HK).own).toEqual([])
+
+    // Repeated failures on HK deprioritize HK in endpoints() and steer relay.prefer away from HK.
+    relay.setPreference('auto')
+    expect(relay.endpoints('host-1', [MAIN, HK]).map((e) => e.url)).toEqual([HK, MAIN])
+    const sentBeforeFail = sent.length
+    relay.failed(HK)
+    expect(relay.endpoints('host-1', [MAIN, HK]).map((e) => e.url)).toEqual([MAIN, HK])
+    relay.failed(HK)
+    expect(sent.length).toBeGreaterThan(sentBeforeFail)
+    expect(sent.at(-1)).toMatchObject({
+      type: 'relay.prefer',
+      regions: ['main'],
+    })
   })
 })
