@@ -21228,17 +21228,23 @@ export class SessionManager {
   private resolveConversionFailure(
     live: Live,
     error: unknown,
-  ): { statusCode: number | null; detail: string } | null {
+  ): { statusCode: number | null; detail: string; stage: string | null } | null {
     if (error instanceof ProtocolConversionError) {
-      return { statusCode: error.statusCode, detail: error.message }
+      return { statusCode: error.statusCode, detail: error.message, stage: error.stage }
     }
     if (live.lastBridgeToken) {
       const recorded = this.deps.protocolBridge?.consumeConversionError(live.lastBridgeToken)
       if (recorded) {
-        return { statusCode: recorded.statusCode, detail: recorded.detail }
+        return { statusCode: recorded.statusCode, detail: recorded.detail, stage: recorded.stage }
       }
     }
     return null
+  }
+
+  private conversionFailureTitle(failure: { stage: string | null }): string {
+    return failure.stage === 'download'
+      ? t('notice.protocolBridgeDownloadFailed')
+      : t('notice.protocolConversionFailed')
   }
 
   private formatConversionFailureDescription(failure: {
@@ -26443,13 +26449,14 @@ export class SessionManager {
     const conversionDescription = conversionFailure
       ? this.formatConversionFailureDescription(conversionFailure)
       : null
-    const failureText = conversionDescription
-      ? `${t('notice.protocolConversionFailed')}: ${conversionDescription}`
-      : cutNotice
-        ? cutNotice.description
-          ? `${cutNotice.title}: ${cutNotice.description}`
-          : cutNotice.title
-        : mapped.message
+    const failureText =
+      conversionFailure && conversionDescription
+        ? `${this.conversionFailureTitle(conversionFailure)}: ${conversionDescription}`
+        : cutNotice
+          ? cutNotice.description
+            ? `${cutNotice.title}: ${cutNotice.description}`
+            : cutNotice.title
+          : mapped.message
     const allowLimit =
       !conversionFailure &&
       !authRequired &&
@@ -26538,7 +26545,7 @@ export class SessionManager {
     if (contextOverflow) live.contextOverflowNoticeShown = true
     const noticeDetails = conversionFailure
       ? {
-          title: t('notice.protocolConversionFailed'),
+          title: this.conversionFailureTitle(conversionFailure),
           description: conversionDescription ?? conversionFailure.detail,
           cause: 'protocol_conversion_failed' as const,
         }
@@ -26742,7 +26749,7 @@ export class SessionManager {
       // without disturbing directly connected sessions or locking agent sign-in.
       const now = this.now()
       const description = this.formatConversionFailureDescription(conversionFailure)
-      const title = t('notice.protocolConversionFailed')
+      const title = this.conversionFailureTitle(conversionFailure)
       this.finishTurn(live, turn, null)
       live.failure = null
       live.record.lastTurn = this.failedTurn(live, `${title}: ${description}`, now, {

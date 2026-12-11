@@ -25,6 +25,7 @@
     "dev:web:relay": "vite build -c vite.viewers.config.mts && vite -c vite.web.config.mts --mode relay",
     "build:web:relay": "vite build -c vite.viewers.config.mts && vite build -c vite.web.config.mts --mode relay",
     "fetch:device-helpers": "node tools/install/device-helpers.mjs",
+    "build:bridge": "node native/bridge/build.mjs out/native-plugins",
     "preview": "electron-vite preview",
     "build": "pnpm typecheck && pnpm build:only",
     "build:only": "electron-vite build && vite build -c vite.daemon.config.mts && vite build -c vite.web.config.mts && vite build -c vite.viewers.config.mts",

@@ -2197,6 +2197,21 @@
       "modelCount_other": "{{count}} models",
       "convertedBadge": "Converted",
       "conversionFootnote": "Converted: {{agent}} speaks {{agentProto}}, so Kettu converts locally. Thinking signatures do not carry across protocols, prompt caching uses the upstream cache, and provider-specific server tools are omitted.",
+      "bridge": {
+        "downloading": "Downloading the protocol converter… {{percent}}%",
+        "verifying": "Checking the protocol converter…",
+        "failedTitle": "Couldn't download the protocol converter",
+        "retry": "Retry",
+        "reason": {
+          "network": "Kettu couldn't reach the download server. Check your network or proxy, then retry.",
+          "integrity": "The downloaded file didn't match its signed checksum, so it wasn't installed.",
+          "untrusted": "The download's signature couldn't be verified, so it wasn't installed.",
+          "not_found": "This version of Kettu has no protocol converter for this computer.",
+          "invalid": "The protocol converter doesn't run on this computer.",
+          "io": "Kettu couldn't save the protocol converter. Check free disk space, then retry.",
+          "unknown": "Something went wrong while downloading. Retry in a moment."
+        }
+      },
       "convertToggleLabel": "Convert when protocols differ",
       "convertToggleHint": "{{agent}} speaks {{agentProto}} and {{provider}} speaks {{providerProto}}. Turn off to disable this provider for {{agent}}.",
       "incompatNoEndpoint": "{{name}} uses {{needs}}, and this provider has no endpoint configured yet.",

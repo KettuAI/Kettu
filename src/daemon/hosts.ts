@@ -49,7 +49,6 @@ import type {
 } from '@shared/host-control'
 import { pushedAttention } from '@shared/attention'
 import { mcpBridgeFile } from '@shared/mcp-bridge'
-import { protocolBridgeFile } from '@shared/protocol-bridge'
 import { BROWSER_UNAVAILABLE } from '@shared/browser'
 import { resolveLocale, type Locale } from '@shared/locale'
 import type { DeviceActivity } from '@shared/remote/activity'
@@ -104,6 +103,7 @@ import { botRemoteSessionUpdateEvent, handleBotRemoteCall } from '../main/bot-re
 import { handleHostBridgeCall } from '../main/host-bridge'
 import { t } from '../main/i18n'
 import { createLogger } from '../main/log'
+import { protocolBridgeFailure } from '../main/native-plugins/protocol-bridge'
 import { marketCallOf } from '../main/market-api'
 import type { MarketKeysPush } from '../main/market-keys'
 import {
@@ -222,6 +222,8 @@ export interface HostsOptions {
   marketCall?(call: MarketCall): Promise<MarketCallAnswer>
   /** An agent's settings tool reads or changes the daemon's settings. */
   settingsCall?(call: unknown): SettingsCallAnswer
+  /** The installed protocol converter's binary, downloaded first when missing. */
+  ensureProtocolBridge?(onProgress: (percent: number) => void): Promise<string>
   /** Keeps a plugin's secret in the key store, or clears it; null once the store holds it. */
   installMcp?(entries: McpInstallEntry[]): Promise<string | null>
   /** Makes the key store's backup key if it has none: null once it is there, else why not. */
@@ -425,12 +427,6 @@ export class Hosts {
           '..',
           'helpers',
           mcpBridgeFile(process.platform),
-        ),
-        protocolBridgePath: path.join(
-          options.bundleDir,
-          '..',
-          'helpers',
-          protocolBridgeFile(process.platform),
         ),
         mcpCommandPath: path.join(options.bundleDir, '..', 'bin', 'kettu'),
         settings: this.buildHostSettings(options.settings()),
@@ -2443,6 +2439,32 @@ export class Hosts {
             ? readOsSystemProxy(validUrl, process.platform).catch(() => null)
             : Promise.resolve<string | null>(null)
         ).then((proxy) => this.agent.post({ type: 'proxy-result', callId, proxy }))
+        break
+      }
+      case 'host:protocol-bridge': {
+        const { callId } = message
+        if (!Number.isSafeInteger(callId)) break
+        const run = this.options.ensureProtocolBridge
+        if (!run) {
+          this.agent.post({
+            type: 'protocol-bridge-result',
+            callId,
+            path: null,
+            error: {
+              code: 'not_found',
+              message: 'This build cannot install the protocol converter',
+            },
+          })
+          break
+        }
+        void run((percent) =>
+          this.agent.post({ type: 'protocol-bridge-progress', callId, percent }),
+        )
+          .then(
+            (binary) => ({ path: binary, error: null }),
+            (error: unknown) => ({ path: null, error: protocolBridgeFailure(error) }),
+          )
+          .then((answer) => this.agent.post({ type: 'protocol-bridge-result', callId, ...answer }))
         break
       }
       case 'host:mcp-install': {

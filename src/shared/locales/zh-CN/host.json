@@ -246,6 +246,16 @@
     },
     "turnFailed": "本轮对话失败",
     "protocolConversionFailed": "协议转换失败",
+    "protocolBridgeDownloadFailed": "协议转换组件下载失败",
+    "protocolBridgeReason": {
+      "network": "无法连接下载服务器。请检查网络或代理后重试。",
+      "integrity": "下载的文件与签名校验值不一致，未安装。",
+      "untrusted": "下载内容的签名校验未通过，未安装。",
+      "not_found": "此版本的 Kettu 没有适用于这台电脑的协议转换组件。",
+      "invalid": "协议转换组件不支持这台电脑。",
+      "io": "无法保存协议转换组件。请检查磁盘空间后重试。",
+      "unknown": "下载时出错，请稍后重试。"
+    },
     "protocolConversionDetailWithStatus": "HTTP {{status}} · {{detail}}",
     "protocolConversionFallback": "无法为此 API 转换当前请求或响应。",
     "limitAutoSwitched": {

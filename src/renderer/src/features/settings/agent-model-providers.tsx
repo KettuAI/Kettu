@@ -21,6 +21,7 @@ import {
   resolveProviderRoute,
   supportedProtocolsForHarness,
   supportsModelProviders,
+  type AgentProvidersConfig,
   type DiscoveredConfigProvider,
 } from '@shared/agent-providers'
 import type { ModelProvider, ProviderProtocol } from '@shared/providers'
@@ -42,11 +43,13 @@ import {
   useAgentProviderConfig,
 } from '@renderer/stores/agent-providers'
 import { useHostScope } from '@renderer/stores/host-scope'
+import { ensureProtocolBridge } from '@renderer/stores/protocol-bridge'
 import {
   loadHostProviders,
   useHostProviders,
   useProvidersActions,
 } from '@renderer/stores/providers'
+import { ProtocolBridgeRowStatus } from './agent-protocol-bridge-status'
 import { ControlError, SetButton, SettingSelect, SettingSwitch } from './controls'
 import { AddProviderDialog, type AddProviderStart } from './providers/add-provider-dialog'
 import {
@@ -189,6 +192,14 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
     setAddState({ open: true, start })
   }
 
+  // The converter is downloaded the first time a provider that needs it is turned on.
+  const ensureBridgeFor = (provider: ModelProvider, next: AgentProvidersConfig) => {
+    const binding = next.bindings.find((b) => b.providerId === provider.id) ?? null
+    if (binding && resolveProviderRoute(status.harnessId, provider, binding).kind === 'convert') {
+      ensureProtocolBridge(hostId)
+    }
+  }
+
   const toggleProvider = async (provider: ModelProvider, nextOn: boolean) => {
     setError(null)
     setBusyId(provider.id)
@@ -201,6 +212,7 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
             binding: { providerId: provider.id, convert: true },
           })
           setAgentProviderConfig(hostId, status.id, next)
+          ensureBridgeFor(provider, next)
         } else {
           const selections = [
             ...config.bindings.map((b) => ({
@@ -218,6 +230,7 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
             selections,
           })
           setAgentProviderConfig(hostId, status.id, next)
+          ensureBridgeFor(provider, next)
         }
       } else {
         const next = await request('agentProviders.disconnect', {
@@ -254,6 +267,7 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
         },
       })
       setAgentProviderConfig(hostId, status.id, next)
+      if (patch.convert === true) ensureBridgeFor(provider, next)
     } catch (e: unknown) {
       setError(errorMessage(e))
     } finally {
@@ -522,6 +536,10 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
                       </span>
                     </div>
 
+                    {isEnabled && route.kind === 'convert' && (
+                      <ProtocolBridgeRowStatus hostId={hostId} />
+                    )}
+
                     {isOpen && (
                       <div className="kmp-adv">
                         <div
@@ -671,6 +689,7 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
               selections,
             })
             setAgentProviderConfig(hostId, status.id, nextCfg)
+            ensureBridgeFor(added, nextCfg)
           } catch {
             await reloadAgentProviderConfig(hostId, status.id)
           }

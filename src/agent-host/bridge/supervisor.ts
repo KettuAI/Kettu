@@ -1,5 +1,6 @@
 // On-demand supervisor for Kettu's local protocol conversion sidecar (`native/bridge`).
-// Starts only when the first session needs protocol conversion, issues independent per-process
+// Starts only when the first session needs protocol conversion, once the host has the installed
+// bridge (downloaded the first time it is needed), issues independent per-process
 // session token leases, replays active leases across crash restarts with backoff, retries on
 // port collisions, exits after idle time with zero active leases, and stops with the agent host.
 
@@ -38,7 +39,10 @@ export interface BridgeHelperProcess {
   kill(signal?: NodeJS.Signals): void
 }
 
-export type SpawnBridgeHelper = (port: number) => Promise<BridgeHelperProcess | null>
+export type SpawnBridgeHelper = (
+  port: number,
+  helperPath: string,
+) => Promise<BridgeHelperProcess | null>
 
 export interface AcquireBridgeLeaseInput {
   agentId?: string
@@ -59,7 +63,8 @@ export interface BridgeTokenLease {
 }
 
 export interface ProtocolBridgeSupervisorDeps {
-  helperPath: string | null
+  /** The installed bridge's binary, downloaded first when missing; rejects when it cannot be. */
+  resolveHelper: () => Promise<string>
   spawnHelper?: SpawnBridgeHelper
   resolveProxy?: (url: string, agentId?: string) => Promise<string | null>
   preferredPort?: number
@@ -102,55 +107,52 @@ function minimalBridgeEnv(): NodeJS.ProcessEnv {
   return env
 }
 
-function defaultSpawnHelper(helperPath: string | null): SpawnBridgeHelper {
-  return async (port: number) => {
-    if (!helperPath) return null
-    try {
-      await access(helperPath, constants.X_OK)
-    } catch {
-      return null
-    }
-    const child = spawn(helperPath, ['--host', '127.0.0.1', '--port', String(port)], {
-      stdio: ['pipe', 'pipe', 'pipe'],
-      env: minimalBridgeEnv(),
-      windowsHide: true,
-    })
-    const exitListeners: ((code: number | null, signal: string | null) => void)[] = []
-    let exited = false
-    let exitCode: number | null = null
-    let exitSignal: string | null = null
-    const notifyExit = (code: number | null, signal: string | null): void => {
-      if (exited) return
-      exited = true
-      exitCode = code
-      exitSignal = signal
-      for (const listener of exitListeners) listener(code, signal)
-    }
-    child.on('exit', (code, signal) => notifyExit(code, signal))
-    child.on('error', () => notifyExit(null, 'error'))
-    child.stdin.on('error', () => undefined)
-    child.stderr.setEncoding('utf8')
-    return {
-      write: (line) => {
-        if (!child.stdin.destroyed && child.stdin.writable) child.stdin.write(line)
-      },
-      endStdin: () => {
-        if (!child.stdin.destroyed) child.stdin.end()
-      },
-      onStdout: (listener) => {
-        child.stdout.on('data', (chunk: Buffer) => listener(chunk))
-      },
-      onStderr: (listener) => {
-        child.stderr.on('data', (text: string) => listener(text))
-      },
-      onExit: (listener) => {
-        exitListeners.push(listener)
-        if (exited) listener(exitCode, exitSignal)
-      },
-      kill: (signal) => {
-        if (!exited) child.kill(signal)
-      },
-    }
+const defaultSpawnHelper: SpawnBridgeHelper = async (port, helperPath) => {
+  try {
+    await access(helperPath, constants.X_OK)
+  } catch {
+    return null
+  }
+  const child = spawn(helperPath, ['--host', '127.0.0.1', '--port', String(port)], {
+    stdio: ['pipe', 'pipe', 'pipe'],
+    env: minimalBridgeEnv(),
+    windowsHide: true,
+  })
+  const exitListeners: ((code: number | null, signal: string | null) => void)[] = []
+  let exited = false
+  let exitCode: number | null = null
+  let exitSignal: string | null = null
+  const notifyExit = (code: number | null, signal: string | null): void => {
+    if (exited) return
+    exited = true
+    exitCode = code
+    exitSignal = signal
+    for (const listener of exitListeners) listener(code, signal)
+  }
+  child.on('exit', (code, signal) => notifyExit(code, signal))
+  child.on('error', () => notifyExit(null, 'error'))
+  child.stdin.on('error', () => undefined)
+  child.stderr.setEncoding('utf8')
+  return {
+    write: (line) => {
+      if (!child.stdin.destroyed && child.stdin.writable) child.stdin.write(line)
+    },
+    endStdin: () => {
+      if (!child.stdin.destroyed) child.stdin.end()
+    },
+    onStdout: (listener) => {
+      child.stdout.on('data', (chunk: Buffer) => listener(chunk))
+    },
+    onStderr: (listener) => {
+      child.stderr.on('data', (text: string) => listener(text))
+    },
+    onExit: (listener) => {
+      exitListeners.push(listener)
+      if (exited) listener(exitCode, exitSignal)
+    },
+    kill: (signal) => {
+      if (!exited) child.kill(signal)
+    },
   }
 }
 
@@ -180,7 +182,7 @@ export class ProtocolBridgeSupervisor {
   private disposed = false
 
   constructor(private readonly deps: ProtocolBridgeSupervisorDeps) {
-    this.spawnHelper = deps.spawnHelper ?? defaultSpawnHelper(deps.helperPath)
+    this.spawnHelper = deps.spawnHelper ?? defaultSpawnHelper
     this.idleExitMs = deps.idleExitMs ?? DEFAULT_IDLE_EXIT_MS
     this.readyTimeoutMs = deps.readyTimeoutMs ?? DEFAULT_READY_TIMEOUT_MS
     this.stopGraceMs = deps.stopGraceMs ?? DEFAULT_STOP_GRACE_MS
@@ -387,11 +389,20 @@ export class ProtocolBridgeSupervisor {
   }
 
   private async startWithRetries(): Promise<string> {
+    let helperPath: string
+    try {
+      helperPath = await this.deps.resolveHelper()
+    } catch (error) {
+      throw new ProtocolConversionError(
+        (error as Error)?.message || 'Protocol conversion helper could not be installed',
+        { stage: 'download', cause: error },
+      )
+    }
     let lastError: Error | null = null
     for (let attempt = 0; attempt < MAX_START_ATTEMPTS; attempt++) {
       const requestedPort = attempt === 0 ? (this.lastBoundPort ?? this.deps.preferredPort ?? 0) : 0
       try {
-        return await this.spawnWithPortRetry(requestedPort)
+        return await this.spawnWithPortRetry(requestedPort, helperPath)
       } catch (error) {
         lastError = error as Error
         this.deps.log?.(
@@ -406,10 +417,10 @@ export class ProtocolBridgeSupervisor {
     )
   }
 
-  private async spawnWithPortRetry(initialPort: number): Promise<string> {
+  private async spawnWithPortRetry(initialPort: number, helperPath: string): Promise<string> {
     let portToTry = initialPort
     for (let retry = 0; retry < MAX_PORT_RETRIES; retry++) {
-      const result = await this.spawnOnce(portToTry)
+      const result = await this.spawnOnce(portToTry, helperPath)
       if (result.kind === 'ready') {
         this.host = result.host
         this.port = result.port
@@ -436,12 +447,13 @@ export class ProtocolBridgeSupervisor {
 
   private async spawnOnce(
     requestedPort: number,
+    helperPath: string,
   ): Promise<
     | { kind: 'ready'; host: string; port: number }
     | { kind: 'port_in_use' }
     | { kind: 'failed'; error: string }
   > {
-    const child = await this.spawnHelper(requestedPort)
+    const child = await this.spawnHelper(requestedPort, helperPath)
     if (!child) {
       return {
         kind: 'failed',

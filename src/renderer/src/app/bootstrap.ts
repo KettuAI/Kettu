@@ -111,6 +111,7 @@ import { sessionFolder } from '@renderer/lib/session-folder'
 import { botsHostClosed, botsHostOpened, followBotHosts, useBotsStore } from '@renderer/stores/bots'
 import { routinesHostClosed, routinesHostOpened, useRoutinesStore } from '@renderer/stores/routines'
 import { useIdleReleaseStore } from '@renderer/stores/idle-release'
+import { useProtocolBridgeStore } from '@renderer/stores/protocol-bridge'
 import {
   autoFixHostClosed,
   loadAutoFixSnapshot,
@@ -367,6 +368,9 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
       return
     case 'idleRelease.changed':
       useIdleReleaseStore.getState().receive(hostId, event.state)
+      return
+    case 'protocolBridge.changed':
+      useProtocolBridgeStore.getState().receive(hostId, event.status)
       return
     case 'host.load':
       receiveLoad(hostId, event.load)

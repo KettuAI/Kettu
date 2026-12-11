@@ -9,6 +9,12 @@ export {
   type HostToBridgeMessage,
 } from './protocol'
 export {
+  ProtocolBridgeInstallError,
+  protocolBridgeReason,
+  type ProtocolBridgeAnswer,
+  type ProtocolBridgeFailure,
+} from './install'
+export {
   ProtocolBridgeSupervisor,
   type AcquireBridgeLeaseInput,
   type BridgeHelperProcess,

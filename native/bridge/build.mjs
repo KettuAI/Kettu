@@ -105,19 +105,17 @@ function parseArgs(args) {
 }
 
 /**
- * @param {string} repoRoot
+ * The bridge's own version, which releases pin apart from the app's.
+ *
+ * @param {string} moduleDir
  * @returns {string}
  */
-function readVersion(repoRoot) {
-  try {
-    const pkg = JSON.parse(readFileSync(path.join(repoRoot, 'package.json'), 'utf8'))
-    if (typeof pkg.version === 'string' && pkg.version.trim() !== '') {
-      return pkg.version.trim()
-    }
-  } catch {
-    // Fall back to dev when invoked outside a full repo layout.
+function readVersion(moduleDir) {
+  const { version } = JSON.parse(readFileSync(path.join(moduleDir, 'version.json'), 'utf8'))
+  if (typeof version !== 'string' || !/^\d+\.\d+\.\d+$/.test(version)) {
+    throw new Error(`${BASE_NAME}: version.json holds no X.Y.Z version`)
   }
-  return 'dev'
+  return version
 }
 
 /**
@@ -166,8 +164,7 @@ function main() {
 
   const { destination, targetOS, targetArch, outputName } = parsed
   const moduleDir = path.dirname(fileURLToPath(import.meta.url))
-  const repoRoot = path.resolve(moduleDir, '..', '..')
-  const version = readVersion(repoRoot)
+  const version = readVersion(moduleDir)
 
   const work = mkdtempSync(path.join(tmpdir(), `${BASE_NAME}-`))
   try {

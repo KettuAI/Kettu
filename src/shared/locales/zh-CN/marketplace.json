@@ -1914,7 +1914,8 @@
       "starting": "正在启动…",
       "off": "已关闭",
       "notInstalled": "未安装",
-      "failed": "已停止"
+      "failed": "已停止",
+      "onDemand": "会话需要时自动启动"
     },
     "failure": {
       "crashedTitle": "因连续崩溃已自动停用",

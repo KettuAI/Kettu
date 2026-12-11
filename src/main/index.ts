@@ -53,6 +53,7 @@ import type {
   PluginRemoteInboxStatus,
 } from '@shared/plugin-remote'
 import { parsePluginSyncBackendId } from '@shared/plugin-sync'
+import { protocolBridgeFile } from '@shared/protocol-bridge'
 import type { ComputerHold } from '@shared/computer-use'
 import type { SettingFacts } from '@shared/host-control'
 import {
@@ -112,13 +113,14 @@ import { HostSessions } from './host-sessions'
 import type { BotRemoteAnswer, BotRemoteCall } from '@shared/bots'
 import type { HostBridgeAnswer, HostBridgeCall } from '@shared/host-dispatch'
 import type { HostEvent } from '@shared/agent-host'
-import { DYNAMIC_ISLAND_PLUGIN_ID } from '@shared/native-plugins'
+import { DYNAMIC_ISLAND_PLUGIN_ID, PROTOCOL_BRIDGE_PLUGIN_ID } from '@shared/native-plugins'
 import { locale as currentLocale, islandHelperStrings, islandT, setLocale, t } from './i18n'
 import { IslandBridge } from './island/bridge'
 import { appUpdate } from './island/notices'
 import { bundledIslandHelperFile, spawnIslandHelper } from './island/helper'
 import { IslandHostPort } from './island/host-port'
 import { ClientNativePluginHost } from './native-plugins/host'
+import { ensureProtocolBridge, registerProtocolBridge } from './native-plugins/protocol-bridge'
 import { mainDiagnostics } from './diagnostics'
 import {
   appInfo,
@@ -786,7 +788,13 @@ async function start(): Promise<void> {
       downloadSource: settings.get().updates.source,
       cloudEnabled: settings.get().cloud.enabled,
     }),
-    bundledSource: (id) => (id === DYNAMIC_ISLAND_PLUGIN_ID ? bundledIslandHelperFile() : null),
+    // A development run installs a bridge built by `pnpm build:bridge`; releases download it.
+    bundledSource: (id) =>
+      id === DYNAMIC_ISLAND_PLUGIN_ID
+        ? bundledIslandHelperFile()
+        : id === PROTOCOL_BRIDGE_PLUGIN_ID && !app.isPackaged
+          ? join(app.getAppPath(), 'out', 'native-plugins', protocolBridgeFile(process.platform))
+          : null,
     legacyDynamicIslandEnabled: () => settings.get().notifications.island,
     log: nativePluginsLog,
     onChanged: (snapshot) => broadcast('native-plugins:changed', snapshot),
@@ -908,6 +916,7 @@ async function start(): Promise<void> {
       await island.stopAndWait()
     },
   })
+  registerProtocolBridge(nativePlugins, { appVersion: app.getVersion() })
   const nativePluginsReady = nativePlugins.init().catch((error: unknown) => {
     nativePluginsLog.error('初始化客户端原生插件宿主失败', error)
   })
@@ -1191,6 +1200,10 @@ async function start(): Promise<void> {
     resolveSystemProxy: async (url) => {
       await systemProxyReady
       return systemProxySession.resolveProxy(url)
+    },
+    ensureProtocolBridge: async (onProgress) => {
+      await nativePluginsReady
+      return ensureProtocolBridge(nativePlugins, (progress) => onProgress(progress.percent))
     },
     renderDecisionPreview: async (target) => {
       if (target.kind === 'html') {
