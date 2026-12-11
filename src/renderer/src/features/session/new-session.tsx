@@ -695,7 +695,12 @@ function DraftComposer({
     if (!binding || !provider) return null
     const protocol = routeUpstreamProtocol(resolveProviderRoute(harnessId, provider, binding))
     if (!protocol) return null
-    const chosenModel = def.model ?? binding.mainModel
+    const chosenModel =
+      def.model ??
+      binding.mainModel ??
+      provider.models.find((m) => m.enabled)?.id ??
+      provider.models[0]?.id ??
+      ''
     if (!chosenModel) return null
     return {
       providerId: provider.id,

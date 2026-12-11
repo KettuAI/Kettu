@@ -116,6 +116,7 @@ export function SyncModelsDialog({
           protocols: item.protocols,
           price: null,
           enabled: false,
+          isNew: true,
           source: 'synced',
         }))
       await onApply({

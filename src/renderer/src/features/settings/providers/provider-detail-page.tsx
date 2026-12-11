@@ -1,51 +1,63 @@
-// 单个纯静态模型服务商详情页：连接信息、余额、模型列表、已绑定智能体与移除（无本地网关与网关用量区块）。
+// Provider detail page: compact hero, family-row model picker with sync/add/batch select,
+// connection card (API key, 3 protocol rows with last results, balance or dashboard link,
+// error alert when unhealthy), and Remove action. No "Used in" section.
 
 import { useEffect, useMemo, useState } from 'react'
-import { Add01Icon, Edit02Icon, RefreshIcon } from '@hugeicons/core-free-icons'
+import {
+  Add01Icon,
+  ArrowLeft01Icon,
+  ArrowUpRight01Icon,
+  Cancel01Icon,
+  MoreHorizontalIcon,
+  RefreshIcon,
+  Tick02Icon,
+} from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type { AgentProviderBinding } from '@shared/agent-providers'
-import type {
-  ModelProvider,
-  ProviderBalancePart,
-  ProviderModel,
-  ProviderSyncModelsResult,
+import {
+  PROVIDER_PROTOCOLS,
+  type ModelProvider,
+  type ProviderModel,
+  type ProviderPreset,
+  type ProviderSyncModelsResult,
 } from '@shared/providers'
-import type { AgentId } from '@shared/thread'
 import { Icon } from '@renderer/components/affect/app-shell'
-import { AgentTile } from '@renderer/components/agents/agent-mark'
+import { ProviderMark } from '@renderer/components/providers/provider-mark'
 import { useRefresh } from '@renderer/components/refresh'
+import {
+  DropdownMenu,
+  DropdownMenuCheckboxItem,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@renderer/components/ui/dropdown-menu'
+import { Spinner } from '@renderer/components/ui/spinner'
 import { toast } from '@renderer/components/ui/toast'
-import { balanceLabel, mediumAgo } from '@renderer/lib/format'
+import { mediumAgo } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { useNow } from '@renderer/lib/use-now'
-import { agentName } from '@renderer/stores/agents'
-import { useHostModelProviders } from '@renderer/stores/agent-providers'
 import { useHostScope } from '@renderer/stores/host-scope'
 import {
   loadHostProviders,
   useHostProviders,
   useProvidersActions,
 } from '@renderer/stores/providers'
-import { openAgentSettings, openProviderSettings } from '@renderer/stores/view'
-import { ControlError, DangerButton, IconAction, SetButton, SettingSwitch } from '../controls'
+import { openProviderSettings } from '@renderer/stores/view'
+import { ControlError, IconAction, SetButton } from '../controls'
+import { EmptyCard, PendingCard } from '../rows'
 import {
-  EmptyCard,
-  Group,
-  GroupLabel,
-  ItemLine,
-  ItemPageHeader,
-  ItemRow,
-  PendingCard,
-  RowFrame,
-  RowGroup,
-  RowText,
-} from '../rows'
-import {
-  formatContextWindow,
+  enabledModelsCount,
   formatCurrencyAmount,
-  formatModelPriceAmount,
   hostOfEndpoints,
+  openExternalUrl,
+  presetConsoleName,
+  protocolBrandId,
+  protocolShortName,
+  providerErrorKindOf,
+  shortEndpointUrl,
 } from './helpers'
+import { ModelFamilyPicker } from './model-family-picker'
+import { ProviderErrorAlert } from './provider-alert'
 import {
   EditEndpointsDialog,
   ModelMetaDialog,
@@ -53,17 +65,6 @@ import {
   SyncModelsDialog,
   UpdateKeyDialog,
 } from './provider-detail-dialogs'
-import { ProviderMark } from './provider-mark'
-
-function balancePartName(
-  part: ProviderBalancePart,
-  t: ReturnType<typeof useTranslation<'settings'>>['t'],
-): string {
-  if (part.label) return balanceLabel(part.label)
-  if (part.kind === 'topped_up') return t('providers.detail.balance.recharge')
-  if (part.kind === 'granted') return t('providers.detail.balance.bonus')
-  return t('providers.detail.balance.total')
-}
 
 export function ProviderDetailPage({ providerId }: { providerId: string }) {
   const { t } = useTranslation('settings')
@@ -81,6 +82,11 @@ export function ProviderDetailPage({ providerId }: { providerId: string }) {
     () => state.providers.find((item) => item.id === providerId) ?? null,
     [state.providers, providerId],
   )
+  const presetId = provider?.presetId ?? null
+  const preset = useMemo(
+    () => (presetId ? (state.presets?.presets.find((p) => p.id === presetId) ?? null) : null),
+    [state.presets, presetId],
+  )
 
   if (!state.loaded && state.loading) {
     return <PendingCard label={t('sections.providers')} />
@@ -89,40 +95,28 @@ export function ProviderDetailPage({ providerId }: { providerId: string }) {
   if (!provider) {
     return (
       <div>
-        <ItemPageHeader
-          back={t('providers.detail.back')}
-          onBack={() => openProviderSettings(null)}
-          item={providerId}
-          icon={<ProviderMark id={providerId} size={32} boxSize={42} />}
-          title={providerId}
-        />
+        <button type="button" className="k-back" onClick={() => openProviderSettings(null)}>
+          <Icon icon={ArrowLeft01Icon} size={14} />
+          {t('providers.detail.back')}
+        </button>
         <EmptyCard title={t('providers.list.empty')} />
       </div>
     )
   }
 
-  return <ProviderDetailBody provider={provider} actions={actions} />
+  return <ProviderDetailBody provider={provider} preset={preset} actions={actions} />
 }
 
 function ProviderDetailBody({
   provider,
+  preset,
   actions,
 }: {
   provider: ModelProvider
+  preset: ProviderPreset | null
   actions: ReturnType<typeof useProvidersActions>
 }) {
   const { t } = useTranslation('settings')
-  const { hostId } = useHostScope()
-  const { configs: agentConfigs } = useHostModelProviders(hostId)
-  const usedByBindings = useMemo(() => {
-    const rows: Array<{ agentId: AgentId; binding: AgentProviderBinding }> = []
-    for (const [rawId, cfg] of Object.entries(agentConfigs)) {
-      if (!cfg) continue
-      const binding = cfg.bindings.find((b) => b.providerId === provider.id)
-      if (binding) rows.push({ agentId: rawId as AgentId, binding })
-    }
-    return rows
-  }, [agentConfigs, provider.id])
   const now = useNow()
   const testRefresh = useRefresh()
   const balanceRefresh = useRefresh()
@@ -142,75 +136,58 @@ function ProviderDetailBody({
 
   const currency =
     provider.currency ?? provider.balance?.currency ?? provider.budget?.currency ?? 'USD'
-  const showBalance = !provider.isLocal && provider.balanceSpec !== null
   const hostLabel = hostOfEndpoints(provider.endpoints)
   const isPreset = provider.kind === 'preset' || provider.presetId !== null
+  const enabledCount = enabledModelsCount(provider.models)
+  const totalCount = provider.models.length
+  const errorKind = providerErrorKindOf(provider)
+  const consoleLabel = preset ? presetConsoleName(preset) : provider.name
 
-  const subtitle = [
-    provider.isLocal
-      ? t('providers.detail.sourceLocal')
-      : isPreset
-        ? t('providers.detail.sourcePreset')
-        : t('providers.detail.sourceCustom'),
-    hostLabel,
-  ]
-    .filter(Boolean)
-    .join(' · ')
+  const testedAgoLabel =
+    provider.status.checkedAt !== null
+      ? now - provider.status.checkedAt < 60_000
+        ? t('providers.detail.testedJustNow')
+        : t('providers.detail.testedAgo', { ago: mediumAgo(provider.status.checkedAt, now) })
+      : null
 
-  const stateTone: 'ok' | 'bad' | undefined =
-    provider.status.state === 'error' ||
-    provider.status.state === 'unreachable' ||
-    provider.status.state === 'auth_error'
-      ? 'bad'
-      : provider.status.state === 'unknown'
-        ? undefined
-        : 'ok'
+  const heroStatusTone: 'ok' | 'warn' | 'bad' | 'idle' =
+    provider.status.state === 'unreachable' && provider.isLocal
+      ? 'warn'
+      : provider.status.state === 'auth_error' ||
+          provider.status.state === 'error' ||
+          provider.status.state === 'unreachable'
+        ? 'bad'
+        : provider.status.state === 'unknown'
+          ? 'idle'
+          : 'ok'
 
-  const stateText = (() => {
+  const heroStatusText = (() => {
     if (provider.status.state === 'unreachable' && provider.isLocal) {
-      return t('providers.detail.stateLocalDown')
+      return t('providers.list.statusLocalDown')
     }
-    if (
-      provider.status.state === 'error' ||
-      provider.status.state === 'unreachable' ||
-      provider.status.state === 'auth_error'
-    ) {
-      return t('providers.detail.stateError', { error: provider.status.error ?? '' })
+    if (provider.status.state === 'auth_error') {
+      return t('providers.list.statusAuthError')
+    }
+    if (provider.status.state === 'unreachable') {
+      return t('providers.list.statusUnreachable')
+    }
+    if (provider.status.state === 'error') {
+      return t('providers.list.statusError')
     }
     if (provider.status.state === 'unknown') {
-      return t('providers.detail.stateUntested')
+      return t('providers.list.statusUntested')
     }
-    if (provider.isLocal && provider.status.latencyMs === null) {
-      return t('providers.detail.stateLocalRunning')
-    }
-    if (provider.status.checkedAt !== null && provider.status.latencyMs !== null) {
-      return t('providers.detail.stateConnected', {
-        ago: mediumAgo(provider.status.checkedAt, now),
-        ms: provider.status.latencyMs,
-      })
-    }
-    if (provider.status.latencyMs !== null) {
-      return t('providers.detail.stateConnectedNoTime', { ms: provider.status.latencyMs })
-    }
-    return t('providers.detail.stateConnectedSimple')
+    return testedAgoLabel
+      ? `${t('providers.list.statusConnected')} · ${testedAgoLabel}`
+      : t('providers.list.statusConnected')
   })()
-
-  const authLabel =
-    provider.authKind === 'x-api-key'
-      ? t('providers.add.authXApiKey')
-      : provider.authKind === 'none'
-        ? t('providers.add.authNone')
-        : t('providers.add.authBearer')
 
   const runConnectionTest = () => {
     setActionError(null)
     void testRefresh
       .run(async () => {
-        const res = await actions.test({ providerId: provider.id })
+        await actions.test({ providerId: provider.id })
         await actions.refresh()
-        if (res.outcome !== 'ok' && res.message) {
-          setActionError(res.message)
-        }
       })
       .catch((e: unknown) => setActionError(errorMessage(e)))
   }
@@ -237,7 +214,18 @@ function ProviderDetailBody({
   const toggleModelEnabled = (modelId: string, enabled: boolean) => {
     setActionError(null)
     const nextModels = provider.models.map((m) =>
-      m.id === modelId ? { ...m, enabled, userModified: true } : m,
+      m.id === modelId ? { ...m, enabled, isNew: undefined, userModified: true } : m,
+    )
+    void actions
+      .updateProvider(provider.id, { models: nextModels })
+      .catch((e: unknown) => setActionError(errorMessage(e)))
+  }
+
+  const batchSetModelsEnabled = (modelIds: readonly string[], enabled: boolean) => {
+    setActionError(null)
+    const target = new Set(modelIds)
+    const nextModels = provider.models.map((m) =>
+      target.has(m.id) ? { ...m, enabled, isNew: undefined, userModified: true } : m,
     )
     void actions
       .updateProvider(provider.id, { models: nextModels })
@@ -252,364 +240,346 @@ function ProviderDetailBody({
     await actions.updateProvider(provider.id, { models: nextModels })
   }
 
-  const modelMetaLine = (model: ProviderModel) => {
-    const tail: string[] = []
-    if (model.price) {
-      tail.push(
-        t('providers.detail.models.pricing', {
-          input: formatModelPriceAmount(model.price.input, model.price.currency),
-          output: formatModelPriceAmount(model.price.output, model.price.currency),
-        }),
-      )
-    } else if (model.contextWindow === null) {
-      tail.push(t('providers.detail.models.noPricing'))
+  const maskedKey = (() => {
+    if (!provider.key.set) {
+      return provider.isLocal
+        ? t('providers.detail.connection.keyNotNeeded')
+        : t('providers.detail.connection.keyUnset')
     }
-    tail.push(
-      model.source === 'preset'
-        ? t('providers.detail.models.sourcePreset')
-        : model.source === 'synced'
-          ? t('providers.detail.models.sourceSynced')
-          : t('providers.detail.models.sourceCustom'),
-    )
-    if (model.contextWindow !== null) {
-      return (
-        <>
-          {t('providers.detail.models.contextKnown', {
-            size: formatContextWindow(model.contextWindow),
-          })}
-          {' · '}
-          {tail.join(' · ')}
-        </>
-      )
-    }
-    return (
-      <>
-        <span className="kmp-warn">{t('providers.detail.models.contextUnknown')}</span>
-        {' · '}
-        {tail.join(' · ')}
-      </>
-    )
-  }
+    const prefix = provider.presetId === 'openai' ? 'sk-proj-' : 'sk-'
+    return `${prefix}••••${provider.key.last4 ?? '••••'}`
+  })()
 
   const balance = provider.balance
+  const hasBalanceApi = !provider.isLocal && provider.balanceSpec !== null
+  const dashboardUrl = preset?.dashboardUrl || preset?.keyUrl || null
+  const isTesting = testRefresh.phase === 'turning'
+
+  const allSelected = totalCount > 0 && enabledCount === totalCount
 
   return (
-    <div>
-      <ItemPageHeader
-        back={t('providers.detail.back')}
-        onBack={() => openProviderSettings(null)}
-        item={provider.id}
-        icon={
-          <ProviderMark
-            id={provider.icon || provider.presetId || provider.id}
-            isLocal={provider.isLocal}
-            size={32}
-            boxSize={42}
-          />
-        }
-        title={provider.name}
-        subtitle={<span className="k-name k-tall">{subtitle}</span>}
-        actions={
-          <SetButton
-            loading={testRefresh.phase === 'turning'}
-            icon={<Icon icon={RefreshIcon} size={14} />}
-            onClick={runConnectionTest}
-          >
-            {t('providers.detail.testConnection')}
+    <div className="kmp-detail">
+      <button type="button" className="k-back" onClick={() => openProviderSettings(null)}>
+        <Icon icon={ArrowLeft01Icon} size={14} />
+        {t('providers.detail.back')}
+      </button>
+
+      {/* Compact hero */}
+      <header className="kmp-hero">
+        <ProviderMark
+          id={provider.icon || provider.presetId || provider.id}
+          name={provider.name}
+          isLocal={provider.isLocal}
+          size={40}
+          boxSize={40}
+        />
+        <div className="kmp-hero__t">
+          <h1>{provider.name}</h1>
+          {hostLabel && (
+            <p>
+              <span className="k-mono">{hostLabel}</span>
+            </p>
+          )}
+        </div>
+        <span className="kmp-hero__end">
+          <span className="kmp-st" data-tone={heroStatusTone}>
+            <i />
+            {heroStatusText}
+          </span>
+          <SetButton size="sm" loading={isTesting} onClick={runConnectionTest}>
+            {t('providers.test.testBtn')}
           </SetButton>
-        }
-      >
-        <span aria-hidden className="k-dot" data-tone={stateTone} />
-        <span className="k-name">{stateText}</span>
-      </ItemPageHeader>
+          <DropdownMenu>
+            <DropdownMenuTrigger
+              render={
+                <button
+                  type="button"
+                  className="ui-buttonc"
+                  data-variant="ghost"
+                  data-size="md"
+                  data-icon-only="true"
+                  aria-label={t('providers.detail.moreActions')}
+                >
+                  <span className="ui-buttonc__icon" aria-hidden="true">
+                    <Icon icon={MoreHorizontalIcon} size={16} />
+                  </span>
+                </button>
+              }
+            />
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem onClick={() => setEndpointsDialogOpen(true)}>
+                {t('providers.detail.connection.editEndpoints')}
+              </DropdownMenuItem>
+              {totalCount > 1 && (
+                <>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem
+                    onClick={() =>
+                      batchSetModelsEnabled(
+                        provider.models.map((m) => m.id),
+                        !allSelected,
+                      )
+                    }
+                  >
+                    {allSelected
+                      ? t('providers.models.deselectAll')
+                      : t('providers.models.selectAll')}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    onClick={() => {
+                      const nextModels = provider.models.map((m) => ({
+                        ...m,
+                        enabled: !m.enabled,
+                        isNew: undefined,
+                        userModified: true,
+                      }))
+                      void actions
+                        .updateProvider(provider.id, { models: nextModels })
+                        .catch((e: unknown) => setActionError(errorMessage(e)))
+                    }}
+                  >
+                    {t('providers.models.invertSelection')}
+                  </DropdownMenuItem>
+                </>
+              )}
+              {isPreset && (
+                <>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuCheckboxItem
+                    checked={provider.followPresetUpdates}
+                    onCheckedChange={(checked) => {
+                      void actions
+                        .updateProvider(provider.id, { followPresetUpdates: checked === true })
+                        .catch((e: unknown) => setActionError(errorMessage(e)))
+                    }}
+                  >
+                    {t('providers.detail.connection.followPreset')}
+                  </DropdownMenuCheckboxItem>
+                </>
+              )}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </span>
+      </header>
 
       <ControlError error={actionError} wrap />
 
-      <div className="k-groups">
-        <Group
-          label={t('providers.detail.connection.group')}
-          actions={
-            !isPreset ? (
-              <SetButton
-                variant="ghost"
-                icon={<Icon icon={Edit02Icon} size={14} />}
-                onClick={() => setEndpointsDialogOpen(true)}
-              >
-                {t('providers.detail.connection.editEndpoints')}
-              </SetButton>
-            ) : undefined
-          }
-        >
-          <RowFrame
-            text={
-              <RowText
-                name={t('providers.detail.connection.apiKey')}
-                description={t(
-                  provider.isLocal
-                    ? 'providers.detail.connection.apiKeyDescLocal'
-                    : 'providers.detail.connection.apiKeyDesc',
-                )}
-              />
-            }
-          >
-            <span className="k-fact" data-selectable="">
-              {provider.key.set && provider.key.last4
-                ? t('providers.detail.connection.keySet', { last4: provider.key.last4 })
-                : provider.key.set
-                  ? t('providers.detail.connection.keySet', { last4: '••••' })
-                  : provider.isLocal
-                    ? t('providers.detail.connection.keyNotNeeded')
-                    : t('providers.detail.connection.keyUnset')}
-            </span>
-            <SetButton onClick={() => setKeyDialogOpen(true)}>
-              {t(
-                provider.key.set
-                  ? 'providers.detail.connection.replaceKey'
-                  : 'providers.detail.connection.setKey',
-              )}
-            </SetButton>
-          </RowFrame>
-
-          {!isPreset && (
-            <RowFrame text={<RowText name={t('providers.add.authModeLabel')} />}>
-              <span className="k-fact">{authLabel}</span>
-            </RowFrame>
-          )}
-
-          <RowFrame text={<RowText name={t('providers.protocols.anthropicFull')} />}>
-            {provider.endpoints.anthropic ? (
-              <span className="k-fact k-mono" data-selectable="">
-                {provider.endpoints.anthropic}
-              </span>
-            ) : (
-              <span className="k-muted">{t('providers.detail.connection.notConfigured')}</span>
-            )}
-          </RowFrame>
-
-          <RowFrame text={<RowText name={t('providers.protocols.chatFull')} />}>
-            {provider.endpoints.chat ? (
-              <span className="k-fact k-mono" data-selectable="">
-                {provider.endpoints.chat}
-              </span>
-            ) : (
-              <span className="k-muted">{t('providers.detail.connection.notConfigured')}</span>
-            )}
-          </RowFrame>
-
-          <RowFrame
-            text={
-              <RowText
-                name={t('providers.protocols.responsesFull')}
-                description={
-                  !provider.endpoints.responses
-                    ? t('providers.detail.connection.noResponsesForCodex', { name: provider.name })
-                    : undefined
-                }
-              />
-            }
-          >
-            {provider.endpoints.responses ? (
-              <span className="k-fact k-mono" data-selectable="">
-                {provider.endpoints.responses}
-              </span>
-            ) : (
-              <span className="k-muted">{t('providers.detail.connection.notConfigured')}</span>
-            )}
-          </RowFrame>
-
-          {isPreset && (
-            <RowFrame
-              text={
-                <RowText
-                  name={t('providers.detail.connection.followPreset')}
-                  description={t('providers.detail.connection.followPresetDesc')}
-                />
-              }
+      {/* Models section */}
+      <section className="kmp-sec" aria-label={t('providers.detail.models.group')}>
+        <div className="kmp-sec__h">
+          <h2>
+            {t('providers.detail.models.group')}
+            <small>
+              {t('providers.models.inMenuCount', { selected: enabledCount, total: totalCount })}
+            </small>
+          </h2>
+          <span className="kmp-sec__act">
+            <SetButton
+              variant="ghost"
+              size="sm"
+              icon={<Icon icon={RefreshIcon} size={14} />}
+              onClick={openSync}
             >
-              <SettingSwitch
-                label={t('providers.detail.connection.followPreset')}
-                checked={provider.followPresetUpdates}
-                onChange={(next) => {
-                  setActionError(null)
-                  void actions
-                    .updateProvider(provider.id, { followPresetUpdates: next })
-                    .catch((e: unknown) => setActionError(errorMessage(e)))
-                }}
-              />
-            </RowFrame>
-          )}
-        </Group>
+              {t('providers.detail.models.sync')}
+            </SetButton>
+            <SetButton
+              variant="ghost"
+              size="sm"
+              icon={<Icon icon={Add01Icon} size={14} />}
+              onClick={() => setModelDialogTarget({ open: true, model: null })}
+            >
+              {t('providers.detail.models.addId')}
+            </SetButton>
+          </span>
+        </div>
+        <div className="kmp-card kmp-card--models">
+          <ModelFamilyPicker
+            models={provider.models}
+            defaultBrandKey={provider.icon || provider.presetId || null}
+            showLegend={totalCount > 0}
+            onToggleModel={toggleModelEnabled}
+            onBatchSetEnabled={batchSetModelsEnabled}
+            onEditModel={(model) => setModelDialogTarget({ open: true, model })}
+          />
+        </div>
+      </section>
 
-        {showBalance && (
-          <Group
-            label={t('providers.detail.balance.group')}
-            actions={
-              <>
-                <span className="k-muted">
-                  {balance?.fetchedAt
-                    ? now - balance.fetchedAt < 60_000
-                      ? t('providers.detail.balance.justNow')
-                      : t('providers.detail.balance.readAt', {
-                          ago: mediumAgo(balance.fetchedAt, now),
-                        })
-                    : t('providers.detail.balance.notRead')}
-                </span>
-                <IconAction
-                  label={t('providers.detail.balance.refresh')}
-                  icon={RefreshIcon}
-                  busy={balanceRefresh.phase === 'turning'}
-                  onClick={runBalanceRefresh}
-                />
-              </>
-            }
+      {/* Connection section */}
+      <section className="kmp-sec" aria-label={t('providers.detail.connection.group')}>
+        <div className="kmp-sec__h">
+          <h2>
+            {t('providers.detail.connection.group')}
+            {testedAgoLabel && <small>{testedAgoLabel}</small>}
+          </h2>
+          <SetButton
+            variant="ghost"
+            size="sm"
+            loading={isTesting}
+            icon={<Icon icon={RefreshIcon} size={14} />}
+            onClick={runConnectionTest}
           >
-            {balance?.error ? (
-              <RowFrame
-                text={
-                  <RowText
-                    name={t('providers.detail.balance.total')}
-                    description={<span className="k-danger">{balance.error}</span>}
-                  />
-                }
-              />
-            ) : balance?.parts && balance.parts.length > 0 ? (
-              balance.parts.map((part, idx) => (
-                <RowFrame
-                  key={`${part.kind}-${idx}`}
-                  text={<RowText name={balancePartName(part, t)} />}
-                >
-                  <span className="k-fact k-num">
-                    {formatCurrencyAmount(part.amount, part.currency)}
-                  </span>
-                </RowFrame>
-              ))
-            ) : (
-              <RowFrame text={<RowText name={t('providers.detail.balance.total')} />}>
-                <span className="k-fact k-num">
-                  {balance && balance.total !== null
-                    ? formatCurrencyAmount(balance.total, balance.currency)
-                    : t('providers.list.noBalance')}
-                </span>
-              </RowFrame>
-            )}
-          </Group>
+            {t('providers.test.testBtn')}
+          </SetButton>
+        </div>
+
+        {errorKind && (
+          <div className="kmp-detail-alert">
+            <ProviderErrorAlert
+              errorKind={errorKind}
+              httpStatus={provider.status.httpStatus}
+              rawMessage={provider.status.error}
+              providerName={provider.name}
+              consoleName={consoleLabel}
+              consoleUrl={preset?.keyUrl}
+              dashboardUrl={dashboardUrl}
+              isLocal={provider.isLocal}
+              retrying={isTesting}
+              onRetry={runConnectionTest}
+              onChangeKey={() => setKeyDialogOpen(true)}
+              onEditAddress={() => setEndpointsDialogOpen(true)}
+            />
+          </div>
         )}
 
-        <section className="k-group" aria-label={t('providers.detail.models.group')}>
-          <GroupLabel
-            group={{
-              id: 'models',
-              label: t('providers.detail.models.group'),
-              description: t('providers.detail.models.description'),
-              actions: (
-                <>
-                  <SetButton
-                    variant="ghost"
-                    icon={<Icon icon={RefreshIcon} size={14} />}
-                    onClick={openSync}
-                  >
-                    {t('providers.detail.models.sync')}
-                  </SetButton>
-                  <SetButton
-                    variant="ghost"
-                    icon={<Icon icon={Add01Icon} size={14} />}
-                    onClick={() => setModelDialogTarget({ open: true, model: null })}
-                  >
-                    {t('providers.detail.models.add')}
-                  </SetButton>
-                </>
-              ),
-            }}
-          />
-          <RowGroup>
-            {provider.models.length === 0 ? (
-              <RowFrame text={<RowText name={t('providers.detail.models.empty')} />} />
-            ) : (
-              provider.models.map((model) => (
-                <RowFrame
-                  key={model.id}
-                  text={<RowText name={model.id} description={modelMetaLine(model)} />}
-                >
-                  {model.contextWindow === null && (
-                    <SetButton
-                      variant="ghost"
-                      onClick={() => setModelDialogTarget({ open: true, model })}
-                    >
-                      {t('providers.detail.models.fillContext')}
-                    </SetButton>
-                  )}
-                  <SettingSwitch
-                    label={model.id}
-                    checked={model.enabled}
-                    onChange={(next) => toggleModelEnabled(model.id, next)}
-                  />
-                </RowFrame>
-              ))
-            )}
-          </RowGroup>
-        </section>
+        <div className="kmp-card">
+          {/* Row 1: API Key */}
+          <div className="kmp-row">
+            <span className="kmp-row__l">{t('providers.detail.connection.apiKey')}</span>
+            <span className="kmp-row__r">
+              <span className={provider.key.set ? 'kmp-meta k-mono' : 'kmp-meta'}>{maskedKey}</span>
+              <SetButton size="sm" onClick={() => setKeyDialogOpen(true)}>
+                {t(
+                  provider.key.set
+                    ? 'providers.detail.connection.replaceKey'
+                    : 'providers.detail.connection.setKey',
+                )}
+              </SetButton>
+            </span>
+          </div>
 
-        <section className="k-group" aria-label={t('providers.detail.usedBy.group')}>
-          <GroupLabel
-            group={{
-              id: 'used-by',
-              label: t('providers.detail.usedBy.group'),
-              description: t('providers.detail.usedBy.description'),
-            }}
-          />
-          <RowGroup>
-            {usedByBindings.length === 0 ? (
-              <RowFrame text={<RowText name={t('providers.detail.usedBy.empty')} />} />
-            ) : (
-              usedByBindings.map(({ agentId, binding }) => {
-                const name = agentName(agentId, hostId)
-                const detailParts: string[] = []
-                if (binding.mainModel) detailParts.push(binding.mainModel)
-                if (binding.fastModel && binding.fastModel !== binding.mainModel) {
-                  detailParts.push(t('agents.modelProviders.fastTag', { model: binding.fastModel }))
-                }
-                if (binding.contextWindow) {
-                  detailParts.push(formatContextWindow(binding.contextWindow))
-                }
-                if (binding.terminal?.enabled) {
-                  detailParts.push(t('agents.modelProviders.terminalDirectShort'))
-                }
-                const line =
-                  detailParts.length > 0
-                    ? detailParts.join(' · ')
-                    : t('providers.detail.usedBy.allEnabledModels')
-                return (
-                  <ItemRow
-                    key={agentId}
-                    item={agentId}
-                    label={name}
-                    tile={<AgentTile agent={agentId} size={32} />}
-                    name={<span className="k-name">{name}</span>}
-                    onOpen={() => openAgentSettings(agentId)}
-                  >
-                    <ItemLine>{line}</ItemLine>
-                  </ItemRow>
-                )
-              })
-            )}
-          </RowGroup>
-        </section>
+          {/* Rows 2-4: Per-protocol endpoints and last test status */}
+          {PROVIDER_PROTOCOLS.map((proto) => {
+            const url = provider.endpoints[proto]
+            const protoRes = provider.status.protocols?.[proto]
 
-        <Group label={t('providers.detail.remove.group')}>
-          <RowFrame
-            text={
-              <RowText
-                name={t('providers.detail.remove.label')}
-                description={t('providers.detail.remove.description')}
-              />
+            let resNode: React.ReactNode
+            if (!url) {
+              resNode = (
+                <span className="kmp-res" data-s="idle">
+                  {t('providers.test.notOfferedConverted')}
+                </span>
+              )
+            } else if (isTesting) {
+              resNode = (
+                <span className="kmp-res" data-s="testing">
+                  <Spinner aria-hidden className="size-3" />
+                </span>
+              )
+            } else if (protoRes?.status === 'ok') {
+              resNode = (
+                <span className="kmp-res" data-s="ok">
+                  <Icon icon={Tick02Icon} size={12} />
+                  {protoRes.latencyMs !== null
+                    ? `${protoRes.latencyMs} ms`
+                    : t('providers.test.okShort')}
+                </span>
+              )
+            } else if (protoRes?.status === 'skipped') {
+              resNode = (
+                <span className="kmp-res" data-s="idle">
+                  {t('providers.test.skipped')}
+                </span>
+              )
+            } else if (protoRes?.status === 'error') {
+              resNode = (
+                <span className="kmp-res" data-s="err" title={protoRes.error ?? undefined}>
+                  <Icon icon={Cancel01Icon} size={12} />
+                  {protoRes.httpStatus
+                    ? String(protoRes.httpStatus)
+                    : t('providers.test.failedShort')}
+                </span>
+              )
+            } else if (provider.status.state === 'connected') {
+              resNode = (
+                <span className="kmp-res" data-s="ok">
+                  <Icon icon={Tick02Icon} size={12} />
+                  {provider.status.latencyMs !== null
+                    ? `${provider.status.latencyMs} ms`
+                    : t('providers.test.okShort')}
+                </span>
+              )
+            } else {
+              resNode = (
+                <span className="kmp-res" data-s="idle">
+                  {t('providers.test.untested')}
+                </span>
+              )
             }
-          >
-            <DangerButton onClick={() => setRemoveOpen(true)}>
-              {t('providers.detail.remove.button')}
-            </DangerButton>
-          </RowFrame>
-        </Group>
-      </div>
+
+            return (
+              <div key={proto} className="kmp-row">
+                <span className="kmp-row__l">
+                  <ProviderMark id={protocolBrandId(proto)} size={16} boxSize={16} />
+                  {protocolShortName(proto)}
+                </span>
+                <span className="kmp-row__r">
+                  <span className="kmp-meta k-mono">{shortEndpointUrl(url)}</span>
+                  {resNode}
+                </span>
+              </div>
+            )
+          })}
+
+          {/* Row 5: Balance (or "doesn't offer balance API" + console link for non-local providers) */}
+          {!provider.isLocal && (
+            <div className="kmp-row">
+              <span className="kmp-row__l">{t('providers.detail.balance.group')}</span>
+              <span className="kmp-row__r">
+                {hasBalanceApi ? (
+                  <>
+                    {balance?.error ? (
+                      <span className="kmp-meta kmp-warn">{balance.error}</span>
+                    ) : balance && balance.total !== null ? (
+                      <span className="kmp-num">
+                        {formatCurrencyAmount(balance.total, balance.currency)}
+                      </span>
+                    ) : (
+                      <span className="kmp-faint">—</span>
+                    )}
+                    <IconAction
+                      label={t('providers.detail.balance.refresh')}
+                      icon={RefreshIcon}
+                      busy={balanceRefresh.phase === 'turning'}
+                      onClick={runBalanceRefresh}
+                    />
+                  </>
+                ) : (
+                  <>
+                    <span className="kmp-meta">
+                      {t('providers.detail.balance.noBalanceApi', { name: provider.name })}
+                    </span>
+                    {dashboardUrl && (
+                      <button
+                        type="button"
+                        className="kmp-link"
+                        onClick={() => openExternalUrl(dashboardUrl)}
+                      >
+                        {t('providers.detail.balance.openDashboard', { name: consoleLabel })}
+                        <Icon icon={ArrowUpRight01Icon} size={12} />
+                      </button>
+                    )}
+                  </>
+                )}
+              </span>
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* Plain danger link button at bottom */}
+      <button type="button" className="kmp-danger" onClick={() => setRemoveOpen(true)}>
+        {t('providers.detail.remove.namedButton', { name: provider.name })}
+      </button>
 
       <SyncModelsDialog
         open={syncOpen}
@@ -631,22 +601,21 @@ function ProviderDetailBody({
         onOpenChange={setKeyDialogOpen}
         onSetKey={async (apiKey) => {
           await actions.setKey(provider.id, apiKey)
+          void actions.test({ providerId: provider.id }).then(() => actions.refresh())
         }}
         onClearKey={async () => {
           await actions.clearKey(provider.id)
         }}
       />
 
-      {!isPreset && (
-        <EditEndpointsDialog
-          open={endpointsDialogOpen}
-          provider={provider}
-          onOpenChange={setEndpointsDialogOpen}
-          onSave={async (patch) => {
-            await actions.updateProvider(provider.id, patch)
-          }}
-        />
-      )}
+      <EditEndpointsDialog
+        open={endpointsDialogOpen}
+        provider={provider}
+        onOpenChange={setEndpointsDialogOpen}
+        onSave={async (patch) => {
+          await actions.updateProvider(provider.id, patch)
+        }}
+      />
 
       <ModelMetaDialog
         open={modelDialogTarget.open}

@@ -1,219 +1,303 @@
-// 设置 › 模型服务商列表行、配置发现行与空状态快速添加卡片（无本地网关行）。
+// Providers page building blocks: compact 4-column library table (no "Used in"),
+// one-line discovered-config notice strip, and inline empty catalog matching the Add dialog.
 
-import { useMemo } from 'react'
-import { Add01Icon, File01Icon } from '@hugeicons/core-free-icons'
+import { Add01Icon, ArrowRight01Icon, File01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import {
-  providerProtocols,
-  type DiscoveredConfigProvider,
-  type ModelProvider,
-  type ProviderPreset,
-} from '@shared/providers'
-import type { AgentId } from '@shared/thread'
+import type { DiscoveredConfigProvider, ModelProvider, ProviderPreset } from '@shared/providers'
 import { Icon } from '@renderer/components/affect/app-shell'
+import { ProviderMark } from '@renderer/components/providers/provider-mark'
 import { agentName } from '@renderer/stores/agents'
 import { useHostScope } from '@renderer/stores/host-scope'
-import { openProviderSettings } from '@renderer/stores/view'
-import { Pill, SetButton } from '../controls'
-import { ItemLine, ItemRow } from '../rows'
+import { SetButton } from '../controls'
 import {
-  QUICK_PRESET_IDS,
+  PARTNER_APPLY_URL,
+  catalogGroupOf,
   enabledModelsCount,
   formatCurrencyAmount,
   formatNameList,
+  openExternalUrl,
+  presetDescription,
   presetDisplayName,
 } from './helpers'
-import { ProviderMark } from './provider-mark'
 
-const FALLBACK_QUICK_ITEMS: readonly { id: string; name: string }[] = [
-  { id: 'deepseek', name: 'DeepSeek' },
-  { id: 'kimi', name: 'Kimi' },
-  { id: 'zhipu', name: 'Zhipu GLM' },
-  { id: 'minimax', name: 'MiniMax' },
-  { id: 'bailian', name: 'Alibaba Bailian' },
-  { id: 'openrouter', name: 'OpenRouter' },
-]
-
-export function ProviderListRow({
-  provider,
-  usedByAgents = [],
-}: {
-  provider: ModelProvider
-  usedByAgents?: readonly AgentId[]
-}) {
+export function ProviderStatusDot({ provider }: { provider: ModelProvider }) {
   const { t } = useTranslation('settings')
-  const { hostId } = useHostScope()
+  const st = provider.status.state
 
-  const metaParts: string[] = []
-  if (provider.kind === 'custom' && !provider.isLocal) {
-    metaParts.push(t('providers.list.customTag'))
-  }
-  const protos = providerProtocols(provider).map((p) =>
-    p === 'anthropic'
-      ? t('providers.protocols.anthropic')
-      : p === 'chat'
-        ? t('providers.protocols.chat')
-        : t('providers.protocols.responses'),
-  )
-  metaParts.push(...protos)
-
-  const enabledCount = enabledModelsCount(provider.models)
-  metaParts.push(t('providers.list.modelCount', { count: enabledCount }))
-
-  if (usedByAgents.length > 0) {
-    metaParts.push(
-      t('providers.list.usedBy', {
-        agents: formatNameList(usedByAgents.map((id) => agentName(id, hostId))),
-      }),
+  if (st === 'unreachable' && provider.isLocal) {
+    return (
+      <span className="kmp-st" data-tone="warn">
+        <i />
+        {t('providers.list.statusLocalDown')}
+      </span>
     )
-  } else {
-    metaParts.push(t('providers.list.notConnected'))
   }
-
-  if (provider.isLocal && provider.status.state === 'unreachable') {
-    metaParts.push(t('providers.list.localStopped'))
+  if (st === 'auth_error') {
+    return (
+      <span className="kmp-st" data-tone="bad">
+        <i />
+        {t('providers.list.statusAuthError')}
+      </span>
+    )
   }
-
-  const balanceText =
-    !provider.isLocal && provider.balance && provider.balance.total !== null
-      ? formatCurrencyAmount(provider.balance.total, provider.balance.currency)
-      : null
-
+  if (st === 'unreachable' || st === 'error') {
+    return (
+      <span className="kmp-st" data-tone="bad">
+        <i />
+        {st === 'unreachable'
+          ? t('providers.list.statusUnreachable')
+          : t('providers.list.statusError')}
+      </span>
+    )
+  }
+  if (st === 'unknown') {
+    return (
+      <span className="kmp-st" data-tone="idle">
+        <i />
+        {t('providers.list.statusUntested')}
+      </span>
+    )
+  }
   return (
-    <ItemRow
-      item={provider.id}
-      label={provider.name}
-      tile={
-        <ProviderMark
-          id={provider.icon || provider.presetId || provider.id}
-          isLocal={provider.isLocal}
-          size={24}
-          boxSize={32}
-        />
-      }
-      name={
-        <span className="k-name">
-          {provider.name}
-          {provider.isLocal && <Pill>{t('providers.badges.localProxy')}</Pill>}
-        </span>
-      }
-      right={
-        balanceText ? (
-          <span className="kmp-balance k-num">{balanceText}</span>
-        ) : (
-          <span className="kmp-balance k-num k-muted">{t('providers.list.noBalance')}</span>
-        )
-      }
-      onOpen={() => openProviderSettings(provider.id)}
-    >
-      <ItemLine>{metaParts.join(' · ')}</ItemLine>
-    </ItemRow>
+    <span className="kmp-st" data-tone="ok">
+      <i />
+      {t('providers.list.statusConnected')}
+    </span>
   )
 }
 
-export function DiscoveredProviderRow({
-  entry,
+export function DiscoveredStrip({
+  entries,
   onImport,
 }: {
-  entry: DiscoveredConfigProvider
+  entries: readonly DiscoveredConfigProvider[]
   onImport: (entry: DiscoveredConfigProvider) => void
 }) {
   const { t } = useTranslation('settings')
   const { hostId } = useHostScope()
-  const ownerName = agentName(entry.agentId, hostId)
-  const titleName = entry.matchedProviderName ?? entry.matchedPresetName ?? entry.hostLabel
-  const detailParts: string[] = [
-    t('providers.discovered.fieldInFile', {
-      path: entry.sourceFileName,
-      field: entry.endpointField,
-    }),
-    entry.hostLabel,
-  ]
-  if (entry.isLocal) {
-    detailParts.push(t('providers.discovered.localRecognized'))
-  } else if (entry.matchedPresetName) {
-    detailParts.push(t('providers.discovered.recognized', { preset: entry.matchedPresetName }))
-  }
+  if (entries.length === 0) return null
+
+  const uniqueAgents = [...new Set(entries.map((e) => agentName(e.agentId, hostId)))]
+  const providerNames = entries.map((e) => e.matchedPresetName || e.hostLabel)
+
   return (
-    <div className="ui-sg-row kmp-found">
-      <Icon icon={File01Icon} size={16} />
-      <span className="ui-sg-label">
-        <b>
-          {ownerName} · {titleName}
-        </b>
-        <small>{detailParts.join(' · ')}</small>
+    <div className="kmp-note">
+      <Icon icon={File01Icon} size={15} />
+      <span className="kmp-note__t">
+        {t('providers.discovered.stripLead', { agents: formatNameList(uniqueAgents) })}
+        <b>{t('providers.discovered.stripCount', { count: entries.length })}</b>
+        {t('providers.discovered.stripTail', { names: formatNameList(providerNames) })}
       </span>
-      <span className="ui-sg-control">
-        <SetButton onClick={() => onImport(entry)}>{t('providers.discovered.import')}</SetButton>
-      </span>
+      <SetButton size="sm" onClick={() => onImport(entries[0]!)}>
+        {t('providers.discovered.importButton')}
+      </SetButton>
     </div>
   )
 }
 
-export function EmptyProvidersCard({
+export function ProviderListTable({
+  providers,
+  retryingId,
+  onOpen,
+  onRetry,
+  onChangeKey,
+}: {
+  providers: readonly ModelProvider[]
+  retryingId: string | null
+  onOpen: (providerId: string) => void
+  onRetry: (provider: ModelProvider) => void
+  onChangeKey: (provider: ModelProvider) => void
+}) {
+  const { t } = useTranslation('settings')
+
+  return (
+    <div className="kmp-table" role="table" aria-label={t('sections.providers')}>
+      <div className="kmp-tr kmp-th" role="row">
+        <span role="columnheader">{t('providers.list.colProvider')}</span>
+        <span role="columnheader">{t('providers.list.colStatus')}</span>
+        <span role="columnheader" className="kmp-r">
+          {t('providers.list.colModels')}
+        </span>
+        <span role="columnheader" className="kmp-r">
+          {t('providers.list.colBalance')}
+        </span>
+        <span role="columnheader" />
+      </div>
+      {providers.map((provider) => {
+        const enabled = enabledModelsCount(provider.models)
+        const total = provider.models.length
+        const isDown = provider.status.state === 'unreachable'
+        const isAuthBad = provider.status.state === 'auth_error'
+        const isErr = provider.status.state === 'error'
+        const balance =
+          !provider.isLocal &&
+          provider.balance &&
+          provider.balance.total !== null &&
+          !provider.balance.error
+            ? formatCurrencyAmount(provider.balance.total, provider.balance.currency)
+            : null
+
+        return (
+          <div
+            key={provider.id}
+            className="kmp-tr"
+            role="row"
+            tabIndex={0}
+            onClick={() => onOpen(provider.id)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault()
+                onOpen(provider.id)
+              }
+            }}
+          >
+            <span className="kmp-name" role="cell">
+              <ProviderMark
+                id={provider.icon || provider.presetId || provider.id}
+                name={provider.name}
+                isLocal={provider.isLocal}
+                size={20}
+                boxSize={20}
+              />
+              <b>{provider.name}</b>
+              {provider.isLocal && <em>{t('providers.list.localInline')}</em>}
+            </span>
+            <span role="cell">
+              <ProviderStatusDot provider={provider} />
+            </span>
+            <span role="cell" className="kmp-r kmp-num kmp-muted">
+              {total > 0 ? `${enabled} / ${total}` : '—'}
+            </span>
+            <span
+              role="cell"
+              className="kmp-r"
+              onClick={(e) => {
+                if (isDown || isAuthBad || isErr) e.stopPropagation()
+              }}
+            >
+              {isAuthBad ? (
+                <SetButton size="sm" onClick={() => onChangeKey(provider)}>
+                  {t('providers.list.actionChangeKey')}
+                </SetButton>
+              ) : isDown || isErr ? (
+                <SetButton
+                  size="sm"
+                  loading={retryingId === provider.id}
+                  onClick={() => onRetry(provider)}
+                >
+                  {t('providers.list.actionRetry')}
+                </SetButton>
+              ) : balance ? (
+                <span className="kmp-num">{balance}</span>
+              ) : (
+                <span className="kmp-faint">—</span>
+              )}
+            </span>
+            <span role="cell" className="kmp-chev" aria-hidden="true">
+              <Icon icon={ArrowRight01Icon} size={14} />
+            </span>
+          </div>
+        )
+      })}
+    </div>
+  )
+}
+
+export function EmptyProvidersCatalog({
   presets,
   onPickPreset,
+  onOpenAll,
   onPickCustom,
 }: {
   presets: readonly ProviderPreset[]
   onPickPreset: (preset: ProviderPreset) => void
+  onOpenAll: () => void
   onPickCustom: () => void
 }) {
   const { t } = useTranslation('settings')
-
-  const quickPresets = useMemo(() => {
-    const labelOf = (item: { id: string; name: string }) =>
-      item.id === 'kimi'
-        ? 'Kimi'
-        : presetDisplayName(item, (k) => t(k as 'providers.presetNames.zhipu'))
-    const items: { id: string; label: string; preset: ProviderPreset | null }[] = []
-    for (const id of QUICK_PRESET_IDS) {
-      const found = presets.find((p) => p.id === id)
-      if (found) {
-        items.push({ id: found.id, label: labelOf(found), preset: found })
-      }
-    }
-    if (items.length === 0) {
-      for (const fallback of FALLBACK_QUICK_ITEMS) {
-        items.push({ id: fallback.id, label: labelOf(fallback), preset: null })
-      }
-    }
-    return items
-  }, [presets, t])
+  const partners = presets.filter((p) => catalogGroupOf(p) === 'partner')
+  const common = presets.filter((p) => catalogGroupOf(p) === 'common')
 
   return (
-    <div className="kmp-empty">
-      <div className="ui-ss-empty">
-        <b>{t('providers.empty.title')}</b>
-        <p>{t('providers.empty.description')}</p>
-      </div>
-      <div className="kmp-quick">
-        {quickPresets.map((item) => (
-          <button
-            key={item.id}
-            type="button"
-            className="kmp-quick__item"
-            onClick={() => (item.preset ? onPickPreset(item.preset) : onPickCustom())}
-          >
-            <ProviderMark id={item.preset?.icon || item.id} size={20} boxSize={24} />
-            <span className="truncate">{item.label}</span>
-          </button>
-        ))}
-        <button
-          type="button"
-          className="kmp-quick__item kmp-quick__item--more"
-          onClick={onPickCustom}
-        >
-          <span
-            aria-hidden
-            className="grid shrink-0 place-items-center"
-            style={{ width: 24, height: 24 }}
-          >
-            <Icon icon={Add01Icon} size={16} />
-          </span>
-          <span className="truncate">{t('providers.empty.more')}</span>
+    <div className="kmp-empty-page">
+      {partners.length > 0 && (
+        <section className="kmp-cat-grp">
+          <h3>
+            <span>{t('providers.catalog.groupPartners')}</span>
+            <small>{t('providers.catalog.groupPartnersHint')}</small>
+            <span className="kmp-cat-grp__end">
+              <button
+                type="button"
+                className="kmp-link"
+                onClick={() => openExternalUrl(PARTNER_APPLY_URL)}
+              >
+                {t('providers.catalog.becomePartner')}
+              </button>
+            </span>
+          </h3>
+          <div className="kmp-cat-ads">
+            {partners.map((preset) => (
+              <button
+                key={preset.id}
+                type="button"
+                className="kmp-cat-ad"
+                onClick={() => onPickPreset(preset)}
+              >
+                <ProviderMark
+                  id={preset.icon || preset.id}
+                  name={preset.name}
+                  size={28}
+                  boxSize={28}
+                />
+                <span className="kmp-cat-ad__t">
+                  <b>{presetDisplayName(preset)}</b>
+                  {presetDescription(preset) && <small>{presetDescription(preset)}</small>}
+                </span>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {common.length > 0 && (
+        <section className="kmp-cat-grp">
+          <h3>
+            <span>{t('providers.catalog.groupCommon')}</span>
+            <small>{t('providers.catalog.emptyCommonHint')}</small>
+          </h3>
+          <div className="kmp-cat-grid">
+            {common.map((preset) => (
+              <button
+                key={preset.id}
+                type="button"
+                className="kmp-cat-tile"
+                onClick={() => onPickPreset(preset)}
+              >
+                <ProviderMark
+                  id={preset.icon || preset.id}
+                  name={preset.name}
+                  size={18}
+                  boxSize={18}
+                />
+                <span className="kmp-cat-tile__n">{presetDisplayName(preset)}</span>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
+
+      <p className="kmp-cat-end">
+        <button type="button" className="kmp-link" onClick={onOpenAll}>
+          <Icon icon={ArrowRight01Icon} size={13} />
+          {t('providers.catalog.viewAll', { count: presets.length })}
         </button>
-      </div>
+        <span className="kmp-sep">·</span>
+        <button type="button" className="kmp-link" onClick={onPickCustom}>
+          <Icon icon={Add01Icon} size={13} />
+          {t('providers.catalog.customAddress')}
+        </button>
+        <span className="kmp-empty-faint">{t('providers.catalog.customAddressHint')}</span>
+      </p>
     </div>
   )
 }

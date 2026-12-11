@@ -83,6 +83,7 @@
     "@jitl/quickjs-wasmfile-release-sync": "0.32.0",
     "@lezer/highlight": "1.2.5",
     "@lezer/markdown": "1.8.1",
+    "@lobehub/icons-static-svg": "^1.107.0",
     "@modelcontextprotocol/sdk": "1.32.1",
     "@noble/ciphers": "2.4.0",
     "@noble/curves": "2.4.0",

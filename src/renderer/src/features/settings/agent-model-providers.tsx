@@ -1,31 +1,41 @@
-// 智能体详情页 › 模型服务商：从服务商库勾选或就地新建服务商、配置每智能体模型角色与终端配置直写、设置新会话默认来源、导入配置文件只读发现条目。
+// Agent detail page › Model providers & Model menu override:
+// Every library provider is one compact row with a switch; clicking expands Advanced in place
+// (no Main model, no New session default). Includes Converted tag & toggle, inline status fixes,
+// empty inline 6-preset catalog, and per-agent Model menu count override.
 
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
-import { Add01Icon, CheckmarkCircle02Icon, File01Icon } from '@hugeicons/core-free-icons'
+import { useCallback, useEffect, useId, useMemo, useState } from 'react'
+import {
+  Add01Icon,
+  ArrowRight01Icon,
+  CheckmarkCircle02Icon,
+  Exchange01Icon,
+  File01Icon,
+} from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { AgentStatus } from '@shared/agent-host'
 import {
-  checkHarnessProviderCompatibility,
   CONTEXT_WINDOW_PRESETS,
   formatContextTokens,
   formatProviderBalance,
-  isProviderUnreachable,
+  isProviderConversionEnabled,
+  resolveProviderRoute,
+  supportedProtocolsForHarness,
   supportsModelProviders,
-  type AgentDefaultProviderChoice,
-  type AgentProviderBinding,
-  type AgentProviderSelectionInput,
   type DiscoveredConfigProvider,
 } from '@shared/agent-providers'
 import type { ModelProvider, ProviderProtocol } from '@shared/providers'
+import {
+  DEFAULT_MODEL_MENU_VISIBLE_COUNT,
+  MODEL_MENU_VISIBLE_COUNTS,
+  type ModelMenuVisibleCount,
+} from '@shared/settings'
 import type { HarnessId } from '@shared/thread'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { ProviderMark } from '@renderer/components/providers/provider-mark'
-import { Checkbox } from '@renderer/components/ui/checkbox'
 import { Dialog } from '@renderer/components/ui/dialog'
 import { toast } from '@renderer/components/ui/toast'
 import { errorMessage } from '@renderer/lib/host'
 import {
-  openProvidersSettings,
   reloadAgentProviderConfig,
   reloadHostProvidersList,
   setAgentProviderConfig,
@@ -37,10 +47,16 @@ import {
   useHostProviders,
   useProvidersActions,
 } from '@renderer/stores/providers'
-import { ControlError, DangerButton, SetButton, SettingSelect, SettingSwitch } from './controls'
-import { EmptyRow, GroupLabel, RowFrame, RowGroup, RowShell, RowText, Thing } from './rows'
-import { AddProviderDialog } from './providers/add-provider-dialog'
-import { presetDisplayName } from './providers/helpers'
+import { ControlError, SetButton, SettingSelect, SettingSwitch } from './controls'
+import { AddProviderDialog, type AddProviderStart } from './providers/add-provider-dialog'
+import {
+  QUICK_AGENT_PRESET_IDS,
+  enabledModelsCount,
+  formatNameList,
+  presetDisplayName,
+} from './providers/helpers'
+import { UpdateKeyDialog } from './providers/provider-detail-dialogs'
+import { ProviderStatusDot } from './providers/providers-rows'
 import {
   DIALOG_FIELD,
   SettingsDialogBody,
@@ -49,10 +65,11 @@ import {
   SettingsDialogHeader,
   SettingsField,
 } from './settings-dialog'
+import { useApply } from './use-apply'
 
-const FOLLOW_MAIN = '__follow_main__'
+const FOLLOW_SESSION = '__follow_session__'
 const CONTEXT_AUTO = '__context_auto__'
-const DEFAULT_OFFICIAL = '__official__'
+const FOLLOW_GLOBAL_COUNT = '__follow_global__'
 
 function protocolDisplayName(protocol: ProviderProtocol): string {
   switch (protocol) {
@@ -65,18 +82,18 @@ function protocolDisplayName(protocol: ProviderProtocol): string {
   }
 }
 
-function terminalConfigFileLabel(harnessId: HarnessId): string {
+function terminalCommandName(harnessId: HarnessId): string {
   switch (harnessId) {
     case 'claude-code':
-      return '~/.claude/settings.json'
+      return 'claude'
     case 'codex':
-      return '~/.codex/config.toml'
+      return 'codex'
     case 'opencode':
-      return '~/.config/opencode/opencode.json'
+      return 'opencode'
     case 'pi':
-      return '~/.pi/agent/models.json'
+      return 'pi'
     default:
-      return ''
+      return harnessId
   }
 }
 
@@ -90,75 +107,39 @@ function selectableModelsFor(provider: ModelProvider, currentModel?: string | nu
   return list
 }
 
-function modelLabelOf(provider: ModelProvider, modelId: string): string {
-  const found = provider.models.find((m) => m.id === modelId)
-  if (!found || !found.name || found.name === found.id) return modelId
-  return found.name
-}
-
-type SettingsT = ReturnType<typeof useTranslation<'settings'>>['t']
-
-function bindingSummary(binding: AgentProviderBinding, t: SettingsT): string {
-  const parts: string[] = []
-  if (binding.mainModel) parts.push(binding.mainModel)
-  if (binding.fastModel && binding.fastModel !== binding.mainModel) {
-    parts.push(t('agents.modelProviders.fastTag', { model: binding.fastModel }))
-  }
-  if (binding.terminal?.enabled) {
-    parts.push(t('agents.modelProviders.terminalDirectShort'))
-  }
-  return parts.join(' · ')
-}
-
-interface PickDraft {
-  checked: boolean
-  mainModel: string
-  fastModel: string | null
-}
-
-function buildInitialPickDrafts(
-  providers: readonly ModelProvider[],
-  bindings: readonly AgentProviderBinding[],
-  overrides?: Record<string, PickDraft> | null,
-): Record<string, PickDraft> {
-  const byId = new Map(bindings.map((b) => [b.providerId, b]))
-  const initial: Record<string, PickDraft> = {}
-  for (const provider of providers) {
-    const override = overrides?.[provider.id]
-    if (override) {
-      initial[provider.id] = override
-      continue
-    }
-    const existing = byId.get(provider.id)
-    const models = selectableModelsFor(provider, existing?.mainModel)
-    initial[provider.id] = {
-      checked: !!existing,
-      mainModel: existing?.mainModel ?? models[0] ?? '',
-      fastModel: existing?.fastModel ?? null,
-    }
-  }
-  return initial
-}
-
 export function AgentModelProvidersSection({ status }: { status: AgentStatus }) {
   const { t } = useTranslation('settings')
-  const { hostId, request } = useHostScope()
+  const { hostId, request, useSettingsStore } = useHostScope()
   const { providers, config } = useAgentProviderConfig(hostId, status.id)
   const libraryState = useHostProviders(hostId)
   const providerActions = useProvidersActions()
+  const [apply] = useApply()
+
+  const globalMenuCount = useSettingsStore(
+    (s) => s.settings.modelMenu?.visibleCount ?? DEFAULT_MODEL_MENU_VISIBLE_COUNT,
+  )
+  const agentMenuOverride = useSettingsStore((s) => s.settings.modelMenu?.perAgent?.[status.id])
+
   const [discovered, setDiscovered] = useState<DiscoveredConfigProvider[]>([])
-  const [pickOpen, setPickOpen] = useState(false)
-  const [addOpen, setAddOpen] = useState(false)
-  // 在“选择服务商”弹窗内就地新建服务商时暂存勾选草稿，建完自动勾选并回到选择弹窗。
-  const [pendingPickDrafts, setPendingPickDrafts] = useState<Record<string, PickDraft> | null>(null)
-  const [reopenPickAfterAdd, setReopenPickAfterAdd] = useState(false)
-  const [editingId, setEditingId] = useState<string | null>(null)
+  const [expandedId, setExpandedId] = useState<string | null>(null)
+  const [addState, setAddState] = useState<{ open: boolean; start: AddProviderStart }>({
+    open: false,
+    start: { kind: 'pick' },
+  })
   const [importing, setImporting] = useState<DiscoveredConfigProvider | null>(null)
+  const [keyTarget, setKeyTarget] = useState<ModelProvider | null>(null)
+  const [retryingId, setRetryingId] = useState<string | null>(null)
+  const [busyId, setBusyId] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const [savingDefault, setSavingDefault] = useState(false)
-  const pickTriggerRef = useRef<HTMLButtonElement>(null)
 
   const supported = supportsModelProviders(status.harnessId)
+
+  useEffect(() => {
+    if (!supported) return
+    if (!libraryState.loaded && !libraryState.loading) {
+      void loadHostProviders({ hostId, request })
+    }
+  }, [hostId, libraryState.loaded, libraryState.loading, request, supported])
 
   const refreshDiscovered = useCallback(async () => {
     if (!supported) {
@@ -188,319 +169,527 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
     }
   }, [hostId, request, status.id, supported, config.bindings.length])
 
-  const openInlineAdd = useCallback(
-    (fromPick: boolean, currentDrafts?: Record<string, PickDraft>) => {
-      if (!libraryState.presets && !libraryState.loading) {
-        void loadHostProviders({ hostId, request })
-      }
-      setPendingPickDrafts(currentDrafts ?? null)
-      setReopenPickAfterAdd(fromPick)
-      setPickOpen(false)
-      setAddOpen(true)
-    },
-    [hostId, libraryState.loading, libraryState.presets, request],
+  const bindingById = useMemo(
+    () => new Map(config.bindings.map((b) => [b.providerId, b])),
+    [config.bindings],
   )
 
-  const visibleDiscovered = supported ? discovered : []
+  const presets = useMemo(() => libraryState.presets?.presets ?? [], [libraryState.presets])
+  const quick6Presets = useMemo(() => {
+    const byId = new Map(presets.map((p) => [p.id, p]))
+    return QUICK_AGENT_PRESET_IDS.map((id) => byId.get(id)).filter(
+      (p): p is NonNullable<typeof p> => Boolean(p),
+    )
+  }, [presets])
 
-  const providerById = useMemo(
-    () => new Map(providers.map((provider) => [provider.id, provider])),
-    [providers],
-  )
+  const openAdd = (start: AddProviderStart = { kind: 'pick' }) => {
+    if (!libraryState.presets && !libraryState.loading) {
+      void loadHostProviders({ hostId, request })
+    }
+    setAddState({ open: true, start })
+  }
 
-  const boundRows = useMemo(
-    () =>
-      config.bindings
-        .map((binding) => {
-          const provider = providerById.get(binding.providerId)
-          return provider ? { binding, provider } : null
-        })
-        .filter(
-          (row): row is { binding: AgentProviderBinding; provider: ModelProvider } => row !== null,
-        ),
-    [config.bindings, providerById],
-  )
-
-  if (!supported) return null
-
-  const editingRow = editingId
-    ? (boundRows.find((row) => row.binding.providerId === editingId) ?? null)
-    : null
-
-  const officialLabel =
-    status.account && status.account.kind !== 'none' && status.account.label
-      ? t('agents.modelProviders.officialWithPlan', { plan: status.account.label })
-      : t('agents.modelProviders.officialDefault')
-
-  const defaultSel = config.defaultSelection
-  const defaultValue =
-    defaultSel?.kind === 'provider' &&
-    boundRows.some((row) => row.binding.providerId === defaultSel.providerId)
-      ? `provider:${defaultSel.providerId}`
-      : DEFAULT_OFFICIAL
-
-  const defaultOptions = [
-    { value: DEFAULT_OFFICIAL, label: officialLabel },
-    ...boundRows.map(({ binding, provider }) => ({
-      value: `provider:${binding.providerId}`,
-      label: binding.mainModel ? `${provider.name} · ${binding.mainModel}` : provider.name,
-      icon: (
-        <ProviderMark
-          name={provider.name}
-          icon={provider.icon}
-          presetId={provider.presetId}
-          local={provider.isLocal}
-          size={16}
-        />
-      ),
-    })),
-  ]
-
-  const handleDefaultChange = async (value: string): Promise<void> => {
+  const toggleProvider = async (provider: ModelProvider, nextOn: boolean) => {
     setError(null)
-    setSavingDefault(true)
+    setBusyId(provider.id)
     try {
-      let choice: AgentDefaultProviderChoice | null
-      if (value === DEFAULT_OFFICIAL) {
-        choice = { kind: 'official' }
-      } else if (value.startsWith('provider:')) {
-        const providerId = value.slice('provider:'.length)
-        const binding = config.bindings.find((b) => b.providerId === providerId)
-        choice = { kind: 'provider', providerId, model: binding?.mainModel ?? null }
+      if (nextOn) {
+        const already = config.bindings.some((b) => b.providerId === provider.id)
+        if (already) {
+          const next = await request('agentProviders.updateBinding', {
+            agentId: status.id,
+            binding: { providerId: provider.id, convert: true },
+          })
+          setAgentProviderConfig(hostId, status.id, next)
+        } else {
+          const selections = [
+            ...config.bindings.map((b) => ({
+              providerId: b.providerId,
+              ...(b.mainModel ? { mainModel: b.mainModel } : {}),
+              fastModel: b.fastModel ?? null,
+              subagentModel: b.subagentModel ?? null,
+              contextWindow: b.contextWindow ?? null,
+              ...(b.convert !== undefined ? { convert: b.convert } : {}),
+            })),
+            { providerId: provider.id },
+          ]
+          const next = await request('agentProviders.setSelected', {
+            agentId: status.id,
+            selections,
+          })
+          setAgentProviderConfig(hostId, status.id, next)
+        }
       } else {
-        choice = null
+        const next = await request('agentProviders.disconnect', {
+          agentId: status.id,
+          providerId: provider.id,
+        })
+        setAgentProviderConfig(hostId, status.id, next)
       }
-      const next = await request('agentProviders.setDefault', { agentId: status.id, choice })
+    } catch (e: unknown) {
+      setError(errorMessage(e))
+    } finally {
+      setBusyId(null)
+    }
+  }
+
+  const patchBinding = async (
+    provider: ModelProvider,
+    patch: {
+      fastModel?: string | null
+      subagentModel?: string | null
+      contextWindow?: number | null
+      terminal?: { enabled: boolean }
+      convert?: boolean
+    },
+  ) => {
+    setError(null)
+    setBusyId(provider.id)
+    try {
+      const next = await request('agentProviders.updateBinding', {
+        agentId: status.id,
+        binding: {
+          providerId: provider.id,
+          ...patch,
+        },
+      })
       setAgentProviderConfig(hostId, status.id, next)
     } catch (e: unknown) {
       setError(errorMessage(e))
     } finally {
-      setSavingDefault(false)
+      setBusyId(null)
     }
   }
 
+  const handleRetryProvider = (provider: ModelProvider) => {
+    setRetryingId(provider.id)
+    void providerActions
+      .test({ providerId: provider.id })
+      .then(() => reloadHostProvidersList(hostId))
+      .finally(() => setRetryingId((cur) => (cur === provider.id ? null : cur)))
+  }
+
+  const anyNeedsConversion = useMemo(
+    () =>
+      supported &&
+      providers.some((p) => {
+        const route = resolveProviderRoute(status.harnessId, p, bindingById.get(p.id) ?? null)
+        return (
+          route.kind === 'convert' ||
+          (route.kind === 'unavailable' && route.reason === 'conversion-disabled')
+        )
+      }),
+    [bindingById, providers, status.harnessId, supported],
+  )
+
+  const agentNativeProtocols = supportedProtocolsForHarness(status.harnessId)
+  const agentNativeLabel = formatNameList(agentNativeProtocols.map(protocolDisplayName))
+
+  const menuCountControl = (
+    <section className="kmp-sec" aria-label={t('agents.modelMenu.group')}>
+      <div className="kmp-sec__h">
+        <h2>{t('agents.modelMenu.group')}</h2>
+      </div>
+      <div className="kmp-card">
+        <div className="kmp-row">
+          <span className="kmp-row__l">
+            {t('agents.modelMenu.agentCount.name')}
+            <small>{t('agents.modelMenu.agentCount.description')}</small>
+          </span>
+          <span className="kmp-row__r">
+            <SettingSelect
+              label={t('agents.modelMenu.agentCount.name')}
+              value={agentMenuOverride ? String(agentMenuOverride) : FOLLOW_GLOBAL_COUNT}
+              options={[
+                {
+                  value: FOLLOW_GLOBAL_COUNT,
+                  label: t('agents.modelMenu.followGlobal', { count: globalMenuCount }),
+                },
+                ...MODEL_MENU_VISIBLE_COUNTS.map((n) => ({
+                  value: String(n),
+                  label: t('agents.modelMenu.countOption', { count: n }),
+                })),
+              ]}
+              onChange={(val) => {
+                const next =
+                  val === FOLLOW_GLOBAL_COUNT ? null : (Number(val) as ModelMenuVisibleCount)
+                apply({ modelMenu: { perAgent: { [status.id]: next } } })
+              }}
+            />
+          </span>
+        </div>
+      </div>
+    </section>
+  )
+
+  if (!supported) {
+    return menuCountControl
+  }
+
+  const showFastModel = status.harnessId === 'claude-code'
+
   return (
     <>
-      <section className="k-group" aria-label={t('agents.modelProviders.title')}>
-        <GroupLabel
-          group={{
-            id: 'model-providers',
-            label: t('agents.modelProviders.title'),
-            actions: (
-              <SetButton
-                ref={pickTriggerRef}
-                icon={<Icon icon={Add01Icon} size={14} />}
-                onClick={() => {
-                  setPendingPickDrafts(null)
-                  setPickOpen(true)
-                }}
-              >
-                {t('agents.modelProviders.pickButton')}
-              </SetButton>
-            ),
-          }}
-        />
-        {error && (
-          <p className="ui-sg-hint k-error" data-wrap="">
-            {error}
-          </p>
+      <section className="kmp-sec" aria-label={t('agents.modelProviders.title')}>
+        <div className="kmp-sec__h">
+          <h2>
+            {t('agents.modelProviders.title')}
+            <small>{t('agents.modelProviders.sectionSubtitle', { agent: status.name })}</small>
+          </h2>
+          <SetButton
+            variant="ghost"
+            size="sm"
+            icon={<Icon icon={Add01Icon} size={14} />}
+            onClick={() => openAdd({ kind: 'pick' })}
+          >
+            {t('providers.list.addShort')}
+          </SetButton>
+        </div>
+
+        <ControlError error={error} wrap />
+
+        {discovered.length > 0 && (
+          <div className="kmp-note">
+            <Icon icon={File01Icon} size={15} />
+            <span className="kmp-note__t">
+              {t('providers.discovered.agentStrip', {
+                count: discovered.length,
+                names: formatNameList(discovered.map((d) => d.matchedPresetName || d.hostLabel)),
+              })}
+            </span>
+            <SetButton size="sm" onClick={() => setImporting(discovered[0]!)}>
+              {t('providers.discovered.importButton')}
+            </SetButton>
+          </div>
         )}
-        <RowGroup>
-          {boundRows.length === 0 ? (
-            <RowShell>
-              <EmptyRow
-                title={t('agents.modelProviders.emptyTitle')}
-                hint={t(
-                  providers.length > 0
-                    ? 'agents.modelProviders.emptyHintPick'
-                    : 'agents.modelProviders.emptyHintLibrary',
-                )}
-                action={
-                  providers.length === 0 ? (
-                    <SetButton
-                      icon={<Icon icon={Add01Icon} size={14} />}
-                      onClick={() => openInlineAdd(true)}
-                    >
-                      {t('agents.modelProviders.addNewProvider')}
-                    </SetButton>
-                  ) : undefined
-                }
-              />
-            </RowShell>
-          ) : (
-            <>
-              {boundRows.map(({ binding, provider }) => {
-                const unreachable = isProviderUnreachable(provider)
-                const balance = unreachable ? null : formatProviderBalance(provider.balance)
-                const summary = bindingSummary(binding, t)
+
+        {providers.length === 0 ? (
+          <div className="kmp-card kmp-agent-empty">
+            <p>{t('agents.modelProviders.emptyCatalogLead')}</p>
+            <div className="kmp-cat-grid">
+              {quick6Presets.map((preset) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  className="kmp-cat-tile"
+                  onClick={() => openAdd({ kind: 'preset', preset })}
+                >
+                  <ProviderMark
+                    id={preset.icon || preset.id}
+                    name={preset.name}
+                    size={18}
+                    boxSize={18}
+                  />
+                  <span className="kmp-cat-tile__n">{presetDisplayName(preset)}</span>
+                </button>
+              ))}
+            </div>
+            <p className="kmp-agent-more">
+              <button type="button" className="kmp-link" onClick={() => openAdd({ kind: 'pick' })}>
+                <Icon icon={ArrowRight01Icon} size={13} />
+                {t('providers.catalog.allCount', { count: presets.length })}
+              </button>
+              <span className="kmp-sep">·</span>
+              <button
+                type="button"
+                className="kmp-link"
+                onClick={() => openAdd({ kind: 'custom' })}
+              >
+                <Icon icon={Add01Icon} size={13} />
+                {t('providers.catalog.customAddress')}
+              </button>
+            </p>
+          </div>
+        ) : (
+          <>
+            <div className="kmp-card">
+              {providers.map((provider) => {
+                const binding = bindingById.get(provider.id) ?? null
+                const route = resolveProviderRoute(status.harnessId, provider, binding)
+                const convertEnabled = isProviderConversionEnabled(binding)
+                const needsConvert =
+                  route.kind === 'convert' ||
+                  (route.kind === 'unavailable' && route.reason === 'conversion-disabled')
+                const isUnavailable = route.kind === 'unavailable'
+                const isEnabled = Boolean(binding) && !isUnavailable
+                const isOpen = expandedId === provider.id
+                const enabledCount = enabledModelsCount(provider.models) || provider.models.length
+                const balance = provider.isLocal ? null : formatProviderBalance(provider.balance)
+                const isAuthBad = provider.status.state === 'auth_error'
+                const isDown = provider.status.state === 'unreachable'
+                const isErr = provider.status.state === 'error'
+                const selectable = selectableModelsFor(provider)
+                const upstreamProto =
+                  route.kind === 'convert'
+                    ? route.upstreamProtocol
+                    : route.kind === 'unavailable'
+                      ? route.upstreamProtocol
+                      : route.protocol
+                const upstreamProtoLabel = upstreamProto
+                  ? protocolDisplayName(upstreamProto)
+                  : 'OpenAI Chat'
+
+                const modelOptions = [
+                  { value: FOLLOW_SESSION, label: t('agents.modelProviders.followSessionModel') },
+                  ...selectable.map((id) => ({ value: id, label: id })),
+                ]
+                const contextOptions = [
+                  { value: CONTEXT_AUTO, label: t('agents.modelProviders.contextAuto') },
+                  ...CONTEXT_WINDOW_PRESETS.map((n) => ({
+                    value: String(n),
+                    label: formatContextTokens(n),
+                  })),
+                ]
+
                 return (
-                  <RowShell key={provider.id}>
-                    <div className="ui-sg-row">
-                      <Thing
-                        mark={
-                          <ProviderMark
-                            name={provider.name}
-                            icon={provider.icon}
-                            presetId={provider.presetId}
-                            local={provider.isLocal}
-                            size={24}
-                          />
+                  <div
+                    key={provider.id}
+                    className="kmp-arow"
+                    data-open={isOpen ? '' : undefined}
+                    data-unavail={isUnavailable ? '' : undefined}
+                  >
+                    <div
+                      className="kmp-arow__main"
+                      role="button"
+                      tabIndex={0}
+                      aria-expanded={isOpen}
+                      onClick={() =>
+                        setExpandedId((cur) => (cur === provider.id ? null : provider.id))
+                      }
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault()
+                          setExpandedId((cur) => (cur === provider.id ? null : provider.id))
                         }
+                      }}
+                    >
+                      <ProviderMark
+                        id={provider.icon || provider.presetId || provider.id}
                         name={provider.name}
-                      >
-                        {summary && <small>{summary}</small>}
-                      </Thing>
-                      <span className="ui-sg-control">
-                        {unreachable ? (
-                          <span className="kmp-balance kmp-warn">
-                            {t('agents.modelProviders.notRunning')}
-                          </span>
+                        isLocal={provider.isLocal}
+                        size={20}
+                        boxSize={20}
+                      />
+                      <b>{provider.name}</b>
+                      {needsConvert && (
+                        <span className="kmp-via">
+                          <Icon icon={Exchange01Icon} size={11} />
+                          {t('agents.modelProviders.convertedBadge')}
+                        </span>
+                      )}
+                      <span className="kmp-arow__models">
+                        {t('agents.modelProviders.modelCount', { count: enabledCount })}
+                      </span>
+                      <span className="kmp-arow__end" onClick={(e) => e.stopPropagation()}>
+                        {isAuthBad ? (
+                          <>
+                            <ProviderStatusDot provider={provider} />
+                            <button
+                              type="button"
+                              className="kmp-link kmp-arow__fix"
+                              onClick={() => setKeyTarget(provider)}
+                            >
+                              {t('providers.list.actionChangeKey')}
+                            </button>
+                          </>
+                        ) : isDown || isErr ? (
+                          <>
+                            <ProviderStatusDot provider={provider} />
+                            <button
+                              type="button"
+                              className="kmp-link kmp-arow__fix"
+                              disabled={retryingId === provider.id}
+                              onClick={() => handleRetryProvider(provider)}
+                            >
+                              {t('providers.list.actionRetry')}
+                            </button>
+                          </>
                         ) : balance ? (
-                          <span className="kmp-balance k-num">{balance}</span>
+                          <span className="kmp-num kmp-muted">{balance}</span>
                         ) : null}
-                        <SetButton onClick={() => setEditingId(provider.id)}>
-                          {t('agents.modelProviders.configure')}
-                        </SetButton>
+                        <SettingSwitch
+                          label={provider.name}
+                          checked={isEnabled}
+                          disabled={busyId === provider.id || isUnavailable}
+                          onChange={(next) => void toggleProvider(provider, next)}
+                        />
                       </span>
                     </div>
-                  </RowShell>
+
+                    {isOpen && (
+                      <div className="kmp-adv">
+                        <div
+                          className={
+                            showFastModel ? 'kmp-adv__grid' : 'kmp-adv__grid kmp-adv__grid--2'
+                          }
+                        >
+                          {showFastModel && (
+                            <SettingsField label={t('agents.modelProviders.fastModel')}>
+                              <SettingSelect
+                                label={t('agents.modelProviders.fastModel')}
+                                value={binding?.fastModel || FOLLOW_SESSION}
+                                fullWidth
+                                disabled={busyId === provider.id}
+                                options={modelOptions}
+                                onChange={(val) =>
+                                  void patchBinding(provider, {
+                                    fastModel: val === FOLLOW_SESSION ? null : val,
+                                  })
+                                }
+                              />
+                            </SettingsField>
+                          )}
+                          <SettingsField label={t('agents.modelProviders.subagentModel')}>
+                            <SettingSelect
+                              label={t('agents.modelProviders.subagentModel')}
+                              value={binding?.subagentModel || FOLLOW_SESSION}
+                              fullWidth
+                              disabled={busyId === provider.id}
+                              options={modelOptions}
+                              onChange={(val) =>
+                                void patchBinding(provider, {
+                                  subagentModel: val === FOLLOW_SESSION ? null : val,
+                                })
+                              }
+                            />
+                          </SettingsField>
+                          <SettingsField label={t('agents.modelProviders.contextLength')}>
+                            <SettingSelect
+                              label={t('agents.modelProviders.contextLength')}
+                              value={
+                                binding?.contextWindow
+                                  ? String(binding.contextWindow)
+                                  : CONTEXT_AUTO
+                              }
+                              fullWidth
+                              disabled={busyId === provider.id}
+                              options={contextOptions}
+                              onChange={(val) =>
+                                void patchBinding(provider, {
+                                  contextWindow: val === CONTEXT_AUTO ? null : Number(val),
+                                })
+                              }
+                            />
+                          </SettingsField>
+                        </div>
+
+                        {needsConvert ? (
+                          <div className="kmp-adv__term">
+                            <SettingSwitch
+                              label={t('agents.modelProviders.convertToggleLabel')}
+                              checked={convertEnabled}
+                              disabled={busyId === provider.id}
+                              onChange={(next) => void patchBinding(provider, { convert: next })}
+                            />
+                            <span>
+                              {t('agents.modelProviders.convertToggleLabel')}{' '}
+                              <span className="kmp-faint">
+                                ·{' '}
+                                {t('agents.modelProviders.convertToggleHint', {
+                                  provider: provider.name,
+                                  agent: status.name,
+                                  agentProto: agentNativeLabel,
+                                  providerProto: upstreamProtoLabel,
+                                })}
+                              </span>
+                            </span>
+                          </div>
+                        ) : (
+                          <div className="kmp-adv__term">
+                            <SettingSwitch
+                              label={t('agents.modelProviders.terminalWriteLabel')}
+                              checked={binding?.terminal?.enabled === true}
+                              disabled={busyId === provider.id || !binding}
+                              onChange={(next) =>
+                                void patchBinding(provider, { terminal: { enabled: next } })
+                              }
+                            />
+                            <span>
+                              {t('agents.modelProviders.terminalWriteLabel')}{' '}
+                              <span className="kmp-faint">
+                                ·{' '}
+                                {t('agents.modelProviders.terminalWriteInlineHint', {
+                                  cmd: terminalCommandName(status.harnessId),
+                                })}
+                              </span>
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 )
               })}
-              <RowFrame
-                text={
-                  <RowText
-                    name={t('agents.modelProviders.defaultLabel')}
-                    description={t('agents.modelProviders.defaultHint')}
-                  />
-                }
-              >
-                <SettingSelect
-                  label={t('agents.modelProviders.defaultLabel')}
-                  value={defaultValue}
-                  disabled={savingDefault}
-                  options={defaultOptions}
-                  onChange={(next) => void handleDefaultChange(next)}
-                />
-              </RowFrame>
-            </>
-          )}
-        </RowGroup>
+            </div>
+
+            {anyNeedsConversion && (
+              <p className="kmp-agent-foot">
+                <Icon icon={Exchange01Icon} size={12} />
+                {t('agents.modelProviders.conversionFootnote', {
+                  agent: status.name,
+                  agentProto: agentNativeLabel,
+                })}
+              </p>
+            )}
+          </>
+        )}
       </section>
 
-      {visibleDiscovered.length > 0 && (
-        <section className="k-group" aria-label={t('agents.modelProviders.discoveredTitle')}>
-          <GroupLabel
-            group={{
-              id: 'discovered-providers',
-              label: t('agents.modelProviders.discoveredTitle'),
-              description: t('providers.discovered.description'),
-            }}
-          />
-          <RowGroup>
-            {visibleDiscovered.map((entry) => {
-              const titleName =
-                entry.matchedProviderName ?? entry.matchedPresetName ?? entry.hostLabel
-              return (
-                <RowShell key={entry.id}>
-                  <div className="ui-sg-row kmp-found">
-                    <Icon icon={File01Icon} size={16} />
-                    <span className="ui-sg-label">
-                      <b>
-                        {entry.sourceFileName} · {titleName}
-                      </b>
-                      <small>
-                        {t('agents.modelProviders.discoveredDetailPrefix')}{' '}
-                        <code>{entry.endpointField}</code>{' '}
-                        {t('agents.modelProviders.discoveredDetailPointsTo')}{' '}
-                        <code>{entry.hostLabel}</code>
-                        {entry.model ? (
-                          <>
-                            {' · '}
-                            <code>{entry.model}</code>
-                          </>
-                        ) : null}
-                      </small>
-                    </span>
-                    <span className="ui-sg-control">
-                      <SetButton onClick={() => setImporting(entry)}>
-                        {t('agents.modelProviders.importButton')}
-                      </SetButton>
-                    </span>
-                  </div>
-                </RowShell>
-              )
-            })}
-          </RowGroup>
-        </section>
-      )}
-
-      {pickOpen && (
-        <PickProvidersDialog
-          open
-          onOpenChange={(next) => {
-            setPickOpen(next)
-            if (!next) setPendingPickDrafts(null)
-          }}
-          status={status}
-          providers={providers}
-          bindings={config.bindings}
-          initialOverrides={pendingPickDrafts}
-          onRequestAdd={(drafts) => openInlineAdd(true, drafts)}
-          onSaved={(next) => {
-            setPendingPickDrafts(null)
-            setAgentProviderConfig(hostId, status.id, next)
-            void refreshDiscovered()
-          }}
-        />
-      )}
+      {menuCountControl}
 
       <AddProviderDialog
-        open={addOpen}
-        start={{ kind: 'pick' }}
-        presets={libraryState.presets?.presets ?? []}
-        onOpenChange={(next) => {
-          setAddOpen(next)
-          if (!next && reopenPickAfterAdd) {
-            setReopenPickAfterAdd(false)
-            setPickOpen(true)
-          }
-        }}
+        open={addState.open}
+        start={addState.start}
+        presets={presets}
+        existingProviders={providers}
+        fromAgentId={status.id}
+        onOpenChange={(next) => setAddState((prev) => ({ ...prev, open: next }))}
         onTest={providerActions.test}
         onCreate={async (input) => {
-          const created = await providerActions.createProvider(input)
-          toast(t('providers.toast.providerAdded'))
+          const added = await providerActions.createProvider(input)
           await reloadHostProvidersList(hostId)
-          // 新建完成后若与当前智能体协议兼容，自动预勾选以便用户一步确认保存。
-          const compat = checkHarnessProviderCompatibility(status.harnessId, created.endpoints)
-          if (compat.compatible) {
-            const models = selectableModelsFor(created)
-            setPendingPickDrafts((prev) => ({
-              ...(prev ?? {}),
-              [created.id]: {
-                checked: true,
-                mainModel: models[0] ?? '',
-                fastModel: null,
-              },
-            }))
+          try {
+            const selections = [
+              ...config.bindings.map((b) => ({
+                providerId: b.providerId,
+                ...(b.mainModel ? { mainModel: b.mainModel } : {}),
+                fastModel: b.fastModel ?? null,
+                subagentModel: b.subagentModel ?? null,
+                contextWindow: b.contextWindow ?? null,
+                ...(b.convert !== undefined ? { convert: b.convert } : {}),
+              })),
+              { providerId: added.id },
+            ]
+            const nextCfg = await request('agentProviders.setSelected', {
+              agentId: status.id,
+              selections,
+            })
+            setAgentProviderConfig(hostId, status.id, nextCfg)
+          } catch {
+            await reloadAgentProviderConfig(hostId, status.id)
           }
-          setReopenPickAfterAdd(true)
-          return created
+          toast(t('providers.toast.providerAdded'))
+          return added
         }}
       />
 
-      {editingRow && (
-        <ProviderBindingDialog
+      {keyTarget && (
+        <UpdateKeyDialog
           open
+          provider={keyTarget}
           onOpenChange={(open) => {
-            if (!open) setEditingId(null)
+            if (!open) setKeyTarget(null)
           }}
-          status={status}
-          provider={editingRow.provider}
-          binding={editingRow.binding}
-          onSaved={(next) => {
-            setAgentProviderConfig(hostId, status.id, next)
-            setEditingId(null)
-            void refreshDiscovered()
+          onSetKey={async (apiKey) => {
+            const id = keyTarget.id
+            await providerActions.setKey(id, apiKey)
+            void providerActions
+              .test({ providerId: id })
+              .then(() => reloadHostProvidersList(hostId))
+          }}
+          onClearKey={async () => {
+            await providerActions.clearKey(keyTarget.id)
+            await reloadHostProvidersList(hostId)
           }}
         />
       )}
@@ -515,6 +704,7 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
           entry={importing}
           onImported={() => {
             setImporting(null)
+            toast(t('providers.toast.providerAdded'))
             void reloadHostProvidersList(hostId)
             void reloadAgentProviderConfig(hostId, status.id)
             void refreshDiscovered()
@@ -522,468 +712,6 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
         />
       )}
     </>
-  )
-}
-
-function PickProvidersDialog({
-  open,
-  onOpenChange,
-  status,
-  providers,
-  bindings,
-  initialOverrides,
-  onRequestAdd,
-  onSaved,
-}: {
-  open: boolean
-  onOpenChange: (open: boolean) => void
-  status: AgentStatus
-  providers: ModelProvider[]
-  bindings: AgentProviderBinding[]
-  initialOverrides?: Record<string, PickDraft> | null
-  onRequestAdd: (currentDrafts: Record<string, PickDraft>) => void
-  onSaved: (config: ReturnType<typeof useAgentProviderConfig>['config']) => void
-}) {
-  const { t } = useTranslation(['settings', 'common'])
-  const { request } = useHostScope()
-  const [drafts, setDrafts] = useState<Record<string, PickDraft>>(() =>
-    buildInitialPickDrafts(providers, bindings, initialOverrides),
-  )
-  const [saving, setSaving] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-
-  const orderedProviders = useMemo(() => {
-    const compat: ModelProvider[] = []
-    const incompat: ModelProvider[] = []
-    for (const provider of providers) {
-      const check = checkHarnessProviderCompatibility(status.harnessId, provider.endpoints)
-      if (check.compatible) compat.push(provider)
-      else incompat.push(provider)
-    }
-    return [...compat, ...incompat]
-  }, [providers, status.harnessId])
-
-  const handleSave = async (): Promise<void> => {
-    setError(null)
-    setSaving(true)
-    try {
-      const existingById = new Map(bindings.map((b) => [b.providerId, b]))
-      const selections: AgentProviderSelectionInput[] = []
-      for (const provider of orderedProviders) {
-        const compat = checkHarnessProviderCompatibility(status.harnessId, provider.endpoints)
-        if (!compat.compatible) continue
-        const draft = drafts[provider.id]
-        if (!draft?.checked) continue
-        const existing = existingById.get(provider.id)
-        selections.push({
-          providerId: provider.id,
-          mainModel: draft.mainModel || existing?.mainModel || '',
-          fastModel: draft.fastModel,
-          subagentModel: existing?.subagentModel ?? null,
-          contextWindow: existing?.contextWindow ?? null,
-        })
-      }
-      const next = await request('agentProviders.setSelected', {
-        agentId: status.id,
-        selections,
-      })
-      onSaved(next)
-      onOpenChange(false)
-    } catch (e: unknown) {
-      setError(errorMessage(e))
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <SettingsDialogContent className="sm:max-w-135">
-        <SettingsDialogHeader title={t('agents.modelProviders.pickTitle', { name: status.name })}>
-          {t('agents.modelProviders.pickDescription')}
-        </SettingsDialogHeader>
-        <SettingsDialogBody className="grid gap-2.5">
-          {orderedProviders.length === 0 ? (
-            <p className="ui-sg-hint">{t('agents.modelProviders.libraryEmpty')}</p>
-          ) : (
-            orderedProviders.map((provider) => {
-              const compat = checkHarnessProviderCompatibility(status.harnessId, provider.endpoints)
-              const draft = drafts[provider.id] ?? {
-                checked: false,
-                mainModel: '',
-                fastModel: null,
-              }
-              const models = selectableModelsFor(provider, draft.mainModel)
-              const balance = formatProviderBalance(provider.balance)
-              const unreachable = isProviderUnreachable(provider)
-              const subline = compat.compatible
-                ? [
-                    provider.isLocal
-                      ? t('agents.modelProviders.localTag')
-                      : protocolDisplayName(compat.protocol),
-                    models.length > 0
-                      ? t('agents.modelProviders.modelCount', { count: models.length })
-                      : null,
-                    unreachable ? t('agents.modelProviders.notRunning') : balance,
-                  ]
-                    .filter(Boolean)
-                    .join(' · ')
-                : incompatibleReason(
-                    status.name,
-                    compat.supportedProtocols,
-                    compat.availableProtocols,
-                    t as SettingsT,
-                  )
-
-              return (
-                <div
-                  key={provider.id}
-                  className="kettu-sd__choice kmp-agent"
-                  data-checked={(compat.compatible && draft.checked) || undefined}
-                  data-off={!compat.compatible || undefined}
-                >
-                  <label>
-                    {compat.compatible ? (
-                      <Checkbox
-                        checked={draft.checked}
-                        onCheckedChange={(checked) => {
-                          setDrafts((prev) => ({
-                            ...prev,
-                            [provider.id]: {
-                              checked: checked === true,
-                              mainModel: draft.mainModel || models[0] || '',
-                              fastModel: draft.fastModel,
-                            },
-                          }))
-                        }}
-                      />
-                    ) : (
-                      <span className="kmp-nocheck" aria-hidden />
-                    )}
-                    <ProviderMark
-                      name={provider.name}
-                      icon={provider.icon}
-                      presetId={provider.presetId}
-                      local={provider.isLocal}
-                      plain={!compat.compatible}
-                      size={24}
-                    />
-                    <span className="ui-sg-label">
-                      <b>{provider.name}</b>
-                      <small>{subline}</small>
-                    </span>
-                  </label>
-                  {compat.compatible && draft.checked && models.length > 0 && (
-                    <div className="kettu-sd__choice-extra">
-                      <div className="kmp-row2">
-                        <SettingsField label={t('agents.modelProviders.mainModel')}>
-                          <SettingSelect
-                            fullWidth
-                            label={t('agents.modelProviders.mainModel')}
-                            value={draft.mainModel || models[0]!}
-                            options={models.map((id) => ({
-                              value: id,
-                              label: modelLabelOf(provider, id),
-                            }))}
-                            onChange={(next) =>
-                              setDrafts((prev) => ({
-                                ...prev,
-                                [provider.id]: { ...draft, mainModel: next },
-                              }))
-                            }
-                          />
-                        </SettingsField>
-                        <SettingsField label={t('agents.modelProviders.fastModel')}>
-                          <SettingSelect
-                            fullWidth
-                            label={t('agents.modelProviders.fastModel')}
-                            value={draft.fastModel ?? FOLLOW_MAIN}
-                            options={[
-                              {
-                                value: FOLLOW_MAIN,
-                                label: t('agents.modelProviders.followMain'),
-                              },
-                              ...models.map((id) => ({
-                                value: id,
-                                label: modelLabelOf(provider, id),
-                              })),
-                            ]}
-                            onChange={(next) =>
-                              setDrafts((prev) => ({
-                                ...prev,
-                                [provider.id]: {
-                                  ...draft,
-                                  fastModel: next === FOLLOW_MAIN ? null : next,
-                                },
-                              }))
-                            }
-                          />
-                        </SettingsField>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )
-            })
-          )}
-
-          {/* 支持在智能体页就地新建模型服务商，无需跳转丢失上下文（#4569）。 */}
-          <button type="button" className="kmp-add" onClick={() => onRequestAdd(drafts)}>
-            <Icon icon={Add01Icon} size={14} />
-            {t('agents.modelProviders.addNewProvider')}
-          </button>
-
-          <ControlError error={error} wrap />
-        </SettingsDialogBody>
-        <SettingsDialogFooter
-          start={
-            <button
-              type="button"
-              className="k-link text-xs"
-              onClick={() => {
-                onOpenChange(false)
-                openProvidersSettings()
-              }}
-            >
-              {t('agents.modelProviders.manageLibrary')}
-            </button>
-          }
-        >
-          <SetButton variant="ghost" disabled={saving} onClick={() => onOpenChange(false)}>
-            {t('common:actions.cancel')}
-          </SetButton>
-          <SetButton variant="primary" loading={saving} onClick={() => void handleSave()}>
-            {t('agents.modelProviders.save')}
-          </SetButton>
-        </SettingsDialogFooter>
-      </SettingsDialogContent>
-    </Dialog>
-  )
-}
-
-function incompatibleReason(
-  agentName: string,
-  supported: readonly ProviderProtocol[],
-  available: readonly ProviderProtocol[],
-  t: SettingsT,
-): string {
-  const needs = supported.map(protocolDisplayName).join(' / ')
-  if (available.length === 0) {
-    return t('agents.modelProviders.incompatNoEndpoint', { name: agentName, needs })
-  }
-  const has = available.map(protocolDisplayName).join(' / ')
-  return t('agents.modelProviders.incompatProtocol', { name: agentName, needs, has })
-}
-
-function ProviderBindingDialog({
-  open,
-  onOpenChange,
-  status,
-  provider,
-  binding,
-  onSaved,
-}: {
-  open: boolean
-  onOpenChange: (open: boolean) => void
-  status: AgentStatus
-  provider: ModelProvider
-  binding: AgentProviderBinding
-  onSaved: (config: ReturnType<typeof useAgentProviderConfig>['config']) => void
-}) {
-  const { t } = useTranslation(['settings', 'common'])
-  const { request } = useHostScope()
-  const [mainModel, setMainModel] = useState(binding.mainModel)
-  const [fastModel, setFastModel] = useState<string>(binding.fastModel ?? FOLLOW_MAIN)
-  const [subagentModel, setSubagentModel] = useState<string>(binding.subagentModel ?? FOLLOW_MAIN)
-  const [contextWindow, setContextWindow] = useState<string>(
-    binding.contextWindow ? String(binding.contextWindow) : CONTEXT_AUTO,
-  )
-  const [terminalEnabled, setTerminalEnabled] = useState(binding.terminal?.enabled === true)
-  const [saving, setSaving] = useState(false)
-  const [disconnecting, setDisconnecting] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-
-  const compat = checkHarnessProviderCompatibility(status.harnessId, provider.endpoints)
-  const models = useMemo(() => selectableModelsFor(provider, mainModel), [provider, mainModel])
-  const contextOptions = useMemo(() => {
-    const presetSet = new Set<number>(CONTEXT_WINDOW_PRESETS)
-    if (binding.contextWindow && binding.contextWindow > 0) {
-      presetSet.add(binding.contextWindow)
-    }
-    const sorted = [...presetSet].sort((a, b) => a - b)
-    return [
-      { value: CONTEXT_AUTO, label: t('agents.modelProviders.contextAuto') },
-      ...sorted.map((tokens) => ({
-        value: String(tokens),
-        label: formatContextTokens(tokens),
-      })),
-    ]
-  }, [binding.contextWindow, t])
-
-  const configFile = terminalConfigFileLabel(status.harnessId)
-
-  const handleSave = async (): Promise<void> => {
-    setError(null)
-    setSaving(true)
-    try {
-      const parsedContext =
-        contextWindow === CONTEXT_AUTO ? null : Number.parseInt(contextWindow, 10)
-      const next = await request('agentProviders.updateBinding', {
-        agentId: status.id,
-        binding: {
-          providerId: provider.id,
-          mainModel,
-          fastModel: fastModel === FOLLOW_MAIN ? null : fastModel,
-          subagentModel: subagentModel === FOLLOW_MAIN ? null : subagentModel,
-          contextWindow:
-            parsedContext !== null && Number.isFinite(parsedContext) && parsedContext > 0
-              ? parsedContext
-              : null,
-          ...(configFile
-            ? {
-                terminal: {
-                  enabled: terminalEnabled,
-                },
-              }
-            : {}),
-        },
-      })
-      onSaved(next)
-    } catch (e: unknown) {
-      setError(errorMessage(e))
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  const handleDisconnect = async (): Promise<void> => {
-    setError(null)
-    setDisconnecting(true)
-    try {
-      const next = await request('agentProviders.disconnect', {
-        agentId: status.id,
-        providerId: provider.id,
-      })
-      onSaved(next)
-    } catch (e: unknown) {
-      setError(errorMessage(e))
-    } finally {
-      setDisconnecting(false)
-    }
-  }
-
-  const modelOptions = models.map((id) => ({
-    value: id,
-    label: modelLabelOf(provider, id),
-  }))
-  const followOptions = [
-    { value: FOLLOW_MAIN, label: t('agents.modelProviders.followMain') },
-    ...modelOptions,
-  ]
-
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <SettingsDialogContent className="sm:max-w-135">
-        <SettingsDialogHeader title={`${status.name} · ${provider.name}`}>
-          {compat.compatible
-            ? t('agents.modelProviders.bindingDescription', {
-                protocol: protocolDisplayName(compat.protocol),
-              })
-            : t('agents.modelProviders.bindingDescriptionGeneric')}
-        </SettingsDialogHeader>
-        <SettingsDialogBody className="grid gap-3.5">
-          <div className="kmp-row2">
-            <SettingsField label={t('agents.modelProviders.mainModel')}>
-              <SettingSelect
-                fullWidth
-                label={t('agents.modelProviders.mainModel')}
-                value={mainModel}
-                options={modelOptions}
-                onChange={setMainModel}
-              />
-            </SettingsField>
-            <SettingsField label={t('agents.modelProviders.fastModel')}>
-              <SettingSelect
-                fullWidth
-                label={t('agents.modelProviders.fastModel')}
-                value={fastModel}
-                options={followOptions}
-                onChange={setFastModel}
-              />
-            </SettingsField>
-            <SettingsField label={t('agents.modelProviders.subagentModel')}>
-              <SettingSelect
-                fullWidth
-                label={t('agents.modelProviders.subagentModel')}
-                value={subagentModel}
-                options={followOptions}
-                onChange={setSubagentModel}
-              />
-            </SettingsField>
-            <SettingsField label={t('agents.modelProviders.contextWindow')}>
-              <SettingSelect
-                fullWidth
-                label={t('agents.modelProviders.contextWindow')}
-                value={contextWindow}
-                options={contextOptions}
-                onChange={setContextWindow}
-              />
-            </SettingsField>
-          </div>
-
-          {configFile && (
-            <div className="kettu-sd__choice kmp-term" data-checked={terminalEnabled || undefined}>
-              <label>
-                <span className="ui-sg-label">
-                  <b>{t('agents.modelProviders.terminalTitle')}</b>
-                  <small>
-                    {t('agents.modelProviders.terminalDescBefore')} <code>{configFile}</code>{' '}
-                    {t('agents.modelProviders.terminalDescAfter')}
-                  </small>
-                </span>
-                <SettingSwitch
-                  label={t('agents.modelProviders.terminalTitle')}
-                  checked={terminalEnabled}
-                  onChange={setTerminalEnabled}
-                />
-              </label>
-              {terminalEnabled && (
-                <p className="kmp-term__hint">{t('agents.modelProviders.terminalDirectHint')}</p>
-              )}
-            </div>
-          )}
-
-          <ControlError error={error} wrap />
-        </SettingsDialogBody>
-        <SettingsDialogFooter
-          start={
-            <DangerButton
-              busy={disconnecting}
-              disabled={saving}
-              onClick={() => void handleDisconnect()}
-            >
-              {t('agents.modelProviders.disconnect', { name: status.name })}
-            </DangerButton>
-          }
-        >
-          <SetButton
-            variant="ghost"
-            disabled={saving || disconnecting}
-            onClick={() => onOpenChange(false)}
-          >
-            {t('common:actions.cancel')}
-          </SetButton>
-          <SetButton
-            variant="primary"
-            loading={saving}
-            disabled={disconnecting}
-            onClick={() => void handleSave()}
-          >
-            {t('agents.modelProviders.save')}
-          </SetButton>
-        </SettingsDialogFooter>
-      </SettingsDialogContent>
-    </Dialog>
   )
 }
 
@@ -1011,14 +739,8 @@ export function ImportConfigProviderDialog({
   const { t } = useTranslation(['settings', 'common'])
   const { request } = useHostScope()
   const nameId = useId()
-  const localizedPresetName =
-    entry.matchedPresetId && entry.matchedPresetName
-      ? presetDisplayName({ id: entry.matchedPresetId, name: entry.matchedPresetName }, (k) =>
-          t(k as 'providers.presetNames.zhipu'),
-        )
-      : entry.matchedPresetName
   const defaultName =
-    entry.matchedProviderName ?? localizedPresetName ?? entry.configKey ?? entry.hostLabel
+    entry.matchedProviderName ?? entry.matchedPresetName ?? entry.configKey ?? entry.hostLabel
   const [name, setName] = useState(defaultName)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -1042,18 +764,17 @@ export function ImportConfigProviderDialog({
   }
 
   const displayPath = compactHomePath(entry.sourceFile, entry.sourceFileName)
-  const description = localizedPresetName
+  const description = entry.matchedPresetName
     ? t('providers.discovered.dialog.descriptionRecognized', {
         agent: agentName,
         path: displayPath,
-        preset: localizedPresetName,
+        preset: entry.matchedPresetName,
       })
     : t('providers.discovered.dialog.descriptionGeneric', {
         agent: agentName,
         path: displayPath,
       })
 
-  // 无论远程服务商还是本机反代，只要检测到密钥就完整展示末 4 位与来源字段。
   const keySummary = entry.keyFound
     ? entry.keyLast4
       ? entry.keyField

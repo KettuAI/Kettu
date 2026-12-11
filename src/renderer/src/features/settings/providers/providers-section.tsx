@@ -1,15 +1,15 @@
-// 设置 › 模型服务商分区：仅包含静态模型服务商库与配置文件只读发现导入（不含本地网关）。
+// Settings › Model providers section: compact header, discovered config strip,
+// compact 4-column table (no "Used in"), and flat inline catalog empty state.
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { Add01Icon, CloudServerIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type { DiscoveredConfigProvider } from '@shared/providers'
-import type { AgentId } from '@shared/thread'
+import type { DiscoveredConfigProvider, ModelProvider } from '@shared/providers'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { toast } from '@renderer/components/ui/toast'
 import { useHostContext } from '@renderer/lib/host-features'
 import { agentName } from '@renderer/stores/agents'
-import { reloadAgentProviderConfig, useHostModelProviders } from '@renderer/stores/agent-providers'
+import { reloadAgentProviderConfig } from '@renderer/stores/agent-providers'
 import { useHostScope } from '@renderer/stores/host-scope'
 import {
   loadHostProviders,
@@ -23,13 +23,10 @@ import type { GroupDef, RowDef, SectionDef } from '../model'
 import { PendingCard } from '../rows'
 import { AddProviderDialog, type AddProviderStart } from './add-provider-dialog'
 import { hostOfEndpoints } from './helpers'
+import { UpdateKeyDialog } from './provider-detail-dialogs'
 import { ProviderDetailPage } from './provider-detail-page'
-import { DiscoveredProviderRow, EmptyProvidersCard, ProviderListRow } from './providers-rows'
+import { DiscoveredStrip, EmptyProvidersCatalog, ProviderListTable } from './providers-rows'
 import './providers.css'
-
-function group(id: string, label: string, extra?: Omit<GroupDef, 'id' | 'label'>): GroupDef {
-  return { id, label, ...extra }
-}
 
 export function useProvidersSection(): SectionDef {
   const { t } = useTranslation('settings')
@@ -38,9 +35,10 @@ export function useProvidersSection(): SectionDef {
   const active = useViewStore((s) => s.settings.open && s.settings.section === 'providers')
   const state = useHostProviders(hostId)
   const actions = useProvidersActions()
-  const { configs: agentConfigs } = useHostModelProviders(hostId)
   const [discovered, setDiscovered] = useState<DiscoveredConfigProvider[]>([])
   const [importing, setImporting] = useState<DiscoveredConfigProvider | null>(null)
+  const [retryingId, setRetryingId] = useState<string | null>(null)
+  const [keyTarget, setKeyTarget] = useState<ModelProvider | null>(null)
 
   const refreshDiscovered = useCallback(async () => {
     try {
@@ -67,20 +65,6 @@ export function useProvidersSection(): SectionDef {
     }
   }, [active, hostId, request])
 
-  const agentsByProvider = useMemo(() => {
-    const map = new Map<string, AgentId[]>()
-    for (const [rawAgentId, cfg] of Object.entries(agentConfigs)) {
-      if (!cfg) continue
-      const agentId = rawAgentId as AgentId
-      for (const binding of cfg.bindings) {
-        const list = map.get(binding.providerId) ?? []
-        if (!list.includes(agentId)) list.push(agentId)
-        map.set(binding.providerId, list)
-      }
-    }
-    return map
-  }, [agentConfigs])
-
   const [addState, setAddState] = useState<{ open: boolean; start: AddProviderStart }>({
     open: false,
     start: { kind: 'pick' },
@@ -92,11 +76,37 @@ export function useProvidersSection(): SectionDef {
     setAddState({ open: true, start })
   }
 
-  const base: Pick<SectionDef, 'id' | 'title' | 'description' | 'icon' | 'itemPage'> = {
+  const handleRetry = (provider: ModelProvider) => {
+    setRetryingId(provider.id)
+    void actions
+      .test({ providerId: provider.id })
+      .then(() => actions.refresh())
+      .finally(() => setRetryingId((cur) => (cur === provider.id ? null : cur)))
+  }
+
+  const hero = (
+    <header className="kmp-head">
+      <div className="kmp-head__row">
+        <h1 className="ui-as-page-title">{t('sections.providers')}</h1>
+        <span className="kmp-head__end">
+          <SetButton
+            icon={<Icon icon={Add01Icon} size={14} />}
+            onClick={() => openAdd({ kind: 'pick' })}
+          >
+            {t('providers.list.addShort')}
+          </SetButton>
+        </span>
+      </div>
+      <p className="kmp-head__sub">{t('pages.providers', onHost)}</p>
+    </header>
+  )
+
+  const base: Pick<SectionDef, 'id' | 'title' | 'description' | 'icon' | 'hero' | 'itemPage'> = {
     id: 'providers',
     title: t('sections.providers'),
     description: t('pages.providers', onHost),
     icon: CloudServerIcon,
+    hero,
     itemPage: (item: string) => <ProviderDetailPage providerId={item} />,
   }
 
@@ -106,6 +116,7 @@ export function useProvidersSection(): SectionDef {
         open={addState.open}
         start={addState.start}
         presets={presets}
+        existingProviders={state.providers}
         onOpenChange={(next) => setAddState((prev) => ({ ...prev, open: next }))}
         onTest={actions.test}
         onCreate={async (input) => {
@@ -114,6 +125,24 @@ export function useProvidersSection(): SectionDef {
           return added
         }}
       />
+
+      {keyTarget && (
+        <UpdateKeyDialog
+          open
+          provider={keyTarget}
+          onOpenChange={(open) => {
+            if (!open) setKeyTarget(null)
+          }}
+          onSetKey={async (apiKey) => {
+            const id = keyTarget.id
+            await actions.setKey(id, apiKey)
+            void actions.test({ providerId: id }).then(() => actions.refresh())
+          }}
+          onClearKey={async () => {
+            await actions.clearKey(keyTarget.id)
+          }}
+        />
+      )}
 
       {importing && (
         <ImportConfigProviderDialog
@@ -151,65 +180,51 @@ export function useProvidersSection(): SectionDef {
     }
   }
 
-  const rows: RowDef[] = []
+  const plainGroup: GroupDef = {
+    id: 'providers-main',
+    label: t('sections.providers'),
+    plain: true,
+    unlabeled: true,
+  }
 
-  const listGroup = group('providers-list', t('providers.list.group', onHost), {
-    count: state.providers.length > 0 ? state.providers.length : undefined,
-    actions: (
-      <SetButton
-        variant="primary"
-        icon={<Icon icon={Add01Icon} size={14} />}
-        onClick={() => openAdd({ kind: 'pick' })}
-      >
-        {t('providers.list.addProvider')}
-      </SetButton>
-    ),
-  })
-
-  if (state.providers.length === 0) {
-    rows.push({
+  const rows: RowDef[] = [
+    {
       id: 'providers-list',
       setting: 'providers.list',
-      group: listGroup,
-      layout: 'custom',
+      group: plainGroup,
+      layout: 'bare',
       render: () => (
-        <EmptyProvidersCard
-          presets={presets}
-          onPickPreset={(preset) => openAdd({ kind: 'preset', preset })}
-          onPickCustom={() => openAdd({ kind: 'custom' })}
-        />
+        <div className="kmp-page">
+          <DiscoveredStrip entries={discovered} onImport={setImporting} />
+          {state.providers.length > 0 ? (
+            <ProviderListTable
+              providers={state.providers}
+              retryingId={retryingId}
+              onOpen={(id) => openProviderSettings(id)}
+              onRetry={handleRetry}
+              onChangeKey={setKeyTarget}
+            />
+          ) : (
+            <EmptyProvidersCatalog
+              presets={presets}
+              onPickPreset={(preset) => openAdd({ kind: 'preset', preset })}
+              onOpenAll={() => openAdd({ kind: 'pick' })}
+              onPickCustom={() => openAdd({ kind: 'custom' })}
+            />
+          )}
+        </div>
       ),
-    })
-  } else {
-    for (const provider of state.providers) {
-      const usedByAgents = agentsByProvider.get(provider.id) ?? []
-      rows.push({
-        id: `provider:${provider.id}`,
-        setting: 'providers.list',
-        item: { name: provider.name, description: hostOfEndpoints(provider.endpoints) },
-        group: listGroup,
-        layout: 'custom',
-        open: () => openProviderSettings(provider.id),
-        render: () => <ProviderListRow provider={provider} usedByAgents={usedByAgents} />,
-      })
-    }
-  }
-
-  if (discovered.length > 0) {
-    const discoveredGroup = group('providers-discovered', t('providers.discovered.group'), {
-      count: discovered.length,
-      description: t('providers.discovered.description'),
-    })
-    for (const entry of discovered) {
-      rows.push({
-        id: `discovered:${entry.id}`,
-        setting: 'providers.discovered',
-        group: discoveredGroup,
-        layout: 'custom',
-        render: () => <DiscoveredProviderRow entry={entry} onImport={setImporting} />,
-      })
-    }
-  }
+    },
+    // Keep searchable rows for individual providers so Settings search navigates straight to them.
+    ...state.providers.map((provider): RowDef => ({
+      id: `provider:${provider.id}`,
+      setting: 'providers.list',
+      item: { name: provider.name, description: hostOfEndpoints(provider.endpoints) },
+      searchOnly: true,
+      open: () => openProviderSettings(provider.id),
+      render: () => null,
+    })),
+  ]
 
   return {
     ...base,
