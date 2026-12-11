@@ -23,7 +23,9 @@ import {
   hasUnsupportedSocksBrowserProxyCredentials,
   hasUnsupportedSocksProxyCredentials,
   INBOX_MIN_FREE_BYTES_MAX,
+  MODEL_MENU_VISIBLE_COUNTS,
   resolveEffectiveAgentProxy,
+  resolveModelMenuVisibleCount,
   stepZoom,
   TOKEN_UNITS,
 } from '@shared/settings'
@@ -4871,5 +4873,78 @@ describe('agentProxies per-agent proxy settings (#3108)', () => {
       expect(locale.agents.proxy.addFollowCustomHint).toContain('{{url}}')
       expect(locale.agentSettings.warning.agentProxy.trim().length).toBeGreaterThan(0)
     }
+  })
+})
+
+describe('modelMenu visible count and per-agent overrides (#5261)', () => {
+  let dir: string
+  const save = async (data: unknown) => {
+    await writeFile(join(dir, 'settings.json'), JSON.stringify(data, null, 2))
+  }
+
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'kettu-model-menu-settings-'))
+  })
+
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true })
+  })
+
+  it('defaults to 4 visible models, validates 3..8 and per-agent overrides, and cleans up removed agents', async () => {
+    expect(DEFAULT_SETTINGS.modelMenu).toEqual({ visibleCount: 4, perAgent: {} })
+    expect(MODEL_MENU_VISIBLE_COUNTS).toEqual([3, 4, 5, 6, 7, 8])
+
+    const patch = validateSettingsPatch({
+      modelMenu: { visibleCount: 6, perAgent: { 'claude-code': 8, codex: 3 } },
+    })
+    const next = mergeSettings(DEFAULT_SETTINGS, patch)
+    expect(next.modelMenu).toEqual({ visibleCount: 6, perAgent: { 'claude-code': 8, codex: 3 } })
+    expect(resolveModelMenuVisibleCount(next.modelMenu, 'claude-code')).toBe(8)
+    expect(resolveModelMenuVisibleCount(next.modelMenu, 'codex')).toBe(3)
+    expect(resolveModelMenuVisibleCount(next.modelMenu, 'opencode')).toBe(6)
+
+    // Clearing a per-agent override with null returns to the global count.
+    const cleared = mergeSettings(
+      next,
+      validateSettingsPatch({ modelMenu: { perAgent: { 'claude-code': null } } }),
+    )
+    expect(cleared.modelMenu.perAgent['claude-code']).toBeUndefined()
+    expect(resolveModelMenuVisibleCount(cleared.modelMenu, 'claude-code')).toBe(6)
+
+    // Invalid counts and unknown agent ids are rejected in patches and dropped on disk load.
+    for (const bad of [
+      { visibleCount: 2 },
+      { visibleCount: 9 },
+      { visibleCount: 4.5 },
+      { perAgent: { 'claude-code': 2 } },
+      { perAgent: { 'not an agent': 4 } },
+    ]) {
+      expect(() => validateSettingsPatch({ modelMenu: bad })).toThrow()
+    }
+    await save({
+      version: 1,
+      modelMenu: { visibleCount: 99, perAgent: { codex: 5, 'claude-code': 1 } },
+    })
+    const loaded = (await SettingsStore.load(dir)).get()
+    expect(loaded.modelMenu).toEqual({ visibleCount: 4, perAgent: { codex: 5 } })
+
+    // Host settings round-trip and legacy-host fallback.
+    const part = hostSettingsPart(next)
+    expect(part.modelMenu).toEqual(next.modelMenu)
+    expect(withHostSettings(DEFAULT_SETTINGS, part).modelMenu).toEqual(next.modelMenu)
+    const legacyPart = hostSettingsPart(DEFAULT_SETTINGS)
+    delete legacyPart.modelMenu
+    expect(withHostSettings(next, legacyPart).modelMenu).toEqual(DEFAULT_SETTINGS.modelMenu)
+
+    // Removing an added agent removes its per-agent menu count override.
+    const added = withAddedAgent(next, {
+      id: 'codex~alt',
+      name: 'Alt Codex',
+      configDir: '/tmp/codex-alt',
+      created: true,
+    })
+    const withAlt = mergeSettings(added, { modelMenu: { perAgent: { 'codex~alt': 7 } } })
+    expect(withoutAgent(withAlt, 'codex~alt').modelMenu.perAgent['codex~alt']).toBeUndefined()
+    expect(withoutAgent(withAlt, 'codex~alt').modelMenu.perAgent.codex).toBe(3)
   })
 })
