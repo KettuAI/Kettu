@@ -426,10 +426,8 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
         ...take(agents, ['continue-after-limit']),
         ...take(conversation, ['auto-switch-account-on-limit']),
       ]),
-      // Each harness's updates move onto its agents' pages; until then its list stays here.
-      ...harnesses.rows.map((row) =>
-        row.group ? row : { ...row, group: group('harnesses', harnesses.title) },
-      ),
+      // A harness is set on its agents' pages; search still finds it and opens its own page.
+      ...harnesses.rows.map((row) => ({ ...row, searchOnly: true })),
       ...edge(harnesses, 'footer'),
     ],
     [agents, harnesses],

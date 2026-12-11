@@ -1705,8 +1705,7 @@
       "buttonDialog": "Install…"
     },
     "default": "Default",
-    "footerBefore": "To use another program, install it in ",
-    "footerAfter": ".",
+    "footer": "\"Update available\" means the harness the agent runs on has a newer version; open the agent to update it. Agents that share a harness all get one update. To use another program, choose Add agent: a harness that is not installed is installed there.",
     "registrationNote": "Kettu adds an agent for each harness it finds when a computer first starts, and for each one you install in Kettu. Any other, such as a program you install later in a terminal, you add here yourself. An agent you remove is not added back on its own.",
     "onHarness": "on {{harness}}",
     "openHarness": "Open {{harness}} in Harnesses",
@@ -1717,6 +1716,12 @@
     },
     "openHarnessButton": "Open",
     "harness": "Harness",
+    "harnessGroup": {
+      "details": "Program and install details",
+      "detailsHint": "The program that runs, how it was installed, and the package Kettu adds for it.",
+      "hint": "The program behind this agent. Updating or uninstalling it changes this agent.",
+      "shared": "The program behind this agent. {{agents}} share it, so updating or uninstalling it changes them all."
+    },
     "signInRow": "Sign-in",
     "signInRowHint": "The harness signs in itself, in a terminal; Kettu never sees the credentials.",
     "signInAgain": "Sign in again in terminal",
@@ -1863,7 +1868,9 @@
       "loginKeyHintDeepSeek": "A DeepSeek API key.",
       "loginKeyHintCodebuddy": "An API key from the site above.",
       "loginKeyHintGlm": "A Z.AI Coding Plan API key.",
-      "submit": "Add agent"
+      "submit": "Add agent",
+      "installFirst": "{{name}} is not installed yet. Install it first; Kettu adds its agent once it is installed.",
+      "installHint": "Not installed yet; Kettu installs it first"
     },
     "key": {
       "row": "API key",
