@@ -338,6 +338,7 @@ export function Composer({
     activeRunning,
     awaiting,
     idle,
+    canSwitchAgent,
     escapeCancels,
     showStopWhenEmpty,
   } = composerRunState({
@@ -436,7 +437,14 @@ export function Composer({
   const can = (holds: boolean, blocked: AttachmentsBlock | null) => ({
     canDelegateSend:
       activeDelegate !== null && !starting && !heldOutside && !delegating && holds && !blocked,
-    canSend: idle && holds && !blocked && (!mustSwitch || pending !== null),
+    // 在 auth_required / failed 停滞态下仍禁止直接向失效智能体发送消息，但已暂存换智能体或跨服务商交接时放行发送。
+    canSend:
+      (idle
+        ? !mustSwitch || pending !== null
+        : canSwitchAgent &&
+          (pending !== null || (!mustSwitch && providerSwitch?.mode === 'handoff'))) &&
+      holds &&
+      !blocked,
     // During an active turn the primary shortcut queues or steers by setting; while idle-waiting
     // on background work, follow-ups go straight into the session via `sessions.queue`.
     canQueue:
@@ -1912,7 +1920,7 @@ export function Composer({
               outOfCredit={!!outOfCredit}
               source={agent?.version ? `${agent.harnessName} ${agent.version}` : null}
               onSwitchAgent={() => setChoosingAgent(true)}
-              canSwitchAgent={idle}
+              canSwitchAgent={canSwitchAgent}
               activeProvider={effectiveProvider}
               sessionProvider={session.provider ?? null}
               hasTurns={hasTurns}

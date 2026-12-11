@@ -20658,8 +20658,9 @@ export class SessionManager {
     if (!hasTurns || sameProtocol) {
       // 断开当前进程但保留 acpSessionId，下一轮连接时自动注入新的静态上游配置。
       await this.letGo(live)
-      if (live.thread.session.status !== 'closed') {
-        this.update(live, { status: 'closed' })
+      live.failure = null
+      if (live.thread.session.status !== 'closed' || live.thread.session.error !== null) {
+        this.update(live, { status: 'closed', error: null })
       }
       return {
         applied: hasTurns ? 'next-turn' : 'in-place',
@@ -20732,7 +20733,14 @@ export class SessionManager {
         pending: true,
       }
     }
-    if (!canSend(status)) throw busyError(status)
+    const prev = live.record.provider ?? null
+    const providerChanged = (prev?.providerId ?? null) !== (provider?.providerId ?? null)
+    const hasTurns = live.thread.order.some((id) => live.thread.byId[id]?.kind === 'user')
+    const canRecoverWithProvider =
+      (status === 'failed' || status === 'auth_required') &&
+      providerChanged &&
+      (!hasTurns || sameProtocol)
+    if (!canSend(status) && !canRecoverWithProvider) throw busyError(status)
     live.pendingProviderSwitch = null
     return this.applyProviderSwitch(live, provider, sameProtocol)
   }
@@ -20868,19 +20876,23 @@ export class SessionManager {
     const hydrated = this.hydrate(params.content)
     const live = await this.revive(sessionId)
     const { status } = live.thread.session
-    if (!canSend(status) || live.turn || this.blockingWaitingCount(live) > 0)
-      throw busyError(status)
     const providerChanged =
       params.provider !== undefined &&
       ((live.record.provider?.providerId ?? null) !== (params.provider?.providerId ?? null) ||
         (live.record.provider?.model ?? null) !== (params.provider?.model ?? null))
+    const switching =
+      live.record.agentId !== agentId || Boolean(live.record.carry) || providerChanged
+    const canTakeOver =
+      canSend(status) || (switching && (status === 'failed' || status === 'auth_required'))
+    if (!canTakeOver || live.opening || live.turn || this.blockingWaitingCount(live) > 0)
+      throw busyError(status)
     // The agent it had keeps its session cut where the edit went back to, should it come back.
     if ((live.record.agentId !== agentId || providerChanged) && live.record.rewound) {
       await this.applyRewind(live).catch((error: unknown) => {
         throw agentError(error)
       })
     }
-    if (live.record.agentId !== agentId || live.record.carry || providerChanged) {
+    if (switching) {
       await this.handOver(
         live,
         agentId,
@@ -20920,6 +20932,7 @@ export class SessionManager {
     const isProviderHandoff = provider !== undefined
     await this.closeAll(this.descendants(live.id, 'subagent'), true)
     await this.letGo(live)
+    live.failure = null
     delete record.carried
     delete record.noRewind
     delete record.cancelledLimit
