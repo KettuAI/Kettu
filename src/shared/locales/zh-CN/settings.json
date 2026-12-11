@@ -4426,8 +4426,8 @@
     },
     "discovered": {
       "group": "在配置文件里发现",
-      "stripLead": "在配置文件里发现：",
-      "stripCount": "（{{count}} 个）",
+      "stripLead": "在 {{agents}} 配置中发现",
+      "stripCount": "{{names}}（{{count}} 个）。",
       "stripTail": "Kettu 不会改动这些文件。",
       "agentStrip": "在配置文件里发现 {{count}} 个服务商（{{names}}）。",
       "importButton": "导入…",

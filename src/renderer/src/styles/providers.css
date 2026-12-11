@@ -335,6 +335,7 @@
 .kmp-mhead {
   display: flex;
   align-items: center;
+  justify-content: flex-start !important;
   gap: 6px;
   text-transform: none !important;
   letter-spacing: 0 !important;

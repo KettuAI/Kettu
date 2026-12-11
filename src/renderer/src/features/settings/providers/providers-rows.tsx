@@ -78,15 +78,20 @@ export function DiscoveredStrip({
   if (entries.length === 0) return null
 
   const uniqueAgents = [...new Set(entries.map((e) => agentName(e.agentId, hostId)))]
-  const providerNames = entries.map((e) => e.matchedPresetName || e.hostLabel)
+  const providerNames = [...new Set(entries.map((e) => e.matchedPresetName || e.hostLabel))]
 
   return (
     <div className="kmp-note">
       <Icon icon={File01Icon} size={15} />
       <span className="kmp-note__t">
-        {t('providers.discovered.stripLead', { agents: formatNameList(uniqueAgents) })}
-        <b>{t('providers.discovered.stripCount', { count: entries.length })}</b>
-        {t('providers.discovered.stripTail', { names: formatNameList(providerNames) })}
+        {t('providers.discovered.stripLead', { agents: formatNameList(uniqueAgents) })}{' '}
+        <b>
+          {t('providers.discovered.stripCount', {
+            names: formatNameList(providerNames),
+            count: entries.length,
+          })}
+        </b>{' '}
+        {t('providers.discovered.stripTail')}
       </span>
       <SetButton size="sm" onClick={() => onImport(entries[0]!)}>
         {t('providers.discovered.importButton')}

@@ -149,6 +149,13 @@ export function formatContextWindow(tokens: number): string {
 }
 
 export function formatCurrencyAmount(amount: number, currency: string): string {
+  if (!Number.isFinite(amount)) return ''
+  const upper = currency.trim().toUpperCase()
+  const fixed = amount.toFixed(2)
+  if (upper === 'CNY' || upper === 'RMB' || upper === 'JPY') return `¥${fixed}`
+  if (upper === 'USD') return `$${fixed}`
+  if (upper === 'EUR') return `€${fixed}`
+  if (upper === 'GBP') return `£${fixed}`
   return money(amount, currency)
 }
 
@@ -395,7 +402,7 @@ export function parseModelFamilyAndVariant(
 
   const claudeNew = /^claude-(opus|sonnet|haiku)-(\d+)[.-](\d+)(?:-(.+))?$/i.exec(bareId)
   const claudeVerFirst = /^claude-(\d+)(?:[.-](\d+))?-(opus|sonnet|haiku)(?:-(.+))?$/i.exec(bareId)
-  const gptMatch = /^gpt-(\d+(?:\.\d+)?)(?:-(.+))?$/i.exec(bareId)
+  const gptMatch = /^gpt-(\d+(?:\.\d+)?[a-z]?)(?:-(.+))?$/i.exec(bareId)
   const oSeries = /^(o\d+)(?:-(.+))?$/i.exec(bareId)
   const geminiMatch = /^gemini-(\d+(?:\.\d+)?)(?:-(.+))?$/i.exec(bareId)
   const qwenMatch = /^(qwen\d*(?:\.\d+)?|qwq)(?:-(.+))?$/i.exec(bareId)

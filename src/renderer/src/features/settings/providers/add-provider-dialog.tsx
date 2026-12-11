@@ -756,9 +756,6 @@ export function AddProviderDialog({
                   <div className="kmp-m5-field">
                     <div className="kmp-m5-label">
                       <label htmlFor={addressFieldId}>{t('providers.add.addressLabel')}</label>
-                      <span className="kmp-m5-hint">
-                        {t('providers.add.addressAutoDetectHint')}
-                      </span>
                     </div>
                     <input
                       ref={addressInputRef}
@@ -773,6 +770,7 @@ export function AddProviderDialog({
                         setTestResult(null)
                       }}
                     />
+                    <span className="kmp-m5-hint">{t('providers.add.addressAutoDetectHint')}</span>
                   </div>
                 </>
               )}

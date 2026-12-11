@@ -225,8 +225,11 @@
 }
 .kmp-sec__h h2 {
   display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  flex-wrap: wrap;
   align-items: baseline;
-  gap: 8px;
+  gap: 4px 8px;
   margin: 0;
   font-size: 13px;
   line-height: 20px;
@@ -240,7 +243,9 @@
   font-variant-numeric: tabular-nums;
 }
 .kmp-sec__h .ui-buttonc {
+  flex: none;
   height: 26px;
+  white-space: nowrap;
 }
 .kmp-sec__act {
   display: flex;
@@ -374,6 +379,24 @@
   top: 50% !important;
   --tw-translate-y: -50% !important;
   translate: var(--tw-translate-x) -50% !important;
+  display: flex !important;
+  flex-direction: column !important;
+  max-height: min(84vh, 680px) !important;
+  overflow: hidden !important;
+}
+.kmp-sd-center > .kettu-sd__head,
+.kmp-sd-center > .kettu-sd__foot {
+  flex: none;
+}
+.kmp-sd-center > .kettu-sd__body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+.kmp-sd-catalog > .kettu-sd__body {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
 }
 .kmp-sd-catalog {
   max-width: 760px !important;
@@ -385,8 +408,10 @@
 .kmp-m4 {
   display: flex;
   flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
   gap: 6px;
-  height: 540px;
+  height: min(500px, 58vh);
   margin: 0 !important;
 }
 .kmp-m4-top {
@@ -409,6 +434,7 @@
 .kmp-m4-foot {
   display: inline-flex;
   align-items: center;
+  gap: 5px;
   font-size: 12.5px;
   color: var(--shell-muted);
   white-space: nowrap;

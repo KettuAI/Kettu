@@ -4493,8 +4493,8 @@
     },
     "discovered": {
       "group": "Found in config files",
-      "stripLead": "Found in local config files:",
-      "stripCount": "({{count}})",
+      "stripLead": "Found in {{agents}} config:",
+      "stripCount": "{{names}} ({{count}}).",
       "stripTail": "Kettu leaves those files untouched.",
       "agentStrip": "Found {{count}} provider(s) in config files ({{names}}).",
       "importButton": "Import…",

@@ -354,7 +354,9 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
             <span className="kmp-note__t">
               {t('providers.discovered.agentStrip', {
                 count: discovered.length,
-                names: formatNameList(discovered.map((d) => d.matchedPresetName || d.hostLabel)),
+                names: formatNameList([
+                  ...new Set(discovered.map((d) => d.matchedPresetName || d.hostLabel)),
+                ]),
               })}
             </span>
             <SetButton size="sm" onClick={() => setImporting(discovered[0]!)}>
@@ -433,9 +435,13 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
                   { value: FOLLOW_SESSION, label: t('agents.modelProviders.followSessionModel') },
                   ...selectable.map((id) => ({ value: id, label: id })),
                 ]
+                const contextPresets =
+                  binding?.contextWindow && !CONTEXT_WINDOW_PRESETS.includes(binding.contextWindow)
+                    ? [binding.contextWindow, ...CONTEXT_WINDOW_PRESETS].sort((a, b) => a - b)
+                    : CONTEXT_WINDOW_PRESETS
                 const contextOptions = [
                   { value: CONTEXT_AUTO, label: t('agents.modelProviders.contextAuto') },
-                  ...CONTEXT_WINDOW_PRESETS.map((n) => ({
+                  ...contextPresets.map((n) => ({
                     value: String(n),
                     label: formatContextTokens(n),
                   })),

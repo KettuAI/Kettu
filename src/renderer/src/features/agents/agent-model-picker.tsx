@@ -1635,7 +1635,12 @@ export function AgentModelPicker({
           cardEnter={cardEnter}
           cardBody={cardBody}
           grouped={!isRolesView && useGroupedMenu}
-          fillList={!isRolesView && !useGroupedMenu && !shownLists.hasFavorites}
+          fillList={
+            !isRolesView &&
+            !useGroupedMenu &&
+            !shownLists.hasFavorites &&
+            !(shownId && modelMenuSettings?.perAgent?.[shownId])
+          }
           allowReselect={isRolesView}
           triggerMorphKey={triggerMorphKey}
           triggerPending={pendingSwitch}

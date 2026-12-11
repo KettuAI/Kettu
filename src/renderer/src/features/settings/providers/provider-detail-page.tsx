@@ -411,15 +411,6 @@ function ProviderDetailBody({
             {t('providers.detail.connection.group')}
             {testedAgoLabel && <small>{testedAgoLabel}</small>}
           </h2>
-          <SetButton
-            variant="ghost"
-            size="sm"
-            loading={isTesting}
-            icon={<Icon icon={RefreshIcon} size={14} />}
-            onClick={runConnectionTest}
-          >
-            {t('providers.test.testBtn')}
-          </SetButton>
         </div>
 
         {errorKind && (

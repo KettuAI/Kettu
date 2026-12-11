@@ -13,6 +13,7 @@ import hunyuanUrl from '@lobehub/icons-static-svg/icons/hunyuan-color.svg'
 import kimiSvg from '@lobehub/icons-static-svg/icons/kimi-color.svg?raw'
 import lmstudioSvg from '@lobehub/icons-static-svg/icons/lmstudio.svg?raw'
 import longcatSvg from '@lobehub/icons-static-svg/icons/longcat-color.svg?raw'
+import metaUrl from '@lobehub/icons-static-svg/icons/meta-color.svg'
 import minimaxUrl from '@lobehub/icons-static-svg/icons/minimax-color.svg'
 import mistralUrl from '@lobehub/icons-static-svg/icons/mistral-color.svg'
 import modelscopeUrl from '@lobehub/icons-static-svg/icons/modelscope-color.svg'
@@ -57,6 +58,7 @@ const BRAND_ASSETS: Readonly<Record<string, BrandAsset>> = {
   kimi: { kind: 'inline', svg: kimiSvg },
   lmstudio: { kind: 'inline', svg: lmstudioSvg },
   longcat: { kind: 'inline', svg: longcatSvg },
+  meta: { kind: 'img', src: metaUrl },
   mimo: { kind: 'inline', svg: mimoSvg },
   minimax: { kind: 'img', src: minimaxUrl },
   mistral: { kind: 'img', src: mistralUrl },
@@ -88,6 +90,7 @@ const BRAND_ALIASES: Readonly<Record<string, string>> = {
   'aws-bedrock': 'bedrock',
   'azure-openai': 'azure',
   baidu: 'qianfan',
+  'meta-llama': 'meta',
   'bailian-coding': 'bailian',
   'ark-coding': 'ark',
   dashscope: 'bailian',
