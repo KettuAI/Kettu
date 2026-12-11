@@ -253,6 +253,8 @@ export interface ModelLists {
   several: boolean
   /** The model the agent's Default stands for, whose row carries the Default tag. */
   defaultValue: string | null
+  /** Whether the main list comes from the user's explicit favorite models. */
+  hasFavorites: boolean
 }
 
 /**
@@ -301,6 +303,7 @@ export function modelLists(
     more: all.filter((r) => !main.includes(r)),
     several,
     defaultValue: shownAs && byValue.has(shownAs) ? shownAs : null,
+    hasFavorites: favorites.length > 0,
   }
 }
 

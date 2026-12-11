@@ -1,0 +1,2147 @@
+// Shared unified Agent + Model picker used across New session, Session composer,
+// Bot composer, Bot Manage, New Bot and Bot channel entries.
+//
+// Left rail lists roles (when provided) and agents. Clicking a rail slot only previews
+// that agent's card on the right; picking a model switches agent and model together.
+
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+} from 'react'
+import {
+  FlashIcon,
+  Login03Icon,
+  RefreshIcon,
+  ServerStack01Icon,
+  Settings02Icon,
+  UserStar01Icon,
+  WorkflowSquare01Icon,
+} from '@hugeicons/core-free-icons'
+import { useTranslation } from 'react-i18next'
+import type { AgentStatus, KettuRole } from '@shared/agent-host'
+import { harnessOf } from '@shared/agents'
+import {
+  checkHarnessProviderCompatibility,
+  classifyProviderSwitch,
+  decodeProviderModelChoice,
+  encodeProviderModelChoice,
+  formatContextTokens,
+  formatProviderBalance,
+  isProviderUnreachable,
+  supportsModelProviders,
+  type ProviderSwitchMode,
+  type SessionProviderTarget,
+} from '@shared/agent-providers'
+import type { ModelProvider, ProviderProtocol } from '@shared/providers'
+import type { AgentId, ConfigOption, SessionProviderView } from '@shared/thread'
+import { GradientFloor } from '@renderer/components/affect/gradient-floor'
+import {
+  ModelPicker,
+  Swap,
+  type PickerAction,
+  type PickerModel,
+  type PickerSelect,
+  type PickerToggle,
+} from '@renderer/components/affect/model-picker'
+import { ShimmerText } from '@renderer/components/affect/shimmer-loader'
+import { AgentDotWrap, AgentMark } from '@renderer/components/agents/agent-mark'
+import { AgentMarkHost } from '@renderer/components/agents/agent-mark-host'
+import { useAgentDot } from '@renderer/components/agents/use-agent-dot'
+import { ProviderMark } from '@renderer/components/providers/provider-mark'
+import { Spinner } from '@renderer/components/ui/spinner'
+import { SettingsGlyph } from '@renderer/features/account/avatar'
+import { harnessProblem } from '@renderer/features/agents/harness-problem'
+import { openHarnessPage } from '@renderer/features/agents/problem-fix'
+import { usesModelProviders } from '@renderer/features/agents/readiness'
+import { EffortDial } from '@renderer/features/session/composer/effort-dial'
+import { dialStops, type SelectOption } from '@renderer/features/session/composer/levels'
+import { matchesModel, modelLists } from '@renderer/features/session/composer/model-list'
+import { isSelect } from '@renderer/features/session/composer/options'
+import { pickerModels } from '@renderer/features/session/composer/picker-models'
+import {
+  isContextWindowSelect,
+  isFast,
+  isSpeedSelect,
+  isStandardSpeedChoice,
+  isUltracode,
+  isUltrafastChoice,
+  lockedNow,
+  useSwitchLine,
+} from '@renderer/features/session/composer/switch-options'
+import {
+  useSelectPick,
+  useSelectPicks,
+  useSwitchPicks,
+  type Select,
+} from '@renderer/features/session/composer/use-pick'
+import {
+  agentPickerRow,
+  agentTag,
+  type AgentTag,
+} from '@renderer/features/session/new-session/agent-tag'
+import { suggestedAgent } from '@renderer/features/session/new-session/role-choice'
+import {
+  agentNeed,
+  canStart,
+  startConfig,
+} from '@renderer/features/session/new-session/start-options'
+import { useStartModels } from '@renderer/features/session/new-session/use-start-config'
+import {
+  FAVORITE_MODELS_ROW,
+  openHostSettingsItem,
+  openHostSettingsRow,
+} from '@renderer/features/settings/host-sections'
+import { Glyph } from '@renderer/features/shell/glyph'
+import { confirmCliUpdate } from '@renderer/features/updates/command-confirm-model'
+import { useLimitView } from '@renderer/hooks/use-limit-view'
+import {
+  botPickerLevelsOn,
+  ensurePickerHostOptions,
+  resolvePickedModelChoice,
+  resolveSavedModel,
+  resolveTriggerModelName,
+  type BotAgentChoice,
+} from '@renderer/lib/bot-ui-state'
+import { errorMessage } from '@renderer/lib/host'
+import { newestLimits } from '@renderer/lib/plan-readings'
+import { formatShortcut } from '@renderer/lib/platform'
+import { useNow } from '@renderer/lib/use-now'
+import { cn } from '@renderer/lib/utils'
+import {
+  agentKey,
+  optionsLoaded,
+  optionsOn,
+  picksOf,
+  useAgentOptionsStore,
+} from '@renderer/stores/agent-options'
+import { useAgentProviderConfig } from '@renderer/stores/agent-providers'
+import { agentName as lookupAgentName, usePlanReadings } from '@renderer/stores/agents'
+import { useBackLayer } from '@renderer/stores/back-layers'
+import { useOverlayPresence } from '@renderer/stores/overlays'
+import { useSettingsStore } from '@renderer/stores/settings'
+import { refreshLimits } from '@renderer/stores/usage'
+import { openAgentSettings } from '@renderer/stores/view'
+
+// Gradient stops come from theme tokens in affect.css (.kettu-ultra-floor).
+const ULTRA_STOPS: [string, string, string] = ['currentColor', 'currentColor', 'currentColor']
+
+const REASONING_MODEL_RE = /reasoner|thinking|\br1\b|\bo1\b|\bo3\b|\bo4\b/i
+const ROLES_SLOT = '__roles__'
+const ROLE_MODEL_PREFIX = 'role:'
+
+type RailSlot = AgentId | typeof ROLES_SLOT
+
+export interface ProviderModelSelection {
+  /** Chosen third-party model provider, or null when switching back to official login. */
+  provider: ModelProvider | null
+  protocol: ProviderProtocol | null
+  modelId: string
+  modelName: string
+  mode: ProviderSwitchMode
+}
+
+export interface UnifiedModelPick {
+  agentId: AgentId
+  /** Selected model option value, or null when selecting an agent that lists no models. */
+  modelValue: string | null
+  /** Config option id of the model select when known. */
+  modelOptionId: string | null
+  /** Option changes (effort, model_config selects, switches) made while previewing another agent. */
+  pendingOptions: Record<string, string | boolean>
+}
+
+export interface AgentModelPickerProps {
+  /** Host whose agents and options this picker shows; null for this computer. */
+  hostId: string | null
+  /** Currently active agent (or pending switch target); null when none is chosen yet. */
+  agentId: AgentId | null
+  /** Agents shown in the rail. */
+  agents: readonly AgentStatus[]
+  /** Live config options for `agentId` (New session start config or Session config). */
+  config?: readonly ConfigOption[] | null
+  /** Bot-mode choice (`{ agentId, model, effort }`) when driven outside full `ConfigOption[]`. */
+  botChoice?: BotAgentChoice | null
+  /** Whether a turn is currently running (locks idle-only switches and selects). */
+  running?: boolean
+  /** Disables switching to agents other than `lockedAgentId ?? agentId` (e.g. mid-turn). */
+  switchLocked?: boolean
+  /** Agent that stays unlocked while `switchLocked` is true. */
+  lockedAgentId?: AgentId | null
+  /** Controlled open state. */
+  open?: boolean
+  onOpenChange?: (open: boolean) => void
+  side?: 'top' | 'bottom'
+  align?: 'start' | 'end'
+  className?: string
+  /** Show warning dot and label on trigger when current model is out of credit. */
+  outOfCredit?: boolean
+  /** Tint trigger model name in accent color while an agent switch is pending. */
+  pendingSwitch?: boolean
+  /** Session's original agent while a pending switch is active (for "stay on X" caption). */
+  originalAgentId?: AgentId | null
+  /** Session's live config for `originalAgentId` while a pending switch is active. */
+  originalConfig?: readonly ConfigOption[] | null
+  /** Surface context for foot captions. */
+  surface: 'newSession' | 'session' | 'bot'
+  /** Bot name when `surface === 'bot'`. */
+  owner?: string
+  /** Roles offered in New session (hidden in Workflow mode, Session, and Bots). */
+  roles?: readonly KettuRole[]
+  activeRoleRef?: string | null
+  onChooseRole?: (role: KettuRole, suggested: AgentId | null) => void
+  /** Active third-party model provider for `agentId`. */
+  activeProvider?: SessionProviderView | null
+  /** Underlying live session provider used to classify cross-provider switches. */
+  sessionProvider?: SessionProviderView | null
+  /** Whether the session already has turns (controls cross-provider handoff notices). */
+  hasTurns?: boolean
+  /** Called when a standard model (or "Use agent" fallback) is chosen. */
+  onPickModel?: (pick: UnifiedModelPick) => void
+  /** Called when an option (effort / select / boolean switch) changes on the active agent. */
+  onChangeOption?: Select
+  /** Called when a model in a provider-grouped menu is chosen. */
+  onPickProvider?: (
+    agentId: AgentId,
+    selection: ProviderModelSelection,
+    pendingOptions: Record<string, string | boolean>,
+  ) => void
+  /** Bot-mode choice update callback. */
+  onBotChange?: (next: BotAgentChoice) => void
+  /** Additional loading state for the currently active agent (e.g. prepared session opening). */
+  readingCurrent?: boolean
+}
+
+const isModelOption = (o: ConfigOption): o is SelectOption => o.category === 'model' && isSelect(o)
+const isEffortOption = (o: ConfigOption): o is SelectOption =>
+  o.category === 'thought_level' && isSelect(o)
+const isModelConfigSelect = (o: ConfigOption): o is SelectOption =>
+  o.category === 'model_config' && isSelect(o)
+
+function prefersReducedMotion(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    (document.documentElement.dataset.reduceMotion === 'always' ||
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches)
+  )
+}
+
+function modelHasReasoning(modelId: string | null | undefined, provider?: ModelProvider): boolean {
+  if (!modelId) return false
+  const listed = provider?.models.find((m) => m.id === modelId)
+  if (listed?.reasoning !== undefined) return listed.reasoning === true
+  return REASONING_MODEL_RE.test(modelId)
+}
+
+function resolveProviderProtocol(
+  harnessId: ReturnType<typeof harnessOf>,
+  activeProvider: SessionProviderView | null,
+  activeProviderRecord: ModelProvider | undefined,
+): ProviderProtocol {
+  if (activeProvider?.protocol) return activeProvider.protocol
+  if (activeProviderRecord) {
+    const compat = checkHarnessProviderCompatibility(harnessId, activeProviderRecord.endpoints)
+    if (compat.compatible) return compat.protocol
+  }
+  return 'anthropic'
+}
+
+/** Loading placeholder shown while initial agents/options are still being discovered. */
+export function ModelMenuLoading() {
+  const { t } = useTranslation('composer')
+  return (
+    <span
+      role="status"
+      className="inline-flex h-7 animate-in items-center gap-1.5 px-1.5 text-[13px] font-medium text-muted-foreground fade-in fill-mode-backwards delay-200 animation-duration-(--duration-base)"
+    >
+      <Spinner aria-hidden className="size-3.5 shrink-0" />
+      <span className="truncate shimmer">{t('controls.readingModels')}</span>
+    </span>
+  )
+}
+
+function overlayConfig(
+  base: readonly ConfigOption[],
+  overrides: Readonly<Record<string, string | boolean>> | undefined,
+): ConfigOption[] {
+  if (!overrides || Object.keys(overrides).length === 0) return [...base]
+  return base.map((opt) => (opt.id in overrides ? { ...opt, value: overrides[opt.id]! } : opt))
+}
+
+export function AgentModelPicker({
+  hostId,
+  agentId,
+  agents,
+  config,
+  botChoice,
+  running = false,
+  switchLocked = false,
+  lockedAgentId,
+  open: controlledOpen,
+  onOpenChange,
+  side = 'top',
+  align = 'end',
+  className,
+  outOfCredit = false,
+  pendingSwitch = false,
+  originalAgentId = null,
+  originalConfig,
+  surface,
+  owner,
+  roles,
+  activeRoleRef = null,
+  onChooseRole,
+  activeProvider = null,
+  sessionProvider,
+  hasTurns = false,
+  onPickModel,
+  onChangeOption,
+  onPickProvider,
+  onBotChange,
+  readingCurrent = false,
+}: AgentModelPickerProps) {
+  const { t } = useTranslation('composer')
+  const { t: tSession } = useTranslation('session')
+  const { t: tAgents } = useTranslation('agents')
+
+  const isBotMode = botChoice !== undefined && botChoice !== null
+  const activeAgentId: AgentId | null = isBotMode ? botChoice.agentId : agentId
+  const effectiveLockedId = lockedAgentId !== undefined ? lockedAgentId : activeAgentId
+  const hasRoles = Boolean(roles && roles.length > 0 && onChooseRole)
+
+  const [innerOpen, setInnerOpen] = useState(false)
+  const isOpen = controlledOpen ?? innerOpen
+  const defaultViewedSlot = useCallback((): RailSlot => {
+    if (activeAgentId && agents.some((a) => a.id === activeAgentId)) return activeAgentId
+    const firstStartable = agents.find(canStart)
+    if (firstStartable) return firstStartable.id
+    if (agents[0]) return agents[0].id
+    return activeAgentId ?? ROLES_SLOT
+  }, [activeAgentId, agents])
+
+  const [viewed, setViewed] = useState<RailSlot>(defaultViewedSlot)
+  const [cardEnter, setCardEnter] = useState<'up' | 'down' | null>(null)
+  const [focusListToken, setFocusListToken] = useState(0)
+  // Uncommitted option edits while previewing another agent before picking a model on it.
+  const [viewOverrides, setViewOverrides] = useState<
+    Partial<Record<AgentId, Record<string, string | boolean>>>
+  >({})
+  const [viewBotEffort, setViewBotEffort] = useState<Partial<Record<AgentId, string | null>>>({})
+  const [previewEffort, setPreviewEffort] = useState<string | null>(null)
+  const [settledSyncKey, setSettledSyncKey] = useState<string | null>(null)
+  const [retryNonce, setRetryNonce] = useState(0)
+  const railRef = useRef<HTMLDivElement>(null)
+
+  const changeOpen = useCallback(
+    (next: boolean) => {
+      if (next) {
+        setViewed(defaultViewedSlot())
+        setCardEnter(null)
+        setViewOverrides({})
+        setViewBotEffort({})
+        setPreviewEffort(null)
+      }
+      setInnerOpen(next)
+      onOpenChange?.(next)
+    },
+    [defaultViewedSlot, onOpenChange],
+  )
+
+  // Reset viewed slot if parent opens the picker via controlled `open`.
+  const wasOpenRef = useRef(isOpen)
+  useEffect(() => {
+    if (isOpen && !wasOpenRef.current) {
+      setViewed(defaultViewedSlot())
+      setCardEnter(null)
+      setViewOverrides({})
+      setViewBotEffort({})
+      setPreviewEffort(null)
+    }
+    wasOpenRef.current = isOpen
+  }, [isOpen, defaultViewedSlot])
+
+  useOverlayPresence(isOpen, { dismissible: true })
+  useBackLayer(isOpen, () => changeOpen(false))
+
+  const slotOrder = useMemo<RailSlot[]>(
+    () => [...(hasRoles ? [ROLES_SLOT as RailSlot] : []), ...agents.map((a): RailSlot => a.id)],
+    [hasRoles, agents],
+  )
+
+  const handleViewSlot = useCallback(
+    (next: RailSlot) => {
+      if (next === viewed) return
+      const prevIdx = slotOrder.indexOf(viewed)
+      const nextIdx = slotOrder.indexOf(next)
+      setCardEnter(prevIdx >= 0 && nextIdx >= 0 ? (nextIdx > prevIdx ? 'down' : 'up') : null)
+      setPreviewEffort(null)
+      setViewed(next)
+    },
+    [viewed, slotOrder],
+  )
+
+  const isRolesView = hasRoles && viewed === ROLES_SLOT
+  const shownStatus = isRolesView
+    ? undefined
+    : (agents.find((a) => a.id === viewed) ??
+      (activeAgentId ? agents.find((a) => a.id === activeAgentId) : undefined) ??
+      agents[0])
+  const shownId: AgentId | null = isRolesView ? null : (shownStatus?.id ?? activeAgentId)
+  const viewingCurrent = !isRolesView && shownId !== null && shownId === activeAgentId
+  const effortControl = useSettingsStore((s) => s.settings.appearance.effortControl)
+
+  // Cached agent options & first-read hydration for viewed and active agents.
+  const ownOptions = useAgentOptionsStore((s) =>
+    activeAgentId ? optionsOn(s, hostId)[activeAgentId] : undefined,
+  )
+  const shownOptions = useAgentOptionsStore((s) =>
+    shownId ? optionsOn(s, hostId)[shownId] : undefined,
+  )
+  const shownStoredPicks = useAgentOptionsStore((s) =>
+    shownId && surface === 'newSession' ? picksOf(s, hostId, shownId) : undefined,
+  )
+  const cacheRead = useAgentOptionsStore((s) => optionsLoaded(s, hostId))
+  const firstRead = useAgentOptionsStore((s) =>
+    shownId ? s.firstReads[agentKey(hostId, shownId)] : undefined,
+  )
+  const shownNeed = shownStatus ? agentNeed(shownStatus) : null
+  const signInRequired = shownNeed === 'sign-in'
+  const syncKey =
+    shownId &&
+    ((hostId !== null && !cacheRead) ||
+      (isOpen &&
+        !signInRequired &&
+        shownNeed !== 'update' &&
+        shownNeed !== 'blocked' &&
+        shownNeed !== 'failed' &&
+        (!shownOptions || shownOptions.provisional)))
+      ? `${hostId ?? ''}\0${shownId}\0${isOpen ? '1' : '0'}\0${shownOptions?.provisional ? 'p' : 'm'}\0${retryNonce}`
+      : null
+  const syncingOptions = syncKey !== null && settledSyncKey !== syncKey
+
+  useEffect(() => {
+    if (!syncKey || !shownId) return
+    let cancelled = false
+    void ensurePickerHostOptions(hostId, shownId, { open: isOpen, signInRequired }).finally(() => {
+      if (!cancelled) setSettledSyncKey(syncKey)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [syncKey, isOpen, hostId, shownId, signInRequired])
+
+  // Refresh plan limits for all ready reporting agents when the picker opens.
+  useEffect(() => {
+    if (!isOpen) return
+    for (const status of agents) {
+      if (status.state !== 'ready' || !status.capabilities.reports) continue
+      refreshLimits(status.id, hostId).catch((error: unknown) =>
+        console.warn(`Could not read the plan limits: ${errorMessage(error)}`),
+      )
+    }
+    // Only on opening; statuses update live while open.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, hostId])
+
+  // Tags & limits for rail alert dots, tooltips, and head badges.
+  const now = useNow()
+  const limitView = useLimitView()
+  const readings = usePlanReadings()
+  const agentIds = useMemo(() => agents.map((a) => a.id), [agents])
+  const startModels = useStartModels(hostId, agentIds)
+  const tags = useMemo(
+    () =>
+      new Map(
+        agents.map((status) => [
+          status.id,
+          agentTag(status, {
+            now,
+            view: limitView,
+            limits: newestLimits(readings, status),
+            model: startModels.get(status.id),
+          }),
+        ]),
+      ),
+    [agents, now, limitView, readings, startModels],
+  )
+  const shownTag = shownId ? (tags.get(shownId) ?? null) : null
+
+  const nameOf = useCallback(
+    (id: AgentId) => agents.find((a) => a.id === id)?.name ?? lookupAgentName(id, hostId),
+    [agents, hostId],
+  )
+
+  // ---------- Current agent state (for the trigger — never changes while previewing other agents) ----------
+
+  const activeStatus = activeAgentId ? agents.find((a) => a.id === activeAgentId) : undefined
+  const activeDot = useAgentDot(activeAgentId ?? 'claude-code', hostId)
+  const { providers: hostProviders } = useAgentProviderConfig(hostId, activeAgentId)
+  const activeProviderRecord = activeProvider
+    ? hostProviders.find((p) => p.id === activeProvider.providerId)
+    : undefined
+
+  const currentConfig: readonly ConfigOption[] = useMemo(() => {
+    if (isBotMode) return ownOptions?.config ?? []
+    if (config && config.length > 0) return config
+    return ownOptions?.config ?? []
+  }, [isBotMode, config, ownOptions?.config])
+
+  const currentModelOpt = currentConfig.find(isModelOption)
+  const currentEffortOpt = currentConfig.find(isEffortOption)
+  const currentSelectOpts = currentConfig.filter(isModelConfigSelect)
+  const currentSwitchOpts = currentConfig.filter((o) => o.type === 'boolean')
+
+  const noopSelect: Select = useCallback(() => Promise.resolve(true), [])
+  const currentOptionHandler = onChangeOption ?? noopSelect
+  const [curModelVal, pickCurModel] = useSelectPick(currentModelOpt, currentOptionHandler, {
+    showPending: true,
+  })
+  const [curEffortVal, pickCurEffort] = useSelectPick(currentEffortOpt, currentOptionHandler)
+  const curSelectPicks = useSelectPicks(currentOptionHandler)
+  const curSwitchPicks = useSwitchPicks(currentOptionHandler)
+
+  // Bot-mode trigger calculations.
+  const botOwnModel = isBotMode ? resolveSavedModel(ownOptions, botChoice.model) : undefined
+  const botOwnLists = useMemo(
+    () =>
+      isBotMode
+        ? modelLists(ownOptions?.config?.find(isModelOption)?.choices ?? [], botOwnModel)
+        : null,
+    [isBotMode, ownOptions, botOwnModel],
+  )
+  const botOwnLevels = isBotMode ? botPickerLevelsOn(ownOptions, botOwnModel) : undefined
+  const botOwnDial =
+    isBotMode && botOwnLevels
+      ? dialStops(botOwnLevels, botChoice.effort ?? (botOwnLevels.value as string | undefined))
+      : null
+
+  // Standard (New session / Session) trigger calculations.
+  const currentLists = useMemo(
+    () =>
+      isBotMode
+        ? null
+        : modelLists(currentModelOpt?.choices ?? [], curModelVal, {
+            pinned: ownOptions?.pinned,
+          }),
+    [isBotMode, currentModelOpt?.choices, curModelVal, ownOptions?.pinned],
+  )
+  const currentDial =
+    !isBotMode && currentEffortOpt ? dialStops(currentEffortOpt, curEffortVal) : null
+
+  const triggerModelName = (() => {
+    if (!activeAgentId) return tSession('newSession.chooseAgentShort')
+    if (activeProvider) {
+      const entry = activeProviderRecord?.models.find((m) => m.id === activeProvider.model)
+      return entry?.name || activeProvider.model
+    }
+    if (isBotMode && botOwnLists) {
+      return resolveTriggerModelName(
+        botOwnLists.chosen,
+        botOwnLists.all,
+        botChoice.model,
+        activeStatus?.name,
+        activeAgentId,
+      )
+    }
+    return currentLists?.chosen?.name ?? activeStatus?.name ?? nameOf(activeAgentId)
+  })()
+
+  const triggerEffortLabel = (() => {
+    const dial = isBotMode ? botOwnDial : currentDial
+    if (!dial) return null
+    const shownVal = (viewingCurrent ? previewEffort : null) ?? dial.shown
+    const stop = dial.stops.find((s) => s.value === shownVal)
+    return stop && !stop.isDefault ? stop.name : null
+  })()
+
+  const triggerFlags = useMemo(
+    () =>
+      isBotMode
+        ? []
+        : currentSwitchOpts
+            .filter((o) => isFast(o))
+            .map((o) => ({
+              id: o.id,
+              label: o.name,
+              on: curSwitchPicks.valueOf(o),
+              icon: <Glyph icon={FlashIcon} />,
+            })),
+    [isBotMode, currentSwitchOpts, curSwitchPicks],
+  )
+
+  const triggerBadges = useMemo(
+    () =>
+      isBotMode
+        ? []
+        : currentSelectOpts.map((o) => {
+            const speed = isSpeedSelect(o)
+            const contextWindow = isContextWindowSelect(o)
+            const val = curSelectPicks.valueOf(o)
+            const idx = o.choices.findIndex((c) => c.value === val)
+            const choice = idx >= 0 ? o.choices[idx] : undefined
+            const activeSpeed = Boolean(choice && speed && !isStandardSpeedChoice(choice.value))
+            const intense = Boolean(
+              activeSpeed &&
+              choice &&
+              (isUltrafastChoice(choice.value) || isUltrafastChoice(choice.name)),
+            )
+            const expandedContext = Boolean(choice && contextWindow && idx > 0)
+            return {
+              id: o.id,
+              active: activeSpeed || expandedContext,
+              label: choice?.name ?? '',
+              tone: intense ? ('intense' as const) : ('accent' as const),
+              icon: activeSpeed ? <Glyph icon={FlashIcon} size={11} /> : undefined,
+            }
+          }),
+    [isBotMode, currentSelectOpts, curSelectPicks],
+  )
+
+  const triggerIndicators = useMemo(
+    () =>
+      isBotMode
+        ? []
+        : currentSwitchOpts
+            .filter((o) => !isFast(o) && !!o.indicator)
+            .map((o) => {
+              const on = curSwitchPicks.valueOf(o)
+              const ultra = isUltracode(o)
+              return {
+                id: o.id,
+                on,
+                label: o.name,
+                node:
+                  on && ultra ? (
+                    <ShimmerText className="kettu-ultra-text" duration={2.4}>
+                      {o.name}
+                    </ShimmerText>
+                  ) : (
+                    o.name
+                  ),
+              }
+            }),
+    [isBotMode, currentSwitchOpts, curSwitchPicks],
+  )
+
+  const activeRole = hasRoles ? (roles?.find((r) => r.ref === activeRoleRef) ?? null) : null
+
+  // Blur-in animation for the trigger glyph only when the active agent/provider changes after mount.
+  const glyphIdentity = `${activeAgentId ?? ''}:${activeProvider?.providerId ?? ''}`
+  const prevGlyphIdentityRef = useRef(glyphIdentity)
+  const [glyphAnimGen, setGlyphAnimGen] = useState(0)
+  useEffect(() => {
+    if (prevGlyphIdentityRef.current !== glyphIdentity) {
+      prevGlyphIdentityRef.current = glyphIdentity
+      setGlyphAnimGen((g) => g + 1)
+    }
+  }, [glyphIdentity])
+
+  const triggerMorphKey = [
+    activeAgentId ?? '',
+    activeProvider?.providerId ?? '',
+    triggerModelName,
+    triggerEffortLabel ?? '',
+    triggerFlags.map((f) => (f.on ? f.id : '')).join(','),
+    triggerBadges.map((b) => (b.active ? `${b.id}:${b.label}` : '')).join(','),
+    triggerIndicators.map((i) => (i.on ? i.id : '')).join(','),
+    activeRole?.ref ?? '',
+  ].join('|')
+
+  // ---------- Viewed card state (models, providers, effort, selects, toggles, non-ready cards) ----------
+
+  const { providers: shownProviders, config: shownProviderConfig } = useAgentProviderConfig(
+    hostId,
+    shownId,
+  )
+  const shownHarnessId = shownId ? harnessOf(shownId) : null
+  const providerCapable = Boolean(
+    !isBotMode && !isRolesView && shownHarnessId && supportsModelProviders(shownHarnessId),
+  )
+
+  const shownConfig: readonly ConfigOption[] = useMemo(() => {
+    if (isRolesView || !shownId) return []
+    if (isBotMode) return shownOptions?.config ?? []
+    if (viewingCurrent) return currentConfig
+    if (shownId === originalAgentId && originalConfig && originalConfig.length > 0) {
+      return overlayConfig(originalConfig, viewOverrides[shownId])
+    }
+    if (!shownOptions) return []
+    const mergedPicks = { ...(shownStoredPicks ?? {}), ...(viewOverrides[shownId] ?? {}) }
+    return startConfig(shownOptions, mergedPicks, { startMode: true })
+  }, [
+    isRolesView,
+    shownId,
+    isBotMode,
+    shownOptions,
+    viewingCurrent,
+    currentConfig,
+    originalAgentId,
+    originalConfig,
+    viewOverrides,
+    shownStoredPicks,
+  ])
+
+  const hasLiveCurrentConfig = Boolean(viewingCurrent && !isBotMode && config && config.length > 0)
+  const reading = Boolean(
+    !isRolesView &&
+    shownId &&
+    !signInRequired &&
+    shownNeed !== 'update' &&
+    shownNeed !== 'blocked' &&
+    shownNeed !== 'failed' &&
+    (shownNeed === 'installing' ||
+      (viewingCurrent && readingCurrent && !hasLiveCurrentConfig) ||
+      (!hasLiveCurrentConfig &&
+        !shownOptions &&
+        (syncingOptions || !cacheRead || !firstRead || firstRead.reading))),
+  )
+
+  const shownModelOpt = shownConfig.find(isModelOption)
+  const shownEffortOpt = isBotMode
+    ? botPickerLevelsOn(
+        shownOptions,
+        viewingCurrent ? botOwnModel : resolveSavedModel(shownOptions, null),
+      )
+    : shownConfig.find(isEffortOption)
+  const shownSelectOpts = isBotMode ? [] : shownConfig.filter(isModelConfigSelect)
+  const shownSwitchOpts = isBotMode ? [] : shownConfig.filter((o) => o.type === 'boolean')
+
+  const shownModelValue = isBotMode
+    ? viewingCurrent
+      ? botOwnModel
+      : undefined
+    : viewingCurrent
+      ? curModelVal
+      : shownModelOpt
+        ? String(shownModelOpt.value)
+        : undefined
+
+  const shownLists = useMemo(
+    () =>
+      modelLists(shownModelOpt?.choices ?? [], shownModelValue, {
+        pinned: shownOptions?.pinned,
+        ...(isBotMode ? { recent: shownOptions?.recent } : {}),
+      }),
+    [
+      shownModelOpt?.choices,
+      shownModelValue,
+      shownOptions?.pinned,
+      shownOptions?.recent,
+      isBotMode,
+    ],
+  )
+
+  const basePicker = useMemo<ReturnType<typeof pickerModels>>(
+    () =>
+      shownId ? pickerModels(shownLists, shownId, t) : { models: [], more: [], byValue: new Map() },
+    [shownLists, shownId, t],
+  )
+
+  const providerById = useMemo(
+    () => new Map(shownProviders.map((provider) => [provider.id, provider])),
+    [shownProviders],
+  )
+
+  const boundProviders = useMemo(() => {
+    if (!providerCapable || !shownHarnessId) return []
+    const items: Array<{
+      provider: ModelProvider
+      protocol: ProviderProtocol
+      mainModel: string
+    }> = []
+    for (const binding of shownProviderConfig.bindings) {
+      const provider = providerById.get(binding.providerId)
+      if (!provider) continue
+      const compat = checkHarnessProviderCompatibility(shownHarnessId, provider.endpoints)
+      if (!compat.compatible) continue
+      items.push({ provider, protocol: compat.protocol, mainModel: binding.mainModel })
+    }
+    return items
+  }, [providerCapable, shownHarnessId, shownProviderConfig.bindings, providerById])
+
+  const shownActiveProvider: SessionProviderView | null = viewingCurrent ? activeProvider : null
+  const shownBaseProvider: SessionProviderView | null = viewingCurrent
+    ? sessionProvider !== undefined
+      ? sessionProvider
+      : activeProvider
+    : shownId === originalAgentId
+      ? (sessionProvider ?? null)
+      : null
+
+  const useGroupedMenu =
+    providerCapable &&
+    (boundProviders.length > 0 || shownActiveProvider !== null || shownBaseProvider !== null)
+
+  const shownActiveProviderRecord = shownActiveProvider
+    ? providerById.get(shownActiveProvider.providerId)
+    : undefined
+  const shownBaseProviderRecord = shownBaseProvider
+    ? providerById.get(shownBaseProvider.providerId)
+    : undefined
+
+  const currentProviderTarget = useMemo<SessionProviderTarget>(
+    () =>
+      shownBaseProvider && shownHarnessId
+        ? {
+            kind: 'provider',
+            providerId: shownBaseProvider.providerId,
+            protocol: resolveProviderProtocol(
+              shownHarnessId,
+              shownBaseProvider,
+              shownBaseProviderRecord,
+            ),
+            model: shownBaseProvider.model,
+          }
+        : { kind: 'official' },
+    [shownBaseProvider, shownHarnessId, shownBaseProviderRecord],
+  )
+
+  const actualModelChoice = shownModelOpt
+    ? shownModelOpt.choices.find((choice) => choice.value === String(shownModelOpt.value))
+    : undefined
+  const currentReasoning = shownBaseProvider
+    ? modelHasReasoning(shownBaseProvider.model, shownBaseProviderRecord)
+    : modelHasReasoning(
+        actualModelChoice?.modelId ?? (shownModelOpt ? String(shownModelOpt.value) : undefined),
+      )
+  const officialAccountLabel =
+    shownStatus?.account && shownStatus.account.kind !== 'none' ? shownStatus.account.label : null
+
+  const groupedModels = useMemo<PickerModel[]>(() => {
+    if (!useGroupedMenu || !shownHarnessId) return basePicker.models
+    const rows: PickerModel[] = []
+    const handoffNote = (
+      <>
+        <Glyph icon={RefreshIcon} size={12} />
+        <span>{t('providers.handoffInlineNote')}</span>
+      </>
+    )
+    const turnsApply = viewingCurrent && hasTurns
+
+    if (basePicker.models.length > 0) {
+      const officialGroup = officialAccountLabel
+        ? t('providers.officialGroupWithPlan', { plan: officialAccountLabel })
+        : t('providers.officialGroup')
+      const officialMode = classifyProviderSwitch({
+        harnessId: shownHarnessId,
+        hasTurns: turnsApply,
+        current: currentProviderTarget,
+        next: { kind: 'official' },
+        currentHasReasoning: currentReasoning,
+      })
+      for (const m of basePicker.models) {
+        rows.push({
+          id: m.id,
+          name: m.name,
+          ...(m.short ? { short: m.short } : {}),
+          ...(m.description ? { description: m.description } : {}),
+          ...(m.icon ? { icon: m.icon } : {}),
+          group: officialGroup,
+          ...(officialMode.kind === 'handoff'
+            ? {
+                note: handoffNote,
+                caption: [officialGroup, t('providers.handoffCaption')].join(' · '),
+              }
+            : {}),
+        })
+      }
+    }
+
+    const seenProviderIds = new Set<string>()
+    for (const { provider, protocol, mainModel } of boundProviders) {
+      seenProviderIds.add(provider.id)
+      const groupName = provider.isLocal
+        ? t('providers.localGroupName', { name: provider.name })
+        : provider.name
+      const unreachable = isProviderUnreachable(provider)
+      const balance = unreachable
+        ? t('providers.notRunning')
+        : formatProviderBalance(provider.balance)
+      const enabled = provider.models.filter((m) => m.enabled)
+      const candidateModels = enabled.length > 0 ? [...enabled] : [...provider.models]
+      const ensureIds = [
+        mainModel,
+        shownActiveProvider?.providerId === provider.id ? shownActiveProvider.model : '',
+      ].filter(Boolean)
+      for (const id of ensureIds) {
+        if (!candidateModels.some((m) => m.id === id)) {
+          candidateModels.unshift({
+            id,
+            name: id,
+            contextWindow: null,
+            price: null,
+            enabled: true,
+            source: 'custom',
+          })
+        }
+      }
+
+      for (const entry of candidateModels) {
+        const switchMode = classifyProviderSwitch({
+          harnessId: shownHarnessId,
+          hasTurns: turnsApply,
+          current: currentProviderTarget,
+          next: {
+            kind: 'provider',
+            providerId: provider.id,
+            protocol,
+            model: entry.id,
+          },
+          currentHasReasoning: currentReasoning,
+        })
+        const ctx = entry.contextWindow ? formatContextTokens(entry.contextWindow) : null
+        const isRouterAuto = provider.isLocal && entry.id.toLowerCase() === 'auto'
+        const desc = isRouterAuto
+          ? t('providers.routerModelDesc', { name: provider.name })
+          : [entry.reasoning ? t('providers.reasoningTag') : null, ctx]
+              .filter(Boolean)
+              .join(' · ') || undefined
+        const caption = isRouterAuto
+          ? t('providers.routerModelCaption', { name: provider.name, model: entry.id })
+          : [
+              provider.name,
+              ctx,
+              switchMode.kind === 'handoff' ? t('providers.handoffCaption') : null,
+            ]
+              .filter(Boolean)
+              .join(' · ')
+        rows.push({
+          id: encodeProviderModelChoice(provider.id, entry.id),
+          name: entry.name || entry.id,
+          description: desc,
+          icon: (
+            <ProviderMark
+              name={provider.name}
+              icon={provider.icon}
+              presetId={provider.presetId}
+              local={provider.isLocal}
+              size={18}
+            />
+          ),
+          group: groupName,
+          ...(balance ? { groupMeta: balance } : {}),
+          ...(unreachable ? { groupMetaTone: 'warn' as const } : {}),
+          ...(switchMode.kind === 'handoff' ? { note: handoffNote } : {}),
+          caption,
+        })
+      }
+    }
+
+    if (shownActiveProvider && !seenProviderIds.has(shownActiveProvider.providerId)) {
+      const activeName = shownActiveProviderRecord?.name ?? shownActiveProvider.providerId
+      rows.push({
+        id: encodeProviderModelChoice(shownActiveProvider.providerId, shownActiveProvider.model),
+        name: shownActiveProvider.model,
+        icon: (
+          <ProviderMark
+            name={activeName}
+            icon={shownActiveProviderRecord?.icon}
+            presetId={shownActiveProviderRecord?.presetId}
+            local={shownActiveProviderRecord?.isLocal}
+            size={18}
+          />
+        ),
+        group: activeName,
+      })
+    }
+
+    return rows
+  }, [
+    useGroupedMenu,
+    shownHarnessId,
+    basePicker.models,
+    viewingCurrent,
+    hasTurns,
+    officialAccountLabel,
+    currentProviderTarget,
+    currentReasoning,
+    boundProviders,
+    shownActiveProvider,
+    shownActiveProviderRecord,
+    t,
+  ])
+
+  // Roles list (when viewing the top Roles slot in New session).
+  const startableAgents = useMemo(() => agents.filter(canStart), [agents])
+  const roleRows = useMemo<PickerModel[]>(() => {
+    if (!isRolesView || !roles) return []
+    return roles.map((role) => {
+      const { agent, model, effort } = role.suggests
+      const found = suggestedAgent(startableAgents, agent)
+      const suggests = [found ? nameOf(found) : agent, model, effort].filter(Boolean)
+      const subtitle =
+        suggests.length > 0 ? suggests.join(' · ') : tSession('newSession.role.anyAgent')
+      return {
+        id: `${ROLE_MODEL_PREFIX}${role.ref}`,
+        name: role.title,
+        description: subtitle,
+        icon: <Glyph icon={UserStar01Icon} size={16} />,
+        caption: role.description || subtitle,
+      }
+    })
+  }, [isRolesView, roles, startableAgents, nameOf, tSession])
+
+  // Effort, selects, switches, actions for the viewed card.
+  const shownEffortValue = (() => {
+    if (isRolesView || !shownId) return undefined
+    if (isBotMode) {
+      return viewingCurrent
+        ? (botChoice.effort ?? (shownEffortOpt?.value as string | undefined))
+        : (viewBotEffort[shownId] ?? (shownEffortOpt?.value as string | undefined))
+    }
+    if (viewingCurrent) return curEffortVal
+    return shownEffortOpt ? String(shownEffortOpt.value) : undefined
+  })()
+  const shownDial = shownEffortOpt ? dialStops(shownEffortOpt, shownEffortValue) : null
+  const shownEfforts =
+    !isRolesView && !reading && shownDial
+      ? shownDial.stops.map((s) => ({
+          id: s.value,
+          label: s.name,
+          ...(s.isDefault ? { trigger: false as const } : {}),
+        }))
+      : []
+
+  const effortUnsupported = Boolean(
+    !isRolesView &&
+    !reading &&
+    shownId &&
+    shownModelOpt &&
+    shownModelOpt.choices.length > 0 &&
+    !shownEffortOpt &&
+    (harnessOf(shownId) === 'claude-code' || Object.keys(shownOptions?.levels ?? {}).length > 0),
+  )
+
+  const handleEffortChange = (next: string) => {
+    if (!shownId) return
+    if (isBotMode) {
+      const stop = shownDial?.stops.find((s) => s.value === next)
+      const effort = !stop || stop.isDefault ? null : next
+      if (viewingCurrent) onBotChange?.({ ...botChoice, effort })
+      else setViewBotEffort((all) => ({ ...all, [shownId]: effort }))
+      return
+    }
+    if (!shownEffortOpt) return
+    if (viewingCurrent) {
+      pickCurEffort(next)
+    } else {
+      setViewOverrides((all) => ({
+        ...all,
+        [shownId]: { ...(all[shownId] ?? {}), [shownEffortOpt.id]: next },
+      }))
+    }
+  }
+
+  const switchLine = useSwitchLine(shownStatus?.harnessName ?? (shownId ? nameOf(shownId) : ''))
+  const shownSelects: PickerSelect[] = isRolesView
+    ? []
+    : shownSelectOpts.map((o) => {
+        const speed = isSpeedSelect(o)
+        const contextWindow = isContextWindowSelect(o)
+        const value = viewingCurrent ? curSelectPicks.valueOf(o) : String(o.value)
+        const disabled = viewingCurrent ? lockedNow(o, running) : false
+        return {
+          id: o.id,
+          label: o.name,
+          hint: o.description ?? o.name,
+          value,
+          disabled,
+          choices: o.choices.map((c, index) => {
+            const activeSpeed = speed && !isStandardSpeedChoice(c.value)
+            const intense = activeSpeed && (isUltrafastChoice(c.value) || isUltrafastChoice(c.name))
+            const expandedContext = contextWindow && index > 0
+            return {
+              id: c.value,
+              label: c.name,
+              hint: c.description ?? o.description ?? c.name,
+              ...(activeSpeed
+                ? {
+                    trigger: true,
+                    icon: <Glyph icon={FlashIcon} size={11} />,
+                    tone: intense ? ('intense' as const) : ('accent' as const),
+                  }
+                : expandedContext
+                  ? { trigger: true, tone: 'accent' as const }
+                  : {}),
+            }
+          }),
+          onChange: (nextVal) => {
+            if (!shownId) return
+            if (viewingCurrent) curSelectPicks.pick(o, nextVal)
+            else {
+              setViewOverrides((all) => ({
+                ...all,
+                [shownId]: { ...(all[shownId] ?? {}), [o.id]: nextVal },
+              }))
+            }
+          },
+        }
+      })
+
+  const shownToggles: PickerToggle[] = isRolesView
+    ? []
+    : shownSwitchOpts.map((o) => {
+        const ultra = isUltracode(o)
+        const on = viewingCurrent ? curSwitchPicks.valueOf(o) : Boolean(o.value)
+        const disabled = viewingCurrent ? lockedNow(o, running) : false
+        return {
+          id: o.id,
+          label: o.name,
+          icon: (
+            <Glyph icon={isFast(o) ? FlashIcon : ultra ? WorkflowSquare01Icon : Settings02Icon} />
+          ),
+          hint: switchLine(o, viewingCurrent && running) ?? o.name,
+          on,
+          disabled,
+          flag: isFast(o),
+          indicator: !isFast(o) && !!o.indicator,
+          ...(ultra
+            ? {
+                onLabel: (
+                  <ShimmerText className="kettu-ultra-text" duration={2.4}>
+                    {o.name}
+                  </ShimmerText>
+                ),
+                effect: (
+                  <GradientFloor className="kettu-ultra-floor" colors={ULTRA_STOPS} speed={4} />
+                ),
+              }
+            : {}),
+        }
+      })
+
+  const shownActions: PickerAction[] =
+    !isRolesView && useGroupedMenu && shownId
+      ? [
+          {
+            id: 'manage-model-providers',
+            label: t('providers.menuAction'),
+            icon: <Glyph icon={ServerStack01Icon} />,
+            onSelect: () => {
+              openHostSettingsItem(hostId, 'agents', shownId)
+            },
+          },
+        ]
+      : []
+
+  // Non-ready or 0-model state card body.
+  const hasCardSettings = Boolean(
+    shownEfforts.length > 0 ||
+    effortUnsupported ||
+    shownSelects.length > 0 ||
+    shownToggles.length > 0 ||
+    shownActions.length > 0,
+  )
+
+  const handleUseWithoutModels = () => {
+    if (!shownId) return
+    const pendingOpts = viewOverrides[shownId] ?? {}
+    if (isBotMode) {
+      onBotChange?.({ agentId: shownId, model: null, effort: viewBotEffort[shownId] ?? null })
+    } else {
+      onPickModel?.({
+        agentId: shownId,
+        modelValue: null,
+        modelOptionId: null,
+        pendingOptions: pendingOpts,
+      })
+    }
+    changeOpen(false)
+  }
+
+  const cardBody: ReactNode = (() => {
+    if (isRolesView || !shownStatus || !shownId) return undefined
+    const row = agentPickerRow(shownStatus)
+    if (shownNeed === 'sign-in') {
+      const modelProviders = usesModelProviders(shownStatus)
+      const title = modelProviders
+        ? t('agentPicker.noProviderTitle', { agent: shownStatus.name })
+        : t('agentPicker.signedOutTitle', { agent: shownStatus.name })
+      const desc =
+        hostId !== null
+          ? t('agentPicker.signedOutRemoteDesc')
+          : modelProviders
+            ? t('agentPicker.noProviderDesc')
+            : row.tier
+              ? t('agentPicker.signedOutTierDesc', { tier: row.tier })
+              : t('agentPicker.signedOutDesc')
+      return (
+        <div className="kettu-agent-picker__state">
+          <AgentMark agent={shownStatus.id} size={28} hostId={hostId} />
+          <div className="kettu-agent-picker__state-title">{title}</div>
+          <div className="kettu-agent-picker__state-desc">{desc}</div>
+          {hostId === null && (
+            <button
+              type="button"
+              className="kettu-agent-picker__state-btn"
+              onClick={() => {
+                changeOpen(false)
+                openAgentSettings(shownStatus.id)
+              }}
+            >
+              <Glyph icon={Login03Icon} size={14} />
+              <span>
+                {modelProviders
+                  ? tSession('newSession.picker.tag.addProvider')
+                  : tSession('newSession.picker.tag.signIn')}
+              </span>
+            </button>
+          )}
+        </div>
+      )
+    }
+    if (shownNeed === 'update') {
+      const updating = shownStatus.task?.kind === 'update' && shownStatus.task.state === 'running'
+      const desc =
+        shownTag?.title ??
+        tSession('newSession.picker.needsUpdate', { problem: tAgents('problem.tooOld') })
+      return (
+        <div className="kettu-agent-picker__state">
+          <AgentMark agent={shownStatus.id} size={28} hostId={hostId} />
+          <div className="kettu-agent-picker__state-title">
+            {updating
+              ? tSession('newSession.picker.tag.updating')
+              : t('agentPicker.updateTitle', { agent: shownStatus.name })}
+          </div>
+          <div className="kettu-agent-picker__state-desc">{desc}</div>
+          {!updating && hostId === null && (
+            <button
+              type="button"
+              className="kettu-agent-picker__state-btn"
+              onClick={() => {
+                changeOpen(false)
+                if (shownStatus.cli?.update) void confirmCliUpdate(shownStatus)
+                else openHarnessPage(shownStatus, hostId)
+              }}
+            >
+              <span>{tSession('newSession.picker.tag.update')}</span>
+            </button>
+          )}
+        </div>
+      )
+    }
+    if (shownNeed === 'blocked') {
+      const problem = harnessProblem(shownStatus)
+      return (
+        <div className="kettu-agent-picker__state">
+          <AgentMark agent={shownStatus.id} size={28} hostId={hostId} />
+          <div className="kettu-agent-picker__state-title">
+            {t('agentPicker.blockedTitle', { agent: shownStatus.name })}
+          </div>
+          <div className="kettu-agent-picker__state-desc">
+            {problem?.text ?? shownTag?.title ?? ''}
+          </div>
+          {hostId === null && (
+            <button
+              type="button"
+              className="kettu-agent-picker__state-btn"
+              onClick={() => {
+                changeOpen(false)
+                openHarnessPage(shownStatus, hostId)
+              }}
+            >
+              <span>{tSession('newSession.picker.tag.fix')}</span>
+            </button>
+          )}
+        </div>
+      )
+    }
+    if (shownNeed === 'failed') {
+      return (
+        <div className="kettu-agent-picker__state">
+          <AgentMark agent={shownStatus.id} size={28} hostId={hostId} />
+          <div className="kettu-agent-picker__state-title">
+            {t('agentPicker.failedTitle', { agent: shownStatus.name })}
+          </div>
+          <div className="kettu-agent-picker__state-desc">
+            {shownStatus.detail ?? tSession('newSession.picker.failed')}
+          </div>
+          {hostId === null && (
+            <button
+              type="button"
+              className="kettu-agent-picker__state-btn"
+              onClick={() => {
+                changeOpen(false)
+                openAgentSettings(shownStatus.id)
+              }}
+            >
+              <span>{t('agentPicker.openSettings')}</span>
+            </button>
+          )}
+        </div>
+      )
+    }
+    if (
+      !reading &&
+      !useGroupedMenu &&
+      basePicker.models.length === 0 &&
+      !hasCardSettings &&
+      (!viewingCurrent || Boolean(firstRead?.error && !shownOptions))
+    ) {
+      const readError = firstRead?.error && !shownOptions
+      return (
+        <div className="kettu-agent-picker__state">
+          <AgentMark agent={shownStatus.id} size={28} hostId={hostId} />
+          <div className="kettu-agent-picker__state-title">
+            {readError
+              ? t('agentPicker.readFailed', { agent: shownStatus.name })
+              : t('controls.noModels')}
+          </div>
+          <div className="kettu-agent-picker__state-actions">
+            {readError && (
+              <button
+                type="button"
+                className="kettu-agent-picker__state-btn kettu-agent-picker__state-btn--quiet"
+                onClick={() => setRetryNonce((n) => n + 1)}
+              >
+                <span>{t('agentPicker.retry')}</span>
+              </button>
+            )}
+            {canStart(shownStatus) && !viewingCurrent && (
+              <button
+                type="button"
+                className="kettu-agent-picker__state-btn"
+                onClick={handleUseWithoutModels}
+              >
+                <span>{t('agentPicker.useAgent', { agent: shownStatus.name })}</span>
+              </button>
+            )}
+          </div>
+        </div>
+      )
+    }
+    return undefined
+  })()
+
+  // Model / Role selection handler.
+  const handlePick = (pickedId: string) => {
+    if (isRolesView) {
+      const ref = pickedId.slice(ROLE_MODEL_PREFIX.length)
+      const picked = roles?.find((r) => r.ref === ref)
+      if (picked && onChooseRole) {
+        onChooseRole(picked, suggestedAgent(startableAgents, picked.suggests.agent))
+      }
+      return
+    }
+    if (!shownId) return
+    if (isBotMode) {
+      const wanted = viewingCurrent ? botChoice.effort : (viewBotEffort[shownId] ?? null)
+      onBotChange?.(
+        resolvePickedModelChoice(shownId, pickedId, basePicker.byValue, shownOptions, wanted),
+      )
+      return
+    }
+    const pendingOpts = viewingCurrent ? {} : (viewOverrides[shownId] ?? {})
+    const decoded = decodeProviderModelChoice(pickedId)
+    if (decoded && shownHarnessId) {
+      const bound = boundProviders.find((item) => item.provider.id === decoded.providerId)
+      const provider = bound?.provider ?? providerById.get(decoded.providerId)
+      if (!provider) return
+      const protocol =
+        bound?.protocol ??
+        (() => {
+          const compat = checkHarnessProviderCompatibility(shownHarnessId, provider.endpoints)
+          return compat.compatible
+            ? compat.protocol
+            : (shownActiveProvider?.protocol ?? 'anthropic')
+        })()
+      const mode = classifyProviderSwitch({
+        harnessId: shownHarnessId,
+        hasTurns: viewingCurrent && hasTurns,
+        current: currentProviderTarget,
+        next: {
+          kind: 'provider',
+          providerId: provider.id,
+          protocol,
+          model: decoded.modelId,
+        },
+        currentHasReasoning: currentReasoning,
+      })
+      const modelEntry = provider.models.find((m) => m.id === decoded.modelId)
+      onPickProvider?.(
+        shownId,
+        {
+          provider,
+          protocol,
+          modelId: decoded.modelId,
+          modelName: modelEntry?.name || decoded.modelId,
+          mode,
+        },
+        pendingOpts,
+      )
+      return
+    }
+    if (
+      viewingCurrent &&
+      (shownActiveProvider || shownBaseProvider) &&
+      onPickProvider &&
+      shownHarnessId
+    ) {
+      const mode = classifyProviderSwitch({
+        harnessId: shownHarnessId,
+        hasTurns,
+        current: currentProviderTarget,
+        next: { kind: 'official' },
+        currentHasReasoning: currentReasoning,
+      })
+      const read = basePicker.byValue.get(pickedId)
+      onPickProvider(
+        shownId,
+        {
+          provider: null,
+          protocol: null,
+          modelId: pickedId,
+          modelName: read?.name ?? pickedId,
+          mode,
+        },
+        {},
+      )
+      return
+    }
+    if (viewingCurrent) {
+      pickCurModel(pickedId)
+      return
+    }
+    onPickModel?.({
+      agentId: shownId,
+      modelValue: pickedId,
+      modelOptionId: shownModelOpt?.id ?? null,
+      pendingOptions: pendingOpts,
+    })
+  }
+
+  const shownAnyRated =
+    !isRolesView &&
+    !cardBody &&
+    !reading &&
+    !useGroupedMenu &&
+    basePicker.models
+      .concat(!shownLists.hasFavorites ? basePicker.more : [])
+      .some((m) => m.speed !== undefined || m.quality !== undefined || m.cost !== undefined)
+
+  const idleCaption: string | undefined = (() => {
+    if (isRolesView) return t('agentPicker.rolesCaption')
+    if (!shownStatus || !shownId) return undefined
+    if (shownNeed === 'sign-in') {
+      return usesModelProviders(shownStatus)
+        ? t('agentPicker.addProviderCaption', { agent: shownStatus.name })
+        : t('agentPicker.signInCaption', { agent: shownStatus.name })
+    }
+    if (viewingCurrent) return undefined
+    if (surface === 'bot') {
+      return t('agentPicker.switchBot', { name: owner ?? '', agent: shownStatus.name })
+    }
+    if (surface === 'session') {
+      if (pendingSwitch && originalAgentId && shownId === originalAgentId) {
+        return t('agentPicker.stayOnSession', { agent: shownStatus.name })
+      }
+      return t('agentPicker.switchSession', { agent: shownStatus.name })
+    }
+    return t('agentPicker.switchNewSession', { agent: shownStatus.name })
+  })()
+
+  const selectedListValue = (() => {
+    if (isRolesView) return activeRoleRef ? `${ROLE_MODEL_PREFIX}${activeRoleRef}` : ''
+    if (!viewingCurrent) return ''
+    if (useGroupedMenu && shownActiveProvider) {
+      return encodeProviderModelChoice(shownActiveProvider.providerId, shownActiveProvider.model)
+    }
+    return shownLists.chosen?.value ?? ''
+  })()
+
+  const shownSource = shownStatus?.version
+    ? `${shownStatus.harnessName} ${shownStatus.version}`
+    : null
+  const busyText = reading
+    ? shownNeed === 'installing'
+      ? tSession('newSession.picker.tag.installing')
+      : t('agentPicker.reading', { agent: shownId ? nameOf(shownId) : '' })
+    : undefined
+
+  const triggerAriaLabel = (() => {
+    if (outOfCredit) return t('controls.modelOutOfCredit')
+    if (!activeAgentId) return t('agentPicker.labelEmpty')
+    const agName = nameOf(activeAgentId)
+    if (triggerModelName === agName) return t('agentPicker.labelAgentOnly', { agent: agName })
+    return t('agentPicker.label', { agent: agName, model: triggerModelName })
+  })()
+
+  const focusRail = useCallback(() => {
+    railRef.current
+      ?.querySelector<HTMLElement>(`[data-slot-id="${CSS.escape(viewed)}"]`)
+      ?.focus({ preventScroll: true })
+  }, [viewed])
+
+  return (
+    <AgentMarkHost.Provider value={hostId}>
+      <div data-composer-own className={cn('contents', className)}>
+        <ModelPicker
+          className="kettu-model-picker kettu-agent-picker"
+          side={side}
+          align={align}
+          open={isOpen}
+          onOpenChange={changeOpen}
+          cardKey={viewed}
+          cardEnter={cardEnter}
+          cardBody={cardBody}
+          grouped={!isRolesView && useGroupedMenu}
+          fillList={!isRolesView && !useGroupedMenu && !shownLists.hasFavorites}
+          allowReselect={isRolesView}
+          triggerMorphKey={triggerMorphKey}
+          triggerPending={pendingSwitch}
+          focusListToken={focusListToken}
+          onFocusRail={focusRail}
+          triggerLead={outOfCredit ? <span aria-hidden className="kettu-model-warn" /> : undefined}
+          trigger={
+            activeAgentId ? (
+              <>
+                <span className="ui-mdpc__glyph kettu-agent-picker__glyph" aria-hidden="true">
+                  <span
+                    key={glyphAnimGen}
+                    className={glyphAnimGen > 0 ? 'kettu-agent-picker__glyph-in' : undefined}
+                  >
+                    {activeProvider ? (
+                      <AgentDotWrap color={activeDot} size={14}>
+                        <ProviderMark
+                          name={activeProviderRecord?.name ?? activeProvider.providerId}
+                          icon={activeProviderRecord?.icon}
+                          presetId={activeProviderRecord?.presetId}
+                          local={activeProviderRecord?.isLocal}
+                          size={14}
+                        />
+                      </AgentDotWrap>
+                    ) : (
+                      <AgentMark agent={activeAgentId} size={14} hostId={hostId} />
+                    )}
+                  </span>
+                </span>
+                <span className="ui-mdpc__name" title={triggerModelName}>
+                  <Swap id={`${activeAgentId}:${triggerModelName}`}>{triggerModelName}</Swap>
+                </span>
+                {triggerFlags.map((flag) => (
+                  <span
+                    key={flag.id}
+                    className="ui-mdpc__flag"
+                    data-on={flag.on ? '' : undefined}
+                    aria-hidden="true"
+                  >
+                    <span>{flag.icon}</span>
+                  </span>
+                ))}
+                {triggerBadges.map((badge) => (
+                  <span
+                    key={badge.id}
+                    className="ui-mdpc__unfold"
+                    data-on={badge.active ? '' : undefined}
+                    aria-hidden="true"
+                  >
+                    <span className="ui-mdpc__unfold-inner">
+                      <span className="ui-mdpc__badge" data-tone={badge.tone}>
+                        {badge.icon}
+                        <span>{badge.label}</span>
+                      </span>
+                    </span>
+                  </span>
+                ))}
+                {triggerEffortLabel && (
+                  <span className="ui-mdpc__detail">
+                    <Swap id={triggerEffortLabel}>{triggerEffortLabel}</Swap>
+                  </span>
+                )}
+                {triggerIndicators.map((ind) => (
+                  <span
+                    key={ind.id}
+                    className="ui-mdpc__unfold"
+                    data-on={ind.on ? '' : undefined}
+                    aria-hidden="true"
+                  >
+                    <span className="ui-mdpc__detail">· {ind.node}</span>
+                  </span>
+                ))}
+                {activeRole && (
+                  <span
+                    className="ui-mdpc__detail kettu-agent-picker__role-detail"
+                    title={activeRole.title}
+                  >
+                    <Glyph icon={UserStar01Icon} size={11} />
+                    <span>{activeRole.title}</span>
+                  </span>
+                )}
+              </>
+            ) : (
+              <span className="ui-mdpc__name">
+                <Swap id="choose-agent">{tSession('newSession.chooseAgentShort')}</Swap>
+              </span>
+            )
+          }
+          triggerLabel={triggerAriaLabel}
+          rail={
+            <UnifiedRail
+              railRef={railRef}
+              open={isOpen}
+              agents={agents}
+              viewed={viewed}
+              current={activeAgentId}
+              switchLocked={switchLocked}
+              lockedAgentId={effectiveLockedId}
+              hasRoles={hasRoles}
+              activeRoleTitle={activeRole?.title ?? null}
+              tags={tags}
+              hostId={hostId}
+              onView={handleViewSlot}
+              onFocusList={() => setFocusListToken((n) => n + 1)}
+              onManage={() => {
+                changeOpen(false)
+                openAgentSettings(null)
+              }}
+            />
+          }
+          head={
+            <UnifiedHead
+              isRoles={isRolesView}
+              status={shownStatus}
+              tag={shownTag}
+              showCols={shownAnyRated}
+            />
+          }
+          busy={busyText}
+          idleCaption={idleCaption}
+          models={isRolesView ? roleRows : reading || cardBody ? [] : groupedModels}
+          more={isRolesView || reading || cardBody || useGroupedMenu ? [] : basePicker.more}
+          moreFilter={(m, query) => {
+            const read = basePicker.byValue.get(m.id)
+            return read ? matchesModel(read, query) : m.name.toLowerCase().includes(query)
+          }}
+          moreNote={
+            !isRolesView && shownId ? (
+              <span className="kettu-model-picker__note">
+                {shownSource && (
+                  <span className="min-w-0 truncate">
+                    {t('controls.modelsFrom', { source: shownSource })}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  className="kettu-model-picker__customize"
+                  onClick={() => {
+                    changeOpen(false)
+                    openHostSettingsRow(hostId, 'agents', shownId, FAVORITE_MODELS_ROW)
+                  }}
+                >
+                  {t('controls.customizeModels')}
+                </button>
+              </span>
+            ) : undefined
+          }
+          value={selectedListValue}
+          onChange={handlePick}
+          efforts={shownEfforts}
+          effort={(viewingCurrent ? previewEffort : null) ?? shownDial?.shown ?? ''}
+          onEffortChange={handleEffortChange}
+          effortLabel={shownEffortOpt?.name || t('controls.effort')}
+          effortHint={
+            isBotMode ? undefined : t('controls.effortHint', { shortcut: formatShortcut('Alt+E') })
+          }
+          effortUnavailable={effortUnsupported ? t('controls.effortUnsupported') : undefined}
+          effortUnavailableHint={
+            effortUnsupported ? t('controls.effortUnsupportedHint') : undefined
+          }
+          effortSlot={
+            !isRolesView &&
+            !reading &&
+            !cardBody &&
+            shownEffortOpt &&
+            shownDial &&
+            effortControl === 'dial' ? (
+              <EffortDial
+                className="kettu-model-picker__dial"
+                label={shownEffortOpt.name || t('controls.effort')}
+                stops={shownDial.stops}
+                value={shownDial.shown}
+                onChange={handleEffortChange}
+                onPreview={viewingCurrent ? setPreviewEffort : undefined}
+              />
+            ) : undefined
+          }
+          selects={shownSelects}
+          toggles={shownToggles}
+          onToggle={(id, on) => {
+            if (!shownId) return
+            const option = shownSwitchOpts.find((o) => o.id === id)
+            if (!option) return
+            if (viewingCurrent) curSwitchPicks.pick(option, on)
+            else {
+              setViewOverrides((all) => ({
+                ...all,
+                [shownId]: { ...(all[shownId] ?? {}), [option.id]: on },
+              }))
+            }
+          }}
+          actions={shownActions}
+          labels={{
+            model: t('controls.model'),
+            settings: t('controls.modelSettings'),
+            speed: t('controls.speed'),
+            quality: t('controls.quality'),
+            cost: t('controls.cost'),
+            varies: t('controls.varies'),
+            moreModels: t('controls.moreModels'),
+            searchModels: t('controls.searchModels'),
+            noModels:
+              firstRead?.error && !shownOptions && shownId
+                ? t('agentPicker.readFailed', { agent: nameOf(shownId) })
+                : t('controls.noModels'),
+            noMatch: t('controls.noModelMatch'),
+            choose: t('controls.chooseModel'),
+          }}
+        />
+      </div>
+    </AgentMarkHost.Provider>
+  )
+}
+
+/** Single-line 30px identity head: dot + name + tier + tag on the left; account (or strength columns on hover) on the right. */
+function UnifiedHead({
+  isRoles,
+  status,
+  tag,
+  showCols,
+}: {
+  isRoles: boolean
+  status: AgentStatus | undefined
+  tag: AgentTag | null
+  showCols: boolean
+}) {
+  const { t } = useTranslation('composer')
+  const { t: tSession } = useTranslation('session')
+
+  if (isRoles) {
+    return (
+      <span className="kettu-agent-picker__head-id">
+        <span className="kettu-agent-picker__head-name">{tSession('newSession.role.group')}</span>
+      </span>
+    )
+  }
+  if (!status) return null
+
+  const row = agentPickerRow(status)
+  const need = agentNeed(status)
+  const isSignedOut = need === 'sign-in'
+  const subText = isSignedOut
+    ? usesModelProviders(status)
+      ? tSession('newSession.picker.tag.addProvider')
+      : tSession('newSession.picker.notSignedIn')
+    : row.tier
+  const whoText = isSignedOut ? null : row.account
+  const headTagText = tag && !isSignedOut ? (tag.compact ?? tag.text) : null
+
+  return (
+    <>
+      <span className="kettu-agent-picker__head-id">
+        {status.color && (
+          <span
+            aria-hidden
+            className="kettu-agent-picker__head-dot"
+            style={{ backgroundColor: `var(--agent-${status.color})` }}
+          />
+        )}
+        <span className="kettu-agent-picker__head-name">{status.name}</span>
+        {subText && <span className="kettu-agent-picker__head-sub">{subText}</span>}
+        {headTagText && tag && (
+          <span
+            className="kettu-agent-picker__tag"
+            data-tone={tag.tone}
+            title={tag.title ?? undefined}
+          >
+            {headTagText}
+          </span>
+        )}
+      </span>
+      <span className="kettu-agent-picker__head-end">
+        {whoText && (
+          <span className="kettu-agent-picker__head-who" title={row.tooltip ?? whoText}>
+            {whoText}
+          </span>
+        )}
+        {showCols && (
+          <span className="ui-mdpc__cols kettu-agent-picker__cols">
+            <span>{t('controls.speed')}</span>
+            <span>{t('controls.quality')}</span>
+            <span>{t('controls.cost')}</span>
+          </span>
+        )}
+      </span>
+    </>
+  )
+}
+
+interface RailTooltipData {
+  key: string
+  l1: string
+  harness?: string
+  l2?: string
+  l3?: string
+}
+
+/** Left rail of roles (optional) + agent marks, with gliding hover wash, viewed fill, in-use bar, and one gliding tooltip. */
+function UnifiedRail({
+  railRef,
+  open,
+  agents,
+  viewed,
+  current,
+  switchLocked,
+  lockedAgentId,
+  hasRoles,
+  activeRoleTitle,
+  tags,
+  hostId,
+  onView,
+  onFocusList,
+  onManage,
+}: {
+  railRef: React.RefObject<HTMLDivElement | null>
+  open: boolean
+  agents: readonly AgentStatus[]
+  viewed: RailSlot
+  current: AgentId | null
+  switchLocked: boolean
+  lockedAgentId: AgentId | null
+  hasRoles: boolean
+  activeRoleTitle: string | null
+  tags: ReadonlyMap<AgentId, AgentTag | null>
+  hostId: string | null
+  onView: (slot: RailSlot) => void
+  onFocusList: () => void
+  onManage: () => void
+}) {
+  const { t } = useTranslation('composer')
+  const { t: tSession } = useTranslation('session')
+
+  const listRef = useRef<HTMLDivElement>(null)
+  const selRef = useRef<HTMLSpanElement>(null)
+  const hoverRef = useRef<HTMLSpanElement>(null)
+  const barRef = useRef<HTMLSpanElement>(null)
+  const tipRef = useRef<HTMLSpanElement>(null)
+
+  const selShownRef = useRef(false)
+  const hoverShownRef = useRef(false)
+  const barShownRef = useRef(false)
+  const tipShownRef = useRef(false)
+  const tipTimerRef = useRef(0)
+
+  const [tipData, setTipData] = useState<RailTooltipData | null>(null)
+  const [tipVisible, setTipVisible] = useState(false)
+  const [tipGlide, setTipGlide] = useState(false)
+  const [prevOpen, setPrevOpen] = useState(open)
+  if (prevOpen !== open) {
+    setPrevOpen(open)
+    if (!open) setTipVisible(false)
+  }
+  const tipTargetElRef = useRef<HTMLElement | null>(null)
+
+  const hideHover = useCallback(() => {
+    const el = hoverRef.current
+    if (!el) return
+    el.style.opacity = '0'
+    hoverShownRef.current = false
+  }, [])
+
+  const showHover = useCallback((btn: HTMLElement) => {
+    const el = hoverRef.current
+    if (!el) return
+    el.setAttribute('data-glide', String(hoverShownRef.current && !prefersReducedMotion()))
+    el.style.transform = `translate(${btn.offsetLeft}px, ${btn.offsetTop}px)`
+    el.style.width = `${btn.offsetWidth}px`
+    el.style.height = `${btn.offsetHeight}px`
+    el.style.opacity = '1'
+    hoverShownRef.current = true
+  }, [])
+
+  const showTip = useCallback((btn: HTMLElement, data: RailTooltipData) => {
+    window.clearTimeout(tipTimerRef.current)
+    tipTargetElRef.current = btn
+    if (tipShownRef.current) {
+      setTipData(data)
+      setTipGlide(true)
+      setTipVisible(true)
+    } else {
+      tipTimerRef.current = window.setTimeout(() => {
+        tipShownRef.current = true
+        setTipData(data)
+        setTipGlide(false)
+        setTipVisible(true)
+      }, 350)
+    }
+  }, [])
+
+  const hideTip = useCallback(() => {
+    window.clearTimeout(tipTimerRef.current)
+    tipTimerRef.current = window.setTimeout(() => {
+      tipShownRef.current = false
+      setTipVisible(false)
+    }, 80)
+  }, [])
+
+  useEffect(() => () => window.clearTimeout(tipTimerRef.current), [])
+
+  // Reset transient hover/tooltip and glide-priming flags whenever the menu closes.
+  useEffect(() => {
+    if (open) return
+    window.clearTimeout(tipTimerRef.current)
+    selShownRef.current = false
+    hoverShownRef.current = false
+    barShownRef.current = false
+    tipShownRef.current = false
+    hideHover()
+  }, [open, hideHover])
+
+  // Position gliding viewed-tile fill.
+  useLayoutEffect(() => {
+    const el = selRef.current
+    const container = listRef.current
+    if (!el || !container || !open) return
+    const btn = container.querySelector<HTMLElement>(`[data-slot-id="${CSS.escape(viewed)}"]`)
+    if (!btn) {
+      el.style.opacity = '0'
+      selShownRef.current = false
+      return
+    }
+    el.setAttribute('data-glide', String(selShownRef.current && !prefersReducedMotion()))
+    el.style.transform = `translate(${btn.offsetLeft}px, ${btn.offsetTop}px)`
+    el.style.width = `${btn.offsetWidth}px`
+    el.style.height = `${btn.offsetHeight}px`
+    el.style.opacity = '1'
+    selShownRef.current = true
+  }, [open, viewed, hasRoles, agents.length])
+
+  // Position gliding in-use blue bar.
+  useLayoutEffect(() => {
+    const el = barRef.current
+    const container = listRef.current
+    if (!el || !container || !open) return
+    const btn = current
+      ? container.querySelector<HTMLElement>(`[data-slot-id="${CSS.escape(current)}"]`)
+      : null
+    if (!btn) {
+      el.style.opacity = '0'
+      barShownRef.current = false
+      return
+    }
+    el.setAttribute('data-glide', String(barShownRef.current && !prefersReducedMotion()))
+    el.style.transform = `translateY(${btn.offsetTop + (btn.offsetHeight - 14) / 2}px)`
+    el.style.opacity = '1'
+    barShownRef.current = true
+  }, [open, current, hasRoles, agents.length])
+
+  // Position the single gliding rail tooltip beside the hovered slot (flipping right if near left edge).
+  useLayoutEffect(() => {
+    const tip = tipRef.current
+    const rail = railRef.current
+    const btn = tipTargetElRef.current
+    if (!tip || !rail || !btn || !tipVisible || !open) return
+    const railBox = rail.getBoundingClientRect()
+    const btnBox = btn.getBoundingClientRect()
+    tip.setAttribute('data-side', railBox.left < 276 ? 'right' : 'left')
+    tip.setAttribute('data-glide', String(tipGlide && !prefersReducedMotion()))
+    const y = btnBox.top - railBox.top + btnBox.height / 2 - tip.offsetHeight / 2
+    tip.style.transform = `translateY(${y}px)`
+  }, [tipData, tipVisible, tipGlide, open, railRef])
+
+  const enabledSlots = useMemo<RailSlot[]>(() => {
+    const list: RailSlot[] = []
+    if (hasRoles) list.push(ROLES_SLOT)
+    for (const a of agents) {
+      if (switchLocked && a.id !== lockedAgentId) continue
+      list.push(a.id)
+    }
+    return list
+  }, [hasRoles, agents, switchLocked, lockedAgentId])
+
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === 'ArrowRight' || event.key === 'Enter') {
+      event.preventDefault()
+      onFocusList()
+      return
+    }
+    const step = event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0
+    if (!step || enabledSlots.length === 0) return
+    event.preventDefault()
+    const at = enabledSlots.indexOf(viewed)
+    const start = at < 0 ? 0 : at
+    const next = enabledSlots[(start + step + enabledSlots.length) % enabledSlots.length]
+    if (!next) return
+    onView(next)
+    listRef.current
+      ?.querySelector<HTMLElement>(`[data-slot-id="${CSS.escape(next)}"]`)
+      ?.focus({ preventScroll: true })
+  }
+
+  const tooltipForAgent = (status: AgentStatus, disabled: boolean): RailTooltipData => {
+    if (disabled) {
+      return {
+        key: `disabled:${status.id}`,
+        l1: status.name,
+        ...(status.name !== status.harnessName ? { harness: status.harnessName } : {}),
+        l2: t('agentPicker.switchAfterTurn'),
+      }
+    }
+    const row = agentPickerRow(status)
+    const need = agentNeed(status)
+    const tag = tags.get(status.id) ?? null
+    const signedOut = need === 'sign-in'
+    const l2 = signedOut
+      ? usesModelProviders(status)
+        ? tSession('newSession.picker.noProvider')
+        : tSession('newSession.picker.notSignedIn')
+      : [row.tier, row.account].filter(Boolean).join(' · ') || undefined
+    const l3 = !signedOut && tag ? (tag.title ?? tag.text) : undefined
+    return {
+      key: `agent:${status.id}`,
+      l1: status.name,
+      ...(status.name !== status.harnessName ? { harness: status.harnessName } : {}),
+      ...(l2 ? { l2 } : {}),
+      ...(l3 ? { l3 } : {}),
+    }
+  }
+
+  return (
+    <div
+      ref={railRef}
+      className="kettu-agent-picker__rail"
+      onPointerLeave={() => {
+        hideHover()
+        hideTip()
+      }}
+    >
+      <span
+        ref={tipRef}
+        className="kettu-agent-picker__rtip"
+        role="tooltip"
+        aria-hidden={!tipVisible}
+        data-shown={tipVisible ? '' : undefined}
+        data-side="left"
+      >
+        {tipData && (
+          <>
+            <span className="kettu-agent-picker__tip-l1">
+              {tipData.l1}
+              {tipData.harness && (
+                <span className="kettu-agent-picker__tip-harness">{tipData.harness}</span>
+              )}
+            </span>
+            {tipData.l2 && <span className="kettu-agent-picker__tip-l2">{tipData.l2}</span>}
+            {tipData.l3 && <span className="kettu-agent-picker__tip-l3">{tipData.l3}</span>}
+          </>
+        )}
+      </span>
+      <div
+        ref={listRef}
+        role="tablist"
+        aria-orientation="vertical"
+        aria-label={t('agentPicker.agents')}
+        className="kettu-agent-picker__agents"
+        onKeyDown={onKeyDown}
+        onPointerLeave={hideHover}
+      >
+        <span ref={hoverRef} className="kettu-agent-picker__rail-hover" aria-hidden="true" />
+        <span ref={selRef} className="kettu-agent-picker__rail-sel" aria-hidden="true" />
+        <span ref={barRef} className="kettu-agent-picker__rail-bar" aria-hidden="true" />
+        {hasRoles && (
+          <>
+            <button
+              type="button"
+              role="tab"
+              data-slot-id={ROLES_SLOT}
+              aria-selected={viewed === ROLES_SLOT}
+              tabIndex={viewed === ROLES_SLOT ? 0 : -1}
+              aria-label={tSession('newSession.role.group')}
+              className="kettu-agent-picker__agent"
+              onPointerEnter={(e) => {
+                if (e.pointerType !== 'mouse') return
+                if (viewed !== ROLES_SLOT) showHover(e.currentTarget)
+                else hideHover()
+                showTip(e.currentTarget, {
+                  key: ROLES_SLOT,
+                  l1: tSession('newSession.role.group'),
+                  ...(activeRoleTitle
+                    ? { l2: t('agentPicker.roleActiveTooltip', { role: activeRoleTitle }) }
+                    : {}),
+                })
+              }}
+              onClick={() => {
+                hideHover()
+                onView(ROLES_SLOT)
+              }}
+            >
+              <Glyph icon={UserStar01Icon} size={18} />
+              {activeRoleTitle && (
+                <span
+                  aria-hidden
+                  className="kettu-agent-picker__alert kettu-agent-picker__alert--role"
+                />
+              )}
+            </button>
+            <span className="kettu-agent-picker__rail-sep" aria-hidden="true" />
+          </>
+        )}
+        {agents.map((status) => {
+          const tag = tags.get(status.id)
+          const disabled = switchLocked && status.id !== lockedAgentId
+          return (
+            <button
+              key={status.id}
+              type="button"
+              role="tab"
+              data-slot-id={status.id}
+              data-agent={status.id}
+              aria-selected={status.id === viewed}
+              aria-disabled={disabled ? 'true' : undefined}
+              tabIndex={status.id === viewed ? 0 : -1}
+              aria-label={status.name}
+              data-current={status.id === current ? '' : undefined}
+              className="kettu-agent-picker__agent"
+              onPointerEnter={(e) => {
+                if (e.pointerType !== 'mouse') return
+                if (!disabled && status.id !== viewed) showHover(e.currentTarget)
+                else hideHover()
+                showTip(e.currentTarget, tooltipForAgent(status, disabled))
+              }}
+              onClick={() => {
+                if (disabled) return
+                hideHover()
+                onView(status.id)
+              }}
+            >
+              <AgentMark agent={status.id} size={18} hostId={hostId} />
+              {tag && tag.tone !== 'muted' && (
+                <span aria-hidden className="kettu-agent-picker__alert" data-tone={tag.tone} />
+              )}
+            </button>
+          )
+        })}
+      </div>
+      {/* Settings manage this computer's agents, not a remote host's. */}
+      {hostId === null && (
+        <button
+          type="button"
+          aria-label={t('agentPicker.manage')}
+          className="kettu-agent-picker__agent kettu-agent-picker__manage"
+          onPointerEnter={(e) => {
+            if (e.pointerType !== 'mouse') return
+            hideHover()
+            showTip(e.currentTarget, { key: '__manage__', l1: t('agentPicker.manage') })
+          }}
+          onClick={onManage}
+        >
+          <SettingsGlyph />
+        </button>
+      )}
+    </div>
+  )
+}

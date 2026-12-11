@@ -219,6 +219,24 @@ export type ModelPickerProps = {
   idleCaption?: string;
   /** Kettu: 是否在主模型列表内联渲染服务商分组标题 */
   grouped?: boolean;
+  /** Kettu: promote leading More models into the main list while the open menu keeps its height */
+  fillList?: boolean;
+  /** Kettu: identity of the currently shown card (e.g. viewed agent or roles) */
+  cardKey?: string;
+  /** Kettu: directional entrance when switching cards via the rail */
+  cardEnter?: "up" | "down" | null;
+  /** Kettu: custom card body under the head (e.g. signed-out or blocked agent state) */
+  cardBody?: ReactNode;
+  /** Kettu: morph trigger width when this key changes after a pick */
+  triggerMorphKey?: string;
+  /** Kettu: tint trigger label while an agent switch is pending */
+  triggerPending?: boolean;
+  /** Kettu: invoke onChange even when clicking the already-selected row */
+  allowReselect?: boolean;
+  /** Kettu: increment to move keyboard focus into the model list */
+  focusListToken?: number;
+  /** Kettu: move keyboard focus back to the rail on ArrowLeft from the list */
+  onFocusRail?: () => void;
   labels?: Partial<PickerLabels>;
 };
 
@@ -240,7 +258,8 @@ const STRENGTHS = [
 const ease = (t: number) => 1 - Math.pow(1 - t, 4);
 const reduced = () =>
   typeof window !== "undefined" &&
-  window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  (document.documentElement.dataset.reduceMotion === "always" ||
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches);
 const clamp = (n: number) => (Number.isFinite(n) ? Math.max(0, Math.min(5, Math.round(n))) : 0);
 const pad = (n: number) => String(n).padStart(2, "0");
 /** 2.1s under a minute, then 2m 05s and 1h 04m – a long think never reads 125.0s */
@@ -465,28 +484,51 @@ function PickerSelectRow({
   select,
   uid,
   isOpen,
+  cardKey,
   onHint,
 }: {
   select: PickerSelect;
   uid: string;
   isOpen: boolean;
+  cardKey?: string;
   onHint: (hint: string | null) => void;
 }) {
   const segRef = useRef<HTMLDivElement>(null);
+  const thumbRef = useRef<HTMLSpanElement>(null);
   const [thumb, setThumb] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
   const choiceIds = select.choices.map((c) => c.id).join(" ");
+  const prevContext = useRef<string>("");
   useLayoutEffect(() => {
     const seg = segRef.current;
     if (!seg) return;
-    const measure = () => {
+    const context = `${isOpen ? "1" : "0"}:${cardKey ?? ""}:${choiceIds}`;
+    const instant = prevContext.current !== context;
+    prevContext.current = context;
+    let raf = 0;
+    const measure = (snap: boolean) => {
       const btn = seg.querySelector<HTMLElement>(`[data-choice="${CSS.escape(select.value)}"]`);
-      setThumb(btn ? { x: btn.offsetLeft, y: btn.offsetTop, w: btn.offsetWidth, h: btn.offsetHeight } : null);
+      const next = btn ? { x: btn.offsetLeft, y: btn.offsetTop, w: btn.offsetWidth, h: btn.offsetHeight } : null;
+      const thumbEl = thumbRef.current;
+      if (snap && thumbEl && next) {
+        thumbEl.style.transition = "none";
+        seg.style.setProperty("--x", `${next.x}px`);
+        seg.style.setProperty("--y", `${next.y}px`);
+        seg.style.setProperty("--w", `${next.w}px`);
+        seg.style.setProperty("--h", `${next.h}px`);
+        void thumbEl.offsetWidth;
+        cancelAnimationFrame(raf);
+        raf = requestAnimationFrame(() => thumbEl.style.removeProperty("transition"));
+      }
+      setThumb(next);
     };
-    measure();
-    const observer = new ResizeObserver(measure);
+    measure(instant);
+    const observer = new ResizeObserver(() => measure(true));
     observer.observe(seg);
-    return () => observer.disconnect();
-  }, [select.value, isOpen, choiceIds]);
+    return () => {
+      cancelAnimationFrame(raf);
+      observer.disconnect();
+    };
+  }, [select.value, isOpen, choiceIds, cardKey]);
   const onKeyDown = (e: KeyboardEvent) => {
     if (select.disabled || select.choices.length === 0) return;
     const i = select.choices.findIndex((c) => c.id === select.value);
@@ -544,7 +586,7 @@ function PickerSelectRow({
         }
         onKeyDown={onKeyDown}
       >
-        <span className="ui-mdpc__thumb" aria-hidden="true" />
+        <span ref={thumbRef} className="ui-mdpc__thumb" aria-hidden="true" />
         {select.choices.map((c) => (
           <button
             key={c.id}
@@ -621,6 +663,15 @@ export function ModelPicker({
   busy,
   idleCaption,
   grouped = false,
+  fillList = false,
+  cardKey,
+  cardEnter,
+  cardBody,
+  triggerMorphKey,
+  triggerPending = false,
+  allowReselect = false,
+  focusListToken,
+  onFocusRail,
   labels: ownLabels,
   more = [],
   moreFilter,
@@ -631,18 +682,24 @@ export function ModelPicker({
   const [flyOpen, setFlyOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [flyActive, setFlyActive] = useState(0);
+  const [flyPointing, setFlyPointing] = useState(false);
   const q = query.trim().toLowerCase();
-  const shownMore = more.filter((m) => (moreFilter ? moreFilter(m, q) : m.name.toLowerCase().includes(q)));
   // Kettu: an agent's own levels, or none for an agent without them
   const levels: { id: string; label: string; trigger?: false }[] = efforts ?? EFFORTS;
   const ownEffort = efforts !== undefined && efforts.length > 0;
   // The levels' ids, so the thumb is measured again when they change but not on every render
   const levelIds = levels.map((x) => x.id).join(" ");
-  const anyRated = models.some((m) => m.speed !== undefined || m.quality !== undefined || m.cost !== undefined);
   const uid = useId();
   const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const cardRef = useRef<HTMLDivElement>(null);
+  const springRef = useRef<HTMLDivElement>(null);
+  const listFillRef = useRef<HTMLSpanElement>(null);
+  const listFillShownRef = useRef(false);
+  const flyListRef = useRef<HTMLDivElement>(null);
+  const flyFillRef = useRef<HTMLSpanElement>(null);
+  const flyFillShownRef = useRef(false);
 
   // Every value works on its own; pass the value and its callback to keep the truth outside
   const [innerValue, setInnerValue] = useState(defaultValue ?? models[0]?.id);
@@ -650,6 +707,7 @@ export function ModelPicker({
   const [innerSearch, setInnerSearch] = useState(defaultWebSearch);
   const [innerEffort, setInnerEffort] = useState<ModelEffort>(defaultEffort);
   const [innerOpen, setInnerOpen] = useState(defaultOpen);
+  const [openGen, setOpenGen] = useState(0);
   const chosenId = value ?? innerValue;
   const isThinking = thinking ?? innerThinking;
   const isSearching = webSearch ?? innerSearch;
@@ -657,10 +715,28 @@ export function ModelPicker({
   const isOpen = open ?? innerOpen;
   useComposerMenuOpen(isOpen);
 
+  // Kettu: fill-the-list-first promotes leading More models into the main list while the open menu keeps its height
+  const modelIds = models.map((m) => m.id).join("\n");
+  const moreIds = more.map((m) => m.id).join("\n");
+  const fillSig = `${openGen}:${cardKey ?? ""}:${fillList ? 1 : 0}:${busy ? 1 : 0}:${cardBody ? 1 : 0}:${modelIds}:${moreIds}`;
+  const [fillState, setFillState] = useState<{ sig: string; count: number; done: boolean }>({
+    sig: "",
+    count: 0,
+    done: false,
+  });
+  const promoted =
+    fillList && isOpen && !busy && !cardBody && fillState.sig === fillSig
+      ? Math.min(fillState.count, more.length)
+      : 0;
+  const visibleModels = promoted > 0 ? models.concat(more.slice(0, promoted)) : models;
+  const remainingMore = promoted > 0 ? more.slice(promoted) : more;
+  const shownMore = remainingMore.filter((m) => (moreFilter ? moreFilter(m, q) : m.name.toLowerCase().includes(q)));
+  const anyRated = visibleModels.some((m) => m.speed !== undefined || m.quality !== undefined || m.cost !== undefined);
+
   // Kettu: the chosen model may be one of More models; then no row of the list is checked
   const chosen = models.concat(more).find((m) => m.id === chosenId) ?? models[0];
   // Kettu: a value no row holds, such as another agent's model, checks no row
-  const chosenIndex = models.findIndex((m) => m.id === chosenId);
+  const chosenIndex = visibleModels.findIndex((m) => m.id === chosenId);
   const startIndex = Math.max(0, chosenIndex);
 
   /** The row the arrows (or the pointer) are on, and whether someone is actually pointing at a row */
@@ -670,18 +746,20 @@ export function ModelPicker({
   /** Kettu: also `toggle:<id>`, `action:<id>` and `effort` */
   const [hint, setHint] = useState<string | null>(null);
 
-  const lit = models[pointing ? active : chosenIndex] ?? chosen;
+  const lit = visibleModels[pointing ? active : chosenIndex] ?? chosen;
 
   /* ---------- Opening and closing ---------- */
 
   const setOpen = (next: boolean, focus?: "list" | "trigger") => {
     if (next !== isOpen) {
       if (next) {
+        setOpenGen((g) => g + 1);
         setActive(startIndex);
         setPointing(false);
       } else {
         setHint(null);
         setFlyOpen(false);
+        setFlyPointing(false);
         setQuery("");
       }
       setInnerOpen(next);
@@ -695,26 +773,48 @@ export function ModelPicker({
   const wasOpen = useRef(isOpen);
   useEffect(() => {
     if (isOpen && !wasOpen.current) {
+      setOpenGen((g) => g + 1);
       setActive(startIndex);
       setPointing(false);
+    } else if (!isOpen && wasOpen.current) {
+      setHint(null);
+      setFlyOpen(false);
+      setFlyPointing(false);
+      setQuery("");
     }
     wasOpen.current = isOpen;
   }, [isOpen, startIndex]);
 
-  // Kettu: another list, as another agent's models, starts on its chosen row with More models shut
-  const modelIds = models.map((m) => m.id).join("\n");
-  const listedIds = useRef(modelIds);
+  // Kettu: another list or card, as another agent's models, starts on its chosen row with More models shut
+  const cardIdentity = `${cardKey ?? ""}\0${modelIds}`;
+  const listedIds = useRef(cardIdentity);
   useEffect(() => {
-    if (listedIds.current === modelIds) return;
-    listedIds.current = modelIds;
+    if (listedIds.current === cardIdentity) return;
+    listedIds.current = cardIdentity;
+    listFillShownRef.current = false;
     setActive(startIndex);
     setPointing(false);
+    setHint(null);
     setFlyOpen(false);
+    setFlyPointing(false);
     setQuery("");
-  }, [modelIds, startIndex]);
+  }, [cardIdentity, startIndex]);
+
+  // Kettu: allow rail keyboard navigation to hand focus directly into the model list
+  const lastFocusToken = useRef(focusListToken);
+  useEffect(() => {
+    if (!isOpen || focusListToken === undefined || focusListToken === lastFocusToken.current) {
+      lastFocusToken.current = focusListToken;
+      return;
+    }
+    lastFocusToken.current = focusListToken;
+    listRef.current?.focus({ preventScroll: true });
+  }, [focusListToken, isOpen]);
 
   // Near the edge of the screen the menu slides in just enough to stay whole
   const popRef = useRef<HTMLDivElement>(null);
+  const openMinHeightRef = useRef(0);
+  const baselineHeightRef = useRef(0);
   const [shift, setShift] = useState(0);
   // Kettu: the side the menu opens on, and the height it may take when neither side has room for all of it
   const [placedSide, setPlacedSide] = useState(side);
@@ -733,6 +833,66 @@ export function ModelPicker({
     return () => window.clearTimeout(timer);
   }, [glowId]);
   const [flySide, setFlySide] = useState<"right" | "left">("right");
+
+  // Kettu: grow-only popover height while open + fill-the-list-first promotion from More models
+  useLayoutEffect(() => {
+    const pop = popRef.current;
+    if (!isOpen) {
+      openMinHeightRef.current = 0;
+      baselineHeightRef.current = 0;
+      if (pop) pop.style.minHeight = "";
+      return;
+    }
+    if (!pop) return;
+    const card = cardRef.current;
+    const cardOverflow = card ? card.scrollHeight > card.clientHeight + 1 : false;
+
+    if (!fillList || busy || cardBody || more.length === 0) {
+      if (rail) {
+        const nextMin = Math.max(openMinHeightRef.current, pop.offsetHeight);
+        openMinHeightRef.current = nextMin;
+        pop.style.minHeight = `${nextMin}px`;
+      }
+      return;
+    }
+
+    if (fillState.sig === fillSig && fillState.done) {
+      if (rail) {
+        const nextMin = Math.max(openMinHeightRef.current, pop.offsetHeight);
+        openMinHeightRef.current = nextMin;
+        pop.style.minHeight = `${nextMin}px`;
+      }
+      return;
+    }
+
+    const spare = () =>
+      (springRef.current?.offsetHeight ?? 0) +
+      (remainingMore.length === 1 ? (moreRef.current?.offsetHeight ?? 0) : 0);
+
+    if (fillState.sig !== fillSig) {
+      const base = Math.max(openMinHeightRef.current, pop.offsetHeight);
+      if (rail) {
+        openMinHeightRef.current = base;
+        pop.style.minHeight = `${base}px`;
+      }
+      baselineHeightRef.current = pop.offsetHeight;
+      if (!cardOverflow && remainingMore.length > 0 && spare() >= 24) {
+        setFillState({ sig: fillSig, count: 1, done: false });
+      } else {
+        setFillState({ sig: fillSig, count: 0, done: true });
+      }
+      return;
+    }
+
+    if (pop.offsetHeight > baselineHeightRef.current || cardOverflow) {
+      setFillState({ sig: fillSig, count: Math.max(0, promoted - 1), done: true });
+    } else if (remainingMore.length > 0 && spare() >= 24) {
+      setFillState({ sig: fillSig, count: promoted + 1, done: false });
+    } else {
+      setFillState({ sig: fillSig, count: promoted, done: true });
+    }
+  }, [isOpen, rail, fillList, busy, cardBody, more.length, fillSig, promoted, remainingMore.length, fillState.sig, fillState.done]);
+
   useLayoutEffect(() => {
     if (!isOpen) return;
     const measure = () => {
@@ -775,7 +935,119 @@ export function ModelPicker({
     measure();
     window.addEventListener("resize", measure);
     return () => window.removeEventListener("resize", measure);
-  }, [isOpen, align, side, levelIds]);
+  }, [isOpen, align, side, levelIds, cardKey, busy, cardBody, modelIds, promoted]);
+
+  // Kettu: glide the trigger to its new width when a pick changes what it shows
+  const lastTriggerWidthRef = useRef(0);
+  const morphingRef = useRef(false);
+  const morphTimerRef = useRef(0);
+  const prevMorphKeyRef = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    const trig = triggerRef.current;
+    if (!trig) return;
+    lastTriggerWidthRef.current = trig.offsetWidth;
+    const observer = new ResizeObserver(() => {
+      if (!morphingRef.current && trig.offsetWidth > 0) {
+        lastTriggerWidthRef.current = trig.offsetWidth;
+      }
+    });
+    observer.observe(trig);
+    return () => {
+      observer.disconnect();
+      window.clearTimeout(morphTimerRef.current);
+    };
+  }, []);
+  useLayoutEffect(() => {
+    const trig = triggerRef.current;
+    if (!trig) return;
+    if (prevMorphKeyRef.current === undefined) {
+      prevMorphKeyRef.current = triggerMorphKey;
+      lastTriggerWidthRef.current = trig.offsetWidth;
+      return;
+    }
+    if (prevMorphKeyRef.current === triggerMorphKey) return;
+    prevMorphKeyRef.current = triggerMorphKey;
+    if (!triggerMorphKey || reduced()) {
+      lastTriggerWidthRef.current = trig.offsetWidth;
+      return;
+    }
+    const from = lastTriggerWidthRef.current;
+    if (from <= 0) {
+      lastTriggerWidthRef.current = trig.offsetWidth;
+      return;
+    }
+    window.clearTimeout(morphTimerRef.current);
+    trig.style.width = "";
+    const out = Array.from(trig.querySelectorAll<HTMLElement>(".ui-mdpc__swap-item[data-out]"));
+    out.forEach((el) => {
+      el.style.display = "none";
+    });
+    const to = trig.offsetWidth;
+    out.forEach((el) => {
+      el.style.display = "";
+    });
+    if (Math.abs(to - from) < 1) {
+      lastTriggerWidthRef.current = to;
+      return;
+    }
+    morphingRef.current = true;
+    trig.style.width = `${from}px`;
+    trig.setAttribute("data-morph", "");
+    void trig.offsetWidth;
+    trig.style.width = `${to}px`;
+    morphTimerRef.current = window.setTimeout(() => {
+      trig.style.width = "";
+      trig.removeAttribute("data-morph");
+      morphingRef.current = false;
+      lastTriggerWidthRef.current = trig.offsetWidth;
+    }, 300);
+  }, [triggerMorphKey]);
+
+  // Kettu: glide one shared fill layer behind the hovered/keyboard-active model row
+  useLayoutEffect(() => {
+    const fill = listFillRef.current;
+    if (!fill) return;
+    if (!isOpen || !pointing) {
+      fill.style.opacity = "0";
+      listFillShownRef.current = false;
+      return;
+    }
+    const row = listRef.current?.querySelector<HTMLElement>(`[data-opt-index="${active}"]`);
+    if (!row) {
+      fill.style.opacity = "0";
+      listFillShownRef.current = false;
+      return;
+    }
+    fill.setAttribute("data-glide", String(listFillShownRef.current && !reduced()));
+    fill.style.transform = `translate(${row.offsetLeft}px, ${row.offsetTop}px)`;
+    fill.style.width = `${row.offsetWidth}px`;
+    fill.style.height = `${row.offsetHeight}px`;
+    fill.style.opacity = "1";
+    listFillShownRef.current = true;
+  }, [isOpen, pointing, active, cardKey, visibleModels.length, grouped]);
+
+  // Kettu: glide one shared fill layer behind the hovered/keyboard-active row in More models
+  useLayoutEffect(() => {
+    const fill = flyFillRef.current;
+    if (!fill) return;
+    if (!flyOpen || !flyPointing) {
+      fill.style.opacity = "0";
+      flyFillShownRef.current = false;
+      return;
+    }
+    const row = flyListRef.current?.querySelector<HTMLElement>(`[data-fly-index="${flyActive}"]`);
+    if (!row) {
+      fill.style.opacity = "0";
+      flyFillShownRef.current = false;
+      return;
+    }
+    fill.setAttribute("data-glide", String(flyFillShownRef.current && !reduced()));
+    fill.style.transform = `translate(${row.offsetLeft}px, ${row.offsetTop}px)`;
+    fill.style.width = `${row.offsetWidth}px`;
+    fill.style.height = `${row.offsetHeight}px`;
+    fill.style.opacity = "1";
+    flyFillShownRef.current = true;
+  }, [flyOpen, flyPointing, flyActive, query, shownMore.length]);
 
   // While open, a press outside closes it
   useEffect(() => {
@@ -794,10 +1066,10 @@ export function ModelPicker({
   const pickModel = (m: PickerModel | undefined) => {
     if (!m) return;
     setInnerValue(m.id);
-    if (m.id !== chosenId) onChange?.(m.id);
+    if (allowReselect || m.id !== chosenId) onChange?.(m.id);
     setOpen(false, focusInside() ? "trigger" : undefined);
   };
-  const pick = (index: number) => pickModel(models[index]);
+  const pick = (index: number) => pickModel(visibleModels[index]);
 
   /* ---------- Kettu: the More models card ---------- */
 
@@ -810,13 +1082,18 @@ export function ModelPicker({
   const [flyNudge, setFlyNudge] = useState(0);
   const openFly = (focus: boolean) => {
     window.clearTimeout(flyTimer.current);
-    if (!flyOpen) setFlyActive(0);
+    if (!flyOpen) {
+      setFlyActive(0);
+      setFlyPointing(true);
+    }
     setFlyOpen(true);
     if (focus) requestAnimationFrame(() => searchRef.current?.focus({ preventScroll: true }));
   };
   const closeFly = (focusRow?: boolean) => {
     window.clearTimeout(flyTimer.current);
     setFlyOpen(false);
+    setFlyPointing(false);
+    flyFillShownRef.current = false;
     setQuery("");
     if (focusRow) moreBtnRef.current?.focus({ preventScroll: true });
   };
@@ -860,6 +1137,7 @@ export function ModelPicker({
       closeFly(true);
     } else if ((e.key === "ArrowDown" || e.key === "ArrowUp") && n) {
       e.preventDefault();
+      setFlyPointing(true);
       setFlyActive((a) => (((a + (e.key === "ArrowDown" ? 1 : -1)) % n) + n) % n);
     } else if (e.key === "Enter") {
       e.preventDefault();
@@ -908,39 +1186,68 @@ export function ModelPicker({
     }
   };
   const onListKey = (e: KeyboardEvent) => {
-    const n = models.length;
+    if (e.key === "ArrowLeft" && onFocusRail) {
+      e.preventDefault();
+      setPointing(false);
+      onFocusRail();
+      return;
+    }
+    const n = visibleModels.length;
     if (!n) return;
     const move = (to: number) => {
       e.preventDefault();
       setActive(((to % n) + n) % n);
       setPointing(true);
     };
-    if (e.key === "ArrowDown") move(active + 1);
-    else if (e.key === "ArrowUp") move(active - 1);
-    else if (e.key === "Home") move(0);
+    if (e.key === "ArrowDown") {
+      move(pointing ? active + 1 : chosenIndex >= 0 ? chosenIndex + 1 : 0);
+    } else if (e.key === "ArrowUp") {
+      move(pointing ? active - 1 : chosenIndex >= 0 ? chosenIndex - 1 : n - 1);
+    } else if (e.key === "Home") move(0);
     else if (e.key === "End") move(n - 1);
     else if (e.key === "Enter" || e.key === " ") {
       e.preventDefault();
-      pick(active);
+      pick(pointing ? active : chosenIndex >= 0 ? chosenIndex : 0);
     }
   };
   // The fill sits under the chosen level – the levels are as wide as their words, so it is measured
   const segRef = useRef<HTMLDivElement>(null);
+  const thumbRef = useRef<HTMLSpanElement>(null);
   const [thumb, setThumb] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
+  const prevEffortContext = useRef<string>("");
   useLayoutEffect(() => {
     const seg = segRef.current;
     if (!seg) return;
-    const measure = () => {
+    const context = `${isOpen ? "1" : "0"}:${isThinking ? "1" : "0"}:${cardKey ?? ""}:${levelIds}`;
+    const instant = prevEffortContext.current !== context;
+    prevEffortContext.current = context;
+    let raf = 0;
+    const measure = (snap: boolean) => {
       const btn = Array.from(seg.querySelectorAll<HTMLElement>("[data-effort]")).find(
         (el) => el.dataset.effort === effortNow,
       );
-      setThumb(btn ? { x: btn.offsetLeft, y: btn.offsetTop, w: btn.offsetWidth, h: btn.offsetHeight } : null);
+      const next = btn ? { x: btn.offsetLeft, y: btn.offsetTop, w: btn.offsetWidth, h: btn.offsetHeight } : null;
+      const thumbEl = thumbRef.current;
+      if (snap && thumbEl && next) {
+        thumbEl.style.transition = "none";
+        seg.style.setProperty("--x", `${next.x}px`);
+        seg.style.setProperty("--y", `${next.y}px`);
+        seg.style.setProperty("--w", `${next.w}px`);
+        seg.style.setProperty("--h", `${next.h}px`);
+        void thumbEl.offsetWidth;
+        cancelAnimationFrame(raf);
+        raf = requestAnimationFrame(() => thumbEl.style.removeProperty("transition"));
+      }
+      setThumb(next);
     };
-    measure();
-    const observer = new ResizeObserver(measure);
+    measure(instant);
+    const observer = new ResizeObserver(() => measure(true));
     observer.observe(seg);
-    return () => observer.disconnect();
-  }, [effortNow, isOpen, isThinking, levelIds]);
+    return () => {
+      cancelAnimationFrame(raf);
+      observer.disconnect();
+    };
+  }, [effortNow, isOpen, isThinking, levelIds, cardKey]);
   const onEffortKey = (e: KeyboardEvent) => {
     const i = levels.findIndex((x) => x.id === effortNow);
     const step = e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 : e.key === "ArrowLeft" || e.key === "ArrowUp" ? -1 : 0;
@@ -1040,7 +1347,34 @@ export function ModelPicker({
   }
 
   // Ids by position – a model id may hold spaces or slashes, which an element id can't
-  const activeId = models[active] ? `${uid}-opt-${active}` : undefined;
+  const activeId = visibleModels[active] ? `${uid}-opt-${active}` : undefined;
+  const hasCustomSettings = Boolean(
+    effortSlot ||
+      ownEffort ||
+      effortUnavailable ||
+      (selects?.length ?? 0) > 0 ||
+      (toggles?.length ?? 0) > 0 ||
+      (actions?.length ?? 0) > 0,
+  );
+  const toggleButtons = (toggles ?? []).map((t) => (
+    <button
+      key={t.id}
+      type="button"
+      role="switch"
+      aria-checked={t.on}
+      disabled={t.disabled}
+      className="ui-mdpc__toggle"
+      onClick={() => onToggle?.(t.id, !t.on)}
+      onPointerEnter={(e) => e.pointerType === "mouse" && setHint(`toggle:${t.id}`)}
+      onPointerLeave={() => setHint(null)}
+      onFocus={() => setHint(`toggle:${t.id}`)}
+      onBlur={() => setHint(null)}
+    >
+      <span className="ui-mdpc__toggle-icon">{t.icon ?? <ThinkIcon />}</span>
+      <span className="ui-mdpc__toggle-label">{t.on && t.onLabel ? t.onLabel : t.label}</span>
+      <span className="ui-mdpc__switch" aria-hidden="true" />
+    </button>
+  ));
 
   return (
     <div
@@ -1062,6 +1396,7 @@ export function ModelPicker({
         ref={triggerRef}
         type="button"
         className="ui-mdpc__trigger"
+        data-pending={triggerPending ? "" : undefined}
         aria-haspopup="dialog"
         aria-expanded={isOpen}
         aria-controls={`${uid}-menu`}
@@ -1170,8 +1505,13 @@ export function ModelPicker({
             {toggles?.find((t) => t.id === glow.id)?.effect}
           </div>
         )}
-        <div className="ui-mdpc__card">
-          {!grouped && (
+        <div
+          ref={cardRef}
+          key={cardKey}
+          className="ui-mdpc__card"
+          data-enter={cardEnter && !reduced() ? cardEnter : undefined}
+        >
+          {(head || !grouped) && (
             <div className="ui-mdpc__head" aria-hidden="true">
               {head ?? <span>{labels.model}</span>}
               {/* Kettu: no model rated, no columns – and no "Varies" on every row */}
@@ -1185,295 +1525,292 @@ export function ModelPicker({
             </div>
           )}
 
-          {models.length === 0 && !busy && <div className="ui-mdpc__empty">{labels.noModels}</div>}
-          {/* Kettu: placeholders in the rows' place while the models are read */}
-          {busy && (
-            <div className="ui-mdpc__list" aria-busy="true">
-              {[96, 128, 80].map((w) => (
-                <div key={w} className="ui-mdpc__option ui-mdpc__skel" aria-hidden="true">
-                  <span className="ui-mdpc__text">
-                    <span className="ui-mdpc__skel-line" style={{ width: w }} />
-                    <span className="ui-mdpc__skel-line ui-mdpc__skel-line--desc" style={{ width: w + 60 }} />
-                  </span>
-                </div>
-              ))}
-            </div>
-          )}
-          <div
-            ref={listRef}
-            hidden={!!busy}
-            className="ui-mdpc__list"
-            role="listbox"
-            aria-label={labels.model}
-            tabIndex={0}
-            aria-activedescendant={isOpen ? activeId : undefined}
-            data-pointing={pointing ? "" : undefined}
-            data-unrated={anyRated ? undefined : ""}
-            onKeyDown={onListKey}
-            onPointerLeave={() => setPointing(false)}
-            onPointerEnter={() => flyOpen && closeFlySoon()}
-          >
-            {models.map((m, i) => {
-              const showGroup = grouped && m.group && (i === 0 || models[i - 1]?.group !== m.group);
-              return (
-                <Fragment key={m.id}>
-                  {showGroup && (
-                    <div className="ui-mdpc__head kmp-mhead" aria-hidden="true">
-                      <span>{m.group}</span>
-                      {m.groupMeta && (
-                        <span
-                          className={
-                            m.groupMetaTone === "warn" ? "kmp-mhead__meta kmp-warn" : "kmp-mhead__meta"
-                          }
-                        >
-                          {m.groupMeta}
-                        </span>
-                      )}
-                    </div>
-                  )}
-                  <Option
-                    model={m}
-                    index={i}
-                    optionId={`${uid}-opt-${i}`}
-                    selected={i === chosenIndex}
-                    active={i === active}
-                    lit={m.id === lit?.id}
-                    labels={labels}
-                    onPoint={onPoint}
-                    onPick={onPick}
-                  />
-                </Fragment>
-              );
-            })}
-          </div>
-          {more.length > 0 && (
-            <div ref={moreRef} className="ui-mdpc__more">
-              <button
-                ref={moreBtnRef}
-                type="button"
-                className="ui-mdpc__more-btn"
-                aria-haspopup="dialog"
-                aria-expanded={flyOpen}
-                data-open={flyOpen ? "" : undefined}
-                data-side={flySide}
-                onClick={() => (flyOpen ? closeFly() : openFly(true))}
-                onPointerEnter={(e) => e.pointerType === "mouse" && openFlySoon()}
-                onPointerLeave={closeFlySoon}
-                onKeyDown={(e) => {
-                  const toward = flySide === "right" ? "ArrowRight" : "ArrowLeft";
-                  if (e.key !== toward && e.key !== "Enter" && e.key !== " ") return;
-                  e.preventDefault();
-                  openFly(true);
-                }}
-              >
-                <span>{labels.moreModels}</span>
-                <span className="ui-mdpc__more-count">{more.length}</span>
-                <ChevronIcon />
-              </button>
-            </div>
-          )}
-
-          {toggles || selects ? (
-            // Kettu: the agent's effort, segmented settings and switches in the same rows, and actions after them
-            <div className="ui-mdpc__settings">
-              {effortSlot ? (
-                <div
-                  className="ui-mdpc__effort-slot"
-                  onPointerEnter={(e) => e.pointerType === "mouse" && setHint("effort")}
-                  onPointerLeave={() => setHint(null)}
-                >
-                  {effortSlot}
-                </div>
-              ) : ownEffort ? (
-                <div
-                  className="ui-mdpc__effort ui-mdpc__effort--own"
-                  onPointerEnter={(e) => e.pointerType === "mouse" && setHint("effort")}
-                  onPointerLeave={() => setHint(null)}
-                >
-                  <span className="ui-mdpc__effort-label" id={`${uid}-effort`}>
-                    {effortLabel}
-                  </span>
-                  <div
-                    ref={segRef}
-                    className="ui-mdpc__segmented"
-                    role="radiogroup"
-                    aria-labelledby={`${uid}-effort`}
-                    style={
-                      thumb
-                        ? {
-                            ["--x" as string]: `${thumb.x}px`,
-                            ["--y" as string]: `${thumb.y}px`,
-                            ["--w" as string]: `${thumb.w}px`,
-                            ["--h" as string]: `${thumb.h}px`,
-                          }
-                        : undefined
-                    }
-                    onKeyDown={onEffortKey}
-                  >
-                    <span className="ui-mdpc__thumb" aria-hidden="true" />
-                    {levels.map((x) => (
-                      <button
-                        key={x.id}
-                        type="button"
-                        role="radio"
-                        aria-checked={x.id === effortNow}
-                        tabIndex={x.id === effortNow ? 0 : -1}
-                        data-effort={x.id}
-                        className="ui-mdpc__seg-btn"
-                        onClick={() => chooseEffort(x.id)}
-                      >
-                        {x.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              ) : (
-                effortUnavailable && (
-                  <div
-                    className="ui-mdpc__effort ui-mdpc__effort--own"
-                    onPointerEnter={(e) => e.pointerType === "mouse" && setHint("effortUnavailable")}
-                    onPointerLeave={() => setHint(null)}
-                  >
-                    <span className="ui-mdpc__select-head">
-                      <span className="ui-mdpc__effort-label">{effortLabel}</span>
-                      <span
-                        className="ui-mdpc__select-hint"
-                        title={effortUnavailableHint ?? effortUnavailable}
-                      >
-                        {effortUnavailable}
-                      </span>
-                    </span>
-                  </div>
-                )
-              )}
-              {selects?.map((s) => (
-                <PickerSelectRow
-                  key={s.id}
-                  select={s}
-                  uid={uid}
-                  isOpen={isOpen}
-                  onHint={setHint}
-                />
-              ))}
-              {(toggles ?? []).map((t) => (
-                <button
-                  key={t.id}
-                  type="button"
-                  role="switch"
-                  aria-checked={t.on}
-                  disabled={t.disabled}
-                  className="ui-mdpc__toggle"
-                  onClick={() => onToggle?.(t.id, !t.on)}
-                  onPointerEnter={(e) => e.pointerType === "mouse" && setHint(`toggle:${t.id}`)}
-                  onPointerLeave={() => setHint(null)}
-                  onFocus={() => setHint(`toggle:${t.id}`)}
-                  onBlur={() => setHint(null)}
-                >
-                  <span className="ui-mdpc__toggle-icon">{t.icon ?? <ThinkIcon />}</span>
-                  <span className="ui-mdpc__toggle-label">{t.on && t.onLabel ? t.onLabel : t.label}</span>
-                  <span className="ui-mdpc__switch" aria-hidden="true" />
-                </button>
-              ))}
-              {actions?.map((a) => (
-                <button
-                  key={a.id}
-                  type="button"
-                  aria-disabled={a.disabled || undefined}
-                  className="ui-mdpc__toggle ui-mdpc__action"
-                  onClick={() => {
-                    if (a.disabled) return;
-                    setOpen(false);
-                    a.onSelect();
-                  }}
-                  onPointerEnter={(e) => e.pointerType === "mouse" && setHint(`action:${a.id}`)}
-                  onPointerLeave={() => setHint(null)}
-                  onFocus={() => setHint(`action:${a.id}`)}
-                  onBlur={() => setHint(null)}
-                >
-                  <span className="ui-mdpc__toggle-icon">{a.icon}</span>
-                  <span className="ui-mdpc__toggle-label">{a.label}</span>
-                  <ChevronIcon />
-                </button>
-              ))}
-            </div>
+          {cardBody ? (
+            cardBody
           ) : (
-          <div className="ui-mdpc__settings">
-            <button
-              type="button"
-              role="switch"
-              aria-checked={isThinking}
-              className="ui-mdpc__toggle"
-              onClick={toggleThinking}
-            >
-              <span className="ui-mdpc__toggle-icon">
-                <ThinkIcon />
-              </span>
-              <span className="ui-mdpc__toggle-label">Extended thinking</span>
-              <span className="ui-mdpc__switch" aria-hidden="true" />
-            </button>
-
-            {/* Effort unfolds under thinking, in place */}
-            <div className="ui-mdpc__fold" data-open={isThinking ? "" : undefined} inert={!isThinking}>
-              <div className="ui-mdpc__clip">
-                <div className="ui-mdpc__effort">
-                  <span className="ui-mdpc__effort-label" id={`${uid}-effort`}>
-                    Effort
-                  </span>
-                  <div
-                    ref={segRef}
-                    className="ui-mdpc__segmented"
-                    role="radiogroup"
-                    aria-labelledby={`${uid}-effort`}
-                    style={
-                      thumb
-                        ? {
-                            ["--x" as string]: `${thumb.x}px`,
-                            ["--y" as string]: `${thumb.y}px`,
-                            ["--w" as string]: `${thumb.w}px`,
-                            ["--h" as string]: `${thumb.h}px`,
-                          }
-                        : undefined
-                    }
-                    onKeyDown={onEffortKey}
+            <>
+              {visibleModels.length === 0 && !busy && <div className="ui-mdpc__empty">{labels.noModels}</div>}
+              {/* Kettu: placeholders in the rows' place while the models are read */}
+              {busy && (
+                <div className="ui-mdpc__list" aria-busy="true">
+                  {[96, 128, 80].map((w) => (
+                    <div key={w} className="ui-mdpc__option ui-mdpc__skel" aria-hidden="true">
+                      <span className="ui-mdpc__text">
+                        <span className="ui-mdpc__skel-line" style={{ width: w }} />
+                        <span className="ui-mdpc__skel-line ui-mdpc__skel-line--desc" style={{ width: w + 60 }} />
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+              <div
+                ref={listRef}
+                hidden={!!busy}
+                className="ui-mdpc__list"
+                role="listbox"
+                aria-label={labels.model}
+                tabIndex={0}
+                aria-activedescendant={isOpen ? activeId : undefined}
+                data-pointing={pointing ? "" : undefined}
+                data-unrated={anyRated ? undefined : ""}
+                onKeyDown={onListKey}
+                onPointerLeave={() => setPointing(false)}
+                onPointerEnter={() => flyOpen && closeFlySoon()}
+              >
+                <span ref={listFillRef} className="ui-mdpc__fill" aria-hidden="true" />
+                {visibleModels.map((m, i) => {
+                  const showGroup = grouped && m.group && (i === 0 || visibleModels[i - 1]?.group !== m.group);
+                  return (
+                    <Fragment key={m.id}>
+                      {showGroup && (
+                        <div className="ui-mdpc__head kmp-mhead" aria-hidden="true">
+                          <span>{m.group}</span>
+                          {m.groupMeta && (
+                            <span
+                              className={
+                                m.groupMetaTone === "warn" ? "kmp-mhead__meta kmp-warn" : "kmp-mhead__meta"
+                              }
+                            >
+                              {m.groupMeta}
+                            </span>
+                          )}
+                        </div>
+                      )}
+                      <Option
+                        model={m}
+                        index={i}
+                        optionId={`${uid}-opt-${i}`}
+                        selected={i === chosenIndex}
+                        active={i === active}
+                        lit={m.id === lit?.id}
+                        labels={labels}
+                        onPoint={onPoint}
+                        onPick={onPick}
+                      />
+                    </Fragment>
+                  );
+                })}
+              </div>
+              {remainingMore.length > 0 && (
+                <div ref={moreRef} className="ui-mdpc__more">
+                  <button
+                    ref={moreBtnRef}
+                    type="button"
+                    className="ui-mdpc__more-btn"
+                    aria-haspopup="dialog"
+                    aria-expanded={flyOpen}
+                    data-open={flyOpen ? "" : undefined}
+                    data-side={flySide}
+                    onClick={() => (flyOpen ? closeFly() : openFly(true))}
+                    onPointerEnter={(e) => e.pointerType === "mouse" && openFlySoon()}
+                    onPointerLeave={closeFlySoon}
+                    onKeyDown={(e) => {
+                      const toward = flySide === "right" ? "ArrowRight" : "ArrowLeft";
+                      if (e.key !== toward && e.key !== "Enter" && e.key !== " ") return;
+                      e.preventDefault();
+                      openFly(true);
+                    }}
                   >
-                    <span className="ui-mdpc__thumb" aria-hidden="true" />
-                    {EFFORTS.map((x) => (
-                      <button
-                        key={x.id}
-                        type="button"
-                        role="radio"
-                        aria-checked={x.id === effortNow}
-                        tabIndex={x.id === effortNow ? 0 : -1}
-                        data-effort={x.id}
-                        className="ui-mdpc__seg-btn"
-                        onClick={() => chooseEffort(x.id)}
+                    <span>{labels.moreModels}</span>
+                    <span className="ui-mdpc__more-count">{remainingMore.length}</span>
+                    <ChevronIcon />
+                  </button>
+                </div>
+              )}
+              {rail && <div ref={springRef} className="ui-mdpc__spring" aria-hidden="true" />}
+
+              {toggles || selects ? (
+                hasCustomSettings ? (
+                  // Kettu: the agent's effort, segmented settings and switches in the same rows, and actions after them
+                  <div className="ui-mdpc__settings">
+                    {effortSlot ? (
+                      <div
+                        className="ui-mdpc__effort-slot"
+                        onPointerEnter={(e) => e.pointerType === "mouse" && setHint("effort")}
+                        onPointerLeave={() => setHint(null)}
                       >
-                        {x.label}
+                        {effortSlot}
+                      </div>
+                    ) : ownEffort ? (
+                      <div
+                        className="ui-mdpc__effort ui-mdpc__effort--own"
+                        onPointerEnter={(e) => e.pointerType === "mouse" && setHint("effort")}
+                        onPointerLeave={() => setHint(null)}
+                      >
+                        <span className="ui-mdpc__effort-label" id={`${uid}-effort`}>
+                          {effortLabel}
+                        </span>
+                        <div
+                          ref={segRef}
+                          className="ui-mdpc__segmented"
+                          role="radiogroup"
+                          aria-labelledby={`${uid}-effort`}
+                          style={
+                            thumb
+                              ? {
+                                  ["--x" as string]: `${thumb.x}px`,
+                                  ["--y" as string]: `${thumb.y}px`,
+                                  ["--w" as string]: `${thumb.w}px`,
+                                  ["--h" as string]: `${thumb.h}px`,
+                                }
+                              : undefined
+                          }
+                          onKeyDown={onEffortKey}
+                        >
+                          <span ref={thumbRef} className="ui-mdpc__thumb" aria-hidden="true" />
+                          {levels.map((x) => (
+                            <button
+                              key={x.id}
+                              type="button"
+                              role="radio"
+                              aria-checked={x.id === effortNow}
+                              tabIndex={x.id === effortNow ? 0 : -1}
+                              data-effort={x.id}
+                              className="ui-mdpc__seg-btn"
+                              onClick={() => chooseEffort(x.id)}
+                            >
+                              {x.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    ) : (
+                      effortUnavailable && (
+                        <div
+                          className="ui-mdpc__effort ui-mdpc__effort--own"
+                          onPointerEnter={(e) => e.pointerType === "mouse" && setHint("effortUnavailable")}
+                          onPointerLeave={() => setHint(null)}
+                        >
+                          <span className="ui-mdpc__select-head">
+                            <span className="ui-mdpc__effort-label">{effortLabel}</span>
+                            <span
+                              className="ui-mdpc__select-hint"
+                              title={effortUnavailableHint ?? effortUnavailable}
+                            >
+                              {effortUnavailable}
+                            </span>
+                          </span>
+                        </div>
+                      )
+                    )}
+                    {selects?.map((s) => (
+                      <PickerSelectRow
+                        key={s.id}
+                        select={s}
+                        uid={uid}
+                        isOpen={isOpen}
+                        cardKey={cardKey}
+                        onHint={setHint}
+                      />
+                    ))}
+                    {toggleButtons.length >= 2 ? (
+                      <div className="ui-mdpc__toggle-row">{toggleButtons}</div>
+                    ) : (
+                      toggleButtons
+                    )}
+                    {actions?.map((a) => (
+                      <button
+                        key={a.id}
+                        type="button"
+                        aria-disabled={a.disabled || undefined}
+                        className="ui-mdpc__toggle ui-mdpc__action"
+                        onClick={() => {
+                          if (a.disabled) return;
+                          setOpen(false);
+                          a.onSelect();
+                        }}
+                        onPointerEnter={(e) => e.pointerType === "mouse" && setHint(`action:${a.id}`)}
+                        onPointerLeave={() => setHint(null)}
+                        onFocus={() => setHint(`action:${a.id}`)}
+                        onBlur={() => setHint(null)}
+                      >
+                        <span className="ui-mdpc__toggle-icon">{a.icon}</span>
+                        <span className="ui-mdpc__toggle-label">{a.label}</span>
+                        <ChevronIcon />
                       </button>
                     ))}
                   </div>
-                </div>
-              </div>
-            </div>
+                ) : null
+              ) : (
+                <div className="ui-mdpc__settings">
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={isThinking}
+                    className="ui-mdpc__toggle"
+                    onClick={toggleThinking}
+                  >
+                    <span className="ui-mdpc__toggle-icon">
+                      <ThinkIcon />
+                    </span>
+                    <span className="ui-mdpc__toggle-label">Extended thinking</span>
+                    <span className="ui-mdpc__switch" aria-hidden="true" />
+                  </button>
 
-            <button
-              type="button"
-              role="switch"
-              aria-checked={isSearching}
-              className="ui-mdpc__toggle"
-              onClick={toggleSearch}
-              onPointerEnter={(e) => e.pointerType === "mouse" && setHint("search")}
-              onPointerLeave={() => setHint(null)}
-              onFocus={() => setHint("search")}
-              onBlur={() => setHint(null)}
-            >
-              <span className="ui-mdpc__toggle-icon">
-                <GlobeIcon />
-              </span>
-              <span className="ui-mdpc__toggle-label">Web search</span>
-              <span className="ui-mdpc__switch" aria-hidden="true" />
-            </button>
-          </div>
+                  {/* Effort unfolds under thinking, in place */}
+                  <div className="ui-mdpc__fold" data-open={isThinking ? "" : undefined} inert={!isThinking}>
+                    <div className="ui-mdpc__clip">
+                      <div className="ui-mdpc__effort">
+                        <span className="ui-mdpc__effort-label" id={`${uid}-effort`}>
+                          Effort
+                        </span>
+                        <div
+                          ref={segRef}
+                          className="ui-mdpc__segmented"
+                          role="radiogroup"
+                          aria-labelledby={`${uid}-effort`}
+                          style={
+                            thumb
+                              ? {
+                                  ["--x" as string]: `${thumb.x}px`,
+                                  ["--y" as string]: `${thumb.y}px`,
+                                  ["--w" as string]: `${thumb.w}px`,
+                                  ["--h" as string]: `${thumb.h}px`,
+                                }
+                              : undefined
+                          }
+                          onKeyDown={onEffortKey}
+                        >
+                          <span ref={thumbRef} className="ui-mdpc__thumb" aria-hidden="true" />
+                          {EFFORTS.map((x) => (
+                            <button
+                              key={x.id}
+                              type="button"
+                              role="radio"
+                              aria-checked={x.id === effortNow}
+                              tabIndex={x.id === effortNow ? 0 : -1}
+                              data-effort={x.id}
+                              className="ui-mdpc__seg-btn"
+                              onClick={() => chooseEffort(x.id)}
+                            >
+                              {x.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={isSearching}
+                    className="ui-mdpc__toggle"
+                    onClick={toggleSearch}
+                    onPointerEnter={(e) => e.pointerType === "mouse" && setHint("search")}
+                    onPointerLeave={() => setHint(null)}
+                    onFocus={() => setHint("search")}
+                    onBlur={() => setHint(null)}
+                  >
+                    <span className="ui-mdpc__toggle-icon">
+                      <GlobeIcon />
+                    </span>
+                    <span className="ui-mdpc__toggle-label">Web search</span>
+                    <span className="ui-mdpc__switch" aria-hidden="true" />
+                  </button>
+                </div>
+              )}
+            </>
           )}
         </div>
 
@@ -1519,7 +1856,16 @@ export function ModelPicker({
               }}
               onKeyDown={onFlyKey}
             />
-            <div id={`${uid}-more`} className="ui-mdpc__fly-list" role="listbox" aria-label={labels.moreModels}>
+            <div
+              ref={flyListRef}
+              id={`${uid}-more`}
+              className="ui-mdpc__fly-list"
+              role="listbox"
+              aria-label={labels.moreModels}
+              data-pointing={flyPointing ? "" : undefined}
+              onPointerLeave={() => setFlyPointing(false)}
+            >
+              <span ref={flyFillRef} className="ui-mdpc__fill" aria-hidden="true" />
               {shownMore.length === 0 && <div className="ui-mdpc__empty">{labels.noMatch}</div>}
               {shownMore.map((m, i) => (
                 <Fragment key={m.id}>
@@ -1533,8 +1879,12 @@ export function ModelPicker({
                     role="option"
                     aria-selected={m.id === chosen?.id}
                     className="ui-mdpc__fly-row"
-                    data-active={i === flyActive ? "" : undefined}
-                    onPointerEnter={() => setFlyActive(i)}
+                    data-fly-index={i}
+                    data-active={flyPointing && i === flyActive ? "" : undefined}
+                    onPointerEnter={() => {
+                      setFlyActive(i);
+                      setFlyPointing(true);
+                    }}
                     onClick={() => pickModel(m)}
                   >
                     <Glyph model={m} />
@@ -1578,6 +1928,7 @@ const css = /* css */ `
   --ui-mdpc-shadow-tile: 0 0 0 0.5px rgba(0, 0, 0, 0.1), 0 1px 1px -1px rgba(0, 0, 0, 0.1);
   --ui-mdpc-shadow-pop: var(--aui-shadow-popover, 0 0 0 0.5px rgba(0, 0, 0, 0.08), 0 12px 28px -10px rgba(0, 0, 0, 0.16), 0 1px 2px 0 rgba(0, 0, 0, 0.05));
   --ui-mdpc-ease: cubic-bezier(0.32, 0.72, 0.24, 1);
+  --ui-mdpc-glide: cubic-bezier(0.25, 1, 0.3, 1);
   position: relative;
   display: inline-block;
   max-width: 100%;
@@ -1724,7 +2075,12 @@ const css = /* css */ `
 
 @media (prefers-reduced-motion: reduce) {
   .ui-mdpc *, .ui-mdpc *::before, .ui-mdpc *::after { animation: none !important; transition: none !important; }
+  .ui-mdpc__fill { transition: opacity 120ms ease-out !important; }
 }
+:root[data-reduce-motion="always"] .ui-mdpc *,
+:root[data-reduce-motion="always"] .ui-mdpc *::before,
+:root[data-reduce-motion="always"] .ui-mdpc *::after { animation: none !important; transition: none !important; }
+:root[data-reduce-motion="always"] .ui-mdpc__fill { transition: opacity 120ms ease-out !important; }
 
 /* Dark mode: follows a .dark class or data-theme="dark" on any ancestor, e.g. <html> */
 :where(.dark, [data-theme="dark"]) .ui-mdpc {
@@ -1756,7 +2112,26 @@ const css = /* css */ `
 .ui-mdpc__card { display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; }
 .ui-mdpc__pop[data-tight] .ui-mdpc__card { overflow-y: auto; overscroll-behavior: contain; }
 .ui-mdpc__card > *, .ui-mdpc__foot { flex: none; }
+.ui-mdpc__card > .ui-mdpc__spring { flex: 1 1 auto; min-height: 0; }
 .ui-mdpc__card > .ui-mdpc__list { max-height: none; overflow: visible; }
+/* Gliding highlight behind the hovered/active row in both the main list and More models */
+.ui-mdpc__fly-list { position: relative; }
+.ui-mdpc__fill { position: absolute; left: 0; right: 0; top: 0; height: 0; border-radius: calc(var(--aui-radius-sm, 5px) + 1px); background: var(--ui-mdpc-fill); opacity: 0; pointer-events: none; transition: transform 190ms var(--ui-mdpc-glide), height 190ms var(--ui-mdpc-glide), opacity 160ms ease-out; }
+.ui-mdpc__fill[data-glide="false"] { transition: opacity 160ms ease-out; }
+.ui-mdpc__option, .ui-mdpc__fly-row { position: relative; z-index: 1; }
+.ui-mdpc__list[data-pointing] .ui-mdpc__option[data-active],
+.ui-mdpc__fly-list[data-pointing] .ui-mdpc__fly-row[data-active] { background: transparent; }
+/* Side-by-side switches when an agent has two or more toggles */
+.ui-mdpc__toggle-row { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
+.ui-mdpc__toggle-row .ui-mdpc__toggle { min-width: 0; gap: 8px; }
+/* Trigger width morph & pending switch tint */
+.ui-mdpc__trigger[data-morph] { transition: width 260ms var(--ui-mdpc-glide), background-color 160ms ease, color 160ms ease; overflow: hidden; }
+.ui-mdpc__trigger[data-pending] .ui-mdpc__name { color: var(--ui-mdpc-accent); }
+/* Card directional entrance when switching agents on the rail */
+.ui-mdpc__card[data-enter] { animation: ui-mdpc-card-in 240ms var(--ui-mdpc-glide) both; }
+.ui-mdpc__card[data-enter="up"] { --ui-mdpc-from: -6px; }
+.ui-mdpc__card[data-enter="down"] { --ui-mdpc-from: 6px; }
+@keyframes ui-mdpc-card-in { from { opacity: 0; transform: translateY(var(--ui-mdpc-from, 6px)); filter: blur(2px); } to { opacity: 1; transform: none; filter: none; } }
 /* A switch's effect sits behind the menu's rows, clipped to its corners */
 .ui-mdpc__glow { position: absolute; inset: 0; z-index: 0; overflow: hidden; border-radius: inherit; pointer-events: none; animation: ui-mdpc-glow-in 420ms ease both; transition: opacity 400ms ease; }
 .ui-mdpc__glow[data-leaving] { opacity: 0; animation: none; }

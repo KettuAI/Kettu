@@ -57,9 +57,7 @@ export function pickerModels(
   return {
     models: shown.map(row),
     more: moreInOrder(left).map((read): PickerModel => ({
-      id: read.value,
-      name: read.name,
-      icon: <ModelMark read={read} agentId={agentId} />,
+      ...row(read),
       ...(lists.several && read.provider ? { group: read.provider } : {}),
     })),
     byValue: new Map(lists.all.map((read) => [read.value, read])),
