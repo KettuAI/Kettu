@@ -28,6 +28,7 @@ export const ANTIGRAVITY: AgentDefinition = {
     scriptBin: ['.local', 'bin'],
     scriptHome: ['.local', 'bin'],
     scriptHomeWin: ['AppData', 'Local', 'agy', 'bin'],
+    scriptExtraHomes: [['.gemini', 'bin']],
     selfUpdate: ['update'],
     // The same release manifest the official install.sh and install.ps1 read.
     versionCheck: {

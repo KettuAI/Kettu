@@ -234,6 +234,7 @@ import {
   installedFolder,
   installMethodOf,
   installPlans,
+  selfUpdatePlan,
   shellShimTarget,
   uninstallPlan,
   updatePlan,
@@ -4184,8 +4185,32 @@ export class AgentManager {
     const installs = { ...h.def.installs }
     installs.npm ??= this.programPackage(h) ?? undefined
     const platform = this.deps.platform
+    const method = h.cliMethod
+    if (method) {
+      const global = h.cliGlobal
+      // A copy npm installed outside a global prefix, such as into a project, is not what
+      // `npm install -g` updates.
+      if (method === 'npm' && !global?.dir) return null
+      // Within a range, the version on offer, since the package's newest may lie outside it.
+      const version = this.ownRange(h) ? this.cliUpdateVersion(h) : null
+      const plan = await updatePlan(installs, method, {
+        platform,
+        env: this.deps.env.agentEnv(),
+        npm: this.deps.env.nodeProbe().npmPath,
+        isExecutable: (file) => isExecutableFile(file, platform),
+        program: mine.path,
+        npmPrefix: method === 'npm' ? (global?.dir ?? null) : null,
+        globalDir: method === 'pnpm' || method === 'yarn' ? (global?.dir ?? null) : null,
+        ...(version ? { version } : {}),
+      })
+      if (plan) return plan
+    }
     const manifestSpec = installs.manifestUpdate
-    if (manifestSpec && (h.cliMethod === null || h.cliMethod === 'script')) {
+    if (manifestSpec && (method === null || method === 'script')) {
+      // Standalone single-binary CLIs like `agy` update themselves in place even from custom paths;
+      // prefer their official self-update command over a direct manifest download.
+      const selfPlan = selfUpdatePlan(installs, mine.path, platform, method === null)
+      if (selfPlan) return selfPlan
       const manifestUrl = manifestSpec.urls(platform, process.arch)[0]
       if (manifestUrl) {
         return {
@@ -4195,24 +4220,7 @@ export class AgentManager {
         }
       }
     }
-    const method = h.cliMethod
-    if (!method) return null
-    const global = h.cliGlobal
-    // A copy npm installed outside a global prefix, such as into a project, is not what
-    // `npm install -g` updates.
-    if (method === 'npm' && !global?.dir) return null
-    // Within a range, the version on offer, since the package's newest may lie outside it.
-    const version = this.ownRange(h) ? this.cliUpdateVersion(h) : null
-    return updatePlan(installs, method, {
-      platform,
-      env: this.deps.env.agentEnv(),
-      npm: this.deps.env.nodeProbe().npmPath,
-      isExecutable: (file) => isExecutableFile(file, platform),
-      program: mine.path,
-      npmPrefix: method === 'npm' ? (global?.dir ?? null) : null,
-      globalDir: method === 'pnpm' || method === 'yarn' ? (global?.dir ?? null) : null,
-      ...(version ? { version } : {}),
-    })
+    return null
   }
 
   /**

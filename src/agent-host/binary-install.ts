@@ -596,6 +596,28 @@ export interface UpdatePlan {
 }
 
 /**
+ * Builds the program's own self-update command (e.g. `agy update` or `/custom/bin/agy update`).
+ * Uses the bare executable name for standard script installs and the full path for custom locations
+ * so a copy-pasted command targets the exact active binary.
+ */
+export function selfUpdatePlan(
+  installs: Pick<BinaryInstalls, 'selfUpdate'>,
+  program: string,
+  platform: Platform,
+  fullPath = false,
+): UpdatePlan | null {
+  if (!installs.selfUpdate) return null
+  const words = {
+    command: fullPath ? program : platformPath(platform).basename(program),
+    args: installs.selfUpdate,
+  }
+  return {
+    command: formatCommand(words, platform),
+    run: { program, args: installs.selfUpdate },
+  }
+}
+
+/**
  * The update for the way the program was installed: its own update command or the install script
  * again, `brew upgrade`, `winget upgrade`, or the package manager's global install at the latest
  * version.
@@ -616,16 +638,8 @@ export async function updatePlan(
   const { platform } = ctx
   switch (method) {
     case 'script': {
-      if (installs.selfUpdate) {
-        const words = {
-          command: platformPath(platform).basename(ctx.program),
-          args: installs.selfUpdate,
-        }
-        return {
-          command: formatCommand(words, platform),
-          run: { program: ctx.program, args: installs.selfUpdate },
-        }
-      }
+      const selfPlan = selfUpdatePlan(installs, ctx.program, platform)
+      if (selfPlan) return selfPlan
       if (platform === 'win32') {
         if (!installs.scriptWin) return null
         const powershell = await findPowerShell(ctx)
