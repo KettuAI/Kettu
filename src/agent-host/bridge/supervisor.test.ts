@@ -85,7 +85,7 @@ describe('ProtocolBridgeSupervisor', () => {
   it('starts on demand, isolates per-process leases, and exits after idle timeout', async () => {
     const spawned: { port: number; proc: FakeBridgeProcess }[] = []
     const sup = new ProtocolBridgeSupervisor({
-      helperPath: null,
+      resolveHelper: async () => '/fake/kettu-protocol-bridge',
       idleExitMs: 30,
       spawnHelper: async (port) => {
         const proc = new FakeBridgeProcess()
@@ -140,7 +140,7 @@ describe('ProtocolBridgeSupervisor', () => {
   it('retries with a random port on port_in_use', async () => {
     const requestedPorts: number[] = []
     const sup = new ProtocolBridgeSupervisor({
-      helperPath: null,
+      resolveHelper: async () => '/fake/kettu-protocol-bridge',
       preferredPort: 45555,
       spawnHelper: async (port) => {
         requestedPorts.push(port)
@@ -175,7 +175,7 @@ describe('ProtocolBridgeSupervisor', () => {
     const procs: FakeBridgeProcess[] = []
     const requestedPorts: number[] = []
     const sup = new ProtocolBridgeSupervisor({
-      helperPath: null,
+      resolveHelper: async () => '/fake/kettu-protocol-bridge',
       restartDelaysMs: [15, 30],
       spawnHelper: async (port) => {
         requestedPorts.push(port)
@@ -226,7 +226,7 @@ describe('ProtocolBridgeSupervisor', () => {
 
   it('surfaces ProtocolConversionError when binary is missing and captures conversion_error events', async () => {
     const missingSup = new ProtocolBridgeSupervisor({
-      helperPath: null,
+      resolveHelper: async () => '/fake/kettu-protocol-bridge',
       spawnHelper: async () => null,
     })
     supervisors.push(missingSup)
@@ -246,7 +246,7 @@ describe('ProtocolBridgeSupervisor', () => {
     let proc!: FakeBridgeProcess
     let currentProxy: string | null = 'http://127.0.0.1:7890'
     const liveSup = new ProtocolBridgeSupervisor({
-      helperPath: null,
+      resolveHelper: async () => '/fake/kettu-protocol-bridge',
       resolveProxy: async () => currentProxy,
       spawnHelper: async () => {
         proc = new FakeBridgeProcess()
@@ -295,6 +295,59 @@ describe('ProtocolBridgeSupervisor', () => {
       detail: 'Unsupported response_format schema',
     })
     expect(liveSup.consumeConversionError(lease.token)).toBeNull()
+    lease.release()
+  })
+
+  it('fails with a download error, spawning nothing, when the bridge cannot be installed', async () => {
+    const resolveHelper = vi.fn(async (): Promise<string> => {
+      throw new Error('Could not reach the download server')
+    })
+    const spawnHelper = vi.fn(async () => null)
+    const sup = new ProtocolBridgeSupervisor({ resolveHelper, spawnHelper })
+    supervisors.push(sup)
+
+    const attempt = sup.acquireLease({
+      upstreamUrl: 'https://api.deepseek.com/v1',
+      agentProtocol: 'responses',
+      upstreamProtocol: 'chat',
+      authKind: 'bearer',
+      apiKey: 'sk-key',
+      headers: {},
+    })
+    await expect(attempt).rejects.toBeInstanceOf(ProtocolConversionError)
+    await expect(attempt).rejects.toMatchObject({
+      stage: 'download',
+      message: 'Could not reach the download server',
+    })
+    // One install attempt per start, never one per spawn retry.
+    expect(resolveHelper).toHaveBeenCalledTimes(1)
+    expect(spawnHelper).not.toHaveBeenCalled()
+    expect(sup.activeLeaseCount()).toBe(0)
+    expect(sup.isRunning()).toBe(false)
+  })
+
+  it('spawns the binary the resolver installed', async () => {
+    const spawnedWith: string[] = []
+    const sup = new ProtocolBridgeSupervisor({
+      resolveHelper: async () => '/data/native-plugins/sh.kettu.protocol-bridge/0.1.0/bridge',
+      spawnHelper: async (_port, helperPath) => {
+        spawnedWith.push(helperPath)
+        const proc = new FakeBridgeProcess()
+        queueMicrotask(() => proc.emitStdout({ type: 'ready', host: '127.0.0.1', port: 44001 }))
+        return proc
+      },
+    })
+    supervisors.push(sup)
+
+    const lease = await sup.acquireLease({
+      upstreamUrl: 'https://api.deepseek.com/v1',
+      agentProtocol: 'responses',
+      upstreamProtocol: 'chat',
+      authKind: 'bearer',
+      apiKey: 'sk-key',
+      headers: {},
+    })
+    expect(spawnedWith).toEqual(['/data/native-plugins/sh.kettu.protocol-bridge/0.1.0/bridge'])
     lease.release()
   })
 })

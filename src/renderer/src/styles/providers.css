@@ -176,6 +176,21 @@
   padding: 2px 12px 12px 41px;
   background: none;
 }
+
+/* The protocol converter's download under a converted provider's row */
+.kmp-bridge {
+  padding: 0 12px 10px 41px;
+}
+.kmp-bridge--progress {
+  display: grid;
+  gap: 6px;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--shell-muted);
+}
+.kmp-bridge--progress [data-slot='progress-indicator'] {
+  background: var(--focus);
+}
 .kmp-adv__grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));

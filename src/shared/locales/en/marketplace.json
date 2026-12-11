@@ -1954,7 +1954,8 @@
       "starting": "Starting…",
       "off": "Off",
       "notInstalled": "Not installed",
-      "failed": "Stopped"
+      "failed": "Stopped",
+      "onDemand": "Starts when a session needs it"
     },
     "failure": {
       "crashedTitle": "Stopped after repeated crashes",

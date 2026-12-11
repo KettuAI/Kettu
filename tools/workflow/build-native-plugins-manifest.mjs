@@ -7,14 +7,24 @@
 // 零第三方依赖。
 
 import { createHash, createPrivateKey, createPublicKey, sign, verify } from 'node:crypto'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { dirname, resolve } from 'node:path'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 export const NATIVE_PLUGINS_MANIFEST_FILE = 'native-plugins-manifest.json'
 export const MANIFEST_SIGNING_DOMAIN = 'kettu-native-plugins-manifest-v1\n'
 export const DYNAMIC_ISLAND_PLUGIN_ID = 'sh.kettu.dynamic-island'
 export const DYNAMIC_ISLAND_ASSET_NAME = 'kettu-island-darwin-universal'
+export const PROTOCOL_BRIDGE_PLUGIN_ID = 'sh.kettu.protocol-bridge'
+/** Every target the protocol bridge is built for, as Node names the platform and architecture. */
+export const PROTOCOL_BRIDGE_TARGETS = /** @type {const} */ ([
+  ['darwin', 'arm64'],
+  ['darwin', 'x64'],
+  ['linux', 'arm64'],
+  ['linux', 'x64'],
+  ['win32', 'arm64'],
+  ['win32', 'x64'],
+])
 export const DOWNLOADS_BASE_URL = 'https://download.kettu.sh'
 export const GITHUB_RELEASES_BASE_URL = 'https://github.com/KettuAI/Kettu/releases'
 const DEFAULT_SIGNING_IDENTITY = 'KettuAI · Team 5PY8L3B2PV'
@@ -56,6 +66,36 @@ export function readIslandProtocolVersion(protocolFilePath) {
     throw new Error(`解析到非法的 ISLAND_PROTOCOL: ${match[1]}`)
   }
   return version
+}
+
+/**
+ * The bridge's own version from `native/bridge/version.json`, which the app pins too.
+ *
+ * @param {string} [versionFilePath]
+ * @returns {string}
+ */
+export function readProtocolBridgeVersion(versionFilePath) {
+  const filePath =
+    versionFilePath ?? fileURLToPath(new URL('../../native/bridge/version.json', import.meta.url))
+  /** @type {{ version?: unknown }} */
+  const parsed = JSON.parse(readFileSync(filePath, 'utf8'))
+  if (typeof parsed.version !== 'string' || !/^\d+\.\d+\.\d+$/.test(parsed.version)) {
+    throw new Error(`${filePath} holds no X.Y.Z version`)
+  }
+  return parsed.version
+}
+
+/**
+ * The release asset of one bridge build, as `protocolBridgeAssetName` in
+ * `src/shared/protocol-bridge.ts` names it.
+ *
+ * @param {string} version
+ * @param {string} platform
+ * @param {string} arch
+ * @returns {string}
+ */
+export function protocolBridgeAssetName(version, platform, arch) {
+  return `kettu-protocol-bridge-${version}-${platform}-${arch}${platform === 'win32' ? '.exe' : ''}`
 }
 
 /**
@@ -118,6 +158,8 @@ function releaseAssetUrl(baseUrl, version, fileName) {
  *   assetName?: string
  *   mirrorBaseUrl?: string
  *   githubBaseUrl?: string
+ *   protocolBridgeDir: string
+ *   protocolBridgeVersion?: string
  * }} BuildManifestOptions
  */
 
@@ -209,10 +251,70 @@ export function buildAndSignNativePluginsManifest(options) {
     },
   }
 
+  const bridgeVersion = options.protocolBridgeVersion ?? readProtocolBridgeVersion()
+  const bridgeEntries = PROTOCOL_BRIDGE_TARGETS.map(([platform, arch]) => {
+    const asset = protocolBridgeAssetName(bridgeVersion, platform, arch)
+    const assetPath = join(options.protocolBridgeDir, asset)
+    const bytes = readFileSync(assetPath)
+    if (bytes.length === 0) throw new Error(`Protocol bridge build is empty: ${assetPath}`)
+    const name = platform === 'win32' ? 'kettu-protocol-bridge.exe' : 'kettu-protocol-bridge'
+    const message = Buffer.concat([Buffer.from(`${name}\n`, 'utf8'), bytes])
+    const signature = sign(null, message, privateKey)
+    if (!verify(null, message, publicKey, signature)) {
+      throw new Error(`The release public key cannot verify the signature of ${asset}`)
+    }
+    /** @type {{ notarized?: boolean, signingIdentity?: string }} */
+    const meta = existsSync(`${assetPath}.meta.json`)
+      ? JSON.parse(readFileSync(`${assetPath}.meta.json`, 'utf8'))
+      : {}
+    return {
+      id: PROTOCOL_BRIDGE_PLUGIN_ID,
+      name: 'Protocol converter',
+      version: bridgeVersion,
+      publisher: '@kettu-labs',
+      official: true,
+      runtimeTier: 3,
+      category: 'automation',
+      headless: true,
+      platforms: [platform],
+      arches: [arch],
+      binaryName: name,
+      sizeBytes: bytes.length,
+      sha256: createHash('sha256').update(bytes).digest('hex'),
+      urls: {
+        mirror: releaseAssetUrl(mirrorBase, version, asset),
+        github: releaseAssetUrl(githubBase, version, asset),
+      },
+      minProtocolVersion: 1,
+      maxProtocolVersion: 1,
+      signature: signature.toString('base64'),
+      ...(typeof meta.signingIdentity === 'string' && meta.signingIdentity.trim()
+        ? { signingIdentity: meta.signingIdentity.trim() }
+        : {}),
+      license: 'AGPL-3.0',
+      notarized: platform === 'darwin' && meta.notarized === true,
+      locales: {
+        en: {
+          title: 'Protocol converter',
+          summary:
+            'Lets agents use model providers that speak another API protocol. Downloaded the first time a provider needs it.',
+          description:
+            'Converts requests and responses between the protocol an agent speaks and the one its provider offers. Runs only while a session uses such a provider.',
+        },
+        'zh-CN': {
+          title: '协议转换组件',
+          summary: '让智能体使用 API 协议不同的模型服务商。首次需要时才下载。',
+          description:
+            '在智能体使用的协议与服务商提供的协议之间转换请求和响应。只在会话使用这类服务商时运行。',
+        },
+      },
+    }
+  })
+
   const unsignedManifest = {
     kettuVersion: version,
     releasedAt: options.releasedAt ?? new Date().toISOString(),
-    plugins: [islandEntry],
+    plugins: [islandEntry, ...bridgeEntries],
   }
 
   const manifestPayload = Buffer.concat([
@@ -252,15 +354,17 @@ function parseArgs(argv) {
   }
   const version = flags.version
   const islandBinary = flags['island-binary']
+  const bridgeDir = flags['bridge-dir']
   const out = flags.out
-  if (!version || !islandBinary || !out) {
+  if (!version || !islandBinary || !bridgeDir || !out) {
     throw new Error(
-      'Usage: node build-native-plugins-manifest.mjs --version <ver> --island-binary <path> --out <path> [--island-meta <meta.json>] [--released-at <iso>]',
+      'Usage: node build-native-plugins-manifest.mjs --version <ver> --island-binary <path> --bridge-dir <dir> --out <path> [--island-meta <meta.json>] [--released-at <iso>]',
     )
   }
   return {
     version,
     islandBinaryPath: resolve(islandBinary),
+    protocolBridgeDir: resolve(bridgeDir),
     outPath: resolve(out),
     islandMetaPath: flags['island-meta'] ? resolve(flags['island-meta']) : null,
     releasedAt: flags['released-at'],
@@ -278,6 +382,7 @@ if (import.meta.main) {
     const manifest = buildAndSignNativePluginsManifest({
       version: args.version,
       islandBinaryPath: args.islandBinaryPath,
+      protocolBridgeDir: args.protocolBridgeDir,
       privateKeyPem: process.env.UPDATE_SIGNING_KEY ?? '',
       releasedAt: args.releasedAt,
       notarized: typeof meta.notarized === 'boolean' ? meta.notarized : undefined,

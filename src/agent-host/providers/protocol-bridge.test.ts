@@ -150,7 +150,11 @@ function makeProvider(
   }
 }
 
-function createFakeBridge(options?: { port?: number; failStartup?: boolean }) {
+function createFakeBridge(options?: {
+  port?: number
+  failStartup?: boolean
+  failDownload?: string
+}) {
   const helpers: FakeBridgeHelper[] = []
   const spawnHelper = vi.fn(async () => {
     if (options?.failStartup) return null
@@ -160,7 +164,10 @@ function createFakeBridge(options?: { port?: number; failStartup?: boolean }) {
     return helper
   })
   const supervisor = new ProtocolBridgeSupervisor({
-    helperPath: '/fake/kettu-protocol-bridge',
+    resolveHelper: async () => {
+      if (options?.failDownload) throw new Error(options.failDownload)
+      return '/fake/kettu-protocol-bridge'
+    },
     spawnHelper,
     idleExitMs: 60_000,
     restartDelaysMs: [10],
@@ -362,6 +369,7 @@ describe('SessionManager protocol bridge lifecycle and conversion error handling
   async function createSessionHarness(options?: {
     agentId?: AgentId
     failBridgeStartup?: boolean
+    failBridgeDownload?: string
     promptImpl?: (acpId: string, activeLaunch: SessionOptions | undefined) => Promise<PromptResult>
   }) {
     const agentId: AgentId = options?.agentId ?? 'claude-code'
@@ -392,6 +400,7 @@ describe('SessionManager protocol bridge lifecycle and conversion error handling
     const { supervisor, helpers } = createFakeBridge({
       port: 48209,
       failStartup: options?.failBridgeStartup,
+      failDownload: options?.failBridgeDownload,
     })
     const backupKey = randomBytes(32)
     const agentProviders = new AgentProviderManager({
@@ -692,6 +701,42 @@ describe('SessionManager protocol bridge lifecycle and conversion error handling
       expect(notice).toMatchObject({
         cause: 'protocol_conversion_failed',
         title: 'Protocol conversion failed',
+      })
+    })
+    expect(h.authRequired).not.toHaveBeenCalled()
+  })
+
+  it("shows the download failure on the thread when the converter can't be installed", async () => {
+    const reason =
+      "Kettu couldn't reach the download server. Check your network or proxy, then retry."
+    const h = await createSessionHarness({ agentId: 'claude-code', failBridgeDownload: reason })
+
+    const direct = await h.sessions.prepare(
+      {
+        agentId: 'claude-code',
+        projectPath: h.repoDir,
+        provider: { providerId: 'anthropic-direct', model: 'claude-sonnet-4-5' },
+      },
+      'win-1',
+    )
+    expect(direct.provider?.providerId).toBe('anthropic-direct')
+
+    await h.sessions.setProvider(
+      direct.id,
+      { providerId: 'deepseek-chat', protocol: 'chat', model: 'deepseek-chat' },
+      false,
+    )
+    await h.sessions.queue(direct.id, [{ type: 'text', text: 'start converted' }], 'win-1')
+    await vi.waitFor(async () => {
+      const snap = await h.sessions.open(direct.id)
+      const notice = snap.entries.find(
+        (entry): entry is Extract<ThreadEntry, { kind: 'notice' }> => entry.kind === 'notice',
+      )
+      expect(notice).toMatchObject({
+        severity: 'error',
+        cause: 'protocol_conversion_failed',
+        title: "Couldn't download the protocol converter",
+        description: reason,
       })
     })
     expect(h.authRequired).not.toHaveBeenCalled()

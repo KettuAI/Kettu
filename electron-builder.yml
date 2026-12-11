@@ -13,10 +13,13 @@ extraResources:
   # Selectable app icons, read from the file system by src/main/app-icon.ts.
   - from: resources/app-icons
     to: app-icons
-  # The device host's helpers, the protocol bridge, and the notch island's, which
-  # tools/install/device-helpers.mjs puts in out/helpers.
+  # The device host's helpers and the notch island's, which tools/install/device-helpers.mjs puts
+  # in out/helpers. The protocol bridge is downloaded when a provider needs it, never shipped.
   - from: out/helpers
     to: helpers
+    filter:
+      - '**/*'
+      - '!kettu-protocol-bridge*'
   # Cua Driver's program, which computer use runs, as tools/install/cua-driver.mjs fetched it for
   # the target; a build without it has no computer use.
   - from: resources/cua-driver
