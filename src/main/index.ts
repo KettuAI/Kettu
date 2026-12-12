@@ -127,6 +127,7 @@ import { IslandBridge } from './island/bridge'
 import { appUpdate } from './island/notices'
 import { bundledIslandHelperFile, spawnIslandHelper } from './island/helper'
 import { IslandHostPort } from './island/host-port'
+import { IslandSnapshotWriter, islandSnapshotPath } from './island/snapshot'
 import { ClientNativePluginHost } from './native-plugins/host'
 import { ensureProtocolBridge, registerProtocolBridge } from './native-plugins/protocol-bridge'
 import { mainDiagnostics } from './diagnostics'
@@ -835,6 +836,11 @@ async function start(): Promise<void> {
   const repeatedNotices = new RepeatedNotices()
   const colorMode = (): 'light' | 'dark' => (nativeTheme.shouldUseDarkColors ? 'dark' : 'light')
   // The notch island: macOS only, managed as Tier 3 native plugin, started once the first window shows.
+  // The read-only sanitized JSON snapshot runs across all desktop platforms via the same multi-host feed.
+  const islandSnapshot = new IslandSnapshotWriter({
+    filePath: islandSnapshotPath(userDataPath),
+    log: islandLog,
+  })
   const island = new IslandBridge({
     enabled: () =>
       process.platform === 'darwin' &&
@@ -908,6 +914,9 @@ async function start(): Promise<void> {
       nativePlugins.notifyDriverStateChanged(DYNAMIC_ISLAND_PLUGIN_ID)
     },
     log: islandLog,
+    localHostName: () => settings.get().remote.name?.trim() || hostname(),
+    localPlatform: process.platform,
+    snapshot: islandSnapshot,
   })
   // 将 Dynamic Island 注册为 ClientNativePluginHost 的首个官方 Tier 3 试点驱动。
   nativePlugins.registerDriver({
@@ -1665,7 +1674,11 @@ async function start(): Promise<void> {
     island.remoteHosts(
       (currentHosts ?? [])
         .filter((host) => !host.removed)
-        .map((host) => ({ id: host.id, name: hostDisplayName(host) })),
+        .map((host) => ({
+          id: host.id,
+          name: hostDisplayName(host),
+          platform: host.platform,
+        })),
     )
     if (currentHosts !== null) {
       trayHostAgents?.syncHosts(currentHosts.filter((host) => !host.removed).map((host) => host.id))
