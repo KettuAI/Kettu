@@ -334,6 +334,16 @@ export interface SideAnswer {
   /** What answering it took, where the agent reports it. */
   tokens?: TokenTotals | null
   model?: string | null
+  /** Per-model token breakdown when multiple models participated in the turn. */
+  models?: ModelTokens[]
+  /** End-to-end wall-clock duration of the request in milliseconds. */
+  durationMs?: number | null
+  /** Subprocess cold-start / handshake duration in milliseconds, when applicable. */
+  coldStartMs?: number | null
+  /** Wall-clock duration spent opening the fork session in milliseconds. */
+  forkOpenMs?: number | null
+  /** Wall-clock duration spent collecting the turn response in milliseconds. */
+  collectDurationMs?: number | null
 }
 
 /** The agent's version has no side question of its own, so another way must answer. */
@@ -505,6 +515,19 @@ export interface SampleNextMessageResult {
   sourceTurnId?: string
   tokens?: TokenTotals | null
   model?: string | null
+}
+
+/** Text, token usage, model, and timing collected from a single hidden turn. */
+export interface CollectedTurn {
+  texts: string[]
+  tokens: TokenTotals | null
+  model: string | null
+  /** Per-model token breakdown when the adapter reports per-model totals. */
+  models?: ModelTokens[]
+  /** Total wall-clock duration of the collect turn in milliseconds. */
+  durationMs: number
+  /** Subprocess cold-start / handshake duration in milliseconds, when a fresh process started. */
+  coldStartMs?: number | null
 }
 
 /** Per-send options for `prompt` and `steer`. */
@@ -762,6 +785,14 @@ export interface AgentConnection {
    * updates are dropped.
    */
   collect(sessionId: string, prompt: string | readonly PromptBlock[]): Promise<string[]>
+  /**
+   * Like `collect`, while also returning token usage, model, and timing metrics when the adapter
+   * observes them during the turn.
+   */
+  collectWithUsage?(
+    sessionId: string,
+    prompt: string | readonly PromptBlock[],
+  ): Promise<CollectedTurn>
   /**
    * Sends a message into the running turn. An agent with no turn running answers
    * `promptRequired` instead of starting one, and the message stays Kettu's.

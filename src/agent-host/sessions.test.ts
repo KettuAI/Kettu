@@ -11265,6 +11265,178 @@ describe('Antigravity built-in plan and hidden-marker next-message route (#3185)
     })
   })
 
+  it('records Pi fork suggestion token usage and logs content-free cache/timing diagnostics (#5296)', async () => {
+    const repo = path.join(dir, 'repo-pi-fork-suggest-observability')
+    await mkdir(repo, { recursive: true })
+    const diagnostics = new Diagnostics()
+    const recordedRows: unknown[] = []
+    const usage = {
+      record: vi.fn((rows: readonly unknown[]) => {
+        recordedRows.push(...rows)
+      }),
+      syncAgents: vi.fn(async () => {}),
+    }
+    const secretSuggestion = 'Inspect private-token-9921 diff'
+    const forkTokens = {
+      total: 4224,
+      input: 200,
+      output: 24,
+      thought: 10,
+      cacheRead: 3600,
+      cacheWrite: 400,
+    }
+    const piConfig: ConfigOption[] = [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: 'anthropic/claude-sonnet-4-5',
+        choices: [{ value: 'anthropic/claude-sonnet-4-5', name: 'anthropic/claude-sonnet-4-5' }],
+      },
+      {
+        id: 'thought_level',
+        name: 'Thinking',
+        category: 'thought_level',
+        type: 'select',
+        value: 'high',
+        choices: [
+          { value: 'off', name: 'off' },
+          { value: 'low', name: 'low' },
+          { value: 'high', name: 'high' },
+        ],
+      },
+    ]
+    let target: SessionTarget | null = null
+    const piConnection = {
+      isClosed: false,
+      closed: new Promise<void>(() => {}),
+      hiddenSessions: true,
+      register: (_acpId: string, next: SessionTarget) => {
+        target = next
+      },
+      unregister: () => {
+        target = null
+      },
+      reopen: () => {},
+      newSession: async () => ({ sessionId: 'pi-obs-main', config: piConfig }),
+      resumeSession: async () => ({ config: piConfig }),
+      forkSession: vi.fn(async () => ({ sessionId: 'pi-obs-fork', config: piConfig })),
+      setConfigOption: vi.fn(async () => piConfig),
+      collect: vi.fn(async () => [secretSuggestion]),
+      collectWithUsage: vi.fn(async () => ({
+        texts: [secretSuggestion],
+        tokens: forkTokens,
+        model: 'anthropic/claude-sonnet-4-5',
+        models: [{ model: 'anthropic/claude-sonnet-4-5', tokens: forkTokens }],
+        durationMs: 310,
+        coldStartMs: 145,
+      })),
+      removeHidden: vi.fn(async () => {}),
+      prompt: async () => {
+        target?.apply({
+          patches: [
+            {
+              op: 'session.update',
+              changes: { usage: { used: 12_500, size: 200_000, cost: null, tokens: null } },
+            },
+          ],
+          effects: [],
+        })
+        return { stopReason: 'end_turn' as StopReason, tokens: null, models: [] }
+      },
+      cancel: async () => {},
+      closeSession: async () => {},
+    }
+    const piRuntime = {
+      agentId: 'pi' as const,
+      kettu: true,
+      init: {
+        version: '1.8.0',
+        capabilities: {
+          forkSession: true,
+          resumeSession: true,
+          deleteSession: true,
+          closeSession: true,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+      connection: piConnection,
+    }
+    const agents = {
+      has: (id: string) => id === 'pi',
+      name: () => 'Pi',
+      isDisabled: () => false,
+      signedIn: () => {},
+      authRequired: vi.fn(),
+      status: () => ({ capabilities: piRuntime.init.capabilities, limits: [] }),
+      hasContext: () => false,
+      refreshLimits: async () => {},
+      runtime: () => piRuntime,
+      ensureReady: vi.fn(async () => piRuntime),
+    }
+    const { sessions } = manager(
+      {},
+      { agents, diagnostics, usage, settings: { promptSuggestions: true } },
+    )
+    await sessions.load()
+
+    const created = await sessions.create({
+      agentId: 'pi',
+      projectPath: repo,
+      prompt: [{ type: 'text', text: 'Check usage observability' }],
+    })
+    await vi.waitFor(async () => {
+      expect((await sessions.snapshot(created.id)).session.suggestion).toBe(secretSuggestion)
+    })
+
+    // Usage row recorded with full token breakdown (input, output, cacheRead, cacheWrite) and model.
+    expect(piConnection.collectWithUsage).toHaveBeenCalledTimes(1)
+    expect(piConnection.collect).not.toHaveBeenCalled()
+    expect(recordedRows).toHaveLength(1)
+    expect(recordedRows[0]).toMatchObject({
+      agentId: 'pi',
+      sessionId: 'pi-obs-main',
+      input: 200,
+      output: 24,
+      cacheRead: 3600,
+      cacheWrite: 400,
+      turn: 1,
+    })
+    expect((recordedRows[0] as { key: string }).key).toMatch(
+      new RegExp(`^ob:${created.id}:suggest-`),
+    )
+    expect((recordedRows[0] as { model: string }).model).toContain('claude-sonnet-4-5')
+
+    // Structured diagnostics log records route, contextUsed, cacheHitRatio (3600 / 4200 = 0.8571),
+    // coldStartMs, and durationMs without ever logging the suggestion text.
+    const logEntry = diagnostics
+      .logEntries()
+      .find((entry) => entry.message === 'Next-message suggestion usage')
+    expect(logEntry).toBeDefined()
+    expect(logEntry?.level).toBe('info')
+    expect(logEntry?.data).toMatchObject({
+      sessionId: created.id,
+      agentId: 'pi',
+      route: 'fork',
+      model: 'anthropic/claude-sonnet-4-5',
+      contextUsed: 12_500,
+      produced: true,
+      coldStartMs: 145,
+      collectDurationMs: 310,
+      inputTokens: 200,
+      outputTokens: 24,
+      thoughtTokens: 10,
+      cacheReadTokens: 3600,
+      cacheWriteTokens: 400,
+      totalTokens: 4224,
+      cacheHitRatio: 0.8571,
+    })
+    expect(typeof logEntry?.data?.durationMs).toBe('number')
+    expect(typeof logEntry?.data?.forkOpenMs).toBe('number')
+    expect(JSON.stringify(diagnostics.logEntries())).not.toContain('private-token-9921')
+  })
+
   it('scopes promptSuggestions to foreground user sessions, skips third-party Claude providers, and pauses backgrounded Claude sessions', async () => {
     const repo = path.join(dir, 'repo-prompt-suggestions-scope')
     await mkdir(repo, { recursive: true })

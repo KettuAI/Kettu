@@ -7,6 +7,7 @@ import {
   SideChatQueue,
   SideChatQueueFullError,
   answerFork,
+  answerForkWithUsage,
   answerHidden,
   effortOf,
   entryQuestionText,
@@ -472,6 +473,82 @@ describe('answerFork effort minimization', () => {
     expect(answer).toBe('Check the diff')
     expect(setCalls).toEqual([{ sessionId: 'fork-1', optionId: 'thought_level', value: 'off' }])
     expect(logs.some((msg) => msg.includes('Could not lower thinking effort'))).toBe(true)
+  })
+
+  it('propagates collectWithUsage tokens, model, and timings via answerForkWithUsage and degrades cleanly for collect-only adapters', async () => {
+    const tokens = {
+      total: 1520,
+      input: 100,
+      output: 20,
+      thought: null,
+      cacheRead: 1350,
+      cacheWrite: 50,
+    }
+    const usageRuntime = {
+      connection: {
+        hiddenSessions: true,
+        collect: async () => ['fallback'],
+        collectWithUsage: async () => ({
+          texts: ['Run vitest on pi'],
+          tokens,
+          model: 'anthropic/claude-sonnet-4-5',
+          models: [{ model: 'anthropic/claude-sonnet-4-5', tokens }],
+          durationMs: 240,
+          coldStartMs: 115,
+        }),
+        cancel: async () => {},
+        removeHidden: async () => {},
+        setConfigOption: async () => [],
+      },
+    } as unknown as HiddenRuntime
+
+    const withUsage = await answerForkWithUsage(usageRuntime, {
+      open: async () => ({
+        sessionId: 'fork-usage',
+        config: [selectOption('model', 'model', 'anthropic/claude-sonnet-4-5', ['anthropic/claude-sonnet-4-5'])],
+      }),
+      prompt: 'Suggest next',
+      model: 'anthropic/claude-sonnet-4-5',
+      signal: new AbortController().signal,
+      text: () => {},
+      log: () => {},
+    })
+    expect(withUsage).toMatchObject({
+      text: 'Run vitest on pi',
+      tokens,
+      model: 'anthropic/claude-sonnet-4-5',
+      models: [{ model: 'anthropic/claude-sonnet-4-5', tokens }],
+      coldStartMs: 115,
+      collectDurationMs: 240,
+    })
+    expect(withUsage.durationMs).toBeGreaterThanOrEqual(0)
+    expect(withUsage.forkOpenMs).toBeGreaterThanOrEqual(0)
+
+    const legacyRuntime = {
+      connection: {
+        hiddenSessions: true,
+        collect: async () => ['Legacy suggestion'],
+        cancel: async () => {},
+        removeHidden: async () => {},
+        setConfigOption: async () => [],
+      },
+    } as unknown as HiddenRuntime
+    const legacy = await answerForkWithUsage(legacyRuntime, {
+      open: async () => ({ sessionId: 'fork-legacy', config: [] }),
+      prompt: 'Suggest next',
+      model: 'custom/model',
+      signal: new AbortController().signal,
+      text: () => {},
+      log: () => {},
+    })
+    expect(legacy).toMatchObject({
+      text: 'Legacy suggestion',
+      tokens: null,
+      model: 'custom/model',
+      models: [],
+      coldStartMs: null,
+    })
+    expect(legacy.durationMs).toBeGreaterThanOrEqual(0)
   })
 })
 

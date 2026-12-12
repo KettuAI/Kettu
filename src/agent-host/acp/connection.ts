@@ -45,6 +45,7 @@ import {
   type AgentConnection,
   type AgentInit,
   type AuthMethodInfo,
+  type CollectedTurn,
   type ConnectionHooks,
   type ForkPoint,
   type ListedSession,
@@ -3979,6 +3980,14 @@ export class AcpConnection implements AgentConnection {
   }
 
   async collect(sessionId: string, prompt: string | readonly PromptBlock[]): Promise<string[]> {
+    return (await this.collectWithUsage(sessionId, prompt)).texts
+  }
+
+  async collectWithUsage(
+    sessionId: string,
+    prompt: string | readonly PromptBlock[],
+  ): Promise<CollectedTurn> {
+    const startedAt = performance.now()
     const messages: { id: string | null; text: string }[] = []
     this.pending.delete(sessionId)
     this.collectors.set(sessionId, (update) => {
@@ -3988,8 +3997,9 @@ export class AcpConnection implements AgentConnection {
       if (last && (id === null || last.id === id)) last.text += update.content.text
       else messages.push({ id, text: update.content.text })
     })
+    let result: PromptResult
     try {
-      await this.prompt(
+      result = await this.prompt(
         sessionId,
         typeof prompt === 'string' ? [{ type: 'text', text: prompt }] : prompt,
       )
@@ -3997,7 +4007,15 @@ export class AcpConnection implements AgentConnection {
       this.collectors.delete(sessionId)
       this.unregister(sessionId)
     }
-    return messages.map((message) => message.text)
+    const durationMs = Math.max(0, Math.round(performance.now() - startedAt))
+    return {
+      texts: messages.map((message) => message.text),
+      tokens: result.tokens,
+      model: result.models[0]?.model ?? null,
+      models: result.models,
+      durationMs,
+      coldStartMs: null,
+    }
   }
 
   /**

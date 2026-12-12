@@ -1880,6 +1880,82 @@ describe('extension status and widgets (#1837)', () => {
     expect(spawned[3]!.options.args).not.toContain('-e')
     await connection.removeHidden(titlesSession.sessionId, () => {})
   })
+
+  it('captures token usage, model, and cold-start/turn timings from collectWithUsage on suggestion forks', async () => {
+    const setup = await connect({
+      script: (pi, index) => {
+        if (index === 0) {
+          pi.state = { ...pi.state, sessionId: 'pi-parent', thinkingLevel: 'high' }
+          return
+        }
+        pi.state = {
+          ...pi.state,
+          sessionId: `pi-suggest-${index}`,
+          thinkingLevel: 'low',
+          sessionFile: path.join(setup.agentDir, 'sessions', 'x', `t_suggest_${index}.jsonl`),
+        }
+        pi.handlers.prompt = (_command, proc) => {
+          proc.send(
+            { type: 'agent_start' },
+            {
+              type: 'message_end',
+              message: {
+                role: 'assistant',
+                provider: 'anthropic',
+                model: 'claude-sonnet-4-5',
+                content: [{ type: 'text', text: 'Run the unit tests' }],
+                usage: {
+                  input: 120,
+                  output: 18,
+                  cacheRead: 2400,
+                  cacheWrite: 80,
+                  reasoning: 6,
+                  totalTokens: 2624,
+                },
+                stopReason: 'stop',
+              },
+            },
+            { type: 'agent_settled', aborted: false },
+          )
+          return { disposition: 'started' }
+        }
+      },
+    })
+    const { connection, cwd } = setup
+    await sessionFile(setup, 'pi-parent')
+    await connection.resumeSession('pi-parent', cwd)
+
+    const fork = await connection.forkSession('pi-parent', cwd, { hidden: 'suggest' })
+    const first = await connection.collectWithUsage(fork.sessionId, 'What next?')
+    expect(first.texts).toEqual(['Run the unit tests'])
+    expect(first.model).toBe('anthropic/claude-sonnet-4-5')
+    expect(first.tokens).toEqual({
+      total: 2624,
+      input: 120,
+      output: 18,
+      thought: 6,
+      cacheRead: 2400,
+      cacheWrite: 80,
+    })
+    expect(first.models).toEqual([
+      {
+        model: 'anthropic/claude-sonnet-4-5',
+        tokens: first.tokens,
+      },
+    ])
+    expect(first.durationMs).toBeGreaterThanOrEqual(0)
+    expect(typeof first.coldStartMs).toBe('number')
+    expect(first.coldStartMs).toBeGreaterThanOrEqual(0)
+
+    // A second collect on the same warm process reports 0ms cold-start while keeping collect() compatible.
+    const second = await connection.collectWithUsage(fork.sessionId, 'Anything else?')
+    expect(second.coldStartMs).toBe(0)
+    expect(second.tokens?.cacheRead).toBe(2400)
+    expect(await connection.collect(fork.sessionId, 'Plain collect')).toEqual([
+      'Run the unit tests',
+    ])
+    await connection.removeHidden(fork.sessionId, () => {})
+  })
 })
 
 describe('Pi enforced permission gate for Routines and workflow steps', () => {

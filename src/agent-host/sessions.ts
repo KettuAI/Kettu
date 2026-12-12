@@ -677,7 +677,7 @@ import {
   SIDE_TEXT_MS,
   SideChatQueue,
   SideChatQueueFullError,
-  answerFork,
+  answerForkWithUsage,
   answerHidden,
   answersForOthers,
   copySaw,
@@ -28319,6 +28319,8 @@ export class SessionManager {
     if (!runtime || runtime.connection !== live.connection || runtime.connection.isClosed) return
     const controller = new AbortController()
     this.suggestRuns.set(live.id, controller)
+    const contextUsed = live.thread.session.usage?.used ?? 0
+    const startedAt = performance.now()
     try {
       const result = await live.connection.sampleNextMessage(
         live.record.acpSessionId,
@@ -28326,16 +28328,23 @@ export class SessionManager {
         AbortSignal.any([controller.signal, AbortSignal.timeout(SUGGEST_TIMEOUT_MS)]),
         expectedTurnId,
       )
-      if (result?.tokens) {
-        this.recordSuggestUsage(live, {
-          text: result.text ?? '',
-          synthetic: false,
-          tokens: result.tokens,
-          model: result.model ?? null,
-        })
+      const durationMs = Math.max(0, Math.round(performance.now() - startedAt))
+      const text = result?.text ? suggestionText(result.text) : null
+      if (result) {
+        this.recordSuggestUsage(
+          live,
+          {
+            text: result.text ?? '',
+            synthetic: false,
+            tokens: result.tokens ?? null,
+            model: result.model ?? null,
+            durationMs,
+            coldStartMs: 0,
+          },
+          { route: 'codex', contextUsed, produced: text !== null },
+        )
       }
       if (controller.signal.aborted || live.turn || this.live.get(live.id) !== live) return
-      const text = result?.text ? suggestionText(result.text) : null
       if (text && this.deps.settings().promptSuggestions) this.update(live, { suggestion: text })
     } catch (error) {
       if (!controller.signal.aborted) {
@@ -28366,6 +28375,7 @@ export class SessionManager {
     if (!runtime || runtime.connection !== live.connection || runtime.connection.isClosed) return
     const controller = new AbortController()
     this.suggestRuns.set(live.id, controller)
+    const contextUsed = live.thread.session.usage?.used ?? 0
     const ask = { question: SUGGEST_QUESTION, history: [] }
     const events: SideAnswerEvents = { text: () => {}, step: () => {} }
     try {
@@ -28377,9 +28387,13 @@ export class SessionManager {
         hidden: 'suggest',
         minimizeEffort: true,
       })
-      this.recordSuggestUsage(live, result)
-      if (controller.signal.aborted || live.turn || this.live.get(live.id) !== live) return
       const text = result.synthetic ? null : suggestionText(result.text)
+      this.recordSuggestUsage(live, result, {
+        route: 'fork',
+        contextUsed,
+        produced: text !== null,
+      })
+      if (controller.signal.aborted || live.turn || this.live.get(live.id) !== live) return
       if (text && this.deps.settings().promptSuggestions) this.update(live, { suggestion: text })
     } catch (error) {
       if (!controller.signal.aborted) {
@@ -28393,8 +28407,43 @@ export class SessionManager {
     }
   }
 
-  private recordSuggestUsage(live: Live, result: SideAnswer): void {
-    if (!result.tokens || !this.deps.usage) return
+  private recordSuggestUsage(
+    live: Live,
+    result: SideAnswer,
+    meta?: { route: 'fork' | 'codex'; contextUsed?: number; produced?: boolean },
+  ): void {
+    const tokens = result.tokens ?? null
+    const model = result.model ?? result.models?.[0]?.model ?? null
+    if (meta) {
+      const contextUsed = meta.contextUsed ?? live.thread.session.usage?.used ?? 0
+      const cacheHitRatio = suggestCacheHitRatio(tokens)
+      this.deps.diagnostics.log('info', 'Next-message suggestion usage', {
+        sessionId: live.id,
+        agentId: live.record.agentId,
+        route: meta.route,
+        model,
+        contextUsed,
+        produced: meta.produced ?? (!result.synthetic && suggestionText(result.text) !== null),
+        durationMs: result.durationMs ?? null,
+        coldStartMs: result.coldStartMs ?? null,
+        forkOpenMs: result.forkOpenMs ?? null,
+        collectDurationMs: result.collectDurationMs ?? null,
+        inputTokens: tokens?.input ?? null,
+        outputTokens: tokens?.output ?? null,
+        thoughtTokens: tokens?.thought ?? null,
+        cacheReadTokens: tokens?.cacheRead ?? null,
+        cacheWriteTokens: tokens?.cacheWrite ?? null,
+        totalTokens: tokens?.total ?? null,
+        cacheHitRatio,
+      })
+    }
+    if (!tokens || !this.deps.usage) return
+    const models =
+      result.models && result.models.length > 0
+        ? result.models
+        : model
+          ? [{ model, tokens }]
+          : []
     this.deps.usage.record(
       recordRows({
         sessionId: live.id,
@@ -28403,9 +28452,9 @@ export class SessionManager {
         project: live.record.projectPath,
         turnEntryId: `suggest-${randomUUID()}`,
         at: this.now(),
-        tokens: result.tokens,
-        models: result.model ? [{ model: result.model, tokens: result.tokens }] : [],
-        model: result.model ?? null,
+        tokens,
+        models,
+        model,
       }),
     )
   }
@@ -29290,7 +29339,7 @@ export class SessionManager {
     this.assertSideSupportsImages(live.record.agentId, runtime.init.capabilities.prompt, ask.images)
     if (!runtime.init.capabilities.forkSession) throw new SideQuestionUnsupported()
     const { connection } = runtime
-    const text = await answerFork(runtime, {
+    const result = await answerForkWithUsage(runtime, {
       // The session's folder: an agent forks a session only where it was made.
       open: (openSignal) =>
         connection.forkSession(live.record.acpSessionId, workDir(live.record), {
@@ -29308,7 +29357,17 @@ export class SessionManager {
       log: (message) => this.deps.diagnostics.log(options?.logLevel ?? 'warn', message),
       ...(options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
     })
-    return { text, synthetic: false }
+    return {
+      text: result.text,
+      synthetic: false,
+      tokens: result.tokens,
+      model: result.model,
+      models: result.models,
+      durationMs: result.durationMs,
+      coldStartMs: result.coldStartMs,
+      forkOpenMs: result.forkOpenMs,
+      collectDurationMs: result.collectDurationMs,
+    }
   }
 
   private async sideHidden(
@@ -29350,6 +29409,13 @@ export class SessionManager {
 
   private recordSideUsage(live: Live, entry: SideChatEntry, result: SideAnswer): void {
     if (!result.tokens || !this.deps.usage) return
+    const model = result.model ?? result.models?.[0]?.model ?? null
+    const models =
+      result.models && result.models.length > 0
+        ? result.models
+        : model
+          ? [{ model, tokens: result.tokens }]
+          : []
     this.deps.usage.record(
       recordRows({
         sessionId: live.id,
@@ -29359,8 +29425,8 @@ export class SessionManager {
         turnEntryId: `side-${entry.id}`,
         at: this.now(),
         tokens: result.tokens,
-        models: result.model ? [{ model: result.model, tokens: result.tokens }] : [],
-        model: result.model ?? null,
+        models,
+        model,
       }),
     )
   }
@@ -37461,6 +37527,16 @@ function isConversationEntry(entry: ThreadEntry | undefined): boolean {
       entry.kind === 'bot_dispatch' ||
       entry.kind === 'bot_receipt')
   )
+}
+
+/** Computes prompt cache hit ratio (`cacheRead / totalInput`) when cache telemetry is reported. */
+function suggestCacheHitRatio(tokens: TokenTotals | null | undefined): number | null {
+  if (!tokens || (tokens.cacheRead === null && tokens.cacheWrite === null)) return null
+  const cacheRead = tokens.cacheRead ?? 0
+  const cacheWrite = tokens.cacheWrite ?? 0
+  const totalInput = tokens.input + cacheRead + cacheWrite
+  if (totalInput <= 0) return null
+  return Number((cacheRead / totalInput).toFixed(4))
 }
 
 /** Compares two context breakdowns excluding `observedAt` so identical stale reads are recognized. */
