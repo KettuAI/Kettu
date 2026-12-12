@@ -381,6 +381,12 @@
   .kettu-frame.ui-as-app:not([data-collapsed]):not([data-peek]) > .ui-as-side {
     width: var(--side-col);
   }
+  /* Lift the isolated sidebar above the resizer (15) and main pane while a sidebar popover is open,
+     staying below the fixed corner controls (21) and command menu (60). */
+  .kettu-frame.ui-as-app:not([data-collapsed]):not([data-peek])
+    > .ui-as-side:has(.ui-as-popover, .ui-as-chat-menu) {
+    z-index: 20;
+  }
   .kettu-frame.ui-as-app > .ui-as-resizer[data-edge='left'] {
     left: calc(var(--side-col) - 6px);
   }
@@ -2304,48 +2310,13 @@ button.kettu-host-sub__btn:hover {
 .kettu-plan-ring {
   display: contents;
 }
-.kettu-plan-ring__button {
-  --agent-dot-ring: var(--bg-sidebar);
-}
 .kettu-plan-ring__button[aria-expanded='true'] {
   background: var(--bg-selected);
-}
-.kettu-plan-ring__wrap {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-.kettu-plan-ring__pool-dot {
-  position: absolute;
-  top: -1px;
-  right: -1px;
-  width: 5px;
-  height: 5px;
-  border-radius: 999px;
-  background: var(--warning);
-  box-shadow: 0 0 0 1.5px var(--agent-dot-ring, var(--bg-sidebar));
 }
 /* An account that reports only a balance shows its amount in place of the rings. */
 .kettu-plan-ring__button--amount {
   width: auto;
   padding: 0 6px;
-}
-/* Multi-pool accounts pair the concentric ring with a concise pool label (e.g. Gemini). */
-.kettu-plan-ring__button--labeled {
-  width: auto;
-  gap: 5px;
-  padding: 0 6px 0 4px;
-}
-.kettu-plan-ring__pool-label {
-  max-width: 72px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: calc(11px * var(--type-scale-caption));
-  font-weight: var(--weight-medium);
-  line-height: 1;
-  color: var(--text-secondary);
 }
 /* Wider than the sidebar's 260 px menu, so each card fits a window's name beside "100%". */
 .ui-as-user-menu .ui-as-user-pop.kettu-plan-ring__pop {

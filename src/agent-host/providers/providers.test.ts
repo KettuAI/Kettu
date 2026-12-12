@@ -589,9 +589,12 @@ describe('bundled 44-provider catalog, single-address detection, and protocol er
     const rPartial403 = await runWithStatus(
       async (url) => {
         if (url.includes('/anthropic/')) {
-          return new Response(JSON.stringify({ error: { message: 'group does not allow claude' } }), {
-            status: 403,
-          })
+          return new Response(
+            JSON.stringify({ error: { message: 'group does not allow claude' } }),
+            {
+              status: 403,
+            },
+          )
         }
         return new Response(JSON.stringify({ data: [{ id: 'gpt-5' }] }), {
           status: 200,
@@ -750,7 +753,9 @@ describe('bundled 44-provider catalog, single-address detection, and protocol er
             { status: 200, headers: { 'content-type': 'application/json' } },
           )
         }
-        const parsedBody = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {}
+        const parsedBody = init?.body
+          ? (JSON.parse(String(init.body)) as Record<string, unknown>)
+          : {}
         seenBodies[url] = parsedBody
         if (url === 'https://relay.example.com/v1/messages') {
           return new Response(
