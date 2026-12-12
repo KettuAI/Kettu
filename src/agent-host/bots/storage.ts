@@ -228,6 +228,12 @@ export interface BotTemporarySshGrant {
   level: BotSshGrantLevel
 }
 
+/** Pre-seeded handoff brief carried into a sibling chat created with `open_bot_chat`. */
+export interface BotSiblingBrief {
+  sourceTitle?: string
+  brief: string
+}
+
 /** What the coordinator holds between turns, kept so a restart loses none of it. */
 export interface BotRuntimeState {
   /** Finished request IDs not yet reported to each Bot's main conversation. */
@@ -252,6 +258,10 @@ export interface BotRuntimeState {
   pausedCalls: Record<string, BotPausedCall[]>
   /** SSH servers allowed just once, keyed by `${botId}::${sessionId}`. */
   temporarySshGrants: Record<string, BotTemporarySshGrant[]>
+  /** Pre-seeded handoff briefs for sibling chats created with `start_turn: false`, keyed by sessionId. */
+  siblingBriefs: Record<string, BotSiblingBrief>
+  /** Sibling chat session IDs currently running their auto-started opening turn (`start_turn: true`). */
+  siblingOpeningTurns: string[]
 }
 
 export function emptyBotRuntimeState(): BotRuntimeState {
@@ -269,6 +279,8 @@ export function emptyBotRuntimeState(): BotRuntimeState {
     webhookDeliveries: {},
     pausedCalls: {},
     temporarySshGrants: {},
+    siblingBriefs: {},
+    siblingOpeningTurns: [],
   }
 }
 
@@ -397,6 +409,20 @@ function parseRuntime(raw: unknown): BotRuntimeState {
     return kept.length > 0 ? kept : null
   })
   state.temporarySshGrants = botKeyed(raw.temporarySshGrants, list(parseTemporarySshGrant))
+  if (isRecord(raw.siblingBriefs)) {
+    for (const [sessionId, item] of Object.entries(raw.siblingBriefs)) {
+      if (!sessionId || !isRecord(item) || typeof item.brief !== 'string' || !item.brief.trim()) {
+        continue
+      }
+      state.siblingBriefs[sessionId] = {
+        brief: item.brief.slice(0, 12_000),
+        ...(typeof item.sourceTitle === 'string' && item.sourceTitle.trim()
+          ? { sourceTitle: item.sourceTitle.trim().slice(0, 120) }
+          : {}),
+      }
+    }
+  }
+  state.siblingOpeningTurns = stringList(raw.siblingOpeningTurns)
   return state
 }
 

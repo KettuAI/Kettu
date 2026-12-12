@@ -754,6 +754,13 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
       'creating a Bot. `create_bot` works only in a turn started by the user’s own message in a ' +
       "Bot's main chat or a top-level user session; routines, webhooks, external messages, " +
       'handed-off work and work sessions cannot call it. New Bots start with every entry off.\n' +
+      '- Splitting into a sibling chat (`open_bot_chat`): during a user-initiated turn in a ' +
+      'personal Bot chat, call `open_bot_chat` with `title`, `brief`, and optional `start_turn` ' +
+      '(default `false` pre-seeds the brief without spending a turn; `true` starts the opening ' +
+      'turn immediately) to open an independent sibling conversation under the same Bot (shared ' +
+      'ROLE.md, memory, workspace and grants; work dispatched from it reports back to it). ' +
+      'Forbidden in work sessions, routines, webhooks, external channels, handed-off turns, ' +
+      'non-Bot sessions, and auto-started sibling opening turns; capped at 2 per user turn.\n' +
       '- Self-management (`create_bot`, `update_bot`, `delete_bot`): ONLY call when the user ' +
       'explicitly asks. Every create, update or delete ALWAYS shows an interactive confirmation ' +
       'card in every permission mode (Full access included), one at a time, and nothing changes ' +

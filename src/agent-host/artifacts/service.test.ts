@@ -142,6 +142,7 @@ describe('the servers a session attaches with', () => {
       'answer_work_request',
       'escalate_work_request',
       'handoff_to_bot',
+      'open_bot_chat',
       'create_bot',
       'update_bot',
       'delete_bot',
@@ -1362,6 +1363,7 @@ describe('MCP tool exposure by session role', () => {
     expect(userTop.listed).not.toContain('report_delivery')
     expect(userTop.listed).not.toContain('answer_work_request')
     expect(userTop.listed).not.toContain('escalate_work_request')
+    expect(userTop.listed).not.toContain('open_bot_chat')
     const denied = await userTop.call('read_bot_work')
     expect(denied.result.isError).toBe(true)
     expect(denied.result.structuredContent).toMatchObject({ code: 'not_allowed' })
@@ -1379,6 +1381,7 @@ describe('MCP tool exposure by session role', () => {
     expect(botMain.listed).toContain('request_bot_target_access')
     expect(botMain.listed).toContain('handoff_to_bot')
     expect(botMain.listed).toContain('create_bot')
+    expect(botMain.listed).toContain('open_bot_chat')
     expect(botMain.listed).not.toContain('report_delivery')
 
     // Derived child session (leaf): self-management session tools only, no Bot tools.
@@ -1398,6 +1401,7 @@ describe('MCP tool exposure by session role', () => {
     expect(child.listed).not.toContain('escalate_work_request')
     expect(child.listed).not.toContain('handoff_to_bot')
     expect(child.listed).not.toContain('create_bot')
+    expect(child.listed).not.toContain('open_bot_chat')
   })
 })
 
