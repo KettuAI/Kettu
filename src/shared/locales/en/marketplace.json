@@ -2466,6 +2466,219 @@
         }
       }
     },
-    "update": "Update"
+    "update": "Update",
+    "tweaks": {
+      "title": "Customize theme",
+      "heading": "Tweak {{name}}",
+      "subtitle": "Stored separately for this theme without changing its package files. Switching themes keeps each theme's tweaks isolated.",
+      "tweakedBadge": "Tweaked",
+      "saving": "Saving...",
+      "editModeLabel": "Color mode to edit",
+      "modeLockedHint": "This theme only defines {{mode}} mode.",
+      "clearTweaks": "Clear tweaks",
+      "clearedToast": "Cleared tweaks for {{name}}",
+      "saveAsTheme": "Save as theme",
+      "safeModePaused": "Theme safe mode is active. Exit safe mode to preview and apply tweaks.",
+      "livePreview": "Live preview",
+      "contrastOk": "All checked contrast pairs pass",
+      "darkenOverlay": "Darken overlay",
+      "darkenApplied": "Increased overlay opacity to restore passing contrast",
+      "resetControl": "Reset to theme value",
+      "remove": "Remove",
+      "chooseFile": "Choose file...",
+      "layersLabel": "Theme layers",
+      "layers": {
+        "colors": "Colors",
+        "shape": "Shape",
+        "type": "Type",
+        "density": "Density & motion",
+        "components": "Components",
+        "background": "Background & window",
+        "icons": "Icons",
+        "sounds": "Sounds",
+        "code": "Code",
+        "css": "Custom CSS"
+      },
+      "colors": {
+        "searchPlaceholder": "Filter color tokens...",
+        "groups": {
+          "surfaces": "Surfaces",
+          "text": "Text & icons",
+          "borders": "Borders",
+          "accent": "Accent & controls",
+          "status": "Status",
+          "syntax": "Syntax & diff",
+          "terminal": "Terminal"
+        }
+      },
+      "shape": {
+        "radius": "Corner radius",
+        "borders": "Border widths",
+        "blur": "Backdrop blur",
+        "shadows": "Shadows & elevation",
+        "shadowPresets": {
+          "none": "None",
+          "subtle": "Subtle",
+          "medium": "Medium",
+          "deep": "Deep"
+        }
+      },
+      "type": {
+        "baseSizeNote": "Base text size and code font size remain personal preferences in Settings > Appearance.",
+        "families": "Font families",
+        "followTheme": "Follow theme",
+        "roles": {
+          "ui": "Interface",
+          "prose": "Prose",
+          "heading": "Headings & display",
+          "code": "Code"
+        },
+        "fontNames": {
+          "system": "System",
+          "inter": "Inter",
+          "source-serif-4": "Source Serif 4",
+          "jetbrains-mono": "JetBrains Mono"
+        },
+        "customFonts": "Custom font files (.woff2, .ttf, .otf)",
+        "familyPlaceholder": "Font family name (optional)",
+        "addFontFile": "Add font file...",
+        "scale": "Type scale ratios",
+        "rhythm": "Line height, tracking & weight"
+      },
+      "density": {
+        "spacing": "Control & row heights",
+        "motion": "Motion",
+        "motionNote": "System Reduce motion and Settings > Reduce motion always override theme motion.",
+        "reduceMotion": "Disable theme animations"
+      },
+      "components": {
+        "groups": {
+          "messages": "Messages",
+          "links": "Links",
+          "codeBlock": "Code block",
+          "composer": "Composer",
+          "sidebar": "Sidebar",
+          "tabs": "Tabs",
+          "buttons": "Buttons",
+          "switches": "Switches",
+          "scrollbars": "Scrollbars",
+          "subagents": "Subagents",
+          "statusDots": "Status dots"
+        }
+      },
+      "background": {
+        "regionsTitle": "Region background",
+        "regions": {
+          "window": "Window",
+          "sidebar": "Sidebar",
+          "thread": "Thread",
+          "composer": "Composer"
+        },
+        "mediaLabel": "Image, GIF, or looping video",
+        "none": "None",
+        "chooseMedia": "Choose media...",
+        "fit": "Fit",
+        "fits": {
+          "cover": "Cover",
+          "contain": "Contain",
+          "fill": "Fill",
+          "tile": "Tile"
+        },
+        "position": "Position",
+        "mediaOpacity": "Media opacity",
+        "blur": "Blur",
+        "overlayColor": "Overlay color",
+        "overlayOpacity": "Overlay opacity",
+        "contrastShortfall": "This region's background lowers text contrast below recommended levels.",
+        "windowTitle": "Window translucency",
+        "windowNote": "Applies native translucency on macOS and Windows. System Reduce transparency always overrides it.",
+        "windowMaterial": "Window material",
+        "windowOpacity": "Window opacity",
+        "materials": {
+          "none": "Opaque (none)",
+          "vibrancy": "Vibrancy",
+          "under-window": "Under window",
+          "sidebar": "Sidebar",
+          "hud": "HUD",
+          "mica": "Mica",
+          "acrylic": "Acrylic"
+        }
+      },
+      "icons": {
+        "files": "File icons",
+        "folders": "Folder icons",
+        "ui": "UI icon overrides",
+        "desktopTitle": "App & menu bar icons (opt-in)",
+        "app": "App icon",
+        "tray": "Menu bar / tray icon",
+        "defaultIcon": "Default",
+        "fileKeyPlaceholder": "Extension or filename (e.g. rs, Dockerfile)",
+        "folderKeyPlaceholder": "Folder name (e.g. tests, components)",
+        "uiKeyPlaceholder": "Icon name (e.g. send, terminal, search)"
+      },
+      "sounds": {
+        "note": "Custom notification sounds accept .wav, .mp3, .ogg, .m4a, and .flac files.",
+        "defaultSound": "Default notification sound",
+        "chooseAudio": "Choose audio...",
+        "preview": "Preview sound",
+        "playFailed": "Could not play that audio file.",
+        "scenarios": {
+          "approval": "Permission & approval",
+          "turnEnded": "Turn completed",
+          "bot": "Bot message",
+          "subtask": "Subagent finished",
+          "error": "Error"
+        }
+      },
+      "code": {
+        "syntaxTitle": "Code highlighting",
+        "contrastLiftNote": "Syntax colors below 4.5:1 against the code block surface are automatically lifted for legibility.",
+        "shikiPreset": "Shiki code theme",
+        "defaultTheme": "Default (Kettu)",
+        "textmateLabel": "TextMate JSON theme",
+        "noTextmate": "None imported",
+        "importJson": "Import .json...",
+        "terminalTitle": "Terminal cursor",
+        "cursorStyle": "Cursor style",
+        "cursors": {
+          "bar": "Bar",
+          "block": "Block",
+          "underline": "Underline"
+        }
+      },
+      "css": {
+        "note": "Checked with the same rules as theme packages: no @import, no external URLs, no text injection, and protected dialogs stay isolated.",
+        "additiveNote": "Applied after this theme's own theme.css. Checked with the same security rules; protected dialogs stay isolated.",
+        "placeholder": "/* Example:\n[data-kettu-region=\"sidebar\"] {\n  backdrop-filter: blur(12px);\n}\n*/",
+        "valid": "CSS passed all checks",
+        "empty": "No custom CSS",
+        "apply": "Apply CSS",
+        "assetsTitle": "Available package & tweak assets",
+        "addImage": "Add image...",
+        "addFont": "Add font...",
+        "noAssets": "No image or font assets yet. Add one above to reference with url(\"assets/tweaks/...\").",
+        "copyUrl": "Copy url() snippet",
+        "copiedUrl": "Copied url(\"{{asset}}\")"
+      },
+      "saveDialog": {
+        "title": "Save as theme",
+        "description": "Export this theme merged with your tweaks as a validated format 2 theme package ready to share or publish to the Marketplace.",
+        "nameLabel": "Theme name",
+        "nameInvalid": "Enter a name up to 64 characters.",
+        "authorLabel": "Author",
+        "authorPlaceholder": "Your name or handle",
+        "versionLabel": "Version",
+        "versionInvalid": "Use semantic versioning (e.g. 1.0.0).",
+        "licenseLabel": "License",
+        "descriptionLabel": "Description",
+        "descriptionPlaceholder": "Short summary of your theme",
+        "formatLabel": "Package format",
+        "formatHint": "Folders can be published directly in Marketplace > Publish; .zip files are easy to share.",
+        "formatFolder": "Theme folder",
+        "formatZip": "Zip archive (.zip)",
+        "submit": "Export package",
+        "exportedToast": "Saved {{name}} ({{count}} files)"
+      }
+    }
   }
 }

@@ -100,7 +100,7 @@ function extOf(filePath: string): string {
   return dot > 0 ? name.slice(dot).toLowerCase() : ''
 }
 
-function classifyAsset(
+export function classifyThemeAsset(
   filePath: string,
 ):
   | { ok: true; kind: ThemeAssetKind; ext: string }
@@ -512,6 +512,29 @@ function validateCodeThemeAsset(file: string, data: Uint8Array): ThemeFileError 
   return null
 }
 
+/** Validates a single theme package or tweak asset's path, type, byte cap, and file contents. */
+export function validateThemeAssetBytes(
+  filePath: string,
+  data: Uint8Array,
+  allowedKinds?: readonly ThemeAssetKind[],
+): { ok: true; kind: ThemeAssetKind } | { ok: false; error: ThemeFileError } {
+  if (!safeThemePackagePath(filePath) || !filePath.startsWith('assets/')) {
+    return { ok: false, error: { code: 'unsafe-path', file: filePath.slice(0, 200), line: 1 } }
+  }
+  const classified = classifyThemeAsset(filePath)
+  if (!classified.ok) {
+    return { ok: false, error: { code: classified.code, file: filePath, line: 1 } }
+  }
+  if (allowedKinds && !allowedKinds.includes(classified.kind)) {
+    const code =
+      allowedKinds.length === 1 && allowedKinds[0] === 'font' ? 'invalid-font' : 'invalid-asset'
+    return { ok: false, error: { code, file: filePath, line: 1 } }
+  }
+  const assetError = validateAssetContent(filePath, classified.kind, classified.ext, data)
+  if (assetError) return { ok: false, error: assetError }
+  return { ok: true, kind: classified.kind }
+}
+
 function validateAssetContent(
   file: string,
   kind: ThemeAssetKind,
@@ -593,7 +616,7 @@ export function validateThemePackage(
       continue
     }
     if (entry.path.startsWith('assets/')) {
-      const classified = classifyAsset(entry.path)
+      const classified = classifyThemeAsset(entry.path)
       if (!classified.ok) {
         return { ok: false, error: { code: classified.code, file: entry.path, line: 1 } }
       }

@@ -1,10 +1,10 @@
 // Renders per-region theme backgrounds (image, animated image, muted looping video, blur, overlay).
 
 import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react'
-import { readThemeMix, resolveMixThemeId } from '@shared/theme-mix'
+import { readThemeMix, resolveMixOwner } from '@shared/theme-mix'
 import { isThemeAnimatedImageAsset, isThemeVideoAsset } from '@shared/theme-protocol'
+import { resolveEffectiveTheme } from '@shared/theme-tweaks'
 import {
-  BUILTIN_THEME_ID,
   resolveThemeBackgrounds,
   type ThemeBackground,
   type ThemeBackgroundRegion,
@@ -205,16 +205,13 @@ export function ThemeRegionBackground({ region }: { region: ThemeBackgroundRegio
   const safeMode = state.safeMode?.active === true
   const installedIds = state.installed.map((entry) => entry.id)
   const mix = readThemeMix(appearance)
-  const targetThemeId = safeMode
-    ? BUILTIN_THEME_ID
-    : resolveMixThemeId(state.chosen, mix.backgrounds, installedIds)
-  const targetTheme =
-    targetThemeId === BUILTIN_THEME_ID
-      ? null
-      : (state.installed.find((entry) => entry.id === targetThemeId)?.theme ?? null)
+  const owner = safeMode ? null : resolveMixOwner(state.chosen, mix.backgrounds, installedIds)
+  const targetTheme = owner
+    ? resolveEffectiveTheme(state, owner.id, { includeTweaks: owner.useTweaks })
+    : null
 
   const spec = targetTheme ? resolveThemeBackgrounds(targetTheme, mode)?.[region] : undefined
-  const url = useThemeAssetUrl(spec ? targetThemeId : null, spec?.src, revision)
+  const url = useThemeAssetUrl(spec && owner ? owner.id : null, spec?.src, revision)
 
   if (!spec || !url) return null
 

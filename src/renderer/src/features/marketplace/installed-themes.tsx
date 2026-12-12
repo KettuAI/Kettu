@@ -23,6 +23,7 @@ import {
 import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { readThemeMix } from '@shared/theme-mix'
+import { hasThemeTweaks, resolveEffectiveTheme } from '@shared/theme-tweaks'
 import {
   BUILTIN_THEME_ID,
   THEME_MIX_PARTS,
@@ -76,6 +77,7 @@ import { formatPublisherLabel } from './discover-model'
 import { itemKey, matchesText, updateFor } from './model'
 import { openPluginPage } from './plugin-landing'
 import { themePartsOf } from './theme-hooks'
+import { ThemeTweakEditor } from './theme-tweak-editor'
 
 type InstallError = ThemeFileError | ThemeMarketplaceInstallError | { code: 'unreadable' }
 
@@ -104,7 +106,8 @@ export function InstalledThemesSection({
   const { t } = useTranslation(['marketplace', 'settings', 'common', 'files'])
   const scope = useHostScope()
   const cloudOff = useCloudOffHere()
-  const { installed, chosen, failed, failedPlugins } = useThemesStore((s) => s.state)
+  const themesState = useThemesStore((s) => s.state)
+  const { installed, chosen, failed, failedPlugins } = themesState
   const communityInstalled = scope.useMarketplaceStore((s) => s.communityInstalled)
   const [notice, setNotice] = useState<InstallNotice | null>(null)
   const [conflict, setConflict] = useState<Conflict | null>(null)
@@ -346,8 +349,10 @@ export function InstalledThemesSection({
           {showBuiltIn && (
             <BuiltInThemeRow
               active={chosen === BUILTIN_THEME_ID && !failed}
+              tweaked={hasThemeTweaks(themesState, BUILTIN_THEME_ID)}
+              effectiveTheme={resolveEffectiveTheme(themesState, BUILTIN_THEME_ID)}
               onUse={() => void applyColorTheme(BUILTIN_THEME_ID)}
-              onExport={() => exportTheme(null)}
+              onExport={() => exportTheme(resolveEffectiveTheme(themesState, BUILTIN_THEME_ID))}
             />
           )}
 
@@ -356,16 +361,19 @@ export function InstalledThemesSection({
               item.marketplace && !cloudOff
                 ? updateFor(standings?.[item.marketplace.listingId], item.marketplace.version)
                 : null
+            const effectiveItemTheme = resolveEffectiveTheme(themesState, item.id) ?? item.theme
             return (
               <InstalledThemeRow
                 key={item.id}
                 item={item}
+                effectiveTheme={effectiveItemTheme}
+                tweaked={hasThemeTweaks(themesState, item.id)}
                 active={chosen === item.id && !failed}
                 updateVersion={updateVer}
                 updating={busyId === item.id}
                 onUse={() => void applyColorTheme(item.id)}
                 onUpdate={() => updateMarketplaceTheme(item)}
-                onExport={() => exportTheme(item.theme)}
+                onExport={() => exportTheme(effectiveItemTheme)}
                 onReveal={
                   item.plugin ? undefined : () => run(() => window.kettu.themes.reveal(item.id))
                 }
@@ -383,6 +391,8 @@ export function InstalledThemesSection({
           })}
         </div>
       </section>
+
+      {!compact && !failed && <ThemeTweakEditor />}
 
       {!compact && <ThemeMixSection installed={installed} />}
 
@@ -429,23 +439,39 @@ export function InstalledThemesSection({
 
 function BuiltInThemeRow({
   active,
+  tweaked,
+  effectiveTheme,
   onUse,
   onExport,
 }: {
   active: boolean
+  tweaked: boolean
+  effectiveTheme: Theme | null
   onUse: () => void
   onExport: () => void
 }) {
   const { t } = useTranslation(['marketplace', 'settings'])
+  const issues = useMemo(
+    () => (effectiveTheme ? themeContrast(effectiveTheme) : []),
+    [effectiveTheme],
+  )
   const items: MenuItem[] = [
     { label: t('settings:appearance.theme.export'), icon: FileExportIcon, onSelect: onExport },
   ]
   return (
     <div className="mx-row mx-theme-row" data-active={active || undefined}>
-      <ThemePreview className="mx-theme-row__swatch" />
+      <ThemePreview
+        light={effectiveTheme ? themeVariant(effectiveTheme, 'light')?.colors : undefined}
+        dark={effectiveTheme ? themeVariant(effectiveTheme, 'dark')?.colors : undefined}
+        className="mx-theme-row__swatch"
+      />
       <div className="mx-row__text">
         <b className="mx-theme-row__title">
           <span>Kettu</span>
+          {tweaked && (
+            <span className="mx-tweak-badge">{t('marketplace:themes.tweaks.tweakedBadge')}</span>
+          )}
+          {issues.length > 0 && <ContrastWarning issues={issues} className="mx-theme-warn" />}
         </b>
         <small className="mx-theme-row__meta">
           <span>{t('settings:appearance.theme.builtIn')}</span>
@@ -485,6 +511,8 @@ function BuiltInThemeRow({
 
 function InstalledThemeRow({
   item,
+  effectiveTheme,
+  tweaked,
   active,
   updateVersion,
   updating,
@@ -495,6 +523,8 @@ function InstalledThemeRow({
   onRemove,
 }: {
   item: InstalledTheme
+  effectiveTheme: Theme
+  tweaked: boolean
   active: boolean
   updateVersion: string | null
   updating: boolean
@@ -505,8 +535,11 @@ function InstalledThemeRow({
   onRemove?: (from: HTMLElement | null) => void
 }) {
   const { t } = useTranslation(['marketplace', 'settings', 'files'])
-  const issues = useMemo(() => themeContrast(item.theme), [item.theme])
-  const parts = useMemo(() => themePartsOf(item.theme, item.hasCss), [item.theme, item.hasCss])
+  const issues = useMemo(() => themeContrast(effectiveTheme), [effectiveTheme])
+  const parts = useMemo(
+    () => themePartsOf(effectiveTheme, item.hasCss),
+    [effectiveTheme, item.hasCss],
+  )
   const [more, setMore] = useState<HTMLButtonElement | null>(null)
 
   const openListing = item.marketplace
@@ -560,8 +593,8 @@ function InstalledThemeRow({
   return (
     <div className="mx-row mx-theme-row" data-active={active || undefined}>
       <ThemePreview
-        light={themeVariant(item.theme, 'light')?.colors}
-        dark={themeVariant(item.theme, 'dark')?.colors}
+        light={themeVariant(effectiveTheme, 'light')?.colors}
+        dark={themeVariant(effectiveTheme, 'dark')?.colors}
         className="mx-theme-row__swatch"
       />
       <div className="mx-row__text">
@@ -572,6 +605,9 @@ function InstalledThemeRow({
             </button>
           ) : (
             <span>{item.theme.name}</span>
+          )}
+          {tweaked && (
+            <span className="mx-tweak-badge">{t('marketplace:themes.tweaks.tweakedBadge')}</span>
           )}
           {issues.length > 0 && <ContrastWarning issues={issues} className="mx-theme-warn" />}
         </b>

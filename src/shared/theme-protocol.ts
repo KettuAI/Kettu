@@ -4,6 +4,11 @@ import { normalizePackageAssetPath } from './theme-css'
 import { BUILTIN_THEME_ID, THEME_ID } from './themes'
 
 export const THEME_SCHEME = 'kettu-theme'
+export const THEME_TWEAK_ASSET_PREFIX = 'assets/tweaks/'
+
+export function isThemeTweakAssetPath(assetPath: string): boolean {
+  return assetPath.startsWith(THEME_TWEAK_ASSET_PREFIX)
+}
 
 const MEDIA_MIME_BY_EXT: Readonly<Record<string, string>> = {
   '.png': 'image/png',
@@ -71,9 +76,10 @@ export function themeAssetUrl(
   assetPath: string,
   revision?: number,
 ): string | null {
-  if (!THEME_ID.test(themeId) || themeId === BUILTIN_THEME_ID) return null
+  if (!THEME_ID.test(themeId)) return null
   const normalized = normalizePackageAssetPath(assetPath)
   if (!normalized) return null
+  if (themeId === BUILTIN_THEME_ID && !isThemeTweakAssetPath(normalized)) return null
   if (!themeAssetMimeType(normalized, { allowCode: false })) return null
   const encodedPath = normalized
     .split('/')
@@ -120,7 +126,7 @@ export function parseThemeAssetUrl(rawUrl: string): ParsedThemeAssetUrl | null {
   if (parsed.search !== '' && !VALID_REVISION_SEARCH.test(parsed.search)) return null
 
   const themeId = parsed.hostname.toLowerCase()
-  if (!THEME_ID.test(themeId) || themeId === BUILTIN_THEME_ID) return null
+  if (!THEME_ID.test(themeId)) return null
 
   const rawSegments = rawPath.split('/')
   const decodedSegments: string[] = []
@@ -138,6 +144,7 @@ export function parseThemeAssetUrl(rawUrl: string): ParsedThemeAssetUrl | null {
   const assetPath = decodedSegments.join('/')
   const normalized = normalizePackageAssetPath(assetPath)
   if (normalized !== assetPath) return null
+  if (themeId === BUILTIN_THEME_ID && !isThemeTweakAssetPath(normalized)) return null
 
   const mimeType = themeAssetMimeType(normalized, { allowCode: false })
   if (!mimeType) return null

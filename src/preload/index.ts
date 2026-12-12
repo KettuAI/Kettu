@@ -397,7 +397,13 @@ const api: KettuApi = {
     installMarketplace: (listingId, options) =>
       invoke('themes:install-marketplace', listingId, options ?? {}),
     readCss: (id) => invoke('themes:read-css', id),
+    readTweakCss: (id) => invoke('themes:read-tweak-css', id),
     readCodeTheme: (id, asset) => invoke('themes:read-code-theme', id, asset),
+    setTweak: (id, input) => invoke('themes:set-tweak', id, input),
+    clearTweak: (id) => invoke('themes:clear-tweak', id),
+    pickTweakAsset: (id, category) => invoke('themes:pick-tweak-asset', id, category),
+    removeTweakAsset: (id, asset) => invoke('themes:remove-tweak-asset', id, asset),
+    exportPackage: (options) => invoke('themes:export-package', options),
     enterSafeMode: () => invoke('themes:enter-safe-mode'),
     exitSafeMode: (keepBuiltin) => invoke('themes:exit-safe-mode', keepBuiltin),
     onChanged: onThemesChanged,

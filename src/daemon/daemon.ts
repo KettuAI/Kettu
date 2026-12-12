@@ -63,7 +63,13 @@ import { KettuCloudSyncBackend } from '../main/sync/cloud-backend'
 import { DesktopLocalSyncAdapter } from '../main/sync/local-adapter'
 import { PluginSyncStorageBackend } from '../main/sync/plugin-backend'
 import { ConfigSyncService, resolveOwnRelaySyncConfig } from '../main/sync/service'
-import { readPluginThemes, readThemeFolder, readThemeSources, ThemeStore } from '../main/themes'
+import {
+  readPluginThemes,
+  readThemeFolder,
+  readThemeSources,
+  readThemeTweaksFolder,
+  ThemeStore,
+} from '../main/themes'
 import { installDiscoveredMcp } from '../main/mcp-install'
 import { watchClockJump } from '../main/clock-jump'
 import { RelayFeatures, RelayToken, readRelayFeatures } from '../main/relay-token'
@@ -963,15 +969,30 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     () => ownRelayBypassUrl(settings.get()),
   )
   const themesDir = path.join(options.dataPath, 'themes')
+  const themeTweaksDir = path.join(options.dataPath, 'theme-tweaks')
   const sourcesFile = path.join(options.dataPath, 'theme-sources.json')
   const pluginThemesFile = path.join(options.dataPath, PLUGIN_THEMES_FILE)
+  const [daemonThemeFolder, daemonThemeSources, daemonPluginThemes] = await Promise.all([
+    readThemeFolder(themesDir),
+    readThemeSources(sourcesFile),
+    readPluginThemes(pluginThemesFile),
+  ])
+  const daemonThemeTweaks = await readThemeTweaksFolder(
+    themeTweaksDir,
+    (id) =>
+      daemonThemeFolder.installed.find((item) => item.id === id) ??
+      daemonPluginThemes.installed.find((item) => item.id === id) ??
+      null,
+  )
   const themes = new ThemeStore(
-    await readThemeFolder(themesDir),
-    await readThemeSources(sourcesFile),
-    await readPluginThemes(pluginThemesFile),
+    daemonThemeFolder,
+    daemonThemeSources,
+    daemonPluginThemes,
     BUILTIN_THEME_ID,
     {
       dir: themesDir,
+      tweaksDir: themeTweaksDir,
+      initialTweaks: daemonThemeTweaks,
       sourcesFile,
       pluginFile: pluginThemesFile,
       market: { call: daemonMarketCall, cloudEnabled: () => settings.get().cloud.enabled },
