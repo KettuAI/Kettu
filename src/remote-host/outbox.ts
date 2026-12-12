@@ -728,6 +728,7 @@ const WHOLE_STATES: ReadonlySet<string> = new Set([
   'usage.changed',
   'usage.status',
   'idleRelease.changed',
+  'providers.changed',
   'protocolBridge.changed',
   'artifacts.changed',
   'memory.changed',
@@ -781,6 +782,8 @@ function stateKey(value: unknown): string | null {
       return idKey('agent', fields.agentId)
     case 'agent.options':
       return idKey('agent.options', of('options').agentId)
+    case 'agentProviders.changed':
+      return idKey('agentProviders', fields.agentId)
     case 'git.changed':
       return idKey('git', of('status').projectPath)
     case 'git.pr':
