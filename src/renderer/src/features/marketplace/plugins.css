@@ -305,7 +305,7 @@
 }
 
 /* A section of the page: its heading, with a count or a name at its end */
-.k-plug-home .k-plug-sec > h3 {
+.k-plug-sec > h3 {
   display: flex;
   align-items: baseline;
   gap: var(--space-2);

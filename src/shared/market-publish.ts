@@ -2,9 +2,26 @@
 // calls the agent host makes through main or the daemon, which alone hold the access token, and
 // the drafts a host keeps of what was not published.
 
-/** What a listing is: a skill, a workflow, a plugin, an MCP server, or a theme. */
-// `plugin` is a harness's own plugin; `agent-plugin` a Kettu plugin, in the Agent Plugins format.
-export type PublishKind = 'skill' | 'workflow' | 'plugin' | 'mcp-server' | 'agent-plugin' | 'theme'
+/** Listing kinds that can be published or installed in Kettu. */
+export const PUBLISHABLE_KINDS = [
+  'skill',
+  'workflow',
+  'mcp-server',
+  'agent-plugin',
+  'theme',
+] as const
+export type PublishableKind = (typeof PUBLISHABLE_KINDS)[number]
+
+/**
+ * Every listing kind the Marketplace API may return: `'plugin'` is a legacy harness plugin
+ * (closed to new versions and not installable), kept read-only for historical records and
+ * conversion; `'agent-plugin'` is a Kettu plugin in the Agent Plugins format.
+ */
+export type PublishKind = PublishableKind | 'plugin'
+
+export function isPublishableKind(value: unknown): value is PublishableKind {
+  return (PUBLISHABLE_KINDS as readonly unknown[]).includes(value)
+}
 export type PublishHarness = 'claude-code' | 'codex'
 /** `unlisted`: taken out by its publisher; people who have it keep it and its updates. */
 export type ListingVisibility = 'public' | 'private' | 'unlisted'
@@ -49,7 +66,7 @@ export interface PublishAdds {
 export interface PublishManifest {
   slug: string
   name: string
-  kind: PublishKind
+  kind: PublishableKind
   harness?: PublishHarness
   description: string
   about?: string
@@ -191,20 +208,20 @@ export interface MarketMine {
   storage: { bytes: number; limit: number }
 }
 
-/** 社区目录排序方式。 */
+/** Community directory sort order. */
 export type MarketDirectorySort = 'popular' | 'recent' | 'official'
 
-/** 插件或条目的运行时分层等级（1 声明式 / 2 托管工具 / 3 自定义运行时）。 */
+/** Plugin or listing runtime isolation tier (1 declarative, 2 sandbox script, 3 client native). */
 export type MarketRuntimeTier = 1 | 2 | 3
 
-/** 多语言本地化标题、短简介与长简介。 */
+/** Localized title, short description, and long about text. */
 export interface MarketLocaleText {
   title?: string
   description?: string
   about?: string
 }
 
-/** 云端批量 standings 接口单条响应结构。 */
+/** Single record returned by the batch standings endpoint. */
 export type MarketStandingRecord =
   | { state: 'listed' | 'unlisted'; current: string; versions: string[] }
   | { state: 'taken-down' | 'gone' }
@@ -333,7 +350,7 @@ export type MarketCall =
   | {
       kind: 'directory'
       q?: string
-      listingKind?: PublishKind
+      listingKind?: PublishableKind
       category?: string
       publisher?: string
       sort?: MarketDirectorySort

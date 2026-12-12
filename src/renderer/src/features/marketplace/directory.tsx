@@ -28,7 +28,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { BundlePlan } from '@shared/market-community'
-import type { PublishKind } from '@shared/market-publish'
+import type { PublishableKind } from '@shared/market-publish'
 import { PROTOCOL_BRIDGE_PLUGIN_ID } from '@shared/native-plugins'
 import { Dropdown, EmptyState, Icon, SearchField } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
@@ -119,7 +119,7 @@ const DISCOVER_KINDS: readonly DiscoverKind[] = [
 ]
 const SEARCH_DELAY_MS = 260
 
-const tabToPublishKind = (tab: MarketplaceTab): PublishKind | null =>
+const tabToPublishKind = (tab: MarketplaceTab): PublishableKind | null =>
   tab === 'plugins'
     ? 'agent-plugin'
     : tab === 'skills'
@@ -284,7 +284,7 @@ export function Directory({
     void loadPublishedView()
   }, [])
 
-  // 空闲时预加载已安装与个人页分包，消除首次点击时的骨架闪跳与二次高度重排。
+  // Prefetch the Installed and Published bundles while idle to avoid skeleton flashes on first switch.
   useEffect(() => {
     const prefetch = () => {
       void loadInstalledView()
@@ -298,7 +298,7 @@ export function Directory({
     return () => window.clearTimeout(timer)
   }, [])
 
-  // 仅在跨空间切换时播放微模糊上浮过渡，首次打开与历史返回保持零额外动画。
+  // Animate the stage only when switching between spaces, not on initial mount or history back.
   const stageRef = useRef<HTMLDivElement>(null)
   const prevSpaceRef = useRef<MarketSpace>(space)
   useLayoutEffect(() => {

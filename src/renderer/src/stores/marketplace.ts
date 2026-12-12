@@ -23,7 +23,11 @@ import {
   type SkillUpdateInfo,
 } from '@shared/marketplace'
 import type { CommunityInstalled, CommunityItem, CommunityListing } from '@shared/market-community'
-import type { MarketDirectorySort, MarketRuntimeTier, PublishKind } from '@shared/market-publish'
+import type {
+  MarketDirectorySort,
+  MarketRuntimeTier,
+  PublishableKind,
+} from '@shared/market-publish'
 import { errorMessage, host, type HostRequest } from '@renderer/lib/host'
 
 /** How long the directory's Community and the installed items' standings are shown before a visit reads them again. */
@@ -31,7 +35,7 @@ const COMMUNITY_MS = 5 * 60_000
 
 /** What a part of the Kettu Marketplace's directory is read for: a kind, a search, or filters. */
 export interface CommunityScope {
-  kind?: PublishKind
+  kind?: PublishableKind
   q?: string
   category?: string
   publisher?: string
@@ -79,20 +83,20 @@ export interface CommunityListingState {
 export const SEARCH_MIN = 3
 export const SEARCH_MAX = 100
 
-/** Discover › Plugins 的运行形态筛选值。 */
+/** Runtime filter value for Discover > Plugins. */
 export type PluginRuntimeFilter = 'all' | 'native' | 'workspace' | 'content'
 
-/** Discover › Plugins 的排序方式。 */
+/** Sort order for Discover > Plugins. */
 export type PluginSortOrder = 'official' | 'popular' | 'recent'
 
-/** 已安装 MCP 详情页的内部标签键。 */
+/** Active inner tab key on an installed MCP server page. */
 export type McpServerTab = 'overview' | 'tools' | 'calls' | 'logs' | 'settings'
 
 /** A search of the registry: the query it was for, then its answer or why there is none. */
 export interface MarketSearchState {
   query: string
   result: MarketSearch | null
-  /** 正在发起新查询时保留的上一次结果，避免列表在输入过程中闪白。 */
+  /** Previous result kept visible during in-flight queries to prevent empty flashes. */
   previousResult?: MarketSearch | null
   loading?: boolean
   error: string | null
@@ -122,7 +126,7 @@ export interface MarketplaceStore {
   terminal: McpTerminalRow[] | null
   terminalError: boolean
   loadTerminal(): Promise<void>
-  /** 各 Agent 外部终端 Skills 目录的受管软链同步状态；未读取前为 null。 */
+  /** Managed symlink sync status for external agent skill folders, or null until loaded. */
   skillTerminal: SkillTerminalRow[] | null
   skillTerminalError: boolean
   loadSkillTerminal(): Promise<void>
@@ -155,13 +159,13 @@ export interface MarketplaceStore {
   skills: MarketSkills | null
   skillsError: string | null
   skillsLoading: boolean
-  /** 已安装托管技能的上游更新检测结果，按 skill.id 索引。 */
+  /** Upstream update check results for managed skills, indexed by skill ID. */
   skillUpdates: Record<string, SkillUpdateInfo>
   skillUpdatesLoading: boolean
-  /** 当前主机自定义 Commands 与 Roles 扫描结果。 */
+  /** Custom commands and roles discovered on the current host. */
   commandsAndRoles: CommandsAndRolesResult | null
   commandsAndRolesLoading: boolean
-  /** 内置 kettu-* 技能的完整元数据与内容。 */
+  /** Full metadata and content for built-in `kettu-*` skills. */
   builtinSkills: BuiltinSkillInfo[] | null
   /** The Kettu Marketplace's directory, by `communityScopeKey`; a scope is absent until read. */
   communityPages: Record<string, CommunityPages>
@@ -173,13 +177,13 @@ export interface MarketplaceStore {
   busy: string[]
   /** What the directory's search field holds, kept while a listing shows. */
   query: string
-  /** Discover › Skills 当前选中的发布者筛选（默认 all），切离市场页后保留。 */
+  /** Active publisher filter for Discover > Skills (defaults to `all`), preserved across navigation. */
   skillPublisher: string
-  /** Discover › Plugins 当前选中的运行形态筛选（默认 all），切离市场页后保留。 */
+  /** Active runtime filter for Discover > Plugins (defaults to `all`), preserved across navigation. */
   pluginRuntime: PluginRuntimeFilter
-  /** Discover › Plugins 当前选中的排序方式（默认 official），切离市场页后保留。 */
+  /** Active sort order for Discover > Plugins (defaults to `official`), preserved across navigation. */
   pluginSort: PluginSortOrder
-  /** 已安装 MCP 详情页各自停留的内部标签，按 server.id 索引。 */
+  /** Active inner tab per installed MCP server detail page, indexed by server ID. */
   mcpServerTab: Record<string, McpServerTab>
   /** How many rows each section shows past its first six, by tab and section. */
   more: Record<string, number>
@@ -189,8 +193,7 @@ export interface MarketplaceStore {
    */
   visit(): void
   /**
-   * 按当前停留的市场空间（目录/已安装/详情页）按需加载辅助状态，并在短 TTL 内复用缓存与合并在途请求，
-   * 避免切回市场时反复全量扫盘与触发多次级联重渲染。
+   * Loads auxiliary marketplace state on demand for the active view, reusing short-TTL cache and deduplicating in-flight requests.
    */
   visitAuxiliary(options?: { installed?: boolean; item?: boolean }): void
   /** `cached` takes the host's copy, however old, and reads it again behind it if it is. */
@@ -219,11 +222,11 @@ export interface MarketplaceStore {
   clearCommunitySearch(): void
   loadCommunityListing(id: string, refresh?: boolean): Promise<void>
   loadCommunityInstalled(refresh?: boolean): Promise<void>
-  /** 批量检查托管技能上游更新。 */
+  /** Checks upstream updates for managed skills in batch. */
   checkSkillUpdates(ids?: string[]): Promise<void>
-  /** 加载主机上已安装的自定义 Commands & Roles。 */
+  /** Loads custom commands and roles installed on the active host. */
   loadCommandsAndRoles(): Promise<void>
-  /** 加载 Kettu 内置技能详情列表。 */
+  /** Loads built-in Kettu skill details. */
   loadBuiltinSkills(): Promise<void>
 }
 
@@ -273,7 +276,7 @@ export function createMarketplaceStore(
   let installedAt = 0
   // When each list was last known to be within the host's keeping time.
   const readAt = { catalog: 0, skills: 0 }
-  /** 市场辅助状态短时缓存窗口（毫秒）：30 秒内切回页面复用结果，显式刷新或推送事件仍可即时更新。 */
+  /** Short cache window (ms) for auxiliary state so view switches reuse recent reads without blocking refreshes. */
   const AUX_FRESH_MS = 30_000
   type AuxKind =
     | 'keys'
@@ -309,7 +312,7 @@ export function createMarketplaceStore(
     async loadDiscovery() {
       const read = ++discoveryRead
       auxInFlight.add('discovery')
-      // 已有旧数据时后台静默刷新，避免切回页面出现加载态闪烁。
+      // Refresh silently in the background when cached data is already shown to avoid flicker.
       if (get().discovery === null || get().discoveryError) {
         set({ discoveryLoading: true, discoveryError: false })
       }
@@ -455,13 +458,13 @@ export function createMarketplaceStore(
     },
     visitAuxiliary({ installed = false, item = false } = {}) {
       const s = get()
-      // 顶栏 Installed 提醒角标所依赖的 5 项状态在 30s TTL 过期时静默刷新
+      // Silently refresh the five badge-backing states when the 30s TTL expires.
       if (auxStale('connections') || s.connectionsError) void s.loadConnections()
       if (auxStale('mcpChecks')) void s.loadMcpChecks()
       if (auxStale('mcpToolChanges')) void s.loadMcpToolChanges()
       if (auxStale('discovery') || s.discoveryError) void s.loadDiscovery()
       if (auxStale('terminal') || s.terminalError) void s.loadTerminal()
-      // keys 仅在详情页或已安装空间展示；skillTerminal 与 commandsAndRoles 仅在已安装空间展示
+      // Only fetch keys for detail/installed views, and skillTerminal/commandsAndRoles for installed views.
       if ((installed || item) && (auxStale('keys') || s.keysError)) void s.loadKeys()
       if (installed) {
         if (auxStale('skillTerminal') || s.skillTerminalError) void s.loadSkillTerminal()
@@ -677,7 +680,7 @@ export function createMarketplaceStore(
         if (communityReads.get(key) !== id) return
         const current = get().communityPages[key]
         if (!current) return
-        // 未登录也允许分页拉取公开目录，仅在真正报错时停止翻页。
+        // Allow paginating the public directory while signed out; stop only on actual errors.
         if (page.error) {
           update({ loading: false, moreError: page.error })
           return
@@ -800,7 +803,7 @@ export function createMarketplaceStore(
         const res = await request('market.builtinSkills', undefined)
         set({ builtinSkills: res.skills })
       } catch {
-        // 旧版主机未支持该接口时静默降级，仍可使用 market.skills.builtIn。
+        // Fall back silently on older hosts where this method is unavailable.
       }
     },
   }))

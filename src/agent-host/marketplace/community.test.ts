@@ -350,7 +350,7 @@ describe('MarketCommunityService', () => {
     const community = service(f)
     await community.directory({ kind: 'skill' })
     await community.directory({ kind: 'skill', cursor: 'c2' })
-    await community.directory({ kind: 'plugin', cursor: 'c2' })
+    await community.directory({ kind: 'agent-plugin', cursor: 'c2' })
     const pages = () => f.calls.filter((call) => call.kind === 'directory').length
     await community.directory({ kind: 'skill', cursor: 'c2' })
     expect(pages()).toBe(3)
@@ -358,11 +358,11 @@ describe('MarketCommunityService', () => {
     expect(pages()).toBe(4)
     await community.directory({ kind: 'skill', cursor: 'c2' })
     expect(pages()).toBe(5)
-    await community.directory({ kind: 'plugin', cursor: 'c2' })
+    await community.directory({ kind: 'agent-plugin', cursor: 'c2' })
     expect(pages()).toBe(5)
   })
 
-  it('未登录时允许读取公开目录，但不请求个人私密列表', async () => {
+  it('allows reading public directory while signed out without fetching personal listings', async () => {
     const f = fake({ directory: [listing({ visibility: 'public' })] })
     const result = await service(f, { account: null }).directory({})
     expect(result.signedIn).toBe(false)
@@ -371,7 +371,7 @@ describe('MarketCommunityService', () => {
     expect(f.calls).toEqual([{ kind: 'directory' }])
   })
 
-  it('已安装状态优先使用批量 standings，旧云端 404 时优雅降级逐条查询', async () => {
+  it('prefers batch standings for installed state and falls back per listing on 404', async () => {
     const f = fake({
       listings: { abcdefgh23: listing({ id: 'abcdefgh23', version: '2.0.0' }) },
     })
@@ -466,13 +466,22 @@ describe('MarketCommunityService', () => {
     expect(await written()).toEqual([])
   })
 
-  it('offers no plugin listing: it is neither listed nor downloaded', async () => {
+  it('offers no legacy plugin listing: it is neither listed nor downloaded', async () => {
     const plugin = listing({ kind: 'plugin', harness: 'claude-code', slug: 'hello' })
     const f = fake({ listings: { abcdefgh23: plugin }, directory: [plugin] })
     const community = service(f)
     expect((await community.directory({})).items).toEqual([])
+    const callsBefore = f.calls.length
+    expect(await community.directory({ kind: 'plugin' as never })).toEqual({
+      signedIn: true,
+      items: [],
+      next: null,
+      yours: [],
+      error: null,
+    })
+    expect(f.calls.length).toBe(callsBefore)
     expect(await community.listing('abcdefgh23')).toEqual({ state: 'gone' })
-    await expect(community.download('abcdefgh23', 'plugin')).rejects.toThrow()
+    await expect(community.download('abcdefgh23', 'plugin' as never)).rejects.toThrow()
     expect(f.calls.some((call) => call.kind === 'version' || call.kind === 'file')).toBe(false)
   })
 
@@ -527,7 +536,7 @@ steps:
         tools.call({ sessionId: 'chat', project: '/test' }, 'list_workflows', input)
     }
 
-    it('未登录时仍可列出公开市场工作流；若云端返回 signed_out 则提示登录', async () => {
+    it('lists public workflows while signed out and prompts sign-in on signed_out', async () => {
       const f = published({
         directory: [workflowListing({ id: 'publicwf23', visibility: 'public' })],
       })

@@ -442,7 +442,10 @@ function CommunityCardAction({
   if (item.kind === 'skill') return <CommunitySkillAction item={item} name={name} />
   if (item.kind === 'workflow') return <CommunityWorkflowAction item={item} name={name} tab={tab} />
   if (item.kind === 'agent-plugin') return <CommunityPluginAction item={item} name={name} />
-  return <CommunityServerAction item={item} name={name} onOpen={onOpen} />
+  if (item.kind === 'mcp-server') {
+    return <CommunityServerAction item={item} name={name} onOpen={onOpen} />
+  }
+  return null
 }
 
 function CommunitySkillAction({ item, name }: { item: CommunityItem; name: string }) {

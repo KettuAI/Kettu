@@ -13,7 +13,12 @@ import {
   type BundleRef,
   type CommunityListing,
 } from '@shared/market-community'
-import { LISTING_ID, VERSION, type MarketListing, type PublishKind } from '@shared/market-publish'
+import {
+  LISTING_ID,
+  VERSION,
+  type MarketListing,
+  type PublishableKind,
+} from '@shared/market-publish'
 import type { CatalogServer, MarketServer } from '@shared/marketplace'
 import type { Platform } from '@shared/platform'
 import { HostError } from '../errors'
@@ -209,7 +214,7 @@ export interface BundlesDeps {
   /** A listing's current version and its files, which it reads again. */
   download(
     id: string,
-    kind: PublishKind,
+    kind: PublishableKind,
   ): Promise<{ listing: MarketListing; files: DownloadedFile[] }>
   /** A command on the agents' PATH, or null. */
   find(command: string): Promise<string | null>
@@ -319,7 +324,7 @@ export class MarketBundlesService {
   }
 
   /**
-   * 校验并暂存本机磁盘上的 `.mcpb` 压缩包，不启动任何进程；确认后走统一 `commit()` 落盘安装。
+   * Validates and stages a local `.mcpb` archive without starting any process until `commit()`.
    */
   async prepareLocal(filePath: string): Promise<BundlePlan> {
     const resolved = filePath.trim()

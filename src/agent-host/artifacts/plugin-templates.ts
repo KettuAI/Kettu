@@ -120,13 +120,25 @@ export class PluginTemplates {
     ) {
       throw new Error(`its guidance must be text of at most ${GUIDANCE_CHARS} characters`)
     }
+    const rawTitle =
+      typeof raw.name === 'string' && raw.name.trim() !== ''
+        ? raw.name.trim()
+        : typeof raw.title === 'string' && raw.title.trim() !== ''
+          ? raw.title.trim()
+          : undefined
+    const rawSummary =
+      typeof raw.description === 'string' && raw.description.trim() !== ''
+        ? raw.description.trim()
+        : typeof raw.summary === 'string' && raw.summary.trim() !== ''
+          ? raw.summary.trim()
+          : ''
     const folder = inFolder ? path.dirname(resource.file) : null
     return {
       id,
       pluginId: resource.pluginId,
       plugin: resource.plugin,
-      title: resource.title ?? resource.name,
-      summary: resource.description,
+      title: resource.title ?? rawTitle ?? resource.name,
+      summary: resource.description || rawSummary,
       type,
       guidance: guidance?.trim() ?? '',
       files: folder ? await startersOf(folder, type) : [],

@@ -5,6 +5,7 @@
 
 import { lstat, readdir, readFile } from 'node:fs/promises'
 import path from 'node:path'
+import { isArtifactTypeName, type ArtifactTypeName } from '@shared/artifact-types'
 import {
   PLUGIN_FOLDERS,
   PLUGIN_ITEM_NAME,
@@ -12,7 +13,9 @@ import {
   type PluginContents,
   type PluginFolder,
   type PluginItem,
+  type PluginLocales,
   type PluginSkill,
+  type PluginTexts,
 } from '@shared/plugins'
 import { MARKET_ICON_LIMITS } from '@shared/market-publish'
 import { t } from '../i18n'
@@ -20,7 +23,7 @@ import { frontmatter } from '../marketplace/frontmatter'
 import { SKILL_FILE, SKILL_MD_BYTES, skillFields } from '../marketplace/skill-catalog'
 import { parseWorkflow, problemText } from '../workflow/format'
 import { ICON_FILES, iconDataUrl, iconType } from './icon'
-import { parseManifest, refusal, type PluginManifest } from './manifest'
+import { mergePluginLocales, parseManifest, refusal, type PluginManifest } from './manifest'
 import { parseServers, type PortableServer } from './mcp'
 
 /** A file of a package, by its path inside it with `/` between its parts. */
@@ -110,14 +113,23 @@ function readSkills(files: readonly PackageFile[], warnings: string[]): PluginSk
   return skills.sort((a, b) => a.name.localeCompare(b.name))
 }
 
-function jsonFields(source: string): { name?: string; description?: string } | null {
+function jsonFields(source: string): {
+  name?: string
+  title?: string
+  description?: string
+  summary?: string
+  type?: ArtifactTypeName
+} | null {
   try {
     const raw = JSON.parse(source) as unknown
     if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null
-    const { name, description } = raw as Record<string, unknown>
+    const { name, title, description, summary, type } = raw as Record<string, unknown>
     return {
       ...(typeof name === 'string' ? { name } : {}),
+      ...(typeof title === 'string' ? { title } : {}),
       ...(typeof description === 'string' ? { description } : {}),
+      ...(typeof summary === 'string' ? { summary } : {}),
+      ...(isArtifactTypeName(type) ? { type } : {}),
     }
   } catch {
     return null
@@ -128,7 +140,7 @@ function jsonFields(source: string): { name?: string; description?: string } | n
 function itemFields(
   kind: PluginFolder,
   file: PackageFile,
-): { title?: string; description: string } | string {
+): { title?: string; description: string; artifactType?: ArtifactTypeName } | string {
   const lower = file.path.toLowerCase()
   if (file.data.length > ITEM_BYTES && kind !== 'templates') return t('plugins.reason.tooLarge')
   if (kind === 'workflows') {
@@ -147,8 +159,15 @@ function itemFields(
   if (lower.endsWith('.json')) {
     const fields = jsonFields(text(file, ITEM_BYTES))
     if (fields === null) return t('plugins.reason.entry')
-    const title = oneLine(fields.name, 100)
-    return { ...(title ? { title } : {}), description: oneLine(fields.description) }
+    const title = oneLine(fields.name ?? (kind === 'templates' ? fields.title : undefined), 100)
+    const description = oneLine(
+      fields.description ?? (kind === 'templates' ? fields.summary : undefined),
+    )
+    return {
+      ...(title ? { title } : {}),
+      description,
+      ...(kind === 'templates' && fields.type ? { artifactType: fields.type } : {}),
+    }
   }
   return { description: '' }
 }
@@ -266,12 +285,12 @@ export function readPackage(files: readonly PackageFile[], appVersion: string): 
       .map((file) => file.path.split('/')[1]!)
       .filter((name) => !(PLUGIN_FOLDERS as readonly string[]).includes(name)),
   )
-  // The script and what it loads may live anywhere in the namespace's folder.
+  // The script and what it loads may live anywhere in the namespace's folder; native.json is a Tier 3 descriptor.
   const scriptTop = kettu?.script?.startsWith(`${PLUGIN_NAMESPACE}/`)
     ? kettu.script.split('/')[1]
     : undefined
   for (const name of unknown) {
-    if (name === scriptTop) continue
+    if (name === scriptTop || name === 'native.json') continue
     warnings.push(
       t('plugins.warn.item', {
         path: `${PLUGIN_NAMESPACE}/${name}`,
@@ -279,6 +298,42 @@ export function readPackage(files: readonly PackageFile[], appVersion: string): 
       }),
     )
   }
+  const kettuTextLocales: PluginLocales = {}
+  for (const [lang, value] of Object.entries(kettu?.titles ?? {})) {
+    const trimmed = value.trim()
+    if (trimmed) kettuTextLocales[lang] = { ...(kettuTextLocales[lang] ?? {}), title: trimmed }
+  }
+  for (const [lang, value] of Object.entries(kettu?.descriptions ?? {})) {
+    const trimmed = value.trim()
+    if (trimmed) {
+      kettuTextLocales[lang] = { ...(kettuTextLocales[lang] ?? {}), description: trimmed }
+    }
+  }
+  const mergedLocales = mergePluginLocales(
+    manifest.i18n,
+    manifest.locales,
+    kettuTextLocales,
+    kettu?.locales,
+  )
+  const titles: PluginTexts = {}
+  const descriptions: PluginTexts = {}
+  for (const source of [manifest.i18n, manifest.locales, kettuTextLocales, kettu?.locales]) {
+    if (!source) continue
+    for (const [lang, entry] of Object.entries(source)) {
+      const localizedTitle = entry.title ?? entry.name
+      if (localizedTitle) titles[lang] = localizedTitle
+      const localizedDesc = entry.description ?? entry.summary
+      if (localizedDesc) descriptions[lang] = localizedDesc
+    }
+  }
+  const hasNativeFile = files.some(
+    (file) => file.path === 'native.json' || file.path === `${PLUGIN_NAMESPACE}/native.json`,
+  )
+  const native =
+    hasNativeFile ||
+    (kettu?.native !== null && kettu?.native !== false && kettu?.native !== undefined)
+  const category = kettu?.category ?? manifest.category
+  const tags = kettu?.tags ?? []
   const contents: PluginContents = {
     name: manifest.name,
     title: manifest.displayName ?? manifest.name,
@@ -288,8 +343,12 @@ export function readPackage(files: readonly PackageFile[], appVersion: string): 
     homepage: manifest.homepage,
     repository: manifest.repository,
     license: manifest.license,
-    titles: kettu?.titles ?? {},
-    descriptions: kettu?.descriptions ?? {},
+    titles,
+    descriptions,
+    ...(category !== null ? { category } : {}),
+    ...(tags.length > 0 ? { tags } : {}),
+    ...(Object.keys(mergedLocales).length > 0 ? { locales: mergedLocales } : {}),
+    ...(native ? { native: true } : {}),
     kettu: kettu?.kettu ?? null,
     icon: readIcon(files),
     skills,

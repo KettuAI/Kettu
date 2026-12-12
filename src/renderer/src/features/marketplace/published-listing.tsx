@@ -340,7 +340,7 @@ function ListingDetail({
                 <Icon icon={PencilEdit02Icon} size={14} />
                 <span>{t('redesign.listing.changeWhoCanFind')}</span>
               </button>
-              {listing.visibility !== 'private' && !listing.takenDown && (
+              {listing.visibility !== 'private' && !listing.takenDown && !closed && (
                 <button
                   type="button"
                   onClick={() =>

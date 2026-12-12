@@ -37,6 +37,7 @@ import {
   type PublishKind,
   type PublishManifest,
   type PublishResult,
+  type PublishableKind,
   type VersionCheck,
   type VersionFile,
   type VersionFinding,
@@ -628,7 +629,7 @@ function version(value: string): string {
 export interface MarketApiDeps {
   /** The account service's base, which serves `/api/v1/marketplace`. */
   base: string
-  /** 访问令牌；公开只读目录与详情在未登录时允许传 null 以匿名访问。 */
+  /** Access token, or null for anonymous read-only directory and listing requests. */
   token: string | null
   fetch: Fetch
 }
@@ -661,8 +662,7 @@ export class MarketApi {
     for (const file of files) {
       data.append(file.path, new Blob([file.bytes as Uint8Array<ArrayBuffer>]), file.path)
     }
-    // 预先将多文件 FormData 编码为定长连续字节数组并保留精确 boundary Content-Type，
-    // 避免 Electron session.fetch 经 HTTP/2 发送无 Content-Length 的多 Blob 流时触发 ERR_HTTP2_PROTOCOL_ERROR。
+    // Pre-encode FormData into a fixed-length byte array with explicit boundary to avoid Electron HTTP/2 streaming errors.
     const encoded = new Response(data)
     const contentType = encoded.headers.get('content-type')
     const bodyBytes = new Uint8Array(await encoded.arrayBuffer())
@@ -714,7 +714,7 @@ export class MarketApi {
 
   async directory(query: {
     q?: string
-    kind?: PublishKind
+    kind?: PublishableKind
     category?: string
     publisher?: string
     sort?: MarketDirectorySort
@@ -740,7 +740,7 @@ export class MarketApi {
     return parseListing(body?.listing)
   }
 
-  /** 批量查询多个条目的在线状态与最新版本，减少客户端 N+1 请求。 */
+  /** Batch-fetches listing standings and latest versions to avoid N+1 requests. */
   async standings(ids: readonly string[]): Promise<Record<string, MarketStandingRecord>> {
     const validIds = ids.map((id) => listing(id))
     if (validIds.length === 0) return {}
@@ -918,7 +918,7 @@ export interface MarketCallsDeps {
   withToken: WithToken
   /** Whether an error `withToken` threw means there is no sign-in to use. */
   signedOut: (error: unknown) => boolean
-  /** 未登录时是否允许公开只读目录匿名访问（关闭云服务时应返回 false）。 */
+  /** Whether anonymous read-only directory requests are allowed while signed out. */
   allowAnonymous?: () => boolean
 }
 
@@ -1026,7 +1026,7 @@ export async function runMarketCall(
   } catch (error) {
     if (error instanceof MarketApiError) return { error: error.failure }
     if (deps.signedOut(error)) {
-      // 公开只读接口在未登录且云服务开启时，优雅降级为匿名请求，不阻断用户浏览目录。
+      // Fall back to anonymous access for public read-only endpoints when signed out.
       if (PUBLIC_MARKET_CALLS.has(call.kind) && (deps.allowAnonymous?.() ?? true)) {
         try {
           const result = await perform(

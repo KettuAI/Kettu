@@ -18,10 +18,10 @@ import {
   toHandle,
   type MarketProblem,
   type PublishAdds,
-  type PublishKind,
+  type PublishableKind,
 } from '@shared/market-publish'
 import type { ConvertFrom } from '@shared/plugin-convert'
-import type { PluginContents } from '@shared/plugins'
+import { PLUGIN_NAMESPACE, type PluginContents, type PluginLocales } from '@shared/plugins'
 import { validateThemePackage } from '@shared/theme-package'
 import type { HostKey } from '../i18n'
 import { HARNESS_MANIFESTS } from '../plugins/convert'
@@ -45,7 +45,7 @@ export interface CheckedFile {
 export interface FolderCheck {
   /** The folder, or the MCP bundle, as it was found. */
   path: string
-  kind: PublishKind | null
+  kind: PublishableKind | null
   /** The file it was told from, such as `SKILL.md`. */
   manifest: string | null
   slug: string | null
@@ -61,6 +61,14 @@ export interface FolderCheck {
   runs: string[]
   /** For a Kettu plugin: what its package holds, as the plugin reader reads it. */
   plugin: PluginContents | null
+  /** Optional Marketplace category extracted from the package manifest. */
+  category: string | null
+  /** Keyword tags extracted from the package manifest. */
+  tags: string[]
+  /** Localized metadata extracted from the package manifest; null when absent. */
+  locales: PluginLocales | null
+  /** Whether the package declares a Tier 3 native plugin (`sh.kettu.native` or `native.json`). */
+  native: boolean
   /**
    * For a Kettu plugin: whether the Marketplace would show its icon, and why not. It never keeps a
    * version from publishing; one without an icon shows the puzzle glyph.
@@ -529,6 +537,15 @@ function readPlugin(check: FolderCheck, appVersion: string): void {
     return
   }
   check.plugin = contents
+  check.category = contents.category ?? null
+  check.tags = contents.tags ?? []
+  check.locales =
+    contents.locales && Object.keys(contents.locales).length > 0 ? contents.locales : null
+  check.native = contents.native === true
+  const nativeFile = check.files.find(
+    (file) => file.path === 'native.json' || file.path === `${PLUGIN_NAMESPACE}/native.json`,
+  )
+  if (nativeFile) json(nativeFile, check.problems)
   check.slug = toHandle(contents.name)
   // The listing's one name is the plugin's own title in English, else its display name or name.
   check.name = contents.titles.en ?? contents.title
@@ -640,6 +657,10 @@ export async function checkFolder(target: string, appVersion: string): Promise<F
     adds: [],
     runs: [],
     plugin: null,
+    category: null,
+    tags: [],
+    locales: null,
+    native: false,
     icon: null,
     convertible: null,
     files: [],
