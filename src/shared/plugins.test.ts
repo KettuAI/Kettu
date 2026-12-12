@@ -60,6 +60,17 @@ describe('describing a permission', () => {
     })
   })
 
+  it('describes usage.read as a normal-risk read-only permission with expected locale keys', () => {
+    expect(isPluginPermission('usage.read')).toBe(true)
+    expect(describePermission('usage.read')).toEqual({
+      permission: 'usage.read',
+      risk: 'normal',
+      nameKey: 'plugin.permission.usageRead.name',
+      descriptionKey: 'plugin.permission.usageRead.description',
+      params: {},
+    })
+  })
+
   it('names the domain of a network permission as declared, a wildcard with its star', () => {
     expect(describePermission('network:api.example.com')!.params).toEqual({
       domain: 'api.example.com',

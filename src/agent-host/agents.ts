@@ -28,6 +28,7 @@ import type {
   InstallOffer,
   InstalledCli,
   LimitsErrorAction,
+  LimitsReason,
   McpStatus,
   ModelProvider,
   PlanLimit,
@@ -591,6 +592,25 @@ export interface AgentManagerDeps extends DriverOverrides {
   /** The environment the agent's own process starts with, from the one it would have. */
   launchEnv?(agentId: AgentId, env: Env): Env
   envKeyIsSet?(agentId: AgentId, variable: string): boolean
+}
+
+/** Read-only cached usage/quota snapshot of one configured agent slot (never triggers network I/O). */
+export interface CachedAgentUsageSnapshot {
+  agentId: AgentId
+  harnessId: HarnessId
+  agentName: string
+  harnessName: string
+  registered: boolean
+  disabled: boolean
+  hasLimits: boolean
+  limitsUnsupported: boolean
+  limitsReason: LimitsReason | null
+  signIn: AgentStatus['signIn']
+  account: AgentAccount | null
+  /** Raw account identity (e.g. email) used internally only to derive opaque hashes; never exposed. */
+  accountIdentity: string | null
+  limits: PlanLimit[]
+  limitsReadAt: number | null
 }
 
 /** An install that was stopped on purpose, which leaves the agent as it was rather than failed. */
@@ -10806,6 +10826,63 @@ export class AgentManager {
 
   statuses(): AgentStatus[] {
     return [...this.slots.keys()].map((agentId) => this.status(agentId))
+  }
+
+  /**
+   * Pure read-only snapshot of cached per-account subscription quota state across configured
+   * agent slots (in-memory and disk-restored cache only; never spawns processes or makes network
+   * requests).
+   */
+  cachedUsageLimits(agentId?: AgentId): CachedAgentUsageSnapshot[] {
+    const build = (slot: Slot): CachedAgentUsageSnapshot => {
+      const consoleSignIn =
+        slot.def.id === 'antigravity' &&
+        slot.signInMethod !== null &&
+        !ANTIGRAVITY_PLAN_SIGN_INS.includes(slot.signInMethod)
+      const limitsReason = consoleSignIn ? 'console-managed' : (slot.def.limitsReason ?? null)
+      return {
+        agentId: slot.id,
+        harnessId: slot.def.id,
+        agentName: slot.name,
+        harnessName: slot.def.name,
+        registered: this.has(slot.id),
+        disabled: this.isDisabled(slot.id),
+        hasLimits: this.hasLimits(slot.id) && !consoleSignIn,
+        limitsUnsupported: slot.limitsUnsupported,
+        limitsReason,
+        signIn: slot.signIn,
+        account: slot.account ? { ...slot.account } : null,
+        accountIdentity: slot.account?.email ?? slot.agyEmail ?? null,
+        limits: [...slot.limits.values()].map((limit) => ({
+          ...limit,
+          ...(limit.amount ? { amount: { ...limit.amount } } : {}),
+          ...(limit.models ? { models: [...limit.models] } : {}),
+        })),
+        limitsReadAt: slot.limitsReadAt > 0 ? slot.limitsReadAt : null,
+      }
+    }
+
+    if (agentId !== undefined) {
+      const slot = this.slots.get(agentId)
+      if (!slot) return []
+      if (!this.has(slot.id) && slot.limits.size === 0) return []
+      return [build(slot)]
+    }
+
+    const snapshots: CachedAgentUsageSnapshot[] = []
+    for (const slot of this.slots.values()) {
+      const registered = this.has(slot.id)
+      const hasCached = slot.limits.size > 0
+      const hasSignedInAccount =
+        slot.signIn === 'signed-in' || (slot.account !== null && slot.account.kind !== 'none')
+      if (
+        hasCached ||
+        (registered && !this.isDisabled(slot.id) && this.hasLimits(slot.id) && hasSignedInAccount)
+      ) {
+        snapshots.push(build(slot))
+      }
+    }
+    return snapshots
   }
 
   /**

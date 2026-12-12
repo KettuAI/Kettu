@@ -413,6 +413,10 @@
         "name": "Request loopback port forwards",
         "description": "Request controlled loopback port forwards to paired hosts that explicitly opted in."
       },
+      "usageRead": {
+        "name": "Read subscription usage limits",
+        "description": "Read cached subscription quota snapshots (account keys, plan labels, usage percentages and reset times), without email addresses, credentials or extra provider requests."
+      },
       "network": {
         "name": "Network",
         "description": "Connect to {{domain}} over https."

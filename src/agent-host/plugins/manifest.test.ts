@@ -98,6 +98,25 @@ describe('the sh.kettu entry', () => {
     ])
   })
 
+  it('accepts usage.read when declared in permissions and omits it by default', () => {
+    const withPerm = read(
+      kettu({
+        script: './sh.kettu/main.js',
+        api: 1,
+        permissions: ['usage.read', 'usage.read'],
+      }),
+    )
+    expect(withPerm.kettu?.permissions).toEqual(['usage.read'])
+
+    const withoutPerm = read(
+      kettu({
+        script: './sh.kettu/main.js',
+        api: 1,
+      }),
+    )
+    expect(withoutPerm.kettu?.permissions).toEqual([])
+  })
+
   it('reads views of every kind, with titles by language', () => {
     const parsed = read(
       kettu({

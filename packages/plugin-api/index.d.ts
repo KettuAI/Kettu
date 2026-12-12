@@ -394,6 +394,71 @@ export interface SyncBackendResetResult {
   updatedAt: number
 }
 
+/** Optional filter for `usage.limits.list`. */
+export interface UsageLimitsListOptions {
+  /** Filter snapshots to a single configured agent slot id (e.g. `'codex'`, `'codex~work'`). */
+  agentId?: string
+}
+
+/** One subscription quota window inside a cached account snapshot. */
+export interface UsageLimitWindow {
+  /** Stable window identifier (e.g. `'five_hour'`, `'seven_day'`, `'seven_day_sonnet'`). */
+  window: string
+  /** Human-readable window label (e.g. `'5-hour'`, `'Weekly'`). */
+  label: string
+  /** Share of the window already used (0-100), or null when unknown. */
+  usedPercent: number | null
+  /** Share of the window remaining (0-100), derived when `usedPercent` is known; else null. */
+  remainingPercent: number | null
+  /** Milliseconds since the epoch when this window resets, or null when unknown. */
+  resetsAt: number | null
+  /** Milliseconds since the epoch when this window was last observed, or null when unknown. */
+  updatedAt: number | null
+  /** Window quota state as reported by the provider, or null when unknown. */
+  state: 'ok' | 'warning' | 'reached' | null
+  /** Whether extra usage / overage covers this window while exhausted. */
+  extraUsage: boolean
+  /** Model names covered by a model-scoped quota pool; null for plan-wide windows. */
+  models: string[] | null
+}
+
+/** Cached subscription quota snapshot for one configured agent account slot on this host. */
+export interface UsageAccountLimits {
+  /**
+   * Stable, opaque, non-PII identifier for pinning an account across restarts
+   * (SHA-256 digest of slot and normalized account identity; never contains emails or secrets).
+   */
+  accountKey: string
+  /** Stable, opaque, non-PII identifier of the host that owns this cached snapshot. */
+  hostId: string
+  /** Configured agent slot id on this host (e.g. `'codex'`, `'codex~work'`, `'claude-code'`). */
+  agentId: string
+  /** Harness / vendor id (e.g. `'codex'`, `'claude-code'`, `'antigravity'`). */
+  harnessId: string
+  /** Non-PII display label for the slot or harness (never an email address or credential). */
+  agentName: string
+  /** Non-PII subscription plan label (e.g. `'Claude Max'`, `'ChatGPT Plus'`), or null when unknown. */
+  planLabel: string | null
+  /** Subscription tier multiplier (e.g. `'5x'`), or null when unknown. */
+  planTier: string | null
+  /** Account sign-in kind (`'account'`, `'api_key'`, `'external'`, `'gateway'`, `'none'`), or null when unknown. */
+  accountKind: 'account' | 'api_key' | 'external' | 'gateway' | 'none' | null
+  /** High-level cached quota status for this account. */
+  status: 'ok' | 'warning' | 'reached' | 'unavailable' | 'unknown'
+  /** Cached quota windows for this account; empty when no cached reading is available yet. */
+  windows: UsageLimitWindow[]
+  /** Milliseconds since the epoch of the latest cached reading for this account, or null when unknown. */
+  updatedAt: number | null
+}
+
+/** Result of `usage.limits.list`: read-only cached subscription quota snapshots on this host. */
+export interface UsageLimitsListResult {
+  /** Stable, opaque, non-PII identifier for this host. */
+  hostId: string
+  /** Cached per-account subscription quota snapshots, ordered deterministically. */
+  accounts: UsageAccountLimits[]
+}
+
 /** Every call by name, with its arguments and what it resolves to. */
 export interface KettuCalls {
   /** The newest plugin API version this Kettu speaks. */
@@ -589,6 +654,14 @@ export interface KettuCalls {
   'remote.stream.send': {
     args: [params: RemoteStreamSendInput]
     result: null
+  }
+  /**
+   * Needs `usage.read`: returns read-only cached per-account subscription quota snapshots on this
+   * host without making upstream provider requests, using opaque non-PII account keys.
+   */
+  'usage.limits.list': {
+    args: [options?: UsageLimitsListOptions]
+    result: UsageLimitsListResult
   }
 }
 

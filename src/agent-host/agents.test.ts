@@ -1773,3 +1773,89 @@ describe('AgentManager automatic model-options refresh on plan upgrade (#5362)',
     }
   })
 })
+
+describe('AgentManager.cachedUsageLimits', () => {
+  it('reads restored cached limits across default and multi-account slots with zero probes or network calls', async () => {
+    const detect = vi.fn(async (): Promise<Detection> => ({
+      state: 'not-installed',
+      detail: 'missing',
+      reason: { kind: 'not-installed' },
+    }))
+    const workFolder = await tempFolder('kettu-codex-work-')
+    const settings = makeSettings({
+      addedAgents: [
+        {
+          id: 'codex~work',
+          name: 'Codex Work',
+          configDir: workFolder,
+          created: true,
+        },
+      ],
+    })
+    const { agents } = await createManager({
+      catalog: [CODEX, CLAUDE_CODE],
+      settings: () => settings,
+      detect,
+    })
+
+    agents.restore({
+      version: 1,
+      agents: {
+        codex: {
+          account: { kind: 'account', label: 'ChatGPT Plus', email: 'personal@example.com' },
+          limits: [
+            {
+              window: 'five_hour',
+              label: '5-hour',
+              usedPercent: 35,
+              resetsAt: 1_770_003_600_000,
+              state: 'ok',
+              observedAt: 1_770_000_000_000,
+            },
+          ],
+        },
+        'codex~work': {
+          account: { kind: 'account', label: 'ChatGPT Pro', email: 'work@corp.example' },
+          limits: [
+            {
+              window: 'five_hour',
+              label: '5-hour',
+              usedPercent: null,
+              resetsAt: null,
+              state: 'ok',
+              observedAt: 1_770_000_100_000,
+            },
+          ],
+        },
+      },
+    })
+
+    const all = agents.cachedUsageLimits()
+    expect(detect).not.toHaveBeenCalled()
+    expect(all.map((entry) => entry.agentId)).toEqual(['codex', 'codex~work'])
+    expect(all[0]).toMatchObject({
+      agentId: 'codex',
+      harnessId: 'codex',
+      agentName: 'Codex',
+      accountIdentity: 'personal@example.com',
+      limits: [expect.objectContaining({ window: 'five_hour', usedPercent: 35 })],
+    })
+    expect(all[1]).toMatchObject({
+      agentId: 'codex~work',
+      harnessId: 'codex',
+      agentName: 'Codex Work',
+      accountIdentity: 'work@corp.example',
+      limits: [expect.objectContaining({ window: 'five_hour', usedPercent: null, resetsAt: null })],
+    })
+
+    // Filtering by agentId returns only the requested slot; unknown/unregistered returns empty.
+    expect(agents.cachedUsageLimits('codex~work').map((entry) => entry.agentId)).toEqual([
+      'codex~work',
+    ])
+    expect(agents.cachedUsageLimits('claude-code')).toEqual([])
+
+    // Returned snapshots are defensive clones that cannot mutate internal cached limits.
+    all[0]!.limits[0]!.usedPercent = 99
+    expect(agents.cachedUsageLimits('codex')[0]?.limits[0]?.usedPercent).toBe(35)
+  })
+})

@@ -89,6 +89,7 @@ export const PLUGIN_PERMISSIONS = [
   'remote.hosts',
   'remote.stream',
   'remote.forward',
+  'usage.read',
 ] as const
 type FixedPermission = (typeof PLUGIN_PERMISSIONS)[number]
 const NETWORK_PREFIX = 'network:'
@@ -155,6 +156,7 @@ const PERMISSION_RISK: Readonly<Record<FixedPermission, PermissionRisk>> = {
   'remote.hosts': 'normal',
   'remote.stream': 'high',
   'remote.forward': 'high',
+  'usage.read': 'normal',
 }
 
 export function permissionRisk(permission: string): PermissionRisk {
@@ -178,6 +180,7 @@ const PERMISSION_TEXT = {
   'remote.hosts': 'remoteHosts',
   'remote.stream': 'remoteStream',
   'remote.forward': 'remoteForward',
+  'usage.read': 'usageRead',
 } as const satisfies Record<FixedPermission, string>
 
 type PermissionText = (typeof PERMISSION_TEXT)[FixedPermission] | 'network' | 'networkSubdomains'
