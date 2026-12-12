@@ -383,8 +383,240 @@ describe('summarizeAgentPlanLimits', () => {
     ]
     const codexSummary = summarizeAgentPlanLimits(codexLimits, { harnessId: 'codex', now: NOW })
     expect(codexSummary.primary?.window).toBe('seven_day')
+    expect(codexSummary.poolWindows.map((limit) => limit.window)).toEqual([
+      'seven_day',
+      'five_hour',
+    ])
+    expect(codexSummary.poolLabel).toBeNull()
     expect(codexSummary.primaryReached).toBe(false)
     expect(codexSummary.exhaustedSecondary).toEqual([])
+  })
+
+  it('preserves dual-window poolWindows and concise poolLabel for multi-pool Antigravity', () => {
+    const limits: PlanLimit[] = [
+      makeLimit({
+        window: 'five_hour_gemini_models',
+        label: '5-hour · Gemini Models',
+        usedPercent: 18,
+        resetsAt: NOW + 3 * HOUR,
+        state: 'ok',
+        models: ['Gemini 4 Neon', 'Gemini 4 Carbon'],
+      }),
+      makeLimit({
+        window: 'seven_day_gemini_models',
+        label: 'Weekly · Gemini Models',
+        usedPercent: 80,
+        resetsAt: NOW + 5 * DAY,
+        state: 'warning',
+        models: ['Gemini 4 Neon', 'Gemini 4 Carbon'],
+      }),
+      makeLimit({
+        window: 'five_hour_claude_and_gpt_models',
+        label: '5-hour · Claude and GPT models',
+        usedPercent: 45,
+        resetsAt: NOW + 2 * HOUR,
+        state: 'ok',
+        models: ['Claude Opus 4.6', 'GPT-OSS 120B'],
+      }),
+      makeLimit({
+        window: 'seven_day_claude_and_gpt_models',
+        label: 'Weekly · Claude and GPT models',
+        usedPercent: 100,
+        resetsAt: NOW + 4 * DAY,
+        state: 'reached',
+        models: ['Claude Opus 4.6', 'GPT-OSS 120B'],
+      }),
+    ]
+
+    const defaultSummary = summarizeAgentPlanLimits(limits, {
+      harnessId: 'antigravity',
+      now: NOW,
+      keepExpired: true,
+    })
+    expect(defaultSummary.poolWindows.map((limit) => limit.window)).toEqual([
+      'seven_day_gemini_models',
+      'five_hour_gemini_models',
+    ])
+    expect(defaultSummary.poolLabel).toBe('Gemini')
+    expect(defaultSummary.primaryReached).toBe(false)
+    expect(defaultSummary.exhaustedSecondary.map((entry) => entry.pool)).toEqual(['Claude and GPT'])
+
+    const modelOption: ConfigOption = {
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      value: 'gemini-4-neon',
+      choices: [
+        { value: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+        { value: 'claude-opus-4-6', name: 'Claude Opus 4.6' },
+        { value: 'gpt-oss-120b', name: 'GPT-OSS 120B' },
+      ],
+    }
+
+    const geminiSummary = summarizeAgentPlanLimits(limits, {
+      harnessId: 'antigravity',
+      now: NOW,
+      keepExpired: true,
+      model: modelOptionForValue(modelOption, 'gemini-4-neon'),
+    })
+    expect(geminiSummary.poolWindows.map((limit) => limit.window)).toEqual([
+      'seven_day_gemini_models',
+      'five_hour_gemini_models',
+    ])
+    expect(geminiSummary.primary?.window).toBe('seven_day_gemini_models')
+    expect(geminiSummary.poolLabel).toBe('Gemini')
+    expect(geminiSummary.primaryReached).toBe(false)
+    expect(geminiSummary.exhaustedSecondary.map((entry) => entry.pool)).toEqual(['Claude and GPT'])
+
+    const claudeSummary = summarizeAgentPlanLimits(limits, {
+      harnessId: 'antigravity',
+      now: NOW,
+      keepExpired: true,
+      model: modelOptionForValue(modelOption, 'claude-opus-4-6'),
+    })
+    expect(claudeSummary.poolWindows.map((limit) => limit.window)).toEqual([
+      'seven_day_claude_and_gpt_models',
+      'five_hour_claude_and_gpt_models',
+    ])
+    expect(claudeSummary.primary?.window).toBe('seven_day_claude_and_gpt_models')
+    expect(claudeSummary.poolLabel).toBe('Claude/GPT')
+    expect(claudeSummary.primaryReached).toBe(true)
+    expect(claudeSummary.exhaustedSecondary).toEqual([])
+
+    const unknownModelSummary = summarizeAgentPlanLimits(limits, {
+      harnessId: 'antigravity',
+      now: NOW,
+      keepExpired: true,
+      model: modelOptionForValue(undefined, 'unknown-custom-model'),
+    })
+    expect(unknownModelSummary.poolWindows.map((limit) => limit.window)).toEqual([
+      'seven_day_gemini_models',
+      'five_hour_gemini_models',
+    ])
+    expect(unknownModelSummary.poolLabel).toBe('Gemini')
+  })
+
+  it('omits poolLabel for single-pool Antigravity and marks primaryReached on weekly exhaustion', () => {
+    const limits: PlanLimit[] = [
+      makeLimit({
+        window: 'five_hour_gemini_models',
+        label: '5-hour · Gemini Models',
+        usedPercent: 12,
+        state: 'ok',
+      }),
+      makeLimit({
+        window: 'seven_day_gemini_models',
+        label: 'Weekly · Gemini Models',
+        usedPercent: 100,
+        resetsAt: NOW + 4 * DAY,
+        state: 'reached',
+      }),
+    ]
+
+    const summary = summarizeAgentPlanLimits(limits, {
+      harnessId: 'antigravity',
+      now: NOW,
+      keepExpired: true,
+    })
+    expect(summary.poolWindows.map((limit) => limit.window)).toEqual([
+      'seven_day_gemini_models',
+      'five_hour_gemini_models',
+    ])
+    expect(summary.poolLabel).toBeNull()
+    expect(summary.primaryReached).toBe(true)
+    expect(summary.exhaustedSecondary).toEqual([])
+  })
+
+  it('keeps both timed windows in poolWindows when one window expired under keepExpired', () => {
+    const limits: PlanLimit[] = [
+      makeLimit({
+        window: 'five_hour_gemini_models',
+        label: '5-hour · Gemini Models',
+        usedPercent: 95,
+        resetsAt: NOW - 10_000,
+        state: 'warning',
+      }),
+      makeLimit({
+        window: 'seven_day_gemini_models',
+        label: 'Weekly · Gemini Models',
+        usedPercent: 40,
+        resetsAt: NOW + 4 * DAY,
+        state: 'ok',
+      }),
+    ]
+
+    const summary = summarizeAgentPlanLimits(limits, {
+      harnessId: 'antigravity',
+      now: NOW,
+      keepExpired: true,
+    })
+    expect(summary.poolWindows.map((limit) => [limit.window, limit.usedPercent])).toEqual([
+      ['seven_day_gemini_models', 40],
+      ['five_hour_gemini_models', 0],
+    ])
+  })
+
+  it('filters unrelated exhausted per-model slices when active model is set on plan-wide harnesses', () => {
+    const limits: PlanLimit[] = [
+      makeLimit({ window: 'five_hour', label: '5-hour', usedPercent: 20, state: 'ok' }),
+      makeLimit({
+        window: 'seven_day',
+        label: 'Weekly',
+        usedPercent: 45,
+        resetsAt: NOW + 4 * DAY,
+        state: 'ok',
+      }),
+      makeLimit({
+        window: 'seven_day_opus',
+        label: 'Weekly · Opus',
+        usedPercent: 100,
+        resetsAt: NOW + 5 * DAY,
+        state: 'reached',
+      }),
+    ]
+    const modelOption: ConfigOption = {
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      value: 'claude-sonnet-4-6',
+      choices: [
+        { value: 'claude-sonnet-4-6', name: 'Claude Sonnet 4.6' },
+        { value: 'claude-opus-4-6', name: 'Claude Opus 4.6' },
+      ],
+    }
+
+    const sonnetSummary = summarizeAgentPlanLimits(limits, {
+      harnessId: 'claude-code',
+      now: NOW,
+      keepExpired: true,
+      model: modelOptionForValue(modelOption, 'claude-sonnet-4-6'),
+    })
+    expect(sonnetSummary.poolWindows.map((limit) => limit.window)).toEqual([
+      'seven_day',
+      'five_hour',
+    ])
+    expect(sonnetSummary.primary?.window).toBe('seven_day')
+    expect(sonnetSummary.poolLabel).toBeNull()
+    expect(sonnetSummary.primaryReached).toBe(false)
+    expect(sonnetSummary.exhaustedSecondary.map((entry) => entry.pool)).toEqual(['Opus'])
+
+    const opusSummary = summarizeAgentPlanLimits(limits, {
+      harnessId: 'claude-code',
+      now: NOW,
+      keepExpired: true,
+      model: modelOptionForValue(modelOption, 'claude-opus-4-6'),
+    })
+    expect(opusSummary.poolWindows.map((limit) => limit.window)).toEqual([
+      'seven_day',
+      'seven_day_opus',
+      'five_hour',
+    ])
+    expect(opusSummary.primary?.window).toBe('seven_day_opus')
+    expect(opusSummary.poolLabel).toBeNull()
+    expect(opusSummary.primaryReached).toBe(true)
+    expect(opusSummary.exhaustedSecondary).toEqual([])
   })
 })
 

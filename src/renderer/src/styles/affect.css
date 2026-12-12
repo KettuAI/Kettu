@@ -2265,6 +2265,22 @@ button.kettu-host-sub__btn:hover {
   width: auto;
   padding: 0 6px;
 }
+/* Multi-pool accounts pair the concentric ring with a concise pool label (e.g. Gemini). */
+.kettu-plan-ring__button--labeled {
+  width: auto;
+  gap: 5px;
+  padding: 0 6px 0 4px;
+}
+.kettu-plan-ring__pool-label {
+  max-width: 72px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: calc(11px * var(--type-scale-caption));
+  font-weight: var(--weight-medium);
+  line-height: 1;
+  color: var(--text-secondary);
+}
 /* Wider than the sidebar's 260 px menu, so each card fits a window's name beside "100%". */
 .ui-as-user-menu .ui-as-user-pop.kettu-plan-ring__pop {
   min-width: 280px;
