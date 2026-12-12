@@ -675,6 +675,10 @@ export class DualAcpConnection implements AgentConnection {
     return this.requireDelegate().setConfigOption(sessionId, optionId, value)
   }
 
+  isAgySessionPoisoned(sessionId: string): boolean {
+    return this.delegate?.isAgySessionPoisoned?.(sessionId) === true
+  }
+
   request<T>(method: string, params?: unknown): Promise<T> {
     const d = this.requireDelegate()
     if (!d.request) {

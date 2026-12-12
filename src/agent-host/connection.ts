@@ -806,6 +806,11 @@ export interface AgentConnection {
     optionId: string,
     value: string | boolean,
   ): Promise<ConfigOption[]>
+  /**
+   * Returns true when an Antigravity (`agy acp`) session subprocess has been observed with an
+   * empty model table or model lookup failure and should be evicted before the next retry.
+   */
+  isAgySessionPoisoned?(sessionId: string): boolean
   /** Pauses or resumes agent-side post-turn prompt suggestions when the session is out of view. */
   setPromptSuggestionsPaused?(sessionId: string, paused: boolean): Promise<void>
   /**

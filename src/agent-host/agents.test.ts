@@ -1344,3 +1344,150 @@ describe('Cursor CLI --list-models empty-cache discovery', () => {
     }
   })
 })
+
+describe('AgentManager poisoned Antigravity process recycling (#5190)', () => {
+  it('recycles a single-process Antigravity runtime immediately when idle or once busy turns end', async () => {
+    const root = await tempFolder('kettu-agents-agy-poison-')
+    const program = path.join(root, process.platform === 'win32' ? 'agy.cmd' : 'agy')
+    await writeFile(program, '')
+    await chmod(program, 0o755)
+    const platform = process.platform === 'win32' ? 'win32' : process.platform
+    const nodeRuntime = { command: process.execPath, env: {} }
+    const env = new EnvironmentService({
+      platform,
+      nodeRuntime,
+      baseEnv: { PATH: '', HOME: root },
+      resolve: async ({ baseEnv }) => ({
+        env: baseEnv,
+        source: 'inherited',
+        shell: null,
+        durationMs: 0,
+        warning: null,
+      }),
+      probe: async () => ({ nodeVersion: null, npmPath: null, nodePath: null }),
+    })
+
+    const launches: Array<{ stopped: boolean; onStderr?: (text: string) => void }> = []
+    const agents = new AgentManager({
+      catalog: [ANTIGRAVITY],
+      platform,
+      nodeRuntime,
+      appVersion: '0.0.0-test',
+      env,
+      diagnostics: new Diagnostics(),
+      launcher: {
+        launch: (_def, _spec, _launchEnv, output) => {
+          let resolveExit!: (info: ExitInfo) => void
+          const exited = new Promise<ExitInfo>((resolve) => {
+            resolveExit = resolve
+          })
+          const record = { stopped: false, onStderr: output?.stderr }
+          launches.push(record)
+          return {
+            pid: 2000 + launches.length,
+            startedAt: Date.now(),
+            exited,
+            get hasExited() {
+              return record.stopped
+            },
+            stop: async () => {
+              record.stopped = true
+              const info: ExitInfo = { code: 0, signal: null }
+              resolveExit(info)
+              return info
+            },
+            kill: async () => {
+              record.stopped = true
+              resolveExit({ code: 0, signal: 'SIGKILL' })
+            },
+            transport: {
+              kind: 'stdio',
+              stdin: new PassThrough(),
+              stdout: new PassThrough(),
+            },
+            child: {} as SpawnedAgent['child'],
+          }
+        },
+      },
+      drivers: {
+        acp: {
+          kind: 'process',
+          connect: () =>
+            ({
+              initialize: async (): Promise<AgentInit> => ({
+                name: 'agy',
+                version: '1.5.28',
+                authMethods: [],
+                raw: {},
+                capabilities: {
+                  loadSession: true,
+                  listSessions: false,
+                  resumeSession: true,
+                  closeSession: false,
+                  deleteSession: false,
+                  forkSession: false,
+                  forkAtMessage: false,
+                  ownTitles: null,
+                  logout: false,
+                  steering: false,
+                  mcpHttp: false,
+                  mcpSse: false,
+                  mcpStdio: false,
+                  prompt: { image: false, audio: false, embeddedContext: false },
+                },
+              }),
+              close: () => {},
+            }) as unknown as AgentConnection,
+        },
+      },
+      settings: () => makeSettings({ agents: { antigravity: { enabled: true } } }),
+      reportsDir: path.join(root, 'reports'),
+      adaptersDir: root,
+      detect: async () => availableBinaryDetection(program),
+      probeCli: async () => ({ version: '1.5.28' }),
+      status: () => {},
+      processes: () => {},
+      authCommands: () => {},
+    })
+
+    let liveCount = 0
+    let busyCount = 0
+    agents.hooks = {
+      liveSessions: () => liveCount,
+      busySessions: () => busyCount,
+      agentExited: () => {},
+      signedIn: () => {},
+      accountChanged: () => {},
+      optionsKnown: () => true,
+      optionsSeen: () => {},
+      configChanged: () => {},
+    }
+
+    try {
+      await agents.detectAll()
+      await agents.ensureReady('antigravity')
+      expect(launches).toHaveLength(1)
+
+      // 1. Idle runtime recycles immediately when recycleUnhealthy is invoked.
+      await agents.recycleUnhealthy('antigravity', 'empty model table')
+      expect(launches[0]!.stopped).toBe(true)
+
+      // 2. Restarted runtime with a busy session defers recycle on poisoned stderr until idle.
+      await agents.ensureReady('antigravity')
+      expect(launches).toHaveLength(2)
+      liveCount = 1
+      busyCount = 1
+      launches[1]!.onStderr?.('FetchAvailableModels failed: context deadline exceeded\n')
+      expect(launches[1]!.stopped).toBe(false)
+
+      liveCount = 0
+      busyCount = 0
+      agents.sessionsChanged('antigravity')
+      await vi.waitFor(() => {
+        expect(launches[1]!.stopped).toBe(true)
+      })
+    } finally {
+      await agents.stopAll()
+    }
+  })
+})
