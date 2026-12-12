@@ -742,8 +742,12 @@ export class CodexConnection implements AgentConnection {
   private knownModels: Model[] = []
   private modelsReadAt: number | null = null
   private modelsRead: Promise<Model[]> | null = null
+  /** Set when a forced model refresh arrives while a `model/list` read is already in flight. */
+  private modelsStale = false
   /** Whether app-server accepts `includeHidden` on `model/list`; cleared if an older server rejects it. */
   private modelsIncludeHidden = true
+  /** Whether app-server accepts `modelProviders` on `thread/list`; cleared if an older server rejects it. */
+  private threadListModelProviders = true
   /** Set once this Codex process refuses `thread/sample` (< 0.164), skipping further prediction samples. */
   private threadSampleUnsupported = false
   private initialized = false
@@ -762,6 +766,8 @@ export class CodexConnection implements AgentConnection {
   private limitPlanOverride: { email: string | null; label: string } | null = null
   /** 已针对某 `(email, label)` 触发过后台令牌刷新的去重键，避免轮询反复刷 OAuth token。 */
   private tokenRefreshAttemptedKey: string | null = null
+  /** 正在进行中的后台 OAuth 令牌刷新，供隐藏选项探测等待其落盘后再拉取新套餐模型。 */
+  private tokenRefresh: Promise<AgentAccount | null> | null = null
   /** 首轮 initialize 发起的账号查询，供启动阶段 readAuthStatus 复用，避免重复发 RPC。 */
   private initialAccountRead: Promise<AgentAccount | null> | null = null
   /** 递增序号，防止并发 account/read 乱序返回时用旧结果覆盖新结果。 */
@@ -998,11 +1004,14 @@ export class CodexConnection implements AgentConnection {
   private applyAccountResponse(response: GetAccountResponse): AgentAccount {
     let account = mapAccount(response)
     const raw = response.account
+    let jwtPlanChanged = false
     if (raw?.type === 'chatgpt') {
       const normalizedPlan = raw.planType.trim().toLowerCase()
       const prevAuth = this.lastAuthChatGptPlan
       const sameUnrefreshedJwt =
         prevAuth !== null && prevAuth.email === raw.email && prevAuth.planType === normalizedPlan
+      jwtPlanChanged =
+        prevAuth !== null && (prevAuth.email !== raw.email || prevAuth.planType !== normalizedPlan)
       this.lastAuthChatGptPlan = { email: raw.email, planType: normalizedPlan }
       if (
         sameUnrefreshedJwt &&
@@ -1022,13 +1031,16 @@ export class CodexConnection implements AgentConnection {
     const prev = this.account
     this.account = account
     this.hooks.account(account)
-    // 账号登录态、邮箱或订阅套餐发生变化时失效模型缓存，重新拉取新账号/套餐对应的模型与档位。
+    // 账号登录态、邮箱或订阅套餐发生变化（含后台令牌刷新后 JWT 套餐落盘）时失效模型缓存，重新拉取新账号/套餐对应的模型与档位。
     if (
-      prev !== null &&
-      (prev.kind !== account.kind || prev.label !== account.label || prev.email !== account.email)
+      jwtPlanChanged ||
+      (prev !== null &&
+        (prev.kind !== account.kind ||
+          prev.label !== account.label ||
+          prev.email !== account.email))
     ) {
       this.modelsReadAt = null
-      void this.readModels()
+      void this.readModels({ force: true })
     }
     return account
   }
@@ -1052,11 +1064,14 @@ export class CodexConnection implements AgentConnection {
     this.limitPlanOverride = { email: next.email, label: nextLabel }
     this.hooks.account(next)
     this.modelsReadAt = null
-    void this.readModels()
+    void this.readModels({ force: true })
     const refreshKey = `${next.email ?? ''}\n${nextLabel}`
     if (this.tokenRefreshAttemptedKey !== refreshKey) {
       this.tokenRefreshAttemptedKey = refreshKey
-      void this.refreshAccount({ refreshToken: true })
+      const refresh = this.refreshAccount({ refreshToken: true }).finally(() => {
+        if (this.tokenRefresh === refresh) this.tokenRefresh = null
+      })
+      this.tokenRefresh = refresh
     }
   }
 
@@ -1108,7 +1123,11 @@ export class CodexConnection implements AgentConnection {
    * read for the agent's options waits for it. A failed or empty read keeps the last non-empty list
    * without caching the empty state.
    */
-  private readModels(): Promise<Model[]> {
+  private readModels(options?: { force?: boolean }): Promise<Model[]> {
+    if (options?.force && this.modelsRead) {
+      this.modelsStale = true
+      return this.modelsRead
+    }
     this.modelsRead ??= (async () => {
       const fetchAll = async (includeHidden: boolean): Promise<Model[]> => {
         const models: Model[] = []
@@ -1124,28 +1143,33 @@ export class CodexConnection implements AgentConnection {
         } while (cursor)
         return models
       }
-      let models: Model[]
-      try {
-        models = await fetchAll(this.modelsIncludeHidden)
-      } catch (error) {
-        const unsupportedHidden =
-          this.modelsIncludeHidden &&
-          error instanceof AgentRequestError &&
-          (error.code === INVALID_PARAMS || error.code === INVALID_REQUEST)
-        if (!unsupportedHidden) throw error
-        this.modelsIncludeHidden = false
-        models = await fetchAll(false)
-      }
-      if (models.length === 0) return this.knownModels
-      this.knownModels = models
-      this.modelsReadAt = Date.now()
-      for (const id of this.targets.keys()) {
-        const record = this.threads.get(id)
-        if (!record) continue
-        if (record.skills !== null) this.emitCommands(record, models)
-        if (!record.hidden && !this.parents.has(record.id)) this.publishConfig(record, models)
-      }
-      return models
+      let latest = this.knownModels
+      do {
+        this.modelsStale = false
+        let models: Model[]
+        try {
+          models = await fetchAll(this.modelsIncludeHidden)
+        } catch (error) {
+          const unsupportedHidden =
+            this.modelsIncludeHidden &&
+            error instanceof AgentRequestError &&
+            (error.code === INVALID_PARAMS || error.code === INVALID_REQUEST)
+          if (!unsupportedHidden) throw error
+          this.modelsIncludeHidden = false
+          models = await fetchAll(false)
+        }
+        if (models.length === 0) continue
+        this.knownModels = models
+        this.modelsReadAt = Date.now()
+        latest = models
+        for (const id of this.targets.keys()) {
+          const record = this.threads.get(id)
+          if (!record) continue
+          if (record.skills !== null) this.emitCommands(record, models)
+          if (!record.hidden && !this.parents.has(record.id)) this.publishConfig(record, models)
+        }
+      } while (this.modelsStale && !this.isClosed)
+      return latest
     })()
       .catch((error: unknown) => {
         this.hooks.log('warn', `Could not list Codex's models: ${(error as Error).message}`)
@@ -1153,6 +1177,7 @@ export class CodexConnection implements AgentConnection {
       })
       .finally(() => {
         this.modelsRead = null
+        this.modelsStale = false
       })
     return this.modelsRead
   }
@@ -1268,9 +1293,12 @@ export class CodexConnection implements AgentConnection {
 
   async newSession(cwd: string, options: SessionOptions = {}): Promise<OpenedSession> {
     const codexProvider = options.providerLaunch?.codexThreadConfig
+    if (options.hidden === 'options') {
+      await this.tokenRefresh?.catch(() => {})
+    }
     if (!codexProvider) await this.requireSignIn()
     // A read of the agent's options has nobody waiting on it, so it lists what Codex offers now.
-    if (options.hidden === 'options') await this.readModels()
+    if (options.hidden === 'options') await this.readModels({ force: true })
     const hidden = options.hidden !== undefined
     // Start Full access threads directly in `danger-full-access` so Codex initializes its MCP
     // runtime and turn environment permissions unrestricted from frame 1 instead of racing a
@@ -2071,11 +2099,28 @@ export class CodexConnection implements AgentConnection {
     cwd: string | null,
     cursor: string | null,
   ): Promise<{ sessions: ListedSession[]; nextCursor: string | null }> {
-    const response = await this.call<ThreadListResponse>('thread/list', {
-      cwd,
-      cursor,
-      sourceKinds: LISTED_SOURCES,
-    })
+    const fetchPage = (includeModelProviders: boolean): Promise<ThreadListResponse> =>
+      this.call<ThreadListResponse>('thread/list', {
+        cwd,
+        cursor,
+        sourceKinds: LISTED_SOURCES,
+        ...(includeModelProviders ? { modelProviders: [] } : {}),
+      })
+    let response: ThreadListResponse
+    try {
+      response = await fetchPage(this.threadListModelProviders)
+    } catch (error) {
+      const unsupportedModelProviders =
+        this.threadListModelProviders &&
+        error instanceof AgentRequestError &&
+        error.kind === 'agent_error' &&
+        (error.code === INVALID_PARAMS ||
+          error.code === INVALID_REQUEST ||
+          SCHEMA_MISMATCH_FIELD.test(error.message))
+      if (!unsupportedModelProviders) throw error
+      this.threadListModelProviders = false
+      response = await fetchPage(false)
+    }
     return {
       sessions: response.data
         .filter((thread) => !thread.parentThreadId && !thread.ephemeral)
@@ -2405,7 +2450,7 @@ export class CodexConnection implements AgentConnection {
         this.tokenRefreshAttemptedKey = null
         void this.refreshAccount()
         this.modelsReadAt = null
-        void this.readModels()
+        void this.readModels({ force: true })
         return
       case 'account/rateLimits/updated':
         this.pushLimits(p.rateLimits as RateLimitSnapshot)

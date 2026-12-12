@@ -187,6 +187,7 @@ export type ThreadSourceKind = 'cli' | 'vscode' | 'exec' | 'appServer' | 'unknow
 export interface ThreadListParams {
   cursor?: string | null
   limit?: number | null
+  modelProviders?: string[] | null
   sourceKinds?: ThreadSourceKind[] | null
   cwd?: string | string[] | null
 }

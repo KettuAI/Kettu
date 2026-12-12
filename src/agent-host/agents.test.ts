@@ -5,12 +5,12 @@ import os from 'node:os'
 import path from 'node:path'
 import { PassThrough } from 'node:stream'
 import { describe, expect, it, vi } from 'vitest'
-import type { AgentStatus } from '@shared/agent-host'
+import type { AgentAccount, AgentStatus } from '@shared/agent-host'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { AgentId, ConfigOption } from '@shared/thread'
 import { AgentManager } from './agents'
 import type { ExitInfo, SpawnedAgent } from './agent-process'
-import type { AgentConnection, AgentInit } from './connection'
+import type { AgentConnection, AgentInit, ConnectionHooks, SessionOptions } from './connection'
 import type { Env } from './find-command'
 import { formatCommand } from './quote'
 import { TextRing } from './ring'
@@ -1488,6 +1488,288 @@ describe('AgentManager poisoned Antigravity process recycling (#5190)', () => {
       })
     } finally {
       await agents.stopAll()
+    }
+  })
+})
+
+describe('AgentManager automatic model-options refresh on plan upgrade (#5362)', () => {
+  async function createCodexPlanHarness(options: {
+    initialAccount: AgentAccount
+    modelsForPlan: (label: string) => ConfigOption[]
+    onNewSession?: (planLabel: string) => Promise<void>
+  }) {
+    const root = await tempFolder('kettu-agents-codex-plan-')
+    const program = path.join(root, process.platform === 'win32' ? 'codex.cmd' : 'codex')
+    await writeFile(program, '')
+    await chmod(program, 0o755)
+    const platform = process.platform === 'win32' ? 'win32' : process.platform
+    const nodeRuntime = { command: process.execPath, env: {} }
+    const env = new EnvironmentService({
+      platform,
+      nodeRuntime,
+      baseEnv: { PATH: '', HOME: root, CODEX_HOME: path.join(root, '.codex') },
+      resolve: async ({ baseEnv }) => ({
+        env: baseEnv,
+        source: 'inherited',
+        shell: null,
+        durationMs: 0,
+        warning: null,
+      }),
+      probe: async () => ({ nodeVersion: null, npmPath: null, nodePath: null }),
+    })
+
+    let currentAccount = options.initialAccount
+    let connHooks: ConnectionHooks | null = null
+    let hiddenSessionReads = 0
+    const seenOptions: ConfigOption[][] = []
+
+    const agents = new AgentManager({
+      catalog: [CODEX],
+      platform,
+      nodeRuntime,
+      appVersion: '0.0.0-test',
+      env,
+      diagnostics: new Diagnostics(),
+      launcher: {
+        launch: () => {
+          let resolveExit!: (info: ExitInfo) => void
+          const exited = new Promise<ExitInfo>((resolve) => {
+            resolveExit = resolve
+          })
+          let stopped = false
+          return {
+            pid: 3001,
+            startedAt: Date.now(),
+            exited,
+            get hasExited() {
+              return stopped
+            },
+            stop: async () => {
+              stopped = true
+              const info: ExitInfo = { code: 0, signal: null }
+              resolveExit(info)
+              return info
+            },
+            kill: async () => {
+              stopped = true
+              resolveExit({ code: 0, signal: 'SIGKILL' })
+            },
+            transport: {
+              kind: 'stdio',
+              stdin: new PassThrough(),
+              stdout: new PassThrough(),
+            },
+            child: {} as SpawnedAgent['child'],
+          }
+        },
+      },
+      drivers: {
+        'codex-app-server': {
+          kind: 'process',
+          reads: { limits: true },
+          connect: (_transport, context) => {
+            const { hooks } = context
+            connHooks = hooks
+            return {
+              unpromptedSessions: true,
+              initialize: async (): Promise<AgentInit> => ({
+                name: 'codex',
+                version: '0.177.0',
+                authMethods: [],
+                raw: {},
+                capabilities: {
+                  authStatus: true,
+                  loadSession: true,
+                  listSessions: true,
+                  listAllSessions: true,
+                  resumeSession: true,
+                  closeSession: true,
+                  deleteSession: true,
+                  forkSession: true,
+                  forkAtMessage: false,
+                  ownTitles: null,
+                  logout: true,
+                  steering: true,
+                  mcpHttp: true,
+                  mcpSse: false,
+                  mcpStdio: true,
+                  prompt: { image: true, audio: false, embeddedContext: true },
+                },
+              }),
+              readAuthStatus: async () => {
+                hooks.account(currentAccount)
+              },
+              readLimits: async () => {
+                hooks.account(currentAccount)
+                return [
+                  {
+                    window: '5h',
+                    usedPercent: 10,
+                    resetsAt: Date.now() + 3_600_000,
+                    observedAt: Date.now(),
+                    pool: 'codex',
+                  },
+                ]
+              },
+              newSession: async (_cwd: string, sessionOpts?: SessionOptions) => {
+                if (sessionOpts?.hidden === 'options') {
+                  hiddenSessionReads++
+                  const planAtStart = currentAccount.label
+                  await options.onNewSession?.(planAtStart)
+                  return {
+                    sessionId: `hidden-${hiddenSessionReads}`,
+                    config: options.modelsForPlan(planAtStart),
+                    commands: [],
+                    modelLevels: {},
+                  }
+                }
+                return {
+                  sessionId: 'session-1',
+                  config: options.modelsForPlan(currentAccount.label),
+                  commands: [],
+                  modelLevels: {},
+                }
+              },
+              removeHidden: async () => {},
+              close: () => {},
+            } as unknown as AgentConnection
+          },
+        },
+      },
+      settings: () => makeSettings({ agents: { codex: { enabled: true } } }),
+      reportsDir: path.join(root, 'reports'),
+      adaptersDir: root,
+      detect: async () => availableBinaryDetection(program),
+      probeCli: async () => ({ version: '0.177.0' }),
+      timings: { optionsMs: 5_000, limitsMs: 0 },
+      status: () => {},
+      processes: () => {},
+      authCommands: () => {},
+    })
+
+    agents.hooks = {
+      liveSessions: () => 0,
+      agentExited: () => {},
+      signedIn: () => {},
+      accountChanged: () => {},
+      optionsKnown: () => seenOptions.length > 0,
+      optionsSeen: (_id, config) => {
+        seenOptions.push(config)
+      },
+      configChanged: () => {},
+    }
+
+    return {
+      agents,
+      seenOptions,
+      hiddenSessionReads: () => hiddenSessionReads,
+      setAccountOnServer: (next: AgentAccount) => {
+        currentAccount = next
+      },
+      emitAccount: (next: AgentAccount) => {
+        currentAccount = next
+        connHooks?.account(next)
+      },
+      cleanup: async () => {
+        await agents.stopAll()
+      },
+    }
+  }
+
+  function modelConfig(values: string[]): ConfigOption[] {
+    return [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: values[0]!,
+        choices: values.map((value) => ({ value, name: value })),
+      },
+    ]
+  }
+
+  it('refreshes cached Codex model options automatically when ChatGPT plan upgrades from Free to Plus without looping', async () => {
+    const h = await createCodexPlanHarness({
+      initialAccount: { kind: 'account', label: 'ChatGPT Free', email: 'user@example.com' },
+      modelsForPlan: (label) =>
+        label === 'ChatGPT Free'
+          ? modelConfig(['gpt-5.3-mini'])
+          : modelConfig(['gpt-5.3-mini', 'gpt-5.4-pro']),
+    })
+    try {
+      await h.agents.detectAll()
+      await h.agents.ensureReady('codex')
+      // Initial discovery does not trigger an extra background options refresh.
+      expect(h.hiddenSessionReads()).toBe(0)
+
+      await h.agents.readOptions('codex')
+      expect(h.hiddenSessionReads()).toBe(1)
+      expect(h.seenOptions.at(-1)?.[0]?.choices?.map((c) => c.value)).toEqual(['gpt-5.3-mini'])
+
+      // Upgrade account from Free to Plus and trigger refreshLimits().
+      h.setAccountOnServer({ kind: 'account', label: 'ChatGPT Plus', email: 'user@example.com' })
+      await h.agents.refreshLimits('codex', { force: true })
+
+      await vi.waitFor(() => {
+        expect(h.seenOptions.at(-1)?.[0]?.choices?.map((c) => c.value)).toEqual([
+          'gpt-5.3-mini',
+          'gpt-5.4-pro',
+        ])
+      })
+      expect(h.hiddenSessionReads()).toBe(2)
+      expect(h.agents.status('codex').account?.label).toBe('ChatGPT Plus')
+
+      // Repeated limits refresh with unchanged ChatGPT Plus plan does not trigger redundant reads.
+      await h.agents.refreshLimits('codex', { force: true })
+      await new Promise((resolve) => setTimeout(resolve, 25))
+      expect(h.hiddenSessionReads()).toBe(2)
+    } finally {
+      await h.cleanup()
+    }
+  })
+
+  it('runs one fresh follow-up options read when a plan upgrade arrives mid-flight during readOptions', async () => {
+    let releaseFirstRead: (() => void) | null = null
+    const h = await createCodexPlanHarness({
+      initialAccount: { kind: 'account', label: 'ChatGPT Free', email: 'user@example.com' },
+      modelsForPlan: (label) =>
+        label === 'ChatGPT Free'
+          ? modelConfig(['gpt-5.3-mini'])
+          : modelConfig(['gpt-5.3-mini', 'gpt-5.4-pro']),
+      onNewSession: async (planAtStart) => {
+        if (planAtStart === 'ChatGPT Free' && releaseFirstRead === null) {
+          await new Promise<void>((resolve) => {
+            releaseFirstRead = resolve
+          })
+        }
+      },
+    })
+    try {
+      await h.agents.detectAll()
+      await h.agents.ensureReady('codex')
+
+      // Start a readOptions() call while still on Free plan.
+      const firstRead = h.agents.readOptions('codex')
+      await vi.waitFor(() => {
+        expect(releaseFirstRead).not.toBeNull()
+      })
+
+      // While that Free read is still in flight, the account upgrades to Plus.
+      h.emitAccount({ kind: 'account', label: 'ChatGPT Plus', email: 'user@example.com' })
+      releaseFirstRead!()
+      await firstRead
+
+      // Coalesced follow-up read completes automatically with the Plus model list.
+      await vi.waitFor(() => {
+        expect(h.seenOptions.at(-1)?.[0]?.choices?.map((c) => c.value)).toEqual([
+          'gpt-5.3-mini',
+          'gpt-5.4-pro',
+        ])
+      })
+      expect(h.hiddenSessionReads()).toBe(2)
+    } finally {
+      await h.cleanup()
     }
   })
 })

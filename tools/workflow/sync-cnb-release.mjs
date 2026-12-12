@@ -22,6 +22,12 @@ const DEFAULT_CNB_API_BASE = 'https://api.cnb.cool'
 const DEFAULT_CNB_WEB_BASE = 'https://cnb.cool'
 const DEFAULT_KEEP_RELEASES = 30
 const DEFAULT_CONCURRENCY = 3
+const DEFAULT_API_TIMEOUT_MS = 30_000
+const DEFAULT_DOWNLOAD_TIMEOUT_MS = 5 * 60 * 1000
+const DEFAULT_UPLOAD_TIMEOUT_MS = 5 * 60 * 1000
+const DEFAULT_MAX_ATTEMPTS = 3
+const DEFAULT_RETRY_BASE_DELAY_MS = 3_000
+const MAX_RETRY_DELAY_MS = 30_000
 
 /**
  * @typedef {{
@@ -79,6 +85,11 @@ const DEFAULT_CONCURRENCY = 3
  *   cnbApiBase?: string
  *   cnbWebBase?: string
  *   workDir?: string
+ *   apiTimeoutMs?: number
+ *   downloadTimeoutMs?: number
+ *   uploadTimeoutMs?: number
+ *   maxAttempts?: number
+ *   retryBaseDelayMs?: number
  *   fetchImpl?: typeof fetch
  *   wait?: (ms: number) => Promise<unknown>
  * }} SyncOptions
@@ -150,26 +161,83 @@ function isManifestOrSig(name) {
 }
 
 /**
- * 通用带退避重试执行器。
+ * 解析正整数配置（非法值或缺失时回退默认值）。
+ *
+ * @param {string | undefined} raw
+ * @param {number} fallback
+ */
+function parsePositiveInt(raw, fallback) {
+  if (!raw) return fallback
+  const n = Number(raw)
+  return Number.isInteger(n) && n >= 1 ? n : fallback
+}
+
+/**
+ * 为异步网络操作附加硬超时与 AbortSignal 取消保护，覆盖连接建立、请求上传与响应体读取，
+ * 避免单个卡死连接无限期挂起整个镜像作业。
+ *
+ * @template T
+ * @param {number} timeoutMs
+ * @param {string} label
+ * @param {(signal: AbortSignal) => Promise<T>} task
+ * @returns {Promise<T>}
+ */
+async function runWithTimeout(timeoutMs, label, task) {
+  const controller = new AbortController()
+  const timeoutError = new Error(`${label} 超时（>${timeoutMs}ms）`)
+  timeoutError.name = 'TimeoutError'
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  let timer
+  const timeoutPromise = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      controller.abort(timeoutError)
+      reject(timeoutError)
+    }, timeoutMs)
+    timer.unref?.()
+  })
+  try {
+    const taskPromise = Promise.resolve().then(() => task(controller.signal))
+    // 若超时先触发，避免被中止的原 Promise 稍后 reject 引发 UnhandledPromiseRejection。
+    taskPromise.catch(() => {})
+    return await Promise.race([taskPromise, timeoutPromise])
+  } catch (error) {
+    if (controller.signal.aborted && controller.signal.reason === timeoutError) {
+      throw timeoutError
+    }
+    throw error
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/**
+ * 通用指数退避重试执行器。
  *
  * @template T
  * @param {string} label
- * @param {() => Promise<T>} task
+ * @param {(attempt: number, maxAttempts: number) => Promise<T>} task
  * @param {(ms: number) => Promise<unknown>} wait
- * @param {number} [attempts]
+ * @param {{ attempts?: number, baseDelayMs?: number, maxDelayMs?: number }} [retryOptions]
  * @returns {Promise<T>}
  */
-async function withRetry(label, task, wait, attempts = 3) {
+async function withRetry(label, task, wait, retryOptions = {}) {
+  const attempts = Math.max(1, retryOptions.attempts ?? DEFAULT_MAX_ATTEMPTS)
+  const baseDelayMs = Math.max(0, retryOptions.baseDelayMs ?? DEFAULT_RETRY_BASE_DELAY_MS)
+  const maxDelayMs = Math.max(baseDelayMs, retryOptions.maxDelayMs ?? MAX_RETRY_DELAY_MS)
   let lastError
   for (let i = 1; i <= attempts; i++) {
     try {
-      return await task()
+      return await task(i, attempts)
     } catch (error) {
       lastError = error
-      if (i === attempts) break
-      const ms = i * 3000
+      const detail = error instanceof Error ? error.message : String(error)
+      if (i === attempts) {
+        console.warn(`[cnb-mirror] ✗ ${label} 在尝试 ${attempts} 次后仍失败（${detail}）`)
+        break
+      }
+      const ms = Math.min(baseDelayMs * 2 ** (i - 1), maxDelayMs)
       console.warn(
-        `${label} 第 ${i} 次失败（${error instanceof Error ? error.message : String(error)}），${ms / 1000}s 后重试...`,
+        `[cnb-mirror] ${label} 第 ${i}/${attempts} 次失败（${detail}），${ms / 1000}s 后重试...`,
       )
       await wait(ms)
     }
@@ -232,8 +300,9 @@ function cnbAssetSize(asset) {
  * @param {string} destPath
  * @param {Record<string, string>} headers
  * @param {typeof fetch} fetchImpl
+ * @param {number} downloadTimeoutMs
  */
-async function downloadAndVerifyAsset(asset, destPath, headers, fetchImpl) {
+async function downloadAndVerifyAsset(asset, destPath, headers, fetchImpl, downloadTimeoutMs) {
   const url = asset.url || asset.browser_download_url
   if (!url) throw new Error(`GitHub 资产 ${asset.name} 缺少下载地址`)
 
@@ -241,46 +310,58 @@ async function downloadAndVerifyAsset(asset, destPath, headers, fetchImpl) {
   if (asset.url) {
     reqHeaders.Accept = 'application/octet-stream'
   }
-  const res = await fetchImpl(url, { headers: reqHeaders, redirect: 'follow' })
-  if (!res.ok || !res.body) {
-    throw new Error(`下载 ${asset.name} 失败 (HTTP ${res.status})`)
-  }
+  await runWithTimeout(downloadTimeoutMs, `下载 ${asset.name}`, async (signal) => {
+    const res = await fetchImpl(url, { headers: reqHeaders, redirect: 'follow', signal })
+    if (!res.ok || !res.body) {
+      throw new Error(`下载 ${asset.name} 失败 (HTTP ${res.status})`)
+    }
 
-  const hash = createHash('sha256')
-  let bytes = 0
-  const out = createWriteStream(destPath)
-  try {
+    const hash = createHash('sha256')
+    let bytes = 0
+    const out = createWriteStream(destPath)
     const reader = Readable.fromWeb(/** @type {any} */ (res.body))
-    for await (const chunk of reader) {
-      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
-      hash.update(buf)
-      bytes += buf.length
-      if (!out.write(buf)) {
-        await new Promise((resolve, reject) => {
-          out.once('drain', () => resolve(undefined))
-          out.once('error', reject)
-        })
+    const onAbort = () => {
+      const reason =
+        signal.reason instanceof Error ? signal.reason : new Error(`下载 ${asset.name} 已中止`)
+      reader.destroy(reason)
+      out.destroy(reason)
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+    try {
+      for await (const chunk of reader) {
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+        hash.update(buf)
+        bytes += buf.length
+        if (!out.write(buf)) {
+          await new Promise((resolve, reject) => {
+            out.once('drain', () => resolve(undefined))
+            out.once('error', reject)
+          })
+        }
+      }
+      await new Promise((resolve, reject) => {
+        out.once('error', reject)
+        out.end(resolve)
+      })
+    } catch (error) {
+      reader.destroy()
+      out.destroy()
+      throw error
+    } finally {
+      signal.removeEventListener('abort', onAbort)
+    }
+
+    if (bytes !== asset.size) {
+      throw new Error(`下载 ${asset.name} 字节数不匹配: 实际 ${bytes} != 期望 ${asset.size}`)
+    }
+    if (asset.digest && asset.digest.startsWith('sha256:')) {
+      const expected = asset.digest.slice('sha256:'.length).toLowerCase()
+      const actual = hash.digest('hex').toLowerCase()
+      if (actual !== expected) {
+        throw new Error(`下载 ${asset.name} SHA-256 校验失败: 实际 ${actual} != 期望 ${expected}`)
       }
     }
-    await new Promise((resolve, reject) => {
-      out.once('error', reject)
-      out.end(resolve)
-    })
-  } catch (error) {
-    out.destroy()
-    throw error
-  }
-
-  if (bytes !== asset.size) {
-    throw new Error(`下载 ${asset.name} 字节数不匹配: 实际 ${bytes} != 期望 ${asset.size}`)
-  }
-  if (asset.digest && asset.digest.startsWith('sha256:')) {
-    const expected = asset.digest.slice('sha256:'.length).toLowerCase()
-    const actual = hash.digest('hex').toLowerCase()
-    if (actual !== expected) {
-      throw new Error(`下载 ${asset.name} SHA-256 校验失败: 实际 ${actual} != 期望 ${expected}`)
-    }
-  }
+  })
 }
 
 /**
@@ -325,14 +406,45 @@ export async function syncReleaseToCnb(options) {
     cnbApiBase = DEFAULT_CNB_API_BASE,
     cnbWebBase = DEFAULT_CNB_WEB_BASE,
     workDir,
+    apiTimeoutMs = DEFAULT_API_TIMEOUT_MS,
+    downloadTimeoutMs = DEFAULT_DOWNLOAD_TIMEOUT_MS,
+    uploadTimeoutMs = DEFAULT_UPLOAD_TIMEOUT_MS,
+    maxAttempts = DEFAULT_MAX_ATTEMPTS,
+    retryBaseDelayMs = DEFAULT_RETRY_BASE_DELAY_MS,
     fetchImpl = fetch,
     wait = delay,
   } = options
+
+  const retryConfig = {
+    attempts: maxAttempts,
+    baseDelayMs: retryBaseDelayMs,
+  }
 
   if (!VERSION_RE.test(version)) throw new Error(`非法版本号: ${version}（需为 X.Y.Z）`)
   if (!githubRepo || !githubRepo.includes('/')) throw new Error(`非法 githubRepo: ${githubRepo}`)
   if (!cnbRepo || !cnbRepo.includes('/')) throw new Error(`非法 cnbRepo: ${cnbRepo}`)
   if (!cnbToken) throw new Error('缺少 CNB_TOKEN')
+  if (!Number.isFinite(apiTimeoutMs) || apiTimeoutMs <= 0) {
+    throw new Error(`非法 apiTimeoutMs: ${apiTimeoutMs}`)
+  }
+  if (!Number.isFinite(downloadTimeoutMs) || downloadTimeoutMs <= 0) {
+    throw new Error(`非法 downloadTimeoutMs: ${downloadTimeoutMs}`)
+  }
+  if (!Number.isFinite(uploadTimeoutMs) || uploadTimeoutMs <= 0) {
+    throw new Error(`非法 uploadTimeoutMs: ${uploadTimeoutMs}`)
+  }
+
+  /**
+   * 带默认 API 超时的 JSON 请求辅助函数。
+   *
+   * @param {string} url
+   * @param {RequestInit} init
+   * @param {string} context
+   */
+  const fetchJson = (url, init, context) =>
+    runWithTimeout(apiTimeoutMs, context, async (signal) =>
+      expectJson(await fetchImpl(url, { ...init, signal }), context),
+    )
 
   const ghTag = `v${version}`
   const cnbTag = `${cnbTagPrefix}${version}`
@@ -350,11 +462,16 @@ export async function syncReleaseToCnb(options) {
 
   // 1. 拉取 GitHub Release 元数据并筛选待同步资产
   /** @type {GitHubRelease} */
-  const ghRelease = await expectJson(
-    await fetchImpl(`${githubApiBase}/repos/${githubRepo}/releases/tags/${ghTag}`, {
-      headers: ghHeaders,
-    }),
+  const ghRelease = await withRetry(
     `读取 GitHub Release ${githubRepo}@${ghTag}`,
+    () =>
+      fetchJson(
+        `${githubApiBase}/repos/${githubRepo}/releases/tags/${ghTag}`,
+        { headers: ghHeaders },
+        `读取 GitHub Release ${githubRepo}@${ghTag}`,
+      ),
+    wait,
+    retryConfig,
   )
   if (ghRelease.draft || ghRelease.prerelease) {
     throw new Error(
@@ -371,13 +488,28 @@ export async function syncReleaseToCnb(options) {
 
   let isLatest = false
   if (allowLatest) {
-    const latestRes = await fetchImpl(`${githubApiBase}/repos/${githubRepo}/releases/latest`, {
-      headers: ghHeaders,
-    })
-    if (latestRes.ok) {
-      const latestData = /** @type {{ tag_name?: string }} */ (await latestRes.json())
-      isLatest = latestData?.tag_name === ghTag
-    }
+    isLatest = await withRetry(
+      `查询 GitHub latest Release (${githubRepo})`,
+      () =>
+        runWithTimeout(
+          apiTimeoutMs,
+          `查询 GitHub latest Release (${githubRepo})`,
+          async (signal) => {
+            const latestRes = await fetchImpl(
+              `${githubApiBase}/repos/${githubRepo}/releases/latest`,
+              {
+                headers: ghHeaders,
+                signal,
+              },
+            )
+            if (!latestRes.ok) return false
+            const latestData = /** @type {{ tag_name?: string }} */ (await latestRes.json())
+            return latestData?.tag_name === ghTag
+          },
+        ),
+      wait,
+      retryConfig,
+    )
   }
   const releaseTitle = cnbTitlePrefix
     ? `${cnbTitlePrefix}${version}`
@@ -390,16 +522,24 @@ export async function syncReleaseToCnb(options) {
 
   // 提前查询 CNB 上是否已存在同名 Release；定时巡检模式若已完整发布则直接跳过下载上传
   /** @type {CnbRelease | null} */
-  let existingCnbRelease = null
-  const byTagRes = await fetchImpl(
-    `${cnbApiBase}/${cnbRepo}/-/releases/tags/${encodeURIComponent(cnbTag)}`,
-    { headers: cnbHeaders },
+  const existingCnbRelease = await withRetry(
+    `查询 CNB Release ${cnbTag}`,
+    () =>
+      runWithTimeout(apiTimeoutMs, `查询 CNB Release ${cnbTag}`, async (signal) => {
+        const byTagRes = await fetchImpl(
+          `${cnbApiBase}/${cnbRepo}/-/releases/tags/${encodeURIComponent(cnbTag)}`,
+          { headers: cnbHeaders, signal },
+        )
+        if (byTagRes.ok) {
+          return /** @type {CnbRelease} */ (await byTagRes.json())
+        }
+        if (byTagRes.status === 404) return null
+        await expectJson(byTagRes, `查询 CNB Release ${cnbTag}`)
+        return null
+      }),
+    wait,
+    retryConfig,
   )
-  if (byTagRes.ok) {
-    existingCnbRelease = /** @type {CnbRelease} */ (await byTagRes.json())
-  } else if (byTagRes.status !== 404) {
-    await expectJson(byTagRes, `查询 CNB Release ${cnbTag}`)
-  }
 
   if (skipIfSynced && existingCnbRelease && !existingCnbRelease.draft) {
     const remoteMap = new Map((existingCnbRelease.assets || []).map((a) => [a.name, a]))
@@ -435,8 +575,9 @@ export async function syncReleaseToCnb(options) {
       const dest = join(tempDir, asset.name)
       await withRetry(
         `下载 ${asset.name}`,
-        () => downloadAndVerifyAsset(asset, dest, ghHeaders, fetchImpl),
+        () => downloadAndVerifyAsset(asset, dest, ghHeaders, fetchImpl, downloadTimeoutMs),
         wait,
+        retryConfig,
       )
       localPaths.set(asset.name, dest)
     })
@@ -449,18 +590,24 @@ export async function syncReleaseToCnb(options) {
       // tags/{tag} 可能不返回草稿版本，额外翻查最新一页列表避免重复创建
       /** @type {CnbRelease[]} */
       const recent =
-        (await expectJson(
-          await fetchImpl(`${cnbApiBase}/${cnbRepo}/-/releases?page=1&page_size=50`, {
-            headers: cnbHeaders,
-          }),
+        (await withRetry(
           '列出 CNB 最近 Release',
+          () =>
+            fetchJson(
+              `${cnbApiBase}/${cnbRepo}/-/releases?page=1&page_size=50`,
+              { headers: cnbHeaders },
+              '列出 CNB 最近 Release',
+            ),
+          wait,
+          retryConfig,
         )) || []
       cnbRelease = recent.find((r) => r.tag_name === cnbTag) ?? null
     }
 
     if (!cnbRelease) {
-      cnbRelease = await expectJson(
-        await fetchImpl(`${cnbApiBase}/${cnbRepo}/-/releases`, {
+      cnbRelease = await fetchJson(
+        `${cnbApiBase}/${cnbRepo}/-/releases`,
+        {
           method: 'POST',
           headers: { ...cnbHeaders, 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -472,7 +619,7 @@ export async function syncReleaseToCnb(options) {
             prerelease: false,
             make_latest: 'false',
           }),
-        }),
+        },
         `创建 CNB Draft Release ${cnbTag}`,
       )
       console.log(`[cnb-mirror] 已创建 CNB Draft Release: id=${cnbRelease?.id}`)
@@ -496,14 +643,19 @@ export async function syncReleaseToCnb(options) {
       const localFile = localPaths.get(asset.name)
       if (!localFile) throw new Error(`找不到本地文件: ${asset.name}`)
       const fileStat = await stat(localFile)
+      const startedAt = Date.now()
 
       await withRetry(
         `上传 ${asset.name}`,
-        async () => {
-          // 4a. 申请预签名上传地址与确认地址
+        async (attempt, totalAttempts) => {
+          console.log(
+            `[cnb-mirror] → 上传 ${asset.name} (${fileStat.size} B, 尝试 ${attempt}/${totalAttempts})`,
+          )
+          // 4a. 申请预签名上传地址与确认地址（每次重试重新申领，避免复用已过期或半断开的签名 URL）
           /** @type {{ upload_url?: string, verify_url?: string }} */
-          const ticket = await expectJson(
-            await fetchImpl(`${cnbApiBase}/${cnbRepo}/-/releases/${releaseId}/asset-upload-url`, {
+          const ticket = await fetchJson(
+            `${cnbApiBase}/${cnbRepo}/-/releases/${releaseId}/asset-upload-url`,
+            {
               method: 'POST',
               headers: { ...cnbHeaders, 'Content-Type': 'application/json' },
               body: JSON.stringify({
@@ -511,45 +663,56 @@ export async function syncReleaseToCnb(options) {
                 size: fileStat.size,
                 overwrite: true,
               }),
-            }),
+            },
             `获取 ${asset.name} 上传地址`,
           )
           if (!ticket?.upload_url || !ticket?.verify_url) {
             throw new Error(`CNB 未返回 ${asset.name} 的 upload_url 或 verify_url`)
           }
+          const uploadUrl = ticket.upload_url
+          const verifyPath = ticket.verify_url
 
-          // 4b. 流式 PUT 上传文件至对象存储预签名 URL（绝不附带 CNB Bearer Token）
-          const blob = await openAsBlob(localFile, { type: 'application/octet-stream' })
-          const putRes = await fetchImpl(ticket.upload_url, {
-            method: 'PUT',
-            headers: {
-              'Content-Type': 'application/octet-stream',
-            },
-            body: blob,
+          // 4b. 流式 PUT 上传文件至对象存储预签名 URL（绝不附带 CNB Bearer Token，并附带硬超时保护）
+          await runWithTimeout(uploadTimeoutMs, `PUT ${asset.name}`, async (signal) => {
+            const blob = await openAsBlob(localFile, { type: 'application/octet-stream' })
+            const putRes = await fetchImpl(uploadUrl, {
+              method: 'PUT',
+              headers: {
+                'Content-Type': 'application/octet-stream',
+              },
+              body: blob,
+              signal,
+            })
+            if (!putRes.ok) {
+              const detail = await putRes.text().catch(() => '')
+              throw new Error(
+                `PUT ${asset.name} 失败 (HTTP ${putRes.status}): ${detail.slice(0, 300)}`,
+              )
+            }
           })
-          if (!putRes.ok) {
-            const detail = await putRes.text().catch(() => '')
-            throw new Error(
-              `PUT ${asset.name} 失败 (HTTP ${putRes.status}): ${detail.slice(0, 300)}`,
-            )
-          }
 
           // 4c. 调用确认接口将已上传附件正式挂载到 Release
-          const verifyUrl = new URL(ticket.verify_url, cnbApiBase).toString()
-          const confirmRes = await fetchImpl(verifyUrl, {
-            method: 'POST',
-            headers: cnbHeaders,
+          await runWithTimeout(apiTimeoutMs, `确认 ${asset.name} 上传`, async (signal) => {
+            const verifyUrl = new URL(verifyPath, cnbApiBase).toString()
+            const confirmRes = await fetchImpl(verifyUrl, {
+              method: 'POST',
+              headers: cnbHeaders,
+              signal,
+            })
+            if (!confirmRes.ok) {
+              const detail = await confirmRes.text().catch(() => '')
+              throw new Error(
+                `确认 ${asset.name} 上传失败 (HTTP ${confirmRes.status}): ${detail.slice(0, 300)}`,
+              )
+            }
           })
-          if (!confirmRes.ok) {
-            const detail = await confirmRes.text().catch(() => '')
-            throw new Error(
-              `确认 ${asset.name} 上传失败 (HTTP ${confirmRes.status}): ${detail.slice(0, 300)}`,
-            )
-          }
         },
         wait,
+        retryConfig,
       )
-      console.log(`[cnb-mirror] ✓ 已上传 ${asset.name} (${fileStat.size} B)`)
+      console.log(
+        `[cnb-mirror] ✓ 已上传 ${asset.name} (${fileStat.size} B, ${Date.now() - startedAt}ms)`,
+      )
     }
 
     await runPool(primaryAssets, concurrency, uploadOne)
@@ -557,9 +720,16 @@ export async function syncReleaseToCnb(options) {
 
     // 5. 转正前强校验 CNB 侧资产数量与字节大小，任一不匹配阻断发布
     /** @type {CnbRelease} */
-    const verifiedRelease = await expectJson(
-      await fetchImpl(`${cnbApiBase}/${cnbRepo}/-/releases/${releaseId}`, { headers: cnbHeaders }),
+    const verifiedRelease = await withRetry(
       `读取 CNB Release ${releaseId} 校验资产`,
+      () =>
+        fetchJson(
+          `${cnbApiBase}/${cnbRepo}/-/releases/${releaseId}`,
+          { headers: cnbHeaders },
+          `读取 CNB Release ${releaseId} 校验资产`,
+        ),
+      wait,
+      retryConfig,
     )
     const cnbAssetMap = new Map((verifiedRelease.assets || []).map((a) => [a.name, a]))
     for (const ghAsset of targetAssets) {
@@ -579,19 +749,26 @@ export async function syncReleaseToCnb(options) {
     )
 
     // 6. 原子转正发布
-    await expectJson(
-      await fetchImpl(`${cnbApiBase}/${cnbRepo}/-/releases/${releaseId}`, {
-        method: 'PATCH',
-        headers: { ...cnbHeaders, 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          name: releaseTitle,
-          body: ghRelease.body || '',
-          draft: false,
-          prerelease: false,
-          make_latest: isLatest ? 'true' : 'false',
-        }),
-      }),
+    await withRetry(
       `发布 CNB Release ${cnbTag}`,
+      () =>
+        fetchJson(
+          `${cnbApiBase}/${cnbRepo}/-/releases/${releaseId}`,
+          {
+            method: 'PATCH',
+            headers: { ...cnbHeaders, 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              name: releaseTitle,
+              body: ghRelease.body || '',
+              draft: false,
+              prerelease: false,
+              make_latest: isLatest ? 'true' : 'false',
+            }),
+          },
+          `发布 CNB Release ${cnbTag}`,
+        ),
+      wait,
+      retryConfig,
     )
     console.log(`[cnb-mirror] ✓ 已原子发布 CNB Release ${cnbTag} (make_latest=${isLatest})`)
 
@@ -605,26 +782,29 @@ export async function syncReleaseToCnb(options) {
       for (const name of probeNames) {
         await withRetry(
           `匿名验收 ${name}`,
-          async () => {
-            const expectedBytes = Buffer.from(
-              await (await openAsBlob(localPaths.get(name) ?? '')).arrayBuffer(),
-            )
-            const res = await fetchImpl(
-              `${base}/download/${encodeURIComponent(cnbTag)}/${encodeURIComponent(name)}`,
-              {
-                headers: { 'User-Agent': ua },
-                redirect: 'follow',
-              },
-            )
-            if (!res.ok) throw new Error(`HTTP ${res.status}`)
-            const actualBytes = Buffer.from(await res.arrayBuffer())
-            if (!actualBytes.equals(expectedBytes)) {
-              throw new Error(
-                `字节内容与源文件不一致 (${actualBytes.length} vs ${expectedBytes.length})`,
+          () =>
+            runWithTimeout(apiTimeoutMs, `匿名验收 ${name}`, async (signal) => {
+              const expectedBytes = Buffer.from(
+                await (await openAsBlob(localPaths.get(name) ?? '')).arrayBuffer(),
               )
-            }
-          },
+              const res = await fetchImpl(
+                `${base}/download/${encodeURIComponent(cnbTag)}/${encodeURIComponent(name)}`,
+                {
+                  headers: { 'User-Agent': ua },
+                  redirect: 'follow',
+                  signal,
+                },
+              )
+              if (!res.ok) throw new Error(`HTTP ${res.status}`)
+              const actualBytes = Buffer.from(await res.arrayBuffer())
+              if (!actualBytes.equals(expectedBytes)) {
+                throw new Error(
+                  `字节内容与源文件不一致 (${actualBytes.length} vs ${expectedBytes.length})`,
+                )
+              }
+            }),
           wait,
+          retryConfig,
         )
       }
 
@@ -632,21 +812,24 @@ export async function syncReleaseToCnb(options) {
         const name = probeNames[0]
         await withRetry(
           `匿名验收 latest/${name}`,
-          async () => {
-            const expectedBytes = Buffer.from(
-              await (await openAsBlob(localPaths.get(name) ?? '')).arrayBuffer(),
-            )
-            const res = await fetchImpl(`${base}/latest/download/${encodeURIComponent(name)}`, {
-              headers: { 'User-Agent': ua },
-              redirect: 'follow',
-            })
-            if (!res.ok) throw new Error(`HTTP ${res.status}`)
-            const actualBytes = Buffer.from(await res.arrayBuffer())
-            if (!actualBytes.equals(expectedBytes)) {
-              throw new Error('latest 路径返回内容与当前版本不一致')
-            }
-          },
+          () =>
+            runWithTimeout(apiTimeoutMs, `匿名验收 latest/${name}`, async (signal) => {
+              const expectedBytes = Buffer.from(
+                await (await openAsBlob(localPaths.get(name) ?? '')).arrayBuffer(),
+              )
+              const res = await fetchImpl(`${base}/latest/download/${encodeURIComponent(name)}`, {
+                headers: { 'User-Agent': ua },
+                redirect: 'follow',
+                signal,
+              })
+              if (!res.ok) throw new Error(`HTTP ${res.status}`)
+              const actualBytes = Buffer.from(await res.arrayBuffer())
+              if (!actualBytes.equals(expectedBytes)) {
+                throw new Error('latest 路径返回内容与当前版本不一致')
+              }
+            }),
           wait,
+          retryConfig,
         )
       }
 
@@ -655,21 +838,28 @@ export async function syncReleaseToCnb(options) {
         const expectedPrefix = await readPrefix(localPaths.get(largestAsset.name) ?? '', 64)
         await withRetry(
           `匿名 Range 206 验收 ${largestAsset.name}`,
-          async () => {
-            const res = await fetchImpl(
-              `${base}/download/${encodeURIComponent(cnbTag)}/${encodeURIComponent(largestAsset.name)}`,
-              {
-                headers: { 'User-Agent': ua, Range: 'bytes=0-63' },
-                redirect: 'follow',
+          () =>
+            runWithTimeout(
+              apiTimeoutMs,
+              `匿名 Range 206 验收 ${largestAsset.name}`,
+              async (signal) => {
+                const res = await fetchImpl(
+                  `${base}/download/${encodeURIComponent(cnbTag)}/${encodeURIComponent(largestAsset.name)}`,
+                  {
+                    headers: { 'User-Agent': ua, Range: 'bytes=0-63' },
+                    redirect: 'follow',
+                    signal,
+                  },
+                )
+                if (res.status !== 206) throw new Error(`期望 HTTP 206，实际 HTTP ${res.status}`)
+                const actualPrefix = Buffer.from(await res.arrayBuffer())
+                if (!actualPrefix.equals(expectedPrefix)) {
+                  throw new Error('Range 206 返回前 64 字节与源文件不一致')
+                }
               },
-            )
-            if (res.status !== 206) throw new Error(`期望 HTTP 206，实际 HTTP ${res.status}`)
-            const actualPrefix = Buffer.from(await res.arrayBuffer())
-            if (!actualPrefix.equals(expectedPrefix)) {
-              throw new Error('Range 206 返回前 64 字节与源文件不一致')
-            }
-          },
+            ),
           wait,
+          retryConfig,
         )
       }
       console.log('[cnb-mirror] ✓ 匿名直链与 HTTP 206 Range 验收全部通过')
@@ -685,10 +875,9 @@ export async function syncReleaseToCnb(options) {
         for (let page = 1; page <= 20; page++) {
           /** @type {CnbRelease[]} */
           const batch =
-            (await expectJson(
-              await fetchImpl(`${cnbApiBase}/${cnbRepo}/-/releases?page=${page}&page_size=100`, {
-                headers: cnbHeaders,
-              }),
+            (await fetchJson(
+              `${cnbApiBase}/${cnbRepo}/-/releases?page=${page}&page_size=100`,
+              { headers: cnbHeaders },
               `分页查询 CNB Releases (page=${page})`,
             )) || []
           allReleases.push(...batch)
@@ -699,16 +888,21 @@ export async function syncReleaseToCnb(options) {
           try {
             // 先逐个删除大附件释放对象存储，再删除 Release 记录
             /** @type {CnbRelease} */
-            const detail = await expectJson(
-              await fetchImpl(`${cnbApiBase}/${cnbRepo}/-/releases/${old.id}`, {
-                headers: cnbHeaders,
-              }),
+            const detail = await fetchJson(
+              `${cnbApiBase}/${cnbRepo}/-/releases/${old.id}`,
+              { headers: cnbHeaders },
               `读取待清理版本 ${old.tag_name}`,
             )
             for (const asset of detail.assets || []) {
-              const delAssetRes = await fetchImpl(
-                `${cnbApiBase}/${cnbRepo}/-/releases/${old.id}/assets/${asset.id}`,
-                { method: 'DELETE', headers: cnbHeaders },
+              const delAssetRes = await runWithTimeout(
+                apiTimeoutMs,
+                `清理旧附件 ${old.tag_name}/${asset.name}`,
+                (signal) =>
+                  fetchImpl(`${cnbApiBase}/${cnbRepo}/-/releases/${old.id}/assets/${asset.id}`, {
+                    method: 'DELETE',
+                    headers: cnbHeaders,
+                    signal,
+                  }),
               )
               if (!delAssetRes.ok && delAssetRes.status !== 404) {
                 console.warn(
@@ -716,10 +910,16 @@ export async function syncReleaseToCnb(options) {
                 )
               }
             }
-            const delRelRes = await fetchImpl(`${cnbApiBase}/${cnbRepo}/-/releases/${old.id}`, {
-              method: 'DELETE',
-              headers: cnbHeaders,
-            })
+            const delRelRes = await runWithTimeout(
+              apiTimeoutMs,
+              `删除旧 Release ${old.tag_name}`,
+              (signal) =>
+                fetchImpl(`${cnbApiBase}/${cnbRepo}/-/releases/${old.id}`, {
+                  method: 'DELETE',
+                  headers: cnbHeaders,
+                  signal,
+                }),
+            )
             if (!delRelRes.ok && delRelRes.status !== 404) {
               console.warn(
                 `[cnb-mirror] 删除旧 Release ${old.tag_name} 失败 (HTTP ${delRelRes.status})`,
@@ -779,8 +979,21 @@ if (import.meta.main) {
   const skipIfSynced = ['1', 'true', 'yes'].includes(
     (process.env.CNB_SKIP_IF_SYNCED || '').trim().toLowerCase(),
   )
-  const keepRaw = Number(process.env.CNB_KEEP_RELEASES || String(DEFAULT_KEEP_RELEASES))
-  const keepReleases = Number.isInteger(keepRaw) && keepRaw >= 1 ? keepRaw : DEFAULT_KEEP_RELEASES
+  const keepReleases = parsePositiveInt(process.env.CNB_KEEP_RELEASES, DEFAULT_KEEP_RELEASES)
+  const apiTimeoutMs = parsePositiveInt(process.env.CNB_API_TIMEOUT_MS, DEFAULT_API_TIMEOUT_MS)
+  const downloadTimeoutMs = parsePositiveInt(
+    process.env.CNB_DOWNLOAD_TIMEOUT_MS,
+    DEFAULT_DOWNLOAD_TIMEOUT_MS,
+  )
+  const uploadTimeoutMs = parsePositiveInt(
+    process.env.CNB_UPLOAD_TIMEOUT_MS,
+    DEFAULT_UPLOAD_TIMEOUT_MS,
+  )
+  const maxAttempts = parsePositiveInt(process.env.CNB_MAX_ATTEMPTS, DEFAULT_MAX_ATTEMPTS)
+  const retryBaseDelayMs = parsePositiveInt(
+    process.env.CNB_RETRY_BASE_DELAY_MS,
+    DEFAULT_RETRY_BASE_DELAY_MS,
+  )
 
   try {
     const result = await syncReleaseToCnb({
@@ -796,6 +1009,11 @@ if (import.meta.main) {
       assetAllowlist: assetAllowlist.length > 0 ? assetAllowlist : undefined,
       skipIfSynced,
       keepReleases,
+      apiTimeoutMs,
+      downloadTimeoutMs,
+      uploadTimeoutMs,
+      maxAttempts,
+      retryBaseDelayMs,
     })
     console.log('[cnb-mirror] 完成:', JSON.stringify(result))
   } catch (error) {

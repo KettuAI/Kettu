@@ -789,6 +789,8 @@ class Slot {
   resetsReadAt = 0
   resetsRetry: ReturnType<typeof setTimeout> | null = null
   optionsRun: Promise<void> | null = null
+  /** Queued background options re-read when an account/plan transition occurs mid-start or mid-read. */
+  optionsRefreshPending = false
   firstOptionsRun: Promise<void> | null = null
   /** Last OpenCode user-config fingerprint reflected in cached options, or null before baseline. */
   openCodeOptionsFingerprint: string | null = null
@@ -1101,6 +1103,32 @@ function accountIdentityChanged(before: AccountSnapshot, after: AccountSnapshot)
       return true
     }
   }
+  return false
+}
+
+/**
+ * Whether a signed-in agent's account changed in a way that can unlock or change its available
+ * models (subscription plan/tier change, auth kind switch, or account email switch). Initial
+ * discovery (`before === null`), sign-out, and pure metadata enrichment (filling in a previously
+ * unset email/tier or resolving a generic OAuth placeholder label) return false.
+ */
+function accountModelsMayHaveChanged(
+  before: AgentAccount | null,
+  after: AgentAccount | null,
+): boolean {
+  if (!before || !after) return false
+  if (before.kind === 'none' || after.kind === 'none') return false
+  if (before.kind !== after.kind) return true
+  if (before.email !== null && after.email !== null && before.email !== after.email) return true
+  if (
+    before.label &&
+    after.label &&
+    before.label !== OAUTH_ACCOUNT_LABEL &&
+    before.label !== after.label
+  ) {
+    return true
+  }
+  if (before.tier && after.tier && before.tier !== after.tier) return true
   return false
 }
 
@@ -2373,6 +2401,10 @@ export class AgentManager {
       void this.readSignInMethod(slot)
       diagnostics.event(agentId, 'ready', init.version ?? undefined)
       this.emit(slot)
+      if (slot.optionsRefreshPending) {
+        slot.optionsRefreshPending = false
+        this.scheduleOptionsRefresh(slot)
+      }
       return runtime
     } catch (error) {
       slot.intentionalStop = true
@@ -2599,6 +2631,7 @@ export class AgentManager {
     this.clearClaudeRuntimeState(slot)
     slot.proxyRestartPending = false
     slot.unhealthyRestartPending = false
+    if (!slot.starting) slot.optionsRefreshPending = false
     this.emitProcesses()
     if (slot.intentionalStop || slot.starting) {
       // A stop we asked for, or a start that failed and reports itself.
@@ -5130,6 +5163,7 @@ export class AgentManager {
     this.clearClaudeRuntimeState(slot)
     slot.proxyRestartPending = false
     slot.unhealthyRestartPending = false
+    slot.optionsRefreshPending = false
     this.givenUp.set(launched, slot)
     this.emitProcesses()
     void this.reapTree(slot, launched)
@@ -5364,6 +5398,7 @@ export class AgentManager {
       slot.signIn = 'signed-in'
     }
     const identityChanged = accountIdentityChanged(beforeSnapshot, accountSnapshot(slot))
+    const modelsMayHaveChanged = accountModelsMayHaveChanged(before, slot.account)
     if (before?.kind !== slot.account?.kind || identityChanged) {
       this.resetLimitsBackoff(slot)
       if (slot.def.id === 'codex' && before !== null && identityChanged) {
@@ -5378,6 +5413,9 @@ export class AgentManager {
       void this.hooks.accountChanged(slot.id)
     }
     if (wasRequired && slot.signIn === 'signed-in') this.hooks.signedIn(slot.id)
+    if (modelsMayHaveChanged) {
+      this.scheduleOptionsRefresh(slot)
+    }
     if (slot.def.id === 'claude-code' && account.kind === 'account') {
       void this.readTier(slot, slot.account)
     }
@@ -5411,10 +5449,14 @@ export class AgentManager {
     const tier = profile.tier
     if (account.label === label && account.email === email && (account.tier ?? null) === tier)
       return
+    const before = slot.account
     slot.account = { kind: account.kind, label, email }
     if (tier) slot.account.tier = tier
     if (account.signInEnds !== undefined) slot.account.signInEnds = account.signInEnds
     this.emit(slot)
+    if (accountModelsMayHaveChanged(before, slot.account)) {
+      this.scheduleOptionsRefresh(slot)
+    }
   }
 
   /** Sets or clears when the agent's subscription sign-in ends; only a subscription has one. */
@@ -6231,6 +6273,7 @@ export class AgentManager {
       slot.resetsRetry.unref?.()
     }
     let usageChanged = false
+    let planChanged = false
     if (
       whamUsage &&
       !throughGateway(slot) &&
@@ -6254,7 +6297,9 @@ export class AgentManager {
         planName(whamUsage.planType) !== null &&
         slot.account.label === 'ChatGPT'
       ) {
-        slot.account = { ...slot.account, label: chatGptPlanLabel(whamUsage.planType) }
+        const nextAccount = { ...slot.account, label: chatGptPlanLabel(whamUsage.planType) }
+        planChanged = accountModelsMayHaveChanged(slot.account, nextAccount)
+        slot.account = nextAccount
         usageChanged = true
       }
     }
@@ -6266,6 +6311,9 @@ export class AgentManager {
     slot.resets = resets
     slot.resetsError = error
     this.emit(slot)
+    if (planChanged) {
+      this.scheduleOptionsRefresh(slot)
+    }
   }
 
   /**
@@ -7504,6 +7552,26 @@ export class AgentManager {
   }
 
   /**
+   * Schedules a background options re-read after a meaningful account or subscription-plan change
+   * on a signed-in running agent. Coalesces concurrent requests so an in-flight read runs one
+   * fresh follow-up instead of looping or dropping the newer plan's model list.
+   */
+  private scheduleOptionsRefresh(slot: Slot): void {
+    if (this.stopped || !this.has(slot.id) || this.isDisabled(slot.id)) return
+    if (slot.signIn === 'required') return
+    if (!slot.runtime) {
+      if (slot.starting) slot.optionsRefreshPending = true
+      return
+    }
+    if (!slot.runtime.connection.unpromptedSessions) return
+    if (slot.optionsRun) {
+      slot.optionsRefreshPending = true
+      return
+    }
+    void this.readOptions(slot.id)
+  }
+
+  /**
    * Reads a running agent's config options for the agent menu again, from `session/new` in a
    * hidden session in `folder`, or in the hidden folder, that is removed at once. An agent that is
    * not running is not started for it, and only one whose hidden sessions can be removed without
@@ -7515,6 +7583,10 @@ export class AgentManager {
       .then(() => {})
       .finally(() => {
         slot.optionsRun = null
+        if (slot.optionsRefreshPending) {
+          slot.optionsRefreshPending = false
+          this.scheduleOptionsRefresh(slot)
+        }
       })
     return slot.optionsRun
   }

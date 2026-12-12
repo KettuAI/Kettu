@@ -1132,6 +1132,7 @@ describe('sessions', () => {
       cwd: '/project',
       cursor: null,
       sourceKinds: ['cli', 'vscode', 'exec', 'appServer', 'unknown'],
+      modelProviders: [],
     })
   })
 
@@ -1176,7 +1177,60 @@ describe('sessions', () => {
       cwd: null,
       cursor: null,
       sourceKinds: ['cli', 'vscode', 'exec', 'appServer', 'unknown'],
+      modelProviders: [],
     })
+  })
+
+  it('falls back without modelProviders on older app-servers and remembers the fallback', async () => {
+    const { server, connection } = await connect()
+    server.on('thread/list', (params) => {
+      if ('modelProviders' in params) {
+        throw new FakeRpcError(-32602, 'unknown field `modelProviders`')
+      }
+      return {
+        data: [{ ...threadResponse('legacy-1').thread, name: 'Legacy thread' }],
+        nextCursor: null,
+      }
+    })
+
+    const first = await connection.listSessions('/project', null)
+    expect(first.sessions).toHaveLength(1)
+    expect(first.sessions[0]?.sessionId).toBe('legacy-1')
+    expect(server.sent('thread/list')).toEqual([
+      {
+        cwd: '/project',
+        cursor: null,
+        sourceKinds: ['cli', 'vscode', 'exec', 'appServer', 'unknown'],
+        modelProviders: [],
+      },
+      {
+        cwd: '/project',
+        cursor: null,
+        sourceKinds: ['cli', 'vscode', 'exec', 'appServer', 'unknown'],
+      },
+    ])
+
+    // Subsequent calls reuse the remembered capability and omit modelProviders immediately.
+    const second = await connection.listSessions(null, 'cursor-2')
+    expect(second.sessions).toHaveLength(1)
+    expect(server.sent('thread/list')).toHaveLength(3)
+    expect(server.sent('thread/list')[2]).toEqual({
+      cwd: null,
+      cursor: 'cursor-2',
+      sourceKinds: ['cli', 'vscode', 'exec', 'appServer', 'unknown'],
+    })
+  })
+
+  it('does not swallow unrelated thread/list errors when modelProviders is sent', async () => {
+    const { server, connection } = await connect()
+    server.on('thread/list', () => {
+      throw new FakeRpcError(-32000, 'sqlite database locked')
+    })
+
+    await expect(connection.listSessions('/project', null)).rejects.toMatchObject({
+      code: -32000,
+    })
+    expect(server.sent('thread/list')).toHaveLength(1)
   })
 
   it('unsubscribes on close and deletes for good on delete', async () => {
@@ -5658,6 +5712,83 @@ describe('inter-session notifications', () => {
       label: 'ChatGPT Plus',
       email: 'fresh@example.com',
     })
+  })
+
+  it('waits for background token refresh and returns fresh paid models on hidden options read after plan upgrade', async () => {
+    const server = new FakeAppServer()
+    const freeModel: Model = {
+      ...FAKE_MODELS[0]!,
+      id: 'gpt-free-mini',
+      displayName: 'gpt-free-mini',
+    }
+    const paidModel: Model = {
+      ...FAKE_MODELS[0]!,
+      id: 'gpt-paid-pro',
+      displayName: 'gpt-paid-pro',
+    }
+    let jwtPlanType = 'free'
+    let releaseTokenRefresh: (() => void) | null = null
+    server.on('account/read', (params) => {
+      const refreshToken = Boolean((params as { refreshToken?: boolean } | undefined)?.refreshToken)
+      if (refreshToken) {
+        return new Promise((resolve) => {
+          releaseTokenRefresh = () => {
+            jwtPlanType = 'plus'
+            resolve({
+              account: { type: 'chatgpt', email: 'upgrade@example.com', planType: jwtPlanType },
+              requiresOpenaiAuth: true,
+            })
+          }
+        })
+      }
+      return {
+        account: { type: 'chatgpt', email: 'upgrade@example.com', planType: jwtPlanType },
+        requiresOpenaiAuth: true,
+      }
+    })
+    server.on('account/rateLimits/read', () => ({
+      rateLimits: {
+        limitId: 'codex',
+        limitName: null,
+        planType: 'plus',
+        primary: { usedPercent: 5, windowDurationMins: 300, resetsAt: 2_000_000_000 },
+        secondary: null,
+      },
+      rateLimitsByLimitId: null,
+    }))
+    server.on('model/list', () => ({
+      data: jwtPlanType === 'plus' ? [freeModel, paidModel] : [freeModel],
+      nextCursor: null,
+    }))
+    server.on('thread/start', () =>
+      threadResponse('hidden-options-thread', { model: 'gpt-paid-pro' }),
+    )
+
+    const h = hooks()
+    const connection = new CodexConnection(server.transport, h.value, {
+      spec: SPEC,
+      env: { HOME: '/home' },
+      platform: 'darwin',
+    })
+    await connection.initialize('1.2.3')
+    await connection.readAuthStatus()
+    expect(h.accounts.at(-1)?.label).toBe('ChatGPT Free')
+
+    // Limits detect the Free -> Plus upgrade and start a background OAuth token refresh.
+    await connection.readLimits()
+    expect(h.accounts.at(-1)?.label).toBe('ChatGPT Plus')
+    await until(() => releaseTokenRefresh !== null)
+
+    // Opening a hidden options session while token refresh is still in flight waits for the JWT
+    // refresh and fetches fresh models instead of caching the stale Free-tier list.
+    const optionsPromise = connection.newSession('/project', { hidden: 'options' })
+    releaseTokenRefresh!()
+    const opened = await optionsPromise
+    const modelOption = opened.config.find((option) => option.id === 'model')
+    expect(modelOption?.choices?.map((choice) => choice.value)).toEqual([
+      'gpt-free-mini',
+      'gpt-paid-pro',
+    ])
   })
 })
 
