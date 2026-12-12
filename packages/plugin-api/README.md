@@ -18,6 +18,7 @@ permission fails with an error that names it.
 | none                                |         | `api.version`, `app.locale`, `app.colorMode`, `settings.get`, `settings.secret`, `storage.*`, `random.bytes`, `status.set` |
 | `network:<domain>`, `network:*.<d>` | normal  | `network.fetch` and `network.download` for that host, or any host under `<d>`                                              |
 | `sessions.summary`                  | normal  | `sessions.list`                                                                                                            |
+| `usage.read`                        | normal  | `usage.limits.list` (cached per-account subscription quota snapshots; no PII or extra provider requests)                   |
 | `sessions.content`                  | high    | `sessions.read`                                                                                                            |
 | `sessions.start`                    | high    | `sessions.start`, `sessions.send`                                                                                          |
 | `tools`                             | normal  | the functions the manifest's `tools` name, which agents call                                                               |

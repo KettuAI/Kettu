@@ -1150,6 +1150,10 @@ export class AgentHost {
       remote: {
         call: (pluginId, call) => this.pluginRemoteCall(pluginId, call),
       },
+      usage: {
+        hostId: () => os.hostname(),
+        cachedLimits: (agentId) => this.agents.cachedUsageLimits(agentId),
+      },
     }),
     onStatus: (statuses) => {
       for (const st of statuses) {
