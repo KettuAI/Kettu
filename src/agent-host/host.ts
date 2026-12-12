@@ -351,9 +351,13 @@ import {
   folderNotice,
   folderServers,
   folderSettings,
+  geminiConfigDir,
+  geminiForcedUntrustedEnv,
   geminiTrusted,
+  geminiTrustListPath,
   grokTrusted,
   projectRoots,
+  trustGeminiFolder,
   type FolderDeclared,
   type FolderServer,
 } from './project-settings'
@@ -2749,16 +2753,15 @@ export class AgentHost {
           // Its own folder trust holds the folder; Kettu only keeps its `.env` from where it is
           // not trusted.
           const variable = (name: string) => this.env.get(name, agentId)
-          const gemini = path.join(home, '.gemini')
+          const gemini = geminiConfigDir(home, variable, platform)
           const ownTrust = await geminiTrusted(
             {
-              trustList:
-                variable('GEMINI_CLI_TRUSTED_FOLDERS_PATH')?.trim() ||
-                path.join(gemini, 'trustedFolders.json'),
+              trustList: geminiTrustListPath(home, variable, platform),
               settings: path.join(gemini, 'settings.json'),
             },
             cwd,
             variable,
+            platform,
           )
           return {
             servers: [],
@@ -2807,6 +2810,18 @@ export class AgentHost {
           // checked.
           turnsOff: harness !== 'opencode' && harness !== 'kilo',
         }
+      },
+      trustGeminiFolder: async (agentId, cwd) => {
+        const variable = (name: string) => this.env.get(name, agentId)
+        const forcedEnv = geminiForcedUntrustedEnv(variable)
+        if (forcedEnv) {
+          throw new HostError(
+            'invalid_params',
+            `Gemini CLI folder trust is overridden by environment variable ${forcedEnv}.`,
+          )
+        }
+        const trustList = geminiTrustListPath(home, variable, platform)
+        return trustGeminiFolder(trustList, cwd, platform)
       },
       portOpen: (portId) => this.hub.has(portId),
       portDevice: (portId) => this.hub.deviceOf(portId),
@@ -9994,6 +10009,13 @@ export class AgentHost {
       'sessions.allowProjectConfig': ({ sessionId }) => {
         sessions.assertUserWritable(sessionId)
         return sessions.allowSessionProjectConfig(sessionId)
+      },
+      'sessions.trustGeminiFolder': ({ sessionId, optionId, value }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.trustGeminiFolder(
+          sessionId,
+          optionId !== undefined && value !== undefined ? { optionId, value } : undefined,
+        )
       },
       'projectConfig.consents': () => sessions.listProjectConfigConsents(this.projects.list()),
       'projectConfig.allow': ({ folder }) => {

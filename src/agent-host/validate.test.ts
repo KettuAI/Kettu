@@ -2419,6 +2419,16 @@ describe('computer use requests', () => {
     expect(posix['sessions.allowProjectConfig']({ sessionId: 's-1' })).toEqual({
       sessionId: 's-1',
     })
+    expect(posix['sessions.trustGeminiFolder']({ sessionId: 's-1' })).toEqual({
+      sessionId: 's-1',
+    })
+    expect(
+      posix['sessions.trustGeminiFolder']({ sessionId: 's-1', optionId: 'mode', value: 'yolo' }),
+    ).toEqual({
+      sessionId: 's-1',
+      optionId: 'mode',
+      value: 'yolo',
+    })
     expect(posix['projects.mcp']({ path: '/repo/web-app' })).toEqual({ path: '/repo/web-app' })
     expect(windows['projects.mcp']({ path: 'C:\\repo\\web-app' })).toEqual({
       path: 'C:\\repo\\web-app',
@@ -2435,6 +2445,13 @@ describe('computer use requests', () => {
     }
     rejects(() => posix['sessions.allowProjectConfig']({}))
     rejects(() => posix['sessions.allowProjectConfig']({ sessionId: '' }))
+    rejects(() => posix['sessions.trustGeminiFolder']({}))
+    rejects(() => posix['sessions.trustGeminiFolder']({ sessionId: '' }))
+    rejects(() => posix['sessions.trustGeminiFolder']({ sessionId: 's-1', optionId: 'mode' }))
+    rejects(() => posix['sessions.trustGeminiFolder']({ sessionId: 's-1', value: 'yolo' }))
+    rejects(() =>
+      posix['sessions.trustGeminiFolder']({ sessionId: 's-1', optionId: 'mode', value: '' }),
+    )
   })
 
   it('takes the screen a git watch belongs to', () => {

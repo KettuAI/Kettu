@@ -799,5 +799,14 @@
     "restore": "Restore",
     "attachmentsSkipped_one": "{{count}} attachment couldn’t be restored",
     "attachmentsSkipped_other": "{{count}} attachments couldn’t be restored"
+  },
+  "geminiTrust": {
+    "title": "Folder isn’t trusted by Gemini CLI",
+    "body": "“{{folder}}” isn’t in Gemini CLI’s trusted folders list, so switching to {{mode}} is blocked. Trusting it adds this folder to Gemini CLI’s trustedFolders.json and reconnects.",
+    "action": "Trust folder & switch",
+    "busy": "Trusting & reconnecting…",
+    "trustedSwitched": "Folder trusted and switched to {{mode}}",
+    "trustedPending": "Folder trusted · reconnects after the current turn finishes",
+    "trusted": "Folder trusted in Gemini CLI"
   }
 }

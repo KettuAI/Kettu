@@ -130,6 +130,7 @@ function manager(
     projectMcp?: SessionManagerDeps['projectMcp']
     projectHooks?: SessionManagerDeps['projectHooks']
     folderDeclared?: SessionManagerDeps['folderDeclared']
+    trustGeminiFolder?: SessionManagerDeps['trustGeminiFolder']
     onProjectConfigConsentsChanged?: SessionManagerDeps['onProjectConfigConsentsChanged']
     diagnostics?: Diagnostics
     events?: Partial<SessionEvents>
@@ -199,6 +200,7 @@ function manager(
     ...(extra.projectMcp ? { projectMcp: extra.projectMcp } : {}),
     ...(extra.projectHooks ? { projectHooks: extra.projectHooks } : {}),
     ...(extra.folderDeclared ? { folderDeclared: extra.folderDeclared } : {}),
+    ...(extra.trustGeminiFolder ? { trustGeminiFolder: extra.trustGeminiFolder } : {}),
     ...(extra.onProjectConfigConsentsChanged
       ? { onProjectConfigConsentsChanged: extra.onProjectConfigConsentsChanged }
       : {}),
@@ -19789,6 +19791,252 @@ describe('OpenCode 项目级 skill 授权与实例切换', () => {
       const reset = await sessions.inspectProjectMcp(repo)
       expect(reset.consentStatus).toBeNull()
       expect(reset.declared[0]?.consent).toBe('pending')
+    } finally {
+      sessions.shutdown()
+    }
+  })
+
+  it('trusts a Gemini CLI folder, reattaches as trusted, and retries switching permission mode', async () => {
+    const repo = path.join(dir, 'dmp')
+    await mkdir(repo, { recursive: true })
+    let trusted = false
+    const trustCalls: string[] = []
+    const seenProjectTrusted: boolean[] = []
+    let modeValue = 'default'
+    let currentTrusted = false
+
+    const modeOption = () => ({
+      id: 'mode',
+      name: 'Mode',
+      category: 'mode' as const,
+      type: 'select' as const,
+      value: modeValue,
+      choices: [
+        { value: 'default', name: 'Default' },
+        { value: 'autoEdit', name: 'Auto Edit' },
+        { value: 'yolo', name: 'YOLO' },
+      ],
+    })
+
+    const connection = {
+      closed: new Promise<void>(() => {}),
+      isClosed: false,
+      hiddenSessions: false,
+      unpromptedSessions: false,
+      close: () => {},
+      initialize: async () => ({ capabilities: { loadSession: true } }),
+      authenticate: async () => {},
+      logout: async () => {},
+      register: () => {},
+      unregister: () => {},
+      rootOf: (id: string) => id,
+      reopen: () => {},
+      listSessions: async () => ({ sessions: [], nextCursor: null }),
+      newSession: async (_cwd: string, options?: { projectTrusted?: boolean }) => {
+        currentTrusted = options?.projectTrusted === true
+        seenProjectTrusted.push(currentTrusted)
+        return {
+          sessionId: `gem-${seenProjectTrusted.length}`,
+          config: [modeOption()],
+          commands: [],
+        }
+      },
+      loadSession: async (_sid: string, _cwd: string, options?: { projectTrusted?: boolean }) => {
+        currentTrusted = options?.projectTrusted === true
+        seenProjectTrusted.push(currentTrusted)
+        return { config: [modeOption()], commands: [] }
+      },
+      resumeSession: async () => ({ config: [modeOption()], commands: [] }),
+      forkSession: async () => ({ sessionId: 'gem-fork', config: [modeOption()], commands: [] }),
+      closeSession: async () => {},
+      deleteSession: async () => {},
+      removeHidden: async () => {},
+      prompt: async () => ({ stopReason: 'end_turn' as const }),
+      cancel: async () => {},
+      setMode: async () => {},
+      setConfigOption: async (_sid: string, optionId: string, value: string | boolean) => {
+        if (optionId === 'mode' && value !== 'default' && !currentTrusted) {
+          throw new Error('Cannot enable privileged approval modes in an untrusted folder.')
+        }
+        modeValue = String(value)
+        return [modeOption()]
+      },
+    }
+    const runtime = {
+      agentId: 'gemini' as const,
+      connection,
+      init: {
+        capabilities: {
+          loadSession: true,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+      kettu: false,
+    }
+    const agents = {
+      name: () => 'Gemini CLI',
+      ensureReady: async () => runtime,
+      runtime: () => runtime,
+      signedIn: () => {},
+      sessionActivityChanged: () => {},
+    }
+
+    const projectMcp = new ProjectMcpAnswers(projectMcpFile(dir, log))
+    const { sessions } = manager(
+      {},
+      {
+        agents,
+        projectMcp,
+        folderDeclared: async () => ({
+          servers: [],
+          settings: null,
+          harnessServers: [],
+          harnessDigests: [],
+          turnsOff: true,
+          ownTrust: trusted,
+        }),
+        trustGeminiFolder: async (_agentId, cwd) => {
+          trusted = true
+          trustCalls.push(cwd)
+          return cwd
+        },
+      },
+    )
+
+    try {
+      await sessions.load()
+      const created = await sessions.create({ agentId: 'gemini', projectPath: repo })
+      await sessions.open(created.id)
+      expect(seenProjectTrusted).toEqual([false])
+
+      await expect(sessions.setConfigOption(created.id, 'mode', 'yolo')).rejects.toThrow(
+        'Cannot enable privileged approval modes in an untrusted folder.',
+      )
+
+      const result = await sessions.trustGeminiFolder(created.id, {
+        optionId: 'mode',
+        value: 'yolo',
+      })
+      expect(result).toEqual({ folder: repo, reloaded: true, modeApplied: true })
+      expect(trustCalls).toEqual([repo])
+      expect(seenProjectTrusted).toEqual([false, true])
+      expect(modeValue).toBe('yolo')
+      const snap = await sessions.snapshot(created.id)
+      expect(snap.session.config.find((item) => item.id === 'mode')?.value).toBe('yolo')
+    } finally {
+      sessions.shutdown()
+    }
+  })
+
+  it('queues Gemini folder reload when trusting mid-turn and rejects non-Gemini sessions', async () => {
+    const repo = path.join(dir, 'dmp-busy')
+    await mkdir(repo, { recursive: true })
+    let releasePrompt!: () => void
+    let markStarted!: () => void
+    const startedPromise = new Promise<void>((resolve) => {
+      markStarted = resolve
+    })
+    let trusted = false
+
+    const connection = {
+      closed: new Promise<void>(() => {}),
+      isClosed: false,
+      hiddenSessions: false,
+      unpromptedSessions: false,
+      close: () => {},
+      initialize: async () => ({ capabilities: { loadSession: true } }),
+      authenticate: async () => {},
+      logout: async () => {},
+      register: () => {},
+      unregister: () => {},
+      rootOf: (id: string) => id,
+      reopen: () => {},
+      listSessions: async () => ({ sessions: [], nextCursor: null }),
+      newSession: async () => ({ sessionId: 'gem-busy', config: [], commands: [] }),
+      loadSession: async () => ({ config: [], commands: [] }),
+      resumeSession: async () => ({ config: [], commands: [] }),
+      forkSession: async () => ({ sessionId: 'gem-fork', config: [], commands: [] }),
+      closeSession: async () => {},
+      deleteSession: async () => {},
+      removeHidden: async () => {},
+      prompt: async () => {
+        markStarted()
+        await new Promise<void>((resolve) => {
+          releasePrompt = resolve
+        })
+        return { stopReason: 'end_turn' as const, tokens: null, models: [] }
+      },
+      cancel: async () => {},
+      setMode: async () => {},
+      setConfigOption: async () => [],
+    }
+    const runtime = {
+      agentId: 'gemini' as const,
+      connection,
+      init: {
+        capabilities: {
+          loadSession: true,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+      kettu: false,
+    }
+    const agents = {
+      name: () => 'Gemini CLI',
+      ensureReady: async () => runtime,
+      runtime: (id: string) => (id === 'gemini' ? runtime : null),
+      status: () => ({ capabilities: runtime.init.capabilities, limits: [] }),
+      signedIn: () => {},
+      sessionActivityChanged: () => {},
+    }
+
+    const projectMcp = new ProjectMcpAnswers(projectMcpFile(dir, log))
+    const { sessions } = manager(
+      {},
+      {
+        agents,
+        projectMcp,
+        folderDeclared: async () => ({
+          servers: [],
+          settings: null,
+          harnessServers: [],
+          harnessDigests: [],
+          turnsOff: true,
+          ownTrust: trusted,
+        }),
+        trustGeminiFolder: async (_agentId, cwd) => {
+          trusted = true
+          return cwd
+        },
+      },
+    )
+
+    try {
+      await sessions.load()
+      const geminiSession = await sessions.create({ agentId: 'gemini', projectPath: repo })
+      await sessions.open(geminiSession.id)
+      const turn = sessions.prompt(geminiSession.id, [{ type: 'text', text: '111' }])
+      await startedPromise
+
+      const res = await sessions.trustGeminiFolder(geminiSession.id, {
+        optionId: 'mode',
+        value: 'yolo',
+      })
+      expect(res).toEqual({
+        folder: repo,
+        reloaded: false,
+        pending: true,
+        modeApplied: false,
+      })
+      expect(trusted).toBe(true)
+
+      releasePrompt()
+      await turn
+
+      const claudeSession = await sessions.create({ agentId: 'claude-code', projectPath: repo })
+      await expect(sessions.trustGeminiFolder(claudeSession.id)).rejects.toThrow(
+        'Folder trust is only supported for Gemini CLI.',
+      )
     } finally {
       sessions.shutdown()
     }

@@ -6189,6 +6189,19 @@ export function createValidators(platform: Platform): Validators {
       }
     },
     'sessions.allowProjectConfig': (params) => ({ sessionId: sessionId(fields(params)) }),
+    'sessions.trustGeminiFolder': (params) => {
+      const o = fields(params)
+      const id = sessionId(o)
+      if (o.optionId === undefined && o.value === undefined) return { sessionId: id }
+      const value = o.value
+      if (typeof value !== 'boolean' && typeof value !== 'string') {
+        throw invalidParams('value must be a string or a boolean')
+      }
+      if (typeof value === 'string' && (value.length === 0 || value.length > TEXT_CHARS)) {
+        throw invalidParams(`value must be 1 to ${TEXT_CHARS} characters`)
+      }
+      return { sessionId: id, optionId: string(o, 'optionId', ID_CHARS), value }
+    },
     'projectConfig.consents': none,
     'projectConfig.allow': (params) => ({
       folder: absolutePath(fields(params), 'folder', platform),

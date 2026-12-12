@@ -22,6 +22,7 @@ import {
 } from '@shared/bots'
 import { formatBotHandoffResources, stripLeadingBotMention } from '@shared/mention-menu'
 import { botModeAllowedByCeiling } from '@shared/permission-modes'
+import { isGeminiUntrustedFolderError } from '@shared/project-config-consent'
 import { cacheExpiry, knownExpiry, shouldShowCacheDropNotice } from '@shared/prompt-cache'
 import { DEFAULT_SETTINGS } from '@shared/settings'
 import {
@@ -140,6 +141,7 @@ import {
   CACHE_NOTICE_MIN_TOKENS,
   CacheDropNotice,
   CacheNotice,
+  GeminiFolderTrustNotice,
   ProviderDownNotice,
   ProviderSwitchNotice,
 } from './cache-notice'
@@ -287,6 +289,11 @@ export function Composer({
     )
   }, [modelMenuOpen, sessionId])
   const [configError, setConfigError] = useState<string | null>(null)
+  const [geminiTrustPrompt, setGeminiTrustPrompt] = useState<{
+    optionId: string
+    value: string | boolean
+  } | null>(null)
+  const [trustingGeminiFolder, setTrustingGeminiFolder] = useState(false)
   const { providers: hostProviders } = useAgentProviderConfig(hostId, session.agentId)
   const hasTurns = useThreadsStore((s) => (s.replicas[sessionId]?.state?.order.length ?? 0) > 0)
   const [providerSessionKey, setProviderSessionKey] = useState(sessionId)
@@ -310,6 +317,9 @@ export function Composer({
     setDismissedPendingNoticeKey(null)
     setProviderDown(null)
     setDownDismissedKey(null)
+    setConfigError(null)
+    setGeminiTrustPrompt(null)
+    setTrustingGeminiFolder(false)
   }
   const providerNameOf = (providerId: string): string =>
     hostProviders.find((p) => p.id === providerId)?.name ?? providerId
@@ -613,13 +623,49 @@ export function Composer({
 
   const setLiveOption: Select = (optionId, value) => {
     setConfigError(null)
+    setGeminiTrustPrompt(null)
     return host('sessions.setConfigOption', { sessionId, optionId, value }).then(
       () => true,
       (e: unknown) => {
-        setConfigError(errorMessage(e))
+        const message = errorMessage(e)
+        if (harnessOf(session.agentId) === 'gemini' && isGeminiUntrustedFolderError(message)) {
+          setGeminiTrustPrompt({ optionId, value })
+          return false
+        }
+        setConfigError(message)
         return false
       },
     )
+  }
+
+  const handleTrustGeminiFolder = async (): Promise<void> => {
+    const prompt = geminiTrustPrompt
+    if (!prompt || trustingGeminiFolder) return
+    setTrustingGeminiFolder(true)
+    setConfigError(null)
+    const targetModeName =
+      mode?.choices.find((choice) => choice.value === String(prompt.value))?.name ??
+      String(prompt.value)
+    try {
+      const result = await host('sessions.trustGeminiFolder', {
+        sessionId,
+        optionId: prompt.optionId,
+        value: prompt.value,
+      })
+      setGeminiTrustPrompt(null)
+      if (result.pending) {
+        toast(t('geminiTrust.trustedPending'))
+      } else if (result.modeApplied) {
+        toast(t('geminiTrust.trustedSwitched', { mode: targetModeName }))
+      } else {
+        toast(t('geminiTrust.trusted'))
+      }
+    } catch (e: unknown) {
+      setGeminiTrustPrompt(null)
+      setConfigError(errorMessage(e))
+    } finally {
+      setTrustingGeminiFolder(false)
+    }
   }
 
   const set: Select = (optionId, value) => {
@@ -1746,7 +1792,19 @@ export function Composer({
       data-editing-workflow={editingSuggestion ? '' : undefined}
     >
       <AnimatePresence initial={false}>
-        {activeProviderDown ? (
+        {geminiTrustPrompt && harnessOf(session.agentId) === 'gemini' ? (
+          <GeminiFolderTrustNotice
+            key={`gemini-trust:${sessionId}:${folder}`}
+            folderName={folder.split(/[\\/]/).filter(Boolean).pop() ?? folder}
+            modeName={
+              mode?.choices.find((choice) => choice.value === String(geminiTrustPrompt.value))
+                ?.name ?? String(geminiTrustPrompt.value)
+            }
+            busy={trustingGeminiFolder}
+            onTrust={() => void handleTrustGeminiFolder()}
+            onDismiss={() => setGeminiTrustPrompt(null)}
+          />
+        ) : activeProviderDown ? (
           <ProviderDownNotice
             key={`provider-down:${activeProviderDown.kind}:${activeProviderDown.providerId}`}
             down={activeProviderDown}

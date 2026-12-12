@@ -541,6 +541,7 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'sessions.answerProjectMcp': AGENT_MS,
   'sessions.answerProjectHooks': AGENT_MS,
   'sessions.allowProjectConfig': AGENT_MS,
+  'sessions.trustGeminiFolder': AGENT_MS,
   'projectConfig.consents': HOST_MS,
   'projectConfig.allow': HOST_MS,
   'projectConfig.reset': HOST_MS,

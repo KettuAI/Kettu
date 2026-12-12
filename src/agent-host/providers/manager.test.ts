@@ -477,4 +477,92 @@ describe('AgentProviderManager 纯静态直连与 OpenCode 进程注入', () => 
       model: 'codex/model-a',
     })
   })
+
+  it('passes GEMINI_CLI_TRUSTED_FOLDERS_PATH pointing to the user home when launching Gemini CLI on a provider', async () => {
+    const root = await makeTempDir()
+    const userHome = path.join(root, 'user-home')
+    const harnessHomes = path.join(root, 'harness-homes')
+    await mkdir(path.join(userHome, '.gemini'), { recursive: true })
+    await writeFile(
+      path.join(userHome, '.gemini', 'trustedFolders.json'),
+      JSON.stringify({ '/repo/dmp': 'TRUST_FOLDER' }),
+    )
+
+    const geminiProvider = makeProvider({
+      id: 'tokgate',
+      name: 'tokgate',
+      kind: 'custom',
+      isLocal: false,
+      authKind: 'x-api-key',
+      endpoints: { gemini: 'https://tokgate.example/v1beta' },
+      models: [
+        {
+          id: 'gemini-4-hydrogen',
+          name: 'gemini-4-hydrogen',
+          contextWindow: 1_000_000,
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+      ],
+    })
+    const persisted: Partial<Record<AgentId, AgentProvidersConfig>> = {
+      gemini: {
+        bindings: [{ providerId: 'tokgate', mainModel: 'gemini-4-hydrogen' }],
+      },
+    }
+    const key = randomBytes(32)
+    let agentEnv: Record<string, string | undefined> = {}
+    const manager = new AgentProviderManager({
+      agents: {
+        harnessOf: (id) => (id === 'gemini' ? 'gemini' : null),
+        nameOf: () => 'Gemini CLI',
+        envOf: () => agentEnv,
+        configDirOf: () => null,
+        listAgentIds: () => ['gemini'],
+      },
+      persistence: {
+        read: (id) => persisted[id] ?? { bindings: [] },
+        write: async (id, cfg) => {
+          persisted[id] = cfg
+        },
+        readAll: () => ({ ...persisted }),
+      },
+      platform: 'darwin',
+      home: userHome,
+      harnessHomes,
+      port: {
+        listProviders: async () => [geminiProvider],
+        getProvider: async (id) => (id === 'tokgate' ? geminiProvider : null),
+        listPresets: async () => [],
+        readProviderKey: async () => 'tokgate-key',
+        importProvider: async () => geminiProvider,
+      },
+      backups: new SealedConfigBackups({
+        folder: path.join(root, 'backups'),
+        ledger: configBackupsLedgerFile(path.join(root, 'backups.json'), () => {}),
+        log: () => {},
+        key: () => key,
+      }),
+    })
+
+    const resolved = await manager.prepareSessionLaunch({
+      agentId: 'gemini',
+      providerId: 'tokgate',
+      model: 'gemini-4-hydrogen',
+    })
+    expect(resolved.launch.env.GEMINI_CLI_HOME).toBe(path.join(harnessHomes, 'gemini', 'gemini'))
+    expect(resolved.launch.env.GEMINI_CLI_TRUSTED_FOLDERS_PATH).toBe(
+      path.join(userHome, '.gemini', 'trustedFolders.json'),
+    )
+
+    // Explicit user GEMINI_CLI_TRUSTED_FOLDERS_PATH is preserved rather than overwritten.
+    agentEnv = { GEMINI_CLI_TRUSTED_FOLDERS_PATH: '/custom/trusted.json' }
+    const resolvedCustom = await manager.prepareSessionLaunch({
+      agentId: 'gemini',
+      providerId: 'tokgate',
+      model: 'gemini-4-hydrogen',
+    })
+    expect(resolvedCustom.launch.env.GEMINI_CLI_TRUSTED_FOLDERS_PATH).toBeUndefined()
+  })
 })

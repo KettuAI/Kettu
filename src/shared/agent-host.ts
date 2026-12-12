@@ -280,12 +280,17 @@ import type { AgentColor } from './settings'
 import type { CatalogSection } from './settings-catalog'
 import type { SwarmBadgeSummary } from './swarm'
 export type { SwarmBadgeSummary } from './swarm'
-import type { AllowProjectConfigResult, ProjectConfigConsentRow } from './project-config-consent'
+import type {
+  AllowProjectConfigResult,
+  ProjectConfigConsentRow,
+  TrustGeminiFolderResult,
+} from './project-config-consent'
 export type {
   AllowProjectConfigResult,
   ProjectConfigConsentRow,
   ProjectConfigConsentStatus,
   ProjectConfigSkippedView,
+  TrustGeminiFolderResult,
 } from './project-config-consent'
 import type { ProjectMcpOverview } from './project-mcp-view'
 export type {
@@ -3761,6 +3766,11 @@ export interface HostContract {
     params: { sessionId: string }
     result: AllowProjectConfigResult
   }
+  // Trust the session's folder in Gemini CLI's trustedFolders.json and optionally retry a mode switch.
+  'sessions.trustGeminiFolder': {
+    params: { sessionId: string; optionId?: string; value?: string | boolean }
+    result: TrustGeminiFolderResult
+  }
   // Settings › Project config: inspect, switch to allowed, or reset per-folder authorization decisions.
   'projectConfig.consents': { params: void; result: ProjectConfigConsentRow[] }
   'projectConfig.allow': { params: { folder: string }; result: void }
@@ -4556,6 +4566,7 @@ export const HOST_METHODS = [
   'sessions.answerProjectMcp',
   'sessions.answerProjectHooks',
   'sessions.allowProjectConfig',
+  'sessions.trustGeminiFolder',
   'projectConfig.consents',
   'projectConfig.allow',
   'projectConfig.reset',

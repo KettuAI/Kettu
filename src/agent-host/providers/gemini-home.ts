@@ -79,26 +79,55 @@ async function writeAtomic(file: string, text: string): Promise<void> {
   }
 }
 
-async function link(from: string, to: string): Promise<void> {
+type SymlinkFn = (
+  target: string,
+  linkPath: string,
+  type?: 'dir' | 'file' | 'junction',
+) => Promise<void>
+
+export interface GeminiProviderHomeOptions {
+  platform?: NodeJS.Platform
+  createSymlink?: SymlinkFn
+}
+
+const ALWAYS_REFRESH_COPIED_FILES = new Set(['trustedFolders.json'])
+
+async function link(
+  from: string,
+  to: string,
+  platform: NodeJS.Platform,
+  createSymlink: SymlinkFn,
+): Promise<void> {
+  const fromInfo = await stat(from)
+  const isDir = fromInfo.isDirectory()
   try {
     const existing = await lstat(to)
-    // Something Gemini CLI made here before the user had one is its own; it is left alone.
-    if (!existing.isSymbolicLink() || (await readlink(to)) === from) return
+    if (!existing.isSymbolicLink()) {
+      // On Windows without symlink permission we fall back to copying files; keep copied files
+      // synchronized on subsequent starts when the user's file changed (especially trustedFolders.json).
+      if (
+        platform === 'win32' &&
+        !isDir &&
+        existing.isFile() &&
+        (ALWAYS_REFRESH_COPIED_FILES.has(path.basename(from)) ||
+          fromInfo.mtimeMs > existing.mtimeMs)
+      ) {
+        await copyFile(from, to)
+      }
+      // Something Gemini CLI made here before the user had one is its own; it is left alone.
+      return
+    }
+    if ((await readlink(to)) === from) return
     await unlink(to)
   } catch (error) {
     if (errorCode(error) !== 'ENOENT') throw error
   }
-  const isDir = (await stat(from)).isDirectory()
   try {
-    await symlink(
-      from,
-      to,
-      process.platform === 'win32' ? (isDir ? 'junction' : 'file') : undefined,
-    )
+    await createSymlink(from, to, platform === 'win32' ? (isDir ? 'junction' : 'file') : undefined)
   } catch (error) {
     if (errorCode(error) === 'EEXIST') return
     // Windows lets only some users link a file; a copy still carries it for this start.
-    if (process.platform === 'win32' && !isDir && errorCode(error) === 'EPERM') {
+    if (platform === 'win32' && !isDir && errorCode(error) === 'EPERM') {
       await copyFile(from, to)
       return
     }
@@ -125,7 +154,10 @@ export async function geminiProviderHome(
   root: string,
   userHome: string,
   model?: string,
+  options?: GeminiProviderHomeOptions,
 ): Promise<string> {
+  const platform = options?.platform ?? process.platform
+  const createSymlink = options?.createSymlink ?? symlink
   const own = path.join(userHome, GEMINI_DIR)
   const copy = path.join(root, GEMINI_DIR)
   await mkdir(copy, { recursive: true, mode: 0o700 })
@@ -136,7 +168,9 @@ export async function geminiProviderHome(
   const names = (await entries(own)).filter(
     (name) => !KEPT_OUT.has(name) && !name.startsWith('settings.json'),
   )
-  await Promise.all(names.map((name) => link(path.join(own, name), path.join(copy, name))))
+  await Promise.all(
+    names.map((name) => link(path.join(own, name), path.join(copy, name), platform, createSymlink)),
+  )
 
   // Links to what the user has since removed go too.
   const linked = new Set(names)

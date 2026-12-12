@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -8,8 +8,12 @@ import {
   folderNotice,
   folderServers,
   folderSettings,
+  geminiConfigDir,
+  geminiForcedUntrustedEnv,
   geminiTrusted,
+  geminiTrustListPath,
   grokTrusted,
+  trustGeminiFolder,
 } from './project-settings'
 
 let dir: string
@@ -437,6 +441,58 @@ describe("the folders the user's own Gemini CLI trusts", () => {
     await writeFile(files().trustList, '{}')
     await writeFile(files().settings, '{ "security": { "folderTrust": { "enabled": false } } }')
     expect(await geminiTrusted(files(), repo, none)).toBe(true)
+  })
+
+  it('matches Windows paths case-insensitively and handles root prefixes', async () => {
+    await writeFile(
+      files().trustList,
+      JSON.stringify({ 'C:\\Users\\Alice\\Work\\dmp': 'TRUST_FOLDER' }),
+    )
+    expect(await geminiTrusted(files(), 'c:\\users\\alice\\work\\dmp', none, 'win32')).toBe(true)
+    expect(await geminiTrusted(files(), 'c:\\users\\alice\\work\\dmp\\sub', none, 'win32')).toBe(
+      true,
+    )
+    expect(await geminiTrusted(files(), 'C:\\Users\\Alice\\Work\\other', none, 'win32')).toBe(false)
+
+    await writeFile(files().trustList, JSON.stringify({ 'D:\\': 'TRUST_FOLDER' }))
+    expect(await geminiTrusted(files(), 'd:\\dmp', none, 'win32')).toBe(true)
+  })
+
+  it('resolves Gemini config/trust paths honoring env vars and detects forced untrusted env', () => {
+    const withHome = (name: string) =>
+      name === 'GEMINI_CLI_HOME' ? '/custom/home' : undefined
+    expect(geminiConfigDir('/user', withHome, 'darwin')).toBe('/custom/home/.gemini')
+    expect(geminiTrustListPath('/user', withHome, 'darwin')).toBe(
+      '/custom/home/.gemini/trustedFolders.json',
+    )
+    const withExplicit = (name: string) =>
+      name === 'GEMINI_CLI_TRUSTED_FOLDERS_PATH' ? '/explicit/trust.json' : withHome(name)
+    expect(geminiTrustListPath('/user', withExplicit, 'darwin')).toBe('/explicit/trust.json')
+
+    expect(geminiForcedUntrustedEnv(none)).toBeNull()
+    expect(
+      geminiForcedUntrustedEnv((n) => (n === 'GEMINI_RESTRICTED_MODE' ? 'true' : undefined)),
+    ).toBe('GEMINI_RESTRICTED_MODE=true')
+    expect(
+      geminiForcedUntrustedEnv((n) => (n === 'GEMINI_CLI_TRUST_WORKSPACE' ? 'false' : undefined)),
+    ).toBe('GEMINI_CLI_TRUST_WORKSPACE=false')
+  })
+
+  it('writes TRUST_FOLDER atomically while preserving existing entries', async () => {
+    const trustFile = path.join(dir, 'nested', '.gemini', 'trustedFolders.json')
+    const key1 = await trustGeminiFolder(trustFile, repo)
+    expect(JSON.parse(await readFile(trustFile, 'utf8'))).toEqual({ [key1]: 'TRUST_FOLDER' })
+    expect(await geminiTrusted({ trustList: trustFile, settings: files().settings }, repo, none)).toBe(
+      true,
+    )
+
+    const other = path.join(dir, 'other')
+    await mkdir(other, { recursive: true })
+    const key2 = await trustGeminiFolder(trustFile, other)
+    expect(JSON.parse(await readFile(trustFile, 'utf8'))).toEqual({
+      [key1]: 'TRUST_FOLDER',
+      [key2]: 'TRUST_FOLDER',
+    })
   })
 })
 
