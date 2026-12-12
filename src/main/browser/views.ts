@@ -641,6 +641,31 @@ export class BrowserViews {
   }
 
   /**
+   * Hides browser views attached to `window` without closing tabs or interrupting background agent
+   * work, so native views cannot cover recovery UI when a window is revoked or reloads.
+   */
+  hideWindow(window: BrowserWindow): void {
+    let changed = false
+    for (const browser of this.browsers.values()) {
+      const attached =
+        this.tabsOf(browser).some(
+          (tab) => tab.hostWindow === window || tab.devtoolsHostWindow === window,
+        ) || this.visibleWindow() === window
+      if (!attached) continue
+      if (browser.shown || browser.frozen) {
+        browser.shown = false
+        browser.frozen = false
+        this.cancelFreeze(browser)
+        this.syncThrottling(browser)
+        this.disableBrowserAnnotate(browser)
+        this.present(browser)
+        changed = true
+      }
+    }
+    if (changed) this.syncOverlay()
+  }
+
+  /**
    * The user closed the browser side panel while holding takeover control: hide the views and
    * immediately release takeover so the agent and UI do not stay stuck waiting for hand-back.
    */

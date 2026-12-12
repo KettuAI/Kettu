@@ -1107,6 +1107,8 @@ export interface IpcSendContract {
   'window:color-mode': [mode: 'light' | 'dark']
   /** Closes the sender's window, as the menu's Close Window does. */
   'app:close-window': []
+  /** Reloads the sender's own main window, allowed even while subframe revocation refuses normal IPC. */
+  'app:reload-window': []
   /** Windows/Linux 桌面端按 Ctrl+Q 请求二次按键退出提示或执行退出。 */
   'app:quit-shortcut': []
   /** The sessions the renderer still lists, so a page closes once its session leaves the host. */
@@ -1171,6 +1173,8 @@ export interface KettuApi {
     /** 渲染端在主题翻转帧通知主进程对齐原生窗口主题色（仅 Windows 桌面端生效）。 */
     syncColorMode?(mode: 'light' | 'dark'): void
     closeWindow(): void
+    /** Reloads the current app window without restarting background hosts. */
+    reloadWindow(): void
     /** Windows/Linux 桌面端通过 Ctrl+Q 触发与 macOS Cmd+Q 一致的二次按键退出流程。 */
     quitByShortcut(): void
     onCommand(listener: (command: AppCommand) => void): () => void

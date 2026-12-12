@@ -421,6 +421,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       setUnsaved: () => {},
       setPageVisibility: () => {},
       closeWindow: () => {},
+      reloadWindow: () => window.location.reload(),
       quitByShortcut: () => {},
       onCommand: (listener) => {
         commands.add(listener)

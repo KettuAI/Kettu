@@ -229,6 +229,8 @@ export interface TrayDeps {
   platform?: NodeJS.Platform
   /** Shows the last window, or opens one when none is left. */
   open(): void
+  /** Reloads the main window without restarting background hosts (recovery fallback). */
+  reloadWindow?(): void
   /** Runs the quit flow, as `Cmd+Q` does. */
   quit(): void
   /** Brings the window forward on New session. */
@@ -414,6 +416,9 @@ export class KettuTray {
         click: () => this.deps.open(),
       },
       { label: t('tray.newSession'), ...key('CmdOrCtrl+N'), click: () => this.deps.newSession() },
+      ...(this.deps.reloadWindow
+        ? [{ label: t('tray.reloadWindow'), click: () => this.deps.reloadWindow?.() }]
+        : []),
       { type: 'separator' },
       {
         label: t('tray.remoteAccess'),

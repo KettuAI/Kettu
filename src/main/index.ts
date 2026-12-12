@@ -278,6 +278,7 @@ import {
   isHiddenBrowserHostWindow,
   isHiddenOnClose,
   isOverlayWindow,
+  reloadMainWindow,
   setBeforeShowWindow,
   setWindowHistoryHandler,
   showMainWindow,
@@ -650,6 +651,8 @@ async function start(): Promise<void> {
   setBadgeEnabled(settings.get().notifications.badge)
   // Shown while general.trayIcon is on, whatever Run in the background says. The updater is made later.
   let checkForUpdates = (): void => {}
+  // Bound to hide covering BrowserViews once BrowserViews is created below.
+  let reloadAppWindow = (target: BrowserWindow | null): boolean => reloadMainWindow(target)
   // The panel's page reads its settings as it starts, so it opens only once main answers calls.
   let ipcReady = false
   let trayHostAgents: TrayHostAgentsFeed | null = null
@@ -691,6 +694,18 @@ async function start(): Promise<void> {
   const tray = new KettuTray({
     open: () => {
       if (!isAppQuitting()) showMainWindow()
+    },
+    reloadWindow: () => {
+      if (isAppQuitting()) return
+      const target = appWindows().find((win) => isRevoked(win.webContents)) ?? currentWindow()
+      if (!target) {
+        showMainWindow()
+        return
+      }
+      if (target.isMinimized()) target.restore()
+      if (!target.isVisible()) target.show()
+      target.focus()
+      reloadAppWindow(target)
     },
     quit: () => app.quit(),
     newSession: () => sendCommand({ kind: 'new-session' }),
@@ -2649,9 +2664,14 @@ async function start(): Promise<void> {
       settings.update({ appearance: { alwaysOnTop: !settings.get().appearance.alwaysOnTop } })
     },
     shortcuts: () => settings.get().shortcuts.overrides,
+    reloadWindow: (win: BrowserWindow | null) => {
+      const target = win && !win.isDestroyed() ? win : currentWindow()
+      if (target) reloadAppWindow(target)
+    },
     reportProblem: () => sendCommand({ kind: 'report-problem' }),
     enterThemeSafeMode,
   }
+  reloadAppWindow = (target) => reloadMainWindow(target, (win) => browserViews.hideWindow(win))
   const applyDiagnostics = (until: number | null): void =>
     applyVerbose(
       until,
@@ -2992,6 +3012,23 @@ async function start(): Promise<void> {
     window.on('leave-html-full-screen', () => browserViews.setHtmlFullscreen(window, false))
     // A real app window receives Windows session-end directly, so the tray-only fallback is not needed.
     windowsSessionEnd?.dispose()
+    // Allow Mod+R (and F5 off macOS) to reload a revoked window even in packaged builds,
+    // before watchWindowShortcuts suppresses reload keys.
+    window.webContents.on('before-input-event', (event, input) => {
+      if (input.type !== 'keyDown' || !isRevoked(window.webContents)) return
+      const mod =
+        process.platform === 'darwin' ? input.meta && !input.control : input.control && !input.meta
+      const modReload = mod && !input.alt && input.code === 'KeyR'
+      const f5Reload =
+        process.platform !== 'darwin' &&
+        !input.control &&
+        !input.meta &&
+        !input.alt &&
+        input.key === 'F5'
+      if (!modReload && !f5Reload) return
+      event.preventDefault()
+      reloadAppWindow(window)
+    })
     // F12 toggles DevTools in development; reload shortcuts are disabled in production. Without
     // zoom: true it swallows Mod+- and Mod+Shift+=, which the menu and the renderer handle.
     optimizer.watchWindowShortcuts(window, { zoom: true })
@@ -3011,6 +3048,7 @@ async function start(): Promise<void> {
       isOpenedArtifact: (url) => artifacts.origins.isOpenedIn(window.webContents, url),
       isOpenedIsolatedFrame: (url) => genUiFrames.isOpenedIn(window.webContents, url),
       onRevoked: () => {
+        browserViews.hideWindow(window)
         agentHost.revoke(window.webContents)
         terminalHost.revoke(window.webContents)
         deviceHost.revoke(window.webContents)
