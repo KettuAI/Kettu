@@ -50,7 +50,7 @@ import { newSession, newSessionNoProject, openProjectDialog } from './actions'
 import { toggleAlwaysOnTop } from './always-on-top'
 import { closeCurrent } from './close'
 import { emitAppEvent } from './events'
-import { back, forward, historyKey, toggleHistory } from './history'
+import { back, forward, historyKey, navigateHistory, toggleHistory } from './history'
 import { usedPane } from './used-pane'
 
 /**
@@ -575,8 +575,7 @@ export function useKeyboardShortcuts(): void {
     const onMouseUp = (event: MouseEvent) => {
       if ((event.button !== 3 && event.button !== 4) || popupOpen()) return
       event.preventDefault()
-      if (event.button === 3) back()
-      else forward()
+      navigateHistory(event.button === 3 ? 'back' : 'forward', 'mouse')
     }
     window.addEventListener('keydown', onKeyDown, true)
     window.addEventListener('keydown', onHistoryKey)

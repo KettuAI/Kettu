@@ -211,11 +211,13 @@ export type WorkflowOrigin =
  */
 export type WorkflowApproval = 'approved' | 'pending' | 'changed'
 
-/** Who does a step: an agent with its model and effort; null ones leave the agent's own. */
+/** Who does a step: an agent with its model, effort and optional fast mode; null ones leave the agent's own. */
 export interface StepPick {
   agentId: AgentId
   model: string | null
   effort: string | null
+  /** Optional per-step fast-mode override; omitted or null leaves the agent's own default. */
+  fast?: boolean | null
   /** 可选：固定或覆盖该步骤的目标主机名/ID（省略或 null 表示遵循步骤声明或本机）。 */
   host?: string | null
   /** 可选：固定或覆盖该步骤在目标主机上的项目路径或项目名。 */
@@ -977,6 +979,7 @@ export function isStepPick(value: unknown): value is StepPick {
     isAgentId(pick.agentId) &&
     name(pick.model) &&
     name(pick.effort) &&
+    (pick.fast === undefined || pick.fast === null || typeof pick.fast === 'boolean') &&
     optionalText(pick.host, STEP_HOST_CHARS) &&
     optionalText(pick.project, STEP_PROJECT_CHARS) &&
     (pick.permissionMode === undefined ||

@@ -902,6 +902,7 @@ function stepPickOf(value: unknown): StepPick | null {
     agentId: value.agentId,
     model: value.model,
     effort: value.effort,
+    ...(value.fast !== undefined ? { fast: value.fast } : {}),
     ...(host !== undefined ? { host } : {}),
     ...(project !== undefined ? { project } : {}),
     ...(value.permissionMode !== undefined ? { permissionMode: value.permissionMode } : {}),

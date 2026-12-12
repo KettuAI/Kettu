@@ -25,6 +25,7 @@ import {
   type TaskStepStart,
 } from './engine'
 import { createTaskGit, type MergeResult, type TaskGit } from './git'
+import { optionsOfPick, pickOfOptions } from './host-agents'
 import { emptyWorkflowsFile, WorkflowLibrary } from './library'
 import { taskRecordOf, type TaskRecord } from './model'
 import type { RoleHint, WorkflowAgent } from './picks'
@@ -6660,5 +6661,133 @@ steps:
       effort: null,
     })
     hs.engine.close()
+  })
+
+  it('propagates workflow pin StepPick.fast (true, false, omitted) into step session launch options (#5218)', async () => {
+    const THREE_STEPS = `format: 1
+name: Three steps
+description: Three sequential steps for fast-mode pin propagation.
+steps:
+  - id: first
+    name: First
+    prompt: First step.
+    outcomes:
+      - name: Next
+        to: second
+  - id: second
+    name: Second
+    prompt: Second step.
+    outcomes:
+      - name: Next
+        to: third
+  - id: third
+    name: Third
+    prompt: Third step.
+    outcomes:
+      - name: Done
+        end: done
+`
+    const codexOpts = {
+      agentId: 'codex' as const,
+      config: [
+        {
+          id: 'model',
+          name: 'Model',
+          type: 'select' as const,
+          category: 'model' as const,
+          value: '6-luna',
+          choices: [{ value: '6-luna', name: '6 Luna' }],
+        },
+        {
+          id: 'reasoning_effort',
+          name: 'Effort',
+          type: 'select' as const,
+          category: 'thought_level' as const,
+          value: 'high',
+          choices: [{ value: 'high', name: 'High' }],
+        },
+        {
+          id: 'fast-mode',
+          name: 'Fast mode',
+          type: 'boolean' as const,
+          category: 'model_config' as const,
+          value: true,
+        },
+      ],
+      levels: {},
+      remembered: {},
+      observedAt: 0,
+    }
+
+    const h = await harness({
+      workflows: { three: THREE_STEPS },
+      agents: [agent('codex', ['6-luna'])],
+      optionsOf: (pick) => optionsOfPick(pick.agentId === 'codex' ? codexOpts : null, pick),
+      pickOf: (agentId, values) =>
+        pickOfOptions(agentId === 'codex' ? codexOpts : null, agentId, values),
+    })
+    const [wf] = await h.library.list()
+    const workflowId = wf!.id
+    await h.library.setPin(workflowId, 'first', {
+      agentId: 'codex',
+      model: '6-luna',
+      effort: 'high',
+      fast: false,
+    })
+    await h.library.setPin(workflowId, 'second', {
+      agentId: 'codex',
+      model: '6-luna',
+      effort: 'high',
+      fast: true,
+    })
+    await h.library.setPin(workflowId, 'third', {
+      agentId: 'codex',
+      model: '6-luna',
+      effort: 'high',
+    })
+
+    const task = await h.engine.start({
+      projectPath: '/repo',
+      workflowId,
+      text: 'Verify per-step fast mode pins',
+      agentId: 'codex',
+      options: { model: '6-luna', reasoning_effort: 'high' },
+    })
+    await h.settle()
+
+    const firstStart = h.created.find((c) => c.task.stepId === 'first')
+    expect(firstStart?.options).toEqual({
+      model: '6-luna',
+      reasoning_effort: 'high',
+      'fast-mode': false,
+    })
+
+    await h.engine.report(h.sessionOf(task.id, 'first'), {
+      outcome: 'Next',
+      note: 'done first',
+      artifactId: null,
+    })
+    await h.settle()
+
+    const secondStart = h.created.find((c) => c.task.stepId === 'second')
+    expect(secondStart?.options).toEqual({
+      model: '6-luna',
+      reasoning_effort: 'high',
+      'fast-mode': true,
+    })
+
+    await h.engine.report(h.sessionOf(task.id, 'second'), {
+      outcome: 'Next',
+      note: 'done second',
+      artifactId: null,
+    })
+    await h.settle()
+
+    const thirdStart = h.created.find((c) => c.task.stepId === 'third')
+    expect(thirdStart?.options).toEqual({
+      model: '6-luna',
+      reasoning_effort: 'high',
+    })
+    h.engine.close()
   })
 })
