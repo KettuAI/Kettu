@@ -535,6 +535,10 @@ export interface OutlineTitle {
   title: string
 }
 
+/** Default and maximum page sizes for `sessions.listArchived`. */
+export const DEFAULT_ARCHIVED_LIST_LIMIT = 50
+export const MAX_ARCHIVED_LIST_LIMIT = 200
+
 /** The latest message of a session that holds every word of a search. */
 export interface ConversationHit {
   sessionId: string
@@ -545,6 +549,60 @@ export interface ConversationHit {
   snippet: string
   /** How many of the session's messages hold every word; absent from hosts before it was sent. */
   matches?: number
+  /**
+   * Session summary attached for archived hits so clients omitting archived sessions from
+   * startup sync can render titles and open them without an extra round-trip; absent on older hosts.
+   */
+  summary?: SessionSummary
+  /** True when the matched session is archived itself or under an archived parent; absent on older hosts. */
+  archived?: boolean
+}
+
+/** One entry returned by `sessions.listArchived`. */
+export interface ArchivedSessionItem {
+  summary: SessionSummary
+  /** Title of the unarchived parent when this sub-session was archived on its own. */
+  parentTitle: string | null
+  /** Number of non-subagent sub-sessions archived together under this session. */
+  subSessionCount: number
+}
+
+/** Cursor-paginated archived sessions page returned by `sessions.listArchived`. */
+export interface ArchivedSessionsPage {
+  items: ArchivedSessionItem[]
+  /** Opaque cursor for fetching the next page, or null when no further pages exist. */
+  nextCursor: string | null
+  /** Total archived entries matching the active filters across all pages. */
+  total: number
+  /** Total archived entries on this host before filters, for headers and empty states. */
+  totalArchived: number
+  /** Distinct project facet counts matching `query` + `agentId` (ignoring `projectPath`). */
+  projectFacets: Array<{ projectPath: string | null; count: number }>
+  /** Distinct agent facet counts matching `query` + `projectPath` (ignoring `agentId`). */
+  agentFacets: Array<{ agentId: AgentId; count: number }>
+}
+
+/** Lightweight aggregate stats over archived sessions, returned by `sessions.archivedStats`. */
+export interface ArchivedSessionsStats {
+  /** Total listed archived sessions (including archived descendants and subagents). */
+  total: number
+  /** Total top-level archived entries shown in Settings > Archived. */
+  topLevel: number
+  /** Latest `createdAt` across archived user-started non-prepared sessions, or null if none. */
+  lastUserStartedAt: number | null
+  /** Archived non-scratch, non-subagent, non-prepared session counts keyed by owning project path. */
+  byProject: Record<string, number>
+  /** Archived top-level project-listed session counts keyed by owning project path. */
+  byProjectTopLevel: Record<string, number>
+  /** Archived Bot session counts keyed by botId. */
+  byBot: Record<string, { mainChats: number; workSessions: number }>
+}
+
+/** Single-session summary lookup returned by `sessions.summary`. */
+export interface SessionSummaryResult {
+  summary: SessionSummary | null
+  /** Ancestor summaries (and archived descendants when `includeFamily` is true). */
+  related?: SessionSummary[]
 }
 
 /** A message of one session that holds every word of a search in it. */
@@ -2190,11 +2248,34 @@ export interface HostContract {
   // Creates a single new folder named `name` directly inside `parent` on the host. Older hosts
   // lack it, as their info's `mkdir` says.
   'paths.mkdir': { params: { parent: string; name: string }; result: { path: string } }
-  // 省略 `since` 时保持兼容返回全量数组；传入 `since` 时返回增量同步结构（含当前修订号与删除墓碑）。
+  // Returns full array when `since` is omitted or delta sync result when `since` is given.
+  // When `excludeArchived` is true, archived sessions (and archived descendants) are omitted.
   'sessions.list': {
-    params: { projectPath?: string; since?: number }
+    params: { projectPath?: string; since?: number; excludeArchived?: boolean }
     result: SessionSummary[]
     deviceResult: SessionSummary[] | SessionListDelta
+  }
+  // Cursor-paginated archived session listing and filtering for Settings > Archived and Search.
+  'sessions.listArchived': {
+    params: {
+      cursor?: string
+      limit?: number
+      projectPath?: string | null
+      agentId?: AgentId
+      query?: string
+      includeDescendants?: boolean
+    }
+    result: ArchivedSessionsPage
+  }
+  // Lightweight aggregate stats over archived sessions for greeting and confirmation counts.
+  'sessions.archivedStats': {
+    params: void
+    result: ArchivedSessionsStats
+  }
+  // Single-session summary lookup for on-demand hydration of archived sessions.
+  'sessions.summary': {
+    params: { sessionId: string; includeFamily?: boolean }
+    result: SessionSummaryResult
   }
   'sessions.create': {
     // projectPath null: No project, in a new scratch folder.
@@ -4246,6 +4327,9 @@ export const HOST_METHODS = [
   'paths.drives',
   'paths.mkdir',
   'sessions.list',
+  'sessions.listArchived',
+  'sessions.archivedStats',
+  'sessions.summary',
   'sessions.create',
   'sessions.prepare',
   'sessions.discard',

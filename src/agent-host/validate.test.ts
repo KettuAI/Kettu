@@ -4974,4 +4974,67 @@ describe('static model provider requests', () => {
     rejects(() => posix['agentInbox.reopen']({}))
     rejects(() => posix['agentInbox.archive']({ id: '' }))
   })
+
+  it('validates lazy archived session RPCs and excludeArchived on sessions.list', () => {
+    expect(posix['sessions.list'](undefined)).toEqual({})
+    expect(posix['sessions.list']({ excludeArchived: true })).toEqual({ excludeArchived: true })
+    expect(posix['sessions.list']({ projectPath: '/work/repo', excludeArchived: false })).toEqual({
+      projectPath: '/work/repo',
+      excludeArchived: false,
+    })
+    rejects(() => posix['sessions.list']({ excludeArchived: 'yes' }))
+
+    expect(posix['sessions.listArchived'](undefined)).toEqual({})
+    expect(
+      posix['sessions.listArchived']({
+        cursor: '1700000000000:sess-1',
+        limit: 50,
+        projectPath: '/work/repo',
+        agentId: 'codex',
+        query: 'deploy fix',
+        includeDescendants: true,
+      }),
+    ).toEqual({
+      cursor: '1700000000000:sess-1',
+      limit: 50,
+      projectPath: '/work/repo',
+      agentId: 'codex',
+      query: 'deploy fix',
+      includeDescendants: true,
+    })
+    expect(posix['sessions.listArchived']({ projectPath: null, limit: 200 })).toEqual({
+      projectPath: null,
+      limit: 200,
+    })
+    expect(windows['sessions.listArchived']({ projectPath: 'C:\\Work\\App' })).toEqual({
+      projectPath: 'C:\\Work\\App',
+    })
+    rejects(() => posix['sessions.listArchived']({ cursor: 'not-a-cursor' }))
+    rejects(() => posix['sessions.listArchived']({ cursor: '123:' }))
+    rejects(() => posix['sessions.listArchived']({ cursor: ':sess-1' }))
+    rejects(() => posix['sessions.listArchived']({ cursor: '-5:sess-1' }))
+    rejects(() => posix['sessions.listArchived']({ cursor: '123:bad\0id' }))
+    rejects(() => posix['sessions.listArchived']({ limit: 0 }))
+    rejects(() => posix['sessions.listArchived']({ limit: 201 }))
+    rejects(() => posix['sessions.listArchived']({ limit: 1.5 }))
+    rejects(() => posix['sessions.listArchived']({ projectPath: 'relative/path' }))
+    rejects(() => windows['sessions.listArchived']({ projectPath: '/posix/path' }))
+    rejects(() => posix['sessions.listArchived']({ agentId: 'unknown-agent' }))
+    rejects(() => posix['sessions.listArchived']({ query: 'a'.repeat(201) }))
+    rejects(() => posix['sessions.listArchived']({ query: 'bad\0query' }))
+    rejects(() => posix['sessions.listArchived']({ includeDescendants: 'true' }))
+
+    expect(posix['sessions.archivedStats'](undefined)).toBeUndefined()
+    expect(posix['sessions.archivedStats']({})).toBeUndefined()
+    rejects(() => posix['sessions.archivedStats']({ projectPath: '/work/repo' }))
+
+    expect(posix['sessions.summary']({ sessionId: 'sess-1' })).toEqual({ sessionId: 'sess-1' })
+    expect(posix['sessions.summary']({ sessionId: 'sess-1', includeFamily: true })).toEqual({
+      sessionId: 'sess-1',
+      includeFamily: true,
+    })
+    rejects(() => posix['sessions.summary']({}))
+    rejects(() => posix['sessions.summary']({ sessionId: '' }))
+    rejects(() => posix['sessions.summary']({ sessionId: 'sess-1', includeFamily: 1 }))
+  })
 })

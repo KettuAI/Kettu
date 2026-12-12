@@ -1,10 +1,11 @@
-import { memo } from 'react'
+import { memo, useEffect } from 'react'
 import { AiChat02Icon, AlertCircleIcon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { Trans, useTranslation } from 'react-i18next'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { cn } from '@renderer/lib/utils'
+import { hydrateSessionSummary } from '@renderer/stores/archived-sessions'
 import { hostOfSession, sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import { openSession } from '@renderer/stores/view'
 import type { EntryProps } from './basic'
@@ -22,6 +23,14 @@ export const SessionStartedEntry = memo(function SessionStartedEntry({
   const entry = useEntry(sessionId, entryId, 'session_started')
   const animation = useEntryAnimation(sessionId, entryId)
   const child = useSessionsStore((s) => (entry ? s.byId[entry.sessionId] : undefined))
+  const parentHost = useSessionsStore((s) =>
+    s.byId[sessionId] ? hostOfSession(s.byId[sessionId]) : null,
+  )
+  const childId = entry?.sessionId ?? null
+  useEffect(() => {
+    if (!childId || child) return
+    void hydrateSessionSummary(childId, parentHost)
+  }, [childId, child, parentHost])
   if (!entry) return null
 
   const running =

@@ -8872,8 +8872,16 @@ export class AgentHost {
       'paths.drives': () => listDrives(this.options.platform),
       'paths.mkdir': ({ parent, name }) =>
         createDirectory(parent, name, this.options.platform, this.options.homeDir ?? os.homedir()),
-      'sessions.list': ({ projectPath, since }) =>
-        since !== undefined ? sessions.listDelta(since, projectPath) : sessions.list(projectPath),
+      'sessions.list': ({ projectPath, since, excludeArchived }) => {
+        const listOptions = excludeArchived === true ? { excludeArchived: true } : undefined
+        return since !== undefined
+          ? sessions.listDelta(since, projectPath, listOptions)
+          : sessions.list(projectPath, listOptions)
+      },
+      'sessions.listArchived': (params) => sessions.listArchived(params),
+      'sessions.archivedStats': () => sessions.archivedStats(),
+      'sessions.summary': ({ sessionId, includeFamily }) =>
+        sessions.summaryLookup(sessionId, { includeFamily: includeFamily === true }),
       'sessions.create': async (params, { portId, device }) => {
         // A worktree is made with git, which is found as the agents find it.
         if (

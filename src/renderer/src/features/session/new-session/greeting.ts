@@ -1,4 +1,4 @@
-import type { SessionSummary } from '@shared/agent-host'
+import type { ArchivedSessionsStats, SessionSummary } from '@shared/agent-host'
 
 /** The part of the day the greeting names, by local time. */
 export type GreetingPeriod = 'morning' | 'afternoon' | 'evening' | 'late'
@@ -41,11 +41,22 @@ export function greetingMoment(
  * When the user last started a session, archived ones included; routine runs, subagents and the
  * prepared session were not started by them. Null for none.
  */
-export function lastStartedAt(byId: Record<string, SessionSummary>): number | null {
+export function lastStartedAt(
+  byId: Record<string, SessionSummary>,
+  archivedStatsByHost?: Readonly<Record<string, ArchivedSessionsStats | null | undefined>>,
+): number | null {
   let last: number | null = null
   for (const s of Object.values(byId)) {
     if (s.origin !== 'user' || s.prepared) continue
     if (last === null || s.createdAt > last) last = s.createdAt
+  }
+  if (archivedStatsByHost) {
+    for (const stats of Object.values(archivedStatsByHost)) {
+      const archivedLast = stats?.lastUserStartedAt ?? null
+      if (archivedLast !== null && (last === null || archivedLast > last)) {
+        last = archivedLast
+      }
+    }
   }
   return last
 }

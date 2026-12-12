@@ -19,6 +19,7 @@ import { useRenaming } from '@renderer/features/sidebar/use-renaming'
 import { duration } from '@renderer/lib/format'
 import { isMac } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
+import { hydrateSessionSummary } from '@renderer/stores/archived-sessions'
 import { hostOfSession, sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import { openSession } from '@renderer/stores/view'
 import { useRevealRequest, useRevealScroll } from '../reveal-subagent'
@@ -35,6 +36,14 @@ export const SubagentCard = memo(function SubagentCard({ sessionId, entryId }: E
   const entry = useEntry(sessionId, entryId, 'subagent')
   const animation = useEntryAnimation(sessionId, entryId)
   const child = useSessionsStore((s) => (entry ? s.byId[entry.sessionId] : undefined))
+  const parentHost = useSessionsStore((s) =>
+    s.byId[sessionId] ? hostOfSession(s.byId[sessionId]) : null,
+  )
+  const childId = entry?.sessionId ?? null
+  useEffect(() => {
+    if (!childId || child) return
+    void hydrateSessionSummary(childId, parentHost)
+  }, [childId, child, parentHost])
   if (!entry) return null
   return (
     <SubagentBlock

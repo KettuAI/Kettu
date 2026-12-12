@@ -1,11 +1,23 @@
-import type { Project, ProjectIcon, SessionSummary } from '@shared/agent-host'
+import type {
+  ArchivedSessionItem,
+  ArchivedSessionsPage,
+  ArchivedSessionsStats,
+  Project,
+  ProjectIcon,
+  SessionSummary,
+} from '@shared/agent-host'
 import type { AgentId } from '@shared/thread'
 import { basename, clockTime, mediumAgo } from '@renderer/lib/format'
 import { hostPath } from '@renderer/lib/host-paths'
-import { currentLocale } from '@renderer/lib/i18n'
+import { currentLocale, i18n } from '@renderer/lib/i18n'
 import { readJson, writeJson } from '@renderer/lib/storage'
 import { agentName } from '@renderer/stores/agents'
-import { archivedProjects, findProjectForSession, projectFolders } from '@renderer/stores/projects'
+import {
+  archivedProjects,
+  findProjectForPath,
+  findProjectForSession,
+  projectFolders,
+} from '@renderer/stores/projects'
 import {
   listedOrigin,
   projectGroupSummaries,
@@ -87,6 +99,15 @@ export interface ArchivedProjectEntry {
   archivedAt: number
   folders: string[]
   sessions: ArchivedProjectSession[]
+  /** Accurate top-level session count including lazily stored archived sessions before expand. */
+  sessionCount: number
+}
+
+export interface ArchivedProjectsLazyOptions {
+  /** Aggregate archived stats on capable hosts; null on legacy hosts. */
+  archivedStats: ArchivedSessionsStats | null
+  /** Individually-archived sessions fetched per archived project path upon expansion. */
+  loadedByProject?: ReadonlyMap<string, readonly ArchivedSessionItem[]>
 }
 
 export function readArchivedGroupBy(): ArchivedGroupBy {
@@ -140,12 +161,39 @@ export function buildArchivedProjects(
   projects: readonly Project[],
   byId: Record<string, SessionSummary>,
   hostId: string | null,
+  lazy?: ArchivedProjectsLazyOptions,
 ): ArchivedProjectEntry[] {
   const subCounts = archivedSubSessionCounts(byId)
+  const stats = lazy?.archivedStats ?? null
   return archivedProjects(projects, hostId).map((project) => {
+    const loaded = lazy?.loadedByProject?.get(project.path)
     const own = projectGroupSummaries(byId, project, hostId, projects)
-    const ownIds = new Set(own.map((s) => s.id))
-    const sessions = own
+    const activeOwn = stats !== null ? own.filter((s) => !sessionArchived(byId, s.id)) : own
+    const loadedSubCounts = new Map<string, number>()
+    const loadedIds = new Set<string>()
+    const combined: SessionSummary[] = [...activeOwn]
+    if (loaded) {
+      const seen = new Set(activeOwn.map((s) => s.id))
+      for (const item of loaded) {
+        loadedIds.add(item.summary.id)
+        loadedSubCounts.set(item.summary.id, item.subSessionCount)
+        if (!seen.has(item.summary.id)) {
+          seen.add(item.summary.id)
+          combined.push(item.summary)
+        }
+      }
+    }
+    const extraChildren = new Map<string, number>()
+    if (loaded) {
+      for (const item of loaded) {
+        const pid = item.summary.parentId
+        if (pid && !byId[item.summary.id] && listedOrigin(item.summary) && !item.summary.prepared) {
+          extraChildren.set(pid, (extraChildren.get(pid) ?? 0) + 1 + item.subSessionCount)
+        }
+      }
+    }
+    const ownIds = new Set(combined.map((s) => s.id))
+    const sessions = combined
       .filter(
         (s) =>
           projectListedSession(s) &&
@@ -154,23 +202,133 @@ export function buildArchivedProjects(
           !(s.parentId && ownIds.has(s.parentId)),
       )
       .sort((a, b) => b.updatedAt - a.updatedAt)
-      .map((summary): ArchivedProjectSession => ({
-        summary,
-        title: sessionTitle(summary),
-        branch: summary.worktree?.branch ?? null,
-        subSessionCount: subCounts.get(summary.id) ?? 0,
-        sessionArchived: sessionArchived(byId, summary.id),
-        updatedAt: summary.updatedAt,
-        agentId: summary.agentId,
-        agentLabel: agentName(summary.agentId, hostId),
-      }))
+      .map((summary): ArchivedProjectSession => {
+        const serverSubs = loadedSubCounts.get(summary.id)
+        const localSubs = (subCounts.get(summary.id) ?? 0) + (extraChildren.get(summary.id) ?? 0)
+        return {
+          summary,
+          title: sessionTitle(summary),
+          branch: summary.worktree?.branch ?? null,
+          subSessionCount: serverSubs !== undefined ? Math.max(serverSubs, localSubs) : localSubs,
+          sessionArchived: loadedIds.has(summary.id) || sessionArchived(byId, summary.id),
+          updatedAt: summary.updatedAt,
+          agentId: summary.agentId,
+          agentLabel: agentName(summary.agentId, hostId),
+        }
+      })
+    const sessionCount =
+      loaded !== undefined || stats === null
+        ? sessions.length
+        : sessions.length + (stats.byProjectTopLevel[project.path] ?? 0)
     return {
       project,
       archivedAt: project.archivedAt ?? project.lastOpenedAt,
       folders: projectFolders(project),
       sessions,
+      sessionCount,
     }
   })
+}
+
+/** Builds view entries from server-returned `ArchivedSessionItem`s on lazy-capable hosts. */
+export function buildArchivedEntriesFromItems(
+  items: readonly ArchivedSessionItem[],
+  projects: readonly Project[],
+  hostId: string | null,
+  noProjectLabel: string,
+): ArchivedEntry[] {
+  const untitledLabel = i18n.t('app:newSession')
+  return items.map(({ summary, parentTitle, subSessionCount }) => {
+    const isProjectless = summary.scratch || summary.origin === 'bot_main'
+    const owner = isProjectless ? undefined : findProjectForSession(projects, summary)
+    const projectKey = isProjectless ? NO_PROJECT_KEY : (owner?.path ?? summary.projectPath)
+    const projectLabel = isProjectless
+      ? noProjectLabel
+      : (owner?.name ?? basename(hostPath(summary.projectPath)))
+    const worktreeBranch = summary.worktree?.branch ?? null
+    return {
+      summary,
+      title: sessionTitle(summary),
+      projectKey,
+      projectLabel,
+      ...(owner?.icon ? { projectIcon: owner.icon } : {}),
+      branch: worktreeBranch,
+      searchBranch: worktreeBranch ?? summary.branch ?? null,
+      parentTitle: parentTitle === null ? null : parentTitle || untitledLabel,
+      subSessionCount,
+      archivedAt: summary.archivedAt ?? summary.updatedAt,
+      agentId: summary.agentId,
+      agentLabel: agentName(summary.agentId, hostId),
+    }
+  })
+}
+
+/** Converts server-side project facet counts into sorted `FacetOption`s for the filter menu. */
+export function buildServerProjectFacets(
+  facets: ArchivedSessionsPage['projectFacets'],
+  projects: readonly Project[],
+  noProjectLabel: string,
+): { total: number; options: FacetOption[] } {
+  const counts = new Map<string, FacetOption>()
+  let total = 0
+  for (const facet of facets) {
+    if (facet.count <= 0) continue
+    total += facet.count
+    if (facet.projectPath === null) {
+      const existing = counts.get(NO_PROJECT_KEY)
+      if (existing) existing.count += facet.count
+      else {
+        counts.set(NO_PROJECT_KEY, {
+          id: NO_PROJECT_KEY,
+          label: noProjectLabel,
+          count: facet.count,
+          scratch: true,
+        })
+      }
+      continue
+    }
+    const owner = findProjectForPath(projects, facet.projectPath)
+    const id = owner?.path ?? facet.projectPath
+    const label = owner?.name ?? basename(hostPath(facet.projectPath))
+    const existing = counts.get(id)
+    if (existing) existing.count += facet.count
+    else {
+      counts.set(id, {
+        id,
+        label,
+        count: facet.count,
+        scratch: false,
+        ...(owner?.icon ? { icon: owner.icon } : {}),
+      })
+    }
+  }
+  const options = [...counts.values()].sort((a, b) => {
+    if (b.count !== a.count) return b.count - a.count
+    if (!!a.scratch !== !!b.scratch) return a.scratch ? 1 : -1
+    return a.label.localeCompare(b.label)
+  })
+  return { total, options }
+}
+
+/** Converts server-side agent facet counts into sorted `FacetOption`s for the filter menu. */
+export function buildServerAgentFacets(
+  facets: ArchivedSessionsPage['agentFacets'],
+  hostId: string | null,
+): { total: number; options: (FacetOption & { agentId: AgentId })[] } {
+  let total = 0
+  const options = facets
+    .filter((facet) => facet.count > 0)
+    .map((facet) => {
+      total += facet.count
+      return {
+        id: facet.agentId,
+        agentId: facet.agentId,
+        label: agentName(facet.agentId, hostId),
+        count: facet.count,
+      }
+    })
+    .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label))
+  return { total, options }
 }
 
 /** Builds view entries for the host's archived sessions (already sorted newest archived first). */

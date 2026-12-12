@@ -30,6 +30,7 @@ const MAX_LISTED_IDS = 20
 
 // The last part of a method that only reads or watches; logged at debug, as windows poll them.
 const READS = new Set([
+  'archivedStats',
   'avatarUrl',
   'blob',
   'branches',
@@ -55,6 +56,7 @@ const READS = new Set([
   'issue',
   'list',
   'listAll',
+  'listArchived',
   'listSessions',
   'mcp',
   'options',

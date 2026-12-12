@@ -27,9 +27,14 @@ import { Checkbox } from '@renderer/components/ui/checkbox'
 import { toast } from '@renderer/components/ui/toast'
 import { storageBytes } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
+import {
+  archivedHostKey,
+  refreshArchivedStats,
+  useArchivedStatsStore,
+} from '@renderer/stores/archived-sessions'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useRoutinesStore } from '@renderer/stores/routines'
-import { useSessionsStore } from '@renderer/stores/sessions'
+import { sessionArchived, useSessionsStore } from '@renderer/stores/sessions'
 import { useBotChannels } from './bot-page-model'
 import './bot-pages.css'
 
@@ -60,6 +65,8 @@ export function DeleteBotDialog({
   const exportBot = useBotsStore((s) => s.exportBot)
   const listWorkspace = useBotsStore((s) => s.listWorkspace)
   const requestsById = useBotsStore((s) => s.requestsById)
+  const botHome = useBotsStore((s) => s.homes[bot.id] ?? null)
+  const archivedStats = useArchivedStatsStore((s) => s.byHost[archivedHostKey(botHome)] ?? null)
   const sessionsById = useSessionsStore((s) => s.byId)
   const routinesById = useRoutinesStore((s) => s.byId)
   const channels = useBotChannels(bot.id)
@@ -70,6 +77,7 @@ export function DeleteBotDialog({
   useEffect(() => {
     if (!open) return
     let live = true
+    void refreshArchivedStats(botHome)
     listWorkspace(bot.id)
       .then((list) => {
         if (live) setSpaceBytes(list.totalBytes)
@@ -78,15 +86,18 @@ export function DeleteBotDialog({
     return () => {
       live = false
     }
-  }, [open, bot.id, listWorkspace])
+  }, [open, bot.id, botHome, listWorkspace])
 
-  const chats = useMemo(
-    () =>
-      Object.values(sessionsById).filter(
-        (s) => s.bot?.botId === bot.id && s.origin === 'bot_main' && s.empty !== true,
-      ).length,
-    [sessionsById, bot.id],
-  )
+  const chats = useMemo(() => {
+    const activeCount = Object.values(sessionsById).filter(
+      (s) =>
+        s.bot?.botId === bot.id &&
+        s.origin === 'bot_main' &&
+        s.empty !== true &&
+        (archivedStats === null || !sessionArchived(sessionsById, s.id)),
+    ).length
+    return activeCount + (archivedStats?.byBot[bot.id]?.mainChats ?? 0)
+  }, [sessionsById, bot.id, archivedStats])
 
   // The work it ran in its own space goes with it; what it ran in projects stays there.
   const kept = useMemo(() => {

@@ -7,6 +7,7 @@ import {
   isPinnedSessionSortMode,
   isSessionPinScope,
   isSessionSortMode,
+  MAX_ARCHIVED_LIST_LIMIT,
   MAX_PINNED_MODELS,
   MAX_PINNED_PROJECT_ORDER,
   MAX_SESSION_ORDER,
@@ -3730,7 +3731,67 @@ export function createValidators(platform: Platform): Validators {
         }
         result.since = o.since
       }
+      const excludeArchived = optionalFlag(o, 'excludeArchived')
+      if (excludeArchived !== undefined) result.excludeArchived = excludeArchived
       return result
+    },
+    'sessions.listArchived': (params) => {
+      const o = params === undefined || params === null ? {} : fields(params)
+      const result: HostParams<'sessions.listArchived'> = {}
+      if (o.cursor !== undefined) {
+        const cursor = string(o, 'cursor', ID_CHARS + 32)
+        const sep = cursor.indexOf(':')
+        const tsPart = sep > 0 ? cursor.slice(0, sep) : ''
+        const idPart = sep > 0 ? cursor.slice(sep + 1) : ''
+        if (
+          sep <= 0 ||
+          !/^\d{1,16}$/.test(tsPart) ||
+          idPart.length === 0 ||
+          idPart.length > ID_CHARS ||
+          idPart.includes('\0')
+        ) {
+          throw invalidParams('cursor is invalid')
+        }
+        result.cursor = cursor
+      }
+      if (o.limit !== undefined) {
+        if (
+          typeof o.limit !== 'number' ||
+          !Number.isSafeInteger(o.limit) ||
+          o.limit < 1 ||
+          o.limit > MAX_ARCHIVED_LIST_LIMIT
+        ) {
+          throw invalidParams(`limit must be an integer between 1 and ${MAX_ARCHIVED_LIST_LIMIT}`)
+        }
+        result.limit = o.limit
+      }
+      if (o.projectPath !== undefined) {
+        result.projectPath =
+          o.projectPath === null ? null : absolutePath(o, 'projectPath', platform)
+      }
+      if (o.agentId !== undefined) {
+        result.agentId = agentId(o)
+      }
+      if (o.query !== undefined) {
+        if (typeof o.query !== 'string') throw invalidParams('query must be a string')
+        if (o.query.includes('\0')) throw invalidParams('query cannot contain NUL')
+        if (o.query.length > SEARCH_QUERY_CHARS) {
+          throw invalidParams(t('validate.tooLong', { key: 'query', max: SEARCH_QUERY_CHARS }))
+        }
+        if (o.query.length > 0) result.query = o.query
+      }
+      const includeDescendants = optionalFlag(o, 'includeDescendants')
+      if (includeDescendants !== undefined) result.includeDescendants = includeDescendants
+      return result
+    },
+    'sessions.archivedStats': none,
+    'sessions.summary': (params) => {
+      const o = fields(params)
+      const includeFamily = optionalFlag(o, 'includeFamily')
+      return {
+        sessionId: sessionId(o),
+        ...(includeFamily !== undefined ? { includeFamily } : {}),
+      }
     },
     'sessions.create': (params) => {
       const o = fields(params)

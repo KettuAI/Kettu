@@ -132,7 +132,7 @@ import { SHEET } from '@renderer/features/shell/sheet'
 import { readTranslateX } from '@renderer/features/shell/side-panel-glide'
 import { NoDrag, TopBar } from '@renderer/features/shell/top-bar'
 import { fullTime, mediumAgo } from '@renderer/lib/format'
-import { botHost, errorMessage, hostAt } from '@renderer/lib/host'
+import { botHost, errorMessage } from '@renderer/lib/host'
 import { planBotChatStrip, resolveBotChatChipFlex } from '@renderer/lib/bot-chat-strip'
 import { onHost } from '@renderer/lib/host-paths'
 import { isMod, isWeb } from '@renderer/lib/platform'
@@ -177,6 +177,7 @@ import {
   useOtherHost,
   useTerminalAllowed,
 } from '@renderer/stores/hosts'
+import { hydrateSessionSummary, refreshHostSessions } from '@renderer/stores/archived-sessions'
 import { useOverlayStore } from '@renderer/stores/overlays'
 import { sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import { prefersReducedMotion, useSettingsStore } from '@renderer/stores/settings'
@@ -476,12 +477,11 @@ export default function BotWorkbench({ botId }: { botId: string }) {
   useEffect(() => {
     if (!needsChatSync || !missingChatKey) return
     let stale = false
-    const sync =
-      homeHostId === null
-        ? useSessionsStore.getState().refresh()
-        : hostAt(homeHostId, 'sessions.list', {}).then((sessions) => {
-            useSessionsStore.getState().setAll(sessions, homeHostId)
-          })
+    const sync = refreshHostSessions(homeHostId).then(async () => {
+      if (chatSessionId && !useSessionsStore.getState().byId[chatSessionId]) {
+        await hydrateSessionSummary(chatSessionId, homeHostId, { includeFamily: true })
+      }
+    })
     void sync
       .catch(() => {})
       .finally(() => {
@@ -490,7 +490,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
     return () => {
       stale = true
     }
-  }, [homeHostId, missingChatKey, needsChatSync])
+  }, [homeHostId, chatSessionId, missingChatKey, needsChatSync])
 
   useEffect(() => {
     void refreshTargets(homeHostId)

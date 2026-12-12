@@ -29374,3 +29374,137 @@ describe('continueAfterLimit cold-cache protection and staggered wake-up (#3598)
     expect(h.promptCalls[3]?.acpId).toBe(c3.acpSessionId)
   })
 })
+
+describe('lazy archived sessions metadata, bots, and multi-folder projects', () => {
+  it('tracks bot_main, bot_work, and multi-folder project counts accurately in archivedStats and listArchived', async () => {
+    const rootA = path.join(dir, 'repo-main')
+    const extraFolder = path.join(dir, 'repo-extra')
+    const botWorkspace = path.join(dir, 'bot-ws')
+    await mkdir(rootA, { recursive: true })
+    await mkdir(extraFolder, { recursive: true })
+    await mkdir(botWorkspace, { recursive: true })
+
+    const projectRecord = {
+      path: rootA,
+      name: 'MultiRepo',
+      folders: [rootA, extraFolder],
+      addedAt: 100,
+      lastOpenedAt: 100,
+      missing: false,
+    }
+    const projectsStub: Partial<Projects> = {
+      list: () => [projectRecord],
+      find: (p: string) => (p === rootA || p === extraFolder ? projectRecord : undefined),
+    }
+
+    const base = {
+      agentId: 'codex' as const,
+      acpSessionId: 'acp-seed',
+      title: null,
+      parentId: null,
+      lastViewedAt: null,
+      description: null,
+      branch: null,
+      createdAt: 1_000,
+      updatedAt: 2_000,
+    }
+    const records: SessionRecord[] = [
+      {
+        ...base,
+        id: 'active-1',
+        projectPath: rootA,
+        origin: 'user',
+        title: 'Active session',
+        createdAt: 1_000,
+        updatedAt: 2_000,
+      },
+      {
+        ...base,
+        id: 'arch-folder-b',
+        projectPath: extraFolder,
+        origin: 'user',
+        title: 'Extra folder fix',
+        createdAt: 3_000,
+        updatedAt: 3_500,
+        archivedAt: 4_000,
+      },
+      {
+        ...base,
+        id: 'arch-bot-main-full',
+        projectPath: botWorkspace,
+        origin: 'bot_main',
+        title: 'Bot chat',
+        createdAt: 1_500,
+        updatedAt: 4_500,
+        archivedAt: 5_000,
+        hasMessages: true,
+        bot: { botId: 'bot-1', role: 'main', botName: 'Helper', botHandle: 'helper' },
+      },
+      {
+        ...base,
+        id: 'arch-bot-main-empty',
+        projectPath: botWorkspace,
+        origin: 'bot_main',
+        title: null,
+        createdAt: 1_600,
+        updatedAt: 1_600,
+        archivedAt: 5_100,
+        bot: { botId: 'bot-1', role: 'main', botName: 'Helper', botHandle: 'helper' },
+      },
+      {
+        ...base,
+        id: 'arch-bot-work',
+        projectPath: extraFolder,
+        origin: 'bot_work',
+        title: 'Bot work item',
+        createdAt: 2_500,
+        updatedAt: 5_500,
+        archivedAt: 6_000,
+        bot: { botId: 'bot-1', role: 'work', botName: 'Helper', botHandle: 'helper' },
+      },
+    ]
+
+    const store = sessionsFile(dir, log)
+    store.save({ version: 1, sessions: records })
+    await store.flush()
+
+    const { sessions } = manager(projectsStub)
+    await sessions.load()
+
+    expect(sessions.list(undefined, { excludeArchived: true }).map((s) => s.id)).toEqual([
+      'active-1',
+    ])
+    expect(sessions.list().map((s) => s.id)).toHaveLength(5)
+
+    // listDelta full fallback also respects excludeArchived.
+    const delta = sessions.listDelta(0, undefined, { excludeArchived: true })
+    expect(delta.full).toBe(true)
+    expect(delta.changed.map((s) => s.id)).toEqual(['active-1'])
+
+    const stats = sessions.archivedStats()
+    expect(stats.total).toBe(4)
+    expect(stats.topLevel).toBe(3) // excludes empty bot_main
+    expect(stats.lastUserStartedAt).toBe(3_000)
+    expect(stats.byProject[rootA]).toBe(2) // arch-folder-b + arch-bot-work mapped to owner rootA
+    expect(stats.byProjectTopLevel[rootA]).toBe(2)
+    expect(stats.byBot['bot-1']).toEqual({ mainChats: 1, workSessions: 1 })
+
+    // Filtering by secondary folder matches owning project rootA.
+    const byProject = sessions.listArchived({ projectPath: extraFolder })
+    expect(byProject.items.map((item) => item.summary.id)).toEqual([
+      'arch-bot-work',
+      'arch-folder-b',
+    ])
+
+    // Bot main thread appears under projectPath: null (No project), empty bot_main excluded.
+    const noProject = sessions.listArchived({ projectPath: null })
+    expect(noProject.items.map((item) => item.summary.id)).toEqual(['arch-bot-main-full'])
+
+    // Searching by @handle finds bot sessions.
+    const byBotHandle = sessions.listArchived({ query: '@helper' })
+    expect(byBotHandle.items.map((item) => item.summary.id)).toEqual([
+      'arch-bot-work',
+      'arch-bot-main-full',
+    ])
+  })
+})

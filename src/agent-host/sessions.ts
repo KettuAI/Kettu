@@ -41,13 +41,19 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
   ALREADY_ANSWERED,
+  DEFAULT_ARCHIVED_LIST_LIMIT,
+  MAX_ARCHIVED_LIST_LIMIT,
   REMOVED_WHILE_STARTING,
   type AgentStatus,
+  type ArchivedSessionItem,
+  type ArchivedSessionsPage,
+  type ArchivedSessionsStats,
   type AttachmentBytes,
   type ContextBreakdown,
   type DelegateAgentsResult,
   type DelegateTargetAgent,
   type DelegateUnavailableReason,
+  type HostParams,
   type ImportableSession,
   type ConversationHit,
   type LastTurn,
@@ -69,6 +75,7 @@ import {
   type SessionListDelta,
   type SessionPinScope,
   type SessionSummary,
+  type SessionSummaryResult,
   type SessionUsageItem,
   type SideChatAgent,
   type SideChatAskResult,
@@ -139,7 +146,7 @@ import {
   windowParts,
 } from '@shared/plan-limits'
 import { reachedLimit } from '@shared/session-groups'
-import { longEnough, queryWords } from '@shared/search-fold'
+import { foldBulk, longEnough, queryWords } from '@shared/search-fold'
 import { findSkillTokens, mentionedSkills } from '@shared/slash'
 import { originLabel, type BrowserOriginAnswer, type BrowserOriginDecision } from '@shared/browser'
 import type {
@@ -3613,20 +3620,408 @@ export class SessionManager {
     }
   }
 
-  list(projectPath?: string): SessionSummary[] {
+  list(projectPath?: string, options?: { excludeArchived?: boolean }): SessionSummary[] {
     const ids = new Set<string>([...this.records.keys(), ...this.live.keys()])
     const key = projectPath === undefined ? null : pathKey(projectPath, this.deps.platform)
+    const excludeArchived = options?.excludeArchived === true
     const out: SessionSummary[] = []
     for (const id of ids) {
+      const live = this.live.get(id)
       // A prepared session is its window's alone until its first message.
-      if (this.live.get(id)?.prepared) continue
-      const summary = this.summary(id)
+      if (live?.prepared) continue
+      const record = live?.record ?? this.records.get(id)
+      if (!record) continue
       // A routine's runs are listed under their routine, a task's steps under their task.
-      if (summary.origin === 'routine' || summary.origin === 'task') continue
-      if (key === null || pathKey(summary.projectPath, this.deps.platform) === key)
-        out.push(summary)
+      if (record.origin === 'routine' || record.origin === 'task') continue
+      if (excludeArchived && this.isArchived(record)) continue
+      if (key !== null && pathKey(record.projectPath, this.deps.platform) !== key) continue
+      out.push(this.summary(id))
     }
     return out.sort((a, b) => b.updatedAt - a.updatedAt)
+  }
+
+  /** Resolves the owning project for a non-scratch session record, matching renderer ownership rules. */
+  private owningProjectOf(
+    record: Pick<SessionRecord, 'projectPath' | 'projectOwner' | 'scratch'>,
+  ): { path: string; name: string } | undefined {
+    if (this.isScratchRecord(record)) return undefined
+    const { projects, platform } = this.deps
+    if (typeof projects.find === 'function') {
+      return (
+        projects.find(record.projectPath) ??
+        (record.projectOwner !== undefined ? projects.findPrimary(record.projectOwner) : undefined)
+      )
+    }
+    const list = projects.list()
+    return (
+      list.find((p) => samePath(p.path, record.projectPath, platform)) ??
+      list.find((p) => p.folders?.some((f) => samePath(f, record.projectPath, platform))) ??
+      (record.projectOwner !== undefined
+        ? list.find((p) => samePath(p.path, record.projectOwner!, platform))
+        : undefined)
+    )
+  }
+
+  /** Counts non-subagent, non-prepared user sub-sessions archived under `rootId`. */
+  private countArchivedSubSessions(rootId: string): number {
+    const visited = new Set<string>([rootId])
+    const walk = (id: string): number => {
+      let total = 0
+      for (const child of this.children(id)) {
+        if (visited.has(child.id)) continue
+        visited.add(child.id)
+        if (this.live.get(child.id)?.prepared) continue
+        if (
+          child.origin === 'routine' ||
+          child.origin === 'task' ||
+          child.origin === 'bot_main' ||
+          child.origin === 'bot_work'
+        ) {
+          continue
+        }
+        if (child.origin === 'subagent') {
+          total += walk(child.id)
+        } else {
+          total += 1 + walk(child.id)
+        }
+      }
+      return total
+    }
+    return walk(rootId)
+  }
+
+  /** Whether a record's origin is eligible for Settings > Archived and archived search. */
+  private isArchivedListOrigin(record: SessionRecord): boolean {
+    if (record.origin === 'subagent' || record.origin === 'routine' || record.origin === 'task') {
+      return false
+    }
+    if (record.origin === 'bot_main') return this.isNonEmptyBotMain(record)
+    return true
+  }
+
+  /**
+   * Cursor-paginated archived session listing with filtering and full-corpus facet counts.
+   * By default returns top-level archived entries and sub-sessions archived on their own while
+   * their parent stays active (matching Settings > Archived). When `includeDescendants` is true,
+   * returns all searchable archived sessions including sub-sessions archived under an archived
+   * parent (used by global Cmd+K search).
+   */
+  listArchived(params: HostParams<'sessions.listArchived'> = {}): ArchivedSessionsPage {
+    const limit = Math.min(
+      MAX_ARCHIVED_LIST_LIMIT,
+      Math.max(1, params.limit ?? DEFAULT_ARCHIVED_LIST_LIMIT),
+    )
+    const includeDescendants = params.includeDescendants === true
+    const words = params.query ? queryWords(params.query) : []
+    const { platform } = this.deps
+    let projectFilterKey: string | null | undefined = undefined
+    if (params.projectPath === null) {
+      projectFilterKey = null
+    } else if (params.projectPath !== undefined) {
+      const owner =
+        typeof this.deps.projects.find === 'function'
+          ? this.deps.projects.find(params.projectPath)
+          : this.deps.projects
+              .list()
+              .find(
+                (p) =>
+                  samePath(p.path, params.projectPath!, platform) ||
+                  (p.folders?.some((f) => samePath(f, params.projectPath!, platform)) ?? false),
+              )
+      projectFilterKey = pathKey(owner?.path ?? params.projectPath, platform)
+    }
+
+    let cursorAt: number | null = null
+    let cursorId: string | null = null
+    if (params.cursor) {
+      const sep = params.cursor.indexOf(':')
+      if (sep > 0) {
+        const parsedAt = Number(params.cursor.slice(0, sep))
+        const parsedId = params.cursor.slice(sep + 1)
+        if (Number.isSafeInteger(parsedAt) && parsedAt >= 0 && parsedId.length > 0) {
+          cursorAt = parsedAt
+          cursorId = parsedId
+        }
+      }
+    }
+
+    interface Candidate {
+      record: SessionRecord
+      projectPath: string | null
+      projectKey: string | null
+      projectLabel: string
+      parentTitle: string | null
+      sortAt: number
+    }
+
+    const ids = new Set<string>([...this.records.keys(), ...this.live.keys()])
+    const candidates: Candidate[] = []
+    for (const id of ids) {
+      const live = this.live.get(id)
+      if (live?.prepared) continue
+      const record = live?.record ?? this.records.get(id)
+      if (!record || !this.isArchivedListOrigin(record)) continue
+      const parentRecord =
+        record.parentId !== null
+          ? (this.live.get(record.parentId)?.record ?? this.records.get(record.parentId))
+          : undefined
+      if (includeDescendants) {
+        if (this.missing.has(id) || !this.isArchived(record)) continue
+      } else {
+        if (record.archivedAt === undefined) continue
+        if (parentRecord && this.isArchived(parentRecord)) continue
+      }
+      const isProjectless = this.isScratchRecord(record) || record.origin === 'bot_main'
+      const owner = isProjectless ? undefined : this.owningProjectOf(record)
+      const resolvedProjectPath = isProjectless ? null : (owner?.path ?? record.projectPath)
+      const resolvedProjectKey =
+        resolvedProjectPath === null ? null : pathKey(resolvedProjectPath, platform)
+      const projectLabel = isProjectless
+        ? ''
+        : (owner?.name ?? path.basename(record.projectPath.replace(/[\\/]+$/, '')))
+      let parentTitle: string | null = null
+      if (parentRecord) {
+        const parentLive = this.live.get(parentRecord.id)
+        const rawTitle =
+          parentRecord.customTitle ??
+          sanitizedTitle(parentLive ? parentLive.thread.session.title : parentRecord.title)
+        parentTitle = rawTitle?.trim() || ''
+      }
+      const sortAt = includeDescendants
+        ? (live?.thread.session.updatedAt ?? record.updatedAt)
+        : (record.archivedAt ?? record.updatedAt)
+      candidates.push({
+        record,
+        projectPath: resolvedProjectPath,
+        projectKey: resolvedProjectKey,
+        projectLabel,
+        parentTitle,
+        sortAt,
+      })
+    }
+
+    const totalArchived = candidates.length
+    const matchesQuery = (candidate: Candidate): boolean => {
+      if (words.length === 0) return true
+      const { record } = candidate
+      const live = this.live.get(record.id)
+      const title =
+        record.customTitle ?? sanitizedTitle(live ? live.thread.session.title : record.title) ?? ''
+      const botText = record.bot
+        ? `${record.bot.botName ?? ''}\n${record.bot.botHandle ? `@${record.bot.botHandle}` : ''}`
+        : ''
+      const branch = record.worktree?.branch ?? record.branch ?? ''
+      const haystack = foldBulk(
+        `${title}\n${candidate.projectLabel}\n${branch}\n${candidate.parentTitle ?? ''}\n${record.description ?? ''}\n${botText}`,
+      )
+      return words.every((word) => haystack.includes(word))
+    }
+
+    const projectFacetCounts = new Map<
+      string | null,
+      { projectPath: string | null; count: number }
+    >()
+    const agentFacetCounts = new Map<AgentId, number>()
+    const matched: Candidate[] = []
+
+    for (const candidate of candidates) {
+      if (!matchesQuery(candidate)) continue
+      const matchesProject =
+        projectFilterKey === undefined
+          ? true
+          : projectFilterKey === null
+            ? candidate.projectKey === null
+            : candidate.projectKey === projectFilterKey
+      const matchesAgent =
+        params.agentId === undefined || candidate.record.agentId === params.agentId
+
+      if (matchesAgent) {
+        const bucketKey = candidate.projectKey
+        const existing = projectFacetCounts.get(bucketKey)
+        if (existing) existing.count += 1
+        else projectFacetCounts.set(bucketKey, { projectPath: candidate.projectPath, count: 1 })
+      }
+      if (matchesProject) {
+        agentFacetCounts.set(
+          candidate.record.agentId,
+          (agentFacetCounts.get(candidate.record.agentId) ?? 0) + 1,
+        )
+      }
+      if (matchesProject && matchesAgent) {
+        matched.push(candidate)
+      }
+    }
+
+    matched.sort((a, b) => {
+      if (b.sortAt !== a.sortAt) return b.sortAt - a.sortAt
+      return b.record.id > a.record.id ? 1 : b.record.id < a.record.id ? -1 : 0
+    })
+
+    const total = matched.length
+    const afterCursor =
+      cursorAt !== null && cursorId !== null
+        ? matched.filter(
+            (item) =>
+              item.sortAt < cursorAt! || (item.sortAt === cursorAt! && item.record.id < cursorId!),
+          )
+        : matched
+
+    const pageCandidates = afterCursor.slice(0, limit)
+    const hasMore = afterCursor.length > limit
+    const last = pageCandidates.at(-1)
+    const nextCursor = hasMore && last ? `${last.sortAt}:${last.record.id}` : null
+
+    const items: ArchivedSessionItem[] = pageCandidates.map((candidate) => ({
+      summary: this.summary(candidate.record.id),
+      parentTitle: candidate.parentTitle,
+      subSessionCount: this.countArchivedSubSessions(candidate.record.id),
+    }))
+
+    const projectFacets = [...projectFacetCounts.values()].sort((a, b) => {
+      if (b.count !== a.count) return b.count - a.count
+      if ((a.projectPath === null) !== (b.projectPath === null)) {
+        return a.projectPath === null ? 1 : -1
+      }
+      return (a.projectPath ?? '').localeCompare(b.projectPath ?? '')
+    })
+    const agentFacets = [...agentFacetCounts.entries()]
+      .map(([id, count]) => ({ agentId: id, count }))
+      .sort((a, b) => b.count - a.count || a.agentId.localeCompare(b.agentId))
+
+    return {
+      items,
+      nextCursor,
+      total,
+      totalArchived,
+      projectFacets,
+      agentFacets,
+    }
+  }
+
+  /** Lightweight host-wide aggregate stats over archived sessions for greeting and dialogs. */
+  archivedStats(): ArchivedSessionsStats {
+    const ids = new Set<string>([...this.records.keys(), ...this.live.keys()])
+    let total = 0
+    let topLevel = 0
+    let lastUserStartedAt: number | null = null
+    const byProject: Record<string, number> = {}
+    const byProjectTopLevel: Record<string, number> = {}
+    const byBot: Record<string, { mainChats: number; workSessions: number }> = {}
+
+    for (const id of ids) {
+      const live = this.live.get(id)
+      if (live?.prepared) continue
+      const record = live?.record ?? this.records.get(id)
+      if (!record || !this.isListedOrigin(record.origin)) continue
+      if (!this.isArchived(record)) continue
+
+      total += 1
+      if (record.origin === 'user') {
+        if (lastUserStartedAt === null || record.createdAt > lastUserStartedAt) {
+          lastUserStartedAt = record.createdAt
+        }
+      }
+
+      const parentRecord =
+        record.parentId !== null
+          ? (this.live.get(record.parentId)?.record ?? this.records.get(record.parentId))
+          : undefined
+      if (
+        this.isArchivedListOrigin(record) &&
+        record.archivedAt !== undefined &&
+        !(parentRecord && this.isArchived(parentRecord))
+      ) {
+        topLevel += 1
+      }
+
+      if (!this.isScratchRecord(record) && record.origin !== 'subagent') {
+        const owner = this.owningProjectOf(record)
+        if (owner) {
+          byProject[owner.path] = (byProject[owner.path] ?? 0) + 1
+          if (record.origin !== 'bot_main') {
+            const parentOwner =
+              parentRecord && !this.isScratchRecord(parentRecord)
+                ? this.owningProjectOf(parentRecord)
+                : undefined
+            if (parentOwner?.path !== owner.path) {
+              byProjectTopLevel[owner.path] = (byProjectTopLevel[owner.path] ?? 0) + 1
+            }
+          }
+        }
+      }
+
+      const botId = record.bot?.botId
+      if (botId) {
+        if (record.origin === 'bot_main' && this.isNonEmptyBotMain(record)) {
+          const entry = (byBot[botId] ??= { mainChats: 0, workSessions: 0 })
+          entry.mainChats += 1
+        } else if (record.origin === 'bot_work') {
+          const entry = (byBot[botId] ??= { mainChats: 0, workSessions: 0 })
+          entry.workSessions += 1
+        }
+      }
+    }
+
+    return {
+      total,
+      topLevel,
+      lastUserStartedAt,
+      byProject,
+      byProjectTopLevel,
+      byBot,
+    }
+  }
+
+  /**
+   * Looks up a single session's summary for on-demand hydration, optionally including its ancestor
+   * chain and archived family descendants so archived sessions render identically to live ones.
+   */
+  summaryLookup(sessionId: string, options?: { includeFamily?: boolean }): SessionSummaryResult {
+    const live = this.live.get(sessionId)
+    if (live?.prepared) return { summary: null }
+    const record = live?.record ?? this.records.get(sessionId)
+    if (!record) return { summary: null }
+
+    const summary = this.summary(sessionId)
+    const relatedIds: string[] = []
+    const seen = new Set<string>([sessionId])
+    const MAX_RELATED = 200
+
+    let cursor: SessionRecord = record
+    let root: SessionRecord = record
+    while (cursor.parentId !== null && !seen.has(cursor.parentId)) {
+      const parent: SessionRecord | undefined =
+        this.live.get(cursor.parentId)?.record ?? this.records.get(cursor.parentId)
+      if (!parent || this.live.get(parent.id)?.prepared) break
+      seen.add(parent.id)
+      relatedIds.push(parent.id)
+      cursor = parent
+      root = parent
+    }
+
+    if (options?.includeFamily === true) {
+      const targetRoot = this.isArchived(root) ? root.id : record.id
+      for (const descendant of this.descendants(targetRoot)) {
+        if (relatedIds.length >= MAX_RELATED) break
+        if (seen.has(descendant.id) || this.live.get(descendant.id)?.prepared) continue
+        seen.add(descendant.id)
+        relatedIds.push(descendant.id)
+      }
+    }
+
+    const related = relatedIds.map((id) => this.summary(id))
+    return related.length > 0 ? { summary, related } : { summary }
+  }
+
+  /** Re-emits summaries for unarchived descendants after restoring an archived root session. */
+  private emitRestoredDescendants(rootId: string): void {
+    for (const child of this.descendants(rootId)) {
+      if (this.live.get(child.id)?.prepared) continue
+      if (this.isArchived(child)) continue
+      // Force summary re-emission because child summaries may not have changed since archive.
+      this.lastSummaries.delete(child.id)
+      this.touch(child.id)
+    }
   }
 
   /**
@@ -3659,12 +4054,16 @@ export class SessionManager {
    * 按修订号增量拉取公开会话列表（包含归档会话与子 Agent，排除 routine / task / prepared）。
    * 当 `since <= 0`、`since > listRev`（主机重启或游标异常）或落后于删除墓碑窗口时自动回退全量。
    */
-  listDelta(since: number, projectPath?: string): SessionListDelta {
+  listDelta(
+    since: number,
+    projectPath?: string,
+    options?: { excludeArchived?: boolean },
+  ): SessionListDelta {
     if (since <= 0 || since > this.listRev || since < this.tombstoneFloorRev) {
       return {
         revision: this.listRev,
         full: true,
-        changed: this.list(projectPath),
+        changed: this.list(projectPath, options),
         removed: [],
       }
     }
@@ -9215,6 +9614,7 @@ export class SessionManager {
     if (record.archivedAt === undefined) return
     delete record.archivedAt
     this.saveRecord(record.id)
+    this.emitRestoredDescendants(record.id)
   }
 
   /**
@@ -9385,6 +9785,7 @@ export class SessionManager {
       this.takeBackSubSessions(record)
     }
     this.saveRecord(record.id)
+    if (options.unarchive) this.emitRestoredDescendants(record.id)
   }
 
   /**
@@ -12156,6 +12557,9 @@ export class SessionManager {
     const hits = picks.flatMap((candidate): ConversationHit[] => {
       const snippet = found.get(candidate.sessionId)
       if (!snippet) return []
+      const record =
+        this.live.get(candidate.sessionId)?.record ?? this.records.get(candidate.sessionId)
+      const isArchivedHit = record !== undefined && this.isArchived(record)
       return [
         {
           sessionId: candidate.sessionId,
@@ -12164,6 +12568,9 @@ export class SessionManager {
           role: snippet.role,
           snippet: snippet.snippet,
           matches: candidate.matches,
+          ...(includeArchived && isArchivedHit
+            ? { summary: this.summary(candidate.sessionId), archived: true }
+            : {}),
         },
       ]
     })
@@ -36147,6 +36554,7 @@ export class SessionManager {
     delete record.archivedAt
     this.takeBackSubSessions(record)
     this.saveRecord(record.id)
+    this.emitRestoredDescendants(record.id)
   }
 
   markUnread(sessionId: string, unread: boolean): void {

@@ -64,6 +64,7 @@ import { pairingCode } from '@shared/remote/pairing'
 import { bytesOf, findPlaces, isBinary } from '@shared/remote/places'
 import {
   ACCOUNT_ATTACH_FEATURE,
+  ARCHIVED_SESSIONS_LAZY_FEATURE,
   BACKGROUND_PACE_MS,
   BACKGROUND_RESUME_MS,
   BROWSER_FEATURE,
@@ -1792,6 +1793,7 @@ class DeviceSession {
         TOOL_OUTPUT_APPEND_FEATURE,
         STRUCTURED_DIFF_FEATURE,
         SESSION_LIST_DELTA_FEATURE,
+        ARCHIVED_SESSIONS_LAZY_FEATURE,
         SESSION_SCOPE_FEATURE,
         RESPONSE_STREAM_FEATURE,
         DATA_LANE_FEATURE,
