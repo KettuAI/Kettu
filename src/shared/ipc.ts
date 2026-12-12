@@ -359,6 +359,16 @@ export interface PageRect {
   height: number
 }
 
+export interface ThemeAssetPayload {
+  mimeType: string
+  dataBase64: string
+}
+
+export interface PowerState {
+  onBattery: boolean
+  lowPower: boolean
+}
+
 /** Request/response contract of every `ipcRenderer.invoke` channel, keyed by channel name. */
 export interface IpcInvokeContract {
   'app:get-info': { args: []; result: AppInfo }
@@ -385,6 +395,11 @@ export interface IpcInvokeContract {
   // `refresh`: read the index from GitHub again rather than the copy main kept.
   'themes:catalog': { args: [refresh: boolean]; result: CatalogState }
   'themes:install-catalog': { args: [id: string]; result: CatalogInstallResult }
+  'themes:read-css': { args: [id: string]; result: string | null }
+  'themes:read-code-theme': { args: [id: string, asset: string]; result: string | null }
+  'themes:enter-safe-mode': { args: []; result: ThemesState }
+  'themes:exit-safe-mode': { args: [keepBuiltin: boolean]; result: ThemesState }
+  'power:get': { args: []; result: PowerState }
   // `url`: a trusted GitHub or Gravatar avatar URL; null when it is none or did not load.
   'avatars:load': { args: [url: string]; result: string | null }
   'dialog:open-project': { args: []; result: string | null }
@@ -962,6 +977,7 @@ export type IpcInvokeResult<C extends IpcInvokeChannel> = IpcInvokeContract[C]['
 export interface IpcEventContract {
   'settings:changed': SettingsFile
   'themes:changed': ThemesState
+  'power:changed': PowerState
   'update:changed': UpdateStatus
   'app:confirm-quit': QuitRequest
   /** Dismisses an open quit confirmation dialog when resolved remotely or cancelled by main. */
@@ -1492,7 +1508,22 @@ export interface KettuApi {
     catalog(refresh: boolean): Promise<CatalogState>
     /** Downloads a catalog theme and installs it, or names the file theme it would replace. */
     installCatalog(id: string): Promise<CatalogInstallResult>
+    /** Validated `theme.css` text for an active theme package, or null when absent. */
+    readCss(id: string): Promise<string | null>
+    /** Validated package TextMate code theme JSON text for an active theme, or null. */
+    readCodeTheme(id: string, asset: string): Promise<string | null>
+    /** Web-only host asset fetch (desktop loads img/font/media through `kettu-theme:`). */
+    readAsset?(id: string, asset: string): Promise<ThemeAssetPayload | null>
+    /** Switches the app into theme safe mode (built-in Kettu theme). */
+    enterSafeMode(): Promise<ThemesState>
+    /** Leaves safe mode, optionally keeping the built-in theme as the saved choice. */
+    exitSafeMode(keepBuiltin: boolean): Promise<ThemesState>
     onChanged(listener: (state: ThemesState) => void): () => void
+  }
+  /** Battery and low-power state used to pause animated theme backgrounds. */
+  power?: {
+    get(): Promise<PowerState>
+    onChanged(listener: (state: PowerState) => void): () => void
   }
   /** Pull request authors' avatars, which main fetches from GitHub's avatar host. */
   avatars: {

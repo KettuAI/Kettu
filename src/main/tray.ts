@@ -257,6 +257,7 @@ export class KettuTray {
   private style: TrayIconStyle
   private color: string = DEFAULT_TRAY_ICON_COLOR
   private appIcon: AppIcon = DEFAULT_SETTINGS.appearance.appIcon
+  private themeIconPath: string | null = null
   // Cached rendered images keyed by style/color/appIcon/polarity, bounded for live color edits.
   private readonly images = new Map<string, Electron.NativeImage>()
   // Only the latest theme reading applies, since async OS queries can answer out of order.
@@ -280,6 +281,16 @@ export class KettuTray {
   setVisible(visible: boolean): void {
     if (visible) this.start()
     else this.stop()
+  }
+
+  /** Applies an opt-in theme-supplied menu bar / tray icon path, or null for the default style. */
+  setThemeIcon(filePath: string | null): void {
+    if (filePath === this.themeIconPath) return
+    this.themeIconPath = filePath
+    this.images.clear()
+    if (this.tray && !this.tray.isDestroyed()) {
+      this.tray.setImage(this.image())
+    }
   }
 
   /** Applies tray icon style, custom tint color, and selected app icon immediately. */
@@ -430,6 +441,7 @@ export class KettuTray {
   }
 
   private cacheKey(): string {
+    if (this.themeIconPath) return `${this.platform}:theme:${this.themeIconPath}`
     if (this.style === 'color') return `${this.platform}:color:${this.color}`
     if (this.style === 'app-icon')
       return `${this.platform}:app:${this.appIcon}:${this.white ? 1 : 0}`
@@ -449,6 +461,37 @@ export class KettuTray {
     if (cached) return cached
 
     let image: Electron.NativeImage
+    if (this.themeIconPath) {
+      const themeSource = nativeImage.createFromPath(this.themeIconPath)
+      if (!themeSource.isEmpty()) {
+        const dip = this.platform === 'darwin' ? 18 : this.platform === 'win32' ? 16 : 24
+        const scales =
+          this.platform === 'darwin' ? [1, 2] : this.platform === 'win32' ? [1, 1.5, 2] : [1, 2]
+        const built = nativeImage.createEmpty()
+        for (const scaleFactor of scales) {
+          const phys = Math.round(dip * scaleFactor)
+          const png = themeSource.resize({ width: phys, height: phys, quality: 'best' }).toPNG()
+          built.addRepresentation({ scaleFactor, width: dip, height: dip, buffer: png })
+        }
+        if (this.platform === 'darwin') {
+          built.setTemplateImage(/template/i.test(this.themeIconPath))
+        }
+        image = built.isEmpty() ? themeSource : built
+      } else {
+        log.warn(`Theme tray image is unreadable or unsupported: ${this.themeIconPath}`)
+        image = this.builtinImage()
+      }
+    } else {
+      image = this.builtinImage()
+    }
+
+    if (this.images.size >= MAX_CACHED_IMAGES) this.images.clear()
+    this.images.set(key, image)
+    return image
+  }
+
+  private builtinImage(): Electron.NativeImage {
+    let image: Electron.NativeImage
     if (this.style === 'app-icon') {
       const pngPath = appIconPath(this.appIcon, 'linux')
       image = buildAppIconTrayImage(pngPath, this.platform, this.appIcon, this.white)
@@ -466,9 +509,6 @@ export class KettuTray {
       if (image.isEmpty()) log.warn(`The tray image ${name} is missing`)
       if (this.platform === 'darwin') image.setTemplateImage(this.style === 'auto')
     }
-
-    if (this.images.size >= MAX_CACHED_IMAGES) this.images.clear()
-    this.images.set(key, image)
     return image
   }
 

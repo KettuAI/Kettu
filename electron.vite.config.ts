@@ -7,6 +7,7 @@ import { csstreeInlineData } from './tools/build/csstree-inline-data'
 import { pageRuntime } from './tools/build/page-runtime'
 import { pdfjsData } from './tools/build/pdfjs-data'
 import { ssh2PureJs } from './tools/build/ssh2-pure-js'
+import { themeIcons } from './tools/build/theme-icons'
 import { thirdPartyNotices } from './tools/build/third-party-notices'
 
 const sharedAlias = { '@shared': resolve('src/shared') }
@@ -46,6 +47,7 @@ export default defineConfig({
     },
     // Full tables depend only on the theme, so tests can use the committed file as is.
     plugins: [
+      themeIcons(resolve('.')),
       react(),
       tailwindcss(),
       cn({ full: true, out: 'src/lib/cn-tables.ts' }),

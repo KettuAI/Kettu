@@ -80,6 +80,7 @@ import { hostOfPath } from '@renderer/lib/host-paths'
 import { newestLimits } from '@renderer/lib/plan-readings'
 import { isMod } from '@renderer/lib/platform'
 import { useClock, useNow } from '@renderer/lib/use-now'
+import { ThemeRegionBackground } from '@renderer/components/theme-region-background'
 import { cn } from '@renderer/lib/utils'
 import { useAccountStore } from '@renderer/stores/account'
 import { draftAttachments } from '@renderer/stores/attachments'
@@ -1330,6 +1331,7 @@ function DraftComposer({
         data-composer-session={draftKey}
         data-variant="new"
       >
+        <ThemeRegionBackground region="composer" />
         <ChatComposer
           top={
             workflowMode && taskPath && selection ? (

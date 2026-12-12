@@ -26,6 +26,7 @@ export interface MenuDeps {
   toggleAlwaysOnTop(): void
   /** 读取当前自定义快捷键覆写表，用于动态同步 macOS 菜单加速器。 */
   shortcuts?(): CustomShortcutOverrides
+  enterThemeSafeMode?(): void
   reportProblem(): void
 }
 
@@ -293,7 +294,19 @@ export function installMenu(deps: MenuDeps): void {
       // The role puts macOS's search field for the menus at the top.
       role: 'help',
       label: t('menu.help'),
-      submenu: [{ label: t('menu.reportProblem'), click: () => deps.reportProblem() }],
+      submenu: [
+        ...(deps.enterThemeSafeMode
+          ? [
+              {
+                label: t('menu.safeTheme'),
+                accelerator: 'Cmd+Alt+Shift+T',
+                click: () => deps.enterThemeSafeMode?.(),
+              },
+              { type: 'separator' as const },
+            ]
+          : []),
+        { label: t('menu.reportProblem'), click: () => deps.reportProblem() },
+      ],
     },
   ]
   Menu.setApplicationMenu(Menu.buildFromTemplate(template))

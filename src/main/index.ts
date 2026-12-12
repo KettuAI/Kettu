@@ -85,7 +85,7 @@ import { RemoteArtifacts } from './artifacts/remote'
 import { GenUiFrames, genUiScheme, guardGenUiFrames, serveGenUiFrames } from './genui/frames'
 import { renderDecisionHtmlPng } from './genui/render-png'
 import { AppStateStore } from './app-state'
-import { APP_USER_MODEL_ID, applyAppIcon, initAppIcon } from './app-icon'
+import { APP_USER_MODEL_ID, applyAppIcon, applyThemeAppIcon, initAppIcon } from './app-icon'
 import { accountAvatarRequestUrl, Avatars } from './avatars'
 import { applyBadgeTo, setBadgeCount, setBadgeEnabled } from './badge'
 import { botRemoteSessionUpdateEvent, handleBotRemoteCall } from './bot-remote-dispatch'
@@ -147,6 +147,7 @@ import { createLogger } from './log'
 import { installMenu, syncAlwaysOnTopMenu } from './menu'
 import { isOpenedAtLogin, startMode, syncLoginItem } from './login-item'
 import {
+  configureThemeSoundResolver,
   notifyAttention,
   notifyDiscovery,
   notifyJoined,
@@ -222,7 +223,17 @@ import { DeviceHost } from './device-host'
 import { PluginHost } from './plugin-host'
 import { TerminalHost } from './terminal-host'
 import { ThemeCatalog } from './theme-catalog'
+import { serveThemeAssets, themeScheme } from './theme-protocol'
+import {
+  hasSafeThemeFlag,
+  THEME_STABILITY_MS,
+  themeHealthFile,
+  ThemeSafeModeGuard,
+} from './theme-safe-mode'
 import { readPluginThemes, readThemeFolder, readThemeSources, ThemeStore } from './themes'
+import { collectAllowedThemeIds, readThemeMix, resolveMixThemeId } from '@shared/theme-mix'
+import { BUILTIN_THEME_ID, resolveThemeIcons } from '@shared/themes'
+import type { PowerState } from '@shared/ipc'
 import { KettuTray } from './tray'
 import { TrayHostAgentsFeed } from './tray-host-agents'
 import { openTrayTarget, TrayPanel } from './tray-panel'
@@ -315,6 +326,7 @@ async function start(): Promise<void> {
     readPluginThemes(pluginThemesFile),
   ])
   let ready = false
+  let triggerSafeThemeMode: (() => void) | null = null
   // Late-bound quit state so early listeners never hit a TDZ before quitFlow is created.
   let isAppQuitting = (): boolean => false
   const deepLinks = createDeepLinkDispatcher({
@@ -337,6 +349,9 @@ async function start(): Promise<void> {
     const deepLinkUrl = findKettuDeepLinkInArgv(argv)
     log.info('Second instance activated existing app')
     if (isAppQuitting()) return
+    if (ready && hasSafeThemeFlag(argv)) {
+      triggerSafeThemeMode?.()
+    }
     // One Kettu per data folder, so debugging this one takes a restart, which the window asks.
     if (ready && asksForDebug(data) && !isDebugRun()) {
       sendCommand({ kind: 'confirm-debug-restart' })
@@ -459,6 +474,46 @@ async function start(): Promise<void> {
   // The overlays follow the themes as the window does; they are made after them.
   const browserViewsRef: { current: BrowserViews | null } = { current: null }
   const computerOverlayRef: { current: ComputerOverlay | null } = { current: null }
+  const trayRef: { current: KettuTray | null } = { current: null }
+  const themeSafeGuard = new ThemeSafeModeGuard({ file: themeHealthFile(userDataPath) })
+  let themeStabilityTimer: ReturnType<typeof setTimeout> | null = null
+  const clearThemeStabilityTimer = (): void => {
+    if (themeStabilityTimer !== null) {
+      clearTimeout(themeStabilityTimer)
+      themeStabilityTimer = null
+    }
+  }
+  const scheduleThemeStabilityCheck = (): void => {
+    clearThemeStabilityTimer()
+    if (themes.isSafeMode() || themes.chosenId() === BUILTIN_THEME_ID) return
+    themeStabilityTimer = setTimeout(() => {
+      themeStabilityTimer = null
+      themeSafeGuard.markHealthy()
+    }, THEME_STABILITY_MS)
+  }
+  let iconSyncGen = 0
+  const syncThemeDesktopIcons = (): void => {
+    const gen = ++iconSyncGen
+    const mode = nativeTheme.shouldUseDarkColors ? 'dark' : 'light'
+    const mix = readThemeMix(settings.get().appearance)
+    const chosenId = themes.isSafeMode() ? BUILTIN_THEME_ID : themes.chosenId()
+    const chosen = chosenId === BUILTIN_THEME_ID ? null : themes.chosenTheme()
+    const icons = chosen ? resolveThemeIcons(chosen, mode) : null
+    void (async () => {
+      const [appIconPath, trayIconPath] = await Promise.all([
+        chosen && mix.appIcon && icons?.app
+          ? themes.resolvePackageAssetPath(chosenId, icons.app)
+          : Promise.resolve(null),
+        chosen && mix.trayIcon && icons?.tray
+          ? themes.resolvePackageAssetPath(chosenId, icons.tray)
+          : Promise.resolve(null),
+      ])
+      if (gen !== iconSyncGen) return
+      applyThemeAppIcon(appIconPath)
+      trayRef.current?.setThemeIcon(trayIconPath)
+    })()
+  }
+  let trackedThemeId = settings.get().appearance.colorTheme
   const themes = new ThemeStore(
     themeFolder,
     themeSources,
@@ -471,7 +526,18 @@ async function start(): Promise<void> {
       catalog,
       select: (id) => settings.update({ appearance: { colorTheme: id } }),
       changed: (state, chosen) => {
+        if (!themes.isSafeMode() && state.chosen !== trackedThemeId) {
+          trackedThemeId = state.chosen
+          if (state.chosen === BUILTIN_THEME_ID) {
+            clearThemeStabilityTimer()
+            themeSafeGuard.noteThemeApplied(BUILTIN_THEME_ID, null)
+          } else {
+            themeSafeGuard.noteThemeApplied(state.chosen, chosen?.name ?? state.chosen)
+            scheduleThemeStabilityCheck()
+          }
+        }
         applyWindowTheme(chosen)
+        syncThemeDesktopIcons()
         broadcast('themes:changed', state)
         browserViewsRef.current?.lookChanged()
         computerOverlayRef.current?.settingsChanged()
@@ -479,9 +545,87 @@ async function start(): Promise<void> {
       },
     },
   )
+  const initialLaunch = themeSafeGuard.evaluateLaunch({
+    chosenId: themes.chosenId(),
+    chosenName: themes.chosenTheme()?.name ?? null,
+    flag: hasSafeThemeFlag(process.argv),
+  })
+  if (initialLaunch.resetChosenToBuiltin) {
+    settings.update({ appearance: { colorTheme: BUILTIN_THEME_ID } })
+    themes.choose(BUILTIN_THEME_ID)
+    trackedThemeId = BUILTIN_THEME_ID
+  }
+  if (initialLaunch.safeMode) {
+    themes.setSafeMode(initialLaunch.safeMode)
+  }
+  const allowedThemeIds = (): ReadonlySet<string> =>
+    collectAllowedThemeIds(
+      themes.chosenId(),
+      readThemeMix(settings.get().appearance),
+      themes.installedIds(),
+      themes.isSafeMode(),
+    )
+  const enterThemeSafeMode = () => {
+    clearThemeStabilityTimer()
+    themes.setSafeMode({ active: true, reason: 'shortcut' })
+    return themes.state()
+  }
+  triggerSafeThemeMode = () => {
+    enterThemeSafeMode()
+  }
+  const exitThemeSafeMode = (keepBuiltin: boolean) => {
+    const previous = themes.safeMode()
+    themeSafeGuard.clearFallback()
+    if (keepBuiltin) {
+      clearThemeStabilityTimer()
+      trackedThemeId = BUILTIN_THEME_ID
+      settings.update({ appearance: { colorTheme: BUILTIN_THEME_ID } })
+      themes.choose(BUILTIN_THEME_ID)
+      themes.setSafeMode(null)
+      return themes.state()
+    }
+    const restoreId = previous?.themeId
+    themes.setSafeMode(null)
+    if (restoreId && themes.chosenId() === BUILTIN_THEME_ID && themes.themeById(restoreId)) {
+      settings.update({ appearance: { colorTheme: restoreId } })
+      themes.choose(restoreId)
+    } else if (themes.chosenId() !== BUILTIN_THEME_ID) {
+      themeSafeGuard.noteThemeApplied(themes.chosenId(), themes.chosenTheme()?.name ?? null)
+      scheduleThemeStabilityCheck()
+    }
+    return themes.state()
+  }
+  configureThemeSoundResolver(async (scenario) => {
+    if (themes.isSafeMode()) return null
+    const mix = readThemeMix(settings.get().appearance)
+    const soundThemeId = resolveMixThemeId(themes.chosenId(), mix.sounds, themes.installedIds())
+    if (soundThemeId === BUILTIN_THEME_ID) return null
+    const soundTheme = themes.themeById(soundThemeId)
+    const asset = soundTheme?.theme.sounds?.[scenario]
+    if (!asset) return null
+    return themes.resolvePackageAssetPath(soundThemeId, asset)
+  })
   applyWindowTheme(themes.chosenTheme())
   watchTheme()
-  configureWindows({ state: windowState, systemLocale })
+  nativeTheme.on('updated', syncThemeDesktopIcons)
+  configureWindows({
+    state: windowState,
+    systemLocale,
+    onThemeSafeShortcut: enterThemeSafeMode,
+    onWindowThemeLoaded: () => scheduleThemeStabilityCheck(),
+    onWindowThemeIncident: (kind) => {
+      const triggered = themeSafeGuard.noteIncident(kind)
+      if (!triggered) return
+      clearThemeStabilityTimer()
+      trackedThemeId = BUILTIN_THEME_ID
+      settings.update({ appearance: { colorTheme: BUILTIN_THEME_ID } })
+      themes.choose(BUILTIN_THEME_ID)
+      themes.setSafeMode(triggered)
+      log.warn(
+        `Theme "${triggered.themeName ?? triggered.themeId ?? 'unknown'}" caused repeated ${kind}; fell back to built-in theme`,
+      )
+    },
+  })
   setBadgeEnabled(settings.get().notifications.badge)
   // Shown while general.trayIcon is on, whatever Run in the background says. The updater is made later.
   let checkForUpdates = (): void => {}
@@ -548,8 +692,10 @@ async function start(): Promise<void> {
         }
       : {}),
   })
+  trayRef.current = tray
   tray.setAppearance(settings.get().appearance)
   tray.setVisible(settings.get().general.trayIcon)
+  syncThemeDesktopIcons()
 
   const mediaGrants = new MediaGrants()
   const browserOrigins = await BrowserOriginStore.load(userDataPath)
@@ -731,6 +877,20 @@ async function start(): Promise<void> {
     } catch {
       return false
     }
+  }
+  const readPowerState = (): PowerState => {
+    const onBattery = readOnBattery()
+    let thermalHigh = false
+    try {
+      const thermal = powerMonitor.getCurrentThermalState?.()
+      thermalHigh = thermal === 'serious' || thermal === 'critical'
+    } catch {
+      // Fall back to battery state when thermal monitoring is unavailable.
+    }
+    return { onBattery, lowPower: onBattery || thermalHigh }
+  }
+  const broadcastPowerState = (): void => {
+    broadcast('power:changed', readPowerState())
   }
   const initialRemote = settings.get().remote
   const idleSleepBlocker = new IdleSleepBlocker({
@@ -2111,6 +2271,14 @@ async function start(): Promise<void> {
   artifactsAccountChanged = () => artifacts.accountChanged()
   // The window's page only: the menu bar panel's shows no media.
   serveMedia(session.defaultSession, mediaGrants, (url) => rendererPage(url) === 'index', hostMedia)
+  serveThemeAssets(
+    session.defaultSession,
+    {
+      allowedThemeIds,
+      resolveAssetPath: (id, asset) => themes.resolvePackageAssetPath(id, asset),
+    },
+    (url) => rendererPage(url) === 'index',
+  )
   // A session of its own, so publishing follows the proxy setting rather than the artifacts'
   // window proxy, and keeps no cookies or storage of its own.
   const sharingSession = session.fromPartition('kettu-sharing')
@@ -2245,6 +2413,8 @@ async function start(): Promise<void> {
       ])
     },
     onExitCommitted: () => {
+      clearThemeStabilityTimer()
+      themeSafeGuard.markCleanExit()
       markCleanExit()
       tray.stop()
       island.quit()
@@ -2252,6 +2422,8 @@ async function start(): Promise<void> {
       browserViews.closeAll()
     },
     onCleanExit: () => {
+      clearThemeStabilityTimer()
+      themeSafeGuard.markCleanExit()
       windowsSessionEnd?.stop()
       markCleanExit()
     },
@@ -2465,6 +2637,7 @@ async function start(): Promise<void> {
     },
     shortcuts: () => settings.get().shortcuts.overrides,
     reportProblem: () => sendCommand({ kind: 'report-problem' }),
+    enterThemeSafeMode,
   }
   const applyDiagnostics = (until: number | null): void =>
     applyVerbose(
@@ -2598,6 +2771,7 @@ async function start(): Promise<void> {
       applyAlwaysOnTop(next.appearance.alwaysOnTop)
       syncAlwaysOnTopMenu(next.appearance.alwaysOnTop)
       themes.choose(next.appearance.colorTheme)
+      syncThemeDesktopIcons()
     }
     if (changed.has('notifications')) setBadgeEnabled(next.notifications.badge)
     if (changed.has('general')) {
@@ -2647,6 +2821,10 @@ async function start(): Promise<void> {
     accountFetch,
     agentFolders,
     themes,
+    allowedThemeIds,
+    enterThemeSafeMode,
+    exitThemeSafeMode,
+    powerState: readPowerState,
     avatars,
     agentHost,
     terminalHost,
@@ -2710,6 +2888,8 @@ async function start(): Promise<void> {
     if (systemShuttingDown) return
     systemShuttingDown = true
     // Remove the running marker first so even immediate OS termination leaves no stale marker.
+    clearThemeStabilityTimer()
+    themeSafeGuard.markCleanExit()
     markCleanExit()
     windowsSessionEnd?.markStopped()
     quitFlow.systemShutdown()
@@ -2869,15 +3049,21 @@ async function start(): Promise<void> {
   powerMonitor.on('suspend', () => agentHost.power('suspend'))
   powerMonitor.on('on-battery', () => {
     idleSleepBlocker.setOnBattery(true)
+    broadcastPowerState()
     // Elsewhere the host reads the battery itself.
     if (process.platform === 'win32') agentHost.battery(true)
   })
   powerMonitor.on('on-ac', () => {
     idleSleepBlocker.setOnBattery(false)
+    broadcastPowerState()
     if (process.platform === 'win32') agentHost.battery(false)
+  })
+  powerMonitor.on('thermal-state-change', () => {
+    broadcastPowerState()
   })
   const resumeConnections = (): void => {
     idleSleepBlocker.setOnBattery(readOnBattery())
+    broadcastPowerState()
     agentHost.power('resume')
     avatars.resetRetryState()
     accountAvatars.resetRetryState()
@@ -2952,7 +3138,7 @@ if (!app.requestSingleInstanceLock(lockData())) {
   // misleading startup headers or race on log file rotation and pruning with the primary process.
   openAppLog(devUserData ?? (userDataSwitch.trim() ? app.getPath('userData') : null), isDebugRun())
   // Before the app is ready, and only once.
-  protocol.registerSchemesAsPrivileged([artifactScheme, mediaScheme, genUiScheme])
+  protocol.registerSchemesAsPrivileged([artifactScheme, mediaScheme, genUiScheme, themeScheme])
   disableDnsPrefetching()
   startDebugMode(logsFolder())
   start().catch((error: unknown) => {

@@ -1,0 +1,135 @@
+{
+  "kettuTheme": 2,
+  "name": "Paper Serif",
+  "author": "Kettu",
+  "version": "1.0.0",
+  "license": "MIT",
+  "description": "Warm editorial paper palette with Source Serif prose and headings and subtle paper texture.",
+  "fonts": {
+    "ui": "inter",
+    "prose": "source-serif-4",
+    "code": "jetbrains-mono",
+    "heading": "source-serif-4"
+  },
+  "tokens": {
+    "radius": 6,
+    "line-height-prose": 1.75,
+    "message-user-radius": 8,
+    "message-user-border-width": 1,
+    "composer-radius": 10,
+    "code-block-radius": 6,
+    "button-radius": 6
+  },
+  "light": {
+    "code": "assets/code-paper-light.json",
+    "backgrounds": {
+      "thread": {
+        "src": "assets/paper-grain-light.svg",
+        "fit": "tile",
+        "position": "top left",
+        "opacity": 0.45,
+        "overlay": "#faf4e8",
+        "overlayOpacity": 0.84
+      },
+      "sidebar": {
+        "src": "assets/paper-grain-light.svg",
+        "fit": "tile",
+        "position": "top left",
+        "opacity": 0.35,
+        "overlay": "#f2eadb",
+        "overlayOpacity": 0.86
+      }
+    },
+    "colors": {
+      "bg-app": "#faf4e8",
+      "bg-sidebar": "#f2eadb",
+      "bg-surface": "#fffcf5",
+      "bg-subtle": "#f4ecdc",
+      "bg-hover": "#ebe0cc",
+      "bg-selected": "#e2d3b8",
+      "bg-code-inline": "#efe5d3",
+      "bg-code-block": "#f3ead9",
+      "text-primary": "#261c14",
+      "text-secondary": "#544132",
+      "text-tertiary": "#695342",
+      "text-placeholder": "#6e5847",
+      "text-disabled": "#735d4c",
+      "icon-default": "#594536",
+      "border-default": "#d8c8b0",
+      "border-subtle": "#e6dac6",
+      "border-strong": "#bfa989",
+      "primary-from": "#8c3b15",
+      "primary-to": "#733010",
+      "primary-foreground": "#fffaf2",
+      "focus": "#9a4218",
+      "attention": "#9a4218",
+      "link": "#8c3b15",
+      "link-hover": "#6b2b0d",
+      "danger": "#a62626",
+      "success": "#23693b",
+      "warning": "#8f4e00",
+      "info": "#1f5a8a",
+      "code-inline": "#783111",
+      "message-user-bg": "#efe4d0",
+      "message-user-fg": "#261c14",
+      "composer-bg": "#fffcf5",
+      "composer-border": "#d6c5ab"
+    }
+  },
+  "dark": {
+    "code": "assets/code-paper-dark.json",
+    "backgrounds": {
+      "thread": {
+        "src": "assets/paper-grain-dark.svg",
+        "fit": "tile",
+        "position": "top left",
+        "opacity": 0.4,
+        "overlay": "#1c1612",
+        "overlayOpacity": 0.86
+      },
+      "sidebar": {
+        "src": "assets/paper-grain-dark.svg",
+        "fit": "tile",
+        "position": "top left",
+        "opacity": 0.35,
+        "overlay": "#16110e",
+        "overlayOpacity": 0.88
+      }
+    },
+    "colors": {
+      "bg-app": "#1c1612",
+      "bg-sidebar": "#16110e",
+      "bg-surface": "#251d18",
+      "bg-subtle": "#201914",
+      "bg-hover": "#2f251e",
+      "bg-selected": "#3a2e25",
+      "bg-code-inline": "#2a211b",
+      "bg-code-block": "#15100c",
+      "text-primary": "#f5ead8",
+      "text-secondary": "#d4bfa4",
+      "text-tertiary": "#b8a085",
+      "text-placeholder": "#ae967b",
+      "text-disabled": "#9e876e",
+      "icon-default": "#cbb499",
+      "border-default": "#45372d",
+      "border-subtle": "#342921",
+      "border-strong": "#614e40",
+      "primary-from": "#e59a54",
+      "primary-to": "#cf823c",
+      "primary-foreground": "#1a120b",
+      "focus": "#eba35e",
+      "attention": "#eba35e",
+      "link": "#f0ad6b",
+      "link-hover": "#f8c996",
+      "danger": "#f58282",
+      "success": "#7ad698",
+      "warning": "#f2be63",
+      "info": "#88c2f0",
+      "code-inline": "#f5bf84",
+      "message-user-bg": "#2e241d",
+      "message-user-fg": "#f5ead8",
+      "composer-bg": "#251d18",
+      "composer-border": "#4a3b30"
+    }
+  }
+}

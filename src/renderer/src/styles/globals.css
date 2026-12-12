@@ -295,6 +295,13 @@
 
 /* Under system reduce-transparency, flatten translucent themed surfaces back to opaque colors. */
 @media (prefers-reduced-transparency: reduce) {
+  html[data-window-translucent] {
+    background-color: var(--bg-desk) !important;
+  }
+  html[data-window-translucent] [data-kettu-region='app'],
+  html[data-window-translucent] .ui-as {
+    background-color: var(--bg-desk) !important;
+  }
   [data-kettu-region='sidebar'],
   .ui-as-side {
     background-color: var(--bg-sidebar-opaque) !important;
@@ -306,6 +313,67 @@
   .ui-as-popover {
     background-color: var(--bg-surface-opaque) !important;
   }
+}
+
+/* Desktop translucent window material (macOS vibrancy, Windows Mica/Acrylic). */
+html[data-window-translucent] {
+  background-color: transparent;
+}
+html[data-window-translucent] [data-kettu-region='app'] {
+  background: color-mix(
+    in srgb,
+    var(--bg-desk) calc(var(--theme-window-opacity, 0.78) * 100%),
+    transparent
+  );
+}
+html[data-window-translucent] [data-kettu-region='sidebar'],
+html[data-window-translucent] .ui-as-side {
+  background: color-mix(
+    in srgb,
+    var(--bg-sidebar) calc(var(--theme-window-opacity, 0.78) * 100%),
+    transparent
+  );
+}
+
+/* Per-region theme backgrounds sit behind region contents without intercepting pointer input. */
+.kettu-theme-bg {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  overflow: hidden;
+  pointer-events: none;
+  border-radius: inherit;
+}
+.kettu-theme-bg__media,
+.kettu-theme-bg__overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.kettu-theme-bg__media {
+  display: block;
+}
+.kettu-theme-bg__media[data-blur='true'] {
+  inset: -12px;
+  width: calc(100% + 24px);
+  height: calc(100% + 24px);
+}
+:where(
+  [data-kettu-region='app'],
+  [data-kettu-region='sidebar'],
+  [data-kettu-region='thread'],
+  [data-kettu-region='composer']
+) {
+  position: relative;
+  isolation: isolate;
+}
+[data-kettu-region='composer'] > .kettu-theme-bg {
+  border-radius: var(--composer-radius);
+}
+[data-kettu-region='composer']:has(> .kettu-theme-bg) > .ui-ccc > .ui-ccc__body > .ui-ccc__write {
+  background: transparent;
 }
 
 @utility h-control {

@@ -69,6 +69,7 @@ import type {
   SharingStatus,
 } from '@shared/sharing'
 import {
+  THEME_ID,
   THEME_PACKAGE_MAX_BYTES,
   type CatalogInstallResult,
   type CatalogState,
@@ -245,6 +246,11 @@ export interface AdminThemes {
   fileOf(id: unknown): string
   catalog(refresh: unknown): Promise<CatalogState>
   installCatalog(id: unknown, select: ThemeSelect): Promise<CatalogInstallResult>
+  readPackageCss?(id: string): Promise<string | null>
+  readPackageAssetBytes?(
+    id: string,
+    assetPath: string,
+  ): Promise<{ bytes: Buffer; mimeType: string } | null>
 }
 
 export interface AdminUpdates {
@@ -1128,6 +1134,24 @@ export class HostAdmin {
         return this.answered(
           await this.deps.themes.installCatalog(fields(params).id, this.showOnDevice),
         )
+      case 'themes.css': {
+        const { id } = fields(params)
+        if (typeof id !== 'string' || !THEME_ID.test(id)) throw invalid('Not a theme id')
+        return (await this.deps.themes.readPackageCss?.(id)) ?? null
+      }
+      case 'themes.asset': {
+        const { id, asset } = fields(params)
+        if (typeof id !== 'string' || !THEME_ID.test(id)) throw invalid('Not a theme id')
+        if (typeof asset !== 'string' || asset.length === 0 || asset.length > 512) {
+          throw invalid('Not a theme asset path')
+        }
+        const loaded = (await this.deps.themes.readPackageAssetBytes?.(id, asset)) ?? null
+        if (!loaded) return null
+        return {
+          mimeType: loaded.mimeType,
+          dataBase64: loaded.bytes.toString('base64'),
+        }
+      }
       case 'artifacts.thumbnail': {
         if (!this.deps.thumbnail) {
           throw new AdminError('unavailable', t('hostAdmin.noPreviews'))

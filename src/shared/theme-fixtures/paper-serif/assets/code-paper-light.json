@@ -1,0 +1,34 @@
+{
+  "name": "Paper Serif Light",
+  "type": "light",
+  "colors": {
+    "editor.foreground": "#2b2017",
+    "editorLineNumber.foreground": "#73604e"
+  },
+  "tokenColors": [
+    {
+      "scope": ["comment", "punctuation.definition.comment"],
+      "settings": { "foreground": "#705d4b" }
+    },
+    {
+      "scope": ["keyword", "storage.type", "storage.modifier"],
+      "settings": { "foreground": "#8c3b15" }
+    },
+    {
+      "scope": ["string", "string.quoted"],
+      "settings": { "foreground": "#24663c" }
+    },
+    {
+      "scope": ["constant.numeric", "constant.language"],
+      "settings": { "foreground": "#7d3c85" }
+    },
+    {
+      "scope": ["entity.name.function", "support.function"],
+      "settings": { "foreground": "#1e5585" }
+    },
+    {
+      "scope": ["entity.name.type", "entity.name.class"],
+      "settings": { "foreground": "#7a4a0a" }
+    }
+  ]
+}

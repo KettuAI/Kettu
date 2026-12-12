@@ -10,12 +10,14 @@ import type {
   HostThemes,
 } from '@shared/remote/host-admin'
 import type { SettingsFile, SettingsPatch } from '@shared/settings'
+import { collectAllowedThemeIds, readThemeMix } from '@shared/theme-mix'
 import {
   BUILTIN_THEME_ID,
   parseThemeFile,
   THEME_MAX_BYTES,
   THEME_PACKAGE_MAX_BYTES,
   type ThemeLoadFailure,
+  type ThemeSafeModeState,
   type ThemesState,
 } from '@shared/themes'
 
@@ -47,9 +49,17 @@ export interface WebThemesDeps {
 }
 
 /** What this browser shows: the host's themes, with the one it chose and why that one fails. */
-export function themesState(host: HostThemes, chosen: string): ThemesState {
+export function themesState(
+  host: HostThemes,
+  chosen: string,
+  safeMode: ThemeSafeModeState | null = null,
+): ThemesState {
   const { installed, failedPlugins } = host
   const pluginFailures = failedPlugins && failedPlugins.length > 0 ? { failedPlugins } : {}
+  const safe = safeMode?.active ? { safeMode } : {}
+  if (safeMode?.active) {
+    return { installed, chosen, failed: null, ...pluginFailures, ...safe }
+  }
   if (chosen === BUILTIN_THEME_ID || installed.some(({ id }) => id === chosen)) {
     return { installed, chosen, failed: null, ...pluginFailures }
   }
@@ -57,6 +67,27 @@ export function themesState(host: HostThemes, chosen: string): ThemesState {
     code: 'missing',
   }
   return { installed, chosen, failed: { id: chosen, failure }, ...pluginFailures }
+}
+
+function base64ToBytes(base64: string): Uint8Array {
+  const binary = atob(base64)
+  const out = new Uint8Array(binary.length)
+  for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i)
+  return out
+}
+
+function hasSafeThemeQueryParam(): boolean {
+  if (typeof window === 'undefined') return false
+  try {
+    const params = new URLSearchParams(window.location.search)
+    for (const key of ['safe-theme', 'safe-mode']) {
+      const value = params.get(key)
+      if (value !== null && value !== '0' && value.toLowerCase() !== 'false') return true
+    }
+  } catch {
+    return false
+  }
+  return false
 }
 
 function bytesToBase64(bytes: Uint8Array): string {
@@ -82,10 +113,20 @@ export function webThemes(deps: WebThemesDeps): KettuApi['themes'] {
   let host = kept(deps.storage)
   // Whether the host's list was read since the page loaded, or only kept from last time.
   let fresh = false
+  let safeMode: ThemeSafeModeState | null = hasSafeThemeQueryParam()
+    ? { active: true, reason: 'flag' }
+    : null
   const listeners = new Set<(state: ThemesState) => void>()
   const chosen = (): string => deps.settings.current().appearance.colorTheme
   let shown = chosen()
-  const state = (): ThemesState => themesState(host, chosen())
+  const state = (): ThemesState => themesState(host, chosen(), safeMode)
+  const allowedIds = (): ReadonlySet<string> =>
+    collectAllowedThemeIds(
+      chosen(),
+      readThemeMix(deps.settings.current().appearance),
+      host.installed.map(({ id }) => id),
+      safeMode?.active === true,
+    )
   const publish = (): void => {
     const next = state()
     for (const listener of listeners) listener(next)
@@ -175,6 +216,36 @@ export function webThemes(deps: WebThemesDeps): KettuApi['themes'] {
     reveal: async (id) => deps.copyPath(await deps.admin('themes.path', { id })),
     catalog: (refresh) => deps.admin('themes.catalog', { refresh }),
     installCatalog: async (id) => installed(await deps.admin('themes.installCatalog', { id })),
+    readCss: async (id) => {
+      if (!allowedIds().has(id)) return null
+      return deps.admin('themes.css', { id })
+    },
+    readCodeTheme: async (id, asset) => {
+      if (!allowedIds().has(id)) return null
+      if (!asset.startsWith('assets/') || !asset.toLowerCase().endsWith('.json')) return null
+      const loaded = await deps.admin('themes.asset', { id, asset })
+      if (!loaded) return null
+      try {
+        return UTF8.decode(base64ToBytes(loaded.dataBase64))
+      } catch {
+        return null
+      }
+    },
+    readAsset: async (id, asset) => {
+      if (!allowedIds().has(id)) return null
+      return deps.admin('themes.asset', { id, asset })
+    },
+    enterSafeMode: async () => {
+      safeMode = { active: true, reason: 'shortcut' }
+      publish()
+      return state()
+    },
+    exitSafeMode: async (keepBuiltin) => {
+      safeMode = null
+      if (keepBuiltin) await choose(BUILTIN_THEME_ID)
+      publish()
+      return state()
+    },
     onChanged: (listener) => {
       listeners.add(listener)
       return () => listeners.delete(listener)
