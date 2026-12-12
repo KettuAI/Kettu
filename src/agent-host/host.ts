@@ -2830,6 +2830,7 @@ export class AgentHost {
       },
       portOpen: (portId) => this.hub.has(portId),
       portDevice: (portId) => this.hub.deviceOf(portId),
+      hasLocalPort: () => this.hub.hasLocalWindowPort(),
       threads: this.threads,
       agentFile: (sessionId, file) =>
         this.agentFiles.read(sessionId, file).then(

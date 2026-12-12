@@ -1,8 +1,12 @@
+/** Default grace window after window blur before clearing front visibility (avoids dual-monitor glancing). */
+export const WINDOW_BLUR_GRACE_MS = 10_000
+
 /** 参与主窗口可见性追踪的最小窗口抽象，便于与 Electron BrowserWindow 解耦单测。 */
 export interface TrackedWindow {
   isDestroyed(): boolean
   isVisible(): boolean
   isMinimized(): boolean
+  isFocused?(): boolean
 }
 
 /** 主窗口可见性指令类型，与 `@shared/ipc` 中 `AppCommand` 对齐。 */
@@ -19,6 +23,8 @@ export interface WindowVisibilityDeps<W extends TrackedWindow> {
   sendCommand(window: W, command: WindowVisibilityCommand): void
   /** 当窗口或应用级可见性发生变化时通知外部（例如同步流式节拍与设备可见态）。 */
   onVisibilityChanged?: () => void
+  /** Delay in milliseconds after blur before treating the window as away from front. */
+  blurGraceMs?: number
 }
 
 /** 仅用于挂载应用级可见性事件的最小 Electron app 抽象。 */
@@ -48,6 +54,10 @@ export class WindowVisibilityTracker<W extends TrackedWindow> {
   private readonly lastSentHidden = new WeakMap<W, boolean>()
   /** 标记尚未完成首次展示的启动中窗口，避免 ready-to-show 前 did-finish-load 产生启动抖动。 */
   private readonly awaitingFirstShow = new WeakSet<W>()
+  /** Windows that remained blurred past the grace window and should not suppress unread. */
+  private readonly blurredAway = new WeakSet<W>()
+  /** Pending blur grace timers keyed by window so focus or close cancels them promptly. */
+  private readonly blurTimers = new Map<W, ReturnType<typeof setTimeout>>()
   /** macOS 应用级隐藏状态缓存：由显式隐藏/恢复通知驱动，并结合系统 isAppHidden() 实时校准。 */
   private appHidden = false
 
@@ -64,7 +74,11 @@ export class WindowVisibilityTracker<W extends TrackedWindow> {
     if (options?.forceHidden) return true
     const appHidden = options?.appHidden ?? this.isAppHidden()
     return (
-      appHidden || this.deps.isHiddenOnClose(window) || !window.isVisible() || window.isMinimized()
+      appHidden ||
+      this.deps.isHiddenOnClose(window) ||
+      !window.isVisible() ||
+      window.isMinimized() ||
+      this.blurredAway.has(window)
     )
   }
 
@@ -84,11 +98,15 @@ export class WindowVisibilityTracker<W extends TrackedWindow> {
     if (window.isDestroyed() || this.awaitingFirstShow.has(window)) return
     this.lastSentHidden.set(window, false)
     this.syncWindow(window)
+    if (!this.isWindowHidden(window) && window.isFocused?.() === false) {
+      this.scheduleBlurGrace(window)
+    }
   }
 
   /** 主窗口触发 hide 事件。 */
   onWindowHide(window: W): void {
     this.awaitingFirstShow.delete(window)
+    this.clearBlurState(window)
     this.syncWindow(window, { forceHidden: true })
     this.deps.onVisibilityChanged?.()
   }
@@ -96,6 +114,7 @@ export class WindowVisibilityTracker<W extends TrackedWindow> {
   /** 主窗口触发 minimize 事件。 */
   onWindowMinimize(window: W): void {
     this.awaitingFirstShow.delete(window)
+    this.clearBlurState(window)
     this.syncWindow(window, { forceHidden: true })
     this.deps.onVisibilityChanged?.()
   }
@@ -103,6 +122,7 @@ export class WindowVisibilityTracker<W extends TrackedWindow> {
   /** 主窗口进入关闭隐藏（hideOnClose），全屏退出过渡期间即可立即同步隐藏态。 */
   onWindowHideOnClose(window: W): void {
     this.awaitingFirstShow.delete(window)
+    this.clearBlurState(window)
     this.syncWindow(window, { forceHidden: true })
     this.deps.onVisibilityChanged?.()
   }
@@ -110,6 +130,7 @@ export class WindowVisibilityTracker<W extends TrackedWindow> {
   /** 主窗口触发 show 事件。 */
   onWindowShow(window: W): void {
     this.awaitingFirstShow.delete(window)
+    this.clearBlurState(window)
     if (this.reconcileAppUnhiddenOnWindowWake()) this.syncAllWindows(false)
     else this.syncWindow(window)
     this.deps.onVisibilityChanged?.()
@@ -118,25 +139,44 @@ export class WindowVisibilityTracker<W extends TrackedWindow> {
   /** 主窗口触发 restore 事件。 */
   onWindowRestore(window: W): void {
     this.awaitingFirstShow.delete(window)
+    this.clearBlurState(window)
     if (this.reconcileAppUnhiddenOnWindowWake()) this.syncAllWindows(false)
     else this.syncWindow(window)
     this.deps.onVisibilityChanged?.()
   }
 
-  /** 主窗口获得焦点：兜底恢复因平台事件遗漏而残留的隐藏态。 */
+  /**
+   * Starts the blur grace timer when a visible window loses focus (e.g. Cmd+Tab to another app).
+   * If focus does not return before the grace period expires, marks the window hidden so turns
+   * finishing while away are flagged unread.
+   */
+  onWindowBlur(window: W): void {
+    if (window.isDestroyed() || this.awaitingFirstShow.has(window)) return
+    if (this.isWindowHidden(window)) {
+      this.clearBlurTimer(window)
+      return
+    }
+    this.scheduleBlurGrace(window)
+  }
+
+  /** 主窗口获得焦点：兜底恢复因平台事件遗漏或失焦超时而进入的隐藏态。 */
   onWindowFocus(window: W): void {
     this.awaitingFirstShow.delete(window)
+    const wasBlurredAway = this.blurredAway.has(window)
+    this.clearBlurState(window)
     if (this.reconcileAppUnhiddenOnWindowWake()) {
       this.syncAllWindows(false)
       this.deps.onVisibilityChanged?.()
     } else {
       this.syncWindow(window)
+      if (wasBlurredAway) this.deps.onVisibilityChanged?.()
     }
   }
 
   /** 主窗口关闭销毁后清理追踪状态并刷新全局聚合结果。 */
   onWindowClosed(window: W): void {
     this.awaitingFirstShow.delete(window)
+    this.clearBlurState(window)
     this.lastSentHidden.delete(window)
     this.deps.onVisibilityChanged?.()
   }
@@ -144,6 +184,7 @@ export class WindowVisibilityTracker<W extends TrackedWindow> {
   /** macOS 应用级隐藏（⌘+H / app.hide() / Hide Others）。 */
   onAppHide(): void {
     this.appHidden = true
+    this.clearAllBlurTimers()
     this.syncAllWindows(true)
     this.deps.onVisibilityChanged?.()
   }
@@ -151,13 +192,19 @@ export class WindowVisibilityTracker<W extends TrackedWindow> {
   /** macOS 应用级恢复显示（Show All / 切回应用 / app.show()）。 */
   onAppShow(): void {
     this.appHidden = false
+    for (const window of this.deps.getWindows()) {
+      if (window.isFocused?.() === true) this.clearBlurState(window)
+    }
     this.syncAllWindows(false)
     this.deps.onVisibilityChanged?.()
   }
 
   /** macOS 应用失焦（did-resign-active）：仅系统确认应用已隐藏时置位，普通切窗不误判。 */
   onAppResignActive(): void {
-    if (this.deps.isAppHidden()) this.appHidden = true
+    if (this.deps.isAppHidden()) {
+      this.appHidden = true
+      this.clearAllBlurTimers()
+    }
     this.syncAllWindows()
     this.deps.onVisibilityChanged?.()
   }
@@ -165,6 +212,9 @@ export class WindowVisibilityTracker<W extends TrackedWindow> {
   /** macOS 应用激活（did-become-active）：以系统实时隐藏态校准并恢复可见主窗口。 */
   onAppBecomeActive(): void {
     this.appHidden = this.deps.isAppHidden()
+    for (const window of this.deps.getWindows()) {
+      if (window.isFocused?.() === true) this.clearBlurState(window)
+    }
     this.syncAllWindows()
     this.deps.onVisibilityChanged?.()
   }
@@ -187,9 +237,55 @@ export class WindowVisibilityTracker<W extends TrackedWindow> {
     this.deps.sendCommand(window, nextHidden ? 'window-hidden' : 'window-shown')
   }
 
-  /** 重置应用级隐藏态缓存（供注销监听或测试清理使用）。 */
+  /** 重置应用级隐藏态缓存并清理待执行的失焦宽限定时器（供注销监听或测试清理使用）。 */
   resetAppHidden(): void {
     this.appHidden = false
+    this.clearAllBlurTimers()
+  }
+
+  /** Clears all pending blur grace timers. */
+  dispose(): void {
+    this.clearAllBlurTimers()
+  }
+
+  private scheduleBlurGrace(window: W): void {
+    if (this.blurTimers.has(window) || this.blurredAway.has(window)) return
+    const graceMs = this.deps.blurGraceMs ?? WINDOW_BLUR_GRACE_MS
+    if (graceMs <= 0) {
+      this.markBlurredAway(window)
+      return
+    }
+    const timer = setTimeout(() => {
+      this.blurTimers.delete(window)
+      if (window.isDestroyed() || window.isFocused?.() === true) return
+      this.markBlurredAway(window)
+    }, graceMs)
+    timer.unref?.()
+    this.blurTimers.set(window, timer)
+  }
+
+  private markBlurredAway(window: W): void {
+    if (window.isDestroyed()) return
+    this.blurredAway.add(window)
+    this.syncWindow(window)
+    this.deps.onVisibilityChanged?.()
+  }
+
+  private clearBlurTimer(window: W): void {
+    const timer = this.blurTimers.get(window)
+    if (timer === undefined) return
+    clearTimeout(timer)
+    this.blurTimers.delete(window)
+  }
+
+  private clearBlurState(window: W): void {
+    this.clearBlurTimer(window)
+    this.blurredAway.delete(window)
+  }
+
+  private clearAllBlurTimers(): void {
+    for (const timer of this.blurTimers.values()) clearTimeout(timer)
+    this.blurTimers.clear()
   }
 
   /** 窗口主动唤醒时若系统已不再处于应用隐藏态，自愈清除残留的 appHidden 缓存。 */

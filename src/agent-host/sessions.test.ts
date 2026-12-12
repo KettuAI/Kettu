@@ -48,6 +48,9 @@ import { SessionTools } from './session-tools'
 import { SYNTHETIC_MODE_ID } from './session-updates'
 import {
   carriedBoundaryIndex,
+  CONTINUE_COLD_CACHE_IDLE_MS,
+  CONTINUE_COLD_CACHE_MIN_CONTEXT_TOKENS,
+  CONTINUE_STAGGER_MS,
   entryHolds,
   fallbackTitle,
   forkSlice,
@@ -132,6 +135,8 @@ function manager(
     folderDeclared?: SessionManagerDeps['folderDeclared']
     trustGeminiFolder?: SessionManagerDeps['trustGeminiFolder']
     onProjectConfigConsentsChanged?: SessionManagerDeps['onProjectConfigConsentsChanged']
+    portDevice?: SessionManagerDeps['portDevice']
+    hasLocalPort?: SessionManagerDeps['hasLocalPort']
     diagnostics?: Diagnostics
     events?: Partial<SessionEvents>
     scratch?: ScratchFolders
@@ -169,6 +174,8 @@ function manager(
     file: sessionsFile(dir, log),
     returned: returnedFile(dir, log),
     portOpen: () => false,
+    ...(extra.portDevice ? { portDevice: extra.portDevice } : {}),
+    ...(extra.hasLocalPort ? { hasLocalPort: extra.hasLocalPort } : {}),
     threads: (extra.threads ?? null) as ThreadStore | null,
     reportsDir: path.join(dir, 'reports'),
     diagnostics: extra.diagnostics ?? new Diagnostics(),
@@ -28648,5 +28655,567 @@ describe('show() unread reconciliation (#5238)', () => {
     sessions.show([s1.id, s2.id], 'port-1')
     expect(sessions.summary(s1.id).attention).toBe('none')
     expect(sessions.summary(s2.id).attention).toBe('none')
+  })
+})
+
+describe('multi-device inFront() unread protection (#5160)', () => {
+  it('marks unread when local desktop blurs even if a stale remote mobile port still holds shown, and preserves unread when mobile leaves or disconnects', async () => {
+    const repo = path.join(dir, 'repo-5160-multi-device')
+    await mkdir(repo, { recursive: true })
+
+    let acpCounter = 0
+    const finishTurn = new Map<string, () => void>()
+    const connection = {
+      isClosed: false,
+      register: () => {},
+      unregister: () => {},
+      reopen: () => {},
+      newSession: async () => ({ sessionId: `acp-5160-${++acpCounter}`, config: [] }),
+      resumeSession: async () => ({ config: [] }),
+      prompt: async (acpSessionId: string) =>
+        await new Promise<{ stopReason: StopReason; tokens: null }>((resolve) => {
+          finishTurn.set(acpSessionId, () => resolve({ stopReason: 'end_turn', tokens: null }))
+        }),
+      cancel: async () => {},
+      close: () => {},
+    }
+    const runtime = {
+      init: {
+        capabilities: {
+          resumeSession: true,
+          loadSession: false,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+      connection,
+    }
+
+    const devices = new Map<string, { id: string; name: string }>([
+      ['phone-port', { id: 'phone-1', name: 'iPhone' }],
+      ['mac-remote-port', { id: 'mac-1', name: 'MacBook' }],
+    ])
+    let localConnected = true
+
+    const { sessions } = manager(
+      {},
+      {
+        portDevice: (portId) => (devices.get(portId) as never) ?? null,
+        hasLocalPort: () => localConnected,
+        agents: {
+          name: () => 'Claude Code',
+          has: () => true,
+          isDisabled: () => false,
+          status: () => ({ state: 'ready', capabilities: runtime.init.capabilities, limits: [] }),
+          runtime: () => runtime,
+          ensureReady: async () => runtime,
+          runningConfig: () => ({ folder: null, chosen: null }),
+          environmentConfig: () => null,
+          signedIn: () => {},
+          sessionsChanged: () => {},
+          restoreConfig: (_agentId: string, config: unknown) => config,
+        },
+      },
+    )
+    await sessions.load()
+
+    // Scenario A: Local desktop sends turn, then blurs (clears its shown), while mobile still holds shown.
+    const sLocal = await sessions.create(
+      {
+        agentId: 'claude-code',
+        projectPath: repo,
+        prompt: [{ type: 'text', text: 'Run local desktop turn' }],
+      },
+      'local-win-1',
+    )
+    sessions.show([sLocal.id], 'local-win-1')
+    sessions.show([sLocal.id], 'phone-port')
+
+    // Local desktop blurs past grace -> clears its front session; mobile still holds stale shown.
+    sessions.show([], 'local-win-1')
+    expect(sessions.showing(sLocal.id)).toEqual(['phone-port'])
+
+    const localAcpId = sessions.summary(sLocal.id).acpSessionId!
+    await vi.waitFor(() => expect(finishTurn.has(localAcpId)).toBe(true))
+    finishTurn.get(localAcpId)?.()
+    finishTurn.delete(localAcpId)
+    await vi.waitFor(() => expect(sessions.summary(sLocal.id).status).toBe('ready'))
+    expect(sessions.summary(sLocal.id).attention).toBe('unread')
+
+    // Stale mobile port clearing its shown or disconnecting must NOT wipe out desktop's unread.
+    sessions.show([], 'phone-port')
+    expect(sessions.summary(sLocal.id).attention).toBe('unread')
+
+    // Local desktop regains focus and re-reports shown -> clears unread immediately.
+    sessions.show([sLocal.id], 'local-win-1')
+    expect(sessions.summary(sLocal.id).attention).toBe('none')
+
+    // Also verify portClosed() on a stale remote port preserves unread.
+    sessions.show([sLocal.id], 'phone-port')
+    sessions.show([], 'local-win-1')
+    await sessions.prompt(sLocal.id, [{ type: 'text', text: 'Second desktop turn' }], 'local-win-1')
+    await vi.waitFor(() => expect(finishTurn.has(localAcpId)).toBe(true))
+    finishTurn.get(localAcpId)?.()
+    finishTurn.delete(localAcpId)
+    await vi.waitFor(() => expect(sessions.summary(sLocal.id).status).toBe('ready'))
+    expect(sessions.summary(sLocal.id).attention).toBe('unread')
+    sessions.portClosed('phone-port')
+    expect(sessions.showing(sLocal.id)).toEqual([])
+    expect(sessions.summary(sLocal.id).attention).toBe('unread')
+
+    // Scenario B: Headless daemon (no local port) — Mac desktop sends turn and blurs while mobile holds stale shown.
+    localConnected = false
+    const sDaemon = await sessions.create(
+      {
+        agentId: 'claude-code',
+        projectPath: repo,
+        prompt: [{ type: 'text', text: 'Run remote daemon turn' }],
+      },
+      'mac-remote-port',
+    )
+    sessions.show([sDaemon.id], 'mac-remote-port')
+    sessions.show([sDaemon.id], 'phone-port')
+    sessions.show([], 'mac-remote-port')
+
+    const daemonAcpId = sessions.summary(sDaemon.id).acpSessionId!
+    await vi.waitFor(() => expect(finishTurn.has(daemonAcpId)).toBe(true))
+    finishTurn.get(daemonAcpId)?.()
+    finishTurn.delete(daemonAcpId)
+    await vi.waitFor(() => expect(sessions.summary(sDaemon.id).status).toBe('ready'))
+    expect(sessions.summary(sDaemon.id).attention).toBe('unread')
+
+    // Scenario C: Mobile itself sends a turn while actively showing it -> NOT falsely marked unread.
+    sessions.show([sDaemon.id], 'phone-port')
+    expect(sessions.summary(sDaemon.id).attention).toBe('none')
+    await sessions.prompt(sDaemon.id, [{ type: 'text', text: 'Mobile active turn' }], 'phone-port')
+    await vi.waitFor(() => expect(finishTurn.has(daemonAcpId)).toBe(true))
+    finishTurn.get(daemonAcpId)?.()
+    finishTurn.delete(daemonAcpId)
+    await vi.waitFor(() => expect(sessions.summary(sDaemon.id).status).toBe('ready'))
+    expect(sessions.summary(sDaemon.id).attention).toBe('none')
+  })
+})
+
+describe('continueAfterLimit cold-cache protection and staggered wake-up (#3598)', () => {
+  const LIMIT_ERR = "You've hit your limit · resets 5pm"
+
+  function createContinueHarness(initialNow: number) {
+    let clock = initialNow
+    let acpCounter = 0
+    const targets = new Map<string, SessionTarget>()
+    const storedThreads = new Map<string, StoredThread>()
+    const promptCalls: Array<{ acpId: string; agentId: AgentId; at: number; text: string }> = []
+    const limitsByAgent = new Map<AgentId, PlanLimit[]>()
+    const shouldFailLimit = new Map<string, boolean>()
+    const deferredLimit = new Map<string, () => void>()
+
+    const capabilities = {
+      resumeSession: true,
+      loadSession: false,
+      prompt: { image: false, audio: false, embeddedContext: false },
+    }
+
+    const makeRuntime = (agentId: AgentId) => ({
+      init: { capabilities },
+      connection: {
+        isClosed: false,
+        register: (acpId: string, target: SessionTarget) => targets.set(acpId, target),
+        unregister: (acpId: string) => targets.delete(acpId),
+        reopen: () => {},
+        newSession: async () => ({ sessionId: `acp-3598-${agentId}-${++acpCounter}`, config: [] }),
+        resumeSession: async () => ({ config: [] }),
+        prompt: async (acpId: string, content: Array<{ type: string; text?: string }>) => {
+          const text = content.map((b) => (b.type === 'text' ? (b.text ?? '') : '')).join('')
+          promptCalls.push({ acpId, agentId, at: clock, text })
+          if (deferredLimit.has(acpId)) {
+            await new Promise<void>((resolve) => {
+              deferredLimit.set(acpId, resolve)
+            })
+            deferredLimit.delete(acpId)
+            throw new AgentRequestError('agent_error', LIMIT_ERR)
+          }
+          if (shouldFailLimit.get(acpId)) {
+            shouldFailLimit.set(acpId, false)
+            throw new AgentRequestError('agent_error', LIMIT_ERR)
+          }
+          return { stopReason: 'end_turn' as StopReason, tokens: null }
+        },
+        cancel: async () => {},
+        close: () => {},
+      },
+    })
+
+    const runtimes = new Map<AgentId, ReturnType<typeof makeRuntime>>([
+      ['claude-code', makeRuntime('claude-code')],
+      ['codex', makeRuntime('codex')],
+    ])
+
+    const threads: Partial<ThreadStore> = {
+      load: async (sessionId: string) => storedThreads.get(sessionId) ?? null,
+      page: async (sessionId: string) => {
+        const stored = storedThreads.get(sessionId)
+        if (!stored) return null
+        return {
+          head: stored.head,
+          session: stored.session,
+          entries: stored.entries.map((item) => item.entry),
+          from: stored.entries[0]?.pos ?? 0,
+          older: null,
+          plan: null,
+        }
+      },
+      write: async (sessionId: string, write: ThreadWrite) => {
+        const prev = storedThreads.get(sessionId)
+        const byPos = new Map<number, ThreadEntry>(
+          (prev?.entries ?? []).map((item) => [item.pos, item.entry]),
+        )
+        if (write.replace) byPos.clear()
+        if (write.cut !== undefined) {
+          for (const pos of [...byPos.keys()]) {
+            if (pos >= write.cut) byPos.delete(pos)
+          }
+        }
+        for (const item of write.entries) byPos.set(item.pos, item.entry)
+        const entries = [...byPos.entries()]
+          .sort((a, b) => a[0] - b[0])
+          .map(([pos, entry]) => ({ pos, entry }))
+        storedThreads.set(sessionId, {
+          head: write.head,
+          session: write.session ?? prev?.session ?? EMPTY_SESSION,
+          entries,
+          setAside: write.setAside ?? prev?.setAside ?? [],
+        })
+      },
+      remove: async (sessionIds: readonly string[]) => {
+        for (const sessionId of sessionIds) storedThreads.delete(sessionId)
+      },
+      putOrigin: async () => {},
+    }
+
+    const { sessions } = manager(
+      {},
+      {
+        now: () => clock,
+        threads,
+        settings: { continueAfterLimit: true },
+        agents: {
+          name: (id: AgentId) => (id === 'codex' ? 'Codex' : 'Claude Code'),
+          has: () => true,
+          isDisabled: () => false,
+          status: (id: AgentId) => ({
+            id,
+            name: id === 'codex' ? 'Codex' : 'Claude Code',
+            state: 'ready' as const,
+            capabilities,
+            account: { kind: 'account' as const, label: 'Pro', email: 'me@example.com' },
+            limits: limitsByAgent.get(id) ?? [],
+          }),
+          runtime: (id: AgentId) => runtimes.get(id) ?? runtimes.get('claude-code')!,
+          ensureReady: async (id: AgentId) => runtimes.get(id) ?? runtimes.get('claude-code')!,
+          refreshLimits: async () => {},
+          runningConfig: () => ({ folder: null, chosen: null }),
+          environmentConfig: () => null,
+          signedIn: () => {},
+          sessionsChanged: () => {},
+          restoreConfig: (_agentId: string, config: unknown) => config,
+        },
+      },
+    )
+
+    return {
+      sessions,
+      targets,
+      promptCalls,
+      shouldFailLimit,
+      deferredLimit,
+      setClock: (next: number) => {
+        clock = next
+      },
+      advanceClock: (ms: number) => {
+        clock += ms
+      },
+      setLimits: (agentId: AgentId, limits: PlanLimit[]) => {
+        limitsByAgent.set(agentId, limits)
+      },
+    }
+  }
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('pauses auto-resume with a warning notice, keeps queued messages paused, and marks unread when cache expired on heavy context', async () => {
+    vi.useFakeTimers()
+    const repo = path.join(dir, 'repo-3598-cold-pause')
+    await mkdir(repo, { recursive: true })
+
+    const baseNow = 1_800_000_000_000
+    const resetsAt = baseNow + CONTINUE_COLD_CACHE_IDLE_MS + 60_000
+    const h = createContinueHarness(baseNow)
+    h.setLimits('claude-code', [
+      {
+        window: 'five_hour',
+        label: '5-hour',
+        usedPercent: 100,
+        resetsAt,
+        state: 'reached',
+        observedAt: baseNow,
+      },
+    ])
+    await h.sessions.load()
+
+    // Create a session and seed heavy context usage (>= 150k tokens) before hitting the limit.
+    const created = await h.sessions.create({ agentId: 'claude-code', projectPath: repo })
+    const sid = created.id
+    const acpId = created.acpSessionId!
+    h.targets.get(acpId)!.apply({
+      patches: [
+        {
+          op: 'session.update',
+          changes: {
+            usage: {
+              used: CONTINUE_COLD_CACHE_MIN_CONTEXT_TOKENS + 30_000,
+              size: 200_000,
+              cost: null,
+              tokens: null,
+              cache: { lastRequestAt: baseNow, ttl: 5 * 60_000 },
+            },
+          },
+        },
+      ],
+      effects: [],
+    })
+
+    // First turn starts running, user queues a follow-up mid-turn, then the turn hits the plan limit.
+    h.deferredLimit.set(acpId, () => {})
+    await h.sessions.prompt(sid, [{ type: 'text', text: 'Work on big task' }])
+    await vi.advanceTimersByTimeAsync(0)
+    expect(h.promptCalls).toHaveLength(1)
+    await h.sessions.queue(sid, [{ type: 'text', text: 'Follow-up after reset' }])
+    expect((await h.sessions.open(sid)).session.queue).toHaveLength(1)
+
+    // Complete the first turn with a plan-limit failure.
+    h.deferredLimit.get(acpId)?.()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(h.sessions.summary(sid).lastTurn?.reason).toBe('limit')
+    expect(h.sessions.summary(sid).lastTurn?.continuesAt).toBe(resetsAt)
+    expect((await h.sessions.open(sid)).session.queue).toHaveLength(1)
+
+    // Mark viewed before the reset so we can verify the cold-cache pause flags unread.
+    h.sessions.show([sid], 'win-1')
+    h.sessions.show([], 'win-1')
+    expect(h.sessions.summary(sid).attention).toBe('none')
+
+    // Quota resets after > 10 minutes idle (prompt cache expired).
+    const wakeDelay = resetsAt - baseNow + 30_000
+    h.setLimits('claude-code', [
+      {
+        window: 'five_hour',
+        label: '5-hour',
+        usedPercent: 0,
+        resetsAt: resetsAt + 5 * 3_600_000,
+        state: 'ok',
+        observedAt: baseNow + wakeDelay,
+      },
+    ])
+    h.advanceClock(wakeDelay)
+    await vi.advanceTimersByTimeAsync(wakeDelay)
+
+    // Auto-resume was paused: NO new prompt was sent, continuesAt cleared, queue preserved paused, unread marked, warning notice added.
+    expect(h.promptCalls).toHaveLength(1)
+    expect(h.sessions.summary(sid).lastTurn?.continuesAt).toBeNull()
+    expect(h.sessions.summary(sid).attention).toBe('unread')
+    const reopened = await h.sessions.open(sid)
+    expect(reopened.session.queue).toHaveLength(1)
+    expect(reopened.session.queuePaused).toBe(true)
+    const coldNotice = reopened.entries.find(
+      (entry) => entry.kind === 'notice' && entry.severity === 'warning',
+    )
+    expect(coldNotice).toBeDefined()
+    expect(coldNotice?.kind === 'notice' ? coldNotice.description : '').toContain('180k')
+  })
+
+  it('continues automatically when context is light (< 150k) or cache is still fresh', async () => {
+    vi.useFakeTimers()
+    const repo = path.join(dir, 'repo-3598-allow-continue')
+    await mkdir(repo, { recursive: true })
+
+    const baseNow = 1_800_100_000_000
+    const h = createContinueHarness(baseNow)
+    await h.sessions.load()
+
+    // Case 1: Light context (< 150k) after long idle (> 10m) -> continues automatically.
+    const lightResetsAt = baseNow + CONTINUE_COLD_CACHE_IDLE_MS + 60_000
+    h.setLimits('claude-code', [
+      {
+        window: 'five_hour',
+        label: '5-hour',
+        usedPercent: 100,
+        resetsAt: lightResetsAt,
+        state: 'reached',
+        observedAt: baseNow,
+      },
+    ])
+    const sLight = await h.sessions.create({ agentId: 'claude-code', projectPath: repo })
+    h.targets.get(sLight.acpSessionId!)!.apply({
+      patches: [
+        {
+          op: 'session.update',
+          changes: {
+            usage: {
+              used: CONTINUE_COLD_CACHE_MIN_CONTEXT_TOKENS - 10_000,
+              size: 200_000,
+              cost: null,
+              tokens: null,
+            },
+          },
+        },
+      ],
+      effects: [],
+    })
+    h.shouldFailLimit.set(sLight.acpSessionId!, true)
+    await h.sessions.prompt(sLight.id, [{ type: 'text', text: 'Light context task' }])
+    await vi.advanceTimersByTimeAsync(0)
+    expect(h.promptCalls).toHaveLength(1)
+
+    const lightDelay = lightResetsAt - baseNow + 30_000
+    h.setLimits('claude-code', [
+      {
+        window: 'five_hour',
+        label: '5-hour',
+        usedPercent: 0,
+        resetsAt: lightResetsAt + 5 * 3_600_000,
+        state: 'ok',
+        observedAt: baseNow + lightDelay,
+      },
+    ])
+    h.advanceClock(lightDelay)
+    await vi.advanceTimersByTimeAsync(lightDelay)
+    expect(h.promptCalls).toHaveLength(2)
+
+    // Case 2: Heavy context (>= 150k) but short idle (< 10m) -> cache still fresh, continues automatically.
+    const freshNow = baseNow + lightDelay + 1_000
+    h.setClock(freshNow)
+    const freshResetsAt = freshNow + 60_000
+    h.setLimits('claude-code', [
+      {
+        window: 'five_hour',
+        label: '5-hour',
+        usedPercent: 100,
+        resetsAt: freshResetsAt,
+        state: 'reached',
+        observedAt: freshNow,
+      },
+    ])
+    const sFresh = await h.sessions.create({ agentId: 'claude-code', projectPath: repo })
+    h.targets.get(sFresh.acpSessionId!)!.apply({
+      patches: [
+        {
+          op: 'session.update',
+          changes: {
+            usage: {
+              used: CONTINUE_COLD_CACHE_MIN_CONTEXT_TOKENS + 25_000,
+              size: 200_000,
+              cost: null,
+              tokens: null,
+            },
+          },
+        },
+      ],
+      effects: [],
+    })
+    h.shouldFailLimit.set(sFresh.acpSessionId!, true)
+    await h.sessions.prompt(sFresh.id, [{ type: 'text', text: 'Fresh heavy task' }])
+    await vi.advanceTimersByTimeAsync(0)
+    expect(h.promptCalls).toHaveLength(3)
+
+    const freshDelay = freshResetsAt - freshNow + 30_000
+    h.setLimits('claude-code', [
+      {
+        window: 'five_hour',
+        label: '5-hour',
+        usedPercent: 0,
+        resetsAt: freshResetsAt + 5 * 3_600_000,
+        state: 'ok',
+        observedAt: freshNow + freshDelay,
+      },
+    ])
+    h.advanceClock(freshDelay)
+    await vi.advanceTimersByTimeAsync(freshDelay)
+    expect(h.promptCalls).toHaveLength(4)
+  })
+
+  it('staggers wake-up delays across multiple sessions sharing the same agentId and resetsAt', async () => {
+    vi.useFakeTimers()
+    const repo = path.join(dir, 'repo-3598-stagger')
+    await mkdir(repo, { recursive: true })
+
+    const baseNow = 1_800_200_000_000
+    const resetsAt = baseNow + 60_000
+    const h = createContinueHarness(baseNow)
+    const reachedLimit: PlanLimit[] = [
+      {
+        window: 'five_hour',
+        label: '5-hour',
+        usedPercent: 100,
+        resetsAt,
+        state: 'reached',
+        observedAt: baseNow,
+      },
+    ]
+    h.setLimits('claude-code', reachedLimit)
+    h.setLimits('codex', reachedLimit)
+    await h.sessions.load()
+
+    const c1 = await h.sessions.create({ agentId: 'claude-code', projectPath: repo })
+    const c2 = await h.sessions.create({ agentId: 'claude-code', projectPath: repo })
+    const c3 = await h.sessions.create({ agentId: 'claude-code', projectPath: repo })
+    const x1 = await h.sessions.create({ agentId: 'codex', projectPath: repo })
+
+    for (const s of [c1, c2, c3, x1]) {
+      h.shouldFailLimit.set(s.acpSessionId!, true)
+      await h.sessions.prompt(s.id, [{ type: 'text', text: `Start ${s.id}` }])
+    }
+    await vi.advanceTimersByTimeAsync(0)
+    expect(h.promptCalls).toHaveLength(4)
+    h.promptCalls.length = 0
+
+    // Quota resets for both agents.
+    const okLimit: PlanLimit[] = [
+      {
+        window: 'five_hour',
+        label: '5-hour',
+        usedPercent: 0,
+        resetsAt: resetsAt + 5 * 3_600_000,
+        state: 'ok',
+        observedAt: resetsAt + 30_000,
+      },
+    ]
+    h.setLimits('claude-code', okLimit)
+    h.setLimits('codex', okLimit)
+
+    // Advance to the base wake-up time (resetsAt + 30s): first claude-code session and codex session wake up.
+    const baseDelay = resetsAt - baseNow + 30_000
+    h.advanceClock(baseDelay)
+    await vi.advanceTimersByTimeAsync(baseDelay)
+    expect(h.promptCalls.map((call) => call.acpId).sort()).toEqual(
+      [c1.acpSessionId!, x1.acpSessionId!].sort(),
+    )
+
+    // Advance 4.9s: second claude-code session has NOT woken yet.
+    h.advanceClock(CONTINUE_STAGGER_MS - 100)
+    await vi.advanceTimersByTimeAsync(CONTINUE_STAGGER_MS - 100)
+    expect(h.promptCalls).toHaveLength(2)
+
+    // Cross the +5s stagger mark: c2 wakes up.
+    h.advanceClock(100)
+    await vi.advanceTimersByTimeAsync(100)
+    expect(h.promptCalls).toHaveLength(3)
+    expect(h.promptCalls[2]?.acpId).toBe(c2.acpSessionId)
+
+    // Cross the +10s stagger mark: c3 wakes up.
+    h.advanceClock(CONTINUE_STAGGER_MS)
+    await vi.advanceTimersByTimeAsync(CONTINUE_STAGGER_MS)
+    expect(h.promptCalls).toHaveLength(4)
+    expect(h.promptCalls[3]?.acpId).toBe(c3.acpSessionId)
   })
 })
