@@ -146,6 +146,13 @@ describe('drivers', () => {
         drivers: { 'cline-sdk': failing },
       })
       const window = host.connect()
+      const before = await window.request('agents.list', undefined)
+      expect(before.find((a) => a.id === 'cline')?.protocol).toBe('cline-sdk')
+      expect(before.find((a) => a.id === 'pi')?.protocol).toBe('pi-rpc')
+      expect(before.find((a) => a.id === 'deepseek')?.protocol).toBe('dsh-sdk')
+      expect(before.find((a) => a.id === 'zcode')?.protocol).toBe('zcode-cli')
+      expect(before.find((a) => a.id === 'opencode')?.protocol).toBeNull()
+
       const { id } = await window.request('sessions.create', {
         agentId: 'cline',
         projectPath: host.project,
@@ -154,6 +161,8 @@ describe('drivers', () => {
       await window.untilStatus(id, 'ready')
       // The launch named a version the SDK was checked on, so the start tried it first.
       expect(tries).toBe(1)
+      const after = await window.request('agents.list', undefined)
+      expect(after.find((a) => a.id === 'cline')?.protocol).toBe('acp')
     })
 
     it('falls back to the harness’s protocol when it fails, and the session opens all the same', async () => {
@@ -181,6 +190,10 @@ describe('drivers', () => {
         drivers: { 'opencode-server': failing },
       })
       const window = host.connect()
+      const before = await window.request('agents.list', undefined)
+      expect(before.find((a) => a.id === 'opencode')?.protocol).toBe('opencode-server')
+      expect(before.find((a) => a.id === 'cline')?.protocol).toBeNull()
+
       const { id } = await window.request('sessions.create', {
         agentId: 'opencode',
         projectPath: host.project,
@@ -188,6 +201,8 @@ describe('drivers', () => {
       await window.open(id)
       await window.untilStatus(id, 'ready')
       expect(tries).toBe(1)
+      const after = await window.request('agents.list', undefined)
+      expect(after.find((a) => a.id === 'opencode')?.protocol).toBe('acp')
 
       // The fake agent answers over ACP, as the harness's own protocol.
       await window.request('sessions.prompt', {

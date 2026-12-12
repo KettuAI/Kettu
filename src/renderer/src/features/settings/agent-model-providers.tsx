@@ -25,6 +25,7 @@ import {
   resolveProviderRoute,
   supportedProtocolsForHarness,
   supportsModelProviders,
+  supportsTerminalProviderConfig,
   type AgentProvidersConfig,
   type DiscoveredConfigProvider,
 } from '@shared/agent-providers'
@@ -387,8 +388,7 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
   if (!supported) return null
 
   const showFastModel = status.harnessId === 'claude-code'
-  // Gemini CLI takes a provider only through its process environment, never its own files.
-  const terminalWrite = status.harnessId !== 'gemini'
+  const terminalWrite = supportsTerminalProviderConfig(status.harnessId)
 
   return (
     <>

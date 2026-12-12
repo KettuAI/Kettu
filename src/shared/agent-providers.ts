@@ -129,6 +129,18 @@ export function supportsModelProviders(harnessId: HarnessId): boolean {
   return supportedProtocolsForHarness(harnessId).length > 0
 }
 
+/** Harnesses whose terminal configuration file Kettu can write and clear for a provider binding. */
+export const TERMINAL_CONFIG_HARNESSES: readonly HarnessId[] = [
+  'claude-code',
+  'codex',
+  'opencode',
+  'pi',
+]
+
+export function supportsTerminalProviderConfig(harnessId: HarnessId): boolean {
+  return TERMINAL_CONFIG_HARNESSES.includes(harnessId)
+}
+
 export type HarnessCompatibilityResult =
   | { compatible: true; protocol: ProviderProtocol }
   | {

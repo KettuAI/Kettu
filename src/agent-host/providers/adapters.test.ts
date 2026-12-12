@@ -7,7 +7,9 @@ import {
   checkHarnessProviderCompatibility,
   HARNESS_SUPPORTED_PROTOCOLS,
   supportsModelProviders,
+  supportsTerminalProviderConfig,
 } from '@shared/agent-providers'
+import type { HarnessId } from '@shared/thread'
 import type { ModelProvider } from '@shared/providers'
 import { compactWindows, contextWindow } from '../claude/compact-window'
 import { configBackupsLedgerFile, SealedConfigBackups } from '../config-backup'
@@ -733,5 +735,26 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
         backups: makeBackups(root),
       }),
     ).rejects.toThrow(/Terminal configuration is not supported for gemini/)
+  })
+
+  it('matches supportsTerminalProviderConfig with terminalConfigPath for every provider harness', async () => {
+    const root = await makeTempDir()
+    const harnesses = Object.keys(HARNESS_SUPPORTED_PROTOCOLS) as HarnessId[]
+    for (const harnessId of harnesses) {
+      const pathForHarness = terminalConfigPath({
+        agentId: harnessId,
+        harnessId,
+        env: {},
+        platform: 'darwin',
+        home: root,
+      })
+      expect(supportsTerminalProviderConfig(harnessId)).toBe(pathForHarness !== null)
+    }
+    expect(supportsTerminalProviderConfig('deepseek')).toBe(false)
+    expect(supportsTerminalProviderConfig('gemini')).toBe(false)
+    expect(supportsTerminalProviderConfig('claude-code')).toBe(true)
+    expect(supportsTerminalProviderConfig('codex')).toBe(true)
+    expect(supportsTerminalProviderConfig('opencode')).toBe(true)
+    expect(supportsTerminalProviderConfig('pi')).toBe(true)
   })
 })
