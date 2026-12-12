@@ -8929,7 +8929,9 @@ export class AgentHost {
         for (const { status, state } of listed) {
           if (state !== 'ready') continue
           const missing =
-            (agentId !== undefined || status.harnessId === 'cursor') &&
+            (agentId !== undefined ||
+              status.harnessId === 'cursor' ||
+              status.harnessId === 'hermes') &&
             !this.agentOptions.get(status.id)
           const stale = !missing && (await this.agents.hasStaleConfigOptions(status.id))
           if (missing || stale) {
