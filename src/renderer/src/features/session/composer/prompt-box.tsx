@@ -1140,7 +1140,7 @@ export function PromptBox({
           onLeave={box.focus}
           hidden={chips.hidden}
         />
-        <div className="min-w-0">
+        <div className="kettu-prompt__editor flex min-h-0 min-w-0 shrink flex-col">
           <ComposerEditor
             ref={editor}
             initialText={source.text}

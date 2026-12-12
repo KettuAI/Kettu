@@ -9868,9 +9868,30 @@ button.kettu-host-sub__btn:hover {
 .kettu-composer {
   position: relative;
   z-index: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
 }
 .kettu-composer > .ui-ccc {
+  display: flex;
+  flex: 0 1 auto;
+  flex-direction: column;
+  min-height: 0;
   max-width: none;
+}
+/* 保持外层 overflow: visible（不裁切上浮菜单/拖拽手柄），仅通过 flex 链把视口高度上限透传给正文区滚动容器，
+   确保底部工具栏（发送按钮）和托盘始终可见。 */
+.kettu-composer > .ui-ccc > .ui-ccc__body,
+.kettu-composer > .ui-ccc > .ui-ccc__body > .ui-ccc__write,
+.kettu-composer > .ui-ccc > .ui-ccc__body > .ui-ccc__write > .ui-ccc__field {
+  display: flex;
+  flex: 0 1 auto;
+  flex-direction: column;
+  min-height: 0;
+}
+.kettu-composer > .ui-ccc > .ui-ccc__body > :not(.ui-ccc__write),
+.kettu-composer > .ui-ccc > .ui-ccc__body > .ui-ccc__write > .ui-ccc__tools {
+  flex-shrink: 0;
 }
 /* Editing a workflow suggestion via the composer: highlight the writing surface and pulse once on each Edit click. */
 .kettu-composer[data-editing-workflow] > .ui-ccc .ui-ccc__write {
@@ -9956,8 +9977,15 @@ body[data-composer-menu-open] .kettu-toasts {
 }
 /* 主输入框正文（含占位提示）与会话正文统一使用 --thread-prose-size，避免发送前后字号跳变。 */
 .kettu-prompt {
+  display: flex;
+  flex: 0 1 auto;
+  flex-direction: column;
+  min-height: 0;
   --prose-size: var(--thread-prose-size, 14px);
   --text-prose: var(--thread-prose-size, 14px);
+}
+.kettu-prompt > :not(.kettu-prompt__editor) {
+  flex-shrink: 0;
 }
 .kettu-prompt .cm-editor {
   color: var(--ui-ccc-strong);

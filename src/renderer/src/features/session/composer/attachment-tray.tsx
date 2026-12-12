@@ -87,6 +87,10 @@ export function AttachmentTray({
     setAnnouncement(
       added.map((item) => t('attachments.announceAdded', { name: item.name })).join(' '),
     )
+    requestAnimationFrame(() => {
+      const el = row.current
+      if (el && el.scrollHeight > el.clientHeight) el.scrollTop = el.scrollHeight
+    })
   }, [items, t])
 
   // By key: a removed tile stays in the row while it fades out, so an index could land on it.
@@ -182,7 +186,10 @@ export function AttachmentTray({
           aria-label={t('attachments.label')}
           aria-orientation="horizontal"
           onKeyDown={onKeyDown}
-          className={cn('flex w-full flex-wrap gap-2 pt-0.5 pb-1.5', className)}
+          className={cn(
+            '-mx-1.5 -mt-1.5 mb-1.5 flex max-h-[min(24svh,13.5rem)] shrink-0 flex-wrap gap-2 overflow-y-auto overscroll-contain px-1.5 pt-2 pb-1',
+            className,
+          )}
         >
           <AnimatePresence initial={false}>
             {items.map((item, i) => (

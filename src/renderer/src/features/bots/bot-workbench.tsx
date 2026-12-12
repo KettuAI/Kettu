@@ -2472,30 +2472,34 @@ export function BotEmptyComposer({
         {...drop.handlers}
       >
         <div className="kbw-chat-empty">
-          <BotAvatar avatar={bot.avatar} name={bot.name} botId={bot.id} size={44} />
-          <h2 className="kbw-chat-empty__title">{t('chats.emptyTitle')}</h2>
-          <p className="kbw-chat-empty__desc">{t('chats.emptyBody', { name: bot.name })}</p>
-          {!offline && (
-            <div className="kbw-chat-empty__chips">
-              {starters.map((starter) => (
-                <Button
-                  key={starter.text}
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={disabled}
-                  onClick={() => applyStarter(starter.text)}
-                >
-                  <Glyph icon={starter.icon} size={14} className="text-(--icon-default)" />
-                  {starter.text}
-                </Button>
-              ))}
-            </div>
-          )}
+          <div className="kbw-chat-empty__inner">
+            <BotAvatar avatar={bot.avatar} name={bot.name} botId={bot.id} size={44} />
+            <h2 className="kbw-chat-empty__title">{t('chats.emptyTitle')}</h2>
+            <p className="kbw-chat-empty__desc">{t('chats.emptyBody', { name: bot.name })}</p>
+            {!offline && (
+              <div className="kbw-chat-empty__chips">
+                {starters.map((starter) => (
+                  <Button
+                    key={starter.text}
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={disabled}
+                    onClick={() => applyStarter(starter.text)}
+                  >
+                    <Glyph icon={starter.icon} size={14} className="text-(--icon-default)" />
+                    {starter.text}
+                  </Button>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
-        <div style={{ paddingRight: gutter }}>
-          <div className="px-8 pb-6">
-            <div className="kbw-chat-dock mx-auto w-full max-w-(--thread-column)">{composer}</div>
+        <div className="flex max-h-full min-h-0 shrink flex-col" style={{ paddingRight: gutter }}>
+          <div className="flex min-h-0 flex-col px-8 pb-6">
+            <div className="kbw-chat-dock mx-auto flex min-h-0 w-full max-w-(--thread-column) flex-col">
+              {composer}
+            </div>
           </div>
         </div>
         <DropOverlay shown={drop.over} starting={sending} agentName={bot.name} />
