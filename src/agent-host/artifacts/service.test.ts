@@ -150,6 +150,8 @@ describe('the servers a session attaches with', () => {
       'render_ui',
       // Decision cards always wait for the user's explicit choice in Kettu.
       'request_decision',
+      // Non-blocking inbox messages never pause the turn or execute side effects.
+      'post_inbox',
       // File access requests wait for the user's explicit choice in Kettu.
       'request_file_access',
       // Managed SSH tools gate access and commands through Kettu's own approval cards.
@@ -304,6 +306,7 @@ async function everythingOn(sessions: object = {}): Promise<ArtifactService> {
     computer: { call: () => Promise.reject(new Error('not in this test')) },
     workflow: { library: { suggest: true }, isStep: () => false },
     genui: {},
+    inbox: {},
     fileAccess: {},
     skills: { of: () => [] },
   } as unknown as ArtifactServiceDeps

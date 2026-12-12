@@ -807,6 +807,12 @@ function stateKey(value: unknown): string | null {
       return idKey('task', fields.taskId)
     case 'workflows.suggestion':
       return idKey('workflows.suggestion', of('suggestion').id)
+    case 'agentInbox.changed': {
+      const itemId = of('item').id
+      if (typeof itemId === 'string') return idKey('agentInbox', itemId)
+      if (typeof fields.removedId === 'string') return idKey('agentInbox', fields.removedId)
+      return null
+    }
     default:
       return typeof kind === 'string' && WHOLE_STATES.has(kind) ? kind : null
   }

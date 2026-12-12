@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
+  agentInboxHost,
   artifactHost,
   artifactRefOf,
   botHost,
@@ -15,6 +16,7 @@ import {
   learnRoutineHost,
   routeOf,
   routineHost,
+  sessionHost,
   toHost,
 } from './host'
 import { onHost } from './host-paths'
@@ -1083,5 +1085,60 @@ describe('dispatchShowOnHosts', () => {
     expect(sendRemote).toHaveBeenCalledTimes(2)
     expect(sendRemote).toHaveBeenLastCalledWith(HOST_A, [])
     expect(shownHosts.has(HOST_A)).toBe(false)
+  })
+})
+
+describe('remote Agent inbox routing and qualification', () => {
+  it('qualifies projectPath, routes agentInbox.* by item id, and never mistakes item id for sessionId', () => {
+    const remoteItem = {
+      id: 'ibx-remote000001',
+      sessionId: 'sess-remote-inbox-1',
+      projectPath: '/work/remote-repo',
+      agentId: 'claude-code' as const,
+      agentName: 'Claude Code',
+      harness: 'claude-code',
+      kind: 'report' as const,
+      renderKind: 'approval' as const,
+      title: 'Done',
+      taskTitle: 'Remote task',
+      createdAt: 1_000,
+      updatedAt: 1_000,
+      unread: true,
+      status: 'open' as const,
+      artifacts: [{ id: id(9), title: 'Spec', version: 1 }],
+    }
+
+    const listed = fromHost(HOST_A, 'agentInbox.list', {
+      items: [structuredClone(remoteItem)],
+    }) as { items: (typeof remoteItem)[] }
+
+    expect(listed.items[0]?.projectPath).toBe(onHost(HOST_A, '/work/remote-repo'))
+    expect(agentInboxHost(remoteItem.id)).toBe(HOST_A)
+    expect(sessionHost(remoteItem.sessionId)).toBe(HOST_A)
+    // Critical: item.id must NOT be registered as a sessionId even though item also carries agentId.
+    expect(sessionHost(remoteItem.id)).toBeNull()
+    expect(artifactHost(id(9))).toBe(HOST_A)
+
+    expect(routeOf('agentInbox.answer', { id: remoteItem.id, answer: 'archive' })).toBe(HOST_A)
+    expect(routeOf('agentInbox.markRead', { id: remoteItem.id })).toBe(HOST_A)
+    expect(routeOf('agentInbox.later', { id: remoteItem.id })).toBe(HOST_A)
+    expect(routeOf('agentInbox.reopen', { id: remoteItem.id })).toBe(HOST_A)
+    expect(routeOf('agentInbox.archive', { id: remoteItem.id })).toBe(HOST_A)
+
+    // Event updates qualify and clear removedId cleanly
+    const changed = fromHostEvent(HOST_A, {
+      type: 'agentInbox.changed',
+      item: structuredClone({ ...remoteItem, id: 'ibx-remote000002' }),
+    })
+    expect(changed.type === 'agentInbox.changed' && changed.item?.projectPath).toBe(
+      onHost(HOST_A, '/work/remote-repo'),
+    )
+    expect(agentInboxHost('ibx-remote000002')).toBe(HOST_A)
+
+    fromHostEvent(HOST_A, { type: 'agentInbox.changed', removedId: 'ibx-remote000002' })
+    expect(agentInboxHost('ibx-remote000002')).toBeNull()
+
+    forgetHostSessions(HOST_A)
+    expect(agentInboxHost(remoteItem.id)).toBeNull()
   })
 })

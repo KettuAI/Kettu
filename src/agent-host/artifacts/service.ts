@@ -133,6 +133,7 @@ import {
   isDecisionToolName,
   type DecisionTools,
 } from '../decision/tools'
+import { INBOX_TOOL_NAMES, INBOX_TOOLS, isInboxToolName, type InboxTools } from '../inbox/tools'
 import {
   FILE_ACCESS_TOOL,
   FILE_ACCESS_TOOL_NAMES,
@@ -281,6 +282,7 @@ const TOOL_GROUPS: ReadonlyMap<string, McpToolGroup> = new Map(
       [DATA_TOOLS, 'artifacts'],
       [GENUI_TOOLS, 'genui'],
       [DECISION_TOOLS, 'sessions'],
+      [INBOX_TOOLS, 'sessions'],
       [FILE_ACCESS_TOOLS, 'sessions'],
       [BROWSER_TOOLS, 'browser'],
       [COMPUTER_TOOLS, 'computer'],
@@ -355,6 +357,7 @@ const EXTERNAL_EXCLUDED_TOOLS: ReadonlySet<string> = new Set([
   REPORT_TOOL,
   ...GENUI_TOOL_NAMES,
   ...DECISION_TOOL_NAMES,
+  ...INBOX_TOOL_NAMES,
   'open_settings',
   'browser_ask_user',
   'suggest_workflow',
@@ -481,6 +484,8 @@ export interface ArtifactServiceDeps extends ArtifactToolsDeps {
   genui?: GenUiTools
   /** Visual decision (`request_decision`) tool group. */
   decision?: DecisionTools
+  /** Non-blocking Agent inbox (`post_inbox`) tool group. */
+  inbox?: InboxTools
   /** macOS file access permission request (`request_file_access`) tool. */
   fileAccess?: FileAccessTools
   /** Managed SSH Servers tool group; exposed only while enabled with at least one server. */
@@ -675,6 +680,7 @@ function entry(
         ...BOT_TOOL_NAMES,
         ...GENUI_TOOL_NAMES,
         ...DECISION_TOOL_NAMES,
+        ...INBOX_TOOL_NAMES,
         ...FILE_ACCESS_TOOL_NAMES,
         ...SSH_TOOL_NAMES,
         // A tiered list's gateway runs only TIERED_TOOLS, every one of which is listed above.
@@ -1373,6 +1379,7 @@ export class ArtifactService {
       ...botTools,
       ...(this.deps.genui ? GENUI_TOOLS : []),
       ...(this.deps.decision ? DECISION_TOOLS : []),
+      ...(this.deps.inbox ? INBOX_TOOLS : []),
       ...(this.deps.fileAccess ? FILE_ACCESS_TOOLS : []),
       ...(this.deps.ssh?.listed() ?? []),
       ...(this.deps.plugins?.listed(sessionId) ?? []),
@@ -2781,6 +2788,15 @@ export class ArtifactService {
     if (decision && isDecisionToolName(name)) {
       try {
         return await decision.call(caller, name, input)
+      } catch (error) {
+        this.deps.log('error', `${name} failed: ${(error as Error).message}`)
+        throw new McpError(ErrorCode.InternalError, `${name} failed: ${(error as Error).message}`)
+      }
+    }
+    const inbox = this.deps.inbox
+    if (inbox && isInboxToolName(name)) {
+      try {
+        return await inbox.call(caller, name, input)
       } catch (error) {
         this.deps.log('error', `${name} failed: ${(error as Error).message}`)
         throw new McpError(ErrorCode.InternalError, `${name} failed: ${(error as Error).message}`)

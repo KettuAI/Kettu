@@ -2,6 +2,7 @@
 // It never imports ACP types; only the mapper in src/agent-host/acp/ does.
 
 import { isAgentId, type AgentId } from './agents'
+import { AGENT_INBOX_LIMITS, isAgentInboxKind, type AgentInboxKind } from './agent-inbox'
 import {
   normalizeBotAvatar,
   isBotCardFields,
@@ -647,6 +648,14 @@ export type FromKettuEvent =
       decisionId: string
       title?: string
     }
+  | {
+      kind: 'inbox_answer'
+      inboxId: string
+      inboxKind: AgentInboxKind
+      title?: string
+      label?: string
+      note?: string
+    }
 
 /** Whether a Kettu event renders as a full-width divider rather than an inline event line. */
 export function isKettuDividerEvent(event: FromKettuEvent): event is KettuDividerEvent {
@@ -755,6 +764,30 @@ export function parseFromKettuEvent(value: unknown): FromKettuEvent | undefined 
       kind: 'decision_undo',
       decisionId: raw.decisionId.slice(0, DECISION_LIMITS.maxIdChars),
       ...(title !== undefined ? { title } : {}),
+    }
+  }
+  if (raw.kind === 'inbox_answer') {
+    if (typeof raw.inboxId !== 'string' || raw.inboxId === '') return undefined
+    if (!isAgentInboxKind(raw.inboxKind)) return undefined
+    const title =
+      typeof raw.title === 'string' && raw.title !== ''
+        ? raw.title.slice(0, FROM_EVENT_LABEL_CHARS)
+        : undefined
+    const label =
+      typeof raw.label === 'string' && raw.label !== ''
+        ? raw.label.slice(0, FROM_EVENT_LABEL_CHARS)
+        : undefined
+    const note =
+      typeof raw.note === 'string' && raw.note !== ''
+        ? raw.note.slice(0, FROM_EVENT_LABEL_CHARS)
+        : undefined
+    return {
+      kind: 'inbox_answer',
+      inboxId: raw.inboxId.slice(0, AGENT_INBOX_LIMITS.maxIdChars),
+      inboxKind: raw.inboxKind,
+      ...(title !== undefined ? { title } : {}),
+      ...(label !== undefined ? { label } : {}),
+      ...(note !== undefined ? { note } : {}),
     }
   }
   return undefined

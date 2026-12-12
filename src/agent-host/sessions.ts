@@ -398,6 +398,13 @@ import {
   replySummary,
   requestText,
 } from './attention'
+import type { AgentInboxKind } from '@shared/agent-inbox'
+import {
+  buildAutoTurnFailure,
+  buildAutoTurnReport,
+  type InboxSessionMeta,
+} from './inbox/auto-report'
+import type { CreateAgentInboxItemInput } from './inbox/store'
 import { riskyRequest } from './command-safety'
 import type { MarketAnswer, MarketAsk } from './marketplace/publish-tools'
 import type { SettingsAnswer, SettingsAsk } from './settings/tools'
@@ -1355,6 +1362,13 @@ export interface SessionManagerDeps {
     /** A turn started, so the suggestions that waited stop waiting on the session. */
     turnStarted(sessionId: string): void
   }
+  /** Non-blocking Agent inbox store hooks for auto reports, blob retention, and deletion cleanup. */
+  agentInbox?: {
+    hasTurnItem(sessionId: string, turnId: string, kinds?: readonly AgentInboxKind[]): boolean
+    add(input: CreateAgentInboxItemInput): void
+    blobHashesForSession(sessionId: string): Set<string>
+    removeForSessions(sessionIds: readonly string[]): void
+  }
   timings?: Partial<SessionTimings>
   now?: () => number
 }
@@ -1403,6 +1417,8 @@ function elapsedCancelMs(start: number, end: number): number {
 }
 
 interface Turn {
+  /** Stable host-generated identifier for this turn (used to deduplicate auto inbox reports). */
+  turnId: string
   startedAt: number
   /** Start of the active reply segment, reset on wakeup or follow-up after background wait. */
   segmentStartedAt: number
@@ -2803,6 +2819,8 @@ export class SessionManager {
   /** 为 true 时在下次序列化前清空片段缓存并全量重建（用于批量修改或未指明脏 ID 的兜底路径）。 */
   private dirtyAllSerialized = true
   private readonly live = new Map<string, Live>()
+  /** Monotonic per-host turn sequence for unique `Turn.turnId` generation. */
+  private turnSeq = 0
   /** 按 parentId 维护的增量反向索引，将 children()/descendants() 从 O(N) 全表扫描降为 O(子节点数)。 */
   private readonly childrenByParent = new Map<string, Set<string>>()
   /** 按 startedBy 维护的增量反向索引，服务于 cascadeDescendants() 与 startedBy() 查询。 */
@@ -6274,6 +6292,121 @@ export class SessionManager {
       status: 'waiting',
       ...(answer ? { answer } : {}),
     }
+  }
+
+  /** Snapshot of session metadata for posting a non-blocking inbox item (`post_inbox` or auto-report). */
+  inboxSessionMeta(sessionId: string): InboxSessionMeta | null {
+    const live = this.live.get(sessionId)
+    const record = live?.record ?? this.records.get(sessionId)
+    if (!record) return null
+    const taskTitle = live
+      ? this.titleOf(live)
+      : (record.customTitle ?? record.title ?? t('session.untitled'))
+    const turnId = live?.turn && !live.turn.ended ? live.turn.turnId : undefined
+    return {
+      sessionId: record.id,
+      ...(record.task?.taskId ? { taskId: record.task.taskId } : {}),
+      ...(record.projectPath ? { projectPath: record.projectPath } : {}),
+      agentId: record.agentId,
+      agentName: this.deps.agents.name(record.agentId),
+      harness: harnessOf(record.agentId),
+      ...(record.bot?.botId ? { botId: record.bot.botId } : {}),
+      taskTitle,
+      ...(turnId !== undefined ? { turnId } : {}),
+    }
+  }
+
+  /** Stores preview image/HTML blobs on the session so `sessions.blob` serves them across restarts. */
+  storeSessionBlobs(sessionId: string, blobs: readonly StoredBlob[]): boolean {
+    if (blobs.length === 0) return true
+    const live = this.live.get(sessionId)
+    if (!live) return false
+    for (const blob of blobs) live.blobs.set(blob.hash, blob)
+    this.scheduleCheckpoint(live)
+    return true
+  }
+
+  /**
+   * Injects a Kettu follow-up turn into `sessionId` for an answered inbox item (queued if a turn
+   * is currently running). Returns false without throwing if the session is gone or archived.
+   */
+  async deliverInboxAnswer(
+    sessionId: string,
+    prompt: string,
+    event: FromKettuEvent,
+    portId?: string,
+    device?: FromDevice,
+  ): Promise<boolean> {
+    const record = this.records.get(sessionId)
+    if (!record || record.archivedAt !== undefined || record.origin === 'subagent') return false
+    try {
+      await this.queue(sessionId, [{ type: 'text', text: prompt }], portId, device, undefined, {
+        kettu: true,
+        from: { sessionId: '', title: '', report: false, event },
+      })
+      return true
+    } catch (error) {
+      this.deps.diagnostics.log(
+        'warn',
+        `Could not deliver inbox answer to ${sessionId}: ${(error as Error).message}`,
+      )
+      return false
+    }
+  }
+
+  private maybeEmitAutoTurnEndInbox(
+    live: Live,
+    turn: Turn,
+    stopReason: StopReason,
+    suppressTurnEndUnread: boolean,
+  ): void {
+    const inbox = this.deps.agentInbox
+    if (!inbox) return
+    if (stopReason !== 'end_turn') return
+    if (turn.autoCompact !== undefined) return
+    if (live.closing || live.removing || live.record.archivedAt !== undefined) return
+    if (live.record.origin === 'subagent' || live.record.startedBy !== undefined) return
+    if (inbox.hasTurnItem(live.id, turn.turnId, ['report'])) return
+    const meta = this.inboxSessionMeta(live.id)
+    if (!meta) return
+    const entries = this.turnEntries(live, turn)
+    const reply = replySummary(live.thread)
+    const changedCount = Math.max(changedFiles(live.thread), this.turnChanges(live, turn).length)
+    const item = buildAutoTurnReport({
+      meta: { ...meta, turnId: turn.turnId },
+      entries,
+      reply,
+      changedFileCount: changedCount,
+      branch: live.record.branch,
+      unread: !suppressTurnEndUnread && this.showing(live.id).length === 0,
+    })
+    if (item) inbox.add(item)
+  }
+
+  private maybeEmitAutoTurnFailedInbox(
+    live: Live,
+    turn: Turn,
+    info: { title: string; description?: string; error: string; retryable: boolean },
+  ): void {
+    const inbox = this.deps.agentInbox
+    if (!inbox) return
+    if (turn.cancelRequested) return
+    if (live.closing || live.removing || live.record.archivedAt !== undefined) return
+    if (live.record.origin === 'subagent' || live.record.startedBy !== undefined) return
+    if (inbox.hasTurnItem(live.id, turn.turnId, ['failed'])) return
+    const meta = this.inboxSessionMeta(live.id)
+    if (!meta) return
+    inbox.add(
+      buildAutoTurnFailure({
+        meta: { ...meta, turnId: turn.turnId },
+        title: info.title,
+        ...(info.description !== undefined ? { description: info.description } : {}),
+        error: info.error,
+        retryable: info.retryable,
+        branch: live.record.branch,
+        unread: this.showing(live.id).length === 0,
+      }),
+    )
   }
 
   /** Marks a decision card withdrawn on behalf of the agent. */
@@ -10819,6 +10952,9 @@ export class SessionManager {
     const prepared = prepareEntryImagesForWrite(rawEntries, blobs)
     const setAsidePrepared =
       replace || live.setAsideDirty ? prepareEntryImagesForWrite(live.setAside ?? [], blobs) : null
+    const inboxKeepBlobs = replace
+      ? [...(this.deps.agentInbox?.blobHashesForSession(live.id) ?? [])]
+      : []
     const change: ThreadWrite = {
       head: { agentId: live.record.agentId, acpSessionId: live.record.acpSessionId },
       entries: prepared.entries,
@@ -10831,6 +10967,7 @@ export class SessionManager {
         : {}),
       ...(replace ? { replace: true } : {}),
       ...(blobs.length > 0 ? { blobs } : {}),
+      ...(inboxKeepBlobs.length > 0 ? { keepBlobs: inboxKeepBlobs } : {}),
       ...(!replace && live.cutAt !== null ? { cut: live.cutAt } : {}),
       ...(setAsidePrepared ? { setAside: setAsidePrepared.entries } : {}),
     }
@@ -22991,6 +23128,7 @@ export class SessionManager {
     const previousTurn = live.record.lastTurn
     const priorLimit = previousTurn?.reason === 'limit' ? (previousTurn.limit ?? null) : null
     const turn: Turn = {
+      turnId: `turn-${++this.turnSeq}-${now}`,
       startedAt: now,
       segmentStartedAt: now,
       settledByWait: false,
@@ -26400,6 +26538,7 @@ export class SessionManager {
           )
         }
       }
+      this.maybeEmitAutoTurnEndInbox(live, turn, stopReason, suppressTurnEndUnread)
     }
     if (autoCompact) {
       if (stopReason !== 'end_turn') {
@@ -27269,6 +27408,12 @@ export class SessionManager {
         cutNotice?.description ?? cutNotice?.title ?? mapped.message,
       )
     }
+    this.maybeEmitAutoTurnFailedInbox(live, turn, {
+      title: noticeDetails.title,
+      description: noticeDetails.description,
+      error: failureText,
+      retryable: !authRequired && !isOutOfCredit(mapped),
+    })
     this.followAgentTurn(live)
     this.checkpoint(live)
     this.refreshContext(live, 0, true)
@@ -27354,6 +27499,12 @@ export class SessionManager {
       if (!routineTurn) {
         this.deps.events.attention(live.id, 'error', this.titleOf(live), description)
       }
+      this.maybeEmitAutoTurnFailedInbox(live, turn, {
+        title,
+        description,
+        error: `${title}: ${description}`,
+        retryable: false,
+      })
       return
     }
     this.finishTurn(live, turn, null)
@@ -27393,6 +27544,12 @@ export class SessionManager {
     this.planContinue(live.record)
     this.touch(live.id)
     this.reportRun(live, { stopReason: null, error: failure, usage: null, turn })
+    this.maybeEmitAutoTurnFailedInbox(live, turn, {
+      title: t('notice.turnFailed'),
+      description: failure.message,
+      error: failure.message,
+      retryable: failure.code !== 'auth_required',
+    })
     this.persist(live)
     this.checkpoint(live)
   }
@@ -35734,7 +35891,9 @@ export class SessionManager {
       this.forget(item.id)
     }
     this.saveIndex([])
-    this.removeThreads(all.map((item) => item.id))
+    const deletedIds = all.map((item) => item.id)
+    this.deps.agentInbox?.removeForSessions(deletedIds)
+    this.removeThreads(deletedIds)
   }
 
   private deleteFailed(item: SessionRecord, error: unknown): void {
