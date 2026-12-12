@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { GlideList } from '@renderer/components/glide-list'
 import {
   AiChat02Icon,
   Alert02Icon,
@@ -190,7 +191,10 @@ export function SessionHeaderOverflow({
                 {t('headerOverflow.count', { count: hiddenIds.length })}
               </span>
             </div>
-            <div className="ks-overflow-list__rows">
+            <GlideList
+              rows=".ks-overflow-row:not(.ks-overflow-row--static)"
+              className="ks-overflow-list__rows"
+            >
               {hiddenIds.map((id) => {
                 if (id === 'swarm' && swarmState) {
                   const sub =
@@ -439,7 +443,7 @@ export function SessionHeaderOverflow({
 
                 return null
               })}
-            </div>
+            </GlideList>
           </div>
         ) : null}
       </PopoverContent>

@@ -27,7 +27,14 @@ export function useGlideRows(zone: RefObject<HTMLElement | null>, items: string)
     }
     const focus = (event: FocusEvent) => {
       const item = itemOf(event.target)
-      if (item && root.contains(item) && item.matches(':focus-visible')) mark(item)
+      const target = event.target
+      if (
+        item &&
+        root.contains(item) &&
+        target instanceof Element &&
+        target.matches(':focus-visible')
+      )
+        mark(item)
     }
     const settle = () => {
       if (!root.matches(':hover')) rest()

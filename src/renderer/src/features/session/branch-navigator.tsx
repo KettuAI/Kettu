@@ -1,10 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
-import {
-  Alert02Icon,
-  GitBranchIcon,
-  InformationCircleIcon,
-  Tick02Icon,
-} from '@hugeicons/core-free-icons'
+import { GlideList } from '@renderer/components/glide-list'
+import { Alert02Icon, GitBranchIcon, InformationCircleIcon } from '@hugeicons/core-free-icons'
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import type { SessionBranchesResult, SessionBranchNode, SessionSummary } from '@shared/agent-host'
@@ -262,7 +258,8 @@ export function BranchNavigatorPopoverContent({
           {t('branches.empty')}
         </div>
       ) : (
-        <div
+        <GlideList
+          rows=".ks-branch__row:not(:disabled)"
           className="ks-branch__list"
           role="list"
           aria-label={t('branches.listLabel')}
@@ -317,7 +314,6 @@ export function BranchNavigatorPopoverContent({
                       <span className="ks-branch__row-title">{title}</span>
                       {node.isCurrent && (
                         <span className="ks-branch__badge ks-branch__badge--current">
-                          <Icon icon={Tick02Icon} size={10} />
                           {t('branches.currentBadge')}
                         </span>
                       )}
@@ -346,7 +342,7 @@ export function BranchNavigatorPopoverContent({
               </div>
             )
           })}
-        </div>
+        </GlideList>
       )}
     </div>
   )

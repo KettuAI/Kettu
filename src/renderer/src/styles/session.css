@@ -3269,6 +3269,18 @@
   ) {
   background: var(--bg-hover);
 }
+/* Rows of these popover lists share one gliding highlight, so they draw no hover fill. */
+:is(.ks-family__list, .ks-overflow-list__rows, .ks-workspace-scripts-list, .ks-branch__list)
+  :is(
+    .ks-family__row,
+    .ks-family__finished-toggle,
+    .ks-family__show-more,
+    .ks-overflow-row,
+    .ks-workspace-script-row,
+    .ks-branch__row
+  ) {
+  position: relative;
+}
 .ks-header-chips {
   display: inline-flex;
   flex: 0 1 auto;
@@ -3466,14 +3478,8 @@
   color: var(--text-primary);
 }
 .ks-overflow-list__count {
-  display: inline-flex;
-  align-items: center;
-  height: 19px;
-  padding: 0 7px;
-  border-radius: 999px;
-  background: var(--bg-subtle);
   font-size: 11px;
-  font-weight: 500;
+  font-variant-numeric: tabular-nums;
   color: var(--text-tertiary);
 }
 .ks-overflow-list__rows {
@@ -3499,18 +3505,12 @@
   cursor: pointer;
   transition: background-color 120ms ease;
 }
-.ks-overflow-row:hover {
-  background: var(--bg-hover);
-}
 .ks-overflow-row:focus-visible {
   outline: 1.5px solid var(--focus);
   outline-offset: -1.5px;
 }
 .ks-overflow-row--static {
   cursor: default;
-}
-.ks-overflow-row--static:hover {
-  background: transparent;
 }
 .ks-overflow-row__icon {
   display: inline-grid;
@@ -3682,10 +3682,10 @@
   height: 16px;
   padding: 0 5px;
   border-radius: 4px;
-  background: var(--bg-subtle);
+  background: color-mix(in srgb, var(--merged) 12%, transparent);
   font-size: 10.5px;
   font-weight: 500;
-  color: var(--text-tertiary);
+  color: var(--merged);
 }
 .ks-workspace-pop__tag--primary {
   background: var(--control-on-tint);
@@ -3719,7 +3719,8 @@
   padding: 8px 10px;
   border-top: var(--hairline) solid var(--border-subtle);
 }
-.ks-workspace-section:first-child {
+.ks-workspace-section:first-child,
+.ks-workspace-pop__head + .ks-workspace-section {
   border-top: 0;
 }
 .ks-workspace-section--folders {
@@ -3748,16 +3749,9 @@
   color: var(--text-secondary);
 }
 .ks-workspace-section__count {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 17px;
-  height: 16px;
-  padding: 0 5px;
-  border-radius: 999px;
-  background: var(--bg-subtle);
-  font-size: 10.5px;
-  font-weight: 500;
+  font-size: 11px;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
   color: var(--text-tertiary);
 }
 .ks-workspace-section__add {
@@ -3950,6 +3944,8 @@
   gap: 2px;
   max-height: 220px;
   overflow-y: auto;
+  /* Room for the glide highlight, whose whole-pixel height can pass the last row. */
+  padding-bottom: 1px;
 }
 .ks-workspace-script-row {
   display: flex;
@@ -3958,10 +3954,6 @@
   min-width: 0;
   border-radius: 7px;
   transition: background-color 120ms ease;
-}
-.ks-workspace-script-row:hover,
-.ks-workspace-script-row:focus-within {
-  background: var(--bg-hover);
 }
 .ks-workspace-script-row__run {
   display: flex;
@@ -3992,12 +3984,9 @@
   place-items: center;
   width: 22px;
   height: 22px;
-  border-radius: 6px;
-  background: var(--bg-subtle);
   color: var(--text-secondary);
 }
 .ks-workspace-script-row:hover .ks-workspace-script-row__icon {
-  background: var(--control-on-tint);
   color: var(--control-on);
 }
 .ks-workspace-script-row__name {
@@ -4441,9 +4430,7 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
-  padding: 8px 10px;
-  border-radius: 8px;
-  background: var(--bg-subtle);
+  min-width: 0;
 }
 .ks-family__metric-head {
   display: flex;
@@ -4477,13 +4464,9 @@
   color: var(--shell-muted);
 }
 .ks-family__tag {
-  padding: 0 5px;
-  border-radius: 999px;
-  background: var(--bg-selected);
-  font-size: 10px;
-  font-weight: 500;
+  font-size: 11px;
   line-height: 16px;
-  color: var(--shell-muted);
+  color: var(--text-tertiary);
   white-space: nowrap;
 }
 .ks-family__notice {
@@ -4536,12 +4519,6 @@
 .ks-family__row--finished .ks-family__row-title {
   font-weight: 450;
 }
-.ks-family__row:hover {
-  background: var(--bg-hover);
-}
-.ks-family__row[data-current] {
-  background: var(--bg-selected);
-}
 .ks-family__row:focus-visible {
   outline: 1.5px solid var(--focus);
   outline-offset: -1px;
@@ -4580,21 +4557,16 @@
   display: inline-flex;
   flex: none;
   align-items: center;
-  gap: 3px;
-  padding: 0 5px;
-  border-radius: 999px;
-  font-size: 10px;
-  font-weight: 500;
+  font-size: 11px;
   line-height: 16px;
   white-space: nowrap;
 }
 .ks-family__badge--root {
-  background: var(--bg-hover);
-  color: var(--shell-muted);
+  color: var(--text-tertiary);
 }
 .ks-family__badge--current {
-  background: var(--bg-subtle);
-  color: var(--shell-ink);
+  font-weight: 500;
+  color: var(--control-on);
 }
 .ks-family__row-meta {
   display: flex;
@@ -4675,7 +4647,6 @@
     color 120ms ease;
 }
 .ks-family__finished-toggle:hover {
-  background: var(--bg-hover);
   color: var(--shell-ink);
 }
 .ks-family__finished-toggle:focus-visible {
@@ -4701,13 +4672,9 @@
 .ks-family__finished-count {
   flex: none;
   margin-left: auto;
-  padding: 0 6px;
-  border-radius: 999px;
-  background: var(--bg-subtle);
   font-size: 11px;
-  font-weight: 500;
   line-height: 17px;
-  color: var(--shell-muted);
+  color: var(--text-tertiary);
 }
 .ks-family__finished-panel {
   display: flex;
@@ -4796,7 +4763,6 @@
     color 120ms ease;
 }
 .ks-family__show-more:hover {
-  background: var(--bg-hover);
   color: var(--shell-ink);
 }
 .ks-family__show-more:focus-visible {
@@ -4810,7 +4776,6 @@
   gap: 4px;
   padding: 8px 12px 10px;
   border-top: var(--hairline) solid var(--border-subtle);
-  background: var(--bg-subtle);
 }
 .ks-family__foot-note {
   display: flex;
@@ -4925,12 +4890,6 @@
   text-align: left;
   transition: background-color 120ms ease;
 }
-.ks-branch__row:hover:not(:disabled) {
-  background: var(--bg-hover);
-}
-.ks-branch__row[data-current] {
-  background: var(--bg-selected);
-}
 .ks-branch__row--disabled {
   cursor: not-allowed;
   opacity: 0.6;
@@ -4952,7 +4911,7 @@
   border-radius: 999px;
 }
 .ks-branch__dot--current {
-  background: var(--accent);
+  background: var(--control-on);
 }
 .ks-branch__dot--path {
   background: var(--shell-ink);
@@ -4978,15 +4937,11 @@
   flex: none;
   max-width: 96px;
   overflow: hidden;
-  padding: 0 5px;
-  border-radius: 4px;
-  background: var(--bg-subtle);
-  font-size: 10px;
-  font-weight: 500;
+  font-size: 11px;
   line-height: 16px;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--shell-ink);
+  color: var(--text-tertiary);
 }
 .ks-branch__row-title {
   overflow: hidden;
@@ -5003,16 +4958,13 @@
   align-items: center;
   gap: 3px;
   margin-left: auto;
-  padding: 0 5px;
-  border-radius: 999px;
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 500;
   line-height: 16px;
   white-space: nowrap;
 }
 .ks-branch__badge--current {
-  background: var(--bg-subtle);
-  color: var(--shell-ink);
+  color: var(--control-on);
 }
 .ks-branch__row-meta {
   display: flex;
