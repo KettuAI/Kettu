@@ -1969,12 +1969,45 @@ function UnifiedRail({
   const [tipData, setTipData] = useState<RailTooltipData | null>(null)
   const [tipVisible, setTipVisible] = useState(false)
   const [tipGlide, setTipGlide] = useState(false)
+  const [railFade, setRailFade] = useState<'top' | 'bottom' | 'both' | undefined>(undefined)
   const [prevOpen, setPrevOpen] = useState(open)
   if (prevOpen !== open) {
     setPrevOpen(open)
     if (!open) setTipVisible(false)
   }
   const tipTargetElRef = useRef<HTMLElement | null>(null)
+
+  const syncRailFade = useCallback(() => {
+    const el = listRef.current
+    if (!el) return
+    if (el.scrollHeight - el.clientHeight <= 1) {
+      setRailFade(undefined)
+      return
+    }
+    const above = el.scrollTop > 1
+    const below = el.scrollTop + el.clientHeight < el.scrollHeight - 1
+    setRailFade(above && below ? 'both' : above ? 'top' : below ? 'bottom' : undefined)
+  }, [])
+
+  const scrollSlotIntoView = useCallback(
+    (btn: HTMLElement) => {
+      const container = listRef.current
+      if (!container || container.scrollHeight - container.clientHeight <= 1) return
+      const pad = 16
+      const top = btn.offsetTop
+      const bottom = top + btn.offsetHeight
+      if (top < container.scrollTop + pad) {
+        container.scrollTop = Math.max(0, top - pad)
+      } else if (bottom > container.scrollTop + container.clientHeight - pad) {
+        container.scrollTop = Math.min(
+          container.scrollHeight - container.clientHeight,
+          bottom - container.clientHeight + pad,
+        )
+      }
+      syncRailFade()
+    },
+    [syncRailFade],
+  )
 
   const hideHover = useCallback(() => {
     const el = hoverRef.current
@@ -2019,7 +2052,23 @@ function UnifiedRail({
     }, 80)
   }, [])
 
+  const dismissTipNow = useCallback(() => {
+    window.clearTimeout(tipTimerRef.current)
+    tipShownRef.current = false
+    setTipVisible(false)
+  }, [])
+
   useEffect(() => () => window.clearTimeout(tipTimerRef.current), [])
+
+  // Keep edge fade masks in sync when the rail resizes (e.g. short window caps popover height).
+  useLayoutEffect(() => {
+    const el = listRef.current
+    if (!el || !open) return
+    syncRailFade()
+    const observer = new ResizeObserver(() => syncRailFade())
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [open, hasRoles, agents.length, syncRailFade])
 
   // Reset transient hover/tooltip and glide-priming flags whenever the menu closes.
   useEffect(() => {
@@ -2032,7 +2081,7 @@ function UnifiedRail({
     hideHover()
   }, [open, hideHover])
 
-  // Position gliding viewed-tile fill.
+  // Position gliding viewed-tile fill and keep the viewed slot scrolled into view.
   useLayoutEffect(() => {
     const el = selRef.current
     const container = listRef.current
@@ -2043,13 +2092,14 @@ function UnifiedRail({
       selShownRef.current = false
       return
     }
+    scrollSlotIntoView(btn)
     el.setAttribute('data-glide', String(selShownRef.current && !prefersReducedMotion()))
     el.style.transform = `translate(${btn.offsetLeft}px, ${btn.offsetTop}px)`
     el.style.width = `${btn.offsetWidth}px`
     el.style.height = `${btn.offsetHeight}px`
     el.style.opacity = '1'
     selShownRef.current = true
-  }, [open, viewed, hasRoles, agents.length])
+  }, [open, viewed, hasRoles, agents.length, scrollSlotIntoView])
 
   // Position gliding in-use blue bar.
   useLayoutEffect(() => {
@@ -2176,8 +2226,18 @@ function UnifiedRail({
         role="tablist"
         aria-orientation="vertical"
         aria-label={t('agentPicker.agents')}
-        className="kettu-agent-picker__agents"
+        className="kettu-agent-picker__agents no-scrollbar"
+        data-fade={railFade}
         onKeyDown={onKeyDown}
+        onScroll={() => {
+          syncRailFade()
+          hideHover()
+          dismissTipNow()
+        }}
+        onFocus={(e) => {
+          const btn = (e.target as HTMLElement).closest<HTMLElement>('[data-slot-id]')
+          if (btn) scrollSlotIntoView(btn)
+        }}
         onPointerLeave={hideHover}
       >
         <span ref={hoverRef} className="kettu-agent-picker__rail-hover" aria-hidden="true" />

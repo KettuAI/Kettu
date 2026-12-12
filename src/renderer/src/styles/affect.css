@@ -15743,17 +15743,45 @@ body[data-sidebar-sorting] .kettu-bot-row :is(.kettu-bot-row__head, .kettu-bot-r
   flex-direction: column;
   justify-content: space-between;
   gap: var(--space-2);
+  min-height: 0;
   padding: 6px;
   border-right: var(--hairline) solid var(--ui-mdpc-line);
 }
 .kettu-agent-picker__agents {
   position: relative;
   display: flex;
+  flex: 1 1 auto;
   flex-direction: column;
   gap: calc(3px * var(--spacing-scale));
+  min-height: 0;
+  margin-inline: -6px;
+  padding-inline: 6px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+}
+.kettu-agent-picker__agents::-webkit-scrollbar {
+  display: none;
+}
+.kettu-agent-picker__agents[data-fade='top'] {
+  mask-image: linear-gradient(to top, black calc(100% - 20px), transparent);
+}
+.kettu-agent-picker__agents[data-fade='bottom'] {
+  mask-image: linear-gradient(to bottom, black calc(100% - 20px), transparent);
+}
+.kettu-agent-picker__agents[data-fade='both'] {
+  mask-image: linear-gradient(
+    to bottom,
+    transparent,
+    black 20px,
+    black calc(100% - 20px),
+    transparent
+  );
 }
 .kettu-agent-picker__rail-sep {
   display: block;
+  flex: none;
   height: var(--hairline);
   margin: 2px 6px;
   background: var(--ui-mdpc-line);
@@ -15788,7 +15816,7 @@ body[data-sidebar-sorting] .kettu-bot-row :is(.kettu-bot-row__head, .kettu-bot-r
 }
 .kettu-agent-picker__rail-bar {
   position: absolute;
-  left: -6px;
+  left: 0;
   top: 0;
   width: 3px;
   height: 14px;
@@ -15808,6 +15836,7 @@ body[data-sidebar-sorting] .kettu-bot-row :is(.kettu-bot-row__head, .kettu-bot-r
 .kettu-agent-picker__agent {
   position: relative;
   display: grid;
+  flex: none;
   place-items: center;
   width: 36px;
   height: 36px;
