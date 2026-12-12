@@ -297,6 +297,7 @@ export interface SettingsFile {
   // name: 默认 Agent 的自定义展示名，缺省时回退为 Harness 原名。
   // configDir: 历史遗留的默认 Agent 自定义配置目录。
   // autoUpdate: 设为 false 时不再自动跟随 Registry 更新内置安装。
+  // permissionModes: when true, inject Kettu-managed permission modes into interactive Pi sessions (off by default).
   agents: Partial<
     Record<
       HarnessId,
@@ -308,6 +309,7 @@ export interface SettingsFile {
         enabled?: boolean
         uninstalled?: true
         autoUpdate?: false
+        permissionModes?: true
       }
     >
   >
@@ -1065,6 +1067,7 @@ export interface SettingsPatch {
         enabled?: boolean
         uninstalled?: boolean
         autoUpdate?: boolean
+        permissionModes?: boolean
       }
     >
   >
@@ -1186,6 +1189,13 @@ export interface HostSettings {
   // Kettu's download service may be asked, as for the harness compatibility manifest: off in
   // Local mode and with GitHub only as the download source.
   downloadService: boolean
+}
+
+/** Whether Kettu injects its managed permission modes into interactive Pi sessions (off by default). */
+export function piPermissionModesEnabled(
+  settings: Partial<Pick<SettingsFile, 'agents'>> | Partial<Pick<HostSettings, 'agents'>>,
+): boolean {
+  return settings.agents?.pi?.permissionModes === true
 }
 
 /** The part of the settings the terminal host receives. */
