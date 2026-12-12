@@ -3965,6 +3965,9 @@
     "project": {
       "group": "Project",
       "picker": "Project",
+      "all": "All projects",
+      "addTarget": "Add to project",
+      "filterBy": "Show only {{project}}",
       "count_one": "{{count}} entry",
       "count_other": "{{count}} entries"
     },
@@ -3977,6 +3980,7 @@
       "botTitle": "Nothing in Bot memory yet",
       "botHint": "Facts and preferences learned by this Bot appear here. You can add things yourself too.",
       "projectTitle": "Nothing remembered for {{project}} yet",
+      "allProjectsTitle": "Nothing in project memory yet",
       "projectHint": "Agents note how to run it, its pitfalls and decisions as they work. You can add things yourself too.",
       "noProjectsTitle": "No projects yet",
       "noProjectsHint": "Once you open a project, agents note what they learn about it as they work."

@@ -13635,6 +13635,44 @@ button.kettu-ctx__part-row:focus-visible {
   font-size: var(--text-small);
   color: var(--muted);
 }
+:is(.kettu-settings, .kettu-sd) .k-mem-row__project {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(4px * var(--spacing-scale));
+  max-width: 140px;
+  height: 20px;
+  padding: 0 7px 0 6px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--chip);
+  font-family: inherit;
+  font-size: var(--text-caption);
+  font-weight: var(--weight-medium);
+  color: var(--text);
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background-color var(--duration-sm) ease,
+    color var(--duration-sm) ease;
+}
+:is(.kettu-settings, .kettu-sd) .k-mem-row__project:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+:is(.kettu-settings, .kettu-sd) .k-mem-row__project:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--ui-ts-focus);
+}
+:is(.kettu-settings, .kettu-sd) .k-mem-row__project > svg {
+  flex: none;
+  color: var(--muted);
+}
+:is(.kettu-settings, .kettu-sd) .k-mem-row__project > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 :is(.kettu-settings, .kettu-sd) .k-mem-row__who {
   display: inline-grid;
   place-items: center;
