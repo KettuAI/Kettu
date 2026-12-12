@@ -23,6 +23,7 @@ import { normalizeShortPairingCode, parsePairingLink } from '@shared/remote/pair
 import type { DirectAddress } from '@shared/remote/protocol'
 import { isRelayHostId } from '@shared/remote/relay'
 import type { ReportExtra, ReportRangeName } from '@shared/report'
+import { checkCustomProxyUrl, type ProxySettings } from '@shared/settings'
 import { ADDRESS_PROBLEM, PORT_PROBLEM } from './control'
 import { LOG_LEVELS } from './logs'
 
@@ -66,6 +67,11 @@ export type Command =
   | { kind: 'relay' }
   | { kind: 'relay-use'; link: string }
   | { kind: 'relay-set'; official?: boolean; own?: boolean }
+  | { kind: 'proxy-help' }
+  | { kind: 'proxy-status' }
+  | { kind: 'proxy-set'; proxy: ProxySettings }
+  | { kind: 'proxy-clear' }
+  | { kind: 'proxy-off' }
   | { kind: 'service-install' }
   | { kind: 'service-uninstall' }
   /** Updates to the latest release; `force` skips active-terminal/background-process confirmation. */
@@ -159,6 +165,10 @@ Commands:
   relay kettu [on|off]         Enable or disable the official Kettu relay
   relay own [on|off]           Enable or disable your own saved relay
   relay off                    Turn off both the Kettu relay and your own relay
+  proxy [status]               Show the daemon's proxy mode, redacted URL and effective NO_PROXY
+  proxy set <url>              Configure a custom proxy URL (supports --no-proxy and --mode)
+  proxy clear                  Reset proxy mode to environment and clear any custom proxy URL
+  proxy off                    Disable proxy (force direct connections, ignoring environment proxy)
   service install              Run the daemon as a service that starts with the computer
   service uninstall            Stop the service and remove it
   update [--force|-y]          Update to the latest release, and restart the service with it
@@ -219,6 +229,8 @@ Options:
   --since <time>               kettu logs: from a time, or a span ago such as 30m, 2h or 1d
   --until <time>               kettu logs: up to a time, or a span ago
   -f, --follow                 kettu logs: keep showing new records
+  --no-proxy <list>            kettu proxy set: comma-separated hosts/CIDRs that bypass the proxy
+  --mode <mode>                kettu proxy set: proxy mode (custom, environment or off)
   -h, --help                   Show this help
   --version                    Show the version
 
@@ -238,6 +250,33 @@ listen. kettu report without a running daemon saves the logs and settings alone.
 kettu.service keeps KillMode=mixed to prevent orphan leaks, so restarting terminates active built-in
 terminals and any background processes left in its cgroup (including nohup/setsid jobs).
 `
+
+export const PROXY_HELP = `Usage: kettu proxy <subcommand> [options]
+
+Manage the daemon's outbound proxy settings (stored in settings.json).
+When a self-hosted relay (ownRelay) is enabled, its host/IP is automatically
+added to NO_PROXY so the daemon connects to your relay directly.
+
+Subcommands:
+  status                       Show active mode, redacted proxy URL and effective NO_PROXY (default)
+  set <url>                    Set a custom proxy URL (http://, https://, socks5://, etc.)
+  set --mode <mode>            Set proxy mode explicitly: custom (requires <url>), environment, or off
+  clear                        Reset proxy mode to environment and clear any custom proxy URL
+  off                          Disable proxy completely (ignore environment proxy variables)
+
+Options for \`kettu proxy set\`:
+  --no-proxy <list>            Comma-separated bypass list (loopback and ownRelay are merged automatically)
+  --mode <mode>                One of: custom, environment, off
+
+Examples:
+  kettu proxy status
+  kettu proxy set http://127.0.0.1:7897 --no-proxy "10.0.0.0/8,.corp.local"
+  kettu proxy set --mode off
+  kettu proxy clear
+`
+
+const MAX_PROXY_URL_LENGTH = 2048
+const MAX_PROXY_NO_PROXY_LENGTH = 4096
 
 const OPTIONS = {
   help: { type: 'boolean', short: 'h' },
@@ -262,6 +301,8 @@ const OPTIONS = {
   since: { type: 'string' },
   until: { type: 'string' },
   follow: { type: 'boolean', short: 'f' },
+  'no-proxy': { type: 'string' },
+  mode: { type: 'string' },
 } as const
 
 type OptionName = keyof typeof OPTIONS
@@ -284,6 +325,8 @@ const OPTION_COMMAND: Partial<Record<OptionName, Command['kind']>> = {
   since: 'logs',
   until: 'logs',
   follow: 'logs',
+  'no-proxy': 'proxy-set',
+  mode: 'proxy-set',
 }
 
 const RANGES: Record<string, ReportRangeName> = { hour: 'hour', today: 'today', '2d': 'twoDays' }
@@ -325,7 +368,7 @@ export function parseCommand(argv: readonly string[]): Command {
       given.set(name, { raw: token.rawName, value: token.value })
     }
   }
-  if (given.has('help')) return { kind: 'help' }
+  if (given.has('help')) return words[0] === 'proxy' ? { kind: 'proxy-help' } : { kind: 'help' }
   if (given.has('version')) return { kind: 'version' }
 
   const yesOption = given.get('yes')
@@ -373,6 +416,7 @@ export function parseCommand(argv: readonly string[]): Command {
   if (command.kind === 'hosts-ssh') return hostsSshCommand(command.address, given)
   if (command.kind === 'report') return reportCommand(given)
   if (command.kind === 'logs') return logsCommand(given)
+  if (command.kind === 'proxy-set') return proxySetCommand(words[2] ?? null, given)
   return command
 }
 
@@ -380,6 +424,7 @@ function commandName(kind: Command['kind']): string {
   if (kind === 'direct-port') return 'direct port'
   if (kind === 'hosts-pair') return 'hosts pair'
   if (kind === 'hosts-ssh') return 'hosts ssh'
+  if (kind === 'proxy-set') return 'proxy set'
   return kind
 }
 
@@ -594,12 +639,115 @@ function parseWords(words: string[], yes: boolean): Command {
       if (rest[0] === 'uninstall') return extra(1) ?? { kind: 'service-uninstall' }
       if (rest[0] === undefined) return { kind: 'usage', message: 'Name install or uninstall' }
       return { kind: 'usage', message: `Unknown service command ${quote(rest[0])}` }
+    case 'proxy':
+      return parseProxy(rest)
     case 'mcp':
       return parseMcp(rest)
     case 'sync':
       return parseSync(rest, yes)
     default:
       return { kind: 'usage', message: `Unknown command ${quote(name)}` }
+  }
+}
+
+function parseProxy(rest: string[]): Command {
+  const [action, arg1, extra] = rest
+  if (action === undefined || action === 'status') {
+    return arg1 !== undefined
+      ? { kind: 'usage', message: `Unexpected argument ${quote(arg1)}` }
+      : { kind: 'proxy-status' }
+  }
+  if (action === 'help') {
+    return arg1 !== undefined
+      ? { kind: 'usage', message: `Unexpected argument ${quote(arg1)}` }
+      : { kind: 'proxy-help' }
+  }
+  if (action === 'clear') {
+    return arg1 !== undefined
+      ? { kind: 'usage', message: `Unexpected argument ${quote(arg1)}` }
+      : { kind: 'proxy-clear' }
+  }
+  if (action === 'off') {
+    return arg1 !== undefined
+      ? { kind: 'usage', message: `Unexpected argument ${quote(arg1)}` }
+      : { kind: 'proxy-off' }
+  }
+  if (action === 'set') {
+    if (extra !== undefined) {
+      return { kind: 'usage', message: `Unexpected argument ${quote(extra)}` }
+    }
+    // Resolved and validated in `proxySetCommand` once options (`--mode`, `--no-proxy`) are checked.
+    return { kind: 'proxy-set', proxy: { mode: 'environment' } }
+  }
+  return { kind: 'usage', message: `Unknown proxy command ${quote(action)}` }
+}
+
+function proxySetCommand(rawUrl: string | null, given: Given): Command {
+  const modeOption = given.get('mode')?.value
+  const noProxyOption = given.get('no-proxy')?.value
+  const mode = modeOption ?? 'custom'
+  if (mode !== 'custom' && mode !== 'environment' && mode !== 'off') {
+    return {
+      kind: 'usage',
+      message: `The proxy mode is custom, environment or off, not ${quote(mode)}`,
+    }
+  }
+  if (mode === 'environment' || mode === 'off') {
+    if (rawUrl !== null) {
+      return {
+        kind: 'usage',
+        message: `Do not pass a proxy URL with --mode ${mode}`,
+      }
+    }
+    if (noProxyOption !== undefined) {
+      return {
+        kind: 'usage',
+        message: `'--no-proxy' is only for --mode custom`,
+      }
+    }
+    return { kind: 'proxy-set', proxy: { mode } }
+  }
+  if (rawUrl === null) {
+    return {
+      kind: 'usage',
+      message: 'Name a proxy URL such as http://127.0.0.1:7897 (or pass --mode environment|off)',
+    }
+  }
+  const url = rawUrl.trim()
+  if (url.length > MAX_PROXY_URL_LENGTH) {
+    return {
+      kind: 'usage',
+      message: `Proxy URL must be at most ${MAX_PROXY_URL_LENGTH} characters`,
+    }
+  }
+  const issue = checkCustomProxyUrl(url)
+  if (issue === 'socks-credentials') {
+    return {
+      kind: 'usage',
+      message:
+        'SOCKS proxy URLs cannot include credentials; use an HTTP/HTTPS proxy or an unauthenticated local SOCKS bridge',
+    }
+  }
+  if (issue === 'invalid') {
+    return {
+      kind: 'usage',
+      message: 'Proxy URL must be an http, https, or socks URL such as http://proxy.example.com:8080',
+    }
+  }
+  const noProxy = (noProxyOption ?? '').trim()
+  if (noProxy.length > MAX_PROXY_NO_PROXY_LENGTH) {
+    return {
+      kind: 'usage',
+      message: `--no-proxy must be at most ${MAX_PROXY_NO_PROXY_LENGTH} characters`,
+    }
+  }
+  return {
+    kind: 'proxy-set',
+    proxy: {
+      mode: 'custom',
+      url,
+      noProxy,
+    },
   }
 }
 

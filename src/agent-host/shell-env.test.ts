@@ -10,6 +10,7 @@ import {
   applyProxy,
   ensureLoopbackNoProxy,
   EnvironmentService,
+  extractNoProxyHost,
   mergeLoopbackNoProxy,
   stripProxyEnv,
 } from './shell-env'
@@ -267,5 +268,102 @@ describe('EnvironmentService per-agent proxy isolation (#3108)', () => {
     expect(service.agentEnv('deepseek').HTTPS_PROXY).toBe('http://global-proxy:7890')
     expect(service.agentEnv('claude-code~work').HTTPS_PROXY).toBeUndefined()
     expect(service.agentEnv('claude-code~work').CLAUDE_CONFIG_DIR).toBe('/tmp/claude-work')
+  })
+})
+
+describe('proxy off mode and automatic ownRelay NO_PROXY bypass (#5159)', () => {
+  it('extracts normalized hostnames and IPs for NO_PROXY from relay URLs', () => {
+    expect(extractNoProxyHost('https://relay.example.com:8443/v1')).toBe('relay.example.com')
+    expect(extractNoProxyHost('https://RELAY.EXAMPLE.COM./')).toBe('relay.example.com')
+    expect(extractNoProxyHost('https://10.20.30.40:4443')).toBe('10.20.30.40')
+    expect(extractNoProxyHost('https://[FD00::1]:8443')).toBe('fd00::1')
+    expect(extractNoProxyHost('')).toBeNull()
+    expect(extractNoProxyHost('not-a-url')).toBeNull()
+    expect(extractNoProxyHost(null)).toBeNull()
+  })
+
+  it('strips all proxy variables when global proxy mode is off', () => {
+    const base: Env = {
+      PATH: '/usr/bin',
+      HTTP_PROXY: 'http://127.0.0.1:7897',
+      https_proxy: 'http://127.0.0.1:7897',
+      ALL_PROXY: 'socks5://127.0.0.1:7897',
+      NO_PROXY: '.corp.local',
+    }
+    expect(
+      applyProxy(base, { mode: 'off' }, 'linux', { ownRelayUrl: 'https://relay.internal:4443' }),
+    ).toEqual({ PATH: '/usr/bin' })
+    expect(
+      applyAgentProxy(base, { mode: 'off' }, { mode: 'follow' }, 'linux', {
+        ownRelayUrl: 'https://relay.internal:4443',
+      }),
+    ).toEqual({ PATH: '/usr/bin' })
+  })
+
+  it('merges ownRelay host into NO_PROXY without duplicating or clobbering user entries', () => {
+    const custom: ProxySettings = {
+      mode: 'custom',
+      url: 'http://127.0.0.1:7897',
+      noProxy: '.corp.local, 10.0.0.0/8',
+    }
+    const linux = applyProxy({ PATH: '/usr/bin' }, custom, 'linux', {
+      ownRelayUrl: 'https://relay.selfhosted.io:4443',
+    })
+    expect(linux.NO_PROXY).toBe('.corp.local,10.0.0.0/8,localhost,127.0.0.1,::1,relay.selfhosted.io')
+    expect(linux.no_proxy).toBe(linux.NO_PROXY)
+
+    // Already present (different case): no duplicate added, user casing preserved.
+    const deduped = applyProxy(
+      { PATH: '/usr/bin' },
+      { mode: 'custom', url: 'http://127.0.0.1:7897', noProxy: 'Relay.SelfHosted.IO,.corp.local' },
+      'linux',
+      { ownRelayUrl: 'https://relay.selfhosted.io:4443' },
+    )
+    expect(deduped.NO_PROXY).toBe('Relay.SelfHosted.IO,.corp.local,localhost,127.0.0.1,::1')
+
+    // Environment mode with active proxy also merges IPv6 ownRelay host (uppercase-only on Windows).
+    const win = applyProxy(
+      { PATH: 'C:\\Windows', HTTPS_PROXY: 'http://proxy.corp:8080', no_proxy: '.internal' },
+      { mode: 'environment' },
+      'win32',
+      { ownRelayUrl: 'https://[fd00::42]:4443' },
+    )
+    expect(win.NO_PROXY).toBe('.internal,localhost,127.0.0.1,::1,fd00::42')
+    expect('no_proxy' in win).toBe(false)
+
+    // No active proxy in environment mode: leaves env untouched.
+    const clean: Env = { PATH: '/usr/bin' }
+    expect(
+      applyProxy(clean, { mode: 'environment' }, 'linux', {
+        ownRelayUrl: 'https://relay.selfhosted.io:4443',
+      }),
+    ).toBe(clean)
+  })
+
+  it('propagates ownRelayUrl through EnvironmentService to global and per-agent environments', async () => {
+    const service = createEnvService({
+      platform: 'linux',
+      baseEnv: { PATH: '/usr/bin' },
+    })
+    await service.ready()
+    service.setProxy({
+      mode: 'custom',
+      url: 'http://127.0.0.1:7897',
+      noProxy: '.corp.local',
+    })
+    service.setOwnRelayUrl('https://10.20.30.40:4443')
+    service.setAgentProxies({
+      deepseek: { mode: 'direct' },
+      'claude-code': { mode: 'custom', url: 'http://127.0.0.1:9000', noProxy: '.ai.local' },
+    })
+
+    expect(service.agentEnv().NO_PROXY).toBe('.corp.local,localhost,127.0.0.1,::1,10.20.30.40')
+    expect(service.agentEnv('claude-code').NO_PROXY).toBe(
+      '.ai.local,localhost,127.0.0.1,::1,10.20.30.40',
+    )
+    expect(service.agentEnv('deepseek').NO_PROXY).toBeUndefined()
+
+    service.setOwnRelayUrl(null)
+    expect(service.agentEnv().NO_PROXY).toBe('.corp.local,localhost,127.0.0.1,::1')
   })
 })

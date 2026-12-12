@@ -207,6 +207,7 @@ export function sessionProxy(
   env: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform,
 ): ProxyConfig {
+  if (proxy.mode === 'off') return { mode: 'direct' }
   if (proxy.mode !== 'custom') {
     return resolveEnvironmentSessionProxy(env, platform) ?? { mode: 'system' }
   }
@@ -616,6 +617,8 @@ export class CustomProxyAuthHandler {
         auth = parsed
         sourceKind = 'global-custom'
       }
+    } else if (proxy.mode === 'off') {
+      return false
     } else {
       const env = this.options.getEnv ? this.options.getEnv() : process.env
       const platform = this.options.platform ?? process.platform

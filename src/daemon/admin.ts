@@ -26,7 +26,7 @@ import { ThemeCatalog } from '../main/theme-catalog'
 import { readPluginThemes, readThemeFolder, readThemeSources, ThemeStore } from '../main/themes'
 import { ControlError } from './control'
 import type { Hosts } from './hosts'
-import { proxiedFetch } from './proxy'
+import { ownRelayBypassUrl, proxiedFetch } from './proxy'
 
 /** What of the hosts the owner's calls and the settings reach. */
 export type DaemonHosts = Pick<
@@ -135,7 +135,11 @@ export async function startDaemonAdmin({
   const sourcesFile = path.join(dataPath, 'theme-sources.json')
   const pluginFile = path.join(dataPath, PLUGIN_THEMES_FILE)
   let admin: HostAdmin | null = null
-  const avatarFetch = proxiedFetch(() => settings.get().proxy, env)
+  const avatarFetch = proxiedFetch(
+    () => settings.get().proxy,
+    env,
+    () => ownRelayBypassUrl(settings.get()),
+  )
   const avatars = new Avatars(avatarFetch)
   const themes =
     sharedThemes ??

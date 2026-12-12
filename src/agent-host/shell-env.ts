@@ -130,13 +130,49 @@ export function stripProxyEnv(env: Env): Env {
   return out
 }
 
+export interface ApplyProxyOptions {
+  /** Active self-hosted relay URL whose hostname/IP should automatically bypass the proxy. */
+  ownRelayUrl?: string | null
+  /** Additional hostnames or IPs to merge into NO_PROXY when a proxy is active. */
+  extraNoProxy?: readonly string[]
+}
+
 /**
- * 合并用户原有绕过列表与本机回环地址（`localhost`、`127.0.0.1`、`::1`）：
+ * Extracts a bare, lowercased hostname or IP suitable for `NO_PROXY` from a URL (stripping
+ * IPv6 brackets and trailing dots), or returns `null` when the input is empty or invalid.
+ */
+export function extractNoProxyHost(rawUrl: string | null | undefined): string | null {
+  if (typeof rawUrl !== 'string') return null
+  const trimmed = rawUrl.trim()
+  if (!trimmed) return null
+  const parsed = URL.parse(trimmed)
+  if (!parsed || !parsed.hostname) return null
+  const normalized = parsed.hostname.replace(/^\[|\]$/g, '').replace(/\.$/, '').toLowerCase()
+  return normalized || null
+}
+
+function extraNoProxyHosts(options?: ApplyProxyOptions): string[] {
+  const hosts: string[] = []
+  const relayHost = extractNoProxyHost(options?.ownRelayUrl)
+  if (relayHost) hosts.push(relayHost)
+  if (options?.extraNoProxy) {
+    for (const entry of options.extraNoProxy) {
+      if (typeof entry === 'string' && entry.trim() !== '') hosts.push(entry)
+    }
+  }
+  return hosts
+}
+
+/**
+ * 合并用户原有绕过列表与本机回环地址（`localhost`、`127.0.0.1`、`::1`）以及额外直连主机：
  * - 兼容逗号、Windows 分号与换行分隔，并统一规范化为标准逗号分隔；
  * - 保留用户原有项与 Windows `<local>` 标记，按大小写无关去重；
- * - 保证本地 MCP、回调等回环流量在任意代理环境下始终直连。
+ * - 保证本地 MCP、回调等回环流量与自建中继在任意代理环境下始终直连。
  */
-export function mergeLoopbackNoProxy(noProxy: string | readonly string[]): string {
+export function mergeLoopbackNoProxy(
+  noProxy: string | readonly string[],
+  extraHosts: readonly string[] = [],
+): string {
   const inputs = typeof noProxy === 'string' ? [noProxy] : noProxy
   const entries: string[] = []
   const seen = new Set<string>()
@@ -152,6 +188,9 @@ export function mergeLoopbackNoProxy(noProxy: string | readonly string[]): strin
     for (const item of raw.split(/[,;\r\n]+/)) add(item)
   }
   for (const loopback of LOOPBACK_NO_PROXY) add(loopback)
+  for (const extra of extraHosts) {
+    for (const item of extra.split(/[,;\r\n]+/)) add(item)
+  }
   return entries.join(',')
 }
 
@@ -189,9 +228,13 @@ function collectNoProxyValues(env: Env): string[] {
  * - Windows 下清除所有大小写变体后仅写入 `NO_PROXY`，避免大小写不敏感环境键冲突；
  * - 非 Windows 平台同时写入 `NO_PROXY` 与 `no_proxy`，兼容不同 HTTP 客户端。
  */
-export function ensureLoopbackNoProxy(env: Env, platform: Platform): Env {
+export function ensureLoopbackNoProxy(
+  env: Env,
+  platform: Platform,
+  extraHosts: readonly string[] = [],
+): Env {
   if (!hasProxyEnv(env)) return env
-  const merged = mergeLoopbackNoProxy(collectNoProxyValues(env))
+  const merged = mergeLoopbackNoProxy(collectNoProxyValues(env), extraHosts)
   const out = { ...env }
   deleteEnv(out, 'NO_PROXY', platform)
   if (platform !== 'win32') deleteEnv(out, 'no_proxy', platform)
@@ -200,7 +243,13 @@ export function ensureLoopbackNoProxy(env: Env, platform: Platform): Env {
   return out
 }
 
-function applyCustomProxy(env: Env, rawUrl: string, rawNoProxy: string, platform: Platform): Env {
+function applyCustomProxy(
+  env: Env,
+  rawUrl: string,
+  rawNoProxy: string,
+  platform: Platform,
+  extraHosts: readonly string[] = [],
+): Env {
   const out = stripProxyEnv(env)
   const url = rawUrl.trim()
   const values: [string, string][] = []
@@ -213,17 +262,25 @@ function applyCustomProxy(env: Env, rawUrl: string, rawNoProxy: string, platform
     out[name] = value
     if (platform !== 'win32') out[name.toLowerCase()] = value
   }
-  return ensureLoopbackNoProxy(out, platform)
+  return ensureLoopbackNoProxy(out, platform, extraHosts)
 }
 
 /**
- * 应用 Kettu 代理设置并确保代理生效时本机回环地址始终绕过代理：
+ * 应用 Kettu 代理设置并确保代理生效时本机回环地址与自建中继始终绕过代理：
+ * - `off` 模式清除所有代理环境变量以强制直连；
  * - 自定义代理覆盖大小写代理变量（Windows 仅写大写键防止冲突）；
- * - 继承环境代理时同样为任意大小写代理变量强制补全回环 `NO_PROXY`。
+ * - 继承环境代理时同样为任意大小写代理变量强制补全回环及自建中继 `NO_PROXY`。
  */
-export function applyProxy(env: Env, proxy: ProxySettings, platform: Platform): Env {
-  if (proxy.mode !== 'custom') return ensureLoopbackNoProxy(env, platform)
-  return applyCustomProxy(env, proxy.url, proxy.noProxy, platform)
+export function applyProxy(
+  env: Env,
+  proxy: ProxySettings,
+  platform: Platform,
+  options?: ApplyProxyOptions,
+): Env {
+  if (proxy.mode === 'off') return stripProxyEnv(env)
+  const extra = extraNoProxyHosts(options)
+  if (proxy.mode !== 'custom') return ensureLoopbackNoProxy(env, platform, extra)
+  return applyCustomProxy(env, proxy.url, proxy.noProxy, platform, extra)
 }
 
 /**
@@ -237,13 +294,15 @@ export function applyAgentProxy(
   globalProxy: ProxySettings,
   agentProxy: AgentProxySettings | undefined,
   platform: Platform,
+  options?: ApplyProxyOptions,
 ): Env {
   const effective = resolveEffectiveAgentProxy(globalProxy, agentProxy)
   if (effective.kind === 'direct') return stripProxyEnv(env)
+  const extra = extraNoProxyHosts(options)
   if (effective.kind === 'custom') {
-    return applyCustomProxy(env, effective.url, effective.noProxy, platform)
+    return applyCustomProxy(env, effective.url, effective.noProxy, platform, extra)
   }
-  return ensureLoopbackNoProxy(env, platform)
+  return ensureLoopbackNoProxy(env, platform, extra)
 }
 
 /** An agent's own configuration folder, which wins over the same variable from the shell. */
@@ -601,6 +660,7 @@ export class EnvironmentService {
   private node: NodeProbe = { nodeVersion: null, npmPath: null, nodePath: null }
   private current: Promise<void> | null = null
   private proxy: ProxySettings = { mode: 'environment' }
+  private ownRelayUrl: string | null = null
   private agentProxies: Partial<Record<AgentId, AgentProxySettings>> = {}
   private configFolders: Partial<Record<AgentId, ConfigFolder>> = {}
   private resolvedAt: number | null = null
@@ -662,6 +722,10 @@ export class EnvironmentService {
     this.proxy = proxy
   }
 
+  setOwnRelayUrl(url: string | null): void {
+    this.ownRelayUrl = url
+  }
+
   setAgentProxies(proxies: Partial<Record<AgentId, AgentProxySettings>>): void {
     this.agentProxies = proxies
   }
@@ -678,9 +742,10 @@ export class EnvironmentService {
   agentEnv(agentId?: AgentId): Env {
     const { platform } = this.deps
     const base = this.resolved?.env ?? withoutElectronVars(this.deps.baseEnv, platform)
+    const proxyOptions = this.ownRelayUrl ? { ownRelayUrl: this.ownRelayUrl } : undefined
     const applied = agentId
-      ? applyAgentProxy(base, this.proxy, this.agentProxies[agentId], platform)
-      : applyProxy(base, this.proxy, platform)
+      ? applyAgentProxy(base, this.proxy, this.agentProxies[agentId], platform, proxyOptions)
+      : applyProxy(base, this.proxy, platform, proxyOptions)
     // Worktrees sit a level deeper than their projects, which passes MAX_PATH sooner on Windows.
     const env = withLongPaths(applied, platform)
     return agentId ? applyConfigFolder(env, this.configFolders[agentId], platform) : env

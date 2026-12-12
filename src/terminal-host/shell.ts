@@ -432,6 +432,14 @@ export function applyTerminalProxy(
   proxy: ProxySettings,
   platform: Platform,
 ): Record<string, string> {
+  if (proxy.mode === 'off') {
+    const out = { ...env }
+    for (const name of [...PROXY_ENV_NAMES, 'ZCODE_HTTP_PROXY', 'ZCODE_NO_PROXY']) {
+      deleteEnvKey(out, name, platform)
+      deleteEnvKey(out, name.toLowerCase(), platform)
+    }
+    return out
+  }
   if (proxy.mode !== 'custom') return env
   const url = proxy.url.trim()
   if (!url) return env

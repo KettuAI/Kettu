@@ -778,11 +778,13 @@ function checkProxy(
 ): string | null {
   const { rejectSocksCredentials = true } = options
   if (!isRecord(value)) return `"${path}" must be an object`
-  if (value.mode === 'environment') {
+  if (value.mode === 'environment' || value.mode === 'off') {
     const extra = Object.keys(value).find((key) => key !== 'mode')
     return extra ? `Unknown setting "${path}.${extra}"` : null
   }
-  if (value.mode !== 'custom') return `"${path}.mode" must be one of "environment", "custom"`
+  if (value.mode !== 'custom') {
+    return `"${path}.mode" must be one of "environment", "custom", "off"`
+  }
   const extra = Object.keys(value).find(
     (key) => !['mode', 'url', 'noProxy', 'applyToBrowser'].includes(key),
   )
@@ -1880,6 +1882,7 @@ function checkRemote(value: unknown, problems: string[]): void {
 
 function normalizeProxy(proxy: ProxySettings): ProxySettings {
   if (proxy.mode === 'environment') return { mode: 'environment' }
+  if (proxy.mode === 'off') return { mode: 'off' }
   return {
     mode: 'custom',
     url: proxy.url.trim(),
@@ -3093,6 +3096,10 @@ export function hostSettings(settings: SettingsFile, systemLocale: Locale): Host
     addedAgents: structuredClone(settings.addedAgents),
     disabledAgents: [...settings.disabledAgents],
     proxy: structuredClone(settings.proxy),
+    ownRelayUrl:
+      settings.remote.ownRelayEnabled && settings.remote.ownRelay
+        ? settings.remote.ownRelay.url
+        : null,
     agentProxies: structuredClone(settings.agentProxies),
     git: { ...settings.git },
     mcp: structuredClone(settings.mcp),
