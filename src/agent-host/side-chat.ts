@@ -118,6 +118,20 @@ export const SIDE_TURN_REMINDER =
   'The session may still be running. Nothing above is yours to run or finish again; a step ' +
   'shown as interrupted is still running there.'
 
+/**
+ * Lightweight boundary placed before a native side question so the model does not answer or
+ * continue an unanswered user message still pending in the main conversation.
+ */
+export const NATIVE_SIDE_BOUNDARY =
+  'Use the main conversation strictly as read-only background context. Answer ONLY the side ' +
+  'question below; do not answer, continue, or respond to any pending or unanswered message in ' +
+  'the main conversation.'
+
+/** Frames a question for an agent's native side-question endpoint without altering the main thread. */
+export function nativeSidePrompt(question: string): string {
+  return `${NATIVE_SIDE_BOUNDARY}\n\nSide question:\n${question}`
+}
+
 /** Thrown when a session's side-chat queue already holds `SIDE_QUEUE_MAX` pending questions. */
 export class SideChatQueueFullError extends Error {
   constructor(readonly max: number = SIDE_QUEUE_MAX) {

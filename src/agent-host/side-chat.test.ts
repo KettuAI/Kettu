@@ -3,6 +3,7 @@ import type { ConfigOption, SideChatEntry, SideChatImage, SideChatQueuedItem } f
 import type { PromptBlock, PromptImageBlock } from './connection'
 import type { HiddenRuntime } from './reports'
 import {
+  NATIVE_SIDE_BOUNDARY,
   SIDE_QUEUE_MAX,
   SideChatQueue,
   SideChatQueueFullError,
@@ -12,6 +13,7 @@ import {
   effortOf,
   entryQuestionText,
   fastOf,
+  nativeSidePrompt,
   sideHistory,
   sideOverridesDiffer,
   sidePromptBlocks,
@@ -173,6 +175,9 @@ describe('side-chat image blocks, routing and storage', () => {
     expect(sidePromptBlocks('', [sampleImageBlock])).toEqual([sampleImageBlock])
     expect(sideTurnText({ question: '', history: [], images: [sampleImageBlock] })).toContain(
       'Side question:\n(See the attached image(s).)',
+    )
+    expect(nativeSidePrompt('> quoted line\n\nCan we resume this elsewhere?')).toBe(
+      `${NATIVE_SIDE_BOUNDARY}\n\nSide question:\n> quoted line\n\nCan we resume this elsewhere?`,
     )
   })
 
