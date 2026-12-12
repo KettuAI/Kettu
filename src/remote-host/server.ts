@@ -6,7 +6,7 @@
 // sessions to the host's parent. From protocol version 2 a session outlives its connection for a
 // while, what it sends waiting in its outbox, and the device's next connection may take it over.
 
-import { addLogSecret } from '@shared/log/process-log'
+import { addLogSecret, logLevel, writeLog } from '@shared/log/process-log'
 import { randomBytes } from 'node:crypto'
 import { open, realpath, stat, type FileHandle } from 'node:fs/promises'
 import path from 'node:path'
@@ -142,7 +142,7 @@ import { collectZipEntries, streamZipEntries, type ZipInputTarget } from './zip-
 import { HostForwards } from './forwards'
 import { ArtifactFrames, FRAME_PATH } from './frames'
 import type { DeviceNotifications } from './notifications'
-import { logDeviceDelivery, logDeviceLiveUpdate } from '@shared/log/requests'
+import { isReadMethod, logDeviceDelivery, logDeviceLiveUpdate } from '@shared/log/requests'
 import {
   IN_FLIGHT_BYTES,
   Outbox,
@@ -2615,34 +2615,67 @@ class DeviceSession {
     return undefined
   }
 
-  /** 将发件箱最后一帧写出完成时的送达耗时写入 request 日志。 */
+  /** Thresholds above which routine read/sync/paced deliveries still log at info level. */
+  private static readonly ROUTINE_SLOW_DELIVERY_MS = 2_000
+  private static readonly ROUTINE_SLOW_WRITE_MS = 1_000
+  private static readonly ROUTINE_BACKLOG_BYTES = 512 * 1024
+
+  /** Logs outbox delivery timing, keeping routine read/sync/paced updates at debug level. */
   private recordTiming(timing: OutboxWriteTiming): void {
     const { trace, enqueuedAt, sendStartedAt, writtenAt, queuedBytes, bytes, merged } = timing
+    const ms = Math.max(0, Math.round(writtenAt - trace.startedAt))
     const queueMs = Math.max(0, Math.round(sendStartedAt - enqueuedAt))
     const writeMs = Math.max(0, Math.round(writtenAt - sendStartedAt))
     if (trace.kind === 'answer') {
-      logDeviceDelivery(trace.method, {
+      const hostMs = Math.max(0, Math.round(enqueuedAt - trace.startedAt))
+      const payload = {
         device: this.device.id,
-        ms: Math.max(0, Math.round(writtenAt - trace.startedAt)),
-        hostMs: Math.max(0, Math.round(enqueuedAt - trace.startedAt)),
+        ms,
+        hostMs,
         queueMs,
         writeMs,
         queuedBytes,
         bytes,
         ...(trace.error ? { error: trace.error } : {}),
-      })
+      }
+      const routine =
+        trace.error === undefined &&
+        (isReadMethod(trace.method) ||
+          trace.method === 'sessions.show' ||
+          trace.method.startsWith('sync.'))
+      if (
+        routine &&
+        ms < DeviceSession.ROUTINE_SLOW_DELIVERY_MS &&
+        queuedBytes < DeviceSession.ROUTINE_BACKLOG_BYTES
+      ) {
+        if (logLevel() === 'debug')
+          writeLog('debug', 'request', `${trace.method} delivered`, payload)
+        return
+      }
+      logDeviceDelivery(trace.method, payload)
       return
     }
-    logDeviceLiveUpdate(trace.eventType, {
+    const unpacedMs = trace.eventType === 'session.patches' ? Math.max(0, ms - this.paceMs) : ms
+    const payload = {
       device: this.device.id,
-      ms: Math.max(0, Math.round(writtenAt - trace.startedAt)),
+      ms,
       queueMs,
       writeMs,
       queuedBytes,
       bytes,
       ...(merged > 1 ? { merged } : {}),
       ...(trace.sessionId ? { sessionId: trace.sessionId } : {}),
-    })
+    }
+    if (
+      unpacedMs < DeviceSession.ROUTINE_SLOW_DELIVERY_MS &&
+      writeMs < DeviceSession.ROUTINE_SLOW_WRITE_MS &&
+      queuedBytes < DeviceSession.ROUTINE_BACKLOG_BYTES
+    ) {
+      if (logLevel() === 'debug')
+        writeLog('debug', 'request', `${trace.eventType} written`, payload)
+      return
+    }
+    logDeviceLiveUpdate(trace.eventType, payload)
   }
 
   private send(value: unknown): void {
