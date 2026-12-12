@@ -4,6 +4,7 @@
 import { stat } from 'node:fs/promises'
 import path from 'node:path'
 import type {
+  AgentProtocol,
   HarnessReason,
   InstalledCli,
   LimitsReason,
@@ -143,16 +144,7 @@ export type LaunchKind =
   | { kind: 'node-script'; script: string }
 
 /** How Kettu talks to an agent; each protocol has its driver in `drivers.ts`. */
-export type AgentProtocol =
-  | 'acp'
-  | 'acp-folders'
-  | 'claude-sdk'
-  | 'cline-sdk'
-  | 'codex-app-server'
-  | 'dsh-sdk'
-  | 'opencode-server'
-  | 'pi-rpc'
-  | 'zcode-cli'
+export type { AgentProtocol }
 
 /**
  * An interface of the harness's own that an agent runs on in place of the definition's protocol

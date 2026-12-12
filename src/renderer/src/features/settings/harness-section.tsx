@@ -486,19 +486,48 @@ function HarnessPageHeader({ status }: { status: AgentStatus | null }) {
   )
 }
 
+/** Describes the vendor and transport Kettu uses for this harness. */
+function harnessConnection(t: SettingsT, status: AgentStatus, vendor: string): string {
+  const pkgName = status.package?.name.split('/').at(-1)
+  const adapter = pkgName && pkgName !== status.harnessId ? pkgName : undefined
+  switch (status.protocol) {
+    case 'claude-sdk':
+    case 'codex-app-server':
+    case 'dsh-sdk':
+    case 'zcode-cli':
+      return t('agents.ownInterface', { vendor })
+    case 'pi-rpc':
+      return t('agents.rpcMode', { vendor })
+    case 'opencode-server':
+      return t('agents.ownServer', { vendor })
+    case 'cline-sdk':
+      return t('agents.ownSdk', { vendor })
+    case 'acp':
+    case 'acp-folders':
+      return adapter ? t('agents.via', { vendor, adapter }) : t('agents.direct', { vendor })
+    default:
+      // Older hosts omit `protocol`, and uninstalled preferred-protocol harnesses report `null`.
+      if (status.harnessId === 'opencode') return t('agents.ownServerWithAcpFallback', { vendor })
+      if (status.harnessId === 'cline') return t('agents.ownSdkWithAcpFallback', { vendor })
+      if (status.harnessId === 'pi') return t('agents.rpcMode', { vendor })
+      if (
+        status.package?.isSdk ||
+        status.harnessId === 'codex' ||
+        status.harnessId === 'deepseek' ||
+        status.harnessId === 'zcode'
+      ) {
+        return t('agents.ownInterface', { vendor })
+      }
+      return adapter ? t('agents.via', { vendor, adapter }) : t('agents.direct', { vendor })
+  }
+}
+
 /** The line under a harness's title: who makes it and how Kettu drives it. */
 function HarnessPageLine({ status }: { status: AgentStatus }) {
   const { t } = useTranslation('settings')
   const vendor = VENDORS[status.harnessId]
-  const adapter = status.package?.name.split('/').at(-1)
-  const connection = vendor
-    ? status.package?.isSdk || status.harnessId === 'codex' || status.harnessId === 'deepseek'
-      ? t('agents.ownInterface', { vendor })
-      : adapter
-        ? t('agents.via', { vendor, adapter })
-        : t('agents.direct', { vendor })
-    : null
-  return connection && <span className="k-name">{connection}</span>
+  if (!vendor) return null
+  return <span className="k-name">{harnessConnection(t, status, vendor)}</span>
 }
 
 function HarnessPageBody({ status }: { status: AgentStatus }) {

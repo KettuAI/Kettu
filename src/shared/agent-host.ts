@@ -755,6 +755,18 @@ export interface AgyIsolationInfo {
   }
 }
 
+/** How Kettu talks to an agent; each protocol has its driver in `src/agent-host/drivers.ts`. */
+export type AgentProtocol =
+  | 'acp'
+  | 'acp-folders'
+  | 'claude-sdk'
+  | 'cline-sdk'
+  | 'codex-app-server'
+  | 'dsh-sdk'
+  | 'opencode-server'
+  | 'pi-rpc'
+  | 'zcode-cli'
+
 export interface AgentStatus {
   id: AgentId
   name: string // the agent's: the harness's own for its default agent
@@ -841,6 +853,10 @@ export interface AgentStatus {
   installNotice?: string | null // the vendor installer's effects, shown before installation
   progress: string[] // latest npm output or stderr lines while installing or starting
   launchCommand: string // as shown in Settings › Agents, quoted for the platform
+  // The protocol Kettu uses to drive this harness: active while running, or chosen for the
+  // installed version; null when a preferred protocol depends on an unknown version, and absent on
+  // older hosts.
+  protocol?: AgentProtocol | null
   binaryOverride: string | null // the program picked in Settings, if any
   binaryCommand: string | null // the command a binary agent's launch runs; null for the others
   // The harness's program as its page names it, which one picked in Settings replaces; `onPath`

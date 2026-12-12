@@ -10692,6 +10692,25 @@ export class AgentManager {
       init?.version ??
       installed?.version ??
       null
+    const protocolVersion =
+      resolvedVersion ??
+      (launch.kind === 'package'
+        ? ((adapter?.current ?? adapter?.fallback)?.version ??
+          (detection?.state === 'available' ? (detection.spec?.version ?? null) : null))
+        : null)
+    const activeProtocol = protocolFor(
+      slot.def,
+      this.deps,
+      slot.protocol ??
+        preferredProtocol(slot.def, protocolVersion, this.programRule(h), slot.preferredFailed),
+    )
+    const reportedProtocol =
+      slot.protocol !== null ||
+      this.deps.protocols?.[slot.def.id] !== undefined ||
+      !slot.def.preferred ||
+      protocolVersion !== null
+        ? activeProtocol
+        : null
     const agyOwnHome = slot.def.id === 'antigravity' ? this.ownHome(slot) : null
     const isolation: AgyIsolationInfo | undefined =
       slot.def.id === 'antigravity'
@@ -10835,6 +10854,7 @@ export class AgentManager {
       progress:
         slot.state === 'starting' || slot.state === 'installing' ? slot.progress.lastLines(5) : [],
       launchCommand: formatCommand(display, platform),
+      protocol: reportedProtocol,
       binaryOverride: harnessSettings?.binaryPath ?? null,
       binaryCommand: launch.kind === 'binary' ? launch.command : null,
       program,
@@ -10894,14 +10914,8 @@ export class AgentManager {
         ...(() => {
           if (capabilities?.listAllSessions === true) return { listAllSessions: true }
           if (capabilities?.listAllSessions === false || !capabilities?.listSessions) return {}
-          // 兼容升级前尚未写入 `listAllSessions` 的历史缓存：仅对 Codex 与 ACP 协议推导开启，
-          // 显式降级为 `false` 或非 ACP 优选协议（如 opencode-server）时不推导。
-          const activeProtocol = protocolFor(
-            slot.def,
-            this.deps,
-            slot.protocol ??
-              preferredProtocol(slot.def, resolvedVersion, this.rule(h), slot.preferredFailed),
-          )
+          // Fallback for cached sessions written before `listAllSessions` was persisted: infer only
+          // for Codex and ACP protocols, never for explicit `false` or non-ACP preferred protocols.
           return activeProtocol === 'codex-app-server' ||
             activeProtocol === 'acp' ||
             activeProtocol === 'acp-folders'
