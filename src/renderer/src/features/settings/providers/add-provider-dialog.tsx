@@ -20,8 +20,11 @@ import {
 import { useTranslation } from 'react-i18next'
 import {
   PROVIDER_PROTOCOLS,
+  isLocalEndpoints,
   isLoopbackUrl,
+  presetBaseAddress,
   providerProtocols,
+  rewritePresetEndpointsBaseUrl,
   type ModelProvider,
   type ProviderAuthKind,
   type ProviderCreateInput,
@@ -143,14 +146,25 @@ export function AddProviderDialog({
   const [apiKey, setApiKey] = useState('')
   const [customName, setCustomName] = useState('')
   const [customAddress, setCustomAddress] = useState('')
-  const [overrideEndpoints, setOverrideEndpoints] = useState<ProviderEndpoints>({})
-  const [authKind, setAuthKind] = useState<ProviderAuthKind>('bearer')
+  const [presetAddress, setPresetAddress] = useState(() =>
+    start.kind === 'preset' && start.preset.category === 'local'
+      ? presetBaseAddress(start.preset.endpoints)
+      : '',
+  )
+  const [overrideEndpoints, setOverrideEndpoints] = useState<ProviderEndpoints>(() =>
+    start.kind === 'preset' ? { ...start.preset.endpoints } : {},
+  )
+  const [authKind, setAuthKind] = useState<ProviderAuthKind>(() =>
+    start.kind === 'preset' ? start.preset.authKind : 'bearer',
+  )
   const [headers, setHeaders] = useState<Array<{ name: string; value: string }>>([])
   const [advOpen, setAdvOpen] = useState(false)
 
   const [testing, setTesting] = useState(false)
   const [testResult, setTestResult] = useState<ProviderTestResult | null>(null)
-  const [models, setModels] = useState<ProviderModel[]>([])
+  const [models, setModels] = useState<ProviderModel[]>(() =>
+    start.kind === 'preset' ? buildInitialModelsFromPreset(start.preset) : [],
+  )
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
 
@@ -171,6 +185,11 @@ export function AddProviderDialog({
     setApiKey('')
     setCustomName('')
     setCustomAddress('')
+    setPresetAddress(
+      next.kind === 'preset' && next.preset.category === 'local'
+        ? presetBaseAddress(next.preset.endpoints)
+        : '',
+    )
     setOverrideEndpoints(next.kind === 'preset' ? { ...next.preset.endpoints } : {})
     setAuthKind(next.kind === 'preset' ? next.preset.authKind : 'bearer')
     setHeaders([])
@@ -198,8 +217,11 @@ export function AddProviderDialog({
   useEffect(() => {
     if (!open || screen.kind === 'pick') return
     const timer = window.setTimeout(() => {
-      if (screen.kind === 'preset') keyInputRef.current?.focus()
-      else addressInputRef.current?.focus()
+      if (screen.kind === 'preset' && screen.preset.category !== 'local') {
+        keyInputRef.current?.focus()
+      } else {
+        addressInputRef.current?.focus()
+      }
     }, 30)
     return () => window.clearTimeout(timer)
   }, [open, screen])
@@ -227,17 +249,22 @@ export function AddProviderDialog({
     return {}
   }, [screen, overrideEndpoints, testResult])
 
+  const isLocalPreset = screen.kind === 'preset' && screen.preset.category === 'local'
   const isLocalTarget =
     screen.kind === 'preset'
-      ? screen.preset.category === 'local'
-      : customAddress.trim() !== '' && isLoopbackUrl(customAddress.trim())
+      ? isLocalPreset || isLocalEndpoints(effectiveEndpoints)
+      : (customAddress.trim() !== '' && isLoopbackUrl(customAddress.trim())) ||
+        isLocalEndpoints(overrideEndpoints)
 
   const runTest = async (overrideKey?: string) => {
     if (screen.kind === 'pick') return
     const keyVal = (overrideKey ?? apiKey).trim()
     const customHdrs = headersToRecord(headers)
 
-    if (screen.kind === 'preset' && !isLocalTarget && !keyVal) return
+    if (screen.kind === 'preset') {
+      if (providerProtocols({ endpoints: effectiveEndpoints }).length === 0) return
+      if (!isLocalTarget && !keyVal) return
+    }
     if (
       screen.kind === 'custom' &&
       !customAddress.trim() &&
@@ -254,7 +281,7 @@ export function AddProviderDialog({
         const hasManualOverrides = providerProtocols({ endpoints: overrideEndpoints }).length > 0
         input = {
           ...(hasManualOverrides
-            ? { endpoints: overrideEndpoints }
+            ? { endpoints: effectiveEndpoints }
             : { baseUrl: customAddress.trim() }),
           authKind: keyVal
             ? authKind === 'none'
@@ -354,8 +381,9 @@ export function AddProviderDialog({
   const canSubmit = (() => {
     if (saving || testing || screen.kind === 'pick') return false
     if (screen.kind === 'preset') {
+      if (providerProtocols({ endpoints: effectiveEndpoints }).length === 0) return false
       if (isLocalTarget) {
-        return testPassed || providerProtocols({ endpoints: effectiveEndpoints }).length > 0
+        return true
       }
       return testPassed
     }
@@ -725,7 +753,8 @@ export function AddProviderDialog({
                   </b>
                   <small className={screen.kind === 'preset' ? 'k-mono' : undefined}>
                     {screen.kind === 'preset'
-                      ? hostOfEndpoints(screen.preset.endpoints)
+                      ? hostOfEndpoints(effectiveEndpoints) ||
+                        hostOfEndpoints(screen.preset.endpoints)
                       : t('providers.catalog.customAddressHint')}
                   </small>
                 </div>
@@ -737,6 +766,34 @@ export function AddProviderDialog({
                   {t('providers.add.changeProvider')}
                 </button>
               </div>
+
+              {/* Local preset editable base address (e.g. custom port or LAN host for Magpie/Ollama) */}
+              {isLocalPreset && (
+                <div className="kmp-m5-field">
+                  <div className="kmp-m5-label">
+                    <label htmlFor={addressFieldId}>{t('providers.add.addressLabel')}</label>
+                  </div>
+                  <input
+                    ref={addressInputRef}
+                    id={addressFieldId}
+                    type="url"
+                    spellCheck={false}
+                    className={DIALOG_MONO_FIELD}
+                    value={presetAddress}
+                    placeholder={presetBaseAddress(screen.preset.endpoints)}
+                    onChange={(e) => {
+                      const val = e.target.value
+                      setPresetAddress(val)
+                      setOverrideEndpoints((prev) => ({
+                        ...prev,
+                        ...rewritePresetEndpointsBaseUrl(screen.preset.endpoints, val),
+                      }))
+                      if (testResult) setTestResult(null)
+                    }}
+                  />
+                  <span className="kmp-m5-hint">{t('providers.add.localPresetAddressHint')}</span>
+                </div>
+              )}
 
               {/* Custom address fields: Name + ONE Address */}
               {screen.kind === 'custom' && (
@@ -853,7 +910,9 @@ export function AddProviderDialog({
                     loading={testing}
                     disabled={
                       testing ||
-                      (screen.kind === 'preset' && !isLocalTarget && !apiKey.trim()) ||
+                      (screen.kind === 'preset' &&
+                        (providerProtocols({ endpoints: effectiveEndpoints }).length === 0 ||
+                          (!isLocalTarget && !apiKey.trim()))) ||
                       (screen.kind === 'custom' &&
                         !customAddress.trim() &&
                         providerProtocols({ endpoints: overrideEndpoints }).length === 0)
@@ -879,7 +938,7 @@ export function AddProviderDialog({
                     retrying={testing}
                     onRetry={() => void runTest()}
                     onEditAddress={
-                      screen.kind === 'custom'
+                      screen.kind === 'custom' || isLocalPreset
                         ? () => addressInputRef.current?.focus()
                         : () => setAdvOpen(true)
                     }
@@ -954,118 +1013,126 @@ export function AddProviderDialog({
               )}
 
               {/* Collapsible Advanced: per-protocol endpoint overrides, authKind, custom headers */}
-              {(testPassed || screen.kind === 'custom' || advOpen) && (
-                <div className="kmp-m5-adv-wrap">
-                  <button
-                    type="button"
-                    className="kmp-m5-adv"
-                    aria-expanded={advOpen}
-                    onClick={() => setAdvOpen((prev) => !prev)}
-                  >
-                    <Icon icon={advOpen ? ArrowDown01Icon : ArrowRight01Icon} size={12} />
-                    {t('providers.add.advancedToggle')}
-                    <span>
-                      {screen.kind === 'custom'
-                        ? t('providers.add.advancedHintCustom')
-                        : t('providers.add.advancedHintPreset')}
-                    </span>
-                  </button>
+              <div className="kmp-m5-adv-wrap">
+                <button
+                  type="button"
+                  className="kmp-m5-adv"
+                  aria-expanded={advOpen}
+                  onClick={() => setAdvOpen((prev) => !prev)}
+                >
+                  <Icon icon={advOpen ? ArrowDown01Icon : ArrowRight01Icon} size={12} />
+                  {t('providers.add.advancedToggle')}
+                  <span>
+                    {screen.kind === 'custom'
+                      ? t('providers.add.advancedHintCustom')
+                      : t('providers.add.advancedHintPreset')}
+                  </span>
+                </button>
 
-                  {advOpen && (
-                    <div className="kmp-m5-adv-body">
-                      {PROVIDER_PROTOCOLS.map((proto) => (
-                        <div key={proto} className="kmp-m5-addr">
-                          <span className="kmp-m5-addr__label">{protocolShortName(proto)}</span>
-                          <input
-                            type="url"
-                            spellCheck={false}
-                            className={DIALOG_MONO_FIELD}
-                            value={overrideEndpoints[proto] ?? ''}
-                            placeholder={
-                              screen.kind === 'preset'
-                                ? (screen.preset.endpoints[proto] ?? '—')
-                                : t('providers.add.optionalEndpointPlaceholder')
-                            }
-                            onChange={(e) => {
-                              const val = e.target.value
-                              setOverrideEndpoints((prev) => ({ ...prev, [proto]: val }))
-                            }}
-                          />
-                        </div>
-                      ))}
-
-                      <div className="kmp-row2">
-                        <SettingsField label={t('providers.add.authModeLabel')}>
-                          <SettingSelect
-                            label={t('providers.add.authModeLabel')}
-                            value={authKind}
-                            fullWidth
-                            options={[
-                              { value: 'bearer', label: t('providers.add.authBearer') },
-                              { value: 'x-api-key', label: t('providers.add.authXApiKey') },
-                              { value: 'none', label: t('providers.add.authNone') },
-                            ]}
-                            onChange={setAuthKind}
-                          />
-                        </SettingsField>
-                        <SettingsField label={t('providers.add.extraHeadersLabel')}>
-                          <button
-                            type="button"
-                            className="kmp-add"
-                            onClick={() => setHeaders((prev) => [...prev, { name: '', value: '' }])}
-                          >
-                            <Icon icon={Add01Icon} size={14} />
-                            {t('providers.add.addHeader')}
-                          </button>
-                        </SettingsField>
+                {advOpen && (
+                  <div className="kmp-m5-adv-body">
+                    {PROVIDER_PROTOCOLS.map((proto) => (
+                      <div key={proto} className="kmp-m5-addr">
+                        <span className="kmp-m5-addr__label">{protocolShortName(proto)}</span>
+                        <input
+                          type="url"
+                          spellCheck={false}
+                          className={DIALOG_MONO_FIELD}
+                          value={overrideEndpoints[proto] ?? ''}
+                          placeholder={
+                            screen.kind === 'preset'
+                              ? (screen.preset.endpoints[proto] ?? '—')
+                              : t('providers.add.optionalEndpointPlaceholder')
+                          }
+                          onChange={(e) => {
+                            const val = e.target.value
+                            setOverrideEndpoints((prev) => ({ ...prev, [proto]: val }))
+                            if (testResult) setTestResult(null)
+                          }}
+                        />
                       </div>
+                    ))}
 
-                      {headers.length > 0 && (
-                        <div className="kmp-headers">
-                          {headers.map((h, idx) => (
-                            <div key={idx} className="kmp-header-row">
-                              <input
-                                className={DIALOG_MONO_FIELD}
-                                value={h.name}
-                                placeholder={t('providers.add.headerNamePlaceholder')}
-                                onChange={(e) =>
-                                  setHeaders((prev) =>
-                                    prev.map((row, i) =>
-                                      i === idx ? { ...row, name: e.target.value } : row,
-                                    ),
-                                  )
-                                }
-                              />
-                              <input
-                                className={DIALOG_MONO_FIELD}
-                                value={h.value}
-                                placeholder={t('providers.add.headerValuePlaceholder')}
-                                onChange={(e) =>
-                                  setHeaders((prev) =>
-                                    prev.map((row, i) =>
-                                      i === idx ? { ...row, value: e.target.value } : row,
-                                    ),
-                                  )
-                                }
-                              />
-                              <button
-                                type="button"
-                                className="ui-as-icon-btn"
-                                aria-label={t('providers.add.removeEndpoint')}
-                                onClick={() =>
-                                  setHeaders((prev) => prev.filter((_, i) => i !== idx))
-                                }
-                              >
-                                <Icon icon={Cancel01Icon} size={14} />
-                              </button>
-                            </div>
-                          ))}
-                        </div>
-                      )}
+                    <div className="kmp-row2">
+                      <SettingsField label={t('providers.add.authModeLabel')}>
+                        <SettingSelect
+                          label={t('providers.add.authModeLabel')}
+                          value={authKind}
+                          fullWidth
+                          options={[
+                            { value: 'bearer', label: t('providers.add.authBearer') },
+                            { value: 'x-api-key', label: t('providers.add.authXApiKey') },
+                            { value: 'none', label: t('providers.add.authNone') },
+                          ]}
+                          onChange={(next) => {
+                            setAuthKind(next)
+                            if (testResult) setTestResult(null)
+                          }}
+                        />
+                      </SettingsField>
+                      <SettingsField label={t('providers.add.extraHeadersLabel')}>
+                        <button
+                          type="button"
+                          className="kmp-add"
+                          onClick={() => {
+                            setHeaders((prev) => [...prev, { name: '', value: '' }])
+                            if (testResult) setTestResult(null)
+                          }}
+                        >
+                          <Icon icon={Add01Icon} size={14} />
+                          {t('providers.add.addHeader')}
+                        </button>
+                      </SettingsField>
                     </div>
-                  )}
-                </div>
-              )}
+
+                    {headers.length > 0 && (
+                      <div className="kmp-headers">
+                        {headers.map((h, idx) => (
+                          <div key={idx} className="kmp-header-row">
+                            <input
+                              className={DIALOG_MONO_FIELD}
+                              value={h.name}
+                              placeholder={t('providers.add.headerNamePlaceholder')}
+                              onChange={(e) => {
+                                setHeaders((prev) =>
+                                  prev.map((row, i) =>
+                                    i === idx ? { ...row, name: e.target.value } : row,
+                                  ),
+                                )
+                                if (testResult) setTestResult(null)
+                              }}
+                            />
+                            <input
+                              className={DIALOG_MONO_FIELD}
+                              value={h.value}
+                              placeholder={t('providers.add.headerValuePlaceholder')}
+                              onChange={(e) => {
+                                setHeaders((prev) =>
+                                  prev.map((row, i) =>
+                                    i === idx ? { ...row, value: e.target.value } : row,
+                                  ),
+                                )
+                                if (testResult) setTestResult(null)
+                              }}
+                            />
+                            <button
+                              type="button"
+                              className="ui-as-icon-btn"
+                              aria-label={t('providers.add.removeEndpoint')}
+                              onClick={() => {
+                                setHeaders((prev) => prev.filter((_, i) => i !== idx))
+                                if (testResult) setTestResult(null)
+                              }}
+                            >
+                              <Icon icon={Cancel01Icon} size={14} />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
 
               {/* Bottom next-step note (context-aware: Settings page vs Agent page) */}
               {testPassed && (

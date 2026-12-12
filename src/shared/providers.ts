@@ -505,3 +505,124 @@ export function maskKeyLast4(secret: string | null | undefined): string | null {
   if (!secret || secret.length < PROVIDER_MIN_MASKED_KEY_LEN) return null
   return secret.slice(-4)
 }
+
+function endpointPathSegments(pathname: string): string[] {
+  return pathname
+    .replace(/^\/+|\/+$/g, '')
+    .split('/')
+    .filter(Boolean)
+}
+
+/**
+ * Returns the shared base address (origin + common path prefix) when all configured endpoints
+ * live on the same HTTP(S) host, or null if endpoints are empty, malformed, or span multiple hosts.
+ */
+export function sharedEndpointsBaseAddress(endpoints: ProviderEndpoints): string | null {
+  const entries: { proto: ProviderProtocol; url: URL; segments: string[] }[] = []
+  for (const proto of PROVIDER_PROTOCOLS) {
+    const raw = endpoints[proto]?.trim()
+    if (!raw) continue
+    try {
+      const parsed = new URL(raw)
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null
+      entries.push({ proto, url: parsed, segments: endpointPathSegments(parsed.pathname) })
+    } catch {
+      return null
+    }
+  }
+  if (entries.length === 0) return null
+
+  const origin = entries[0].url.origin
+  if (entries.some((entry) => entry.url.origin !== origin)) return null
+
+  const common = [...entries[0].segments]
+  for (let i = 1; i < entries.length; i++) {
+    const segs = entries[i].segments
+    let len = 0
+    while (len < common.length && len < segs.length && common[len] === segs[len]) len++
+    common.length = len
+  }
+
+  if (
+    common.length > 0 &&
+    /^v\d+(?:beta\d*)?$/i.test(common[common.length - 1]) &&
+    entries.every((entry) => entry.proto === 'chat' || entry.proto === 'responses')
+  ) {
+    common.pop()
+  }
+
+  return common.length > 0 ? `${origin}/${common.join('/')}` : origin
+}
+
+/** Extracts the editable base address for a local preset (e.g. `http://127.0.0.1:11434`). */
+export function presetBaseAddress(endpoints: ProviderEndpoints): string {
+  const shared = sharedEndpointsBaseAddress(endpoints)
+  if (shared) return shared
+  for (const proto of PROVIDER_PROTOCOLS) {
+    const value = endpoints[proto]?.trim()
+    if (!value) continue
+    const clean = value.replace(/\/+$/, '')
+    if (proto === 'chat' || proto === 'responses') {
+      return clean.replace(/\/v\d+(?:beta\d*)?$/i, '')
+    }
+    return clean
+  }
+  return ''
+}
+
+/**
+ * Rewrites per-protocol endpoints when the user edits their shared base address (host/port),
+ * preserving each protocol's relative suffix (e.g. `/v1` on chat/responses, `/anthropic` or empty
+ * on anthropic). Returns empty strings for configured protocols when `rawBaseUrl` is cleared so
+ * callers don't silently fall back to preset defaults.
+ */
+export function rewritePresetEndpointsBaseUrl(
+  presetEndpoints: ProviderEndpoints,
+  rawBaseUrl: string,
+): ProviderEndpoints {
+  const trimmed = rawBaseUrl.trim()
+  if (!trimmed) {
+    const cleared: ProviderEndpoints = {}
+    for (const proto of PROVIDER_PROTOCOLS) {
+      if (presetEndpoints[proto]) cleared[proto] = ''
+    }
+    return cleared
+  }
+
+  const clean = trimmed
+    .replace(/\/+$/, '')
+    .replace(/\/v1\/(?:messages|chat\/completions|responses|models)$/i, '/v1')
+    .replace(/\/(?:messages|chat\/completions|responses|models)$/i, '')
+    .replace(/\/+$/, '')
+
+  const origBase = presetBaseAddress(presetEndpoints)
+  const origEndsWithV1 = /\/v1$/i.test(origBase)
+  const out: ProviderEndpoints = {}
+  for (const proto of PROVIDER_PROTOCOLS) {
+    const orig = presetEndpoints[proto]?.trim()
+    if (!orig) continue
+    let suffix = ''
+    if (origBase && orig.startsWith(origBase)) {
+      suffix = orig.slice(origBase.length).replace(/\/+$/, '')
+    } else {
+      try {
+        suffix = new URL(orig).pathname.replace(/\/+$/, '')
+      } catch {
+        // Keep empty suffix for malformed URLs.
+      }
+    }
+    if (!suffix) {
+      out[proto] =
+        !origEndsWithV1 && /\/v1$/i.test(clean) && clean.length > 3
+          ? clean.replace(/\/v1$/i, '')
+          : clean
+    } else if (clean.toLowerCase().endsWith(suffix.toLowerCase())) {
+      out[proto] = clean
+    } else if (!origEndsWithV1 && !/^\/v\d+/i.test(suffix) && /\/v1$/i.test(clean)) {
+      out[proto] = `${clean.replace(/\/v1$/i, '')}${suffix}`
+    } else {
+      out[proto] = `${clean}${suffix}`
+    }
+  }
+  return out
+}

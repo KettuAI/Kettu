@@ -411,6 +411,11 @@ function ProviderDetailBody({
             {t('providers.detail.connection.group')}
             {testedAgoLabel && <small>{testedAgoLabel}</small>}
           </h2>
+          <span className="kmp-sec__act">
+            <SetButton variant="ghost" size="sm" onClick={() => setEndpointsDialogOpen(true)}>
+              {t('providers.detail.connection.editEndpoints')}
+            </SetButton>
+          </span>
         </div>
 
         {errorKind && (
@@ -605,6 +610,7 @@ function ProviderDetailBody({
         onOpenChange={setEndpointsDialogOpen}
         onSave={async (patch) => {
           await actions.updateProvider(provider.id, patch)
+          void actions.test({ providerId: provider.id }).then(() => actions.refresh())
         }}
       />
 
