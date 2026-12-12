@@ -10305,9 +10305,7 @@ body[data-composer-menu-open] .kettu-toasts {
 .ui-as-composer__tray.kettu-tray {
   height: 36px;
 }
-/* Short of room, lower-priority labels step back first while keeping every core metric readable:
-   local host text -> branch name -> remote host text -> compact metrics (/s unit & non-warning TTL)
-   -> project text (only below 300 px). Speed and cache buttons are never hidden via display:none. */
+/* Other trays fold by width; the session's tray, `--fold`, folds by its content (useTrayFold). */
 .kettu-tray-link--host {
   flex: none;
 }
@@ -10316,12 +10314,13 @@ body[data-composer-menu-open] .kettu-toasts {
   max-width: 170px;
 }
 @container kettu-tray (inline-size < 580px) {
-  /* Local host shrinks to its platform mark first; remote host names stay visible longer. */
-  .kettu-tray-link--host:not([data-remote]) {
+  .kettu-tray:not(.kettu-tray--fold) .kettu-tray-link--host:not([data-remote]) {
     padding-inline: 6px;
   }
   /* Still read out by screen readers and shown in the tooltip. */
-  .kettu-tray-link--host:not([data-remote]) > .kettu-tray-link__text {
+  .kettu-tray:not(.kettu-tray--fold)
+    .kettu-tray-link--host:not([data-remote])
+    > .kettu-tray-link__text {
     position: absolute;
     width: 1px;
     height: 1px;
@@ -10331,18 +10330,15 @@ body[data-composer-menu-open] .kettu-toasts {
   }
 }
 @container kettu-tray (inline-size < 500px) {
-  .kettu-branch__name {
-    display: none;
-  }
-  .kettu-tray-link--cache[data-combined]:not([data-tone='warn']) .kettu-tray-cache__icon {
+  .kettu-tray:not(.kettu-tray--fold) .kettu-branch__name {
     display: none;
   }
 }
 @container kettu-tray (inline-size < 480px) {
-  .kettu-tray-link--host[data-remote] {
+  .kettu-tray:not(.kettu-tray--fold) .kettu-tray-link--host[data-remote] {
     padding-inline: 6px;
   }
-  .kettu-tray-link--host[data-remote] > .kettu-tray-link__text {
+  .kettu-tray:not(.kettu-tray--fold) .kettu-tray-link--host[data-remote] > .kettu-tray-link__text {
     position: absolute;
     width: 1px;
     height: 1px;
@@ -10372,46 +10368,28 @@ body[data-composer-menu-open] .kettu-toasts {
     padding-inline: 8px;
   }
 }
-@container kettu-tray (inline-size < 360px) {
-  .kettu-tray-link--cache:not([data-combined])[data-expired] .kettu-tray-cache__label,
-  .kettu-tray-link--cache[data-combined][data-expired] > .kettu-tray-cache__sep,
-  .kettu-tray-link--cache[data-combined][data-expired] > .kettu-tray-cache__ttl {
-    display: none;
-  }
-}
 @container kettu-tray (inline-size < 350px) {
-  /* Split-pane narrow mode (~310 px): drop secondary units and tighten gaps so speed, cache hit,
-     context percent, and project name all remain readable on one row without dropping any item. */
-  .kettu-tray .ui-as-tray-link,
-  .kettu-tray .ui-as-tray-link.kettu-tray-link--cache[data-combined] {
+  .kettu-tray:not(.kettu-tray--fold) .ui-as-tray-link {
     padding-inline: 4px;
     gap: calc(3px * var(--spacing-scale));
     font-size: calc(11.5px * var(--type-scale-caption));
   }
-  .kettu-tray .kettu-tray__group {
+  .kettu-tray:not(.kettu-tray--fold) .kettu-tray__group {
     gap: calc(1px * var(--spacing-scale));
   }
-  .kettu-tray-link--project {
+  .kettu-tray:not(.kettu-tray--fold) .kettu-tray-link--project {
     max-width: 72px;
   }
-  .kettu-tray-speed__unit {
-    display: none;
-  }
-  .kettu-branch__dim {
-    display: none;
-  }
-  .kettu-tray-link--cache[data-combined]:not([data-tone='warn']) > .kettu-tray-cache__sep,
-  .kettu-tray-link--cache[data-combined]:not([data-tone='warn']) > .kettu-tray-cache__ttl {
+  .kettu-tray:not(.kettu-tray--fold) .kettu-branch__dim {
     display: none;
   }
 }
 @container kettu-tray (inline-size < 300px) {
-  /* Only below 300 px does the project chip fold its label into the tooltip, keeping its mark. */
-  .kettu-tray-link--project {
+  .kettu-tray:not(.kettu-tray--fold) .kettu-tray-link--project {
     flex: none;
     padding-inline: 5px;
   }
-  .kettu-tray-link--project > .kettu-tray-link__text {
+  .kettu-tray:not(.kettu-tray--fold) .kettu-tray-link--project > .kettu-tray-link__text {
     position: absolute;
     width: 1px;
     height: 1px;
@@ -10419,11 +10397,52 @@ body[data-composer-menu-open] .kettu-toasts {
     clip-path: inset(50%);
     white-space: nowrap;
   }
-  .kettu-tray-link--cache[data-combined][data-tone='warn'] > .kettu-tray-cache__db,
-  .kettu-tray-link--cache[data-combined][data-tone='warn'] > .kettu-tray-cache__hit,
-  .kettu-tray-link--cache[data-combined][data-tone='warn'] > .kettu-tray-cache__sep {
-    display: none;
-  }
+}
+
+/* The session's tray. The local host is its mark alone; a remote one is named. Short of room it
+   folds, least needed first: the speed's unit, the remote host's name, the branch's counts, the
+   speed, the project's name, the plan's bar, then the plan and the context unless they are tight.
+   Past that the project and the branch shrink. */
+.kettu-tray--fold > .kettu-tray__group:not(.kettu-tray__group--end) {
+  overflow: clip;
+  overflow-clip-margin: 4px;
+}
+.kettu-tray--fold > .kettu-tray__group > * {
+  flex-shrink: 0;
+}
+.kettu-tray--fold .kettu-tray-link--host:not([data-remote]),
+.kettu-tray--fold[data-fold-2] .kettu-tray-link--host {
+  padding-inline: 6px;
+}
+.kettu-tray--fold .kettu-tray-link--host:not([data-remote]) > .kettu-tray-link__text,
+.kettu-tray--fold[data-fold-2] .kettu-tray-link--host > .kettu-tray-link__text,
+.kettu-tray--fold[data-fold-5] .kettu-tray-link--project > .kettu-tray-link__text {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.kettu-tray--fold[data-fold-1] .kettu-tray-speed__unit,
+.kettu-tray--fold[data-fold-3] .kettu-branch__dim,
+.kettu-tray--fold[data-fold-4] .kettu-tray-link--speed,
+.kettu-tray--fold[data-fold-6] .kettu-tray-quota__bar,
+.kettu-tray--fold[data-fold-7] .kettu-tray-quota:not([data-alert]),
+.kettu-tray--fold[data-fold-7]
+  .kettu-tray-context:not([data-level='high'], [data-level='full'])
+  > .kettu-tray-meter__percent {
+  display: none;
+}
+.kettu-tray--fold[data-fold-7] .kettu-tray-quota:not([data-alert]) + .kettu-tray-context {
+  margin-left: 0;
+}
+.kettu-tray--fold[data-fold-5] .kettu-tray-link--project {
+  padding-inline: 5px;
+}
+.kettu-tray--fold[data-squeeze] :is(.kettu-tray-link--project, .kettu-branch) {
+  flex-shrink: 1;
+  min-width: 28px;
 }
 .kettu-tray__group:empty {
   display: none;
@@ -10458,30 +10477,19 @@ body[data-composer-menu-open] .kettu-toasts {
   padding-inline: 6px;
   white-space: nowrap;
 }
-.ui-as-tray-link.kettu-tray-link--cache[data-combined] {
-  gap: var(--space-1);
-  padding-inline: 6px;
-}
 .kettu-tray-speed__value {
   display: inline-flex;
   align-items: baseline;
 }
-.kettu-tray-cache__db {
-  flex: none;
-}
-.kettu-tray-cache__hit {
-  color: var(--text-secondary);
-}
-.kettu-tray-cache__sep {
-  color: var(--text-tertiary);
-  opacity: 0.45;
-  user-select: none;
+.kettu-tray-speed__unit {
+  margin-left: 3px;
+  color: var(--faint);
 }
 .kettu-tray-cache__ttl {
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
-  color: var(--text-tertiary);
+  color: var(--text-secondary);
 }
 .kettu-tray-cache__ttl[data-state='warn'] {
   color: var(--warning);
@@ -10489,22 +10497,10 @@ body[data-composer-menu-open] .kettu-toasts {
 }
 .kettu-tray-cache__ttl[data-state='expired'] {
   color: var(--text-tertiary);
-  opacity: 0.72;
 }
 .ui-as-tray-link.kettu-tray-link--cache:is(:hover, [data-popup-open], [aria-expanded='true'])
-  .kettu-tray-cache__hit,
-.ui-as-tray-link.kettu-tray-link--cache:is(:hover, [data-popup-open], [aria-expanded='true'])
-  .kettu-tray-cache__ttl[data-state='ok'] {
+  .kettu-tray-cache__ttl:not([data-state='warn']) {
   color: var(--ink);
-}
-.ui-as-tray-link.kettu-tray-link--cache:is(:hover, [data-popup-open], [aria-expanded='true'])
-  .kettu-tray-cache__ttl[data-state='expired'] {
-  color: var(--ink);
-  opacity: 0.85;
-}
-.ui-as-tray-link.kettu-tray-link--cache:is(:hover, [data-popup-open], [aria-expanded='true'])
-  .kettu-tray-cache__ttl[data-state='warn'] {
-  color: var(--warning);
 }
 .ui-as-tray-link[data-static] {
   cursor: default;
@@ -10524,6 +10520,9 @@ body[data-composer-menu-open] .kettu-toasts {
   white-space: nowrap;
   text-overflow: ellipsis;
 }
+.kettu-branch__name[data-unborn] {
+  color: var(--faint);
+}
 .ui-as-tray-link > :is(.kettu-tray-link__danger, .kettu-branch__danger) {
   display: inline-flex;
   flex: none;
@@ -10539,38 +10538,53 @@ body[data-composer-menu-open] .kettu-toasts {
   font-variant-numeric: tabular-nums;
 }
 
-/* Four-level usage semantic colors shared by the context ring, tray limits, and context bar. */
-:is(.kettu-meter-ring, .kettu-tray-limit, .kettu-tray-quota, .kettu-ctx__main) {
+/* Four-level usage semantic colors of the context card's bar. */
+:is(.kettu-tray-limit, .kettu-ctx__main) {
   --meter: var(--composer-meter-ok);
   --meter-wash: var(--composer-meter-ok-wash);
   --meter-text: var(--composer-ink);
 }
-:is(.kettu-meter-ring, .kettu-tray-limit, .kettu-tray-quota, .kettu-ctx__main)[data-level='mid'] {
+:is(.kettu-tray-limit, .kettu-ctx__main)[data-level='mid'] {
   --meter: var(--composer-meter-mid);
   --meter-wash: var(--composer-meter-mid-wash);
   --meter-text: var(--composer-ink);
 }
-:is(.kettu-meter-ring, .kettu-tray-limit, .kettu-tray-quota, .kettu-ctx__main)[data-level='high'] {
+:is(.kettu-tray-limit, .kettu-ctx__main)[data-level='high'] {
   --meter: var(--composer-meter-high);
   --meter-wash: var(--composer-meter-high-wash);
   --meter-text: var(--plan-warn-text);
 }
-:is(.kettu-meter-ring, .kettu-tray-limit, .kettu-tray-quota, .kettu-ctx__main)[data-level='full'] {
+:is(.kettu-tray-limit, .kettu-ctx__main)[data-level='full'] {
   --meter: var(--composer-meter-full);
   --meter-wash: var(--composer-meter-full-wash);
   --meter-text: var(--plan-bad-text);
+}
+/* The tray's meters are in ink, and take the warning and danger colors only when tight. */
+:is(.kettu-meter-ring, .kettu-tray-quota, .kettu-tray-context) {
+  --meter: color-mix(in srgb, var(--ink) 62%, transparent);
+  --meter-track: color-mix(in srgb, var(--ink) 15%, transparent);
+}
+:is(.kettu-meter-ring, .kettu-tray-quota, .kettu-tray-context)[data-level='high'] {
+  --meter: var(--warning);
+}
+:is(.kettu-meter-ring, .kettu-tray-quota, .kettu-tray-context)[data-level='full'] {
+  --meter: var(--danger);
 }
 .kettu-meter-ring {
   flex: none;
   width: 14px;
   height: 14px;
 }
-.kettu-meter-ring__disc {
-  fill: var(--meter-wash);
+.kettu-meter-ring__track {
+  fill: none;
+  stroke: var(--meter-track);
+  stroke-width: 2;
 }
-.kettu-meter-ring__pie {
+.kettu-meter-ring__arc {
   fill: none;
   stroke: var(--meter);
+  stroke-width: 2;
+  stroke-linecap: round;
 }
 .kettu-tray-limit {
   padding: 0 5px;
@@ -10583,15 +10597,15 @@ body[data-composer-menu-open] .kettu-toasts {
 .kettu-tray-quota {
   display: inline-flex;
   align-items: center;
-  gap: calc(5px * var(--spacing-scale));
+  gap: var(--space-1);
 }
 .kettu-tray-quota__bar {
   display: inline-flex;
-  width: 28px;
-  height: 5px;
+  width: 20px;
+  height: 4px;
   overflow: hidden;
   border-radius: 999px;
-  background: var(--meter-wash);
+  background: var(--meter-track);
 }
 .kettu-tray-quota__fill {
   display: block;
@@ -10607,66 +10621,40 @@ body[data-composer-menu-open] .kettu-toasts {
     transition: none;
   }
 }
-.kettu-tray-quota__percent {
+.kettu-tray-quota__window {
+  color: var(--faint);
+  font-weight: var(--weight-medium);
+}
+:is(.kettu-tray-quota__percent, .kettu-tray-meter__percent) {
   color: var(--text-secondary);
 }
-.kettu-tray-quota[data-alert] > .kettu-tray-quota__percent {
+:is(.kettu-tray-quota[data-alert], .kettu-tray-context:is([data-level='high'], [data-level='full']))
+  > :is(.kettu-tray-quota__percent, .kettu-tray-quota__reset, .kettu-tray-meter__percent) {
   color: var(--meter);
   font-weight: var(--weight-medium);
 }
 .kettu-tray-quota__reset {
-  display: inline-flex;
-  align-items: center;
-  gap: calc(3px * var(--spacing-scale));
   color: var(--text-tertiary);
 }
-.kettu-tray-usage__sep {
-  display: inline-block;
-  flex: none;
-  width: 1px;
-  height: 10px;
-  background: var(--composer-line-strong);
+.kettu-tray-link--meter > .kettu-tray-quota + .kettu-tray-context {
+  margin-left: calc(6px * var(--spacing-scale));
 }
 .kettu-tray-context {
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
 }
-.kettu-tray-context > .kettu-tray-meter__tokens + .kettu-tray-meter__percent {
-  display: none;
-}
 .ui-as-tray-link.kettu-tray-link--meter:is(:hover, [data-popup-open], [aria-expanded='true'])
-  :is(.kettu-tray-quota__percent, .kettu-tray-quota__reset) {
+  :is(.kettu-tray-quota__percent, .kettu-tray-meter__percent) {
   color: var(--ink);
 }
 .ui-as-tray-link.kettu-tray-link--meter:is(:hover, [data-popup-open], [aria-expanded='true'])
-  .kettu-tray-quota[data-alert]
-  > .kettu-tray-quota__percent {
+  :is(
+    .kettu-tray-quota[data-alert],
+    .kettu-tray-context:is([data-level='high'], [data-level='full'])
+  )
+  > :is(.kettu-tray-quota__percent, .kettu-tray-meter__percent) {
   color: var(--meter);
-}
-@container kettu-tray (inline-size < 480px) {
-  .kettu-tray-context > .kettu-tray-meter__tokens {
-    display: none;
-  }
-  .kettu-tray-context > .kettu-tray-meter__tokens + .kettu-tray-meter__percent {
-    display: inline;
-  }
-}
-@container kettu-tray (inline-size < 380px) {
-  .kettu-tray-quota__bar {
-    display: none;
-  }
-}
-@container kettu-tray (inline-size < 320px) {
-  .kettu-tray-quota__reset {
-    display: none;
-  }
-}
-@container kettu-tray (inline-size < 240px) {
-  .kettu-tray-context > .kettu-tray-meter__percent,
-  .kettu-tray-context > .kettu-tray-meter__tokens {
-    display: none;
-  }
 }
 
 /* The tray's popovers, in the composer's card. */

@@ -13,13 +13,19 @@ import { Glyph } from '@renderer/features/shell/glyph'
 import { exactCount, measure } from '@renderer/lib/format'
 
 /**
- * How fast the model writes, on the composer's tray: weighted average for the current turn
- * (falling back to the latest timed request), rendered compactly without verbose units so it stays
- * visible even when the side pane narrows the composer. Clicking opens its dedicated speed popover.
+ * How fast the model writes, on the composer's tray while a turn runs: weighted average for the
+ * current turn, falling back to the latest timed request. Clicking opens its speed popover.
  */
-export function SpeedButton({ speed }: { speed: OutputSpeed | undefined }) {
+export function SpeedButton({
+  speed,
+  running,
+}: {
+  speed: OutputSpeed | undefined
+  /** A turn runs; an idle session's last speed is old news, so the tray leaves it out. */
+  running: boolean
+}) {
   const { t } = useTranslation('composer')
-  if (!speed) return null
+  if (!speed || !running) return null
   const shown = displaySpeed(speed)
   const rate = measure(shown.rate)
   const approx = shown.approx
@@ -38,7 +44,7 @@ export function SpeedButton({ speed }: { speed: OutputSpeed | undefined }) {
         <span className="tabular kettu-tray-speed__value">
           {approx && <span className="kettu-tray-speed__approx">~</span>}
           <span>{rate}</span>
-          <span className="kettu-tray-speed__unit">/s</span>
+          <span className="kettu-tray-speed__unit">{t('usage.speed.unit')}</span>
         </span>
       </PopoverTrigger>
       <PopoverContent side="top" align="end" sideOffset={8} className="kettu-pop w-70">
