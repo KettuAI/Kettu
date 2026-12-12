@@ -1039,10 +1039,9 @@ describe('ChatGPT Business / Enterprise extra-credit spend controls vs included 
       pruneStaleCodexSpendLimits([weeklyOk, staleMonthly], { olderThanObservedAt: NOW }),
     ).toEqual([weeklyOk])
     expect(
-      pruneStaleCodexSpendLimits(
-        [weeklyOk, { ...staleMonthly, observedAt: NOW }],
-        { olderThanObservedAt: NOW },
-      ),
+      pruneStaleCodexSpendLimits([weeklyOk, { ...staleMonthly, observedAt: NOW }], {
+        olderThanObservedAt: NOW,
+      }),
     ).toHaveLength(2)
     expect(pruneStaleCodexSpendLimits([staleMonthly])).toEqual([staleMonthly])
   })

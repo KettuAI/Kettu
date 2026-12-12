@@ -1981,7 +1981,11 @@ describe('AgentManager automatic model-options refresh on plan upgrade (#5362)',
 
   it('clears cached Codex limits when switching ChatGPT plans/workspaces so stale monthly caps do not carry over', async () => {
     const h = await createCodexPlanHarness({
-      initialAccount: { kind: 'account', label: 'ChatGPT Enterprise', email: 'member@corp.example' },
+      initialAccount: {
+        kind: 'account',
+        label: 'ChatGPT Enterprise',
+        email: 'member@corp.example',
+      },
       modelsForPlan: () => modelConfig(['gpt-5.3-mini']),
     })
     try {
