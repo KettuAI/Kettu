@@ -612,6 +612,17 @@ export class AgyCommands {
     }
   }
 
+  /** 返回当前会话所有仍活跃且已绑定进程身份的后台命令进程列表（用于排斥已被占用的子进程）。 */
+  boundProcesses(): ProcessId[] {
+    const out: ProcessId[] = []
+    for (const task of this.calls.values()) {
+      if (task.entryKind === 'command' && this.isActivelyRunning(task) && task.boundProcess) {
+        out.push(task.boundProcess)
+      }
+    }
+    return out
+  }
+
   /** 列出已进入后台可见态（或已分配后台 taskId）但尚未绑定进程身份的运行中命令。 */
   unboundBackgroundCommands(): { toolCallId: string; command: string; startedAt: number }[] {
     const list: { toolCallId: string; command: string; startedAt: number }[] = []

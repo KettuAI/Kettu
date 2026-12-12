@@ -4,7 +4,7 @@
 
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -462,5 +462,173 @@ describe('Dynamic Island 首个试点：迁移、卸载删二进制与自动恢�
 
     bridge.quit()
     await host.dispose()
+  })
+})
+
+describe('随 App 升级自动同步受管原生插件 (#5151)', () => {
+  it('App 升级时自动同步新版随包二进制、保留 previousVersion 支持回滚并尊重显式回滚与卸载', async () => {
+    const baseDir = await makeTempDir()
+    const bundledDir = await makeTempDir()
+    const bundledBinary = join(bundledDir, 'kettu-island')
+
+    const v53Bytes = Buffer.from('#!/bin/sh\necho kettu-island-0.1.53\n', 'utf8')
+    const v63Bytes = Buffer.from('#!/bin/sh\necho kettu-island-0.1.63-IslandPanelLayout\n', 'utf8')
+    const v63RebuiltBytes = Buffer.from(
+      '#!/bin/sh\necho kettu-island-0.1.63-rebuilt-digest\n',
+      'utf8',
+    )
+    const v64Bytes = Buffer.from('#!/bin/sh\necho kettu-island-0.1.64\n', 'utf8')
+
+    await writeFile(bundledBinary, v53Bytes)
+    if (process.platform !== 'win32') await chmod(bundledBinary, 0o755)
+
+    let currentTime = 1_000
+    const syncedPaths: Array<{ installed: boolean; enabled: boolean; binaryPath: string | null }> =
+      []
+    const makeHost = (appVersion: string) => {
+      const host = new ClientNativePluginHost({
+        baseDir,
+        appVersion,
+        platform: 'darwin',
+        route: () => ({ downloadSource: 'github', cloudEnabled: true }),
+        bundledSource: (id) => (id === DYNAMIC_ISLAND_PLUGIN_ID ? bundledBinary : null),
+        legacyDynamicIslandEnabled: () => true,
+        now: () => currentTime,
+      })
+      host.registerDriver({
+        id: DYNAMIC_ISLAND_PLUGIN_ID,
+        getRunState: () => ({ state: 'running' }),
+        sync: (state) => {
+          syncedPaths.push(state)
+        },
+        restart: () => {},
+        stop: () => {},
+      })
+      return host
+    }
+
+    // 1. 0.1.53 首次迁移安装
+    const host53 = makeHost('0.1.53')
+    await host53.init()
+    const rec53 = host53.get(DYNAMIC_ISLAND_PLUGIN_ID)!
+    expect(rec53.installedVersion).toBe('0.1.53')
+    expect(rec53.previousVersion).toBeNull()
+    expect(syncedPaths.at(-1)?.binaryPath).toContain(join('sh.kettu.dynamic-island', '0.1.53'))
+
+    // 2. App 升级至 0.1.63：自动同步新版随包二进制、保留 0.1.53 为 previousVersion 并拉起 0.1.63
+    await writeFile(bundledBinary, v63Bytes)
+    currentTime = 2_000
+    const host63 = makeHost('0.1.63')
+    await host63.init()
+    const rec63 = host63.get(DYNAMIC_ISLAND_PLUGIN_ID)!
+    expect(rec63.installedVersion).toBe('0.1.63')
+    expect(rec63.previousVersion).toBe('0.1.53')
+    expect(rec63.enabled).toBe(true)
+    expect(rec63.installedPath).toContain(join('sh.kettu.dynamic-island', '0.1.63'))
+    expect(syncedPaths.at(-1)).toEqual({
+      installed: true,
+      enabled: true,
+      binaryPath: rec63.installedPath,
+    })
+    expect(await readFile(rec63.installedPath!)).toEqual(v63Bytes)
+
+    // 3. 同一版本 0.1.63 且摘要未变时重启：幂等跳过（不重刷 registry.json）
+    currentTime = 3_000
+    const host63Again = makeHost('0.1.63')
+    await host63Again.init()
+    const regRaw = JSON.parse(await readFile(join(baseDir, 'registry.json'), 'utf8')) as {
+      plugins: Record<string, { updatedAt: number; version: string }>
+    }
+    expect(regRaw.plugins[DYNAMIC_ISLAND_PLUGIN_ID]?.updatedAt).toBe(2_000)
+
+    // 4. 同版本 0.1.63 但随包二进制内容/摘要变化（如开发重建）：自动刷新受管二进制
+    await writeFile(bundledBinary, v63RebuiltBytes)
+    currentTime = 4_000
+    const host63Rebuilt = makeHost('0.1.63')
+    await host63Rebuilt.init()
+    const rec63Rebuilt = host63Rebuilt.get(DYNAMIC_ISLAND_PLUGIN_ID)!
+    expect(rec63Rebuilt.installedVersion).toBe('0.1.63')
+    expect(rec63Rebuilt.previousVersion).toBe('0.1.53')
+    expect(await readFile(rec63Rebuilt.installedPath!)).toEqual(v63RebuiltBytes)
+
+    // 5. 用户回滚到 0.1.53 -> 再次重启 0.1.63 不覆盖用户回滚；直到升级至 0.1.64 才同步新版
+    const rolled = await host63Rebuilt.rollback(DYNAMIC_ISLAND_PLUGIN_ID)
+    expect(rolled.installedVersion).toBe('0.1.53')
+    expect(rolled.previousVersion).toBe('0.1.63')
+
+    const host63AfterRollback = makeHost('0.1.63')
+    await host63AfterRollback.init()
+    expect(host63AfterRollback.get(DYNAMIC_ISLAND_PLUGIN_ID)?.installedVersion).toBe('0.1.53')
+
+    await writeFile(bundledBinary, v64Bytes)
+    currentTime = 5_000
+    const host64 = makeHost('0.1.64')
+    await host64.init()
+    const rec64 = host64.get(DYNAMIC_ISLAND_PLUGIN_ID)!
+    expect(rec64.installedVersion).toBe('0.1.64')
+    expect(rec64.previousVersion).toBe('0.1.53')
+    expect(await readFile(rec64.installedPath!)).toEqual(v64Bytes)
+
+    // 6. 已安装但被用户关闭（enabled: false）时升级：同步新版二进制但保持禁用状态
+    await host64.setEnabled(DYNAMIC_ISLAND_PLUGIN_ID, false)
+    const v65Bytes = Buffer.from('#!/bin/sh\necho kettu-island-0.1.65\n', 'utf8')
+    await writeFile(bundledBinary, v65Bytes)
+    currentTime = 6_000
+    const host65 = makeHost('0.1.65')
+    await host65.init()
+    const rec65 = host65.get(DYNAMIC_ISLAND_PLUGIN_ID)!
+    expect(rec65.installedVersion).toBe('0.1.65')
+    expect(rec65.enabled).toBe(false)
+    expect(syncedPaths.at(-1)?.enabled).toBe(false)
+
+    // 7. 用户卸载后升级至 0.1.66：严格尊重 uninstalledByUser，绝不重新安装
+    await host65.uninstall(DYNAMIC_ISLAND_PLUGIN_ID)
+    const v66Bytes = Buffer.from('#!/bin/sh\necho kettu-island-0.1.66\n', 'utf8')
+    await writeFile(bundledBinary, v66Bytes)
+    const host66 = makeHost('0.1.66')
+    await host66.init()
+    expect(host66.isInstalled(DYNAMIC_ISLAND_PLUGIN_ID)).toBe(false)
+    expect(host66.getInstalledBinaryPath(DYNAMIC_ISLAND_PLUGIN_ID)).toBeNull()
+  })
+
+  it('随包同步校验失败时安全回退保留旧版受管二进制，不破坏现有安装', async () => {
+    const baseDir = await makeTempDir()
+    const bundledDir = await makeTempDir()
+    const bundledBinary = join(bundledDir, 'kettu-island')
+    const v53Bytes = Buffer.from('#!/bin/sh\necho old-0.1.53\n', 'utf8')
+    await writeFile(bundledBinary, v53Bytes)
+    if (process.platform !== 'win32') await chmod(bundledBinary, 0o755)
+
+    const host53 = new ClientNativePluginHost({
+      baseDir,
+      appVersion: '0.1.53',
+      platform: 'darwin',
+      route: () => ({ downloadSource: 'github', cloudEnabled: true }),
+      bundledSource: (id) => (id === DYNAMIC_ISLAND_PLUGIN_ID ? bundledBinary : null),
+      legacyDynamicIslandEnabled: () => true,
+    })
+    await host53.init()
+    expect(host53.get(DYNAMIC_ISLAND_PLUGIN_ID)?.installedVersion).toBe('0.1.53')
+
+    // 模拟 0.1.63 随包二进制与已验签摘要不匹配 -> 同步拒绝并安全保留 0.1.53
+    const badBytes = Buffer.from('#!/bin/sh\necho tampered\n', 'utf8')
+    await writeFile(bundledBinary, badBytes)
+    const host63 = new ClientNativePluginHost({
+      baseDir,
+      appVersion: '0.1.63',
+      platform: 'darwin',
+      route: () => ({ downloadSource: 'github', cloudEnabled: true }),
+      bundledSource: (id) => (id === DYNAMIC_ISLAND_PLUGIN_ID ? bundledBinary : null),
+    })
+    const existingEntry = host63.get(DYNAMIC_ISLAND_PLUGIN_ID)!.manifest
+    host63.registerEntry(
+      { ...existingEntry, sha256: 'f'.repeat(64), sizeBytes: badBytes.byteLength },
+      { signed: true },
+    )
+    await host63.init()
+
+    const after = host63.get(DYNAMIC_ISLAND_PLUGIN_ID)!
+    expect(after.installedVersion).toBe('0.1.53')
+    expect(await readFile(after.installedPath!)).toEqual(v53Bytes)
   })
 })
