@@ -727,7 +727,8 @@
     "officialGroup": "官方登录",
     "officialGroupWithPlan": "官方 · {{plan}}",
     "localGroupName": "{{name}} · 本机反代",
-    "notRunning": "未在运行",
+    "notRunning": "未运行",
+    "balanceShort": "余额 {{amount}}",
     "authErrorShort": "key 异常",
     "authErrorCaption": "{{name}} 的 API key 未通过验证，请到「模型 API」里更换 key。",
     "downCaptionLocal": "{{name}} 未在 {{host}} 运行。先启动它，或先选另一个模型。",
@@ -743,7 +744,6 @@
     "moreFooterCount": "直接显示 {{count}} 个",
     "connectRowTitle": "接入模型 API",
     "connectRowHint": "DeepSeek、Kimi、OpenRouter、本机反代…",
-    "menuAction": "管理模型 API…",
     "switchNotice": {
       "title": "下一轮起改用 {{target}}",
       "sameProtocol": "下一轮起生效，prompt cache 从头建。",

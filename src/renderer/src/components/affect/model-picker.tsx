@@ -46,14 +46,6 @@ export type PickerModel = {
   pricePerM?: number;
   /** Kettu: the heading More models shows the model under, such as its provider */
   group?: string;
-  /** Kettu: optional icon shown before the group heading */
-  groupIcon?: ReactNode;
-  /** Kettu: dims the group heading when the provider is unreachable or has an auth error */
-  groupDown?: boolean;
-  /** Kettu: 分组列表标题右侧展示的余额或状态文本 */
-  groupMeta?: string;
-  /** Kettu: groupMeta 的警示色调（例如本机反代未运行） */
-  groupMetaTone?: "warn";
   /** Kettu: disables picking this row while still allowing hover to show its footer caption */
   disabled?: boolean;
   /** Kettu: omit the "Varies" placeholder when this model has no speed/quality/cost rating */
@@ -221,14 +213,13 @@ export type ModelPickerProps = {
   trigger?: ReactNode;
   /** Kettu: a column at the menu's left, such as the agents whose models it lists */
   rail?: ReactNode;
-  /** Kettu: the card's heading in place of "Model" and the strength columns */
-  head?: ReactNode;
+  /** Kettu: the card's heading in place of "Model" and the strength columns; as a function it gets
+   * the pointed row (in the list or More models), else the chosen one, and whether a row is pointed */
+  head?: ReactNode | ((row: PickerModel | undefined, pointing: boolean) => ReactNode);
   /** Kettu: the models are being read; the list holds placeholders and the last row says this */
   busy?: string;
   /** Kettu: what the last row says while no row or control is pointed at */
   idleCaption?: string;
-  /** Kettu: 是否在主模型列表内联渲染服务商分组标题 */
-  grouped?: boolean;
   /** Kettu: promote leading More models into the main list while the open menu keeps its height */
   fillList?: boolean;
   /** Kettu: identity of the currently shown card (e.g. viewed agent or roles) */
@@ -676,7 +667,6 @@ export function ModelPicker({
   head,
   busy,
   idleCaption,
-  grouped = false,
   fillList = false,
   cardKey,
   cardEnter,
@@ -1039,7 +1029,7 @@ export function ModelPicker({
     fill.style.height = `${row.offsetHeight}px`;
     fill.style.opacity = "1";
     listFillShownRef.current = true;
-  }, [isOpen, pointing, active, cardKey, visibleModels.length, grouped]);
+  }, [isOpen, pointing, active, cardKey, visibleModels.length]);
 
   // Kettu: glide one shared fill layer behind the hovered/keyboard-active row in More models
   useLayoutEffect(() => {
@@ -1526,9 +1516,13 @@ export function ModelPicker({
           className="ui-mdpc__card"
           data-enter={cardEnter && !reduced() ? cardEnter : undefined}
         >
-          {(head || !grouped) && (
+          {(() => {
+            const flyRow = flyOpen && flyPointing ? shownMore[flyActive] : undefined;
+            return (
             <div className="ui-mdpc__head" aria-hidden="true">
-              {head ?? <span>{labels.model}</span>}
+              {typeof head === "function"
+                ? head(flyRow ?? lit, !!flyRow || pointing)
+                : (head ?? <span>{labels.model}</span>)}
               {/* Kettu: no model rated, no columns – and no "Varies" on every row */}
               {!head && anyRated && (
                 <span className="ui-mdpc__cols">
@@ -1538,7 +1532,8 @@ export function ModelPicker({
                 </span>
               )}
             </div>
-          )}
+            );
+          })()}
 
           {cardBody ? (
             cardBody
@@ -1573,42 +1568,20 @@ export function ModelPicker({
                 onPointerEnter={() => flyOpen && closeFlySoon()}
               >
                 <span ref={listFillRef} className="ui-mdpc__fill" aria-hidden="true" />
-                {visibleModels.map((m, i) => {
-                  const showGroup = grouped && m.group && (i === 0 || visibleModels[i - 1]?.group !== m.group);
-                  return (
-                    <Fragment key={m.id}>
-                      {showGroup && (
-                        <div
-                          className="ui-mdpc__head kmp-mhead"
-                          data-down={m.groupDown ? "" : undefined}
-                          aria-hidden="true"
-                        >
-                          {m.groupIcon && <span className="kmp-mhead__icon">{m.groupIcon}</span>}
-                          <span className="kmp-mhead__name">{m.group}</span>
-                          {m.groupMeta && (
-                            <span
-                              className="kmp-mhead__meta"
-                              data-warn={m.groupMetaTone === "warn" ? "" : undefined}
-                            >
-                              {m.groupMeta}
-                            </span>
-                          )}
-                        </div>
-                      )}
-                      <Option
-                        model={m}
-                        index={i}
-                        optionId={`${uid}-opt-${i}`}
-                        selected={i === chosenIndex}
-                        active={i === active}
-                        lit={m.id === lit?.id}
-                        labels={labels}
-                        onPoint={onPoint}
-                        onPick={onPick}
-                      />
-                    </Fragment>
-                  );
-                })}
+                {visibleModels.map((m, i) => (
+                  <Option
+                    key={m.id}
+                    model={m}
+                    index={i}
+                    optionId={`${uid}-opt-${i}`}
+                    selected={i === chosenIndex}
+                    active={i === active}
+                    lit={m.id === lit?.id}
+                    labels={labels}
+                    onPoint={onPoint}
+                    onPick={onPick}
+                  />
+                ))}
               </div>
               {!busy && listFooter}
               {remainingMore.length > 0 && (
@@ -1892,14 +1865,10 @@ export function ModelPicker({
                   {m.group && m.group !== shownMore[i - 1]?.group && (
                     <div
                       className="ui-mdpc__fly-group kmp-fly-group"
-                      data-down={m.groupDown ? "" : undefined}
                       role="presentation"
                       title={m.group}
                     >
                       <span>{m.group}</span>
-                      {m.groupMetaTone === "warn" && m.groupMeta && (
-                        <span className="kmp-fly-warn">{m.groupMeta}</span>
-                      )}
                     </div>
                   )}
                   <div
