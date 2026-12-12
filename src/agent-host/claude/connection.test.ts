@@ -39,6 +39,7 @@ import {
 import { FakeChild, FakeClaudeSdk, type FakeQuery } from '../testing/fake-claude-sdk'
 import { AgentOptionsStore, agentOptionsFile } from '../agent-options'
 import { offered, pickedValues } from '../started-options'
+import { NATIVE_SIDE_BOUNDARY, nativeSidePrompt } from '../side-chat'
 import { ClaudeConnection, promptContent, type ClaudeConnectionOptions } from './connection'
 import { claudeSdkDriver } from './driver'
 import { ANSWER_IN_REPLY, QUESTION_UNREADABLE, QUESTIONS_SKIPPED } from './permissions'
@@ -5625,7 +5626,7 @@ describe('background tasks', () => {
     expect(texts).toEqual(['Because.'])
     expect(query.calls).toContainEqual({
       method: 'askSideQuestion',
-      args: ['And then?', [{ question: 'Why?', response: 'Because.' }]],
+      args: [nativeSidePrompt('And then?'), [{ question: 'Why?', response: 'Because.' }]],
     })
     s.sdk.sideAnswer = { response: '(No answer available.)', synthetic: true }
     expect(
@@ -5676,6 +5677,50 @@ describe('background tasks', () => {
         new AbortController().signal,
       ),
     ).rejects.toBeInstanceOf(SideQuestionUnsupported)
+
+    query.finish()
+    await turn
+  })
+
+  it('frames native side questions with boundary instructions without mutating main thread state', async () => {
+    const { s, target, sessionId, query, turn } = await open()
+    const entriesBefore = target.entries()
+    const sentBefore = [...target.sent]
+    const effectsBefore = [...target.effects]
+    const inputsBefore = [...query.inputs]
+    const ask = { question: 'Can this project resume on another computer?', history: [] }
+
+    s.sdk.sideAnswer = { response: 'Yes, by opening the same repository there.', synthetic: false }
+    const texts: string[] = []
+    const answer = await s.connection.sideQuestion!(
+      sessionId,
+      ask,
+      { text: (text) => texts.push(text), step: () => {} },
+      new AbortController().signal,
+    )
+
+    expect(answer).toEqual({
+      text: 'Yes, by opening the same repository there.',
+      synthetic: false,
+    })
+    expect(texts).toEqual(['Yes, by opening the same repository there.'])
+    expect(ask.question).toBe('Can this project resume on another computer?')
+    const call = query.calls.find((entry) => entry.method === 'askSideQuestion')
+    expect(call).toEqual({
+      method: 'askSideQuestion',
+      args: [nativeSidePrompt('Can this project resume on another computer?'), null],
+    })
+    expect(String(call?.args[0])).toContain(NATIVE_SIDE_BOUNDARY)
+    expect(String(call?.args[0])).toContain(
+      'Side question:\nCan this project resume on another computer?',
+    )
+
+    // Main conversation prefix, streaming inputs, and thread state stay untouched.
+    expect(s.sdk.queries).toHaveLength(1)
+    expect(query.inputs).toEqual(inputsBefore)
+    expect(target.entries()).toEqual(entriesBefore)
+    expect(target.sent).toEqual(sentBefore)
+    expect(target.effects).toEqual(effectsBefore)
 
     query.finish()
     await turn

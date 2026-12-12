@@ -60,7 +60,7 @@ import {
 } from '../session-updates'
 import { SERVICE_NAME } from '../service-name'
 import { GATEWAY_TOOL } from '../tool-gateway'
-import { sideOverridesDiffer } from '../side-chat'
+import { nativeSidePrompt, sideOverridesDiffer } from '../side-chat'
 import { versionAtLeast } from '../versions'
 import {
   compactWindows,
@@ -2631,7 +2631,7 @@ export class ClaudeConnection implements AgentConnection {
     }
     this.context.hooks.traffic('out', { method: 'askSideQuestion', sessionId })
     const history = ask.history.map((turn) => ({ question: turn.question, response: turn.answer }))
-    const answer = await query.askSideQuestion(ask.question, {
+    const answer = await query.askSideQuestion(nativeSidePrompt(ask.question), {
       ...(history.length > 0 ? { history } : {}),
       signal,
     })

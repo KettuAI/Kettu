@@ -8,7 +8,12 @@ import type { AgentId, ConfigOption } from '@shared/thread'
 import { removesHiddenSessions } from './acp/hidden-sessions'
 import type { Caller } from './artifacts/tools'
 import { SERVICE_NAME } from './service-name'
-import { HIDDEN_INSTRUCTIONS, SIDE_INSTRUCTIONS, SIDE_TURN_REMINDER } from './side-chat'
+import {
+  HIDDEN_INSTRUCTIONS,
+  NATIVE_SIDE_BOUNDARY,
+  SIDE_INSTRUCTIONS,
+  SIDE_TURN_REMINDER,
+} from './side-chat'
 
 export const SUGGEST_TOOL = 'suggest_next_message'
 /** Environment variable overriding Antigravity's next-message suggestion route (`marker` | `tool` | `off`). */
@@ -130,6 +135,7 @@ const INTERNAL_PROMPT_PREFIXES: readonly string[] = [
   ...SIDE_INSTRUCTIONS.split('\n'),
   ...HIDDEN_INSTRUCTIONS.split('\n'),
   SIDE_TURN_REMINDER,
+  NATIVE_SIDE_BOUNDARY,
   SUGGEST_QUESTION,
   SUGGEST_PROMPT,
   SUGGEST_MARKER_PROMPT,
