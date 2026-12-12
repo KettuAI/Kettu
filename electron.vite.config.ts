@@ -4,6 +4,7 @@ import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import { cn } from 'cn/vite'
 import { csstreeInlineData } from './tools/build/csstree-inline-data'
+import { noCircularChunks } from './tools/build/no-circular-chunks'
 import { pageRuntime } from './tools/build/page-runtime'
 import { pdfjsData } from './tools/build/pdfjs-data'
 import { ssh2PureJs } from './tools/build/ssh2-pure-js'
@@ -53,7 +54,7 @@ const LIGHTWEIGHT_ENTRY_ICONS = new Set([
 const LIGHTWEIGHT_LOCALE_FILES = new Set(['control.json', 'session.json', 'tray.json'])
 
 const INDEX_CORE_PRELOAD_RE =
-  /^assets\/(?:vendor-|app-locales-|shell-app-|theme-shared-|control-shared-|tray-shared-|rolldown-runtime-|preload-helper-)/
+  /^assets\/(?:vendor-|app-locales-|theme-shared-|control-shared-|tray-shared-|rolldown-runtime-|preload-helper-)/
 
 function isAppLocaleModule(id: string): boolean {
   const path = normalizeId(id)
@@ -71,34 +72,6 @@ function isMainVendorIcon(id: string): boolean {
   if (idx < 0 || !path.endsWith('.js')) return false
   const name = path.slice(idx + marker.length, -3)
   return !LIGHTWEIGHT_ENTRY_ICONS.has(name)
-}
-
-function isMainShellModule(id: string): boolean {
-  const path = normalizeId(id)
-  const marker = '/src/renderer/src/'
-  const idx = path.indexOf(marker)
-  if (idx < 0 || (!path.endsWith('.ts') && !path.endsWith('.tsx'))) return false
-  const rel = path.slice(idx + marker.length)
-  if (
-    rel === 'stores/surface-pill.ts' ||
-    rel === 'lib/storage.ts' ||
-    rel === 'components/affect/agent-cursors.tsx' ||
-    rel.startsWith('components/control/') ||
-    rel.startsWith('components/agents/marks/') ||
-    rel.startsWith('features/tray/') ||
-    rel.startsWith('features/control-overlay/') ||
-    rel.startsWith('features/computer-overlay/')
-  ) {
-    return false
-  }
-  return (
-    rel.startsWith('app/') ||
-    rel.startsWith('stores/') ||
-    rel.startsWith('hooks/') ||
-    rel.startsWith('lib/') ||
-    rel.startsWith('components/') ||
-    rel.startsWith('features/')
-  )
 }
 
 export default defineConfig({
@@ -140,6 +113,7 @@ export default defineConfig({
       notices(),
       runtime(),
       pdfjsData(),
+      noCircularChunks(),
     ],
     build: {
       minify: true,
@@ -219,13 +193,6 @@ export default defineConfig({
                 tags: ['$initial'],
                 includeDependenciesRecursively: false,
                 priority: 25,
-              },
-              {
-                name: 'shell-app',
-                test: isMainShellModule,
-                tags: ['$initial'],
-                includeDependenciesRecursively: false,
-                priority: 15,
               },
             ],
           },
