@@ -265,6 +265,38 @@ export function providerErrorKindOf(
   return 'error'
 }
 
+/** Extracts a concise human-readable reason from an upstream HTTP error body, skipping HTML/generic stubs. */
+export function extractReadableServerError(rawMessage?: string | null): string | null {
+  const trimmed = rawMessage?.trim()
+  if (!trimmed) return null
+  if (/^<!doctype\s+html|^<html\b/i.test(trimmed)) return null
+  let extracted = trimmed
+  if (trimmed.startsWith('{')) {
+    try {
+      const parsed: unknown = JSON.parse(trimmed)
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const rec = parsed as Record<string, unknown>
+        const errObj =
+          rec.error && typeof rec.error === 'object' && !Array.isArray(rec.error)
+            ? (rec.error as Record<string, unknown>)
+            : null
+        const candidate =
+          (typeof errObj?.message === 'string' && errObj.message) ||
+          (typeof rec.message === 'string' && rec.message) ||
+          (typeof rec.detail === 'string' && rec.detail) ||
+          (typeof rec.error === 'string' && rec.error) ||
+          null
+        if (candidate) extracted = candidate
+      }
+    } catch {
+      // Keep raw trimmed text when not valid JSON.
+    }
+  }
+  const normalized = extracted.replace(/\s+/g, ' ').trim()
+  if (!normalized || /^(?:http\s*403|403|forbidden)$/i.test(normalized)) return null
+  return normalized.length > 180 ? `${normalized.slice(0, 179)}…` : normalized
+}
+
 // ---------------------------------------------------------------------------
 // Model family & aggregator vendor grouping for the shared family chip picker
 // ---------------------------------------------------------------------------

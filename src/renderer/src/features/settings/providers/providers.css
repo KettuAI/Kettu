@@ -731,6 +731,11 @@
   margin-top: 2px;
   padding: 10px 10px 10px 14px;
 }
+.kmp-alert__raw {
+  margin-top: 2px;
+  font-size: calc(11px * var(--type-scale-caption)) !important;
+  color: var(--shell-faint) !important;
+}
 .kmp-alert__act {
   display: flex;
   flex: none;
