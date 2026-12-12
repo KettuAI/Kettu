@@ -19,6 +19,7 @@ import { errorMessage } from '@renderer/lib/host'
 import { isMac, isMod, platform } from '@renderer/lib/platform'
 import { isShortcutRecordingActive } from '@renderer/lib/shortcuts'
 import { isPromptStashDrawerOpen, togglePromptStashDrawer } from '@renderer/stores/prompt-stash'
+import { closeBotSwarm, openBotSwarm, useBotPanelStore } from '@renderer/stores/bot-panel'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { awayHosts, sidebarHosts } from '@renderer/stores/hosts'
 import { useSessionsStore, visibleOrder } from '@renderer/stores/sessions'
@@ -27,6 +28,7 @@ import { useThreadsStore } from '@renderer/stores/threads'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { resolveSwarmCoordinatorSessionId } from '@renderer/features/swarm/swarm-model'
+import { markSwarmAutoOpenDismissed } from '@renderer/features/swarm/swarm-store'
 import {
   focusPaneAt,
   openSession,
@@ -34,6 +36,7 @@ import {
   openTask,
   hasPanelProject,
   panelOf,
+  panelSession,
   sessionsShown,
   shownPanel,
   taskPanel,
@@ -308,15 +311,31 @@ export function useKeyboardShortcuts(): void {
         return run(event, () => emitAppEvent({ kind: 'toggle-browser-devtools' }))
       }
 
-      // 4. 可自定义：Swarm 面板开关（默认 Alt+S）。
+      // 4. Customizable: toggle Swarm panel (default Alt+S).
       if (
         matchCustom('toggleSwarm') &&
         !view.settings.open &&
         !layerOpen() &&
-        sessionsShown(view.main)
+        (sessionsShown(view.main) || view.main.kind === 'bot')
       ) {
-        const focused = focusedPane(view.layout).view
-        const currentSessionId = focused.kind === 'session' ? focused.sessionId : null
+        let currentSessionId: string | null = null
+        let activeBotId: string | null = null
+        if (sessionsShown(view.main)) {
+          const focused = focusedPane(view.layout).view
+          currentSessionId = focused.kind === 'session' ? focused.sessionId : null
+        } else if (view.main.kind === 'bot') {
+          const botId = view.main.botId
+          const botPanelState = useBotPanelStore.getState()
+          const inBotChat =
+            view.botManage?.botId !== botId &&
+            botPanelState.memoryDoc?.botId !== botId &&
+            botPanelState.record !== botId
+          if (inBotChat) {
+            const panel = shownPanel(view)
+            currentSessionId = panel ? panelSession(panel) : null
+            activeBotId = botId
+          }
+        }
         if (currentSessionId) {
           const coordinatorId = resolveSwarmCoordinatorSessionId(
             currentSessionId,
@@ -324,7 +343,22 @@ export function useKeyboardShortcuts(): void {
             useThreadsStore.getState().replicas,
           )
           if (coordinatorId) {
-            return run(event, () => toggleSidePane(currentSessionId, 'swarm'))
+            const targetSessionId = currentSessionId
+            const targetBotId = activeBotId
+            return run(event, () => {
+              if (targetBotId !== null) {
+                if (view.sidePane[targetSessionId] === 'swarm') {
+                  closeBotSwarm(targetSessionId, { markDismissed: true })
+                } else {
+                  openBotSwarm(targetSessionId, targetBotId)
+                }
+                return
+              }
+              if (view.sidePane[targetSessionId] === 'swarm') {
+                markSwarmAutoOpenDismissed(targetSessionId)
+              }
+              toggleSidePane(targetSessionId, 'swarm')
+            })
           }
         }
       }

@@ -11,10 +11,12 @@ import { AgentMarkHost } from '@renderer/components/agents/agent-mark-host'
 import { useAgentDot } from '@renderer/components/agents/use-agent-dot'
 import { Button } from '@renderer/components/ui/button'
 import { Spinner } from '@renderer/components/ui/spinner'
+import { openBotChat, selectBotChatSession } from '@renderer/features/bots/open-bot-chat'
 import { errorMessage, host } from '@renderer/lib/host'
 import { agentName } from '@renderer/stores/agents'
+import { openBotSwarm } from '@renderer/stores/bot-panel'
 import { hostOfSession, sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
-import { openSession } from '@renderer/stores/view'
+import { openSession, toggleSidePane, useViewStore } from '@renderer/stores/view'
 import { TrayStyles } from './composer/affect-styles'
 import { shownChoice } from './composer/model-list'
 import { ContextButton } from './composer/usage'
@@ -125,11 +127,23 @@ export function SubagentBar({
             variant="outline"
             className="ks-btn"
             aria-label={t('subagentBar.back', { title: parentTitle })}
-            onClick={() =>
+            onClick={() => {
+              const keepSwarmOpen = useViewStore.getState().sidePane[summary.id] === 'swarm'
+              const botId =
+                parent.origin === 'bot_main' && !parent.archivedAt
+                  ? (parent.bot?.botId ?? null)
+                  : null
+              if (botId) {
+                backTo({ kind: 'bot', botId }, () => openBotChat(botId, parent.id))
+                selectBotChatSession(botId, parent.id)
+                if (keepSwarmOpen) openBotSwarm(parent.id, botId)
+                return
+              }
               backTo({ kind: 'session', sessionId: parent.id }, () =>
                 openSession(parent.id, parent.projectPath),
               )
-            }
+              if (keepSwarmOpen) toggleSidePane(parent.id, 'swarm', true)
+            }}
           >
             <HugeiconsIcon
               icon={ArrowLeft02Icon}

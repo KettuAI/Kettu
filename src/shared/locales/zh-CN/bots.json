@@ -1559,6 +1559,13 @@
     "newTab": "新建标签页",
     "closeTab": "关闭标签页"
   },
+  "swarm": {
+    "title": "Swarm 协作",
+    "close": "收起 Swarm 面板",
+    "expand": "展开 Swarm 面板",
+    "restore": "还原分栏",
+    "resize": "调整 Swarm 面板宽度"
+  },
   "needsYou": {
     "clearDismissible": "清理可忽略项",
     "clearDismissibleHint": "仅清理失败与审批超时提醒，不会静默处理待审批卡片",

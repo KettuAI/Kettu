@@ -10,6 +10,7 @@ import {
 } from '@shared/bot-open-targets'
 import { botChats } from '@shared/bots'
 import { create } from 'zustand'
+import { markSwarmAutoOpenDismissed } from '@renderer/features/swarm/swarm-store'
 import { readJson, writeJson } from '@renderer/lib/storage'
 import { useBotsStore } from './bots'
 import {
@@ -322,7 +323,7 @@ export function setBotPanelView(botId: string, view: BotPanelView): void {
 /** Opens `botId`'s column (docked or floating) and optionally selects a section. */
 export function openBotColumn(botId: string, view?: BotPanelView): void {
   closeBotManage()
-  closeBotBrowser(activeBotPanel(botId))
+  closeBotRightDrawer(activeBotPanel(botId), { markDismissed: true })
   useBotPanelStore.setState((s) => {
     const closed = { ...s.closed }
     delete closed[botId]
@@ -345,7 +346,7 @@ export function openBotSpaceFile(botId: string, path: string, line: number | nul
   const normalized = path.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
   if (!normalized) return
   closeBotManage()
-  closeBotBrowser(activeBotPanel(botId))
+  closeBotRightDrawer(activeBotPanel(botId), { markDismissed: true })
   const seq = ++fileFocusSeq
   useBotPanelStore.setState((s) => {
     const closed = { ...s.closed }
@@ -378,7 +379,7 @@ export function openBotSpaceFolder(botId: string, path: string): void {
     return
   }
   closeBotManage()
-  closeBotBrowser(activeBotPanel(botId))
+  closeBotRightDrawer(activeBotPanel(botId), { markDismissed: true })
   const seq = ++folderFocusSeq
   useBotPanelStore.setState((s) => {
     const closed = { ...s.closed }
@@ -422,6 +423,39 @@ export function closeBotBrowser(sessionId: string | null | undefined): void {
   }
 }
 
+/** Opens the Bot Swarm drawer for `sessionId` and dismisses competing sheet views. */
+export function openBotSwarm(sessionId: string, botId?: string | null): void {
+  closeBotManage()
+  useBotPanelStore.setState((s) => ({
+    overlay: botId ? (s.overlay === botId ? null : s.overlay) : null,
+    record: botId ? (s.record === botId ? null : s.record) : null,
+    memoryDoc: botId ? (s.memoryDoc?.botId === botId ? null : s.memoryDoc) : null,
+    diffPreview: botId ? (s.diffPreview?.botId === botId ? null : s.diffPreview) : null,
+  }))
+  toggleSidePane(sessionId, 'swarm', true)
+}
+
+/** Hides the Bot Swarm drawer and optionally records that the user dismissed auto-open. */
+export function closeBotSwarm(
+  sessionId: string | null | undefined,
+  options?: { markDismissed?: boolean },
+): void {
+  if (!sessionId) return
+  if (useViewStore.getState().sidePane[sessionId] === 'swarm') {
+    if (options?.markDismissed) markSwarmAutoOpenDismissed(sessionId)
+    closeSidePanel(sessionId)
+  }
+}
+
+/** Closes whichever Bot right-side drawer (browser or Swarm) is currently open on `sessionId`. */
+export function closeBotRightDrawer(
+  sessionId: string | null | undefined,
+  options?: { markDismissed?: boolean },
+): void {
+  closeBotBrowser(sessionId)
+  closeBotSwarm(sessionId, options)
+}
+
 /** Opens a read-only diff sheet in the Bot workbench for a direct workspace/repo change. */
 export function openBotDiffPreview(
   botId: string,
@@ -456,7 +490,7 @@ export function activeBotPanel(botId: string): string {
 /** Opens a task detail in `botId`'s own column and closes any full-sheet overlay. */
 export function openBotTask(botId: string, kind: BotTaskFocus['kind'], id: string): void {
   closeBotManage()
-  closeBotBrowser(activeBotPanel(botId))
+  closeBotRightDrawer(activeBotPanel(botId), { markDismissed: true })
   useBotPanelStore.setState((s) => {
     const closed = { ...s.closed }
     delete closed[botId]
