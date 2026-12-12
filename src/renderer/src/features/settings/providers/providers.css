@@ -1302,3 +1302,94 @@
 .kmp-gap {
   margin-top: 14px;
 }
+
+/* Catalog inline deep-link paste fallback bar */
+.kmp-m4-link {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+.kmp-m4-link__row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.kmp-m4-link__input {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  padding: 0 10px;
+}
+
+/* External deep-link host verification banner on Screen 2 */
+.kmp-m5-import {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  background: var(--bg-subtle);
+  font-size: 12.5px;
+  line-height: 18px;
+  color: var(--shell-text);
+}
+.kmp-m5-import > svg {
+  flex: none;
+  margin-top: 1px;
+  color: var(--attention);
+}
+.kmp-m5-import__body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.kmp-m5-import__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.kmp-m5-import__head b {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--shell-ink);
+}
+.kmp-m5-import__tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--bg-hover);
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--shell-muted);
+}
+.kmp-m5-import__body p {
+  margin: 0;
+  color: var(--shell-muted);
+}
+.kmp-m5-import__hosts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--shell-muted);
+}
+.kmp-m5-import__hosts code {
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--shell-card);
+  color: var(--shell-ink);
+  font-size: 12px;
+  word-break: break-all;
+}
+.kmp-m5-import__meta {
+  font-size: 12px;
+  color: var(--shell-muted);
+}
