@@ -2294,10 +2294,12 @@ function EstimateList({
 /** Plan and limit breakdown for sidebar account hover cards, sharing the wave-fill card layout. */
 export function PlanPart({
   limits,
+  holding,
   account,
   showHeader = true,
 }: {
   limits: PlanLimit[]
+  holding?: PlanLimit[]
   account: AgentAccount | null
   /** Pass false when the hover card already shows the plan tier in its top row. */
   showHeader?: boolean
@@ -2305,7 +2307,7 @@ export function PlanPart({
   const { t } = useTranslation('composer')
   const plan = account?.label ? joinPlanTier(account.label, account.tier) : null
   if (!showHeader) {
-    return <PlanLimitGroups limits={limits} />
+    return <PlanLimitGroups limits={limits} holding={holding} />
   }
   return (
     <div className="flex flex-col gap-2 text-hint">
@@ -2316,7 +2318,7 @@ export function PlanPart({
         </span>
         {plan && <span className="kettu-ctx__tier">{plan}</span>}
       </div>
-      <PlanLimitGroups limits={limits} />
+      <PlanLimitGroups limits={limits} holding={holding} />
     </div>
   )
 }

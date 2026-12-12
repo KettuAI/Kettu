@@ -1,6 +1,6 @@
 import type { AccountStatus } from '@shared/account'
 import type { AgentAccount, PlanLimit, ProviderBalance } from '@shared/agent-host'
-import type { AgentId, HarnessId } from '@shared/thread'
+import type { AgentId, ConfigOption, HarnessId } from '@shared/thread'
 import type { UpdateStatus } from '@shared/updates'
 import { platformName } from '@shared/platform'
 import {
@@ -99,8 +99,10 @@ export interface PlanCard {
   tier: string | null
   /** Display order, outermost ring first, across every window for expanded cards. */
   windows: CardWindow[]
-  /** Windows drawn on the compact sidebar ring (primary summary window for Antigravity). */
+  /** Windows drawn on the compact sidebar ring (dual-window selected pool for multi-pool agents). */
   ringWindows: CardWindow[]
+  /** Concise short label for the active pool on multi-pool agents (e.g. "Gemini", "Claude/GPT"). */
+  ringPoolLabel: string | null
   /** Exhausted secondary model pools when the compact ring shows an available primary pool. */
   exhaustedSecondary: SecondaryPoolExhaustion[]
   /** Every window and the plan, for the card's details. */
@@ -149,26 +151,39 @@ function cardWindows(limits: readonly PlanLimit[], now: number): CardWindow[] {
   )
 }
 
-function ringSummaryFor(
+export interface RingSummaryResult {
+  ringWindows: CardWindow[]
+  ringPoolLabel: string | null
+  exhaustedSecondary: SecondaryPoolExhaustion[]
+}
+
+export function ringSummaryFor(
   harnessId: HarnessId,
   limits: readonly PlanLimit[],
   windows: readonly CardWindow[],
   now: number,
-): { ringWindows: CardWindow[]; exhaustedSecondary: SecondaryPoolExhaustion[] } {
-  if (harnessId !== 'antigravity' || windows.length === 0) {
-    return { ringWindows: [...windows], exhaustedSecondary: [] }
+  model?: ConfigOption,
+): RingSummaryResult {
+  if (windows.length === 0) {
+    return { ringWindows: [], ringPoolLabel: null, exhaustedSecondary: [] }
   }
   const summary = summarizeAgentPlanLimits(limits, {
     harnessId,
     now,
     keepExpired: true,
+    ...(model ? { model } : {}),
   })
-  const primary = summary.primary
-  const matched = primary
-    ? (windows.find((w) => w.id === primary.window || w.id === RING_OF[primary.window]) ?? null)
-    : null
+  const matched: CardWindow[] = []
+  const seen = new Set<string>()
+  for (const limit of summary.poolWindows) {
+    const found = windows.find((w) => w.id === limit.window || w.id === RING_OF[limit.window])
+    if (!found || seen.has(found.id)) continue
+    seen.add(found.id)
+    matched.push(found)
+  }
   return {
-    ringWindows: matched ? [matched] : [...windows],
+    ringWindows: matched.length > 0 ? matched : [...windows],
+    ringPoolLabel: matched.length > 0 ? summary.poolLabel : null,
     exhaustedSecondary: summary.primaryReached ? [] : summary.exhaustedSecondary,
   }
 }
@@ -208,6 +223,7 @@ function persistedOpenCodeCards(entry: AccountAgent, now: number): PlanCard[] {
       tier: null,
       windows,
       ringWindows: windows,
+      ringPoolLabel: null,
       exhaustedSecondary: [],
       limits,
       balances: [],
@@ -247,6 +263,7 @@ export function planCards(accounts: readonly AccountAgent[], now: number): PlanC
             tier: null,
             windows,
             ringWindows: windows,
+            ringPoolLabel: null,
             exhaustedSecondary: [],
             limits: providerLimits,
             balances,
@@ -260,7 +277,7 @@ export function planCards(accounts: readonly AccountAgent[], now: number): PlanC
     const windows = cardWindows(limits, now)
     const balances = agent.balances ?? []
     if (windows.length === 0 && balances.length === 0) return []
-    const { ringWindows, exhaustedSecondary } = ringSummaryFor(
+    const { ringWindows, ringPoolLabel, exhaustedSecondary } = ringSummaryFor(
       agent.harnessId,
       limits,
       windows,
@@ -278,6 +295,7 @@ export function planCards(accounts: readonly AccountAgent[], now: number): PlanC
         tier: planTier(agent.account),
         windows,
         ringWindows,
+        ringPoolLabel,
         exhaustedSecondary,
         limits,
         balances,
@@ -320,10 +338,21 @@ const cardRank = (card: PlanCard): number =>
   card.windows.length > 0 ? windowRank(tightestWindow(card)) : -1
 
 /**
- * The card of the account `key` names: its own, or for an OpenCode agent the tightest of its
- * providers'. Null when the account reports no plan windows.
+ * The card of the account `key` names: its own, or for an OpenCode agent the provider matching
+ * `activeModelValue` (when prefixed as `providerId/model`) before falling back to the tightest
+ * provider card. Null when the account reports no plan windows.
  */
-export function currentCard(cards: readonly PlanCard[], key: string): PlanCard | null {
+export function currentCard(
+  cards: readonly PlanCard[],
+  key: string,
+  activeModelValue?: string | null,
+): PlanCard | null {
+  const providerPrefix = activeModelValue?.trim().split('/')[0]?.trim() || null
+  if (providerPrefix) {
+    const providerKey = `${key}:${providerPrefix}`
+    const exactProvider = cards.find((card) => card.key === providerKey)
+    if (exactProvider) return exactProvider
+  }
   let found: PlanCard | null = null
   for (const card of cards) {
     if (card.key !== key && !card.key.startsWith(`${key}:`)) continue
@@ -380,11 +409,12 @@ export function ringCard(
   currentKey: string | null,
   kept: RingCardRef | null = null,
   hasAgent = currentKey !== null,
+  activeModelValue?: string | null,
 ): PlanCard | null {
   const displayable = cards.filter(hasRingDisplay)
   if (displayable.length === 0) return null
 
-  if (currentKey !== null) return currentCard(displayable, currentKey)
+  if (currentKey !== null) return currentCard(displayable, currentKey, activeModelValue)
   if (hasAgent || kept === null) return null
 
   const keptByKey = currentCard(displayable, kept.key)
@@ -410,8 +440,9 @@ export function resolvePlanRingCard(
   currentKey: string | null,
   kept: RingCardRef | null = null,
   hasAgent = currentKey !== null,
+  activeModelValue?: string | null,
 ): { card: PlanCard | null; kept: RingCardRef | null } {
-  const card = ringCard(cards, currentKey, kept, hasAgent)
+  const card = ringCard(cards, currentKey, kept, hasAgent, activeModelValue)
   if (card) return { card, kept: ringCardRef(card) }
   return { card: null, kept: hasAgent || currentKey !== null ? null : kept }
 }

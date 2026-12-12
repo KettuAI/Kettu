@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useSortable } from '@dnd-kit/react/sortable'
 import { ArrowReloadHorizontalIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import type { PlanLimit } from '@shared/agent-host'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { AgentMark, AgentTile } from '@renderer/components/agents/agent-mark'
 import { PlanRings } from '@renderer/components/plan-rings'
@@ -86,7 +87,7 @@ export function PlanLimitCard({
  * 侧边栏单账号套餐限额悬浮详情内容：展示账号头、套餐档位/主机、水波纹分组限额及底部余额与重置次数。
  * 供 `PlanLimitCard`（弹窗内卡片悬浮）与 `PlanRing`（底栏用量环悬浮）共同复用。
  */
-export function PlanLimitCardDetails({ card }: { card: PlanCard }) {
+export function PlanLimitCardDetails({ card, holding }: { card: PlanCard; holding?: PlanLimit[] }) {
   const hostName = useHostName()
   // 全部主机视图下展示该账号所在的主机列表
   const hosts = useWindowHost().kind === 'all' ? card.hostIds.map(hostName).join(' · ') : null
@@ -113,7 +114,14 @@ export function PlanLimitCardDetails({ card }: { card: PlanCard }) {
         </div>
         {plan && hosts && <span className="min-w-0 truncate text-hint text-tertiary">{hosts}</span>}
       </div>
-      {hasLimits && <PlanPart limits={card.limits} account={card.account} showHeader={false} />}
+      {hasLimits && (
+        <PlanPart
+          limits={card.limits}
+          holding={holding}
+          account={card.account}
+          showHeader={false}
+        />
+      )}
       {hasFooter && <HoverFooter balances={card.balances} resets={card.resets} />}
     </>
   )
