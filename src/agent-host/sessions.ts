@@ -28439,11 +28439,7 @@ export class SessionManager {
     }
     if (!tokens || !this.deps.usage) return
     const models =
-      result.models && result.models.length > 0
-        ? result.models
-        : model
-          ? [{ model, tokens }]
-          : []
+      result.models && result.models.length > 0 ? result.models : model ? [{ model, tokens }] : []
     this.deps.usage.record(
       recordRows({
         sessionId: live.id,

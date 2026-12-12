@@ -505,7 +505,11 @@ describe('answerFork effort minimization', () => {
     const withUsage = await answerForkWithUsage(usageRuntime, {
       open: async () => ({
         sessionId: 'fork-usage',
-        config: [selectOption('model', 'model', 'anthropic/claude-sonnet-4-5', ['anthropic/claude-sonnet-4-5'])],
+        config: [
+          selectOption('model', 'model', 'anthropic/claude-sonnet-4-5', [
+            'anthropic/claude-sonnet-4-5',
+          ]),
+        ],
       }),
       prompt: 'Suggest next',
       model: 'anthropic/claude-sonnet-4-5',

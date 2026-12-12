@@ -3112,8 +3112,7 @@ export class CodexConnection implements AgentConnection {
       this.unregister(sessionId)
     }
     const durationMs = Math.max(0, Math.round(performance.now() - startedAt))
-    const model =
-      result.models[0]?.model ?? this.threads.get(sessionId)?.settings.model ?? null
+    const model = result.models[0]?.model ?? this.threads.get(sessionId)?.settings.model ?? null
     return {
       texts: messages,
       tokens: result.tokens,
