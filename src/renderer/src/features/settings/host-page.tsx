@@ -169,9 +169,7 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
             value={name}
             placeholder={host.systemName || host.name}
             label={
-              online
-                ? t('hosts.rename.host', { name })
-                : t('hosts.failed.not_connected', { name })
+              online ? t('hosts.rename.host', { name }) : t('hosts.failed.not_connected', { name })
             }
             disabled={!online}
             onSave={saveHostName}

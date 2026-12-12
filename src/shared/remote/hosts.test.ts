@@ -209,12 +209,12 @@ describe('hostDisplayName and normalizeHostDisplayName', () => {
 
 describe('hostOriginalName and nextRemoteHostName', () => {
   it('returns systemName when canonically renamed, falls back to legacy alias difference, and returns null when unaliased', () => {
-    expect(
-      hostOriginalName({ name: 'amigoer', systemName: 'AmigoerdeMac-Mini.local' }),
-    ).toBe('AmigoerdeMac-Mini.local')
-    expect(
-      hostOriginalName({ name: 'AmigoerdeMac-Mini.local', displayName: 'amigoer' }),
-    ).toBe('AmigoerdeMac-Mini.local')
+    expect(hostOriginalName({ name: 'amigoer', systemName: 'AmigoerdeMac-Mini.local' })).toBe(
+      'AmigoerdeMac-Mini.local',
+    )
+    expect(hostOriginalName({ name: 'AmigoerdeMac-Mini.local', displayName: 'amigoer' })).toBe(
+      'AmigoerdeMac-Mini.local',
+    )
     expect(
       hostOriginalName({
         name: 'AmigoerdeMac-Mini.local',
@@ -233,10 +233,7 @@ describe('hostOriginalName and nextRemoteHostName', () => {
     ).toEqual({ changed: true, value: 'amigoer' })
 
     expect(
-      nextRemoteHostName(
-        { name: 'amigoer', systemName: 'AmigoerdeMac-Mini.local' },
-        'amigoer',
-      ),
+      nextRemoteHostName({ name: 'amigoer', systemName: 'AmigoerdeMac-Mini.local' }, 'amigoer'),
     ).toEqual({ changed: false, value: 'amigoer' })
 
     // Promoting a legacy desktop-only displayName to canonical remote.name still marks changed.

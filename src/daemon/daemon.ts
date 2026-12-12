@@ -1068,8 +1068,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
               const bytes = pub ? Buffer.from(pub, 'base64') : null
               if (bytes && bytes.length === 32 && (await deviceId(bytes)) === alias.hostId) {
                 const normalized = normalizeHostDisplayName(alias.displayName)
-                const next =
-                  normalized === null || normalized === os.hostname() ? null : normalized
+                const next = normalized === null || normalized === os.hostname() ? null : normalized
                 if (next !== settings.get().remote.name) {
                   settings.update({ remote: { name: next } })
                 }
