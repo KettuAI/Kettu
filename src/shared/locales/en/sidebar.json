@@ -2,7 +2,7 @@
   "nav": {
     "label": "Projects and sessions",
     "newSession": "New session",
-    "overview": "Overview",
+    "overview": "Home",
     "search": "Search",
     "activity": "Activity",
     "activityBack": "Click again to return to projects",
@@ -68,7 +68,7 @@
       "newBot": "New Bot",
       "newWorkflow": "New workflow",
       "openProject": "Open project…",
-      "openOverview": "Open Overview",
+      "openOverview": "Open Home",
       "openUsage": "Open Usage",
       "openArtifacts": "Open Artifacts",
       "openRoutines": "Open Routines",

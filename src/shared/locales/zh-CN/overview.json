@@ -1,65 +1,11 @@
 {
-  "title": "总览",
-  "description_other": "{{count}} 个需求和会话有需要你看的内容",
-  "subtitleRecent_other": "当前没有待处理或运行中的任务 · {{count}} 个最近会话",
+  "title": "首页",
   "separator": " · ",
   "noPlan": "没有 Plan",
   "nothingYet": "还没有",
   "allDone": "全部完成",
   "idle": "空闲",
   "more": "+{{count}}",
-  "expand": "显示子会话",
-  "collapse": "收起子会话",
-  "subSessions_other": "{{count}} 个子会话",
-  "views": {
-    "label": "视图",
-    "inbox": "收件箱",
-    "flow": "列表",
-    "timeline": "时间线"
-  },
-  "groupBy": {
-    "label": "分组",
-    "state": "按状态",
-    "project": "按项目"
-  },
-  "filter": {
-    "label": "状态",
-    "all": "全部",
-    "none": "这个状态下没有内容。"
-  },
-  "statusFilters": {
-    "label": "状态筛选",
-    "all": "全部",
-    "pending": "待处理",
-    "running": "运行中",
-    "recent": "最近",
-    "showAll": "查看全部",
-    "emptyPending": "现在没有待处理的内容。",
-    "emptyRunning": "当前没有运行中的任务或会话。",
-    "emptyRecent": "还没有其他最近会话。"
-  },
-  "states": {
-    "ready": "可交付",
-    "you": "等你处理",
-    "running": "运行中",
-    "waiting": "等待中",
-    "stopped": "已停下",
-    "recent": "最近会话"
-  },
-  "stateNotes": {
-    "ready": "已完成，你还没看",
-    "you": "在等你回答",
-    "running": "",
-    "waiting": "在等后台任务完成",
-    "stopped": "失败或卡住",
-    "recent": "近期活跃或已完成的会话"
-  },
-  "columns": {
-    "name": "需求或会话",
-    "steps": "步骤",
-    "now": "现状",
-    "output": "产出"
-  },
   "now": {
     "step": "{{step}} · {{state}}",
     "requests_other": "{{count}} 个请求在等你回答",
@@ -70,21 +16,109 @@
     "interrupted": "已中断",
     "finished": "已完成"
   },
-  "recent": {
-    "showMore_other": "显示更多（还有 {{count}} 个）"
-  },
-  "timeline": {
-    "now": "现在",
-    "earlier": "早于这段时间"
+  "home": {
+    "tabsLabel": "显示",
+    "tabs": {
+      "open": "待处理",
+      "done": "已处理"
+    },
+    "groups": {
+      "blocking": "等你才能继续",
+      "messages": "消息"
+    },
+    "tags": {
+      "confirmPlan": "确认计划",
+      "hand_off": "交给你",
+      "default_chosen": "先按默认做了",
+      "report": "做完了",
+      "failed": "出错了"
+    },
+    "markAllRead": "全部已读",
+    "batchSelectSafe": "批量选安全授权",
+    "recommended": "推荐",
+    "suggestions": "快捷回复",
+    "defaultChosenHint": "Agent 已经先按推荐默认继续做了。不用管就保持默认，换选或补充说明会发回去让它调整。",
+    "enlargeCompare": "放大对比",
+    "exitEnlarge": "返回",
+    "sinceThen": "后续",
+    "sentTitle": "已发送，它会接着做",
+    "sentKeptDefault": "已保持默认",
+    "sentArchived": "已归档",
+    "replySentToast": "已发送补充说明到会话",
+    "movedToEnd": "已移到列表末尾",
+    "nudgeWriteAnswer": "请先写下回答",
+    "nudgePickOption": "请先选一个选项",
+    "nudgeOnlyOne": "只剩这一条了",
+    "listEmptyOpen": "现在没有待处理的条目",
+    "listEmptyDone": "还没有已处理的条目",
+    "caughtUp": "都处理完了",
+    "caughtUpRunning_other": "{{count}} 个任务还在跑",
+    "caughtUpQuiet": "当 Agent 需要你授权、确认方案、回答问题或交还结果时，都会出现在这里。",
+    "viewRunningNow": "查看正在工作",
+    "emptyDoneTitle": "还没有已处理的条目",
+    "emptyDoneText": "你处理过的请求和消息会留在这里，并记下当时选了什么。",
+    "placeholder": {
+      "reply": "或者告诉它别的…",
+      "answer": "写下你的回答…"
+    },
+    "actions": {
+      "send": "发送",
+      "approve": "允许",
+      "decline": "拒绝",
+      "later": "稍后",
+      "reopen": "重新打开",
+      "archive": "归档",
+      "keepDefault": "保持默认"
+    },
+    "facts": {
+      "command": "命令",
+      "directory": "目录",
+      "target": "对象",
+      "host": "电脑"
+    },
+    "runningNow": {
+      "title": "正在工作",
+      "running": "个在跑",
+      "needsYou": "个在等你",
+      "needsYouOne": "个在等你",
+      "needsYouBadge": "等你",
+      "waitingOnYou": "等你处理",
+      "paused": "已暂停",
+      "pausedCount": "个已暂停",
+      "done": "完成",
+      "pause": "暂停",
+      "resume": "继续",
+      "open": "打开",
+      "openAll": "查看全部活动",
+      "empty": "现在没有在跑的",
+      "idle": "没有在跑的任务"
+    },
+    "task": {
+      "panelAria": "任务面板",
+      "tabTitle": "任务",
+      "closeTab": "关闭 {{title}}",
+      "hidePanel": "收起任务面板",
+      "showPanel": "展开任务面板",
+      "emptyTitle": "没有打开的任务",
+      "emptyText": "选一条待处理或已处理的内容，所属任务会显示在这里。",
+      "statusLabel": "状态",
+      "projectLabel": "项目",
+      "startedLabel": "开始",
+      "stepsLabel": "步骤",
+      "artifactsLabel": "产物",
+      "decidedLabel": "已决定",
+      "needsYouStep": "等你",
+      "todayAt": "今天 {{time}}",
+      "status": {
+        "waiting": "等你",
+        "running": "运行中",
+        "paused": "已暂停",
+        "done": "已完成"
+      }
+    }
   },
   "inbox": {
     "clear": "现在没有需要你处理的。",
-    "activeClear": "没有待处理或运行中的任务",
-    "kindFilterLabel": "请求类型",
-    "filterNone": "这一类下没有等你处理的请求。",
-    "subBoth": "{{waiting}} 件事等你处理 · {{ready}} 个可交付",
-    "subWaiting_other": "{{count}} 件事等你处理",
-    "subReady_other": "{{count}} 个可交付",
     "waitingFor": "等了 {{time}}",
     "justNow": "刚刚",
     "itJustSaid": "它刚才说",
@@ -92,34 +126,18 @@
     "loadingCard": "正在读取请求…",
     "loadFailed": "未能读取这条请求。",
     "retry": "重试",
-    "kinds": {
-      "all": "全部",
-      "permission": "授权",
-      "decision": "方案",
-      "question": "提问",
-      "plan": "计划",
-      "form": "表单",
-      "workflow": "工作流",
-      "task": "任务"
-    },
     "rowKind": {
       "permission": "授权",
       "permissionRisky": "授权 · 有风险",
       "permissionDestructive": "授权 · 破坏性",
       "decision": "方案",
       "question": "提问",
-      "plan": "计划",
+      "plan": "确认计划",
       "form": "表单",
       "workflow": "工作流",
       "access": "访问",
       "step": "步骤",
       "task": "任务"
-    },
-    "keys": {
-      "move": "上下",
-      "primary": "主操作",
-      "enlarge": "放大对比",
-      "open": "打开会话"
     },
     "batch": {
       "selectAllSafe": "选择所有安全的授权",
@@ -152,8 +170,7 @@
     }
   },
   "badge": {
-    "waiting_other": "{{count}} 件事等你处理",
-    "ready_other": "{{count}} 个可交付"
+    "waiting_other": "{{count}} 件事等你处理"
   },
   "source": {
     "routine": "定时任务",
@@ -164,15 +181,11 @@
     "botNamed": "Bot · {{name}}"
   },
   "detail": {
-    "outputs": "可以收的",
+    "outputs": "产物",
     "pullRequest": "PR",
     "artifact": "产物",
     "subSessions": "子会话",
     "openTask": "打开需求",
     "openSession": "打开会话"
-  },
-  "empty": {
-    "title": "一切安静",
-    "text": "待处理和运行中的任务会置顶在这里，最近的会话也会按时间列在下方。"
   }
 }

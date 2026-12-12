@@ -1,8 +1,11 @@
 // Request-to-row model, batch eligibility, and badge counting for the Overview Inbox.
 
 import type { SessionSummary } from '@shared/agent-host'
-import { botChatOfSession } from '@shared/bots'
-import { userWaitingCount } from '@shared/session-groups'
+import {
+  countBlockingHomeBadge,
+  formatHomeBadgeCount,
+  hasOwnBlockingTaskNeed,
+} from '@shared/home-inbox'
 import type {
   AgentId,
   PendingPermission,
@@ -14,14 +17,7 @@ import type {
 import type { TaskSummary, WorkflowSuggestion } from '@shared/workflow'
 import { relativePath } from '@renderer/lib/format'
 import { hostOfPath } from '@renderer/lib/host-paths'
-import type { SessionNode } from '@renderer/stores/sessions'
-import {
-  countByState,
-  overviewRows,
-  replyLine,
-  type OverviewRow,
-  type OverviewRowsOptions,
-} from './model'
+import { replyLine, type OverviewRow, type OverviewRowsOptions } from './model'
 
 export type InboxRequestKind =
   'permission' | 'decision' | 'question' | 'plan' | 'form' | 'workflow' | 'access' | 'step' | 'task'
@@ -94,7 +90,6 @@ export type InboxRequestItem =
 
 export interface OverviewBadgeCounts {
   waiting: number
-  ready: number
 }
 
 export interface SettledOutcome {
@@ -664,56 +659,24 @@ export function hasOwnTaskNeed(
   task: TaskSummary,
   sessionsById?: Record<string, SessionSummary>,
 ): boolean {
-  if (task.archivedAt !== null || task.status !== 'running' || task.error || !task.needsYou) {
-    return false
-  }
-  if (task.needKinds && task.needKinds.length > 0) {
-    return task.needKinds.some((kind) => kind !== 'asking')
-  }
-  // Older hosts omit `needKinds`; avoid double-counting when a step session already reports waits.
-  if (sessionsById) {
-    const coveredByStep = task.steps.some(
-      (step) => step.sessionId !== null && (sessionsById[step.sessionId]?.permissionCount ?? 0) > 0,
-    )
-    if (coveredByStep) return false
-  }
-  return true
+  return hasOwnBlockingTaskNeed(task, sessionsById)
 }
 
 /**
- * 侧边栏总览角标计数（覆盖所有已连接宿主）：
- * - `waiting`：所有未归档会话直接需要用户处理的等待项总数（`bot_work` 仅计直审非工具请求，不与 `bot_main` 上报卡重复）
- *   加上仅由工作流任务自身阻塞的人工/审阅步骤；
- * - `ready`：无等待项时回退展示的可交付条目数。
+ * Home sidebar badge count across all connected hosts: counts ONLY blocking items (`Needs you`).
+ * Non-blocking `agentInbox` messages and ready sessions never increment this count.
  */
 export function overviewBadgeCounts(
   tasks: Record<string, TaskSummary>,
   sessionsById: Record<string, SessionSummary>,
-  overviewTree: readonly SessionNode[],
-  escalatedWorkIds?: ReadonlySet<string>,
   options?: OverviewRowsOptions,
 ): OverviewBadgeCounts {
-  let waiting = 0
-  const bots = options?.bots
-  for (const summary of Object.values(sessionsById)) {
-    if (summary.archivedAt !== null) continue
-    if (summary.origin === 'bot_main') {
-      const bot = summary.bot?.botId ? bots?.[summary.bot.botId] : undefined
-      if (bot && botChatOfSession(bot, summary.id)?.archived) continue
-    }
-    const count = userWaitingCount(summary)
-    if (count > 0) waiting += count
-  }
-  for (const task of Object.values(tasks)) {
-    if (hasOwnTaskNeed(task, sessionsById)) waiting += 1
-  }
-  const ready = countByState(overviewRows(tasks, overviewTree, escalatedWorkIds, options)).ready
-  return { waiting, ready }
+  return { waiting: countBlockingHomeBadge(tasks, sessionsById, options?.bots) }
 }
 
 /** Formats a sidebar badge count with a 99+ cap. */
 export function formatBadgeCount(count: number): string {
-  return count > 99 ? '99+' : String(count)
+  return formatHomeBadgeCount(count)
 }
 
 /** Counts Inbox waiting items by filter bucket. */

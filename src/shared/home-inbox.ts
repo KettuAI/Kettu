@@ -1,0 +1,712 @@
+// Shared pure domain model for the unified Home (Inbox + Running Now) workbench:
+// multi-host `agentInbox` store reducer, blocking-only sidebar badge counter, open/done list
+// ordering and grouping, Running Now task projection, and keyboard shortcut resolution.
+
+import { isActivelyRunning, isWaitingBackground, type SessionSummary } from './agent-host'
+import { agentInboxToneOf, type AgentInboxItem, type AgentInboxTone } from './agent-inbox'
+import {
+  botChatOfSession,
+  isBotRequestAwaitingApproval,
+  type BotRequest,
+  type BotView,
+} from './bots'
+import type { RoutineRun, RoutineView } from './routines'
+import { userWaitingCount } from './session-groups'
+import type { TaskStatus, TaskSummary } from './workflow'
+
+export type HomeTab = 'open' | 'done'
+export type HomeTagTone = AgentInboxTone
+
+export interface AgentInboxChangedPayload {
+  item?: AgentInboxItem
+  removedId?: string
+  allRead?: boolean
+}
+
+export interface AgentInboxStoreState {
+  byId: Record<string, AgentInboxItem>
+  /** Host each item lives on (`null` for local host). */
+  hosts: Record<string, string | null>
+  /** Loaded host keys (`'local'` or remote `hostId`). */
+  loadedHosts: Record<string, boolean>
+}
+
+export function agentInboxHostKey(hostId: string | null): string {
+  return hostId === null ? 'local' : hostId
+}
+
+export function createEmptyAgentInboxState(): AgentInboxStoreState {
+  return {
+    byId: {},
+    hosts: {},
+    loadedHosts: {},
+  }
+}
+
+/** Replaces every item belonging to `hostId` with the fresh list returned by `agentInbox.list`. */
+export function applyAgentInboxList(
+  state: AgentInboxStoreState,
+  hostId: string | null,
+  items: readonly AgentInboxItem[],
+): AgentInboxStoreState {
+  const byId: Record<string, AgentInboxItem> = {}
+  const hosts: Record<string, string | null> = {}
+  for (const [id, existingHost] of Object.entries(state.hosts)) {
+    if (existingHost === hostId) continue
+    const existing = state.byId[id]
+    if (existing) {
+      byId[id] = existing
+      hosts[id] = existingHost
+    }
+  }
+  for (const item of items) {
+    byId[item.id] = item
+    hosts[item.id] = hostId
+  }
+  return {
+    byId,
+    hosts,
+    loadedHosts: {
+      ...state.loadedHosts,
+      [agentInboxHostKey(hostId)]: true,
+    },
+  }
+}
+
+/** Applies one live `agentInbox.changed` event from `hostId`. */
+export function applyAgentInboxEvent(
+  state: AgentInboxStoreState,
+  hostId: string | null,
+  event: AgentInboxChangedPayload,
+): AgentInboxStoreState {
+  if (event.allRead) {
+    let changed = false
+    const byId: Record<string, AgentInboxItem> = { ...state.byId }
+    for (const [id, item] of Object.entries(state.byId)) {
+      if (state.hosts[id] !== hostId || !item.unread) continue
+      byId[id] = { ...item, unread: false }
+      changed = true
+    }
+    return changed ? { ...state, byId } : state
+  }
+
+  if (event.removedId) {
+    if (!(event.removedId in state.byId) && !(event.removedId in state.hosts)) return state
+    const byId = { ...state.byId }
+    const hosts = { ...state.hosts }
+    delete byId[event.removedId]
+    delete hosts[event.removedId]
+    return { ...state, byId, hosts }
+  }
+
+  if (event.item) {
+    const item = event.item
+    return {
+      ...state,
+      byId: { ...state.byId, [item.id]: item },
+      hosts: { ...state.hosts, [item.id]: hostId },
+    }
+  }
+
+  return state
+}
+
+/** Removes every item belonging to a disconnected remote host. */
+export function removeAgentInboxHost(
+  state: AgentInboxStoreState,
+  hostId: string,
+): AgentInboxStoreState {
+  let changed = false
+  const byId: Record<string, AgentInboxItem> = {}
+  const hosts: Record<string, string | null> = {}
+  for (const [id, existingHost] of Object.entries(state.hosts)) {
+    if (existingHost === hostId) {
+      changed = true
+      continue
+    }
+    const existing = state.byId[id]
+    if (existing) {
+      byId[id] = existing
+      hosts[id] = existingHost
+    }
+  }
+  const hostKey = agentInboxHostKey(hostId)
+  if (!changed && !(hostKey in state.loadedHosts)) return state
+  const loadedHosts = { ...state.loadedHosts }
+  delete loadedHosts[hostKey]
+  return { byId, hosts, loadedHosts }
+}
+
+/** Optimistically marks all unread items across all hosts (or a single host) as read. */
+export function applyAgentInboxMarkAllRead(
+  state: AgentInboxStoreState,
+  hostId?: string | null,
+): { state: AgentInboxStoreState; affectedHosts: Array<string | null> } {
+  const hostSet = new Set<string | null>()
+  let changed = false
+  const byId: Record<string, AgentInboxItem> = { ...state.byId }
+  for (const [id, item] of Object.entries(state.byId)) {
+    if (!item.unread) continue
+    const itemHost = state.hosts[id] ?? null
+    if (hostId !== undefined && itemHost !== hostId) continue
+    hostSet.add(itemHost)
+    byId[id] = { ...item, unread: false }
+    changed = true
+  }
+  return {
+    state: changed ? { ...state, byId } : state,
+    affectedHosts: [...hostSet],
+  }
+}
+
+/** Whether an open non-blocking item is currently deferred via `Later`. */
+export function isAgentInboxDeferred(item: Pick<AgentInboxItem, 'laterAt'>, now: number): boolean {
+  return typeof item.laterAt === 'number' && item.laterAt > now
+}
+
+/**
+ * Selects open non-blocking `agentInbox` items: non-deferred items first (newest `createdAt` first),
+ * followed by items deferred with `Later` (earliest `laterAt` / oldest deferral first so newly
+ * deferred items land at the very end of the Messages list).
+ */
+export function selectOpenAgentInboxItems(
+  byId: Readonly<Record<string, AgentInboxItem>>,
+  now: number,
+): AgentInboxItem[] {
+  const open = Object.values(byId).filter((item) => item.status === 'open')
+  return open.sort((a, b) => {
+    const aDeferred = isAgentInboxDeferred(a, now)
+    const bDeferred = isAgentInboxDeferred(b, now)
+    if (aDeferred !== bDeferred) return aDeferred ? 1 : -1
+    if (aDeferred && bDeferred) {
+      return (
+        (a.laterAt ?? 0) - (b.laterAt ?? 0) || a.updatedAt - b.updatedAt || a.id.localeCompare(b.id)
+      )
+    }
+    return b.createdAt - a.createdAt || b.updatedAt - a.updatedAt || b.id.localeCompare(a.id)
+  })
+}
+
+/** Selects done non-blocking `agentInbox` items sorted by completion time descending. */
+export function selectDoneAgentInboxItems(
+  byId: Readonly<Record<string, AgentInboxItem>>,
+): AgentInboxItem[] {
+  return Object.values(byId)
+    .filter((item) => item.status === 'done')
+    .sort((a, b) => {
+      const aAt = a.done?.at ?? a.updatedAt
+      const bAt = b.done?.at ?? b.updatedAt
+      return bAt - aAt || b.updatedAt - a.updatedAt || b.id.localeCompare(a.id)
+    })
+}
+
+/** Counts unread open non-blocking messages (used for showing "Mark all read", never the badge). */
+export function countUnreadOpenMessages(byId: Readonly<Record<string, AgentInboxItem>>): number {
+  let count = 0
+  for (const item of Object.values(byId)) {
+    if (item.status === 'open' && item.unread) count += 1
+  }
+  return count
+}
+
+/**
+ * Whether a running workflow task needs the user on its own (person step, review, or blocked)
+ * rather than only because one of its step sessions already counts in `permissionCount`.
+ */
+export function hasOwnBlockingTaskNeed(
+  task: TaskSummary,
+  sessionsById?: Readonly<Record<string, SessionSummary>>,
+): boolean {
+  if (task.archivedAt !== null || task.status !== 'running' || task.error || !task.needsYou) {
+    return false
+  }
+  if (task.needKinds && task.needKinds.length > 0) {
+    return task.needKinds.some((kind) => kind !== 'asking')
+  }
+  if (sessionsById) {
+    const coveredByStep = task.steps.some(
+      (step) => step.sessionId !== null && (sessionsById[step.sessionId]?.permissionCount ?? 0) > 0,
+    )
+    if (coveredByStep) return false
+  }
+  return true
+}
+
+/**
+ * Sidebar Home badge count across all connected hosts.
+ * Counts ONLY blocking items ("Needs you"): waiting session requests plus
+ * workflow tasks waiting directly on the user. Non-blocking `agentInbox` messages and ready
+ * sessions NEVER increment this count.
+ */
+export function countBlockingHomeBadge(
+  tasks: Readonly<Record<string, TaskSummary>>,
+  sessionsById: Readonly<Record<string, SessionSummary>>,
+  bots?: Readonly<Record<string, BotView>>,
+): number {
+  let blocking = 0
+  for (const summary of Object.values(sessionsById)) {
+    if (summary.archivedAt !== null) continue
+    if (summary.origin === 'bot_main') {
+      const bot = summary.bot?.botId ? bots?.[summary.bot.botId] : undefined
+      if (bot && botChatOfSession(bot, summary.id)?.archived) continue
+    }
+    const count = userWaitingCount(summary)
+    if (count > 0) blocking += count
+  }
+  for (const task of Object.values(tasks)) {
+    if (hasOwnBlockingTaskNeed(task, sessionsById)) blocking += 1
+  }
+  return blocking
+}
+
+/** Formats the sidebar Home badge count with a 99+ cap. */
+export function formatHomeBadgeCount(count: number): string {
+  return count > 99 ? '99+' : String(count)
+}
+
+/** Semantic tag tone for a blocking request or non-blocking agentInbox item. */
+export function blockingTagToneOf(
+  requestKind:
+    | 'permission'
+    | 'decision'
+    | 'question'
+    | 'plan'
+    | 'form'
+    | 'workflow'
+    | 'access'
+    | 'step'
+    | 'task',
+  risk: 'safe' | 'risky' | 'destructive' | null,
+): HomeTagTone {
+  if (requestKind === 'permission' && risk === 'destructive') return 'danger'
+  return 'wait'
+}
+
+export function messageTagToneOf(item: Pick<AgentInboxItem, 'kind'>): HomeTagTone {
+  return agentInboxToneOf(item.kind)
+}
+
+/** Orders blocking items: non-deferred newest first, deferred (Later) items appended at the end. */
+export function orderBlockingItems<T extends { key: string; askedAt: number }>(
+  items: readonly T[],
+  deferredAt: Readonly<Record<string, number>>,
+): T[] {
+  return [...items].sort((a, b) => {
+    const aDef = deferredAt[a.key]
+    const bDef = deferredAt[b.key]
+    const aIsDef = aDef !== undefined
+    const bIsDef = bDef !== undefined
+    if (aIsDef !== bIsDef) return aIsDef ? 1 : -1
+    if (aIsDef && bIsDef) return aDef - bDef || a.key.localeCompare(b.key)
+    return b.askedAt - a.askedAt || a.key.localeCompare(b.key)
+  })
+}
+
+/* ---------- Running Now Projection ---------- */
+
+export type RunningNowState = 'needs-you' | 'running' | 'paused' | 'done'
+
+export interface RunningNowTaskItem {
+  id: string
+  kind: 'task' | 'session' | 'routine'
+  targetId: string
+  sessionId: string | null
+  runId: string | null
+  projectPath: string
+  hostId: string | null
+  title: string
+  step: string
+  done: number
+  total: number
+  state: RunningNowState
+  updatedAt: number
+  canPause: boolean
+  canResume: boolean
+}
+
+const RUNNING_NOW_RANK: Record<RunningNowState, number> = {
+  'needs-you': 0,
+  running: 1,
+  paused: 2,
+  done: 3,
+}
+
+export function sortRunningNowTasks<
+  T extends { state: RunningNowState; updatedAt: number; id: string },
+>(tasks: readonly T[]): T[] {
+  return [...tasks].sort(
+    (a, b) =>
+      RUNNING_NOW_RANK[a.state] - RUNNING_NOW_RANK[b.state] ||
+      b.updatedAt - a.updatedAt ||
+      a.id.localeCompare(b.id),
+  )
+}
+
+function isRunningRoutineRun(run: RoutineRun | null | undefined): run is RoutineRun {
+  return run != null && (run.status === 'starting' || run.status === 'running')
+}
+
+export interface RunningNowProjectionInput {
+  tasks: Readonly<Record<string, TaskSummary>>
+  sessionsById: Readonly<Record<string, SessionSummary>>
+  routines?: Readonly<Record<string, RoutineView>>
+  bots?: Readonly<Record<string, BotView>>
+  requestsById?: Readonly<Record<string, BotRequest>>
+  hostOfPath: (path: string) => string | null
+  routineHostOf?: (routineId: string) => string | null
+  sessionTitleOf: (summary: SessionSummary) => string
+  labels: {
+    waitingNeedsYou: string
+    runningStep: string
+    startingStep: string
+    pausedStep: string
+    waitingBgStep: string
+    untitledRoutine: string
+  }
+}
+
+/**
+ * Projects active workflow tasks, active top-level sessions, and active routines into the docked
+ * Running Now popover list, with `needs-you` sorted first, then `running`, then `paused`.
+ */
+export function buildRunningNowTasks(input: RunningNowProjectionInput): RunningNowTaskItem[] {
+  const { tasks, sessionsById, routines, bots, requestsById, hostOfPath, routineHostOf, labels } =
+    input
+  const out: RunningNowTaskItem[] = []
+  const seenSessionIds = new Set<string>()
+
+  // 1. Running workflow tasks (step sessions belong to the task, so don't duplicate them below).
+  for (const task of Object.values(tasks)) {
+    if (task.archivedAt !== null || task.status !== 'running') continue
+    const done = task.steps.filter((s) => s.state === 'done').length
+    const total = task.steps.length
+    const front =
+      task.steps.find(
+        (s) => s.state === 'needs_you' || s.state === 'running' || s.state === 'error',
+      ) ?? task.steps.find((s) => s.state !== 'done')
+    const state: RunningNowState = task.error ? 'paused' : task.needsYou ? 'needs-you' : 'running'
+    const step =
+      state === 'needs-you'
+        ? front?.name || labels.waitingNeedsYou
+        : state === 'paused'
+          ? front?.name || labels.pausedStep
+          : front?.name || labels.runningStep
+    for (const s of task.steps) {
+      if (s.sessionId) seenSessionIds.add(s.sessionId)
+    }
+    out.push({
+      id: `task:${task.id}`,
+      kind: 'task',
+      targetId: task.id,
+      sessionId: front?.sessionId ?? null,
+      runId: null,
+      projectPath: task.projectPath,
+      hostId: hostOfPath(task.projectPath),
+      title: task.title,
+      step,
+      done,
+      total,
+      state,
+      updatedAt: task.updatedAt,
+      canPause: state === 'running',
+      canResume: false,
+    })
+  }
+
+  // Track escalated bot_work sessions already represented by waiting bot_main chats.
+  const waitingBotMainIds = new Set<string>()
+  const escalatedWorkIds = new Set<string>()
+  if (requestsById) {
+    for (const req of Object.values(requestsById)) {
+      if (!isBotRequestAwaitingApproval(req) || !req.sessionId) continue
+      escalatedWorkIds.add(req.sessionId)
+    }
+  }
+  for (const summary of Object.values(sessionsById)) {
+    if (summary.archivedAt !== null || summary.origin !== 'bot_main') continue
+    if (userWaitingCount(summary) > 0) waitingBotMainIds.add(summary.id)
+  }
+
+  // 2. Active sessions (needs-you, actively running, starting, waiting background, or interrupted).
+  for (const summary of Object.values(sessionsById)) {
+    if (summary.archivedAt !== null || summary.prepared) continue
+    if (summary.origin === 'subagent') continue
+    if (summary.parentId && sessionsById[summary.parentId] && userWaitingCount(summary) === 0) {
+      continue
+    }
+    if (seenSessionIds.has(summary.id)) continue
+    if (summary.origin === 'bot_main') {
+      const bot = summary.bot?.botId ? bots?.[summary.bot.botId] : undefined
+      if (bot && botChatOfSession(bot, summary.id)?.archived) continue
+    }
+    if (
+      summary.origin === 'bot_work' &&
+      escalatedWorkIds.has(summary.id) &&
+      (summary.directPermissionCount ?? 0) === 0 &&
+      waitingBotMainIds.size > 0
+    ) {
+      continue
+    }
+
+    const waiting = userWaitingCount(summary) > 0 || summary.status === 'awaiting_permission'
+    const running = isActivelyRunning(summary) || summary.status === 'starting'
+    const bg =
+      !running && !waiting && (isWaitingBackground(summary) || summary.stillRunning != null)
+    const paused = !waiting && !running && !bg && Boolean(summary.interrupted)
+    if (!waiting && !running && !bg && !paused) continue
+
+    seenSessionIds.add(summary.id)
+    const state: RunningNowState = waiting ? 'needs-you' : running || bg ? 'running' : 'paused'
+    const step = waiting
+      ? labels.waitingNeedsYou
+      : summary.status === 'starting'
+        ? labels.startingStep
+        : bg
+          ? labels.waitingBgStep
+          : paused
+            ? labels.pausedStep
+            : labels.runningStep
+
+    const botPrefix =
+      (summary.origin === 'bot_work' || summary.origin === 'bot_main') && summary.bot?.botId
+        ? (bots?.[summary.bot.botId]?.name ?? summary.bot.botName ?? null)
+        : null
+    const baseTitle = input.sessionTitleOf(summary)
+    const title =
+      botPrefix && !baseTitle.startsWith(botPrefix) ? `${botPrefix} · ${baseTitle}` : baseTitle
+
+    out.push({
+      id: `session:${summary.id}`,
+      kind: 'session',
+      targetId: summary.id,
+      sessionId: summary.id,
+      runId: null,
+      projectPath: summary.projectPath,
+      hostId: hostOfPath(summary.projectPath),
+      title,
+      step,
+      done: 0,
+      total: 0,
+      state,
+      updatedAt: summary.updatedAt,
+      canPause: running,
+      canResume: paused,
+    })
+  }
+
+  // 3. Running routines whose session isn't already represented above.
+  if (routines) {
+    for (const routine of Object.values(routines)) {
+      const run = routine.activeRun
+      if (!isRunningRoutineRun(run)) continue
+      if (run.sessionId && seenSessionIds.has(run.sessionId)) continue
+      const hostId =
+        (routine.projectPath ? hostOfPath(routine.projectPath) : null) ??
+        routineHostOf?.(routine.id) ??
+        null
+      out.push({
+        id: `routine:${routine.id}:${run.id}`,
+        kind: 'routine',
+        targetId: routine.id,
+        sessionId: run.sessionId ?? null,
+        runId: run.id,
+        projectPath: routine.projectPath ?? '',
+        hostId,
+        title: routine.name.trim() || labels.untitledRoutine,
+        step: run.status === 'starting' ? labels.startingStep : labels.runningStep,
+        done: 0,
+        total: 0,
+        state: 'running',
+        updatedAt: Math.max(run.startedAt ?? 0, routine.updatedAt),
+        canPause: true,
+        canResume: false,
+      })
+    }
+  }
+
+  return sortRunningNowTasks(out)
+}
+
+/* ---------- Task Panel Status Rule ---------- */
+
+export type HomeTaskPanelStatus = 'waiting' | 'running' | 'paused' | 'done'
+
+/**
+ * Resolves the Right Task Panel status for the selected item:
+ * - `'waiting'` ("Waiting on you") ONLY when the selected item is blocking.
+ * - Otherwise the real underlying task/session status (`running` / `paused` / `done`).
+ */
+export function resolveTaskPanelStatus(input: {
+  selectedBlocking: boolean
+  taskStatus?: TaskStatus | null
+  taskError?: boolean
+  sessionStatus?: SessionSummary['status'] | null
+  sessionInterrupted?: boolean
+  sessionWaitingBg?: boolean
+  itemDone?: boolean
+}): HomeTaskPanelStatus {
+  if (input.selectedBlocking) return 'waiting'
+  if (input.taskStatus) {
+    if (input.taskStatus === 'running') return input.taskError ? 'paused' : 'running'
+    if (input.taskStatus === 'done') return 'done'
+    return 'paused'
+  }
+  if (input.sessionStatus) {
+    if (
+      input.sessionStatus === 'running' ||
+      input.sessionStatus === 'starting' ||
+      input.sessionWaitingBg
+    ) {
+      return 'running'
+    }
+    if (input.sessionStatus === 'failed' || input.sessionInterrupted) return 'paused'
+    return 'done'
+  }
+  return input.itemDone ? 'done' : 'running'
+}
+
+/* ---------- Keyboard Shortcut Resolution ---------- */
+
+export type HomeKeyAction =
+  | { type: 'undo' }
+  | { type: 'toggle-enlarge' }
+  | { type: 'close-enlarge' }
+  | { type: 'primary' }
+  | { type: 'move'; delta: 1 | -1 }
+  | { type: 'pick-option'; index: number }
+  | { type: 'later' }
+  | { type: 'focus-reply' }
+  | { type: 'open-session' }
+  | { type: 'clear-batch' }
+  | { type: 'decline' }
+  | { type: 'blur-reply' }
+
+export interface HomeKeyInput {
+  key: string
+  mod: boolean
+  shift: boolean
+  alt: boolean
+  meta: boolean
+  ctrl: boolean
+  isComposing: boolean
+  typing: boolean
+  inReplyInput: boolean
+  onInteractiveControl: boolean
+  tab: HomeTab
+  hasSelected: boolean
+  hasUndoHold: boolean
+  isEnlarged: boolean
+  canEnlarge: boolean
+  isBatching: boolean
+  hasOptions: boolean
+  isSentAnimation: boolean
+}
+
+/**
+ * Pure keyboard shortcut resolver for the Home 3-column workbench.
+ * Handles: J/K (Up/Down), 1-4, Enter / Mod+Enter, L, R or /, E, F, Esc, Mod+Z.
+ */
+export function resolveHomeKeyAction(input: HomeKeyInput): HomeKeyAction | null {
+  if (input.isComposing) return null
+  const lower = input.key.length === 1 ? input.key.toLowerCase() : input.key
+
+  // Cmd/Ctrl+Z: undo during the 1.2s hold window.
+  if (
+    input.hasUndoHold &&
+    !input.typing &&
+    input.mod &&
+    !input.shift &&
+    !input.alt &&
+    lower === 'z'
+  ) {
+    return { type: 'undo' }
+  }
+
+  // Escape inside a typing field blurs back to the reading column.
+  if (input.typing && input.key === 'Escape') {
+    return { type: 'blur-reply' }
+  }
+
+  // Mod+Enter submits from anywhere (including the reply input or batch mode).
+  if (input.key === 'Enter' && input.mod && !input.alt && !input.isSentAnimation) {
+    if (input.isBatching) return { type: 'primary' }
+    if (input.tab === 'open' && input.hasSelected && !input.isEnlarged) return { type: 'primary' }
+    return null
+  }
+
+  // Plain Enter inside the reply input (without Shift) sends the answer.
+  if (
+    input.typing &&
+    input.inReplyInput &&
+    input.key === 'Enter' &&
+    !input.shift &&
+    !input.meta &&
+    !input.ctrl &&
+    !input.alt &&
+    !input.isSentAnimation
+  ) {
+    return { type: 'primary' }
+  }
+
+  if (input.typing || input.meta || input.ctrl || input.alt) return null
+
+  // F: toggle enlarge visual decision/pick comparison.
+  if (lower === 'f') {
+    if (input.isEnlarged) return { type: 'toggle-enlarge' }
+    if (!input.isBatching && !input.hasUndoHold && input.canEnlarge) {
+      return { type: 'toggle-enlarge' }
+    }
+    return null
+  }
+
+  // While enlarged, only Escape closes (other shortcuts belong to the enlarged comparison card).
+  if (input.isEnlarged) {
+    return input.key === 'Escape' ? { type: 'close-enlarge' } : null
+  }
+
+  // J / K / ArrowDown / ArrowUp: navigate items.
+  if (lower === 'j' || input.key === 'ArrowDown') {
+    return input.isSentAnimation ? null : { type: 'move', delta: 1 }
+  }
+  if (lower === 'k' || input.key === 'ArrowUp') {
+    return input.isSentAnimation ? null : { type: 'move', delta: -1 }
+  }
+
+  // Escape: clear batch selection or decline open approval/blocking request.
+  if (input.key === 'Escape') {
+    if (input.isBatching) return { type: 'clear-batch' }
+    if (input.tab === 'open' && input.hasSelected && !input.isSentAnimation) {
+      return { type: 'decline' }
+    }
+    return null
+  }
+
+  // E: open selected item's session / task.
+  if (lower === 'e' && input.hasSelected) {
+    return { type: 'open-session' }
+  }
+
+  if (input.tab !== 'open' || !input.hasSelected || input.isSentAnimation) return null
+
+  // 1-4: pick an option.
+  if (/^[1-4]$/.test(input.key) && input.hasOptions) {
+    return { type: 'pick-option', index: Number(input.key) - 1 }
+  }
+
+  // L: Later.
+  if (lower === 'l') {
+    return { type: 'later' }
+  }
+
+  // R or /: focus reply input.
+  if (lower === 'r' || input.key === '/') {
+    return { type: 'focus-reply' }
+  }
+
+  // Enter: trigger primary action (when not focused on a separate button/link/tab).
+  if (input.key === 'Enter' && !input.onInteractiveControl) {
+    return { type: 'primary' }
+  }
+
+  return null
+}

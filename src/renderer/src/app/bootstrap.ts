@@ -126,6 +126,11 @@ import {
   observeInboxSessionSummary,
   receiveInboxSuggestion,
 } from '@renderer/features/overview/use-inbox-requests'
+import {
+  agentInboxHostClosed,
+  agentInboxHostOpened,
+  useAgentInboxStore,
+} from '@renderer/stores/agent-inbox'
 import { suggestionsHostOpened, useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
 import { tasksHostClosed, tasksHostOpened, useTasksStore } from '@renderer/stores/tasks'
 import { cancelPendingSummary, enqueueSessionSummary } from '@renderer/stores/frame-batch'
@@ -367,6 +372,9 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
       useSuggestionsStore.getState().receive(event.suggestion)
       receiveInboxSuggestion(event.suggestion)
       return
+    case 'agentInbox.changed':
+      useAgentInboxStore.getState().receive(event, hostId)
+      return
     case 'idleRelease.changed':
       useIdleReleaseStore.getState().receive(hostId, event.state)
       return
@@ -462,6 +470,7 @@ function loadSessionState(): Promise<unknown> {
     useRoutinesStore.getState().load(),
     useBotsStore.getState().load(),
     useTasksStore.getState().load(),
+    useAgentInboxStore.getState().load(null),
     loadAgentOptions(),
   ])
 }
@@ -834,6 +843,7 @@ export function bootstrap(): Promise<unknown> {
         tasksHostOpened(hostId)
         suggestionsHostOpened(hostId)
         inboxHostOpened(hostId)
+        agentInboxHostOpened(hostId)
         hostScopeOpened(hostId)
         fleetHostOpened(hostId)
         hostRequestsOpened(hostId)
@@ -856,6 +866,7 @@ export function bootstrap(): Promise<unknown> {
         routinesHostClosed(hostId)
         botsHostClosed(hostId)
         tasksHostClosed(hostId)
+        agentInboxHostClosed(hostId)
         hostLoadClosed(hostId)
         fleetHostClosed(hostId)
         gitHostClosed(hostId)

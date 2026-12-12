@@ -92,7 +92,7 @@
       "search": "Search",
       "activity": "Activity",
       "new-session": "New session",
-      "overview": "Overview",
+      "overview": "Home",
       "all-history": "History",
       "terminal": "Terminal",
       "settings": "Settings"
@@ -111,7 +111,7 @@
     },
     "places": {
       "newSession": "New session",
-      "overview": "Overview",
+      "overview": "Home",
       "usage": "Usage",
       "routines": "Routines",
       "newRoutine": "New routine",

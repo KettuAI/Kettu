@@ -75,9 +75,7 @@ export function useSidebarNav(): Pick<AppShellProps, 'nav' | 'active' | 'onNavig
   const ends: Record<SidebarPage, Partial<ShellNavItem>> = {
     overview: {
       end:
-        overviewBadge.waiting > 0 || overviewBadge.ready > 0 ? (
-          <OverviewBadge waiting={overviewBadge.waiting} ready={overviewBadge.ready} />
-        ) : undefined,
+        overviewBadge.waiting > 0 ? <OverviewBadge waiting={overviewBadge.waiting} /> : undefined,
     },
     artifacts: {},
     routines: { end: routines.end, ariaLabel: routines.name },
