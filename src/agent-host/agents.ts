@@ -1113,13 +1113,13 @@ function accountIdentityChanged(before: AccountSnapshot, after: AccountSnapshot)
  * unset email/tier or resolving a generic OAuth placeholder label) return false.
  */
 function accountModelsMayHaveChanged(
+  slot: Slot,
   before: AgentAccount | null,
   after: AgentAccount | null,
 ): boolean {
   if (!before || !after) return false
   if (before.kind === 'none' || after.kind === 'none') return false
   if (before.kind !== after.kind) return true
-  if (before.email !== null && after.email !== null && before.email !== after.email) return true
   if (
     before.label &&
     after.label &&
@@ -1129,6 +1129,14 @@ function accountModelsMayHaveChanged(
     return true
   }
   if (before.tier && after.tier && before.tier !== after.tier) return true
+  if (
+    slot.def.id === 'codex' &&
+    before.email !== null &&
+    after.email !== null &&
+    before.email !== after.email
+  ) {
+    return true
+  }
   return false
 }
 
@@ -5398,7 +5406,7 @@ export class AgentManager {
       slot.signIn = 'signed-in'
     }
     const identityChanged = accountIdentityChanged(beforeSnapshot, accountSnapshot(slot))
-    const modelsMayHaveChanged = accountModelsMayHaveChanged(before, slot.account)
+    const modelsMayHaveChanged = accountModelsMayHaveChanged(slot, before, slot.account)
     if (before?.kind !== slot.account?.kind || identityChanged) {
       this.resetLimitsBackoff(slot)
       if (slot.def.id === 'codex' && before !== null && identityChanged) {
@@ -5454,7 +5462,7 @@ export class AgentManager {
     if (tier) slot.account.tier = tier
     if (account.signInEnds !== undefined) slot.account.signInEnds = account.signInEnds
     this.emit(slot)
-    if (accountModelsMayHaveChanged(before, slot.account)) {
+    if (accountModelsMayHaveChanged(slot, before, slot.account)) {
       this.scheduleOptionsRefresh(slot)
     }
   }
@@ -6298,7 +6306,7 @@ export class AgentManager {
         slot.account.label === 'ChatGPT'
       ) {
         const nextAccount = { ...slot.account, label: chatGptPlanLabel(whamUsage.planType) }
-        planChanged = accountModelsMayHaveChanged(slot.account, nextAccount)
+        planChanged = accountModelsMayHaveChanged(slot, slot.account, nextAccount)
         slot.account = nextAccount
         usageChanged = true
       }
