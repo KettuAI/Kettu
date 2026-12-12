@@ -1,0 +1,534 @@
+import type { MessagePortMain, UtilityProcess, WebContents } from 'electron'
+import type { HostResetEvent } from '@shared/ipc'
+import { isInspectorMessage } from '@shared/log/debug-inspector'
+import { logEnvironment } from '@shared/log/process-log'
+import { createLogger, type Logger } from './log'
+import { RestartPolicy } from './restart-policy'
+
+export type UtilityHostState =
+  | 'idle' // never started, or stopped cleanly after idle timeout
+  | 'starting' // forked, waiting for its ready message
+  | 'ready'
+  | 'waiting' // crashed, restart scheduled
+  | 'failed' // crashed too often; waits for the user
+  | 'stopping'
+  | 'stopped'
+
+export interface UtilityHostEvent {
+  at: number
+  event: 'start' | 'ready' | 'exit' | 'crash' | 'restart-scheduled' | 'failed' | 'user-restart'
+  detail?: string
+}
+
+export type UtilityHostExitReason = 'shutdown' | 'idle' | 'crash'
+
+export interface UtilityHostRuntime {
+  fork(
+    modulePath: string,
+    args: string[],
+    options: {
+      serviceName: string
+      stdio: 'pipe'
+      env: NodeJS.ProcessEnv
+      execArgv?: string[]
+    },
+  ): UtilityProcess
+  windowIdOf(webContents: WebContents): number
+  createMessageChannel(): { port1: MessagePortMain; port2: MessagePortMain }
+  inspectEnv(): Record<string, string>
+  onInspector(label: string, url: string | null): void
+}
+
+export interface UtilityHostConfig<ToChild, FromChild extends { type: string }> {
+  label: string
+  /**
+   * Prefix of the preload channels: `<channel>:port` and `<channel>:reset`. A host no page
+   * connects to, as the remote host, has none and no `connectMessage`.
+   */
+  channel?: 'agent-host' | 'terminal-host' | 'device-host'
+  modulePath: string
+  serviceName: string
+  /** Optional Node/V8 arguments passed to `utilityProcess.fork` (e.g. heap ceiling). */
+  execArgv?: string[]
+  /**
+   * Optional idle auto-shutdown timeout in ms. When set, the process cleanly exits once this
+   * duration elapses with zero connected page clients and `isIdle()` returning true, then
+   * transparently respawns on the next `start()` or `connect()`.
+   */
+  idleTimeoutMs?: number
+  /** Returns whether the host has no active work/sessions preventing idle shutdown. */
+  isIdle?(): boolean | Promise<boolean>
+  initMessage(): ToChild
+  /** What follows init at each start, before any other message, as state the process needs first. */
+  startMessages?(): ToChild[]
+  /** The message that hands the process a page's port; `webContents` is the page's. */
+  connectMessage?(windowId: number, webContents: WebContents): ToChild
+  shutdownMessage: ToChild
+  readyType: FromChild['type']
+  stoppedType: FromChild['type']
+  onMessage(message: FromChild): void
+  /** Called each time a process reports ready, after the pages waiting for it got their ports. */
+  onReady?(): void
+  /** Called once the process is gone; `clean` is false for a crash or a kill. */
+  onExit?(clean: boolean, reason?: UtilityHostExitReason): void
+  /** Clock function for deterministic timer tests. */
+  now?: () => number
+}
+
+const READY_TIMEOUT_MS = 20_000
+const STOP_TIMEOUT_MS = 6000
+const KILL_GRACE_MS = 2000
+const HISTORY_LIMIT = 100
+
+/**
+ * Runs one utility process: forks it, hands a MessagePort to every page that asks, restarts it
+ * with backoff when it crashes, optionally reaps it when idle, and gives up after too many crashes
+ * until the user restarts it.
+ */
+export class UtilityHostCore<ToChild, FromChild extends { type: string }> {
+  private child: UtilityProcess | null = null
+  private status: UtilityHostState = 'idle'
+  private readonly policy = new RestartPolicy()
+  private readonly clients = new Set<WebContents>()
+  private readonly pendingConnects = new Map<number, WebContents>()
+  private readonly events: UtilityHostEvent[] = []
+  private readonly log: Logger
+  private readonly now: () => number
+  private restartTimer: NodeJS.Timeout | null = null
+  private readyTimer: NodeJS.Timeout | null = null
+  private idleTimer: NodeJS.Timeout | null = null
+  private exited: Promise<void> | null = null
+  private cleanStop = false
+  private shutDown = false
+  private idleStopping = false
+  private restartAfterIdleStop = false
+  private checkingIdle = false
+  private lastActivityAt: number
+
+  constructor(
+    private readonly config: UtilityHostConfig<ToChild, FromChild>,
+    private readonly runtime: UtilityHostRuntime,
+  ) {
+    this.log = createLogger(config.label)
+    this.now = config.now ?? Date.now
+    this.lastActivityAt = this.now()
+  }
+
+  get state(): UtilityHostState {
+    return this.status
+  }
+
+  get pid(): number | null {
+    return this.child?.pid ?? null
+  }
+
+  history(): UtilityHostEvent[] {
+    return this.events.slice()
+  }
+
+  /** Records recent activity so idle auto-shutdown postpones until the host goes quiet again. */
+  touch(): void {
+    this.lastActivityAt = this.now()
+    if (this.status === 'ready') this.scheduleIdleCheck()
+  }
+
+  /** Starts the process if it is not running; a no-op once shut down or while it has failed. */
+  start(): void {
+    this.lastActivityAt = this.now()
+    if (this.shutDown) return
+    if (this.idleStopping) {
+      this.restartAfterIdleStop = true
+      return
+    }
+    if (this.child || this.status === 'waiting' || this.status === 'failed') return
+    this.spawn()
+  }
+
+  /** A restart the user asked for after the process failed; ignored in any other state. */
+  restart(): boolean {
+    if (this.shutDown || this.status !== 'failed') return false
+    this.lastActivityAt = this.now()
+    this.policy.reset()
+    this.record('user-restart')
+    this.resetClients(false)
+    this.spawn()
+    return true
+  }
+
+  /** Hands a fresh port to the page in `webContents`, now or as soon as the process is ready. */
+  connect(webContents: WebContents): void {
+    if (webContents.isDestroyed()) return
+    this.lastActivityAt = this.now()
+    this.clearIdleTimer()
+    if (!this.clients.has(webContents)) {
+      this.clients.add(webContents)
+      webContents.once('destroyed', () => {
+        this.clients.delete(webContents)
+        this.pendingConnects.delete(webContents.id)
+        if (this.clients.size === 0 && this.status === 'ready') {
+          this.lastActivityAt = this.now()
+          this.scheduleIdleCheck()
+        }
+      })
+    }
+    if (this.shutDown) return
+    if (this.status === 'failed') {
+      this.sendReset(webContents, true)
+      return
+    }
+    if (this.status === 'ready') {
+      this.handOff(webContents)
+      return
+    }
+    this.pendingConnects.set(webContents.id, webContents)
+    this.start()
+  }
+
+  /** Takes the page's port away; it gets a new one only by asking again through IPC. */
+  revoke(webContents: WebContents): void {
+    this.pendingConnects.delete(webContents.id)
+    this.sendReset(webContents, true, true)
+  }
+
+  /**
+   * Posts to the process if it exists, with `transfer`'s ports; messages sent before it is ready
+   * queue behind init.
+   */
+  post(message: ToChild, transfer: MessagePortMain[] = []): boolean {
+    if (!this.child || this.status === 'stopping') return false
+    this.lastActivityAt = this.now()
+    if (this.status === 'ready' && this.idleTimer) this.scheduleIdleCheck()
+    this.child.postMessage(message, transfer)
+    return true
+  }
+
+  /** Posts to the process without refreshing idle activity, for internal idle probes. */
+  postSilent(message: ToChild, transfer: MessagePortMain[] = []): boolean {
+    if (!this.child || this.status === 'stopping') return false
+    this.child.postMessage(message, transfer)
+    return true
+  }
+
+  /** Kills a process that stopped answering; it restarts as after a crash. */
+  kill(): void {
+    if (this.status !== 'ready' || !this.child) return
+    this.log.error('It stopped answering; killing it')
+    const pid = this.child.pid
+    // kill() sends SIGTERM on macOS and Linux, which a stuck process never handles.
+    if (pid && process.platform !== 'win32') process.kill(pid, 'SIGKILL')
+    else this.child.kill()
+  }
+
+  /**
+   * Asks the process to exit with `shutdownMessage` and waits for it; kills it after 6 s. Nothing
+   * restarts afterwards.
+   */
+  async stop(
+    timeoutMs = STOP_TIMEOUT_MS,
+    shutdownMessage: ToChild = this.config.shutdownMessage,
+  ): Promise<void> {
+    this.shutDown = true
+    this.restartAfterIdleStop = false
+    this.clearIdleTimer()
+    if (this.restartTimer) clearTimeout(this.restartTimer)
+    this.restartTimer = null
+    this.pendingConnects.clear()
+    const child = this.child
+    if (!child || !this.exited) {
+      this.status = 'stopped'
+      return
+    }
+    const exited = this.exited
+    const alreadyStopping = this.status === 'stopping'
+    this.status = 'stopping'
+    if (!alreadyStopping) child.postMessage(shutdownMessage)
+    await this.waitAndTerminate(child, exited, timeoutMs)
+  }
+
+  private async waitAndTerminate(
+    child: UtilityProcess,
+    exited: Promise<void>,
+    timeoutMs: number,
+  ): Promise<void> {
+    const timedOut = await Promise.race([
+      exited.then(() => false),
+      new Promise<boolean>((resolve) => setTimeout(() => resolve(true), timeoutMs)),
+    ])
+    if (!timedOut) return
+    this.log.warn(`Did not exit within ${timeoutMs} ms; killing it`)
+    const pid = child.pid
+    child.kill()
+    const gone = await Promise.race([
+      exited.then(() => true),
+      new Promise<boolean>((resolve) => setTimeout(() => resolve(false), KILL_GRACE_MS)),
+    ])
+    // kill() sends SIGTERM on macOS and Linux, which a process can ignore; quitting must not wait.
+    if (!gone && pid && process.platform !== 'win32') {
+      try {
+        process.kill(pid, 'SIGKILL')
+      } catch (error) {
+        this.log.error('Could not kill it', error)
+      }
+    }
+  }
+
+  private clearIdleTimer(): void {
+    if (!this.idleTimer) return
+    clearTimeout(this.idleTimer)
+    this.idleTimer = null
+  }
+
+  private scheduleIdleCheck(): void {
+    this.clearIdleTimer()
+    const timeoutMs = this.config.idleTimeoutMs
+    if (!timeoutMs || timeoutMs <= 0) return
+    if (this.shutDown || this.status !== 'ready') return
+    if (this.clients.size > 0 || this.pendingConnects.size > 0) return
+    const delay = Math.max(0, this.lastActivityAt + timeoutMs - this.now())
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = null
+      void this.checkIdle()
+    }, delay)
+    this.idleTimer.unref?.()
+  }
+
+  private async checkIdle(): Promise<void> {
+    const timeoutMs = this.config.idleTimeoutMs
+    if (!timeoutMs || timeoutMs <= 0 || this.checkingIdle) return
+    if (this.shutDown || this.status !== 'ready') return
+    if (this.clients.size > 0 || this.pendingConnects.size > 0) return
+    if (this.now() - this.lastActivityAt < timeoutMs) {
+      this.scheduleIdleCheck()
+      return
+    }
+    this.checkingIdle = true
+    let idle = true
+    try {
+      if (this.config.isIdle) idle = await this.config.isIdle()
+    } catch (error) {
+      this.log.warn(`Idle check failed: ${String(error)}`)
+      idle = false
+    } finally {
+      this.checkingIdle = false
+    }
+    if (this.shutDown || this.status !== 'ready') return
+    if (this.clients.size > 0 || this.pendingConnects.size > 0) return
+    if (!idle) {
+      this.lastActivityAt = this.now()
+      this.scheduleIdleCheck()
+      return
+    }
+    if (this.now() - this.lastActivityAt < timeoutMs) {
+      this.scheduleIdleCheck()
+      return
+    }
+    await this.idleStop()
+  }
+
+  private async idleStop(): Promise<void> {
+    const child = this.child
+    const exited = this.exited
+    if (!child || !exited || this.shutDown || this.status !== 'ready') return
+    this.clearIdleTimer()
+    this.idleStopping = true
+    this.restartAfterIdleStop = false
+    this.status = 'stopping'
+    this.log.info('Shutting down after idle timeout')
+    child.postMessage(this.config.shutdownMessage)
+    await this.waitAndTerminate(child, exited, STOP_TIMEOUT_MS)
+  }
+
+  private spawn(): void {
+    this.clearIdleTimer()
+    this.cleanStop = false
+    this.idleStopping = false
+    this.restartAfterIdleStop = false
+    this.status = 'starting'
+    this.lastActivityAt = this.now()
+    this.record('start')
+    let child: UtilityProcess
+    try {
+      child = this.runtime.fork(this.config.modulePath, [], {
+        serviceName: this.config.serviceName,
+        stdio: 'pipe',
+        env: { ...process.env, ...logEnvironment(), ...this.runtime.inspectEnv() },
+        ...(this.config.execArgv?.length ? { execArgv: this.config.execArgv } : {}),
+      })
+    } catch (error) {
+      this.record('crash', 'fork failed')
+      this.log.error('Could not start', error)
+      this.scheduleRestart()
+      return
+    }
+    this.child = child
+    this.forwardOutput(child)
+    child.on('message', (message: unknown) => this.receive(child, message))
+    child.on('error', (type, location) => this.log.error(`${type} at ${location}`))
+    this.exited = new Promise((resolve) => {
+      child.once('exit', (code) => {
+        this.handleExit(child, code)
+        resolve()
+      })
+    })
+    child.postMessage(this.config.initMessage())
+    for (const message of this.config.startMessages?.() ?? []) child.postMessage(message)
+    this.readyTimer = setTimeout(() => {
+      this.log.error(`No ready message within ${READY_TIMEOUT_MS} ms; killing it`)
+      child.kill()
+    }, READY_TIMEOUT_MS)
+  }
+
+  private receive(child: UtilityProcess, message: unknown): void {
+    if (child !== this.child) return
+    if (typeof message !== 'object' || message === null) return
+    if (isInspectorMessage(message)) {
+      this.runtime.onInspector(this.config.label, message.url)
+      return
+    }
+    const typed = message as FromChild
+    if (typeof typed.type !== 'string') return
+    if (typed.type === this.config.readyType) {
+      if (this.readyTimer) clearTimeout(this.readyTimer)
+      this.readyTimer = null
+      if (this.status !== 'starting') return
+      this.status = 'ready'
+      this.lastActivityAt = this.now()
+      this.policy.ready(this.now())
+      this.record('ready', child.pid ? `pid ${child.pid}` : undefined)
+      this.log.info(`Ready (pid ${child.pid ?? 'unknown'})`)
+      const pending = [...this.pendingConnects.values()]
+      this.pendingConnects.clear()
+      for (const webContents of pending) this.handOff(webContents)
+      try {
+        this.config.onReady?.()
+      } catch (error) {
+        this.log.error('Ready handler failed', error)
+      }
+      this.scheduleIdleCheck()
+      return
+    }
+    if (typed.type === this.config.stoppedType) {
+      this.cleanStop = true
+      return
+    }
+    try {
+      this.config.onMessage(typed)
+    } catch (error) {
+      this.log.error(`Failed to handle "${typed.type}"`, error)
+    }
+  }
+
+  private handleExit(child: UtilityProcess, code: number): void {
+    if (child !== this.child) return
+    this.clearIdleTimer()
+    if (this.readyTimer) clearTimeout(this.readyTimer)
+    this.readyTimer = null
+    this.child = null
+    this.exited = null
+    this.runtime.onInspector(this.config.label, null)
+    const clean = this.cleanStop
+    const wasIdleStop = this.idleStopping && !this.shutDown
+    const shouldRestart = this.restartAfterIdleStop || this.pendingConnects.size > 0
+    this.idleStopping = false
+    this.restartAfterIdleStop = false
+    const reason: UtilityHostExitReason = wasIdleStop
+      ? 'idle'
+      : this.status === 'stopping' || this.shutDown
+        ? 'shutdown'
+        : 'crash'
+    try {
+      this.config.onExit?.(clean, reason)
+    } catch (error) {
+      this.log.error('Exit handler failed', error)
+    }
+    if (wasIdleStop) {
+      this.status = 'idle'
+      this.record('exit', 'idle')
+      this.log.info(`Stopped after idle with code ${code}`)
+      if (shouldRestart && !this.shutDown) this.spawn()
+      return
+    }
+    if (this.status === 'stopping' || this.shutDown) {
+      this.status = 'stopped'
+      this.record('exit', `code ${code}`)
+      this.log.info(`Stopped with code ${code}${clean ? '' : ' without reporting a clean stop'}`)
+      return
+    }
+    this.record('crash', `code ${code}`)
+    this.log.error(`Exited unexpectedly with code ${code}`)
+    this.scheduleRestart()
+  }
+
+  private scheduleRestart(): void {
+    const decision = this.policy.crashed(this.now())
+    if (decision.kind === 'give-up') {
+      this.status = 'failed'
+      this.record('failed')
+      this.log.error('Crashed too often; not restarting until asked')
+      this.pendingConnects.clear()
+      this.resetClients(true)
+      return
+    }
+    this.status = 'waiting'
+    this.record('restart-scheduled', `${decision.delayMs} ms`)
+    this.resetClients(false)
+    this.restartTimer = setTimeout(() => {
+      this.restartTimer = null
+      if (!this.shutDown) this.spawn()
+    }, decision.delayMs)
+  }
+
+  private handOff(webContents: WebContents): void {
+    const { channel, connectMessage } = this.config
+    if (webContents.isDestroyed() || !this.child || !channel || !connectMessage) return
+    // A page that lost its process asks again once it loads again.
+    if (webContents.isCrashed()) return
+    const windowId = this.runtime.windowIdOf(webContents)
+    const { port1, port2 } = this.runtime.createMessageChannel()
+    try {
+      webContents.postMessage(`${channel}:port`, null, [port2])
+    } catch (error) {
+      // The frame can go before the page's gone event; that page asks again too.
+      this.log.warn(`Could not hand a port to a page that is going away: ${String(error)}`)
+      return
+    }
+    this.child.postMessage(connectMessage(windowId, webContents), [port1])
+  }
+
+  private resetClients(failed: boolean): void {
+    for (const webContents of this.clients) this.sendReset(webContents, failed)
+  }
+
+  private sendReset(webContents: WebContents, failed: boolean, revoked = false): void {
+    if (webContents.isDestroyed() || !this.config.channel) return
+    const event: HostResetEvent = revoked ? { failed, revoked: true } : { failed }
+    webContents.send(`${this.config.channel}:reset`, event)
+  }
+
+  private forwardOutput(child: UtilityProcess): void {
+    const forward = (stream: NodeJS.ReadableStream | null, write: (line: string) => void): void => {
+      if (!stream) return
+      let partial = ''
+      stream.setEncoding('utf8')
+      stream.on('data', (chunk: string) => {
+        const lines = (partial + chunk).split(/\r?\n/)
+        partial = lines.pop() ?? ''
+        for (const line of lines) if (line.length > 0) write(line)
+      })
+      stream.on('end', () => {
+        if (partial.length > 0) write(partial)
+        partial = ''
+      })
+    }
+    // A host writes its own log; its stdout only echoes that in development. Its stderr holds what
+    // it could not log, such as a crash before its log opened.
+    forward(child.stdout, (line) => console.log(line))
+    forward(child.stderr, (line) => this.log.warn(line))
+  }
+
+  private record(event: UtilityHostEvent['event'], detail?: string): void {
+    this.events.push({ at: this.now(), event, ...(detail ? { detail } : {}) })
+    if (this.events.length > HISTORY_LIMIT)
+      this.events.splice(0, this.events.length - HISTORY_LIMIT)
+  }
+}

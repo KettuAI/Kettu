@@ -1204,3 +1204,41 @@ describe('physical iPhone runner status from agent calls', () => {
     expect(latest()?.problems).toEqual([])
   })
 })
+
+describe('DeviceManager agent-device cleanup hooks', () => {
+  it('invokes closeAgentDevice, endAgentSessions and disposeAgent during lifecycle cleanup', async () => {
+    fake.devices.push({ ...EMULATOR })
+    const closed: Array<[string, string]> = []
+    const ended: string[][] = []
+    let disposed = 0
+    const devices = new DeviceManager({
+      platform: 'darwin',
+      dataDir: null,
+      env: async () => fake.env,
+      resourcesPath: null,
+      emit: () => {},
+      closeAgentDevice: async (sessionId, deviceId) => {
+        closed.push([sessionId, deviceId])
+      },
+      endAgentSessions: async (sessionIds) => {
+        ended.push([...sessionIds])
+      },
+      disposeAgent: async () => {
+        disposed += 1
+      },
+      log: () => {},
+    })
+    managers.push(devices)
+
+    await devices.open(EMULATOR.id, 's1')
+    await devices.close(EMULATOR.id, 's1', false)
+    expect(closed).toEqual([['s1', EMULATOR.id]])
+
+    await devices.open(EMULATOR.id, 's2')
+    await devices.endSessions(['s2'])
+    expect(ended).toEqual([['s2']])
+
+    await devices.dispose()
+    expect(disposed).toBe(1)
+  })
+})

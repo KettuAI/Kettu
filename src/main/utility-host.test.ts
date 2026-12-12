@@ -1,0 +1,289 @@
+import { EventEmitter } from 'node:events'
+import type { MessagePortMain, UtilityProcess, WebContents } from 'electron'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import {
+  UtilityHostCore,
+  type UtilityHostExitReason,
+  type UtilityHostRuntime,
+} from './utility-host-core'
+
+type ToChild = { type: 'init' } | { type: 'connect'; windowId: number } | { type: 'shutdown' }
+type FromChild = { type: 'ready' } | { type: 'stopped' }
+
+class FakeChild extends EventEmitter {
+  pid = 1234
+  stdout = null
+  stderr = null
+  readonly posted: Array<{ message: unknown; transfer?: unknown[] }> = []
+  killed = false
+
+  postMessage(message: unknown, transfer?: unknown[]): void {
+    this.posted.push({ message, transfer })
+  }
+
+  kill(): boolean {
+    this.killed = true
+    return true
+  }
+
+  emitReady(): void {
+    this.emit('message', { type: 'ready' })
+  }
+
+  emitCleanExit(): void {
+    this.emit('message', { type: 'stopped' })
+    this.emit('exit', 0)
+  }
+}
+
+class FakeWebContents extends EventEmitter {
+  destroyed = false
+  readonly sent: Array<{ channel: string; ports: unknown[] }> = []
+
+  constructor(readonly id: number) {
+    super()
+  }
+
+  isDestroyed(): boolean {
+    return this.destroyed
+  }
+
+  isCrashed(): boolean {
+    return false
+  }
+
+  postMessage(channel: string, _message: unknown, ports: unknown[]): void {
+    this.sent.push({ channel, ports })
+  }
+
+  send(): void {}
+
+  destroy(): void {
+    if (this.destroyed) return
+    this.destroyed = true
+    this.emit('destroyed')
+  }
+}
+
+function createFakeRuntime(): {
+  runtime: UtilityHostRuntime
+  children: FakeChild[]
+  forkOptions: Array<Record<string, unknown> | undefined>
+} {
+  const children: FakeChild[] = []
+  const forkOptions: Array<Record<string, unknown> | undefined> = []
+  const runtime: UtilityHostRuntime = {
+    fork: ((_modulePath: string, _args?: string[], options?: Record<string, unknown>) => {
+      forkOptions.push(options)
+      const child = new FakeChild()
+      child.pid = 2000 + children.length
+      children.push(child)
+      return child as unknown as UtilityProcess
+    }) as UtilityHostRuntime['fork'],
+    windowIdOf: (wc) => wc.id,
+    createMessageChannel: () => ({
+      port1: { close() {} } as unknown as MessagePortMain,
+      port2: { close() {} } as unknown as MessagePortMain,
+    }),
+    inspectEnv: () => ({}),
+    onInspector: () => {},
+  }
+  return { runtime, children, forkOptions }
+}
+
+afterEach(() => {
+  vi.useRealTimers()
+})
+
+describe('UtilityHost idle auto-shutdown and execArgv', () => {
+  it('forwards execArgv, shuts down when idle with zero clients, and respawns on demand', async () => {
+    vi.useFakeTimers()
+    const { runtime, children, forkOptions } = createFakeRuntime()
+    const exits: Array<{ clean: boolean; reason?: UtilityHostExitReason }> = []
+    const host = new UtilityHostCore<ToChild, FromChild>(
+      {
+        label: 'test-host',
+        channel: 'device-host',
+        modulePath: '/fake/host.js',
+        serviceName: 'Test Host',
+        execArgv: ['--max-old-space-size=256'],
+        idleTimeoutMs: 10_000,
+        isIdle: () => true,
+        initMessage: () => ({ type: 'init' }),
+        connectMessage: (windowId) => ({ type: 'connect', windowId }),
+        shutdownMessage: { type: 'shutdown' },
+        readyType: 'ready',
+        stoppedType: 'stopped',
+        onMessage: () => {},
+        onExit: (clean, reason) => exits.push({ clean, reason }),
+        now: () => Date.now(),
+      },
+      runtime,
+    )
+
+    host.start()
+    expect(forkOptions[0]?.execArgv).toEqual(['--max-old-space-size=256'])
+    children[0]!.emitReady()
+    expect(host.state).toBe('ready')
+
+    // Activity postpones idle shutdown.
+    await vi.advanceTimersByTimeAsync(7_000)
+    host.touch()
+    await vi.advanceTimersByTimeAsync(7_000)
+    expect(host.state).toBe('ready')
+    expect(
+      children[0]!.posted.some((entry) => (entry.message as ToChild).type === 'shutdown'),
+    ).toBe(false)
+
+    // After full idle timeout with 0 clients, host sends shutdownMessage cleanly.
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(host.state).toBe('stopping')
+    expect(children[0]!.posted.at(-1)?.message).toEqual({ type: 'shutdown' })
+
+    children[0]!.emitCleanExit()
+    expect(host.state).toBe('idle')
+    expect(exits).toEqual([{ clean: true, reason: 'idle' }])
+
+    // Transparent respawn on next demand.
+    host.start()
+    expect(children).toHaveLength(2)
+    children[1]!.emitReady()
+    expect(host.state).toBe('ready')
+
+    const stopPromise = host.stop()
+    children[1]!.emitCleanExit()
+    await stopPromise
+    expect(host.state).toBe('stopped')
+  })
+
+  it('never idle-stops while a renderer client is connected or isIdle() returns false', async () => {
+    vi.useFakeTimers()
+    const { runtime, children } = createFakeRuntime()
+    let idle = false
+    const host = new UtilityHostCore<ToChild, FromChild>(
+      {
+        label: 'test-host',
+        channel: 'terminal-host',
+        modulePath: '/fake/host.js',
+        serviceName: 'Test Host',
+        idleTimeoutMs: 5_000,
+        isIdle: async () => idle,
+        initMessage: () => ({ type: 'init' }),
+        connectMessage: (windowId) => ({ type: 'connect', windowId }),
+        shutdownMessage: { type: 'shutdown' },
+        readyType: 'ready',
+        stoppedType: 'stopped',
+        onMessage: () => {},
+        now: () => Date.now(),
+      },
+      runtime,
+    )
+
+    const wc = new FakeWebContents(10)
+    host.connect(wc as unknown as WebContents)
+    children[0]!.emitReady()
+    expect(wc.sent).toHaveLength(1)
+
+    // Connected client prevents idle shutdown even if isIdle() is true.
+    idle = true
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(host.state).toBe('ready')
+
+    // Destroying the client enables idle checking, but isIdle()=false still holds the host alive.
+    idle = false
+    wc.destroy()
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(host.state).toBe('ready')
+
+    // Once isIdle() becomes true and another quiet window passes, host shuts down cleanly.
+    idle = true
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(host.state).toBe('stopping')
+    children[0]!.emitCleanExit()
+    expect(host.state).toBe('idle')
+  })
+
+  it('respawns immediately and delivers port when connect() arrives during idle shutdown', async () => {
+    vi.useFakeTimers()
+    const { runtime, children } = createFakeRuntime()
+    const host = new UtilityHostCore<ToChild, FromChild>(
+      {
+        label: 'test-host',
+        channel: 'device-host',
+        modulePath: '/fake/host.js',
+        serviceName: 'Test Host',
+        idleTimeoutMs: 5_000,
+        isIdle: () => true,
+        initMessage: () => ({ type: 'init' }),
+        connectMessage: (windowId) => ({ type: 'connect', windowId }),
+        shutdownMessage: { type: 'shutdown' },
+        readyType: 'ready',
+        stoppedType: 'stopped',
+        onMessage: () => {},
+        now: () => Date.now(),
+      },
+      runtime,
+    )
+
+    host.start()
+    children[0]!.emitReady()
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(host.state).toBe('stopping')
+
+    // A page connects right while the idle child is exiting.
+    const wc = new FakeWebContents(42)
+    host.connect(wc as unknown as WebContents)
+
+    children[0]!.emitCleanExit()
+    expect(children).toHaveLength(2)
+    expect(host.state).toBe('starting')
+
+    children[1]!.emitReady()
+    expect(host.state).toBe('ready')
+    expect(wc.sent).toHaveLength(1)
+    expect(wc.sent[0]?.channel).toBe('device-host:port')
+
+    const stopPromise = host.stop()
+    children[1]!.emitCleanExit()
+    await stopPromise
+  })
+
+  it('does not postpone idle shutdown on postSilent() and honors stop() during idle shutdown', async () => {
+    vi.useFakeTimers()
+    const { runtime, children } = createFakeRuntime()
+    const host = new UtilityHostCore<ToChild, FromChild>(
+      {
+        label: 'test-host',
+        channel: 'terminal-host',
+        modulePath: '/fake/host.js',
+        serviceName: 'Test Host',
+        idleTimeoutMs: 5_000,
+        isIdle: () => {
+          host.postSilent({ type: 'init' })
+          return true
+        },
+        initMessage: () => ({ type: 'init' }),
+        connectMessage: (windowId) => ({ type: 'connect', windowId }),
+        shutdownMessage: { type: 'shutdown' },
+        readyType: 'ready',
+        stoppedType: 'stopped',
+        onMessage: () => {},
+        now: () => Date.now(),
+      },
+      runtime,
+    )
+
+    host.start()
+    children[0]!.emitReady()
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(host.state).toBe('stopping')
+
+    // Permanent stop() during idleStop() overrides any respawn and transitions to 'stopped'.
+    const stopPromise = host.stop()
+    host.start()
+    children[0]!.emitCleanExit()
+    await stopPromise
+    expect(host.state).toBe('stopped')
+    expect(children).toHaveLength(1)
+  })
+})

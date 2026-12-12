@@ -828,12 +828,163 @@ export interface ViewChange {
   summary?: IslandSummary
 }
 
-function keyed<T extends { key: string }>(items: readonly T[]): Map<string, string> {
-  return new Map(items.map((item) => [item.key, JSON.stringify(item)]))
+function keyed<T extends { key: string }>(items: readonly T[]): Map<string, T> {
+  return new Map(items.map((item) => [item.key, item]))
 }
 
 function sameOrder(a: readonly { key: string }[], b: readonly { key: string }[]): boolean {
   return a.length === b.length && a.every((item, i) => item.key === b[i]!.key)
+}
+
+function sameRow(a: IslandRow, b: IslandRow): boolean {
+  if (a === b) return true
+  if (
+    a.key !== b.key ||
+    a.sessionId !== b.sessionId ||
+    a.title !== b.title ||
+    a.project !== b.project ||
+    a.model !== b.model ||
+    a.group !== b.group ||
+    a.status !== b.status ||
+    a.since !== b.since ||
+    a.line !== b.line ||
+    a.toolSince !== b.toolSince ||
+    a.toolKind !== b.toolKind ||
+    a.turnStartedAt !== b.turnStartedAt ||
+    a.phase !== b.phase
+  ) {
+    return false
+  }
+  if (
+    a.agent.id !== b.agent.id ||
+    a.agent.name !== b.agent.name ||
+    a.agent.harness !== b.agent.harness ||
+    a.agent.color !== b.agent.color
+  ) {
+    return false
+  }
+  if (a.host !== b.host) {
+    if (!a.host || !b.host) return false
+    if (a.host.id !== b.host.id || a.host.name !== b.host.name || a.host.offline !== b.host.offline)
+      return false
+  }
+  if (a.parent !== b.parent) {
+    if (!a.parent || !b.parent) return false
+    if (a.parent.kind !== b.parent.kind || a.parent.title !== b.parent.title) return false
+  }
+  if (a.plan !== b.plan) {
+    if (!a.plan || !b.plan) return false
+    if (
+      a.plan.done !== b.plan.done ||
+      a.plan.total !== b.plan.total ||
+      a.plan.step !== b.plan.step ||
+      a.plan.current !== b.plan.current
+    ) {
+      return false
+    }
+  }
+  if (a.subagents !== b.subagents) {
+    if (!a.subagents || !b.subagents) return false
+    if (a.subagents.running !== b.subagents.running || a.subagents.text !== b.subagents.text)
+      return false
+  }
+  if (a.limit !== b.limit) {
+    if (!a.limit || !b.limit) return false
+    if (a.limit.label !== b.limit.label || a.limit.resetsAt !== b.limit.resetsAt) return false
+  }
+  if (a.cache !== b.cache) {
+    if (!a.cache || !b.cache) return false
+    if (
+      a.cache.expiresAt !== b.cache.expiresAt ||
+      a.cache.endingMs !== b.cache.endingMs ||
+      a.cache.estimate !== b.cache.estimate
+    ) {
+      return false
+    }
+  }
+  return true
+}
+
+function sameRequest(a: IslandRequest, b: IslandRequest): boolean {
+  if (a === b) return true
+  if (
+    a.key !== b.key ||
+    a.row !== b.row ||
+    a.kind !== b.kind ||
+    a.title !== b.title ||
+    a.code !== b.code ||
+    a.askedAt !== b.askedAt ||
+    a.lines.length !== b.lines.length ||
+    a.options.length !== b.options.length
+  ) {
+    return false
+  }
+  if (a.task !== b.task) {
+    if (!a.task || !b.task) return false
+    if (a.task.title !== b.task.title || a.task.step !== b.task.step) return false
+  }
+  for (let i = 0; i < a.lines.length; i++) {
+    if (a.lines[i] !== b.lines[i]) return false
+  }
+  for (let i = 0; i < a.options.length; i++) {
+    const ao = a.options[i]!
+    const bo = b.options[i]!
+    if (ao.id !== bo.id || ao.label !== bo.label || ao.style !== bo.style) return false
+  }
+  return true
+}
+
+function sameNotice(a: IslandNotice, b: IslandNotice): boolean {
+  if (a === b) return true
+  if (
+    a.key !== b.key ||
+    a.kind !== b.kind ||
+    a.title !== b.title ||
+    a.detail !== b.detail ||
+    a.trailing !== b.trailing ||
+    a.trailingTone !== b.trailingTone ||
+    a.button !== b.button ||
+    a.link !== b.link ||
+    a.marks.length !== b.marks.length
+  ) {
+    return false
+  }
+  if (a.meter !== b.meter) {
+    if (!a.meter || !b.meter) return false
+    if (
+      a.meter.percent !== b.meter.percent ||
+      a.meter.reached !== b.meter.reached ||
+      a.meter.text !== b.meter.text ||
+      a.meter.level !== b.meter.level
+    ) {
+      return false
+    }
+  }
+  for (let i = 0; i < a.marks.length; i++) {
+    const am = a.marks[i]!
+    const bm = b.marks[i]!
+    if (am.harness !== bm.harness || am.color !== bm.color) return false
+  }
+  return true
+}
+
+function sameNotices(a: readonly IslandNotice[], b: readonly IslandNotice[]): boolean {
+  if (a === b) return true
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    if (!sameNotice(a[i]!, b[i]!)) return false
+  }
+  return true
+}
+
+function sameSummary(a: IslandSummary, b: IslandSummary): boolean {
+  return (
+    a === b ||
+    (a.running === b.running &&
+      a.waiting === b.waiting &&
+      a.failed === b.failed &&
+      a.today === b.today)
+  )
 }
 
 /** What changed from `before` to `after`; null when nothing did. */
@@ -843,19 +994,25 @@ export function diffView(before: IslandView, after: IslandView): ViewChange | nu
   const newRows = new Set(after.rows.map((row) => row.key))
   const newRequests = new Set(after.requests.map((request) => request.key))
   const change: ViewChange = {
-    rows: after.rows.filter((row) => oldRows.get(row.key) !== JSON.stringify(row)),
+    rows: after.rows.filter((row) => {
+      const prev = oldRows.get(row.key)
+      return !prev || !sameRow(prev, row)
+    }),
     removedRows: [...oldRows.keys()].filter((key) => !newRows.has(key)),
-    requests: after.requests.filter((r) => oldRequests.get(r.key) !== JSON.stringify(r)),
+    requests: after.requests.filter((r) => {
+      const prev = oldRequests.get(r.key)
+      return !prev || !sameRequest(prev, r)
+    }),
     removedRequests: [...oldRequests.keys()].filter((key) => !newRequests.has(key)),
   }
   if (!sameOrder(before.rows, after.rows)) change.order = after.rows.map((row) => row.key)
   if (!sameOrder(before.requests, after.requests)) {
     change.requestOrder = after.requests.map((request) => request.key)
   }
-  if (JSON.stringify(before.notices) !== JSON.stringify(after.notices)) {
+  if (!sameNotices(before.notices, after.notices)) {
     change.notices = after.notices
   }
-  if (JSON.stringify(before.summary) !== JSON.stringify(after.summary)) {
+  if (!sameSummary(before.summary, after.summary)) {
     change.summary = after.summary
   }
   const empty =

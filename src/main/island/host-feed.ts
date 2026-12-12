@@ -93,6 +93,31 @@ function taskState(value: unknown): IslandTaskState | null {
   }
 }
 
+function sameTaskState(a: IslandTaskState | undefined, b: IslandTaskState): boolean {
+  if (!a) return false
+  if (
+    a.title !== b.title ||
+    a.asksYou !== b.asksYou ||
+    a.updatedAt !== b.updatedAt ||
+    a.steps.length !== b.steps.length
+  ) {
+    return false
+  }
+  for (let i = 0; i < a.steps.length; i++) {
+    const as = a.steps[i]!
+    const bs = b.steps[i]!
+    if (
+      as.id !== bs.id ||
+      as.name !== bs.name ||
+      as.state !== bs.state ||
+      as.sessionId !== bs.sessionId
+    ) {
+      return false
+    }
+  }
+  return true
+}
+
 /** 从单个 Bot 对象中安全提取 `[botId, name]`，不合法时返回 null。 */
 function botNameEntry(value: unknown): [string, string] | null {
   if (typeof value !== 'object' || value === null) return null
@@ -224,7 +249,7 @@ export class HostFeed {
         const id = (event.task as { id?: unknown } | undefined)?.id
         const state = taskState(event.task)
         if (typeof id !== 'string' || !state) return
-        if (JSON.stringify(this.tasks.get(id)) === JSON.stringify(state)) return
+        if (sameTaskState(this.tasks.get(id), state)) return
         this.tasks.set(id, state)
         break
       }

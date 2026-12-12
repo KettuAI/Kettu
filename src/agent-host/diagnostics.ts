@@ -10,7 +10,8 @@ import { Ring, TextRing } from './ring'
 export const TRAFFIC_MESSAGES = 2_000
 export const TRAFFIC_BYTES = 8 * 1024 * 1024
 export const STDERR_CHARS = 64 * 1024
-const MESSAGE_PREVIEW_CHARS = 256 * 1024
+export const MESSAGE_PREVIEW_CHARS = 256 * 1024
+const MAX_ESTIMATE_NODES = 10_000
 const EVENTS = 500
 const LOG_ENTRIES = 2_000
 const STDERR_LINE_CHARS = 16 * 1024
@@ -189,6 +190,289 @@ function redacted(message: unknown): unknown {
   return masked === params ? message : { ...message, params: masked }
 }
 
+interface BoundedWriter {
+  readonly limit: number
+  readonly chunks: string[]
+  previewLen: number
+  size: number
+  truncated: boolean
+  nodes: number
+  readonly ancestors: Set<object>
+}
+
+interface SerializedTraffic {
+  stored: string
+  size: number
+  truncated: boolean
+  /** Parsed representation when already known (avoids re-parsing truncated objects in verbose mode). */
+  parsed?: unknown
+}
+
+/**
+ * Returns a conservative upper bound on `JSON.stringify(value).length` when the value is
+ * guaranteed to fit within `limit` without cycles, BigInts, or custom `toJSON()` hooks; returns
+ * `-1` otherwise so the caller falls through to the bounded streaming serializer.
+ */
+function fastJsonUpperBound(
+  value: unknown,
+  limit: number,
+  ancestors: Set<object>,
+  acc: { total: number; nodes: number },
+): boolean {
+  if (++acc.nodes > MAX_ESTIMATE_NODES) return false
+  if (value === null) {
+    acc.total += 4
+    return acc.total <= limit
+  }
+  switch (typeof value) {
+    case 'boolean':
+      acc.total += value ? 4 : 5
+      return acc.total <= limit
+    case 'number':
+      acc.total += Number.isFinite(value) ? 24 : 4
+      return acc.total <= limit
+    case 'string':
+      acc.total += value.length * 6 + 2
+      return acc.total <= limit
+    case 'undefined':
+    case 'function':
+    case 'symbol':
+      acc.total += 4
+      return acc.total <= limit
+    case 'bigint':
+      return false
+  }
+  const obj = value as object
+  if (ancestors.has(obj)) return false
+  if (
+    typeof (obj as { toJSON?: unknown }).toJSON === 'function' ||
+    obj instanceof String ||
+    obj instanceof Number ||
+    obj instanceof Boolean
+  ) {
+    return false
+  }
+  ancestors.add(obj)
+  try {
+    if (Array.isArray(obj)) {
+      acc.total += 2
+      if (acc.total > limit) return false
+      for (let i = 0; i < obj.length; i++) {
+        if (i > 0) acc.total += 1
+        if (acc.total > limit) return false
+        if (!fastJsonUpperBound(obj[i], limit, ancestors, acc)) return false
+      }
+      return true
+    }
+    acc.total += 2
+    if (acc.total > limit) return false
+    const record = obj as Record<string, unknown>
+    const keys = Object.keys(record)
+    for (let i = 0; i < keys.length; i++) {
+      const key = keys[i]!
+      acc.total += key.length * 6 + 4
+      if (acc.total > limit) return false
+      if (!fastJsonUpperBound(record[key], limit, ancestors, acc)) return false
+    }
+    return true
+  } finally {
+    ancestors.delete(obj)
+  }
+}
+
+function emitRaw(w: BoundedWriter, text: string): void {
+  w.size += text.length
+  if (w.previewLen < w.limit) {
+    const remaining = w.limit - w.previewLen
+    if (text.length <= remaining) {
+      w.chunks.push(text)
+      w.previewLen += text.length
+    } else {
+      w.chunks.push(text.slice(0, remaining))
+      w.previewLen = w.limit
+      w.truncated = true
+    }
+  } else {
+    w.truncated = true
+  }
+}
+
+function emitJsonString(w: BoundedWriter, str: string): void {
+  if (w.previewLen >= w.limit) {
+    w.size += str.length + 2
+    w.truncated = true
+    return
+  }
+  const remaining = w.limit - w.previewLen
+  if (str.length + 2 <= remaining) {
+    emitRaw(w, JSON.stringify(str))
+    return
+  }
+  // This string overflows the remaining preview window: serialize only the prefix that can fit.
+  let take = Math.min(str.length, Math.max(0, remaining - 1))
+  if (take > 0 && take < str.length) {
+    const code = str.charCodeAt(take - 1)
+    if (code >= 0xd800 && code <= 0xdbff) take += 1
+  }
+  const prefix = str.slice(0, take)
+  const encodedPrefix = JSON.stringify(prefix)
+  const body = take < str.length ? encodedPrefix.slice(0, -1) : encodedPrefix
+  w.chunks.push(body.slice(0, remaining))
+  w.previewLen = w.limit
+  w.truncated = true
+  w.size += encodedPrefix.length + (str.length - take)
+}
+
+function resolveJsonValue(value: unknown, key: string): unknown {
+  if (typeof value === 'object' && value !== null) {
+    if (!Buffer.isBuffer(value) && typeof (value as { toJSON?: unknown }).toJSON === 'function') {
+      value = (value as { toJSON: (k: string) => unknown }).toJSON(key)
+    }
+    if (value instanceof Number) return Number(value)
+    if (value instanceof String) return String(value)
+    if (value instanceof Boolean) return value.valueOf()
+  }
+  return value
+}
+
+function writeBufferBounded(w: BoundedWriter, buf: Buffer): void {
+  emitRaw(w, '{"type":"Buffer","data":[')
+  for (let i = 0; i < buf.length; i++) {
+    if (w.truncated) {
+      // Avoid walking megabytes of bytes once the preview window is full.
+      w.size += (buf.length - i) * 3
+      break
+    }
+    if (i > 0) emitRaw(w, ',')
+    emitRaw(w, String(buf[i]!))
+  }
+  emitRaw(w, ']}')
+}
+
+function writeResolvedValue(w: BoundedWriter, value: unknown, inArray: boolean): boolean {
+  if (value === null) {
+    emitRaw(w, 'null')
+    return true
+  }
+  switch (typeof value) {
+    case 'boolean':
+      emitRaw(w, value ? 'true' : 'false')
+      return true
+    case 'number':
+      emitRaw(w, Number.isFinite(value) ? String(value) : 'null')
+      return true
+    case 'string':
+      emitJsonString(w, value)
+      return true
+    case 'bigint':
+      throw new TypeError('Do not know how to serialize a BigInt')
+    case 'undefined':
+    case 'function':
+    case 'symbol':
+      if (inArray) {
+        emitRaw(w, 'null')
+        return true
+      }
+      return false
+  }
+  const obj = value as object
+  if (w.ancestors.has(obj)) {
+    throw new TypeError('Converting circular structure to JSON')
+  }
+  if (Buffer.isBuffer(obj)) {
+    writeBufferBounded(w, obj)
+    return true
+  }
+  w.ancestors.add(obj)
+  try {
+    if (Array.isArray(obj)) {
+      emitRaw(w, '[')
+      for (let i = 0; i < obj.length; i++) {
+        if (w.truncated && ++w.nodes > MAX_ESTIMATE_NODES) {
+          w.size += (obj.length - i) * 2
+          break
+        }
+        if (i > 0) emitRaw(w, ',')
+        const item = resolveJsonValue(obj[i], String(i))
+        writeResolvedValue(w, item, true)
+      }
+      emitRaw(w, ']')
+      return true
+    }
+    emitRaw(w, '{')
+    const record = obj as Record<string, unknown>
+    const keys = Object.keys(record)
+    let first = true
+    for (let i = 0; i < keys.length; i++) {
+      if (w.truncated && ++w.nodes > MAX_ESTIMATE_NODES) {
+        w.size += (keys.length - i) * 8
+        break
+      }
+      const propKey = keys[i]!
+      const propVal = resolveJsonValue(record[propKey], propKey)
+      if (propVal === undefined || typeof propVal === 'function' || typeof propVal === 'symbol') {
+        continue
+      }
+      if (!first) emitRaw(w, ',')
+      first = false
+      emitJsonString(w, propKey)
+      emitRaw(w, ':')
+      writeResolvedValue(w, propVal, false)
+    }
+    emitRaw(w, '}')
+    return true
+  } finally {
+    w.ancestors.delete(obj)
+  }
+}
+
+/**
+ * Serializes a redacted traffic message without allocating multi-megabyte JSON strings when the
+ * serialized output exceeds `limit`. Small messages take native `JSON.stringify` directly.
+ */
+export function serializeBoundedTraffic(
+  message: unknown,
+  limit = MESSAGE_PREVIEW_CHARS,
+): SerializedTraffic {
+  const masked = redacted(message)
+  try {
+    if (fastJsonUpperBound(masked, limit, new Set(), { total: 0, nodes: 0 })) {
+      const json = JSON.stringify(masked) ?? 'null'
+      return { stored: json, size: json.length, truncated: false }
+    }
+    const writer: BoundedWriter = {
+      limit,
+      chunks: [],
+      previewLen: 0,
+      size: 0,
+      truncated: false,
+      nodes: 0,
+      ancestors: new Set(),
+    }
+    const resolved = resolveJsonValue(masked, '')
+    const wrote = writeResolvedValue(writer, resolved, false)
+    if (!wrote) return { stored: 'null', size: 4, truncated: false }
+    if (!writer.truncated) {
+      const json = writer.chunks.join('')
+      return { stored: json, size: json.length, truncated: false }
+    }
+    const envelope = {
+      truncated: true,
+      size: writer.size,
+      preview: writer.chunks.join(''),
+    }
+    return {
+      stored: JSON.stringify(envelope),
+      size: writer.size,
+      truncated: true,
+      parsed: envelope,
+    }
+  } catch {
+    const fallback = '"<unserializable message>"'
+    return { stored: fallback, size: fallback.length, truncated: false }
+  }
+}
+
 function ignoredDetail(sessionId: string | null, what: string): string {
   return sessionId ? `${what} (session ${sessionId})` : what
 }
@@ -273,17 +557,7 @@ export class Diagnostics {
       }
     }
     this.flushPendingDelta(buffers)
-    let json: string
-    try {
-      json = JSON.stringify(redacted(message)) ?? 'null'
-    } catch {
-      json = '"<unserializable message>"'
-    }
-    const size = json.length
-    const stored =
-      size > MESSAGE_PREVIEW_CHARS
-        ? JSON.stringify({ truncated: true, size, preview: json.slice(0, MESSAGE_PREVIEW_CHARS) })
-        : json
+    const { stored, size, parsed } = serializeBoundedTraffic(message, MESSAGE_PREVIEW_CHARS)
     const record: StoredTraffic = {
       at: this.now(),
       direction,
@@ -296,7 +570,7 @@ export class Diagnostics {
       buffers.trafficFile.write('traffic', record.method ?? 'message', {
         direction,
         size,
-        message: JSON.parse(stored) as unknown,
+        message: parsed !== undefined ? parsed : (JSON.parse(stored) as unknown),
       })
     }
     if (this.options.mirrorTraffic) {
