@@ -3919,6 +3919,9 @@
     "project": {
       "group": "项目",
       "picker": "项目",
+      "all": "全部项目",
+      "addTarget": "添加到项目",
+      "filterBy": "仅显示 {{project}}",
       "count_other": "{{count}} 条"
     },
     "you": "你",
@@ -3930,6 +3933,7 @@
       "botTitle": "Bot 记忆里还没有内容",
       "botHint": "这个 Bot 在协作中记下的经验与偏好会出现在这里。你也可以自己添加。",
       "projectTitle": "还没有记下 {{project}} 的事",
+      "allProjectsTitle": "项目记忆里还没有内容",
       "projectHint": "智能体会在工作中记下怎么运行它、踩过的坑和做过的决定。你也可以自己添加。",
       "noProjectsTitle": "还没有项目",
       "noProjectsHint": "打开项目后，智能体会在工作中记下关于它的事。"

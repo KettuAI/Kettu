@@ -1,16 +1,23 @@
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import type { MemoryEntry, MemoryScope } from '@shared/memory'
+import type { MemoryEntry, MemoryProject, MemoryScope } from '@shared/memory'
 import { MEMORY_GLYPH } from '@renderer/features/session/entries/tool-call-model'
 import { useHostContext } from '@renderer/lib/host-features'
 import { useHostScope } from '@renderer/stores/host-scope'
-import { useMemoryProject } from '@renderer/stores/memory'
+import { ALL_MEMORY_PROJECTS, chooseMemoryProject, useMemoryProject } from '@renderer/stores/memory'
 import { openSettingsItem, useViewStore } from '@renderer/stores/view'
-import { useMemoryEntries, useMemoryOverview } from './memory-data'
+import {
+  useAllProjectMemories,
+  useMemoryEntries,
+  useMemoryOverview,
+  type ProjectMemoryItem,
+} from './memory-data'
 import { memoryItemKey } from './memory-items'
 import { MemoryEntryPage, ReadFailed } from './memory-page'
 import {
   AddButton,
+  AddProjectButton,
+  EmptyAllProjects,
   EmptyLayer,
   EntryRow,
   ImportNotice,
@@ -36,36 +43,51 @@ function group(id: string, label: string, extra?: Omit<GroupDef, 'id' | 'label'>
 }
 
 /**
- * Settings › Memory: the switch, then global memory and one project's, each entry opening a page
- * of its own; an offer to import what the agents remember on their own while there is any.
+ * Settings > Memory: the switch, then global memory and either all non-empty projects or one
+ * project's entries, each opening a page of its own; an offer to import what agents remember on
+ * their own while there is any.
  */
 export function useMemorySection(): SectionDef {
   const { t } = useTranslation('settings')
   const onHost = useHostContext()
   const { hostId } = useHostScope()
-  // 仅在激活记忆设置页时发 memory.overview / memory.list，避免打开通用设置即全盘扫描项目记忆目录。
+  // Fetch memory.overview / memory.list only while Settings > Memory is open to avoid scanning
+  // project memory directories when viewing unrelated settings sections.
   const active = useViewStore((s) => s.settings.open && s.settings.section === 'memory')
   const overview = useMemoryOverview(active)
-  const projects = overview.value?.projects ?? []
+  const projects = useMemo(() => overview.value?.projects ?? [], [overview.value?.projects])
+  const nonEmptyProjects = useMemo(() => projects.filter((p) => p.count > 0), [projects])
+  const totalProjectCount = useMemo(() => projects.reduce((sum, p) => sum + p.count, 0), [projects])
   const chosen = useMemoryProject(hostId)
-  const project =
-    projects.find((p) => p.path === chosen) ??
-    projects.find((p) => p.count > 0) ??
-    projects[0] ??
-    null
+  const hasChosenProject = chosen !== null && projects.some((p) => p.path === chosen)
+  const allSelected =
+    totalProjectCount > 0 &&
+    (chosen === ALL_MEMORY_PROJECTS || (!hasChosenProject && nonEmptyProjects.length > 1))
+  const project = allSelected
+    ? null
+    : (projects.find((p) => p.path === chosen) ?? nonEmptyProjects[0] ?? projects[0] ?? null)
   const path = project?.path ?? null
   const projectScope = useMemo<MemoryScope | null>(
-    () => (active && path !== null ? { layer: 'project', project: path } : null),
-    [active, path],
+    () => (active && !allSelected && path !== null ? { layer: 'project', project: path } : null),
+    [active, allSelected, path],
   )
   const list = useMemoryEntries(projectScope)
+  const allList = useAllProjectMemories(active && allSelected ? nonEmptyProjects : null)
   const [query, setQuery] = useState('')
-  // Kept per project, so another project's list starts short again.
+  // Kept per selected view key, so switching projects starts folded again.
   const [allOf, setAllOf] = useState<string | null>(null)
   const needle = query.trim().toLowerCase()
   const matches = (entry: MemoryEntry): boolean =>
     needle === '' ||
     `${entry.title}\n${entry.description}\n${entry.body}`.toLowerCase().includes(needle)
+  const matchesProjectItem = (item: ProjectMemoryItem): boolean =>
+    needle === '' ||
+    (allSelected
+      ? `${item.entry.title}\n${item.entry.description}\n${item.entry.body}\n${item.project.name}`
+      : `${item.entry.title}\n${item.entry.description}\n${item.entry.body}`
+    )
+      .toLowerCase()
+      .includes(needle)
 
   const base = {
     id: 'memory' as const,
@@ -89,16 +111,41 @@ export function useMemorySection(): SectionDef {
     }
   }
 
-  const entryRow = (scope: MemoryScope, entry: MemoryEntry, within: GroupDef): RowDef => {
+  const preserveAllProjects = () => {
+    if (allSelected && chosen !== ALL_MEMORY_PROJECTS) {
+      chooseMemoryProject(hostId, ALL_MEMORY_PROJECTS)
+    }
+  }
+
+  const entryRow = (
+    scope: MemoryScope,
+    entry: MemoryEntry,
+    within: GroupDef,
+    ownerProject?: MemoryProject,
+  ): RowDef => {
     const item = memoryItemKey(scope, entry.id)
+    const open = () => {
+      preserveAllProjects()
+      openSettingsItem('memory', item)
+    }
     return {
       id: `entry:${item}`,
       setting: 'memory.entries',
       item: { name: entry.title, description: entry.description },
       group: within,
       layout: 'custom',
-      render: () => <EntryRow item={item} entry={entry} />,
-      open: () => openSettingsItem('memory', item),
+      render: () => (
+        <EntryRow
+          item={item}
+          entry={entry}
+          project={ownerProject}
+          onOpen={open}
+          onSelectProject={
+            ownerProject ? (projectPath) => chooseMemoryProject(hostId, projectPath) : undefined
+          }
+        />
+      ),
+      open,
     }
   }
   // Entries the page leaves out, cut short or filtered away, stay findable in Settings' search.
@@ -150,17 +197,40 @@ export function useMemorySection(): SectionDef {
       layout: 'custom',
       render: () => <EmptyLayer scope={GLOBAL} projectName="" />,
     })
-  const entries = list.value
+
+  const selectedKey = allSelected ? ALL_MEMORY_PROJECTS : (project?.path ?? null)
+  const items: ProjectMemoryItem[] | null = allSelected
+    ? allList.value
+    : project && list.value !== null
+      ? list.value.map((entry) => ({ project, entry }))
+      : null
+  const listError = allSelected ? allList.error : list.error
+  const retryList = allSelected ? allList.retry : list.retry
+  const projectCount =
+    items !== null
+      ? items.length > 0
+        ? items.length
+        : undefined
+      : allSelected && totalProjectCount > 0
+        ? totalProjectCount
+        : undefined
+
   const projectGroup = group('project', t('memory.project.group'), {
-    count: entries && entries.length > 0 ? entries.length : undefined,
-    actions: project && (
+    count: projectCount,
+    actions: selectedKey !== null && (
       <>
-        <ProjectPicker projects={projects} value={project.path} />
-        {projectScope && entries && entries.length > 0 && <AddButton scope={projectScope} />}
+        <ProjectPicker projects={projects} value={selectedKey} />
+        {items &&
+          items.length > 0 &&
+          (allSelected ? (
+            <AddProjectButton projects={projects} onBeforeAdd={preserveAllProjects} />
+          ) : (
+            projectScope && <AddButton scope={projectScope} />
+          ))}
       </>
     ),
   })
-  if (!project || !projectScope) {
+  if (selectedKey === null) {
     rows.push({
       id: 'no-projects',
       setting: 'memory.entries',
@@ -171,39 +241,53 @@ export function useMemorySection(): SectionDef {
     })
     return { ...base, rows }
   }
-  if (entries === null) {
+  if (items === null) {
     rows.push({
       id: 'project-state',
       setting: 'memory.entries',
-      item: { name: project.name },
+      item: { name: allSelected ? t('memory.project.all') : (project?.name ?? '') },
       group: projectGroup,
       layout: 'custom',
       render: () =>
-        list.error === null ? (
-          <PendingRow />
-        ) : (
-          <ListFailed error={list.error} onRetry={list.retry} />
-        ),
+        listError === null ? <PendingRow /> : <ListFailed error={listError} onRetry={retryList} />,
     })
     return { ...base, rows }
   }
-  if (entries.length === 0) {
+  if (items.length === 0) {
+    if (allSelected && needle !== '') {
+      rows.push({
+        id: 'no-matches',
+        setting: 'memory.entries',
+        item: { name: t('memory.search.none', { query: query.trim() }) },
+        group: projectGroup,
+        layout: 'custom',
+        render: () => <NoMatches query={query.trim()} />,
+      })
+      return { ...base, rows }
+    }
     rows.push({
       id: 'project-add',
       setting: 'memory.entries',
       item: { name: t('memory.add') },
       group: projectGroup,
       layout: 'custom',
-      render: () => <EmptyLayer scope={projectScope} projectName={project.name} />,
+      render: () =>
+        allSelected || !project || !projectScope ? (
+          <EmptyAllProjects projects={projects} onBeforeAdd={preserveAllProjects} />
+        ) : (
+          <EmptyLayer scope={projectScope} projectName={project.name} />
+        ),
     })
     return { ...base, rows }
   }
-  const found = entries.filter(matches)
+  const found = items.filter(matchesProjectItem)
   // The project's group stays while searching, so its picker can switch to another project.
-  const hidden = (some: MemoryEntry[]): RowDef[] =>
-    some.map((entry) => hiddenRow(projectScope, entry, projectGroup))
+  const hidden = (some: readonly ProjectMemoryItem[]): RowDef[] =>
+    some.map((item) =>
+      hiddenRow({ layer: 'project', project: item.project.path }, item.entry, projectGroup),
+    )
   if (found.length === 0 && needle !== '') {
-    rows.push(...hidden(entries))
+    rows.push(...hidden(items))
     rows.push({
       id: 'no-matches',
       setting: 'memory.entries',
@@ -214,10 +298,20 @@ export function useMemorySection(): SectionDef {
     })
     return { ...base, rows }
   }
-  const short = needle === '' && allOf !== project.path && found.length > LONG
+  const short = needle === '' && allOf !== selectedKey && found.length > LONG
   const shown = short ? found.slice(0, SHORT) : found
-  rows.push(...shown.map((entry) => entryRow(projectScope, entry, projectGroup)))
-  rows.push(...hidden(entries.filter((entry) => !shown.includes(entry))))
+  const shownSet = new Set(shown)
+  rows.push(
+    ...shown.map((item) =>
+      entryRow(
+        { layer: 'project', project: item.project.path },
+        item.entry,
+        projectGroup,
+        allSelected ? item.project : undefined,
+      ),
+    ),
+  )
+  rows.push(...hidden(items.filter((item) => !shownSet.has(item))))
   if (short)
     rows.push({
       id: 'project-more',
@@ -226,7 +320,7 @@ export function useMemorySection(): SectionDef {
       group: projectGroup,
       layout: 'custom',
       render: () => (
-        <ShowMoreRow count={found.length - shown.length} onClick={() => setAllOf(project.path)} />
+        <ShowMoreRow count={found.length - shown.length} onClick={() => setAllOf(selectedKey)} />
       ),
     })
   return { ...base, rows }

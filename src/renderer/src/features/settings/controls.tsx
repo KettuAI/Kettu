@@ -340,6 +340,7 @@ export function SettingSelect<T extends string>({
     /** Quiet inline badge shown next to the chosen value on the trigger (such as a version). */
     meta?: string
     hint?: string
+    divider?: boolean
     disabled?: boolean
     /** Red, for a choice that removes a safeguard, as Full access does. */
     danger?: boolean
@@ -366,6 +367,7 @@ export function SettingSelect<T extends string>({
           label: o.label,
           logo: o.icon,
           description: o.hint,
+          divider: o.divider,
           checked: o.value === value,
           danger: o.danger,
           disabled: o.disabled,

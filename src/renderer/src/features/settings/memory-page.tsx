@@ -39,7 +39,7 @@ import { modLabel } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useHostScope } from '@renderer/stores/host-scope'
-import { chooseMemoryProject } from '@renderer/stores/memory'
+import { ALL_MEMORY_PROJECTS, chooseMemoryProject, getMemoryProject } from '@renderer/stores/memory'
 import { sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import { openSession, openSettingsItem } from '@renderer/stores/view'
 import { CONFIRM, ControlError, SetButton, Skel } from './controls'
@@ -60,9 +60,15 @@ export function MemoryEntryPage({ item }: { item: string }) {
   const adding = parsed?.id === NEW_MEMORY
   const read = useMemoryEntries(parsed && !adding ? parsed.scope : null)
   const project = parsed?.scope.layer === 'project' ? parsed.scope.project : null
-  // Back on the list, the project of the entry shown is the one listed.
+  // Back on the list, keep the entry's project selected unless the user is in the all-projects view.
   useEffect(() => {
-    if (project !== null) chooseMemoryProject(hostId, project)
+    if (
+      project !== null &&
+      project !== ALL_MEMORY_PROJECTS &&
+      getMemoryProject(hostId) !== ALL_MEMORY_PROJECTS
+    ) {
+      chooseMemoryProject(hostId, project)
+    }
   }, [hostId, project])
   if (parsed && adding) {
     return (

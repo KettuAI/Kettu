@@ -1,18 +1,24 @@
 import { useState } from 'react'
-import { Add01Icon, ArrowRight01Icon, Search01Icon, UserIcon } from '@hugeicons/core-free-icons'
+import {
+  Add01Icon,
+  ArrowRight01Icon,
+  Folder01Icon,
+  Search01Icon,
+  UserIcon,
+} from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { MemoryEntry, MemoryImportScan, MemoryProject, MemoryScope } from '@shared/memory'
-import { Icon } from '@renderer/components/affect/app-shell'
+import { Dropdown, Icon, type MenuItem } from '@renderer/components/affect/app-shell'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Checkbox } from '@renderer/components/ui/checkbox'
 import { Dialog, DialogClose } from '@renderer/components/ui/dialog'
 import { toast } from '@renderer/components/ui/toast'
 import { MEMORY_GLYPH } from '@renderer/features/session/entries/tool-call-model'
-import { mediumAgo } from '@renderer/lib/format'
+import { basename, mediumAgo } from '@renderer/lib/format'
 import { memoryErrorText } from '@renderer/lib/memory-errors'
 import { useNow } from '@renderer/lib/use-now'
 import { useHostScope } from '@renderer/stores/host-scope'
-import { chooseMemoryProject } from '@renderer/stores/memory'
+import { ALL_MEMORY_PROJECTS, chooseMemoryProject } from '@renderer/stores/memory'
 import { openSettingsItem } from '@renderer/stores/view'
 import { ControlError, SetButton, SettingSelect, SettingSwitch, Skel } from './controls'
 import { useImportScan, writerName } from './memory-data'
@@ -65,19 +71,32 @@ export function MemorySwitch({ enabled }: { enabled: boolean }) {
   )
 }
 
-/** An entry's row: its title and summary, then who wrote it last and when; the row opens its page. */
-export function EntryRow({ item, entry }: { item: string; entry: MemoryEntry }) {
+/** An entry's row: its title and summary, optional project badge, who wrote it last and when. */
+export function EntryRow({
+  item,
+  entry,
+  project,
+  onOpen,
+  onSelectProject,
+}: {
+  item: string
+  entry: MemoryEntry
+  project?: MemoryProject
+  onOpen?: () => void
+  onSelectProject?: (projectPath: string) => void
+}) {
   const { t } = useTranslation('settings')
   const { hostId } = useHostScope()
   const now = useNow()
   const who = writerName(entry, hostId) ?? t('memory.you')
+  const projectLabel = project ? project.name || basename(project.path) : null
   return (
     <div className="ui-sg-row k-item k-mem-row">
       <button
         type="button"
         data-item-row={item}
         aria-label={entry.title}
-        onClick={() => openSettingsItem('memory', item)}
+        onClick={() => (onOpen ? onOpen() : openSettingsItem('memory', item))}
         className="k-hit"
       />
       <span className="ui-sg-label k-lines k-mem-row__text">
@@ -85,6 +104,21 @@ export function EntryRow({ item, entry }: { item: string; entry: MemoryEntry }) 
         {entry.description && <small>{entry.description}</small>}
       </span>
       <span className="k-end k-mem-row__end">
+        {project && projectLabel && (
+          <button
+            type="button"
+            className="k-mem-row__project"
+            title={project.path}
+            aria-label={t('memory.project.filterBy', { project: projectLabel })}
+            onClick={(event) => {
+              event.stopPropagation()
+              onSelectProject?.(project.path)
+            }}
+          >
+            <Icon icon={Folder01Icon} size={11} />
+            <span>{projectLabel}</span>
+          </button>
+        )}
         <span className="k-mem-row__who" title={who}>
           {entry.source.agentId !== null ? (
             <AgentMark agent={entry.source.agentId} size={14} hostId={hostId} mono />
@@ -110,6 +144,64 @@ export function AddButton({ scope }: { scope: MemoryScope }) {
     <SetButton icon={<Icon icon={Add01Icon} size={14} />} onClick={() => add(scope)}>
       {t('memory.add')}
     </SetButton>
+  )
+}
+
+/** Add for the all-projects overview: picks which project receives the new entry. */
+export function AddProjectButton({
+  projects,
+  variant,
+  onBeforeAdd,
+}: {
+  projects: MemoryProject[]
+  variant?: 'primary' | 'secondary'
+  onBeforeAdd?: () => void
+}) {
+  const { t } = useTranslation('settings')
+  if (projects.length === 0) return null
+  if (projects.length === 1) {
+    const only = projects[0]!
+    return (
+      <SetButton
+        variant={variant}
+        icon={<Icon icon={Add01Icon} size={14} />}
+        onClick={() => {
+          onBeforeAdd?.()
+          add({ layer: 'project', project: only.path })
+        }}
+      >
+        {t('memory.add')}
+      </SetButton>
+    )
+  }
+  const items: MenuItem[] = [
+    { label: t('memory.project.addTarget'), heading: true },
+    ...projects.map((project) => ({
+      label: project.name,
+      icon: Folder01Icon,
+      description: t('memory.project.count', { count: project.count }),
+      onSelect: () => {
+        onBeforeAdd?.()
+        add({ layer: 'project', project: project.path })
+      },
+    })),
+  ]
+  return (
+    <Dropdown
+      align="end"
+      items={items}
+      trigger={({ open, toggle }) => (
+        <SetButton
+          variant={variant}
+          icon={<Icon icon={Add01Icon} size={14} />}
+          aria-haspopup="menu"
+          aria-expanded={open}
+          onClick={toggle}
+        >
+          {t('memory.add')}
+        </SetButton>
+      )}
+    />
   )
 }
 
@@ -192,6 +284,23 @@ export function EmptyLayer({ scope, projectName }: { scope: MemoryScope; project
   )
 }
 
+export function EmptyAllProjects({
+  projects,
+  onBeforeAdd,
+}: {
+  projects: MemoryProject[]
+  onBeforeAdd?: () => void
+}) {
+  const { t } = useTranslation('settings')
+  return (
+    <EmptyRow
+      title={t('memory.empty.allProjectsTitle')}
+      hint={t('memory.empty.projectHint')}
+      action={<AddProjectButton projects={projects} variant="primary" onBeforeAdd={onBeforeAdd} />}
+    />
+  )
+}
+
 export function NoProjects() {
   const { t } = useTranslation('settings')
   return (
@@ -199,19 +308,33 @@ export function NoProjects() {
   )
 }
 
-/** Which project's memory the list shows, with how many entries each holds. */
+/** Which project's memory the list shows, with an all-projects overview when any exist. */
 export function ProjectPicker({ projects, value }: { projects: MemoryProject[]; value: string }) {
   const { t } = useTranslation('settings')
   const { hostId } = useHostScope()
+  const totalCount = projects.reduce((sum, p) => sum + p.count, 0)
+  const options = [
+    ...(totalCount > 0
+      ? [
+          {
+            value: ALL_MEMORY_PROJECTS,
+            label: t('memory.project.all'),
+            hint: t('memory.project.count', { count: totalCount }),
+          },
+        ]
+      : []),
+    ...projects.map((p, index) => ({
+      value: p.path,
+      label: p.name,
+      hint: t('memory.project.count', { count: p.count }),
+      divider: totalCount > 0 && index === 0,
+    })),
+  ]
   return (
     <SettingSelect
       label={t('memory.project.picker')}
       value={value}
-      options={projects.map((p) => ({
-        value: p.path,
-        label: p.name,
-        hint: t('memory.project.count', { count: p.count }),
-      }))}
+      options={options}
       onChange={(path) => chooseMemoryProject(hostId, path)}
     />
   )
