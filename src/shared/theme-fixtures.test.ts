@@ -48,12 +48,24 @@ describe('sample theme fixtures, css url rewriting, and overlay contrast', () =>
       expect(result.pkg.ignored).toEqual([])
       expect(result.pkg.cssText).not.toBeNull()
 
-      // Check every declared variant's contrast including region overlays and window translucency.
+      // Check every declared variant's contrast including built-in primary hover defaults, region
+      // overlays, and window translucency.
       const theme = result.pkg.theme
+      const builtinPrimaryHover: Record<'light' | 'dark', Record<string, string>> = {
+        light: {
+          'primary-hover-from': 'rgb(0 96 226 / 14%)',
+          'primary-hover-to': 'rgb(0 96 226 / 14%)',
+        },
+        dark: {
+          'primary-hover-from': 'rgb(91 154 255 / 23%)',
+          'primary-hover-to': 'rgb(91 154 255 / 23%)',
+        },
+      }
       const fillVariant = (mode: 'light' | 'dark'): Record<string, string> => {
-        const colors = { ...(themeVariant(theme, mode)?.colors ?? {}) }
-        for (const [token, from] of themeFallbacks(colors)) {
-          if (!colors[token] && colors[from]) colors[token] = colors[from]
+        const own = themeVariant(theme, mode)?.colors ?? {}
+        const colors: Record<string, string> = { ...builtinPrimaryHover[mode], ...own }
+        for (const [token, from] of themeFallbacks(own)) {
+          if (colors[from]) colors[token] = colors[from]
         }
         return colors
       }
@@ -122,5 +134,28 @@ describe('sample theme fixtures, css url rewriting, and overlay contrast', () =>
     expect(
       issues.some((i) => i.mode === 'dark' && i.fg === 'text-primary' && i.bg === 'bg-app'),
     ).toBe(true)
+  })
+
+  it('falls back primary hover stops to primary-from when a theme omits them', () => {
+    const own = {
+      'bg-app': '#f7faff',
+      'bg-sidebar': '#e9f1fb',
+      'primary-from': '#0f4c81',
+      'primary-foreground': '#ffffff',
+    }
+    const fallbacks = Object.fromEntries(themeFallbacks(own))
+    expect(fallbacks['primary-to']).toBe('primary-from')
+    expect(fallbacks['primary-hover-from']).toBe('primary-from')
+    expect(fallbacks['primary-hover-to']).toBe('primary-to')
+
+    const merged: Record<string, string> = {
+      'primary-hover-from': 'rgb(0 96 226 / 14%)',
+      'primary-hover-to': 'rgb(0 96 226 / 14%)',
+      ...own,
+    }
+    for (const [token, from] of themeFallbacks(own)) {
+      if (merged[from]) merged[token] = merged[from]
+    }
+    expect(contrastIssues({ light: merged, dark: {} })).toEqual([])
   })
 })
