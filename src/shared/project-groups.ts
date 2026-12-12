@@ -13,12 +13,13 @@ export interface ProjectGroup {
 }
 
 export type ProjectGroupIndicatorKind =
-  'waiting' | 'failed' | 'running' | 'interrupted' | 'starting' | 'unread'
+  'waiting' | 'running' | 'starting' | 'background' | 'failed' | 'interrupted' | 'unread'
 
 export interface ProjectGroupStatusCounts {
   waiting: number
   failed: number
   running: number
+  background?: number
   interrupted: number
   starting: number
   unread: number
@@ -28,19 +29,20 @@ export interface ProjectGroupStatusSummary {
   /** Highest-priority status across all visible projects inside the collapsed group. */
   kind: ProjectGroupIndicatorKind
   /** Summed non-archived session and task counts across every project in the group. */
-  counts: ProjectGroupStatusCounts
+  counts: Required<ProjectGroupStatusCounts>
   /** True when at least one session or task inside the group is waiting for user approval. */
   hasWaiting: boolean
-  /** True when at least one session or task inside the group is actively running. */
+  /** True when at least one session or task inside the group is running, starting, or backgrounded. */
   hasRunning: boolean
 }
 
 const STATUS_PRIORITY: readonly ProjectGroupIndicatorKind[] = [
   'waiting',
-  'failed',
   'running',
-  'interrupted',
   'starting',
+  'background',
+  'failed',
+  'interrupted',
   'unread',
 ]
 
@@ -317,10 +319,11 @@ export function resolveProjectDropPlan(params: {
 export function aggregateProjectGroupStatus(
   entries: readonly (ProjectGroupStatusCounts | null | undefined)[],
 ): ProjectGroupStatusSummary | null {
-  const counts: ProjectGroupStatusCounts = {
+  const counts: Required<ProjectGroupStatusCounts> = {
     waiting: 0,
     failed: 0,
     running: 0,
+    background: 0,
     interrupted: 0,
     starting: 0,
     unread: 0,
@@ -330,6 +333,7 @@ export function aggregateProjectGroupStatus(
     counts.waiting += entry.waiting
     counts.failed += entry.failed
     counts.running += entry.running
+    counts.background += entry.background ?? 0
     counts.interrupted += entry.interrupted
     counts.starting += entry.starting
     counts.unread += entry.unread
@@ -340,6 +344,6 @@ export function aggregateProjectGroupStatus(
     kind,
     counts,
     hasWaiting: counts.waiting > 0,
-    hasRunning: counts.running > 0 || counts.starting > 0,
+    hasRunning: counts.running > 0 || counts.starting > 0 || counts.background > 0,
   }
 }

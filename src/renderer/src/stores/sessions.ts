@@ -17,22 +17,7 @@ import {
 } from '@shared/project-sort'
 import { harnessOf, type HarnessId } from '@shared/thread'
 import { compareSortableSidebarRows, isGloballyPinned, isProjectPinned } from '@shared/session-pin'
-import {
-  collectVisibleSidebarOrder,
-  hasOpenSidebarId,
-  isBackgroundSessionSummary,
-  isCollapsedFolderSessionVisible,
-  isCollapsedVisibleRow,
-  isCollapsedVisibleSessionNode,
-  isCollapsedVisibleSessionSummary,
-  isOpenSessionNode,
-  isOpenSidebarRow,
-  isRunningSessionSummary,
-  isUnreadSessionSummary,
-  partitionCollapsedRows,
-  primarySidebarId,
-  resolveOpenSidebarIds,
-} from '@shared/sidebar-collapsed'
+import { collectVisibleSidebarOrder } from '@shared/sidebar-collapsed'
 import { prioritizeDraftRows } from '@shared/sidebar-drafts'
 import type { TaskSummary } from '@shared/workflow'
 import { draftedIds as getDraftedIds } from '@renderer/features/session/composer/drafts'
@@ -1740,8 +1725,6 @@ export interface SidebarView {
   main: MainView
   collapsedProjects: Record<string, true>
   expandedParents: Record<string, boolean>
-  /** Additional session IDs currently visible in split panes beside `main`. */
-  openSessionIds?: readonly string[]
   /**
    * With other hosts added, the hosts the list shows in its order, null being this computer, and
    * Needs you above them; without, the list is this computer's alone.
@@ -1753,19 +1736,6 @@ export interface SidebarView {
   projectSort?: ProjectSortMode
   /** Session IDs holding unsent composer drafts; defaults to live `draftedIds()` when omitted. */
   draftedIds?: ReadonlySet<string>
-}
-
-export {
-  isBackgroundSessionSummary,
-  isCollapsedVisibleRow,
-  isCollapsedVisibleSessionNode,
-  isCollapsedVisibleSessionSummary,
-  isOpenSessionNode,
-  isOpenSidebarRow,
-  isRunningSessionSummary,
-  isUnreadSessionSummary,
-  partitionCollapsedRows,
-  resolveOpenSidebarIds,
 }
 
 /** The key of a host's No project group; this computer's is `NO_PROJECT_GROUP`. */
@@ -1838,11 +1808,9 @@ export function hostOrderedSidebarEntries(params: {
 
 /**
  * The rows the sidebar lists, in its order: Pinned, then each host's No project and projects
- * (in manual or activity order). Collapsed online project and No-project folders keep their
- * surfaced running, waiting, background, open, and newly completed unread rows, while collapsed
- * Pinned, host, Projects, named project group, parent, or task containers hide their contents.
- * A row is a session's id, a task's, or a task's step: its session's id, or `taskId/stepId` for a
- * person's step.
+ * (in manual or activity order). A collapsed group, folder, parent or task leaves out the rows it
+ * hides. A row is a session's id, a task's, or a task's step: its session's id, or `taskId/stepId`
+ * for a person's step.
  */
 export function visibleOrder(
   view: SidebarView,
@@ -1972,11 +1940,6 @@ function isFastVisibleSession(
   if (isGloballyPinned(s)) {
     return !isSessionInArchivedProject(s, projects) && !view.collapsedProjects[PINNED_GROUP]
   }
-  const away = hostId !== null && Boolean(view.away?.includes(hostId))
-  const isShown = hasOpenSidebarId(
-    resolveOpenSidebarIds(primarySidebarId(view.main), view.openSessionIds),
-    sessionId,
-  )
   if (s.scratch) {
     const pinned = noProjectPinned(noProjects, hostId)
     if (pinned && view.collapsedProjects[PINNED_GROUP]) return false
@@ -1988,12 +1951,7 @@ function isFastVisibleSession(
     ) {
       return false
     }
-    return isCollapsedFolderSessionVisible({
-      collapsed: Boolean(view.collapsedProjects[noProjectGroup(hostId)]),
-      away,
-      isShown,
-      summary: s,
-    })
+    return !view.collapsedProjects[noProjectGroup(hostId)]
   }
   const project = findProjectForSession(projects, s)
   if (!project || isProjectArchived(project)) return false
@@ -2015,12 +1973,7 @@ function isFastVisibleSession(
       return false
     }
   }
-  return isCollapsedFolderSessionVisible({
-    collapsed: Boolean(view.collapsedProjects[project.path]),
-    away,
-    isShown,
-    summary: s,
-  })
+  return !view.collapsedProjects[project.path]
 }
 
 /**

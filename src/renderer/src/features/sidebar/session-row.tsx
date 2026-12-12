@@ -55,7 +55,7 @@ import { useSessionDragSource } from '@renderer/features/split/session-drag-mode
 import { useSidebarRowSortState } from '@renderer/features/split/sidebar-reorder'
 import { allPanes, paneWithSession } from '@renderer/features/split/layout'
 import { useBotsStore } from '@renderer/stores/bots'
-import { openSession, openSplitSessionIds, useViewStore } from '@renderer/stores/view'
+import { openSession, useViewStore } from '@renderer/stores/view'
 import { useDraftedSelector } from '@renderer/features/session/composer/drafts'
 import { firstWaiting } from '@renderer/features/session/waiting-card'
 import { shownBotChatSessionId } from './activity-sessions'
@@ -352,12 +352,7 @@ export const SessionRow = memo(function SessionRow({
       const view = useViewStore.getState()
       const projectsState = useProjectsStore.getState()
       const order = visibleOrder(
-        {
-          ...view,
-          openSessionIds: openSplitSessionIds(view),
-          hosts: sidebarHosts(),
-          away: awayHosts(),
-        },
+        { ...view, hosts: sidebarHosts(), away: awayHosts() },
         useSessionsStore.getState().byId,
         projectsState.projects,
         {},

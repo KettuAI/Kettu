@@ -353,6 +353,7 @@ describe('project-groups collapsed status aggregation', () => {
         waiting: 1,
         failed: 1,
         running: 2,
+        background: 0,
         interrupted: 0,
         starting: 0,
         unread: 1,
@@ -362,21 +363,33 @@ describe('project-groups collapsed status aggregation', () => {
     })
   })
 
-  it('respects status priority order and treats starting sessions as running activity', () => {
+  it('prioritizes running, starting, and background activity ahead of historical failed, interrupted, and unread items', () => {
     expect(aggregateProjectGroupStatus([zeroCounts({ unread: 3 })])?.kind).toBe('unread')
-    expect(aggregateProjectGroupStatus([zeroCounts({ starting: 1, unread: 2 })])).toMatchObject({
+    expect(aggregateProjectGroupStatus([zeroCounts({ interrupted: 1, unread: 2 })])?.kind).toBe(
+      'interrupted',
+    )
+    expect(aggregateProjectGroupStatus([zeroCounts({ failed: 1, interrupted: 2 })])?.kind).toBe(
+      'failed',
+    )
+    expect(
+      aggregateProjectGroupStatus([zeroCounts({ background: 1, failed: 2, unread: 1 })]),
+    ).toMatchObject({
+      kind: 'background',
+      hasWaiting: false,
+      hasRunning: true,
+    })
+    expect(
+      aggregateProjectGroupStatus([zeroCounts({ starting: 1, background: 2, failed: 2 })]),
+    ).toMatchObject({
       kind: 'starting',
       hasWaiting: false,
       hasRunning: true,
     })
-    expect(aggregateProjectGroupStatus([zeroCounts({ interrupted: 1, starting: 2 })])?.kind).toBe(
-      'interrupted',
-    )
-    expect(aggregateProjectGroupStatus([zeroCounts({ running: 1, interrupted: 2 })])?.kind).toBe(
+    expect(aggregateProjectGroupStatus([zeroCounts({ failed: 1, running: 2 })])?.kind).toBe(
       'running',
     )
-    expect(aggregateProjectGroupStatus([zeroCounts({ failed: 1, running: 2 })])?.kind).toBe(
-      'failed',
+    expect(aggregateProjectGroupStatus([zeroCounts({ waiting: 1, running: 2 })])?.kind).toBe(
+      'waiting',
     )
     expect(aggregateProjectGroupStatus([zeroCounts({ waiting: 1, failed: 2 })])?.kind).toBe(
       'waiting',
