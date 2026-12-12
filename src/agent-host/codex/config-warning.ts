@@ -120,6 +120,18 @@ export function isOmittedServiceTierWarningMessage(message: string): boolean {
   return trimmed !== '' && OMITTED_SERVICE_TIER_WARNING.test(trimmed)
 }
 
+// Benign runtime notice Codex emits on every turn of a custom/third-party model provider session
+// whose model ID is not in Codex's built-in OpenAI catalog; Kettu passes `model_context_window`
+// from the provider config.
+const MISSING_MODEL_METADATA_WARNING =
+  /^Model metadata for `[^`]+` not found\.\s*Defaulting to fallback metadata;\s*this can degrade performance and cause issues\.$/i
+
+/** Whether a `warning` notification is Codex's notice that built-in model metadata was not found. */
+export function isMissingModelMetadataWarningMessage(message: string): boolean {
+  const trimmed = message.trim()
+  return trimmed !== '' && MISSING_MODEL_METADATA_WARNING.test(trimmed)
+}
+
 /** Whether a `warning` notification message is clearly a Codex configuration warning. */
 export function isCodexConfigWarningMessage(message: string): boolean {
   const trimmed = message.trim()

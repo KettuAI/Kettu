@@ -739,7 +739,7 @@ export class AgentProviderManager {
       this.deps.home ||
       os.homedir()
     const root = path.join(this.deps.harnessHomes, 'gemini', agentId.replace(/[^\w.~-]/g, '_'))
-    const home = await geminiProviderHome(root, userHome)
+    const home = await geminiProviderHome(root, userHome, launch.env.GEMINI_MODEL)
     return { ...launch, env: { ...launch.env, GEMINI_CLI_HOME: home } }
   }
 

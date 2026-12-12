@@ -77,4 +77,31 @@ describe('geminiProviderHome', () => {
       security: { auth: { selectedType: 'gateway' } },
     })
   })
+
+  it('pins model.name to the selected model and overrides conflicting user model settings (#5278)', async () => {
+    const user = await tempDir()
+    const kettu = await tempDir()
+    const own = path.join(user, '.gemini')
+    await mkdir(own, { recursive: true })
+    const rawUserSettings = JSON.stringify({
+      security: { auth: { selectedType: 'oauth-personal' } },
+      model: { name: 'gemini-3.8-flash', maxSessionTurns: 40 },
+    })
+    await writeFile(path.join(own, 'settings.json'), rawUserSettings)
+
+    const home = await geminiProviderHome(kettu, user, 'gemini-3.5-flash')
+    expect(await readJson(path.join(home, '.gemini', 'settings.json'))).toEqual({
+      security: { auth: { selectedType: 'gateway' } },
+      model: { name: 'gemini-3.5-flash', maxSessionTurns: 40 },
+    })
+    // User settings stay untouched.
+    expect(await readFile(path.join(own, 'settings.json'), 'utf8')).toBe(rawUserSettings)
+
+    // Without an explicit model, stale model.name is stripped while non-conflicting keys remain.
+    await geminiProviderHome(kettu, user)
+    expect(await readJson(path.join(home, '.gemini', 'settings.json'))).toEqual({
+      security: { auth: { selectedType: 'gateway' } },
+      model: { maxSessionTurns: 40 },
+    })
+  })
 })

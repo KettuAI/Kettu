@@ -80,6 +80,12 @@ import {
 } from './vendor-usage/antigravity'
 import { agyVersionSupportsFork, agyVersionSupportsForkAtMessage } from './acp/agy-fork'
 import {
+  GEMINI_UNVERIFIED_OAUTH_INITIALIZE_MS,
+  geminiOAuthAuthError,
+  inspectGeminiSavedAuth,
+  isGeminiOAuthPromptStderr,
+} from './acp/gemini-auth'
+import {
   antigravityAuthFailureKind,
   antigravityLimitsErrorAction,
   readAntigravityUsage,
@@ -841,6 +847,8 @@ class Slot {
   progress = new TextRing(8 * 1024)
   /** Stderr written during the agent's current or most recent run, reset on each launch. */
   runStderr = new TextRing(16 * 1024)
+  /** Active hook invoked when stderr indicates interactive OAuth blocking during `initialize`. */
+  onStartAuthPrompt: (() => void) | null = null
   /** Snapshot of the last unexpected agent exit, cleared on the next launch. */
   lastExit: { at: number; info: ExitInfo } | null = null
   /** Snapshot of the last unexpected hosted child exit (for per-session hosted drivers). */
@@ -2134,6 +2142,19 @@ export class AgentManager {
     this.registeredSlot(agentId)
     this.assertEnabled(agentId)
     if (this.stopped) throw new Error(t('agent.hostStopping', { agent: slot.name }))
+    const mergedStartEnv = spec.env ? { ...env, ...spec.env } : env
+    const geminiSavedAuth =
+      slot.def.id === 'gemini'
+        ? await inspectGeminiSavedAuth({
+            env: mergedStartEnv,
+            home: this.ownHome(slot),
+            platform: this.deps.platform,
+          })
+        : null
+    if (geminiSavedAuth && !geminiSavedAuth.ok) {
+      this.authRequired(slot.id, { credentialExpired: geminiSavedAuth.reason === 'expired' })
+      throw agentError(geminiOAuthAuthError(geminiSavedAuth.reason))
+    }
     slot.state = 'starting'
     slot.detail = null
     slot.progress.clear()
@@ -2146,7 +2167,7 @@ export class AgentManager {
     this.emit(slot)
     diagnostics.event(agentId, 'start', formatCommand(spec.display, this.deps.platform))
     const folderConfigOff = await this.folderConfigOff(slot, env)
-    const openCodeStartEnv = spec.env ? { ...env, ...spec.env } : env
+    const openCodeStartEnv = mergedStartEnv
     const openCodeStartSnapshot =
       slot.def.id === 'opencode'
         ? await fingerprintOpenCodeUserConfig({
@@ -2176,21 +2197,33 @@ export class AgentManager {
     void launched.exited.then((info) => this.onExit(slot, launched, connection, info))
 
     const abort = new AbortController()
-    const timeoutMs = this.timings.initializeMs
+    const geminiUnverifiedOAuth =
+      geminiSavedAuth?.ok === true && geminiSavedAuth.localOAuthUnverified === true
+    const timeoutMs = geminiUnverifiedOAuth
+      ? Math.min(this.timings.initializeMs, GEMINI_UNVERIFIED_OAUTH_INITIALIZE_MS)
+      : this.timings.initializeMs
     let timer: ReturnType<typeof setTimeout> | null = null
     try {
       const init = await Promise.race([
         connection.initialize(this.deps.appVersion, abort.signal),
         new Promise<never>((_, reject) => {
+          if (slot.def.id === 'gemini') {
+            slot.onStartAuthPrompt = () => {
+              abort.abort()
+              reject(geminiOAuthAuthError('missing'))
+            }
+          }
           timer = setTimeout(() => {
             abort.abort()
             reject(
-              new Error(
-                t('agent.initializeTimeout', {
-                  agent: slot.name,
-                  seconds: String(timeoutMs / 1000),
-                }),
-              ),
+              geminiUnverifiedOAuth
+                ? geminiOAuthAuthError('missing')
+                : new Error(
+                    t('agent.initializeTimeout', {
+                      agent: slot.name,
+                      seconds: String(timeoutMs / 1000),
+                    }),
+                  ),
             )
           }, timeoutMs)
         }),
@@ -2292,10 +2325,15 @@ export class AgentManager {
       connection.close()
       const info = await launched.stop(this.tools())
       if (!launched.hasExited) this.letGo(slot, launched, info)
+      if (error instanceof AgentRequestError && error.kind === 'auth_required') {
+        this.authRequired(slot.id, { credentialExpired: /\bexpired\b/i.test(error.message) })
+        throw agentError(error)
+      }
       throw error instanceof AgentRequestError
         ? new Error(t('agent.initializeFailed', { agent: slot.name, reason: error.message }))
         : error
     } finally {
+      slot.onStartAuthPrompt = null
       if (timer) clearTimeout(timer)
     }
   }
@@ -10013,6 +10051,32 @@ export class AgentManager {
           : null)
       authMethods.splice(0, authMethods.length, ...(terminal ? [terminal] : []), ...kept)
     }
+    if (slot.def.id === 'gemini' && this.has(agentId) && authMethods.length === 0) {
+      const launched = slot.def.launch.kind === 'package' ? (slot.def.launch.args ?? []) : []
+      authMethods.push(
+        {
+          id: 'gemini-terminal-login',
+          name: t('agent.signIn.terminal'),
+          type: 'terminal',
+          command: formatCommand(
+            { ...display, args: display.args.slice(0, display.args.length - launched.length) },
+            platform,
+          ),
+        },
+        {
+          id: 'gemini-api-key',
+          name: 'Gemini API Key',
+          type: 'env',
+          envVars: [
+            {
+              name: 'GEMINI_API_KEY',
+              optional: false,
+              set: this.deps.envKeyIsSet?.(agentId, 'GEMINI_API_KEY') ?? false,
+            },
+          ],
+        },
+      )
+    }
     if (slot.def.id === 'qwen' && this.has(agentId)) {
       // Kettu's own copy runs as node and its script, which stays; only the launch words go.
       const launched = slot.def.launch.kind === 'package' ? (slot.def.launch.args ?? []) : []
@@ -10512,7 +10576,14 @@ export class AgentManager {
   private onStderr(slot: Slot, text: string): void {
     this.deps.diagnostics.stderr(slot.id, text)
     slot.runStderr.push(text)
-    if (slot.state === 'starting') this.onProgress(slot, text)
+    if (slot.state === 'starting') {
+      if (slot.def.id === 'gemini' && slot.onStartAuthPrompt && isGeminiOAuthPromptStderr(text)) {
+        const trigger = slot.onStartAuthPrompt
+        slot.onStartAuthPrompt = null
+        trigger()
+      }
+      this.onProgress(slot, text)
+    }
   }
 
   /** npm's output while installing, or the agent's stderr while starting. */

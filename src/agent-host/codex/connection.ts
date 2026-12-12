@@ -111,6 +111,7 @@ import { estimateMcpServers, estimateSkills } from './context'
 import { CodexRolloutContextTracker, resolveCodexActiveContextTokens } from './context-usage'
 import {
   configWarningDedupeKey,
+  isMissingModelMetadataWarningMessage,
   isOmittedServiceTierWarningMessage,
   parseConfigWarningNotification,
 } from './config-warning'
@@ -624,6 +625,8 @@ interface ThreadRecord {
   sandboxConstrained: boolean
   /** Latest turn id that finished with `status: 'completed'`, cleared once another turn begins. */
   lastCompletedTurnId: string | null
+  /** True when the thread runs on a custom/third-party model provider rather than official OpenAI. */
+  customProvider: boolean
 }
 
 /** Wire response of Codex 0.164+ `thread/sample`. */
@@ -668,7 +671,13 @@ function threadRecord(
     deferredModeSync: false,
     sandboxConstrained: false,
     lastCompletedTurnId: null,
+    customProvider: false,
   }
+}
+
+function isCustomModelProvider(modelProvider: string | null | undefined): boolean {
+  const trimmed = modelProvider?.trim().toLowerCase()
+  return Boolean(trimmed && trimmed !== 'openai')
 }
 
 const UNKNOWN_SETTINGS: Settings = {
@@ -1189,6 +1198,7 @@ export class CodexConnection implements AgentConnection {
     hidden: boolean,
     base?: Settings,
     additionalDirectories?: readonly string[],
+    customProvider?: boolean,
   ): Promise<ThreadRecord> {
     const models = await this.listModels()
     this.rereadModels()
@@ -1221,6 +1231,9 @@ export class CodexConnection implements AgentConnection {
     record.historyMode = response.thread.historyMode ?? seen?.historyMode
     record.usage = seen?.usage ?? null
     record.rolloutPath = response.thread.path ?? seen?.rolloutPath ?? null
+    record.customProvider =
+      customProvider ??
+      (isCustomModelProvider(response.modelProvider) || (seen?.customProvider ?? false))
     if (seen) {
       record.contextTracker = seen.contextTracker
       record.calibratedContextTokens = seen.calibratedContextTokens
@@ -1273,6 +1286,7 @@ export class CodexConnection implements AgentConnection {
       hidden,
       undefined,
       options.additionalDirectories ?? [],
+      Boolean(codexProvider) || isCustomModelProvider(response.modelProvider),
     )
     record.settings = { ...record.settings, mode: initialMode }
     this.reconcileConstrainedSandbox(record, response.approvalPolicy, response.sandbox)
@@ -1325,6 +1339,7 @@ export class CodexConnection implements AgentConnection {
       hidden,
       known,
       options.additionalDirectories ?? [],
+      Boolean(codexProvider) || isCustomModelProvider(response.modelProvider),
     )
     if (initialFullAccess) {
       record.settings = { ...record.settings, mode: 'agent-full-access' }
@@ -1513,6 +1528,9 @@ export class CodexConnection implements AgentConnection {
       hidden,
       source,
       options.additionalDirectories ?? [],
+      Boolean(options.providerLaunch?.codexThreadConfig) ||
+        isCustomModelProvider(response.modelProvider) ||
+        (from?.customProvider ?? false),
     )
     if (!source && initialMode === 'agent-full-access') {
       record.settings = { ...record.settings, mode: 'agent-full-access' }
@@ -2323,7 +2341,10 @@ export class CodexConnection implements AgentConnection {
     }
     if (!QUIET.has(method)) {
       if (method === 'warning' && typeof p.message === 'string') {
-        if (isOmittedServiceTierWarningMessage(p.message)) {
+        if (
+          isOmittedServiceTierWarningMessage(p.message) ||
+          (isMissingModelMetadataWarningMessage(p.message) && this.isCustomProviderThread(threadId))
+        ) {
           this.hooks.log('info', `Codex: ${p.message.trim()}`)
         } else {
           const matched = this.recentConfigWarnings.get(p.message.trim())
@@ -2361,6 +2382,12 @@ export class CodexConnection implements AgentConnection {
       this.turnCompleted(threadId, p.turn as Turn)
       this.scheduleContextSync(threadId)
     }
+  }
+
+  private isCustomProviderThread(threadId: string): boolean {
+    if (this.threads.get(threadId)?.customProvider) return true
+    const root = this.rootOf(threadId)
+    return root !== threadId && this.threads.get(root)?.customProvider === true
   }
 
   /**

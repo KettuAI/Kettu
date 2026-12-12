@@ -34,6 +34,7 @@ export interface FolderConnectionsOptions<C extends AgentConnection> {
     env: Readonly<Record<string, string>>,
     cwd: string,
     signal: AbortSignal,
+    args?: readonly string[],
   ): C
   /** Whether a connection runs a session, for ids the host never attached, such as a subagent's. */
   has?(connection: C, sessionId: string): boolean
@@ -155,13 +156,19 @@ export class FolderConnections<C extends AgentConnection> implements AgentConnec
    */
   private async connectionFor(options: SessionOptions | undefined, cwd: string): Promise<C> {
     const providerEnv = options?.providerLaunch?.env
-    if (providerEnv && Object.keys(providerEnv).length > 0 && this.options.makeForProvider) {
+    const providerArgs = options?.providerLaunch?.args
+    if (
+      ((providerEnv && Object.keys(providerEnv).length > 0) ||
+        (providerArgs && providerArgs.length > 0)) &&
+      this.options.makeForProvider
+    ) {
       const stop = new AbortController()
       const own = this.options.makeForProvider(
         !options?.projectTrusted,
-        providerEnv,
+        providerEnv ?? {},
         cwd,
         stop.signal,
+        providerArgs,
       )
       this.stops.set(own, stop)
       return this.startOwn(own)
