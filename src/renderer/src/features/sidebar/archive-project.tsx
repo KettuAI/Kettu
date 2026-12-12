@@ -18,7 +18,7 @@ import { toast } from '@renderer/components/ui/toast'
 import { errorMessage } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { findProjectForSession, useProjectsStore } from '@renderer/stores/projects'
-import { useSessionsStore } from '@renderer/stores/sessions'
+import { projectGroupSummaries, useSessionsStore } from '@renderer/stores/sessions'
 import { useHostLabel } from './host-label'
 import { workAtStake, type WorkItem } from './running-work'
 import { RunningWorkList } from './running-work-list'
@@ -43,7 +43,7 @@ export function ArchiveProjectDialog({
   const projects = useProjectsStore((s) => s.projects)
   const [sessions, running, sessionIdsKey] = useSessionsStore(
     useShallow((s) => {
-      const own = Object.values(s.byId).filter(
+      const own = projectGroupSummaries(s.byId, project, hostId, projects).filter(
         (x) =>
           !x.scratch &&
           x.origin !== 'subagent' &&

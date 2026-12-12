@@ -16,6 +16,7 @@ import {
   type ProjectSortMode,
 } from '@shared/project-sort'
 import { harnessOf, type HarnessId } from '@shared/thread'
+import { userWaitingCount } from '@shared/session-groups'
 import { compareSortableSidebarRows, isGloballyPinned, isProjectPinned } from '@shared/session-pin'
 import { collectVisibleSidebarOrder } from '@shared/sidebar-collapsed'
 import { prioritizeDraftRows } from '@shared/sidebar-drafts'
@@ -202,6 +203,12 @@ interface SessionIndex {
   pinnedIds: Set<string>
   needsYouRelated: SessionSummary[]
   needsYouIds: Set<string>
+  waitingSessions: SessionSummary[]
+  waitingSessionIds: Set<string>
+  runningNowSessions: SessionSummary[]
+  runningNowIds: Set<string>
+  activeBotSessionsByBot: Map<string, SessionSummary[]>
+  activeBotSessionIds: Set<string>
   botWorkRelated: SessionSummary[]
   botWorkRelatedIds: Set<string>
   activityRoots: Set<string>
@@ -313,6 +320,36 @@ function isOverviewActiveNode(summary: SessionSummary): boolean {
   )
 }
 
+function isUserWaitingSession(summary: SessionSummary): boolean {
+  return summary.archivedAt === null && userWaitingCount(summary) > 0
+}
+
+function isRunningNowCandidate(summary: SessionSummary): boolean {
+  if (summary.archivedAt != null) return false
+  return (
+    userWaitingCount(summary) > 0 ||
+    summary.status === 'awaiting_permission' ||
+    isActivelyRunning(summary) ||
+    summary.status === 'starting' ||
+    isWaitingBackground(summary) ||
+    summary.stillRunning != null ||
+    Boolean(summary.interrupted)
+  )
+}
+
+function isActiveBotSession(summary: SessionSummary): boolean {
+  if (!summary.bot?.botId || summary.archivedAt !== null) return false
+  if (
+    summary.origin !== 'bot_main' &&
+    summary.origin !== 'bot_work' &&
+    summary.origin !== 'routine'
+  ) {
+    return false
+  }
+  if (summary.status === 'awaiting_permission' || userWaitingCount(summary) > 0) return false
+  return isActivelyRunning(summary) || summary.status === 'starting'
+}
+
 function topRootOf(byId: Record<string, SessionSummary>, s: SessionSummary): SessionSummary {
   const seen = new Set<string>()
   let root = s
@@ -400,6 +437,12 @@ function indexOf(byId: Record<string, SessionSummary>): SessionIndex {
   const pinnedIds = new Set<string>()
   const needsYouSet = new Set<SessionSummary>()
   const needsYouIds = new Set<string>()
+  const waitingSessions: SessionSummary[] = []
+  const waitingSessionIds = new Set<string>()
+  const runningNowSessions: SessionSummary[] = []
+  const runningNowIds = new Set<string>()
+  const activeBotSessionsByBot = new Map<string, SessionSummary[]>()
+  const activeBotSessionIds = new Set<string>()
   const botWorkRelated: SessionSummary[] = []
   const botWorkRelatedIds = new Set<string>()
   const activityRoots = new Set<string>()
@@ -454,6 +497,24 @@ function indexOf(byId: Record<string, SessionSummary>): SessionIndex {
       }
     }
 
+    if (isUserWaitingSession(s)) {
+      waitingSessions.push(s)
+      waitingSessionIds.add(s.id)
+    }
+
+    if (isRunningNowCandidate(s)) {
+      runningNowSessions.push(s)
+      runningNowIds.add(s.id)
+    }
+
+    if (isActiveBotSession(s)) {
+      const botId = s.bot!.botId
+      let botList = activeBotSessionsByBot.get(botId)
+      if (!botList) activeBotSessionsByBot.set(botId, (botList = []))
+      botList.push(s)
+      activeBotSessionIds.add(s.id)
+    }
+
     const archived = sessionArchived(byId, s.id)
     if (!archived) {
       activeBrowserIds.push(s.id)
@@ -506,6 +567,12 @@ function indexOf(byId: Record<string, SessionSummary>): SessionIndex {
     pinnedIds,
     needsYouRelated: [...needsYouSet],
     needsYouIds,
+    waitingSessions,
+    waitingSessionIds,
+    runningNowSessions,
+    runningNowIds,
+    activeBotSessionsByBot,
+    activeBotSessionIds,
     botWorkRelated,
     botWorkRelatedIds,
     activityRoots,
@@ -583,6 +650,27 @@ export function pinnedSummaries(byId: Record<string, SessionSummary>): SessionSu
 /** O(1) indexed lookup of sessions waiting for user action or errored, plus their ancestors. */
 export function needsYouSummaries(byId: Record<string, SessionSummary>): SessionSummary[] {
   return indexOf(byId).needsYouRelated
+}
+
+/** O(1) indexed lookup of non-archived sessions currently waiting on user action. */
+export function waitingSessionSummaries(
+  byId: Record<string, SessionSummary>,
+): readonly SessionSummary[] {
+  return indexOf(byId).waitingSessions
+}
+
+/** O(1) indexed lookup of non-archived active, waiting, background, or interrupted sessions. */
+export function runningNowSessionSummaries(
+  byId: Record<string, SessionSummary>,
+): readonly SessionSummary[] {
+  return indexOf(byId).runningNowSessions
+}
+
+/** O(1) indexed map of actively executing bot sessions grouped by owning bot ID. */
+export function activeBotSessionsByBotId(
+  byId: Record<string, SessionSummary>,
+): ReadonlyMap<string, readonly SessionSummary[]> {
+  return indexOf(byId).activeBotSessionsByBot
 }
 
 /** O(1) indexed check for whether `hostId` has any visible No project session. */
@@ -764,6 +852,65 @@ function updateIndexForUpsert(
     needsYouTree = undefined
   }
 
+  let waitingSessions = prevIndex.waitingSessions
+  let waitingSessionIds = prevIndex.waitingSessionIds
+  const wasWaiting = waitingSessionIds.has(next.id)
+  const isWaiting = isUserWaitingSession(next)
+  if (wasWaiting && isWaiting) {
+    waitingSessions = replaceInList(waitingSessions, next.id, next)
+  } else if (!wasWaiting && isWaiting) {
+    waitingSessions = [...waitingSessions, next]
+    waitingSessionIds = new Set(waitingSessionIds)
+    waitingSessionIds.add(next.id)
+  } else if (wasWaiting && !isWaiting) {
+    waitingSessions = waitingSessions.filter((item) => item.id !== next.id)
+    waitingSessionIds = new Set(waitingSessionIds)
+    waitingSessionIds.delete(next.id)
+  }
+
+  let runningNowSessions = prevIndex.runningNowSessions
+  let runningNowIds = prevIndex.runningNowIds
+  const wasRunningNow = runningNowIds.has(next.id)
+  const isRunningNow = isRunningNowCandidate(next)
+  if (wasRunningNow && isRunningNow) {
+    runningNowSessions = replaceInList(runningNowSessions, next.id, next)
+  } else if (!wasRunningNow && isRunningNow) {
+    runningNowSessions = [...runningNowSessions, next]
+    runningNowIds = new Set(runningNowIds)
+    runningNowIds.add(next.id)
+  } else if (wasRunningNow && !isRunningNow) {
+    runningNowSessions = runningNowSessions.filter((item) => item.id !== next.id)
+    runningNowIds = new Set(runningNowIds)
+    runningNowIds.delete(next.id)
+  }
+
+  let activeBotSessionsByBot = prevIndex.activeBotSessionsByBot
+  let activeBotSessionIds = prevIndex.activeBotSessionIds
+  const botId = next.bot?.botId
+  if (botId) {
+    const wasActiveBot = activeBotSessionIds.has(next.id)
+    const isActiveBot = isActiveBotSession(next)
+    if (wasActiveBot && isActiveBot) {
+      const prevList = activeBotSessionsByBot.get(botId) ?? EMPTY_SUMMARIES
+      activeBotSessionsByBot = new Map(activeBotSessionsByBot)
+      activeBotSessionsByBot.set(botId, replaceInList(prevList, next.id, next))
+    } else if (!wasActiveBot && isActiveBot) {
+      const prevList = activeBotSessionsByBot.get(botId) ?? EMPTY_SUMMARIES
+      activeBotSessionsByBot = new Map(activeBotSessionsByBot)
+      activeBotSessionsByBot.set(botId, [...prevList, next])
+      activeBotSessionIds = new Set(activeBotSessionIds)
+      activeBotSessionIds.add(next.id)
+    } else if (wasActiveBot && !isActiveBot) {
+      const prevList = activeBotSessionsByBot.get(botId) ?? EMPTY_SUMMARIES
+      const filtered = prevList.filter((item) => item.id !== next.id)
+      activeBotSessionsByBot = new Map(activeBotSessionsByBot)
+      if (filtered.length === 0) activeBotSessionsByBot.delete(botId)
+      else activeBotSessionsByBot.set(botId, filtered)
+      activeBotSessionIds = new Set(activeBotSessionIds)
+      activeBotSessionIds.delete(next.id)
+    }
+  }
+
   let botWorkRelated = prevIndex.botWorkRelated
   let botWorkTrees = prevIndex.botWorkTrees
   if (prevIndex.botWorkRelatedIds.has(next.id)) {
@@ -851,6 +998,12 @@ function updateIndexForUpsert(
     pinnedIds: prevIndex.pinnedIds,
     needsYouRelated,
     needsYouIds: prevIndex.needsYouIds,
+    waitingSessions,
+    waitingSessionIds,
+    runningNowSessions,
+    runningNowIds,
+    activeBotSessionsByBot,
+    activeBotSessionIds,
     botWorkRelated,
     botWorkRelatedIds: prevIndex.botWorkRelatedIds,
     activityRoots,
@@ -1333,24 +1486,6 @@ export function needsYouTree(byId: Record<string, SessionSummary>): SessionNode[
   return index.needsYouTree
 }
 
-/** Every top-level session on any host that is not archived, as trees, pinned ones included. */
-const liveTrees = new WeakMap<Record<string, SessionSummary>, SessionNode[]>()
-
-/** Built once for each version of the sessions, which several views read on every update. */
-export function liveTree(byId: Record<string, SessionSummary>): readonly SessionNode[] {
-  let tree = liveTrees.get(byId)
-  if (!tree) {
-    tree = buildTree(
-      byId,
-      Object.values(byId),
-      (s) => listedOrigin(s),
-      (s) => !s.archivedAt,
-    )
-    liveTrees.set(byId, tree)
-  }
-  return tree
-}
-
 /** 仅针对当前处于活跃/待办/未读状态的非归档会话子树（含 Bot 对话与 Bot 工作会话）建树，避免每次更新全表扫描。 */
 export function activeActivityTree(byId: Record<string, SessionSummary>): readonly SessionNode[] {
   const index = indexOf(byId)
@@ -1364,23 +1499,6 @@ export function activeActivityTree(byId: Record<string, SessionSummary>): readon
     )
   }
   return index.activityTree
-}
-
-const overviewTrees = new WeakMap<Record<string, SessionSummary>, SessionNode[]>()
-
-/** 所有宿主上未归档的普通会话、Bot 主对话与 Bot 工作会话树，供总览页使用。 */
-export function overviewTree(byId: Record<string, SessionSummary>): readonly SessionNode[] {
-  let tree = overviewTrees.get(byId)
-  if (!tree) {
-    tree = buildTree(
-      byId,
-      Object.values(byId),
-      (s) => isActivityOrigin(s),
-      (s) => !s.archivedAt,
-    )
-    overviewTrees.set(byId, tree)
-  }
-  return tree
 }
 
 /** 仅针对 Overview 关心的活跃会话、Bot 主对话与 Bot 工作会话子树建树，避免每次心跳全表遍历。 */

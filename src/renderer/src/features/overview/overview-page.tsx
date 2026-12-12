@@ -60,7 +60,11 @@ import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
 import { agentName } from '@renderer/stores/agents'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useRoutinesStore } from '@renderer/stores/routines'
-import { sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
+import {
+  runningNowSessionSummaries,
+  sessionTitle,
+  useSessionsStore,
+} from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { useThreadsStore } from '@renderer/stores/threads'
 import {
@@ -373,6 +377,7 @@ export default function OverviewPage() {
       buildRunningNowTasks({
         tasks: tasksById,
         sessionsById,
+        candidateSessions: runningNowSessionSummaries(sessionsById),
         routines: routinesById,
         bots: botsById,
         requestsById: botRequestsById,

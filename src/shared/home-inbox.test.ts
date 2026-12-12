@@ -265,6 +265,77 @@ describe('blocking-only sidebar badge counter', () => {
     expect(formatHomeBadgeCount(100)).toBe('99+')
   })
 
+  it('matches full-scan countBlockingHomeBadge when given pre-filtered waitingSessions', () => {
+    const sessions: Record<string, SessionSummary> = {
+      sWait: makeSession({ id: 'sWait', permissionCount: 2 }),
+      sBotWorkDirect: makeSession({
+        id: 'sBotWorkDirect',
+        origin: 'bot_work',
+        permissionCount: 3,
+        directPermissionCount: 1,
+        bot: { botId: 'bot-1', botName: 'Dev', role: 'work' },
+      }),
+      sBotWorkEscalatedOnly: makeSession({
+        id: 'sBotWorkEscalatedOnly',
+        origin: 'bot_work',
+        permissionCount: 2,
+        directPermissionCount: 0,
+        bot: { botId: 'bot-1', botName: 'Dev', role: 'work' },
+      }),
+      sArchivedBotChat: makeSession({
+        id: 'sArchivedBotChat',
+        origin: 'bot_main',
+        permissionCount: 4,
+        bot: { botId: 'bot-1', botName: 'Dev', role: 'main' },
+      }),
+      sArchived: makeSession({ id: 'sArchived', permissionCount: 5, archivedAt: 100 }),
+      sIdle: makeSession({ id: 'sIdle', permissionCount: 0 }),
+      sStepWaiting: makeSession({ id: 'sStepWaiting', permissionCount: 1 }),
+    }
+    const bots: Record<string, BotView> = {
+      'bot-1': {
+        id: 'bot-1',
+        name: 'Dev',
+        mainSessionId: 'main-bot-sess',
+        chats: [{ id: 'c1', sessionId: 'sArchivedBotChat', archived: true }],
+      } as unknown as BotView,
+    }
+    const tasks: Record<string, TaskSummary> = {
+      tLegacyCoveredByStep: makeTask({
+        id: 'tLegacyCoveredByStep',
+        needsYou: true,
+        steps: [
+          {
+            id: 'st-1',
+            name: 'Run',
+            state: 'needs_you',
+            agentId: 'claude-code',
+            sessionId: 'sStepWaiting',
+            startedAt: 1_000,
+            endedAt: null,
+            rounds: 1,
+          },
+        ],
+      }),
+      tLegacyOwnNeed: makeTask({
+        id: 'tLegacyOwnNeed',
+        needsYou: true,
+        steps: [],
+      }),
+    }
+    const prefiltered = [
+      sessions.sWait!,
+      sessions.sBotWorkDirect!,
+      sessions.sArchivedBotChat!,
+      sessions.sStepWaiting!,
+    ]
+    const fullScan = countBlockingHomeBadge(tasks, sessions, bots)
+    const indexed = countBlockingHomeBadge(tasks, sessions, bots, prefiltered)
+    // 2 (sWait) + 1 (sBotWorkDirect) + 1 (sStepWaiting) + 1 (tLegacyOwnNeed) = 5
+    expect(fullScan).toBe(5)
+    expect(indexed).toBe(fullScan)
+  })
+
   it('assigns semantic tag tones and moves deferred blocking items to the end', () => {
     expect(blockingTagToneOf('permission', 'destructive')).toBe('danger')
     expect(blockingTagToneOf('permission', 'safe')).toBe('wait')
@@ -371,6 +442,57 @@ describe('Running Now projection & Task Panel status', () => {
     expect(list[0]?.total).toBe(2)
     expect(list[3]?.canPause).toBe(true)
     expect(list[4]?.canResume).toBe(true)
+  })
+
+  it('matches full-scan buildRunningNowTasks when given pre-filtered candidateSessions', () => {
+    const sessions: Record<string, SessionSummary> = {
+      'parent-idle': makeSession({ id: 'parent-idle', status: 'ready', updatedAt: 1_000 }),
+      'child-running': makeSession({
+        id: 'child-running',
+        parentId: 'parent-idle',
+        status: 'running',
+        updatedAt: 2_000,
+      }),
+      'child-waiting': makeSession({
+        id: 'child-waiting',
+        parentId: 'parent-idle',
+        permissionCount: 1,
+        updatedAt: 3_000,
+      }),
+      's-run': makeSession({ id: 's-run', status: 'running', updatedAt: 4_000 }),
+      's-idle': makeSession({ id: 's-idle', status: 'ready', updatedAt: 5_000 }),
+    }
+    const labels = {
+      waitingNeedsYou: 'Waiting on you',
+      runningStep: 'Working',
+      startingStep: 'Starting',
+      pausedStep: 'Paused',
+      waitingBgStep: 'Background',
+      untitledRoutine: 'Routine',
+    }
+    const fullScan = buildRunningNowTasks({
+      tasks: {},
+      sessionsById: sessions,
+      hostOfPath: () => null,
+      sessionTitleOf: (s) => s.title || s.id,
+      labels,
+    })
+    const indexed = buildRunningNowTasks({
+      tasks: {},
+      sessionsById: sessions,
+      candidateSessions: [
+        sessions['child-running']!,
+        sessions['child-waiting']!,
+        sessions['s-run']!,
+      ],
+      hostOfPath: () => null,
+      sessionTitleOf: (s) => s.title || s.id,
+      labels,
+    })
+    // child-running is skipped because its idle parent still exists in sessionsById,
+    // while child-waiting is included because userWaitingCount > 0.
+    expect(indexed).toEqual(fullScan)
+    expect(indexed.map((t) => t.id)).toEqual(['session:child-waiting', 'session:s-run'])
   })
 
   it('shows Waiting on you in Task Panel ONLY when selected item is blocking', () => {

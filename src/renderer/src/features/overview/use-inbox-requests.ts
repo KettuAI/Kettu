@@ -13,7 +13,7 @@ import { errorMessage, host } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { isAway, useHostsStore } from '@renderer/stores/hosts'
 import { revealMessage } from '@renderer/stores/reveal'
-import { useSessionsStore } from '@renderer/stores/sessions'
+import { useSessionsStore, waitingSessionSummaries } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { openSession } from '@renderer/stores/view'
 import { useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
@@ -258,9 +258,7 @@ export function inboxHostOpened(hostId: string | null): void {
   const sessions = useSessionsStore.getState().byId
   const cachedIds = Object.keys(useInboxRequestsStore.getState().bySession)
   const affected = new Set<string>()
-  for (const summary of Object.values(sessions)) {
-    if (summary.archivedAt !== null) continue
-    if (userWaitingCount(summary) <= 0) continue
+  for (const summary of waitingSessionSummaries(sessions)) {
     if (hostOfPath(summary.projectPath) === hostId) affected.add(summary.id)
   }
   for (const id of cachedIds) {
@@ -335,13 +333,7 @@ export function useInboxRequests(
   const versions = useInboxRequestsStore((s) => s.versions)
   const suggestionsById = useSuggestionsStore((s) => s.byId)
 
-  const waitingSessions = useMemo(
-    () =>
-      Object.values(byId).filter(
-        (summary) => summary.archivedAt === null && userWaitingCount(summary) > 0,
-      ),
-    [byId],
-  )
+  const waitingSessions = waitingSessionSummaries(byId)
 
   // 仅订阅存在待处理请求的会话 replica，避免无关后台会话流式输出触发 Inbox 重渲染。
   const waitingReplicaStates = useThreadsStore(
