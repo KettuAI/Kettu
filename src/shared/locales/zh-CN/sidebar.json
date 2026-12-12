@@ -2,7 +2,7 @@
   "nav": {
     "label": "项目和会话",
     "newSession": "新建会话",
-    "overview": "总览",
+    "overview": "首页",
     "search": "搜索",
     "activity": "活动",
     "activityBack": "再次点击回到项目列表",
@@ -68,7 +68,7 @@
       "newBot": "新建 Bot",
       "newWorkflow": "新建工作流",
       "openProject": "打开项目…",
-      "openOverview": "打开总览",
+      "openOverview": "打开首页",
       "openUsage": "打开用量",
       "openArtifacts": "打开产物",
       "openRoutines": "打开定时任务",

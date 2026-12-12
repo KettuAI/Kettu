@@ -1,0 +1,459 @@
+import { describe, expect, it } from 'vitest'
+import type { SessionSummary } from './agent-host'
+import type { AgentInboxItem } from './agent-inbox'
+import type { BotView } from './bots'
+import {
+  applyAgentInboxEvent,
+  applyAgentInboxList,
+  applyAgentInboxMarkAllRead,
+  blockingTagToneOf,
+  buildRunningNowTasks,
+  countBlockingHomeBadge,
+  countUnreadOpenMessages,
+  createEmptyAgentInboxState,
+  formatHomeBadgeCount,
+  messageTagToneOf,
+  orderBlockingItems,
+  removeAgentInboxHost,
+  resolveHomeKeyAction,
+  resolveTaskPanelStatus,
+  selectDoneAgentInboxItems,
+  selectOpenAgentInboxItems,
+  type HomeKeyInput,
+} from './home-inbox'
+import type { RoutineView } from './routines'
+import type { TaskSummary } from './workflow'
+
+function makeInboxItem(overrides: Partial<AgentInboxItem> = {}): AgentInboxItem {
+  return {
+    id: overrides.id ?? 'ibx-1',
+    sessionId: overrides.sessionId ?? 'sess-1',
+    kind: overrides.kind ?? 'hand_off',
+    renderKind: overrides.renderKind ?? 'question',
+    title: overrides.title ?? 'Submit for review',
+    taskTitle: overrides.taskTitle ?? 'Release 0.1.66',
+    createdAt: overrides.createdAt ?? 1_000,
+    updatedAt: overrides.updatedAt ?? 1_000,
+    unread: overrides.unread ?? true,
+    status: overrides.status ?? 'open',
+    ...overrides,
+  }
+}
+
+function makeSession(overrides: Partial<SessionSummary> = {}): SessionSummary {
+  return {
+    id: overrides.id ?? 'sess-1',
+    title: overrides.title ?? 'Fix relay reconnect',
+    projectPath: overrides.projectPath ?? '/repo/kettu',
+    agentId: overrides.agentId ?? 'claude-code',
+    status: overrides.status ?? 'ready',
+    attention: overrides.attention ?? 'none',
+    permissionCount: overrides.permissionCount ?? 0,
+    origin: overrides.origin ?? 'user',
+    parentId: overrides.parentId ?? null,
+    createdAt: overrides.createdAt ?? 1_000,
+    updatedAt: overrides.updatedAt ?? 1_000,
+    archivedAt: overrides.archivedAt ?? null,
+    ...overrides,
+  } as SessionSummary
+}
+
+function makeTask(overrides: Partial<TaskSummary> = {}): TaskSummary {
+  return {
+    id: overrides.id ?? 'task-1',
+    title: overrides.title ?? 'Migrate relay auth',
+    workflowId: overrides.workflowId ?? 'wf-1',
+    workflowName: overrides.workflowName ?? 'Migration',
+    projectPath: overrides.projectPath ?? '/repo/kettu',
+    status: overrides.status ?? 'running',
+    end: overrides.end ?? null,
+    at: overrides.at ?? null,
+    needsYou: overrides.needsYou ?? false,
+    error: overrides.error ?? false,
+    running: overrides.running ?? true,
+    pinnedAt: overrides.pinnedAt ?? null,
+    archivedAt: overrides.archivedAt ?? null,
+    unread: overrides.unread ?? false,
+    createdAt: overrides.createdAt ?? 1_000,
+    updatedAt: overrides.updatedAt ?? 1_000,
+    steps: overrides.steps ?? [],
+    agents: overrides.agents ?? ['claude-code'],
+    ...overrides,
+  } as TaskSummary
+}
+
+function baseKeyInput(overrides: Partial<HomeKeyInput> = {}): HomeKeyInput {
+  return {
+    key: 'j',
+    mod: false,
+    shift: false,
+    alt: false,
+    meta: false,
+    ctrl: false,
+    isComposing: false,
+    typing: false,
+    inReplyInput: false,
+    onInteractiveControl: false,
+    tab: 'open',
+    hasSelected: true,
+    hasUndoHold: false,
+    isEnlarged: false,
+    canEnlarge: false,
+    isBatching: false,
+    hasOptions: false,
+    isSentAnimation: false,
+    ...overrides,
+  }
+}
+
+describe('multi-host agentInbox store reducer', () => {
+  it('replaces items per host, applies scoped events, and drops disconnected hosts', () => {
+    let state = createEmptyAgentInboxState()
+    const localItem = makeInboxItem({ id: 'ibx-local', createdAt: 2_000, unread: true })
+    const remoteItemA = makeInboxItem({
+      id: 'ibx-remote-a',
+      createdAt: 3_000,
+      unread: true,
+      kind: 'default_chosen',
+      renderKind: 'pick',
+    })
+    const remoteItemB = makeInboxItem({
+      id: 'ibx-remote-b',
+      createdAt: 1_500,
+      unread: false,
+      status: 'done',
+      done: { answer: 'approve', at: 4_000 },
+    })
+
+    state = applyAgentInboxList(state, null, [localItem])
+    state = applyAgentInboxList(state, 'host-mini', [remoteItemA, remoteItemB])
+
+    expect(Object.keys(state.byId)).toHaveLength(3)
+    expect(state.hosts['ibx-local']).toBeNull()
+    expect(state.hosts['ibx-remote-a']).toBe('host-mini')
+    expect(state.loadedHosts.local).toBe(true)
+    expect(state.loadedHosts['host-mini']).toBe(true)
+    expect(countUnreadOpenMessages(state.byId)).toBe(2)
+
+    // allRead from remote host only clears that host's items
+    state = applyAgentInboxEvent(state, 'host-mini', { allRead: true })
+    expect(state.byId['ibx-remote-a']?.unread).toBe(false)
+    expect(state.byId['ibx-local']?.unread).toBe(true)
+
+    // upsert and remove events
+    const added = makeInboxItem({ id: 'ibx-remote-c', createdAt: 5_000, unread: true })
+    state = applyAgentInboxEvent(state, 'host-mini', { item: added })
+    expect(state.byId['ibx-remote-c']?.title).toBe('Submit for review')
+
+    state = applyAgentInboxEvent(state, 'host-mini', { removedId: 'ibx-remote-a' })
+    expect(state.byId['ibx-remote-a']).toBeUndefined()
+
+    // markAllRead returns affected hosts across local and remote
+    const marked = applyAgentInboxMarkAllRead(state)
+    expect(marked.affectedHosts.sort()).toEqual(['host-mini', null].sort())
+    expect(countUnreadOpenMessages(marked.state.byId)).toBe(0)
+
+    // disconnecting remote host keeps local items intact
+    state = removeAgentInboxHost(marked.state, 'host-mini')
+    expect(Object.keys(state.byId)).toEqual(['ibx-local'])
+    expect(state.loadedHosts['host-mini']).toBeUndefined()
+    expect(state.loadedHosts.local).toBe(true)
+  })
+
+  it('orders open messages newest-first with deferred Later items at the end until laterAt expires', () => {
+    const now = 10_000
+    const byId: Record<string, AgentInboxItem> = {
+      a: makeInboxItem({ id: 'a', createdAt: 1_000 }),
+      b: makeInboxItem({ id: 'b', createdAt: 3_000, laterAt: 20_000 }),
+      c: makeInboxItem({ id: 'c', createdAt: 2_000 }),
+      d: makeInboxItem({ id: 'd', createdAt: 2_500, laterAt: 15_000 }),
+      e: makeInboxItem({ id: 'e', createdAt: 4_000, laterAt: 9_000 }), // expired snooze
+      done1: makeInboxItem({
+        id: 'done1',
+        status: 'done',
+        done: { answer: 'approve', at: 5_000 },
+      }),
+      done2: makeInboxItem({
+        id: 'done2',
+        status: 'done',
+        done: { answer: 'archive', at: 8_000 },
+      }),
+    }
+
+    const open = selectOpenAgentInboxItems(byId, now)
+    expect(open.map((i) => i.id)).toEqual(['e', 'c', 'a', 'd', 'b'])
+
+    const done = selectDoneAgentInboxItems(byId)
+    expect(done.map((i) => i.id)).toEqual(['done2', 'done1'])
+  })
+})
+
+describe('blocking-only sidebar badge counter', () => {
+  it('counts ONLY blocking waiting sessions and own-need tasks across hosts, ignoring ready/non-blocking', () => {
+    const sessions: Record<string, SessionSummary> = {
+      sWaitLocal: makeSession({ id: 'sWaitLocal', permissionCount: 2 }),
+      sWaitRemote: makeSession({
+        id: 'sWaitRemote',
+        projectPath: 'host-mini:/work/repo',
+        permissionCount: 1,
+      }),
+      sReadyUnread: makeSession({
+        id: 'sReadyUnread',
+        status: 'ready',
+        attention: 'unread',
+        permissionCount: 0,
+      }),
+      sArchived: makeSession({
+        id: 'sArchived',
+        permissionCount: 5,
+        archivedAt: 1234,
+      }),
+      sArchivedBotChat: makeSession({
+        id: 'sArchivedBotChat',
+        origin: 'bot_main',
+        permissionCount: 3,
+        bot: { botId: 'bot-1', botName: 'Dev', role: 'main' },
+      }),
+      sStepWaiting: makeSession({ id: 'sStepWaiting', permissionCount: 1 }),
+    }
+
+    const bots: Record<string, BotView> = {
+      'bot-1': {
+        id: 'bot-1',
+        name: 'Dev',
+        mainSessionId: 'main-bot-sess',
+        chats: [{ id: 'c1', sessionId: 'sArchivedBotChat', archived: true }],
+      } as unknown as BotView,
+    }
+
+    const tasks: Record<string, TaskSummary> = {
+      tOwnNeed: makeTask({
+        id: 'tOwnNeed',
+        needsYou: true,
+        needKinds: ['person'],
+      }),
+      tCoveredByStep: makeTask({
+        id: 'tCoveredByStep',
+        needsYou: true,
+        needKinds: ['asking'],
+        steps: [
+          {
+            id: 'st-1',
+            name: 'Run',
+            state: 'needs_you',
+            agentId: 'claude-code',
+            sessionId: 'sStepWaiting',
+            startedAt: 1_000,
+            endedAt: null,
+            rounds: 1,
+          },
+        ],
+      }),
+      tFinishedUnread: makeTask({
+        id: 'tFinishedUnread',
+        status: 'done',
+        unread: true,
+        needsYou: false,
+      }),
+    }
+
+    // 2 (sWaitLocal) + 1 (sWaitRemote) + 1 (sStepWaiting) + 1 (tOwnNeed) = 5
+    // sReadyUnread, sArchived, sArchivedBotChat, tCoveredByStep, tFinishedUnread do NOT count.
+    expect(countBlockingHomeBadge(tasks, sessions, bots)).toBe(5)
+    expect(formatHomeBadgeCount(5)).toBe('5')
+    expect(formatHomeBadgeCount(99)).toBe('99')
+    expect(formatHomeBadgeCount(100)).toBe('99+')
+  })
+
+  it('assigns semantic tag tones and moves deferred blocking items to the end', () => {
+    expect(blockingTagToneOf('permission', 'destructive')).toBe('danger')
+    expect(blockingTagToneOf('permission', 'safe')).toBe('wait')
+    expect(blockingTagToneOf('plan', null)).toBe('wait')
+    expect(messageTagToneOf({ kind: 'hand_off' })).toBe('info')
+    expect(messageTagToneOf({ kind: 'default_chosen' })).toBe('info')
+    expect(messageTagToneOf({ kind: 'report' })).toBe('ok')
+    expect(messageTagToneOf({ kind: 'failed' })).toBe('danger')
+
+    const ordered = orderBlockingItems(
+      [
+        { key: 'a', askedAt: 100 },
+        { key: 'b', askedAt: 300 },
+        { key: 'c', askedAt: 200 },
+      ],
+      { b: 500 },
+    )
+    expect(ordered.map((x) => x.key)).toEqual(['c', 'a', 'b'])
+  })
+})
+
+describe('Running Now projection & Task Panel status', () => {
+  it('sorts Needs you first, then Running, then Paused, deduplicating task step sessions', () => {
+    const task = makeTask({
+      id: 't1',
+      title: 'Auth migration',
+      needsYou: true,
+      updatedAt: 5_000,
+      steps: [
+        {
+          id: '1',
+          name: 'Draft',
+          state: 'done',
+          agentId: 'claude-code',
+          sessionId: 'step-done',
+          startedAt: 1_000,
+          endedAt: 2_000,
+          rounds: 1,
+        },
+        {
+          id: '2',
+          name: 'Confirm plan',
+          state: 'needs_you',
+          agentId: 'claude-code',
+          sessionId: 'step-wait',
+          startedAt: 2_000,
+          endedAt: null,
+          rounds: 1,
+        },
+      ],
+    })
+    const sessions: Record<string, SessionSummary> = {
+      'step-wait': makeSession({ id: 'step-wait', permissionCount: 1, updatedAt: 5_000 }),
+      's-run': makeSession({ id: 's-run', title: 'Fix sort', status: 'running', updatedAt: 4_000 }),
+      's-wait': makeSession({
+        id: 's-wait',
+        title: 'Clean worktree',
+        permissionCount: 1,
+        updatedAt: 3_000,
+      }),
+      's-paused': makeSession({
+        id: 's-paused',
+        title: 'Integration test',
+        status: 'ready',
+        interrupted: { at: 6_000, reason: 'restart' },
+        updatedAt: 6_000,
+      }),
+    }
+    const routines: Record<string, RoutineView> = {
+      r1: {
+        id: 'r1',
+        name: 'Daily check',
+        projectPath: '/repo/kettu',
+        updatedAt: 4_500,
+        activeRun: { id: 'run-1', status: 'running', startedAt: 4_500, sessionId: null },
+      } as unknown as RoutineView,
+    }
+
+    const list = buildRunningNowTasks({
+      tasks: { t1: task },
+      sessionsById: sessions,
+      routines,
+      hostOfPath: () => null,
+      sessionTitleOf: (s) => s.title || s.id,
+      labels: {
+        waitingNeedsYou: 'Waiting on you',
+        runningStep: 'Working',
+        startingStep: 'Starting',
+        pausedStep: 'Paused',
+        waitingBgStep: 'Background',
+        untitledRoutine: 'Routine',
+      },
+    })
+
+    // step-wait is deduplicated into task t1
+    expect(list.map((t) => [t.id, t.state])).toEqual([
+      ['task:t1', 'needs-you'],
+      ['session:s-wait', 'needs-you'],
+      ['routine:r1:run-1', 'running'],
+      ['session:s-run', 'running'],
+      ['session:s-paused', 'paused'],
+    ])
+    expect(list[0]?.done).toBe(1)
+    expect(list[0]?.total).toBe(2)
+    expect(list[3]?.canPause).toBe(true)
+    expect(list[4]?.canResume).toBe(true)
+  })
+
+  it('shows Waiting on you in Task Panel ONLY when selected item is blocking', () => {
+    expect(
+      resolveTaskPanelStatus({
+        selectedBlocking: true,
+        sessionStatus: 'running',
+      }),
+    ).toBe('waiting')
+
+    expect(
+      resolveTaskPanelStatus({
+        selectedBlocking: false,
+        sessionStatus: 'running',
+      }),
+    ).toBe('running')
+
+    expect(
+      resolveTaskPanelStatus({
+        selectedBlocking: false,
+        sessionStatus: 'ready',
+      }),
+    ).toBe('done')
+
+    expect(
+      resolveTaskPanelStatus({
+        selectedBlocking: false,
+        sessionStatus: 'failed',
+      }),
+    ).toBe('paused')
+  })
+})
+
+describe('keyboard shortcut resolution', () => {
+  it('resolves J/K, arrows, 1-4, Enter, Mod+Enter, L, R, /, E, F, Esc, and Mod+Z', () => {
+    expect(resolveHomeKeyAction(baseKeyInput({ key: 'j' }))).toEqual({ type: 'move', delta: 1 })
+    expect(resolveHomeKeyAction(baseKeyInput({ key: 'ArrowDown' }))).toEqual({
+      type: 'move',
+      delta: 1,
+    })
+    expect(resolveHomeKeyAction(baseKeyInput({ key: 'k' }))).toEqual({ type: 'move', delta: -1 })
+    expect(resolveHomeKeyAction(baseKeyInput({ key: 'ArrowUp' }))).toEqual({
+      type: 'move',
+      delta: -1,
+    })
+    expect(resolveHomeKeyAction(baseKeyInput({ key: '2', hasOptions: true }))).toEqual({
+      type: 'pick-option',
+      index: 1,
+    })
+    expect(resolveHomeKeyAction(baseKeyInput({ key: '2', hasOptions: false }))).toBeNull()
+    expect(resolveHomeKeyAction(baseKeyInput({ key: 'Enter' }))).toEqual({ type: 'primary' })
+    expect(
+      resolveHomeKeyAction(
+        baseKeyInput({ key: 'Enter', typing: true, inReplyInput: true, shift: false }),
+      ),
+    ).toEqual({ type: 'primary' })
+    expect(
+      resolveHomeKeyAction(
+        baseKeyInput({ key: 'Enter', typing: true, inReplyInput: true, shift: true }),
+      ),
+    ).toBeNull()
+    expect(
+      resolveHomeKeyAction(baseKeyInput({ key: 'Enter', mod: true, meta: true, typing: true })),
+    ).toEqual({ type: 'primary' })
+    expect(resolveHomeKeyAction(baseKeyInput({ key: 'l' }))).toEqual({ type: 'later' })
+    expect(resolveHomeKeyAction(baseKeyInput({ key: 'r' }))).toEqual({ type: 'focus-reply' })
+    expect(resolveHomeKeyAction(baseKeyInput({ key: '/' }))).toEqual({ type: 'focus-reply' })
+    expect(resolveHomeKeyAction(baseKeyInput({ key: 'e' }))).toEqual({ type: 'open-session' })
+    expect(resolveHomeKeyAction(baseKeyInput({ key: 'f', canEnlarge: true }))).toEqual({
+      type: 'toggle-enlarge',
+    })
+    expect(resolveHomeKeyAction(baseKeyInput({ key: 'Escape', isBatching: true }))).toEqual({
+      type: 'clear-batch',
+    })
+    expect(resolveHomeKeyAction(baseKeyInput({ key: 'Escape', typing: true }))).toEqual({
+      type: 'blur-reply',
+    })
+    expect(resolveHomeKeyAction(baseKeyInput({ key: 'Escape' }))).toEqual({ type: 'decline' })
+    expect(
+      resolveHomeKeyAction(baseKeyInput({ key: 'z', mod: true, meta: true, hasUndoHold: true })),
+    ).toEqual({ type: 'undo' })
+    expect(
+      resolveHomeKeyAction(baseKeyInput({ key: 'Enter', isComposing: true, typing: true })),
+    ).toBeNull()
+  })
+})

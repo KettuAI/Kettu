@@ -594,7 +594,7 @@
       "keywords": "side panel sidebar close collapse last tab tabs surfaces pane"
     },
     "sidebarPages": {
-      "overview": "Overview",
+      "overview": "Home",
       "artifacts": "Artifacts",
       "routines": "Routines",
       "marketplace": "Marketplace",
@@ -626,7 +626,7 @@
         "search": "Search",
         "activity": "Activity",
         "new-session": "New session",
-        "overview": "Overview",
+        "overview": "Home",
         "all-history": "History",
         "terminal": "Terminal",
         "settings": "Settings"
