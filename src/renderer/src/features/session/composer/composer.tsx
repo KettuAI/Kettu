@@ -147,6 +147,7 @@ import {
 } from './cache-notice'
 import { QueueButton, SendButton, StopButton } from './send-button'
 import { SessionPlace } from './session-place'
+import { useTrayFold } from './tray-fold'
 import { SwitchConfirm } from './switch-confirm'
 import { SwitchStrip } from './switch-strip'
 import { WorkflowEditStrip } from './workflow-edit-strip'
@@ -203,6 +204,7 @@ export function Composer({
   const { t, i18n } = useTranslation('composer')
   const { t: tSession } = useTranslation('session')
   const { t: tBots } = useTranslation('bots')
+  const trayRef = useTrayFold()
   const sessionId = session.id
   const isBotMain = session.origin === 'bot_main'
   const botsById = useBotsStore((s) => s.byId)
@@ -2049,7 +2051,7 @@ export function Composer({
         }}
         top={top}
         foot={
-          <div className="ui-as-composer__tray kettu-tray">
+          <div ref={trayRef} className="ui-as-composer__tray kettu-tray kettu-tray--fold">
             <TrayStyles />
             <span className="kettu-tray__group">
               <SessionPlace sessionId={sessionId} projectPath={session.projectPath} />
@@ -2061,7 +2063,7 @@ export function Composer({
               </p>
             )}
             <span className="kettu-tray__group kettu-tray__group--end">
-              <SpeedButton speed={session.speed} />
+              <SpeedButton speed={session.speed} running={activeRunning} />
               <CacheButton
                 cache={timed}
                 lastRequest={session.lastRequest}
