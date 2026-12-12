@@ -8,22 +8,27 @@ import { carriedLevel, modelHasNoLevels } from '@shared/effort'
 import type { MarketServer, MarketSkill } from '@shared/marketplace'
 import { limitsForModel, modelOptionForValue } from '@shared/plan-limits'
 import type { CustomModelTier, StepPick } from '@shared/workflow'
+import { applyFastOption, explicitFastFromValues } from '@shared/workflow-fast'
 import { isConfigValue, type AgentId, type ConfigOption } from '@shared/thread'
 import { modelNoteOf, type AgentDefinition } from '../catalog'
 import type { WorkflowAgent, WorkflowModel } from './picks'
 
-/** Standard model and reasoning-effort option ids used when AgentOptions are not cached yet. */
-export function fallbackOptionIds(agentId: AgentId): { model: string; level: string | null } {
+/** Standard model, reasoning-effort and fast-mode option ids used when AgentOptions are not cached yet. */
+export function fallbackOptionIds(agentId: AgentId): {
+  model: string
+  level: string | null
+  fast: string | null
+} {
   switch (harnessOf(agentId)) {
     case 'claude-code':
-      return { model: 'model', level: 'effort' }
+      return { model: 'model', level: 'effort', fast: 'fast' }
     case 'codex':
-      return { model: 'model', level: 'reasoning_effort' }
+      return { model: 'model', level: 'reasoning_effort', fast: 'fast-mode' }
     case 'pi':
     case 'antigravity':
-      return { model: 'model', level: 'thought_level' }
+      return { model: 'model', level: 'thought_level', fast: null }
     default:
-      return { model: 'model', level: null }
+      return { model: 'model', level: null, fast: null }
   }
 }
 
@@ -184,15 +189,15 @@ function configuredFallbackOptions(options: AgentOptions | null): Record<string,
 }
 
 /**
- * The option values that start the agent with the pick's model and effort.
+ * The option values that start the agent with the pick's model, effort and optional fast mode.
  * When `pick.model` is null, falls back to the agent's valid remembered model/effort if any,
  * leaving them unset otherwise so the agent's own default applies.
  */
 export function optionsOfPick(
   options: AgentOptions | null,
   pick: StepPick,
-): Record<string, string> {
-  const out: Record<string, string> = {}
+): Record<string, string | boolean> {
+  const out: Record<string, string | boolean> = {}
   const model = modelOption(options)
   const fallback = fallbackOptionIds(pick.agentId)
   if (pick.model !== null) {
@@ -201,8 +206,8 @@ export function optionsOfPick(
     Object.assign(out, configuredFallbackOptions(options))
   }
   if (pick.effort !== null) {
-    const targetModel =
-      pick.model ?? (model && typeof out[model.id] === 'string' ? out[model.id]! : null)
+    const outModel = model ? out[model.id] : undefined
+    const targetModel = pick.model ?? (typeof outModel === 'string' ? outModel : null)
     const ownLevel = ownLevelOption(options, targetModel)
     if (ownLevel && ownLevel.choices && ownLevel.choices.length > 0) {
       const carried = carriedLevel(ownLevel, pick.effort)
@@ -212,10 +217,11 @@ export function optionsOfPick(
       if (levelId !== null) out[levelId] = pick.effort
     }
   }
+  applyFastOption(out, options?.config, pick.fast, fallback.fast)
   return out
 }
 
-/** The pick New session's tray stands for: its model and effort values, or the agent's own. */
+/** The pick New session's tray stands for: its model, effort and optional fast mode values, or the agent's own. */
 export function pickOfOptions(
   options: AgentOptions | null,
   agentId: AgentId,
@@ -230,6 +236,7 @@ export function pickOfOptions(
   const ownLevel = ownLevelOption(options, modelValue)
   const levelId = levelOptionId(options, agentId, modelValue)
   const effort = levelId ? values[levelId] : undefined
+  const fast = explicitFastFromValues(values, options?.config, fallback.fast)
   return {
     agentId,
     model: modelValue,
@@ -239,6 +246,7 @@ export function pickOfOptions(
         : typeof ownLevel?.value === 'string'
           ? ownLevel.value
           : null,
+    ...(fast !== undefined ? { fast } : {}),
   }
 }
 

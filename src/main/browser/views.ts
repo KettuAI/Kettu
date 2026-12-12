@@ -1688,6 +1688,35 @@ export class BrowserViews {
     if (history?.canGoForward()) history.goForward()
   }
 
+  /**
+   * Routes window-level back/forward navigation (`swipe` / `app-command`) to the focused built-in
+   * browser tab inside `window`. Returns `true` when a built-in browser view owns focus (even if
+   * the page cannot navigate further or is currently agent-held), `false` otherwise.
+   */
+  navigateFocusedHistory(
+    window: BrowserWindow,
+    focused: WebContents | null,
+    direction: 'back' | 'forward',
+  ): boolean {
+    if (!focused) return false
+    for (const tab of this.tabs.values()) {
+      const matchesPage = tab.view?.webContents === focused
+      const matchesDockedDevTools =
+        tab.devtoolsMode === 'docked' && tab.devtoolsView?.webContents === focused
+      if (!matchesPage && !matchesDockedDevTools) continue
+      if (tab.hostWindow !== null && tab.hostWindow !== window) continue
+      if (this.holdsInput(tab) || !this.paneControl(tab.sessionId)) return true
+      const history = tab.view?.webContents.navigationHistory
+      if (direction === 'back') {
+        if (history?.canGoBack()) history.goBack()
+      } else {
+        if (history?.canGoForward()) history.goForward()
+      }
+      return true
+    }
+    return false
+  }
+
   reload(sessionId: string): void {
     const tab = this.selected(sessionId)
     if (tab) this.reloadTab(tab)

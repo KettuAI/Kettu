@@ -25,6 +25,7 @@ import {
   trafficLightPosition,
   type TitleBarOverlayOptions,
 } from './window-controls'
+import { attachWindowHistoryNavigation, type HistoryDirection } from './window-navigation'
 import {
   attachAppVisibilityListeners,
   WindowVisibilityTracker,
@@ -480,6 +481,11 @@ export function createMainWindow(start: StartMode = 'window'): BrowserWindow {
   window.on('focus', () => syncFocus(true))
   window.on('blur', () => syncFocus(false))
   window.webContents.on('did-finish-load', () => syncFocus(window.isFocused()))
+  attachWindowHistoryNavigation(window, (direction) => {
+    if (window.isDestroyed() || panels.has(window)) return
+    if (windowHistoryHandler?.(window, direction)) return
+    tell(window, { kind: direction === 'back' ? 'go-back' : 'go-forward' })
+  })
   window.on('closed', () => {
     clearPendingThemeSync(window)
     windowColorModes.delete(window)
@@ -625,10 +631,23 @@ export function watchWindowVisibility({
 }
 
 let beforeShowWindowListener: ((window: BrowserWindow) => void) | null = null
+let windowHistoryHandler: ((window: BrowserWindow, direction: HistoryDirection) => boolean) | null =
+  null
 
 /** 注册主窗口恢复显示前的回调，用于在展示前提前冲刷隐藏态积压的流式补丁。 */
 export function setBeforeShowWindow(listener: ((window: BrowserWindow) => void) | null): void {
   beforeShowWindowListener = listener
+}
+
+/**
+ * Registers a handler invoked before forwarding window-level back/forward navigation (`swipe` /
+ * `app-command`) to the renderer. Returning `true` marks the event handled (e.g. focused built-in
+ * browser `WebContentsView`).
+ */
+export function setWindowHistoryHandler(
+  handler: ((window: BrowserWindow, direction: HistoryDirection) => boolean) | null,
+): void {
+  windowHistoryHandler = handler
 }
 
 /** Brings the main window forward, creating it if every window was closed. */

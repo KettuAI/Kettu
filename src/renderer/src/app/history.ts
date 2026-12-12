@@ -14,6 +14,11 @@ import {
   type HistoryView,
   type Step,
 } from '@renderer/stores/view'
+import {
+  createHistoryNavDispatcher,
+  type HistoryNavDirection,
+  type HistoryNavSource,
+} from '@shared/history-nav'
 
 /** The keys of Back, Forward and the whole history, as tooltips and menus show them. */
 export const HISTORY_SHORTCUTS = isMac
@@ -76,6 +81,13 @@ export function back(): void {
 
 export function forward(): void {
   goForward(canShow)
+}
+
+const historyNav = createHistoryNavDispatcher({ back, forward })
+
+/** Navigates history while deduplicating paired mouseup and native swipe/app-command events. */
+export function navigateHistory(direction: HistoryNavDirection, source: HistoryNavSource): boolean {
+  return historyNav.trigger(direction, source)
 }
 
 /** A page's own Back to `view`: a step back when that is where the step before leads, else `open`. */

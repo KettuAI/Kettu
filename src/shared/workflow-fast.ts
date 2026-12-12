@@ -1,0 +1,110 @@
+import { booleanConfigValue, type ConfigOption } from './thread'
+
+const STANDARD_SPEED_VALUES = new Set(['default', 'standard', 'off', 'normal'])
+const FAST_SPEED_VALUES = new Set(['fast', 'priority'])
+
+/** Whether `option` is a boolean fast-mode toggle (e.g. Codex `fast-mode` or Claude `fast`). */
+export function isFastBooleanOption(option: ConfigOption): boolean {
+  return (
+    option.type === 'boolean' &&
+    (option.id === 'fast-mode' || option.id === 'fast' || /fast/i.test(option.id))
+  )
+}
+
+/** Whether `option` is a multi-tier speed selector (`service-tier`). */
+export function isSpeedSelectOption(option: ConfigOption): boolean {
+  return (
+    option.category === 'model_config' && option.type === 'select' && option.id === 'service-tier'
+  )
+}
+
+export function fastBooleanOption(
+  config: readonly ConfigOption[] | undefined,
+): ConfigOption | undefined {
+  return config?.find(isFastBooleanOption)
+}
+
+export function speedSelectOption(
+  config: readonly ConfigOption[] | undefined,
+): ConfigOption | undefined {
+  return config?.find(isSpeedSelectOption)
+}
+
+/** Finds the choice value on a `service-tier` select matching `fast` (true = Fast/Priority, false = Standard). */
+export function speedChoiceForFast(option: ConfigOption | undefined, fast: boolean): string | null {
+  if (!option?.choices?.length) return null
+  const targets = fast ? FAST_SPEED_VALUES : STANDARD_SPEED_VALUES
+  const match = option.choices.find(
+    (choice) =>
+      targets.has(choice.value.trim().toLowerCase()) ||
+      targets.has(choice.name.trim().toLowerCase()),
+  )
+  return match?.value ?? null
+}
+
+/** Parses a `service-tier` value into a boolean fast flag, or `undefined` for non-binary tiers (e.g. ultrafast). */
+export function fastFromSpeedValue(value: string): boolean | undefined {
+  const normalized = value.trim().toLowerCase()
+  if (STANDARD_SPEED_VALUES.has(normalized)) return false
+  if (FAST_SPEED_VALUES.has(normalized)) return true
+  return undefined
+}
+
+/** Extracts the effective boolean fast-mode state from resolved config options, or `undefined` when absent/non-binary. */
+export function fastValueFromConfig(config: readonly ConfigOption[]): boolean | undefined {
+  const boolOption = fastBooleanOption(config)
+  if (boolOption) return booleanConfigValue(boolOption)
+  const speedOption = speedSelectOption(config)
+  if (speedOption && typeof speedOption.value === 'string') {
+    return fastFromSpeedValue(speedOption.value)
+  }
+  return undefined
+}
+
+/** Reads an explicit fast-mode override from an option-value map (boolean `fast-mode`/`fast` or `service-tier`). */
+export function explicitFastFromValues(
+  values: Readonly<Record<string, string | boolean>>,
+  config?: readonly ConfigOption[],
+  fallbackFastId?: string | null,
+): boolean | undefined {
+  const fastOpt = fastBooleanOption(config)
+  if (fastOpt && typeof values[fastOpt.id] === 'boolean') return values[fastOpt.id] as boolean
+  const speedOpt = speedSelectOption(config)
+  if (speedOpt && typeof values[speedOpt.id] === 'string') {
+    const parsed = fastFromSpeedValue(values[speedOpt.id] as string)
+    if (parsed !== undefined) return parsed
+  }
+  if (fallbackFastId && typeof values[fallbackFastId] === 'boolean') {
+    return values[fallbackFastId] as boolean
+  }
+  if (typeof values['fast-mode'] === 'boolean') return values['fast-mode']
+  if (typeof values.fast === 'boolean') return values.fast
+  if (typeof values['service-tier'] === 'string') {
+    return fastFromSpeedValue(values['service-tier'])
+  }
+  return undefined
+}
+
+/** Writes `fast` into `target` under the agent's fast-mode or service-tier option id (or optional fallback id). */
+export function applyFastOption(
+  target: Record<string, string | boolean>,
+  config: readonly ConfigOption[] | undefined,
+  fast: boolean | null | undefined,
+  fallbackFastId?: string | null,
+): void {
+  if (typeof fast !== 'boolean') return
+  const fastOpt = fastBooleanOption(config)
+  if (fastOpt) {
+    target[fastOpt.id] = fast
+    return
+  }
+  const speedOpt = speedSelectOption(config)
+  const choice = speedChoiceForFast(speedOpt, fast)
+  if (speedOpt && choice !== null) {
+    target[speedOpt.id] = choice
+    return
+  }
+  if (fallbackFastId) {
+    target[fallbackFastId] = fast
+  }
+}

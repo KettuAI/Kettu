@@ -254,6 +254,7 @@ import {
   isHiddenOnClose,
   isOverlayWindow,
   setBeforeShowWindow,
+  setWindowHistoryHandler,
   showMainWindow,
   watchTheme,
   watchWindowVisibility,
@@ -2719,6 +2720,9 @@ async function start(): Promise<void> {
     agentHost.setWindowPace(window.id, 0)
     remoteHost.setWindowPace(window.id, 0)
   })
+  setWindowHistoryHandler((window, direction) =>
+    browserViews.navigateFocusedHistory(window, webContents.getFocusedWebContents(), direction),
+  )
   // 统一挂载应用级隐藏/恢复监听，同时同步渲染进程 window-hidden/window-shown 与推流节拍。
   stopWindowVisibilityWatch = watchWindowVisibility({
     app,
