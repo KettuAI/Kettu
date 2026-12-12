@@ -14848,7 +14848,9 @@ export class SessionManager {
   private autoArchiveSettings(): AutoArchiveSettings {
     const settings = this.deps.settings()
     return {
-      finishedSessions: settings.autoArchiveFinishedSessions === true,
+      finishedSessions:
+        settings.autoArchiveFinishedSessions ??
+        DEFAULT_SETTINGS.general.autoArchiveFinishedSessions,
       finishedBotWork: settings.autoArchiveFinishedBotWork === true,
     }
   }

@@ -327,9 +327,9 @@
       "keywords": "archive auto archive bot work finished sidebar keep manual"
     },
     "autoArchiveFinishedSessions": {
-      "name": "Allow agents to auto-archive finished sessions",
-      "description": "Off by default. Keep finished sessions in the sidebar until you archive them yourself. Sessions currently open in view are never auto-archived even when turned on.",
-      "keywords": "archive auto archive finished session sidebar keep manual agent"
+      "name": "Allow agents to archive sessions",
+      "description": "On by default. Grants agents permission to archive finished sessions when needed—finished sessions are not automatically archived after every task. Turn off to block agents from archiving regular sessions; sessions currently open in view are never archived even when turned on.",
+      "keywords": "archive agent session permission sidebar keep manual auto archive finished"
     }
   },
   "appearance": {

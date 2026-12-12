@@ -381,7 +381,7 @@ describe('unified cross-host session dispatch (end-to-end two hosts)', () => {
     })
     expect(stoppedB.isError).toBeUndefined()
 
-    // 默认关闭自动归档顶层用户会话时，跨机 archive_session 必须拒绝归档 Host B 上已有的顶层用户会话 (#4923)。
+    // existingB 仍在 Host B 打开视野内，即使默认允许智能体归档会话，跨机 archive_session 也必须拒绝归档 (#4923)。
     const blockedExistingB = await callSessionMcpTool(
       hostA,
       originA.id,

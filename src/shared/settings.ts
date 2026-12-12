@@ -212,7 +212,7 @@ export interface SettingsFile {
     continueAfterLimit: boolean // a session carries on when the window that stopped it resets
     /** 遇限额时自动切换至同 Harness 同模型就绪备用账号（默认关闭）。 */
     autoSwitchAccountOnLimit: boolean
-    /** 允许智能体在完成后自动归档普通顶层会话（默认关闭；正处于打开视野内的会话永不自动归档）。 */
+    /** 允许智能体按需归档普通顶层会话（默认开启，授予归档权限而非做完直接归档；正处于打开视野内的会话永不归档）。 */
     autoArchiveFinishedSessions: boolean
     /** 允许自动归档已完成的 Bot 工作会话（默认关闭；关闭后保留在侧栏并由用户手动归档）。 */
     autoArchiveFinishedBotWork: boolean
@@ -876,7 +876,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     promptSuggestions: true,
     continueAfterLimit: true,
     autoSwitchAccountOnLimit: false,
-    autoArchiveFinishedSessions: false,
+    autoArchiveFinishedSessions: true,
     autoArchiveFinishedBotWork: false,
     agentPasswords: false,
     documentProjectFiles: false,
@@ -1166,7 +1166,7 @@ export interface HostSettings {
   continueAfterLimit: boolean // carry a session on when the window that stopped it resets
   /** 遇限额时自动切换至同 Harness 同模型就绪备用账号；缺省或 false 表示不自动切换。 */
   autoSwitchAccountOnLimit?: boolean
-  /** 允许智能体在完成后自动归档普通顶层会话；缺省或 false 表示关闭。 */
+  /** 允许智能体按需归档普通顶层会话；缺省或 true 表示授予归档权限，false 表示禁止。 */
   autoArchiveFinishedSessions?: boolean
   /** 允许自动归档已完成的 Bot 工作会话；缺省或 false 表示关闭。 */
   autoArchiveFinishedBotWork?: boolean
