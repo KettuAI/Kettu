@@ -32,6 +32,7 @@ export type SessionMenuItem =
   | 'openInEditor'
   | 'showInFolder'
   | 'openTerminal'
+  | 'projectScripts'
   | 'closeTerminals'
   | 'copyResume'
   | 'copySessionId'
@@ -127,6 +128,8 @@ export interface SessionMenuContext {
   leave?: boolean
   /** True when a Bot work session's linked BotRequest is still active (running/waiting_user). */
   botWorkActive?: boolean
+  /** The More menu lists the project's scripts. */
+  scripts?: boolean
 }
 
 /**
@@ -157,6 +160,7 @@ export function sessionMenuGroups(
     subagents = false,
     leave = false,
     botWorkActive = false,
+    scripts = false,
   }: SessionMenuContext,
 ): SessionMenuItem[][] {
   const running = isRunning(summary)
@@ -257,7 +261,13 @@ export function sessionMenuGroups(
       ? [
           recovery,
           ['rename', 'regenerateTitle', ...pinItems, ...forks],
-          ['openInEditor', 'showInFolder', 'openTerminal', 'closeTerminals'],
+          [
+            'openInEditor',
+            'showInFolder',
+            'openTerminal',
+            ...(scripts ? (['projectScripts'] as const) : []),
+            'closeTerminals',
+          ],
           ['copyResume', 'copySessionId', 'exportConversation'],
           ending,
         ]

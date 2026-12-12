@@ -11,8 +11,7 @@ import {
 export type HeaderTier = 'wide' | 'mid' | 'narrow' | 'xs'
 
 /** Stable slot identifiers for the optional context chips in `SessionHeader`. */
-export type HeaderChipId =
-  'swarm' | 'family' | 'branch' | 'workspace' | 'worktree' | 'pr' | 'plan' | 'viewers'
+export type HeaderChipId = 'swarm' | 'family' | 'branch' | 'workspace' | 'pr' | 'plan' | 'viewers'
 
 /** Layout metadata for a single active context chip in the session top bar. */
 export interface HeaderChipDescriptor {
@@ -23,6 +22,8 @@ export interface HeaderChipDescriptor {
   fullWidth: number
   /** Approximate pixel width in `mid` / `narrow` (icon + count) mode. */
   compactWidth: number
+  /** Optional width in `mid` when the chip keeps a shortened label there (the plan's step). */
+  midWidth?: number
   /** Optional icon-only width used in `narrow` or `xs` (e.g. worktree mark or plan ring). */
   iconWidth?: number
   /** Whether icon-only mode starts at `narrow` instead of `xs`. */
@@ -53,7 +54,6 @@ export const HEADER_CHIP_PRIORITY = {
   familyActive: 20,
   planActive: 25,
   workspace: 30,
-  worktree: 30,
   pr: 35,
   swarmQuiet: 36,
   planEnded: 38,
@@ -136,6 +136,7 @@ export function computeTopBarContentWidth(metrics: TopBarOuterMetrics): number {
 }
 
 function chipCompactWidth(chip: HeaderChipDescriptor, tier: Exclude<HeaderTier, 'wide'>): number {
+  if (tier === 'mid' && chip.midWidth !== undefined) return chip.midWidth
   if (chip.iconWidth !== undefined) {
     if (tier === 'xs') return chip.iconWidth
     if (tier === 'narrow' && chip.iconAtNarrow) return chip.iconWidth

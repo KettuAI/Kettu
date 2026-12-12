@@ -1,6 +1,11 @@
 import { useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import type { IconSvgElement } from '@hugeicons/react'
-import { Cancel01Icon, MoreHorizontalIcon, SidebarRightIcon } from '@hugeicons/core-free-icons'
+import {
+  ArrowDown01Icon,
+  Cancel01Icon,
+  MoreHorizontalIcon,
+  SidebarRightIcon,
+} from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { SessionSummary } from '@shared/agent-host'
 import type { SessionView } from '@shared/thread'
@@ -9,6 +14,9 @@ import {
   DropdownMenuContent,
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
+import { GlideHighlight } from '@renderer/components/glide-highlight'
+import { useGlideRows } from '@renderer/components/glide-rows'
+import type { SessionWorkspaceModel } from '@renderer/features/session/session-header-hooks'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { summaryParts } from '@renderer/features/board/board-model'
 import { useBoardActivity, useBoardNews } from '@renderer/features/board/use-board-activity'
@@ -125,8 +133,10 @@ export function HeaderTools({
   })
   const buttons = tools.slice(0, slots)
   const hidden = tools.filter((tool) => !buttons.includes(tool))
+  useGlideRows(ref, '.kp-tool')
   return (
-    <NoDrag ref={ref} className="kp-bar-tools">
+    <NoDrag ref={ref} className="kp-bar-tools ks-glide-zone">
+      <GlideHighlight className="rounded-lg bg-hover" />
       {summary && onRename && onNewSubSession && (
         <SessionMoreMenu
           summary={summary}
@@ -415,12 +425,17 @@ export function SessionMoreMenu({
   onRename,
   onNewSubSession,
   menu,
+  trigger = 'tool',
+  scripts,
 }: {
   summary: SessionSummary
   session: SessionView | undefined
   onRename: () => void
   onNewSubSession: () => void
   menu?: { finalFocus: () => boolean; onOpenChangeComplete: (open: boolean) => void }
+  /** A pane button, or the chevron right after the session's title. */
+  trigger?: 'tool' | 'title'
+  scripts?: { model: SessionWorkspaceModel; onManage: () => void }
 }) {
   const { t } = useTranslation('sidebar')
   const [deleting, setDeleting] = useState(false)
@@ -431,11 +446,21 @@ export function SessionMoreMenu({
           <TooltipTrigger
             render={
               <DropdownMenuTrigger
-                render={<button type="button" aria-label={t('row.more')} className="kp-tool" />}
+                render={
+                  <button
+                    type="button"
+                    aria-label={t('row.more')}
+                    className={trigger === 'title' ? 'ks-title-more' : 'kp-tool'}
+                  />
+                }
               />
             }
           >
-            <PaneIcon icon={MoreHorizontalIcon} size={16} />
+            {trigger === 'title' ? (
+              <PaneIcon icon={ArrowDown01Icon} size={12} />
+            ) : (
+              <PaneIcon icon={MoreHorizontalIcon} size={16} />
+            )}
           </TooltipTrigger>
           <TooltipContent>{t('row.more')}</TooltipContent>
         </Tooltip>
@@ -452,6 +477,7 @@ export function SessionMoreMenu({
             onRename={onRename}
             onNewSubSession={onNewSubSession}
             onDelete={() => setDeleting(true)}
+            scripts={scripts}
           />
         </DropdownMenuContent>
       </DropdownMenu>
