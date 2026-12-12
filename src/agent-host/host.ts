@@ -4567,11 +4567,17 @@ export class AgentHost {
     if (entry) this.sessions.taskPublishAsked(sessionId, entry.id)
   }
 
-  /** Who shows a session in front now: any window or device, and which devices. */
+  /** Who shows a session in front now: any window or device, whether a local window, and which devices. */
   private front(sessionId: string): AttentionFront {
     const ports = this.sessions.showing(sessionId)
-    const devices = ports.flatMap((portId) => this.hub.deviceOf(portId)?.id ?? [])
-    return { any: ports.length > 0, devices: [...new Set(devices)] }
+    let local = false
+    const devices: string[] = []
+    for (const portId of ports) {
+      const device = this.hub.deviceOf(portId)
+      if (device) devices.push(device.id)
+      else local = true
+    }
+    return { any: ports.length > 0, local, devices: [...new Set(devices)] }
   }
 
   private sendToRetainers(projectPath: string, event: HostEvent): void {

@@ -8337,14 +8337,14 @@ describe('SessionManager mid-turn full-access upgrade (#3095)', () => {
       server.notify('turn/started', { threadId: childAThread, turn: codexTurn('turn-a') })
       server.notify('turn/started', { threadId: childBThread, turn: codexTurn('turn-b') })
 
-      // 3. 子会话 A 在只读回合里同时发出一条待审命令和一条用户提问。
+      // 3. 子会话 A 在只读回合里同时发出一条待审普通命令和一条用户提问。
       const pendingCmd = server.request('item/commandExecution/requestApproval', {
         threadId: childAThread,
         turnId: 'turn-a',
         itemId: 'exec-pending-1',
-        command: "/bin/zsh -lc 'echo hello > out.txt'",
+        command: "/bin/zsh -lc 'touch out.txt'",
         cwd: '/repo',
-        commandActions: [{ type: 'unknown', command: 'echo hello > out.txt' }],
+        commandActions: [{ type: 'unknown', command: 'touch out.txt' }],
       })
       const pendingQuestion = server.request('item/tool/requestUserInput', {
         threadId: childAThread,
@@ -8416,6 +8416,13 @@ describe('SessionManager mid-turn full-access upgrade (#3095)', () => {
       const nativeSub = sessions
         .list()
         .find((s) => s.origin === 'subagent' && s.parentId === parent.id)!
+      server.notify('turn/started', {
+        threadId: 'native-sub-1',
+        turn: codexTurn('turn-native'),
+      })
+      await vi.waitFor(async () => {
+        expect((await sessions.open(nativeSub.id)).session.status).toBe('running')
+      })
       const nativeSubAsk = server.request('item/commandExecution/requestApproval', {
         threadId: 'native-sub-1',
         turnId: 'turn-native',
@@ -8495,7 +8502,8 @@ describe('SessionManager mid-turn full-access upgrade (#3095)', () => {
     const makeToolRequest = (
       toolEntryId: string,
       opts: {
-        toolKind?: 'execute' | 'edit' | 'other'
+        toolKind?: 'execute' | 'edit' | 'delete' | 'other'
+        rawInput?: string
         risk?: 'safe' | 'risky' | 'destructive'
       } = {},
     ) => ({
@@ -8515,6 +8523,7 @@ describe('SessionManager mid-turn full-access upgrade (#3095)', () => {
               kind: 'tool' as const,
               title: toolEntryId,
               toolKind: opts.toolKind ?? ('other' as const),
+              ...(opts.rawInput !== undefined ? { rawInput: opts.rawInput } : {}),
               status: 'in_progress' as const,
               locations: [],
               content: [],
@@ -8565,7 +8574,7 @@ describe('SessionManager mid-turn full-access upgrade (#3095)', () => {
           signedIn: () => {},
           authRequired: () => {},
           offersFullAccess: () => true,
-          status: () => ({ capabilities: null, limits: [] }),
+          status: () => ({ capabilities: { prompt: {} }, limits: [] }),
           runtime: () => ({
             agentId: 'claude-code',
             init: { capabilities: { resumeSession: true, closeSession: true } },
@@ -8585,12 +8594,14 @@ describe('SessionManager mid-turn full-access upgrade (#3095)', () => {
     )
     await sessions.load()
 
-    // 1. 创建主会话并在连接上挂载一个原生子代理（origin: 'subagent'）。
+    // 1. 创建主会话、启动活跃回合并在连接上挂载一个原生子代理（origin: 'subagent'）。
     const parent = await sessions.create({
       agentId: 'claude-code',
       projectPath: repo,
       options: { mode: 'default' },
     })
+    await sessions.prompt(parent.id, [{ type: 'text', text: 'run tools' }])
+    await vi.waitFor(() => expect(connection.prompt).toHaveBeenCalledTimes(1))
     const parentTarget = targets.get('claude-root-4277')!
     expect(parentTarget).toBeDefined()
     parentTarget.apply({
@@ -8610,7 +8621,7 @@ describe('SessionManager mid-turn full-access upgrade (#3095)', () => {
     expect(sub).toBeDefined()
     expect(subTarget).toBeDefined()
 
-    // 2. 主会话同时挂起普通安全卡、risky 非高危卡、destructive 高危卡；
+    // 2. 主会话同时挂起普通安全卡、risky 非高危卡（安全命令）、destructive 高危卡；
     //    原生子代理同时挂起普通安全卡、destructive 高危卡。
     let rootDestructiveSettled = false
     let subDestructiveSettled = false
@@ -8619,7 +8630,11 @@ describe('SessionManager mid-turn full-access upgrade (#3095)', () => {
       new AbortController().signal,
     )
     const rootRisky = parentTarget.requestPermission(
-      makeToolRequest('root-risky', { toolKind: 'execute', risk: 'risky' }),
+      makeToolRequest('root-risky', {
+        toolKind: 'execute',
+        rawInput: 'echo hello',
+        risk: 'risky',
+      }),
       new AbortController().signal,
     )
     const rootDestructive = parentTarget
@@ -8693,7 +8708,7 @@ describe('SessionManager mid-turn full-access upgrade (#3095)', () => {
     })
     expect(await rootDestructive).toEqual({ optionId: 'reject' })
     expect(await subDestructive).toEqual({ optionId: 'allow-once' })
-    expect((await sessions.snapshot(parent.id))?.session.status).toBe('ready')
+    expect((await sessions.snapshot(parent.id))?.session.status).toBe('running')
     expect((await sessions.snapshot(sub.id))?.session.status).toBe('running')
   })
 
@@ -8718,7 +8733,8 @@ describe('SessionManager mid-turn full-access upgrade (#3095)', () => {
     const makeToolRequest = (
       toolEntryId: string,
       opts: {
-        toolKind?: 'execute' | 'edit' | 'other'
+        toolKind?: 'execute' | 'edit' | 'delete' | 'other'
+        rawInput?: string
         risk?: 'safe' | 'risky' | 'destructive'
       } = {},
     ) => ({
@@ -8738,6 +8754,7 @@ describe('SessionManager mid-turn full-access upgrade (#3095)', () => {
               kind: 'tool' as const,
               title: toolEntryId,
               toolKind: opts.toolKind ?? ('other' as const),
+              ...(opts.rawInput !== undefined ? { rawInput: opts.rawInput } : {}),
               status: 'in_progress' as const,
               locations: [],
               content: [],
@@ -8788,7 +8805,7 @@ describe('SessionManager mid-turn full-access upgrade (#3095)', () => {
           signedIn: () => {},
           authRequired: () => {},
           offersFullAccess: () => true,
-          status: () => ({ capabilities: null, limits: [] }),
+          status: () => ({ capabilities: { prompt: {} }, limits: [] }),
           runtime: () => ({
             agentId: 'claude-code',
             init: { capabilities: { resumeSession: true, closeSession: true } },
@@ -8813,6 +8830,8 @@ describe('SessionManager mid-turn full-access upgrade (#3095)', () => {
       projectPath: repo,
       options: { mode: 'default' },
     })
+    await sessions.prompt(session.id, [{ type: 'text', text: 'run tools' }])
+    await vi.waitFor(() => expect(connection.prompt).toHaveBeenCalledTimes(1))
     const target = targets.get('claude-session-allow-4277')!
 
     // 同时挂起两张普通工具卡与一张 destructive 高危卡。
@@ -8869,6 +8888,379 @@ describe('SessionManager mid-turn full-access upgrade (#3095)', () => {
       optionId: 'reject',
     })
     expect(await destructiveQueued).toEqual({ optionId: 'reject' })
+  })
+
+  it.each([
+    { agentId: 'claude-code' as const, fullMode: 'bypassPermissions' },
+    { agentId: 'codex' as const, fullMode: 'full-access' },
+    { agentId: 'opencode' as const, fullMode: 'full-access' },
+  ])(
+    'skips heuristic-risky pending approvals when $agentId switches to Full access without request.risk (#5196)',
+    async ({ agentId, fullMode }) => {
+      const repo = path.join(dir, `repo-5196-${agentId}`)
+      await mkdir(repo, { recursive: true })
+      const configs = new Map<string, ConfigOption[]>()
+      const targets = new Map<string, SessionTarget>()
+      const makeMode = (value: string): ConfigOption => ({
+        id: 'mode',
+        name: 'Mode',
+        category: 'mode',
+        type: 'select',
+        value,
+        choices: [
+          { value: 'default', name: 'Default' },
+          { value: fullMode, name: 'Full access' },
+        ],
+      })
+      const makeToolRequest = (
+        toolEntryId: string,
+        opts: { toolKind: 'execute' | 'edit' | 'delete'; rawInput?: string },
+      ) => ({
+        toolEntryId,
+        toolCallId: toolEntryId,
+        options: [
+          { id: 'allow-once', name: 'Allow once', kind: 'allow_once' as const },
+          { id: 'reject', name: 'Deny', kind: 'reject_once' as const },
+        ],
+        output: {
+          patches: [
+            {
+              op: 'entry.add' as const,
+              entry: {
+                id: toolEntryId,
+                kind: 'tool' as const,
+                title: toolEntryId,
+                toolKind: opts.toolKind,
+                ...(opts.rawInput !== undefined ? { rawInput: opts.rawInput } : {}),
+                status: 'in_progress' as const,
+                locations: [],
+                content: [],
+                permission: null,
+                permissionResult: null,
+              },
+            },
+          ],
+          effects: [],
+        },
+      })
+
+      const acpId = `${agentId}-root-5196`
+      const connection = {
+        newSession: vi.fn(async () => {
+          const config = [makeMode('default')]
+          configs.set(acpId, config)
+          return { sessionId: acpId, config }
+        }),
+        setConfigOption: vi.fn(async (sessionId: string, optionId: string, value: string) => {
+          const next = (configs.get(sessionId) ?? []).map((o) =>
+            o.id === optionId ? { ...o, value } : o,
+          )
+          configs.set(sessionId, next)
+          return next
+        }),
+        prompt: vi.fn(() => new Promise(() => {})),
+        cancel: async () => {},
+        closeSession: async () => {},
+        deleteSession: async () => {},
+        reopen: () => {},
+        register: (sessionId: string, target: SessionTarget) => {
+          targets.set(sessionId, target)
+        },
+        unregister: (sessionId: string) => {
+          targets.delete(sessionId)
+        },
+        isClosed: false,
+      }
+      const { sessions } = manager(
+        {},
+        {
+          agents: {
+            has: (id: string) => id === agentId,
+            isDisabled: () => false,
+            assertEnabled: () => {},
+            name: () => agentId,
+            signedIn: () => {},
+            authRequired: () => {},
+            offersFullAccess: () => true,
+            status: () => ({ capabilities: { prompt: {} }, limits: [] }),
+            runtime: () => ({
+              agentId,
+              init: { capabilities: { resumeSession: true, closeSession: true } },
+              connection,
+            }),
+            ensureReady: async () => ({
+              agentId,
+              init: { capabilities: { resumeSession: true, closeSession: true } },
+              connection,
+            }),
+          },
+          threads: {
+            write: async () => undefined,
+            putOrigin: async () => undefined,
+          },
+        },
+      )
+      await sessions.load()
+
+      const session = await sessions.create({
+        agentId,
+        projectPath: repo,
+        options: { mode: 'default' },
+      })
+      await sessions.prompt(session.id, [{ type: 'text', text: 'clean workspace' }])
+      await vi.waitFor(() => expect(connection.prompt).toHaveBeenCalledTimes(1))
+      const target = targets.get(acpId)!
+
+      // Mount a running native subagent to verify heuristic-risky commands are skipped there too.
+      target.apply({
+        patches: [],
+        effects: [
+          {
+            kind: 'subagent',
+            sessionId: `${agentId}-sub-5196`,
+            title: 'Subagent',
+            description: 'subagent',
+            state: { kind: 'running' },
+          },
+        ],
+      })
+      const sub = sessions.list().find((s) => s.origin === 'subagent' && s.parentId === session.id)!
+      const subTarget = targets.get(`${agentId}-sub-5196`)!
+
+      let rmSettled = false
+      let deleteSettled = false
+      let opaqueExecSettled = false
+      let subRmSettled = false
+
+      const safeExec = target.requestPermission(
+        makeToolRequest('safe-exec', { toolKind: 'execute', rawInput: 'echo ok' }),
+        new AbortController().signal,
+      )
+      const safeEdit = target.requestPermission(
+        makeToolRequest('safe-edit', { toolKind: 'edit' }),
+        new AbortController().signal,
+      )
+      const rmCmd = target
+        .requestPermission(
+          makeToolRequest('rm-cmd', { toolKind: 'execute', rawInput: 'rm -rf ./tmp-test' }),
+          new AbortController().signal,
+        )
+        .then((answer) => {
+          rmSettled = true
+          return answer
+        })
+      const deleteTool = target
+        .requestPermission(
+          makeToolRequest('delete-tool', { toolKind: 'delete' }),
+          new AbortController().signal,
+        )
+        .then((answer) => {
+          deleteSettled = true
+          return answer
+        })
+      const opaqueExec = target
+        .requestPermission(
+          makeToolRequest('opaque-exec', { toolKind: 'execute' }),
+          new AbortController().signal,
+        )
+        .then((answer) => {
+          opaqueExecSettled = true
+          return answer
+        })
+      const subSafe = subTarget.requestPermission(
+        makeToolRequest('sub-safe', { toolKind: 'execute', rawInput: 'echo sub' }),
+        new AbortController().signal,
+      )
+      const subRm = subTarget
+        .requestPermission(
+          makeToolRequest('sub-rm', { toolKind: 'execute', rawInput: 'rm -rf ./sub-tmp' }),
+          new AbortController().signal,
+        )
+        .then((answer) => {
+          subRmSettled = true
+          return answer
+        })
+
+      await sessions.setConfigOption(session.id, 'mode', fullMode)
+      expect(await safeExec).toEqual({ optionId: 'allow-once' })
+      expect(await safeEdit).toEqual({ optionId: 'allow-once' })
+      expect(await subSafe).toEqual({ optionId: 'allow-once' })
+
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(rmSettled).toBe(false)
+      expect(deleteSettled).toBe(false)
+      expect(opaqueExecSettled).toBe(false)
+      expect(subRmSettled).toBe(false)
+
+      const rootSnap = await sessions.snapshot(session.id)
+      const pendingIds = rootSnap?.entries
+        .filter(
+          (e): e is Extract<ThreadEntry, { kind: 'tool' }> =>
+            e.kind === 'tool' && e.permission !== null,
+        )
+        .map((e) => e.id)
+      expect(pendingIds).toEqual(['rm-cmd', 'delete-tool', 'opaque-exec'])
+      for (const entry of rootSnap?.entries ?? []) {
+        if (entry.kind === 'tool' && entry.permission !== null) {
+          expect(entry.permission.risky).toBe(true)
+          expect(entry.permission.risk).toBeUndefined()
+        }
+      }
+
+      const subSnap = await sessions.snapshot(sub.id)
+      const subPending = subSnap?.entries.filter(
+        (e): e is Extract<ThreadEntry, { kind: 'tool' }> =>
+          e.kind === 'tool' && e.permission !== null,
+      )
+      expect(subPending?.map((e) => e.id)).toEqual(['sub-rm'])
+
+      // Resolve retained cards manually.
+      for (const entry of rootSnap!.entries) {
+        if (entry.kind === 'tool' && entry.permission !== null) {
+          await sessions.respond(session.id, entry.permission.requestId, { optionId: 'reject' })
+        }
+      }
+      await sessions.respond(sub.id, subPending![0]!.permission!.requestId, { optionId: 'reject' })
+      expect(await rmCmd).toEqual({ optionId: 'reject' })
+      expect(await deleteTool).toEqual({ optionId: 'reject' })
+      expect(await opaqueExec).toEqual({ optionId: 'reject' })
+      expect(await subRm).toEqual({ optionId: 'reject' })
+    },
+  )
+
+  it('skips outside-turn pending tool approvals when switching to Full access (#5196)', async () => {
+    const repo = path.join(dir, 'repo-5196-outside-turn')
+    await mkdir(repo, { recursive: true })
+    const configs = new Map<string, ConfigOption[]>()
+    const targets = new Map<string, SessionTarget>()
+    const makeMode = (value: string): ConfigOption => ({
+      id: 'mode',
+      name: 'Mode',
+      category: 'mode',
+      type: 'select',
+      value,
+      choices: [
+        { value: 'default', name: 'Default' },
+        { value: 'bypassPermissions', name: 'Full access' },
+      ],
+    })
+
+    const connection = {
+      newSession: vi.fn(async () => {
+        const config = [makeMode('default')]
+        configs.set('claude-outside-5196', config)
+        return { sessionId: 'claude-outside-5196', config }
+      }),
+      setConfigOption: vi.fn(async (sessionId: string, optionId: string, value: string) => {
+        const next = (configs.get(sessionId) ?? []).map((o) =>
+          o.id === optionId ? { ...o, value } : o,
+        )
+        configs.set(sessionId, next)
+        return next
+      }),
+      prompt: vi.fn(() => new Promise(() => {})),
+      cancel: async () => {},
+      closeSession: async () => {},
+      deleteSession: async () => {},
+      reopen: () => {},
+      register: (sessionId: string, target: SessionTarget) => {
+        targets.set(sessionId, target)
+      },
+      unregister: (sessionId: string) => {
+        targets.delete(sessionId)
+      },
+      isClosed: false,
+    }
+    const { sessions } = manager(
+      {},
+      {
+        agents: {
+          has: (id: string) => id === 'claude-code',
+          isDisabled: () => false,
+          assertEnabled: () => {},
+          name: () => 'Claude Code',
+          signedIn: () => {},
+          authRequired: () => {},
+          offersFullAccess: () => true,
+          status: () => ({ capabilities: { prompt: {} }, limits: [] }),
+          runtime: () => ({
+            agentId: 'claude-code',
+            init: { capabilities: { resumeSession: true, closeSession: true } },
+            connection,
+          }),
+          ensureReady: async () => ({
+            agentId: 'claude-code',
+            init: { capabilities: { resumeSession: true, closeSession: true } },
+            connection,
+          }),
+        },
+        threads: {
+          write: async () => undefined,
+          putOrigin: async () => undefined,
+        },
+      },
+    )
+    await sessions.load()
+
+    // Session has NO running turn (`live.turn === null`): the pending request is `outsideTurn`.
+    const session = await sessions.create({
+      agentId: 'claude-code',
+      projectPath: repo,
+      options: { mode: 'default' },
+    })
+    const target = targets.get('claude-outside-5196')!
+    let outsideSettled = false
+    const outsidePending = target
+      .requestPermission(
+        {
+          toolEntryId: 'outside-plain',
+          toolCallId: 'outside-plain',
+          options: [
+            { id: 'allow-once', name: 'Allow once', kind: 'allow_once' },
+            { id: 'reject', name: 'Deny', kind: 'reject_once' },
+          ],
+          output: {
+            patches: [
+              {
+                op: 'entry.add',
+                entry: {
+                  id: 'outside-plain',
+                  kind: 'tool',
+                  title: 'outside-plain',
+                  toolKind: 'edit',
+                  status: 'in_progress',
+                  locations: [],
+                  content: [],
+                  permission: null,
+                  permissionResult: null,
+                },
+              },
+            ],
+            effects: [],
+          },
+        },
+        new AbortController().signal,
+      )
+      .then((answer) => {
+        outsideSettled = true
+        return answer
+      })
+
+    await sessions.setConfigOption(session.id, 'mode', 'bypassPermissions')
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(outsideSettled).toBe(false)
+
+    const snap = await sessions.snapshot(session.id)
+    const pending = snap?.entries.filter(
+      (e): e is Extract<ThreadEntry, { kind: 'tool' }> =>
+        e.kind === 'tool' && e.permission !== null,
+    )
+    expect(pending?.map((e) => e.id)).toEqual(['outside-plain'])
+
+    await sessions.respond(session.id, pending![0]!.permission!.requestId, { optionId: 'reject' })
+    expect(await outsidePending).toEqual({ optionId: 'reject' })
   })
 })
 
@@ -16689,7 +17081,7 @@ describe('workflow step permissions and session-scoped always-allow (#3312)', ()
       signedIn: () => {},
       authRequired: () => {},
       offersFullAccess: () => true,
-      status: () => ({ capabilities: null, limits: [] }),
+      status: () => ({ capabilities: { prompt: {} }, limits: [] }),
       runtime: () => ({
         agentId: 'pi',
         init: { capabilities: { resumeSession: true, closeSession: true } },

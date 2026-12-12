@@ -13,7 +13,8 @@
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
 import { statSync } from 'node:fs'
 import path from 'node:path'
-import { createInterface } from 'node:readline'
+import type { Readable } from 'node:stream'
+import { StringDecoder } from 'node:string_decoder'
 
 type JsonRpcId = string | number
 interface RpcError {
@@ -151,6 +152,106 @@ function isBrokenPipeError(error: unknown): boolean {
   if (typeof error !== 'object' || error === null || !('code' in error)) return false
   const code = (error as { code?: unknown }).code
   return typeof code === 'string' && BROKEN_PIPE_CODES.has(code)
+}
+
+interface LineReader {
+  close(): void
+}
+
+/**
+ * Splits a UTF-8 readable stream strictly on `\n` (stripping a preceding `\r`),
+ * preserving Unicode line/paragraph separators (`U+2028` / `U+2029`) intact for NDJSON.
+ */
+function readLines(
+  stream: Readable,
+  onLine: (line: string) => void,
+  onClose?: () => void,
+): LineReader {
+  const decoder = new StringDecoder('utf8')
+  let buffer = ''
+  let closed = false
+
+  const emitLine = (raw: string): void => {
+    const line = raw.endsWith('\r') ? raw.slice(0, -1) : raw
+    onLine(line)
+  }
+
+  const drain = (text: string): void => {
+    if (text === '' || closed) return
+    buffer += text
+    let start = 0
+    for (;;) {
+      if (closed) return
+      const nl = buffer.indexOf('\n', start)
+      if (nl === -1) break
+      emitLine(buffer.slice(start, nl))
+      start = nl + 1
+    }
+    if (start > 0) buffer = buffer.slice(start)
+  }
+
+  const cleanup = (): void => {
+    stream.off('data', onData)
+    stream.off('end', onEnd)
+    stream.off('close', onStreamClose)
+  }
+
+  const finish = (): void => {
+    if (closed) return
+    closed = true
+    const tail = decoder.end()
+    if (tail) {
+      buffer += tail
+      let start = 0
+      for (;;) {
+        const nl = buffer.indexOf('\n', start)
+        if (nl === -1) break
+        emitLine(buffer.slice(start, nl))
+        start = nl + 1
+      }
+      if (start > 0) buffer = buffer.slice(start)
+    }
+    if (buffer.length > 0) {
+      const remaining = buffer
+      buffer = ''
+      emitLine(remaining)
+    }
+    cleanup()
+    onClose?.()
+  }
+
+  const onData = (chunk: Buffer | string): void => {
+    if (closed) return
+    drain(typeof chunk === 'string' ? chunk : decoder.write(chunk))
+  }
+
+  const onEnd = (): void => {
+    finish()
+  }
+
+  const onStreamClose = (): void => {
+    finish()
+  }
+
+  stream.on('data', onData)
+  stream.on('end', onEnd)
+  stream.on('close', onStreamClose)
+
+  return {
+    close(): void {
+      if (closed) return
+      closed = true
+      cleanup()
+      stream.pause()
+    },
+  }
+}
+
+/** Escapes U+2028/U+2029 when writing NDJSON so downstream adapters using readline stay intact. */
+function serializeJsonLine(message: RpcMessage): string {
+  return `${JSON.stringify(message)
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029')}\n`
 }
 
 /** 安全向标准错误输出写入诊断信息，避免宿主 stderr 管道已断开时二次抛出 EPIPE。 */
@@ -367,7 +468,7 @@ export class SessionRouter {
   private stopping = false
   private stopped = false
   private hostStdoutClosed = false
-  private hostInput: ReturnType<typeof createInterface> | null = null
+  private hostInput: LineReader | null = null
 
   constructor(
     command: string,
@@ -412,24 +513,25 @@ export class SessionRouter {
       writeProcessStderr(`session-router: stdin error: ${error.message}\n`)
       this.finish(1)
     })
-    const input = createInterface({ input: process.stdin })
-    this.hostInput = input
-    input.on('line', (line) => this.receiveHost(line))
-    input.on('close', () => this.stop())
-    input.on('error', (error: NodeJS.ErrnoException) => {
-      if (isBrokenPipeError(error)) {
-        this.stop()
-        return
-      }
-      writeProcessStderr(`session-router: stdin error: ${error.message}\n`)
-      this.finish(1)
-    })
+    this.hostInput = readLines(
+      process.stdin,
+      (line) => this.receiveHost(line),
+      () => this.stop(),
+    )
   }
 
   // The host's messages.
 
   private receiveHost(line: string): void {
-    const raw = parseJson(line)
+    if (line.trim() === '') return
+    const parsed = parseJson(line)
+    if (!parsed.ok) {
+      writeProcessStderr(
+        `session-router: failed to parse host JSON-RPC line (length=${line.length}): ${parsed.error}\n`,
+      )
+      return
+    }
+    const raw = parsed.value
     if (raw === null) return
     if (Array.isArray(raw)) {
       this.sendHost({
@@ -1131,16 +1233,11 @@ export class SessionRouter {
     this.children.add(child)
     if (proc.stdout) {
       proc.stdout.on('error', () => {})
-      const lines = createInterface({ input: proc.stdout })
-      lines.on('line', (line) => this.receiveChild(child, line))
-      lines.on('error', () => {})
+      readLines(proc.stdout, (line) => this.receiveChild(child, line))
     }
     if (proc.stderr) {
-      const errors = createInterface({ input: proc.stderr })
-      errors.on('line', (line) => writeProcessStderr(`${line}\n`))
-      errors.on('error', () => {})
       child.stderrDone = new Promise<void>((resolve) => {
-        errors.once('close', resolve)
+        readLines(proc.stderr!, (line) => writeProcessStderr(`${line}\n`), resolve)
         proc.stderr?.on('error', () => resolve())
       })
     }
@@ -1164,8 +1261,17 @@ export class SessionRouter {
   }
 
   private receiveChild(child: Child, line: string): void {
-    const message = parse(line)
-    if (!message) return
+    if (line.trim() === '') return
+    const parsed = parseJson(line)
+    if (!parsed.ok) {
+      writeProcessStderr(
+        `session-router: failed to parse child JSON-RPC line (length=${line.length}): ${parsed.error}\n`,
+      )
+      return
+    }
+    const raw = parsed.value
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return
+    const message = raw as RpcMessage
     if (message.method !== undefined) {
       if (message.id !== undefined)
         this.forwardChildRequest(child, message.id, message.method, message.params)
@@ -1221,7 +1327,7 @@ export class SessionRouter {
     const input = child.proc.stdin
     if (!input || input.destroyed || input.writableEnded || !input.writable) return
     try {
-      input.write(`${JSON.stringify(message)}\n`, () => {
+      input.write(serializeJsonLine(message), () => {
         // A write to an exited child fails with EPIPE; its exit is what reports it.
       })
     } catch {
@@ -1237,7 +1343,7 @@ export class SessionRouter {
       return
     }
     try {
-      process.stdout.write(`${JSON.stringify(message)}\n`, (error) => {
+      process.stdout.write(serializeJsonLine(message), (error) => {
         if (!error) return
         if (isBrokenPipeError(error)) {
           this.hostStdoutClosed = true
@@ -1438,19 +1544,12 @@ function killPosixTree(rootPid: number): void {
   }
 }
 
-function parseJson(line: string): unknown {
+function parseJson(line: string): { ok: true; value: unknown } | { ok: false; error: string } {
   try {
-    return JSON.parse(line) as unknown
-  } catch {
-    return null
+    return { ok: true, value: JSON.parse(line) as unknown }
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : String(error) }
   }
-}
-
-function parse(line: string): RpcMessage | null {
-  const parsed = parseJson(line)
-  return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
-    ? (parsed as RpcMessage)
-    : null
 }
 
 const onEarlyStdoutError = (error: NodeJS.ErrnoException): void => {

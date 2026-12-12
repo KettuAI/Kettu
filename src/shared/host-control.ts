@@ -535,9 +535,11 @@ export interface HostActivitySnapshot {
   waitingMeta: Record<string, HostActivityWaitingMeta>
 }
 
-/** Who had the session in front when it happened: any window or device, and which devices. */
+/** Who had the session in front when it happened: any window or device, whether a local window, and which devices. */
 export interface AttentionFront {
   any: boolean
+  /** Whether a local desktop window (non-device port) had the session in front. */
+  local?: boolean
   devices: string[]
 }
 
