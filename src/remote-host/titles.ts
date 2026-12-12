@@ -17,9 +17,15 @@ export class SessionTitles {
     return typeof sessionId === 'string' ? this.titles.get(sessionId) : undefined
   }
 
-  /** A request from the device: a list's answer is read for its titles. */
+  /** A request from the device: list and summary answers are read for their titles. */
   request(id: unknown, method: unknown): void {
-    if (method === 'sessions.list' && typeof id === 'number' && this.lists.size < MAX_LISTS) {
+    if (
+      (method === 'sessions.list' ||
+        method === 'sessions.listArchived' ||
+        method === 'sessions.summary') &&
+      typeof id === 'number' &&
+      this.lists.size < MAX_LISTS
+    ) {
       this.lists.add(id)
     }
   }
@@ -38,20 +44,34 @@ export class SessionTitles {
         if (Array.isArray(data.result)) {
           for (const summary of data.result as Summary[]) this.keep(summary)
         } else if (typeof data.result === 'object' && data.result !== null) {
-          // 兼容 `sessions.list({ since })` 返回的增量同步结果，同步更新缓存的标题与删除项。
-          const delta = data.result as {
+          const record = data.result as {
             full?: unknown
             changed?: unknown
             removed?: unknown
+            items?: unknown
+            summary?: Summary
+            related?: unknown
           }
-          if (delta.full === true) this.titles.clear()
-          if (Array.isArray(delta.changed)) {
-            for (const summary of delta.changed as Summary[]) this.keep(summary)
+          // Handle `sessions.list({ since })` delta responses.
+          if (record.full === true) this.titles.clear()
+          if (Array.isArray(record.changed)) {
+            for (const summary of record.changed as Summary[]) this.keep(summary)
           }
-          if (Array.isArray(delta.removed)) {
-            for (const id of delta.removed) {
+          if (Array.isArray(record.removed)) {
+            for (const id of record.removed) {
               if (typeof id === 'string') this.titles.delete(id)
             }
+          }
+          // Handle `sessions.listArchived` paginated responses.
+          if (Array.isArray(record.items)) {
+            for (const item of record.items as Array<{ summary?: Summary } | null>) {
+              this.keep(item?.summary)
+            }
+          }
+          // Handle `sessions.summary` single/family hydration responses.
+          if (record.summary) this.keep(record.summary)
+          if (Array.isArray(record.related)) {
+            for (const summary of record.related as Summary[]) this.keep(summary)
           }
         }
       }

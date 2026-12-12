@@ -65,11 +65,17 @@ interface SessionsStore {
   /** Why this computer's list could not be read, until it is. */
   error: string | null
   /** Replaces the sessions of one host, null being this computer, and leaves the others'. */
-  setAll(summaries: SessionSummary[], hostId?: string | null): void
-  upsert(summary: SessionSummary): void
-  /** 在单次状态提交中批量应用多条会话摘要，配合同帧合批减少重复渲染。 */
-  upsertMany(summaries: readonly SessionSummary[]): void
+  setAll(
+    summaries: SessionSummary[],
+    hostId?: string | null,
+    options?: { clearHydrated?: boolean },
+  ): void
+  upsert(summary: SessionSummary, options?: { hydrated?: boolean }): void
+  /** Batch-applies session summaries in one state commit, paired with frame batching. */
+  upsertMany(summaries: readonly SessionSummary[], options?: { hydrated?: boolean }): void
   remove(sessionId: string): void
+  /** Evicts an archived session and any non-open descendants from `byId` without dropping host routing. */
+  evictArchivedSubtree(sessionId: string): void
   setRegeneratingTitle(sessionId: string, active: boolean): void
   refresh(): Promise<void>
   /**
@@ -87,6 +93,32 @@ interface SessionsStore {
 
 /** Sessions archived here that the host has not answered for yet, with when. */
 const archiving = new Map<string, number>()
+
+/** Whether an optimistic archive request is currently in flight for `sessionId`. */
+export function isSessionArchiving(sessionId: string): boolean {
+  return archiving.has(sessionId)
+}
+
+type OpenSessionIdsReader = () => ReadonlySet<string>
+type ArchivedLazyBridge = {
+  hostSupportsLazy(hostId: string | null): boolean
+  refreshLocal(): Promise<SessionSummary[]>
+  notePresent(sessionId: string): void
+  scheduleStatsRefresh(hostId: string | null): void
+}
+
+let openSessionIdsReader: OpenSessionIdsReader | null = null
+let archivedLazyBridge: ArchivedLazyBridge | null = null
+
+/** Registers a reader returning session IDs currently open in the window layout. */
+export function registerOpenSessionIdsReader(reader: OpenSessionIdsReader): void {
+  openSessionIdsReader = reader
+}
+
+/** Registers the lazy archived-sessions bridge without introducing circular store imports. */
+export function registerSessionsArchiveBridge(bridge: ArchivedLazyBridge): void {
+  archivedLazyBridge = bridge
+}
 
 /** Sessions deleted here that the host has not answered for yet, with their restore snapshots. */
 const deleting = new Map<string, { token: symbol; summary: SessionSummary }>()
@@ -286,6 +318,7 @@ function formatHarnessRunningKey(
 function isRemotePersistedSummary(summary: SessionSummary, hostId: string | null): boolean {
   return (
     hostId !== null &&
+    !(summary.archivedAt !== null && archivedLazyBridge?.hostSupportsLazy(hostId)) &&
     (summary.scratch ? listedOrigin(summary) : projectListedSession(summary)) &&
     !summary.prepared
   )
@@ -1053,16 +1086,12 @@ export const useSessionsStore = create<SessionsStore>()((set, get) => ({
   regeneratingTitles: {},
   loaded: false,
   error: null,
-  setAll(summaries, hostId = null) {
-    // 清理该主机尚未提交的挂起摘要，避免旧摘要回写覆盖最新列表。
+  setAll(summaries, hostId = null, options) {
+    // Cancel pending batched summaries for this host so stale events do not overwrite the refresh.
     cancelPendingSummariesWhere((summary) => hostOfPath(summary.projectPath) === hostId)
-    // The list leaves out routine runs and task steps; ones already open stay for their view, and
-    // their removal comes as a session.removed event.
-    const kept = (summary: SessionSummary) =>
-      hostOfPath(summary.projectPath) !== hostId ||
-      (hostId === null && (summary.origin === 'routine' || summary.origin === 'task'))
     const incoming: [string, SessionSummary][] = []
     for (const summary of summaries) {
+      archivedLazyBridge?.notePresent(summary.id)
       const pending = deleting.get(summary.id)
       if (pending) {
         pending.summary = summary
@@ -1070,22 +1099,52 @@ export const useSessionsStore = create<SessionsStore>()((set, get) => ({
       }
       incoming.push([summary.id, listed(summary)])
     }
-    set((state) => ({
-      byId: {
-        ...Object.fromEntries(Object.entries(state.byId).filter(([, summary]) => kept(summary))),
-        ...Object.fromEntries(incoming),
-      },
-      loaded: hostId === null ? true : state.loaded,
-      error: hostId === null ? null : state.error,
-    }))
+    const openIds = options?.clearHydrated ? null : openSessionIdsReader?.()
+    set((state) => {
+      // Preserve archived sessions currently open in panes (plus their ancestor/family chain) so
+      // host reconnects and refreshes do not blank out an open archived session view.
+      let keepOpenIds: Set<string> | null = null
+      if (openIds && openIds.size > 0) {
+        for (const id of openIds) {
+          const existing = state.byId[id]
+          if (!existing || hostOfPath(existing.projectPath) !== hostId) continue
+          if (!sessionArchived(state.byId, id)) continue
+          keepOpenIds ??= new Set<string>()
+          let cursor: SessionSummary | undefined = existing
+          while (cursor && !keepOpenIds.has(cursor.id)) {
+            keepOpenIds.add(cursor.id)
+            cursor = cursor.parentId ? state.byId[cursor.parentId] : undefined
+          }
+          for (const descendantId of collectSubtreeIds(state.byId, existing.id)) {
+            keepOpenIds.add(descendantId)
+          }
+        }
+      }
+      // The list leaves out routine runs and task steps; ones already open stay for their view, and
+      // their removal comes as a session.removed event.
+      const kept = (summary: SessionSummary) =>
+        hostOfPath(summary.projectPath) !== hostId ||
+        (hostId === null && (summary.origin === 'routine' || summary.origin === 'task')) ||
+        (keepOpenIds !== null && keepOpenIds.has(summary.id))
+      return {
+        byId: {
+          ...Object.fromEntries(Object.entries(state.byId).filter(([, summary]) => kept(summary))),
+          ...Object.fromEntries(incoming),
+        },
+        loaded: hostId === null ? true : state.loaded,
+        error: hostId === null ? null : state.error,
+      }
+    })
   },
-  upsert(summary) {
-    get().upsertMany([summary])
+  upsert(summary, options) {
+    get().upsertMany([summary], options)
   },
-  upsertMany(summaries) {
+  upsertMany(summaries, options) {
     if (summaries.length === 0) return
+    const hydrated = options?.hydrated === true
     const eligible: SessionSummary[] = []
     for (const summary of summaries) {
+      archivedLazyBridge?.notePresent(summary.id)
       const pending = deleting.get(summary.id)
       if (pending) {
         pending.summary = summary
@@ -1094,6 +1153,9 @@ export const useSessionsStore = create<SessionsStore>()((set, get) => ({
       eligible.push(summary)
     }
     if (eligible.length === 0) return
+    const openIds = hydrated ? null : openSessionIdsReader?.()
+    const toEvict: string[] = []
+    const statsHosts = new Set<string | null>()
     set((state) => {
       let byId: Record<string, SessionSummary> | null = null
       let nextIndex: SessionIndex | null | undefined = sessionIndexes.get(state.byId)
@@ -1101,6 +1163,21 @@ export const useSessionsStore = create<SessionsStore>()((set, get) => ({
         const curById = byId ?? state.byId
         const next = listed(summary)
         const prev = curById[summary.id]
+        const summaryHost = hostOfSession(next)
+        const lazyHost = !hydrated && archivedLazyBridge?.hostSupportsLazy(summaryHost) === true
+        if (lazyHost && next.archivedAt !== null && !archiving.has(next.id)) {
+          statsHosts.add(summaryHost)
+          const isOpen = openIds?.has(next.id) === true
+          if (!prev && !isOpen) {
+            // Do not pollute `byId` with live updates for non-open archived sessions.
+            continue
+          }
+          if (!isOpen || (prev && !prev.archivedAt)) {
+            toEvict.push(next.id)
+          }
+        } else if (lazyHost && next.archivedAt === null && (!prev || prev.archivedAt !== null)) {
+          statsHosts.add(summaryHost)
+        }
         if (prev && sameSummary(prev, next)) continue
         byId ??= { ...state.byId }
         byId[summary.id] = next
@@ -1113,6 +1190,51 @@ export const useSessionsStore = create<SessionsStore>()((set, get) => ({
       if (!byId) return state
       if (nextIndex) sessionIndexes.set(byId, nextIndex)
       return { byId }
+    })
+    for (const id of toEvict) {
+      if (!archiving.has(id) && !openSessionIdsReader?.().has(id)) {
+        get().evictArchivedSubtree(id)
+      }
+    }
+    for (const hostId of statsHosts) {
+      archivedLazyBridge?.scheduleStatsRefresh(hostId)
+    }
+  },
+  evictArchivedSubtree(sessionId) {
+    const current = get().byId
+    if (!(sessionId in current)) return
+    const openIds = openSessionIdsReader?.()
+    const protectedIds = new Set<string>()
+    if (openIds && openIds.size > 0) {
+      for (const openId of openIds) {
+        let cursor: SessionSummary | undefined = current[openId]
+        while (cursor && !protectedIds.has(cursor.id)) {
+          protectedIds.add(cursor.id)
+          cursor = cursor.parentId ? current[cursor.parentId] : undefined
+        }
+      }
+    }
+    const ids = collectSubtreeIds(current, sessionId).filter((id) => !protectedIds.has(id))
+    if (ids.length === 0) return
+    for (const id of ids) cancelPendingSummary(id)
+    set((state) => {
+      let byId: Record<string, SessionSummary> | null = null
+      let regeneratingTitles: Record<string, true> | null = null
+      for (const id of ids) {
+        if (id in state.byId) {
+          byId ??= { ...state.byId }
+          delete byId[id]
+        }
+        if (id in state.regeneratingTitles) {
+          regeneratingTitles ??= { ...state.regeneratingTitles }
+          delete regeneratingTitles[id]
+        }
+      }
+      if (!byId && !regeneratingTitles) return state
+      return {
+        ...(byId ? { byId } : {}),
+        ...(regeneratingTitles ? { regeneratingTitles } : {}),
+      }
     })
   },
   remove(sessionId) {
@@ -1147,14 +1269,17 @@ export const useSessionsStore = create<SessionsStore>()((set, get) => ({
     })
   },
   async refresh() {
-    let summaries: SessionSummary[]
     try {
-      summaries = await host('sessions.list', {})
+      if (archivedLazyBridge) {
+        await archivedLazyBridge.refreshLocal()
+        return
+      }
+      const summaries = await host('sessions.list', {})
+      useSessionsStore.getState().setAll(summaries)
     } catch (error) {
       set({ error: errorMessage(error) })
       throw error
     }
-    useSessionsStore.getState().setAll(summaries)
   },
   archiveNow(sessionId, leave = []) {
     cancelPendingSummary(sessionId)
@@ -1202,6 +1327,16 @@ export const useSessionsStore = create<SessionsStore>()((set, get) => ({
       })
       if (!archived) mark(at, null)
       reparent(back, true)
+      if (archived) {
+        const current = get().byId[sessionId]
+        const summaryHost = current ? hostOfSession(current) : null
+        if (current && archivedLazyBridge?.hostSupportsLazy(summaryHost)) {
+          if (!openSessionIdsReader?.().has(sessionId)) {
+            get().evictArchivedSubtree(sessionId)
+          }
+          archivedLazyBridge.scheduleStatsRefresh(summaryHost)
+        }
+      }
     }
   },
   deleteNow(sessionId) {

@@ -48,6 +48,7 @@ import { StepSentBack } from '@renderer/features/tasks/step-crumb'
 import { ProjectConfigSkippedBanner } from './project-config-banner'
 import { useScrollbarGutter } from '@renderer/hooks/use-scrollbar-gutter'
 import { errorMessage } from '@renderer/lib/host'
+import { hostOfPath } from '@renderer/lib/host-paths'
 import { isMac, isWeb } from '@renderer/lib/platform'
 import { usesModelProviders } from '@renderer/features/agents/readiness'
 import { useMissingCopy } from '@renderer/features/settings/harness-install'
@@ -60,6 +61,7 @@ import {
   isProjectArchived,
   useProjectsStore,
 } from '@renderer/stores/projects'
+import { hydrateSessionSummary } from '@renderer/stores/archived-sessions'
 import { hostOfSession, sessionArchived, useSessionsStore } from '@renderer/stores/sessions'
 import { useHostSshState } from '@renderer/stores/ssh-vault'
 import { prefersReducedMotion } from '@renderer/stores/settings'
@@ -141,8 +143,27 @@ export function SessionView({
   /** The composer's place while the page holding the session takes no messages, such as a paused Bot's. */
   lockedBar?: ReactNode
 }) {
+  const pane = usePane()
   const summary = useSessionsStore((s) => s.byId[sessionId])
-  if (!summary) return null
+  const paneHostId =
+    pane?.view.kind === 'session' && pane.view.sessionId === sessionId
+      ? hostOfPath(pane.view.projectPath)
+      : undefined
+  const [hydratedKey, setHydratedKey] = useState<string | null>(null)
+  const hydrationKey = `${paneHostId ?? ''}\0${sessionId}`
+  useEffect(() => {
+    if (summary) return
+    let active = true
+    void hydrateSessionSummary(sessionId, paneHostId, { includeFamily: true }).finally(() => {
+      if (active) setHydratedKey(hydrationKey)
+    })
+    return () => {
+      active = false
+    }
+  }, [summary, sessionId, paneHostId, hydrationKey])
+  if (!summary) {
+    return hydratedKey === hydrationKey ? null : <ThreadSkeleton />
+  }
   return (
     <SessionBody
       summary={summary}

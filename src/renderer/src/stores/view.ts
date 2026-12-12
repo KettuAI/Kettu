@@ -1514,11 +1514,21 @@ export function shownBotId(state: Pick<ViewStore, 'main' | 'settings'>): string 
   return state.main.kind === 'bot' ? state.main.botId : null
 }
 
+type OpenSessionHydrator = (sessionId: string, projectPath: string) => void
+
+let openSessionHydrator: OpenSessionHydrator | null = null
+
+/** Registers on-demand summary hydration triggered whenever `openSession` targets an uncached session. */
+export function registerOpenSessionHydrator(hydrator: OpenSessionHydrator): void {
+  openSessionHydrator = hydrator
+}
+
 export function openSession(
   sessionId: string,
   projectPath: string,
   options?: { created?: boolean },
 ): void {
+  openSessionHydrator?.(sessionId, projectPath)
   const before = useViewStore.getState()
   if (
     before.sidebarDrawer ||

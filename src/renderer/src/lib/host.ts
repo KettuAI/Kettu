@@ -519,6 +519,8 @@ export function fromHost(hostId: string, method: string, result: unknown): unkno
   }
   if (method === 'git.repositories') qualifyRepositorySummaries(hostId, result)
   if (method === 'sessions.list') qualifySessions(hostId, result)
+  if (method === 'sessions.archivedStats') qualifyArchivedStats(hostId, result)
+  if (method === 'sessions.search') learnSearchHits(hostId, result)
   if (method === 'worktrees.addRepository') qualifyWorktree(hostId, result)
   if (method === 'projects.worktreeSettings') qualifyWorktreeSettings(hostId, result)
   if (method === 'artifacts.list') qualifyArtifacts(hostId, result)
@@ -763,6 +765,35 @@ function qualifySession(hostId: string, value: unknown): void {
 function qualifySessions(hostId: string, value: unknown): void {
   for (const session of Array.isArray(value) ? value : [value]) {
     qualifySession(hostId, session)
+  }
+}
+
+function qualifyPathCountMap(hostId: string, value: unknown): Record<string, number> | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
+  const out: Record<string, number> = {}
+  for (const [key, count] of Object.entries(value as Record<string, unknown>)) {
+    if (typeof count !== 'number') continue
+    const qualified = hostOfPath(key) === null ? onHost(hostId, key) : key
+    out[qualified] = count
+  }
+  return out
+}
+
+function qualifyArchivedStats(hostId: string, value: unknown): void {
+  if (typeof value !== 'object' || value === null) return
+  const stats = value as { byProject?: unknown; byProjectTopLevel?: unknown }
+  const byProject = qualifyPathCountMap(hostId, stats.byProject)
+  if (byProject) stats.byProject = byProject
+  const byProjectTopLevel = qualifyPathCountMap(hostId, stats.byProjectTopLevel)
+  if (byProjectTopLevel) stats.byProjectTopLevel = byProjectTopLevel
+}
+
+function learnSearchHits(hostId: string, value: unknown): void {
+  const hits = (value as { hits?: unknown } | null)?.hits
+  if (!Array.isArray(hits)) return
+  for (const hit of hits) {
+    const id = (hit as { sessionId?: unknown } | null)?.sessionId
+    if (typeof id === 'string' && id.length > 0) sessionHosts.set(id, hostId)
   }
 }
 

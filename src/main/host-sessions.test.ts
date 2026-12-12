@@ -339,4 +339,88 @@ describe('HostSessions remote harness update proxy', () => {
 
     relay.close()
   })
+
+  it('allows lazy archived session RPCs and learns session ownership from their responses', () => {
+    for (const method of [
+      'sessions.listArchived',
+      'sessions.archivedStats',
+      'sessions.summary',
+    ] as const) {
+      expect(isOtherHostMethod(method)).toBe(true)
+      expect(forbiddenToDevices(method, {})).toBe(false)
+      expect(HOST_REQUEST_LIMITS[method]).toBeGreaterThan(0)
+    }
+
+    const relay = new HostSessions()
+    const [windowEnd, relayWindowEnd] = portPair()
+    const [remoteEnd, relayRemoteEnd] = portPair()
+    windowEnd.start()
+    relay.attach(relayWindowEnd)
+    relay.opened(HOST_A, relayRemoteEnd)
+
+    remoteEnd.on('message', ({ data }) => {
+      const msg = data as { type: string; id: number; method: string }
+      if (msg.type !== 'request') return
+      if (msg.method === 'sessions.listArchived') {
+        remoteEnd.postMessage({
+          type: 'response',
+          id: msg.id,
+          result: {
+            items: [{ summary: { id: 'arch-1' }, parentTitle: null, subSessionCount: 0 }],
+            nextCursor: null,
+            total: 1,
+            totalArchived: 1,
+            projectFacets: [],
+            agentFacets: [],
+          },
+        })
+      } else if (msg.method === 'sessions.summary') {
+        remoteEnd.postMessage({
+          type: 'response',
+          id: msg.id,
+          result: {
+            summary: { id: 'arch-2' },
+            related: [{ id: 'arch-2-parent' }],
+          },
+        })
+      } else if (msg.method === 'sessions.search') {
+        remoteEnd.postMessage({
+          type: 'response',
+          id: msg.id,
+          result: {
+            hits: [{ sessionId: 'arch-3', entryId: 'e1', pos: 0, snippet: 'hello' }],
+          },
+        })
+      }
+    })
+
+    windowEnd.postMessage({
+      hostId: HOST_A,
+      message: { type: 'request', id: 31, method: 'sessions.listArchived', params: {} },
+    })
+    windowEnd.postMessage({
+      hostId: HOST_A,
+      message: {
+        type: 'request',
+        id: 32,
+        method: 'sessions.summary',
+        params: { sessionId: 'arch-2', includeFamily: true },
+      },
+    })
+    windowEnd.postMessage({
+      hostId: HOST_A,
+      message: {
+        type: 'request',
+        id: 33,
+        method: 'sessions.search',
+        params: { query: 'hello', includeArchived: true },
+      },
+    })
+
+    expect(relay.hostOfSession('arch-1')).toBe(HOST_A)
+    expect(relay.hostOfSession('arch-2')).toBe(HOST_A)
+    expect(relay.hostOfSession('arch-2-parent')).toBe(HOST_A)
+    expect(relay.hostOfSession('arch-3')).toBe(HOST_A)
+    relay.close()
+  })
 })

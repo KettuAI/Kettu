@@ -1,6 +1,6 @@
 // What Search can find and how a query narrows it: entries, matching, groups and limits.
 
-import type { ProjectIcon } from '@shared/agent-host'
+import type { ProjectIcon, SessionSummary } from '@shared/agent-host'
 import type { BotAvatar, BotStatus } from '@shared/bots'
 import {
   filterSearchEntries,
@@ -95,6 +95,8 @@ export type SearchEntry = EntryBase &
         agentId: AgentId
         hostId: string | null
         archived?: boolean
+        /** Summary preloaded from lazy archived search for instant hydration on open. */
+        summary?: SessionSummary
       }
     | {
         kind: 'bot'
@@ -129,6 +131,8 @@ export type SearchEntry = EntryBase &
         pos: number
         snippet: string
         archived?: boolean
+        /** Summary preloaded from conversation search for instant hydration on open. */
+        summary?: SessionSummary
       }
     | { kind: 'artifact'; artifactId: string; artifactKind: ArtifactKind }
     | { kind: 'routine'; routineId: string }

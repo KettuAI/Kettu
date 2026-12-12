@@ -84,15 +84,16 @@ export function reduceWebHost(
     case 'connecting':
       return previous
     case 'connected': {
-      const { host, device, account } = state.welcome
+      const { host, device, account, features } = state.welcome
+      const onlineFeatures = features.length > 0 ? { features: [...features] } : {}
       return {
         ...previous,
         name: host.name,
         platform: host.platform,
         version: host.version,
         connection: previous.address
-          ? { state: 'online', address: previous.address }
-          : { state: 'online', relay },
+          ? { state: 'online', address: previous.address, ...onlineFeatures }
+          : { state: 'online', relay, ...onlineFeatures },
         lastOnlineAt: now,
         device: { id: device.id, name: device.name },
         account: account ?? null,

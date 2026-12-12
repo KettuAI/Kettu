@@ -197,6 +197,7 @@ import {
   setOption,
   settleOptions,
 } from './new-session/prepared'
+import { useArchivedStatsStore } from '@renderer/stores/archived-sessions'
 import {
   greetingMoment,
   greetingPeriod,
@@ -397,11 +398,13 @@ function WelcomeHeading() {
   )
   // Self-hosted, there is no account to name.
   const name = cloudOff ? null : account
-  // 仅在会话列表首次加载完成时计算一次 lastStartedAt，不跟随每次后台心跳全表扫描数百会话。
+  // Compute lastStartedAt once sessions load (including archived host stats) without scanning on every tick.
   const loaded = useSessionsStore((s) => s.loaded)
+  const archivedStatsByHost = useArchivedStatsStore((s) => s.byHost)
   const lastStarted = useMemo(
-    () => (loaded ? lastStartedAt(useSessionsStore.getState().byId) : undefined),
-    [loaded],
+    () =>
+      loaded ? lastStartedAt(useSessionsStore.getState().byId, archivedStatsByHost) : undefined,
+    [loaded, archivedStatsByHost],
   )
   // A primitive, so the heading re-renders only when the period or the moment changes.
   const key = useClock(
