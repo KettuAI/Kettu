@@ -883,7 +883,10 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
       'configs.\n' +
       '4. Call `ssh_exec` only for non-interactive commands. Production servers, high-risk ' +
       'commands, and batches over 3 servers always ask for confirmation (even in Full access) and ' +
-      'default to canary-first execution with automatic circuit breaking on error.\n' +
+      'default to canary-first execution with automatic circuit breaking on error. If it returns ' +
+      '`status: "pending"`, the command has NOT run yet: call `ssh_exec` again with the exact same ' +
+      'arguments to keep waiting without opening a second card, or end the turn and Kettu will ' +
+      'keep the card open and report the outcome once the user answers.\n' +
       '5. To preview a web service or dashboard running on a remote server, call `ssh_list_ports` ' +
       'to discover active TCP LISTEN ports (Linux `ss`/`netstat` and macOS `lsof`), then call ' +
       '`ssh_forward_port` to map a remote loopback port (`127.0.0.1`, `::1`, or `localhost` only; ' +

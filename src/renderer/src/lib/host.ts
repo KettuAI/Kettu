@@ -98,7 +98,7 @@ function normalizeWorkspacePath(rawPath: string): string {
 }
 
 /** The other hosts that last heard which of their sessions the window shows. */
-let showing = new Set<string>()
+const showing = new Set<string>()
 
 /** Deeper than any request, result or event nests. */
 const MAX_DEPTH = 64
@@ -376,22 +376,56 @@ export function hostAt<M extends HostMethod>(
     .then((result) => fromHost(hostId, method, result) as HostResult<M>)
 }
 
-/** Each host hears which of its sessions the window shows, a host that showed some none now. */
-async function showOnHosts(sessionIds: string[]): Promise<void> {
+export interface ShowOnHostsDeps {
+  sendLocal(sessionIds: string[]): Promise<unknown>
+  sendRemote(hostId: string, sessionIds: string[]): Promise<unknown>
+  hostOf?(sessionId: string): string | null
+}
+
+/**
+ * Each host hears which of its sessions the window shows, a host that showed some none now.
+ * Awaits local and remote deliveries so callers know when a remote host did not acknowledge.
+ */
+export async function dispatchShowOnHosts(
+  sessionIds: string[],
+  shownHosts: Set<string>,
+  deps: ShowOnHostsDeps,
+): Promise<void> {
+  const hostOf = deps.hostOf ?? sessionHost
   const byHost = new Map<string | null, string[]>([[null, []]])
-  for (const hostId of showing) byHost.set(hostId, [])
+  for (const hostId of shownHosts) byHost.set(hostId, [])
   for (const sessionId of sessionIds) {
-    const hostId = sessionHost(sessionId)
+    const hostId = hostOf(sessionId)
     byHost.set(hostId, [...(byHost.get(hostId) ?? []), sessionId])
   }
-  showing = new Set(
-    [...byHost].filter(([id, ids]) => id !== null && ids.length > 0).map(([id]) => id!),
-  )
-  const local = window.kettu.agents.request('sessions.show', { sessionIds: byHost.get(null)! })
-  for (const [hostId, ids] of byHost) {
-    if (hostId !== null) void hostAt(hostId, 'sessions.show', { sessionIds: ids }).catch(() => {})
+  shownHosts.clear()
+  for (const [id, ids] of byHost) {
+    if (id !== null && ids.length > 0) shownHosts.add(id)
   }
-  await local
+  const remoteEntries = [...byHost].filter(([hostId]) => hostId !== null) as [string, string[]][]
+  const settled = await Promise.allSettled([
+    deps.sendLocal(byHost.get(null)!),
+    ...remoteEntries.map(([hostId, ids]) => deps.sendRemote(hostId, ids)),
+  ])
+  // Keep any remote host whose clear (`[]`) failed so the next sync retries clearing it.
+  for (let i = 0; i < remoteEntries.length; i++) {
+    const [hostId, ids] = remoteEntries[i]!
+    if (ids.length === 0 && settled[i + 1]?.status === 'rejected') {
+      shownHosts.add(hostId)
+    }
+  }
+  const firstRejected = settled.find(
+    (item): item is PromiseRejectedResult => item.status === 'rejected',
+  )
+  if (firstRejected) throw firstRejected.reason
+}
+
+/** Each host hears which of its sessions the window shows, a host that showed some none now. */
+async function showOnHosts(sessionIds: string[]): Promise<void> {
+  await dispatchShowOnHosts(sessionIds, showing, {
+    sendLocal: (ids) => window.kettu.agents.request('sessions.show', { sessionIds: ids }),
+    sendRemote: (hostId, ids) => hostAt(hostId, 'sessions.show', { sessionIds: ids }),
+  })
 }
 
 /** `params` as the host writes its paths: a copy, with each folder of the window's unqualified. */

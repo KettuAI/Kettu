@@ -7758,6 +7758,10 @@ export class SessionManager {
     resolve?.({ ...outcome, ...(device ? { device } : {}) })
   }
 
+  private sshWaitKey(sessionId: string, entryId: string): string {
+    return `${sessionId}:${entryId}`
+  }
+
   /** Prompts Card 1: session-scoped Managed SSH access lease request. */
   sshAccessAsked(
     sessionId: string,
@@ -7770,7 +7774,7 @@ export class SessionManager {
       kind: 'ssh_access',
       id: this.nextId(live),
       ...draft,
-      expiresAt: Date.now() + waitMs,
+      expiresAt: this.now() + waitMs,
       outcome: null,
       after: agentEntryBefore(live.thread),
     }
@@ -7784,12 +7788,13 @@ export class SessionManager {
     this.updateBadge()
     const body = t('attention.sshAccess', { count: draft.targets.length })
     this.deps.events.attention(live.id, 'permission', this.titleOf(live), body, { id: entry.id })
+    const waitKey = this.sshWaitKey(sessionId, entry.id)
     const answer = new Promise<SshAccessAnswer>((resolve) => {
       const timer = setTimeout(
         () => this.settleSshAccessWait(sessionId, entry.id, { decision: 'expired' }),
         waitMs,
       )
-      this.sshAccessWaits.set(entry.id, (given) => {
+      this.sshAccessWaits.set(waitKey, (given) => {
         clearTimeout(timer)
         resolve(given)
       })
@@ -7810,7 +7815,15 @@ export class SessionManager {
     if (!live || entry?.kind !== 'ssh_access') {
       throw notFound(t('session.waiting.ssh.gone'))
     }
-    if (entry.outcome !== null || !this.sshAccessWaits.has(entryId)) {
+    const waitKey = this.sshWaitKey(sessionId, entryId)
+    if (entry.outcome !== null || !this.sshAccessWaits.has(waitKey)) {
+      throw new HostError('not_found', t('session.waiting.ssh.answered'), {
+        reason: ALREADY_ANSWERED,
+        device: entry.device ?? null,
+      })
+    }
+    if (entry.expiresAt !== null && this.now() >= entry.expiresAt) {
+      this.settleSshAccessWait(sessionId, entryId, { decision: 'expired' })
       throw new HostError('not_found', t('session.waiting.ssh.answered'), {
         reason: ALREADY_ANSWERED,
         device: entry.device ?? null,
@@ -7836,6 +7849,7 @@ export class SessionManager {
     const live = this.live.get(sessionId)
     if (!live || live.thread.byId[entryId]?.kind !== 'ssh_access') return
     live.origins.delete(`ssh-access:${entryId}`)
+    live.lateCards.delete(entryId)
     this.emit(live, [
       {
         op: 'entry.update',
@@ -7887,7 +7901,7 @@ export class SessionManager {
       kind: 'ssh_exec',
       id: this.nextId(live),
       ...draft,
-      expiresAt: Date.now() + waitMs,
+      expiresAt: this.now() + waitMs,
       phase: 'pending_exec',
       outcome: null,
       after: agentEntryBefore(live.thread),
@@ -7905,12 +7919,13 @@ export class SessionManager {
       ? t('attention.sshExecProd', { count: draft.targets.length })
       : t('attention.sshExec', { count: draft.targets.length })
     this.deps.events.attention(live.id, 'permission', this.titleOf(live), body, { id: entry.id })
+    const waitKey = this.sshWaitKey(sessionId, entry.id)
     const answer = new Promise<SshExecAnswer>((resolve) => {
       const timer = setTimeout(
         () => this.settleSshExecWait(sessionId, entry.id, { decision: 'expired' }),
         waitMs,
       )
-      this.sshExecWaits.set(entry.id, (given) => {
+      this.sshExecWaits.set(waitKey, (given) => {
         clearTimeout(timer)
         resolve(given)
       })
@@ -7950,6 +7965,7 @@ export class SessionManager {
     if (changes.phase === 'settled') {
       live.origins.delete(`ssh-exec:${entryId}`)
       live.origins.delete(`ssh-rollout:${entryId}`)
+      live.lateCards.delete(entryId)
     }
     this.emit(live, [{ op: 'entry.update', id: entryId, changes }])
     if (changes.phase === 'settled') {
@@ -7973,7 +7989,15 @@ export class SessionManager {
     if (!live || entry?.kind !== 'ssh_exec') {
       throw notFound(t('session.waiting.ssh.gone'))
     }
-    if (entry.phase !== 'pending_exec' || !this.sshExecWaits.has(entryId)) {
+    const waitKey = this.sshWaitKey(sessionId, entryId)
+    if (entry.phase !== 'pending_exec' || !this.sshExecWaits.has(waitKey)) {
+      throw new HostError('not_found', t('session.waiting.ssh.answered'), {
+        reason: ALREADY_ANSWERED,
+        device: entry.device ?? null,
+      })
+    }
+    if (entry.expiresAt !== null && this.now() >= entry.expiresAt) {
+      this.settleSshExecWait(sessionId, entryId, { decision: 'expired' })
       throw new HostError('not_found', t('session.waiting.ssh.answered'), {
         reason: ALREADY_ANSWERED,
         device: entry.device ?? null,
@@ -8002,8 +8026,9 @@ export class SessionManager {
       return Promise.resolve({ decision: 'ended' })
     }
     live.origins.set(`ssh-rollout:${entryId}`, entryId)
+    live.lateCards.delete(entryId)
     this.emit(live, [
-      { op: 'entry.update', id: entryId, changes: { expiresAt: Date.now() + waitMs } },
+      { op: 'entry.update', id: entryId, changes: { expiresAt: this.now() + waitMs } },
     ])
     const status = live.thread.session.status
     if (status === 'running' || status === 'ready') {
@@ -8013,12 +8038,13 @@ export class SessionManager {
     this.updateBadge()
     const body = t('attention.sshCanary')
     this.deps.events.attention(live.id, 'permission', this.titleOf(live), body, { id: entryId })
+    const waitKey = this.sshWaitKey(sessionId, entryId)
     return new Promise<SshRolloutAnswer>((resolve) => {
       const timer = setTimeout(
         () => this.settleSshRolloutWait(sessionId, entryId, { decision: 'expired' }),
         waitMs,
       )
-      this.sshRolloutWaits.set(entryId, (given) => {
+      this.sshRolloutWaits.set(waitKey, (given) => {
         clearTimeout(timer)
         resolve(given)
       })
@@ -8037,7 +8063,15 @@ export class SessionManager {
     if (!live || entry?.kind !== 'ssh_exec') {
       throw notFound(t('session.waiting.ssh.gone'))
     }
-    if (entry.phase !== 'pending_rollout' || !this.sshRolloutWaits.has(entryId)) {
+    const waitKey = this.sshWaitKey(sessionId, entryId)
+    if (entry.phase !== 'pending_rollout' || !this.sshRolloutWaits.has(waitKey)) {
+      throw new HostError('not_found', t('session.waiting.ssh.answered'), {
+        reason: ALREADY_ANSWERED,
+        device: entry.device ?? null,
+      })
+    }
+    if (entry.expiresAt !== null && this.now() >= entry.expiresAt) {
+      this.settleSshRolloutWait(sessionId, entryId, { decision: 'expired' })
       throw new HostError('not_found', t('session.waiting.ssh.answered'), {
         reason: ALREADY_ANSWERED,
         device: entry.device ?? null,
@@ -8061,36 +8095,85 @@ export class SessionManager {
   }
 
   private settleSshAccessWait(sessionId: string, entryId: string, answer: SshAccessAnswer): void {
-    const resolve = this.sshAccessWaits.get(entryId)
-    this.sshAccessWaits.delete(entryId)
+    const waitKey = this.sshWaitKey(sessionId, entryId)
+    const resolve = this.sshAccessWaits.get(waitKey)
+    this.sshAccessWaits.delete(waitKey)
     const live = this.live.get(sessionId)
     if (live) {
       live.origins.delete(`ssh-access:${entryId}`)
+      live.lateCards.delete(entryId)
+      if (!resolve && (answer.decision === 'expired' || answer.decision === 'ended')) {
+        const entry = live.thread.byId[entryId]
+        if (entry?.kind === 'ssh_access' && entry.outcome === null) {
+          this.emit(live, [
+            { op: 'entry.update', id: entryId, changes: { outcome: { kind: answer.decision } } },
+          ])
+        }
+      }
       this.stopWaiting(live)
+      this.touch(live.id)
       this.updateBadge()
     }
     resolve?.(answer)
   }
 
   private settleSshExecWait(sessionId: string, entryId: string, answer: SshExecAnswer): void {
-    const resolve = this.sshExecWaits.get(entryId)
-    this.sshExecWaits.delete(entryId)
+    const waitKey = this.sshWaitKey(sessionId, entryId)
+    const resolve = this.sshExecWaits.get(waitKey)
+    this.sshExecWaits.delete(waitKey)
     const live = this.live.get(sessionId)
     if (live) {
       live.origins.delete(`ssh-exec:${entryId}`)
+      live.lateCards.delete(entryId)
+      if (!resolve && (answer.decision === 'expired' || answer.decision === 'ended')) {
+        const entry = live.thread.byId[entryId]
+        if (
+          entry?.kind === 'ssh_exec' &&
+          entry.phase === 'pending_exec' &&
+          entry.outcome === null
+        ) {
+          this.emit(live, [
+            {
+              op: 'entry.update',
+              id: entryId,
+              changes: { phase: 'settled', outcome: { kind: answer.decision } },
+            },
+          ])
+        }
+      }
       this.stopWaiting(live)
+      this.touch(live.id)
       this.updateBadge()
     }
     resolve?.(answer)
   }
 
   private settleSshRolloutWait(sessionId: string, entryId: string, answer: SshRolloutAnswer): void {
-    const resolve = this.sshRolloutWaits.get(entryId)
-    this.sshRolloutWaits.delete(entryId)
+    const waitKey = this.sshWaitKey(sessionId, entryId)
+    const resolve = this.sshRolloutWaits.get(waitKey)
+    this.sshRolloutWaits.delete(waitKey)
     const live = this.live.get(sessionId)
     if (live) {
       live.origins.delete(`ssh-rollout:${entryId}`)
+      live.lateCards.delete(entryId)
+      if (!resolve && (answer.decision === 'expired' || answer.decision === 'ended')) {
+        const entry = live.thread.byId[entryId]
+        if (
+          entry?.kind === 'ssh_exec' &&
+          entry.phase === 'pending_rollout' &&
+          entry.outcome === null
+        ) {
+          this.emit(live, [
+            {
+              op: 'entry.update',
+              id: entryId,
+              changes: { phase: 'settled', outcome: { kind: answer.decision } },
+            },
+          ])
+        }
+      }
       this.stopWaiting(live)
+      this.touch(live.id)
       this.updateBadge()
     }
     resolve?.(answer)
@@ -14385,14 +14468,28 @@ export class SessionManager {
     for (const id of sessionIds) {
       if (this.records.has(id)) next.add(this.recordOf(id).id)
     }
-    if (previous && previous.size === next.size && [...next].every((id) => previous.has(id))) return
+    if (previous && previous.size === next.size && [...next].every((id) => previous.has(id))) {
+      for (const id of next) {
+        const record = this.recordOf(id)
+        if (this.persistedUnread(record) || this.live.get(id)?.unread) {
+          this.syncShown(id)
+        }
+      }
+      return
+    }
     const hadShown = this.shown.size > 0
     if (next.size === 0) this.shown.delete(portId)
     else this.shown.set(portId, next)
     const hasShown = this.shown.size > 0
     const changed = new Set([...(previous ?? []), ...next])
     for (const id of changed) {
-      if (previous?.has(id) && next.has(id)) continue
+      if (previous?.has(id) && next.has(id)) {
+        const record = this.recordOf(id)
+        if (this.persistedUnread(record) || this.live.get(id)?.unread) {
+          this.syncShown(id)
+        }
+        continue
+      }
       this.syncShown(id)
     }
     if (hadShown !== hasShown) {
@@ -30357,17 +30454,52 @@ export class SessionManager {
         }
         continue
       }
-      // End unanswered Managed SSH cards when the turn finishes.
+      // Managed SSH approval cards wait their own window past a normal turn end so the user can
+      // still approve or deny if the agent ended its turn without retrying a `pending` wait.
+      // Closing, stopping, or detaching the session (`keepNonBlocking === false`) settles them.
       if (requestId.startsWith('ssh-access:')) {
-        this.settleSshAccessWait(live.id, entryId, { decision: 'ended' })
+        const entry = live.thread.byId[entryId]
+        const expired =
+          entry?.kind === 'ssh_access' && entry.expiresAt !== null && this.now() >= entry.expiresAt
+        if (
+          keepNonBlocking &&
+          this.sshAccessWaits.has(this.sshWaitKey(live.id, entryId)) &&
+          !expired
+        ) {
+          live.lateCards.add(entryId)
+        } else {
+          this.settleSshAccessWait(live.id, entryId, { decision: expired ? 'expired' : 'ended' })
+        }
         continue
       }
       if (requestId.startsWith('ssh-exec:')) {
-        this.settleSshExecWait(live.id, entryId, { decision: 'ended' })
+        const entry = live.thread.byId[entryId]
+        const expired =
+          entry?.kind === 'ssh_exec' && entry.expiresAt !== null && this.now() >= entry.expiresAt
+        if (
+          keepNonBlocking &&
+          this.sshExecWaits.has(this.sshWaitKey(live.id, entryId)) &&
+          !expired
+        ) {
+          live.lateCards.add(entryId)
+        } else {
+          this.settleSshExecWait(live.id, entryId, { decision: expired ? 'expired' : 'ended' })
+        }
         continue
       }
       if (requestId.startsWith('ssh-rollout:')) {
-        this.settleSshRolloutWait(live.id, entryId, { decision: 'ended' })
+        const entry = live.thread.byId[entryId]
+        const expired =
+          entry?.kind === 'ssh_exec' && entry.expiresAt !== null && this.now() >= entry.expiresAt
+        if (
+          keepNonBlocking &&
+          this.sshRolloutWaits.has(this.sshWaitKey(live.id, entryId)) &&
+          !expired
+        ) {
+          live.lateCards.add(entryId)
+        } else {
+          this.settleSshRolloutWait(live.id, entryId, { decision: expired ? 'expired' : 'ended' })
+        }
         continue
       }
       live.origins.delete(requestId)
@@ -36353,6 +36485,12 @@ export class SessionManager {
     }
     this.botTargetWaits.clear()
     this.staleBotTargetReconciles.clear()
+    for (const resolve of this.sshAccessWaits.values()) resolve({ decision: 'ended' })
+    this.sshAccessWaits.clear()
+    for (const resolve of this.sshExecWaits.values()) resolve({ decision: 'ended' })
+    this.sshExecWaits.clear()
+    for (const resolve of this.sshRolloutWaits.values()) resolve({ decision: 'ended' })
+    this.sshRolloutWaits.clear()
     for (const timer of this.autoFixTurnTimers.values()) clearTimeout(timer)
     this.autoFixTurnTimers.clear()
     for (const resolve of this.autoFixTurnWaits.values()) {

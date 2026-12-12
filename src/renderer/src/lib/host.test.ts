@@ -1,9 +1,10 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   artifactHost,
   artifactRefOf,
   botHost,
   botWorkspaceHost,
+  dispatchShowOnHosts,
   forgetHostSessions,
   fromHost,
   fromHostEvent,
@@ -1016,5 +1017,71 @@ describe('remote Bot memory and workspace routing', () => {
       }),
     ).toBe(HOST_B)
     expect(routeOf('attachments.remove', { id: 'att-remote-file-1' })).toBe(HOST_B)
+  })
+})
+
+describe('dispatchShowOnHosts', () => {
+  it('propagates remote sessions.show failures instead of swallowing them and retries clearing failed remote hosts', async () => {
+    const shownHosts = new Set<string>()
+    const hostsBySession = new Map<string, string | null>([
+      ['local-1', null],
+      ['remote-a', HOST_A],
+    ])
+    const localCalls: string[][] = []
+    const remoteCalls: [string, string[]][] = []
+
+    // 1. Transient remote failure rejects so bootstrap does not commit shownSessions cache.
+    await expect(
+      dispatchShowOnHosts(['remote-a'], shownHosts, {
+        hostOf: (id) => hostsBySession.get(id) ?? null,
+        sendLocal: async (ids) => {
+          localCalls.push(ids)
+        },
+        sendRemote: async (hostId, ids) => {
+          remoteCalls.push([hostId, ids])
+          throw new Error('remote offline')
+        },
+      }),
+    ).rejects.toThrow('remote offline')
+    expect(localCalls).toEqual([[]])
+    expect(remoteCalls).toEqual([[HOST_A, ['remote-a']]])
+    expect(shownHosts.has(HOST_A)).toBe(true)
+
+    // 2. Subsequent sync succeeds when the remote host comes back.
+    await dispatchShowOnHosts(['remote-a'], shownHosts, {
+      hostOf: (id) => hostsBySession.get(id) ?? null,
+      sendLocal: async (ids) => {
+        localCalls.push(ids)
+      },
+      sendRemote: async (hostId, ids) => {
+        remoteCalls.push([hostId, ids])
+      },
+    })
+    expect(remoteCalls.at(-1)).toEqual([HOST_A, ['remote-a']])
+
+    // 3. Switching away to a local session while remote clear fails keeps HOST_A in shownHosts
+    // so the next sync retries telling HOST_A that none of its sessions are shown.
+    const sendRemote = vi
+      .fn<(hostId: string, ids: string[]) => Promise<void>>()
+      .mockRejectedValueOnce(new Error('clear failed'))
+      .mockResolvedValueOnce(undefined)
+
+    await expect(
+      dispatchShowOnHosts(['local-1'], shownHosts, {
+        hostOf: (id) => hostsBySession.get(id) ?? null,
+        sendLocal: async () => {},
+        sendRemote,
+      }),
+    ).rejects.toThrow('clear failed')
+    expect(shownHosts.has(HOST_A)).toBe(true)
+
+    await dispatchShowOnHosts(['local-1'], shownHosts, {
+      hostOf: (id) => hostsBySession.get(id) ?? null,
+      sendLocal: async () => {},
+      sendRemote,
+    })
+    expect(sendRemote).toHaveBeenCalledTimes(2)
+    expect(sendRemote).toHaveBeenLastCalledWith(HOST_A, [])
+    expect(shownHosts.has(HOST_A)).toBe(false)
   })
 })

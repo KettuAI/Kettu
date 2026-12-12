@@ -28030,3 +28030,203 @@ describe('planProgress turn boundary filtering (#5236)', () => {
     await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('ready'))
   })
 })
+
+describe('Managed SSH approval card lifecycle across turn end (#5225)', () => {
+  it('keeps ssh_exec cards alive in lateCards past normal turn end, isolates concurrent sessions, and settles on close', async () => {
+    const repo = path.join(dir, 'repo-5225-ssh')
+    await mkdir(repo, { recursive: true })
+
+    let acpCounter = 0
+    const finishByAcp = new Map<string, () => void>()
+    const connection = {
+      isClosed: false,
+      register: () => {},
+      unregister: () => {},
+      reopen: () => {},
+      newSession: async () => ({ sessionId: `acp-5225-${++acpCounter}`, config: [] }),
+      resumeSession: async () => ({ config: [] }),
+      prompt: async (acpSessionId: string) => {
+        await new Promise<void>((resolve) => {
+          finishByAcp.set(acpSessionId, resolve)
+        })
+        return { stopReason: 'end_turn' as StopReason, tokens: null }
+      },
+      cancel: async (acpSessionId: string) => {
+        finishByAcp.get(acpSessionId)?.()
+      },
+      close: () => {},
+    }
+    const runtime = {
+      init: {
+        capabilities: {
+          resumeSession: true,
+          loadSession: false,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+      connection,
+    }
+
+    let clock = 10_000
+    const { sessions } = manager(
+      {},
+      {
+        now: () => clock,
+        agents: {
+          name: () => 'Antigravity',
+          has: () => true,
+          isDisabled: () => false,
+          status: () => ({ state: 'ready', capabilities: runtime.init.capabilities, limits: [] }),
+          runtime: () => runtime,
+          ensureReady: async () => runtime,
+          runningConfig: () => ({ folder: null, chosen: null }),
+          environmentConfig: () => null,
+          signedIn: () => {},
+          sessionsChanged: () => {},
+          restoreConfig: (_agentId: string, config: unknown) => config,
+        },
+      },
+    )
+    await sessions.load()
+
+    const s1 = await sessions.create({
+      agentId: 'antigravity',
+      projectPath: repo,
+      prompt: [{ type: 'text', text: 'Run high-risk command 1' }],
+    })
+    const s2 = await sessions.create({
+      agentId: 'antigravity',
+      projectPath: repo,
+      prompt: [{ type: 'text', text: 'Run high-risk command 2' }],
+    })
+    await vi.waitFor(() => {
+      expect(finishByAcp.has(sessions.summary(s1.id).acpSessionId!)).toBe(true)
+      expect(finishByAcp.has(sessions.summary(s2.id).acpSessionId!)).toBe(true)
+    })
+
+    const draft = {
+      targets: [
+        {
+          id: 'prod-1',
+          alias: 'prod-web-01',
+          endpoint: 'ops@10.0.0.10:22',
+          tier: 'production' as const,
+        },
+      ],
+      command: 'systemctl restart nginx',
+      hasProduction: true,
+      highRiskMatches: [{ id: 'service_restart', label: 'service restart' }],
+      defaultCanary: false,
+      canaryTargetAlias: 'prod-web-01',
+      fullAccessOverride: false,
+    }
+
+    const asked1 = sessions.sshExecAsked(s1.id, draft, 10 * 60_000)!
+    const asked2 = sessions.sshExecAsked(s2.id, draft, 10 * 60_000)!
+    // Both sessions generate the same local entryId (e.g. e:2); wait keys must stay isolated.
+    expect(asked1.entryId).toBe(asked2.entryId)
+    expect(sessions.summary(s1.id).status).toBe('awaiting_permission')
+    expect(sessions.summary(s2.id).status).toBe('awaiting_permission')
+
+    // Normal turn end moves SSH approval cards to lateCards instead of cancelling them.
+    finishByAcp.get(sessions.summary(s1.id).acpSessionId!)?.()
+    finishByAcp.get(sessions.summary(s2.id).acpSessionId!)?.()
+    await vi.waitFor(() => {
+      expect(sessions.summary(s1.id).status).toBe('ready')
+      expect(sessions.summary(s2.id).status).toBe('ready')
+    })
+    expect(sessions.isSessionWaiting(s1.id)).toBe(true)
+    expect(sessions.isSessionWaiting(s2.id)).toBe(true)
+    expect(sessions.summary(s1.id).permissionCount).toBe(1)
+    expect(sessions.summary(s2.id).permissionCount).toBe(1)
+    expect(needsYou(sessions.summary(s1.id))).toBe(true)
+
+    // Closing session 2 settles only session 2 as ended without touching session 1's card.
+    await sessions.close(s2.id)
+    await expect(asked2.answer).resolves.toEqual({ decision: 'ended' })
+    expect(sessions.isSessionWaiting(s2.id)).toBe(false)
+    expect(sessions.isSessionWaiting(s1.id)).toBe(true)
+
+    // Answering session 1's card after turn end still works cleanly.
+    sessions.answerSshExec(s1.id, asked1.entryId, 'run', false)
+    await expect(asked1.answer).resolves.toMatchObject({ decision: 'run', canary: false })
+    expect(sessions.isSessionWaiting(s1.id)).toBe(false)
+    expect(sessions.summary(s1.id).permissionCount).toBe(0)
+    expect(needsYou(sessions.summary(s1.id))).toBe(false)
+
+    // Wall-clock expiry check settles an overdue SSH card as expired instead of executing it.
+    const expAsked = sessions.sshExecAsked(s1.id, draft, 5_000)!
+    clock += 10_000
+    expect(() => sessions.answerSshExec(s1.id, expAsked.entryId, 'run', false)).toThrow()
+    await expect(expAsked.answer).resolves.toEqual({ decision: 'expired' })
+    expect(sessions.isSessionWaiting(s1.id)).toBe(false)
+  })
+})
+
+describe('show() unread reconciliation (#5238)', () => {
+  it('clears unread state when show() is called again with the same shown set or an unchanged split pane', async () => {
+    const repo = path.join(dir, 'repo-5238-unread')
+    await mkdir(repo, { recursive: true })
+
+    let acpCounter = 0
+    const connection = {
+      isClosed: false,
+      register: () => {},
+      unregister: () => {},
+      reopen: () => {},
+      newSession: async () => ({ sessionId: `acp-5238-${++acpCounter}`, config: [] }),
+      resumeSession: async () => ({ config: [] }),
+      prompt: async () => ({ stopReason: 'end_turn' as StopReason, tokens: null }),
+      cancel: async () => {},
+      close: () => {},
+    }
+    const runtime = {
+      init: {
+        capabilities: {
+          resumeSession: true,
+          loadSession: false,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+      connection,
+    }
+
+    const { sessions } = manager(
+      {},
+      {
+        agents: {
+          name: () => 'Claude Code',
+          has: () => true,
+          isDisabled: () => false,
+          status: () => ({ state: 'ready', capabilities: runtime.init.capabilities, limits: [] }),
+          runtime: () => runtime,
+          ensureReady: async () => runtime,
+          runningConfig: () => ({ folder: null, chosen: null }),
+          environmentConfig: () => null,
+          signedIn: () => {},
+          sessionsChanged: () => {},
+          restoreConfig: (_agentId: string, config: unknown) => config,
+        },
+      },
+    )
+    await sessions.load()
+    const s1 = await sessions.create({ agentId: 'claude-code', projectPath: repo })
+    const s2 = await sessions.create({ agentId: 'claude-code', projectPath: repo })
+
+    // 1. Show s1 in front, then force unread (simulating remote desync / Side Chat race).
+    sessions.show([s1.id], 'port-1')
+    sessions.markUnread(s1.id, true)
+    expect(sessions.summary(s1.id).attention).toBe('unread')
+
+    // Re-calling show() with the exact same set must reconcile and clear unread instead of returning early.
+    sessions.show([s1.id], 'port-1')
+    expect(sessions.summary(s1.id).attention).toBe('none')
+
+    // 2. In a split-pane update where s1 remains shown while s2 enters, unread on s1 is also reconciled.
+    sessions.markUnread(s1.id, true)
+    expect(sessions.summary(s1.id).attention).toBe('unread')
+    sessions.show([s1.id, s2.id], 'port-1')
+    expect(sessions.summary(s1.id).attention).toBe('none')
+    expect(sessions.summary(s2.id).attention).toBe('none')
+  })
+})
