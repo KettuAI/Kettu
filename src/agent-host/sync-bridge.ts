@@ -286,7 +286,9 @@ export class AgentHostSyncBridge {
       this.deps.log?.('warn', msg)
     }
 
-    const pluginWorkflowIds = this.deps.workflows ? this.deps.workflows.pluginWorkflowIds() : undefined
+    const pluginWorkflowIds = this.deps.workflows
+      ? this.deps.workflows.pluginWorkflowIds()
+      : undefined
 
     return {
       plugins,
@@ -506,7 +508,8 @@ export class AgentHostSyncBridge {
 
     // 8. 同步写入或删除用户工作流后清理元数据并广播刷新 WorkflowLibrary
     if (
-      (request.refreshWorkflows || (request.workflowDeletes && request.workflowDeletes.length > 0)) &&
+      (request.refreshWorkflows ||
+        (request.workflowDeletes && request.workflowDeletes.length > 0)) &&
       this.deps.workflows
     ) {
       try {

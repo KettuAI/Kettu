@@ -107,13 +107,11 @@ export interface DesktopLocalSyncAdapterDeps {
   /** 可选：读写已配对远端主机的自定义显示名与中继路由偏好（用于 `hosts-network` 域 `host_alias`）。 */
   hostAliases?: {
     /** 返回 null 表示远端主机列表尚未就绪，本轮跳过读写与删除判定。 */
-    list():
-      | Array<{
-          hostId: string
-          displayName?: string | null
-          relayRoute?: 'auto' | 'official' | 'own'
-        }>
-      | null
+    list(): Array<{
+      hostId: string
+      displayName?: string | null
+      relayRoute?: 'auto' | 'official' | 'own'
+    }> | null
     apply(alias: {
       hostId: string
       displayName?: string | null
@@ -1251,7 +1249,10 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
         if (domain === 'tasks-board' && unavailableScopes.has('tasksBoard')) continue
         if (domain === 'secrets') {
           if (itemId.startsWith('ssh-secret:') && unavailableScopes.has('secrets.ssh')) continue
-          if (itemId === 'service:cloudflare-token' && unavailableScopes.has('secrets.cloudflare')) {
+          if (
+            itemId === 'service:cloudflare-token' &&
+            unavailableScopes.has('secrets.cloudflare')
+          ) {
             continue
           }
           if (

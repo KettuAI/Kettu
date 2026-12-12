@@ -2042,7 +2042,8 @@ describe('DesktopLocalSyncAdapter 回归修复验证 (#5173, #5175, #5176, #5177
     await mkdir(path.join(dirA, USER_ROLES_DIR), { recursive: true })
 
     const commandMd = '---\ndescription: Run deploy checklist\n---\nCheck staging health first.\n'
-    const roleMd = '---\ntitle: Code Reviewer\ndescription: Careful reviewer\n---\nReview every edge case.\n'
+    const roleMd =
+      '---\ntitle: Code Reviewer\ndescription: Careful reviewer\n---\nReview every edge case.\n'
     await writeFile(path.join(dirA, USER_COMMANDS_DIR, 'deploy-check.md'), commandMd, 'utf8')
     await writeFile(path.join(dirA, USER_ROLES_DIR, 'reviewer.md'), roleMd, 'utf8')
 
@@ -2124,9 +2125,9 @@ describe('DesktopLocalSyncAdapter 回归修复验证 (#5173, #5175, #5176, #5177
         remoteValue: { kind: 'command', name: 'deploy-check', content: commandMd },
         remoteDeviceLabel: 'Other Mac',
       })
-      expect(existsSync(path.join(dirB, USER_COMMANDS_DIR, 'deploy-check-conflict-Other-Mac.md'))).toBe(
-        true,
-      )
+      expect(
+        existsSync(path.join(dirB, USER_COMMANDS_DIR, 'deploy-check-conflict-Other-Mac.md')),
+      ).toBe(true)
 
       // 删除同步正确清理 marketplace/commands 与 marketplace/roles
       await rm(path.join(dirA, USER_COMMANDS_DIR, 'deploy-check.md'))
