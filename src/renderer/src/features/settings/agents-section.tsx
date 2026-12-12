@@ -594,7 +594,7 @@ function AddAgentDialog({
       }}
     >
       <SettingsDialogContent
-        className="top-14 flex max-h-[calc(100%-88px)] flex-col overflow-hidden sm:max-w-138"
+        className="flex flex-col overflow-hidden sm:max-w-138"
         finalFocus={finalFocus}
       >
         <form className="contents" onSubmit={(event) => void submit(event)}>
