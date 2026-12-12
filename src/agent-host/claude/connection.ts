@@ -52,6 +52,7 @@ import {
   firstUserMessage,
   mergeConfig,
   repeatsFirstMessage,
+  toolEntryId,
   type MapperContext,
   type MapperEffect,
   type MapperOutput,
@@ -2844,16 +2845,18 @@ export class ClaudeConnection implements AgentConnection {
         toolName !== 'ExitPlanMode')
     ) {
       const options = permissionOptions(toolName, permission, session.modes)
+      const ctx = target.context()
       const output = session.mapper.permissionTool(
-        target.context(),
+        ctx,
         { type: 'tool_use', id: permission.toolUseID, name: toolName, input },
         targetId,
       )
+      const entryId = toolEntryId(ctx, permission.toolUseID)
       if (target.hasPermissionPlugins?.() && target.checkPermissionPlugin) {
         const denied = await target.checkPermissionPlugin(
           {
             toolCallId: permission.toolUseID,
-            toolEntryId: `t:${permission.toolUseID}`,
+            toolEntryId: entryId,
             output,
             options,
             ...(toolName === 'PowerShell' ? { shell: 'powershell' as const } : {}),
@@ -2911,11 +2914,13 @@ export class ClaudeConnection implements AgentConnection {
       session.modes,
       plan ? this.buildMode(session, target) : undefined,
     )
+    const ctx = target.context()
     const output = session.mapper.permissionTool(
-      target.context(),
+      ctx,
       { type: 'tool_use', id: permission.toolUseID, name: toolName, input },
       targetId,
     )
+    const entryId = toolEntryId(ctx, permission.toolUseID)
     const mcpOrigin = mcpCallOf(toolName)
     let picked: { optionId: string; note?: string } | null
     try {
@@ -2923,7 +2928,7 @@ export class ClaudeConnection implements AgentConnection {
         await target.requestPermission(
           {
             toolCallId: permission.toolUseID,
-            toolEntryId: `t:${permission.toolUseID}`,
+            toolEntryId: entryId,
             output,
             options,
             ...(plan ? { plan: typeof input.plan === 'string' ? input.plan : '' } : {}),
@@ -2983,13 +2988,16 @@ export class ClaudeConnection implements AgentConnection {
     const questions = askedQuestions(input)
     if (!questions) return { behavior: 'deny', message: QUESTION_UNREADABLE, toolUseID }
     const block = { type: 'tool_use' as const, id: toolUseID, name: 'AskUserQuestion', input }
+    const ctx = target.context()
+    const output = session.mapper.permissionTool(ctx, block, session.id)
+    const entryId = toolEntryId(ctx, toolUseID)
     let answer: PermissionAnswer
     try {
       answer = await target.requestPermission(
         {
           toolCallId: toolUseID,
-          toolEntryId: `t:${toolUseID}`,
-          output: session.mapper.permissionTool(target.context(), block, session.id),
+          toolEntryId: entryId,
+          output,
           options: questionOptions(questions[0]!),
           questions: pendingQuestions(questions),
         },

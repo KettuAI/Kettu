@@ -47,8 +47,11 @@ import { HostError } from './errors'
 import { SessionTools } from './session-tools'
 import { SYNTHETIC_MODE_ID } from './session-updates'
 import {
+  carriedBoundaryIndex,
   entryHolds,
   fallbackTitle,
+  forkSlice,
+  isolateCopiedEntries,
   opensWithCommand,
   SessionManager,
   type SessionEvents,
@@ -26906,5 +26909,295 @@ describe('session.beforeSend slash command handling', () => {
         },
       ],
     })
+  })
+})
+
+describe('message & external ID isolation across carried forks, boundaries, and windows (#5221)', () => {
+  it('isolateCopiedEntries remaps external IDs, preserves host IDs, rewrites after, settles entries, and drops agentRef', () => {
+    let seq = 10
+    const nextId = () => `e:${++seq}`
+    const isolated = isolateCopiedEntries(
+      [
+        {
+          kind: 'user',
+          id: 'e:1',
+          content: [{ type: 'text', text: 'hello' }],
+          agentRef: 'old-ref',
+        },
+        {
+          kind: 'agent',
+          id: 'm:step-1',
+          markdown: 'reply',
+          attachments: [],
+          streaming: true,
+        },
+        {
+          kind: 'notice',
+          id: 'e:2',
+          severity: 'info',
+          title: 'Note',
+          after: 'm:step-1',
+        },
+        {
+          kind: 'tool',
+          id: 't:call_1',
+          title: 'Run',
+          toolKind: 'execute',
+          status: 'in_progress',
+          content: [],
+          locations: [],
+          permission: null,
+          permissionResult: null,
+        },
+      ],
+      nextId,
+    )
+
+    expect(isolated.map((e) => e.id)).toEqual(['e:1', 'e:11', 'e:2', 'e:12'])
+    expect(isolated[0]).not.toHaveProperty('agentRef')
+    expect(isolated[1]).toMatchObject({ kind: 'agent', id: 'e:11', streaming: false })
+    expect(isolated[2]).toMatchObject({ kind: 'notice', id: 'e:2', after: 'e:11' })
+    expect(isolated[3]).toMatchObject({ kind: 'tool', id: 'e:12', status: 'cancelled' })
+  })
+
+  it('isolates carried fork entries and avoids native fork before carried/takeover boundaries', async () => {
+    const repo = path.join(dir, 'repo-5221-fork')
+    await mkdir(repo, { recursive: true })
+    const targets = new Map<string, SessionTarget>()
+    let sessionSeq = 0
+    const forkPoints: Array<unknown> = []
+
+    const connection = {
+      isClosed: false,
+      closed: new Promise<void>(() => {}),
+      register: (acpId: string, target: SessionTarget) => {
+        targets.set(acpId, target)
+      },
+      unregister: (acpId: string) => {
+        targets.delete(acpId)
+      },
+      reopen: () => {},
+      newSession: async () => ({ sessionId: `agy-${++sessionSeq}`, config: [] }),
+      forkSession: async (
+        _sessionId: string,
+        _cwd: string,
+        _options?: SessionOptions,
+        point?: unknown,
+      ) => {
+        forkPoints.push(point)
+        return { sessionId: `agy-fork-${++sessionSeq}`, config: [] }
+      },
+      prompt: async (acpSessionId: string, prompt: readonly { type: string; text?: string }[]) => {
+        const target = targets.get(acpSessionId)
+        if (target) {
+          const body = prompt
+            .filter((b) => b.type === 'text')
+            .map((b) => b.text ?? '')
+            .join('\n')
+          const reply = body.includes('fork follow-up')
+            ? 'forked new reply'
+            : body.includes('turn 2')
+              ? 'turn 2 reply'
+              : 'turn 1 reply'
+          const ctx = target.context()
+          // Simulate agy 1.5.28+ starting each underlying session from local step-0.
+          const out = {
+            patches: [
+              {
+                op: 'entry.add' as const,
+                entry: {
+                  kind: 'agent' as const,
+                  id:
+                    ctx.hasEntry?.('m:step-0') || 'm:step-0' in ctx.thread.byId
+                      ? 'm:step-0#agent'
+                      : 'm:step-0',
+                  markdown: reply,
+                  attachments: [],
+                  streaming: false,
+                },
+              },
+            ],
+            effects: [],
+          }
+          target.apply(out)
+        }
+        return { stopReason: 'end_turn' as StopReason, tokens: null, models: [] }
+      },
+      cancel: async () => {},
+      closeSession: async () => {},
+    }
+
+    const runtime = {
+      agentId: 'antigravity' as const,
+      kettu: true,
+      init: {
+        version: '1.5.28',
+        capabilities: {
+          forkSession: true,
+          forkAtMessage: false,
+          deleteSession: false,
+          closeSession: true,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+      connection,
+    }
+    const agents = {
+      has: () => true,
+      name: () => 'Antigravity',
+      isDisabled: () => false,
+      signedIn: () => {},
+      authRequired: () => {},
+      status: () => ({ capabilities: runtime.init.capabilities, limits: [] }),
+      hasContext: () => false,
+      refreshLimits: async () => {},
+      runtime: () => runtime,
+      ensureReady: async () => runtime,
+    }
+
+    const { sessions } = manager({}, { agents })
+    await sessions.load()
+    const created = await sessions.create({
+      agentId: 'antigravity',
+      projectPath: repo,
+      prompt: [{ type: 'text', text: 'turn 1' }],
+    })
+    await vi.waitFor(async () => {
+      expect((await sessions.snapshot(created.id)).session.status).toBe('ready')
+    })
+    await sessions.prompt(created.id, [{ type: 'text', text: 'turn 2' }])
+    await vi.waitFor(async () => {
+      expect((await sessions.snapshot(created.id)).session.status).toBe('ready')
+    })
+
+    const sourceSnap = await sessions.snapshot(created.id)
+    const firstReply = sourceSnap.entries.find((e) => e.kind === 'agent')!
+    expect(firstReply.id).toBe('m:step-0')
+
+    // Fork at the first reply -> triggers forkAntigravityCarried since forkAtMessage is false.
+    const forked = await sessions.fork(created.id, firstReply.id, 'same')
+    const forkedBeforePrompt = await sessions.snapshot(forked.id)
+    // Copied external m:step-0 must be remapped to a host e:<n> ID.
+    expect(forkedBeforePrompt.entries.some((e) => e.id.startsWith('m:'))).toBe(false)
+    expect(forkedBeforePrompt.entries.find((e) => e.kind === 'agent')).toMatchObject({
+      markdown: 'turn 1 reply',
+    })
+
+    // Sending a new prompt in the carried fork opens a fresh underlying session starting at step-0
+    // and never collides with or overwrites the copied historical reply.
+    await sessions.prompt(forked.id, [{ type: 'text', text: 'fork follow-up' }])
+    await vi.waitFor(async () => {
+      expect((await sessions.snapshot(forked.id)).session.status).toBe('ready')
+    })
+    const forkedAfterPrompt = await sessions.snapshot(forked.id)
+    const replies = forkedAfterPrompt.entries.filter((e) => e.kind === 'agent')
+    expect(replies.map((e) => e.markdown)).toEqual(['turn 1 reply', 'forked new reply'])
+
+    // Verify boundary detection prevents native fork on replies before a carried boundary.
+    const boundary = carriedBoundaryIndex(
+      {
+        order: forkedAfterPrompt.entries.map((e) => e.id),
+        byId: Object.fromEntries(forkedAfterPrompt.entries.map((e) => [e.id, e])),
+      },
+      {},
+    )
+    expect(boundary).toBeGreaterThan(0)
+    const slice = forkSlice(
+      {
+        order: forkedAfterPrompt.entries.map((e) => e.id),
+        byId: Object.fromEntries(forkedAfterPrompt.entries.map((e) => [e.id, e])),
+      },
+      replies[0]!.id,
+      true,
+      boundary + 1,
+    )
+    expect(slice?.point).toBeNull()
+    expect(forkPoints).toEqual([])
+  })
+
+  it('exposes trimmed sliding-window positions via MapperContext.hasEntry (#5221)', async () => {
+    const repo = path.join(dir, 'repo-5221-window')
+    await mkdir(repo, { recursive: true })
+    const log = (): void => {}
+    const record: SessionRecord = {
+      id: 's-win',
+      agentId: 'antigravity',
+      projectPath: repo,
+      acpSessionId: 'agy-win',
+      title: null,
+      createdAt: 1,
+      updatedAt: 1,
+      lastViewedAt: 1,
+      parentId: null,
+      origin: 'user',
+      description: null,
+      branch: null,
+    }
+    const file = sessionsFile(dir, log)
+    file.save({ version: 1, sessions: [record] })
+    await file.flush()
+    const db = ThreadDb.open(path.join(dir, 'threads.db'), log, () => Date.UTC(2026, 11, 7))
+    const entries: PositionedEntry[] = []
+    let pos = 0
+    for (let i = 0; i < 300; i++) {
+      entries.push(
+        {
+          pos: pos++,
+          entry: { kind: 'user', id: `u:${i}`, content: [{ type: 'text', text: `q${i}` }] },
+        },
+        {
+          pos: pos++,
+          entry: {
+            kind: 'agent',
+            id: `m:step-${i}`,
+            markdown: `reply ${i}`,
+            attachments: [],
+            streaming: false,
+          },
+        },
+      )
+    }
+    db.write('s-win', {
+      head: { agentId: 'antigravity', acpSessionId: 'agy-win' },
+      entries,
+    })
+    const { sessions } = manager(
+      {},
+      {
+        threads: {
+          load: async (id) => db.load(id),
+          window: async (id, linkless) => {
+            const encoded = db.windowEncoded(id, linkless ?? false)
+            if (!encoded) return null
+            const read =
+              encoded.kind === 'parsed'
+                ? encoded.thread
+                : await decodeThreadLoad(encoded.payload, () => {})
+            return read as StoredWindow | null
+          },
+          page: async (id, before, from, images, digest) =>
+            db.page(id, before ?? null, from ?? null, images, digest),
+          tail: async (id, from, images, digest) => db.tail(id, from, images, digest),
+          entry: async (id, entryId, images) => db.entry(id, entryId, images),
+          write: async (id, change) => db.write(id, change),
+          find: async () => ({ matches: [], capped: false, indexing: null }),
+        },
+      },
+    )
+    await sessions.load()
+    const internals = sessions as unknown as {
+      revive(id: string): Promise<{
+        windowFrom: number
+        thread: { byId: Record<string, ThreadEntry> }
+        target: SessionTarget
+      }>
+    }
+    const live = await internals.revive('s-win')
+    expect(live.windowFrom).toBeGreaterThan(0)
+    // m:step-0 was trimmed out of live.thread.byId, yet hasEntry must still report it occupied.
+    expect('m:step-0' in live.thread.byId).toBe(false)
+    expect(live.target.context().hasEntry?.('m:step-0')).toBe(true)
+    expect(live.target.context().hasEntry?.('m:step-9999')).toBe(false)
+    db.close()
   })
 })

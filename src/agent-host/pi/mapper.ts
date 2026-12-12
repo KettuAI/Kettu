@@ -32,9 +32,14 @@ import {
 import {
   addEntry,
   commandDescription,
+  compactionEntryId,
+  findActiveToolEntryId,
+  findMessageEntryId,
+  messageEntryId,
   titleWithoutAhead,
   toLf,
   toolEffects,
+  toolEntryId,
   withoutAhead,
   type MapperContext,
   type MapperOutput,
@@ -545,8 +550,8 @@ export class SessionMapper {
     }
   }
 
-  private blockId(reply: Reply, index: number): string {
-    return `m:${reply.key}-${index}`
+  private blockKey(reply: Reply, index: number): string {
+    return `${reply.key}-${index}`
   }
 
   private delta(ctx: MapperContext, out: MapperOutput, delta: PiMessageDelta): void {
@@ -596,7 +601,7 @@ export class SessionMapper {
     kind: 'agent' | 'thought',
     text: string,
   ): void {
-    const id = this.blockId(reply, index)
+    const id = messageEntryId(ctx, kind, this.blockKey(reply, index))!
     const existing = ctx.thread.byId[id]
     if (existing?.kind === kind) {
       out.patches.push({ op: 'entry.appendText', id, text })
@@ -627,10 +632,10 @@ export class SessionMapper {
     kind: 'agent' | 'thought',
     delta: PiMessageDelta,
   ): void {
-    const id = this.blockId(reply, index)
-    const existing = ctx.thread.byId[id]
+    const id = findMessageEntryId(ctx, kind, this.blockKey(reply, index))
+    const existing = id ? ctx.thread.byId[id] : undefined
     const text = delta.content ?? ''
-    if (existing?.kind !== kind) {
+    if (!id || existing?.kind !== kind) {
       if (!existing && text.trim() !== '') this.append(ctx, out, reply, index, kind, text)
       return
     }
@@ -703,20 +708,24 @@ export class SessionMapper {
   ): void {
     const content = Array.isArray(message.content) ? message.content : []
     content.forEach((block, index) => {
-      const id = `m:${key}-${index}`
-      const existing = ctx.thread.byId[id]
       if (block.type === 'text' || block.type === 'thinking') {
         const kind = block.type === 'text' ? 'agent' : 'thought'
         const text = block.type === 'text' ? block.text : block.thinking
-        if (existing?.kind === kind) {
+        const blockKey = `${key}-${index}`
+        const existingId = findMessageEntryId(ctx, kind, blockKey)
+        const existing = existingId ? ctx.thread.byId[existingId] : undefined
+        if (existingId && existing?.kind === kind) {
           const changes: { markdown?: string; streaming?: false } = {}
           if (text !== '' && text !== existing.markdown) changes.markdown = text
           if (existing.streaming) changes.streaming = false
-          if (Object.keys(changes).length > 0) out.patches.push({ op: 'entry.update', id, changes })
-          if (kind === 'thought') ctx.scope.thoughts.delete(id)
+          if (Object.keys(changes).length > 0) {
+            out.patches.push({ op: 'entry.update', id: existingId, changes })
+          }
+          if (kind === 'thought') ctx.scope.thoughts.delete(existingId)
           return
         }
-        if (existing || text.trim() === '') return
+        if (text.trim() === '') return
+        const id = messageEntryId(ctx, kind, blockKey)!
         if (kind === 'agent') {
           addEntry(ctx, out, {
             kind: 'agent',
@@ -834,7 +843,7 @@ export class SessionMapper {
       shownText: known?.shownText ?? '',
     })
     if (this.hidden(name)) return
-    const id = `t:${callId}`
+    const id = toolEntryId(ctx, callId)
     const existing = ctx.thread.byId[id]
     const facts = toolFacts(name, args ?? {}, this.cwd)
     if (existing?.kind === 'tool') {
@@ -867,7 +876,7 @@ export class SessionMapper {
     const input = args ?? known?.args ?? {}
     this.calls.set(callId, { name, args: input, shownAt: 0, shownText: '' })
     if (this.hidden(name)) return
-    const id = `t:${callId}`
+    const id = toolEntryId(ctx, callId)
     const facts = toolFacts(name, input, this.cwd)
     const content = writeBefore(facts.content, before)
     const existing = ctx.thread.byId[id]
@@ -902,9 +911,9 @@ export class SessionMapper {
     partial: PiToolResult | undefined,
   ): void {
     const call = this.calls.get(callId)
-    const id = `t:${callId}`
-    const existing = ctx.thread.byId[id]
-    if (!call || existing?.kind !== 'tool' || !SHELL_TOOLS.has(call.name)) return
+    const id = findActiveToolEntryId(ctx, callId)
+    const existing = id ? ctx.thread.byId[id] : undefined
+    if (!call || !id || existing?.kind !== 'tool' || !SHELL_TOOLS.has(call.name)) return
     if (ctx.now - call.shownAt < OUTPUT_EVERY_MS) return
     const text = toLf(blockText(partial?.content))
     if (text === '' || text === call.shownText) return
@@ -935,11 +944,12 @@ export class SessionMapper {
   ): void {
     const call = this.calls.get(callId) ?? { name, args: {}, shownAt: 0, shownText: '' }
     this.calls.delete(callId)
-    const id = `t:${callId}`
-    const existing = ctx.thread.byId[id]
+    const existingId = findActiveToolEntryId(ctx, callId)
+    const existing = existingId ? ctx.thread.byId[existingId] : undefined
     if (this.hidden(call.name)) {
       // A memory write that failed wrote nothing, so its call shows as a failed row.
       if (!failed || !isClaudeRowWhenFailed(call.name) || existing) return
+      const id = toolEntryId(ctx, callId)
       const entry: ToolEntry = {
         kind: 'tool',
         id,
@@ -953,7 +963,8 @@ export class SessionMapper {
       toolEffects(out, callId, id, null, entry)
       return
     }
-    if (existing?.kind !== 'tool') return
+    if (!existingId || existing?.kind !== 'tool') return
+    const id = existingId
     const content = resultContent(
       call.name,
       result,
@@ -1055,7 +1066,7 @@ export class SessionMapper {
         this.compactedPending = true
         addEntry(ctx, out, {
           kind: 'compaction',
-          id: `c:${entry.id}-${++this.compactions}`,
+          id: compactionEntryId(ctx, `${entry.id}-${++this.compactions}`),
           status: 'completed',
           summary: entry.summary ?? '',
         })
@@ -1217,11 +1228,12 @@ export class SessionMapper {
     const call = this.calls.get(callId) ?? { name: message.toolName ?? '', args: {}, shownAt: 0 }
     this.calls.delete(callId)
     const failed = message.isError === true
-    const id = `t:${callId}`
-    const existing = ctx.thread.byId[id]
-    if (existing?.kind !== 'tool') {
+    const existingId = findActiveToolEntryId(ctx, callId)
+    const existing = existingId ? ctx.thread.byId[existingId] : undefined
+    if (!existingId || existing?.kind !== 'tool') {
       if (this.hidden(call.name) && !(failed && isClaudeRowWhenFailed(call.name))) return
       if (existing) return
+      const id = toolEntryId(ctx, callId)
       addEntry(ctx, out, {
         kind: 'tool',
         id,
@@ -1233,6 +1245,7 @@ export class SessionMapper {
       })
       return
     }
+    const id = existingId
     const content = resultContent(call.name, message, failed, existing.content, this.cwd, call.args)
     const line = record(message.details).firstChangedLine
     const locations =

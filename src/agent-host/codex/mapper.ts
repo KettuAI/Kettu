@@ -30,6 +30,10 @@ import { SERVICE_NAME } from '../service-name'
 import { workflowToolStructured } from '../workflow/tools'
 import {
   addEntry,
+  compactionEntryId,
+  findActiveToolEntryId,
+  findMessageEntryId,
+  findToolEntryId,
   firstUserMessage,
   messageEntryId,
   rawInputText,
@@ -37,6 +41,7 @@ import {
   titleWithoutAhead,
   toLf,
   toolEffects,
+  toolEntryId,
   withoutAhead,
   type MapperContext,
   type MapperEffect,
@@ -633,7 +638,7 @@ export class ThreadMapper {
                 item.result?.structuredContent,
               )
             : undefined
-        this.tool(ctx, out, item.id, {
+        const entryId = this.tool(ctx, out, item.id, {
           title: t('codex.tool.mcp', { server: item.server, tool: item.tool }),
           toolKind: 'other',
           status: done ? toolStatus(item.status) : 'in_progress',
@@ -642,13 +647,13 @@ export class ThreadMapper {
           ...(own ? { structured: own } : {}),
         })
         if (!ctx.replaying && isSleepMcpTool(item.server, item.tool)) {
-          out.effects.push({ kind: 'interruptibleWait', id: `t:${item.id}`, active: !done })
+          out.effects.push({ kind: 'interruptibleWait', id: entryId, active: !done })
         }
         break
       }
       case 'dynamicToolCall': {
         const raw = rawInputText(item.arguments)
-        this.tool(ctx, out, item.id, {
+        const entryId = this.tool(ctx, out, item.id, {
           title: item.tool,
           toolKind: 'other',
           status: done ? toolStatus(item.status) : 'in_progress',
@@ -656,7 +661,7 @@ export class ThreadMapper {
           ...(raw !== undefined ? { rawInput: raw } : {}),
         })
         if (!ctx.replaying && isSleepToolName(item.tool)) {
-          out.effects.push({ kind: 'interruptibleWait', id: `t:${item.id}`, active: !done })
+          out.effects.push({ kind: 'interruptibleWait', id: entryId, active: !done })
         }
         break
       }
@@ -775,8 +780,8 @@ export class ThreadMapper {
     for (const reply of replies)
       byItem.set(reply.itemId, [...(byItem.get(reply.itemId) ?? []), reply])
     for (const [itemId, answers] of byItem) {
-      const id = `t:${itemId}`
-      if (ctx.thread.byId[id]?.kind !== 'tool') continue
+      const id = findToolEntryId(ctx, itemId)
+      if (!id || ctx.thread.byId[id]?.kind !== 'tool') continue
       out.patches.push({
         op: 'entry.update',
         id,
@@ -802,19 +807,22 @@ export class ThreadMapper {
     text: string,
     done: boolean,
   ): void {
-    const id = messageEntryId(ctx, 'agent', itemId)!
-    const existing = ctx.thread.byId[id]
-    if (existing?.kind === 'agent') {
+    const existingId = findMessageEntryId(ctx, 'agent', itemId)
+    const existing = existingId ? ctx.thread.byId[existingId] : undefined
+    if (existingId && existing?.kind === 'agent') {
       const changes: EntryChanges = {}
       if (done && text !== '' && existing.markdown !== text) {
         Object.assign(changes, { markdown: text })
       }
       if (done && existing.streaming) Object.assign(changes, { streaming: false })
-      if (Object.keys(changes).length > 0) out.patches.push({ op: 'entry.update', id, changes })
+      if (Object.keys(changes).length > 0) {
+        out.patches.push({ op: 'entry.update', id: existingId, changes })
+      }
       return
     }
     // A message starts empty, and a review's own messages never get past that.
     if (text === '') return
+    const id = messageEntryId(ctx, 'agent', itemId)!
     const streaming = !ctx.replaying && !done
     addEntry(ctx, out, {
       kind: 'agent',
@@ -852,8 +860,8 @@ export class ThreadMapper {
     text: string,
     done: boolean,
   ): void {
-    const id = `t:${itemId}`
-    const existing = ctx.thread.byId[id]
+    const existingId = findActiveToolEntryId(ctx, itemId)
+    const existing = existingId ? ctx.thread.byId[existingId] : undefined
     const status = done ? 'completed' : 'in_progress'
     if (existing?.kind === 'tool') {
       const markdown = text !== '' ? text : planMarkdown(existing)
@@ -861,6 +869,7 @@ export class ThreadMapper {
       return
     }
     if (text === '') return
+    const id = toolEntryId(ctx, itemId)
     this.tool(ctx, out, itemId, {
       title: t('codex.plan.title'),
       toolKind: 'switch_mode',
@@ -872,7 +881,8 @@ export class ThreadMapper {
 
   private appendPlan(ctx: MapperContext, out: MapperOutput, itemId: string, delta: string): void {
     if (!delta) return
-    const existing = ctx.thread.byId[`t:${itemId}`]
+    const existingId = findActiveToolEntryId(ctx, itemId)
+    const existing = existingId ? ctx.thread.byId[existingId] : undefined
     const text = existing?.kind === 'tool' ? planMarkdown(existing) + delta : delta
     this.proposedPlan(ctx, out, itemId, text, false)
   }
@@ -937,7 +947,10 @@ export class ThreadMapper {
   /** The first part keeps the item's entry id, so a thought of one part keeps the id it always had. */
   private partId(ctx: MapperContext, itemId: string, n: number): string {
     const base = messageEntryId(ctx, 'thought', itemId)!
-    return n === 0 ? base : `${base}#part${n}`
+    if (n === 0) return base
+    const id = `${base}#part${n}`
+    ctx.scope?.claimed?.add(id)
+    return id
   }
 
   private closePart(ctx: MapperContext, out: MapperOutput, id: string): void {
@@ -1001,7 +1014,8 @@ export class ThreadMapper {
     const normalized = toLf(delta)
     const printed = cut((this.outputs.get(itemId) ?? '') + normalized)
     this.outputs.set(itemId, printed)
-    const entry = ctx.thread.byId[`t:${itemId}`]
+    const entryId = findActiveToolEntryId(ctx, itemId)
+    const entry = entryId ? ctx.thread.byId[entryId] : undefined
     if (entry?.kind !== 'tool' || entry.toolKind === 'read') return
     // 仅下发本次增量片段，由新客户端本地维护 64 KiB 围栏尾窗，避免每块重发整段输出。
     out.patches.push({
@@ -1013,7 +1027,7 @@ export class ThreadMapper {
 
   /** Adds or updates the tool entry of item `itemId`; returns its entry id. */
   tool(ctx: MapperContext, out: MapperOutput, itemId: string, changes: ToolChanges): string {
-    const id = `t:${itemId}`
+    const id = toolEntryId(ctx, itemId)
     const existing = ctx.thread.byId[id]
     if (existing?.kind === 'tool') {
       const next: ToolChanges = {}
@@ -1056,7 +1070,7 @@ export class ThreadMapper {
     itemId: string,
     changes: ToolChanges,
   ): void {
-    if (ctx.thread.byId[`t:${itemId}`]?.kind !== 'tool') return
+    if (!findActiveToolEntryId(ctx, itemId)) return
     this.tool(ctx, out, itemId, changes)
   }
 
@@ -1082,7 +1096,7 @@ export class ThreadMapper {
   }
 
   private compaction(ctx: MapperContext, out: MapperOutput, itemId: string, done: boolean): void {
-    const id = `c:${itemId}`
+    const id = compactionEntryId(ctx, itemId)
     const existing = ctx.thread.byId[id]
     const status = done ? 'completed' : 'in_progress'
     if (existing?.kind === 'compaction') {

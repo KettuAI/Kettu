@@ -56,7 +56,7 @@ import { isAgyTokenRefreshFailure } from '../../antigravity-token'
 import type { AgentTransport } from '../../driver'
 import { t } from '../../i18n'
 import { normalizeLocalPath } from '../../paths'
-import { addTokenTotals, isStopReason, mergeConfig } from '../../session-updates'
+import { addTokenTotals, findToolEntryId, isStopReason, mergeConfig } from '../../session-updates'
 import { AcpMetrics } from '../acp-metrics'
 import type { Platform } from '@shared/platform'
 import { HELD_MODE, mergePreservedConfig, offersFullAccess, SESSION_FLAG_META } from '../agy-access'
@@ -865,7 +865,7 @@ export class AcpV2Connection implements AgentConnection {
           outputReadable: true,
         })
       } else if (item.type === 'tool_call' && typeof item.toolCallId === 'string') {
-        const entryId = `t:${item.toolCallId}`
+        const entryId = findToolEntryId(target.context(), item.toolCallId) ?? `t:${item.toolCallId}`
         const title = run.toolTitles.get(item.toolCallId) ?? item.toolCallId
         const cancelable = run.cancelableTools.has(item.toolCallId)
         tasks.push({

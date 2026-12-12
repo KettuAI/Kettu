@@ -6,6 +6,7 @@ import type * as acp from '@agentclientprotocol/sdk/unstable'
 import type { PendingQuestion, PermissionOption, QuestionAnswer, ToolEntry } from '@shared/thread'
 import type { PermissionAnswer, SessionTarget } from '../connection'
 import { t } from '../i18n'
+import { toolEntryId as resolveToolEntryId } from '../session-updates'
 import { OMP_AUTO_MODE, OMP_DEFAULT_MODE, OMP_MODE_KEYS, type OmpBuildMode } from './omp-access'
 
 /** Form + URL elicitation capabilities advertised to `omp acp` at `initialize` time. */
@@ -150,7 +151,7 @@ export async function promptOmpPlanApproval(
   },
 ): Promise<OmpPlanApprovalOutcome> {
   const markdown = options.planMarkdown?.trim() || prompt.previewMarkdown || `# ${prompt.title}`
-  const toolEntryId = `t:${options.toolCallId}`
+  const toolEntryId = resolveToolEntryId(options.target.context(), options.toolCallId)
   const entry: ToolEntry = {
     kind: 'tool',
     id: toolEntryId,
@@ -369,7 +370,7 @@ export async function askOmpInCard(
   const properties = asRecord(schema?.properties)
   if (!properties) return null
 
-  const toolEntryId = `t:${options.toolCallId}`
+  const toolEntryId = resolveToolEntryId(options.target.context(), options.toolCallId)
   const finishEntry = (status: ToolEntry['status']): void => {
     options.target.apply({
       patches: [{ op: 'entry.update', id: toolEntryId, changes: { status } }],

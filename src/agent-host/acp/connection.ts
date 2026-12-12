@@ -84,6 +84,9 @@ import { planRevision } from '../plan-revision'
 import {
   addEntry,
   addTokenTotals,
+  findMessageEntryId,
+  findToolEntryId,
+  isEntryOccupied,
   isStopReason,
   mergeConfig,
   type MapperContext,
@@ -227,7 +230,13 @@ import {
 } from './agy-fork'
 import { AgyMetrics, agyStepReader, type AgyStepReader } from './agy-metrics'
 import { systemPromptMeta, takesSystemPromptAppend } from './agy-prompt'
-import { AGY_ELICITATION, askInCard, asksQuestions, OpenAsks } from './agy-questions'
+import {
+  AGY_ELICITATION,
+  askInCard,
+  asksQuestions,
+  describeAgyForm,
+  OpenAsks,
+} from './agy-questions'
 import {
   AgySubagents,
   agyStore,
@@ -1296,11 +1305,29 @@ export class AcpConnection implements AgentConnection {
           this.agyWait?.onCardStart(sessionId)
           try {
             const answer = await this.openAsks.run(ctx.params, ctx.signal, (signal) =>
-              askInCard(ctx.params, asked, signal),
+              askInCard(ctx.params, asked, signal, (message) =>
+                hooks.log('info', message, { sessionId }),
+              ),
             )
             if (answer) return answer
           } finally {
             this.agyWait?.onCardEnd(sessionId)
+          }
+          if (ctx.params.mode === 'form') {
+            const info = describeAgyForm(ctx.params)
+            const detail = `unrecognized agy form elicitation (toolCallId=${info.toolCallId ?? 'none'}, keys=${info.keys.join(',') || 'none'})`
+            hooks.ignored(sessionId, detail)
+            hooks.log('warn', detail, {
+              sessionId,
+              toolCallId: info.toolCallId,
+              keys: info.keys,
+            })
+            // Returning an RPC error lets agy 1.5.28+ fall back to asking the question in chat
+            // instead of silently marking all questions skipped via `{ action: 'decline' }`.
+            if (info.toolCallId !== null) {
+              throw RequestError.invalidParams(undefined, detail)
+            }
+            return { action: 'decline' }
           }
         }
         if (this.omp && asked && typeof sessionId === 'string') {
@@ -1845,13 +1872,9 @@ export class AcpConnection implements AgentConnection {
   /** 对流式分片拼接后的当前 `agent` 条目补做一次死文案与 `sidecar://` 链接清洗，避免跨 chunk 漏网或入库。 */
   private reconcileAgySwarmDeadHint(target: SessionTarget, messageId?: string | null): void {
     if (!this.agy) return
-    const thread = target.context().thread
-    let entryId: string | null = null
-    if (messageId) {
-      const candidate = `m:${messageId}`
-      if (thread.byId[candidate]?.kind === 'agent') entryId = candidate
-      else if (thread.byId[`${candidate}#agent`]?.kind === 'agent') entryId = `${candidate}#agent`
-    }
+    const ctx = target.context()
+    const thread = ctx.thread
+    let entryId: string | null = findMessageEntryId(ctx, 'agent', messageId)
     if (entryId === null) {
       for (let i = thread.order.length - 1; i >= 0; i--) {
         const id = thread.order[i]!
@@ -2606,10 +2629,16 @@ export class AcpConnection implements AgentConnection {
           onTasksChange: (sessionId, tasks, running) => {
             const target = this.targets.get(sessionId)
             if (!target) return
+            const ctx = target.context()
+            const resolved = tasks.map((task) => {
+              if (!task.entryId) return task
+              const entryId = findToolEntryId(ctx, task.id)
+              return entryId && entryId !== task.entryId ? { ...task, entryId } : task
+            })
             target.apply({
               patches: [],
               effects: [
-                { kind: 'tasks', tasks },
+                { kind: 'tasks', tasks: resolved },
                 { kind: 'backgroundRunning', running, listed: false },
               ],
             })
@@ -2619,8 +2648,14 @@ export class AcpConnection implements AgentConnection {
             if (!target) return
             const effects: MapperEffect[] = []
             if (waiting) {
+              const ctx = target.context()
+              const tasks = (this.ompWait?.tasksOf(sessionId) ?? []).map((task) => {
+                if (!task.entryId) return task
+                const entryId = findToolEntryId(ctx, task.id)
+                return entryId && entryId !== task.entryId ? { ...task, entryId } : task
+              })
               effects.push(
-                { kind: 'tasks', tasks: this.ompWait?.tasksOf(sessionId) ?? [] },
+                { kind: 'tasks', tasks },
                 {
                   kind: 'backgroundRunning',
                   running: this.ompWait?.runningOf(sessionId) === true,
@@ -3684,10 +3719,16 @@ export class AcpConnection implements AgentConnection {
   }
 
   private showCommands(target: SessionTarget, commands: AgyCommands): void {
+    const ctx = target.context()
+    const tasks = commands.tasks().map((task) => {
+      if (!task.entryId) return task
+      const entryId = findToolEntryId(ctx, task.id)
+      return entryId && entryId !== task.entryId ? { ...task, entryId } : task
+    })
     target.apply({
       patches: [],
       effects: [
-        { kind: 'tasks', tasks: commands.tasks() },
+        { kind: 'tasks', tasks },
         { kind: 'backgroundRunning', running: commands.running, listed: false },
         { kind: 'scheduled', jobs: commands.scheduledCount },
       ],
@@ -3791,7 +3832,19 @@ export class AcpConnection implements AgentConnection {
     }
     const ctx = target.context()
     // Its own entry: the call that wrote the file keeps its row when agy asked to write it.
-    const entryId = `t:${written.toolCallId}#plan`
+    const toolId = findToolEntryId(ctx, written.toolCallId) ?? `t:${written.toolCallId}`
+    const basePlanId = `${toolId}#plan`
+    let entryId = basePlanId
+    if (isEntryOccupied(ctx, entryId)) {
+      for (let n = 2; ; n++) {
+        const candidate = `${basePlanId}#${n}`
+        if (!isEntryOccupied(ctx, candidate)) {
+          entryId = candidate
+          break
+        }
+      }
+    }
+    ctx.scope?.claimed?.add(entryId)
     const out: MapperOutput = { patches: [], effects: [] }
     addEntry(ctx, out, {
       kind: 'tool',

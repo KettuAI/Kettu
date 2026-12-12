@@ -47,6 +47,7 @@ import type { Env } from '../find-command'
 import { t } from '../i18n'
 import { planMarkdown } from '../plan-revision'
 import {
+  findToolEntryId,
   mergeConfig,
   titleWithoutAhead,
   type MapperEffect,
@@ -2566,9 +2567,10 @@ export class CodexConnection implements AgentConnection {
     const target = this.targets.get(record.id)
     // A turn that started meanwhile means the user went on without answering.
     if (!target || this.isClosed || record.prompting || record.running) return
-    const entryId = `t:${itemId}`
-    const entry = target.context().thread.byId[entryId]
-    if (entry?.kind !== 'tool') return
+    const ctx = target.context()
+    const entryId = findToolEntryId(ctx, itemId)
+    const entry = entryId ? ctx.thread.byId[entryId] : undefined
+    if (!entryId || entry?.kind !== 'tool') return
     const mode = t(`codex.mode.${record.settings.mode}.name`)
     const options: PermissionOption[] = [
       {

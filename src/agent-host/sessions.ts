@@ -118,6 +118,7 @@ import { CONTEXT_REFRESH_MS, type ContextEstimates } from '@shared/context'
 import {
   canEditAt,
   hasAgentOutput,
+  lastSwitchAt,
   promptLine,
   promptOccurrence,
   turnsFrom,
@@ -9416,8 +9417,14 @@ export class SessionManager {
       'task',
       'interrupted',
       'sessionAlwaysAllow',
+      'waitingDecisions',
+      'memorySentAt',
+      'promptPrefixSnapshot',
     ] as const) {
       delete record[key]
+    }
+    if (record.earlier) {
+      record.earlier = record.earlier.map((item) => ({ ...item, acpSessionId: '' }))
     }
     if (sourceTitle === null) delete record.customTitle
     else record.customTitle = sourceTitle
@@ -9518,6 +9525,11 @@ export class SessionManager {
       'suggestRoute',
       'interrupted',
       'sessionAlwaysAllow',
+      'waitingDecisions',
+      'memorySentAt',
+      'memorySentTo',
+      'systemPromptSentTo',
+      'promptPrefixSnapshot',
     ] as const) {
       delete record[key]
     }
@@ -9533,11 +9545,12 @@ export class SessionManager {
     live.used = true
     live.blobs = new Map(blobs.map((blob) => [blob.hash, blob]))
     for (const entry of entries) live.counter = Math.max(live.counter, idNumber(entry.id))
+    const isolated = isolateCopiedEntries(entries, () => this.nextId(live))
     const entryId = this.nextId(live)
     record.carry = { entryId, fromTurn: 1 }
     this.emit(
       live,
-      entries.map((entry): Patch => ({ op: 'entry.add', entry })),
+      isolated.map((entry): Patch => ({ op: 'entry.add', entry })),
     )
     this.emit(live, [
       {
@@ -12065,6 +12078,7 @@ export class SessionManager {
     const target: SessionTarget = {
       context: () => ({
         thread: live.thread,
+        hasEntry: (id) => id in live.thread.byId || live.positions.has(id),
         replaying: live.replaying,
         cancelling: live.turn ? live.turn.cancelRequested : live.unansweredCancel !== null,
         scope: live.scope,
@@ -18487,6 +18501,7 @@ export class SessionManager {
             oldConnection.unregister(oldAcpSessionId, live.target)
           }
           live.record.acpSessionId = setup.sessionId
+          live.scope = newTurnScope()
           this.noteSystemPrompt(live.record, attach, setup.sessionId, runtime)
           this.stampConfig(live.record)
           this.adoptBridgeLease(live, attach.providerLaunch)
@@ -20099,6 +20114,7 @@ export class SessionManager {
     delete live.record.promptPrefixSnapshot
     const setup = await connection.newSession(cwd ?? (await this.cwdOf(live)), attach)
     live.record.acpSessionId = setup.sessionId
+    live.scope = newTurnScope()
     this.noteSystemPrompt(live.record, attach, setup.sessionId, runtime)
     this.stampConfig(live.record)
     // Every write stores the head, so the next one takes it; the entries stay as stored.
@@ -20123,6 +20139,7 @@ export class SessionManager {
     const quiet: SessionTarget = {
       context: () => ({
         thread: scratch,
+        hasEntry: (id) => id in scratch.byId,
         replaying: true,
         cancelling: false,
         scope: newTurnScope(),
@@ -21175,6 +21192,7 @@ export class SessionManager {
           },
     ])
     this.stopSuggesting(live.id)
+    live.scope = newTurnScope()
     live.lastCacheSample = null
     live.compactedSinceBaseline = false
     live.contextOverflowCompactTried = false
@@ -23241,10 +23259,14 @@ export class SessionManager {
       throw busyError(status)
     }
     const at = entryId ?? (turnRuns ? replyBeforeTurn(source.thread) : undefined)
+    const boundary = carriedBoundaryIndex(source.thread, source.record)
+    const atIndex = at === undefined ? -1 : source.thread.order.indexOf(at)
     // While source has an unapplied rewind, the agent still holds set-aside turns past the end of
-    // source.thread, so an explicit reply fork must always carry a ForkPoint.
-    const cut =
-      at === undefined ? null : forkSlice(source.thread, at, Boolean(source.record.rewound))
+    // source.thread, so an explicit reply fork must always carry a ForkPoint; likewise force a
+    // slice for any reply before a pending/carried boundary so it never falls through to native
+    // session/fork on a fresh underlying session.
+    const forcePoint = Boolean(source.record.rewound) || (atIndex >= 0 && atIndex < boundary)
+    const cut = at === undefined ? null : forkSlice(source.thread, at, forcePoint, boundary + 1)
     // Nothing before the running turn, or a reply of it, has no end to cut at yet.
     if (turnRuns && cut === null) throw busyError(status)
     // A reply of an agent that had the session before goes to that agent, as a takeover would.
@@ -23252,10 +23274,24 @@ export class SessionManager {
       at === undefined
         ? source.record.agentId
         : writerOf(source.thread, at, this.firstAgentOf(source.record))
-    if (cut && writer !== source.record.agentId)
-      return this.forkToEarlier(source, cut.entries, writer)
     const isAgy = harnessOf(source.record.agentId) === 'antigravity'
     const carryNoticeId = forkCarryNoticeId(source.record.carry)
+    // Replies before a takeover, recovery, or carried-fork boundary are not native to the current
+    // underlying session, so never pass their messageId to native session/fork.
+    const beforeBoundary = cut !== null && atIndex >= 0 && atIndex < boundary
+    if (cut && (writer !== source.record.agentId || (beforeBoundary && !isAgy))) {
+      return this.forkToEarlier(source, cut.entries, writer)
+    }
+    if (cut && beforeBoundary && isAgy) {
+      const runtime = await this.deps.agents.ensureReady(source.record.agentId)
+      if (!runtime.init.capabilities.forkSession) {
+        throw this.cannotForkError(source.record.agentId, runtime.init.version)
+      }
+      const kept = carryNoticeId
+        ? cut.entries.filter((entry) => entry.id !== carryNoticeId)
+        : cut.entries
+      return this.forkAntigravityCarried(source, kept, worktree)
+    }
     // 若源会话本身是尚未发送首条消息的 Antigravity 历史点降级分叉（尚无后端 acpSessionId），
     // 直接基于其保留历史再次构造降级分叉，避免对空会话 ID 发起无效的 attach/fork。
     if (isAgy && source.record.acpSessionId === '' && carryNoticeId !== null) {
@@ -23304,9 +23340,9 @@ export class SessionManager {
       throw busyError(after)
     }
     // Subagent cards point at the source's sub-sessions, which the fork does not have.
-    const entries = (cut?.entries ?? threadEntries(source.thread)).filter(
-      (entry) => entry.kind !== 'subagent',
-    )
+    const entries = (cut?.entries ?? threadEntries(source.thread))
+      .filter((entry) => entry.kind !== 'subagent')
+      .map((entry) => settled(entry))
     // Read now, so the reads go before a delete of the source that would take the bytes with it.
     const reading = Promise.all(
       [...storedBlobs(entries)].map((hash) => this.storedBlob(source.id, hash).catch(() => null)),
@@ -23389,7 +23425,17 @@ export class SessionManager {
     delete record.task
     delete record.interrupted
     delete record.sessionAlwaysAllow
+    delete record.waitingDecisions
+    delete record.memorySentAt
     delete record.promptPrefixSnapshot
+    if (record.earlier) {
+      const keptIds = cut ? new Set(entries.map((entry) => entry.id)) : null
+      const earlier = record.earlier
+        .filter((item) => keptIds === null || keptIds.has(item.endedAt))
+        .map((item) => ({ ...item, acpSessionId: '' }))
+      if (earlier.length > 0) record.earlier = earlier
+      else delete record.earlier
+    }
     if (record.origin === 'task') record.origin = 'user'
     // A title of its own, so one the agent reports from the copied history does not replace it.
     if (title === null) delete record.customTitle
@@ -23587,6 +23633,7 @@ export class SessionManager {
     worktree: 'new' | 'same',
   ): Promise<SessionSummary> {
     const kept = entries.filter((entry) => entry.kind !== 'subagent')
+    while (kept.length > 0 && isForkCarriedNotice(kept[kept.length - 1])) kept.pop()
     const reading = Promise.all(
       [...storedBlobs(kept)].map((hash) => this.storedBlob(source.id, hash).catch(() => null)),
     )
@@ -23627,6 +23674,7 @@ export class SessionManager {
       'task',
       'interrupted',
       'sessionAlwaysAllow',
+      'waitingDecisions',
       'promptPrefixSnapshot',
       'memorySentTo',
       'systemPromptSentTo',
@@ -23648,9 +23696,10 @@ export class SessionManager {
     live.used = true
     live.blobs = new Map(blobs.map((blob) => [blob.hash, blob]))
     for (const entry of kept) live.counter = Math.max(live.counter, idNumber(entry.id))
+    const isolated = isolateCopiedEntries(kept, () => this.nextId(live))
     this.emit(
       live,
-      kept.map((entry): Patch => ({ op: 'entry.add', entry })),
+      isolated.map((entry): Patch => ({ op: 'entry.add', entry })),
     )
     const noticeId = this.nextId(live)
     this.emit(live, [
@@ -23733,6 +23782,11 @@ export class SessionManager {
       'suggestRoute',
       'interrupted',
       'sessionAlwaysAllow',
+      'waitingDecisions',
+      'memorySentAt',
+      'memorySentTo',
+      'systemPromptSentTo',
+      'promptPrefixSnapshot',
     ] as const) {
       delete record[key]
     }
@@ -23749,11 +23803,12 @@ export class SessionManager {
     live.used = true
     live.blobs = new Map(blobs.map((blob) => [blob.hash, blob]))
     for (const entry of kept) live.counter = Math.max(live.counter, idNumber(entry.id))
+    const isolated = isolateCopiedEntries(kept, () => this.nextId(live))
     const entryId = this.nextId(live)
     record.carry = { entryId, fromTurn: 1 }
     this.emit(
       live,
-      kept.map((entry): Patch => ({ op: 'entry.add', entry })),
+      isolated.map((entry): Patch => ({ op: 'entry.add', entry })),
     )
     this.emit(live, [
       {
@@ -27311,6 +27366,7 @@ export class SessionManager {
     if (cut.sessionId !== from) {
       await this.letGo(live)
       record.acpSessionId = cut.sessionId
+      live.scope = newTurnScope()
       delete record.branchLeafId
       // The copy keeps what the session was started with, as its system prompt.
       if (cut.sessionId === '') {
@@ -30999,6 +31055,7 @@ export class SessionManager {
       connection.unregister(oldAcpSessionId, live.target)
     }
     live.record.acpSessionId = setup.sessionId
+    live.scope = newTurnScope()
     this.noteSystemPrompt(live.record, attach, setup.sessionId, runtime)
     this.stampConfig(live.record)
     this.adoptBridgeLease(live, attach.providerLaunch)
@@ -34143,6 +34200,7 @@ export class SessionManager {
     record.worktree = fresh
     record.branch = fresh.branch
     record.acpSessionId = ''
+    live.scope = newTurnScope()
     delete record.promptPrefixSnapshot
     delete record.systemPromptSentTo
     delete record.memorySentTo
@@ -36491,14 +36549,100 @@ export function replyBeforeTurn(thread: Pick<ThreadState, 'order' | 'byId'>): st
   return undefined
 }
 
+const EXTERNAL_ENTRY_ID_PREFIX = /^(?:m|t|c|sm|p):/
+
 /**
- * 将线程截断至指定回复末尾，并在回复带有消息 ID 时构造原生 `ForkPoint`；
- * 当目标位于最新回合末尾且不强制要求截断点时返回 null（代表整会话分叉）。
+ * Isolates entries copied into a detached/carried session that will open a brand-new underlying
+ * agent session: settles unfinished entries, remaps agent-external IDs (`m:`, `t:`, `c:`, `sm:`,
+ * `p:`) to fresh host `e:<n>` IDs, preserves host entry IDs so `earlier[].endedAt` stays valid,
+ * updates `after` references, and drops stale `agentRef` prompt refs.
+ */
+export function isolateCopiedEntries(
+  entries: readonly ThreadEntry[],
+  nextId: () => string,
+): ThreadEntry[] {
+  const idMap = new Map<string, string>()
+  for (const entry of entries) {
+    if (EXTERNAL_ENTRY_ID_PREFIX.test(entry.id)) {
+      idMap.set(entry.id, nextId())
+    }
+  }
+  return entries.map((raw) => {
+    const entry = settled(raw)
+    const nextEntryId = idMap.get(entry.id)
+    const after =
+      'after' in entry && typeof entry.after === 'string' ? idMap.get(entry.after) : undefined
+    const dropAgentRef = entry.kind === 'user' && entry.agentRef !== undefined
+    if (nextEntryId === undefined && after === undefined && !dropAgentRef) return entry
+    const copy: Record<string, unknown> = { ...entry }
+    if (nextEntryId !== undefined) copy.id = nextEntryId
+    if (after !== undefined) copy.after = after
+    if (dropAgentRef) delete copy.agentRef
+    return copy as unknown as ThreadEntry
+  })
+}
+
+function isForkCarriedNotice(entry: ThreadEntry | undefined): boolean {
+  if (entry?.kind !== 'notice') return false
+  return LOCALES.some((lng) => entry.title === t('notice.forkCarried.title', { lng }))
+}
+
+/**
+ * Index in `thread.order` of the latest boundary where a fresh underlying session took over via
+ * carried context (a `takeover` entry, a `forkCarried` notice, or a `RECOVERED_CARRY_ID` prompt),
+ * or -1 when the current underlying session owns the thread from the start.
+ */
+export function carriedBoundaryIndex(
+  thread: Pick<ThreadState, 'order' | 'byId'>,
+  record: Pick<SessionRecord, 'carry' | 'carried' | 'rewound'>,
+): number {
+  let boundary = lastSwitchAt(thread)
+  const noteIndex = (id: string | null | undefined): void => {
+    if (!id) return
+    const idx = thread.order.indexOf(id)
+    if (idx > boundary) boundary = idx
+  }
+  const noteCarry = (carry: SessionRecord['carry']): void => {
+    if (!carry) return
+    if (carry.entryId === RECOVERED_CARRY_ID) {
+      boundary = Math.max(boundary, thread.order.length)
+    } else {
+      noteIndex(forkCarryNoticeId(carry) ?? carry.entryId)
+    }
+  }
+  noteCarry(record.carry)
+  noteCarry(record.rewound?.carry)
+  if (record.carried) {
+    const { entryId, carry } = record.carried
+    const forkNotice = forkCarryNoticeId(carry)
+    if (carry.entryId === RECOVERED_CARRY_ID) {
+      noteIndex(entryId)
+    } else if (forkNotice !== null) {
+      noteIndex(entryId)
+      noteIndex(forkNotice)
+    } else {
+      noteIndex(carry.entryId)
+    }
+  }
+  for (let i = thread.order.length - 1; i > boundary; i--) {
+    if (isForkCarriedNotice(thread.byId[thread.order[i]!])) {
+      boundary = i
+      break
+    }
+  }
+  return boundary
+}
+
+/**
+ * Slices the thread through the target reply's turn and builds a native `ForkPoint` when the
+ * reply carries a message id; returns null when the target ends the latest turn without
+ * `forcePoint` (whole-session fork).
  */
 export function forkSlice(
   thread: Pick<ThreadState, 'order' | 'byId'>,
   entryId: string,
   forcePoint = false,
+  fromIndex = 0,
 ): { entries: ThreadEntry[]; point: ForkPoint | null } | null {
   const entry = thread.byId[entryId]
   if (entry?.kind !== 'agent') throw new HostError('invalid_params', t('session.noForkPoint'))
@@ -36506,7 +36650,13 @@ export function forkSlice(
   let end = at + 1
   while (end < thread.order.length) {
     const next = thread.byId[thread.order[end]!]
-    if (next?.kind === 'user' && !next.steered) break
+    if (
+      (next?.kind === 'user' && !next.steered) ||
+      next?.kind === 'takeover' ||
+      isForkCarriedNotice(next)
+    ) {
+      break
+    }
     end++
   }
   // Only the message that ends its reply, since Claude Code's adapter forks at the message itself.
@@ -36518,8 +36668,9 @@ export function forkSlice(
   const messageId = entryMessageId(entryId)
   if (messageId === null) return { entries, point: null }
   // The adapters fall back to the text, the nth agent message with it, when the id is unknown.
+  const start = Math.max(0, fromIndex)
   const occurrence = entries
-    .slice(0, at + 1)
+    .slice(start, at + 1)
     .filter(
       (e) => e.kind === 'agent' && entryMessageId(e.id) !== null && e.markdown === entry.markdown,
     ).length

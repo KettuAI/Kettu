@@ -1,8 +1,9 @@
-// agy's `ask_question` as Kettu's question card. Told the client takes forms, agy 1.5.15 asks it as
-// a form elicitation tied to the call: a field `qN` for each question, a choice among its `oneOf`
-// values or, for a multiple choice, a list of its `items.anyOf` values, and `qN_other`, the user's
-// own words. It answers the call once the form is accepted and goes on in the same turn; a form
-// declined or not offered, it asks in the chat.
+// agy's `ask_question` as Kettu's question card. Told the client takes forms, agy 1.5.15+ asks it
+// as a form elicitation tied to the call: a field `qN` for a choice among its `oneOf` values or,
+// for a multiple choice, a list of its `items.anyOf` values, paired with `qN_other` for the user's
+// own words — or `qN_other` alone when a question has no preset options (agy 1.5.28+). It answers
+// the call once the form is accepted and goes on in the same turn; a form declined marks the
+// questions skipped.
 
 import type {
   CreateElicitationResponse,
@@ -25,9 +26,9 @@ export function asksQuestions(version: string | null): boolean {
   return version !== null && compareVersions(version, AGY_QUESTIONS_VERSION) >= 0
 }
 
-/** Where one question's answer goes in the form: its field, the values it offers, its text field. */
+/** Where one question's answer goes in the form: its choice field (null when open-ended), offered values, and text field. */
 interface AskField {
-  key: string
+  key: string | null
   multiple: boolean
   /** The value of each option, in the order of the card's tiles. */
   values: string[]
@@ -60,50 +61,85 @@ function options(list: unknown): { value: string; label: string }[] | null {
 }
 
 /**
- * The questions a form schema asks, in agy's order. Null for any schema that is not exactly agy's
- * ask: a field that is neither a question nor the text of one, or a required one.
+ * The questions a form schema asks, in agy's order. Supports both choice questions (`qN`, with
+ * optional `qN_other`) and open-ended questions (`qN_other` alone with a non-empty `title`). Null
+ * for any schema that is not agy's ask: an unknown field, invalid shape, or a required field.
  */
 export function agyAsk(schema: unknown): AgyAsk | null {
   const root = record(schema)
   const properties = record(root?.properties)
   if (!properties || root?.type !== 'object') return null
   if (Array.isArray(root.required) && root.required.length > 0) return null
-  const asked: { number: number; key: string; field: Record<string, unknown> }[] = []
-  const texts = new Map<number, string>()
+  const asked = new Map<number, { key: string; field: Record<string, unknown> }>()
+  const texts = new Map<number, { key: string; field: Record<string, unknown> }>()
   for (const [key, value] of Object.entries(properties)) {
     const field = record(value)
     const match = /^q(\d+)(_other)?$/.exec(key)
     if (!field || !match) return null
     const number = Number(match[1])
     if (match[2]) {
-      if (field.type !== 'string') return null
-      texts.set(number, key)
+      if (field.type !== 'string' || texts.has(number)) return null
+      texts.set(number, { key, field })
     } else {
-      asked.push({ number, key, field })
+      if (asked.has(number)) return null
+      asked.set(number, { key, field })
     }
   }
-  if (asked.length === 0) return null
-  asked.sort((a, b) => a.number - b.number)
-  const numbers = new Set(asked.map((question) => question.number))
-  if (numbers.size !== asked.length || [...texts.keys()].some((n) => !numbers.has(n))) return null
+  const numbers = [...new Set([...asked.keys(), ...texts.keys()])].sort((a, b) => a - b)
+  if (numbers.length === 0) return null
   const ask: AgyAsk = { questions: [], fields: [] }
-  for (const { number, key, field } of asked) {
-    const multiple = field.type === 'array'
-    const choices = multiple ? options(record(field.items)?.anyOf) : options(field.oneOf)
-    if (!choices || (!multiple && field.type !== 'string')) return null
-    if (typeof field.title !== 'string' || field.title === '') return null
-    const other = texts.get(number) ?? null
-    ask.questions.push({
-      header: '',
-      question: field.title,
-      multiSelect: multiple,
-      options: choices.map((choice) => ({ label: choice.label })),
-      allowsText: other !== null,
-      secret: false,
-    })
-    ask.fields.push({ key, multiple, values: choices.map((choice) => choice.value), other })
+  for (const number of numbers) {
+    const primary = asked.get(number)
+    const other = texts.get(number)
+    if (primary) {
+      const { key, field } = primary
+      const multiple = field.type === 'array'
+      const choices = multiple ? options(record(field.items)?.anyOf) : options(field.oneOf)
+      if (!choices || (!multiple && field.type !== 'string')) return null
+      if (typeof field.title !== 'string' || field.title.trim() === '') return null
+      ask.questions.push({
+        header: '',
+        question: field.title,
+        multiSelect: multiple,
+        options: choices.map((choice) => ({ label: choice.label })),
+        allowsText: other !== undefined,
+        secret: false,
+      })
+      ask.fields.push({
+        key,
+        multiple,
+        values: choices.map((choice) => choice.value),
+        other: other?.key ?? null,
+      })
+    } else if (other) {
+      if (typeof other.field.title !== 'string' || other.field.title.trim() === '') return null
+      ask.questions.push({
+        header: '',
+        question: other.field.title,
+        multiSelect: false,
+        options: [],
+        allowsText: true,
+        secret: false,
+      })
+      ask.fields.push({
+        key: null,
+        multiple: false,
+        values: [],
+        other: other.key,
+      })
+    }
   }
   return ask
+}
+
+/** Extracts diagnostic metadata for an unrecognized agy form elicitation. */
+export function describeAgyForm(params: unknown): { toolCallId: string | null; keys: string[] } {
+  const root = record(params)
+  const toolCallId =
+    typeof root?.toolCallId === 'string' && root.toolCallId !== '' ? root.toolCallId : null
+  const schema = record(root?.requestedSchema)
+  const properties = record(schema?.properties)
+  return { toolCallId, keys: properties ? Object.keys(properties) : [] }
 }
 
 /** The form's content for the user's answers; a question left unanswered has no field. */
@@ -115,11 +151,13 @@ export function askContent(
   for (const answer of answers) {
     const field = ask.fields[answer.question]
     if (!field) continue
-    const picked = [...answer.choices]
-      .sort((a, b) => a - b)
-      .flatMap((index) => field.values[index] ?? [])
-    if (field.multiple && picked.length > 0) content[field.key] = picked
-    else if (!field.multiple && picked[0] !== undefined) content[field.key] = picked[0]
+    if (field.key !== null) {
+      const picked = [...answer.choices]
+        .sort((a, b) => a - b)
+        .flatMap((index) => field.values[index] ?? [])
+      if (field.multiple && picked.length > 0) content[field.key] = picked
+      else if (!field.multiple && picked[0] !== undefined) content[field.key] = picked[0]
+    }
     const text = answer.text?.trim()
     if (text && field.other) content[field.other] = text
   }
@@ -128,7 +166,7 @@ export function askContent(
 
 /**
  * The first question's choices and Something else, which a client that shows no questions answers
- * with: a choice answers the first question alone, Something else leaves it to the chat.
+ * with: a choice answers the first question alone, Something else declines the form.
  */
 function askOptions(ask: AgyAsk): PermissionOption[] {
   return [
@@ -142,14 +180,15 @@ function askOptions(ask: AgyAsk): PermissionOption[] {
 }
 
 /**
- * Shows an ask's form as a question card and answers it: the answered questions accepted, a form
- * nothing was answered in declined, which sends agy to ask in the chat, and a withdrawn or
- * cancelled request cancelled. Null for a form that is not agy's ask, which is not shown.
+ * Shows an ask's form as a question card and answers it: the answered questions accepted, an empty
+ * submission declined (marked skipped by agy), and a withdrawn or cancelled request cancelled.
+ * Null for a form that is not agy's ask, which is not shown.
  */
 export async function askInCard(
   params: unknown,
   target: SessionTarget,
   signal: AbortSignal,
+  log?: (message: string) => void,
 ): Promise<CreateElicitationResponse | null> {
   const { mode, toolCallId, requestedSchema } = record(params) ?? {}
   if (mode !== 'form' || typeof toolCallId !== 'string' || toolCallId === '') return null
@@ -183,7 +222,9 @@ export async function askInCard(
     if (index) answers = [{ question: 0, choices: [Number(index[1])] }]
   }
   const content = askContent(ask, answers)
-  return Object.keys(content).length > 0 ? { action: 'accept', content } : { action: 'decline' }
+  if (Object.keys(content).length > 0) return { action: 'accept', content }
+  log?.(`agy ask_question (${toolCallId}) submitted without answers; declining form`)
+  return { action: 'decline' }
 }
 
 /**
