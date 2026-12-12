@@ -2542,4 +2542,197 @@ describe('DesktopLocalSyncAdapter 回归修复验证 (#5173, #5175, #5176, #5177
 
     await sharing.flush()
   })
+
+  it('#5371: syncs catalog themes through ThemeStore preserving source/version, syncs format 2 packages, and falls back to Kettu on synced delete of chosen theme', async () => {
+    const vault = new FakeSyncVaultServer()
+    const dirA = path.join(root, 'theme-5371-a')
+    const dirB = path.join(root, 'theme-5371-b')
+    await mkdir(path.join(dirA, 'themes'), { recursive: true })
+    await mkdir(path.join(dirB, 'themes'), { recursive: true })
+
+    const catalogJson = Buffer.from(
+      `${JSON.stringify(
+        {
+          kettuTheme: 1,
+          name: 'Nord',
+          author: 'Arctic',
+          version: '1.4.0',
+          light: { colors: { 'bg-app': '#eceff4', 'text-primary': '#2e3440' } },
+          dark: { colors: { 'bg-app': '#2e3440', 'text-primary': '#eceff4' } },
+        },
+        null,
+        2,
+      )}\n`,
+      'utf8',
+    )
+    const { createHash } = await import('node:crypto')
+    const catalogSha = createHash('sha256').update(catalogJson).digest('hex')
+    const catalogFetch = async (url: string): Promise<Response> => {
+      if (url.endsWith('/index.json')) {
+        return new Response(
+          JSON.stringify({
+            kettuCatalog: 1,
+            themes: [
+              {
+                id: 'nord',
+                name: 'Nord',
+                author: 'Arctic',
+                version: '1.4.0',
+                license: 'MIT',
+                file: 'themes/nord.json',
+                sha256: catalogSha,
+                preview: {
+                  light: { 'bg-app': '#eceff4', 'bg-sidebar': '#e5e9f0', 'primary-to': '#2e3440' },
+                  dark: { 'bg-app': '#2e3440', 'bg-sidebar': '#242933', 'primary-to': '#eceff4' },
+                },
+              },
+            ],
+          }),
+          { status: 200 },
+        )
+      }
+      if (url.endsWith('/themes/nord.json')) {
+        return new Response(new Uint8Array(catalogJson), { status: 200 })
+      }
+      return new Response('', { status: 404 })
+    }
+
+    const makeWiredStore = async (userDataPath: string, settings: SettingsStore) => {
+      const dir = path.join(userDataPath, 'themes')
+      const sourcesFile = path.join(userDataPath, 'theme-sources.json')
+      const pluginFile = path.join(userDataPath, 'plugin-themes.json')
+      const store = new ThemeStore(
+        await readThemeFolder(dir),
+        await readThemeSources(sourcesFile),
+        await readPluginThemes(pluginFile),
+        settings.get().appearance.colorTheme,
+        {
+          dir,
+          sourcesFile,
+          pluginFile,
+          catalog: new ThemeCatalog(catalogFetch),
+          select: (id) => {
+            settings.update({ appearance: { colorTheme: id } })
+          },
+          changed: () => {},
+        },
+      )
+      settings.onChange((next) => store.choose(next.appearance.colorTheme))
+      return store
+    }
+
+    const settingsA = await SettingsStore.load(dirA)
+    const settingsB = await SettingsStore.load(dirB)
+    const themesA = await makeWiredStore(dirA, settingsA)
+    const themesB = await makeWiredStore(dirB, settingsB)
+
+    // Install Nord from catalog on A, plus a format 2 custom package with CSS and an asset.
+    expect((await themesA.catalog(true)).status).toBe('ok')
+    expect((await themesA.installCatalog('nord')).status).toBe('installed')
+
+    const pkgDir = path.join(dirA, 'themes', 'glass-pack')
+    const pngBytes = Buffer.from([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
+      0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+    ])
+    await mkdir(path.join(pkgDir, 'assets'), { recursive: true })
+    await writeFile(
+      path.join(pkgDir, 'theme.json'),
+      JSON.stringify({
+        kettuTheme: 2,
+        name: 'Glass Pack',
+        backgrounds: { window: { src: 'assets/bg.png' } },
+        dark: { colors: { 'bg-app': '#101218', 'text-primary': '#eef2f6' } },
+      }),
+      'utf8',
+    )
+    await writeFile(
+      path.join(pkgDir, 'theme.css'),
+      '.shell { background-image: url("assets/bg.png"); }\n',
+      'utf8',
+    )
+    await writeFile(path.join(pkgDir, 'assets', 'bg.png'), pngBytes)
+    await themesA.refresh()
+
+    const adapterA = new DesktopLocalSyncAdapter({
+      userDataPath: dirA,
+      settings: settingsA,
+      themes: themesA,
+    })
+    const adapterB = new DesktopLocalSyncAdapter({
+      userDataPath: dirB,
+      settings: settingsB,
+      themes: themesB,
+    })
+
+    const serviceA = new ConfigSyncService({
+      userDataPath: dirA,
+      getDeviceId: () => 'sync-5371-a',
+      getDeviceName: () => 'Sync 5371 A',
+      getAccountStatus: () => PRO_ACCOUNT,
+      isCloudEnabled: () => true,
+      getAccessToken: async () => 'token',
+      keyStore: new InMemorySyncKeyStore(),
+      adapter: adapterA,
+      createBackend: () => vault,
+    })
+    const serviceB = new ConfigSyncService({
+      userDataPath: dirB,
+      getDeviceId: () => 'sync-5371-b',
+      getDeviceName: () => 'Sync 5371 B',
+      getAccountStatus: () => PRO_ACCOUNT,
+      isCloudEnabled: () => true,
+      getAccessToken: async () => 'token',
+      keyStore: new InMemorySyncKeyStore(),
+      adapter: adapterB,
+      createBackend: () => vault,
+    })
+
+    try {
+      await serviceA.start()
+      await serviceB.start()
+
+      const { state: stateA, recovery } = await serviceA.enableFresh()
+      expect(stateA.error).toBeNull()
+
+      const stateB = await serviceB.restoreWithRecoveryCode(recovery.recoveryCode)
+      expect(stateB.error).toBeNull()
+
+      // Device B receives Nord with catalog source and version intact, plus Glass Pack with assets.
+      const nordB = themesB.state().installed.find((t) => t.id === 'nord')
+      expect(nordB?.catalog).toBe('1.4.0')
+      const sourcesB = JSON.parse(
+        await readFile(path.join(dirB, 'theme-sources.json'), 'utf8'),
+      ) as { catalog: Record<string, string> }
+      expect(sourcesB.catalog).toEqual({ nord: '1.4.0' })
+      const catalogOnB = await themesB.catalog(true)
+      expect(catalogOnB.status).toBe('ok')
+      if (catalogOnB.status === 'ok') {
+        expect(catalogOnB.themes[0]?.action).toBe('installed')
+      }
+
+      const glassB = themesB.state().installed.find((t) => t.id === 'glass-pack')
+      expect(glassB?.hasCss).toBe(true)
+      expect(glassB?.assets).toEqual(['assets/bg.png'])
+
+      // Choose glass-pack locally on B, then apply a synced deletion of glass-pack only.
+      settingsB.update({ appearance: { colorTheme: 'glass-pack' } })
+      expect(themesB.state().chosen).toBe('glass-pack')
+      expect(themesB.state().failed).toBeNull()
+
+      await adapterB.applyRemoteChanges({
+        settings: {},
+        upserts: [],
+        deletes: [{ domain: 'themes', itemId: 'glass-pack' }],
+      })
+
+      expect(settingsB.get().appearance.colorTheme).toBe(BUILTIN_THEME_ID)
+      expect(themesB.state().chosen).toBe(BUILTIN_THEME_ID)
+      expect(themesB.state().failed).toBeNull()
+      expect(themesB.state().installed.some((t) => t.id === 'glass-pack')).toBe(false)
+    } finally {
+      serviceA.stop()
+      serviceB.stop()
+    }
+  })
 })

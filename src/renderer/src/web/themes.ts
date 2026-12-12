@@ -14,6 +14,7 @@ import {
   BUILTIN_THEME_ID,
   parseThemeFile,
   THEME_MAX_BYTES,
+  THEME_PACKAGE_MAX_BYTES,
   type ThemeLoadFailure,
   type ThemesState,
 } from '@shared/themes'
@@ -47,14 +48,24 @@ export interface WebThemesDeps {
 
 /** What this browser shows: the host's themes, with the one it chose and why that one fails. */
 export function themesState(host: HostThemes, chosen: string): ThemesState {
-  const { installed } = host
+  const { installed, failedPlugins } = host
+  const pluginFailures = failedPlugins && failedPlugins.length > 0 ? { failedPlugins } : {}
   if (chosen === BUILTIN_THEME_ID || installed.some(({ id }) => id === chosen)) {
-    return { installed, chosen, failed: null }
+    return { installed, chosen, failed: null, ...pluginFailures }
   }
   const failure: ThemeLoadFailure = host.failed.find(({ id }) => id === chosen)?.failure ?? {
     code: 'missing',
   }
-  return { installed, chosen, failed: { id: chosen, failure } }
+  return { installed, chosen, failed: { id: chosen, failure }, ...pluginFailures }
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  const chunks: string[] = []
+  const chunkSize = 0x8000
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    chunks.push(String.fromCharCode(...bytes.subarray(i, i + chunkSize)))
+  }
+  return btoa(chunks.join(''))
 }
 
 function kept(storage: WebThemesDeps['storage']): HostThemes {
@@ -120,6 +131,18 @@ export function webThemes(deps: WebThemesDeps): KettuApi['themes'] {
     install: async () => {
       const file = await deps.pickFile()
       if (!file) return { status: 'cancelled' }
+      if (file.name.toLowerCase().endsWith('.zip')) {
+        if (file.size > THEME_PACKAGE_MAX_BYTES) {
+          return { status: 'failed', file: file.name, error: { code: 'too-large' } }
+        }
+        let zipBase64: string
+        try {
+          zipBase64 = bytesToBase64(new Uint8Array(await file.arrayBuffer()))
+        } catch {
+          return { status: 'failed', file: file.name, error: { code: 'unreadable' } }
+        }
+        return installed(await deps.admin('themes.add', { file: file.name, zipBase64 }))
+      }
       if (file.size > THEME_MAX_BYTES) {
         return { status: 'failed', file: file.name, error: { code: 'too-large' } }
       }
@@ -132,6 +155,8 @@ export function webThemes(deps: WebThemesDeps): KettuApi['themes'] {
       }
       return installed(await deps.admin('themes.add', { file: file.name, text }))
     },
+    // Browsers pick files (.json or .zip); desktop adds folder install via system dialogs.
+    installFolder: async () => ({ status: 'cancelled' }),
     replace: async (token) => installed(await deps.admin('themes.replace', { token })),
     remove: async (id) => {
       await deps.admin('themes.remove', { id })
@@ -162,7 +187,7 @@ export function pickThemeFile(): Promise<File | null> {
   return new Promise((resolve) => {
     const input = document.createElement('input')
     input.type = 'file'
-    input.accept = '.json,application/json'
+    input.accept = '.json,.zip,application/json,application/zip'
     input.addEventListener('change', () => resolve(input.files?.[0] ?? null), { once: true })
     input.addEventListener('cancel', () => resolve(null), { once: true })
     input.click()

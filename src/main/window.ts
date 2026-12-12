@@ -3,7 +3,7 @@ import { BaseWindow, BrowserWindow, nativeTheme, screen, shell, type WebContents
 import type { AppCommand } from '@shared/ipc'
 import type { Locale } from '@shared/locale'
 import { DEFAULT_SETTINGS, type SettingsFile, type ZoomLevel } from '@shared/settings'
-import type { Theme } from '@shared/themes'
+import { themeVariant, type Theme } from '@shared/themes'
 import { mayOpenWindow } from './artifacts/guards'
 import { applyWindowAppIcon, currentWindowIcon } from './app-icon'
 import { attachContextMenu } from './context-menu'
@@ -220,7 +220,7 @@ function effectiveColorMode(): WindowColorMode {
 
 function colors(mode: WindowColorMode = effectiveColorMode()): WindowColors {
   const fallback = { background: BACKGROUND_COLOR[mode], symbol: SYMBOL_COLOR[mode] }
-  return chosen ? windowColors(chosen[mode].colors, mode, fallback) : fallback
+  return chosen ? windowColors(themeVariant(chosen, mode)?.colors ?? {}, mode, fallback) : fallback
 }
 
 export function backgroundColor(): string {

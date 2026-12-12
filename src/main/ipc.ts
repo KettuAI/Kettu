@@ -154,7 +154,12 @@ import { systemNameForRun } from './system-name'
 import type { TerminalHost } from './terminal-host'
 import { saveCapture } from './device-captures'
 import type { DeviceHost } from './device-host'
-import { exportThemeFile, installThemeFile, revealThemeFile } from './theme-dialogs'
+import {
+  exportThemeFile,
+  installThemeFile,
+  installThemeFolder,
+  revealThemeFile,
+} from './theme-dialogs'
 import { exportConversationFile } from './conversation-export'
 import { exportUsageFile } from './usage-export'
 import { exportBotFile, saveBotWorkspaceFile } from './bot-export'
@@ -837,6 +842,7 @@ export function registerIpcHandlers({
 
   handle('themes:get', 0, () => themes.refresh())
   handle('themes:install', 0, ({ window }) => installThemeFile(themes, window))
+  handle('themes:install-folder', 0, ({ window }) => installThemeFolder(themes, window))
   handle('themes:replace', 1, (_, token) => themes.replace(token))
   handle('themes:remove', 1, (_, id) => themes.remove(id))
   handle('themes:export', 1, ({ window }, text) => exportThemeFile(themes, window, text))

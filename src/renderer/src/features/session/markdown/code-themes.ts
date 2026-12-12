@@ -1,7 +1,7 @@
 import { useMemo } from 'react'
 import type { BundledTheme, ThemeRegistration } from 'shiki'
 import { bundledThemesInfo } from 'shiki/themes'
-import { THEME_MODES, type Theme, type ThemeMode } from '@shared/themes'
+import { THEME_MODES, themeVariant, type Theme, type ThemeMode } from '@shared/themes'
 import { useThemesStore } from '@renderer/stores/themes'
 
 /** The built-in code themes, drawn from the theme's six syntax colors. */
@@ -130,7 +130,7 @@ export function codeThemeInput(theme: CodeTheme): BundledTheme | ThemeRegistrati
 /** The themes code takes in each mode under a theme, or under the built-in one for null. */
 export function codeThemes(theme: Theme | null): CodeThemes {
   const [light, dark] = THEME_MODES.map((mode) => {
-    const code = theme?.[mode].code
+    const code = theme ? themeVariant(theme, mode)?.code : undefined
     return code !== undefined && isCodeTheme(code) ? code : DEFAULT_CODE_THEMES[mode]
   }) as [CodeTheme, CodeTheme]
   return { light, dark }

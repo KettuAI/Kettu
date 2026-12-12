@@ -1,12 +1,37 @@
-// Themes: the file format, the tokens a theme may set, and the checks every file passes before
-// anything of it reaches a page.
+// Themes: the file and package format, the tokens a theme may set, and the checks every file
+// passes before anything of it reaches a page.
 
+import {
+  findNodeAtLocation,
+  parse as parseJsonc,
+  parseTree,
+  type JSONPath,
+  type Node as JsonNode,
+  type ParseError,
+} from 'jsonc-parser'
 import contrastPairs from './contrast-pairs.json'
+import { NOTIFICATION_SOUND_SCENARIOS, type NotificationSoundScenario } from './notification-sounds'
+import { lineAtOffset, normalizePackageAssetPath, type ThemeAssetKind } from './theme-css'
+import { THEME_VALUE_TOKENS, type ThemeTokenSpec } from './theme-tokens'
 
 /** The format this version reads; a file with a higher number needs a newer Kettu. */
-export const THEME_FORMAT = 1
+export const THEME_FORMAT = 2
+export const THEME_FORMAT_V1 = 1
 export const BUILTIN_THEME_ID = 'kettu'
 export const THEME_MAX_BYTES = 256 * 1024
+export const THEME_PACKAGE_MAX_BYTES = 25 * 1024 * 1024
+export const THEME_PACKAGE_MAX_FILES = 500
+export const THEME_ASSET_MAX_BYTES = {
+  manifest: THEME_MAX_BYTES,
+  css: 512 * 1024,
+  image: 5 * 1024 * 1024,
+  svg: 512 * 1024,
+  video: 15 * 1024 * 1024,
+  font: 4 * 1024 * 1024,
+  audio: 2 * 1024 * 1024,
+  code: 512 * 1024,
+} as const
+
 export const THEME_MODES = ['light', 'dark'] as const
 export type ThemeMode = (typeof THEME_MODES)[number]
 
@@ -135,6 +160,28 @@ const TOKENS: ReadonlySet<string> = new Set(THEME_TOKENS)
 
 export const isThemeToken = (name: string): name is ThemeToken => TOKENS.has(name)
 
+/** Background color tokens that also accept CSS gradients in format 2 themes. */
+export const THEME_BACKGROUND_TOKENS = [
+  'bg-app',
+  'bg-sidebar',
+  'bg-surface',
+  'bg-subtle',
+  'bg-code-inline',
+  'bg-code-block',
+  'bg-hover',
+  'bg-selected',
+  'bg-raised',
+  'queue-back',
+  'tooltip-bg',
+  'toast',
+  'scrim',
+  'viewer-scrim',
+] as const satisfies readonly ThemeToken[]
+
+const BACKGROUND_TOKENS: ReadonlySet<string> = new Set(THEME_BACKGROUND_TOKENS)
+
+export const isThemeBackgroundToken = (name: string): boolean => BACKGROUND_TOKENS.has(name)
+
 /**
  * Tokens added after themes were first made, or whose built-in value no longer follows another
  * token, each with the token a theme's own palette gives it when the theme leaves it out: an older
@@ -192,46 +239,175 @@ export const THEME_FONTS = {
 } as const
 export type ThemeFontRole = keyof typeof THEME_FONTS
 export const THEME_FONT_ROLES = Object.keys(THEME_FONTS) as ThemeFontRole[]
-export type ThemeFonts = { [Role in ThemeFontRole]?: (typeof THEME_FONTS)[Role][number] }
+const BUNDLED_HEADING_FONTS: readonly string[] = THEME_FONTS.ui
+
+export interface ThemeFontFace {
+  family: string
+  /** Package-relative font path under `assets/` (`.woff2`, `.ttf`, or `.otf`). */
+  src: string
+  weight?: string
+  style?: 'normal' | 'italic' | 'oblique'
+}
+
+export type ThemeFonts = {
+  [Role in ThemeFontRole]?: string
+} & {
+  heading?: string
+  faces?: ThemeFontFace[]
+}
 
 const isFontRole = (name: string): name is ThemeFontRole => Object.hasOwn(THEME_FONTS, name)
 
-/** Whether `face` is one the role can take. */
+/** Whether `face` is one of the bundled faces the role can take. */
 export function isThemeFont(role: ThemeFontRole, face: unknown): boolean {
   return (THEME_FONTS[role] as readonly unknown[]).includes(face)
 }
 
+export const THEME_BACKGROUND_REGIONS = ['window', 'sidebar', 'thread', 'composer'] as const
+export type ThemeBackgroundRegion = (typeof THEME_BACKGROUND_REGIONS)[number]
+const BACKGROUND_REGIONS: ReadonlySet<string> = new Set(THEME_BACKGROUND_REGIONS)
+
+export const THEME_BACKGROUND_FITS = ['cover', 'contain', 'fill', 'tile'] as const
+export type ThemeBackgroundFit = (typeof THEME_BACKGROUND_FITS)[number]
+const BACKGROUND_FITS: ReadonlySet<string> = new Set(THEME_BACKGROUND_FITS)
+
+export const THEME_WINDOW_MATERIALS = [
+  'none',
+  'acrylic',
+  'mica',
+  'vibrancy',
+  'sidebar',
+  'under-window',
+  'hud',
+] as const
+export type ThemeWindowMaterial = (typeof THEME_WINDOW_MATERIALS)[number]
+const WINDOW_MATERIALS: ReadonlySet<string> = new Set(THEME_WINDOW_MATERIALS)
+
+export interface ThemeBackground {
+  /** Package-relative image or video path under `assets/`. */
+  src: string
+  fit?: ThemeBackgroundFit
+  position?: string
+  overlay?: string
+  overlayOpacity?: number
+  blur?: number
+  opacity?: number
+}
+
+export type ThemeBackgrounds = Partial<Record<ThemeBackgroundRegion, ThemeBackground>>
+
+export interface ThemeWindowStyle {
+  material?: ThemeWindowMaterial
+  opacity?: number
+}
+
+export interface ThemeIcons {
+  app?: string
+  tray?: string
+  ui?: Record<string, string>
+  files?: Record<string, string>
+  folders?: Record<string, string>
+}
+
+export type ThemeSounds = Partial<Record<NotificationSoundScenario, string>>
+
 export type ThemeColors = Partial<Record<ThemeToken, string>>
+export type ThemeValueTokens = Record<string, number | string>
 
 export interface ThemeVariant {
   colors: ThemeColors
-  /** A bundled Shiki theme for code; the renderer keeps its default when it is not one. */
+  tokens?: ThemeValueTokens
+  /** A bundled Shiki theme name or, in format 2, a package code theme path under `assets/`. */
   code?: string
+  backgrounds?: ThemeBackgrounds
+  window?: ThemeWindowStyle
+  icons?: ThemeIcons
 }
 
 export interface Theme {
+  format?: 1 | 2
   name: string
   author?: string
   version?: string
+  license?: string
+  description?: string
+  /** Package-relative preview image path under `assets/`. */
+  preview?: string
   /** Shared by both variants; a role left out keeps the built-in theme's face. */
   fonts?: ThemeFonts
-  light: ThemeVariant
-  dark: ThemeVariant
+  tokens?: ThemeValueTokens
+  backgrounds?: ThemeBackgrounds
+  window?: ThemeWindowStyle
+  icons?: ThemeIcons
+  sounds?: ThemeSounds
+  light?: ThemeVariant
+  dark?: ThemeVariant
+}
+
+/** Mode a single-mode theme pins while chosen, or null when the theme supplies both modes. */
+export function themePinnedMode(theme: Theme | null): ThemeMode | null {
+  if (!theme) return null
+  if (theme.light && !theme.dark) return 'light'
+  if (theme.dark && !theme.light) return 'dark'
+  return null
+}
+
+/** The variant for `mode`, falling back to the single variant a single-mode theme defines. */
+export function themeVariant(theme: Theme | null, mode: ThemeMode): ThemeVariant | undefined {
+  if (!theme) return undefined
+  return theme[mode] ?? theme.light ?? theme.dark
+}
+
+/** Serializes a parsed Theme back to a valid JSON manifest file with `kettuTheme`. */
+export function serializeThemeManifest(theme: Theme): string {
+  const { format, ...rest } = theme
+  return `${JSON.stringify({ kettuTheme: format ?? THEME_FORMAT, ...rest }, null, 2)}\n`
+}
+
+export interface ThemeErrorLocation {
+  file?: string
+  line?: number
 }
 
 export type ThemeFileError =
-  | { code: 'too-large' }
-  | { code: 'not-json' }
-  | { code: 'not-theme' }
-  | { code: 'newer-format' }
-  | { code: 'reserved-name' }
-  | { code: 'missing-variant'; variant: ThemeMode }
+  | ({ code: 'too-large' } & ThemeErrorLocation)
+  | ({ code: 'file-too-large' } & ThemeErrorLocation)
+  | ({ code: 'not-json' } & ThemeErrorLocation)
+  | ({ code: 'not-theme' } & ThemeErrorLocation)
+  | ({ code: 'not-package' } & ThemeErrorLocation)
+  | ({ code: 'newer-format' } & ThemeErrorLocation)
+  | ({ code: 'reserved-name' } & ThemeErrorLocation)
+  | ({ code: 'missing-variant'; variant: ThemeMode } & ThemeErrorLocation)
   // `path` names the field, such as `version` or `dark.code`.
-  | { code: 'invalid-field'; path: string }
-  | { code: 'invalid-color'; path: string }
+  | ({ code: 'invalid-field'; path: string } & ThemeErrorLocation)
+  | ({ code: 'invalid-color'; path: string } & ThemeErrorLocation)
+  | ({ code: 'unsafe-path' } & ThemeErrorLocation)
+  | ({ code: 'disallowed-file' } & ThemeErrorLocation)
+  | ({ code: 'invalid-asset' } & ThemeErrorLocation)
+  | ({ code: 'invalid-font' } & ThemeErrorLocation)
+  | ({ code: 'unsafe-svg' } & ThemeErrorLocation)
+  | ({ code: 'missing-asset'; asset: string } & ThemeErrorLocation)
+  | ({ code: 'css-syntax' } & ThemeErrorLocation)
+  | ({ code: 'css-import' } & ThemeErrorLocation)
+  | ({ code: 'css-at-rule'; rule: string } & ThemeErrorLocation)
+  | ({ code: 'css-url' } & ThemeErrorLocation)
+  | ({ code: 'css-content' } & ThemeErrorLocation)
+
+export interface ThemeAssetRef {
+  asset: string
+  kinds: readonly ThemeAssetKind[]
+  path: string
+  line: number
+}
+
+export interface ParseThemeOptions {
+  file?: string
+  valueTokens?: Readonly<Record<string, ThemeTokenSpec>>
+}
 
 export type ThemeFileResult =
-  { ok: true; theme: Theme; ignored: string[] } | { ok: false; error: ThemeFileError }
+  | { ok: true; theme: Theme; ignored: string[]; assetRefs: ThemeAssetRef[] }
+  | { ok: false; error: ThemeFileError }
 
 /** An installed theme, as main reads it from the themes folder. */
 export interface InstalledTheme {
@@ -243,10 +419,21 @@ export interface InstalledTheme {
   catalog?: string
   /** The plugin that brings it, which it leaves with; none for a theme installed from a file. */
   plugin?: { id: string; title: string }
+  /** True when this theme package includes a validated `theme.css`. */
+  hasCss?: boolean
+  /** Validated relative paths of assets in `assets/`. */
+  assets?: string[]
 }
 
 export type ThemeLoadFailure =
   { code: 'missing' } | { code: 'unreadable' } | { code: 'invalid'; error: ThemeFileError }
+
+/** A plugin-provided theme that failed validation, kept visible instead of only logged. */
+export interface FailedPluginTheme {
+  id: string
+  plugin: { id: string; title: string }
+  failure: ThemeLoadFailure
+}
 
 export interface ThemesState {
   /** By name. */
@@ -255,12 +442,14 @@ export interface ThemesState {
   chosen: string
   /** Set when the chosen theme could not load, so the built-in theme shows instead. */
   failed: { id: string; failure: ThemeLoadFailure } | null
+  /** Plugin themes that failed validation, shown so broken plugin themes are not silently hidden. */
+  failedPlugins?: FailedPluginTheme[]
 }
 
 export type ThemeInstallResult =
   | { status: 'cancelled' }
   | { status: 'installed'; id: string; ignored: string[] }
-  // `token` names the checked file for `themes:replace`, once the user agrees.
+  // `token` names the checked package for `themes:replace`, once the user agrees.
   | { status: 'conflict'; token: string; name: string; installedName: string }
   | { status: 'failed'; file: string; error: ThemeFileError | { code: 'unreadable' } }
 
@@ -293,17 +482,79 @@ export type CatalogInstallResult =
 const MAX_NAME = 64
 const MAX_AUTHOR = 100
 const MAX_VERSION = 32
+const MAX_LICENSE = 64
+const MAX_DESCRIPTION = 280
 const MAX_COLOR = 100
+const MAX_GRADIENT = 512
+const MAX_SHADOW = 512
 const MAX_SLUG = 48
 const MAX_IGNORED = 50
+const UTF8_ENCODER = new TextEncoder()
+const MAX_FONT_FACES = 16
+const MAX_ICON_MAP = 256
 const VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/
 export const THEME_ID = /^[a-z0-9][a-z0-9-]{0,63}$/
 const CODE_THEME = /^[a-z0-9-]{1,64}$/
+const FONT_FAMILY = /^[A-Za-z0-9][A-Za-z0-9 _-]{0,63}$/
+const ICON_KEY = /^[A-Za-z0-9._-]{1,64}$/
+const FONT_STYLES: ReadonlySet<string> = new Set(['normal', 'italic', 'oblique'])
+const SOUND_SCENARIOS: ReadonlySet<string> = new Set(NOTIFICATION_SOUND_SCENARIOS)
 // eslint-disable-next-line no-control-regex
 const CONTROL = /[\u0000-\u001f\u007f]/
+const PX_LENGTH = /^([+-]?(?:\d+(?:\.\d*)?|\.\d+))px$/i
+const POSITION_KEYWORDS = new Set([
+  'center',
+  'top',
+  'bottom',
+  'left',
+  'right',
+  'top left',
+  'top right',
+  'bottom left',
+  'bottom right',
+  'left top',
+  'right top',
+  'left bottom',
+  'right bottom',
+])
+const POSITION_PERCENT = /^([+-]?(?:\d+(?:\.\d*)?|\.\d+))%\s+([+-]?(?:\d+(?:\.\d*)?|\.\d+))%$/
+
+const TOP_KEYS_V1 = new Set(['kettuTheme', 'name', 'author', 'version', 'fonts', 'light', 'dark'])
+const TOP_KEYS_V2 = new Set([
+  'kettuTheme',
+  'name',
+  'author',
+  'version',
+  'license',
+  'description',
+  'preview',
+  'fonts',
+  'tokens',
+  'backgrounds',
+  'window',
+  'icons',
+  'sounds',
+  'light',
+  'dark',
+])
+const VARIANT_KEYS_V1 = new Set(['colors', 'code'])
+const VARIANT_KEYS_V2 = new Set(['colors', 'tokens', 'code', 'backgrounds', 'window', 'icons'])
+const BG_KEYS = new Set(['src', 'fit', 'position', 'overlay', 'overlayOpacity', 'blur', 'opacity'])
+const WINDOW_KEYS = new Set(['material', 'opacity'])
+const ICON_KEYS = new Set(['app', 'tray', 'ui', 'files', 'folders'])
+const FONT_FACE_KEYS = new Set(['family', 'src', 'weight', 'style'])
+const IMAGE_KINDS: readonly ThemeAssetKind[] = ['image', 'svg']
+const BG_ASSET_KINDS: readonly ThemeAssetKind[] = ['image', 'svg', 'video']
+const FONT_KINDS: readonly ThemeAssetKind[] = ['font']
+const AUDIO_KINDS: readonly ThemeAssetKind[] = ['audio']
+const CODE_KINDS: readonly ThemeAssetKind[] = ['code']
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function clampRange(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value))
 }
 
 /** Trimmed text of 1 to `max` characters without control characters, or null. */
@@ -336,83 +587,852 @@ export function themeSlug(name: string): string {
     .replace(/-+$/, '')
 }
 
-/** Reads and checks a theme file's text; the first problem refuses all of it. */
-export function parseThemeFile(source: string): ThemeFileResult {
-  const fail = (error: ThemeFileError): ThemeFileResult => ({ ok: false, error })
-  if (source.length > THEME_MAX_BYTES) return fail({ code: 'too-large' })
+function parseLengthPx(value: unknown): number | null {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  if (trimmed === '0') return 0
+  const match = PX_LENGTH.exec(trimmed)
+  if (!match) return null
+  const num = Number(match[1])
+  return Number.isFinite(num) ? num : null
+}
+
+function parseFontWeight(value: unknown): string | null {
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) return null
+    return String(Math.round(clampRange(value, 1, 1000)))
+  }
+  if (typeof value !== 'string') return null
+  const parts = value.trim().split(/\s+/)
+  if (parts.length < 1 || parts.length > 2) return null
+  const nums: number[] = []
+  for (const part of parts) {
+    if (!/^\d{1,4}$/.test(part)) return null
+    nums.push(Math.round(clampRange(Number(part), 1, 1000)))
+  }
+  if (nums.length === 2 && nums[0]! > nums[1]!) return `${nums[1]} ${nums[0]}`
+  return nums.join(' ')
+}
+
+function parsePosition(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const normalized = value.trim().toLowerCase().replace(/\s+/g, ' ')
+  if (POSITION_KEYWORDS.has(normalized)) return normalized
+  const match = POSITION_PERCENT.exec(normalized)
+  if (!match) return null
+  const x = clampRange(Number(match[1]), 0, 100)
+  const y = clampRange(Number(match[2]), 0, 100)
+  return `${x}% ${y}%`
+}
+
+function splitTopLevelCommas(input: string): string[] | null {
+  const parts: string[] = []
+  let depth = 0
+  let start = 0
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i]
+    if (ch === '(') {
+      depth++
+      if (depth > 1) return null
+    } else if (ch === ')') {
+      depth--
+      if (depth < 0) return null
+    } else if (ch === ',' && depth === 0) {
+      parts.push(input.slice(start, i).trim())
+      start = i + 1
+    }
+  }
+  if (depth !== 0) return null
+  parts.push(input.slice(start).trim())
+  return parts
+}
+
+function splitTopLevelSpaces(input: string): string[] | null {
+  const tokens: string[] = []
+  let depth = 0
+  let start = -1
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i]!
+    if (ch === '(') {
+      if (start < 0) start = i
+      depth++
+      if (depth > 1) return null
+    } else if (ch === ')') {
+      depth--
+      if (depth < 0) return null
+    } else if (/\s/.test(ch) && depth === 0) {
+      if (start >= 0) {
+        tokens.push(input.slice(start, i))
+        start = -1
+      }
+    } else if (start < 0) {
+      start = i
+    }
+  }
+  if (depth !== 0) return null
+  if (start >= 0) tokens.push(input.slice(start))
+  return tokens
+}
+
+const ANGLE_TOKEN = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:deg|rad|grad|turn)$/i
+const STOP_POS_LINEAR = /^(?:0|[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:%|px))$/i
+const STOP_POS_CONIC = /^(?:0|[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:%|deg|rad|grad|turn))$/i
+const HORIZONTAL_SIDE = new Set(['left', 'right'])
+const VERTICAL_SIDE = new Set(['top', 'bottom'])
+const RADIAL_SHAPE = new Set(['circle', 'ellipse'])
+const RADIAL_EXTENT = new Set([
+  'closest-side',
+  'closest-corner',
+  'farthest-side',
+  'farthest-corner',
+])
+const RADIAL_POS_KEYWORD = new Set(['left', 'center', 'right', 'top', 'bottom'])
+
+function isValidAtPosition(tokens: string[]): boolean {
+  if (tokens.length < 1 || tokens.length > 2) return false
+  return tokens.every((tok) => RADIAL_POS_KEYWORD.has(tok) || STOP_POS_LINEAR.test(tok))
+}
+
+function isValidGradientLead(kind: 'linear' | 'radial' | 'conic', raw: string): boolean {
+  const tokens = splitTopLevelSpaces(raw.toLowerCase())
+  if (!tokens || tokens.length === 0) return false
+  if (kind === 'linear') {
+    if (tokens.length === 1) return tokens[0] === '0' || ANGLE_TOKEN.test(tokens[0]!)
+    if (tokens[0] !== 'to' || tokens.length > 3) return false
+    if (tokens.length === 2) {
+      return HORIZONTAL_SIDE.has(tokens[1]!) || VERTICAL_SIDE.has(tokens[1]!)
+    }
+    const [, a, b] = tokens
+    return (
+      (HORIZONTAL_SIDE.has(a!) && VERTICAL_SIDE.has(b!)) ||
+      (VERTICAL_SIDE.has(a!) && HORIZONTAL_SIDE.has(b!))
+    )
+  }
+  if (kind === 'radial') {
+    const atIndex = tokens.indexOf('at')
+    const head = atIndex >= 0 ? tokens.slice(0, atIndex) : tokens
+    if (atIndex >= 0 && !isValidAtPosition(tokens.slice(atIndex + 1))) return false
+    if (head.length === 0) return atIndex === 0
+    if (head.length > 2) return false
+    let sawShape = false
+    let sawExtent = false
+    for (const tok of head) {
+      if (RADIAL_SHAPE.has(tok) && !sawShape) sawShape = true
+      else if (RADIAL_EXTENT.has(tok) && !sawExtent) sawExtent = true
+      else return false
+    }
+    return true
+  }
+  // conic
+  let i = 0
+  if (tokens[i] === 'from') {
+    i++
+    if (!tokens[i] || !(tokens[i] === '0' || ANGLE_TOKEN.test(tokens[i]!))) return false
+    i++
+  }
+  if (tokens[i] === 'at') {
+    if (!isValidAtPosition(tokens.slice(i + 1))) return false
+    return true
+  }
+  return i > 0 && i === tokens.length
+}
+
+function parseGradientStop(raw: string, conic: boolean): Rgba | null {
+  const tokens = splitTopLevelSpaces(raw)
+  if (!tokens || tokens.length < 1 || tokens.length > 3) return null
+  const color = parseColor(tokens[0]!)
+  if (!color) return null
+  const posRe = conic ? STOP_POS_CONIC : STOP_POS_LINEAR
+  for (let i = 1; i < tokens.length; i++) {
+    if (!posRe.test(tokens[i]!)) return null
+  }
+  return color
+}
+
+/**
+ * Checks a safe CSS gradient (`linear-gradient`, `radial-gradient`, `conic-gradient` and their
+ * repeating forms) whose stops all pass `parseColor`. Returns the first stop color or null.
+ */
+export function gradientFallbackColor(value: string): Rgba | null {
+  const trimmed = value.trim()
+  if (trimmed.length === 0 || trimmed.length > MAX_GRADIENT) return null
+  if (/[;{}\\]|\/\*|url\s*\(|var\s*\(/i.test(trimmed)) return null
+  const match = /^((?:repeating-)?(linear|radial|conic)-gradient)\(([\s\S]+)\)$/i.exec(trimmed)
+  if (!match) return null
+  const kind = match[2]!.toLowerCase() as 'linear' | 'radial' | 'conic'
+  const args = splitTopLevelCommas(match[3]!)
+  if (!args || args.length < 2 || args.some((part) => part.length === 0)) return null
+  const conic = kind === 'conic'
+  let startIndex = 0
+  const firstColor = parseGradientStop(args[0]!, conic)
+  if (!firstColor) {
+    if (!isValidGradientLead(kind, args[0]!)) return null
+    startIndex = 1
+  }
+  const stops = args.slice(startIndex)
+  if (stops.length < 2) return null
+  let fallback: Rgba | null = null
+  for (const stop of stops) {
+    const color = parseGradientStop(stop, conic)
+    if (!color) return null
+    fallback ??= color
+  }
+  return fallback
+}
+
+/** Returns a trimmed safe gradient string, or null when the value is not an allowed gradient. */
+export function parseGradient(value: string): string | null {
+  return gradientFallbackColor(value) ? value.trim() : null
+}
+
+function formatShadowLayer(
+  x: number,
+  y: number,
+  blur: number,
+  spread: number | undefined,
+  color: string,
+  inset: boolean,
+): string {
+  const cx = clampRange(x, -64, 64)
+  const cy = clampRange(y, -64, 64)
+  const cb = clampRange(blur, 0, 128)
+  const parts = [
+    ...(inset ? ['inset'] : []),
+    `${cx}px`,
+    `${cy}px`,
+    `${cb}px`,
+    ...(spread !== undefined ? [`${clampRange(spread, -64, 64)}px`] : []),
+    color.trim(),
+  ]
+  return parts.join(' ')
+}
+
+function parseShadowObject(raw: unknown): string | null {
+  if (!isRecord(raw)) return null
+  const x = parseLengthPx(raw['x'])
+  const y = parseLengthPx(raw['y'])
+  const blur = parseLengthPx(raw['blur'])
+  if (x === null || y === null || blur === null) return null
+  let spread: number | undefined
+  if (raw['spread'] !== undefined) {
+    const parsedSpread = parseLengthPx(raw['spread'])
+    if (parsedSpread === null) return null
+    spread = parsedSpread
+  }
+  const color = raw['color']
+  if (typeof color !== 'string' || color.length > MAX_COLOR || parseColor(color) === null) {
+    return null
+  }
+  let inset = false
+  if (raw['inset'] !== undefined) {
+    if (typeof raw['inset'] !== 'boolean') return null
+    inset = raw['inset']
+  }
+  return formatShadowLayer(x, y, blur, spread, color, inset)
+}
+
+function parseShadowStringLayer(layer: string): string | null {
+  const tokens = splitTopLevelSpaces(layer)
+  if (!tokens || tokens.length < 3 || tokens.length > 6) return null
+  let inset = false
+  const lengths: number[] = []
+  let color: string | null = null
+  for (const token of tokens) {
+    const lower = token.toLowerCase()
+    if (lower === 'inset') {
+      if (inset) return null
+      inset = true
+      continue
+    }
+    const px = parseLengthPx(token)
+    if (px !== null) {
+      if (lengths.length >= 4) return null
+      lengths.push(px)
+      continue
+    }
+    if (color === null && token.length <= MAX_COLOR && parseColor(token) !== null) {
+      color = token
+      continue
+    }
+    return null
+  }
+  if (lengths.length < 2 || color === null) return null
+  const [x, y, blur = 0, spread] = lengths
+  return formatShadowLayer(x!, y!, blur, spread, color, inset)
+}
+
+/**
+ * Parses a shadow token value: `none`, a safe CSS box-shadow string, or a structured shadow object
+ * (or array of up to 4 layers) with `{ x, y, blur, spread?, color, inset? }`.
+ */
+export function parseThemeShadow(value: unknown): string | null {
+  if (typeof value === 'string') {
+    const trimmed = value.trim()
+    if (trimmed.length === 0 || trimmed.length > MAX_SHADOW) return null
+    if (trimmed.toLowerCase() === 'none') return 'none'
+    if (/[;{}\\]|\/\*|url\s*\(|var\s*\(/i.test(trimmed)) return null
+    const layers = splitTopLevelCommas(trimmed)
+    if (!layers || layers.length === 0 || layers.length > 4) return null
+    const formatted: string[] = []
+    for (const layer of layers) {
+      const parsed = parseShadowStringLayer(layer)
+      if (!parsed) return null
+      formatted.push(parsed)
+    }
+    return formatted.join(', ')
+  }
+  if (Array.isArray(value)) {
+    if (value.length === 0 || value.length > 4) return null
+    const formatted: string[] = []
+    for (const item of value) {
+      const parsed = parseShadowObject(item)
+      if (!parsed) return null
+      formatted.push(parsed)
+    }
+    return formatted.join(', ')
+  }
+  return parseShadowObject(value)
+}
+
+function jsonErrorLine(source: string): number {
+  const errors: ParseError[] = []
+  parseJsonc(source, errors, { disallowComments: true, allowTrailingComma: false })
+  return errors.length > 0 ? lineAtOffset(source, errors[0]!.offset) : 1
+}
+
+/** Reads and checks a theme manifest's text; the first problem refuses all of it with file & line. */
+export function parseThemeFile(source: string, options: ParseThemeOptions = {}): ThemeFileResult {
+  const file = options.file ?? 'theme.json'
+  const valueTokens = options.valueTokens ?? THEME_VALUE_TOKENS
+
+  if (UTF8_ENCODER.encode(source).byteLength > THEME_MAX_BYTES) {
+    return { ok: false, error: { code: 'too-large', file, line: 1 } }
+  }
   let raw: unknown
   try {
     raw = JSON.parse(source)
   } catch {
-    return fail({ code: 'not-json' })
+    return { ok: false, error: { code: 'not-json', file, line: jsonErrorLine(source) } }
   }
-  if (!isRecord(raw)) return fail({ code: 'not-json' })
+  if (!isRecord(raw)) return { ok: false, error: { code: 'not-json', file, line: 1 } }
+  const tree: JsonNode | undefined = parseTree(source)
+
+  const lineOf = (path?: JSONPath): number => {
+    if (!tree || !path || path.length === 0) return 1
+    const node = findNodeAtLocation(tree, path)
+    return node ? lineAtOffset(source, node.offset) : 1
+  }
+  const fail = (
+    error: ThemeFileError,
+    path?: JSONPath,
+    explicitLine?: number,
+  ): ThemeFileResult => ({
+    ok: false,
+    error: { ...error, file, line: explicitLine ?? lineOf(path) },
+  })
+
   const format = raw['kettuTheme']
   if (typeof format !== 'number' || !Number.isInteger(format) || format < 1) {
-    return fail({ code: 'not-theme' })
+    return fail({ code: 'not-theme' }, ['kettuTheme'])
   }
-  if (format > THEME_FORMAT) return fail({ code: 'newer-format' })
+  if (format > THEME_FORMAT) return fail({ code: 'newer-format' }, ['kettuTheme'])
+  const isV2 = format >= 2
 
   const name = themeField('name', raw['name'])
-  if (name === null) return fail({ code: 'invalid-field', path: 'name' })
-  if (themeSlug(name) === BUILTIN_THEME_ID) return fail({ code: 'reserved-name' })
-  const theme: Theme = { name, light: { colors: {} }, dark: { colors: {} } }
+  if (name === null) return fail({ code: 'invalid-field', path: 'name' }, ['name'])
+  if (themeSlug(name) === BUILTIN_THEME_ID) return fail({ code: 'reserved-name' }, ['name'])
+
+  const theme: Theme = { format: format as 1 | 2, name }
+  const ignored: string[] = []
+  const assetRefs: ThemeAssetRef[] = []
+  const ignore = (path: string): void => {
+    if (ignored.length < MAX_IGNORED) ignored.push(path.slice(0, 120))
+  }
+  const trackAsset = (
+    rawValue: unknown,
+    kinds: readonly ThemeAssetKind[],
+    fieldPath: string,
+    jsonPath: JSONPath,
+  ): string | null => {
+    if (typeof rawValue !== 'string') return null
+    const normalized = normalizePackageAssetPath(rawValue)
+    if (!normalized) return null
+    assetRefs.push({ asset: normalized, kinds, path: fieldPath, line: lineOf(jsonPath) })
+    return normalized
+  }
+
+  const allowedTop = isV2 ? TOP_KEYS_V2 : TOP_KEYS_V1
+  for (const key of Object.keys(raw)) {
+    if (!allowedTop.has(key)) ignore(key)
+  }
+
   for (const field of ['author', 'version'] as const) {
     if (raw[field] === undefined) continue
     const value = themeField(field, raw[field])
-    if (value === null) return fail({ code: 'invalid-field', path: field })
+    if (value === null) return fail({ code: 'invalid-field', path: field }, [field])
     theme[field] = value
   }
 
-  const ignored: string[] = []
-  const ignore = (path: string) => {
-    if (ignored.length < MAX_IGNORED) ignored.push(path.slice(0, 120))
-  }
-  for (const mode of THEME_MODES) {
-    const variant = raw[mode]
-    if (variant === undefined) return fail({ code: 'missing-variant', variant: mode })
-    if (!isRecord(variant)) return fail({ code: 'invalid-field', path: mode })
-    for (const key of Object.keys(variant)) {
-      if (key !== 'colors' && key !== 'code') ignore(`${mode}.${key}`)
+  if (isV2) {
+    if (raw['license'] !== undefined) {
+      const license = plainText(raw['license'], MAX_LICENSE)
+      if (license === null) return fail({ code: 'invalid-field', path: 'license' }, ['license'])
+      theme.license = license
     }
-    const colors = variant['colors'] ?? {}
-    if (!isRecord(colors)) return fail({ code: 'invalid-field', path: `${mode}.colors` })
+    if (raw['description'] !== undefined) {
+      const description = plainText(raw['description'], MAX_DESCRIPTION)
+      if (description === null) {
+        return fail({ code: 'invalid-field', path: 'description' }, ['description'])
+      }
+      theme.description = description
+    }
+    if (raw['preview'] !== undefined) {
+      const preview = trackAsset(raw['preview'], IMAGE_KINDS, 'preview', ['preview'])
+      if (preview === null) return fail({ code: 'invalid-field', path: 'preview' }, ['preview'])
+      theme.preview = preview
+    }
+  }
+
+  const parseValueTokens = (
+    rawSection: unknown,
+    fieldPrefix: string,
+    jsonPrefix: JSONPath,
+  ): { ok: true; tokens: ThemeValueTokens } | { ok: false; error: ThemeFileError } => {
+    if (!isRecord(rawSection)) {
+      return {
+        ok: false,
+        error: { code: 'invalid-field', path: fieldPrefix, file, line: lineOf(jsonPrefix) },
+      }
+    }
+    const parsed: ThemeValueTokens = {}
+    for (const [token, value] of Object.entries(rawSection)) {
+      const fieldPath = `${fieldPrefix}.${token}`
+      const jsonPath = [...jsonPrefix, token]
+      const spec = valueTokens[token]
+      if (!spec) {
+        ignore(fieldPath)
+        continue
+      }
+      if (spec.kind === 'length') {
+        const px = parseLengthPx(value)
+        if (px === null) {
+          return {
+            ok: false,
+            error: { code: 'invalid-field', path: fieldPath, file, line: lineOf(jsonPath) },
+          }
+        }
+        parsed[token] = clampRange(px, spec.min, spec.max)
+      } else if (spec.kind === 'number') {
+        if (typeof value !== 'number' || !Number.isFinite(value)) {
+          return {
+            ok: false,
+            error: { code: 'invalid-field', path: fieldPath, file, line: lineOf(jsonPath) },
+          }
+        }
+        parsed[token] = clampRange(value, spec.min, spec.max)
+      } else if (spec.kind === 'enum') {
+        if (typeof value !== 'string' || !spec.values.includes(value)) {
+          return {
+            ok: false,
+            error: { code: 'invalid-field', path: fieldPath, file, line: lineOf(jsonPath) },
+          }
+        }
+        parsed[token] = value
+      } else {
+        const shadow = parseThemeShadow(value)
+        if (shadow === null) {
+          return {
+            ok: false,
+            error: { code: 'invalid-field', path: fieldPath, file, line: lineOf(jsonPath) },
+          }
+        }
+        parsed[token] = shadow
+      }
+    }
+    return { ok: true, tokens: parsed }
+  }
+
+  const parseBackgrounds = (
+    rawSection: unknown,
+    fieldPrefix: string,
+    jsonPrefix: JSONPath,
+  ): ThemeBackgrounds | ThemeFileResult => {
+    if (!isRecord(rawSection)) {
+      return fail({ code: 'invalid-field', path: fieldPrefix }, jsonPrefix)
+    }
+    const parsed: ThemeBackgrounds = {}
+    for (const [region, value] of Object.entries(rawSection)) {
+      const fieldPath = `${fieldPrefix}.${region}`
+      const jsonPath = [...jsonPrefix, region]
+      if (!BACKGROUND_REGIONS.has(region)) {
+        ignore(fieldPath)
+        continue
+      }
+      if (!isRecord(value)) return fail({ code: 'invalid-field', path: fieldPath }, jsonPath)
+      for (const key of Object.keys(value)) {
+        if (!BG_KEYS.has(key)) ignore(`${fieldPath}.${key}`)
+      }
+      const src = trackAsset(value['src'], BG_ASSET_KINDS, `${fieldPath}.src`, [...jsonPath, 'src'])
+      if (src === null) {
+        return fail({ code: 'invalid-field', path: `${fieldPath}.src` }, [...jsonPath, 'src'])
+      }
+      const bg: ThemeBackground = { src }
+      if (value['fit'] !== undefined) {
+        if (typeof value['fit'] !== 'string' || !BACKGROUND_FITS.has(value['fit'])) {
+          return fail({ code: 'invalid-field', path: `${fieldPath}.fit` }, [...jsonPath, 'fit'])
+        }
+        bg.fit = value['fit'] as ThemeBackgroundFit
+      }
+      if (value['position'] !== undefined) {
+        const position = parsePosition(value['position'])
+        if (position === null) {
+          return fail({ code: 'invalid-field', path: `${fieldPath}.position` }, [
+            ...jsonPath,
+            'position',
+          ])
+        }
+        bg.position = position
+      }
+      if (value['overlay'] !== undefined) {
+        const overlay = value['overlay']
+        if (
+          typeof overlay !== 'string' ||
+          overlay.length > MAX_COLOR ||
+          parseColor(overlay) === null
+        ) {
+          return fail({ code: 'invalid-color', path: `${fieldPath}.overlay` }, [
+            ...jsonPath,
+            'overlay',
+          ])
+        }
+        bg.overlay = overlay.trim()
+      }
+      if (value['overlayOpacity'] !== undefined) {
+        const num = value['overlayOpacity']
+        if (typeof num !== 'number' || !Number.isFinite(num)) {
+          return fail({ code: 'invalid-field', path: `${fieldPath}.overlayOpacity` }, [
+            ...jsonPath,
+            'overlayOpacity',
+          ])
+        }
+        bg.overlayOpacity = clampRange(num, 0, 1)
+      }
+      if (value['blur'] !== undefined) {
+        const blur = parseLengthPx(value['blur'])
+        if (blur === null) {
+          return fail({ code: 'invalid-field', path: `${fieldPath}.blur` }, [...jsonPath, 'blur'])
+        }
+        bg.blur = clampRange(blur, 0, 64)
+      }
+      if (value['opacity'] !== undefined) {
+        const num = value['opacity']
+        if (typeof num !== 'number' || !Number.isFinite(num)) {
+          return fail({ code: 'invalid-field', path: `${fieldPath}.opacity` }, [
+            ...jsonPath,
+            'opacity',
+          ])
+        }
+        bg.opacity = clampRange(num, 0, 1)
+      }
+      parsed[region as ThemeBackgroundRegion] = bg
+    }
+    return parsed
+  }
+
+  const parseWindow = (
+    rawSection: unknown,
+    fieldPrefix: string,
+    jsonPrefix: JSONPath,
+  ): ThemeWindowStyle | ThemeFileResult => {
+    if (!isRecord(rawSection)) {
+      return fail({ code: 'invalid-field', path: fieldPrefix }, jsonPrefix)
+    }
+    for (const key of Object.keys(rawSection)) {
+      if (!WINDOW_KEYS.has(key)) ignore(`${fieldPrefix}.${key}`)
+    }
+    const win: ThemeWindowStyle = {}
+    if (rawSection['material'] !== undefined) {
+      const material = rawSection['material']
+      if (typeof material !== 'string' || !WINDOW_MATERIALS.has(material)) {
+        return fail({ code: 'invalid-field', path: `${fieldPrefix}.material` }, [
+          ...jsonPrefix,
+          'material',
+        ])
+      }
+      win.material = material as ThemeWindowMaterial
+    }
+    if (rawSection['opacity'] !== undefined) {
+      const opacity = rawSection['opacity']
+      if (typeof opacity !== 'number' || !Number.isFinite(opacity)) {
+        return fail({ code: 'invalid-field', path: `${fieldPrefix}.opacity` }, [
+          ...jsonPrefix,
+          'opacity',
+        ])
+      }
+      win.opacity = clampRange(opacity, 0.2, 1)
+    }
+    return win
+  }
+
+  const parseIconMap = (
+    rawMap: unknown,
+    fieldPath: string,
+    jsonPath: JSONPath,
+  ): Record<string, string> | ThemeFileResult => {
+    if (!isRecord(rawMap)) return fail({ code: 'invalid-field', path: fieldPath }, jsonPath)
+    const entries = Object.entries(rawMap)
+    if (entries.length > MAX_ICON_MAP) {
+      return fail({ code: 'invalid-field', path: fieldPath }, jsonPath)
+    }
+    const out: Record<string, string> = {}
+    for (const [key, value] of entries) {
+      const itemField = `${fieldPath}.${key}`
+      const itemJson = [...jsonPath, key]
+      if (!ICON_KEY.test(key)) return fail({ code: 'invalid-field', path: itemField }, itemJson)
+      const asset = trackAsset(value, IMAGE_KINDS, itemField, itemJson)
+      if (asset === null) return fail({ code: 'invalid-field', path: itemField }, itemJson)
+      out[key] = asset
+    }
+    return out
+  }
+
+  const parseIcons = (
+    rawSection: unknown,
+    fieldPrefix: string,
+    jsonPrefix: JSONPath,
+  ): ThemeIcons | ThemeFileResult => {
+    if (!isRecord(rawSection)) {
+      return fail({ code: 'invalid-field', path: fieldPrefix }, jsonPrefix)
+    }
+    for (const key of Object.keys(rawSection)) {
+      if (!ICON_KEYS.has(key)) ignore(`${fieldPrefix}.${key}`)
+    }
+    const icons: ThemeIcons = {}
+    for (const slot of ['app', 'tray'] as const) {
+      if (rawSection[slot] === undefined) continue
+      const asset = trackAsset(rawSection[slot], IMAGE_KINDS, `${fieldPrefix}.${slot}`, [
+        ...jsonPrefix,
+        slot,
+      ])
+      if (asset === null) {
+        return fail({ code: 'invalid-field', path: `${fieldPrefix}.${slot}` }, [
+          ...jsonPrefix,
+          slot,
+        ])
+      }
+      icons[slot] = asset
+    }
+    for (const group of ['ui', 'files', 'folders'] as const) {
+      if (rawSection[group] === undefined) continue
+      const map = parseIconMap(rawSection[group], `${fieldPrefix}.${group}`, [...jsonPrefix, group])
+      if ('ok' in map) return map
+      if (Object.keys(map).length > 0) icons[group] = map
+    }
+    return icons
+  }
+
+  // Variants: format 1 requires both light and dark; format 2 allows either or both to be omitted.
+  const allowedVariantKeys = isV2 ? VARIANT_KEYS_V2 : VARIANT_KEYS_V1
+  for (const mode of THEME_MODES) {
+    const rawVariant = raw[mode]
+    if (rawVariant === undefined) {
+      if (!isV2) return fail({ code: 'missing-variant', variant: mode }, undefined, 1)
+      continue
+    }
+    if (!isRecord(rawVariant)) return fail({ code: 'invalid-field', path: mode }, [mode])
+    for (const key of Object.keys(rawVariant)) {
+      if (!allowedVariantKeys.has(key)) ignore(`${mode}.${key}`)
+    }
+    const variant: ThemeVariant = { colors: {} }
+    const colors = rawVariant['colors'] ?? {}
+    if (!isRecord(colors)) {
+      return fail({ code: 'invalid-field', path: `${mode}.colors` }, [mode, 'colors'])
+    }
     for (const [token, value] of Object.entries(colors)) {
       const path = `${mode}.colors.${token}`
+      const jsonPath: JSONPath = [mode, 'colors', token]
       if (!isThemeToken(token)) {
         ignore(path)
         continue
       }
-      if (typeof value !== 'string' || value.length > MAX_COLOR || parseColor(value) === null) {
-        return fail({ code: 'invalid-color', path })
+      if (typeof value !== 'string') return fail({ code: 'invalid-color', path }, jsonPath)
+      const validColor = value.length <= MAX_COLOR && parseColor(value) !== null
+      const validGradient = isV2 && isThemeBackgroundToken(token) && parseGradient(value) !== null
+      if (!validColor && !validGradient) {
+        return fail({ code: 'invalid-color', path }, jsonPath)
       }
-      theme[mode].colors[token] = value.trim()
+      variant.colors[token] = value.trim()
     }
-    if (variant['code'] !== undefined) {
-      const code = variant['code']
-      if (typeof code !== 'string' || !CODE_THEME.test(code)) {
-        return fail({ code: 'invalid-field', path: `${mode}.code` })
+    if (rawVariant['code'] !== undefined) {
+      const code = rawVariant['code']
+      if (typeof code !== 'string') {
+        return fail({ code: 'invalid-field', path: `${mode}.code` }, [mode, 'code'])
       }
-      theme[mode].code = code
+      if (CODE_THEME.test(code)) {
+        variant.code = code
+      } else if (isV2 && (code.startsWith('assets/') || code.startsWith('./assets/'))) {
+        const asset = trackAsset(code, CODE_KINDS, `${mode}.code`, [mode, 'code'])
+        if (asset === null || !asset.toLowerCase().endsWith('.json')) {
+          return fail({ code: 'invalid-field', path: `${mode}.code` }, [mode, 'code'])
+        }
+        variant.code = asset
+      } else {
+        return fail({ code: 'invalid-field', path: `${mode}.code` }, [mode, 'code'])
+      }
     }
+    if (isV2 && rawVariant['tokens'] !== undefined) {
+      const parsedTokens = parseValueTokens(rawVariant['tokens'], `${mode}.tokens`, [
+        mode,
+        'tokens',
+      ])
+      if (!parsedTokens.ok) return parsedTokens
+      if (Object.keys(parsedTokens.tokens).length > 0) variant.tokens = parsedTokens.tokens
+    }
+    if (isV2 && rawVariant['backgrounds'] !== undefined) {
+      const parsedBg = parseBackgrounds(rawVariant['backgrounds'], `${mode}.backgrounds`, [
+        mode,
+        'backgrounds',
+      ])
+      if ('ok' in parsedBg) return parsedBg
+      if (Object.keys(parsedBg).length > 0) variant.backgrounds = parsedBg
+    }
+    if (isV2 && rawVariant['window'] !== undefined) {
+      const parsedWin = parseWindow(rawVariant['window'], `${mode}.window`, [mode, 'window'])
+      if ('ok' in parsedWin) return parsedWin
+      if (Object.keys(parsedWin).length > 0) variant.window = parsedWin
+    }
+    if (isV2 && rawVariant['icons'] !== undefined) {
+      const parsedIcons = parseIcons(rawVariant['icons'], `${mode}.icons`, [mode, 'icons'])
+      if ('ok' in parsedIcons) return parsedIcons
+      if (Object.keys(parsedIcons).length > 0) variant.icons = parsedIcons
+    }
+    theme[mode] = variant
   }
 
-  // A face is named, never given as CSS or a file, so a theme still loads nothing of its own.
+  // Fonts: format 1 accepts bundled faces only; format 2 also allows package font faces and heading.
   if (raw['fonts'] !== undefined) {
     const fonts = raw['fonts']
-    if (!isRecord(fonts)) return fail({ code: 'invalid-field', path: 'fonts' })
-    const chosen: Partial<Record<ThemeFontRole, string>> = {}
+    if (!isRecord(fonts)) return fail({ code: 'invalid-field', path: 'fonts' }, ['fonts'])
+    const chosen: ThemeFonts = {}
+    const customFamilies = new Set<string>()
+    if (isV2 && fonts['faces'] !== undefined) {
+      const rawFaces = fonts['faces']
+      if (!Array.isArray(rawFaces) || rawFaces.length > MAX_FONT_FACES) {
+        return fail({ code: 'invalid-field', path: 'fonts.faces' }, ['fonts', 'faces'])
+      }
+      const faces: ThemeFontFace[] = []
+      for (let i = 0; i < rawFaces.length; i++) {
+        const entry = rawFaces[i]
+        const facePath = `fonts.faces[${i}]`
+        const faceJson: JSONPath = ['fonts', 'faces', i]
+        if (!isRecord(entry)) return fail({ code: 'invalid-field', path: facePath }, faceJson)
+        for (const key of Object.keys(entry)) {
+          if (!FONT_FACE_KEYS.has(key)) ignore(`${facePath}.${key}`)
+        }
+        const family = plainText(entry['family'], MAX_NAME)
+        if (family === null || !FONT_FAMILY.test(family)) {
+          return fail({ code: 'invalid-field', path: `${facePath}.family` }, [
+            ...faceJson,
+            'family',
+          ])
+        }
+        const src = trackAsset(entry['src'], FONT_KINDS, `${facePath}.src`, [...faceJson, 'src'])
+        if (src === null) {
+          return fail({ code: 'invalid-field', path: `${facePath}.src` }, [...faceJson, 'src'])
+        }
+        const face: ThemeFontFace = { family, src }
+        if (entry['weight'] !== undefined) {
+          const weight = parseFontWeight(entry['weight'])
+          if (weight === null) {
+            return fail({ code: 'invalid-field', path: `${facePath}.weight` }, [
+              ...faceJson,
+              'weight',
+            ])
+          }
+          face.weight = weight
+        }
+        if (entry['style'] !== undefined) {
+          const style = entry['style']
+          if (typeof style !== 'string' || !FONT_STYLES.has(style)) {
+            return fail({ code: 'invalid-field', path: `${facePath}.style` }, [
+              ...faceJson,
+              'style',
+            ])
+          }
+          face.style = style as ThemeFontFace['style']
+        }
+        customFamilies.add(family)
+        faces.push(face)
+      }
+      if (faces.length > 0) chosen.faces = faces
+    }
+
     for (const [role, face] of Object.entries(fonts)) {
+      if (isV2 && role === 'faces') continue
+      if (isV2 && role === 'heading') {
+        if (
+          typeof face !== 'string' ||
+          (!BUNDLED_HEADING_FONTS.includes(face) && !customFamilies.has(face))
+        ) {
+          return fail({ code: 'invalid-field', path: 'fonts.heading' }, ['fonts', 'heading'])
+        }
+        chosen.heading = face
+        continue
+      }
       if (!isFontRole(role)) {
         ignore(`fonts.${role}`)
         continue
       }
-      if (!isThemeFont(role, face)) return fail({ code: 'invalid-field', path: `fonts.${role}` })
+      const allowed =
+        isThemeFont(role, face) || (isV2 && typeof face === 'string' && customFamilies.has(face))
+      if (!allowed) {
+        return fail({ code: 'invalid-field', path: `fonts.${role}` }, ['fonts', role])
+      }
       chosen[role] = face as string
     }
-    if (Object.keys(chosen).length > 0) theme.fonts = chosen as ThemeFonts
+    if (Object.keys(chosen).length > 0) theme.fonts = chosen
   }
-  return { ok: true, theme, ignored }
+
+  if (isV2 && raw['tokens'] !== undefined) {
+    const parsedTokens = parseValueTokens(raw['tokens'], 'tokens', ['tokens'])
+    if (!parsedTokens.ok) return parsedTokens
+    if (Object.keys(parsedTokens.tokens).length > 0) theme.tokens = parsedTokens.tokens
+  }
+  if (isV2 && raw['backgrounds'] !== undefined) {
+    const parsedBg = parseBackgrounds(raw['backgrounds'], 'backgrounds', ['backgrounds'])
+    if ('ok' in parsedBg) return parsedBg
+    if (Object.keys(parsedBg).length > 0) theme.backgrounds = parsedBg
+  }
+  if (isV2 && raw['window'] !== undefined) {
+    const parsedWin = parseWindow(raw['window'], 'window', ['window'])
+    if ('ok' in parsedWin) return parsedWin
+    if (Object.keys(parsedWin).length > 0) theme.window = parsedWin
+  }
+  if (isV2 && raw['icons'] !== undefined) {
+    const parsedIcons = parseIcons(raw['icons'], 'icons', ['icons'])
+    if ('ok' in parsedIcons) return parsedIcons
+    if (Object.keys(parsedIcons).length > 0) theme.icons = parsedIcons
+  }
+  if (isV2 && raw['sounds'] !== undefined) {
+    const rawSounds = raw['sounds']
+    if (!isRecord(rawSounds)) return fail({ code: 'invalid-field', path: 'sounds' }, ['sounds'])
+    const sounds: ThemeSounds = {}
+    for (const [scenario, value] of Object.entries(rawSounds)) {
+      if (!SOUND_SCENARIOS.has(scenario)) {
+        ignore(`sounds.${scenario}`)
+        continue
+      }
+      const asset = trackAsset(value, AUDIO_KINDS, `sounds.${scenario}`, ['sounds', scenario])
+      if (asset === null) {
+        return fail({ code: 'invalid-field', path: `sounds.${scenario}` }, ['sounds', scenario])
+      }
+      sounds[scenario as NotificationSoundScenario] = asset
+    }
+    if (Object.keys(sounds).length > 0) theme.sounds = sounds
+  }
+
+  return { ok: true, theme, ignored, assetRefs }
 }
 
 /** A color in sRGB, each channel from 0 to 1. */
@@ -600,7 +1620,7 @@ export function contrastIssues(colors: Record<ThemeMode, Record<string, string>>
   for (const mode of THEME_MODES) {
     const read = (token: string) => {
       const value = colors[mode][token]
-      return value === undefined ? null : parseColor(value)
+      return value === undefined ? null : (parseColor(value) ?? gradientFallbackColor(value))
     }
     const bases = BASES.map(read).filter((base): base is Rgba => base !== null && base.a === 1)
     for (const { fg: fgToken, on, minRatio = MIN_CONTRAST } of PAIR_GROUPS) {

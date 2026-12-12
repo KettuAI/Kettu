@@ -30,7 +30,7 @@ import {
 } from '@shared/config-sync-bridge'
 import type { MarketServer, MarketSkill } from '@shared/marketplace'
 import type { SettingsPatch } from '@shared/settings'
-import { THEME_FORMAT, THEME_ID } from '@shared/themes'
+import { THEME_ID } from '@shared/themes'
 import { USER_COMMANDS_DIR } from '../../agent-host/commands/service'
 import { USER_ROLES_DIR } from '../../agent-host/roles/service'
 import { writeFileAtomic } from '../json-file'
@@ -346,14 +346,12 @@ function toHostPluginItem(item: PortablePluginItem): HostSyncPluginItem {
  * 桌面端工作区同步适配器：打通全部 7 个核心域 + 4 个可选扩展域的本机读写、删除与安全回滚。
  */
 export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
-  private readonly themesDir: string
   private readonly commandsDir: string
   private readonly rolesDir: string
   private readonly workflowsDir: string
   private readonly workflowsStateFile: string
 
   constructor(private readonly deps: DesktopLocalSyncAdapterDeps) {
-    this.themesDir = join(deps.userDataPath, 'themes')
     this.commandsDir = join(deps.userDataPath, USER_COMMANDS_DIR)
     this.rolesDir = join(deps.userDataPath, USER_ROLES_DIR)
     this.workflowsDir = join(deps.userDataPath, 'workflows')
@@ -362,19 +360,13 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
 
   async readLocalInput(): Promise<LocalSyncInput> {
     const file = this.deps.settings.get()
-    const installedThemes = this.deps.themes?.state().installed ?? []
+    const themes: LocalThemeInput[] = this.deps.themes ? await this.deps.themes.syncInputs() : []
     const failedThemeIds = this.deps.themes?.failedThemeIds?.() ?? []
     if (failedThemeIds.length > 0) {
       this.deps.log?.warn(
         `Skipping deletion check for ${failedThemeIds.length} theme(s) that failed to load: ${failedThemeIds.join(', ')}`,
       )
     }
-    const themes: LocalThemeInput[] = installedThemes
-      .filter((entry) => !entry.plugin)
-      .map((entry) => ({
-        id: entry.id,
-        theme: entry.theme,
-      }))
 
     const [commands, roles, hostSnapshot] = await Promise.all([
       readMarkdownDir(this.commandsDir, 'command'),
@@ -534,8 +526,9 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     let nextSkillRefs: MarketSkill[] | null = null
     let nextDisabledBuiltinSkills: string[] | null = null
     let nextKettuMcp: SettingsPatch['mcp'] | null = null
-    let themesTouched = false
     let workflowsTouched = false
+    const themeUpserts: PortableThemeItem[] = []
+    const themeDeletes: string[] = []
     const workflowDeletes: string[] = []
     const hostAliasUpserts: Array<{
       hostId: string
@@ -609,14 +602,8 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     for (const upsert of batch.upserts) {
       if (upsert.domain === 'themes') {
         const themeItem = upsert.value as PortableThemeItem
-        if (themeItem.kind === 'custom' && THEME_ID.test(themeItem.id)) {
-          await mkdir(this.themesDir, { recursive: true })
-          await writeFileAtomic(
-            join(this.themesDir, `${themeItem.id}.json`),
-            `${JSON.stringify({ kettuTheme: THEME_FORMAT, ...themeItem.theme }, null, 2)}\n`,
-            FILE_MODE,
-          )
-          themesTouched = true
+        if (themeItem && THEME_ID.test(themeItem.id)) {
+          themeUpserts.push(themeItem)
         }
         continue
       }
@@ -899,8 +886,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     for (const del of batch.deletes) {
       const itemId = decodeSyncItemId(del.itemId) ?? del.itemId
       if (del.domain === 'themes' && THEME_ID.test(itemId)) {
-        await rm(join(this.themesDir, `${itemId}.json`), { force: true }).catch(() => {})
-        themesTouched = true
+        themeDeletes.push(itemId)
       } else if (del.domain === 'commands-roles') {
         const [kind, ...rest] = itemId.split(':')
         const stem = sanitizeFileStem(rest.join(':') || itemId)
@@ -1086,11 +1072,43 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       }
     }
 
+    // Apply synced theme upserts before settings so selecting a newly synced theme never flashes missing.
+    if (themeUpserts.length > 0) {
+      if (!this.deps.themes) {
+        this.deps.log?.warn(
+          `Skipped ${themeUpserts.length} synced theme(s) because ThemeStore is unavailable`,
+        )
+      } else {
+        for (const item of themeUpserts) {
+          try {
+            const result = await this.deps.themes.applySyncedTheme(item)
+            if (!result.applied && result.reason) {
+              this.deps.log?.warn(`Skipped synced theme "${item.id}" (${result.reason})`)
+            }
+          } catch (error: unknown) {
+            this.deps.log?.warn(`Failed to apply synced theme "${item.id}": ${errorMessage(error)}`)
+          }
+        }
+      }
+    }
+
     if (Object.keys(settingsPatch).length > 0) {
       this.deps.settings.update(settingsPatch)
     }
-    if (themesTouched) {
-      await this.deps.themes?.refresh().catch(() => {})
+
+    // Apply synced theme deletions after settings so removing the chosen theme falls back to Kettu.
+    if (themeDeletes.length > 0) {
+      if (!this.deps.themes) {
+        this.deps.log?.warn(
+          `Skipped ${themeDeletes.length} synced theme deletion(s) because ThemeStore is unavailable`,
+        )
+      } else {
+        for (const id of themeDeletes) {
+          await this.deps.themes.removeSyncedTheme(id).catch((error: unknown) => {
+            this.deps.log?.warn(`Failed to remove synced theme "${id}": ${errorMessage(error)}`)
+          })
+        }
+      }
     }
     if (sshBookmarkDeletes.length > 0 && this.deps.sshVault) {
       await this.deps.sshVault.deleteServers(sshBookmarkDeletes).catch((error: unknown) => {

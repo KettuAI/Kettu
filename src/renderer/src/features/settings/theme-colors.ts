@@ -6,6 +6,7 @@ import {
   THEME_MODES,
   THEME_TOKENS,
   themeFallbacks,
+  themeVariant,
   type ContrastIssue,
   type Theme,
   type ThemeColors,
@@ -82,7 +83,7 @@ export const BUILTIN_COLORS = builtinColors(tokensCss)
  * takes, or else the built-in value.
  */
 export function themeColors(theme: Theme | null, mode: ThemeMode): Colors {
-  const own = theme?.[mode].colors ?? {}
+  const own = (theme ? themeVariant(theme, mode)?.colors : undefined) ?? {}
   const colors = { ...BUILTIN_COLORS[mode], ...own }
   for (const [token, from] of themeFallbacks(own)) colors[token] = colors[from]
   return colors
@@ -106,13 +107,19 @@ export function previewColors(
 export function themeContrast(theme: Theme | null): ContrastIssue[] {
   // A variant that names a bundled code theme never draws code in the syntax tokens.
   const ownCode = (mode: ThemeMode) => {
-    const code = theme?.[mode].code
+    const code = theme ? themeVariant(theme, mode)?.code : undefined
     return code !== undefined && isCodeTheme(code)
   }
+  const activeModes = new Set(
+    theme ? THEME_MODES.filter((mode) => theme[mode] !== undefined) : THEME_MODES,
+  )
   return contrastIssues({
     light: themeColors(theme, 'light'),
     dark: themeColors(theme, 'dark'),
-  }).filter((issue) => !(issue.fg.startsWith('syntax-') && ownCode(issue.mode)))
+  }).filter(
+    (issue) =>
+      activeModes.has(issue.mode) && !(issue.fg.startsWith('syntax-') && ownCode(issue.mode)),
+  )
 }
 
 /**
@@ -121,16 +128,17 @@ export function themeContrast(theme: Theme | null): ContrastIssue[] {
  */
 export function themeFile(theme: Theme | null): string {
   const variant = (mode: ThemeMode) => {
-    const code = theme?.[mode].code
+    const code = theme?.[mode]?.code
     return { ...(code ? { code } : {}), colors: themeColors(theme, mode) }
   }
+  const modes = theme ? THEME_MODES.filter((mode) => theme[mode] !== undefined) : THEME_MODES
   const file = {
     kettuTheme: THEME_FORMAT,
     name: theme?.name ?? 'My Theme',
     ...(theme?.author ? { author: theme.author } : {}),
     ...(theme?.version ? { version: theme.version } : {}),
     ...(theme?.fonts ? { fonts: theme.fonts } : {}),
-    ...Object.fromEntries(THEME_MODES.map((mode) => [mode, variant(mode)])),
+    ...Object.fromEntries(modes.map((mode) => [mode, variant(mode)])),
   }
   return `${JSON.stringify(file, null, 2)}\n`
 }

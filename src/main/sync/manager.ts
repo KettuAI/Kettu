@@ -1585,8 +1585,17 @@ export class ConfigSyncManager {
 
     if (domain === 'themes') {
       const item = value as Partial<PortableThemeItem>
-      if (item.kind === 'custom' && item.id && item.theme) {
-        return sanitizeThemeItem({ id: item.id, theme: item.theme })
+      if (item.kind === 'custom' && item.id) {
+        if (Array.isArray(item.packageFiles) && item.packageFiles.length > 0) {
+          return sanitizeThemeItem({
+            id: item.id,
+            ...(item.theme ? { theme: item.theme } : {}),
+            packageFiles: item.packageFiles,
+          })
+        }
+        if (item.theme) {
+          return sanitizeThemeItem({ id: item.id, theme: item.theme })
+        }
       }
       if (item.kind === 'catalog' && item.id && item.catalogVersion) {
         return sanitizeThemeItem({ id: item.id, catalogVersion: item.catalogVersion })

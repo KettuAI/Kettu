@@ -388,6 +388,7 @@ const api: KettuApi = {
   themes: {
     get: () => invoke('themes:get'),
     install: () => invoke('themes:install'),
+    installFolder: () => invoke('themes:install-folder'),
     replace: (token) => invoke('themes:replace', token),
     remove: (id) => invoke('themes:remove', id),
     export: (text) => invoke('themes:export', text),
