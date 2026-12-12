@@ -127,13 +127,15 @@ function attributes(label: string, popover: PopoverAria | null): Extension {
 const theme = EditorView.theme({
   '&': {
     flex: '0 1 auto',
-    minHeight: 'var(--box-min-height)',
+    minHeight: '0',
     height: 'var(--box-height, auto)',
     maxHeight: 'var(--box-height, min(40svh, 24rem))',
+    overflow: 'hidden',
     color: 'var(--text-primary)',
   },
   '&.cm-focused': { outline: 'none' },
   '.cm-scroller': {
+    flex: '1 1 auto',
     minHeight: '0',
     overflow: 'auto',
     fontFamily: 'var(--font-sans)',
