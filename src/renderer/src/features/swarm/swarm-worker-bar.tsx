@@ -9,10 +9,12 @@ import { backTo } from '@renderer/app/history'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Button } from '@renderer/components/ui/button'
 import { Spinner } from '@renderer/components/ui/spinner'
+import { openBotChat, selectBotChatSession } from '@renderer/features/bots/open-bot-chat'
 import { SubagentBar } from '@renderer/features/session/subagent-bar'
 import { errorMessage, host } from '@renderer/lib/host'
+import { openBotSwarm } from '@renderer/stores/bot-panel'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
-import { openSession } from '@renderer/stores/view'
+import { openSession, toggleSidePane, useViewStore } from '@renderer/stores/view'
 import { resolveSwarmWorkerBarMode } from './swarm-model'
 import { useSwarmContext } from './use-swarm'
 import './swarm.css'
@@ -50,10 +52,22 @@ export function SwarmWorkerBar({
 
   const goCoordinator = useCallback(() => {
     if (!coordinator) return
+    const keepSwarmOpen = useViewStore.getState().sidePane[summary.id] === 'swarm'
+    const botId =
+      coordinator.origin === 'bot_main' && !coordinator.archivedAt
+        ? (coordinator.bot?.botId ?? null)
+        : null
+    if (botId) {
+      backTo({ kind: 'bot', botId }, () => openBotChat(botId, coordinator.id))
+      selectBotChatSession(botId, coordinator.id)
+      if (keepSwarmOpen) openBotSwarm(coordinator.id, botId)
+      return
+    }
     backTo({ kind: 'session', sessionId: coordinator.id }, () =>
       openSession(coordinator.id, coordinator.projectPath),
     )
-  }, [coordinator])
+    if (keepSwarmOpen) toggleSidePane(coordinator.id, 'swarm', true)
+  }, [coordinator, summary.id])
 
   const sendDirectMessage = useCallback(async () => {
     const trimmed = text.trim()

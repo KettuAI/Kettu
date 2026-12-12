@@ -145,10 +145,13 @@ import {
   botPanelWidth,
   closeBotBrowser,
   closeBotMemoryDoc,
+  closeBotRightDrawer,
+  closeBotSwarm,
   estimateBotSheetWidth,
   ICONS_ONLY_BOT_PANEL_WIDTH,
   openBotBrowser,
   openBotColumn,
+  openBotSwarm,
   resolveBotBrowserButtonState,
   resolveBotSheetLayout,
   sameBotSheetLayout,
@@ -197,6 +200,8 @@ import { AgentModelPicker } from './agent-model-picker'
 import { BotAvatar } from './bot-avatar'
 import { BotBrowserDrawer } from './bot-browser-drawer'
 import { BotDiffDialog } from './bot-diff-dialog'
+import { BotSwarmDrawer } from './bot-swarm-drawer'
+import { SwarmHeaderChip } from '@renderer/features/swarm/swarm-header-chip'
 import { buildBotFirstPromptContent } from './bot-first-prompt'
 import { BotMemoryDocPage } from './bot-memory-doc'
 import { useBotChannels } from './bot-page-model'
@@ -325,8 +330,12 @@ export default function BotWorkbench({ botId }: { botId: string }) {
     (s) =>
       !isWeb && showColumnArea && chatSessionId !== null && s.sidePane[chatSessionId] === 'browser',
   )
-  const showProfileArea = showColumnArea && !browserOpen
-  useToastArea('content', chatColRef, browserOpen)
+  const swarmOpen = useViewStore(
+    (s) => showColumnArea && chatSessionId !== null && s.sidePane[chatSessionId] === 'swarm',
+  )
+  const rightDrawerOpen = browserOpen || swarmOpen
+  const showProfileArea = showColumnArea && !rightDrawerOpen
+  useToastArea('content', chatColRef, rightDrawerOpen)
 
   // 使用纯 GPU 合成器动画驱动展开/收起，避免逐帧 width 过渡引发左侧会话区全量重排；
   // 收起后保留已打开过的列实例（隐藏且 inert），再次展开时零重挂载、零重复拉取。
@@ -605,7 +614,9 @@ export default function BotWorkbench({ botId }: { botId: string }) {
   const iconsOnly = effectiveDockedWidth < ICONS_ONLY_BOT_PANEL_WIDTH
 
   const handleOpenColumn = () => {
-    if (chatSessionId && browserOpen) closeBotBrowser(chatSessionId)
+    if (chatSessionId && rightDrawerOpen) {
+      closeBotRightDrawer(chatSessionId, { markDismissed: true })
+    }
     if (floating) setBotPanelOverlay(bot.id, true)
     else setBotPanelOpen(bot.id, true)
   }
@@ -623,6 +634,11 @@ export default function BotWorkbench({ botId }: { botId: string }) {
     if (browserOpen) closeBotBrowser(chatSessionId)
     else openBotBrowser(chatSessionId, bot.id)
   }
+  const handleToggleSwarm = () => {
+    if (!chatSessionId) return
+    if (swarmOpen) closeBotSwarm(chatSessionId, { markDismissed: true })
+    else openBotSwarm(chatSessionId, bot.id)
+  }
 
   const topBar = (
     <BotTopBar
@@ -630,10 +646,12 @@ export default function BotWorkbench({ botId }: { botId: string }) {
       chatSessionId={chatSessionId}
       browserOpen={browserOpen}
       onToggleBrowser={handleToggleBrowser}
+      swarmOpen={swarmOpen}
+      onToggleSwarm={handleToggleSwarm}
       settingsShown={settingsPage !== null}
       memoryDocShown={memoryDoc !== null}
       recordShown={recordShown}
-      columnOpen={!browserOpen && columnOpen}
+      columnOpen={!rightDrawerOpen && columnOpen}
       floating={floating}
       onOpenColumn={handleOpenColumn}
       onCloseColumn={handleCloseColumn}
@@ -750,7 +768,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
     >
       <div ref={oneRef} className={cn('kbp-one', floating && 'kbp-one--float')}>
         <div ref={setChatColNode} className="kbp-chat">
-          <OverlayBoundaryContext value={browserOpen ? chatColEl : null}>
+          <OverlayBoundaryContext value={rightDrawerOpen ? chatColEl : null}>
             <div className="kbp-chat__body">
               <ErrorBoundary
                 label="bot-workbench"
@@ -785,6 +803,14 @@ export default function BotWorkbench({ botId }: { botId: string }) {
             sessionId={chatSessionId}
             containerRef={oneRef}
             onClose={() => closeBotBrowser(chatSessionId)}
+          />
+        )}
+
+        {swarmOpen && chatSessionId && (
+          <BotSwarmDrawer
+            sessionId={chatSessionId}
+            containerRef={oneRef}
+            onClose={() => closeBotSwarm(chatSessionId, { markDismissed: true })}
           />
         )}
 
@@ -865,6 +891,8 @@ export function BotTopBar({
   chatSessionId = null,
   browserOpen = false,
   onToggleBrowser,
+  swarmOpen = false,
+  onToggleSwarm,
   settingsShown = false,
   memoryDocShown = false,
   recordShown = false,
@@ -878,6 +906,8 @@ export function BotTopBar({
   chatSessionId?: string | null
   browserOpen?: boolean
   onToggleBrowser?: () => void
+  swarmOpen?: boolean
+  onToggleSwarm?: () => void
   settingsShown?: boolean
   memoryDocShown?: boolean
   recordShown?: boolean
@@ -898,8 +928,9 @@ export function BotTopBar({
   }
 
   const inChat = !settingsShown && !memoryDocShown && !recordShown
-  const showCollapsedControls = inChat && (!columnOpen || floating || browserOpen)
-  const showStatusButton = inChat && !columnOpen && !browserOpen
+  const drawerOpen = browserOpen || swarmOpen
+  const showCollapsedControls = inChat && (!columnOpen || floating || drawerOpen)
+  const showStatusButton = inChat && !columnOpen && !drawerOpen
 
   return (
     <TopBar>
@@ -931,6 +962,13 @@ export function BotTopBar({
       <NoDrag className="kbw-bar-actions">
         {inChat && (
           <>
+            {chatSessionId && onToggleSwarm && (
+              <SwarmHeaderChip
+                sessionId={chatSessionId}
+                open={swarmOpen}
+                onToggle={onToggleSwarm}
+              />
+            )}
             {!isWeb && chatSessionId && onToggleBrowser && (
               <BotTopBarBrowserButton
                 sessionId={chatSessionId}

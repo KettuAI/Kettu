@@ -74,13 +74,7 @@ import { runningWorkOf, workItems, type WorkItem } from '@renderer/features/side
 import { setPaneSelection, useArtifactsStore } from '@renderer/stores/artifacts'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { showSending, suppressSuggestion, useThreadsStore } from '@renderer/stores/threads'
-import {
-  artifactShown,
-  isBotBoardPanel,
-  openBotManage,
-  toggleSidePane,
-  useViewStore,
-} from '@renderer/stores/view'
+import { artifactShown, isBotBoardPanel, openBotManage, useViewStore } from '@renderer/stores/view'
 import { isSwarmBoardCommand } from '@renderer/features/swarm/swarm-model'
 import { useSwarmContext } from '@renderer/features/swarm/use-swarm'
 import { askSide, openSideChat, sideOverride, sideQuestionOf } from '@renderer/stores/side-chat'
@@ -523,21 +517,23 @@ export function Composer({
   const secondaryKey = sendKey === 'enter' ? 'Mod+Enter' : 'Mod+Shift+Enter'
   const queueKey = steerDefault ? secondaryKey : primaryKey
   const steerKey = steerDefault ? primaryKey : secondaryKey
-  // `/btw` and Swarm side panels only exist where SidePanelArea is mounted (not Bot chats).
+  // `/btw` side chat only exists where SidePanelArea is mounted (not Bot chats), while Swarm
+  // mounts in both SidePanelArea and BotWorkbench's Swarm drawer.
   const sidePanelAvailable = useViewStore(
     (s) => !isBotMain && s.main.kind !== 'bot' && !isBotBoardPanel(s, sessionId),
   )
+  const swarmPaneAvailable = sidePanelAvailable || isBotMain
   const sideOn = sidePanelAvailable && session.sideChat !== undefined
   const swarm = useSwarmContext(sessionId)
   const isSwarmBoardDraft = useBoxText(box, isSwarmBoardCommand)
   const builtin = useMemo(
-    () => builtinCommands(sideOn, t, { hasSwarm: sidePanelAvailable && swarm.hasSwarm }),
-    [sideOn, t, sidePanelAvailable, swarm.hasSwarm],
+    () => builtinCommands(sideOn, t, { hasSwarm: swarmPaneAvailable && swarm.hasSwarm }),
+    [sideOn, t, swarmPaneAvailable, swarm.hasSwarm],
   )
   const commands = useSlashCommands(hostId, builtin, session.commands)
-  // 本地拦截精确输入的 `/swarm board`：直接打开右侧 Swarm 面板并清空输入框，绝不调用 sessions.send 发给模型。
+  // Intercept `/swarm board` locally to open the Swarm pane without sending it to the model.
   const openSwarmBoardLocally = (): boolean => {
-    if (!sidePanelAvailable) return false
+    if (!swarmPaneAvailable) return false
     const raw = box.editor.current?.text() ?? box.source.text
     if (!isSwarmBoardCommand(raw)) return false
     if (!swarm.hasSwarm) {
@@ -545,7 +541,7 @@ export function Composer({
       return true
     }
     box.take()
-    toggleSidePane(sessionId, 'swarm', true)
+    swarm.openSwarmPane('board')
     toast(t('slash.swarmBoardOpened'), undefined, { tone: 'info' })
     return true
   }

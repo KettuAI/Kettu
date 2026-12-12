@@ -1559,6 +1559,13 @@
     "newTab": "New tab",
     "closeTab": "Close tab"
   },
+  "swarm": {
+    "title": "Swarm",
+    "close": "Close Swarm panel",
+    "expand": "Expand Swarm panel",
+    "restore": "Restore split view",
+    "resize": "Resize Swarm panel"
+  },
   "needsYou": {
     "clearDismissible": "Clear dismissible",
     "clearDismissibleHint": "Archive failed and timed-out reminders only; active approvals stay untouched",

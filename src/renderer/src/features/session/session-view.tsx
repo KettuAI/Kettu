@@ -51,6 +51,7 @@ import { isMac, isWeb } from '@renderer/lib/platform'
 import { usesModelProviders } from '@renderer/features/agents/readiness'
 import { useMissingCopy } from '@renderer/features/settings/harness-install'
 import { agentName, agentsOn, isAgentRemoved, useAgentsStore } from '@renderer/stores/agents'
+import { openBotSwarm } from '@renderer/stores/bot-panel'
 import { ensureFiles, ensureFreshFiles, keepFilesFresh, refreshFiles } from '@renderer/stores/files'
 import { isAway, useOtherHost } from '@renderer/stores/hosts'
 import {
@@ -257,19 +258,26 @@ function SessionBody({
   const isSubagent = summary.origin === 'subagent'
   const isBotWork = isBotWorkSession(summary)
   const swarmMember = session?.subagent?.swarmMember ?? null
-  const hasOwnSwarm = !isSubagent && !isBotMain && Boolean(session?.swarm || summary.swarm)
+  const hasOwnSwarm = !isSubagent && Boolean(session?.swarm || summary.swarm)
+  const swarmActive = session?.swarm
+    ? session.swarm.status === 'active'
+    : (summary.swarm?.activeCount ?? 0) > 0
+  const botId = summary.bot?.botId ?? null
   const phone = usePhoneWindow()
-  // 主会话首次激活 Swarm 时自动将 Swarm 标签加入侧栏；若用户未手动关闭且侧栏空闲则顺畅展开。
+  // Reveal Swarm on first activation. For Bot chats, only auto-open while Swarm is active so
+  // historical completed Swarms do not cover the Bot profile column on visit.
   useEffect(() => {
     if (!hasOwnSwarm) return
+    if (isBotMain && !swarmActive) return
     const ui = useSwarmUiStore.getState()
     if (ui.autoRevealed[sessionId] || ui.dismissedAutoOpen[sessionId]) return
     markSwarmAutoRevealed(sessionId)
     addSideTab(sessionId, 'swarm')
     if (!phone && !useViewStore.getState().sidePane[sessionId]) {
-      toggleSidePane(sessionId, 'swarm', true)
+      if (isBotMain) openBotSwarm(sessionId, botId)
+      else toggleSidePane(sessionId, 'swarm', true)
     }
-  }, [hasOwnSwarm, sessionId, phone])
+  }, [hasOwnSwarm, isBotMain, swarmActive, botId, sessionId, phone])
   const interrupted = summary.interrupted ?? null
   const retry = () => {
     setActionError(null)
