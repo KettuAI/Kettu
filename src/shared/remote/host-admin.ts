@@ -58,6 +58,8 @@ import type {
   ThemeMarketplaceSource,
 } from '../themes'
 import type {
+  ReleaseHighlightLang,
+  ReleaseHighlightTheme,
   ReleaseNotes,
   ReleaseNotesRange,
   UpdateConfirmationAction,
@@ -903,6 +905,15 @@ export interface HostAdminContract {
     params: { version: string; fromVersion?: string | null; revalidate?: boolean; limit?: number }
     result: ReleaseNotesRange
   }
+  'updates.releaseNotesHighlight': {
+    params: {
+      version: string
+      lang: ReleaseHighlightLang
+      theme: ReleaseHighlightTheme
+      revalidate?: boolean
+    }
+    result: string | null
+  }
   /** Read-only computer use status of the host (driver and system permissions). */
   'computer.status': { params: undefined; result: ComputerUseStatus }
   /** Current diagnostics state (recording, debug mode status and supported diagnostics actions). */
@@ -1103,6 +1114,7 @@ const METHODS: Record<HostAdminMethod, true> = {
   'updates.dismiss': true,
   'updates.releaseNotes': true,
   'updates.releaseNotesRange': true,
+  'updates.releaseNotesHighlight': true,
   'computer.status': true,
   'diagnostics.status': true,
   'diagnostics.startRecording': true,

@@ -144,6 +144,7 @@ import type {
   TrayWidgetItem,
 } from './tray'
 import type {
+  ReleaseHighlightRequestOptions,
   ReleaseNotes,
   ReleaseNotesRange,
   ReleaseNotesRangeRequestOptions,
@@ -542,6 +543,10 @@ export interface IpcInvokeContract {
   'update:release-notes-range': {
     args: [version: string, options?: ReleaseNotesRangeRequestOptions]
     result: ReleaseNotesRange
+  }
+  'update:release-notes-highlight': {
+    args: [version: string, options: ReleaseHighlightRequestOptions]
+    result: string | null
   }
   'agent-host:restart': { args: []; result: void }
   'terminal-host:restart': { args: []; result: void }
@@ -1712,6 +1717,11 @@ export interface KettuApi {
       version: string,
       options?: ReleaseNotesRangeRequestOptions,
     ): Promise<ReleaseNotesRange>
+    /** Fetches the validated highlight screenshot for `(version, lang, theme)` as a `data:` URL, or null. */
+    releaseNotesHighlight(
+      version: string,
+      options: ReleaseHighlightRequestOptions,
+    ): Promise<string | null>
     onChanged(listener: (status: UpdateStatus) => void): () => void
   }
   /** Agents using the desktop apps of this computer. */

@@ -605,6 +605,8 @@ const api: KettuApi = {
     dismiss: () => invoke('update:dismiss'),
     releaseNotes: (version, options) => invoke('update:release-notes', version, options),
     releaseNotesRange: (version, options) => invoke('update:release-notes-range', version, options),
+    releaseNotesHighlight: (version, options) =>
+      invoke('update:release-notes-highlight', version, options),
     onChanged: onUpdateChanged,
   },
   agents: {
