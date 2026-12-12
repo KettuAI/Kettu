@@ -205,7 +205,13 @@ export function ActiveUserForwardsRow() {
             <span className="ks-meta-line">
               {groups.map((item) => (
                 <span key={item.deviceId} className="ks-meta-line">
-                  <span className="ks-dot" data-tone="ok" aria-hidden />
+                  <span
+                    data-kettu-slot="status-dot"
+                    data-status="done"
+                    className="ks-dot"
+                    data-tone="ok"
+                    aria-hidden
+                  />
                   <span>
                     {t('remote.tunnels.active.deviceSummary', {
                       device: item.deviceName,
@@ -421,7 +427,13 @@ export function PortDiscoveryRow() {
                         className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border px-2.5 py-1.5 text-xs"
                       >
                         <span className="ks-meta-line">
-                          <span className="ks-dot" data-tone="ok" aria-hidden />
+                          <span
+                            data-kettu-slot="status-dot"
+                            data-status="done"
+                            className="ks-dot"
+                            data-tone="ok"
+                            aria-hidden
+                          />
                           <span className="ks-mono-chip">
                             {tunnel.localHost}:{tunnel.localPort}
                           </span>

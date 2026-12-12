@@ -1773,6 +1773,7 @@ export function Composer({
   return (
     <div
       ref={root}
+      data-kettu-region="composer"
       data-composer=""
       data-composer-session={sessionId}
       className="kettu-composer"

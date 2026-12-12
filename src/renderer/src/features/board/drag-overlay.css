@@ -15,18 +15,18 @@ body.kb-drag-active * {
   z-index: 70;
   display: flex;
   align-items: center;
-  gap: 14px;
+  gap: calc(14px * var(--spacing-scale));
   max-width: 400px;
   padding: 14px 22px;
   border: var(--hairline) solid color-mix(in srgb, var(--danger-border) 78%, var(--border-default));
-  border-radius: 20px;
+  border-radius: calc(var(--radius) * 10 / 3);
   background: color-mix(in srgb, var(--bg-raised) 66%, transparent);
   color: var(--danger);
   box-shadow:
     inset 0 1px 0 color-mix(in srgb, var(--bg-raised) 60%, transparent),
     var(--elevation-dialog);
-  backdrop-filter: blur(20px) saturate(165%);
-  -webkit-backdrop-filter: blur(20px) saturate(165%);
+  backdrop-filter: blur(calc(var(--blur-strong) * 10 / 9)) saturate(165%);
+  -webkit-backdrop-filter: blur(calc(var(--blur-strong) * 10 / 9)) saturate(165%);
   pointer-events: none;
   transform: translateX(-50%);
   transition:
@@ -53,7 +53,7 @@ body.kb-drag-active * {
   place-items: center;
   width: 40px;
   height: 40px;
-  border-radius: 11px;
+  border-radius: calc(var(--radius) * 11 / 6);
   background: color-mix(in srgb, var(--danger-tint) 85%, transparent);
   color: var(--danger);
   transition:
@@ -65,7 +65,7 @@ body.kb-drag-active * {
 .kb-trash__icon--lg {
   width: 56px;
   height: 56px;
-  border-radius: 15px;
+  border-radius: calc(var(--radius) * 2.5);
 }
 
 .kb-desktop-trash[data-over] .kb-trash__icon,
@@ -75,7 +75,7 @@ body.kb-drag-active * {
   transform: scale(1.08);
   background: var(--danger);
   color: var(--destructive-foreground);
-  animation: kb-trash-wobble 420ms var(--ease-out-quint) both;
+  animation: kb-trash-wobble calc(420ms * var(--motion-scale)) var(--ease-out-quint) both;
 }
 
 .kb-desktop-trash[data-dropped],
@@ -92,7 +92,7 @@ body.kb-drag-active * {
   box-shadow:
     0 0 0 2px var(--destructive-ring-color),
     var(--elevation-dialog);
-  animation: kb-trash-discard-out 700ms var(--ease-out-quint) forwards;
+  animation: kb-trash-discard-out calc(700ms * var(--motion-scale)) var(--ease-out-quint) forwards;
 }
 
 .kb-mobile-trash[data-dropped] {
@@ -104,7 +104,8 @@ body.kb-drag-active * {
 .kb-desktop-trash[data-dropped] .kb-trash__icon,
 .kb-mobile-trash[data-dropped] .kb-trash__icon {
   border-radius: 999px;
-  animation: kb-trash-ingest 360ms var(--ease-out-quint) 85ms both;
+  animation: kb-trash-ingest calc(360ms * var(--motion-scale)) var(--ease-out-quint)
+    calc(85ms * var(--motion-scale)) both;
 }
 
 .kb-desktop-trash[data-dropped] .kb-trash__copy,
@@ -113,7 +114,7 @@ body.kb-drag-active * {
   opacity: 0;
   overflow: hidden;
   white-space: nowrap;
-  animation: kb-trash-copy-collapse 150ms var(--ease) both;
+  animation: kb-trash-copy-collapse var(--duration-fast) var(--ease) both;
 }
 
 .kb-trash-firework {
@@ -129,10 +130,12 @@ body.kb-drag-active * {
   width: 44px;
   height: 44px;
   margin: -22px 0 0 -22px;
-  border: 1.5px solid color-mix(in srgb, var(--attention-dot) 75%, var(--danger));
+  border: var(--border-width-strong) solid
+    color-mix(in srgb, var(--attention-dot) 75%, var(--danger));
   border-radius: 999px;
   opacity: 0;
-  animation: kb-trash-ring-burst 420ms var(--ease-out-quint) 170ms both;
+  animation: kb-trash-ring-burst calc(420ms * var(--motion-scale)) var(--ease-out-quint)
+    calc(170ms * var(--motion-scale)) both;
 }
 
 .kb-trash-spark {
@@ -145,7 +148,8 @@ body.kb-drag-active * {
   border-radius: 999px;
   opacity: 0;
   will-change: transform, opacity;
-  animation: kb-trash-spark-pop 440ms cubic-bezier(0.16, 1, 0.3, 1) var(--spark-delay, 170ms) both;
+  animation: kb-trash-spark-pop calc(440ms * var(--motion-scale)) var(--ease-out-expo)
+    var(--spark-delay, 170ms) both;
 }
 
 .kb-trash-spark--fox {
@@ -175,19 +179,19 @@ body.kb-drag-active * {
 .kb-trash__copy {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: calc(2px * var(--spacing-scale));
   min-width: 0;
 }
 
 .kb-trash__copy strong {
-  font-size: 13px;
-  font-weight: 600;
+  font-size: var(--ui-size);
+  font-weight: var(--weight-semibold);
   line-height: 18px;
   color: var(--danger);
 }
 
 .kb-trash__copy span {
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--type-scale-caption));
   line-height: 15px;
   color: var(--text-secondary);
 }
@@ -200,25 +204,25 @@ body.kb-drag-active * {
   z-index: 90;
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
   width: 272px;
   height: 44px;
   padding: 0 10px;
   border: var(--hairline) solid color-mix(in srgb, var(--border-strong) 85%, var(--border-default));
-  border-radius: 12px;
+  border-radius: var(--radius-card);
   background: color-mix(in srgb, var(--bg-raised) 82%, transparent);
   color: var(--text-primary);
   box-shadow:
     inset 0 1px 0 color-mix(in srgb, var(--bg-raised) 65%, transparent),
     var(--elevation-dialog);
-  backdrop-filter: blur(16px) saturate(155%);
-  -webkit-backdrop-filter: blur(16px) saturate(155%);
+  backdrop-filter: blur(calc(var(--blur-strong) * 8 / 9)) saturate(155%);
+  -webkit-backdrop-filter: blur(calc(var(--blur-strong) * 8 / 9)) saturate(155%);
   pointer-events: none;
   transform-origin: 50% 14%;
   will-change: transform, opacity;
   opacity: 1;
   transition:
-    opacity 150ms var(--ease-standard),
+    opacity var(--duration-fast) var(--ease-standard),
     border-color var(--duration-fast) ease,
     background-color var(--duration-fast) ease,
     box-shadow var(--duration-fast) ease;
@@ -250,15 +254,15 @@ body.kb-drag-active * {
   display: flex;
   flex: 1;
   align-items: baseline;
-  gap: 6px;
+  gap: calc(6px * var(--spacing-scale));
   min-width: 0;
 }
 
 .kb-drag-ghost__title {
   min-width: 0;
   overflow: hidden;
-  font-size: 12.5px;
-  font-weight: 500;
+  font-size: calc(12.5px * var(--type-scale-small));
+  font-weight: var(--weight-medium);
   color: var(--text-primary);
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -267,8 +271,8 @@ body.kb-drag-active * {
 .kb-drag-ghost__num {
   flex: none;
   font-family: var(--font-mono);
-  font-size: 11px;
-  font-weight: 500;
+  font-size: var(--text-caption);
+  font-weight: var(--weight-medium);
   color: var(--text-tertiary);
 }
 
@@ -293,16 +297,16 @@ body.kb-drag-active * {
   transform: translateX(-50%);
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: calc(10px * var(--spacing-scale));
   width: min(320px, calc(100vw - 24px));
   padding: 10px 14px;
   border: var(--hairline) solid var(--danger-border);
-  border-radius: 14px;
+  border-radius: calc(var(--radius) * 7 / 3);
   background: color-mix(in srgb, var(--bg-raised) 76%, transparent);
   color: var(--danger);
   box-shadow: var(--elevation-dialog);
-  backdrop-filter: blur(16px) saturate(155%);
-  -webkit-backdrop-filter: blur(16px) saturate(155%);
+  backdrop-filter: blur(calc(var(--blur-strong) * 8 / 9)) saturate(155%);
+  -webkit-backdrop-filter: blur(calc(var(--blur-strong) * 8 / 9)) saturate(155%);
   transition:
     transform var(--duration-fast) var(--ease-out-quint),
     background-color var(--duration-fast) ease,
@@ -325,7 +329,7 @@ body.kb-drag-active * {
   align-items: flex-start;
   justify-content: center;
   border: 1.5px dashed var(--border-strong);
-  border-radius: 16px;
+  border-radius: calc(var(--radius) * 8 / 3);
   background: color-mix(in srgb, var(--focus) 5%, transparent);
   pointer-events: none;
   transition:
@@ -334,7 +338,7 @@ body.kb-drag-active * {
 }
 
 .kb-desktop-composer-ring {
-  border-radius: 18px;
+  border-radius: calc(var(--radius) * 3);
 }
 
 .kb-mobile-composer-ring[data-over] {
@@ -349,8 +353,8 @@ body.kb-drag-active * {
   border-radius: 999px;
   background: var(--bg-raised);
   border: var(--hairline) solid var(--border-default);
-  font-size: 11px;
-  font-weight: 500;
+  font-size: var(--text-caption);
+  font-weight: var(--weight-medium);
   color: var(--text-secondary);
   box-shadow: var(--elevation-card);
 }

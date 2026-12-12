@@ -118,13 +118,15 @@ function SiteTile({ url, inline = true }: { url: string; inline?: boolean }) {
   // Asks again when the icon goes, as it does when the browser's data is cleared.
   useEffect(() => requestSiteIcon(url), [url, unknown])
   const tile = cn(
-    'inline-flex size-4 shrink-0 items-center justify-center overflow-hidden rounded-[3px] leading-none',
+    'inline-flex size-4 shrink-0 items-center justify-center overflow-hidden rounded-(--link-icon-radius) leading-none',
     inline && 'relative -top-[1.5px] mr-1.5 align-middle',
   )
   if (isLocalLink(url)) {
     return (
       <span
         aria-hidden
+        data-kettu-slot="link-icon"
+        data-local=""
         className={cn(
           tile,
           'bg-[color-mix(in_srgb,var(--thread-fox)_14%,transparent)] text-(--thread-fox)',
@@ -136,13 +138,17 @@ function SiteTile({ url, inline = true }: { url: string; inline?: boolean }) {
   }
   if (icon) {
     return (
-      <span aria-hidden className={tile}>
+      <span aria-hidden data-kettu-slot="link-icon" className={cn(tile, 'bg-(--link-icon-bg)')}>
         <SiteIconImage src={icon} className="size-full object-contain" />
       </span>
     )
   }
   return (
-    <span aria-hidden className={cn(tile, 'text-tertiary')}>
+    <span
+      aria-hidden
+      data-kettu-slot="link-icon"
+      className={cn(tile, 'bg-(--link-icon-bg) text-tertiary')}
+    >
       <HugeiconsIcon icon={Globe02Icon} strokeWidth={1.9} aria-hidden className="size-3.5" />
     </span>
   )
@@ -418,6 +424,7 @@ function OuterWebLink({
           rel="noreferrer"
           draggable={false}
           data-streamdown="link"
+          data-kettu-slot="link"
           data-icon-gap-start={iconGapStart}
           data-icon-gap-end={iconGapEnd}
           onClick={(event) => {

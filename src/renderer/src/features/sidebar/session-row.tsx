@@ -575,6 +575,7 @@ export const SessionRow = memo(function SessionRow({
         inSplit && 'kettu-row-in-view',
         away && 'text-(--faint)!',
       )}
+      data-kettu-slot="sidebar-item"
       data-sidebar-row=""
       data-session-id={summary.id}
       tabIndex={tabStop ? 0 : -1}

@@ -194,7 +194,7 @@ export function FleetSidebarCard({ fleet }: { fleet: FleetSidebarState }) {
       below = (
         <div className="relative h-0.75 w-full overflow-hidden rounded-full bg-border-default">
           <div
-            className="h-full rounded-full bg-(--control-on) transition-[width] duration-300"
+            className="h-full rounded-full bg-(--control-on) transition-[width] duration-(--duration-morph)"
             style={{ width: `${Math.max(6, combined.progressPercent)}%` }}
           />
         </div>

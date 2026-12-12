@@ -292,10 +292,10 @@ function SessionBody({
         const scroll = () => {
           const el = root.querySelector<HTMLElement>(selector)
           if (!el) return false
-          const reduced =
-            typeof window.matchMedia === 'function' &&
-            window.matchMedia('(prefers-reduced-motion: reduce)').matches
-          el.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'center' })
+          el.scrollIntoView({
+            behavior: prefersReducedMotion() ? 'auto' : 'smooth',
+            block: 'center',
+          })
           return true
         }
         if (!scroll()) requestAnimationFrame(() => void scroll())

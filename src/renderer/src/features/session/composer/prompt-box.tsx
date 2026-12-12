@@ -1179,11 +1179,12 @@ export function PromptBox({
           >
             <Popover.Popup
               ref={popup}
+              data-kettu-slot="popover"
               data-overlay-layer=""
               initialFocus={false}
               finalFocus={false}
               className={cn(
-                'flex origin-(--transform-origin) flex-col overflow-hidden bg-popover text-popover-foreground shadow-menu animation-duration-100 outline-none data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95',
+                'flex origin-(--transform-origin) flex-col overflow-hidden bg-popover text-popover-foreground shadow-menu [animation-duration:calc(100ms*var(--motion-scale))] outline-none data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95',
                 listing
                   ? 'max-h-[min(var(--available-height),380px)]'
                   : 'max-h-[min(var(--available-height),320px)]',

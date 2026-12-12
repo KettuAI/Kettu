@@ -19,11 +19,11 @@
 .k-al-search {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
   height: 32px;
   margin: 0 12px 6px;
   padding: 0 6px 0 10px;
-  border: 1px solid var(--border-subtle);
+  border: var(--border-width) solid var(--border-subtle);
   border-radius: var(--radius-lg);
   color: var(--text-tertiary);
 }
@@ -47,7 +47,7 @@
   place-items: center;
   width: 20px;
   height: 20px;
-  border-radius: 5px;
+  border-radius: calc(var(--radius) * 5 / 6);
   color: var(--text-tertiary);
 }
 .k-al-search__clear:hover {
@@ -66,7 +66,7 @@
 .k-al-gh {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: calc(7px * var(--spacing-scale));
   height: 30px;
   padding: 0 10px;
   font: 500 12px/1 var(--font-sans);
@@ -76,7 +76,7 @@
 .k-al-gh > span:first-child {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: calc(7px * var(--spacing-scale));
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -84,18 +84,18 @@
 }
 .k-al-gh__n {
   margin-left: auto;
-  font-weight: 400;
+  font-weight: var(--weight-normal);
   font-feature-settings: 'tnum';
 }
 .k-al-gh__off {
   margin-left: auto;
-  font-weight: 400;
+  font-weight: var(--weight-normal);
 }
 .k-al-row {
   position: relative;
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: calc(10px * var(--spacing-scale));
   height: 36px;
   padding: 0 10px;
   border-radius: var(--radius-md);
@@ -133,7 +133,7 @@
   place-items: center;
   width: 20px;
   height: 20px;
-  border-radius: 5px;
+  border-radius: calc(var(--radius) * 5 / 6);
 }
 .k-al-mark[data-kind='document'] {
   background: var(--kind-document-tint);
@@ -170,9 +170,9 @@
 .k-al-meta--w {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: calc(6px * var(--spacing-scale));
   color: var(--artifact-writing-ink);
-  font-weight: 500;
+  font-weight: var(--weight-medium);
 }
 .k-al-unseen {
   flex: none;
@@ -189,7 +189,7 @@
 .k-al-acts .kp-tool {
   width: 26px;
   height: 26px;
-  border-radius: 7px;
+  border-radius: calc(var(--radius) * 7 / 6);
 }
 .k-al-acts .kp-tool:hover {
   background: var(--bg-selected);
@@ -206,10 +206,10 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: var(--space-2);
   height: 44px;
   padding: 0 8px 0 14px;
-  border-bottom: 1px solid var(--border-subtle);
+  border-bottom: var(--border-width) solid var(--border-subtle);
   background: color-mix(in srgb, var(--control-on) 6%, var(--bg-app));
   font: 500 13px/1 var(--font-sans);
   color: var(--text-primary);
@@ -217,7 +217,7 @@
 .k-al-pickbar > span:first-child {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
   min-width: 0;
 }
 .k-al-pickbar > span:first-child svg {
@@ -226,13 +226,13 @@
 .k-al-pickbar__acts {
   display: flex;
   flex: none;
-  gap: 4px;
+  gap: var(--space-1);
 }
 .k-al-loading {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
+  gap: var(--space-2);
   padding: 40px 20px 0;
   font: 400 13px/1.5 var(--font-sans);
   color: var(--text-tertiary);
@@ -240,7 +240,7 @@
 .k-al-empty {
   display: grid;
   justify-items: center;
-  gap: 6px;
+  gap: calc(6px * var(--spacing-scale));
   padding: 120px 40px 0;
   text-align: center;
   font: 400 13px/1.5 var(--font-sans);
@@ -251,14 +251,14 @@
 }
 .k-al-empty b {
   font-size: 14px;
-  font-weight: 600;
+  font-weight: var(--weight-semibold);
   color: var(--text-primary);
 }
 .k-al-empty__go {
   margin-top: 10px;
   height: 30px;
   padding: 0 12px;
-  border: 1px solid var(--border-default);
+  border: var(--border-width) solid var(--border-default);
   border-radius: var(--radius-lg);
   background: var(--bg-raised);
   font: 500 13px/1 var(--font-sans);
@@ -274,11 +274,11 @@
   left: -1000px;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
   height: 34px;
   padding: 0 12px 0 8px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 10px;
+  border: var(--border-width) solid var(--border-subtle);
+  border-radius: calc(var(--radius) * 5 / 3);
   background: var(--bg-raised);
   box-shadow: var(--artifact-card-shadow-hover);
   font: 500 13px/1 var(--font-sans);
@@ -290,6 +290,6 @@
   height: 18px;
 }
 .k-al-ghost__v {
-  font-weight: 400;
+  font-weight: var(--weight-normal);
   color: var(--text-tertiary);
 }

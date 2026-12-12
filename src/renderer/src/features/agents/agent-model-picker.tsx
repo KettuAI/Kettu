@@ -4,6 +4,7 @@
 // Left rail lists roles (when provided) and agents. Clicking a rail slot only previews
 // that agent's card on the right; picking a model switches agent and model together.
 
+import { prefersReducedMotion } from '@renderer/stores/settings'
 import {
   useCallback,
   useEffect,
@@ -234,14 +235,6 @@ const isEffortOption = (o: ConfigOption): o is SelectOption =>
   o.category === 'thought_level' && isSelect(o)
 const isModelConfigSelect = (o: ConfigOption): o is SelectOption =>
   o.category === 'model_config' && isSelect(o)
-
-function prefersReducedMotion(): boolean {
-  return (
-    typeof window !== 'undefined' &&
-    (document.documentElement.dataset.reduceMotion === 'always' ||
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches)
-  )
-}
 
 function modelHasReasoning(modelId: string | null | undefined, provider?: ModelProvider): boolean {
   if (!modelId) return false

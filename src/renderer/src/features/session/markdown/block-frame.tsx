@@ -18,8 +18,17 @@ export function BlockFrame({
   ...props
 }: ComponentProps<'div'> & { header?: ReactNode }) {
   return (
-    <div data-block-frame="" className={cn('block-frame', className)} {...props}>
-      {header !== undefined && <div className="block-frame-header">{header}</div>}
+    <div
+      data-block-frame=""
+      data-kettu-slot="code-block"
+      className={cn('block-frame', className)}
+      {...props}
+    >
+      {header !== undefined && (
+        <div data-kettu-slot="code-block-header" className="block-frame-header">
+          {header}
+        </div>
+      )}
       {children}
     </div>
   )

@@ -170,7 +170,7 @@ export function TransferTray() {
                   <div className="h-1 w-full overflow-hidden rounded-full bg-muted">
                     {pct !== null ? (
                       <div
-                        className="h-full rounded-full bg-primary transition-[width] duration-150"
+                        className="h-full rounded-full bg-primary transition-[width] duration-(--duration-fast)"
                         style={{ width: `${pct}%` }}
                       />
                     ) : (
@@ -178,7 +178,7 @@ export function TransferTray() {
                     )}
                   </div>
                 )}
-                <div className="flex items-center justify-between gap-2 text-[11px] text-tertiary tabular">
+                <div className="flex items-center justify-between gap-2 text-caption text-tertiary tabular">
                   <span className={item.state === 'error' ? 'truncate text-danger' : 'truncate'}>
                     {progressSummary(item, t)}
                   </span>

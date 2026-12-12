@@ -157,7 +157,7 @@ function FileChip({
   const label = (
     /* A button lays out as an inline block, so the line is drawn by an inline span inside it,
        at the same depth as a link's. */
-    <span className="thread-link">
+    <span data-kettu-slot="link" className="thread-link">
       <FileTypeIcon
         path={path}
         folder={folder}

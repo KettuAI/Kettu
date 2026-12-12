@@ -15,7 +15,7 @@
 .ks-tray__stack {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: calc(2px * var(--spacing-scale));
   padding: 4px;
 }
 .ks-tray[data-open] .ks-tray__stack {
@@ -23,14 +23,14 @@
   inset-inline: 0;
   bottom: 0;
   z-index: 3;
-  border-radius: 16px 16px 0 0;
+  border-radius: calc(var(--radius) * 8 / 3) calc(var(--radius) * 8 / 3) 0 0;
   background: var(--ui-ccc-tray);
   box-shadow:
     0 0 0 var(--hairline) var(--composer-line-strong),
     var(--elevation-tray-pop);
   /* The tray goes on below; only the top and the sides cast. */
   clip-path: inset(-48px -48px 0 -48px);
-  animation: ks-tray-rise 200ms var(--ease-out-quint) both;
+  animation: ks-tray-rise var(--duration-frame-rise) var(--ease-out-quint) both;
 }
 @keyframes ks-tray-rise {
   from {
@@ -41,7 +41,7 @@
 .ks-tray__section {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: calc(2px * var(--spacing-scale));
   min-width: 0;
   animation: ks-tray-in var(--duration-base) var(--ease-out-quint) both;
 }
@@ -55,13 +55,13 @@
 .ks-row {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
   width: 100%;
   min-width: 0;
   height: 34px;
   padding: 0 5px 0 8px;
-  border-radius: 11px;
-  font-size: 13px;
+  border-radius: calc(var(--radius) * 11 / 6);
+  font-size: var(--ui-size);
   line-height: 20px;
   color: var(--ui-ccc-text);
   text-align: left;
@@ -75,7 +75,7 @@ button.ks-row:hover,
   background: var(--ui-ccc-tray-hover);
 }
 button.ks-row:focus-visible {
-  outline: 1.5px solid var(--focus-ring-color);
+  outline: var(--border-width-focus) solid var(--focus-ring-color);
   outline-offset: -1.5px;
 }
 .ks-row--head {
@@ -125,7 +125,7 @@ button.ks-row:focus-visible {
   display: flex;
   flex: none;
   align-items: center;
-  gap: 4px;
+  gap: var(--space-1);
 }
 
 /* What needs the user, the whole computer, the user holding something. */
@@ -160,12 +160,12 @@ button.ks-row:focus-visible {
   flex: none;
   align-items: center;
   justify-content: center;
-  gap: 5px;
+  gap: calc(5px * var(--spacing-scale));
   height: 24px;
   padding: 0 9px;
   border: 0;
-  border-radius: 7px;
-  font-size: 12px;
+  border-radius: calc(var(--radius) * 7 / 6);
+  font-size: var(--text-small);
   font-weight: var(--weight-medium);
   line-height: 1;
   white-space: nowrap;
@@ -186,7 +186,7 @@ button.ks-row:focus-visible {
 .ks-tray-btn:focus-visible,
 .ks-more:focus-visible,
 .ks-ibtn:focus-visible {
-  outline: 1.5px solid var(--focus-ring-color);
+  outline: var(--border-width-focus) solid var(--focus-ring-color);
   outline-offset: 1px;
 }
 .ks-tray-btn--quiet {
@@ -254,7 +254,7 @@ button.ks-row:focus-visible {
 }
 .ks-ssh-fwd__map {
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: var(--text-small);
   font-variant-numeric: tabular-nums;
   color: var(--ui-ccc-muted);
 }
@@ -267,7 +267,7 @@ button.ks-row:focus-visible {
 .ks-ssh-forwards-list {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: calc(2px * var(--spacing-scale));
   max-height: 220px;
   overflow-y: auto;
 }
@@ -277,7 +277,7 @@ button.ks-row:focus-visible {
   width: 26px;
   height: 26px;
   border: 0;
-  border-radius: 7px;
+  border-radius: calc(var(--radius) * 7 / 6);
   background: transparent;
   color: var(--ui-ccc-icon);
   cursor: pointer;
@@ -291,13 +291,13 @@ button.ks-row:focus-visible {
   display: inline-flex;
   flex: none;
   align-items: center;
-  gap: 3px;
+  gap: calc(3px * var(--spacing-scale));
   height: 24px;
   padding: 0 6px 0 8px;
   border: 0;
-  border-radius: 7px;
+  border-radius: calc(var(--radius) * 7 / 6);
   background: transparent;
-  font-size: 12px;
+  font-size: var(--text-small);
   font-weight: var(--weight-medium);
   color: var(--ui-ccc-muted);
   font-variant-numeric: tabular-nums;
@@ -319,9 +319,9 @@ button.ks-row:focus-visible {
   align-items: center;
   height: 20px;
   padding: 0 7px;
-  border-radius: 6px;
+  border-radius: var(--radius);
   background: var(--bg-selected);
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--type-scale-caption));
   font-weight: var(--weight-medium);
   color: var(--ui-ccc-text);
 }
@@ -333,9 +333,9 @@ button.ks-row:focus-visible {
   min-width: 18px;
   height: 18px;
   padding: 0 5px;
-  border-radius: 6px;
+  border-radius: var(--radius);
   background: var(--bg-selected);
-  font-size: 11px;
+  font-size: var(--text-caption);
   font-weight: var(--weight-medium);
   line-height: 1;
   color: var(--ui-ccc-text);
@@ -359,11 +359,11 @@ button.ks-row:focus-visible {
 .ks-subitem {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
   height: 30px;
   padding: 0 5px 0 34px;
-  border-radius: 9px;
-  font-size: 12.5px;
+  border-radius: calc(var(--radius) * 1.5);
+  font-size: calc(12.5px * var(--type-scale-small));
   color: var(--ui-ccc-text);
 }
 .ks-subitem:hover {
@@ -405,7 +405,7 @@ button.ks-row:focus-visible {
   z-index: 3;
   height: 36px;
   padding-left: 9px;
-  border-radius: 10px;
+  border-radius: calc(var(--radius) * 5 / 3);
   background: var(--ui-ccc-card);
   box-shadow:
     0 0 0 var(--hairline) var(--composer-line-strong),
@@ -418,14 +418,14 @@ button.ks-row:focus-visible {
   color: var(--ui-ccc-ink);
 }
 .ks-q__card:focus-visible {
-  outline: 1.5px solid var(--focus-ring-color);
+  outline: var(--border-width-focus) solid var(--focus-ring-color);
   outline-offset: 1px;
 }
 .ks-q__edge {
   position: absolute;
   z-index: 2;
   height: 14px;
-  border-radius: 0 0 9px 9px;
+  border-radius: 0 0 calc(var(--radius) * 1.5) calc(var(--radius) * 1.5);
   background: color-mix(in srgb, var(--ui-ccc-card) 88%, var(--ui-ccc-tray));
   box-shadow:
     0 0 0 var(--hairline) var(--composer-line-strong),
@@ -443,20 +443,20 @@ button.ks-row:focus-visible {
 }
 .ks-q__more {
   height: 22px;
-  border-radius: 6px;
+  border-radius: var(--radius);
   background: var(--bg-selected);
   color: var(--ui-ccc-ink);
 }
 .ks-q__from {
   margin-left: 8px;
-  font-size: 12px;
+  font-size: var(--text-small);
   color: var(--ui-ccc-faint);
 }
 /* With more than one, the actions show while the card is pointed at or focused. */
 .ks-acts {
   display: inline-flex;
   align-items: center;
-  gap: 1px;
+  gap: calc(1px * var(--spacing-scale));
 }
 .ks-q[data-depth] .ks-q__card:not(:hover, :focus-within) .ks-acts {
   display: none;
@@ -471,7 +471,7 @@ button.ks-row:focus-visible {
 .ks-qlist {
   position: relative;
   padding: 4px;
-  border-radius: 12px;
+  border-radius: var(--radius-card);
   background: var(--ui-ccc-card);
   box-shadow:
     0 0 0 var(--hairline) var(--composer-line-strong),
@@ -480,7 +480,7 @@ button.ks-row:focus-visible {
 .ks-qlist__in {
   overflow-y: auto;
   overscroll-behavior: contain;
-  scrollbar-width: thin;
+  scrollbar-width: var(--scrollbar-width);
 }
 .ks-qlist__in:focus-visible {
   outline: none;
@@ -504,10 +504,10 @@ button.ks-row:focus-visible {
   position: relative;
   display: flex;
   align-items: flex-start;
-  gap: 10px;
+  gap: calc(10px * var(--spacing-scale));
   min-height: 20px;
   padding: 8px 6px 8px 8px;
-  border-radius: 9px;
+  border-radius: calc(var(--radius) * 1.5);
   outline: none;
 }
 .ks-qi:hover,
@@ -529,7 +529,7 @@ button.ks-row:focus-visible {
   border-radius: 50%;
   background: var(--ui-ccc-card);
   box-shadow: inset 0 0 0 1px var(--composer-line-strong);
-  font-size: 11px;
+  font-size: var(--text-caption);
   font-weight: var(--weight-medium);
   color: var(--ui-ccc-muted);
   font-variant-numeric: tabular-nums;
@@ -542,7 +542,7 @@ button.ks-row:focus-visible {
 .ks-q__card .ks-qi__n {
   width: 18px;
   height: 18px;
-  font-size: 10.5px;
+  font-size: calc(10.5px * var(--type-scale-caption));
 }
 /* The line that joins the numbers, from this one down to the next. */
 .ks-qi:not(:last-child)::after {
@@ -563,7 +563,7 @@ button.ks-row:focus-visible {
   overflow: hidden;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
-  font-size: 13px;
+  font-size: var(--ui-size);
   line-height: 20px;
   color: var(--ui-ccc-ink);
   overflow-wrap: anywhere;
@@ -571,18 +571,18 @@ button.ks-row:focus-visible {
 .ks-qi__meta {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
+  gap: var(--space-1);
   margin-top: 5px;
 }
 .ks-qtag {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--space-1);
   height: 20px;
   padding: 0 7px 0 6px;
-  border-radius: 6px;
+  border-radius: var(--radius);
   background: var(--bg-selected);
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--type-scale-caption));
   color: var(--ui-ccc-muted);
 }
 .ks-qi__end {
@@ -596,15 +596,15 @@ button.ks-row:focus-visible {
   display: inline-flex;
   flex: none;
   align-items: center;
-  gap: 8px;
-  font-size: 11.5px;
+  gap: var(--space-2);
+  font-size: calc(11.5px * var(--type-scale-caption));
   color: var(--ui-ccc-faint);
   font-variant-numeric: tabular-nums;
 }
 .ks-qi__icon {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
+  gap: calc(3px * var(--spacing-scale));
 }
 .ks-qi .ks-acts {
   display: none;
@@ -629,9 +629,9 @@ button.ks-row:focus-visible {
   height: 20px;
   margin-top: 3px;
   padding: 0 7px;
-  border-radius: 6px;
+  border-radius: var(--radius);
   background: var(--primary-from);
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--type-scale-caption));
   font-weight: var(--weight-medium);
   color: var(--control-on);
 }
@@ -657,16 +657,16 @@ button.ks-row:focus-visible {
   z-index: 4;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--space-1);
   height: 22px;
   padding: 0 9px;
   border: 0;
-  border-radius: 11px;
+  border-radius: calc(var(--radius) * 11 / 6);
   background: var(--popover);
   box-shadow:
     0 0 0 var(--hairline) var(--border-strong),
     var(--elevation-control);
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--type-scale-caption));
   font-weight: var(--weight-medium);
   color: var(--ui-ccc-text);
   white-space: nowrap;
@@ -689,7 +689,7 @@ button.ks-row:focus-visible {
   max-width: 100%;
   min-width: 0;
   align-items: center;
-  gap: 6px;
+  gap: calc(6px * var(--spacing-scale));
   color: var(--ui-ccc-text);
   vertical-align: top;
 }
@@ -700,7 +700,7 @@ button.ks-row:focus-visible {
   display: inline-flex;
   min-width: 0;
   align-items: center;
-  gap: 4px;
+  gap: var(--space-1);
   padding: 0;
   border: 0;
   background: none;
@@ -736,12 +736,12 @@ button.ks-row:focus-visible {
 .ks-isq__card {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: calc(2px * var(--spacing-scale));
 }
 .ks-isq__running {
   display: flex;
   align-items: flex-start;
-  gap: 10px;
+  gap: calc(10px * var(--spacing-scale));
   padding: 7px 8px 9px;
   border-bottom: var(--hairline) solid var(--composer-line-strong);
 }
@@ -757,18 +757,18 @@ button.ks-row:focus-visible {
   display: flex;
   flex: 1 1 0%;
   flex-direction: column;
-  gap: 1px;
+  gap: calc(1px * var(--spacing-scale));
   min-width: 0;
 }
 .ks-isq__running-label {
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--type-scale-caption));
   font-weight: var(--weight-medium);
   line-height: 16px;
   color: var(--ui-ccc-muted);
 }
 .ks-isq__running-text {
   overflow: hidden;
-  font-size: 13px;
+  font-size: var(--ui-size);
   line-height: 20px;
   color: var(--ui-ccc-ink);
   text-overflow: ellipsis;
@@ -781,10 +781,10 @@ button.ks-row:focus-visible {
   position: relative;
   display: flex;
   align-items: flex-start;
-  gap: 10px;
+  gap: calc(10px * var(--spacing-scale));
   min-height: 20px;
   padding: 8px;
-  border-radius: 9px;
+  border-radius: calc(var(--radius) * 1.5);
   outline: none;
 }
 .ks-isq__item:hover,
@@ -807,7 +807,7 @@ button.ks-row:focus-visible {
   display: flex;
   flex: none;
   align-items: center;
-  gap: 6px;
+  gap: calc(6px * var(--spacing-scale));
   min-height: 20px;
 }
 .ks-isq__end .ks-qnext {
@@ -818,9 +818,9 @@ button.ks-row:focus-visible {
   align-items: center;
   height: 20px;
   padding: 0 7px;
-  border-radius: 6px;
+  border-radius: var(--radius);
   background: var(--bg-selected);
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--type-scale-caption));
   font-weight: var(--weight-medium);
   color: var(--ui-ccc-muted);
   white-space: nowrap;
@@ -830,7 +830,7 @@ button.ks-row:focus-visible {
   white-space: nowrap;
 }
 .ks-isq__compact-time {
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--type-scale-caption));
   color: var(--ui-ccc-faint);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -853,7 +853,7 @@ button.ks-row:focus-visible {
 }
 .ks-row__mono {
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: var(--text-small);
 }
 .ks-row__branch {
   color: var(--ui-ccc-ink);
@@ -861,9 +861,9 @@ button.ks-row:focus-visible {
 .ks-state__details {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--space-2);
   padding: 10px 10px 8px;
-  border-radius: 12px;
+  border-radius: var(--radius-card);
   background: var(--ui-ccc-card);
   box-shadow:
     0 0 0 var(--hairline) var(--composer-line-strong),
@@ -874,9 +874,9 @@ button.ks-row:focus-visible {
   margin: 0;
   overflow: auto;
   overscroll-behavior: contain;
-  scrollbar-width: thin;
+  scrollbar-width: var(--scrollbar-width);
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: var(--text-small);
   line-height: 18px;
   color: var(--ui-ccc-text);
   white-space: pre-wrap;
@@ -884,18 +884,18 @@ button.ks-row:focus-visible {
   user-select: text;
 }
 .ks-state__pre:focus-visible {
-  outline: 1.5px solid var(--focus-ring-color);
+  outline: var(--border-width-focus) solid var(--focus-ring-color);
   outline-offset: 2px;
 }
 .ks-state__note {
   margin: 0;
-  font-size: 12px;
+  font-size: var(--text-small);
   color: var(--ui-ccc-muted);
 }
 .ks-state__actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
+  gap: var(--space-1);
 }
 
 /* Where the session takes no message, the state row stands above the bar in the composer's own
@@ -919,17 +919,17 @@ button.ks-row:focus-visible {
   position: relative;
 }
 :where(.ks-tray[data-alone]) {
-  border-radius: 16px;
+  border-radius: calc(var(--radius) * 8 / 3);
   background: var(--ui-ccc-tray);
   box-shadow:
     0 0 0 0.5px var(--border-subtle),
     var(--elevation-card);
-  font-size: 13px;
+  font-size: var(--ui-size);
   line-height: 20px;
   color: var(--ui-ccc-text);
 }
 .ks-tray[data-alone][data-open] .ks-tray__stack {
-  border-radius: 16px;
+  border-radius: calc(var(--radius) * 8 / 3);
   clip-path: none;
 }
 

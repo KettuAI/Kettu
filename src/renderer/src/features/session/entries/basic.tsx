@@ -142,7 +142,7 @@ export const UserEntry = memo(function UserEntry({
       : null
   const externalInput = Boolean(entry.from || entry.kettu || fallbackBot)
   return (
-    <div className={cn('ks-user', animation)}>
+    <div data-kettu-slot="message-user" className={cn('ks-user', animation)}>
       {entry.channel && (
         <ChannelSource sessionId={sessionId} channel={entry.channel} at={entry.at} />
       )}
@@ -169,7 +169,11 @@ export const UserEntry = memo(function UserEntry({
         ) : genuiNotice ? (
           <GenUiActionRow notice={genuiNotice} />
         ) : (
-          <div className="ks-user__bubble" data-run-notice={runNotice ? '' : undefined}>
+          <div
+            data-kettu-slot="message-user-bubble"
+            className="ks-user__bubble"
+            data-run-notice={runNotice ? '' : undefined}
+          >
             {runNotice ? (
               <ReplyRunChip terminalId={runNotice.terminalId} command={runNotice.command} />
             ) : (
@@ -257,6 +261,7 @@ export const AgentEntry = memo(function AgentEntry({ sessionId, entryId }: Entry
   const writingLabel = t('thread.phase.writing', { count: 1 })
   return (
     <div
+      data-kettu-slot="message-agent"
       className={cn('ks-answer min-w-0', animation)}
       data-selectable=""
       data-agent-message=""

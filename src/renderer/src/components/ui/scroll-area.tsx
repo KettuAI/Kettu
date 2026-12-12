@@ -30,17 +30,19 @@ function ScrollBar({
   return (
     <ScrollAreaPrimitive.Scrollbar
       data-slot="scroll-area-scrollbar"
+      data-kettu-slot="scrollbar"
       data-orientation={orientation}
       orientation={orientation}
       className={cn(
-        'flex touch-none p-px transition-colors select-none data-horizontal:h-2.5 data-horizontal:flex-col data-horizontal:border-t data-horizontal:border-t-transparent data-vertical:h-full data-vertical:w-2.5 data-vertical:border-l data-vertical:border-l-transparent',
+        'flex touch-none bg-(--scrollbar-track) p-px transition-colors select-none data-horizontal:h-(--scrollbar-size) data-horizontal:flex-col data-horizontal:border-t data-horizontal:border-t-transparent data-vertical:h-full data-vertical:w-(--scrollbar-size) data-vertical:border-l data-vertical:border-l-transparent',
         className,
       )}
       {...props}
     >
       <ScrollAreaPrimitive.Thumb
         data-slot="scroll-area-thumb"
-        className="relative flex-1 rounded-full bg-border"
+        data-kettu-slot="scrollbar-thumb"
+        className="relative flex-1 rounded-(--scrollbar-radius) bg-(--scrollbar-thumb) hover:bg-(--scrollbar-thumb-hover)"
       />
     </ScrollAreaPrimitive.Scrollbar>
   )

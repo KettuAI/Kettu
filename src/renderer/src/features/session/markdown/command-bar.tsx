@@ -100,6 +100,7 @@ export function CommandBar({
   return (
     <div
       data-block-frame=""
+      data-kettu-slot="code-block"
       className="command-bar"
       data-transcript={transcript || undefined}
       data-run={run ? '' : undefined}

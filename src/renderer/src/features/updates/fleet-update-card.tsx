@@ -377,7 +377,7 @@ export function FleetUpdateCard() {
         <div className="relative h-0.5 w-full bg-border-subtle">
           <div
             className={cn(
-              'h-full transition-[width] duration-300',
+              'h-full transition-[width] duration-(--duration-morph)',
               overallPhase === 'done'
                 ? 'bg-success'
                 : overallPhase === 'attention'
@@ -509,12 +509,15 @@ export function FleetUpdateCard() {
             <Glyph
               icon={ArrowDown01Icon}
               size={14}
-              className={cn('transition-transform duration-200', skippedOpen && 'rotate-180')}
+              className={cn(
+                'transition-transform duration-(--duration-frame-rise)',
+                skippedOpen && 'rotate-180',
+              )}
             />
           </button>
           <div
             className={cn(
-              'grid transition-[grid-template-rows] duration-200 ease-out',
+              'grid transition-[grid-template-rows] duration-(--duration-frame-rise) ease-out',
               skippedOpen ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]',
             )}
           >
@@ -809,7 +812,7 @@ function FleetHarnessSettingsRow({
             {hasLog && (
               <div
                 className={cn(
-                  'grid transition-[grid-template-rows] duration-200 ease-out',
+                  'grid transition-[grid-template-rows] duration-(--duration-frame-rise) ease-out',
                   logOpen ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]',
                 )}
               >
@@ -931,7 +934,7 @@ function FleetNodeRow({
         <span className="inline-flex items-center gap-2.5">
           <span className="h-1 w-20 overflow-hidden rounded-full bg-border-default">
             <span
-              className="block h-full rounded-full bg-(--control-on) transition-[width] duration-200"
+              className="block h-full rounded-full bg-(--control-on) transition-[width] duration-(--duration-frame-rise)"
               style={{ width: `${node.progress ?? 0}%` }}
             />
           </span>
@@ -1268,7 +1271,7 @@ function FleetNodeRow({
           {node.logDetail && (
             <div
               className={cn(
-                'grid transition-[grid-template-rows] duration-200 ease-out',
+                'grid transition-[grid-template-rows] duration-(--duration-frame-rise) ease-out',
                 logOpen ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]',
               )}
             >

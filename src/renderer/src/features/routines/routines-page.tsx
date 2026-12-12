@@ -413,7 +413,7 @@ function RoutineRow({
             )}
             {cell.kind === 'waiting' && (
               <span id={`${id}-status`} className="k-run-badge" data-tone="amber">
-                <span aria-hidden className="k-rs__dot" />
+                <span aria-hidden data-kettu-slot="status-dot" className="k-rs__dot" />
                 <span className="k-run-badge__text">
                   {cell.since === null
                     ? t('state.waiting')

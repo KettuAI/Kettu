@@ -99,7 +99,7 @@
 .k-vs-skel__row {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: calc(10px * var(--spacing-scale));
   height: 28px;
   padding: 0 12px 0 8px;
 }
@@ -110,7 +110,7 @@
   flex: none;
   width: 14px;
   height: 14px;
-  border-radius: 4px;
+  border-radius: calc(var(--radius) * 2 / 3);
   background: var(--chip);
 }
 
@@ -123,7 +123,7 @@
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 20px;
+  gap: var(--space-5);
   padding: 24px 24px 64px;
   text-align: center;
 }
@@ -132,7 +132,7 @@
   width: 168px;
   aspect-ratio: 16 / 10;
   overflow: hidden;
-  border-radius: 10px;
+  border-radius: calc(var(--radius) * 5 / 3);
   opacity: 0.6;
   box-shadow: 0 0 0 0.5px var(--line-strong);
 }
@@ -144,17 +144,17 @@
 .k-vs-note__words {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--space-1);
   max-width: 360px;
 }
 .k-vs-note__words b {
   font-size: 14px;
-  font-weight: 500;
+  font-weight: var(--weight-medium);
   line-height: 20px;
   color: var(--ink);
 }
 .k-vs-note__words span {
-  font-size: 13px;
+  font-size: var(--ui-size);
   line-height: 19px;
   color: var(--muted);
   text-wrap: balance;
@@ -163,13 +163,13 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
 }
 .k-vs-note__row {
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
-  gap: 8px;
+  gap: var(--space-2);
 }
 
 /* One piece that cannot show, in its own place; its words give way to the mark when small. */
@@ -187,19 +187,19 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 6px;
+  gap: calc(6px * var(--spacing-scale));
   max-width: calc(100% - 24px);
   text-align: center;
 }
 .k-vs-fault__in b {
   margin-top: 4px;
-  font-size: 13px;
-  font-weight: 500;
+  font-size: var(--ui-size);
+  font-weight: var(--weight-medium);
   line-height: 18px;
   color: var(--ink);
 }
 .k-vs-fault__why {
-  font-size: 12px;
+  font-size: var(--text-small);
   line-height: 17px;
   color: var(--muted);
   text-wrap: balance;
@@ -209,7 +209,7 @@
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
-  gap: 6px;
+  gap: calc(6px * var(--spacing-scale));
   margin-top: 8px;
 }
 .k-vs-fault > .k-vs-fault__small {
@@ -228,14 +228,14 @@
   place-items: center;
   width: 32px;
   height: 32px;
-  border-radius: 9px;
+  border-radius: calc(var(--radius) * 1.5);
   background: var(--artifact-fault-tint);
   color: var(--artifact-fault);
 }
 .k-vs-fault__small {
   width: 24px;
   height: 24px;
-  border-radius: 7px;
+  border-radius: calc(var(--radius) * 7 / 6);
 }
 button.k-vs-fault__small {
   padding: 0;
@@ -253,14 +253,14 @@ button.k-vs-fault__small {
 .k-vs-writer {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--space-1);
   max-width: 100%;
   height: 22px;
   padding: 0 7px 0 5px;
-  border-radius: 6px;
+  border-radius: var(--radius);
   background: var(--artifact-writing);
-  font-size: 12px;
-  font-weight: 500;
+  font-size: var(--text-small);
+  font-weight: var(--weight-medium);
   line-height: 1;
   color: var(--on-fill);
   white-space: nowrap;
@@ -305,9 +305,9 @@ button.k-vs-fault__small {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 6px;
+  gap: calc(6px * var(--spacing-scale));
   padding: 10px 10px 12px;
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--type-scale-small));
   line-height: 18px;
   color: var(--muted);
 }

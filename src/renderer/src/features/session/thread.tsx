@@ -1190,7 +1190,10 @@ export const Thread = memo(function Thread({
       scrollEdgeThreshold={STICK_TO_BOTTOM_THRESHOLD}
     >
       <ScrollOnSend sent={sent} onSend={resumeFollowBottom} />
-      <MessageScroller className="ks-thread min-h-0 flex-1 scroll-fade-y-overlay">
+      <MessageScroller
+        data-kettu-region="thread"
+        className="ks-thread min-h-0 flex-1 scroll-fade-y-overlay"
+      >
         <MessageScrollerViewport
           ref={viewport}
           onScroll={onViewportScroll}

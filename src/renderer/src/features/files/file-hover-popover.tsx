@@ -46,13 +46,14 @@ export function AnchoredFileHoverPopover({
           className="isolate z-(--layer-menu) outline-none"
         >
           <Popover.Popup
+            data-kettu-slot="popover"
             data-overlay-layer=""
             initialFocus={false}
             finalFocus={false}
             onPointerEnter={popupHandlers.onPointerEnter}
             onPointerLeave={popupHandlers.onPointerLeave}
             className={cn(
-              'flex origin-(--transform-origin) flex-col overflow-hidden rounded-xl bg-popover p-0 text-popover-foreground shadow-menu outline-none animation-duration-100 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95 motion-reduce:animate-none',
+              'flex origin-(--transform-origin) flex-col overflow-hidden rounded-xl bg-popover p-0 text-popover-foreground shadow-menu outline-none [animation-duration:calc(100ms*var(--motion-scale))] data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95 motion-reduce:animate-none',
               FILE_HOVER_POPUP_SIZE,
             )}
           >

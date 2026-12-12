@@ -31,7 +31,7 @@
   background: var(--kmp-bg, var(--shell-ink));
   color: var(--shell-on-ink);
   font-size: calc(var(--kmp-s, 24px) * 0.38);
-  font-weight: 600;
+  font-weight: var(--weight-semibold);
   letter-spacing: -0.02em;
   line-height: 1;
 }
@@ -46,9 +46,9 @@
 .k-alert {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: var(--space-3);
   padding: 10px 10px 10px 16px;
-  border-radius: 12px;
+  border-radius: var(--radius-card);
   background: var(--tone-amber-fill);
   box-shadow: inset 0 0 0 0.5px var(--tone-amber-edge);
 }
@@ -73,20 +73,20 @@
   align-content: center;
 }
 .k-alert b {
-  font-size: 13px;
+  font-size: var(--ui-size);
   line-height: 20px;
-  font-weight: 500;
+  font-weight: var(--weight-medium);
   color: var(--shell-strong);
 }
 .k-alert small {
-  font-size: 12px;
+  font-size: var(--text-small);
   line-height: 16px;
   color: var(--shell-muted);
   overflow-wrap: anywhere;
 }
 
 .kmp-balance {
-  font-size: 13px;
+  font-size: var(--ui-size);
   color: var(--shell-ink);
   margin-right: 4px;
 }
@@ -100,12 +100,12 @@
   display: inline-flex;
   flex: none;
   align-items: center;
-  gap: 3px;
+  gap: calc(3px * var(--spacing-scale));
   height: 18px;
   padding: 0 6px;
-  border-radius: 9px;
+  border-radius: calc(var(--radius) * 1.5);
   background: color-mix(in srgb, var(--focus) 12%, transparent);
-  font-size: 11px;
+  font-size: var(--text-caption);
   line-height: 18px;
   color: color-mix(in srgb, var(--focus) 85%, var(--shell-ink));
   white-space: nowrap;
@@ -131,10 +131,10 @@
 .kmp-arow__main {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: calc(9px * var(--spacing-scale));
   height: 40px;
   padding: 0 12px;
-  font-size: 13px;
+  font-size: var(--ui-size);
   cursor: pointer;
 }
 .kmp-arow__main:hover {
@@ -149,14 +149,14 @@
 }
 .kmp-arow__main > b {
   flex: none;
-  font-weight: 500;
+  font-weight: var(--weight-medium);
   color: var(--shell-ink);
 }
 .kmp-arow__models {
   flex: 1;
   min-width: 0;
   overflow: hidden;
-  font-size: 12px;
+  font-size: var(--text-small);
   color: var(--shell-muted);
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -165,11 +165,11 @@
   display: flex;
   flex: none;
   align-items: center;
-  gap: 10px;
+  gap: calc(10px * var(--spacing-scale));
 }
 .kmp-arow__fix {
   margin-left: 2px;
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--type-scale-small));
 }
 
 .kmp-adv {
@@ -183,8 +183,8 @@
 }
 .kmp-bridge--progress {
   display: grid;
-  gap: 6px;
-  font-size: 12px;
+  gap: calc(6px * var(--spacing-scale));
+  font-size: var(--text-small);
   line-height: 16px;
   color: var(--shell-muted);
 }
@@ -194,7 +194,7 @@
 .kmp-adv__grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px;
+  gap: calc(10px * var(--spacing-scale));
 }
 .kmp-adv__grid--2 {
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -205,7 +205,7 @@
 .kmp-adv__grid .kettu-sd__field label {
   display: block;
   margin-bottom: 4px;
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--type-scale-caption));
   color: var(--shell-muted);
 }
 .kmp-adv__grid .k-select,
@@ -214,29 +214,29 @@
 }
 .kmp-adv__grid .k-select {
   height: 28px;
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--type-scale-small));
   background: var(--shell-card);
 }
 .kmp-adv__term {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: calc(10px * var(--spacing-scale));
   margin-top: 10px;
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--type-scale-small));
   color: var(--shell-ink);
   cursor: pointer;
 }
 .kmp-adv__term code {
   font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--type-scale-caption));
 }
 
 .kmp-agent-foot {
   display: flex;
   align-items: flex-start;
-  gap: 6px;
+  gap: calc(6px * var(--spacing-scale));
   margin: 8px 2px 0;
-  font-size: 12px;
+  font-size: var(--text-small);
   line-height: 17px;
   color: var(--shell-muted);
 }
@@ -251,7 +251,7 @@
 }
 .kmp-agent-empty > p:first-child {
   margin: 0 0 6px !important;
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--type-scale-small));
   color: var(--shell-muted);
 }
 .kmp-agent-empty .kmp-cat-grid {
@@ -261,17 +261,17 @@
   display: flex;
   align-items: center;
   margin: 6px 0 0 !important;
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--type-scale-small));
 }
 
 /* Inline status banners & two-column dialog rows */
 .kmp-result {
   display: flex;
   align-items: flex-start;
-  gap: 10px;
+  gap: calc(10px * var(--spacing-scale));
   padding: 10px 12px;
-  border-radius: 12px;
-  font-size: 13px;
+  border-radius: var(--radius-card);
+  font-size: var(--ui-size);
   line-height: 18px;
 }
 .kmp-result > svg {
@@ -282,11 +282,11 @@
   display: grid;
   flex: 1;
   min-width: 0;
-  gap: 2px;
+  gap: calc(2px * var(--spacing-scale));
 }
 .kmp-result small {
   color: var(--shell-muted);
-  font-size: 12px;
+  font-size: var(--text-small);
 }
 .kmp-result[data-tone='ok'] {
   background: color-mix(in srgb, var(--success) 8%, transparent);
@@ -310,7 +310,7 @@
 .kmp-row2 {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 12px;
+  gap: var(--space-3);
 }
 .kmp-row2 .k-select,
 .kmp-row2 .ui-as-anchor {
@@ -324,11 +324,11 @@
 .kmp-add {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: calc(6px * var(--spacing-scale));
   height: 28px;
   padding: 0 8px;
-  border-radius: 8px;
-  font-size: 13px;
+  border-radius: calc(var(--radius) * 4 / 3);
+  font-size: var(--ui-size);
   color: var(--shell-muted);
   justify-self: start;
   cursor: pointer;
@@ -368,7 +368,7 @@
 .kmp-fly-group {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: calc(6px * var(--spacing-scale));
   text-transform: none !important;
   letter-spacing: 0 !important;
 }
@@ -383,10 +383,10 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: var(--space-2);
   padding: 6px 10px;
-  border-top: 0.5px solid var(--border-subtle);
-  font-size: 11px;
+  border-top: calc(var(--border-width) * 0.5) solid var(--border-subtle);
+  font-size: var(--text-caption);
   color: var(--text-tertiary);
 }
 .kmp-fly-foot button {
@@ -416,7 +416,7 @@
 }
 .kmp-switch .kmp-actions {
   display: flex;
-  gap: 2px;
+  gap: calc(2px * var(--spacing-scale));
   margin: 6px 0 0 -8px;
 }
 .kmp-switch .kmp-actions:empty {
@@ -430,10 +430,10 @@
   max-width: 260px;
   height: 28px;
   justify-content: flex-end;
-  gap: 6px;
+  gap: calc(6px * var(--spacing-scale));
   margin-right: -6px;
   padding: 0 6px 0 8px;
-  border-radius: 6px;
+  border-radius: var(--radius);
   background: transparent;
   box-shadow: none;
   color: var(--shell-text);

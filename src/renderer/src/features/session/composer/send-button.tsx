@@ -38,6 +38,7 @@ export function SendButton({
   return (
     <button
       type="button"
+      data-kettu-slot="composer-send"
       aria-label={label}
       aria-busy={busy || undefined}
       disabled={disabled || busy}
@@ -80,6 +81,7 @@ export function StopButton({ onStop }: { onStop: () => void }) {
         render={
           <button
             type="button"
+            data-kettu-slot="composer-send"
             aria-label={t('prompt.stop')}
             data-stop=""
             onClick={() => {
@@ -170,6 +172,7 @@ export function QueueButton({
             <button
               ref={anchor}
               type="button"
+              data-kettu-slot="composer-send"
               aria-label={t('prompt.send')}
               onPointerDown={press}
               onPointerUp={release}
@@ -211,8 +214,9 @@ export function QueueButton({
         >
           <MenuPrimitive.Popup
             data-slot="dropdown-menu-content"
+            data-kettu-slot="popover"
             data-overlay-layer=""
-            className="z-50 w-78 origin-(--transform-origin) rounded-xl bg-popover p-1 text-popover-foreground shadow-menu duration-100 outline-none data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95"
+            className="z-50 w-78 origin-(--transform-origin) rounded-xl bg-popover p-1 text-popover-foreground shadow-menu duration-[calc(100ms*var(--motion-scale))] outline-none data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95"
           >
             {items.map((item) => (
               <DropdownMenuItem key={item.key} className={DESCRIBED_ROW} onClick={item.onClick}>

@@ -1325,6 +1325,7 @@ function DraftComposer({
       {noAgent && guide && <AgentGuide statuses={guide} />}
       <div
         className="ui-as-start__composer kettu-composer"
+        data-kettu-region="composer"
         data-composer=""
         data-composer-session={draftKey}
         data-variant="new"

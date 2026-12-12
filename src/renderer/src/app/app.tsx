@@ -108,7 +108,7 @@ export function App() {
 
   return (
     <TooltipProvider delay={500}>
-      <div className="h-svh min-h-0 overflow-hidden">
+      <div data-kettu-region="app" className="h-svh min-h-0 overflow-hidden">
         <div className="relative flex h-full w-full flex-col">
           <HostBanner />
           <div className="relative min-h-0 flex-1">
@@ -234,7 +234,7 @@ function Workbench() {
     [],
   )
   return (
-    <div ref={frame} className="relative h-full">
+    <div ref={frame} data-kettu-region="workbench" className="relative h-full">
       <TitleBand />
       <AppShell
         className={cn(
@@ -356,7 +356,11 @@ function MainFrame() {
   }, [collapsed])
 
   return (
-    <div ref={frame} className="kettu-slide relative flex h-full justify-end rounded-card">
+    <div
+      ref={frame}
+      data-kettu-region="main"
+      className="kettu-slide relative flex h-full justify-end rounded-card"
+    >
       <div ref={content} className="isolate h-full w-full min-w-0 shrink-0">
         {MAIN_AREA}
       </div>
