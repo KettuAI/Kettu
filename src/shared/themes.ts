@@ -256,6 +256,9 @@ export const isThemeBackgroundToken = (name: string): boolean => BACKGROUND_TOKE
  * another's.
  */
 const THEME_FALLBACKS: readonly (readonly [ThemeToken, ThemeToken])[] = [
+  ['primary-to', 'primary-from'],
+  ['primary-hover-from', 'primary-from'],
+  ['primary-hover-to', 'primary-to'],
   ['primary-foreground', 'bg-surface'],
   ['bg-raised', 'bg-surface'],
   ['track', 'border-default'],

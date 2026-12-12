@@ -164,6 +164,8 @@ const COLOR_GROUPS: { id: ColorGroupId; tokens: ThemeToken[] }[] = [
     tokens: [
       'primary-from',
       'primary-to',
+      'primary-hover-from',
+      'primary-hover-to',
       'primary-foreground',
       'control-on',
       'switch-on',
