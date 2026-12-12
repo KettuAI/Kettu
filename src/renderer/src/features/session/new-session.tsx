@@ -1,4 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react'
 import {
   Alert02Icon,
   Archive02Icon,
@@ -221,9 +230,12 @@ import {
 } from './new-session/workflow-choice'
 import { TaskWorktreeNote, TaskWorktreeTag } from './new-session/workflow-menu'
 import { WorkflowComposerCap } from './new-session/workflow-composer-cap'
-import { WorkflowLaunchCard } from './new-session/workflow-launch-card'
 import { ModeSwitch } from './new-session/mode-switch'
 import { runsSteps, workflowName } from './new-session/workflow-picks'
+
+const WorkflowLaunchCard = lazy(() =>
+  import('./new-session/workflow-launch-card').then((m) => ({ default: m.WorkflowLaunchCard })),
+)
 import { WorktreeTrayTag } from './worktree/worktree-tag'
 import {
   currentBase,
@@ -1573,12 +1585,14 @@ function DraftComposer({
       </div>
       {workflowMode && taskPath && (
         <div className="w-full">
-          <WorkflowLaunchCard
-            hostId={hostId}
-            projectPath={taskPath}
-            sessionPick={sessionPick}
-            onSelectChange={() => requestAnimationFrame(() => editor.current?.focus())}
-          />
+          <Suspense fallback={null}>
+            <WorkflowLaunchCard
+              hostId={hostId}
+              projectPath={taskPath}
+              sessionPick={sessionPick}
+              onSelectChange={() => requestAnimationFrame(() => editor.current?.focus())}
+            />
+          </Suspense>
         </div>
       )}
       <div className="kettu-start__notes">

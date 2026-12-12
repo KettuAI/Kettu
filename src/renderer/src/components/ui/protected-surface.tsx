@@ -27,11 +27,9 @@ import {
   type ProtectedSurfaceScope,
 } from '@renderer/lib/protected-surface-core'
 
-export const ProtectedPortalContext = createContext<HTMLElement | null>(null)
+import { ProtectedPortalContext, useProtectedContainer } from './protected-surface-context'
 
-export function useProtectedContainer(): HTMLElement | null {
-  return useContext(ProtectedPortalContext)
-}
+export { ProtectedPortalContext, useProtectedContainer }
 
 export interface ProtectedDialogState {
   open: boolean

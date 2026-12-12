@@ -1,4 +1,6 @@
 import {
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -23,7 +25,6 @@ import { ProjectPathContext, WorkspaceFoldersContext } from '@renderer/features/
 import { resolveWorkspaceRoots } from '@renderer/features/files/multi-root'
 import { harnessAtFault } from '@renderer/features/agents/problem-fix'
 import { openHostSettings } from '@renderer/features/settings/host-sections'
-import { FloatingBoardRail } from '@renderer/features/board/board-pane'
 import {
   clearFloatingBoardGlideDom,
   finishFloatingBoardGlideState,
@@ -117,6 +118,10 @@ import { useSessionView } from './use-thread'
 import { firstWaiting, pressWaitingCard } from './waiting-card'
 import { sessionFolder } from '@renderer/lib/session-folder'
 import { WorktreeGoneComposer, WorktreeState } from './worktree/worktree-state'
+
+const FloatingBoardRail = lazy(() =>
+  import('@renderer/features/board/board-pane').then((m) => ({ default: m.FloatingBoardRail })),
+)
 
 /** A session: its thread, and the composer or the subagent bar under it. */
 export function SessionView({
@@ -1043,7 +1048,9 @@ function SessionBody({
             </div>
           </div>
           {mountFloatingBoard && (
-            <FloatingBoardRail sessionId={sessionId} overlay={overlayFloatingBoard} />
+            <Suspense fallback={null}>
+              <FloatingBoardRail sessionId={sessionId} overlay={overlayFloatingBoard} />
+            </Suspense>
           )}
         </div>
         <AnimatePresence>

@@ -3,8 +3,10 @@ import { Cursor02Icon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import type { ControlPoint } from '@shared/control'
-import { Button } from '@renderer/components/ui/button'
 import { attachHeldBubbleDismiss, type HeldBubbleEventHost } from './use-held-bubble'
+
+const CONTROL_ACTION_BASE =
+  'inline-flex shrink-0 items-center justify-center whitespace-nowrap outline-none select-none [&_svg]:pointer-events-none [&_svg]:shrink-0'
 
 /** Room the bubble keeps from the surface's sides and top. */
 const EDGE = 8
@@ -89,15 +91,15 @@ export function HeldBubble({
         <span>{readOnly ? t('bubble.hintReadOnly') : (hint ?? t('bubble.hint'))}</span>
       </span>
       {!readOnly && (
-        <Button
-          variant="ghost"
-          size="dialog"
-          className="ctl-action ctl-action--ink"
+        <button
+          type="button"
+          data-slot="button"
+          className={`${CONTROL_ACTION_BASE} ctl-action ctl-action--ink`}
           onClick={onTakeOver}
         >
           <HugeiconsIcon icon={Cursor02Icon} strokeWidth={1.9} aria-hidden className="size-3.5" />
           {t('actions.takeOver')}
-        </Button>
+        </button>
       )}
     </span>
   )

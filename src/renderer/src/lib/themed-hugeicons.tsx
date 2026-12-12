@@ -9,7 +9,7 @@ import {
 } from '@hugeicons/react'
 import { resolveThemeUiIcon } from '@shared/theme-icons'
 import { resolveThemeIcons } from '@shared/themes'
-import { useProtectedContainer } from '@renderer/components/ui/protected-surface'
+import { useProtectedContainer } from '@renderer/components/ui/protected-surface-context'
 import { useDark } from '@renderer/hooks/use-dark'
 import { useThemesStore } from '@renderer/stores/themes'
 import { useThemeAssetUrl } from './theme-assets'

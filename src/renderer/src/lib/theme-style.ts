@@ -17,7 +17,6 @@ import {
   type ThemeValueTokens,
 } from '@shared/themes'
 import { THEME_VALUE_TOKENS } from '@shared/theme-tokens'
-import { isWeb, platform } from './platform'
 
 function formatValueToken(token: string, raw: number | string): string | null {
   const spec = THEME_VALUE_TOKENS[token]
@@ -227,7 +226,8 @@ export function currentDocumentThemeMode(): ThemeMode {
 }
 
 function supportsWindowTranslucency(): boolean {
-  return !isWeb && (platform === 'darwin' || platform === 'win32')
+  const kettu = typeof window !== 'undefined' ? window.kettu : undefined
+  return kettu?.client !== 'web' && (kettu?.platform === 'darwin' || kettu?.platform === 'win32')
 }
 
 export function syncWindowTranslucencyAttr(theme: Theme | null): void {
