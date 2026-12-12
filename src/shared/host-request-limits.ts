@@ -366,6 +366,7 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'plugins.linkCard': HOST_MS,
   'links.preview': HOST_MS,
   'plugins.resources': HOST_MS,
+  'plugins.templates': HOST_MS,
   'commands.list': HOST_MS,
   'roles.list': HOST_MS,
   'workflows.list': HOST_MS,

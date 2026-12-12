@@ -79,7 +79,7 @@ function publisherOf(listing: Listing): string | null {
   return listing.source === 'manual' ? i18n.t('marketplace:listing.addedByYou') : null
 }
 
-/** 详情页返回按钮：回到来源目录页（保留原 tab、subtab 与主机作用域，并恢复目录滚动位置）。 */
+/** Returns to the source directory tab, preserving subtab, host scope, and scroll position. */
 function leave(
   tab: MarketplaceTab,
   hostId?: string | null,

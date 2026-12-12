@@ -304,23 +304,47 @@ export function PluginItemsSection({
   const { t } = useTranslation('marketplace')
   if (rows.length === 0) return null
   return (
-    <section>
-      <h3>{t('plugin.item.heading')}</h3>
+    <section className="k-plug-sec">
+      <h3>
+        {t('plugin.item.heading')}
+        <span className="k-plug-sec__count">{rows.length}</span>
+      </h3>
       <div className="k-mkt-list">
         {rows.map((row, i) => {
           const open = resolveOpen?.(row) ?? null
+          const filesLabel =
+            row.kind === 'template' && row.starterCount && row.starterCount > 0
+              ? t('plugin.item.templateFiles', { count: row.starterCount })
+              : null
+          const templateNote =
+            row.kind === 'template'
+              ? row.line && filesLabel
+                ? t('plugin.item.templateSummaryFiles', { summary: row.line, files: filesLabel })
+                : (row.line ?? filesLabel)
+              : null
           return (
             <Line
               key={`${row.kind}:${row.title}:${i}`}
               icon={ITEM_ICON[row.kind]}
               title={row.title}
-              tag={<span className="k-plug-kind">{t(`plugin.item.${row.kind}`)}</span>}
+              tag={
+                <>
+                  <span className="k-plug-kind">{t(`plugin.item.${row.kind}`)}</span>
+                  {row.kind === 'template' && row.artifactType && (
+                    <span className="k-plug-kind">
+                      {t(`plugin.item.templateType.${row.artifactType}`)}
+                    </span>
+                  )}
+                </>
+              }
               note={
                 row.runs
                   ? 'url' in row.runs
                     ? t('plugin.holds.connectsTo', { host: row.runs.url })
                     : t('plugin.holds.runs', { command: row.runs.command })
-                  : row.line
+                  : row.kind === 'template'
+                    ? templateNote
+                    : row.line
               }
               end={
                 open ? (

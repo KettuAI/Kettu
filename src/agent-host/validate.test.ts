@@ -705,7 +705,11 @@ describe('createValidators', () => {
       posix['market.community']({ q: ' notes ', kind: 'skill', cursor: 'c1', refresh: true }),
     ).toEqual({ q: 'notes', kind: 'skill', cursor: 'c1', refresh: true })
     expect(posix['market.community']({ kind: 'theme' })).toEqual({ kind: 'theme' })
+    expect(posix['market.community']({ kind: 'agent-plugin' })).toEqual({ kind: 'agent-plugin' })
+    rejects(() => posix['market.community']({ kind: 'plugin' }))
     rejects(() => posix['market.community']({ kind: 'widget' }))
+    expect(posix['plugins.templates'](undefined)).toBeUndefined()
+    rejects(() => posix['plugins.templates']({ pluginId: 'acme' }))
     rejects(() => posix['market.community']({ q: 'a\nb' }))
     rejects(() => posix['market.community']({ q: 'x'.repeat(101) }))
     expect(posix['market.community']({ cursor: 'MTIuYWJjZGVmZ2gyMw' })).toEqual({

@@ -33,6 +33,7 @@ import {
   type PublishOrigin,
   type PublishResult,
   type PublishVisibility,
+  type PublishableKind,
   type VersionFinding,
 } from '@shared/market-publish'
 import type { Platform } from '@shared/platform'
@@ -533,14 +534,13 @@ function listingName(listing: Pick<MineListing, 'handle' | 'slug'>): string {
   return `@${listing.handle}/${listing.slug}`
 }
 
-const KIND_NAMES = {
+const KIND_NAMES: Record<PublishableKind, string> = {
   skill: 'skill',
   workflow: 'workflow',
-  plugin: 'plugin',
   'mcp-server': 'MCP server',
   'agent-plugin': 'plugin',
   theme: 'theme',
-} as const
+}
 
 /** A skill and a workflow have no version of their own: Kettu numbers them. */
 function numbered(kind: PublishKind | null | undefined): boolean {

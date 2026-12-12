@@ -192,9 +192,9 @@ import type {
   MarketVersionFiles,
   MineListing,
   PublishDraft,
-  PublishKind,
   PublishResult,
   PublishVisibility,
+  PublishableKind,
 } from './market-publish'
 import type { PluginNoticeKind } from './plugin-channels'
 import type { ConvertFrom, PluginConverted } from './plugin-convert'
@@ -217,7 +217,13 @@ import type {
   PluginViewParams,
   PluginViewResult,
 } from './plugin-views'
-import type { InstalledKettuPlugin, PluginPlan, PluginResource, PluginSource } from './plugins'
+import type {
+  InstalledKettuPlugin,
+  PluginPlan,
+  PluginResource,
+  PluginSource,
+  PluginTemplateSummary,
+} from './plugins'
 import type { MediaAuthorization, MediaOpenResult } from './media'
 import type {
   McpCallQuery,
@@ -2022,7 +2028,7 @@ export interface HostContract {
   'market.community': {
     params: {
       q?: string
-      kind?: PublishKind
+      kind?: PublishableKind
       category?: string
       publisher?: string
       sort?: MarketDirectorySort
@@ -2039,7 +2045,7 @@ export interface HostContract {
   // Where every item installed from the Kettu Marketplace stands with its listing.
   'market.communityInstalled': { params: { refresh?: boolean }; result: CommunityInstalled }
   // Downloads a workflow listing's current version, checks every file and the workflow, and writes
-  // it into the workflow library; approve=true 时直接一步完成批准。
+  // it into the workflow library; when `approve` is true, approves it in one step.
   'market.addCommunityWorkflow': {
     params: { id: string; approve?: boolean }
     result: WireWorkflowEntry
@@ -2591,6 +2597,8 @@ export interface HostContract {
     params: { kind: 'commands' | 'roles' | 'themes' | 'templates' }
     result: { items: PluginResource[] }
   }
+  // Validated artifact templates provided by enabled plugins.
+  'plugins.templates': { params: void; result: { templates: PluginTemplateSummary[] } }
   // Kettu's commands that the plugins that are on and the user's own folder hold, for the slash list.
   'commands.list': { params: void; result: { commands: KettuCommand[] } }
   // Kettu's roles that the plugins that are on and the user's own folder hold, for New session.
@@ -4419,6 +4427,7 @@ export const HOST_METHODS = [
   'plugins.linkCard',
   'links.preview',
   'plugins.resources',
+  'plugins.templates',
   'commands.list',
   'roles.list',
   'workflows.list',

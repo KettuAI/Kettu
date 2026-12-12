@@ -231,6 +231,96 @@ describe('checkFolder', () => {
       const check = await checkFolder(root, APP)
       expect(check.problems.map((p) => p.path)).toEqual(['notes.md'])
     })
+
+    it('validates catalog metadata, native descriptors, syncBackend, and extended permissions cleanly', async () => {
+      await put({
+        ...files(),
+        'plugin.json': plugin(
+          {
+            category: 'productivity',
+            i18n: { ja: { title: 'Review Kit JA', description: 'Japanese summary.' } },
+            locales: { 'zh-CN': { title: 'Review Kit ZH', description: 'Chinese summary.' } },
+          },
+          {
+            category: 'development',
+            tags: ['git', 'review', 'Git'],
+            locales: { en: { title: 'Review Kit', description: 'Reviews changes.' } },
+            native: { platforms: ['darwin'], binary: 'review-helper' },
+            script: './sh.kettu/main.js',
+            api: 1,
+            permissions: ['remote.hosts', 'remote.stream', 'remote.forward', 'usage.read'],
+            syncBackend: {
+              id: 'webdav',
+              title: { en: 'WebDAV Vault' },
+              description: { en: 'Encrypted WebDAV sync backend' },
+            },
+          },
+        ),
+        'sh.kettu/main.js': 'export default {}',
+        'sh.kettu/native.json': JSON.stringify({
+          id: 'sh.kettu.review-helper',
+          platforms: ['darwin'],
+        }),
+        'sh.kettu/templates/report/template.json': JSON.stringify({
+          name: 'Review Report',
+          type: 'document',
+          description: 'Structured review report.',
+        }),
+        'sh.kettu/templates/report/document.md': '# Report\n',
+      })
+      const check = await checkFolder(root, APP)
+      expect(check.problems).toEqual([])
+      expect(check.plugin?.warnings).toEqual([])
+      expect(check.category).toBe('development')
+      expect(check.tags).toEqual(['git', 'review'])
+      expect(check.native).toBe(true)
+      expect(check.locales).toMatchObject({
+        en: { title: 'Review Kit', description: 'Reviews changes.' },
+        'zh-CN': { title: 'Review Kit ZH', description: 'Chinese summary.' },
+        ja: { title: 'Review Kit JA', description: 'Japanese summary.' },
+      })
+      expect(check.adds).toContainEqual({ label: 'templates', items: ['report'] })
+    })
+
+    it('reports problems for invalid tags, locales, native field, or malformed native.json', async () => {
+      const badTags = await put(
+        { ...files(), 'plugin.json': plugin({}, { tags: ['ok', 'a'.repeat(33)] }) },
+        path.join(root, 'bad-tags'),
+      )
+      expect((await checkFolder(badTags, APP)).problems).toEqual([
+        expect.objectContaining({ path: 'plugin.json', message: expect.stringContaining('tags') }),
+      ])
+
+      const badLocales = await put(
+        { ...files(), 'plugin.json': plugin({ locales: { 'bad tag': { title: 'X' } } }) },
+        path.join(root, 'bad-locales'),
+      )
+      expect((await checkFolder(badLocales, APP)).problems).toEqual([
+        expect.objectContaining({
+          path: 'plugin.json',
+          message: expect.stringContaining('locales'),
+        }),
+      ])
+
+      const badNative = await put(
+        { ...files(), 'plugin.json': plugin({}, { native: {} }) },
+        path.join(root, 'bad-native'),
+      )
+      expect((await checkFolder(badNative, APP)).problems).toEqual([
+        expect.objectContaining({
+          path: 'plugin.json',
+          message: expect.stringContaining('native'),
+        }),
+      ])
+
+      const badNativeFile = await put(
+        { ...files(), 'sh.kettu/native.json': '{invalid' },
+        path.join(root, 'bad-native-file'),
+      )
+      expect((await checkFolder(badNativeFile, APP)).problems).toEqual([
+        expect.objectContaining({ path: 'sh.kettu/native.json' }),
+      ])
+    })
   })
 
   describe('a workflow', () => {

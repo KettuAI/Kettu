@@ -13,6 +13,7 @@ import {
   SparklesIcon,
   UserSettings01Icon,
 } from '@hugeicons/core-free-icons'
+import type { ArtifactTypeName } from '@shared/artifact-types'
 import type { PublishAdds } from '@shared/market-publish'
 import {
   describePermission,
@@ -23,6 +24,7 @@ import {
   type PluginContents,
   type PluginServer,
   type PluginSetting,
+  type PluginTemplateSummary,
 } from '@shared/plugins'
 import { languageText } from '@renderer/features/plugin-views/plugin-text'
 import { currentLocale } from '@renderer/lib/i18n'
@@ -147,11 +149,15 @@ export function pluginDescription(contents: PluginContents, locale: string): str
 /** One line of a plugin's page: what an item is, and a sentence about it. */
 export interface PluginItemRow {
   kind: PluginItemKind
-  /** 原始条目名称，用于在已安装插件详情页跳转至对应管理页面。 */
+  /** Original item name, used on the installed plugin page to open its management view. */
   name?: string
   title: string
   /** The sentence under the title, when the package gives one. */
   line: string | null
+  /** For an artifact template: the built-in artifact type it creates. */
+  artifactType?: ArtifactTypeName
+  /** For an artifact template: number of starter files bundled with it. */
+  starterCount?: number
   /** For an MCP server: where it connects, or what it runs. */
   runs?: { url: string } | { command: string }
 }
@@ -195,10 +201,46 @@ export function contentsRows(contents: PluginContents): PluginItemRow[] {
         name: item.name,
         title: kind === 'command' ? `/${item.name}` : (item.title ?? item.name),
         line: item.description || null,
+        ...(kind === 'template' && item.artifactType ? { artifactType: item.artifactType } : {}),
       })
     }
   }
   return rows
+}
+
+/** Enriches template rows with live validated metadata from `plugins.templates`. */
+export function mergeTemplateRows(
+  rows: readonly PluginItemRow[],
+  templates: readonly PluginTemplateSummary[],
+): PluginItemRow[] {
+  if (templates.length === 0) return [...rows]
+  const byName = new Map(templates.map((tpl) => [tpl.name, tpl]))
+  const matched = new Set<string>()
+  const out = rows.map((row) => {
+    if (row.kind !== 'template' || !row.name) return row
+    const tpl = byName.get(row.name)
+    if (!tpl) return row
+    matched.add(row.name)
+    return {
+      ...row,
+      title: tpl.title || row.title,
+      line: tpl.summary || row.line,
+      artifactType: tpl.type,
+      starterCount: tpl.files.length,
+    }
+  })
+  for (const tpl of templates) {
+    if (matched.has(tpl.name)) continue
+    out.push({
+      kind: 'template',
+      name: tpl.name,
+      title: tpl.title,
+      line: tpl.summary || null,
+      artifactType: tpl.type,
+      starterCount: tpl.files.length,
+    })
+  }
+  return out
 }
 
 /** The rows for a listing that has not been downloaded: names only, as its publisher check gave. */

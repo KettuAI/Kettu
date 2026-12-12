@@ -829,6 +829,8 @@ export class AgentHost {
   private readonly runtimeRequests: RuntimeRequests
   /** The types artifacts are made from: their formats, guidance and exports. */
   readonly artifactTypes = new ArtifactTypes()
+  /** Validated artifact templates provided by enabled plugins. */
+  private readonly pluginTemplates: PluginTemplates
   readonly hub: PortHub
   private settings: HostSettings
   private readonly git: GitServiceApi | null
@@ -2202,7 +2204,10 @@ export class AgentHost {
       store: this.artifacts,
       writers: this.artifactWriters,
       types: this.artifactTypes,
-      templates: new PluginTemplates({ resources: () => this.plugins.resources('templates'), log }),
+      templates: (this.pluginTemplates = new PluginTemplates({
+        resources: () => this.plugins.resources('templates'),
+        log,
+      })),
       sessionTitle: (sessionId) => this.sessions.title(sessionId),
       runningTurn: (sessionId) => this.sessions.runningTurn(sessionId),
       documentCreated: async (id) => {
@@ -9483,6 +9488,17 @@ export class AgentHost {
       'plugins.linkCard': ({ pluginId, link, url }) => this.pluginRefs.card(pluginId, link, url),
       'links.preview': ({ url }) => this.webPreviews.preview(url),
       'plugins.resources': async ({ kind }) => ({ items: await this.plugins.resources(kind) }),
+      'plugins.templates': async () => ({
+        templates: (await this.pluginTemplates.list()).map((template) => ({
+          id: template.id,
+          pluginId: template.pluginId,
+          name: template.id.slice(template.id.indexOf(':') + 1),
+          title: template.title,
+          summary: template.summary,
+          type: template.type,
+          files: template.files.map((file) => file.path),
+        })),
+      }),
       'commands.list': async () => ({ commands: await this.commands.list() }),
       'roles.list': async () => ({ roles: await this.roles.list() }),
       'workflows.list': () => this.workflowLibrary.list(),

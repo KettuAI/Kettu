@@ -1,167 +1,165 @@
-// Tier 3 客户端原生插件的共享数据模型：
-// 描述本机桌面端按需装卸的原生程序（如 macOS 灵动岛、后续的 Mobile Devices / Computer Use
-// 以及社区签名原生插件），涵盖清单条目、Ed25519 签名发版清单、安装态、运行态与聚合记录。
+// Shared data model for Tier 3 native desktop plugins: release manifest, install, and run state.
 
 import type { Platform } from './platform'
 
-/** 首个官方 Tier 3 客户端原生插件：macOS 灵动岛（Dynamic Island）。 */
+/** Official Tier 3 native plugin for the macOS Dynamic Island. */
 export const DYNAMIC_ISLAND_PLUGIN_ID = 'sh.kettu.dynamic-island' as const
 
-/** The protocol conversion sidecar, downloaded only when a provider needs conversion. */
+/** Protocol conversion sidecar downloaded only when a provider needs conversion. */
 export const PROTOCOL_BRIDGE_PLUGIN_ID = 'sh.kettu.protocol-bridge' as const
 
-/** 已内置识别的客户端原生插件 ID（仍向后续官方与社区签名插件保持开放）。 */
+/** Built-in native plugin IDs recognized by the desktop app. */
 export type KnownNativePluginId = typeof DYNAMIC_ISLAND_PLUGIN_ID | typeof PROTOCOL_BRIDGE_PLUGIN_ID
 
-/** 客户端原生插件唯一标识（反向域名风格，例如 `sh.kettu.dynamic-island`）。 */
+/** Reverse-domain identifier for a native plugin (for example `sh.kettu.dynamic-island`). */
 export type NativePluginId = KnownNativePluginId | (string & {})
 
-/** 原生插件 ID 合法格式：点分或连字符分隔的小写字母/数字段，禁止路径穿越字符。 */
+/** Valid native plugin ID: lowercase alphanumeric segments separated by dots or hyphens. */
 export const NATIVE_PLUGIN_ID_RE = /^[a-z0-9][a-z0-9.-]{1,126}[a-z0-9]$/
 
-/** 客户端原生插件支持的目标操作系统。 */
+/** Target operating system supported by a native plugin. */
 export type NativePluginPlatform = 'darwin' | 'win32' | 'linux'
 
-/** 客户端原生插件支持的目标 CPU 架构。 */
+/** Target CPU architecture supported by a native plugin. */
 export type NativePluginArch = 'arm64' | 'x64'
 
-/** 多语言本地化文案。 */
+/** Localized display text for a native plugin. */
 export interface NativePluginLocaleText {
   title: string
   description: string
-  /** 简短一句话摘要，用于列表与页头展示。 */
+  /** Short one-line summary for list rows and headers. */
   summary?: string
 }
 
-/** 原生插件二进制的多线路下载地址。 */
+/** Multi-source download URLs for a native plugin binary. */
 export interface NativePluginDownloadUrls {
-  /** Kettu 下载服务 / CNB 加速镜像地址（自动线路优先使用）。 */
+  /** Primary mirror download URL used first in auto mode. */
   mirror?: string
-  /** GitHub Release 官方地址（回退线路及仅 GitHub / 本地模式专用）。 */
+  /** GitHub Release URL used as fallback or in GitHub-only mode. */
   github?: string
-  /** 开发者直连 HTTPS 地址（仅在社区签名条目等场景作为补充来源）。 */
+  /** Optional direct HTTPS URL for community-signed releases. */
   direct?: string
 }
 
-/** 初始 stdio 握手消息类型：受管 Tier 3 原生子进程启动后由宿主下发的首条帧。 */
+/** Initial stdio handshake frame type sent by the host to a Tier 3 child process. */
 export const NATIVE_PLUGIN_HANDSHAKE_TYPE = 'kettu.handshake' as const
 
-/** 受管 Tier 3 原生子进程启动时通过 stdio 收到的初始握手帧（绝不经由环境变量或命令行参数下发）。 */
+/** Initial stdio handshake frame sent on startup (never passed via env or argv). */
 export interface NativePluginHandshakeFrame {
   type: typeof NATIVE_PLUGIN_HANDSHAKE_TYPE
   protocolVersion: number
   pluginId: NativePluginId
-  /** 仅当原生插件声明流总线能力或 `remote.stream` 权限时下发本地套接字路径与一次性 32 字节令牌。 */
+  /** Local socket path and one-time token, sent only when stream bus or `remote.stream` is declared. */
   streamBus?: {
     socketPath: string
-    /** 32 字节一次性会话令牌的 64 位小写十六进制编码。 */
+    /** Lowercase 64-char hex encoding of the 32-byte one-time session token. */
     tokenHex: string
     protocolVersion: number
   }
 }
 
-/** 签名发版清单中的单个 Tier 3 原生插件条目。 */
+/** Single Tier 3 native plugin entry inside a signed release manifest. */
 export interface NativePluginManifestEntry {
   id: NativePluginId
   name: string
   version: string
-  /** 发布者标识，例如 `@kettu-labs`。 */
+  /** Publisher handle, for example `@kettu-labs`. */
   publisher: string
-  /** 是否为官方发布。 */
+  /** Whether this plugin is officially published. */
   official: boolean
-  /** 运行档位，客户端原生插件固定为 3。 */
+  /** Runtime tier, always 3 for native desktop plugins. */
   runtimeTier: 3
-  /** 插件分类，例如 `desktop`、`hardware`、`automation`、`voice`。 */
+  /** Plugin category, such as `desktop`, `hardware`, `automation`, or `voice`. */
   category: string
-  /** 是否支持在无头守护进程运行（缺省或 false 仅限桌面 GUI，true 可在桌面端与守护进程运行）。 */
+  /** Whether headless daemon execution is supported; defaults to desktop GUI only. */
   headless?: boolean
-  /** 是否声明使用本地二进制数据面流总线套接字。 */
+  /** Whether the plugin uses the local binary stream bus socket. */
   streamBus?: boolean
-  /** 插件声明的权限列表（例如 `remote.stream`、`remote.hosts`）。 */
+  /** Declared plugin permissions such as `remote.stream` or `remote.hosts`. */
   permissions?: string[]
-  /** 允许安装与显示的操作系统列表；非列表平台自动过滤。 */
+  /** Supported operating systems; unsupported platforms are filtered out. */
   platforms: NativePluginPlatform[]
-  /** 可选 CPU 架构限制；省略表示全架构通用（如 macOS Universal 二进制）。 */
+  /** Optional CPU architecture restriction; omitted means universal binary. */
   arches?: NativePluginArch[]
-  /** 可执行文件名（严禁包含路径分隔符或相对路径）。 */
+  /** Executable filename with no path separators or relative segments. */
   binaryName: string
-  /** 二进制精确字节数，用于下载限额与落盘前核验。 */
+  /** Exact binary byte size verified before writing to disk. */
   sizeBytes: number
-  /** 二进制完整 SHA-256 十六进制摘要（64 位小写 hex）。 */
+  /** Full lowercase 64-char hex SHA-256 digest of the binary. */
   sha256: string
-  /** 双线路或多线路下载地址。 */
+  /** Mirror and fallback download URLs. */
   urls: NativePluginDownloadUrls
-  /** 插件支持的最低本地 IPC 协议版本。 */
+  /** Minimum local IPC protocol version supported by the binary. */
   minProtocolVersion: number
-  /** 插件支持的最高本地 IPC 协议版本。 */
+  /** Maximum local IPC protocol version supported by the binary. */
   maxProtocolVersion: number
-  /** 可选条目级 Ed25519 签名（base64 或 base64url），用于单文件/社区独立验签。 */
+  /** Optional entry-level Ed25519 signature (base64 or base64url). */
   signature?: string
-  /** 可选签名主体说明（例如 `KettuAI · Team 5PY8L3B2PV`）。 */
+  /** Optional code-signing identity label. */
   signingIdentity?: string
-  /** 可选开源协议标识（例如 `AGPL-3.0`）。 */
+  /** Optional open-source license identifier such as `AGPL-3.0`. */
   license?: string
-  /** 是否已完成系统公证（如 Apple Notarized）。 */
+  /** Whether the binary is OS-notarized (for example Apple Notarized). */
   notarized?: boolean
-  /** 按语言标签索引的本地化标题与简介（如 `en`、`zh-CN`）。 */
+  /** Localized title, description, and summary keyed by language tag. */
   locales?: Record<string, NativePluginLocaleText>
 }
 
-/** 随 Kettu 发版生成并经发布私钥 Ed25519 签名的原生插件发版清单。 */
+/** Ed25519-signed native plugin manifest shipped alongside a Kettu release. */
 export interface SignedReleaseManifest {
-  /** 对应的 Kettu 应用版本号；应用仅信任匹配版本的清单。 */
+  /** Matching Kettu app version; only a manifest matching the running version is trusted. */
   kettuVersion: string
-  /** 发版时间（ISO-8601 字符串）。 */
+  /** Release timestamp in ISO-8601 format. */
   releasedAt: string
-  /** 该版本可用的 Tier 3 原生插件条目集合。 */
+  /** Tier 3 native plugin entries available for this release. */
   plugins: NativePluginManifestEntry[]
-  /** 对清单规范化载荷字节的 Ed25519 签名（base64 或 base64url）。 */
+  /** Ed25519 signature over the canonicalized manifest payload (base64 or base64url). */
   signature: string
 }
 
-/** 客户端原生插件在当前电脑上的安装状态。 */
+/** Local installation state of a native plugin on this machine. */
 export type NativePluginInstallState =
   'not-installed' | 'downloading' | 'verifying' | 'installed' | 'error'
 
-/** 客户端原生插件运行失败的具体原因。 */
+/** Specific failure reason for a native plugin process. */
 export type NativePluginFailureReason = 'crashed' | 'protocol' | 'missing' | 'untrusted'
 
-/** 客户端原生插件的当前进程运行状态。 */
+/** Current process runtime state of a native plugin. */
 export type NativePluginRunState =
   | { state: 'off' }
   | { state: 'starting' }
   | { state: 'running' }
   | { state: 'failed'; reason: NativePluginFailureReason; detail?: string }
 
-/** 下载与校验过程中的实时进度载荷。 */
+/** Real-time progress payload during download and verification. */
 export interface NativePluginInstallProgress {
   id: NativePluginId
   stage: 'downloading' | 'verifying'
   receivedBytes: number
   totalBytes: number
-  /** 0 到 100 的整数百分比。 */
+  /** Integer completion percentage from 0 to 100. */
   percent: number
 }
 
-/** 原生插件的通信通道、系统权限与签名信任信息。 */
+/** Transport, OS permissions, and signature verification metadata for a native plugin. */
 export interface NativePluginPermissionInfo {
-  /** 固定为受限本地 stdio JSON 行帧 IPC，不开放本地端口。 */
+  /** Restricted local stdio JSON-line IPC without opening local network ports. */
   transport: 'stdio-json'
-  /** 所需的系统 TCC 权限列表；空数组表示无需任何系统敏感授权。 */
+  /** Required OS TCC permissions; empty when no sensitive OS grants are needed. */
   tccPermissions: string[]
-  /** 是否通过系统公证（例如 Apple Notarized）。 */
+  /** Whether the binary passed OS notarization (for example Apple Notarized). */
   notarized: boolean
-  /** 本机受管二进制是否已完成 SHA-256 完整性校验。 */
+  /** Whether the managed binary passed SHA-256 integrity verification. */
   sha256Verified: boolean
-  /** 签名主体标识（例如 `KettuAI · Team 5PY8L3B2PV`）。 */
+  /** Signing identity label, or null when unsigned. */
   signingIdentity: string | null
-  /** 默认英文权限说明。 */
+  /** Default English permission summary. */
   summary: string
-  /** 按语言区分的权限标题与详细说明。 */
+  /** Localized permission titles and descriptions keyed by language tag. */
   locales?: Record<string, { title: string; description: string }>
 }
 
-/** 原生插件在桌面端出现的位置描述（用于 PluginHome 的 Where it shows up 卡片）。 */
+/** Descriptor for where a native plugin appears in the desktop UI. */
 export interface NativePluginWhereDescriptor {
   id: string
   icon: 'laptop' | 'bell' | 'device' | 'shield'
@@ -172,12 +170,12 @@ export interface NativePluginWhereDescriptor {
   badge: 'active' | 'off' | 'automatic'
 }
 
-/** 原生插件的专属设置项描述（用于 PluginHome 渲染）。 */
+/** Descriptor for a plugin-specific setting rendered on the native plugin home page. */
 export interface NativePluginSettingDescriptor {
   key: string
   type: 'boolean' | 'select'
   value: boolean | string
-  /** 是否为当前版本只读展示项（例如协议内置行为）。 */
+  /** Whether the setting is display-only in the current version. */
   readOnly?: boolean
   options?: { value: string; label: string; labels?: Record<string, string> }[]
   title: string
@@ -186,40 +184,40 @@ export interface NativePluginSettingDescriptor {
   descriptions?: Record<string, string>
 }
 
-/** 面向渲染进程与 UI 的聚合客户端原生插件记录。 */
+/** Aggregated native plugin record sent to the renderer UI. */
 export interface NativePluginRecord {
   id: NativePluginId
   manifest: NativePluginManifestEntry
-  /** 当前操作系统与 CPU 架构是否兼容该原生插件。 */
+  /** Whether the current OS and CPU architecture are compatible. */
   compatible: boolean
-  /** 面向展示的平台标签，例如 `macOS`、`Windows`、`Linux`。 */
+  /** Display platform label, such as `macOS`, `Windows`, or `Linux`. */
   platformLabel: string
   installState: NativePluginInstallState
   installProgress: NativePluginInstallProgress | null
   installError: string | null
   installedVersion: string | null
-  /** 上一个保留的可用版本号，用于升级异常时回滚。 */
+  /** Previous working version retained for rollback on upgrade failure. */
   previousVersion: string | null
-  /** 受管目录内的二进制路径（未安装时为 null）。 */
+  /** Managed binary path on disk, or null when not installed. */
   installedPath: string | null
-  /** 本机实际占用的磁盘字节数（未安装时为 null）。 */
+  /** Disk usage in bytes on this machine, or null when not installed. */
   diskBytes: number | null
   enabled: boolean
   runState: NativePluginRunState
-  /** 运行态附带的可读说明（例如已挂载的显示器或退出详情）。 */
+  /** Human-readable runtime detail such as attached display or exit info. */
   runDetail: string | null
   permissions: NativePluginPermissionInfo
   where: NativePluginWhereDescriptor[]
   settings: NativePluginSettingDescriptor[]
 }
 
-/** `nativePlugins.onChanged` 推送给渲染进程的完整快照。 */
+/** Full snapshot pushed to the renderer via `nativePlugins.onChanged`. */
 export interface NativePluginsSnapshot {
   plugins: NativePluginRecord[]
   progress: NativePluginInstallProgress | null
 }
 
-/** 判断字符串是否为合法的客户端原生插件 ID（拒绝空白与路径穿越字符）。 */
+/** Returns true when `value` is a valid native plugin ID with no path traversal. */
 export function isNativePluginId(value: unknown): value is NativePluginId {
   return (
     typeof value === 'string' &&
@@ -230,7 +228,7 @@ export function isNativePluginId(value: unknown): value is NativePluginId {
   )
 }
 
-/** 判断二进制文件名是否安全（纯文件名，禁止路径分隔符、相对段与控制字符）。 */
+/** Returns true when `name` is a plain filename with no separators or control chars. */
 export function isSafeNativeBinaryName(name: unknown): name is string {
   return (
     typeof name === 'string' &&
@@ -242,21 +240,21 @@ export function isSafeNativeBinaryName(name: unknown): name is string {
   )
 }
 
-/** 判断原生插件条目是否显式支持无头守护进程运行（缺省为 false，仅限桌面端）。 */
+/** Returns true when the entry explicitly supports headless daemon execution. */
 export function isNativePluginHeadless(
   entry: Pick<NativePluginManifestEntry, 'headless'>,
 ): boolean {
   return entry.headless === true
 }
 
-/** 判断原生插件条目是否声明了流总线能力（显式 `streamBus: true` 或声明 `remote.stream` 权限）。 */
+/** Returns true when the entry declares stream bus or `remote.stream` permission. */
 export function nativePluginUsesStreamBus(
   entry: Pick<NativePluginManifestEntry, 'streamBus' | 'permissions'>,
 ): boolean {
   return entry.streamBus === true || Boolean(entry.permissions?.includes('remote.stream'))
 }
 
-/** 判断单个原生插件条目是否兼容给定的系统平台、CPU 架构与运行模式（是否仅限无头）。 */
+/** Returns true when the entry supports the given OS, CPU arch, and execution mode. */
 export function isNativePluginCompatible(
   entry: Pick<NativePluginManifestEntry, 'platforms' | 'arches' | 'headless'>,
   platform: Platform | string,
@@ -271,7 +269,7 @@ export function isNativePluginCompatible(
   return true
 }
 
-/** 返回原生插件平台列表的可读名称（例如 `macOS`）。 */
+/** Formats supported platforms as a human-readable label (for example `macOS`). */
 export function nativePluginPlatformLabel(platforms: readonly NativePluginPlatform[]): string {
   const names = platforms.map((item) =>
     item === 'darwin' ? 'macOS' : item === 'win32' ? 'Windows' : 'Linux',
@@ -279,7 +277,7 @@ export function nativePluginPlatformLabel(platforms: readonly NativePluginPlatfo
   return names.join(' / ')
 }
 
-/** 根据当前语言解析原生插件条目的标题、简介与摘要。 */
+/** Resolves localized title, description, and summary for the given locale. */
 export function nativePluginLocaleText(
   entry: Pick<NativePluginManifestEntry, 'name' | 'locales'>,
   locale: string,
@@ -294,7 +292,7 @@ export function nativePluginLocaleText(
   }
 }
 
-/** 将字节数格式化为紧凑可读的体积文案（如 `1.3 MB`、`840 KB`）。 */
+/** Formats a byte count as a compact label (for example `1.3 MB` or `840 KB`). */
 export function formatNativePluginBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'
   if (bytes < 1024) return `${Math.round(bytes)} B`

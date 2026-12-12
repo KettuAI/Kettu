@@ -350,6 +350,7 @@ function Gone({ title, text }: { title: string; text?: string }) {
 /** Install as others would see it, drawn but off, since the owner previews and installs elsewhere. */
 function PreviewInstall({ listing }: { listing: MarketListing }) {
   const { t } = useTranslation('marketplace')
+  if (listing.kind === 'plugin' || listing.installable === false) return null
   return (
     <Tooltip>
       <TooltipTrigger render={<span tabIndex={0} />}>
@@ -662,6 +663,18 @@ function ListedOther({
       return [
         { label: t('listing.facts.worksWith'), value: <WorksWithValue /> },
         { label: t('redesign.item.runs'), value: t('redesign.skill.textOnly') },
+        {
+          label: t('listing.facts.version'),
+          value: <span className="mx-mono">{listing.version}</span>,
+        },
+        ...(!Number.isNaN(updated)
+          ? [{ label: t('listing.facts.updated'), value: mediumAgo(updated) }]
+          : []),
+      ]
+    }
+
+    if (listing.kind === 'plugin') {
+      return [
         {
           label: t('listing.facts.version'),
           value: <span className="mx-mono">{listing.version}</span>,
@@ -1106,6 +1119,7 @@ function Actions({
     versions: listing.versions,
   }
 
+  if (listing.kind === 'plugin' || listing.installable === false) return null
   if (listing.kind === 'agent-plugin') return <PluginListingAction listing={listing} back={back} />
 
   if (listing.kind === 'skill') {
@@ -1154,6 +1168,7 @@ function Actions({
     )
   }
 
+  if (listing.kind !== 'mcp-server') return null
   if (!server && bundle) {
     if (!kept) return <BundleInstallButton listing={listing} />
     const update = updateFor(standing, kept.version)

@@ -181,6 +181,30 @@ describe('plugin-templates', () => {
     await window.open(id)
     await window.untilStatus(id, 'ready')
 
+    // Host RPC exposes the enabled plugin's valid templates with type and starter files.
+    expect(await window.request('plugins.templates', undefined)).toEqual({
+      templates: [
+        {
+          id: 'acme:outline',
+          pluginId: plugin,
+          name: 'outline',
+          title: 'Outline',
+          summary: 'A short deck outline',
+          type: 'slides',
+          files: [],
+        },
+        {
+          id: 'acme:weekly',
+          pluginId: plugin,
+          name: 'weekly',
+          title: 'Weekly report',
+          summary: 'A weekly status report',
+          type: 'document',
+          files: ['document.md'],
+        },
+      ],
+    })
+
     // Marked with the plugin, beside the built-in types; the ones that add code or a type are left out.
     const listed = await viaAgent(window, id, 'list_artifact_types')
     expect(listed).toContain('document:')
@@ -250,6 +274,7 @@ describe('plugin-templates', () => {
 
     // A plugin turned off takes its templates with it, and back on they return.
     await window.request('plugins.setEnabled', { pluginId: plugin, enabled: false })
+    expect(await window.request('plugins.templates', undefined)).toEqual({ templates: [] })
     expect(await viaAgent(window, id, 'list_artifact_types')).not.toContain('acme:weekly')
     expect(
       await viaAgent(window, id, 'create_artifact_from_type', {

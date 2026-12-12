@@ -20,6 +20,7 @@ import {
   LISTING_ID,
   PUBLISH_LIMITS,
   VERSION,
+  isPublishableKind,
   type MarketAccount,
   type MarketCall,
   type MarketDirectorySort,
@@ -28,7 +29,7 @@ import {
   type MarketResults,
   type MarketRuntimeTier,
   type MineListing,
-  type PublishKind,
+  type PublishableKind,
   type VersionFile,
 } from '@shared/market-publish'
 import type { CatalogServer } from '@shared/marketplace'
@@ -181,7 +182,7 @@ export interface CommunityDeps {
     text: string,
     origin: CommunityOrigin,
   ): Promise<{ entry: WorkflowEntry; updated: boolean }>
-  /** 安装工作流后一步批准（用于详情页 Install & Approve）。 */
+  /** Approves a newly installed workflow in one step (for detail-page Install & Approve). */
   approveWorkflow?(id: string, hash: string): Promise<WorkflowEntry>
   /** A plugin version's icon as a data URL, checked; without it plugins show no icon. */
   icon?(icon: MarketIcon | null | undefined): Promise<string | null>
@@ -345,7 +346,7 @@ export class MarketCommunityService {
   async directory(
     query: {
       q?: string
-      kind?: PublishKind
+      kind?: PublishableKind
       category?: string
       publisher?: string
       sort?: MarketDirectorySort
@@ -356,6 +357,10 @@ export class MarketCommunityService {
   ): Promise<CommunityDirectory> {
     const account = this.deps.account()
     const signedIn = account !== null
+    // Legacy harness plugins (`plugin`) are never listed or installable.
+    if (query.kind !== undefined && !isPublishableKind(query.kind)) {
+      return { signedIn, items: [], next: null, yours: [], error: null }
+    }
     const group = [
       account?.email ?? '',
       query.q ?? '',
@@ -374,7 +379,7 @@ export class MarketCommunityService {
     }
     const hit = this.directories.get(key)
     if (hit && !refresh && this.now() - hit.at < DIRECTORY_MS) return hit.result
-    // 未登录时仍允许查询公开目录，仅跳过个人私密列表（mine）的请求。
+    // Public directory queries work while signed out; skip only personal `mine` requests.
     const [page, mine] = await Promise.allSettled([
       this.deps.call({
         kind: 'directory',
@@ -390,7 +395,7 @@ export class MarketCommunityService {
     ])
     const pageFailure = page.status === 'rejected' ? (page.reason as unknown) : null
     const mineFailure = mine.status === 'rejected' ? (mine.reason as unknown) : null
-    // 若云端返回 signed_out（例如云服务关闭或旧云端要求登录），保持未登录降级状态。
+    // Fall back to signed-out state if the service reports `signed_out`.
     if (
       (pageFailure instanceof MarketCallError && pageFailure.failure.code === 'signed_out') ||
       (signedIn &&
@@ -668,8 +673,9 @@ export class MarketCommunityService {
    */
   async download(
     id: string,
-    kind: PublishKind,
+    kind: PublishableKind,
   ): Promise<{ listing: MarketListing; files: DownloadedFile[] }> {
+    if (!isPublishableKind(kind)) throw refuse(t('marketCommunity.otherKind'))
     const listing = await this.listed(id)
     if (listing.kind !== kind) throw refuse(t('marketCommunity.otherKind'))
     const version = await this.api(() =>
@@ -739,7 +745,7 @@ export class MarketCommunityService {
       }
     }
     if (pending.length === 0) return { plugins: [], standings }
-    // 优先走批量 standings 接口；旧云端返回 404/不支持时自动优雅降级为单条查询。
+    // Prefer the batch standings endpoint; fall back to per-listing queries on 404 or unsupported.
     let fallbackIds = pending
     try {
       const batch = await this.deps.call({ kind: 'standings', ids: pending })
@@ -766,7 +772,7 @@ export class MarketCommunityService {
         if (error instanceof MarketCallError && error.failure.code === 'signed_out') {
           return { plugins: [], standings }
         }
-        // 其他临时网络错误同样回退单条查询，保证与旧行为兼容且能返回具体错误。
+        // Fall back to individual queries on transient errors so per-item errors surface cleanly.
       }
     }
     if (fallbackIds.length > 0) {

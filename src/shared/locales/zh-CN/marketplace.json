@@ -539,6 +539,13 @@
       "workflow": "工作流",
       "theme": "主题",
       "template": "模板",
+      "templateType": {
+        "document": "文档",
+        "slides": "幻灯片",
+        "sheet": "表格"
+      },
+      "templateFiles_other": "{{count}} 个起始文件",
+      "templateSummaryFiles": "{{summary}} · {{files}}",
       "open": "管理"
     },
     "row": {

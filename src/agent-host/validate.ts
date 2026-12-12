@@ -134,6 +134,7 @@ import {
   LISTING_NAME_CHARS,
   LISTING_NOTES_CHARS,
   VERSION,
+  isPublishableKind,
   type ListingChange,
   type ListingVisibility,
   type MarketDirectorySort,
@@ -3241,18 +3242,8 @@ export function createValidators(platform: Platform): Validators {
       const q = optionalString(o, 'q', MARKET_QUERY_MAX)?.trim()
       if (q !== undefined && /\p{Cc}/u.test(q)) throw invalidParams('q must be on one line')
       const kind = o.kind
-      if (
-        kind !== undefined &&
-        kind !== 'skill' &&
-        kind !== 'workflow' &&
-        kind !== 'plugin' &&
-        kind !== 'mcp-server' &&
-        kind !== 'agent-plugin' &&
-        kind !== 'theme'
-      ) {
-        throw invalidParams(
-          'kind must be skill, workflow, plugin, mcp-server, agent-plugin or theme',
-        )
+      if (kind !== undefined && !isPublishableKind(kind)) {
+        throw invalidParams('kind must be skill, workflow, mcp-server, agent-plugin or theme')
       }
       const cursor = optionalString(o, 'cursor', 256)
       if (cursor !== undefined && !DIRECTORY_CURSOR.test(cursor)) {
@@ -5142,6 +5133,7 @@ export function createValidators(platform: Platform): Validators {
       }
       return { kind }
     },
+    'plugins.templates': none,
     'commands.list': none,
     'roles.list': none,
     'workflows.list': none,

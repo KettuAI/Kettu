@@ -24,7 +24,7 @@ type PublisherKindFilter = 'all' | 'plugins' | 'skills' | 'mcp' | 'workflow' | '
 
 function filterMatchesKind(filter: PublisherKindFilter, kind: PublishKind): boolean {
   if (filter === 'all') return true
-  if (filter === 'plugins') return kind === 'agent-plugin' || kind === 'plugin'
+  if (filter === 'plugins') return kind === 'agent-plugin'
   if (filter === 'skills') return kind === 'skill'
   if (filter === 'mcp') return kind === 'mcp-server'
   if (filter === 'themes') return kind === 'theme'
@@ -61,7 +61,11 @@ export function PublisherPage({
     useMarketplaceStore.getState().ensureCommunity(scope)
   }, [useMarketplaceStore, scope])
 
-  const items = useMemo(() => page?.items ?? [], [page?.items])
+  // Exclude legacy harness plugins (`plugin`), which are closed and not installable.
+  const items = useMemo(
+    () => (page?.items ?? []).filter((item) => item.kind !== 'plugin'),
+    [page?.items],
+  )
   const isOfficial =
     handle === 'kettu-labs' || items.some((item) => item.official && item.handle === handle)
   const displayName = formatPublisherLabel(handle, isOfficial)
@@ -73,7 +77,7 @@ export function PublisherPage({
   const counts = useMemo(() => {
     const out = { all: items.length, plugins: 0, skills: 0, mcp: 0, workflow: 0, themes: 0 }
     for (const item of items) {
-      if (item.kind === 'agent-plugin' || item.kind === 'plugin') out.plugins++
+      if (item.kind === 'agent-plugin') out.plugins++
       else if (item.kind === 'skill') out.skills++
       else if (item.kind === 'mcp-server') out.mcp++
       else if (item.kind === 'workflow') out.workflow++
