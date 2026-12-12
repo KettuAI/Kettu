@@ -4,6 +4,7 @@ import type { Platform } from '@shared/platform'
 import type { DiscoveredHost, DiscoveredHosts } from '@shared/remote/discovery'
 import {
   hostDisplayName,
+  hostOriginalName,
   isHostOnline,
   normalizeHostDisplayName,
   resolveHostDisplayLabel,
@@ -113,10 +114,11 @@ export const dismissSshUpdate = (id: string): void => setSshUpdate(id, null)
 
 function toOtherHost(host: HostStatus): OtherHost {
   const displayName = hostDisplayName(host)
+  const original = hostOriginalName(host)
   return {
     id: host.id,
     name: displayName,
-    ...(host.displayName && host.displayName !== host.name ? { hostName: host.name } : {}),
+    ...(original ? { hostName: original } : {}),
     platform: host.platform,
     version: host.version,
     connection: host.connection,
@@ -381,14 +383,17 @@ export function initHosts(): void {
     if (!status.hosts) return
     writeJson(
       KEPT_KEY,
-      status.hosts.map((host) => ({
-        id: host.id,
-        name: hostDisplayName(host),
-        ...(host.displayName && host.displayName !== host.name ? { hostName: host.name } : {}),
-        platform: host.platform,
-        version: host.version,
-        lastOnlineAt: host.lastOnlineAt,
-      })),
+      status.hosts.map((host) => {
+        const original = hostOriginalName(host)
+        return {
+          id: host.id,
+          name: hostDisplayName(host),
+          ...(original ? { hostName: original } : {}),
+          platform: host.platform,
+          version: host.version,
+          lastOnlineAt: host.lastOnlineAt,
+        }
+      }),
     )
   })
 }

@@ -30,10 +30,12 @@ import {
   type HostAttention,
 } from '@shared/remote/host-admin'
 import { restartWaitsFor, type UpdateStatus } from '@shared/updates'
+import { deviceId } from '@shared/remote/device'
 import {
   diffHostDisplayNames,
   hostDisplayName,
   HOSTS_FILE,
+  normalizeHostDisplayName,
   type HostsStatus,
 } from '@shared/remote/hosts'
 import { PUSH_URL, PUSH_URL_ENV, pushUrlFrom } from '@shared/remote/push'
@@ -1938,9 +1940,19 @@ async function start(): Promise<void> {
                 : {}),
             }))
         },
-        apply: (alias) => {
+        apply: async (alias) => {
           if (alias.displayName !== undefined) {
-            remoteHost.setHostDisplayName(alias.hostId, alias.displayName)
+            if (!remoteHost.setHostDisplayName(alias.hostId, alias.displayName)) {
+              const pub = remoteHost.publicKey
+              const bytes = pub ? Buffer.from(pub, 'base64') : null
+              if (bytes && bytes.length === 32 && (await deviceId(bytes)) === alias.hostId) {
+                const normalized = normalizeHostDisplayName(alias.displayName)
+                const next = normalized === null || normalized === hostname() ? null : normalized
+                if (next !== settings.get().remote.name) {
+                  settings.update({ remote: { name: next } })
+                }
+              }
+            }
           }
           if (alias.relayRoute !== undefined) {
             remoteHost.setHostRelayRoute(alias.hostId, alias.relayRoute)

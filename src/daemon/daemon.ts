@@ -28,6 +28,8 @@ import type { MarketAccount } from '@shared/market-publish'
 import { parsePluginSyncBackendId } from '@shared/plugin-sync'
 import { PLUGIN_THEMES_FILE } from '@shared/plugin-themes'
 import { addressKey, MAX_OWN_ADDRESSES, parsePort } from '@shared/remote/address'
+import { deviceId } from '@shared/remote/device'
+import { normalizeHostDisplayName } from '@shared/remote/hosts'
 import { PUSH_URL, PUSH_URL_ENV, pushUrlFrom } from '@shared/remote/push'
 import { RELAY_TOKENS_FEATURE, RELAY_URL, RELAY_URL_ENV, relayUrlFrom } from '@shared/remote/relay'
 import {
@@ -1059,9 +1061,20 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
                 : {}),
             }))
         },
-        apply: (alias) => {
+        apply: async (alias) => {
           if (alias.displayName !== undefined) {
-            running.setHostDisplayName(alias.hostId, alias.displayName)
+            if (!running.setHostDisplayName(alias.hostId, alias.displayName)) {
+              const pub = running.publicKey()
+              const bytes = pub ? Buffer.from(pub, 'base64') : null
+              if (bytes && bytes.length === 32 && (await deviceId(bytes)) === alias.hostId) {
+                const normalized = normalizeHostDisplayName(alias.displayName)
+                const next =
+                  normalized === null || normalized === os.hostname() ? null : normalized
+                if (next !== settings.get().remote.name) {
+                  settings.update({ remote: { name: next } })
+                }
+              }
+            }
           }
           if (alias.relayRoute !== undefined) {
             running.setHostRelayRoute(alias.hostId, alias.relayRoute)

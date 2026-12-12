@@ -4,6 +4,8 @@ import { platformName } from '@shared/platform'
 import { addressText, isLocalHost } from '@shared/remote/address'
 import {
   hostDisplayName,
+  hostOriginalName,
+  nextRemoteHostName,
   normalizeHostDisplayName,
   type ClientRelayNodes,
   type HostChangeFailure,
@@ -229,27 +231,58 @@ export function hostOriginalNameText(
   return trimmed ? t('hosts.hostname', { hostname: trimmed }) : null
 }
 
-/** The line under a host's name in Settings > Computers: route, version, and original hostname (if aliased). */
+/**
+ * Renames a paired computer across all platforms by updating its canonical `remote.name` via
+ * `settings.update` (so the host broadcasts `host.renamed` to every paired desktop and mobile
+ * device), then clears any legacy local `displayName` override.
+ */
+export async function renameRemoteHost(
+  t: TFunction<'settings'>,
+  host: Pick<HostStatus, 'id' | 'name' | 'displayName' | 'systemName' | 'connection'>,
+  draft: string,
+): Promise<string | null> {
+  const next = nextRemoteHostName(host, draft)
+  if (!next.changed) return null
+  if (host.connection.state !== 'online') {
+    return t('hosts.failed.not_connected', { name: hostDisplayName(host) })
+  }
+  try {
+    await window.kettu.hosts.request(host.id, 'settings.update', {
+      patch: { remote: { name: next.value } },
+    })
+    if (host.displayName !== undefined) {
+      await window.kettu.hosts.setDisplayName(host.id, null)
+    }
+    return null
+  } catch (error) {
+    return errorMessage(error)
+  }
+}
+
+/** The line under a host's name in Settings > Computers: route, version, and original hostname (if renamed). */
 export function hostRowLine(
   t: TFunction<'settings'>,
-  host: Pick<HostStatus, 'name' | 'displayName' | 'version' | 'connection' | 'ssh' | 'relay'>,
+  host: Pick<
+    HostStatus,
+    'name' | 'displayName' | 'systemName' | 'version' | 'connection' | 'ssh' | 'relay'
+  >,
   selfVersion?: string | null,
   mainRelayUrl?: string | null,
 ): string {
-  const original = host.displayName && host.displayName !== host.name ? host.name : null
+  const original = hostOriginalName(host)
   const version = hostVersionText(t, host.version, selfVersion, host.connection.state === 'stopped')
   return [routeText(t, host, mainRelayUrl), version, hostOriginalNameText(t, original)]
     .filter((part): part is string => !!part)
     .join(SEP)
 }
 
-/** The line under a host's name for search indexing: system, version, route, and original hostname (if aliased). */
+/** The line under a host's name for search indexing: system, version, route, and original hostname (if renamed). */
 export function hostLine(
   t: TFunction<'settings'>,
   host: HostStatus,
   mainRelayUrl?: string | null,
 ): string {
-  const original = host.displayName && host.displayName !== host.name ? host.name : null
+  const original = hostOriginalName(host)
   return [
     platformName(host.platform),
     hostVersionText(t, host.version),

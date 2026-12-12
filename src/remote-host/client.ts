@@ -1536,8 +1536,15 @@ class HostLink {
       hostRenamed: (name) => {
         if (!mine()) return
         const previous = this.host
-        const aliases = mergeHostAliases(name, previous?.aliases, [previous?.name])
-        this.client.options.hosts.update(this.id, { name, aliases })
+        const aliases = mergeHostAliases(name, previous?.aliases, [
+          previous?.name,
+          previous?.displayName,
+        ])
+        this.client.options.hosts.update(this.id, {
+          name,
+          displayName: undefined,
+          aliases,
+        })
         this.client.options.changed()
       },
       message: (message) => {
@@ -1564,8 +1571,14 @@ class HostLink {
     const previous = this.host
     const ssh = previous?.ssh !== undefined
     const identity = welcomeIdentity(welcome, previous)
+    const systemName = welcome.host.systemName ?? previous?.systemName
+    const clearDisplayName =
+      previous?.displayName !== undefined &&
+      (welcome.host.name !== previous.name || welcome.host.name === previous.displayName)
     hosts.update(this.id, {
       name: welcome.host.name,
+      ...(systemName !== undefined ? { systemName } : {}),
+      ...(clearDisplayName ? { displayName: undefined } : {}),
       platform: welcome.host.platform,
       version: welcome.host.version,
       deviceName: welcome.device.name,
@@ -2308,7 +2321,7 @@ class Pairing {
 /** Account client id and prior-name aliases derived from a host's welcome and previous record. */
 function welcomeIdentity(
   welcome: Welcome,
-  previous?: Pick<KnownHost, 'name' | 'account' | 'clientId' | 'aliases'> | null,
+  previous?: Pick<KnownHost, 'name' | 'displayName' | 'account' | 'clientId' | 'aliases'> | null,
 ): { account: string | null; clientId: string | undefined; aliases: string[] | undefined } {
   const account = welcome.account ?? null
   const sameAccount = account !== null && previous?.account === account
@@ -2319,6 +2332,7 @@ function welcomeIdentity(
   const aliases = mergeHostAliases(welcome.host.name, previous?.aliases, [
     welcome.host.systemName,
     previous?.name,
+    welcome.host.name !== previous?.name ? previous?.displayName : undefined,
   ])
   return { account, clientId, aliases }
 }
@@ -2348,8 +2362,14 @@ async function keepHost(
   let host: KnownHost | null
   if (updating) {
     const identity = welcomeIdentity(welcome, existing)
+    const systemName = welcome.host.systemName ?? existing.systemName
+    const clearDisplayName =
+      existing.displayName !== undefined &&
+      (welcome.host.name !== existing.name || welcome.host.name === existing.displayName)
     host = client.options.hosts.update(existing.id, {
       name: welcome.host.name,
+      ...(systemName !== undefined ? { systemName } : {}),
+      ...(clearDisplayName ? { displayName: undefined } : {}),
       platform: welcome.host.platform,
       version: welcome.host.version,
       addresses,
@@ -2368,6 +2388,7 @@ async function keepHost(
     host = await client.options.hosts.add({
       publicKey,
       name: welcome.host.name,
+      ...(welcome.host.systemName ? { systemName: welcome.host.systemName } : {}),
       platform: welcome.host.platform,
       version: welcome.host.version,
       addresses,
@@ -2808,6 +2829,7 @@ class SshAdding {
     const host = await this.client.options.hosts.add({
       publicKey: info.publicKey,
       name: effectiveWelcome.host.name,
+      ...(effectiveWelcome.host.systemName ? { systemName: effectiveWelcome.host.systemName } : {}),
       ...(inheritedDisplayName ? { displayName: inheritedDisplayName } : {}),
       platform: effectiveWelcome.host.platform,
       version: effectiveWelcome.host.version,
