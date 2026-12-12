@@ -4,7 +4,12 @@
 import { create } from 'zustand'
 import type { AgentStatus } from '@shared/agent-host'
 import { updateOffer } from '@shared/agent-update-offer'
-import { collectFleetProgramCommands, type FleetHarnessTarget } from '@shared/fleet-harness-updates'
+import {
+  collectFleetProgramCommands,
+  fleetHarnessHostKey,
+  fleetHarnessVersionsText,
+  type FleetHarnessTarget,
+} from '@shared/fleet-harness-updates'
 import { hostDisplayName } from '@shared/remote/hosts'
 import type { AgentId } from '@shared/thread'
 import { agentsOn, useAgentsStore } from '@renderer/stores/agents'
@@ -15,6 +20,8 @@ export interface ProgramCommand {
   agentId: AgentId
   name: string
   command: string
+  /** Optional version transition text shown beside the program name, e.g. "2.1.3 -> 2.1.4". */
+  versions?: string
   /** Target host id (`null` or omitted for this computer). */
   hostId?: string | null
   /** Target host display name, shown when confirming remote or multi-host commands. */
@@ -35,7 +42,13 @@ export const useCommandQuestion = create<{ question: CommandQuestion | null }>((
  * Run; true at once when there are none, as for updates of Kettu's own installs.
  */
 export function confirmCommands(commands: readonly ProgramCommand[]): Promise<boolean> {
-  const unique = collectFleetProgramCommands(
+  const versionsByKey = new Map<string, string>()
+  for (const entry of commands) {
+    if (!entry.versions) continue
+    const key = `${fleetHarnessHostKey(entry.hostId ?? null)}\0${entry.command}`
+    if (!versionsByKey.has(key)) versionsByKey.set(key, entry.versions)
+  }
+  const unique: ProgramCommand[] = collectFleetProgramCommands(
     commands.map((entry) => ({
       hostId: entry.hostId ?? null,
       hostName: entry.hostName ?? null,
@@ -43,7 +56,10 @@ export function confirmCommands(commands: readonly ProgramCommand[]): Promise<bo
       name: entry.name,
       command: entry.command,
     })),
-  )
+  ).map((entry) => {
+    const versions = versionsByKey.get(`${fleetHarnessHostKey(entry.hostId)}\0${entry.command}`)
+    return versions ? { ...entry, versions } : entry
+  })
   if (unique.length === 0) return Promise.resolve(true)
   return new Promise((resolve) => {
     useCommandQuestion.getState().question?.answer(false)
@@ -79,6 +95,7 @@ export function programCommandsForTargets(
         agentId,
         name: offer.name,
         command: offer.command,
+        versions: fleetHarnessVersionsText(offer.from, offer.to, offer.package),
       },
     ]
   })
@@ -88,7 +105,12 @@ export function programCommandsForTargets(
 export async function confirmCliUpdate(status: AgentStatus): Promise<void> {
   const update = status.cli?.update
   if (update) {
-    const command = { agentId: status.id, name: status.harnessName, command: update.command }
+    const command: ProgramCommand = {
+      agentId: status.id,
+      name: status.harnessName,
+      command: update.command,
+      versions: fleetHarnessVersionsText(status.cli?.installed?.version ?? null, update.version),
+    }
     if (!(await confirmCommands([command]))) return
   }
   await useAgentsStore.getState().updateCli(status.id)

@@ -34,6 +34,14 @@ export function CommandConfirmDialog() {
   const one = commands.length === 1 ? commands[0] : undefined
   const hasRemote = commands.some((entry) => entry.hostId != null)
   const oneRemoteHost = one?.hostId != null ? one.hostName : null
+  const sharedRemoteHost =
+    !one &&
+    commands.length > 1 &&
+    commands[0]?.hostId != null &&
+    commands.every((entry) => entry.hostId === commands[0]?.hostId)
+      ? (commands[0]?.hostName ?? null)
+      : null
+  const showPerEntryHost = hasRemote && !sharedRemoteHost
   return (
     <AlertDialog
       surface="command-approval"
@@ -50,23 +58,27 @@ export function CommandConfirmDialog() {
               ? oneRemoteHost
                 ? t('command.titleOneHost', { name: one.name, host: oneRemoteHost })
                 : t('command.titleOne', { name: one.name })
-              : t('command.title')}
+              : sharedRemoteHost
+                ? t('command.titleHost', { host: sharedRemoteHost })
+                : t('command.title')}
           </AlertDialogTitle>
           <AlertDialogDescription>
             {one
               ? oneRemoteHost
                 ? t('command.bodyOneHost', { name: one.name, host: oneRemoteHost })
                 : t('command.bodyOne', { name: one.name })
-              : hasRemote
-                ? t('command.bodyFleet')
-                : t('command.body')}
+              : sharedRemoteHost
+                ? t('command.bodyHost', { host: sharedRemoteHost })
+                : hasRemote
+                  ? t('command.bodyFleet')
+                  : t('command.body')}
           </AlertDialogDescription>
         </AlertDialogHeader>
         <ul className="mt-3.5 flex max-h-72 flex-col gap-2.5 overflow-y-auto">
           {commands.map((entry) => {
-            const hostLabel = hasRemote
+            const hostLabel = showPerEntryHost
               ? entry.hostId == null
-                ? t('fleet.selfBadge')
+                ? t('fleet.thisComputer')
                 : entry.hostName
               : null
             return (
@@ -74,10 +86,15 @@ export function CommandConfirmDialog() {
                 key={`${fleetHarnessHostKey(entry.hostId ?? null)}:${entry.command}`}
                 className="flex min-w-0 flex-col gap-1"
               >
-                {(!one || hostLabel) && (
+                {(!one || hostLabel || entry.versions) && (
                   <span className="flex items-center gap-1.5 text-small text-secondary">
                     <UpdateMark agentId={entry.agentId} size={14} />
-                    <span className="truncate">{entry.name}</span>
+                    <span className="truncate font-medium text-primary">{entry.name}</span>
+                    {entry.versions && (
+                      <span className="shrink-0 font-mono text-caption text-tertiary tabular">
+                        {entry.versions}
+                      </span>
+                    )}
                     {hostLabel && (
                       <span className="truncate text-caption text-tertiary">· {hostLabel}</span>
                     )}

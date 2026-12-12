@@ -14,6 +14,7 @@ import { useCloudOff } from '@renderer/lib/cloud'
 import { useHostContext } from '@renderer/lib/host-features'
 import { isWeb } from '@renderer/lib/platform'
 import { openSettingsItem, type SettingsSection } from '@renderer/stores/view'
+import { useHostsStore } from '@renderer/stores/hosts'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import type { SettingId } from '@shared/settings-catalog'
 import { useAdvancedSection } from './advanced-section'
@@ -110,17 +111,21 @@ function edge(section: SectionDef | null | undefined, which: 'hero' | 'footer'):
   ]
 }
 
-/** The card that updates every connected computer at once, over their list. */
-function fleetRow(hosts: SectionDef): RowDef[] {
+/** The Updates group over the Computers list when paired remote computers exist. */
+function fleetRow(hosts: SectionDef, hasRemoteHosts: boolean, label: string): RowDef[] {
   const setting = hosts.rows[0]?.setting
-  if (!hosts.hero || !setting) return []
+  if (isWeb || !hasRemoteHosts || !setting) return []
   return [
     {
       id: 'fleet-update',
       setting,
       unsearched: true,
-      group: { id: 'fleet-update', label: hosts.title, unlabeled: true, plain: true },
-      render: () => <FleetUpdateCard />,
+      group: {
+        id: 'fleet-update',
+        label,
+        card: () => <FleetUpdateCard />,
+      },
+      render: () => null,
     },
   ]
 }
@@ -233,8 +238,9 @@ export type ClientParts = ReturnType<typeof useClientParts>
  * the host the picker chose, as the host's parts are.
  */
 export function useSettingsSections(client: ClientParts): SectionDef[][] {
-  const { t } = useTranslation('settings')
+  const { t } = useTranslation(['settings', 'updates'])
   const onHost = useHostContext()
+  const hasRemoteHosts = useHostsStore((s) => (s.status?.hosts?.length ?? 0) > 0)
   const {
     cloudOff,
     showSync,
@@ -392,7 +398,7 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
       // What this client connects to: another host's page leaves it out.
       ...here([
         ...(showSync ? under(group('sync-push', t('sections.sync')), relayPush) : []),
-        ...fleetRow(hosts),
+        ...fleetRow(hosts, hasRemoteHosts, t('updates:fleet.groupTitle')),
         ...part(hosts),
       ]),
     ],

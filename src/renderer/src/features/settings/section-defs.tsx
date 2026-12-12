@@ -64,10 +64,6 @@ import {
   openSettingsItem,
   useViewStore,
 } from '@renderer/stores/view'
-import {
-  CheckAllUpdatesButton,
-  FleetUpdateCard,
-} from '@renderer/features/updates/fleet-update-card'
 import { canCustomizeToolbarPin, toolbarRow } from '@renderer/features/shell/toolbar-model'
 import { pageRow } from '@renderer/features/sidebar/sidebar-pages'
 import {
@@ -1688,13 +1684,11 @@ function useDesktopHostsSection(): SectionDef {
     void loadHosts()
   }, [active])
   const hosts = status?.hosts
-  const hasRemoteHosts = (hosts?.length ?? 0) > 0
   const hasSshHosts = (hosts ?? []).some((host) => Boolean(host.ssh))
   const list = group('hosts', t('hosts.connectedGroup'), {
     count: status ? 1 + (hosts?.length ?? 0) : undefined,
     actions: (
       <>
-        {hasRemoteHosts && <CheckAllUpdatesButton />}
         <ConnectPhoneButton />
         <AddHostButton />
       </>
@@ -1847,12 +1841,9 @@ function useDesktopHostsSection(): SectionDef {
     description: t('pages.hosts'),
     icon: ServerStack02Icon,
     hero: (
-      <>
-        <PageHeader id="settings-hosts" title={t('sections.hosts')}>
-          {t('pages.hosts')}
-        </PageHeader>
-        <FleetUpdateCard />
-      </>
+      <PageHeader id="settings-hosts" title={t('sections.hosts')}>
+        {t('pages.hosts')}
+      </PageHeader>
     ),
     rows,
     itemPage: (id: string) => <HostPage id={id} />,
