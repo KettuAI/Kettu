@@ -5,6 +5,7 @@ import {
   classifyProviderSwitch,
   decodeProviderModelChoice,
   sameSessionProvider,
+  type AgentProvidersConfig,
   type SessionProviderSwitchResult,
   type SessionProviderTarget,
 } from '@shared/agent-providers'
@@ -3122,6 +3123,13 @@ export class SessionManager {
     }
     watchFile(deps.file)
     watchFile(deps.returned)
+    if (deps.agentProviders?.onChange) {
+      this.fileWatchers.push(
+        deps.agentProviders.onChange((agentId, config) => {
+          this.reconcileAgentProvidersChanged(agentId, config)
+        }),
+      )
+    }
     deps.file.setSerializeRaw?.((data) => this.serializeSessionsFile(data))
   }
 
@@ -8403,6 +8411,11 @@ export class SessionManager {
         : null
     const initialNativeMode = explicitMode ?? inheritedAgentMode ?? agyNativeMode
     const autoTitle = params.autoTitle === true && !params.outside
+    const resolvedProvider = this.resolveInitialProvider(
+      params.bot.agentId,
+      undefined,
+      params.bot.model ? { model: params.bot.model } : undefined,
+    )
     const record: SessionRecord = {
       id: randomUUID(),
       agentId: params.bot.agentId,
@@ -8427,6 +8440,8 @@ export class SessionManager {
       },
       description: null,
       branch: null,
+      ...(resolvedProvider.provider ? { provider: resolvedProvider.provider } : {}),
+      ...(resolvedProvider.explicitOfficial ? { explicitOfficial: true as const } : {}),
     }
     const live = this.makeLive(record, false, 'starting')
     live.unread = false
@@ -8441,16 +8456,27 @@ export class SessionManager {
     }
     this.touch(live.id)
     try {
-      const built = this.buildBotStartOptions(
-        params.bot.agentId,
-        this.deps.options?.rememberedOf(params.bot.agentId) ?? {},
-        {
-          model: params.bot.model,
-          effort: params.bot.effort,
-        },
-      )
+      const rawRemembered = this.deps.options?.rememberedOf(params.bot.agentId) ?? {}
+      const remembered = record.provider
+        ? this.withoutRememberedModels(params.bot.agentId, rawRemembered)
+        : rawRemembered
+      const resolvedBotModel = params.bot.model
+        ? typeof resolvedProvider.options.model === 'string'
+          ? resolvedProvider.options.model
+          : params.bot.model
+        : null
+      const built = this.buildBotStartOptions(params.bot.agentId, remembered, {
+        model: resolvedBotModel,
+        effort: params.bot.effort,
+      })
       if (built.explicitCategories.size > 0) live.explicitStartCategories = built.explicitCategories
-      if (built.explicitKeys.size > 0) live.skipRememberKeys = built.explicitKeys
+      const skipRemember = new Set(built.explicitKeys)
+      if (record.provider) {
+        for (const modelId of this.modelOptionIdsOf(params.bot.agentId)) {
+          skipRemember.add(modelId)
+        }
+      }
+      if (skipRemember.size > 0) live.skipRememberKeys = skipRemember
       live.startValues = this.scopedStartValues(params.bot.agentId, built.values)
       if (initialNativeMode) {
         const modeId =
@@ -8520,6 +8546,19 @@ export class SessionManager {
     const projectOwner =
       params.registerProject === false ? undefined : this.projectOwnerOf(projectPath)
     const folders = worktree ? undefined : await this.sessionFoldersOf(projectPath, projectOwner)
+    const rawExtraOptions = params.options ?? {}
+    const resolvedProvider = this.resolveInitialProvider(
+      params.agentId,
+      undefined,
+      params.model ? { ...rawExtraOptions, model: params.model } : rawExtraOptions,
+    )
+    const extraOptions = { ...resolvedProvider.options }
+    const resolvedWorkModel = params.model
+      ? typeof resolvedProvider.options.model === 'string'
+        ? resolvedProvider.options.model
+        : params.model
+      : null
+    if (params.model) delete extraOptions.model
     const record: SessionRecord = {
       id: randomUUID(),
       agentId: params.agentId,
@@ -8538,12 +8577,13 @@ export class SessionManager {
       bot: params.bot,
       description: null,
       branch: worktree?.branch ?? null,
+      ...(resolvedProvider.provider ? { provider: resolvedProvider.provider } : {}),
+      ...(resolvedProvider.explicitOfficial ? { explicitOfficial: true as const } : {}),
     }
     const live = this.makeLive(record, false, 'starting')
     live.unread = false
     live.used = true
     const requestedMode = params.mode ?? null
-    const extraOptions = params.options ?? {}
     this.configureBotLevel(live, params.agentId, level, requestedMode)
     const content: UserContent[] = [{ type: 'text', text: params.prompt }]
     const fromBot = this.botWorkFromSession(params.bot)
@@ -8555,15 +8595,20 @@ export class SessionManager {
     this.touch(live.id)
     if (newWorktree && worktree) this.prepareWorktree(projectPath, worktree)
     try {
+      const rawRemembered = this.deps.options?.rememberedOf(params.agentId) ?? {}
+      const remembered = record.provider
+        ? this.withoutRememberedModels(params.agentId, rawRemembered)
+        : rawRemembered
       const built = this.buildBotStartOptions(
         params.agentId,
         {
-          ...this.deps.options?.rememberedOf(params.agentId),
+          ...remembered,
           ...extraOptions,
         },
-        { model: params.model, effort: params.effort ?? null },
+        { model: resolvedWorkModel, effort: params.effort ?? null },
       )
       if (built.explicitCategories.size > 0) live.explicitStartCategories = built.explicitCategories
+      if (record.provider) live.skipRememberKeys = this.modelOptionIdsOf(params.agentId)
       const mergedOptions = built.values
       if (live.routineScope !== null || live.routineMode !== null) {
         live.startValues = this.scopedStartValues(params.agentId, mergedOptions)
@@ -12666,9 +12711,18 @@ export class SessionManager {
       }
       providerLaunch = prepared.launch
     } else if (record.explicitOfficial === true && harnessOf(record.agentId) === 'claude-code') {
-      // 仅当用户显式切回官方订阅（或已开启 Kettu 终端写入且默认选官方）时才屏蔽终端第三方覆盖；
-      // 未配置服务商的普通会话默认零侵入透传用户既有环境变量与 settings.json。
-      officialProviderIsolation = true
+      if (this.shouldIsolateOfficialClaude(record.agentId)) {
+        // 仅当用户显式切回官方订阅（或已开启 Kettu 终端写入且默认选官方）且原生配置允许隔离时
+        // 才屏蔽终端第三方覆盖；未配置服务商或原生使用自定义端点 + apiKeyHelper 时保持零侵入透传。
+        officialProviderIsolation = true
+      } else {
+        // 原生配置已不适用官方隔离（例如已解绑全部服务商，或使用 apiKeyHelper + 自定义端点），
+        // 自动清除过期的 explicitOfficial 标记以恢复受影响会话。
+        delete record.explicitOfficial
+        if (this.records.has(record.id)) {
+          this.saveIndex(record.id)
+        }
+      }
     }
     return {
       mcpServers: [
@@ -12707,10 +12761,99 @@ export class SessionManager {
   }
 
   /**
+   * 判断 Claude Code 会话选回默认/官方槽位（`provider: null`）时是否允许启用 `explicitOfficial`
+   * 官方端点隔离（屏蔽终端 `ANTHROPIC_*` 环境变量）：
+   * - 非 `claude-code` 智能体沿用原有语义；
+   * - 若原生 `settings.json`（含 `settings.local.json`）或环境配置了非官方 `ANTHROPIC_BASE_URL`
+   *   并配合 `apiKeyHelper`，除非同时开启了 Kettu 终端直写且确认存在官方 Anthropic OAuth 订阅账号，
+   *   否则禁止启用官方隔离（避免清空 `ANTHROPIC_BASE_URL` 却保留第三方 `apiKeyHelper` 造成永久 401）；
+   * - 若智能体已无任何 Kettu 服务商绑定且未开启 Kettu 终端直写，而原生配置仍指向非官方
+   *   `ANTHROPIC_BASE_URL`，也不再启用官方隔离，恢复零侵入透传用户原生配置。
+   */
+  private shouldIsolateOfficialClaude(agentId: AgentId): boolean {
+    if (harnessOf(agentId) !== 'claude-code') return true
+    const agentProviders = this.deps.agentProviders
+    if (!agentProviders) return true
+    const cfg = agentProviders.getConfig(agentId)
+    const hasKettuTerminalWrite = cfg.bindings.some((b) => b.terminal?.enabled) === true
+    const hasAnyBinding = cfg.bindings.length > 0
+    const native = agentProviders.inspectClaudeNativeEndpoint(agentId)
+    if (!native.customBaseUrl) return true
+    if (native.hasApiKeyHelper) {
+      const account = this.deps.agents.status(agentId).account ?? null
+      return hasKettuTerminalWrite && account?.kind === 'account'
+    }
+    if (!hasKettuTerminalWrite && !hasAnyBinding) {
+      return false
+    }
+    return true
+  }
+
+  /**
+   * 当智能体的模型服务商绑定变动（如断开最后一个服务商或关闭终端直写）时，
+   * 清理已失效的 `explicitOfficial` 标记并回收空闲中的隔离进程，避免既有会话永久卡在 401。
+   */
+  reconcileAgentProvidersChanged(agentId: AgentId, config: AgentProvidersConfig): void {
+    if (harnessOf(agentId) !== 'claude-code') return
+    const shouldClear = config.bindings.length === 0 || !this.shouldIsolateOfficialClaude(agentId)
+    if (!shouldClear) return
+    const changedIds: string[] = []
+    const resetLive: Live[] = []
+    for (const record of this.records.values()) {
+      if (record.agentId !== agentId || record.explicitOfficial !== true || record.provider) {
+        continue
+      }
+      delete record.explicitOfficial
+      changedIds.push(record.id)
+      const live = this.live.get(record.id)
+      if (live && live.record !== record && live.record.explicitOfficial === true) {
+        delete live.record.explicitOfficial
+      }
+      if (live && !live.prepared) resetLive.push(live)
+    }
+    for (const live of this.live.values()) {
+      if (
+        live.prepared ||
+        live.record.agentId !== agentId ||
+        live.record.explicitOfficial !== true ||
+        live.record.provider
+      ) {
+        continue
+      }
+      delete live.record.explicitOfficial
+      if (!resetLive.includes(live)) resetLive.push(live)
+    }
+    if (changedIds.length > 0) {
+      this.saveIndex(changedIds)
+    }
+    for (const live of resetLive) {
+      if (live.closing || live.opening || live.turn) continue
+      if (live.connection) {
+        void this.letGo(live)
+          .then(() => {
+            if (live.closing || this.live.get(live.id) !== live) return
+            live.failure = null
+            if (live.thread.session.status !== 'closed' || live.thread.session.error !== null) {
+              this.update(live, { status: 'closed', error: null })
+            }
+          })
+          .catch(() => {})
+      } else if (
+        live.thread.session.status === 'failed' ||
+        live.thread.session.status === 'auth_required'
+      ) {
+        live.failure = null
+        this.update(live, { status: 'closed', error: null })
+      }
+    }
+    void this.dropPreparedFor(agentId)
+  }
+
+  /**
    * 解析新建/预建会话的初始模型服务商目标：
-   * - `explicit === null`：用户主动显式选回官方账号，允许隔离终端第三方覆盖；
+   * - `explicit === null`：用户主动显式选回官方账号，仅当允许官方隔离时置 `explicitOfficial: true`；
    * - `explicit` 为对象：直接使用指定模型服务商；
-   * - `explicit === undefined`：先检查 `options.model` 是否编码了服务商选项，否则遵循智能体默认选择；
+   * - `explicit === undefined`：先检查模型选项是否编码了服务商选项，否则遵循智能体默认选择；
    *   若默认选择为空（或官方但未开启 Kettu 终端直写），返回 `explicitOfficial: false`，保持默认零侵入透传。
    */
   private resolveInitialProvider(
@@ -12724,17 +12867,18 @@ export class SessionManager {
   } {
     const cleanOptions: Record<string, string | boolean> = options ? { ...options } : {}
     let decodedFromOption: SessionProviderView | null = null
-    if (typeof cleanOptions.model === 'string') {
-      const decoded = decodeProviderModelChoice(cleanOptions.model)
-      if (decoded) {
-        decodedFromOption = { providerId: decoded.providerId, model: decoded.modelId }
-        cleanOptions.model = decoded.modelId
-      }
+    for (const modelId of this.modelOptionIdsOf(agentId)) {
+      const raw = cleanOptions[modelId]
+      if (typeof raw !== 'string') continue
+      const decoded = decodeProviderModelChoice(raw)
+      if (!decoded) continue
+      decodedFromOption ??= { providerId: decoded.providerId, model: decoded.modelId }
+      cleanOptions[modelId] = decoded.modelId
     }
     if (explicit !== undefined) {
       return {
         provider: explicit ? { ...explicit } : null,
-        explicitOfficial: explicit === null,
+        explicitOfficial: explicit === null && this.shouldIsolateOfficialClaude(agentId),
         options: cleanOptions,
       }
     }
@@ -12757,7 +12901,10 @@ export class SessionManager {
     const hasKettuTerminalWrite = cfg?.bindings.some((b) => b.terminal?.enabled) === true
     return {
       provider: null,
-      explicitOfficial: def?.kind === 'official' && hasKettuTerminalWrite,
+      explicitOfficial:
+        def?.kind === 'official' &&
+        hasKettuTerminalWrite &&
+        this.shouldIsolateOfficialClaude(agentId),
       options: cleanOptions,
     }
   }
@@ -15264,8 +15411,12 @@ export class SessionManager {
       // sessions carry only their explicit options so stale remembered model_config values (such
       // as a removed Codex speed tier) never leak in and block auto-start.
       if (params.scope || params.bot) {
+        const rawRemembered = this.deps.options?.rememberedOf(params.agentId) ?? {}
+        const remembered = record.provider
+          ? this.withoutRememberedModels(params.agentId, rawRemembered)
+          : rawRemembered
         const base = {
-          ...this.deps.options?.rememberedOf(params.agentId),
+          ...remembered,
           ...options,
         }
         if (params.bot) {
@@ -15424,6 +15575,11 @@ export class SessionManager {
     const now = this.now()
     const worktree = params.worktree ? cloneWorktreeRecord(params.worktree) : undefined
     if (worktree) delete worktree.pending
+    const resolvedProvider = this.resolveInitialProvider(
+      params.agentId,
+      params.provider,
+      params.options,
+    )
     const record: SessionRecord = {
       id: randomUUID(),
       agentId: params.agentId,
@@ -15440,6 +15596,8 @@ export class SessionManager {
       task: { ...params.task },
       description: null,
       branch: null,
+      ...(resolvedProvider.provider ? { provider: resolvedProvider.provider } : {}),
+      ...(resolvedProvider.explicitOfficial ? { explicitOfficial: true as const } : {}),
     }
     const kept = joinNeeds(null, roleTools)
     if (kept) record.commandTools = kept
@@ -15508,7 +15666,12 @@ export class SessionManager {
     this.deps.task?.current?.sessionCreated(live.id, params.task)
     if (worktree && params.prepare) this.prepareWorktree(projectPath, worktree)
     try {
-      live.startValues = { ...this.scopedStartValues(params.agentId, params.options) }
+      live.startValues = {
+        ...this.scopedStartValues(params.agentId, resolvedProvider.options),
+      }
+      if (record.provider) {
+        live.skipRememberKeys = this.modelOptionIdsOf(params.agentId)
+      }
       await this.startNew(live)
     } catch (error) {
       if (this.live.get(live.id) === live) {
@@ -15613,6 +15776,11 @@ export class SessionManager {
     }
     const now = this.now()
     const projectOwner = this.projectOwnerOf(projectPath)
+    const resolvedProvider = this.resolveInitialProvider(
+      params.agentId,
+      params.provider,
+      params.options,
+    )
     const record: SessionRecord = {
       id: randomUUID(),
       agentId: params.agentId,
@@ -15631,6 +15799,8 @@ export class SessionManager {
       ...(params.allowSubsessions ? { routineAllowSubsessions: true } : {}),
       description: null,
       branch: worktree?.branch ?? null,
+      ...(resolvedProvider.provider ? { provider: resolvedProvider.provider } : {}),
+      ...(resolvedProvider.explicitOfficial ? { explicitOfficial: true as const } : {}),
     }
     const live = this.makeLive(record, false, 'starting')
     live.unread = false
@@ -15655,7 +15825,10 @@ export class SessionManager {
     // to go from its first moment.
     this.deps.routine?.current?.sessionCreated(live.id, params.routine)
     try {
-      live.startValues = params.options
+      live.startValues = resolvedProvider.options
+      if (record.provider) {
+        live.skipRememberKeys = this.modelOptionIdsOf(params.agentId)
+      }
       await this.startNew(live)
     } catch (error) {
       if (this.live.get(live.id) === live) {
@@ -21257,7 +21430,11 @@ export class SessionManager {
       live.record.model = provider.model
     } else {
       delete live.record.provider
-      live.record.explicitOfficial = true
+      if (this.shouldIsolateOfficialClaude(live.record.agentId)) {
+        live.record.explicitOfficial = true
+      } else {
+        delete live.record.explicitOfficial
+      }
     }
     if (prevPid !== nextPid) {
       delete live.record.cache
@@ -21643,7 +21820,11 @@ export class SessionManager {
     if (provider !== undefined) {
       if (provider === null) {
         delete record.provider
-        record.explicitOfficial = true
+        if (this.shouldIsolateOfficialClaude(agentId)) {
+          record.explicitOfficial = true
+        } else {
+          delete record.explicitOfficial
+        }
       } else {
         record.provider = { ...provider }
         delete record.explicitOfficial
@@ -26830,6 +27011,7 @@ export class SessionManager {
     projectPath: string
     title: string
     prompt: string
+    provider?: SessionProviderView | null
     signal?: AbortSignal
     timeoutMs?: number
   }): Promise<{ ok: boolean; sessionId: string | null; error: string | null }> {
@@ -26846,6 +27028,7 @@ export class SessionManager {
       return { ok: false, sessionId: null, error: 'AutoFix run cancelled' }
     }
     const now = this.now()
+    const resolvedProvider = this.resolveInitialProvider(params.agentId, params.provider)
     const record: SessionRecord = {
       id: randomUUID(),
       agentId: params.agentId,
@@ -26860,6 +27043,8 @@ export class SessionManager {
       origin: 'task',
       description: null,
       branch: null,
+      ...(resolvedProvider.provider ? { provider: resolvedProvider.provider } : {}),
+      ...(resolvedProvider.explicitOfficial ? { explicitOfficial: true as const } : {}),
     }
     const live = this.makeLive(record, false, 'starting')
     live.unread = false

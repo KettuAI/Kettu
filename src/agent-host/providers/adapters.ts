@@ -3,6 +3,7 @@
 // 2) “同时写入终端配置”直写与精准清理（写入前强制通过 SealedConfigBackups 加密备份）；
 // 3) 只读扫描既有配置文件中的第三方服务商或本机反代（绝不因环回地址丢弃令牌）。
 
+import { readFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -28,6 +29,7 @@ import {
   type ProviderProtocol,
 } from '@shared/providers'
 import type { AgentId, HarnessId } from '@shared/thread'
+import { hasCustomClaudeBaseUrl, mergeClaudeSettings } from '../claude/reports'
 import {
   CODEX_CLI_ORIGINATOR,
   CODEX_ORIGINATOR_ENV,
@@ -680,28 +682,65 @@ export function buildSessionProviderLaunch(
   }
 }
 
+/** Claude Code 用户原生配置端点特征：是否指向非官方 `ANTHROPIC_BASE_URL` 以及是否配置了 `apiKeyHelper`。 */
+export interface ClaudeNativeEndpointInfo {
+  customBaseUrl: boolean
+  hasApiKeyHelper: boolean
+}
+
+function readJsoncFileSyncOrEmpty(file: string): Record<string, unknown> {
+  let text: string
+  try {
+    text = readFileSync(file, 'utf8')
+  } catch {
+    return {}
+  }
+  if (text.trim() === '') return {}
+  const errors: ParseError[] = []
+  const parsed: unknown = parseJsonc(text, errors, { allowTrailingComma: true })
+  return errors.length === 0 && isObject(parsed) ? parsed : {}
+}
+
+/**
+ * 同步检查 Claude Code 用户原生 `settings.json` + `settings.local.json` 与进程环境：
+ * 识别是否正在通过非官方 `ANTHROPIC_BASE_URL`（尤其是配合 `apiKeyHelper`）直接访问第三方端点。
+ */
+export function inspectClaudeNativeEndpoint(ctx: TerminalConfigContext): ClaudeNativeEndpointInfo {
+  if (ctx.harnessId !== 'claude-code') {
+    return { customBaseUrl: false, hasApiKeyHelper: false }
+  }
+  const settingsFile = terminalConfigPath(ctx)
+  let merged: Record<string, unknown> = {}
+  if (settingsFile) {
+    const p = pathMod(ctx.platform)
+    const localFile = p.join(p.dirname(settingsFile), 'settings.local.json')
+    merged = mergeClaudeSettings(
+      readJsoncFileSyncOrEmpty(settingsFile),
+      readJsoncFileSyncOrEmpty(localFile),
+    )
+  }
+  return {
+    customBaseUrl: hasCustomClaudeBaseUrl(ctx.env, merged, ctx.platform),
+    hasApiKeyHelper: typeof merged.apiKeyHelper === 'string' && merged.apiKeyHelper.trim() !== '',
+  }
+}
+
 /**
  * 仅当用户显式从第三方服务商切回官方订阅时调用，用于屏蔽用户终端 `settings.json` 或 shell 中
  * 残留的第三方 `ANTHROPIC_*` 环境变量。未显式切换的默认会话严禁调用本函数。
+ * 若用户配置依赖 `apiKeyHelper` 配合非官方端点，清空 `ANTHROPIC_BASE_URL` 会导致把第三方
+ * helper 产出的密钥发往 `api.anthropic.com`（永久 401），此时返回空对象保持零侵入透传。
  */
 export function buildOfficialClaudeIsolationEnv(
   userSettings: Record<string, unknown>,
   shellEnv: Readonly<Env>,
   platform: Platform,
 ): Record<string, string> {
-  const settingsEnv = isObject(userSettings.env) ? userSettings.env : {}
-  const rawBaseUrl =
-    (typeof settingsEnv.ANTHROPIC_BASE_URL === 'string'
-      ? settingsEnv.ANTHROPIC_BASE_URL
-      : getEnv(shellEnv, 'ANTHROPIC_BASE_URL', platform)) ?? ''
-  const trimmed = rawBaseUrl.trim()
-  if (!trimmed) return {}
-  try {
-    const parsed = new URL(trimmed)
-    if (parsed.hostname.toLowerCase() === 'api.anthropic.com') return {}
-  } catch {
+  if (!hasCustomClaudeBaseUrl(shellEnv, userSettings, platform)) return {}
+  if (typeof userSettings.apiKeyHelper === 'string' && userSettings.apiKeyHelper.trim() !== '') {
     return {}
   }
+  const settingsEnv = isObject(userSettings.env) ? userSettings.env : {}
   const clear: Record<string, string> = {}
   for (const key of CLAUDE_PROVIDER_ENV_KEYS) {
     if (typeof settingsEnv[key] === 'string' || getEnv(shellEnv, key, platform) !== undefined) {

@@ -15,6 +15,7 @@ import {
   buildOfficialClaudeIsolationEnv,
   buildSessionProviderLaunch,
   clearTerminalProviderConfig,
+  inspectClaudeNativeEndpoint,
   mergeOpenCodeConfigContent,
   scanDiscoveredProvidersWithSecrets,
   terminalConfigPath,
@@ -390,6 +391,69 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
       ANTHROPIC_CUSTOM_HEADERS: '',
       CLAUDE_CODE_AUTO_COMPACT_WINDOW: '',
     })
+
+    // 原生使用 apiKeyHelper + 非官方 ANTHROPIC_BASE_URL 时，严禁清空 BASE_URL 而保留 apiKeyHelper（会致 401）
+    expect(
+      buildOfficialClaudeIsolationEnv(
+        {
+          apiKeyHelper: '/usr/local/bin/company-key-helper',
+          env: {
+            ANTHROPIC_BASE_URL: 'https://gateway.company.example/anthropic',
+            ANTHROPIC_MODEL: 'custom-sonnet',
+            ANTHROPIC_DEFAULT_HAIKU_MODEL: 'custom-haiku',
+            ANTHROPIC_DEFAULT_SONNET_MODEL: 'custom-sonnet',
+            ANTHROPIC_DEFAULT_OPUS_MODEL: 'custom-opus',
+            CLAUDE_CODE_SUBAGENT_MODEL: 'custom-subagent',
+          },
+        },
+        {},
+        'darwin',
+      ),
+    ).toEqual({})
+  })
+
+  it('inspectClaudeNativeEndpoint 合并 settings.json 与 settings.local.json 识别非官方端点与 apiKeyHelper', async () => {
+    const root = await makeTempDir()
+    const claudeDir = path.join(root, '.claude')
+    await mkdir(claudeDir, { recursive: true })
+    await writeFile(
+      path.join(claudeDir, 'settings.json'),
+      JSON.stringify({
+        apiKeyHelper: '/usr/local/bin/get-key.sh',
+        env: {
+          ANTHROPIC_BASE_URL: 'https://gateway.company.example/anthropic',
+        },
+      }),
+    )
+
+    expect(
+      inspectClaudeNativeEndpoint({
+        agentId: 'claude-code',
+        harnessId: 'claude-code',
+        env: {},
+        platform: 'darwin',
+        home: root,
+      }),
+    ).toEqual({ customBaseUrl: true, hasApiKeyHelper: true })
+
+    // settings.local.json 覆写回官方域名后不再视为自定义端点
+    await writeFile(
+      path.join(claudeDir, 'settings.local.json'),
+      JSON.stringify({
+        env: {
+          ANTHROPIC_BASE_URL: 'https://api.anthropic.com',
+        },
+      }),
+    )
+    expect(
+      inspectClaudeNativeEndpoint({
+        agentId: 'claude-code',
+        harnessId: 'claude-code',
+        env: {},
+        platform: 'darwin',
+        home: root,
+      }),
+    ).toEqual({ customBaseUrl: false, hasApiKeyHelper: true })
   })
 
   it('DeepSeek 正式注册原生三协议支持并按 chat > responses > anthropic 优先级匹配', () => {

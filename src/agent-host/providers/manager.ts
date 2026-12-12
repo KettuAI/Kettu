@@ -23,11 +23,13 @@ import {
   buildSessionProviderLaunch,
   clearTerminalProviderConfig,
   discoverConfigProviders,
+  inspectClaudeNativeEndpoint,
   mergeOpenCodeConfigContent,
   requireCompatibleProtocol,
   resolveRequiredProviderRoute,
   scanDiscoveredProvidersWithSecrets,
   writeTerminalProviderConfig,
+  type ClaudeNativeEndpointInfo,
   type SessionProviderLaunchSpec,
   type TerminalConfigContext,
 } from './adapters'
@@ -82,6 +84,9 @@ interface OpenCodeCachedEntry {
 export class AgentProviderManager {
   private port: ProviderLibraryPort
   private unsubProviders: (() => void) | null = null
+  private readonly changeListeners = new Set<
+    (agentId: AgentId, config: AgentProvidersConfig) => void
+  >()
   /** 按 OpenCode AgentId 缓存同步的 `OPENCODE_CONFIG_CONTENT` provider 列表，供同步 launchEnv 使用。 */
   private readonly openCodeCache = new Map<AgentId, OpenCodeCachedEntry[]>()
   /** 记录每个 OpenCode AgentId 上一次缓存的序列化摘要，用于检测真实变化。 */
@@ -99,9 +104,18 @@ export class AgentProviderManager {
     this.attachPortListeners()
   }
 
+  /** 订阅某智能体模型服务商绑定/默认选择的变更，返回取消订阅函数。 */
+  onChange(listener: (agentId: AgentId, config: AgentProvidersConfig) => void): () => void {
+    this.changeListeners.add(listener)
+    return () => {
+      this.changeListeners.delete(listener)
+    }
+  }
+
   dispose(): void {
     this.unsubProviders?.()
     this.unsubProviders = null
+    this.changeListeners.clear()
   }
 
   private attachPortListeners(): void {
@@ -132,12 +146,23 @@ export class AgentProviderManager {
     return this.deps.persistence.read(agentId)
   }
 
+  /** 检查指定智能体的 Claude Code 原生 settings/环境是否指向非官方端点或配置了 `apiKeyHelper`。 */
+  inspectClaudeNativeEndpoint(agentId: AgentId): ClaudeNativeEndpointInfo {
+    if (this.deps.agents.harnessOf(agentId) !== 'claude-code') {
+      return { customBaseUrl: false, hasApiKeyHelper: false }
+    }
+    return inspectClaudeNativeEndpoint(this.terminalContext(agentId))
+  }
+
   private async saveConfig(agentId: AgentId, next: AgentProvidersConfig): Promise<void> {
     await this.deps.persistence.write(agentId, next)
     if (this.deps.agents.harnessOf(agentId) === 'opencode') {
       await this.refreshOpenCodeCacheForAgent(agentId, true)
     }
     this.deps.onChange?.(agentId, next)
+    for (const listener of this.changeListeners) {
+      listener(agentId, next)
+    }
   }
 
   /**

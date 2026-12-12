@@ -5,7 +5,7 @@
 // 4) 第三方服务商会话启动时不被历史记忆的官方模型覆写。
 
 import { randomBytes } from 'node:crypto'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -24,7 +24,7 @@ import type { HostedContext } from '../driver'
 import type { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
 import { SessionManager, type SessionEvents } from '../sessions'
-import { returnedFile, sessionsFile } from '../storage'
+import { returnedFile, sessionsFile, type SessionRecord } from '../storage'
 import { FakeChild, FakeClaudeSdk } from '../testing/fake-claude-sdk'
 import { AgentProviderManager } from './manager'
 
@@ -147,6 +147,60 @@ describe('ClaudeConnection 单会话服务商隔离（不变量 #1 / #4）', () 
       ANTHROPIC_AUTH_TOKEN: 'user-magpie-token',
     })
   })
+
+  it('用户 settings.json 配置 apiKeyHelper + 非官方 ANTHROPIC_BASE_URL 时，即使带 officialProviderIsolation 也不清空 BASE_URL/模型变量', async () => {
+    const dir = await makeTempDir('kettu-claude-apikeyhelper-')
+    const entry = path.join(dir, 'sdk.mjs')
+    await writeFile(path.join(dir, 'package.json'), JSON.stringify({ version: '0.3.314' }))
+    const claudeDir = path.join(dir, '.claude')
+    await mkdir(claudeDir, { recursive: true })
+    await writeFile(
+      path.join(claudeDir, 'settings.json'),
+      JSON.stringify({
+        apiKeyHelper: '/usr/local/bin/third-party-key',
+        env: {
+          ANTHROPIC_BASE_URL: 'https://gateway.third-party.example/anthropic',
+          ANTHROPIC_MODEL: 'custom-sonnet',
+          ANTHROPIC_DEFAULT_HAIKU_MODEL: 'custom-haiku',
+          ANTHROPIC_DEFAULT_SONNET_MODEL: 'custom-sonnet',
+          ANTHROPIC_DEFAULT_OPUS_MODEL: 'custom-opus',
+          CLAUDE_CODE_SUBAGENT_MODEL: 'custom-subagent',
+        },
+      }),
+    )
+    const sdk = new FakeClaudeSdk()
+    const context: HostedContext = {
+      def: CLAUDE_CODE,
+      hooks: {
+        traffic: () => {},
+        account: () => {},
+        signInEnds: () => {},
+        ignored: () => {},
+        log: () => {},
+      },
+      spec: {
+        command: entry,
+        args: [],
+        env: { CLAUDE_CODE_EXECUTABLE: '/opt/claude/bin/claude' },
+        shell: false,
+        display: { command: entry, args: [], env: {} },
+      },
+      env: {
+        PATH: '/usr/bin',
+        HOME: dir,
+        CLAUDE_CONFIG_DIR: claudeDir,
+      },
+      claudeSettingsDir: path.join(dir, 'claude-settings'),
+      spawn: () => new FakeChild() as never,
+    }
+    const connection = claudeSdkDriver(async () => sdk).connect(context)
+    await connection.initialize('1.0.0')
+
+    await connection.newSession(dir, { officialProviderIsolation: true })
+    expect(sdk.queries[0].options.env?.ANTHROPIC_BASE_URL).toBeUndefined()
+    expect(sdk.queries[0].options.env?.ANTHROPIC_MODEL).toBeUndefined()
+    expect(sdk.queries[0].options.extraArgs?.settings).toBeUndefined()
+  })
 })
 
 describe('SessionManager 纯静态服务商硬不变量（#1 / #2 / #4 / #5）', () => {
@@ -156,11 +210,27 @@ describe('SessionManager 纯静态服务商硬不变量（#1 / #2 / #4 / #5）',
     newSessionError?: Error
     rememberedModel?: string
     providerOverrides?: Partial<ModelProvider>
+    claudeSettings?: Record<string, unknown>
+    account?: AgentAccount | null
+    seedSessions?: (repoDir: string) => SessionRecord[]
   }) {
     const agentId = params?.agentId ?? 'claude-code'
     const dir = await makeTempDir('kettu-session-iso-')
     const repoDir = path.join(dir, 'repo')
     await writeFile(path.join(dir, 'dummy'), '')
+    if (params?.claudeSettings) {
+      const claudeDir = path.join(dir, '.claude')
+      await mkdir(claudeDir, { recursive: true })
+      await writeFile(
+        path.join(claudeDir, 'settings.json'),
+        JSON.stringify(params.claudeSettings, null, 2),
+      )
+    }
+    const store = sessionsFile(dir, () => {})
+    if (params?.seedSessions) {
+      store.save({ version: 1, sessions: params.seedSessions(repoDir) })
+      await store.flush()
+    }
     const provider = makeProvider(params?.providerOverrides)
     const persisted: Partial<Record<AgentId, AgentProvidersConfig>> = {
       ...(params?.agentProvidersConfig ?? {}),
@@ -199,6 +269,8 @@ describe('SessionManager 纯静态服务商硬不变量（#1 / #2 / #4 / #5）',
     })
 
     const receivedOptions: SessionOptions[] = []
+    const resumedOptions: SessionOptions[] = []
+    const closedSessions: string[] = []
     const setConfigCalls: { optionId: string; value: string | boolean }[] = []
     const authRequired = vi.fn()
     const signedIn = vi.fn()
@@ -221,13 +293,25 @@ describe('SessionManager 纯静态服务商硬不变量（#1 / #2 / #4 / #5）',
         if (params?.newSessionError) throw params.newSessionError
         return { sessionId: `acp-${receivedOptions.length}`, config: [modelOption] }
       },
+      resumeSession: async (sessionId, _cwd, opts) => {
+        resumedOptions.push(opts ?? {})
+        return { sessionId, config: [modelOption] }
+      },
+      loadSession: async (_sessionId, _cwd, opts) => {
+        resumedOptions.push(opts ?? {})
+        return { config: [modelOption], commands: [] }
+      },
       setConfigOption: async (_sid, optionId, value) => {
         setConfigCalls.push({ optionId, value })
         return [{ ...modelOption, value: String(value) }]
       },
+      prompt: async () => ({ stopReason: 'end_turn' as const, tokens: null, models: [] }),
       register: () => {},
       unregister: () => {},
-      closeSession: async () => {},
+      reopen: () => {},
+      closeSession: async (sid) => {
+        closedSessions.push(sid)
+      },
     }
 
     const optionsStore = new AgentOptionsStore({
@@ -240,6 +324,18 @@ describe('SessionManager 纯静态服务商硬不变量（#1 / #2 / #4 / #5）',
       optionsStore.chose(agentId, modelOption, params.rememberedModel, [modelOption])
     }
 
+    const fakeRuntime = {
+      init: {
+        capabilities: {
+          loadSession: true,
+          resumeSession: true,
+          closeSession: true,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+      connection: fakeConnection,
+    }
+
     const sessions = new SessionManager({
       platform: 'darwin',
       agents: {
@@ -250,15 +346,18 @@ describe('SessionManager 纯静态服务商硬不变量（#1 / #2 / #4 / #5）',
         runningConfig: () => null,
         sessionsChanged: () => {},
         restoreConfig: (_agentId: string, config: unknown[]) => config,
-        status: () => ({ capabilities: null, signIn: 'signed-in' }),
-        whileOpening: (_agentId: string, start: Promise<unknown>) => start,
-        runtime: () => null,
-        ensureReady: async () => ({
-          init: { capabilities: {} },
-          connection: fakeConnection,
+        status: () => ({
+          capabilities: fakeRuntime.init.capabilities,
+          limits: [],
+          signIn: 'signed-in',
+          account: params?.account ?? null,
         }),
+        whileOpening: (_agentId: string, start: Promise<unknown>) => start,
+        runtime: () => fakeRuntime,
+        ensureReady: async () => fakeRuntime,
         authRequired,
         signedIn,
+        refreshLimits: async () => {},
       } as unknown as AgentManager,
       agentProviders,
       options: optionsStore,
@@ -269,7 +368,7 @@ describe('SessionManager 纯静态服务商硬不变量（#1 / #2 / #4 / #5）',
         add: async () => {},
       } as unknown as Projects,
       scratch: { contains: () => false, create: async () => dir } as unknown as ScratchFolders,
-      file: sessionsFile(dir, () => {}),
+      file: store,
       returned: returnedFile(dir, () => {}),
       portOpen: () => true,
       threads: null,
@@ -279,8 +378,23 @@ describe('SessionManager 纯静态服务商硬不变量（#1 / #2 / #4 / #5）',
       events: new Proxy({}, { get: () => () => {} }) as SessionEvents,
       settings: () => ({ startModes: {} }) as never,
     })
+    if (params?.seedSessions) {
+      await sessions.load()
+    }
     managers.push(sessions)
-    return { sessions, repoDir, receivedOptions, setConfigCalls, authRequired, signedIn }
+    return {
+      sessions,
+      agentProviders,
+      store,
+      dir,
+      repoDir,
+      receivedOptions,
+      resumedOptions,
+      closedSessions,
+      setConfigCalls,
+      authRequired,
+      signedIn,
+    }
   }
 
   it('未指定 provider 且未配置服务商时保持零侵入透传；仅显式 provider: null 才启用官方隔离', async () => {
@@ -500,5 +614,176 @@ describe('SessionManager 纯静态服务商硬不变量（#1 / #2 / #4 / #5）',
     })
     expect(receivedOptions).toHaveLength(4)
     expect(receivedOptions[3].providerLaunch?.claudeFlagEnv?.ANTHROPIC_MODEL).toBe('deepseek-chat')
+  })
+
+  it('Claude Code 原生配置 apiKeyHelper + 非官方 ANTHROPIC_BASE_URL 时，绑定服务商后选 provider: null 保持零侵入透传', async () => {
+    const { sessions, store, repoDir, receivedOptions } = await createHarness({
+      claudeSettings: {
+        apiKeyHelper: '/usr/local/bin/corp-key-helper',
+        env: {
+          ANTHROPIC_BASE_URL: 'https://gateway.corp.example/anthropic',
+          ANTHROPIC_MODEL: 'corp-sonnet',
+        },
+      },
+      account: { kind: 'api_key', label: 'API key', email: null },
+      agentProvidersConfig: {
+        'claude-code': {
+          bindings: [{ providerId: 'deepseek', mainModel: 'deepseek-chat' }],
+        },
+      },
+    })
+
+    // 1) 显式选择默认/官方槽位（provider: null）：绝不触发 officialProviderIsolation，且不持久化 explicitOfficial
+    const created = await sessions.create(
+      { agentId: 'claude-code', projectPath: repoDir, provider: null },
+      'win-1',
+    )
+    expect(receivedOptions[0].providerLaunch).toBeUndefined()
+    expect(receivedOptions[0].officialProviderIsolation).toBeUndefined()
+
+    // 2) 从已绑定的服务商会话切回默认/官方槽位（setProvider(null)）：同样不写入 explicitOfficial
+    const customSession = await sessions.create(
+      {
+        agentId: 'claude-code',
+        projectPath: repoDir,
+        provider: { providerId: 'deepseek', model: 'deepseek-chat' },
+      },
+      'win-1',
+    )
+    await sessions.setProvider(customSession.id, null)
+    await sessions.flush()
+    const saved = await store.load()
+    expect(saved.sessions.find((s) => s.id === created.id)?.explicitOfficial).toBeUndefined()
+    expect(saved.sessions.find((s) => s.id === customSession.id)?.explicitOfficial).toBeUndefined()
+  })
+
+  it('断开最后一个模型服务商时自动清理既有会话的过期 explicitOfficial 并回收隔离连接，恢复正常续聊', async () => {
+    const staleId = 'stale-explicit-official-session'
+    const { sessions, agentProviders, store, resumedOptions, closedSessions } = await createHarness(
+      {
+        claudeSettings: {
+          env: {
+            ANTHROPIC_BASE_URL: 'http://127.0.0.1:3425',
+            ANTHROPIC_AUTH_TOKEN: 'magpie-token',
+          },
+        },
+        agentProvidersConfig: {
+          'claude-code': {
+            bindings: [{ providerId: 'deepseek', mainModel: 'deepseek-chat' }],
+          },
+        },
+        seedSessions: (repoDir) => [
+          {
+            id: staleId,
+            agentId: 'claude-code',
+            acpSessionId: 'acp-stale-1',
+            projectPath: repoDir,
+            title: 'Stale official session',
+            createdAt: 1,
+            updatedAt: 1,
+            lastViewedAt: 1,
+            parentId: null,
+            origin: 'user',
+            description: null,
+            branch: null,
+            explicitOfficial: true,
+          },
+        ],
+      },
+    )
+
+    // 断开前：因为仍有绑定服务商且无 apiKeyHelper，恢复会话会带 officialProviderIsolation: true
+    await sessions.prompt(staleId, [{ type: 'text', text: 'before disconnect' }])
+    await vi.waitFor(() => {
+      expect(sessions.summary(staleId)?.status).toBe('ready')
+    })
+    expect(resumedOptions).toHaveLength(1)
+    expect(resumedOptions[0].officialProviderIsolation).toBe(true)
+
+    // 断开最后一个绑定服务商：应立即清理 explicitOfficial 并释放隔离连接
+    await agentProviders.disconnectProvider('claude-code', 'deepseek')
+    await vi.waitFor(() => {
+      expect(closedSessions).toContain('acp-stale-1')
+    })
+    await sessions.flush()
+    const saved = await store.load()
+    expect(saved.sessions.find((s) => s.id === staleId)?.explicitOfficial).toBeUndefined()
+
+    // 断开后再次发送消息：重连时不再携带 officialProviderIsolation
+    await sessions.prompt(staleId, [{ type: 'text', text: 'after disconnect' }])
+    await vi.waitFor(() => {
+      expect(resumedOptions).toHaveLength(2)
+    })
+    expect(resumedOptions[1].officialProviderIsolation).toBeUndefined()
+  })
+
+  it('旧版遗留 explicitOfficial: true 会话在原生 apiKeyHelper + 非官方端点下恢复时自动自愈', async () => {
+    const wedgedId = 'wedged-apikeyhelper-session'
+    const { sessions, store, resumedOptions } = await createHarness({
+      claudeSettings: {
+        apiKeyHelper: '/usr/local/bin/corp-key-helper',
+        env: {
+          ANTHROPIC_BASE_URL: 'https://gateway.corp.example/anthropic',
+        },
+      },
+      account: { kind: 'api_key', label: 'API key', email: null },
+      agentProvidersConfig: {
+        'claude-code': {
+          bindings: [{ providerId: 'deepseek', mainModel: 'deepseek-chat' }],
+        },
+      },
+      seedSessions: (repoDir) => [
+        {
+          id: wedgedId,
+          agentId: 'claude-code',
+          acpSessionId: 'acp-wedged-1',
+          projectPath: repoDir,
+          title: 'Wedged session',
+          createdAt: 1,
+          updatedAt: 1,
+          lastViewedAt: 1,
+          parentId: null,
+          origin: 'user',
+          description: null,
+          branch: null,
+          explicitOfficial: true,
+        },
+      ],
+    })
+
+    await sessions.prompt(wedgedId, [{ type: 'text', text: 'recover me' }])
+    expect(resumedOptions).toHaveLength(1)
+    expect(resumedOptions[0].officialProviderIsolation).toBeUndefined()
+    await sessions.flush()
+    const saved = await store.load()
+    expect(saved.sessions.find((s) => s.id === wedgedId)?.explicitOfficial).toBeUndefined()
+  })
+
+  it('合法的官方 OAuth 订阅 + Kettu 终端直写仍正常启用 officialProviderIsolation', async () => {
+    const { sessions, repoDir, receivedOptions } = await createHarness({
+      claudeSettings: {
+        env: {
+          ANTHROPIC_BASE_URL: 'https://api.deepseek.com/anthropic',
+          ANTHROPIC_AUTH_TOKEN: 'sk-deepseek-terminal',
+        },
+      },
+      account: { kind: 'account', label: 'Claude Max', email: 'user@example.com' },
+      agentProvidersConfig: {
+        'claude-code': {
+          bindings: [
+            {
+              providerId: 'deepseek',
+              mainModel: 'deepseek-chat',
+              terminal: { enabled: true },
+            },
+          ],
+          defaultSelection: { kind: 'official' },
+        },
+      },
+    })
+
+    await sessions.prepare({ agentId: 'claude-code', projectPath: repoDir }, 'win-1')
+    expect(receivedOptions[0].providerLaunch).toBeUndefined()
+    expect(receivedOptions[0].officialProviderIsolation).toBe(true)
   })
 })
