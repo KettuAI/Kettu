@@ -39,7 +39,12 @@ import {
   type SessionProviderTarget,
 } from '@shared/agent-providers'
 import type { ModelProvider, ProviderProtocol } from '@shared/providers'
-import type { AgentId, ConfigOption, SessionProviderView } from '@shared/thread'
+import {
+  booleanConfigValue,
+  type AgentId,
+  type ConfigOption,
+  type SessionProviderView,
+} from '@shared/thread'
 import { GradientFloor } from '@renderer/components/affect/gradient-floor'
 import {
   ModelPicker,
@@ -1194,7 +1199,7 @@ export function AgentModelPicker({
     ? []
     : shownSwitchOpts.map((o) => {
         const ultra = isUltracode(o)
-        const on = viewingCurrent ? curSwitchPicks.valueOf(o) : Boolean(o.value)
+        const on = viewingCurrent ? curSwitchPicks.valueOf(o) : booleanConfigValue(o) === true
         const disabled = viewingCurrent ? lockedNow(o, running) : false
         return {
           id: o.id,
