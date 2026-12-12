@@ -222,6 +222,126 @@ export type SwarmInlineToken =
 const INLINE_TOKEN_RE =
   /(`[^`\n]+`)|(\[done\]|\[stall(?:ed)?\])|(?<![A-Za-z0-9._%+-])@(#?[A-Za-z0-9][A-Za-z0-9_-]{0,63})(?![A-Za-z0-9_-]|\/)|(?<![A-Za-z0-9_&#/@])#([1-9]\d{0,6})(?![A-Za-z0-9_])/gi
 
+/** Fragment URL prefixes used by the Swarm Markdown remark plugin to pass tokens safely through rehype. */
+export const SWARM_MENTION_HREF_PREFIX = '#swarm-mention:'
+export const SWARM_REF_HREF_PREFIX = '#swarm-ref:'
+export const SWARM_TAG_HREF_PREFIX = '#swarm-tag:'
+
+/** Parsed Swarm inline token target carried in a sanitized fragment href. */
+export type SwarmLinkTarget =
+  | { type: 'mention'; target: string }
+  | { type: 'ref'; seq: number }
+  | { type: 'tag'; kind: 'done' | 'stall' }
+
+const SWARM_SEQ_RE = /^[1-9]\d{0,6}$/
+const GITHUB_BARE_REF_HREF_RE = /^#github-ref:([1-9]\d{0,6})$/
+const SWARM_PROSE_TOKEN_RE =
+  /(\[done\]|\[stall(?:ed)?\])|(?<![A-Za-z0-9._%+-])@(#?[A-Za-z0-9][A-Za-z0-9_-]{0,63})(?![A-Za-z0-9_-]|\/)|(?<![A-Za-z0-9_&#/@])#([1-9]\d{0,6})(?![A-Za-z0-9_])/gi
+const SWARM_REMARK_SKIP_TYPES = new Set([
+  'link',
+  'linkReference',
+  'inlineCode',
+  'code',
+  'html',
+  'definition',
+])
+
+interface SwarmMdNode {
+  type: string
+  value?: string
+  url?: string
+  children?: SwarmMdNode[]
+}
+
+/** Parses a Swarm fragment href created by `swarmPostTokens`, or returns null for normal links. */
+export function parseSwarmLinkHref(href: string): SwarmLinkTarget | null {
+  if (href.startsWith(SWARM_MENTION_HREF_PREFIX)) {
+    try {
+      const target = decodeURIComponent(href.slice(SWARM_MENTION_HREF_PREFIX.length))
+      return target ? { type: 'mention', target } : null
+    } catch {
+      return null
+    }
+  }
+  if (href.startsWith(SWARM_REF_HREF_PREFIX)) {
+    const raw = href.slice(SWARM_REF_HREF_PREFIX.length)
+    if (!SWARM_SEQ_RE.test(raw)) return null
+    const seq = Number.parseInt(raw, 10)
+    return Number.isSafeInteger(seq) && seq > 0 ? { type: 'ref', seq } : null
+  }
+  if (href.startsWith(SWARM_TAG_HREF_PREFIX)) {
+    const kind = href.slice(SWARM_TAG_HREF_PREFIX.length)
+    return kind === 'done' || kind === 'stall' ? { type: 'tag', kind } : null
+  }
+  return null
+}
+
+function splitSwarmProseText(text: string): SwarmMdNode[] | null {
+  SWARM_PROSE_TOKEN_RE.lastIndex = 0
+  let match = SWARM_PROSE_TOKEN_RE.exec(text)
+  if (!match) return null
+
+  const nodes: SwarmMdNode[] = []
+  let cursor = 0
+  while (match !== null) {
+    if (match.index > cursor) {
+      nodes.push({ type: 'text', value: text.slice(cursor, match.index) })
+    }
+    if (match[1]) {
+      const kind = match[1].toLowerCase().startsWith('[done') ? 'done' : 'stall'
+      nodes.push({
+        type: 'link',
+        url: `${SWARM_TAG_HREF_PREFIX}${kind}`,
+        children: [{ type: 'text', value: match[1] }],
+      })
+    } else if (match[2]) {
+      nodes.push({
+        type: 'link',
+        url: `${SWARM_MENTION_HREF_PREFIX}${encodeURIComponent(match[2].toLowerCase())}`,
+        children: [{ type: 'text', value: match[0] }],
+      })
+    } else if (match[3]) {
+      nodes.push({
+        type: 'link',
+        url: `${SWARM_REF_HREF_PREFIX}${match[3]}`,
+        children: [{ type: 'text', value: match[0] }],
+      })
+    }
+    cursor = match.index + match[0].length
+    match = SWARM_PROSE_TOKEN_RE.exec(text)
+  }
+  if (cursor < text.length) {
+    nodes.push({ type: 'text', value: text.slice(cursor) })
+  }
+  return nodes
+}
+
+/**
+ * Remark plugin that turns Swarm `@mention`, `#seq`, and `[done]`/`[stall]` tokens in Markdown
+ * prose into sanitized fragment links while skipping code spans, fenced blocks, and normal links.
+ */
+export function swarmPostTokens() {
+  const visit = (node: SwarmMdNode): void => {
+    if (!node.children || SWARM_REMARK_SKIP_TYPES.has(node.type)) return
+    node.children = node.children.flatMap((child) => {
+      if (child.type === 'link' && typeof child.url === 'string') {
+        const bareRef = GITHUB_BARE_REF_HREF_RE.exec(child.url)
+        const only = child.children?.length === 1 ? child.children[0] : undefined
+        if (bareRef && only?.type === 'text' && only.value === `#${bareRef[1]}`) {
+          return [{ ...child, url: `${SWARM_REF_HREF_PREFIX}${bareRef[1]}` }]
+        }
+        return [child]
+      }
+      if (child.type === 'text' && child.value) {
+        return splitSwarmProseText(child.value) ?? [child]
+      }
+      visit(child)
+      return [child]
+    })
+  }
+  return visit
+}
+
 function tokenizeInline(text: string): SwarmInlineToken[] {
   const tokens: SwarmInlineToken[] = []
   INLINE_TOKEN_RE.lastIndex = 0

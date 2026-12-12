@@ -1,9 +1,9 @@
-import { useEffect, useId, useMemo, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { PauseIcon, PlayIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { SwarmSnapshot } from '@shared/swarm'
 import { Glyph } from '@renderer/features/shell/glyph'
-import { SwarmPostRichBody } from './swarm-board-view'
+import { SwarmPostCopyButton, SwarmPostRichBody } from './swarm-board-view'
 import { buildSwarmGraph, formatSwarmPostTime } from './swarm-model'
 import { requestSwarmPostJump } from './swarm-store'
 
@@ -29,6 +29,7 @@ export function SwarmGraphView({ snapshot }: { snapshot: SwarmSnapshot }) {
   const [replaySeq, setReplaySeq] = useState<number | null>(null)
   const [playing, setPlaying] = useState(false)
   const [focusNode, setFocusNode] = useState<string | null>(null)
+  const replayBodyRef = useRef<HTMLDivElement>(null)
 
   const currentSeq =
     replaySeq === null ? maxSeq : Math.min(Math.max(1, replaySeq), Math.max(1, maxSeq))
@@ -52,6 +53,19 @@ export function SwarmGraphView({ snapshot }: { snapshot: SwarmSnapshot }) {
   const graph = useMemo(
     () => buildSwarmGraph(snapshot, currentSeq, focusNode),
     [snapshot, currentSeq, focusNode],
+  )
+
+  const currentPostSeq = graph.currentPost?.seq ?? null
+  useEffect(() => {
+    if (replayBodyRef.current) replayBodyRef.current.scrollTop = 0
+  }, [currentPostSeq])
+
+  const handleMentionClick = useCallback(
+    (target: string) => {
+      if (!graph.nodes.some((node) => node.id === target)) return
+      setFocusNode((prev) => (prev === target ? null : target))
+    },
+    [graph.nodes],
   )
 
   const togglePlay = () => {
@@ -250,11 +264,12 @@ export function SwarmGraphView({ snapshot }: { snapshot: SwarmSnapshot }) {
             <span className="ksw-graph-replay__who">
               #{graph.currentPost.seq} @{graph.currentPost.agent}
             </span>
-            <div className="flex items-center gap-2">
+            <div className="ksw-graph-replay__acts">
               <span className="ksw-graph-replay__hint">
                 {formatSwarmPostTime(graph.currentPost.time)}
                 {focusNode ? ` · @${focusNode}` : ` · ${t('swarm.graph.nodeHint')}`}
               </span>
+              <SwarmPostCopyButton text={graph.currentPost.text} />
               <button
                 type="button"
                 className="ksw-btn"
@@ -264,10 +279,13 @@ export function SwarmGraphView({ snapshot }: { snapshot: SwarmSnapshot }) {
               </button>
             </div>
           </div>
-          <SwarmPostRichBody
-            text={graph.currentPost.text}
-            onRefClick={(seq) => requestSwarmPostJump(snapshot.swarmId, seq)}
-          />
+          <div ref={replayBodyRef} className="ksw-graph-replay__body">
+            <SwarmPostRichBody
+              text={graph.currentPost.text}
+              onMentionClick={handleMentionClick}
+              onRefClick={(seq) => requestSwarmPostJump(snapshot.swarmId, seq)}
+            />
+          </div>
         </div>
       ) : (
         <div className="ksw-empty">{t('swarm.graph.noPosts')}</div>
