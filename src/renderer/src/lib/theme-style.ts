@@ -5,6 +5,7 @@ import {
   THEME_FONT_ROLES,
   THEME_MODES,
   themeFallbacks,
+  themeVariant,
   type Theme,
 } from '@shared/themes'
 
@@ -18,7 +19,8 @@ import {
 export function themeCss(theme: Theme | null): string {
   if (!theme) return ''
   return THEME_MODES.flatMap((mode) => {
-    const colors = theme[mode].colors
+    const colors = themeVariant(theme, mode)?.colors
+    if (!colors) return []
     const lines = [
       ...Object.entries(colors).flatMap(([token, value]) =>
         isThemeToken(token) && typeof value === 'string' && parseColor(value)

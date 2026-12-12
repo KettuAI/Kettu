@@ -68,7 +68,12 @@ import type {
   SharingResult,
   SharingStatus,
 } from '@shared/sharing'
-import type { CatalogInstallResult, CatalogState, ThemeInstallResult } from '@shared/themes'
+import {
+  THEME_PACKAGE_MAX_BYTES,
+  type CatalogInstallResult,
+  type CatalogState,
+  type ThemeInstallResult,
+} from '@shared/themes'
 import { isHarnessId } from '@shared/thread'
 import type {
   SshAuditQuery,
@@ -104,7 +109,12 @@ import { parseOwnRelayInput } from './own-relay'
 import type { OwnRelayCheck, OwnRelayInput } from '@shared/remote/own-relay'
 import type { SshAuditLog } from './ssh-audit'
 import type { SshVault } from './ssh-vault'
-import { checkThemeText, type ThemeReadResult, type ThemeSelect } from './themes'
+import {
+  checkThemeText,
+  checkThemeZipBytes,
+  type ThemeReadResult,
+  type ThemeSelect,
+} from './themes'
 
 const log = createLogger('host-admin')
 
@@ -1081,7 +1091,7 @@ export class HostAdmin {
         await this.deps.themes.refresh()
         return this.deps.themes.hostThemes()
       case 'themes.add': {
-        const { file, text } = fields(params)
+        const { file, text, zipBase64 } = fields(params)
         if (
           typeof file !== 'string' ||
           file.length === 0 ||
@@ -1090,10 +1100,20 @@ export class HostAdmin {
         ) {
           throw invalid(`"file" must be a name of 1 to ${FILE_NAME_CHARS} characters`)
         }
-        if (typeof text !== 'string') throw invalid('"text" must be a theme file\'s text')
-        return this.answered(
-          await this.deps.themes.add(file, checkThemeText(text), this.showOnDevice),
-        )
+        let read: ThemeReadResult
+        if (typeof zipBase64 === 'string') {
+          const estimated = Math.floor((zipBase64.length * 3) / 4)
+          if (estimated > THEME_PACKAGE_MAX_BYTES + 4) {
+            read = { ok: false, error: { code: 'too-large', file, line: 1 } }
+          } else {
+            read = await checkThemeZipBytes(Buffer.from(zipBase64, 'base64'))
+          }
+        } else if (typeof text === 'string') {
+          read = checkThemeText(text, file)
+        } else {
+          throw invalid('"text" or "zipBase64" must be provided')
+        }
+        return this.answered(await this.deps.themes.add(file, read, this.showOnDevice))
       }
       case 'themes.replace':
         return this.answered(await this.deps.themes.replace(fields(params).token))

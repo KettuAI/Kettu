@@ -374,6 +374,7 @@ export interface IpcInvokeContract {
   'login-item:status': { args: []; result: LoginItemStatus }
   'themes:get': { args: []; result: ThemesState }
   'themes:install': { args: []; result: ThemeInstallResult }
+  'themes:install-folder': { args: []; result: ThemeInstallResult }
   // `token`: from the `conflict` answer of the last `themes:install`.
   'themes:replace': { args: [token: string]; result: ThemeInstallResult }
   'themes:remove': { args: [id: string]; result: void }
@@ -1478,6 +1479,8 @@ export interface KettuApi {
     get(): Promise<ThemesState>
     /** Asks for a theme file and installs it, or names the installed theme it would replace. */
     install(): Promise<ThemeInstallResult>
+    /** Asks for a theme package folder and installs it, or names the theme it would replace. */
+    installFolder(): Promise<ThemeInstallResult>
     /** Installs the file a `conflict` answer named, in place of the installed theme. */
     replace(token: string): Promise<ThemeInstallResult>
     remove(id: string): Promise<void>

@@ -10,6 +10,7 @@ import {
   THEME_ID,
   THEME_MAX_BYTES,
   THEME_MODES,
+  THEME_PACKAGE_MAX_BYTES,
   themeField,
   type CatalogInstallError,
   type ThemeColors,
@@ -34,7 +35,7 @@ export interface CatalogEntry {
   author: string
   version: string
   license: string
-  /** `themes/<id>.json`, under CATALOG_URL. */
+  /** `themes/<id>.json` or `themes/<id>.zip`, under CATALOG_URL. */
   file: string
   sha256: string
   preview: Record<ThemeMode, ThemeColors>
@@ -74,7 +75,11 @@ function entryOf(value: unknown): CatalogEntry | null {
   const version = themeField('version', value['version'])
   const license = plainText(value['license'], MAX_LICENSE)
   if (name === null || author === null || version === null || license === null) return null
-  if (file !== `themes/${id}.json` || typeof sha256 !== 'string' || !SHA256.test(sha256)) {
+  if (
+    (file !== `themes/${id}.json` && file !== `themes/${id}.zip`) ||
+    typeof sha256 !== 'string' ||
+    !SHA256.test(sha256)
+  ) {
     return null
   }
   return { id, name, author, version, license, file, sha256, preview: previewOf(value['preview']) }
@@ -151,9 +156,10 @@ export class ThemeCatalog {
     return this.entries?.find((entry) => entry.id === id)
   }
 
-  /** An entry's file, once its bytes match the entry's SHA-256. */
+  /** An entry's file or zip package, once its bytes match the entry's SHA-256. */
   async download(entry: CatalogEntry): Promise<Buffer | CatalogInstallError> {
-    const data = await this.get(entry.file, THEME_MAX_BYTES)
+    const maxBytes = entry.file.endsWith('.zip') ? THEME_PACKAGE_MAX_BYTES : THEME_MAX_BYTES
+    const data = await this.get(entry.file, maxBytes)
     if (data === 'unreachable') return { code: 'unreachable' }
     if (data === 'too-large') return { code: 'too-large' }
     if (createHash('sha256').update(data).digest('hex') !== entry.sha256) {

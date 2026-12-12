@@ -45,6 +45,7 @@ import type { AgentId, HarnessId } from '../thread'
 import type {
   CatalogInstallResult,
   CatalogState,
+  FailedPluginTheme,
   InstalledTheme,
   ThemeInstallResult,
   ThemeLoadFailure,
@@ -730,6 +731,8 @@ export type ArtifactRecord = (typeof ARTIFACT_RECORDS)[number]
 export interface HostThemes {
   installed: InstalledTheme[]
   failed: { id: string; failure: ThemeLoadFailure }[]
+  /** Plugin themes that failed validation, shown to the user rather than silently dropped. */
+  failedPlugins?: FailedPluginTheme[]
 }
 
 /**
@@ -893,9 +896,9 @@ export interface HostAdminContract {
    */
   'diagnostics.restartNormally': { params: undefined; result: null }
   'themes.get': { params: undefined; result: HostThemes }
-  /** Installs a theme file the device read, named `file`, or names the theme it would replace. */
+  /** Installs a theme file or zip package the device read, named `file`, or names what it replaces. */
   'themes.add': {
-    params: { file: string; text: string }
+    params: { file: string; text?: string; zipBase64?: string }
     result: DeviceThemeInstall<ThemeInstallResult>
   }
   'themes.replace': { params: { token: string }; result: DeviceThemeInstall<ThemeInstallResult> }

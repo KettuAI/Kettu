@@ -1,0 +1,559 @@
+// Checked theme CSS: enforces that theme.css (and inline SVG styles) stay data-only, referencing
+// only the package's own assets/ and never importing, hitting the network, or injecting text.
+
+import {
+  ident,
+  OffsetToLocation,
+  parse,
+  tokenize,
+  tokenTypes,
+  walk,
+  type CssNode,
+  type Declaration,
+  type FunctionNode,
+  type SyntaxParseError,
+  type WalkContext,
+} from 'css-tree'
+
+export type ThemeAssetKind = 'image' | 'svg' | 'video' | 'font' | 'audio' | 'code'
+
+export const THEME_CSS_MAX_BYTES = 512 * 1024
+
+export type ThemeCssError =
+  | { code: 'file-too-large'; file: string; line: number }
+  | { code: 'css-syntax'; file: string; line: number }
+  | { code: 'css-import'; file: string; line: number }
+  | { code: 'css-at-rule'; rule: string; file: string; line: number }
+  | { code: 'css-url'; file: string; line: number }
+  | { code: 'css-content'; file: string; line: number }
+  | { code: 'missing-asset'; asset: string; file: string; line: number }
+  | { code: 'invalid-font'; file: string; line: number }
+
+export type ThemeCssResult = { ok: true; assets: string[] } | { ok: false; error: ThemeCssError }
+
+export interface ValidateThemeCssOptions {
+  file?: string
+  /** 0-based line offset added to reported lines when checking CSS embedded in another file. */
+  lineOffset?: number
+  maxBytes?: number
+  /** When false (such as inside SVG <style>), no external or package url() is allowed. */
+  allowAssets?: boolean
+}
+
+const WINDOWS_RESERVED = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i
+const URL_SCHEME = /^[a-zA-Z][a-zA-Z0-9+.-]*:/
+const HTML_BREAKOUT = /<\s*\/?\s*(?:style|script)\b/i
+const COUNTER_SEPARATOR = /^[.\-/: ]{0,2}$/
+const UTF8_ENCODER = new TextEncoder()
+
+// At-rules a theme stylesheet may use; @import, @namespace, @charset, and @counter-style stay out.
+const ALLOWED_AT_RULES = new Set([
+  'media',
+  'supports',
+  'container',
+  'keyframes',
+  '-webkit-keyframes',
+  'font-face',
+  'layer',
+  'starting-style',
+  'scope',
+  'property',
+])
+
+const FORBIDDEN_FUNCTIONS = new Set([
+  'expression',
+  'element',
+  '-moz-element',
+  'image-rect',
+  '-moz-image-rect',
+])
+
+const FORBIDDEN_PROPERTIES = new Set(['behavior', '-moz-binding'])
+
+// Built-in counter styles only, preventing arbitrary UI text smuggling through custom counter styles.
+const STANDARD_COUNTER_STYLES = new Set([
+  'none',
+  'disc',
+  'circle',
+  'square',
+  'decimal',
+  'decimal-leading-zero',
+  'lower-roman',
+  'upper-roman',
+  'lower-greek',
+  'lower-latin',
+  'upper-latin',
+  'lower-alpha',
+  'upper-alpha',
+  'armenian',
+  'georgian',
+])
+
+const IMAGE_ASSET_KINDS: readonly ThemeAssetKind[] = ['image', 'svg']
+const FONT_ASSET_KINDS: readonly ThemeAssetKind[] = ['font']
+
+/** 1-based line number for a 0-based character offset in `text`. */
+export function lineAtOffset(text: string, offset: number): number {
+  const limit = Math.max(0, Math.min(offset, text.length))
+  let line = 1
+  for (let i = 0; i < limit; i++) {
+    const ch = text.charCodeAt(i)
+    if (ch === 10) line++
+    else if (ch === 13) {
+      line++
+      if (i + 1 < limit && text.charCodeAt(i + 1) === 10) i++
+    }
+  }
+  return line
+}
+
+/** Whether a POSIX relative path stays inside a theme package on every operating system. */
+export function safeThemePackagePath(file: string): boolean {
+  if (file.length === 0 || file.length > 512) return false
+  if (/[\\:*?"<>|]/.test(file) || /\p{Cc}/u.test(file)) return false
+  return file
+    .split('/')
+    .every(
+      (part) =>
+        part !== '' &&
+        part !== '.' &&
+        part !== '..' &&
+        !/[. ]$/.test(part) &&
+        !WINDOWS_RESERVED.test(part),
+    )
+}
+
+/**
+ * Normalizes a package asset reference to `assets/...`, or returns null for any scheme, fragment,
+ * query string, traversal, absolute path, or path outside `assets/`.
+ */
+export function normalizePackageAssetPath(raw: string): string | null {
+  const trimmed = raw.trim()
+  if (trimmed.length === 0) return null
+  if (URL_SCHEME.test(trimmed)) return null
+  if (trimmed.startsWith('//') || trimmed.startsWith('/') || trimmed.startsWith('\\')) return null
+  if (trimmed.includes('?') || trimmed.includes('#') || trimmed.includes('\\')) return null
+  const withoutDot = trimmed.startsWith('./') ? trimmed.slice(2) : trimmed
+  if (!withoutDot.startsWith('assets/')) return null
+  return safeThemePackagePath(withoutDot) ? withoutDot : null
+}
+
+function unclosedStringToken(raw: string): boolean {
+  if (raw.length < 2) return true
+  const quote = raw[0]
+  if (raw[raw.length - 1] !== quote) return true
+  let backslashes = 0
+  for (let i = raw.length - 2; i >= 1 && raw[i] === '\\'; i--) backslashes++
+  return backslashes % 2 === 1
+}
+
+function decodeIdent(raw: string): string {
+  return ident.decode(raw).toLowerCase()
+}
+
+function nonWhitespaceChildren(node: { children: { toArray(): CssNode[] } }): CssNode[] {
+  return node.children.toArray().filter((child) => child.type !== 'WhiteSpace')
+}
+
+interface IndexedError {
+  offset: number
+  error: ThemeCssError
+}
+
+/**
+ * Validates `theme.css` (or an embedded stylesheet) against the package's checked assets map.
+ * Reports the first failure in the file with exact file name and 1-based line number.
+ */
+export function validateThemeCss(
+  css: string,
+  assets: ReadonlyMap<string, ThemeAssetKind>,
+  options: ValidateThemeCssOptions = {},
+): ThemeCssResult {
+  const file = options.file ?? 'theme.css'
+  const lineOffset = options.lineOffset ?? 0
+  const maxBytes = options.maxBytes ?? THEME_CSS_MAX_BYTES
+  const allowAssets = options.allowAssets ?? true
+
+  if (UTF8_ENCODER.encode(css).byteLength > maxBytes) {
+    return { ok: false, error: { code: 'file-too-large', file, line: lineOffset + 1 } }
+  }
+
+  const nulIndex = css.indexOf('\0')
+  if (nulIndex >= 0) {
+    return {
+      ok: false,
+      error: { code: 'css-syntax', file, line: lineOffset + lineAtOffset(css, nulIndex) },
+    }
+  }
+
+  const htmlBreak = HTML_BREAKOUT.exec(css)
+  if (htmlBreak) {
+    return {
+      ok: false,
+      error: { code: 'css-syntax', file, line: lineOffset + lineAtOffset(css, htmlBreak.index) },
+    }
+  }
+
+  const locator = new OffsetToLocation(css)
+  const lineForOffset = (offset: number): number =>
+    lineOffset + locator.getLocation(Math.max(0, Math.min(offset, css.length))).line
+  const lineForNode = (node: CssNode): number => lineOffset + (node.loc?.start.line ?? 1)
+  const offsetForNode = (node: CssNode): number => node.loc?.start.offset ?? 0
+
+  let earliest: IndexedError | null = null
+  const record = (offset: number, error: ThemeCssError): void => {
+    if (!earliest || offset < earliest.offset) earliest = { offset, error }
+  }
+
+  // Pass 1: CSS Syntax Level 3 token scan catches bad tokens, CDO/CDC, unclosed strings/comments,
+  // and escaped @import or forbidden functions even inside malformed constructs.
+  tokenize(css, (type, start, end) => {
+    if (earliest && start >= earliest.offset) return
+    const raw = css.slice(start, end)
+    if (type === tokenTypes.BadUrl) {
+      record(start, { code: 'css-url', file, line: lineForOffset(start) })
+      return
+    }
+    if (type === tokenTypes.BadString || type === tokenTypes.CDO || type === tokenTypes.CDC) {
+      record(start, { code: 'css-syntax', file, line: lineForOffset(start) })
+      return
+    }
+    if (type === tokenTypes.Comment && (raw.length < 4 || !raw.endsWith('*/'))) {
+      record(start, { code: 'css-syntax', file, line: lineForOffset(start) })
+      return
+    }
+    if (type === tokenTypes.String && unclosedStringToken(raw)) {
+      record(start, { code: 'css-syntax', file, line: lineForOffset(start) })
+      return
+    }
+    if (type === tokenTypes.Url && !raw.endsWith(')')) {
+      record(start, { code: 'css-url', file, line: lineForOffset(start) })
+      return
+    }
+    if (type === tokenTypes.AtKeyword) {
+      const name = decodeIdent(raw.slice(1))
+      if (name === 'import') {
+        record(start, { code: 'css-import', file, line: lineForOffset(start) })
+      } else if (!ALLOWED_AT_RULES.has(name)) {
+        record(start, { code: 'css-at-rule', rule: name, file, line: lineForOffset(start) })
+      }
+      return
+    }
+    if (type === tokenTypes.Function) {
+      const name = decodeIdent(raw.slice(0, -1))
+      if (FORBIDDEN_FUNCTIONS.has(name)) {
+        record(start, { code: 'css-syntax', file, line: lineForOffset(start) })
+      }
+    }
+  })
+
+  // Pass 2: Full AST parse including custom property values.
+  const ast = parse(css, {
+    positions: true,
+    parseAtrulePrelude: true,
+    parseRulePrelude: true,
+    parseValue: true,
+    parseCustomProperty: true,
+    onParseError(error: SyntaxParseError) {
+      record(error.offset, { code: 'css-syntax', file, line: lineOffset + error.line })
+    },
+  })
+
+  const referenced = new Set<string>()
+
+  const checkAssetUrl = (
+    rawUrl: string,
+    allowedKinds: readonly ThemeAssetKind[],
+    offset: number,
+    line: number,
+    wrongKindCode: 'css-url' | 'css-content' | 'invalid-font',
+  ): boolean => {
+    if (!allowAssets) {
+      record(offset, { code: 'css-url', file, line })
+      return false
+    }
+    const normalized = normalizePackageAssetPath(rawUrl)
+    if (!normalized) {
+      record(offset, { code: 'css-url', file, line })
+      return false
+    }
+    const kind = assets.get(normalized)
+    if (!kind) {
+      record(offset, { code: 'missing-asset', asset: normalized, file, line })
+      return false
+    }
+    if (!allowedKinds.includes(kind)) {
+      record(offset, { code: wrongKindCode, file, line })
+      return false
+    }
+    referenced.add(normalized)
+    return true
+  }
+
+  const checkUrlFunction = (
+    fn: FunctionNode,
+    allowedKinds: readonly ThemeAssetKind[],
+    wrongKindCode: 'css-url' | 'css-content' | 'invalid-font',
+  ): void => {
+    const args = nonWhitespaceChildren(fn)
+    const offset = offsetForNode(fn)
+    const line = lineForNode(fn)
+    if (args.length !== 1 || args[0]!.type !== 'String') {
+      record(offset, { code: 'css-url', file, line })
+      return
+    }
+    checkAssetUrl(args[0]!.value, allowedKinds, offset, line, wrongKindCode)
+  }
+
+  const checkImageSetFunction = (
+    fn: FunctionNode,
+    wrongKindCode: 'css-url' | 'css-content',
+    inContentContext: boolean,
+  ): void => {
+    let sawImage = false
+    for (const child of nonWhitespaceChildren(fn)) {
+      if (child.type === 'String') {
+        sawImage = true
+        checkAssetUrl(
+          child.value,
+          IMAGE_ASSET_KINDS,
+          offsetForNode(child),
+          lineForNode(child),
+          wrongKindCode,
+        )
+        continue
+      }
+      if (child.type === 'Url') {
+        sawImage = true
+        if (inContentContext) {
+          checkAssetUrl(
+            child.value,
+            IMAGE_ASSET_KINDS,
+            offsetForNode(child),
+            lineForNode(child),
+            wrongKindCode,
+          )
+        }
+        continue
+      }
+      if (child.type === 'Function') {
+        const inner = decodeIdent(child.name)
+        if (inner === 'url' || inner === 'src') {
+          sawImage = true
+          if (inContentContext) checkUrlFunction(child, IMAGE_ASSET_KINDS, wrongKindCode)
+          continue
+        }
+        if (inner === 'type') continue
+        if (inContentContext) {
+          record(offsetForNode(child), { code: 'css-content', file, line: lineForNode(child) })
+        }
+      }
+    }
+    if (inContentContext && !sawImage) {
+      record(offsetForNode(fn), { code: 'css-content', file, line: lineForNode(fn) })
+    }
+  }
+
+  const checkCounterFunction = (fn: FunctionNode, plural: boolean): void => {
+    const args = nonWhitespaceChildren(fn)
+    const offset = offsetForNode(fn)
+    const line = lineForNode(fn)
+    const failContent = () => record(offset, { code: 'css-content', file, line })
+
+    // Split top-level arguments on comma operators.
+    const groups: CssNode[][] = [[]]
+    for (const arg of args) {
+      if (arg.type === 'Operator' && arg.value === ',') {
+        groups.push([])
+      } else {
+        groups[groups.length - 1]!.push(arg)
+      }
+    }
+
+    if (!plural) {
+      if (groups.length < 1 || groups.length > 2) return failContent()
+      const [nameGroup, styleGroup] = groups
+      if (nameGroup!.length !== 1 || nameGroup![0]!.type !== 'Identifier') return failContent()
+      if (styleGroup) {
+        if (styleGroup.length !== 1 || styleGroup[0]!.type !== 'Identifier') return failContent()
+        if (!STANDARD_COUNTER_STYLES.has(decodeIdent(styleGroup[0]!.name))) return failContent()
+      }
+      return
+    }
+
+    if (groups.length < 2 || groups.length > 3) return failContent()
+    const [nameGroup, sepGroup, styleGroup] = groups
+    if (nameGroup!.length !== 1 || nameGroup![0]!.type !== 'Identifier') return failContent()
+    if (sepGroup!.length !== 1 || sepGroup![0]!.type !== 'String') return failContent()
+    if (!COUNTER_SEPARATOR.test(sepGroup![0]!.value)) return failContent()
+    if (styleGroup) {
+      if (styleGroup.length !== 1 || styleGroup[0]!.type !== 'Identifier') return failContent()
+      if (!STANDARD_COUNTER_STYLES.has(decodeIdent(styleGroup[0]!.name))) return failContent()
+    }
+  }
+
+  const checkContentDeclaration = (decl: Declaration): void => {
+    const offset = offsetForNode(decl)
+    const line = lineForNode(decl)
+    if (decl.value.type !== 'Value') {
+      record(offset, { code: 'css-content', file, line })
+      return
+    }
+    const items = nonWhitespaceChildren(decl.value)
+    if (items.length === 0) {
+      record(offset, { code: 'css-content', file, line })
+      return
+    }
+    if (items.length === 1 && items[0]!.type === 'Identifier') {
+      const keyword = decodeIdent(items[0]!.name)
+      if (keyword === 'none' || keyword === 'normal') return
+      record(offsetForNode(items[0]!), { code: 'css-content', file, line: lineForNode(items[0]!) })
+      return
+    }
+    for (const item of items) {
+      const itemOffset = offsetForNode(item)
+      const itemLine = lineForNode(item)
+      if (item.type === 'String') {
+        if (item.value.length > 0) {
+          record(itemOffset, { code: 'css-content', file, line: itemLine })
+        }
+        continue
+      }
+      if (item.type === 'Url') {
+        checkAssetUrl(item.value, IMAGE_ASSET_KINDS, itemOffset, itemLine, 'css-content')
+        continue
+      }
+      if (item.type === 'Function') {
+        const fn = decodeIdent(item.name)
+        if (fn === 'url' || fn === 'src') {
+          checkUrlFunction(item, IMAGE_ASSET_KINDS, 'css-content')
+          continue
+        }
+        if (fn === 'image-set' || fn === '-webkit-image-set') {
+          checkImageSetFunction(item, 'css-content', true)
+          continue
+        }
+        if (fn === 'counter') {
+          checkCounterFunction(item, false)
+          continue
+        }
+        if (fn === 'counters') {
+          checkCounterFunction(item, true)
+          continue
+        }
+      }
+      record(itemOffset, { code: 'css-content', file, line: itemLine })
+    }
+  }
+
+  // Pass 3: Walk the AST for semantic rules on at-rules, properties, URLs, and raw fragments.
+  walk(ast, {
+    enter(this: WalkContext, node: CssNode) {
+      const inFontFace = this.atrule !== null && decodeIdent(this.atrule.name) === 'font-face'
+      const inContent =
+        this.declaration !== null && decodeIdent(this.declaration.property) === 'content'
+
+      if (node.type === 'Atrule') {
+        const name = decodeIdent(node.name)
+        if (name === 'import') {
+          record(offsetForNode(node), { code: 'css-import', file, line: lineForNode(node) })
+        } else if (!ALLOWED_AT_RULES.has(name)) {
+          record(offsetForNode(node), {
+            code: 'css-at-rule',
+            rule: name,
+            file,
+            line: lineForNode(node),
+          })
+        }
+        return
+      }
+
+      if (node.type === 'Declaration') {
+        const prop = decodeIdent(node.property)
+        if (FORBIDDEN_PROPERTIES.has(prop)) {
+          record(offsetForNode(node), { code: 'css-syntax', file, line: lineForNode(node) })
+          return
+        }
+        if (prop === 'content') {
+          checkContentDeclaration(node)
+        }
+        return
+      }
+
+      if (node.type === 'Url') {
+        if (inContent) return
+        checkAssetUrl(
+          node.value,
+          inFontFace ? FONT_ASSET_KINDS : IMAGE_ASSET_KINDS,
+          offsetForNode(node),
+          lineForNode(node),
+          inFontFace ? 'invalid-font' : 'css-url',
+        )
+        return
+      }
+
+      if (node.type === 'Function') {
+        const fn = decodeIdent(node.name)
+        if (FORBIDDEN_FUNCTIONS.has(fn)) {
+          record(offsetForNode(node), { code: 'css-syntax', file, line: lineForNode(node) })
+          return
+        }
+        if (inContent) return
+        if (fn === 'url' || fn === 'src') {
+          checkUrlFunction(
+            node,
+            inFontFace ? FONT_ASSET_KINDS : IMAGE_ASSET_KINDS,
+            inFontFace ? 'invalid-font' : 'css-url',
+          )
+          return
+        }
+        if (fn === 'image-set' || fn === '-webkit-image-set' || fn === 'image') {
+          checkImageSetFunction(node, 'css-url', false)
+        }
+        return
+      }
+
+      if (node.type === 'Raw') {
+        const baseOffset = offsetForNode(node)
+        tokenize(node.value, (type, start, end) => {
+          const absOffset = baseOffset + start
+          const line = lineForOffset(absOffset)
+          const raw = node.value.slice(start, end)
+          if (type === tokenTypes.Url || type === tokenTypes.BadUrl) {
+            record(absOffset, { code: 'css-url', file, line })
+            return
+          }
+          if (type === tokenTypes.AtKeyword) {
+            const name = decodeIdent(raw.slice(1))
+            record(
+              absOffset,
+              name === 'import'
+                ? { code: 'css-import', file, line }
+                : { code: 'css-at-rule', rule: name, file, line },
+            )
+            return
+          }
+          if (type === tokenTypes.Function) {
+            const fn = decodeIdent(raw.slice(0, -1))
+            if (
+              fn === 'url' ||
+              fn === 'src' ||
+              fn === 'image-set' ||
+              fn === '-webkit-image-set' ||
+              fn === 'image'
+            ) {
+              record(absOffset, { code: 'css-url', file, line })
+            } else if (FORBIDDEN_FUNCTIONS.has(fn) || fn === 'attr') {
+              record(absOffset, { code: 'css-syntax', file, line })
+            }
+          }
+        })
+      }
+    },
+  })
+
+  if (earliest !== null) {
+    return { ok: false, error: (earliest as IndexedError).error }
+  }
+  return { ok: true, assets: [...referenced].sort() }
+}

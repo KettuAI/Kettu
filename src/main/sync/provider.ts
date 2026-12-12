@@ -53,10 +53,14 @@ import type {
 import {
   BUILTIN_THEME_ID,
   parseThemeFile,
-  THEME_FORMAT,
+  serializeThemeManifest,
   THEME_ID,
+  THEME_PACKAGE_MAX_BYTES,
+  THEME_PACKAGE_MAX_FILES,
+  themeField,
   type Theme,
 } from '@shared/themes'
+import { validateThemePackage, type ThemePackageFile } from '@shared/theme-package'
 import type { WorkflowDefaultStepAgent } from '@shared/workflow'
 
 /** 单个自定义 Skill 文件的体积上限（128 KB）。 */
@@ -274,6 +278,11 @@ export interface PortableProjectScope {
 
 export type ProjectPathNormalizer = (absolutePath: string) => PortableProjectRef | null
 
+export interface PortableThemePackageFile {
+  path: string
+  dataBase64: string
+}
+
 export interface LocalThemeInput {
   id: string
   catalogVersion?: string | null
@@ -282,11 +291,17 @@ export interface LocalThemeInput {
   /** 自定义主题的原始 JSON 文本或对象。 */
   rawJson?: string
   theme?: Theme
+  packageFiles?: PortableThemePackageFile[]
 }
 
 export type PortableThemeItem =
   | { kind: 'catalog'; id: string; catalogVersion: string }
-  | { kind: 'custom'; id: string; theme: Theme }
+  | {
+      kind: 'custom'
+      id: string
+      theme: Theme
+      packageFiles?: PortableThemePackageFile[]
+    }
 
 export interface LocalSkillFileInput {
   relativePath: string
@@ -986,19 +1001,44 @@ export function sanitizeMcpServer(
   }
 }
 
-/** 校验并导出单条主题条目（自定义主题必须通过现有主题规范与色值安全过滤）。 */
+/** Validates and exports a portable theme entry (catalog reference, format 1 file, or format 2 package). */
 export function sanitizeThemeItem(input: LocalThemeInput): PortableThemeItem | null {
   if (input.pluginId) return null
   if (!THEME_ID.test(input.id) || input.id === BUILTIN_THEME_ID) return null
-  if (input.catalogVersion && !input.rawJson && !input.theme) {
-    return { kind: 'catalog', id: input.id, catalogVersion: input.catalogVersion }
+  if (input.catalogVersion && !input.rawJson && !input.theme && !input.packageFiles?.length) {
+    const version = themeField('version', input.catalogVersion)
+    if (version === null) return null
+    return { kind: 'catalog', id: input.id, catalogVersion: version }
   }
-  const rawSource =
-    input.rawJson ??
-    (input.theme ? JSON.stringify({ kettuTheme: THEME_FORMAT, ...input.theme }) : null)
+  if (input.packageFiles && input.packageFiles.length > 0) {
+    if (input.packageFiles.length > THEME_PACKAGE_MAX_FILES) return null
+    let totalBytes = 0
+    const files: ThemePackageFile[] = []
+    for (const file of input.packageFiles) {
+      if (typeof file.path !== 'string' || typeof file.dataBase64 !== 'string') return null
+      const estimated = Math.floor((file.dataBase64.length * 3) / 4)
+      if (totalBytes + estimated > THEME_PACKAGE_MAX_BYTES + 4) return null
+      const data = Buffer.from(file.dataBase64, 'base64')
+      totalBytes += data.byteLength
+      if (totalBytes > THEME_PACKAGE_MAX_BYTES) return null
+      files.push({ path: file.path, data })
+    }
+    const checked = validateThemePackage(files)
+    if (!checked.ok) return null
+    return {
+      kind: 'custom',
+      id: input.id,
+      theme: checked.pkg.theme,
+      packageFiles: checked.pkg.files.map((f) => ({
+        path: f.path,
+        dataBase64: Buffer.from(f.data).toString('base64'),
+      })),
+    }
+  }
+  const rawSource = input.rawJson ?? (input.theme ? serializeThemeManifest(input.theme) : null)
   if (!rawSource) return null
   const parsed = parseThemeFile(rawSource)
-  if (!parsed.ok) return null
+  if (!parsed.ok || parsed.assetRefs.length > 0) return null
   return { kind: 'custom', id: input.id, theme: parsed.theme }
 }
 

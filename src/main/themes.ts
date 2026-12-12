@@ -1,26 +1,36 @@
-// The themes folder in the data folder: every file read and checked in full, installing from a
-// file or the catalog, replacing and removing them, and the chosen theme. The desktop app's dialogs
-// for it are in theme-dialogs.ts, so the daemon keeps themes too.
+// The themes folder in the data folder: every format 1 file and format 2 package checked in full
+// before anything is written, installing from a file, zip, folder or the catalog, replacing and
+// removing them, per-theme sources, plugin themes, and sync reads/writes.
 
 import { createHash, randomUUID } from 'node:crypto'
-import { open, readdir, rm } from 'node:fs/promises'
-import { basename, join, posix } from 'node:path'
-import { PLUGIN_THEMES_VERSION, type PluginThemeEntry } from '@shared/plugin-themes'
+import { lstat, mkdir, open, readdir, rename, rm, writeFile } from 'node:fs/promises'
+import { basename, dirname, join, posix } from 'node:path'
+import type { Readable } from 'node:stream'
+import { crc32 } from 'node:zlib'
+import JSZip from 'jszip'
+import { PLUGIN_THEMES_VERSION, pluginOfTheme, type PluginThemeEntry } from '@shared/plugin-themes'
 import { PLUGIN_ID } from '@shared/plugins'
 import type { HostThemes } from '@shared/remote/host-admin'
+import { safeThemePackagePath } from '@shared/theme-css'
+import { validateThemePackage, type ThemePackageFile } from '@shared/theme-package'
 import {
   BUILTIN_THEME_ID,
+  gradientFallbackColor,
   parseColor,
   parseThemeFile,
   plainText,
+  serializeThemeManifest,
   THEME_ID,
   THEME_MAX_BYTES,
+  THEME_PACKAGE_MAX_BYTES,
+  THEME_PACKAGE_MAX_FILES,
   themeField,
   themeSlug,
   toHex,
   type CatalogInstallResult,
   type CatalogState,
   type CatalogTheme,
+  type FailedPluginTheme,
   type InstalledTheme,
   type Rgba,
   type Theme,
@@ -40,15 +50,56 @@ const log = createLogger('themes')
 
 // Fatal, so a file that is not UTF-8 is refused rather than read with replacement characters.
 const UTF8 = new TextDecoder('utf-8', { fatal: true })
+const UTF8_ENCODER = new TextEncoder()
+
+// Zip entry Unix mode type bits; anything other than a plain file or directory is refused.
+const TYPE_BITS = 0o170000
+const REGULAR = 0o100000
+const DIRECTORY = 0o040000
+const MAX_FOLDER_DEPTH = 16
+const STAGING_PREFIX = '.staging-'
+const OS_JUNK_FILES = new Set(['.ds_store', 'thumbs.db'])
+
+interface DeclaredZipEntry {
+  unsafeOriginalName?: string
+  _data?: { uncompressedSize?: number; crc32?: number }
+}
 
 /** The id a theme's name gives, or `theme-` and a hash of the name when no ASCII is left. */
 export function themeId(name: string): string {
   return themeSlug(name) || `theme-${createHash('sha256').update(name).digest('hex').slice(0, 8)}`
 }
 
+export type ThemePayload =
+  { kind: 'file'; text: string } | { kind: 'package'; files: ThemePackageFile[] }
+
 export type ThemeReadResult =
-  | { ok: true; theme: Theme; ignored: string[]; text: string }
+  | {
+      ok: true
+      theme: Theme
+      ignored: string[]
+      hasCss: boolean
+      assets: string[]
+      payload: ThemePayload
+    }
   | { ok: false; error: ThemeFileError | { code: 'unreadable' } }
+
+/** Portable representation exchanged with config sync so sync never bypasses ThemeStore. */
+export interface SyncThemePackageFile {
+  path: string
+  dataBase64: string
+}
+
+export interface SyncThemeExport {
+  id: string
+  catalogVersion?: string
+  theme?: Theme
+  packageFiles?: SyncThemePackageFile[]
+}
+
+export type SyncThemeApplyItem =
+  | { kind: 'catalog'; id: string; catalogVersion: string }
+  | { kind: 'custom'; id: string; theme: Theme; packageFiles?: SyncThemePackageFile[] }
 
 /** The file's bytes, or null when it holds more than `max`. */
 async function readCapped(path: string, max: number): Promise<Buffer | null> {
@@ -67,8 +118,282 @@ async function readCapped(path: string, max: number): Promise<Buffer | null> {
   }
 }
 
-/** Reads a theme file and checks all of it; `text` is what an install writes. */
-export async function readThemeFile(path: string): Promise<ThemeReadResult> {
+function isOsJunk(relativePath: string): boolean {
+  const parts = relativePath.split('/')
+  if (parts[0] === '__MACOSX') return true
+  const base = parts[parts.length - 1]?.toLowerCase() ?? ''
+  return OS_JUNK_FILES.has(base)
+}
+
+function isZipBytes(data: Buffer): boolean {
+  return (
+    data.byteLength >= 4 &&
+    data[0] === 0x50 &&
+    data[1] === 0x4b &&
+    ((data[2] === 0x03 && data[3] === 0x04) || (data[2] === 0x05 && data[3] === 0x06))
+  )
+}
+
+function inflateEntry(entry: JSZip.JSZipObject, budget: number): Promise<Buffer> {
+  const expected = (entry as unknown as DeclaredZipEntry)._data?.crc32
+  const chunks: Buffer[] = []
+  let size = 0
+  let crc = 0
+  const stream = entry.nodeStream('nodebuffer') as unknown as Readable
+  return new Promise<Buffer>((resolve, reject) => {
+    stream.on('data', (chunk: Buffer) => {
+      size += chunk.byteLength
+      if (size > budget) {
+        stream.destroy()
+        reject(new Error('too-large'))
+        return
+      }
+      crc = crc32(chunk, crc)
+      chunks.push(chunk)
+    })
+    stream.on('error', () => reject(new Error('not-package')))
+    stream.on('end', () => {
+      if (typeof expected !== 'number' || expected >>> 0 !== crc >>> 0) {
+        reject(new Error('not-package'))
+      } else {
+        resolve(Buffer.concat(chunks, size))
+      }
+    })
+  })
+}
+
+/** Checks a single JSON theme file's bytes, from disk, a device, or the catalog. */
+function checkThemeJsonBytes(
+  data: Buffer,
+  file = 'theme.json',
+): Exclude<ThemeReadResult, { ok: false }> | { ok: false; error: ThemeFileError } {
+  if (data.byteLength > THEME_MAX_BYTES) {
+    return { ok: false, error: { code: 'too-large', file, line: 1 } }
+  }
+  let text: string
+  try {
+    text = UTF8.decode(data)
+  } catch {
+    return { ok: false, error: { code: 'not-json', file, line: 1 } }
+  }
+  const result = parseThemeFile(text, { file })
+  if (!result.ok) return result
+  // Single JSON file cannot carry extra assets; reject if manifest references package assets.
+  if (result.assetRefs.length > 0) {
+    const first = result.assetRefs[0]!
+    return {
+      ok: false,
+      error: { code: 'missing-asset', asset: first.asset, file, line: first.line },
+    }
+  }
+  return {
+    ok: true,
+    theme: result.theme,
+    ignored: result.ignored,
+    hasCss: false,
+    assets: [],
+    payload: { kind: 'file', text },
+  }
+}
+
+/**
+ * Checks a theme `.zip` archive in memory without writing anything. Inspects paths, entry types,
+ * counts, and declared sizes before inflating, then streams each entry under a strict byte budget.
+ */
+export async function checkThemeZipBytes(
+  data: Buffer,
+): Promise<Exclude<ThemeReadResult, { ok: false }> | { ok: false; error: ThemeFileError }> {
+  if (data.byteLength > THEME_PACKAGE_MAX_BYTES) {
+    return { ok: false, error: { code: 'too-large', file: 'theme.json', line: 1 } }
+  }
+  let zip: JSZip
+  try {
+    zip = await JSZip.loadAsync(data, { checkCRC32: false })
+  } catch {
+    return { ok: false, error: { code: 'not-package', file: 'theme.json', line: 1 } }
+  }
+
+  const rawEntries: { entry: JSZip.JSZipObject; path: string }[] = []
+  let declaredBytes = 0
+  const seenRaw = new Set<string>()
+
+  for (const entry of Object.values(zip.files)) {
+    const original = (entry as unknown as DeclaredZipEntry).unsafeOriginalName ?? entry.name
+    const mode = typeof entry.unixPermissions === 'number' ? entry.unixPermissions & TYPE_BITS : 0
+    if (mode !== 0 && mode !== REGULAR && mode !== DIRECTORY) {
+      return {
+        ok: false,
+        error: { code: 'unsafe-path', file: original.slice(0, 200), line: 1 },
+      }
+    }
+    const clean = entry.dir ? original.replace(/\/+$/, '') : original
+    if (clean.length === 0) continue
+    if (isOsJunk(clean)) continue
+    if (!safeThemePackagePath(clean)) {
+      return { ok: false, error: { code: 'unsafe-path', file: clean.slice(0, 200), line: 1 } }
+    }
+    if (entry.dir) continue
+
+    const key = clean.normalize('NFC').toLowerCase()
+    if (seenRaw.has(key)) {
+      return { ok: false, error: { code: 'unsafe-path', file: clean, line: 1 } }
+    }
+    seenRaw.add(key)
+
+    if (rawEntries.length >= THEME_PACKAGE_MAX_FILES) {
+      return { ok: false, error: { code: 'too-large', file: clean, line: 1 } }
+    }
+    const declared = (entry as unknown as DeclaredZipEntry)._data?.uncompressedSize ?? 0
+    if (declared < 0 || declaredBytes + declared > THEME_PACKAGE_MAX_BYTES) {
+      return { ok: false, error: { code: 'too-large', file: clean, line: 1 } }
+    }
+    declaredBytes += declared
+    rawEntries.push({ entry, path: clean })
+  }
+
+  if (rawEntries.length === 0) {
+    return { ok: false, error: { code: 'not-package', file: 'theme.json', line: 1 } }
+  }
+
+  // Unwrap a single top-level folder when the archive wraps the theme directory (e.g. my-theme/theme.json).
+  let stripPrefix = ''
+  if (!rawEntries.some((item) => item.path === 'theme.json')) {
+    const firstTop = rawEntries[0]!.path.split('/')[0]!
+    const candidate = `${firstTop}/`
+    if (
+      rawEntries.every((item) => item.path.startsWith(candidate)) &&
+      rawEntries.some((item) => item.path === `${candidate}theme.json`)
+    ) {
+      stripPrefix = candidate
+    }
+  }
+
+  const files: ThemePackageFile[] = []
+  let inflated = 0
+  for (const item of rawEntries) {
+    const relPath = stripPrefix ? item.path.slice(stripPrefix.length) : item.path
+    const budget = THEME_PACKAGE_MAX_BYTES - inflated
+    let bytes: Buffer
+    try {
+      bytes = await inflateEntry(item.entry, budget)
+    } catch (error) {
+      const code = (error as Error).message === 'too-large' ? 'too-large' : 'not-package'
+      return { ok: false, error: { code, file: relPath, line: 1 } }
+    }
+    inflated += bytes.byteLength
+    files.push({ path: relPath, data: bytes })
+  }
+
+  const checked = validateThemePackage(files)
+  if (!checked.ok) return checked
+  return {
+    ok: true,
+    theme: checked.pkg.theme,
+    ignored: checked.pkg.ignored,
+    hasCss: checked.pkg.cssText !== null,
+    assets: [...checked.pkg.assets.keys()].sort(),
+    payload: { kind: 'package', files: checked.pkg.files },
+  }
+}
+
+/** Reads and validates a theme folder from disk without following symlinks. */
+export async function readThemePackageFolder(root: string): Promise<ThemeReadResult> {
+  try {
+    const rootInfo = await lstat(root)
+    if (rootInfo.isSymbolicLink()) {
+      return { ok: false, error: { code: 'unsafe-path', file: basename(root), line: 1 } }
+    }
+    if (!rootInfo.isDirectory()) {
+      return { ok: false, error: { code: 'not-package', file: 'theme.json', line: 1 } }
+    }
+  } catch (error) {
+    log.warn(`Could not read ${root}: ${describeError(error)}`)
+    return { ok: false, error: { code: 'unreadable' } }
+  }
+
+  const files: ThemePackageFile[] = []
+  let totalBytes = 0
+
+  const walkDir = async (
+    dir: string,
+    prefix: string,
+    depth: number,
+  ): Promise<ThemeFileError | null> => {
+    if (depth > MAX_FOLDER_DEPTH) {
+      return { code: 'unsafe-path', file: prefix || 'theme.json', line: 1 }
+    }
+    const entries = await readdir(dir, { withFileTypes: true })
+    entries.sort((a, b) => a.name.localeCompare(b.name))
+    for (const entry of entries) {
+      const relative = prefix === '' ? entry.name : `${prefix}/${entry.name}`
+      if (isOsJunk(relative)) continue
+      if (entry.isSymbolicLink()) {
+        return { code: 'unsafe-path', file: relative, line: 1 }
+      }
+      if (!safeThemePackagePath(relative)) {
+        return { code: 'unsafe-path', file: relative.slice(0, 200), line: 1 }
+      }
+      const full = join(dir, entry.name)
+      if (entry.isDirectory()) {
+        const nested = await walkDir(full, relative, depth + 1)
+        if (nested) return nested
+        continue
+      }
+      if (!entry.isFile()) {
+        return { code: 'unsafe-path', file: relative, line: 1 }
+      }
+      if (files.length >= THEME_PACKAGE_MAX_FILES) {
+        return { code: 'too-large', file: relative, line: 1 }
+      }
+      const info = await lstat(full)
+      if (info.isSymbolicLink() || !info.isFile()) {
+        return { code: 'unsafe-path', file: relative, line: 1 }
+      }
+      if (totalBytes + info.size > THEME_PACKAGE_MAX_BYTES) {
+        return { code: 'too-large', file: relative, line: 1 }
+      }
+      const data = await readCapped(full, THEME_PACKAGE_MAX_BYTES - totalBytes)
+      if (!data) {
+        return { code: 'too-large', file: relative, line: 1 }
+      }
+      totalBytes += data.byteLength
+      files.push({ path: relative, data })
+    }
+    return null
+  }
+
+  try {
+    const walkError = await walkDir(root, '', 0)
+    if (walkError) return { ok: false, error: walkError }
+  } catch (error) {
+    log.warn(`Could not read ${root}: ${describeError(error)}`)
+    return { ok: false, error: { code: 'unreadable' } }
+  }
+
+  const checked = validateThemePackage(files)
+  if (!checked.ok) return checked
+  return {
+    ok: true,
+    theme: checked.pkg.theme,
+    ignored: checked.pkg.ignored,
+    hasCss: checked.pkg.cssText !== null,
+    assets: [...checked.pkg.assets.keys()].sort(),
+    payload: { kind: 'package', files: checked.pkg.files },
+  }
+}
+
+/** Reads a single `.json` theme file from disk (rejecting symlinks). */
+async function readSingleJsonTheme(path: string): Promise<ThemeReadResult> {
+  try {
+    const info = await lstat(path)
+    if (info.isSymbolicLink()) {
+      return { ok: false, error: { code: 'unsafe-path', file: basename(path), line: 1 } }
+    }
+    if (!info.isFile()) return { ok: false, error: { code: 'unreadable' } }
+  } catch (error) {
+    log.warn(`Could not read ${path}: ${describeError(error)}`)
+    return { ok: false, error: { code: 'unreadable' } }
+  }
   let data: Buffer | null
   try {
     data = await readCapped(path, THEME_MAX_BYTES)
@@ -76,69 +401,170 @@ export async function readThemeFile(path: string): Promise<ThemeReadResult> {
     log.warn(`Could not read ${path}: ${describeError(error)}`)
     return { ok: false, error: { code: 'unreadable' } }
   }
-  if (!data) return { ok: false, error: { code: 'too-large' } }
-  return checkThemeBytes(data)
+  if (!data) return { ok: false, error: { code: 'too-large', file: basename(path), line: 1 } }
+  return checkThemeJsonBytes(data, basename(path))
+}
+
+/**
+ * Reads and validates any theme install source from disk: a format 1/2 `.json` file, a `.zip`
+ * theme package, or a theme package folder.
+ */
+export async function readThemeFile(path: string): Promise<ThemeReadResult> {
+  let info
+  try {
+    info = await lstat(path)
+  } catch (error) {
+    log.warn(`Could not read ${path}: ${describeError(error)}`)
+    return { ok: false, error: { code: 'unreadable' } }
+  }
+  if (info.isSymbolicLink()) {
+    return { ok: false, error: { code: 'unsafe-path', file: basename(path), line: 1 } }
+  }
+  if (info.isDirectory()) return readThemePackageFolder(path)
+  if (!info.isFile()) return { ok: false, error: { code: 'unreadable' } }
+
+  if (path.toLowerCase().endsWith('.zip')) {
+    let data: Buffer | null
+    try {
+      data = await readCapped(path, THEME_PACKAGE_MAX_BYTES)
+    } catch (error) {
+      log.warn(`Could not read ${path}: ${describeError(error)}`)
+      return { ok: false, error: { code: 'unreadable' } }
+    }
+    if (!data) return { ok: false, error: { code: 'too-large', file: basename(path), line: 1 } }
+    return checkThemeZipBytes(data)
+  }
+
+  let data: Buffer | null
+  try {
+    data = await readCapped(path, THEME_MAX_BYTES)
+  } catch (error) {
+    log.warn(`Could not read ${path}: ${describeError(error)}`)
+    return { ok: false, error: { code: 'unreadable' } }
+  }
+  if (!data) return { ok: false, error: { code: 'too-large', file: basename(path), line: 1 } }
+  if (isZipBytes(data)) return checkThemeZipBytes(data)
+  return checkThemeJsonBytes(data, basename(path))
 }
 
 /** Checks a theme file's text as a device sent it, held to a file's size. */
-export function checkThemeText(text: string): ThemeReadResult {
+export function checkThemeText(text: string, file = 'theme.json'): ThemeReadResult {
   const data = Buffer.from(text, 'utf8')
-  if (data.length > THEME_MAX_BYTES) return { ok: false, error: { code: 'too-large' } }
-  return checkThemeBytes(data)
+  if (data.byteLength > THEME_MAX_BYTES) {
+    return { ok: false, error: { code: 'too-large', file, line: 1 } }
+  }
+  return checkThemeJsonBytes(data, file)
 }
 
-/** Checks a theme file's bytes, from disk or the catalog. */
-function checkThemeBytes(
+/** Checks bytes downloaded from the catalog (`.json` or `.zip`). */
+async function checkCatalogBytes(
+  file: string,
   data: Buffer,
-): Exclude<ThemeReadResult, { ok: false }> | { ok: false; error: ThemeFileError } {
-  let text: string
-  try {
-    text = UTF8.decode(data)
-  } catch {
-    return { ok: false, error: { code: 'not-json' } }
+): Promise<Exclude<ThemeReadResult, { ok: false }> | { ok: false; error: ThemeFileError }> {
+  if (file.toLowerCase().endsWith('.zip') || isZipBytes(data)) {
+    return checkThemeZipBytes(data)
   }
-  const result = parseThemeFile(text)
-  return result.ok ? { ...result, text } : result
+  return checkThemeJsonBytes(data, basename(file))
 }
 
 function describeFailure(failure: ThemeLoadFailure): string {
   if (failure.code !== 'invalid') return failure.code
   const { error } = failure
-  if ('path' in error) return `${error.code} (${error.path})`
-  if ('variant' in error) return `${error.code} (${error.variant})`
-  return error.code
+  const where = error.file ? ` at ${error.file}${error.line ? `:${error.line}` : ''}` : ''
+  if ('path' in error) return `${error.code} (${error.path})${where}`
+  if ('variant' in error) return `${error.code} (${error.variant})${where}`
+  if ('asset' in error) return `${error.code} (${error.asset})${where}`
+  if ('rule' in error) return `${error.code} (${error.rule})${where}`
+  return `${error.code}${where}`
+}
+
+function toInstalled(id: string, result: Exclude<ThemeReadResult, { ok: false }>): InstalledTheme {
+  return {
+    id,
+    theme: result.theme,
+    ignored: result.ignored,
+    ...(result.hasCss ? { hasCss: true } : {}),
+    ...(result.assets.length > 0 ? { assets: result.assets } : {}),
+  }
 }
 
 /** What the folder holds: the themes that pass the check, by name, and why the others fail. */
 export interface ThemeFolder {
   installed: InstalledTheme[]
   failed: Map<string, ThemeLoadFailure>
+  /** Disk layout for each known theme id (`<id>.json` vs `<id>/`). */
+  layouts?: Map<string, 'file' | 'package'>
+  /** Plugin themes that failed validation, with plugin metadata for visible display. */
+  failedPlugins?: FailedPluginTheme[]
 }
 
-/** Reads every `<id>.json` in the folder; a missing folder holds no themes. */
+/** Reads every `<id>.json` and `<id>/` package in the folder; a missing folder holds no themes. */
 export async function readThemeFolder(dir: string): Promise<ThemeFolder> {
-  const folder: ThemeFolder = { installed: [], failed: new Map() }
-  let names: string[]
+  const layouts = new Map<string, 'file' | 'package'>()
+  const folder: ThemeFolder = { installed: [], failed: new Map(), layouts }
+  let entries
   try {
-    names = await readdir(dir)
+    entries = await readdir(dir, { withFileTypes: true })
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
       log.warn(`Could not read ${dir}: ${describeError(error)}`)
     }
     return folder
   }
-  const ids = names.flatMap((name) => {
-    if (!name.endsWith('.json')) return []
-    const id = name.slice(0, -'.json'.length)
-    if (THEME_ID.test(id) && id !== BUILTIN_THEME_ID) return [id]
-    log.warn(`Skipped themes/${name}: its name is not a theme id`)
-    return []
-  })
-  const results = await Promise.all(ids.map((id) => readThemeFile(join(dir, `${id}.json`))))
-  ids.forEach((id, i) => {
+
+  const candidates = new Map<
+    string,
+    { kind: 'file' | 'package'; fullPath: string; label: string }
+  >()
+  for (const entry of entries) {
+    if (entry.name.startsWith(STAGING_PREFIX) || OS_JUNK_FILES.has(entry.name.toLowerCase())) {
+      continue
+    }
+    if (entry.isSymbolicLink()) {
+      log.warn(`Skipped themes/${entry.name}: symlinks are not allowed`)
+      continue
+    }
+    if (entry.isDirectory()) {
+      const id = entry.name
+      if (!THEME_ID.test(id) || id === BUILTIN_THEME_ID) {
+        log.warn(`Skipped themes/${entry.name}: its name is not a theme id`)
+        continue
+      }
+      if (candidates.has(id)) {
+        log.warn(`Skipped themes/${id}.json: themes/${id}/ package takes precedence`)
+      }
+      candidates.set(id, { kind: 'package', fullPath: join(dir, id), label: `${id}/` })
+      continue
+    }
+    if (entry.isFile() && entry.name.endsWith('.json')) {
+      const id = entry.name.slice(0, -'.json'.length)
+      if (!THEME_ID.test(id) || id === BUILTIN_THEME_ID) {
+        log.warn(`Skipped themes/${entry.name}: its name is not a theme id`)
+        continue
+      }
+      if (candidates.has(id)) {
+        log.warn(`Skipped themes/${entry.name}: themes/${id}/ package takes precedence`)
+        continue
+      }
+      candidates.set(id, { kind: 'file', fullPath: join(dir, entry.name), label: entry.name })
+      continue
+    }
+    log.warn(`Skipped themes/${entry.name}: its name is not a theme id`)
+  }
+
+  const list = [...candidates.entries()]
+  const results = await Promise.all(
+    list.map(([, item]) =>
+      item.kind === 'package'
+        ? readThemePackageFolder(item.fullPath)
+        : readSingleJsonTheme(item.fullPath),
+    ),
+  )
+  list.forEach(([id, item], i) => {
+    layouts.set(id, item.kind)
     const result = results[i]!
     if (result.ok) {
-      folder.installed.push({ id, theme: result.theme, ignored: result.ignored })
+      folder.installed.push(toInstalled(id, result))
       return
     }
     const failure: ThemeLoadFailure =
@@ -146,7 +572,7 @@ export async function readThemeFolder(dir: string): Promise<ThemeFolder> {
         ? { code: 'unreadable' }
         : { code: 'invalid', error: result.error }
     folder.failed.set(id, failure)
-    log.warn(`Skipped themes/${id}.json: ${describeFailure(failure)}`)
+    log.warn(`Skipped themes/${item.label}: ${describeFailure(failure)}`)
   })
   folder.installed.sort(
     (a, b) => a.theme.name.localeCompare(b.theme.name) || a.id.localeCompare(b.id),
@@ -155,7 +581,9 @@ export async function readThemeFolder(dir: string): Promise<ThemeFolder> {
 }
 
 const snapshot = (...folders: ThemeFolder[]) =>
-  JSON.stringify(folders.map((folder) => [folder.installed, [...folder.failed]]))
+  JSON.stringify(
+    folders.map((folder) => [folder.installed, [...folder.failed], folder.failedPlugins ?? []]),
+  )
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -199,28 +627,32 @@ function pluginThemeEntries(
 }
 
 /**
- * Reads the themes the plugins that are on bring, from the index the agent host keeps. Each file
- * is checked in full, as a file installed by the user is, and a missing index holds no themes.
+ * Reads the themes the plugins that are on bring, from the index the agent host keeps. Folder
+ * themes (`.../theme.json`) and single-file themes go through the exact same checks as user
+ * installs, and broken ones are kept in `failedPlugins` so UI surfaces them instead of only logging.
  */
 export async function readPluginThemes(
   indexFile: string,
   platform: NodeJS.Platform = process.platform,
 ): Promise<ThemeFolder> {
-  const folder: ThemeFolder = { installed: [], failed: new Map() }
+  const failedPlugins: FailedPluginTheme[] = []
+  const folder: ThemeFolder = { installed: [], failed: new Map(), failedPlugins }
   const read = await readJsonFile(indexFile)
   if (read.kind === 'unreadable') log.warn(`plugin-themes.json is unreadable: ${read.reason}`)
   if (read.kind !== 'ok') return folder
   const entries = pluginThemeEntries(read.value, platform)
-  const results = await Promise.all(entries.map((entry) => readThemeFile(entry.file)))
+  const results = await Promise.all(
+    entries.map((entry) =>
+      basename(entry.file) === 'theme.json' && basename(dirname(entry.file)) !== 'themes'
+        ? readThemePackageFolder(dirname(entry.file))
+        : readSingleJsonTheme(entry.file),
+    ),
+  )
   entries.forEach((entry, i) => {
     const result = results[i]!
+    const plugin = { id: entry.pluginId, title: entry.plugin }
     if (result.ok) {
-      folder.installed.push({
-        id: entry.id,
-        theme: result.theme,
-        ignored: result.ignored,
-        plugin: { id: entry.pluginId, title: entry.plugin },
-      })
+      folder.installed.push({ ...toInstalled(entry.id, result), plugin })
       return
     }
     const failure: ThemeLoadFailure =
@@ -228,10 +660,14 @@ export async function readPluginThemes(
         ? { code: 'unreadable' }
         : { code: 'invalid', error: result.error }
     folder.failed.set(entry.id, failure)
+    failedPlugins.push({ id: entry.id, plugin, failure })
     log.warn(`Skipped the plugin theme ${entry.id}: ${describeFailure(failure)}`)
   })
   folder.installed.sort(
     (a, b) => a.theme.name.localeCompare(b.theme.name) || a.id.localeCompare(b.id),
+  )
+  failedPlugins.sort(
+    (a, b) => a.plugin.title.localeCompare(b.plugin.title) || a.id.localeCompare(b.id),
   )
   return folder
 }
@@ -257,6 +693,44 @@ export async function readThemeSources(path: string): Promise<ThemeSources> {
   return sources
 }
 
+async function writeThemePayload(dir: string, id: string, payload: ThemePayload): Promise<void> {
+  await mkdir(dir, { recursive: true })
+  const jsonPath = join(dir, `${id}.json`)
+  const pkgPath = join(dir, id)
+  if (payload.kind === 'file') {
+    await writeFileAtomic(jsonPath, payload.text)
+    await rm(pkgPath, { recursive: true, force: true })
+    return
+  }
+
+  const staging = join(dir, `${STAGING_PREFIX}${randomUUID()}`)
+  const backup = join(dir, `${STAGING_PREFIX}old-${randomUUID()}`)
+  let movedOld = false
+  try {
+    await mkdir(staging, { recursive: true })
+    for (const file of payload.files) {
+      const target = join(staging, ...file.path.split('/'))
+      await mkdir(dirname(target), { recursive: true })
+      await writeFile(target, file.data)
+    }
+    try {
+      await rename(pkgPath, backup)
+      movedOld = true
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    }
+    await rename(staging, pkgPath)
+    if (movedOld) await rm(backup, { recursive: true, force: true }).catch(() => {})
+    await rm(jsonPath, { force: true }).catch(() => {})
+  } catch (error) {
+    if (movedOld) {
+      await rename(backup, pkgPath).catch(() => {})
+    }
+    await rm(staging, { recursive: true, force: true }).catch(() => {})
+    throw error
+  }
+}
+
 export interface ThemeStoreDeps {
   /** `themes/` in the data folder. */
   dir: string
@@ -276,12 +750,12 @@ export type ThemeSelect = (id: string) => void
 
 /** Owns the themes folder; the setting, `appearance.colorTheme`, says which theme shows. */
 export class ThemeStore {
-  // A checked file that an install answer offered to put in place of an installed theme, with the
-  // catalog version it comes at, if it comes from the catalog.
+  // A checked package that an install answer offered to put in place of an installed theme, with
+  // the catalog version it comes at, if it comes from the catalog.
   private pending: {
     token: string
     id: string
-    text: string
+    payload: ThemePayload
     ignored: string[]
     catalog?: string
     select: ThemeSelect
@@ -313,7 +787,13 @@ export class ThemeStore {
     const installed = [...files, ...plugin.installed].sort(
       (a, b) => a.theme.name.localeCompare(b.theme.name) || a.id.localeCompare(b.id),
     )
-    return { installed, chosen, failed: failure && { id: chosen, failure } }
+    const failedPlugins = plugin.failedPlugins ? [...plugin.failedPlugins] : []
+    return {
+      installed,
+      chosen,
+      failed: failure && { id: chosen, failure },
+      ...(failedPlugins.length > 0 ? { failedPlugins } : {}),
+    }
   }
 
   /** What a device lists: every theme the host holds, whichever one this host shows. */
@@ -322,7 +802,12 @@ export class ThemeStore {
       id,
       failure,
     }))
-    return { installed: this.state().installed, failed }
+    const failedPlugins = this.plugin.failedPlugins ? [...this.plugin.failedPlugins] : []
+    return {
+      installed: this.state().installed,
+      failed,
+      ...(failedPlugins.length > 0 ? { failedPlugins } : {}),
+    }
   }
 
   /** Ids of user theme files in `themes/` that failed to read or parse (excludes plugin themes). */
@@ -357,8 +842,9 @@ export class ThemeStore {
   }
 
   /**
-   * Installs a checked file, or names the installed theme it would replace; `file` names it in a
-   * failure. Installing shows the theme through `select`, a device's own when a device installs it.
+   * Installs a checked package/file, or names the installed theme it would replace; `file` names
+   * it in a failure. Installing shows the theme through `select`, a device's own when a device
+   * installs it.
    */
   async add(
     file: string,
@@ -372,7 +858,7 @@ export class ThemeStore {
     const installed = this.find(id)
     if (installed || this.folder.failed.has(id)) {
       const token = randomUUID()
-      this.pending = { token, id, text: read.text, ignored: read.ignored, select }
+      this.pending = { token, id, payload: read.payload, ignored: read.ignored, select }
       return {
         status: 'conflict',
         token,
@@ -380,17 +866,17 @@ export class ThemeStore {
         installedName: installed?.theme.name ?? id,
       }
     }
-    return this.write(id, read.text, read.ignored, undefined, true, select)
+    return this.write(id, read.payload, read.ignored, undefined, true, select)
   }
 
-  /** `themes:replace`: installs the file the last install answer named. */
+  /** `themes:replace`: installs the package the last install answer named. */
   async replace(token: unknown): Promise<ThemeInstallResult> {
     const pending = this.pending
     if (!pending || token !== pending.token) throw new Error('No theme is waiting to be installed')
     this.pending = null
     return this.write(
       pending.id,
-      pending.text,
+      pending.payload,
       pending.ignored,
       pending.catalog,
       true,
@@ -432,7 +918,7 @@ export class ThemeStore {
     if (!entry) throw new Error('Not a theme in the catalog')
     const data = await this.deps.catalog.download(entry)
     if (!Buffer.isBuffer(data)) return { status: 'failed', error: data }
-    const read = checkThemeBytes(data)
+    const read = await checkCatalogBytes(entry.file, data)
     if (!read.ok) return { status: 'failed', error: read.error }
     if (themeId(read.theme.name) !== entry.id)
       return { status: 'failed', error: { code: 'mismatch' } }
@@ -444,7 +930,7 @@ export class ThemeStore {
       this.pending = {
         token,
         id: entry.id,
-        text: read.text,
+        payload: read.payload,
         ignored: read.ignored,
         catalog: entry.version,
         select,
@@ -456,24 +942,152 @@ export class ThemeStore {
         installedName: installed?.theme.name ?? entry.id,
       }
     }
-    return this.write(entry.id, read.text, read.ignored, entry.version, !fromCatalog, select)
+    return this.write(entry.id, read.payload, read.ignored, entry.version, !fromCatalog, select)
   }
 
-  /** `themes:remove`: deletes the file; removing the chosen theme brings back the built-in one. */
+  /** `themes:remove`: deletes the file/package; removing the chosen theme brings back Kettu. */
   async remove(id: unknown): Promise<void> {
-    const file = this.fileOf(id)
-    await this.serial(async () => {
-      await rm(file, { force: true })
-      this.folder = await readThemeFolder(this.deps.dir)
-      await this.record(basename(file, '.json'), undefined)
-    })
-    if (id === this.chosen) this.deps.select(BUILTIN_THEME_ID)
-    else this.publish()
+    if (typeof id !== 'string' || !(this.find(id) || this.folder.failed.has(id))) {
+      throw new Error('Not an installed theme')
+    }
+    await this.deleteTheme(id)
+  }
+
+  /**
+   * Reads installed non-plugin themes for config sync, keeping catalog source versions and format 2
+   * package files intact.
+   */
+  async syncInputs(): Promise<SyncThemeExport[]> {
+    const out: SyncThemeExport[] = []
+    for (const entry of this.folder.installed) {
+      if (entry.plugin) continue
+      const catalogVersion = this.sources.get(entry.id)
+      if (catalogVersion !== undefined) {
+        out.push({ id: entry.id, catalogVersion })
+        continue
+      }
+      const layout = this.folder.layouts?.get(entry.id)
+      if (layout === 'package' && (entry.hasCss || (entry.assets && entry.assets.length > 0))) {
+        const read = await readThemePackageFolder(join(this.deps.dir, entry.id))
+        if (!read.ok || read.payload.kind !== 'package') {
+          this.folder = await readThemeFolder(this.deps.dir)
+          continue
+        }
+        out.push({
+          id: entry.id,
+          theme: read.theme,
+          packageFiles: read.payload.files.map((f) => ({
+            path: f.path,
+            dataBase64: Buffer.from(f.data).toString('base64'),
+          })),
+        })
+        continue
+      }
+      out.push({ id: entry.id, theme: entry.theme })
+    }
+    return out
+  }
+
+  /**
+   * Applies one synced theme through the store's validator, serial write queue, and
+   * `theme-sources.json` tracking without changing the active theme choice.
+   */
+  async applySyncedTheme(item: SyncThemeApplyItem): Promise<{ applied: boolean; reason?: string }> {
+    if (
+      !THEME_ID.test(item.id) ||
+      item.id === BUILTIN_THEME_ID ||
+      pluginOfTheme(item.id) !== null
+    ) {
+      return { applied: false, reason: 'invalid-id' }
+    }
+    if (item.kind === 'catalog') {
+      const version = themeField('version', item.catalogVersion)
+      if (version === null) return { applied: false, reason: 'invalid-version' }
+      if (this.find(item.id) && this.sources.get(item.id) === version) {
+        return { applied: false }
+      }
+      let entry = this.deps.catalog.find(item.id)
+      if (!entry) {
+        const idx = await this.deps.catalog.index(false)
+        if (idx.ok) entry = this.deps.catalog.find(item.id)
+      }
+      if (!entry) {
+        const idx = await this.deps.catalog.index(true)
+        if (idx.ok) entry = this.deps.catalog.find(item.id)
+      }
+      if (!entry) return { applied: false, reason: 'catalog-not-found' }
+      const data = await this.deps.catalog.download(entry)
+      if (!Buffer.isBuffer(data)) return { applied: false, reason: data.code }
+      const read = await checkCatalogBytes(entry.file, data)
+      if (!read.ok) return { applied: false, reason: read.error.code }
+      if (themeId(read.theme.name) !== entry.id) return { applied: false, reason: 'mismatch' }
+      await this.write(entry.id, read.payload, read.ignored, entry.version, false)
+      return { applied: true }
+    }
+
+    if (item.packageFiles && item.packageFiles.length > 0) {
+      if (item.packageFiles.length > THEME_PACKAGE_MAX_FILES) {
+        return { applied: false, reason: 'too-large' }
+      }
+      let totalBytes = 0
+      const files: ThemePackageFile[] = []
+      for (const file of item.packageFiles) {
+        if (typeof file.path !== 'string' || typeof file.dataBase64 !== 'string') {
+          return { applied: false, reason: 'not-package' }
+        }
+        const estimated = Math.floor((file.dataBase64.length * 3) / 4)
+        if (totalBytes + estimated > THEME_PACKAGE_MAX_BYTES + 4) {
+          return { applied: false, reason: 'too-large' }
+        }
+        const buf = Buffer.from(file.dataBase64, 'base64')
+        totalBytes += buf.byteLength
+        if (totalBytes > THEME_PACKAGE_MAX_BYTES) {
+          return { applied: false, reason: 'too-large' }
+        }
+        files.push({ path: file.path, data: buf })
+      }
+      const checked = validateThemePackage(files)
+      if (!checked.ok) return { applied: false, reason: checked.error.code }
+      await this.write(
+        item.id,
+        { kind: 'package', files: checked.pkg.files },
+        checked.pkg.ignored,
+        undefined,
+        false,
+      )
+      return { applied: true }
+    }
+
+    const text = serializeThemeManifest(item.theme)
+    const read = checkThemeText(text)
+    if (!read.ok) return { applied: false, reason: read.error.code }
+    await this.write(item.id, read.payload, read.ignored, undefined, false)
+    return { applied: true }
+  }
+
+  /**
+   * Removes a synced theme through the store's serial queue, clearing `theme-sources.json` and
+   * falling back to the built-in Kettu theme when the removed theme was chosen.
+   */
+  async removeSyncedTheme(id: string): Promise<void> {
+    if (!THEME_ID.test(id) || id === BUILTIN_THEME_ID || pluginOfTheme(id) !== null) return
+    if (
+      !this.find(id) &&
+      !this.folder.failed.has(id) &&
+      !this.sources.has(id) &&
+      id !== this.chosen
+    ) {
+      return
+    }
+    await this.deleteTheme(id)
   }
 
   /** The name of the theme in a file the renderer built to export, checked in full. */
   exportName(text: unknown): string {
     if (typeof text !== 'string') throw new Error('A theme file must be text')
+    if (UTF8_ENCODER.encode(text).byteLength > THEME_MAX_BYTES) {
+      throw new Error('Not a theme file: too-large')
+    }
     const parsed = parseThemeFile(text)
     if (!parsed.ok) throw new Error(`Not a theme file: ${parsed.error.code}`)
     return parsed.theme.name
@@ -489,28 +1103,48 @@ export class ThemeStore {
     return this.find(id) ?? this.plugin.installed.find((theme) => theme.id === id)
   }
 
-  /** The file of a theme the folder holds, for an id from a window or a device. */
+  /** The file or package folder of a theme the store holds, for an id from a window or device. */
   fileOf(id: unknown): string {
     if (typeof id !== 'string' || !(this.find(id) || this.folder.failed.has(id))) {
       throw new Error('Not an installed theme')
     }
-    return join(this.deps.dir, `${id}.json`)
+    const layout = this.folder.layouts?.get(id)
+    return layout === 'package' ? join(this.deps.dir, id) : join(this.deps.dir, `${id}.json`)
+  }
+
+  private async deleteTheme(id: string): Promise<void> {
+    const wasChosen = id === this.chosen
+    await this.serial(async () => {
+      await Promise.all([
+        rm(join(this.deps.dir, `${id}.json`), { force: true }),
+        rm(join(this.deps.dir, id), { recursive: true, force: true }),
+      ])
+      this.folder = await readThemeFolder(this.deps.dir)
+      await this.record(id, undefined)
+    })
+    if (wasChosen) {
+      this.deps.select(BUILTIN_THEME_ID)
+      // If select did not synchronously update chosen (e.g. headless stub), still notify listeners.
+      if (this.chosen === id) this.publish()
+    } else {
+      this.publish()
+    }
   }
 
   /**
-   * Installs a checked file and records where it came from: the catalog at `catalog`, or a file.
-   * Installing applies the theme unless `choose` is false, as for an update from the catalog.
+   * Installs a checked file/package and records where it came from: the catalog at `catalog`, or a
+   * file. Installing applies the theme unless `choose` is false, as for an update or config sync.
    */
   private async write(
     id: string,
-    text: string,
+    payload: ThemePayload,
     ignored: string[],
     catalog?: string,
     choose = true,
     select: ThemeSelect = this.deps.select,
   ): Promise<{ status: 'installed'; id: string; ignored: string[] }> {
     await this.serial(async () => {
-      await writeFileAtomic(join(this.deps.dir, `${id}.json`), text)
+      await writeThemePayload(this.deps.dir, id, payload)
       this.folder = await readThemeFolder(this.deps.dir)
       await this.record(id, catalog)
     })
@@ -573,7 +1207,8 @@ export function windowColors(
 ): WindowColors {
   const color = (token: 'bg-sidebar' | 'text-primary') => {
     const value = colors[token]
-    return value === undefined ? null : parseColor(value)
+    if (value === undefined) return null
+    return parseColor(value) ?? (token === 'bg-sidebar' ? gradientFallbackColor(value) : null)
   }
   const bg = color('bg-sidebar')
   const background = bg ? toHex(bg, mode === 'light' ? WHITE : BLACK) : fallback.background

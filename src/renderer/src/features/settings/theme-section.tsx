@@ -13,7 +13,9 @@ import { useTranslation } from 'react-i18next'
 import {
   BUILTIN_THEME_ID,
   THEME_MODES,
+  themeVariant,
   type ContrastIssue,
+  type FailedPluginTheme,
   type InstalledTheme,
   type Theme,
   type ThemeFileError,
@@ -63,7 +65,7 @@ const formatRatio = (ratio: number) => (Math.floor(ratio * 100) / 100).toFixed(2
 /** The Theme group: Kettu, the installed themes by name, and the ways to add one. */
 export function ThemeTiles() {
   const { t } = useTranslation(['settings', 'common'])
-  const { installed, chosen, failed } = useThemesStore((s) => s.state)
+  const { installed, chosen, failed, failedPlugins } = useThemesStore((s) => s.state)
   const [apply, applyError] = useApply()
   const [notice, setNotice] = useState<Notice | null>(null)
   // Kept while a dialog closes, so its text stays through the animation.
@@ -96,6 +98,8 @@ export function ThemeTiles() {
     }
   }
   const install = () => run(async () => answered(await window.kettu.themes.install()))
+  const installFolder = () => run(async () => answered(await window.kettu.themes.installFolder()))
+  const visiblePluginFailures = (failedPlugins ?? []).filter((item) => item.id !== failed?.id)
   const exportTheme = (theme: Theme | null) =>
     run(async () => {
       const saved = await window.kettu.themes.export(themeFile(theme))
@@ -139,6 +143,9 @@ export function ThemeTiles() {
           onInstall={install}
         />
       )}
+      {visiblePluginFailures.map((item) => (
+        <PluginLoadFailure key={item.id} item={item} />
+      ))}
       <ToggleGroup
         aria-label={t('appearance.theme.name')}
         value={[chosen]}
@@ -150,7 +157,7 @@ export function ThemeTiles() {
       >
         {tile(BUILTIN_THEME_ID, null)}
         {installed.map((item) => tile(item.id, item.theme, item))}
-        <MoreThemes onInstall={install} />
+        <MoreThemes onInstall={install} onInstallFolder={isWeb ? undefined : installFolder} />
       </ToggleGroup>
       <ControlError error={applyError} />
       {notice && (
@@ -245,7 +252,10 @@ function ThemeTile({
   return (
     <div className="k-theme-cell">
       <Toggle value={id} className="k-theme">
-        <ThemePreview light={theme?.light.colors} dark={theme?.dark.colors} />
+        <ThemePreview
+          light={theme ? themeVariant(theme, 'light')?.colors : undefined}
+          dark={theme ? themeVariant(theme, 'dark')?.colors : undefined}
+        />
         <span className="k-theme__name">
           <b>{name}</b>
           {issues.length > 0 && <ContrastWarning issues={issues} />}
@@ -351,7 +361,13 @@ function ContrastWarning({ issues }: { issues: ContrastIssue[] }) {
 }
 
 /** After the themes, the ways to add one, on a hatched tile the size of a theme's picture. */
-function MoreThemes({ onInstall }: { onInstall: () => void }) {
+function MoreThemes({
+  onInstall,
+  onInstallFolder,
+}: {
+  onInstall: () => void
+  onInstallFolder?: () => void
+}) {
   const { t } = useTranslation('settings')
   return (
     <div className="k-theme k-theme--more">
@@ -360,6 +376,9 @@ function MoreThemes({ onInstall }: { onInstall: () => void }) {
       <span className="k-theme__actions">
         <BrowseThemes />
         <SetButton onClick={onInstall}>{t('appearance.theme.install')}</SetButton>
+        {onInstallFolder && (
+          <SetButton onClick={onInstallFolder}>{t('appearance.theme.installFolder')}</SetButton>
+        )}
       </span>
     </div>
   )
@@ -397,8 +416,10 @@ function ThemeNotice({
   const unused = [
     ...notice.ignored,
     ...THEME_MODES.flatMap((mode) => {
-      const code = item.theme[mode].code
-      return code !== undefined && !isCodeTheme(code) ? [`${mode}.code`] : []
+      const code = item.theme[mode]?.code
+      return code !== undefined && !code.startsWith('assets/') && !isCodeTheme(code)
+        ? [`${mode}.code`]
+        : []
     }),
   ]
   const low = themeContrast(item.theme).length > 0
@@ -444,6 +465,22 @@ function LoadFailure({
     >
       {t('appearance.theme.loadFailedDescription', {
         reason: reason(failure.code === 'invalid' ? failure.error : failure),
+      })}
+    </Notice>
+  )
+}
+
+/** Shown above the grid when a plugin ships a theme package that failed validation. */
+function PluginLoadFailure({ item }: { item: FailedPluginTheme }) {
+  const { t } = useTranslation('settings')
+  const reason = useReason()
+  return (
+    <Notice
+      variant="warning"
+      title={t('appearance.theme.pluginLoadFailed', { id: item.id, plugin: item.plugin.title })}
+    >
+      {t('appearance.theme.pluginLoadFailedDescription', {
+        reason: reason(item.failure.code === 'invalid' ? item.failure.error : item.failure),
       })}
     </Notice>
   )
