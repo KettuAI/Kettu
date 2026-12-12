@@ -785,6 +785,28 @@ export function InstalledView({
     },
   ]
 
+  const builtinSkillCount = skillsData?.builtIn?.length ?? 0
+  const builtInHeading = t('marketplace:redesign.installed.builtIntoKettu')
+  const builtInSummary =
+    builtinSkillCount > 0
+      ? t('marketplace:redesign.installed.builtInSummaryWithSkills', {
+          count: builtinSkillCount,
+        })
+      : t('marketplace:redesign.installed.builtInSummary')
+  const showBuiltIn =
+    (filter === 'all' || filter === 'mcp' || filter === 'skills') &&
+    matchesText(
+      [
+        'Kettu',
+        'MCP',
+        'skills',
+        builtInHeading,
+        builtInSummary,
+        ...(skillsData?.builtIn?.map((skill) => skill.name) ?? []),
+      ],
+      query,
+    )
+
   if (filter !== 'themes' && totalCount === 0 && !query.trim()) {
     return (
       <div className="mx-installed">
@@ -828,6 +850,8 @@ export function InstalledView({
           </div>
         </div>
 
+        {showBuiltIn && <BuiltIntoKettuSection summary={builtInSummary} />}
+
         {starterCards.length > 0 && (
           <section className="mx-sec">
             <div className="mx-sec__head">
@@ -844,7 +868,6 @@ export function InstalledView({
     )
   }
 
-  const builtinSkillCount = skillsData?.builtIn?.length ?? 0
   const updateNames =
     updates.length <= 3
       ? updates.map((item) => item.name).join(', ')
@@ -1027,42 +1050,7 @@ export function InstalledView({
         />
       )}
 
-      {filter === 'all' && (
-        <section className="mx-group">
-          <h3>{t('marketplace:redesign.installed.builtIntoKettu')}</h3>
-          <div className="mx-list">
-            <div className="mx-row">
-              <BrandIcon size={40} icon="kettu" className="k-mkt-kettu-tile" />
-              <button
-                type="button"
-                className="mx-row__btn"
-                onClick={() => openMarketplace({ item: KETTU_ITEM, tab: 'installed' })}
-              >
-                <span className="mx-row__text">
-                  <b>Kettu</b>
-                  <small>
-                    {builtinSkillCount > 0
-                      ? t('marketplace:redesign.installed.builtInSummaryWithSkills', {
-                          count: builtinSkillCount,
-                        })
-                      : t('marketplace:redesign.installed.builtInSummary')}
-                  </small>
-                </span>
-              </button>
-              <div className="mx-row__end">
-                <button
-                  type="button"
-                  className="mx-row__chev-btn"
-                  aria-label={t('marketplace:mcp.openNamed', { name: 'Kettu' })}
-                  onClick={() => openMarketplace({ item: KETTU_ITEM, tab: 'installed' })}
-                >
-                  <Icon icon={ArrowRight01Icon} size={15} />
-                </button>
-              </div>
-            </div>
-          </div>
-        </section>
-      )}
+      {showBuiltIn && <BuiltIntoKettuSection summary={builtInSummary} />}
 
       {reviewServer && (
         <McpToolChangesDialog
@@ -1085,6 +1073,38 @@ export function InstalledView({
       )}
       {driftRow && <DriftDialog row={driftRow} close={() => setDriftRow(null)} />}
     </div>
+  )
+}
+
+/** Built-in Kettu MCP server and skills entry shown in Installed, including empty state. */
+function BuiltIntoKettuSection({ summary }: { summary: string }) {
+  const { t } = useTranslation('marketplace')
+  const open = () => openMarketplace({ item: KETTU_ITEM, tab: 'installed' })
+  return (
+    <section className="mx-group">
+      <h3>{t('redesign.installed.builtIntoKettu')}</h3>
+      <div className="mx-list">
+        <div className="mx-row">
+          <BrandIcon size={40} icon="kettu" className="k-mkt-kettu-tile" />
+          <button type="button" className="mx-row__btn" onClick={open}>
+            <span className="mx-row__text">
+              <b>Kettu</b>
+              <small>{summary}</small>
+            </span>
+          </button>
+          <div className="mx-row__end">
+            <button
+              type="button"
+              className="mx-row__chev-btn"
+              aria-label={t('mcp.openNamed', { name: 'Kettu' })}
+              onClick={open}
+            >
+              <Icon icon={ArrowRight01Icon} size={15} />
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
   )
 }
 
