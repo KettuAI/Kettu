@@ -99,8 +99,10 @@ import { suggestedAgent } from '@renderer/features/session/new-session/role-choi
 import {
   agentNeed,
   canStart,
+  preparedConfig,
   startConfig,
 } from '@renderer/features/session/new-session/start-options'
+import { peerSpeedOptionIds } from '@shared/speed-option'
 import { useStartModels } from '@renderer/features/session/new-session/use-start-config'
 import { openHostSettingsItem } from '@renderer/features/settings/host-sections'
 import { Glyph } from '@renderer/features/shell/glyph'
@@ -673,7 +675,17 @@ export function AgentModelPicker({
     if (isBotMode) return shownOptions?.config ?? []
     if (viewingCurrent) return currentConfig
     if (shownId === originalAgentId && originalConfig && originalConfig.length > 0) {
-      return overlayConfig(originalConfig, viewOverrides[shownId])
+      const overrides = viewOverrides[shownId]
+      return overrides && Object.keys(overrides).length > 0
+        ? preparedConfig(
+            originalConfig,
+            shownOptions?.levels ?? {},
+            overrides,
+            shownOptions?.noLevels,
+            shownOptions?.speeds,
+            shownOptions?.noSpeeds,
+          )
+        : overlayConfig(originalConfig, overrides)
     }
     if (!shownOptions) return []
     const mergedPicks = { ...(shownStoredPicks ?? {}), ...(viewOverrides[shownId] ?? {}) }
@@ -1175,10 +1187,11 @@ export function AgentModelPicker({
             if (!shownId) return
             if (viewingCurrent) curSelectPicks.pick(o, nextVal)
             else {
-              setViewOverrides((all) => ({
-                ...all,
-                [shownId]: { ...(all[shownId] ?? {}), [o.id]: nextVal },
-              }))
+              setViewOverrides((all) => {
+                const next = { ...(all[shownId] ?? {}), [o.id]: nextVal }
+                for (const peerId of peerSpeedOptionIds(o.id)) delete next[peerId]
+                return { ...all, [shownId]: next }
+              })
             }
           },
         }
@@ -1735,10 +1748,11 @@ export function AgentModelPicker({
             if (!option) return
             if (viewingCurrent) curSwitchPicks.pick(option, on)
             else {
-              setViewOverrides((all) => ({
-                ...all,
-                [shownId]: { ...(all[shownId] ?? {}), [option.id]: on },
-              }))
+              setViewOverrides((all) => {
+                const next = { ...(all[shownId] ?? {}), [option.id]: on }
+                for (const peerId of peerSpeedOptionIds(option.id)) delete next[peerId]
+                return { ...all, [shownId]: next }
+              })
             }
           }}
           labels={{

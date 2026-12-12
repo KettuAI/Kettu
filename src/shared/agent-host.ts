@@ -945,6 +945,10 @@ export interface AgentOptions {
   levels: Record<string, ConfigOption> // the `thought_level` option each model offered, by model
   /** 已观测到不提供 `thought_level` 的模型值列表，避免回退显示默认模型的思考等级。 */
   noLevels?: string[]
+  /** 每个模型对应的速度档位选项（如 Codex 的 `fast-mode` 开关或 `service-tier` 分段选择），按模型值索引。 */
+  speeds?: Record<string, ConfigOption>
+  /** 已观测到不提供速度档位的模型值列表，避免回退显示默认模型的速度选项。 */
+  noSpeeds?: string[]
   remembered: Record<string, string | boolean> // the user's last values, by option id
   // The agent's own values in each folder, by `pathKey`, as its last `session/new` there gave them.
   defaults?: Record<string, Record<string, string | boolean>>

@@ -5268,6 +5268,76 @@ describe('inter-session notifications', () => {
     ).toEqual(['default', 'priority', 'ultrafast'])
   })
 
+  it('reports per-model speed options on newSession even when starting on a Fast-only default model', async () => {
+    const fastOnlyModel = {
+      id: 'gpt-6.3-astra',
+      displayName: 'GPT-6.3 Astra',
+      description: 'Flagship fast-only model',
+      supportedReasoningEfforts: [
+        { reasoningEffort: 'medium', description: 'Balanced' },
+        { reasoningEffort: 'persistent', description: 'Long-horizon' },
+      ],
+      defaultReasoningEffort: 'medium',
+      serviceTiers: [{ id: 'priority', name: 'Fast', description: '2x speed' }],
+      isDefault: true,
+    }
+    const ultraModel = {
+      id: 'gpt-6.2-sol',
+      displayName: 'GPT-6.2 Sol',
+      description: 'Ultrafast-capable model',
+      supportedReasoningEfforts: [{ reasoningEffort: 'low', description: 'Quick' }],
+      defaultReasoningEffort: 'low',
+      serviceTiers: [
+        { id: 'priority', name: 'Fast', description: '2x speed' },
+        { id: 'ultrafast', name: 'Ultrafast', description: 'Fastest speed' },
+      ],
+      isDefault: false,
+    }
+    const noSpeedModel = {
+      id: 'gpt-daybreak',
+      displayName: 'Daybreak',
+      description: 'No speed tiers',
+      supportedReasoningEfforts: [{ reasoningEffort: 'low', description: 'Quick' }],
+      defaultReasoningEffort: 'low',
+      serviceTiers: [],
+      isDefault: false,
+    }
+    const { server, connection } = await connect()
+    server.on('model/list', () => ({
+      data: [fastOnlyModel, ultraModel, noSpeedModel],
+      nextCursor: null,
+    }))
+    server.on('thread/start', () =>
+      threadResponse('thread-per-model-speeds', {
+        model: fastOnlyModel.id,
+        serviceTier: 'default',
+      }),
+    )
+
+    const opened = await connection.newSession('/project')
+    expect(opened.config.find((o) => o.id === 'fast-mode')).toMatchObject({
+      type: 'boolean',
+      value: false,
+    })
+    expect(opened.modelSpeeds?.[fastOnlyModel.id]?.id).toBe('fast-mode')
+    expect(opened.modelSpeeds?.[ultraModel.id]).toMatchObject({
+      id: 'service-tier',
+      type: 'select',
+      value: 'default',
+    })
+    expect(opened.modelSpeeds?.[ultraModel.id]?.choices?.map((c) => c.value)).toEqual([
+      'default',
+      'priority',
+      'ultrafast',
+    ])
+    expect(opened.modelSpeeds?.[noSpeedModel.id]).toBeNull()
+    expect(opened.modelLevels?.[fastOnlyModel.id]?.choices?.map((c) => c.value)).toEqual([
+      'medium',
+      'persistent',
+    ])
+    expect(opened.modelLevels?.[ultraModel.id]?.choices?.map((c) => c.value)).toEqual(['low'])
+  })
+
   it('calibrates session context usage from the rollout for historical reasoning and unreported tool outputs (#3315)', async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-codex-conn-ctx-'))
     const rolloutFile = path.join(dir, 'rollout-test.jsonl')

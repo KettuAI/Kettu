@@ -73,6 +73,7 @@ import {
   availableModes,
   buildConfig,
   buildModelLevels,
+  buildModelSpeeds,
   DEFAULT_EFFORT,
   DEFAULT_MODEL,
   defaultModeFromSettings,
@@ -366,10 +367,12 @@ function setupOf(session: Session): SessionSetup {
     session.models.length > 0
       ? buildModelLevels(session.models, session.inheritedEffort)
       : undefined
+  const modelSpeeds = session.models.length > 0 ? buildModelSpeeds(session.models) : undefined
   return {
     config: session.config,
     ...(session.version !== undefined ? { harnessVersion: session.version } : {}),
     ...(modelLevels ? { modelLevels } : {}),
+    ...(modelSpeeds ? { modelSpeeds } : {}),
   }
 }
 
