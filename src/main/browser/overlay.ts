@@ -19,6 +19,7 @@ import type { ThemesState } from '@shared/themes'
 import { createLogger } from '../log'
 import { overlayEntry } from '../renderer'
 import { markOverlay } from '../window'
+import { notifyWindowChildBlur, notifyWindowChildFocus } from '../window-focus'
 
 const log = createLogger('browser')
 
@@ -260,8 +261,12 @@ export class PageOverlay {
       const sessionId = this.at?.sessionId
       if (sessionId && this.deps.key(sessionId, input)) event.preventDefault()
     })
-    contents.on('blur', () => this.dismissBubble())
+    contents.on('blur', () => {
+      this.dismissBubble()
+      notifyWindowChildBlur(this.hostWindow)
+    })
     contents.on('focus', () => {
+      notifyWindowChildFocus(this.hostWindow)
       if (this.at) return
       this.restoreHostFocus(this.deps.window())
     })

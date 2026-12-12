@@ -45,6 +45,7 @@ import type { ThemesState } from '@shared/themes'
 import { forwardedKey } from '../artifacts/guards'
 import { sendEvent } from '../events'
 import { createLogger } from '../log'
+import { notifyWindowChildBlur, notifyWindowChildFocus } from '../window-focus'
 import type { AllowedSites } from '@shared/ipc'
 import {
   ANNOTATE_BINDING,
@@ -3329,6 +3330,7 @@ export class BrowserViews {
       if (tab.view?.webContents !== contents) return
       const focusAt = Date.now()
       const hostWindow = tab.hostWindow
+      notifyWindowChildFocus(hostWindow)
       if (!this.isHostWindowFocused(hostWindow)) return
       if (!this.shouldSuppressFocus(tab, focusAt)) return
       this.clearFocusRestore(tab)
@@ -3345,6 +3347,7 @@ export class BrowserViews {
     })
     contents.on('blur', () => {
       this.clearFocusRestore(tab)
+      notifyWindowChildBlur(tab.hostWindow)
     })
     this.silenceDialogs(tab.id, contents)
     contents.once('destroyed', () => {
@@ -3481,6 +3484,14 @@ export class BrowserViews {
         return { action: 'deny' }
       })
     }
+    dtContents.on('focus', () => {
+      if (tab.devtoolsView !== dtView) return
+      notifyWindowChildFocus(tab.devtoolsHostWindow)
+    })
+    dtContents.on('blur', () => {
+      if (tab.devtoolsView !== dtView) return
+      notifyWindowChildBlur(tab.devtoolsHostWindow)
+    })
     dtContents.on('before-input-event', (event, input) => {
       if (pageKey(input, process.platform) === 'devtools') {
         event.preventDefault()

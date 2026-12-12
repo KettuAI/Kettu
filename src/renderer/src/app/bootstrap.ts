@@ -28,7 +28,7 @@ import {
 import { whenHostHas } from '@renderer/lib/host-features'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { isHosted, isWeb, platform } from '@renderer/lib/platform'
-import { followPageVisibility, setWindowBlurred } from '@renderer/lib/page-visibility'
+import { followPageVisibility, followWindowFocus } from '@renderer/lib/page-visibility'
 import { setWindowFullScreen } from '@renderer/lib/window-fullscreen'
 import { initAccount, useAccountStore } from '@renderer/stores/account'
 import { initConfigSync } from '@renderer/stores/config-sync'
@@ -827,7 +827,6 @@ export function bootstrap(): Promise<unknown> {
   // What the desktop app's main does for its windows; the web client has none of it.
   if (!isWeb) {
     window.kettu.app.onFullScreen?.(setWindowFullScreen)
-    window.kettu.app.onWindowFocus?.((focused) => setWindowBlurred(!focused))
     initDebug().catch((error: unknown) => console.error('Could not read debug mode', error))
     initHosts()
     followBotHosts((id) => otherHosts(useHostsStore.getState()).some((h) => h.id === id))
@@ -948,6 +947,12 @@ export function bootstrap(): Promise<unknown> {
   followPageVisibility((hidden) => {
     window.kettu.app?.setPageVisibility?.(hidden)
   })
+  const onDesktopWindowFocus = !isWeb ? window.kettu.app?.onWindowFocus : undefined
+  followWindowFocus(
+    onDesktopWindowFocus
+      ? (listener) => onDesktopWindowFocus.call(window.kettu.app, listener)
+      : undefined,
+  )
   window.addEventListener('focus', () => {
     showFront()
     refreshShownProject()
