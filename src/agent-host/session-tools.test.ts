@@ -21,6 +21,7 @@ import {
   reportText,
   SESSION_TOOLS,
   SessionTools,
+  sessionRoleRestrictionNote,
   sessionToolsForRole,
   sliceReply,
   startLimit,
@@ -5715,5 +5716,150 @@ describe('acpSessionId fallback resolution (#5232)', () => {
     expect(extStopOther.isError).toBe(true)
     expect(extStopOther.structuredContent).toMatchObject({ code: 'not_allowed' })
     expect(stopRemoteSession).not.toHaveBeenCalled()
+  })
+
+  it('passes ownSession when renaming caller session (with or without id) and reports preserved user title on other sessions', async () => {
+    const own: ToolSession = {
+      ...session('starter', null),
+      acpSessionId: 'acp-starter',
+      title: 'Old Custom Title',
+      status: 'running',
+    }
+    const other: ToolSession = {
+      ...session('other-1', null),
+      title: 'User Locked Title',
+      status: 'ready',
+    }
+    const all = [own, other]
+    const renameCalls: Array<{
+      id: string
+      title: string
+      options?: { ownSession?: boolean }
+    }> = []
+    const t = new SessionTools({
+      info: (id: string) => all.find((item) => item.id === id) ?? null,
+      list: () => all,
+      listAll: () => all,
+      rename: (id: string, value: string, options?: { ownSession?: boolean }) => {
+        renameCalls.push({ id, title: value, ...(options ? { options } : {}) })
+        if (options?.ownSession) {
+          const found = all.find((item) => item.id === id)
+          if (found) found.title = value
+        }
+      },
+    } as unknown as SessionToolsDeps)
+
+    // 1. Omitting `id` renames the caller's own session with `ownSession: true`.
+    const withoutId = await t.call(caller, 'rename_session', { title: '  中文   标题  ' })
+    expect(withoutId.isError).toBeUndefined()
+    expect(text(withoutId)).toContain('中文 标题')
+    expect(withoutId.structuredContent).toMatchObject({
+      id: 'starter',
+      title: '中文 标题',
+      is_you: true,
+    })
+    expect(renameCalls[0]).toEqual({
+      id: 'starter',
+      title: '中文 标题',
+      options: { ownSession: true },
+    })
+
+    // 2. Passing explicit own `id` also sets `ownSession: true`.
+    const withOwnId = await t.call(caller, 'rename_session', {
+      id: 'starter',
+      title: 'English Own Title',
+    })
+    expect(withOwnId.isError).toBeUndefined()
+    expect(text(withOwnId)).toContain('English Own Title')
+    expect(withOwnId.structuredContent).toMatchObject({
+      id: 'starter',
+      title: 'English Own Title',
+      is_you: true,
+    })
+    expect(renameCalls[1]).toEqual({
+      id: 'starter',
+      title: 'English Own Title',
+      options: { ownSession: true },
+    })
+
+    // 3. Passing own `acpSessionId` resolves to own session and sets `ownSession: true`.
+    const withOwnAcp = await t.call(caller, 'rename_session', {
+      id: 'acp-starter',
+      title: 'Resolved Own ACP Title',
+    })
+    expect(withOwnAcp.isError).toBeUndefined()
+    expect(withOwnAcp.structuredContent).toMatchObject({
+      id: 'starter',
+      title: 'Resolved Own ACP Title',
+      is_you: true,
+    })
+    expect(renameCalls[2]).toEqual({
+      id: 'starter',
+      title: 'Resolved Own ACP Title',
+      options: { ownSession: true },
+    })
+
+    // 4. Renaming another session does not pass `ownSession`, and honestly reports when the
+    // existing user title takes precedence.
+    const otherRes = await t.call(caller, 'rename_session', {
+      id: 'other-1',
+      title: 'Attempted Override',
+    })
+    expect(otherRes.isError).toBeUndefined()
+    expect(renameCalls[3]).toEqual({ id: 'other-1', title: 'Attempted Override' })
+    expect(otherRes.structuredContent).toMatchObject({
+      id: 'other-1',
+      title: 'User Locked Title',
+      is_you: false,
+    })
+    expect(text(otherRes)).toContain('User Locked Title')
+    expect(text(otherRes)).not.toContain('Renamed session other-1 to "Attempted Override"')
+  })
+
+  it('exposes start_session, list_targets, list_agents for top-level user sessions and explains restricted roles', () => {
+    const topUserNames = sessionToolsForRole({ origin: 'user', isDerived: false }).map(
+      (tool) => tool.name,
+    )
+    expect(topUserNames).toEqual(
+      expect.arrayContaining([
+        'start_session',
+        'list_targets',
+        'list_agents',
+        'get_session',
+        'read_session_history',
+        'list_sessions',
+      ]),
+    )
+    expect(sessionRoleRestrictionNote({ origin: 'user', isDerived: false })).toBeNull()
+
+    const derivedNames = sessionToolsForRole({ origin: 'user', isDerived: true }).map(
+      (tool) => tool.name,
+    )
+    expect(derivedNames).toEqual(
+      expect.arrayContaining(['get_session', 'read_session_history', 'list_sessions']),
+    )
+    expect(derivedNames).not.toContain('start_session')
+    expect(derivedNames).not.toContain('list_targets')
+    expect(derivedNames).not.toContain('list_agents')
+    const derivedNote = sessionRoleRestrictionNote({ origin: 'user', isDerived: true })
+    expect(derivedNote).toContain('start_session')
+    expect(derivedNote).toContain('list_targets')
+    expect(derivedNote).toContain('list_agents')
+
+    const routineNames = sessionToolsForRole({
+      origin: 'routine',
+      isDerived: false,
+      routineAllowSubsessions: false,
+    }).map((tool) => tool.name)
+    expect(routineNames).toContain('list_targets')
+    expect(routineNames).toContain('list_agents')
+    expect(routineNames).not.toContain('start_session')
+    const routineNote = sessionRoleRestrictionNote({
+      origin: 'routine',
+      isDerived: false,
+      routineAllowSubsessions: false,
+    })
+    expect(routineNote).toContain('start_session')
+    expect(routineNote).toContain('Allow sub-sessions')
   })
 })

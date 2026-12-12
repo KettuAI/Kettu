@@ -157,6 +157,7 @@ import {
   SessionTools,
   isSessionToolName,
   SESSION_TOOLS,
+  sessionRoleRestrictionNote,
   sessionToolsForRole,
   type SessionToolsDeps,
   type ToolSessionOrigin,
@@ -2395,9 +2396,11 @@ export class ArtifactService {
     const { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, McpError } = sdk
     const grantSessionId = 'sessionId' in grant ? grant.sessionId : null
     const effectivePlan = grant.plan && !this.isToolDisabledForSession(PLAN_TOOL, grantSessionId)
+    const sessionScopeNote = sessionRoleRestrictionNote(this.sessionRoleOf(grantSessionId))
     const instructions = serviceInstructions(this.guideFlags, effectivePlan, {
       skills: grant.skills,
       tiered: grant.tiered,
+      sessionScopeNote,
     })
     const server = new sdk.Server(
       { name: SERVICE_NAME, title: 'Kettu', version: this.deps.appVersion },
@@ -2422,10 +2425,30 @@ export class ArtifactService {
       }
       if (name === FIND_TOOL && grant.gateway && grant.gated.size > 0) {
         const query = (input as { query?: unknown } | undefined)?.query
-        return findTools(query, [
-          ...this.allTools(grant, caller.sessionId).map((tool) => ({ server: null, tool })),
+        const visible = this.allTools(grant, caller.sessionId)
+        const found = findTools(query, [
+          ...visible.map((tool) => ({ server: null, tool })),
           ...(await this.gatedTools(grant)),
         ])
+        if (!found.isError && typeof query === 'string') {
+          const first = found.content[0]
+          const note = sessionRoleRestrictionNote(this.sessionRoleOf(caller.sessionId))
+          if (note && first?.type === 'text') {
+            const visibleNames = new Set(visible.map((tool) => tool.name))
+            const omitted = SESSION_TOOLS.filter((tool) => !visibleNames.has(tool.name))
+            const probe = findTools(
+              query,
+              omitted.map((tool) => ({ server: null, tool })),
+            )
+            const probeText = probe.content[0]?.type === 'text' ? probe.content[0].text : ''
+            if (!probe.isError && !probeText.startsWith('No tool has ')) {
+              return {
+                content: [{ type: 'text', text: `${first.text}\n\n${note}` }],
+              }
+            }
+          }
+        }
+        return found
       }
       return withTextFallback(await this.callTool(sdk, grant, caller, name, input, flags, signal))
     })
@@ -2568,22 +2591,26 @@ export class ArtifactService {
     const result = callGuide(input, flags)
     const topic = result.structuredContent?.topic as GuideTopic | undefined
     const group = topic === undefined ? undefined : TOPIC_GROUPS[topic]
-    if (!grant || !(grant.gateway || grant.tiered) || result.isError || group === undefined) {
-      return result
+    if (result.isError || topic === undefined) return result
+    const scopeNote =
+      topic === 'sessions' ? sessionRoleRestrictionNote(this.sessionRoleOf(callerSessionId)) : null
+    let extra = ''
+    if (grant && (grant.gateway || grant.tiered) && group !== undefined) {
+      const isStepCaller = this.workflowTools?.isStep(callerSessionId) === true
+      extra = topicTools(
+        this.allTools(grant, callerSessionId).filter(
+          (tool) =>
+            tool.name !== GUIDE_TOOL &&
+            TOOL_GROUPS.get(tool.name) === group &&
+            (grant.gateway ||
+              this.heldBack(grant, tool.name, callerSessionId) ||
+              (isStepCaller && STEP_TOOL_NAMES.includes(tool.name))),
+        ),
+      )
     }
-    const isStepCaller = this.workflowTools?.isStep(callerSessionId) === true
-    const extra = topicTools(
-      this.allTools(grant, callerSessionId).filter(
-        (tool) =>
-          tool.name !== GUIDE_TOOL &&
-          TOOL_GROUPS.get(tool.name) === group &&
-          (grant.gateway ||
-            this.heldBack(grant, tool.name, callerSessionId) ||
-            (isStepCaller && STEP_TOOL_NAMES.includes(tool.name))),
-      ),
-    )
-    if (!extra) return result
-    const text = `${result.structuredContent!.text as string}${extra}`
+    const suffix = `${scopeNote ? `\n\n${scopeNote}` : ''}${extra}`
+    if (!suffix) return result
+    const text = `${result.structuredContent!.text as string}${suffix}`
     return { content: [{ type: 'text', text }], structuredContent: { topic, text } }
   }
 

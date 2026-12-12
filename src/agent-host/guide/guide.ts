@@ -307,6 +307,8 @@ export interface InstructionsFor {
   skills?: boolean
   /** Its list holds some tools behind the gateway. */
   tiered?: boolean
+  /** Role-specific explanation when session dispatch tools are intentionally omitted. */
+  sessionScopeNote?: string | null
 }
 
 /**
@@ -318,7 +320,7 @@ export interface InstructionsFor {
 export function serviceInstructions(
   flags: GuideFlags,
   plan = true,
-  { skills = false, tiered = false }: InstructionsFor = {},
+  { skills = false, tiered = false, sessionScopeNote = null }: InstructionsFor = {},
 ): string {
   const computerOn = isGuideGroupEnabled('computer', flags)
   const artifactsOn = isGuideGroupEnabled('artifacts', flags)
@@ -357,6 +359,7 @@ export function serviceInstructions(
       fileAccess,
       ...(artifactsOn ? [artifacts] : []),
       ...(onDemandParts ? [`Use the tools for ${onDemandParts} only when the user asks.`] : []),
+      ...(sessionScopeNote ? [sessionScopeNote] : []),
       ...reach,
       ...(reportsOn ? [problems] : []),
     ].join('\n')
@@ -379,9 +382,10 @@ export function serviceInstructions(
       : []),
     ...(isGuideGroupEnabled('sessions', flags)
       ? [
-          'Sessions: start_session delegates to another session; Kettu reports when a turn ends, ' +
-            'never poll; stop_session halts one. request_decision compares 2-4 visual previews; ' +
-            'post_inbox sends non-blocking inbox updates. Topic sessions.',
+          sessionScopeNote ??
+            'Sessions: start_session delegates to another session; Kettu reports when a turn ends, ' +
+              'never poll; stop_session halts one. request_decision compares 2-4 visual previews; ' +
+              'post_inbox sends non-blocking inbox updates. Topic sessions.',
         ]
       : []),
     ...(isGuideGroupEnabled('workflows', flags)

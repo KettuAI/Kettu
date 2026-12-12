@@ -44,7 +44,7 @@ import { folderServers, folderSettings } from './project-settings'
 import { Projects } from './projects'
 import { ScratchFolders } from './scratch'
 import { HostError } from './errors'
-import { SessionTools } from './session-tools'
+import { SessionTools, type SessionToolsDeps } from './session-tools'
 import { SYNTHETIC_MODE_ID } from './session-updates'
 import {
   carriedBoundaryIndex,
@@ -2892,6 +2892,83 @@ describe('agent-given session titles', () => {
     sessions.rename(startedId, null)
     expect(sessions.summary(startedId).title).toBe('Agent renamed')
     await sessions.flush()
+  })
+
+  it('updates customTitle and persists sessions.json when rename_session targets the caller own live session (with or without id)', async () => {
+    let releaseWriteTitle!: (title: string) => void
+    const agent = titleAgent({
+      ownTitles: null,
+      holdWrite: () => new Promise<string>((resolve) => (releaseWriteTitle = resolve)),
+    })
+    const { sessions } = manager({}, { agents: agent.agents, settings: titleSettings })
+    await sessions.load()
+
+    const created = await sessions.create({
+      agentId: 'claude-code',
+      projectPath: '/repo',
+      prompt: [{ type: 'text', text: 'Investigate session rename persistence on live session' }],
+    })
+    await vi.waitFor(() => expect(agent.collect).toHaveBeenCalledTimes(1))
+
+    // Simulate a session that already has customTitle set (e.g. from fork, takeover, or prior rename).
+    sessions.rename(created.id, 'Pre-existing Custom Title')
+    await sessions.flush()
+    expect(sessions.sessionInfo(created.id)?.title).toBe('Pre-existing Custom Title')
+
+    const tools = new SessionTools({
+      info: (id: string) => sessions.sessionInfo(id),
+      list: (projectPath: string) => sessions.toolSessions(projectPath),
+      listAll: () => sessions.allToolSessions(),
+      rename: (id: string, title: string, options?: { ownSession?: boolean }) =>
+        sessions.renameByAgent(id, title, options),
+    } as unknown as SessionToolsDeps)
+
+    const caller = { sessionId: created.id, project: '/repo' }
+
+    // 1. Omitting `id` immediately updates customTitle, returns the new title, and writes sessions.json.
+    const omittedRes = await tools.call(caller, 'rename_session', { title: '中文新标题 01' })
+    expect(omittedRes.isError).toBeUndefined()
+    expect(omittedRes.structuredContent).toMatchObject({
+      id: created.id,
+      title: '中文新标题 01',
+      is_you: true,
+    })
+    expect(sessions.summary(created.id).title).toBe('中文新标题 01')
+    await sessions.flush()
+    expect((await index())?.sessions.find((r) => r.id === created.id)?.customTitle).toBe(
+      '中文新标题 01',
+    )
+
+    // 2. Passing explicit own `id` with an English title also updates customTitle and persists to sessions.json.
+    const explicitRes = await tools.call(caller, 'rename_session', {
+      id: created.id,
+      title: 'Updated Own Session Title',
+    })
+    expect(explicitRes.isError).toBeUndefined()
+    expect(explicitRes.structuredContent).toMatchObject({
+      id: created.id,
+      title: 'Updated Own Session Title',
+      is_you: true,
+    })
+    await sessions.flush()
+    expect((await index())?.sessions.find((r) => r.id === created.id)?.customTitle).toBe(
+      'Updated Own Session Title',
+    )
+
+    // 3. In-flight auto-titling and late harness title patches cannot clobber the updated customTitle.
+    releaseWriteTitle('Late Auto Generated Title')
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    const target = agent.targets.get('acp-1')!
+    target.apply({
+      patches: [{ op: 'session.update', changes: { title: 'Late Harness Title' } }],
+      effects: [{ kind: 'title', title: 'Late Harness Title' }],
+    })
+    expect(sessions.summary(created.id).title).toBe('Updated Own Session Title')
+    expect(sessions.sessionInfo(created.id)?.title).toBe('Updated Own Session Title')
+    await sessions.flush()
+    expect((await index())?.sessions.find((r) => r.id === created.id)?.customTitle).toBe(
+      'Updated Own Session Title',
+    )
   })
 
   it('skips Kettu auto-titling and listed-title reads when start_session gives a title', async () => {
@@ -21204,6 +21281,84 @@ describe('Antigravity duplicated/forked session approval & config mutations (#42
       const planSnap = await fx.sessions.snapshot(duplicated.id)
       expect(planSnap.session.config.find((o) => o.id === 'mode')?.value).toBe('plan')
       expect(planSnap.session.config.find((o) => o.id === 'model')?.value).toBe('gemini-default')
+    } finally {
+      await fx.cleanup()
+    }
+  })
+
+  it('clears startedBy/remoteStartedBy when forking a derived session or detaching a Bot work session so full session tools and own rename work', async () => {
+    const fx = await setupAgyForkFixture()
+    try {
+      const parent = await fx.sessions.create({
+        agentId: 'antigravity',
+        projectPath: fx.repo,
+        prompt: [{ type: 'text', text: 'parent turn' }],
+      })
+      await vi.waitFor(async () => {
+        expect((await fx.sessions.snapshot(parent.id)).session.status).toBe('ready')
+      })
+
+      const derived = await fx.sessions.create({
+        agentId: 'antigravity',
+        projectPath: fx.repo,
+        parentId: parent.id,
+        startedBy: parent.id,
+        title: 'Derived Worker',
+        prompt: [{ type: 'text', text: 'child turn' }],
+      })
+      await vi.waitFor(async () => {
+        expect((await fx.sessions.snapshot(derived.id)).session.status).toBe('ready')
+      })
+      expect(fx.sessions.sessionInfo(derived.id)?.startedBy).toBe(parent.id)
+
+      // Forking a derived session produces a top-level user session with startedBy cleared.
+      const forked = await fx.sessions.fork(derived.id)
+      const forkedInfo = fx.sessions.sessionInfo(forked.id)
+      expect(forkedInfo?.origin).toBe('user')
+      expect(forkedInfo?.startedBy).toBeNull()
+
+      // Fork sets customTitle from source, yet rename_session on the forked own session still updates it.
+      const tools = new SessionTools({
+        info: (id: string) => fx.sessions.sessionInfo(id),
+        list: (projectPath: string) => fx.sessions.toolSessions(projectPath),
+        listAll: () => fx.sessions.allToolSessions(),
+        rename: (id: string, title: string, options?: { ownSession?: boolean }) =>
+          fx.sessions.renameByAgent(id, title, options),
+      } as unknown as SessionToolsDeps)
+      const renamed = await tools.call(
+        { sessionId: forked.id, project: fx.repo },
+        'rename_session',
+        { title: 'Forked Custom Renamed' },
+      )
+      expect(renamed.isError).toBeUndefined()
+      expect(renamed.structuredContent).toMatchObject({
+        id: forked.id,
+        title: 'Forked Custom Renamed',
+        is_you: true,
+      })
+
+      // Detaching a Bot work session clears startedBy so promoted user sessions are not restricted.
+      const botWork = await fx.sessions.create({
+        agentId: 'antigravity',
+        projectPath: fx.repo,
+        startedBy: parent.id,
+        bot: {
+          botId: 'bot-1',
+          botName: 'Helper',
+          botHandle: 'helper',
+          role: 'work',
+          sourceKind: 'main',
+          requestId: 'req-1',
+        },
+        prompt: [{ type: 'text', text: 'bot work turn' }],
+      })
+      await vi.waitFor(async () => {
+        expect((await fx.sessions.snapshot(botWork.id)).session.status).toBe('ready')
+      })
+      expect(fx.sessions.sessionInfo(botWork.id)?.startedBy).toBe(parent.id)
+      expect(fx.sessions.detachSession(botWork.id)).toBe(true)
+      expect(fx.sessions.sessionInfo(botWork.id)?.origin).toBe('user')
+      expect(fx.sessions.sessionInfo(botWork.id)?.startedBy).toBeNull()
     } finally {
       await fx.cleanup()
     }

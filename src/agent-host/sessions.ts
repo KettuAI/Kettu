@@ -1032,6 +1032,7 @@ export interface SessionMcp {
   libraryPrint?(record: SessionRecord): Record<string, string>
   /** The session left memory, closed, released or deleted: its token ends. */
   detached(sessionId: string): void
+  toolsChanged?(sessionId: string): void
   turnEnded(sessionId: string): void
   /**
    * The paragraph on where Kettu's tools are and when to use them, for an agent that takes it
@@ -9655,6 +9656,7 @@ export class SessionManager {
       ...source.record,
       ...(source.record.folders ? { folders: [...source.record.folders] } : {}),
       origin: 'user',
+      parentId: null,
       id: copyId,
       acpSessionId: setup.sessionId,
       title: sourceTitle,
@@ -9668,6 +9670,9 @@ export class SessionManager {
     else delete record.worktree
     for (const key of [
       'bot',
+      'botDelivery',
+      'startedBy',
+      'remoteStartedBy',
       'queue',
       'rewound',
       'carried',
@@ -9757,6 +9762,7 @@ export class SessionManager {
       ...source.record,
       ...(source.record.folders ? { folders: [...source.record.folders] } : {}),
       origin: 'user',
+      parentId: null,
       id: randomUUID(),
       agentId,
       acpSessionId: '',
@@ -9771,6 +9777,9 @@ export class SessionManager {
     else delete record.worktree
     for (const key of [
       'bot',
+      'botDelivery',
+      'startedBy',
+      'remoteStartedBy',
       'queue',
       'rewound',
       'carried',
@@ -9974,12 +9983,24 @@ export class SessionManager {
     if (!record || record.origin !== 'bot_work') return false
     record.origin = 'user'
     delete record.bot
+    delete record.botDelivery
+    delete record.startedBy
+    delete record.remoteStartedBy
+    this.indexRecordLinks(record)
     const live = this.live.get(record.id)
     if (live) {
+      if (live.record !== record) {
+        live.record.origin = 'user'
+        delete live.record.bot
+        delete live.record.botDelivery
+        delete live.record.startedBy
+        delete live.record.remoteStartedBy
+      }
       live.routineScope = null
       live.routineMode = null
       this.update(live, { origin: 'user', bot: null })
       this.touch(live.id)
+      this.deps.mcp?.toolsChanged?.(live.id)
     } else {
       this.touch(record.id)
     }
@@ -23925,6 +23946,9 @@ export class SessionManager {
     if (own) delete record.folders
     // A queued prompt, the attachments it holds, and the source's pin or archive stay with it.
     delete record.bot
+    delete record.botDelivery
+    delete record.startedBy
+    delete record.remoteStartedBy
     delete record.queue
     delete record.rewound
     delete record.carried
@@ -24038,7 +24062,12 @@ export class SessionManager {
     source: Live,
     runtime: AgentRuntime,
   ): Promise<SessionOptions> {
-    const attach = await this.attachOptions(sessionId, source.record, runtime)
+    const forkRecord: SessionRecord = { ...source.record, origin: 'user' }
+    delete forkRecord.bot
+    delete forkRecord.botDelivery
+    delete forkRecord.startedBy
+    delete forkRecord.remoteStartedBy
+    const attach = await this.attachOptions(sessionId, forkRecord, runtime)
     const carriedMode = source.thread.session.config.find(
       (option) => option.category === 'mode',
     )?.value
@@ -24174,6 +24203,9 @@ export class SessionManager {
     if (own) delete record.folders
     for (const key of [
       'bot',
+      'botDelivery',
+      'startedBy',
+      'remoteStartedBy',
       'queue',
       'rewound',
       'carried',
@@ -24277,6 +24309,9 @@ export class SessionManager {
     }
     for (const key of [
       'bot',
+      'botDelivery',
+      'startedBy',
+      'remoteStartedBy',
       'queue',
       'rewound',
       'carried',
@@ -32063,6 +32098,16 @@ export class SessionManager {
     const value = title?.trim().replace(/\s+/g, ' ') || null
     if (value === null) delete record.customTitle
     else record.customTitle = value
+    const stored = this.records.get(sessionId)
+    if (stored && stored !== record) {
+      if (value === null) delete stored.customTitle
+      else stored.customTitle = value
+    }
+    const live = this.live.get(sessionId)
+    if (live && value !== null) {
+      live.titlePrompt = null
+      live.titleLanguage = null
+    }
     if (this.records.has(sessionId)) this.saveIndex(sessionId)
     this.touch(sessionId)
   }
@@ -32682,8 +32727,20 @@ export class SessionManager {
     )
   }
 
-  /** Sets an agent-given title, which stays over generated ones while a user title still wins. */
-  renameByAgent(sessionId: string, title: string): void {
+  /**
+   * Sets an agent-given title, which stays over generated ones. For another session, a user's
+   * `customTitle` still wins; when a session renames itself (`ownSession: true`), it updates
+   * `customTitle` directly and flushes the index so the rename persists immediately and cannot be
+   * clobbered by in-flight or late title updates.
+   */
+  renameByAgent(sessionId: string, title: string, options?: { ownSession?: boolean }): void {
+    const value = title.trim().replace(/\s+/g, ' ')
+    if (!value) return
+    if (options?.ownSession) {
+      this.rename(sessionId, value)
+      if (this.records.has(sessionId)) this.writeIndexNow()
+      return
+    }
     const record = this.recordOf(sessionId)
     if (record.customTitle !== undefined) return
     this.bumpTitleMutation(sessionId)
@@ -32692,12 +32749,12 @@ export class SessionManager {
     if (live) {
       live.titlePrompt = null
       live.titleLanguage = null
-      this.update(live, { title })
+      this.update(live, { title: value })
       this.persist(live)
       this.touch(sessionId)
       return
     }
-    record.title = title
+    record.title = value
     this.saveRecord(sessionId)
   }
 
