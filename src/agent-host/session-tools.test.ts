@@ -1336,6 +1336,100 @@ describe('list_agents models', () => {
     expect(agents[0]!.models).toHaveLength(2)
   })
 
+  it('probes Cursor options during unfiltered list_agents when Cursor cache is empty', async () => {
+    const cursorOptions: AgentOptions = {
+      agentId: 'cursor',
+      config: [
+        {
+          id: 'model',
+          name: 'Model',
+          category: 'model',
+          type: 'select',
+          value: 'composer-2-fast',
+          choices: [
+            { value: 'auto', name: 'Auto' },
+            { value: 'composer-2-fast', name: 'Composer 2 Fast' },
+          ],
+        },
+      ],
+      levels: {},
+      remembered: {},
+      observedAt: 1,
+    }
+    let cached: AgentOptions | null = null
+    const readOptions = vi.fn(async (id: string) => {
+      if (id === 'cursor') cached = cursorOptions
+    })
+    const tools = new SessionTools({
+      agents: () => [
+        {
+          id: 'cursor',
+          name: 'Cursor',
+          harnessId: 'cursor',
+          harnessName: 'Cursor',
+          state: 'available',
+          signIn: 'signed-in',
+        } as AgentStatus,
+      ],
+      agentOptions: (id: string) => (id === 'cursor' ? cached : null),
+      readOptions,
+      offersFullAccess: () => true,
+      info: () => ({
+        sessionId: 'parent',
+        agentId: 'codex',
+        projectPath: '/repo',
+        worktree: null,
+        origin: 'user',
+        startedBy: null,
+      }),
+      starterRank: () => 4,
+      roles: async () => [],
+      start: async () => {
+        throw new Error('unused')
+      },
+      sessions: () => [],
+      get: async () => {
+        throw new Error('unused')
+      },
+      send: async () => {
+        throw new Error('unused')
+      },
+      stop: async () => {
+        throw new Error('unused')
+      },
+      archive: async () => {
+        throw new Error('unused')
+      },
+      unarchive: async () => {
+        throw new Error('unused')
+      },
+      history: async () => {
+        throw new Error('unused')
+      },
+    } as unknown as SessionToolsDeps)
+    const out = await tools.call(caller, 'list_agents', {})
+    expect(readOptions).toHaveBeenCalledWith('cursor')
+    const listed = (out.structuredContent as { agents: { id: string; models: unknown[] }[] }).agents
+    expect(listed[0]).toMatchObject({
+      id: 'cursor',
+      models: [
+        { id: 'auto', name: 'Auto' },
+        { id: 'composer-2-fast', name: 'Composer 2 Fast' },
+      ],
+    })
+  })
+
+  it('documents that start_session mode should be omitted in Full access and avoid intermediate modes', () => {
+    const startTool = SESSION_TOOLS.find((tool) => tool.name === 'start_session')
+    const modeDesc = (
+      startTool?.inputSchema.properties as Record<string, { description?: string }> | undefined
+    )?.mode?.description
+    expect(modeDesc).toContain('Omit to inherit')
+    expect(modeDesc).toContain('Full access')
+    expect(modeDesc).toContain('workspace-write')
+    expect(modeDesc).toContain('agent')
+  })
+
   it('exposes effort levels for Claude aliases even when cached levels only recorded default', async () => {
     const claudeCached: AgentOptions = {
       agentId: 'claude-code',

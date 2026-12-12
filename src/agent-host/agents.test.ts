@@ -19,6 +19,7 @@ import { ANTIGRAVITY } from './agents/antigravity'
 import { CLAUDE_CODE } from './agents/claude-code'
 import { CLINE } from './agents/cline'
 import { CODEX } from './agents/codex'
+import { CURSOR } from './agents/cursor'
 import { KIMI } from './agents/kimi'
 import { MINIMAX } from './agents/minimax'
 import { OMP } from './agents/omp'
@@ -1171,6 +1172,175 @@ describe('Legacy ~/.claude/local npm wrapper & no-version-change convergence (#5
     } finally {
       homedirSpy.mockRestore()
       await agents.stopAll()
+    }
+  })
+})
+
+describe('Cursor CLI --list-models empty-cache discovery', () => {
+  async function createCursorHarness(
+    runProgram: NonNullable<ConstructorParameters<typeof AgentManager>[0]['runProgram']>,
+    initialKnown = false,
+  ) {
+    const root = await tempFolder('kettu-cursor-models-')
+    const program = path.join(
+      root,
+      process.platform === 'win32' ? 'cursor-agent.cmd' : 'cursor-agent',
+    )
+    await writeFile(program, '#!/bin/sh\nexit 0\n', 'utf8')
+    if (process.platform !== 'win32') await chmod(program, 0o755)
+    let known = initialKnown
+    const seen: ConfigOption[][] = []
+    let launchCount = 0
+    const platform = process.platform === 'win32' ? 'win32' : process.platform
+    const nodeRuntime = { command: process.execPath, env: {} }
+    const env = new EnvironmentService({
+      platform,
+      nodeRuntime,
+      baseEnv: { PATH: '', HOME: root },
+      resolve: async ({ baseEnv }) => ({
+        env: baseEnv,
+        source: 'inherited',
+        shell: null,
+        durationMs: 0,
+        warning: null,
+      }),
+      probe: async () => ({ nodeVersion: null, npmPath: null, nodePath: null }),
+    })
+    const agents = new AgentManager({
+      catalog: [CURSOR],
+      platform,
+      nodeRuntime,
+      appVersion: '0.1.0',
+      env,
+      diagnostics: new Diagnostics(),
+      launcher: {
+        launch: () => {
+          launchCount++
+          throw new Error('ACP launch should not be needed for cursor-agent --list-models')
+        },
+      },
+      settings: () => makeSettings(),
+      reportsDir: path.join(root, 'reports'),
+      adaptersDir: root,
+      detect: async () => availableBinaryDetection(program),
+      probeCli: async () => ({ version: '1.0.0' }),
+      runProgram,
+      timings: { optionsMs: 5_000 },
+      status: () => {},
+      processes: () => {},
+      authCommands: () => {},
+    })
+    agents.hooks = {
+      liveSessions: () => 0,
+      agentExited: () => {},
+      signedIn: () => {},
+      accountChanged: () => {},
+      optionsKnown: () => known,
+      optionsSeen: (_id, config) => {
+        known = true
+        seen.push(config)
+      },
+      configChanged: () => {},
+    }
+    return {
+      agents,
+      program,
+      seen,
+      launchCount: () => launchCount,
+      cleanup: async () => {
+        await agents.stopAll()
+      },
+    }
+  }
+
+  it('populates Cursor models via cursor-agent --list-models without launching ACP when cache is empty', async () => {
+    const calls: { program: string; args: string[] }[] = []
+    const h = await createCursorHarness(async (opts) => {
+      calls.push({ program: opts.program, args: [...opts.args] })
+      return {
+        code: 0,
+        signal: null,
+        timedOut: false,
+        aborted: false,
+        output: new TextRing(1024),
+        stdout: [
+          'Available models',
+          'auto - Auto (default)',
+          'composer-2-fast - Composer 2 Fast (current)',
+          'claude-4.5-opus-high-thinking - Claude 4.5 Opus (Thinking)',
+        ].join('\n'),
+      }
+    })
+    try {
+      await h.agents.readFirstOptions('cursor')
+      expect(calls).toEqual([{ program: h.program, args: ['--list-models'] }])
+      expect(h.launchCount()).toBe(0)
+      expect(h.seen).toEqual([
+        [
+          {
+            id: 'model',
+            name: 'Model',
+            category: 'model',
+            type: 'select',
+            value: 'composer-2-fast',
+            choices: [
+              { value: 'auto', name: 'Auto' },
+              { value: 'composer-2-fast', name: 'Composer 2 Fast' },
+              { value: 'claude-4.5-opus-high-thinking', name: 'Claude 4.5 Opus (Thinking)' },
+            ],
+          },
+        ],
+      ])
+      expect(h.agents.status('cursor').signIn).toBe('signed-in')
+
+      // Once options are known, subsequent calls do not overwrite richer ACP options via CLI.
+      await h.agents.readFirstOptions('cursor')
+      await h.agents.readOptions('cursor')
+      expect(calls).toHaveLength(1)
+    } finally {
+      await h.cleanup()
+    }
+  })
+
+  it('marks Cursor as signIn required instead of throwing when --list-models reports auth required', async () => {
+    const h = await createCursorHarness(async () => {
+      const output = new TextRing(1024)
+      output.push('Authentication required. Please log in with `cursor-agent login`.\n')
+      return {
+        code: 1,
+        signal: null,
+        timedOut: false,
+        aborted: false,
+        output,
+        stdout: '',
+      }
+    })
+    try {
+      await h.agents.readFirstOptions('cursor')
+      expect(h.seen).toEqual([])
+      expect(h.agents.status('cursor').signIn).toBe('required')
+    } finally {
+      await h.cleanup()
+    }
+  })
+
+  it('throws agent_unavailable from readFirstOptions on timeout and degrades cleanly in readOptions', async () => {
+    const h = await createCursorHarness(async () => ({
+      code: null,
+      signal: 'SIGKILL',
+      timedOut: true,
+      aborted: false,
+      output: new TextRing(1024),
+      stdout: '',
+    }))
+    try {
+      await expect(h.agents.readFirstOptions('cursor')).rejects.toMatchObject({
+        code: 'agent_unavailable',
+      })
+      await expect(h.agents.readOptions('cursor')).resolves.toBeUndefined()
+      expect(h.seen).toEqual([])
+    } finally {
+      await h.cleanup()
     }
   })
 })

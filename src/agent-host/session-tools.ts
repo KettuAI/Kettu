@@ -689,7 +689,7 @@ const MODE: Schema = {
   type: 'string',
   minLength: 1,
   maxLength: START_MODE_CHARS,
-  description: 'Mode from list_agents; omit to inherit (avoid "auto" in Full access).',
+  description: 'Omit to inherit mode (incl. Full access); not auto/workspace-write/agent.',
 }
 const ROLE: Schema = {
   type: 'string',
@@ -2166,7 +2166,8 @@ export class SessionTools {
     }
     for (const { status, state } of listed) {
       if (state !== 'ready') continue
-      const missing = only !== undefined && !this.deps.agentOptions(status.id)
+      const missing =
+        (only !== undefined || status.harnessId === 'cursor') && !this.deps.agentOptions(status.id)
       const stale = !missing && ((await this.deps.optionsStale?.(status.id)) ?? false)
       if (missing || stale) {
         await this.deps.readOptions(status.id).catch(() => {})

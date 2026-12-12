@@ -33,8 +33,10 @@ import {
 } from './connection'
 import {
   CURSOR_PARAMETERIZED_MODEL_PICKER_META,
+  cursorModelsConfigOption,
   encodeCursorConfigValue,
   normalizeCursorConfig,
+  parseCursorModelList,
   type CursorBooleanSelectEncoding,
 } from './cursor-config'
 import { DualAcpConnection } from './negotiate'
@@ -585,6 +587,59 @@ describe('Cursor ACP v1 / DualAcpConnection end-to-end', () => {
   })
 })
 
+describe('parseCursorModelList & cursorModelsConfigOption', () => {
+  it('parses ANSI-colored output, spinner rewrites, headers, tips, and current/default markers', () => {
+    const raw = [
+      '\u001b[2KLoading models...\rAvailable models',
+      '',
+      '\u001b[32mauto\u001b[0m - Auto (default)',
+      'composer-2-fast - Composer 2 Fast (current)',
+      'claude-4.5-opus-high-thinking - Claude 4.5 Opus (Thinking) (High)',
+      'gpt-5.3-codex - GPT-5.3 Codex (current, default)',
+      'composer-2-fast - Composer 2 Fast',
+      '',
+      'Tip: use --model <id> to select a model.',
+    ].join('\r\n')
+
+    const parsed = parseCursorModelList(raw)
+    expect(parsed).toEqual([
+      { id: 'auto', name: 'Auto', current: false, default: true },
+      { id: 'composer-2-fast', name: 'Composer 2 Fast', current: true, default: false },
+      {
+        id: 'claude-4.5-opus-high-thinking',
+        name: 'Claude 4.5 Opus (Thinking) (High)',
+        current: false,
+        default: false,
+      },
+      { id: 'gpt-5.3-codex', name: 'GPT-5.3 Codex', current: true, default: true },
+    ])
+
+    const option = cursorModelsConfigOption(parsed)
+    expect(option).toEqual({
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      value: 'composer-2-fast',
+      choices: [
+        { value: 'auto', name: 'Auto' },
+        { value: 'composer-2-fast', name: 'Composer 2 Fast' },
+        { value: 'claude-4.5-opus-high-thinking', name: 'Claude 4.5 Opus (Thinking) (High)' },
+        { value: 'gpt-5.3-codex', name: 'GPT-5.3 Codex' },
+      ],
+    })
+  })
+
+  it('prefers default when no current marker is present and returns null on empty output', () => {
+    const parsed = parseCursorModelList(
+      'claude-4.5-sonnet - Claude 4.5 Sonnet\nauto - Auto (default)\n',
+    )
+    expect(cursorModelsConfigOption(parsed)?.value).toBe('auto')
+    expect(parseCursorModelList('Available models\nTip: sign in first')).toEqual([])
+    expect(cursorModelsConfigOption([])).toBeNull()
+  })
+})
+
 describe('Cursor ACP v2 end-to-end', () => {
   it('advertises parameterizedModelPicker, normalizes options, and restores tracked boolean select values as id', async () => {
     let seenCapabilities: unknown = null
@@ -695,5 +750,58 @@ describe('Cursor ACP v2 end-to-end', () => {
     })
 
     conn.close()
+  })
+})
+
+describe('parseCursorModelList & cursorModelsConfigOption', () => {
+  it('parses ANSI-colored output, spinner rewrites, headers, tips, and current/default markers', () => {
+    const raw = [
+      '\u001b[2KLoading models...\rAvailable models',
+      '',
+      '\u001b[32mauto\u001b[0m - Auto (default)',
+      'composer-2-fast - Composer 2 Fast (current)',
+      'claude-4.5-opus-high-thinking - Claude 4.5 Opus (Thinking) (High)',
+      'gpt-5.3-codex - GPT-5.3 Codex (current, default)',
+      'composer-2-fast - Composer 2 Fast',
+      '',
+      'Tip: use --model <id> to select a model.',
+    ].join('\r\n')
+
+    const parsed = parseCursorModelList(raw)
+    expect(parsed).toEqual([
+      { id: 'auto', name: 'Auto', current: false, default: true },
+      { id: 'composer-2-fast', name: 'Composer 2 Fast', current: true, default: false },
+      {
+        id: 'claude-4.5-opus-high-thinking',
+        name: 'Claude 4.5 Opus (Thinking) (High)',
+        current: false,
+        default: false,
+      },
+      { id: 'gpt-5.3-codex', name: 'GPT-5.3 Codex', current: true, default: true },
+    ])
+
+    const option = cursorModelsConfigOption(parsed)
+    expect(option).toEqual({
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      value: 'composer-2-fast',
+      choices: [
+        { value: 'auto', name: 'Auto' },
+        { value: 'composer-2-fast', name: 'Composer 2 Fast' },
+        { value: 'claude-4.5-opus-high-thinking', name: 'Claude 4.5 Opus (Thinking) (High)' },
+        { value: 'gpt-5.3-codex', name: 'GPT-5.3 Codex' },
+      ],
+    })
+  })
+
+  it('prefers default when no current marker is present and returns null on empty output', () => {
+    const parsed = parseCursorModelList(
+      'claude-4.5-sonnet - Claude 4.5 Sonnet\nauto - Auto (default)\n',
+    )
+    expect(cursorModelsConfigOption(parsed)?.value).toBe('auto')
+    expect(parseCursorModelList('Available models\nTip: sign in first')).toEqual([])
+    expect(cursorModelsConfigOption([])).toBeNull()
   })
 })

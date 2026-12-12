@@ -268,6 +268,7 @@ async function harness(
     usesStructuredReport?: (sessionId: string) => boolean
     optionsOf?: TaskEngineDeps['optionsOf']
     pickOf?: TaskEngineDeps['pickOf']
+    readAgentOptions?: TaskEngineDeps['readAgentOptions']
     now?: () => number
   } = {},
 ) {
@@ -404,6 +405,7 @@ async function harness(
     resolveProject: async (value) => value,
     agents: () =>
       options.agents ?? [agent('claude-code', ['opus', 'sonnet']), agent('codex', ['gpt'])],
+    ...(options.readAgentOptions ? { readAgentOptions: options.readAgentOptions } : {}),
     optionsOf:
       options.optionsOf ??
       ((pick): Record<string, string> => ({
@@ -642,6 +644,35 @@ describe('the task engine', () => {
       'kettu/task-front',
       'kettu/task-back',
     ])
+  })
+
+  it('probes an agent on demand during pick when an explicit model is requested for a cold cache', async () => {
+    const cursorAgent = { ...agent('cursor', []), models: null as WorkflowAgent['models'] }
+    const agents = [agent('claude-code', ['opus', 'sonnet']), cursorAgent]
+    const probed: AgentId[] = []
+    const h = await harness({
+      workflows: { parallel: PARALLEL },
+      agents,
+      readAgentOptions: async (agentId) => {
+        probed.push(agentId)
+        if (agentId === 'cursor') {
+          cursorAgent.models = [
+            { value: 'auto', name: 'Auto', note: null, efforts: null },
+            { value: 'composer-2-fast', name: 'Composer 2 Fast', note: null, efforts: null },
+          ]
+        }
+      },
+    })
+    const task = await h.start('parallel')
+    const session = h.sessionOf(task.id, 'split')
+    await h.engine.report(session, done)
+
+    const picked = await h.engine.pick(session, [
+      { step: 'front', agent: 'cursor', model: 'composer-2-fast', effort: null, reason: 'fast' },
+      { step: 'back', agent: 'claude-code', model: 'sonnet', effort: null, reason: 'review' },
+    ])
+    expect(probed).toEqual(['cursor'])
+    expect(picked).toMatchObject({ accepted: true, next: { kind: 'start' } })
   })
 
   it('stops the task for the user after three refused picks in a row', async () => {
