@@ -1,6 +1,7 @@
 import type { HostEvent } from '@shared/agent-host'
 import type { AgentId } from '@shared/agents'
 import { botChats } from '@shared/bots'
+import { FrontSessionsTracker } from '@shared/front-sessions'
 import { hostDisplayName, type HostStatus } from '@shared/remote/hosts'
 import {
   closeUnlistedPanes,
@@ -567,7 +568,7 @@ function finishLaunch(): void {
   if (over) openArtifact(over.id, over.history ? { history: true } : {})
 }
 
-let shownSessions = ''
+const frontSessions = new FrontSessionsTracker()
 let shownBot: string | null | undefined = undefined
 /** The chat session told last as the shown Bot's, null being its main chat. */
 let shownBotChat: string | null = null
@@ -581,6 +582,24 @@ export function setWindowHidden(hidden: boolean): void {
   if (windowHidden === hidden) return
   windowHidden = hidden
   showFront(true)
+}
+
+function visibleFrontSessionIds(): string[] {
+  if (windowHidden) return []
+  const state = useViewStore.getState()
+  const activeBotId = shownBotId(state)
+  const botsState = useBotsStore.getState()
+  const activeBot = activeBotId ? botsState.byId[activeBotId] : undefined
+  const shownChat = activeBot
+    ? botChats(activeBot).find(
+        (chat) => !chat.archived && chat.id === botsState.chatShown?.[activeBot.id],
+      )
+    : undefined
+  const botMainSessionId = (shownChat ? shownChat.sessionId : activeBot?.mainSessionId) ?? null
+  const layoutShown = shownLayoutSessions(state)
+  return botMainSessionId && !layoutShown.includes(botMainSessionId)
+    ? [...layoutShown, botMainSessionId]
+    : layoutShown
 }
 
 /**
@@ -623,14 +642,30 @@ function showFront(again = false): void {
       : layoutIds,
   )
   const key = sessionIds.map((id) => `${sessionHost(id) ?? ''}\0${id}`).join('\n')
-  if (key !== shownSessions || again) {
-    shownSessions = key
-    void host('sessions.show', { sessionIds }).catch(() => {})
-  }
+  const sessionsState = useSessionsStore.getState()
+  const unreadShownSessions = windowHidden
+    ? []
+    : sessionIds.filter((id) => sessionsState.byId[id]?.attention === 'unread')
   const shownChatUnread =
     activeBotId !== null &&
     botMainSessionId !== null &&
-    useSessionsStore.getState().byId[botMainSessionId]?.attention === 'unread'
+    sessionsState.byId[botMainSessionId]?.attention === 'unread'
+  frontSessions.sync({
+    sessionIds,
+    key,
+    unreadSessionIds: unreadShownSessions,
+    force: again,
+    send: (ids) => host('sessions.show', { sessionIds: ids }),
+    onClearUnread: (ids) => {
+      const store = useSessionsStore.getState()
+      for (const id of ids) {
+        const currentSummary = store.byId[id]
+        if (currentSummary?.attention === 'unread') {
+          store.upsert({ ...currentSummary, attention: 'none' })
+        }
+      }
+    },
+  })
   const botUnreadWhileShown = activeBotId !== null && activeBot?.unread === true
   if (
     activeBotId !== shownBot ||
@@ -716,6 +751,17 @@ export function bootstrap(): Promise<unknown> {
     rewatchFiles(null)
   })
   useViewStore.subscribe(() => showFront())
+  useSessionsStore.subscribe((state, prev) => {
+    if (windowHidden) return
+    const visibleIds = visibleFrontSessionIds()
+    if (
+      visibleIds.some(
+        (id) => state.byId[id]?.attention === 'unread' && prev.byId[id]?.attention !== 'unread',
+      )
+    ) {
+      showFront()
+    }
+  })
   useBotsStore.subscribe((state, prev) => {
     const activeBotId = windowHidden ? null : shownBotId(useViewStore.getState())
     if (!activeBotId) return
@@ -818,6 +864,7 @@ export function bootstrap(): Promise<unknown> {
       },
       resync: (hostId) => {
         rewatchAll((sessionId) => sessionHost(sessionId) === hostId)
+        showFront(true)
         rewatchGit(hostId)
       },
     })
@@ -891,6 +938,7 @@ export function bootstrap(): Promise<unknown> {
     window.kettu.app?.setPageVisibility?.(hidden)
   })
   window.addEventListener('focus', () => {
+    showFront()
     refreshShownProject()
     refreshWatchedFiles()
   })

@@ -1513,6 +1513,11 @@ export class AgentHost {
         if (!ref) throw new HostError('forbidden', 'This session is not a Bot session.')
         await this.bots.grantSsh(ref, sessionId, grant)
       },
+      tell: (sessionId, text) => {
+        this.sessions.sendCardAnswer(sessionId, text).catch((error: unknown) => {
+          log('warn', `Could not tell a session about its SSH card: ${(error as Error).message}`)
+        })
+      },
     })
     this.routineTools = new RoutineTools({
       list: () => this.routines.list(),
