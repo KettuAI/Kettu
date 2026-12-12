@@ -55,6 +55,8 @@ import {
 import { SshAuditLog, sshAuditFile } from '../main/ssh-audit'
 import { SshSecretsStore, sshSecretsFile } from '../main/ssh-secrets'
 import { SshVault, sshVaultFile } from '../main/ssh-vault'
+import { findAccounts } from '../main/sharing/cloudflare'
+import { SharingStore } from '../main/sharing/store'
 import { KettuCloudSyncBackend } from '../main/sync/cloud-backend'
 import { DesktopLocalSyncAdapter } from '../main/sync/local-adapter'
 import { PluginSyncStorageBackend } from '../main/sync/plugin-backend'
@@ -945,6 +947,10 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       changed: () => admin?.themesChanged(themes.hostThemes()),
     },
   )
+  const sharingStore = await SharingStore.load(options.dataPath, {
+    encrypt: async (text) => text,
+    decrypt: async (encoded) => encoded,
+  })
   const configSyncLog = createLogger('config-sync')
   const resolvedDaemonDeviceId =
     (await loadAccountDeviceId(options.dataPath, (message) => configSyncLog.warn(message)).catch(
@@ -989,13 +995,81 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       ownRelayKey: {
         read: async () => accessKey,
         write: async (key) => {
-          if (key) {
-            await saveAccessKey(options.dataPath, NO_SYSTEM_ENCRYPTION, key)
-            accessKey = key
-          } else {
-            accessKey = null
-          }
+          const normalized = key && key.trim().length > 0 ? key : null
+          await saveAccessKey(options.dataPath, NO_SYSTEM_ENCRYPTION, normalized)
+          accessKey = normalized
           running.relayChanged()
+        },
+      },
+      cloudflareToken: {
+        read: async () => {
+          const stored = sharingStore.account()
+          if (!stored) return null
+          if (!stored.plainText) {
+            throw new Error('Encrypted Cloudflare token cannot be decrypted in daemon mode')
+          }
+          return sharingStore.token()
+        },
+        write: async (token) => {
+          const stored = sharingStore.account()
+          if (stored && !stored.plainText) {
+            throw new Error('Encrypted Cloudflare token cannot be modified in daemon mode')
+          }
+          const trimmed = typeof token === 'string' ? token.trim() : ''
+          if (!trimmed) {
+            if (stored) {
+              sharingStore.removeAccount()
+              await sharingStore.flush()
+            }
+            return
+          }
+          const currentToken = stored ? await sharingStore.token().catch(() => null) : null
+          if (currentToken === trimmed) return
+          const accounts = await findAccounts(configSyncFetch, trimmed)
+          const preferred =
+            (stored
+              ? accounts.find((acc) => acc.id === stored.accountId && acc.subdomain !== null)
+              : undefined) ?? accounts.find((acc) => acc.subdomain !== null)
+          if (!preferred?.subdomain) {
+            configSyncLog.warn(
+              'Synced Cloudflare token matched no account with a workers.dev subdomain',
+            )
+            return
+          }
+          await sharingStore.connect(preferred.id, preferred.subdomain, trimmed, true)
+          await sharingStore.flush()
+        },
+      },
+      hostAliases: {
+        list: () => {
+          const known = running.knownHostsSnapshot()
+          if (known === null) return null
+          return known
+            .filter(
+              (host) =>
+                !host.removed &&
+                (host.displayName !== undefined ||
+                  (host.relayRoute !== undefined && host.relayRoute !== 'auto')),
+            )
+            .map((host) => ({
+              hostId: host.id,
+              ...(host.displayName !== undefined ? { displayName: host.displayName } : {}),
+              ...(host.relayRoute !== undefined && host.relayRoute !== 'auto'
+                ? { relayRoute: host.relayRoute }
+                : {}),
+            }))
+        },
+        apply: (alias) => {
+          if (alias.displayName !== undefined) {
+            running.setHostDisplayName(alias.hostId, alias.displayName)
+          }
+          if (alias.relayRoute !== undefined) {
+            running.setHostRelayRoute(alias.hostId, alias.relayRoute)
+          }
+        },
+        remove: (hostId) => {
+          running.setHostDisplayName(hostId, null)
+          running.setHostRelayRoute(hostId, 'auto')
         },
       },
       agentHost: {
@@ -1281,7 +1355,12 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         relayToken?.stop()
         account?.stop()
         await Promise.all([nativePlugins.dispose(), running.stop()])
-        await Promise.all([settings.flush(), marketKeys.flush(), sshAudit.flush()])
+        await Promise.all([
+          settings.flush(),
+          marketKeys.flush(),
+          sshAudit.flush(),
+          sharingStore.flush(),
+        ])
         // Held until now, so a daemon that starts meanwhile cannot run hosts beside these.
         await release(server, options.controlSocket)
         log.info('Stopped')

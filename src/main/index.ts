@@ -939,6 +939,7 @@ async function start(): Promise<void> {
   let remoteHostRef: RemoteHost | null = null
   let inboxStatusRef: (() => Promise<HostInboxStatus>) | null = null
   let configSyncRef: ConfigSyncService | null = null
+  let sharingRef: Sharing | null = null
   const ownRelayCaps = new OwnRelayCapabilities()
   let ownRelayKeyRef: () => string | null = () => null
   let accountSignedInRef: () => boolean = () => false
@@ -1895,12 +1896,9 @@ async function start(): Promise<void> {
       ownRelayKey: {
         read: async () => ownRelayKey,
         write: async (key) => {
-          if (key) {
-            await saveAccessKey(userDataPath, identityCipher, key)
-            ownRelayKey = key
-          } else {
-            ownRelayKey = null
-          }
+          const normalized = key && key.trim().length > 0 ? key : null
+          await saveAccessKey(userDataPath, identityCipher, normalized)
+          ownRelayKey = normalized
           remoteHost.relayChanged()
           remoteChanged()
           agentHost.pushSettings(buildHostSettings())
@@ -1909,6 +1907,47 @@ async function start(): Promise<void> {
           } else {
             void configSyncRef?.onAccountChanged()
           }
+        },
+      },
+      cloudflareToken: {
+        read: async () => {
+          if (!sharingRef) throw new Error('Sharing service is not ready')
+          return sharingRef.cloudflareToken()
+        },
+        write: async (token) => {
+          if (!sharingRef) throw new Error('Sharing service is not ready')
+          await sharingRef.applySyncedCloudflareToken(token)
+        },
+      },
+      hostAliases: {
+        list: () => {
+          if (remoteHost.hosts === null) return null
+          return remoteHost.knownHosts
+            .filter(
+              (host) =>
+                !host.removed &&
+                (host.displayName !== undefined ||
+                  (host.relayRoute !== undefined && host.relayRoute !== 'auto')),
+            )
+            .map((host) => ({
+              hostId: host.id,
+              ...(host.displayName !== undefined ? { displayName: host.displayName } : {}),
+              ...(host.relayRoute !== undefined && host.relayRoute !== 'auto'
+                ? { relayRoute: host.relayRoute }
+                : {}),
+            }))
+        },
+        apply: (alias) => {
+          if (alias.displayName !== undefined) {
+            remoteHost.setHostDisplayName(alias.hostId, alias.displayName)
+          }
+          if (alias.relayRoute !== undefined) {
+            remoteHost.setHostRelayRoute(alias.hostId, alias.relayRoute)
+          }
+        },
+        remove: (hostId) => {
+          remoteHost.setHostDisplayName(hostId, null)
+          remoteHost.setHostRelayRoute(hostId, 'auto')
         },
       },
       agentHost: {
@@ -2057,6 +2096,7 @@ async function start(): Promise<void> {
       hostAdmin?.sharingChanged(status)
     },
   })
+  sharingRef = sharing
   reconcileSharing = () => void sharing.reconcile()
   sharingKettuChanged = () => sharing.kettuChanged()
   sharingArtifactsChanged = () => sharing.artifactsChanged()

@@ -37,6 +37,8 @@ export type SyncUnavailableScope =
   | 'tasksBoard'
   | 'secrets.marketKeys'
   | 'secrets.ssh'
+  | 'secrets.cloudflare'
+  | 'hostsNetwork.hostAliases'
 
 /** 自建纯文本 Skill 目录中的单个文件读取输入。 */
 export interface HostSyncCustomSkillFile {
@@ -210,6 +212,8 @@ export interface HostSyncSnapshot {
   modelProviders: ModelProvider[]
   memories?: HostSyncMemoryEntry[]
   projectMetas?: HostSyncProjectMetaItem[]
+  /** 插件自带的只读工作流 ID 列表，供主进程同步适配器排除插件工作流导出。 */
+  pluginWorkflowIds?: string[]
   /** 单模块读取失败导致暂时不可用的子域列表，避免被误判为本机已删除。 */
   unavailableScopes: SyncUnavailableScope[]
   warnings: string[]
@@ -221,6 +225,10 @@ export interface HostSyncApplyRequest {
   customSkillDeletes?: string[]
   /** 是否在本次调用结束时强制刷新托管技能索引与软链。 */
   syncSkills?: boolean
+  /** 同步写入/删除用户工作流后通知 WorkflowLibrary 刷新并广播变更。 */
+  refreshWorkflows?: boolean
+  /** 同步删除的工作流 ID 列表，供 WorkflowLibrary 清理元数据记录与审批副本。 */
+  workflowDeletes?: string[]
   pluginUpserts?: HostSyncPluginItem[]
   pluginDeletes?: string[]
   botUpserts?: HostSyncBotPersonaItem[]

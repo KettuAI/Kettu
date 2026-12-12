@@ -75,6 +75,7 @@ import {
   parseHostStatus,
   type ClientRelayNodes,
   type HostPairingState,
+  type HostRelayRoute,
   type HostStatus as KnownHostStatus,
   type SshAddress,
 } from '@shared/remote/hosts'
@@ -303,6 +304,7 @@ export class Hosts {
   private readonly pluginHost: PluginHost
   private readonly hostPool: DaemonHostPool
   private remoteHosts: KnownHostStatus[] = []
+  private remoteHostsReady = false
   private relayNodesState: ClientRelayNodes | undefined = undefined
   private readonly hostsListeners = new Set<() => void>()
   private readonly hostPairings = new Map<number, (pairing: HostPairingState) => void>()
@@ -676,6 +678,7 @@ export class Hosts {
             own: this.relayNodesState.own.map((node) => ({ ...node, inUse: false })),
           }
         }
+        this.remoteHostsReady = false
         this.setRemoteHosts([])
         this.voidCodes()
         this.failHostPairings('unreachable')
@@ -1602,6 +1605,23 @@ export class Hosts {
     return [...this.remoteHosts]
   }
 
+  /** Known hosts snapshot once reported by the remote host, or null while not ready yet. */
+  knownHostsSnapshot(): KnownHostStatus[] | null {
+    return this.remoteHostsReady ? [...this.remoteHosts] : null
+  }
+
+  /** Sets the local display alias for a known outbound host; false when unknown. */
+  setHostDisplayName(id: string, name: string | null): boolean {
+    if (!this.remoteHosts.some((entry) => entry.id === id)) return false
+    return this.remote.post({ type: 'remote-host:host-display-name', id, name })
+  }
+
+  /** Sets the per-host relay route preference ('auto', 'own', or 'official'); false when unknown. */
+  setHostRelayRoute(id: string, route: HostRelayRoute): boolean {
+    if (!this.remoteHosts.some((entry) => entry.id === id)) return false
+    return this.remote.post({ type: 'remote-host:host-relay-route', id, route })
+  }
+
   /** Client-side relay selection snapshot from the remote host, when reported. */
   relayNodes(): ClientRelayNodes | undefined {
     return this.relayNodesState
@@ -2177,6 +2197,7 @@ export class Hosts {
           const parsedNodes = parseClientRelayNodes(message.relayNodes)
           if (parsedNodes) this.relayNodesState = parsedNodes
         }
+        this.remoteHostsReady = true
         this.setRemoteHosts(parsed)
         break
       }
