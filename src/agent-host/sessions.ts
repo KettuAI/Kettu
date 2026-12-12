@@ -1466,6 +1466,7 @@ interface Turn {
       portId: string | null
       interSession: boolean
       userTurn: boolean
+      channelTurn?: boolean
     }
     chosen?: boolean
     chosenInterSession?: boolean
@@ -1722,6 +1723,8 @@ interface Live {
   wakingInterruptible: boolean
   /** The last turn began with the user's own message, which owes no step report. */
   userTurn: boolean
+  /** The last turn arrived from an external channel (Telegram/Slack/Feishu/etc., DM or group). */
+  channelTurn: boolean
   /** The message that gave the session its first title, for a written title, and its tries. */
   titlePrompt: UserContent[] | null
   /** UI language (BCP 47 tag) of the client that sent `titlePrompt`, or null to use host locale. */
@@ -9882,6 +9885,19 @@ export class SessionManager {
     return false
   }
 
+  /**
+   * Whether `sessionId` is currently running a turn started by the user's own direct message in a
+   * personal Bot conversation (`bot_main`) — never `bot_work`, routines, webhooks, external
+   * channels (groups or DMs), Kettu internal turns, or inter-session/`from` turns.
+   */
+  isUserBotMainTurn(sessionId: string): boolean {
+    const live = this.live.get(sessionId)
+    if (!live || !live.userTurn || live.channelTurn) return false
+    if (live.record.origin !== 'bot_main') return false
+    if (live.record.bot?.sourceKind === 'channel') return false
+    return true
+  }
+
   /** Plain-text excerpt of the current turn's user message, used for Bot creation provenance. */
   currentTurnPromptSnippet(sessionId: string): string | null {
     const content = this.live.get(sessionId)?.turn?.content
@@ -12306,6 +12322,7 @@ export class SessionManager {
       interruptibleWaits: new Set(),
       wakingInterruptible: false,
       userTurn: false,
+      channelTurn: false,
       titlePrompt: null,
       titleLanguage: null,
       titleWriting: false,
@@ -20919,6 +20936,7 @@ export class SessionManager {
   /** A new session's first turn is a user turn when it is the user's own message, as a send is. */
   private markFirstTurn(live: Live, user: boolean): void {
     live.userTurn = user
+    live.channelTurn = false
     if (user) this.deps.onUserPrompt?.(live.id)
   }
 
@@ -20944,6 +20962,7 @@ export class SessionManager {
     live.used = true
     live.userTurn =
       kettu !== true && from === undefined && approval !== true && interSession !== true
+    live.channelTurn = channel !== undefined
     if (live.userTurn) {
       this.deps.onUserPrompt?.(live.id)
       this.deps.options?.used(live.record.agentId, live.thread.session.config)
@@ -22466,6 +22485,7 @@ export class SessionManager {
         }
       }
       live.userTurn = !item.approval && !item.kettu && !item.from
+      live.channelTurn = item.channel !== undefined
       if (live.userTurn) {
         delete live.record.cancelledLimit
         this.deps.onUserPrompt?.(live.id)
@@ -22709,6 +22729,7 @@ export class SessionManager {
       live.turn.waitingTurnEndId = null
       live.turn.hadOutput = false
       live.userTurn = !item.approval && !item.kettu && !item.from
+      live.channelTurn = item.channel !== undefined
       if (live.userTurn) this.deps.onUserPrompt?.(live.id)
       if (this.isBotWakeupTurn(live, live.turn)) {
         this.armSilentStall(live, live.turn, undefined, { resetRetries: true })
@@ -22739,6 +22760,7 @@ export class SessionManager {
     deliveredMeta?.onDelivered?.()
     if (item.approval || item.kettu) {
       live.userTurn = false
+      live.channelTurn = false
       if (live.record.origin === 'task') {
         this.deps.task?.current?.turnStarted(live.id, { byUser: false })
       }
@@ -24842,6 +24864,7 @@ export class SessionManager {
     live.contextOverflowCompactTried = true
     live.used = true
     live.userTurn = false
+    live.channelTurn = false
     const now = this.now()
     const turn = this.openTurn(
       live,
@@ -26411,6 +26434,7 @@ export class SessionManager {
         const startReplay = () => {
           live.used = true
           live.userTurn = replay.userTurn
+          live.channelTurn = replay.channelTurn === true
           this.startTurn(
             live,
             replay.content,
@@ -26912,6 +26936,7 @@ export class SessionManager {
               portId: turn.portId,
               interSession: turn.interSession,
               userTurn: live.userTurn,
+              channelTurn: live.channelTurn,
             }
           : undefined
       if (replay) turn.attachments = []
@@ -33479,6 +33504,7 @@ export class SessionManager {
     }
     live.used = true
     live.userTurn = false
+    live.channelTurn = false
     const now = this.now()
     let lastEntryId: string | null = null
     for (const item of batch) {
@@ -33561,6 +33587,7 @@ export class SessionManager {
       live.turn.waitingTurnEndId = null
       live.turn.hadOutput = false
       live.userTurn = false
+      live.channelTurn = false
       if (this.isBotWakeupTurn(live, live.turn)) {
         this.armSilentStall(live, live.turn, undefined, { resetRetries: true })
       }
@@ -33881,6 +33908,7 @@ export class SessionManager {
     live.botTurn = true
     live.used = true
     live.userTurn = false
+    live.channelTurn = false
     const now = this.now()
     const entryId = this.addPrompt(live, item.content, now, item.from)
     this.persist(live)

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { AgentStatus } from '@shared/agent-host'
 import {
+  BOT_CHAT_TITLE_CHARS,
   BOT_DESCRIPTION_CHARS,
   BOT_NAME_CHARS,
   BOT_ROLE_CHARS,
@@ -20,6 +21,9 @@ import {
   HANDOFF_TO_BOT,
   isBotToolAllowedForRole,
   LIST_BOTS,
+  MAX_OPEN_BOT_CHATS_PER_TURN,
+  OPEN_BOT_CHAT,
+  OPEN_BOT_CHAT_BRIEF_CHARS,
   REQUEST_BOT_TARGET_ACCESS,
   UPDATE_BOT,
   type BotAnswer,
@@ -148,6 +152,7 @@ function createHarness(initialBot?: BotView) {
   }
 
   return {
+    deps,
     tools: new BotTools(deps),
     caller: { sessionId: 'sess-user-1', project: '/Users/dev/app' },
     asks,
@@ -1044,5 +1049,242 @@ describe('request_bot_target_access 权限等级比对与升级流程 (#4272)', 
       level: 'full',
     })
     expect(resultText(res)).toContain('at level full')
+  })
+})
+
+describe('open_bot_chat', () => {
+  function createOpenChatHarness(options?: {
+    canOpenBotChat?: (sessionId: string) => boolean
+    openBotChat?: BotToolsDeps['openBotChat']
+  }) {
+    let seq = 0
+    const opened: Array<{
+      callerSessionId: string
+      title: string
+      brief: string
+      startTurn?: boolean
+    }> = []
+    const defaultOpen: NonNullable<BotToolsDeps['openBotChat']> = async (params) => {
+      opened.push(params)
+      return {
+        sessionId: `sibling-sess-${++seq}`,
+        chatId: `chat-${seq}`,
+        title: params.title,
+        botId: 'bot-dev-1',
+        started: params.startTurn === true,
+      }
+    }
+    const openSpy = vi.fn(options?.openBotChat ?? defaultOpen)
+    const base = createHarness()
+    const tools = new BotTools({
+      ...base.deps,
+      ...(options && 'canOpenBotChat' in options
+        ? { canOpenBotChat: options.canOpenBotChat }
+        : { canOpenBotChat: () => true }),
+      openBotChat: openSpy,
+    })
+    return { tools, opened, openSpy }
+  }
+
+  it('exposes open_bot_chat only to bot_main sessions and defines strict schema', () => {
+    const namesOf = (
+      origin: 'user' | 'subagent' | 'routine' | 'task' | 'bot_main' | 'bot_work' | null,
+      isDerived = false,
+    ) => botToolsForRole({ origin, isDerived }).map((tool) => tool.name)
+
+    expect(namesOf('bot_main')).toContain(OPEN_BOT_CHAT)
+    expect(isBotToolAllowedForRole(OPEN_BOT_CHAT, { origin: 'bot_main', isDerived: false })).toBe(
+      true,
+    )
+
+    for (const origin of ['user', 'bot_work', 'routine', 'subagent', 'task'] as const) {
+      expect(namesOf(origin)).not.toContain(OPEN_BOT_CHAT)
+      expect(isBotToolAllowedForRole(OPEN_BOT_CHAT, { origin, isDerived: false })).toBe(false)
+    }
+    expect(namesOf(null)).not.toContain(OPEN_BOT_CHAT)
+    expect(namesOf('user', true)).not.toContain(OPEN_BOT_CHAT)
+    expect(isBotToolAllowedForRole(OPEN_BOT_CHAT, { origin: 'user', isDerived: true })).toBe(false)
+
+    const schema = BOT_TOOLS.find((tool) => tool.name === OPEN_BOT_CHAT)
+    expect(schema).toBeDefined()
+    expect(schema?.inputSchema).toMatchObject({
+      type: 'object',
+      additionalProperties: false,
+      required: ['title', 'brief'],
+    })
+  })
+
+  it('opens a sibling chat with start_turn defaulting to false and returns structured metadata', async () => {
+    const h = createOpenChatHarness()
+    const res = await h.tools.call({ sessionId: 'bot-main-1', project: '/bot' }, OPEN_BOT_CHAT, {
+      title: '  Release   checklist  ',
+      brief: '  Track v2.1 release blockers and rollout steps.  ',
+    })
+
+    expect(res.isError).toBeUndefined()
+    expect(h.opened).toEqual([
+      {
+        callerSessionId: 'bot-main-1',
+        title: 'Release checklist',
+        brief: 'Track v2.1 release blockers and rollout steps.',
+        startTurn: false,
+      },
+    ])
+    expect(res.structuredContent).toEqual({
+      session_id: 'sibling-sess-1',
+      title: 'Release checklist',
+      bot_id: 'bot-dev-1',
+      started: false,
+    })
+    expect(resultText(res)).toContain('sibling-sess-1')
+    expect(resultText(res)).toContain('Release checklist')
+  })
+
+  it('passes start_turn: true through when requested', async () => {
+    const h = createOpenChatHarness()
+    const res = await h.tools.call({ sessionId: 'bot-main-1', project: '/bot' }, OPEN_BOT_CHAT, {
+      title: 'CI triage',
+      brief: 'Investigate the flaky macOS unit test failure.',
+      start_turn: true,
+    })
+
+    expect(res.isError).toBeUndefined()
+    expect(h.opened[0]?.startTurn).toBe(true)
+    expect(res.structuredContent).toEqual({
+      session_id: 'sibling-sess-1',
+      title: 'CI triage',
+      bot_id: 'bot-dev-1',
+      started: true,
+    })
+  })
+
+  it('rejects calls when canOpenBotChat denies or is omitted (fail-closed)', async () => {
+    const denied = createOpenChatHarness({ canOpenBotChat: () => false })
+    const resDenied = await denied.tools.call(
+      { sessionId: 'not-user-bot-main', project: '/bot' },
+      OPEN_BOT_CHAT,
+      { title: 'Blocked', brief: 'Should not be created.' },
+    )
+    expect(resDenied.isError).toBe(true)
+    expect(resDenied.structuredContent).toMatchObject({ code: 'refused' })
+    expect(resultText(resDenied)).toMatch(/only works during a user-initiated turn/i)
+    expect(denied.openSpy).not.toHaveBeenCalled()
+
+    const omitted = createOpenChatHarness({ canOpenBotChat: undefined })
+    const resOmitted = await omitted.tools.call(
+      { sessionId: 'bot-main-1', project: '/bot' },
+      OPEN_BOT_CHAT,
+      { title: 'Blocked', brief: 'Should not be created.' },
+    )
+    expect(resOmitted.isError).toBe(true)
+    expect(resOmitted.structuredContent).toMatchObject({ code: 'refused' })
+    expect(resultText(resOmitted)).toMatch(/only works during a user-initiated turn/i)
+    expect(omitted.openSpy).not.toHaveBeenCalled()
+  })
+
+  it('validates title, brief, start_turn, and unknown keys without consuming turn quota', async () => {
+    const h = createOpenChatHarness()
+    const caller = { sessionId: 'bot-main-1', project: '/bot' }
+
+    const invalidCases: Record<string, unknown>[] = [
+      { title: '   ', brief: 'ok' },
+      { title: 'x'.repeat(BOT_CHAT_TITLE_CHARS + 1), brief: 'ok' },
+      { title: 'ok', brief: '   ' },
+      { title: 'ok', brief: 'y'.repeat(OPEN_BOT_CHAT_BRIEF_CHARS + 1) },
+      { title: 'ok', brief: 'ok', start_turn: 'yes' },
+      { title: 'ok', brief: 'ok', extra: true },
+    ]
+    for (const args of invalidCases) {
+      const res = await h.tools.call(caller, OPEN_BOT_CHAT, args)
+      expect(res.isError).toBe(true)
+      expect(res.structuredContent).toMatchObject({ code: 'refused' })
+    }
+    expect(h.openSpy).not.toHaveBeenCalled()
+
+    // Full per-turn quota remains intact after rejected invalid calls.
+    for (let i = 1; i <= MAX_OPEN_BOT_CHATS_PER_TURN; i++) {
+      const ok = await h.tools.call(caller, OPEN_BOT_CHAT, {
+        title: `Topic ${i}`,
+        brief: `Brief ${i}`,
+      })
+      expect(ok.isError).toBeUndefined()
+    }
+  })
+
+  it('enforces max 2 creations per user turn, blocks parallel burst bypass, rolls back on error, and resets on turnEnded', async () => {
+    let releaseFirst!: () => void
+    let calls = 0
+    const h = createOpenChatHarness({
+      openBotChat: async (params) => {
+        const n = ++calls
+        if (n === 1) {
+          await new Promise<void>((resolve) => {
+            releaseFirst = resolve
+          })
+        }
+        return {
+          sessionId: `sibling-sess-${n}`,
+          chatId: `chat-${n}`,
+          title: params.title,
+          botId: 'bot-dev-1',
+          started: params.startTurn === true,
+        }
+      },
+    })
+    const caller = { sessionId: 'bot-main-1', project: '/bot' }
+
+    // Fire 3 concurrent calls in one turn: only 2 slots may be reserved.
+    const p1 = h.tools.call(caller, OPEN_BOT_CHAT, { title: 'One', brief: 'Brief 1' })
+    const p2 = h.tools.call(caller, OPEN_BOT_CHAT, { title: 'Two', brief: 'Brief 2' })
+    const p3 = h.tools.call(caller, OPEN_BOT_CHAT, { title: 'Three', brief: 'Brief 3' })
+
+    const r3 = await p3
+    expect(r3.isError).toBe(true)
+    expect(r3.structuredContent).toMatchObject({ code: 'refused' })
+    expect(resultText(r3)).toMatch(new RegExp(`at most ${MAX_OPEN_BOT_CHATS_PER_TURN}`, 'i'))
+    releaseFirst()
+    const [r1, r2] = await Promise.all([p1, p2])
+    expect(r1.isError).toBeUndefined()
+    expect(r2.isError).toBeUndefined()
+    expect(h.openSpy).toHaveBeenCalledTimes(2)
+
+    // Ending the turn resets the quota for the next user turn.
+    h.tools.turnEnded(caller.sessionId)
+    const r4 = await h.tools.call(caller, OPEN_BOT_CHAT, { title: 'Four', brief: 'Brief 4' })
+    expect(r4.isError).toBeUndefined()
+    expect(h.openSpy).toHaveBeenCalledTimes(3)
+
+    // A failing creation rolls back its reserved slot instead of burning the quota.
+    let shouldFail = true
+    const failHarness = createOpenChatHarness({
+      openBotChat: async (params) => {
+        if (shouldFail) {
+          shouldFail = false
+          throw new Error('backend unavailable')
+        }
+        return {
+          sessionId: 'sibling-recovered',
+          chatId: 'chat-recovered',
+          title: params.title,
+          botId: 'bot-dev-1',
+          started: false,
+        }
+      },
+    })
+    const failed = await failHarness.tools.call(caller, OPEN_BOT_CHAT, {
+      title: 'Retry me',
+      brief: 'First attempt fails',
+    })
+    expect(failed.isError).toBe(true)
+    const ok1 = await failHarness.tools.call(caller, OPEN_BOT_CHAT, {
+      title: 'Ok 1',
+      brief: 'Second attempt succeeds',
+    })
+    const ok2 = await failHarness.tools.call(caller, OPEN_BOT_CHAT, {
+      title: 'Ok 2',
+      brief: 'Third attempt also succeeds because failure did not burn a slot',
+    })
+    expect(ok1.isError).toBeUndefined()
+    expect(ok2.isError).toBeUndefined()
   })
 })

@@ -273,9 +273,11 @@ import {
   type BotRoleSnapshot,
   type BotRoleStat,
   type BotRuntimeState,
+  type BotSiblingBrief,
   type BotStoredChannelReply,
   type BotTemporarySshGrant,
 } from './storage'
+import { OPEN_BOT_CHAT_BRIEF_CHARS } from './tools'
 import {
   checkWebhookAuth,
   newWebhookId,
@@ -1378,6 +1380,12 @@ export class BotManager {
   private readonly temporarySshGrants = new WatchedMap<string, BotTemporarySshGrant[]>(() =>
     this.saveRuntimeSoon(),
   )
+  /** Pre-seeded handoff briefs for sibling chats created via `open_bot_chat`, keyed by session id. */
+  private readonly siblingBriefs = new WatchedMap<string, BotSiblingBrief>(() =>
+    this.saveRuntimeSoon(),
+  )
+  /** Sibling chat sessions currently running the auto-started opening turn from `open_bot_chat`. */
+  private readonly siblingOpeningTurns = new WatchedSet<string>(() => this.saveRuntimeSoon())
   /** What came from a channel or a webhook while each Bot was paused, the newest first. */
   private readonly pausedCalls = new WatchedMap<string, BotPausedCall[]>(() =>
     this.saveRuntimeSoon(),
@@ -1780,6 +1788,14 @@ export class BotManager {
     for (const [key, grants] of Object.entries(runtime.temporarySshGrants)) {
       if (grants.length > 0) this.temporarySshGrants.set(key, grants)
     }
+    this.siblingBriefs.clear()
+    for (const [sessionId, brief] of Object.entries(runtime.siblingBriefs)) {
+      this.siblingBriefs.set(sessionId, brief)
+    }
+    this.siblingOpeningTurns.clear()
+    for (const sessionId of runtime.siblingOpeningTurns) {
+      this.siblingOpeningTurns.add(sessionId)
+    }
   }
 
   private runtimeSnapshot(): BotRuntimeState {
@@ -1799,6 +1815,8 @@ export class BotManager {
       webhookDeliveries: byBot(this.webhookDeliveries, (items) => [...items]),
       pausedCalls: byBot(this.pausedCalls, (items) => [...items]),
       temporarySshGrants: byBot(this.temporarySshGrants, (items) => [...items]),
+      siblingBriefs: byBot(this.siblingBriefs, (value) => ({ ...value })),
+      siblingOpeningTurns: [...this.siblingOpeningTurns],
     }
   }
 
@@ -1875,6 +1893,8 @@ export class BotManager {
     this.chatWaitNoticed.clear()
     this.temporaryGrants.clear()
     this.temporarySshGrants.clear()
+    this.siblingBriefs.clear()
+    this.siblingOpeningTurns.clear()
     this.pausedCalls.clear()
     this.chatUnreadArmed.clear()
     this.unattendedRounds.clear()
@@ -2242,6 +2262,153 @@ export class BotManager {
     if (!botId) return false
     const slot = this.activeMainTurn(botId)
     return slot !== null && slot.kind !== 'other'
+  }
+
+  /** Whether `sessionId` is currently running the auto-started first turn created by `open_bot_chat`. */
+  isSiblingOpeningTurn(sessionId: string): boolean {
+    return this.siblingOpeningTurns.has(sessionId)
+  }
+
+  /** Resolves the owning Bot and active personal chat when `sessionId` may open a sibling chat. */
+  private resolveSiblingChatCaller(sessionId: string): { bot: Bot; chat: BotChat } | null {
+    const botId = this.botIdOfChat(sessionId) ?? this.botIdOfMainSession(sessionId)
+    if (!botId) return null
+    const bot = this.bots.get(botId)
+    if (!bot) return null
+    const chat = botChatOfSession(bot, sessionId)
+    if (!chat || chat.archived) return null
+    // External channel chats (both groups and DMs) are never eligible to split sibling chats.
+    if (chat.kind === 'channel') return null
+    if (this.isHandoffMainTurn(sessionId)) return null
+    if (this.siblingOpeningTurns.has(sessionId)) return null
+    return { bot, chat }
+  }
+
+  /**
+   * Whether `sessionId` is an active personal Bot chat eligible to call `open_bot_chat`
+   * (not a channel chat, not archived, not answering a handoff, and not an auto-started opening turn).
+   */
+  canOpenSiblingChat(sessionId: string): boolean {
+    return this.resolveSiblingChatCaller(sessionId) !== null
+  }
+
+  /**
+   * Opens a sibling `bot_main` conversation under the same Bot as `callerSessionId`, reusing the
+   * exact `+` sibling chat creation path. Allowed only from an active personal Bot chat (never a
+   * channel chat, archived chat, handed-off turn, or auto-started sibling opening turn).
+   */
+  async openSiblingChat(params: {
+    callerSessionId: string
+    title: string
+    brief: string
+    startTurn?: boolean
+  }): Promise<{
+    sessionId: string
+    chatId: string
+    title: string
+    botId: string
+    started: boolean
+  }> {
+    await this.load()
+    const resolved = this.resolveSiblingChatCaller(params.callerSessionId)
+    if (!resolved) {
+      throw new HostError(
+        'restricted',
+        'open_bot_chat is only allowed during a user-initiated turn in a personal Bot conversation.',
+      )
+    }
+    const { bot, chat: sourceChat } = resolved
+    const cleanTitle = params.title.trim().replace(/\s+/g, ' ').slice(0, BOT_CHAT_TITLE_CHARS)
+    if (!cleanTitle) throw invalidParams('title must be a non-empty string.')
+    const cleanBrief = params.brief.trim()
+    if (!cleanBrief) throw invalidParams('brief must be a non-empty string.')
+    if (cleanBrief.length > OPEN_BOT_CHAT_BRIEF_CHARS) {
+      throw invalidParams(`brief must be at most ${OPEN_BOT_CHAT_BRIEF_CHARS} characters.`)
+    }
+    const startTurn = params.startTurn === true
+    const now = this.now()
+    const newChat: BotChat = {
+      id: makeId('chat'),
+      kind: 'user',
+      sessionId: null,
+      title: cleanTitle,
+      titleManuallySet: true,
+      archived: false,
+      createdAt: now,
+      updatedAt: now,
+    }
+    const withNewChat = this.capChats({ ...this.withChat(bot, newChat), updatedAt: now })
+    if (botChats(withNewChat).length > BOT_MAX_CHATS) {
+      throw new HostError('conflict', `A Bot keeps at most ${BOT_MAX_CHATS} chats.`)
+    }
+    this.bots.set(bot.id, withNewChat)
+    await this.persistBot(bot.id)
+
+    let sessionId: string
+    try {
+      sessionId = await this.ensureChatSession(bot.id, newChat.id, cleanTitle, undefined)
+    } catch (error) {
+      const current = this.bots.get(bot.id)
+      if (current) {
+        this.bots.set(bot.id, this.withoutChat(current, newChat.id))
+        await this.persistBot(bot.id).catch(() => {})
+      }
+      throw error
+    }
+
+    const sourceTitle = (
+      sourceChat.title ||
+      this.deps.sessions.sessionTitle?.(params.callerSessionId) ||
+      ''
+    ).trim()
+
+    let started = false
+    if (startTurn) {
+      this.siblingOpeningTurns.add(sessionId)
+      try {
+        await this.deps.sessions.sendMessage(sessionId, [{ type: 'text', text: cleanBrief }], {
+          from: {
+            sessionId: params.callerSessionId,
+            title: sourceTitle || bot.name,
+            report: false,
+          },
+        })
+        started = true
+      } catch (error) {
+        this.siblingOpeningTurns.delete(sessionId)
+        throw error
+      }
+    } else {
+      this.siblingBriefs.set(sessionId, {
+        ...(sourceTitle ? { sourceTitle } : {}),
+        brief: cleanBrief,
+      })
+      try {
+        await this.deps.sessions.addNotice?.(sessionId, {
+          severity: 'info',
+          title: sourceTitle ? `Handoff from "${sourceTitle}"` : 'Handoff brief',
+          description: cleanBrief,
+        })
+      } catch (error) {
+        this.deps.log(
+          'warn',
+          `Could not seed handoff notice into sibling chat ${sessionId}: ${String(error)}`,
+        )
+      }
+    }
+
+    const latest = this.bots.get(bot.id)
+    if (latest) {
+      await this.emitBotChanged(latest)
+    }
+
+    return {
+      sessionId,
+      chatId: newChat.id,
+      title: cleanTitle,
+      botId: bot.id,
+      started,
+    }
   }
 
   /** 按 `(targetHostId, sessionId)` 查找对应的最新 Bot 任务请求。 */
@@ -4218,6 +4385,16 @@ export class BotManager {
     this.pendingReports.delete(botId)
     this.channelReplies.delete(botId)
     this.clearTemporaryGrantsForBot(botId)
+    for (const chat of botChats(bot)) {
+      if (chat.sessionId) {
+        this.siblingBriefs.delete(chat.sessionId)
+        this.siblingOpeningTurns.delete(chat.sessionId)
+      }
+    }
+    if (bot.mainSessionId) {
+      this.siblingBriefs.delete(bot.mainSessionId)
+      this.siblingOpeningTurns.delete(bot.mainSessionId)
+    }
     this.unattendedRounds.delete(botId)
     this.unattendedLimitNoticed.delete(botId)
     this.mainTurnQueues.delete(botId)
@@ -7034,6 +7211,7 @@ export class BotManager {
     const sessionId = await this.ensureChatSession(bot.id, chat.id, openingText, params.start)
     this.unattendedRounds.set(bot.id, 0)
     this.unattendedLimitNoticed.delete(bot.id)
+    this.siblingOpeningTurns.delete(sessionId)
     this.recordBotWork(bot.id)
     try {
       await this.deps.sessions.sendMessage(sessionId, blocks)
@@ -7108,6 +7286,8 @@ export class BotManager {
     await this.persistBot(botId)
     if (sessionId) {
       this.clearTemporaryGrantsForSession(sessionId)
+      this.siblingOpeningTurns.delete(sessionId)
+      if (empty) this.siblingBriefs.delete(sessionId)
       await this.retireMainSession(sessionId)
       this.deps.sessions.shownChanged?.(sessionId)
       await this.moveChatCardsToMain(botId, sessionId)
@@ -7146,6 +7326,8 @@ export class BotManager {
     await this.persistBot(botId)
     if (sessionId) {
       this.clearTemporaryGrantsForSession(sessionId)
+      this.siblingBriefs.delete(sessionId)
+      this.siblingOpeningTurns.delete(sessionId)
       await this.moveChatCardsToMain(botId, sessionId)
       await this.dropChannelReplies(botId, sessionId)
       await this.deps.sessions.deleteSession(sessionId).catch(() => {})
@@ -7577,6 +7759,9 @@ export class BotManager {
       isBotOutsideChat(chat)
         ? ''
         : 'Bots are peers: you may hand one job belonging to another Bot’s role to it with list_bots and handoff_to_bot, like a ticket: only that job’s answer and files come back. Work the user started may be passed on again, but never back to a Bot already on its chain; work from outside is never handed to any Bot. Only propose creating a new Bot with create_bot when the user explicitly asks for one for a recurring role; run one-off work in a work session.',
+      chat?.kind === 'channel'
+        ? ''
+        : 'To split a distinct topic into its own sibling conversation under yourself during a user turn, call open_bot_chat(title, brief, start_turn?) (at most 2 per turn; default start_turn=false opens a ready chat with the brief without burning an agent turn).',
       'You own your work sessions; the user views them read-only and talks to you here. When a work session pauses on a question, plan review, or permission request beyond its grant, Kettu wakes you here: answer questions or plans yourself with answer_work_request when you know the answer, or write one brief sentence explaining why it needs the user and call escalate_work_request so the card appears in this chat (you cannot self-approve risky, outside-scope, above-grant, or elicitation requests).',
       "Each work session runs at the lower of its grant and who asked for the work; you may ask for less with start_session's mode. A project, folder or computer that is not granted does not exist for you: start_session to it, or request_bot_target_access, shows the user a card to grant it instead of failing.",
       'Extra folders listed under a computer are granted non-project directories (never added to the sidebar); pass their path to start_session.',
@@ -7585,6 +7770,14 @@ export class BotManager {
       bot.description ? `Summary: ${bot.description}` : '',
       role ? `\n## Role instructions (ROLE.md)\n${role}` : '',
       memory ? `\n## Bot memory (layer: bot, priority: project > bot > global)\n${memory}` : '',
+      (() => {
+        const seeded = chatSessionId ? this.siblingBriefs.get(chatSessionId) : undefined
+        if (!seeded) return ''
+        const heading = seeded.sourceTitle
+          ? `\n## Handoff brief from sibling chat ("${seeded.sourceTitle}")`
+          : '\n## Handoff brief from sibling chat'
+        return `${heading}\n${seeded.brief}`
+      })(),
       `\n## Computers & projects\n${targetLines.join('\n') || '(none)'}`,
       `\n## Grants\n${describeGrants(bot.grants) || '(none)'}`,
       workLines.length > 0 ? `\n## Active & pending work\n${workLines.join('\n')}` : '',
@@ -7630,6 +7823,7 @@ export class BotManager {
     })
     this.unattendedRounds.set(bot.id, 0)
     this.unattendedLimitNoticed.delete(bot.id)
+    this.siblingOpeningTurns.delete(sessionId)
     this.recordBotWork(bot.id)
 
     if (options.trackAsOther) {
@@ -12060,6 +12254,8 @@ export class BotManager {
     const bot = this.bots.get(botId)
     if (!bot || bot.mainSessionId !== sessionId) return
     this.clearTemporaryGrantsForSession(sessionId)
+    this.siblingBriefs.delete(sessionId)
+    this.siblingOpeningTurns.delete(sessionId)
     const updated: Bot = { ...bot, mainSessionId: null, updatedAt: this.now() }
     this.bots.set(botId, updated)
     this.deps.sessions.shownChanged?.(sessionId)
@@ -12134,6 +12330,7 @@ export class BotManager {
         const wasArmed = turnEnded && this.mainTurnArmed.has(mainBotId)
         const endedTurn = wasArmed ? this.shiftMainTurn(mainBotId) : null
         if (turnEnded) {
+          this.siblingOpeningTurns.delete(update.sessionId)
           if ((this.mainTurnQueues.get(mainBotId)?.length ?? 0) > 0) {
             this.mainTurnArmed.add(mainBotId)
           } else {
@@ -12212,6 +12409,8 @@ export class BotManager {
         : this.withChat(bot, { ...chat, archived: true, updatedAt: this.now() })
       this.bots.set(botId, next)
       this.clearTemporaryGrantsForSession(update.sessionId)
+      this.siblingOpeningTurns.delete(update.sessionId)
+      if (detached) this.siblingBriefs.delete(update.sessionId)
       this.chatUnreadArmed.delete(update.sessionId)
       await this.persistBot(botId)
       await this.moveChatCardsToMain(botId, update.sessionId)
@@ -12233,6 +12432,7 @@ export class BotManager {
       await this.setBotUnread(botId, true, { emit: false })
     }
     if (turnEnded) {
+      this.siblingOpeningTurns.delete(update.sessionId)
       const unhandled = [...this.workPermissions.values()].filter(
         (item) =>
           item.botId === botId &&
