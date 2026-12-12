@@ -161,9 +161,9 @@ export function AttachmentTile({
             tabIndex={-1}
             aria-label={removeLabel}
             onClick={remove}
-            className="absolute -top-1.5 -right-1.5 grid size-4.5 place-items-center rounded-full bg-surface text-icon opacity-0 shadow-card transition-opacity duration-(--duration-fast) group-focus-visible/tile:opacity-100 group-hover/tile:opacity-100 hover:text-primary"
+            className="absolute -top-1.5 -right-1.5 grid size-5 place-items-center rounded-full bg-primary/80 text-primary-foreground shadow-sm ring-[1.5px] ring-card transition-[background-color,transform] duration-(--duration-fast) group-focus-visible/tile:bg-primary group-hover/tile:bg-primary/95 hover:scale-105 hover:bg-primary active:scale-95 motion-reduce:transform-none"
           >
-            <Glyph icon={Cancel01Icon} className="size-2.5" />
+            <Glyph icon={Cancel01Icon} className="size-3" />
           </button>
         )}
       </TooltipTrigger>
