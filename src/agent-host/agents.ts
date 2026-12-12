@@ -1248,6 +1248,48 @@ async function shimTarget(file: string, platform: Platform): Promise<string | nu
   return platform === 'win32' ? cmdShimTarget(text, file) : shellShimTarget(text, file)
 }
 
+/**
+ * Whether `file` sits directly inside a legacy local npm wrapper folder (such as Claude Code's
+ * `~/.claude/local/claude` alongside `package.json` or `node_modules/@anthropic-ai/claude-code`),
+ * so version checks follow the npm channel instead of the standalone native binary channel.
+ */
+async function isLocalNpmWrapper(
+  file: string,
+  npmPackage: string,
+  platform: Platform,
+): Promise<boolean> {
+  const p = platform === 'win32' ? path.win32 : path.posix
+  const dir = p.dirname(file)
+  const pkgJsonPath = p.join(dir, 'node_modules', ...npmPackage.split('/'), 'package.json')
+  const pkgStat = await stat(pkgJsonPath).catch(() => null)
+  if (pkgStat?.isFile()) return true
+  const parentPkg = await readFile(p.join(dir, 'package.json'), 'utf8').catch(() => null)
+  if (!parentPkg) return false
+  try {
+    const parsed = JSON.parse(parentPkg) as {
+      dependencies?: Record<string, unknown>
+      optionalDependencies?: Record<string, unknown>
+      devDependencies?: Record<string, unknown>
+    }
+    return Boolean(
+      parsed.dependencies?.[npmPackage] ??
+      parsed.optionalDependencies?.[npmPackage] ??
+      parsed.devDependencies?.[npmPackage],
+    )
+  } catch {
+    return false
+  }
+}
+
+/** Whether `file` resides inside Claude Code's legacy `~/.claude/local` wrapper directory. */
+function isLegacyClaudeLocalPath(file: string, home: string, platform: Platform): boolean {
+  const p = platform === 'win32' ? path.win32 : path.posix
+  const base = p.join(home, '.claude', 'local')
+  const normFile = platform === 'win32' ? file.toLowerCase().replaceAll('\\', '/') : file
+  const normBase = platform === 'win32' ? base.toLowerCase().replaceAll('\\', '/') : base
+  return normFile.startsWith(normBase.endsWith('/') ? normBase : `${normBase}/`)
+}
+
 /** An archive the registry gives no SHA-256 for, which only the user's click installs. */
 function unhashed(target: TargetRelease): boolean {
   return target.kind === 'archive' && !target.entry.sha256
@@ -1621,7 +1663,12 @@ export class AgentManager {
       if (fromShim) return fromShim
     }
     const real = await realpath(found).catch(() => found)
-    return routeOf(real) ?? none
+    const direct = routeOf(real)
+    if (direct) return direct
+    if (installs.npm && (await isLocalNpmWrapper(real, installs.npm, platform))) {
+      return { method: 'npm', global: null }
+    }
+    return none
   }
 
   /**
@@ -3423,6 +3470,22 @@ export class AgentManager {
         : null
     if (h.cliMethod === 'script' && httpSource) return httpSource
     const npmPackage = h.cliGlobal ? this.programPackage(h) : (installs?.npm ?? null)
+    // Package-manager installs (including legacy local npm wrappers like ~/.claude/local) must
+    // follow npm rather than falling back to a standalone native binary release endpoint.
+    if (
+      h.cliMethod === 'npm' ||
+      h.cliMethod === 'pnpm' ||
+      h.cliMethod === 'bun' ||
+      h.cliMethod === 'yarn'
+    ) {
+      return npmPackage
+        ? {
+            kind: 'npm',
+            package: npmPackage,
+            ...(installs?.npm === npmPackage && installs.npmTag ? { tag: installs.npmTag } : {}),
+          }
+        : null
+    }
     const hasNpm = !!this.deps.env.nodeProbe().npmPath
     if (npmPackage && (h.cliGlobal || hasNpm || !httpSource)) {
       return {
@@ -4117,6 +4180,29 @@ export class AgentManager {
     this.assertNoInstall(h)
     const { platform, diagnostics } = this.deps
     const timeoutMs = this.timings.installMs
+    const versionBefore = this.userProgram(h)?.version ?? null
+    const settleCliUpdate = (): void => {
+      const versionAfter = this.userProgram(h)?.version ?? null
+      const remaining = this.cliUpdateVersion(h)
+      // When the update command succeeds (exit 0) but the detected CLI version did not advance
+      // (for example, the CLI's own update channel is already up to date behind a newer dist-tag),
+      // skip this offered version so the update banner converges instead of looping endlessly.
+      if (
+        remaining &&
+        versionBefore &&
+        versionAfter &&
+        compareVersions(versionAfter, versionBefore) <= 0
+      ) {
+        h.cliSkipped = remaining
+        diagnostics.event(
+          h.def.id,
+          'update unchanged',
+          `${versionAfter} (skipping offered ${remaining})`,
+        )
+        return
+      }
+      h.cliSkipped = null
+    }
     if (plan.manifest) {
       const { spec, targetPath } = plan.manifest
       await this.runTask(
@@ -4137,7 +4223,7 @@ export class AgentManager {
             onOutput,
           })
           await this.refreshHarnesses([h], true)
-          h.cliSkipped = null
+          settleCliUpdate()
         },
         (message) => t('agent.updateFailed', { agent: h.def.name, message }),
         h.cliMethod,
@@ -4165,7 +4251,7 @@ export class AgentManager {
         const failure = programFailure(name, result, timeoutMs)
         if (failure) throw new Error(failure)
         await this.refreshHarnesses([h], true)
-        h.cliSkipped = null
+        settleCliUpdate()
         const update = this.updateOf(h)
         if (update && h.def.cli && !this.stopped && !this.targeted(h)) {
           await this.installUpdate(h, update, signal, onOutput)
@@ -4189,8 +4275,18 @@ export class AgentManager {
     if (method) {
       const global = h.cliGlobal
       // A copy npm installed outside a global prefix, such as into a project, is not what
-      // `npm install -g` updates.
-      if (method === 'npm' && !global?.dir) return null
+      // `npm install -g` updates. Claude Code's legacy `~/.claude/local` wrapper updates itself
+      // via `claude update`.
+      if (method === 'npm' && !global?.dir) {
+        if (
+          h.def.id === 'claude-code' &&
+          platform !== 'win32' &&
+          isLegacyClaudeLocalPath(mine.path, os.homedir(), platform)
+        ) {
+          return selfUpdatePlan(installs, mine.path, platform, false)
+        }
+        return null
+      }
       // Within a range, the version on offer, since the package's newest may lie outside it.
       const version = this.ownRange(h) ? this.cliUpdateVersion(h) : null
       const plan = await updatePlan(installs, method, {
@@ -4205,10 +4301,14 @@ export class AgentManager {
       })
       if (plan) return plan
     }
+    if (method === null) {
+      // Standalone CLIs (like `agy`, `codex`, `claude`, `pi`) that live outside a package manager
+      // store can self-update in place from custom paths.
+      const selfPlan = selfUpdatePlan(installs, mine.path, platform, true)
+      if (selfPlan) return selfPlan
+    }
     const manifestSpec = installs.manifestUpdate
     if (manifestSpec && (method === null || method === 'script')) {
-      // Standalone single-binary CLIs like `agy` update themselves in place even from custom paths;
-      // prefer their official self-update command over a direct manifest download.
       const selfPlan = selfUpdatePlan(installs, mine.path, platform, method === null)
       if (selfPlan) return selfPlan
       const manifestUrl = manifestSpec.urls(platform, process.arch)[0]

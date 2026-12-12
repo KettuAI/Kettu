@@ -66,6 +66,7 @@ import type { AgentTransport, MessageTransport } from '../driver'
 import type { Env } from '../find-command'
 import {
   findCommandRoots,
+  findUniqueDirectChild,
   processControl,
   stopCommandInTree,
   type ProcessControl,
@@ -3670,12 +3671,33 @@ export class AcpConnection implements AgentConnection {
       .listWithCommand()
       .then((rows) => {
         if (this.isClosed || this.agyCommands.get(sessionId) !== commands) return
+        const unresolved: typeof pending = []
         for (const item of pending) {
           const roots = findCommandRoots(rows, root, control.platform, item.command, item.startedAt)
           if (roots.length === 1) {
             commands.setBoundProcess(item.toolCallId, {
               pid: roots[0]!.pid,
               startedAt: roots[0]!.startedAt,
+            })
+          } else {
+            unresolved.push(item)
+          }
+        }
+        // 保守兜底：对任意会通过脚本 `exec` 彻底改写 argv 的启动器，仅在当前所有未绑定活跃后台任务
+        // 恰好仅剩 1 条、且 `root.pid` 下恰好仅新增了 1 个未绑定的时间窗内直接子进程时绑定，避免误杀。
+        if (unresolved.length === 1 && commands.unboundBackgroundCommands().length === 1) {
+          const item = unresolved[0]!
+          const uniqueChild = findUniqueDirectChild(
+            rows,
+            root,
+            control.platform,
+            item.startedAt,
+            commands.boundProcesses(),
+          )
+          if (uniqueChild) {
+            commands.setBoundProcess(item.toolCallId, {
+              pid: uniqueChild.pid,
+              startedAt: uniqueChild.startedAt,
             })
           }
         }

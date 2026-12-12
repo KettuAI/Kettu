@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { ANTIGRAVITY } from './agents/antigravity'
 import { CLAUDE_CODE } from './agents/claude-code'
+import { CODEX } from './agents/codex'
+import { PI } from './agents/pi'
 import {
   installMethodOf,
   installPlans,
@@ -306,5 +308,143 @@ describe('ANTIGRAVITY install detection, selfUpdatePlan and updatePlan', () => {
       run: null,
     })
     expect(plans[0]?.manifest?.spec).toBe(ANTIGRAVITY.installs?.manifestUpdate)
+  })
+})
+
+describe('CLAUDE_CODE legacy ~/.claude/local classification (#5189)', () => {
+  it('does not classify legacy ~/.claude/local npm trees or wrappers as script installs', () => {
+    const installs = CLAUDE_CODE.installs!
+
+    expect(
+      installMethodOf(
+        installs,
+        '/Users/alice/.claude/local/node_modules/@anthropic-ai/claude-code/cli.js',
+        { platform: 'darwin', home: '/Users/alice' },
+      ),
+    ).toBe('npm')
+    expect(
+      installMethodOf(installs, '/Users/alice/.claude/local/claude', {
+        platform: 'darwin',
+        home: '/Users/alice',
+      }),
+    ).toBeNull()
+    expect(
+      installMethodOf(installs, '/Users/alice/.local/share/claude/versions/2.1.345', {
+        platform: 'darwin',
+        home: '/Users/alice',
+      }),
+    ).toBe('script')
+    expect(
+      installMethodOf(installs, '/Users/alice/.local/bin/claude', {
+        platform: 'darwin',
+        home: '/Users/alice',
+      }),
+    ).toBe('script')
+  })
+})
+
+describe('CODEX and PI native selfUpdate & managed install detection (#5191)', () => {
+  it('uses codex update for standalone/script Codex installs and detects script paths', async () => {
+    const installs = CODEX.installs!
+
+    expect(
+      installMethodOf(installs, '/Users/alice/.codex/packages/standalone/codex', {
+        platform: 'darwin',
+        home: '/Users/alice',
+      }),
+    ).toBe('script')
+    expect(
+      installMethodOf(installs, '/Users/alice/.local/bin/codex', {
+        platform: 'darwin',
+        home: '/Users/alice',
+      }),
+    ).toBe('script')
+    expect(
+      installMethodOf(
+        installs,
+        'C:\\Users\\alice\\AppData\\Local\\Programs\\OpenAI\\Codex\\bin\\codex.exe',
+        { platform: 'win32', home: 'C:\\Users\\alice' },
+      ),
+    ).toBe('script')
+    expect(
+      installMethodOf(installs, '/opt/homebrew/lib/node_modules/@openai/codex/bin/codex.js', {
+        platform: 'darwin',
+        home: '/Users/alice',
+      }),
+    ).toBe('npm')
+
+    const macScript = await updatePlan(installs, 'script', {
+      ...planContext({ platform: 'darwin' }),
+      program: '/Users/alice/.local/bin/codex',
+    })
+    expect(macScript).toEqual({
+      command: 'codex update',
+      run: { program: '/Users/alice/.local/bin/codex', args: ['update'] },
+    })
+  })
+
+  it('detects Pi managed ~/.pi/agent installs across platforms and updates via pi update --self', async () => {
+    const installs = PI.installs!
+
+    expect(
+      installMethodOf(installs, '/Users/alice/.pi/agent/bin/pi', {
+        platform: 'darwin',
+        home: '/Users/alice',
+      }),
+    ).toBe('script')
+    expect(
+      installMethodOf(
+        installs,
+        '/Users/alice/.pi/agent/install/releases/1.9.1/node_modules/@earendil-works/pi-coding-agent/dist/cli.js',
+        { platform: 'darwin', home: '/Users/alice' },
+      ),
+    ).toBe('script')
+    expect(
+      installMethodOf(installs, '/Users/alice/.local/bin/pi', {
+        platform: 'darwin',
+        home: '/Users/alice',
+      }),
+    ).toBe('script')
+    expect(
+      installMethodOf(
+        installs,
+        'C:\\Users\\alice\\.pi\\agent\\install\\releases\\1.9.1\\node_modules\\@earendil-works\\pi-coding-agent\\dist\\cli.js',
+        { platform: 'win32', home: 'C:\\Users\\alice' },
+      ),
+    ).toBe('script')
+    expect(
+      installMethodOf(
+        installs,
+        '/opt/homebrew/lib/node_modules/@earendil-works/pi-coding-agent/dist/cli.js',
+        { platform: 'darwin', home: '/Users/alice' },
+      ),
+    ).toBe('npm')
+    expect(
+      installMethodOf(
+        installs,
+        'C:\\Users\\alice\\AppData\\Roaming\\npm\\node_modules\\@earendil-works\\pi-coding-agent\\dist\\cli.js',
+        { platform: 'win32', home: 'C:\\Users\\alice' },
+      ),
+    ).toBe('npm')
+
+    // Fresh installs still only offer npm (no interactive install script route).
+    const freshPlans = await installPlans(
+      installs,
+      planContext({
+        platform: 'darwin',
+        agentId: 'pi',
+        executables: ['/bin/bash', '/usr/bin/curl'],
+      }),
+    )
+    expect(freshPlans.map((plan) => plan.id)).toEqual(['npm'])
+
+    const macScript = await updatePlan(installs, 'script', {
+      ...planContext({ platform: 'darwin' }),
+      program: '/Users/alice/.local/bin/pi',
+    })
+    expect(macScript).toEqual({
+      command: 'pi update --self',
+      run: { program: '/Users/alice/.local/bin/pi', args: ['update', '--self'] },
+    })
   })
 })

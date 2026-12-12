@@ -1,6 +1,6 @@
 // AgentManager 能力缓存防闪烁与跨目录会话列表降级持久化单元测试（KettuAI/Kettu#4778）。
 
-import { chmod, mkdir, realpath, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, realpath, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { PassThrough } from 'node:stream'
@@ -843,6 +843,334 @@ describe('Antigravity CLI update prefers agy update over manifest download', () 
       expect(h.manifestCalls).toEqual([{ targetPath: h.agyPath }])
     } finally {
       await h.cleanup()
+    }
+  })
+})
+
+describe('Legacy ~/.claude/local npm wrapper & no-version-change convergence (#5189) + Codex/Pi selfUpdate (#5191)', () => {
+  it('classifies ~/.claude/local npm wrapper as npm channel, avoids native binary check, and converges on unchanged version', async () => {
+    if (process.platform === 'win32') return
+    const rawRoot = await tempFolder('kettu-claude-local-')
+    const root = await realpath(rawRoot)
+    const home = path.join(root, 'home')
+    const localDir = path.join(home, '.claude', 'local')
+    const claudePath = path.join(localDir, 'claude')
+    await mkdir(path.join(localDir, 'node_modules', '@anthropic-ai', 'claude-code'), {
+      recursive: true,
+    })
+    await writeFile(
+      path.join(localDir, 'package.json'),
+      JSON.stringify({ dependencies: { '@anthropic-ai/claude-code': '^2.1.341' } }),
+    )
+    await writeFile(
+      path.join(localDir, 'node_modules', '@anthropic-ai', 'claude-code', 'package.json'),
+      JSON.stringify({ name: '@anthropic-ai/claude-code', version: '2.1.341' }),
+    )
+    await writeFile(claudePath, '#!/bin/bash\nexec "$0"\n')
+    await chmod(claudePath, 0o755)
+
+    const homedirSpy = vi.spyOn(os, 'homedir').mockReturnValue(home)
+    const platform = process.platform
+    const nodeRuntime = { command: process.execPath, env: {} }
+    let httpCheckCalled = false
+    let npmLatest = '2.1.341'
+    const ranPrograms: Array<{ program: string; args: readonly string[] }> = []
+
+    const agents = new AgentManager({
+      catalog: [CLAUDE_CODE],
+      platform,
+      nodeRuntime,
+      appVersion: '0.0.0-test',
+      env: new EnvironmentService({
+        platform,
+        nodeRuntime,
+        baseEnv: { PATH: '', HOME: home },
+        resolve: async ({ baseEnv }) => ({
+          env: baseEnv,
+          source: 'inherited',
+          shell: null,
+          durationMs: 0,
+          warning: null,
+        }),
+        probe: async () => ({
+          nodeVersion: '22.0.0',
+          npmPath: '/usr/local/bin/npm',
+          nodePath: process.execPath,
+        }),
+      }),
+      diagnostics: new Diagnostics(),
+      launcher: {
+        launch: () => {
+          throw new Error('should not launch real agent')
+        },
+      },
+      settings: () => makeSettings({ agents: { 'claude-code': { enabled: true } } }),
+      reportsDir: path.join(root, 'reports'),
+      adaptersDir: root,
+      detect: async () => ({
+        ...availableBinaryDetection(claudePath, []),
+        cli: {
+          path: claudePath,
+          version: '2.1.341',
+          variable: null,
+          problem: null,
+        },
+      }),
+      fetchLatest: async (req) => {
+        if (req.package === '@anthropic-ai/claude-code') {
+          return { adapterVersion: npmLatest, cliVersion: null }
+        }
+        return { adapterVersion: '0.3.314', cliVersion: null }
+      },
+      fetchProgramLatest: async () => {
+        httpCheckCalled = true
+        return '2.1.345'
+      },
+      runProgram: async (run) => {
+        ranPrograms.push({ program: run.program, args: run.args })
+        const output = new TextRing(4096)
+        output.push('Claude Code is up to date (2.1.341)\n')
+        return {
+          code: 0,
+          signal: null,
+          output,
+          stdout: 'Claude Code is up to date (2.1.341)\n',
+          timedOut: false,
+          aborted: false,
+        }
+      },
+      status: () => {},
+      processes: () => {},
+      authCommands: () => {},
+    })
+
+    try {
+      await agents.list()
+      expect(agents.status('claude-code').cli?.method).toBe('npm')
+
+      // Native release endpoint is 2.1.345, but npm latest is 2.1.341 -> must NOT use HTTP endpoint.
+      await agents.checkUpdates()
+      expect(httpCheckCalled).toBe(false)
+      expect(agents.status('claude-code').cli?.update).toBeNull()
+
+      // When npm reports a newer version, `claude update` is offered; if it exits 0 without
+      // advancing the version, updateSkipped converges to true so the popup stops looping.
+      npmLatest = '2.1.345'
+      await agents.checkUpdates()
+      await vi.waitFor(() => {
+        expect(agents.status('claude-code').cli?.update).toEqual({
+          version: '2.1.345',
+          command: 'claude update',
+        })
+      })
+      expect(agents.status('claude-code').updateSkipped).toBe(false)
+
+      await agents.updateCli('claude-code')
+      expect(ranPrograms).toEqual([{ program: claudePath, args: ['update'] }])
+      expect(agents.status('claude-code').updateSkipped).toBe(true)
+    } finally {
+      homedirSpy.mockRestore()
+      await agents.stopAll()
+    }
+  })
+
+  it('offers and executes codex update for standalone and custom-path Codex installs', async () => {
+    if (process.platform === 'win32') return
+    const rawRoot = await tempFolder('kettu-codex-update-')
+    const root = await realpath(rawRoot)
+    const home = path.join(root, 'home')
+    await mkdir(home, { recursive: true })
+    const homedirSpy = vi.spyOn(os, 'homedir').mockReturnValue(home)
+    const platform = process.platform
+    const nodeRuntime = { command: process.execPath, env: {} }
+
+    const cases = [
+      {
+        rel: path.join('home', '.codex', 'packages', 'standalone', 'codex'),
+        expectedMethod: 'script' as const,
+        expectedCommand: 'codex update',
+      },
+      {
+        rel: path.join('custom', 'bin', 'codex'),
+        expectedMethod: null,
+        expectedCommand: null as string | null,
+      },
+    ]
+
+    try {
+      for (const tc of cases) {
+        const codexPath = path.join(root, tc.rel)
+        await mkdir(path.dirname(codexPath), { recursive: true })
+        await writeFile(codexPath, '')
+        await chmod(codexPath, 0o755)
+
+        let currentVersion = '0.176.0'
+        const ranPrograms: Array<{ program: string; args: readonly string[] }> = []
+        const agents = new AgentManager({
+          catalog: [CODEX],
+          platform,
+          nodeRuntime,
+          appVersion: '0.0.0-test',
+          env: new EnvironmentService({
+            platform,
+            nodeRuntime,
+            baseEnv: { PATH: '', HOME: home },
+            resolve: async ({ baseEnv }) => ({
+              env: baseEnv,
+              source: 'inherited',
+              shell: null,
+              durationMs: 0,
+              warning: null,
+            }),
+            probe: async () => ({
+              nodeVersion: '22.0.0',
+              npmPath: '/usr/local/bin/npm',
+              nodePath: process.execPath,
+            }),
+          }),
+          diagnostics: new Diagnostics(),
+          launcher: {
+            launch: () => {
+              throw new Error('should not launch real agent')
+            },
+          },
+          settings: () => makeSettings({ agents: { codex: { enabled: true } } }),
+          reportsDir: path.join(root, 'reports'),
+          adaptersDir: root,
+          detect: async () => ({
+            ...availableBinaryDetection(codexPath, ['app-server']),
+            cli: { path: codexPath, version: currentVersion, variable: null, problem: null },
+          }),
+          fetchLatest: async () => ({ adapterVersion: '0.177.0', cliVersion: null }),
+          runProgram: async (run) => {
+            ranPrograms.push({ program: run.program, args: run.args })
+            currentVersion = '0.177.0'
+            return {
+              code: 0,
+              signal: null,
+              output: new TextRing(4096),
+              stdout: 'Updated to 0.177.0\n',
+              timedOut: false,
+              aborted: false,
+            }
+          },
+          status: () => {},
+          processes: () => {},
+          authCommands: () => {},
+        })
+
+        try {
+          await agents.list()
+          expect(agents.status('codex').cli?.method).toBe(tc.expectedMethod)
+          await agents.checkUpdates()
+          const expectedCmd =
+            tc.expectedCommand ?? formatCommand({ command: codexPath, args: ['update'] }, platform)
+          await vi.waitFor(() => {
+            expect(agents.status('codex').cli?.update).toEqual({
+              version: '0.177.0',
+              command: expectedCmd,
+            })
+          })
+          await agents.updateCli('codex')
+          expect(ranPrograms).toEqual([{ program: codexPath, args: ['update'] }])
+          expect(agents.status('codex').cli?.update).toBeNull()
+        } finally {
+          await agents.stopAll()
+        }
+      }
+    } finally {
+      homedirSpy.mockRestore()
+    }
+  })
+
+  it('detects Pi managed symlink (~/.local/bin/pi -> ~/.pi/agent/bin/pi) and runs pi update --self', async () => {
+    if (process.platform === 'win32') return
+    const rawRoot = await tempFolder('kettu-pi-update-')
+    const root = await realpath(rawRoot)
+    const home = path.join(root, 'home')
+    const piReal = path.join(home, '.pi', 'agent', 'bin', 'pi')
+    const piLink = path.join(home, '.local', 'bin', 'pi')
+    await mkdir(path.dirname(piReal), { recursive: true })
+    await mkdir(path.dirname(piLink), { recursive: true })
+    await writeFile(piReal, '#!/bin/sh\necho pi\n')
+    await chmod(piReal, 0o755)
+    await symlink(piReal, piLink)
+
+    const homedirSpy = vi.spyOn(os, 'homedir').mockReturnValue(home)
+    const platform = process.platform
+    const nodeRuntime = { command: process.execPath, env: {} }
+    let currentVersion = '1.9.0'
+    const ranPrograms: Array<{ program: string; args: readonly string[] }> = []
+
+    const agents = new AgentManager({
+      catalog: [PI],
+      platform,
+      nodeRuntime,
+      appVersion: '0.0.0-test',
+      env: new EnvironmentService({
+        platform,
+        nodeRuntime,
+        baseEnv: { PATH: '', HOME: home },
+        resolve: async ({ baseEnv }) => ({
+          env: baseEnv,
+          source: 'inherited',
+          shell: null,
+          durationMs: 0,
+          warning: null,
+        }),
+        probe: async () => ({
+          nodeVersion: '22.0.0',
+          npmPath: '/usr/local/bin/npm',
+          nodePath: process.execPath,
+        }),
+      }),
+      diagnostics: new Diagnostics(),
+      launcher: {
+        launch: () => {
+          throw new Error('should not launch real agent')
+        },
+      },
+      settings: () => makeSettings({ agents: { pi: { enabled: true } } }),
+      reportsDir: path.join(root, 'reports'),
+      adaptersDir: root,
+      detect: async () => ({
+        ...availableBinaryDetection(piLink, ['--mode', 'rpc']),
+        cli: { path: piLink, version: currentVersion, variable: null, problem: null },
+      }),
+      fetchLatest: async () => ({ adapterVersion: '1.9.1', cliVersion: null }),
+      runProgram: async (run) => {
+        ranPrograms.push({ program: run.program, args: run.args })
+        currentVersion = '1.9.1'
+        return {
+          code: 0,
+          signal: null,
+          output: new TextRing(4096),
+          stdout: 'Updated pi to 1.9.1\n',
+          timedOut: false,
+          aborted: false,
+        }
+      },
+      status: () => {},
+      processes: () => {},
+      authCommands: () => {},
+    })
+
+    try {
+      await agents.list()
+      expect(agents.status('pi').cli?.method).toBe('script')
+      await agents.checkUpdates()
+      await vi.waitFor(() => {
+        expect(agents.status('pi').cli?.update).toEqual({
+          version: '1.9.1',
+          command: 'pi update --self',
+        })
+      })
+      await agents.updateCli('pi')
+      expect(ranPrograms).toEqual([{ program: piLink, args: ['update', '--self'] }])
+      expect(agents.status('pi').cli?.update).toBeNull()
+    } finally {
+      homedirSpy.mockRestore()
+      await agents.stopAll()
     }
   })
 })
