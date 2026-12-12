@@ -20,6 +20,7 @@ import { Spinner } from '@renderer/components/ui/spinner'
 import { openSettingsRow } from '@renderer/stores/view'
 import { SetButton } from '../controls'
 import {
+  extractReadableServerError,
   openExternalUrl,
   protocolBrandId,
   protocolPathHint,
@@ -105,6 +106,9 @@ export function ProviderErrorAlert({
     }
   })()
 
+  const serverDetail =
+    errorKind === 'auth_forbidden' ? extractReadableServerError(rawMessage) : null
+
   const consoleHref = consoleUrl || dashboardUrl || null
   const topUpHref = dashboardUrl || consoleUrl || null
 
@@ -114,6 +118,11 @@ export function ProviderErrorAlert({
       <span className="k-alert__body">
         <b>{title}</b>
         <small>{detail}</small>
+        {serverDetail && (
+          <small className="kmp-alert__raw k-mono" title={rawMessage ?? undefined}>
+            {serverDetail}
+          </small>
+        )}
       </span>
       <span className="kmp-alert__act">
         {onRetry && (
